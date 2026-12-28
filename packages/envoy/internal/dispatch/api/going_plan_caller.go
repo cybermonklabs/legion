@@ -189,7 +189,7 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 	before, err := backend.Observe(ctx, row.Change())
 	if err != nil {
 		var refused goingplan.Refusal
-		if row.Class == goingtools.DocumentEdit && errors.As(err, &refused) {
+		if errors.As(err, &refused) {
 			return denied(refused.Error())
 		}
 		return none, goingWorkerError(agentwire.CallCall, request.Run, err)
@@ -268,6 +268,15 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		}
 		mutation.document = &base
 		mutation.documentIssue = row.Issue
+	} else if row.Class == goingtools.DocumentReview {
+		var base goingReviewBase
+		if json.Unmarshal(row.Before, &base) != nil || base.Version < 1 {
+			return denied("the approved review has no guarded document version")
+		}
+		mutation.review = &base
+		mutation.documentIssue = row.Issue
+	} else if row.Class == goingtools.AskAnswer {
+		mutation.askAnswer = true
 	} else if row.Issue != "" {
 		issue, err := backend.issue(ctx, row.Item)
 		if err != nil {

@@ -97,6 +97,31 @@ func (b *planBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 	case "dispatch_message":
 		_, err := b.issue(ctx, args.Issue)
 		return err
+	case "dispatch_answer":
+		ask, err := b.domainAsk(ctx, args.Ask)
+		if err != nil {
+			return err
+		}
+		if !b.writer.credential.Holds(model.ScopePerson) || b.writer.credential.PersonPod || b.writer.credential.ApproveOnly {
+			return goingplan.Refusal{Reason: "answering an ask needs the person's own credential"}
+		}
+		if ask.Kind == "approval" {
+			return goingplan.Refusal{Reason: "review the document version to answer an approval request"}
+		}
+		if ask.State != "open" {
+			return goingplan.Refusal{Reason: "the ask is no longer open"}
+		}
+	case "dispatch_review":
+		issue, _, err := b.document(ctx, args.Issue, args.Artifact)
+		if err != nil {
+			return err
+		}
+		if !b.writer.credential.Holds(model.ScopePerson) || !b.writer.credential.Holds(model.ScopeApprove) || b.writer.credential.PersonPod {
+			return goingplan.Refusal{Reason: "a document review needs the person's approve authority"}
+		}
+		if issue.ClosedAt != nil {
+			return goingplan.Refusal{Reason: "a closed issue's document cannot be reviewed"}
+		}
 	case "dispatch_follow", "dispatch_unfollow":
 		if b.lookups.SessionID == "" {
 			return goingplan.Refusal{Reason: "following an ask needs the caller's bound session"}
@@ -209,6 +234,12 @@ func goingPlanPermission(err error) error {
 func (b *planBackend) Observe(ctx context.Context, change agentwire.PlanChange) (goingplan.Observation, error) {
 	if change.Tool == "dispatch_doc_edit" || change.Tool == "dispatch_suggest" {
 		return b.observeDocument(ctx, change)
+	}
+	switch change.Tool {
+	case "dispatch_answer":
+		return b.observeAskAnswer(ctx, change)
+	case "dispatch_review":
+		return b.observeDocumentReview(ctx, change)
 	}
 	shown, err := goingplan.Observe(ctx, b.lookups, goingplan.Row{Tool: change.Tool, Arguments: change.Arguments, Needs: change.Needs}, nil)
 	if err != nil {

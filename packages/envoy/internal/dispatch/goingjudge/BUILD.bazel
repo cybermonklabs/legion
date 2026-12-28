@@ -4,6 +4,7 @@ go_library(
     name = "goingjudge",
     srcs = [
         "decisions.go",
+        "domain.go",
         "evidence.go",
         "fields.go",
         "occurrences.go",

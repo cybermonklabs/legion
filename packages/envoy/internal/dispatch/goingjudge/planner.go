@@ -87,6 +87,9 @@ type planningRun struct {
 
 func (p planningRun) plan(input Input) (*agentwire.PlanProposal, error) {
 	state := planningState{Words: input.Words}
+	if tool := domainRequest(input.Words); tool != "" {
+		return p.planDomainChange(input, state, tool)
+	}
 	kindQuestion := "kind:" + issueKind
 	kinds := map[string]question{
 		kindQuestion: yesNo("Does the person request a change to an issue itself, such as its fields or children, rather than its document?"),

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -351,12 +352,17 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 			return
 		}
 	}
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginGoingWrite(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
+	mutation := goingMutation(r.Context())
+	if err := mutation.prepareIssueWrite(r.Context(), tx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
 	artifact, err := s.loadArtifactForRequest(r.Context(), tx, r)
@@ -404,6 +410,16 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 			recorded, artifact.Name, *readVersion, recorded))
 		return
 	}
+	if mutation != nil {
+		if mutation.review == nil || mutation.item != artifact.ID || mutation.documentIssue != artifactIssueKey(artifact) {
+			s.writeHandlerError(w, r, errGoingMutation)
+			return
+		}
+		if readVersion == nil || !goingplan.SameValue(goingValue(*mutation.review), goingValue(reviewBase(artifact, version, open))) {
+			s.writeHandlerError(w, r, errIssueChanged())
+			return
+		}
+	}
 	appended := []*model.Event{}
 	var askID *string
 	if open != nil {
@@ -425,7 +441,20 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		return
 	}
 	appended = append(appended, reviewEvents...)
-	if err := ledger.Commit(r.Context()); err != nil {
+	if err := ledger.CommitReading(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		if mutation == nil {
+			return nil
+		}
+		return mutation.keep(ctx, tx, &goingplan.Effect{
+			Kind: "review", Item: mutation.documentIssue, Artifact: artifact.ID, Fields: []string{"review"},
+			After: map[string]json.RawMessage{"review": goingValue(struct {
+				ID      string  `json:"id"`
+				Version int     `json:"version"`
+				State   string  `json:"state"`
+				Ask     *string `json:"ask,omitempty"`
+			}{review.ID, review.Version, review.State, review.AskID})},
+		}, http.StatusCreated)
+	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

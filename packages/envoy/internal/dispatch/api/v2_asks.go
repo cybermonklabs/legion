@@ -723,7 +723,7 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		if ask.State == "answered" && ask.Answer != nil {
+		if goingMutation(r.Context()) == nil && ask.State == "answered" && ask.Answer != nil {
 			warnLoneCRActSession(r, actor, body.Actor)
 			credential, ok := s.admittedCredential(w, r)
 			if !ok {

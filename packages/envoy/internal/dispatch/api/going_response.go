@@ -219,7 +219,7 @@ func protectGoingPlan(r *http.Request, plan *goingplan.Plan) error {
 		return err
 	}
 	for _, row := range plan.Rows {
-		if row.Class == goingtools.DocumentEdit {
+		if row.Class == goingtools.DocumentEdit || row.Class == goingtools.DocumentReview {
 			out.documents = append(out.documents, goingDocumentTarget{issue: row.Issue, artifact: row.Item})
 		}
 	}
@@ -231,7 +231,13 @@ func protectGoingPlan(r *http.Request, plan *goingplan.Plan) error {
 
 func protectGoingEffect(ctx context.Context, effect *goingplan.Effect) {
 	out, _ := ctx.Value(goingResponseKey{}).(*goingResponse)
-	if out != nil && (effect.Kind == "document" || effect.Kind == "suggestion") {
+	if out == nil {
+		return
+	}
+	if effect.Kind == "answer" {
+		out.targets = append(out.targets, releasedWorkerSource{tool: agentwire.KindPlan, path: "/api/v2/asks/" + effect.Item})
+	}
+	if effect.Kind == "document" || effect.Kind == "suggestion" || effect.Kind == "review" {
 		out.documents = append(out.documents, goingDocumentTarget{issue: effect.Item, artifact: effect.Artifact})
 	}
 }

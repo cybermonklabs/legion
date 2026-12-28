@@ -145,6 +145,10 @@ func editRow(row Row, values map[string]json.RawMessage, earlier []Row) (Row, er
 		case "issue", "ask", "project", "release", "force", "expected_sequence", "advances_revision":
 			return Row{}, refusal("%q cannot be changed in a review", key)
 		}
+		if (row.Class == goingtools.DocumentReview && (key == "artifact" || key == "version")) ||
+			(row.Class == goingtools.AskAnswer && key == "edited_at") {
+			return Row{}, refusal("%q cannot be changed in a review", key)
+		}
 		before, _ := json.Marshal(args[key])
 		if SameValue(before, raw) {
 			continue

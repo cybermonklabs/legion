@@ -118,6 +118,10 @@ func appendGoingReversalTargets(keys []string, l goingplan.Landing, receipt *goi
 	}
 	switch effect.Kind {
 	case "create", "claim", "field", "message":
+	case "answer", "review":
+		if len(effect.Fields) != 1 || effect.Fields[0] != effect.Kind || (effect.Kind == "review" && effect.Artifact == "") {
+			return nil, false
+		}
 	case "document":
 		if effect.Artifact == "" || len(effect.Fields) != 1 || effect.Fields[0] != "document" {
 			return nil, false
@@ -129,7 +133,9 @@ func appendGoingReversalTargets(keys []string, l goingplan.Landing, receipt *goi
 	default:
 		return nil, false
 	}
-	keys = append(keys, effect.Item)
+	if effect.Kind != "answer" {
+		keys = append(keys, effect.Item)
+	}
 	for i, field := range effect.Fields {
 		if receipt.Fields[i].Field != field {
 			return nil, false
@@ -248,7 +254,7 @@ func (s *server) undoGoingEffects(ctx context.Context, id string, person model.A
 	if err := s.confirmGoingSignInOn(ctx, pool, signIn); err != nil {
 		return out, err
 	}
-	if len(keys) != 0 {
+	if len(targets) != 0 {
 		reader, err := s.goingPlanReader(ctx, pool, person)
 		if err != nil {
 			return out, err
@@ -410,6 +416,12 @@ func (s *server) keepUnchangedGoingUndo(ctx context.Context, mutation *goingRout
 	if err := mutation.prepareIssueWrite(ctx, tx); err != nil {
 		return err
 	}
+	if mutation.sequence == nil {
+		if err := mutation.keep(ctx, tx, nil, 0); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}
 	if err := lockPatchOwners(ctx, tx, mutation.item); err != nil {
 		return err
 	}
@@ -427,7 +439,11 @@ func (s *server) keepUnchangedGoingUndo(ctx context.Context, mutation *goingRout
 }
 
 func goingEffectVisible(ctx context.Context, reader *planBackend, effect *goingplan.Effect) error {
-	if effect.Kind == "suggestion" || effect.Kind == "document" {
+	if effect.Kind == "answer" {
+		_, err := reader.ask(ctx, effect.Item)
+		return err
+	}
+	if effect.Kind == "suggestion" || effect.Kind == "document" || effect.Kind == "review" {
 		if effect.Artifact == "" {
 			return planTargetRefusal()
 		}
@@ -442,7 +458,7 @@ func goingEffectVisible(ctx context.Context, reader *planBackend, effect *goingp
 }
 
 func goingReversalArtifactVisible(ctx context.Context, reader *planBackend, effect *goingplan.Effect) (bool, error) {
-	if effect.Kind != "suggestion" && effect.Kind != "document" {
+	if effect.Kind != "suggestion" && effect.Kind != "document" && effect.Kind != "answer" && effect.Kind != "review" {
 		return true, nil
 	}
 	err := goingEffectVisible(ctx, reader, effect)
@@ -455,6 +471,10 @@ func goingReversalArtifactVisible(ctx context.Context, reader *planBackend, effe
 
 func (s *server) prepareGoingUndo(ctx context.Context, reader *planBackend, run string, effect *goingplan.Effect, line *goingplan.UndoLine, targets *[]string) (goingplan.Call, *goingRouteMutation, error) {
 	m := &goingRouteMutation{item: effect.Item, fields: effect.Fields}
+	if effect.Kind == "answer" || effect.Kind == "review" {
+		line.Fields = []goingplan.UndoField{{Field: effect.Kind, Message: effect.Kind + " recorded, not undone"}}
+		return goingplan.Call{}, m, nil
+	}
 	if effect.Kind == "document" {
 		return s.prepareDocumentUndo(ctx, reader, effect, line, m)
 	}

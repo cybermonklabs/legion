@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -231,6 +232,9 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 	})
 	applyAnswer := transition.Apply
 	transition.Apply = func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
+		if goingMutation(ctx) != nil && ask.Kind == "approval" {
+			return model.Ask{}, errorf(apicode.AskApprovalReview, "review the document version to answer an approval request")
+		}
 		if err := approveOnlyAnswerRefusal(approveOnly, ask.Kind); err != nil {
 			return model.Ask{}, err
 		}
@@ -466,16 +470,36 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 }
 
 func (s *server) closeAsk(ctx context.Context, id string, actor model.Actor, transition askTransition, readBack askReadBack) (model.Ask, error) {
-	tx, err := s.begin(ctx)
+	tx, err := s.beginGoingWrite(ctx)
 	if err != nil {
 		return model.Ask{}, err
 	}
 	defer tx.Rollback(ctx)
+	mutation := goingMutation(ctx)
+	if mutation != nil && (!mutation.askAnswer || mutation.item != id || transition.EventType != "ask.answered") {
+		return model.Ask{}, errGoingMutation
+	}
+	if err := mutation.prepareIssueWrite(ctx, tx); err != nil {
+		return model.Ask{}, err
+	}
 	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
 	ask, events, err := s.closeAskTx(documentCtx, tx, ledger, id, actor, transition)
 	if err != nil {
 		return model.Ask{}, err
+	}
+	if mutation != nil {
+		back := readBack
+		readBack = func(ctx context.Context, q queryer, id string) error {
+			if err := back.read(ctx, q, id); err != nil {
+				return err
+			}
+			return mutation.keep(ctx, tx, &goingplan.Effect{
+				Kind: "answer", Item: ask.ID, Fields: []string{"answer"},
+				Before: map[string]json.RawMessage{"answer": json.RawMessage("null")},
+				After:  map[string]json.RawMessage{"answer": goingValue(ask.Answer.At)},
+			}, http.StatusOK)
+		}
 	}
 	if err := readBack.commit(ctx, ledger, ask.ID); err != nil {
 		return model.Ask{}, err

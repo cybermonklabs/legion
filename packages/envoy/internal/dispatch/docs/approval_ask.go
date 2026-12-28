@@ -22,22 +22,22 @@ import (
 
 const ApprovalDocumentsJSONPath = `jsonb_path_query_array(a.approval, '$.documents[*].artifact_id')`
 
-func OpenApprovalAsk(ctx context.Context, tx pgx.Tx, artifactID string) (*model.Ask, error) {
-	return OpenApprovalAskForDocuments(ctx, tx, []string{artifactID})
+func OpenApprovalAsk(ctx context.Context, q store.Queryer, artifactID string) (*model.Ask, error) {
+	return OpenApprovalAskForDocuments(ctx, q, []string{artifactID})
 }
 
-func OpenApprovalAskForDocuments(ctx context.Context, tx pgx.Tx, artifactIDs []string) (*model.Ask, error) {
-	return openApprovalAskAmong(ctx, tx, artifactIDs, nil)
+func OpenApprovalAskForDocuments(ctx context.Context, q store.Queryer, artifactIDs []string) (*model.Ask, error) {
+	return openApprovalAskAmong(ctx, q, artifactIDs, nil)
 }
 
-func openApprovalAskAmong(ctx context.Context, tx pgx.Tx, artifactIDs, restored []string) (*model.Ask, error) {
+func openApprovalAskAmong(ctx context.Context, q store.Queryer, artifactIDs, restored []string) (*model.Ask, error) {
 	state := `a.state = 'open'`
 	args := []any{artifactIDs}
 	if len(restored) > 0 {
 		state = `(a.state = 'open' or a.id = any($2::uuid[]))`
 		args = append(args, restored)
 	}
-	row := tx.QueryRow(ctx, `
+	row := q.QueryRow(ctx, `
 		select `+AskColumns+`
 		from asks a
 		where a.kind = 'approval' and `+state+` and `+ApprovalDocumentsJSONPath+` ?| $1::text[]

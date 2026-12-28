@@ -11,12 +11,14 @@ import (
 type WriteClass string
 
 const (
-	Field        WriteClass = "field"
-	Link         WriteClass = "link"
-	Claim        WriteClass = "claim"
-	CreatePlain  WriteClass = "create_plain"
-	DocumentEdit WriteClass = "document"
-	Message      WriteClass = "message"
+	Field          WriteClass = "field"
+	Link           WriteClass = "link"
+	Claim          WriteClass = "claim"
+	CreatePlain    WriteClass = "create_plain"
+	DocumentEdit   WriteClass = "document"
+	Message        WriteClass = "message"
+	AskAnswer      WriteClass = "ask_answer"
+	DocumentReview WriteClass = "document_review"
 )
 
 // UndoKind identifies the recorded way to reverse a write, if any.
@@ -37,6 +39,8 @@ const (
 	releaseIssue    = http.MethodDelete + " " + issueClaim
 	askFollower     = "/api/v2/asks/{id}/followers/{session_id}"
 	suggestionState = "/api/v2/comments/{id}/state"
+	Ask             = "/api/v2/asks/{id}"
+	IssueAsks       = Issue + "/asks"
 )
 
 type fieldWrite struct {
@@ -157,6 +161,20 @@ var fieldWrites = map[string]fieldWrite{
 			Method: http.MethodPost, Pattern: Document + "/edits", Path: map[string]string{"id": "artifact"},
 			Relations:  []string{"mentions", "needs", "serves"},
 			UndoRoutes: []string{http.MethodPost + " " + Document + "/edits"},
+		}},
+	},
+	"dispatch_answer": {
+		class: AskAnswer, undo: NotUndone, event: "ask.answered",
+		routes: []Route{{
+			Method: http.MethodPut, Pattern: Ask + "/state", Path: map[string]string{"id": "ask"},
+			Body: map[string]any{"state": "answered"}, BodyArguments: map[string]string{"options": "selected", "edited_at": "expected_edited_at"},
+		}},
+	},
+	"dispatch_review": {
+		class: DocumentReview, undo: NotUndone,
+		routes: []Route{{
+			Method: http.MethodPost, Pattern: Document + "/reviews", Path: map[string]string{"id": "artifact"},
+			BodyArguments: map[string]string{"verdict": "state"},
 		}},
 	},
 }

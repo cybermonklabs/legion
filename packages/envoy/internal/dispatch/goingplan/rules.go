@@ -53,6 +53,15 @@ func checkArguments(tool goingtools.Tool, args map[string]any) error {
 		}
 		return nil
 	}
+	if tool.Class == goingtools.DocumentReview {
+		if !hasText(args["issue"]) {
+			return refusal("name the issue whose document to review")
+		}
+		if args["verdict"] == "changes_requested" && !hasText(args["reason"]) {
+			return refusal("requesting changes requires a reason")
+		}
+		return nil
+	}
 	// E1 has one route shape for each of these actions, except the guarded
 	// claim/release pair. Every bound path argument names an existing item.
 	for _, route := range tool.Routes {
@@ -77,6 +86,14 @@ func checkArguments(tool goingtools.Tool, args map[string]any) error {
 	case "dispatch_message":
 		if len(args) != 3 || !hasText(args["body"]) || !hasText(args["delivery"]) {
 			return refusal("a planned message needs only the issue, delivery and complete text")
+		}
+	case "dispatch_answer":
+		options, _ := args["options"].([]any)
+		if len(options) == 0 && !hasText(args["text"]) {
+			return refusal("an answer needs selected options or non-blank text")
+		}
+		if !hasText(args["ask"]) {
+			return refusal("name the ask to answer")
 		}
 	case "dispatch_follow", "dispatch_unfollow":
 		if _, named := args["comment"]; named {

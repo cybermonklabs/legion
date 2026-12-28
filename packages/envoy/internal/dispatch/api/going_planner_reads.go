@@ -62,6 +62,10 @@ func (a *AgentListener) plannerCandidates(ctx context.Context, request agentwire
 	sourceTool := request.Tool
 	switch request.Kind {
 	case agentwire.KindIssueCandidates:
+		if request.Tool == "dispatch_answer" || request.Tool == "dispatch_review" {
+			answer, paths, err = a.s.goingDomainCandidates(ctx, doer, caller.actor, request.Tool, request.Arguments)
+			break
+		}
 		if request.Tool == "dispatch_doc_read" {
 			var args map[string]string
 			if json.Unmarshal(request.Arguments, &args) != nil || len(args) != 1 || !text.IsIssueKey(args["issue"]) {

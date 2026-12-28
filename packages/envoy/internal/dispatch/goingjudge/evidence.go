@@ -219,6 +219,16 @@ func change(tool goingtools.Tool, args map[string]any, needs []int) (agentwire.P
 			if !ok || !withinBounds(field, float64(number)) {
 				return agentwire.PlanChange{}, fmt.Errorf("%s has invalid %s integer", tool.Spec.Name, field.Name)
 			}
+		case toolspec.ToolFieldArray:
+			items, ok := value.([]string)
+			if !ok || field.Item == nil || field.Item.Kind != toolspec.ToolFieldString || !withinBounds(field, float64(len(items))) {
+				return agentwire.PlanChange{}, fmt.Errorf("%s has invalid %s values", tool.Spec.Name, field.Name)
+			}
+			for _, text := range items {
+				if !utf8.ValidString(text) || strings.ContainsRune(text, 0) || strings.TrimSpace(text) == "" {
+					return agentwire.PlanChange{}, fmt.Errorf("%s has invalid %s option text", tool.Spec.Name, field.Name)
+				}
+			}
 		default:
 			return agentwire.PlanChange{}, fmt.Errorf("%s has unsupported argument %s", tool.Spec.Name, field.Name)
 		}

@@ -85,6 +85,9 @@ func goingIssueRelationshipSources(body []byte) ([]string, error) {
 func goingPlanSources(plan *goingplan.Plan) ([]string, error) {
 	paths := make([]string, 0, len(plan.Rows))
 	for _, row := range plan.Rows {
+		if row.Class == goingtools.AskAnswer {
+			paths = append(paths, "/api/v2/asks/"+url.PathEscape(row.Item))
+		}
 		switch {
 		case row.Issue != "":
 			paths = append(paths, "/api/v2/issues/"+url.PathEscape(row.Issue))
@@ -366,8 +369,8 @@ func (targets *goingTargets) add(sources []releasedWorkerSource) error {
 					continue
 				}
 			}
-		case agentwire.KindPlan, agentwire.ReadProgress, agentwire.ReadArchitecture:
-			if id, ok := strings.CutPrefix(source.path, "/api/v2/asks/"); ok && source.tool == agentwire.KindPlan {
+		case "dispatch_answer", "dispatch_review", agentwire.KindPlan, agentwire.ReadProgress, agentwire.ReadArchitecture:
+			if id, ok := strings.CutPrefix(source.path, "/api/v2/asks/"); ok && (source.tool == agentwire.KindPlan || source.tool == "dispatch_answer") {
 				if _, valid := postgresUUID(id); valid {
 					targets.asks = append(targets.asks, id)
 					continue

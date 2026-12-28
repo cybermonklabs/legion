@@ -37,7 +37,7 @@ func Translate(ctx context.Context, lookups Lookups, row Row) ([]Call, error) {
 	if err != nil {
 		return nil, err
 	}
-	if tool.Class == goingtools.DocumentEdit {
+	if tool.Class == goingtools.DocumentEdit || tool.Class == goingtools.DocumentReview {
 		call, err := translateDocument(ctx, lookups, row.Tool, tool, args)
 		if err != nil {
 			return nil, err
@@ -84,7 +84,7 @@ func CheckVisibility(ctx context.Context, lookups Lookups, row Row) error {
 	if err != nil {
 		return err
 	}
-	if tool.Class == goingtools.DocumentEdit {
+	if tool.Class == goingtools.DocumentEdit || tool.Class == goingtools.DocumentReview {
 		issue, artifact, err := documentTarget(ctx, lookups, args)
 		if err != nil {
 			return err
@@ -95,7 +95,7 @@ func CheckVisibility(ctx context.Context, lookups Lookups, row Row) error {
 		return nil
 	}
 	var item, issue string
-	if tool.Class == goingtools.Link {
+	if tool.Class == goingtools.Link || tool.Class == goingtools.AskAnswer {
 		ask, err := readPlanItem[askTarget](ctx, lookups, "ask", args["ask"].(string))
 		if err != nil {
 			return err
@@ -206,6 +206,20 @@ func prepareFieldChange(ctx context.Context, lookups Lookups, row Row, tool goin
 		change.ask, err = readPlanItem[askTarget](ctx, lookups, "ask", args["ask"].(string))
 		if err == nil && change.ask.ID == "" {
 			err = fmt.Errorf("ask lookup %q returned no ID", args["ask"])
+		}
+	case goingtools.AskAnswer:
+		change.ask, err = readPlanItem[askTarget](ctx, lookups, "ask", args["ask"].(string))
+		if err == nil && change.ask.ID == "" {
+			return change, refusal("the ask could not be identified")
+		}
+		change.body = pickFields(args, "text")
+		change.body["state"] = change.route.Body["state"]
+		change.body["expected_edited_at"] = args["edited_at"]
+		if args["edited_at"] == "null" {
+			change.body["expected_edited_at"] = nil
+		}
+		if options, selected := args["options"]; selected {
+			change.body["selected"] = options
 		}
 	case goingtools.Field, goingtools.Claim, goingtools.Message:
 		change.issue, err = readPlanIssue(ctx, lookups, args["issue"].(string))
@@ -358,14 +372,18 @@ func translateDocument(ctx context.Context, lookups Lookups, name string, tool g
 	}
 	key, value := "id", artifact
 	var body map[string]any
-	if name == "dispatch_suggest" {
+	switch name {
+	case "dispatch_suggest":
 		key, value = "key", issue
 		anchor := pickFields(args, "quote", "occurrence")
 		anchor["artifact"] = artifact
 		body = pickFields(args, "body")
 		body["anchor"] = anchor
 		body["suggestion"] = pickFields(args, "replace_with")
-	} else {
+	case "dispatch_review":
+		body = pickFields(args, "version", "reason")
+		body["state"] = args["verdict"]
+	default:
 		body = pickFields(args, "ops", "precondition", "summary")
 	}
 	for _, route := range tool.Routes {
