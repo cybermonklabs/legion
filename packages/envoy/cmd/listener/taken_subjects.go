@@ -173,16 +173,6 @@ func (s *takenSubjectScan) read(ctx context.Context, head *takenSubjectHead, fro
 	if head.read && (!head.holdsMessage() || head.message.Sequence >= from) {
 		return nil
 	}
-	if !strings.HasPrefix(head.subject, contracts.AgentTopicPrefix) {
-		last, err := s.client.LastStoredSequence(ctx, head.subject)
-		if err != nil {
-			return fmt.Errorf("read the end of %s: %w", head.subject, err)
-		}
-		if last < from {
-			head.message, head.read = bus.StoredMessage{}, true
-			return nil
-		}
-	}
 	message, err := nextStoredThrough(ctx, s.client, head.subject, from, s.last)
 	if err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
 		return fmt.Errorf("read %s after %d: %w", head.subject, from, err)

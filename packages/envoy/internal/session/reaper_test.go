@@ -448,9 +448,9 @@ func storedWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 				StoredAfterLastSeen: met.NewCounter("stored", "test"),
 				clock:               fake,
 			}
-			stream := reaper.streamState(testwait.Context(t))
-			if stream.LastSeq != 2 {
-				t.Fatalf("stream state = %+v, want LastSeq 2", stream)
+			stream, read := reaper.streamState(testwait.Context(t))
+			if !read || stream.LastSeq != 2 {
+				t.Fatalf("stream state = %+v, %t; want LastSeq 2", stream, read)
 			}
 			deadline := start.Add(wantStoredReadBudget)
 			ctx, cancel := context.WithCancel(t.Context())
@@ -532,7 +532,7 @@ func storedWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 			requireNoReaperWarning(t, &logs, reaperAgeWarning)
 			if tc.fromDeadline > 0 {
 				relay.Arm(0)
-				count, bounded := reaper.storedAfterLastSeen(ctx, sessionID, lastSeen, stream, deadline)
+				count, bounded := reaper.storedAfterLastSeen(ctx, sessionID, lastSeen, stream.LastSeq, deadline)
 				if count != 0 || !bounded {
 					t.Fatalf("stored count started after the budget expired = (%d, %t), want (0, true)", count, bounded)
 				}

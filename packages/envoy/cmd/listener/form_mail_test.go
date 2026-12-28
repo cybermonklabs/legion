@@ -155,7 +155,8 @@ func TestASweepsListHoldsTheMailOfEachForm(t *testing.T) {
 	client := setupPublishTestClient(t)
 	captureLanes(t, client.JS())
 	session := "ses_form_mail_each_" + id.New()[:8]
-	for _, form := range ownFormCopies(t, session) {
+	forms := ownFormCopies(t, session)
+	for _, form := range forms {
 		if _, err := client.JS().Publish(form.subject, form.data); err != nil {
 			t.Fatalf("store a message on %s: %v", form.subject, err)
 		}
@@ -164,9 +165,14 @@ func TestASweepsListHoldsTheMailOfEachForm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, lane := range formLanes {
-		if !slices.ContainsFunc(mail.forms[session], func(subject string) bool { return strings.HasPrefix(subject, lane) }) {
-			t.Errorf("the list %q leaves out the message under %s", mail.forms[session], lane)
+	for _, form := range forms {
+		if !slices.Contains(mail.forms[session], form.subject) {
+			t.Errorf("the list %q leaves out the message on %s", mail.forms[session], form.subject)
+		}
+	}
+	for _, own := range takenSubjects(session) {
+		if !slices.ContainsFunc(mail.subjects(session), func(subject string) bool { return bus.SubjectsOverlap(own, subject) }) {
+			t.Errorf("the list %q holds no message of the session's own %s", mail.forms[session], own)
 		}
 	}
 }

@@ -371,7 +371,7 @@ func TestTheOwnSubjectScanReadsFreshTailsAfterItsPassBound(t *testing.T) {
 	}
 }
 
-func TestTheOwnSubjectScanRetriesItsHorizonRefreshAfterTailFailure(t *testing.T) {
+func TestTheOwnSubjectScanRetriesACanceledRefresh(t *testing.T) {
 	t.Parallel()
 	const session = "ses_scan_refresh_retry"
 	ctx := testwait.Context(t)
@@ -564,14 +564,17 @@ func TestTheOwnSubjectScanRetriesAfterAReadFails(t *testing.T) {
 			agent := contracts.LegacyAgentSubject(session)
 			var stored []bus.StoredMessage
 			form := formSubject(t, "INFRA", session)
-			for _, subject := range []string{form, form, agent} {
+			store := func(subject string) {
+				t.Helper()
 				data := marshalListenerEnvelope(t, listenerTestEnvelope(agent, "tail-retry-"+id.New()))
 				ack, err := owner.JS().Publish(subject, data)
 				if err != nil {
-					t.Fatalf("store a copy on %s before priming the scan: %v", subject, err)
+					t.Fatalf("store a copy on %s: %v", subject, err)
 				}
 				stored = append(stored, bus.StoredMessage{Sequence: ack.Sequence, Subject: subject, Data: data})
 			}
+			store(form)
+			store(agent)
 			scan := newTakenSubjectScan(client, session, 0, nil)
 			first, err := scan.next(ctx, 1)
 			if want := stored[0]; err != nil || first.Sequence != want.Sequence || first.Subject != want.Subject || string(first.Data) != string(want.Data) {
@@ -594,14 +597,15 @@ func TestTheOwnSubjectScanRetriesAfterAReadFails(t *testing.T) {
 			select {
 			case <-read.Held():
 			case got := <-returned:
-				t.Fatalf("the scan after %d returned %+v, %v without reading the unread form copy's %s", from, got.message, got.err, row.name)
+				t.Fatalf("the scan after %d returned %+v, %v without a read of the form's %s", from, got.message, got.err, row.name)
 			case <-ctx.Done():
-				t.Fatalf("wait for the unread form copy's %s: %v", row.name, ctx.Err())
+				t.Fatalf("wait for the read of the form's %s: %v", row.name, ctx.Err())
 			}
+			store(form)
 			cancel()
-			failed := testwait.Receive(t, "the canceled "+row.name+" tail read", returned)
+			failed := testwait.Receive(t, "the canceled read of the "+row.name, returned)
 			if !errors.Is(failed.err, context.Canceled) || failed.message.Sequence != 0 {
-				t.Fatalf("the failed %s tail read returned %+v, %v; want cancellation and no cached later message", row.name, failed.message, failed.err)
+				t.Fatalf("the failed read of the %s returned %+v, %v; want cancellation and no message", row.name, failed.message, failed.err)
 			}
 			read.Release()
 			for _, want := range stored[1:] {

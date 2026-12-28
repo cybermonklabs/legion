@@ -2098,12 +2098,10 @@ A record's last pass, a pass that a claim starts and a pass of a sweep whose lis
 nats-server reads the stream's last sequence before it lists the subjects, so a form that the list leaves out held nothing at or below that sequence, and a scan that finds a message past it lists the former holder's forms again, and reads each empty subject again, before it returns the message.
 A list that fails, that the stream's leader did not answer, or that holds fewer subjects than the server counts, is no list: the sweep logs its own at WARN, and a pass whose own list fails ends with that error and leaves its record unfinished.
 The list decides about the forms alone: every pass reads the agent subject by one stored-message read past the record's saved sequence.
-Before each stored-message read of a form, the scan reads that form's current tail.
-A successfully read tail below the replay position makes that form empty for the read, without a `next_by_subj` request.
-Valid cached heads keep their stream order.
-A failed refresh leaves each empty subject unread, so the next call reads it again and skips no earlier mail.
-A tail lookup first reads filtered stream metadata and, for a nonempty filter, reads the last stored message with `no_hdr`, which can still include its payload.
-This guard makes no constant-time or production-cost guarantee, and a failed tail read never means empty.
+The scan reads each subject by one `next_by_subj` request from the replay position, and keeps each answer until it returns it, so the messages keep their stream order.
+A refresh that fails returns no message.
+The next call lists the subjects again, or reads those that are still unread, so it skips no earlier mail.
+A read that finds nothing then reads the subject's end (`bus.Client.NextStoredMessage`), and a failed read of the end never means empty.
 Every read of a form names the former holder's session to the bus (`bus.WithStoredReadOwner`), so a message the leader lists and cannot read holds the pass and is logged at ERROR under that session.
 A pass with no saved sequence and no floor starts at the lowest message it finds, and never past the end that the stream had before the first of those reads (`takenStart`).
 No pass runs a finished record again or writes over it. Each listener reads it again only when

@@ -82,11 +82,13 @@ func (r *SessionRegistry) ReapSessions(ctx context.Context, reaper SessionReaper
 	if len(candidates) == 0 {
 		return 0
 	}
-	stream := reaper.streamState(ctx)
+	stream, read := reaper.streamState(ctx)
 	readsEnd := reaper.clock.Now().Add(reapStoredReadBudget)
 	reaped := 0
 	for _, candidate := range candidates {
-		deleted, err := r.deleteGone(ctx, candidate, func(judged goneCandidate) error {
+		judged := candidate
+		deleted, err := r.deleteGone(ctx, candidate, func(record goneCandidate) error {
+			judged = record
 			return reaper.Known.recordLastHeartbeat(ctx, judged.sessionID, judged.lastSeen, reaper.KnownWrites)
 		})
 		if err != nil {
@@ -101,13 +103,16 @@ func (r *SessionRegistry) ReapSessions(ctx context.Context, reaper SessionReaper
 		}
 		reaped++
 		reaper.deleteConsumer(ctx, candidate.sessionID)
-		stored, bounded := reaper.storedAfterLastSeen(ctx, candidate.sessionID, candidate.lastSeen, stream, readsEnd)
+		stored, bounded := 0, true
+		if read {
+			stored, bounded = reaper.storedAfterLastSeen(ctx, judged.sessionID, judged.lastSeen, stream.LastSeq, readsEnd)
+		}
 		reaper.Reaped.Inc()
 		reaper.StoredAfterLastSeen.Add(int64(stored))
 		r.logger().Warn(reaperDeletedWarning,
-			slog.String("session_id", candidate.sessionID),
-			slog.Int64("last_seen", candidate.lastSeen),
-			slog.String("age", now.Sub(time.UnixMilli(candidate.lastSeen)).String()),
+			slog.String("session_id", judged.sessionID),
+			slog.Int64("last_seen", judged.lastSeen),
+			slog.String("age", now.Sub(time.UnixMilli(judged.lastSeen)).String()),
 			slog.Int("messages_stored_after_last_seen", stored),
 			slog.Bool("messages_stored_after_last_seen_bounded", bounded),
 		)
@@ -201,35 +206,36 @@ func (reaper SessionReaper) deleteConsumer(ctx context.Context, sessionID string
 	reaper.DeleteConsumer(ctx, sessionID)
 }
 
-func (reaper SessionReaper) streamState(ctx context.Context) nats.StreamState {
+func (reaper SessionReaper) streamState(ctx context.Context) (state nats.StreamState, read bool) {
 	if reaper.Client == nil {
-		return nats.StreamState{}
+		return nats.StreamState{}, false
 	}
 	js := reaper.Client.JS()
 	if js == nil {
-		return nats.StreamState{}
+		return nats.StreamState{}, false
 	}
 	info, err := js.StreamInfo(bus.Stream, nats.Context(ctx))
 	if err != nil {
-		return nats.StreamState{}
+		return nats.StreamState{}, false
 	}
-	return info.State
+	return info.State, true
 }
 
-func (reaper SessionReaper) storedAfterLastSeen(ctx context.Context, sessionID string, lastSeen int64, stream nats.StreamState, readsEnd time.Time) (count int, bounded bool) {
-	if reaper.Client == nil || stream.LastSeq == 0 || lastSeen <= 0 {
+func (reaper SessionReaper) storedAfterLastSeen(ctx context.Context, sessionID string, lastSeen int64, last uint64, readsEnd time.Time) (count int, bounded bool) {
+	if last == 0 || lastSeen <= 0 {
 		return 0, false
 	}
 	ctx = bus.WithStoredReadOwner(ctx, bus.AgentReadOwner, sessionID)
 	for _, own := range bus.SessionOwnSubjects(sessionID) {
-		walk := &storedWalk{reaper: reaper, after: time.UnixMilli(lastSeen), last: stream.LastSeq, readsEnd: readsEnd}
+		walk := &storedWalk{reaper: reaper, after: time.UnixMilli(lastSeen), last: last, readsEnd: readsEnd}
 		complete := walk.countOwn(ctx, own)
 		count += walk.counted
+		bounded = bounded || walk.leftOut
 		if !complete {
 			return count, true
 		}
 	}
-	return count, false
+	return count, bounded
 }
 
 type storedWalk struct {
@@ -239,6 +245,7 @@ type storedWalk struct {
 	readsEnd time.Time
 	reads    int
 	counted  int
+	leftOut  bool
 }
 
 type storedOutcome uint8
@@ -261,6 +268,10 @@ func (w *storedWalk) countOwn(ctx context.Context, own string) (complete bool) {
 		return subjects, err
 	})
 	for _, subject := range subjects {
+		if !bus.ConcreteSubject(subject) {
+			w.leftOut = true
+			continue
+		}
 		if !w.count(ctx, subject) {
 			return false
 		}
