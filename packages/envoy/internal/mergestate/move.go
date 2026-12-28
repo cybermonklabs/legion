@@ -11,9 +11,10 @@ func repositoryIdentity(p PullRequest) string {
 }
 
 // prepareMoves moves each record under a configured former repository name to the record of its
-// pull request under the current name. The destination is a record under its canonical identity
-// (Canonical): a record an earlier release kept under another letter case of the current name is
-// no destination, and stays as it was.
+// pull request under the current name. The destination is the canonical record (Canonical), never a
+// legacy record (legacy.go). When the canonical record does not exist, the move creates it, owing a
+// read under the source's interest, so the source's queued copies keep moving (each under the
+// key it was queued with) whether or not anyone subscribes to the current name.
 func (l *Listener) prepareMoves(ctx context.Context, recs []Record) ([]Record, error) {
 	moves, ok := l.Subscribers.(RepositoryMoves)
 	if !ok {
@@ -28,6 +29,7 @@ func (l *Listener) prepareMoves(ctx context.Context, recs []Record) ([]Record, e
 		if !moving {
 			continue
 		}
+		target = Canonical(target, moves)
 		if targets == nil {
 			targets = make(map[string]PullRequest, len(recs))
 			for _, r := range recs {
@@ -46,11 +48,15 @@ func (l *Listener) prepareMoves(ctx context.Context, recs []Record) ([]Record, e
 		if err != nil {
 			return nil, err
 		}
-		destination, found := targets[repositoryIdentity(target)]
-		if !found {
+		if frozen.PullRequest != source.PullRequest {
 			continue
 		}
-		if err := l.moveRecord(frozen, destination); err != nil {
+		destination, found := targets[repositoryIdentity(target)]
+		if !found {
+			destination = target
+			targets[repositoryIdentity(target)] = target
+		}
+		if err := l.moveRecord(frozen, destination, !found); err != nil {
 			return nil, err
 		}
 	}
@@ -60,8 +66,13 @@ func (l *Listener) prepareMoves(ctx context.Context, recs []Record) ([]Record, e
 	return records(ctx, l.Bucket, AllKeys, l.log())
 }
 
-func (l *Listener) moveRecord(source Record, destination PullRequest) error {
-	_, _, err := update(l.Bucket, destination, false, func(r *Record) error {
+// moveRecord moves source into destination, which it creates when create is set.
+func (l *Listener) moveRecord(source Record, destination PullRequest, create bool) error {
+	_, _, err := update(l.Bucket, destination, create, func(r *Record) error {
+		if create && r.OwedSeq == 0 {
+			r.Owe(source.Base)
+			r.InterestUntil = source.InterestUntil
+		}
 		if r.MovedTo != nil {
 			r.MovedTo, r.MoveCommitted = nil, false
 			r.Claim, r.First = nil, nil

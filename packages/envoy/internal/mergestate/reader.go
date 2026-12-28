@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"sync/atomic"
 	"time"
 )
 
@@ -19,6 +20,8 @@ type Reader struct {
 	Now         func() time.Time
 	Log         *slog.Logger
 	NewResolver func() RepositoryResolver
+	// legacyReads counts this reader's claims of legacy records (legacy.go).
+	legacyReads int64
 }
 
 func (r *Reader) Pass(ctx context.Context) time.Time {
@@ -153,6 +156,10 @@ func (r *Reader) readChunk(ctx context.Context, b Bucket, chunk []PullRequest) e
 		if ok {
 			claims[p.Number] = claim
 			numbers = append(numbers, p.Number)
+			if p != Canonical(p, nil) {
+				r.log().Info("merge state read a record kept under an earlier letter case",
+					slog.String("key", Key(p)), slog.Int64("legacy_reads", atomic.AddInt64(&r.legacyReads, 1)))
+			}
 		}
 	}
 	if len(numbers) == 0 {

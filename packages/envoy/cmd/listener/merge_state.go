@@ -140,14 +140,36 @@ func (s *mergeStateSubscribers) foldedIndex(registry *store.Registry) map[merges
 	if index != nil && s.clock().Sub(index.built) < foldedIndexAge {
 		return index.sessions
 	}
-	interests, err := s.rows(registry)
+	_, sessions, err := s.buildIndex(registry)
 	if err != nil {
 		if index != nil {
 			return index.sessions
 		}
 		return nil
 	}
-	return s.indexRows(interests)
+	return sessions
+}
+
+// buildIndex lists the registry and keeps the folded index of the listing, stamped with the clock
+// read before the listing, so an index is no younger than the registry state it holds. A build
+// keeps its index only when the stored one is not from a later listing (stamped later), so a slow
+// build does not replace a newer index. It returns the rows it listed and the index to read.
+func (s *mergeStateSubscribers) buildIndex(registry *store.Registry) ([]store.Interest, map[mergestate.PullRequest][]string, error) {
+	built := s.clock()
+	interests, err := s.rows(registry)
+	if err != nil {
+		return nil, nil, err
+	}
+	next := &foldedMatches{built: built, sessions: s.indexRows(interests)}
+	for {
+		stored := s.folded.Load()
+		if stored != nil && stored.built.After(built) {
+			return interests, stored.sessions, nil
+		}
+		if s.folded.CompareAndSwap(stored, next) {
+			return interests, next.sessions, nil
+		}
+	}
 }
 
 func (s *mergeStateSubscribers) clock() time.Time {
@@ -164,11 +186,10 @@ func (s *mergeStateSubscribers) rows(registry *store.Registry) ([]store.Interest
 	return registry.List()
 }
 
-// indexRows builds and keeps the folded index of the live rows' merge-state topics: one pass over
-// the rows and their topics. A row is one session, so a set of the pull requests each row names
-// keeps a session once under each.
+// indexRows is the folded index of the live rows' merge-state topics: one pass over the rows and
+// their topics. A row is one session, so a set of the pull requests each row names keeps a session
+// once under each.
 func (s *mergeStateSubscribers) indexRows(interests []store.Interest) map[mergestate.PullRequest][]string {
-	built := s.clock()
 	index := map[mergestate.PullRequest][]string{}
 	for _, interest := range interests {
 		if interest.Stopped {
@@ -187,7 +208,6 @@ func (s *mergeStateSubscribers) indexRows(interests []store.Interest) map[merges
 			index[foldedPullRequest(p)] = append(index[foldedPullRequest(p)], interest.SessionID)
 		}
 	}
-	s.folded.Store(&foldedMatches{built: built, sessions: index})
 	return index
 }
 
@@ -196,11 +216,10 @@ func (s *mergeStateSubscribers) Subscriptions() ([]mergestate.Subscription, erro
 	if registry == nil {
 		return nil, nil
 	}
-	interests, err := s.rows(registry)
+	interests, _, err := s.buildIndex(registry)
 	if err != nil {
 		return nil, err
 	}
-	s.indexRows(interests)
 	index := map[mergestate.PullRequest]int{}
 	var out []mergestate.Subscription
 	for _, interest := range interests {

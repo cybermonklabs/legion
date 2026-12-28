@@ -41,6 +41,8 @@ type Listener struct {
 	Now         func() time.Time
 	scanned     map[PullRequest]bool
 	retired     map[PullRequest]bool
+	// legacySeq is each legacy record's owed count at this process's last scan (noteLegacy).
+	legacySeq map[PullRequest]uint64
 }
 
 const (
@@ -172,18 +174,12 @@ func (l *Listener) RefreshSubscribed(ctx context.Context) error {
 		return err
 	}
 	var errs []error
-	owed := map[PullRequest]bool{}
 	for _, r := range recs {
-		if r.TopicOnly || r.MovedTo != nil {
+		if r.TopicOnly || r.MovedTo != nil || l.legacy(r) || len(l.Subscribers.Sessions(r.PullRequest)) == 0 {
 			continue
 		}
-		p := l.joined(r.PullRequest)
-		if owed[p] || len(l.Subscribers.Sessions(p)) == 0 {
-			continue
-		}
-		owed[p] = true
 		now := l.now()
-		_, _, err := update(l.Bucket, p, p != r.PullRequest, func(current *Record) error {
+		_, _, err := update(l.Bucket, r.PullRequest, false, func(current *Record) error {
 			current.Owe("")
 			current.InterestUntil = ms(now.Add(3 * ScanInterval))
 			return nil
@@ -208,10 +204,11 @@ func (l *Listener) Scan() error {
 	if err != nil {
 		return err
 	}
+	errs := []error{l.noteLegacy(recs)}
 	// GitHub matches owner and repository names without letter case, and a subscription topic, a
 	// former name's alias target and the canonical record GitHub's listing names can each spell them
-	// differently (resolver.go matches with strings.EqualFold), so the join folds case. A record
-	// joins as the record that stands for it (joined), each once.
+	// differently (resolver.go matches with strings.EqualFold), so the join folds case. A legacy
+	// record joins nothing: it is read-only history (legacy.go).
 	byTopic := map[string][]PullRequest{}
 	listed := map[PullRequest]bool{}
 	join := func(p PullRequest) {
@@ -221,8 +218,8 @@ func (l *Listener) Scan() error {
 		}
 	}
 	for _, r := range recs {
-		if !r.TopicOnly && r.MovedTo == nil {
-			join(l.joined(r.PullRequest))
+		if !r.TopicOnly && r.MovedTo == nil && !l.legacy(r) {
+			join(r.PullRequest)
 		}
 	}
 	for p := range l.retired {
@@ -236,7 +233,6 @@ func (l *Listener) Scan() error {
 	// copies its standing conflict to the union of their sessions.
 	subscribed := map[PullRequest][]string{}
 	var targets []PullRequest
-	var errs []error
 	for _, s := range subscriptions {
 		joinedTo := byTopic[foldedTopic(s.PullRequest)]
 		if s.TopicOnly {
@@ -264,7 +260,7 @@ func (l *Listener) pruneRecords(recs []Record) error {
 	now := l.now()
 	var errs []error
 	for _, r := range recs {
-		if r.prunable(now) {
+		if r.prunable(now) && !l.legacy(r) {
 			errs = append(errs, l.pruneOne(r.PullRequest, now))
 		}
 	}
@@ -384,7 +380,7 @@ func (l *Listener) PublishPending(ctx context.Context) error {
 	}
 	var errs []error
 	for _, r := range recs {
-		if r.MovedTo != nil {
+		if r.MovedTo != nil || l.legacy(r) {
 			continue
 		}
 		if r.Pending != nil {
