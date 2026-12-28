@@ -500,6 +500,19 @@ func DispatchReservedDurables() []string {
 	return append(DispatchDurables(), bus.DispatchCIDurable, bus.DispatchCINotificationsDurable, bus.DispatchMergeBotRunnerDurable)
 }
 
+// DispatchOutboxInbox is the inbox prefix of the one connection envoy-dispatch's outbox sends on,
+// for the Dispatch whose user holds Dispatch(machineID) (cmd/dispatch's dispatch-outbox client,
+// bus.DialReplyPath), so every answer its sends wait for arrives under it: the stream's
+// acknowledgement of each topic send and role forward, a fast batch's flow acknowledgements and
+// commit, and the answers to that connection's JetStream API calls. It is the outbox token of
+// Dispatch's reply prefix (DispatchReplyPrefix), outside _INBOX., where a session's grant
+// publishes, and no grant but Dispatch's reaches it. Under a grant without that prefix the server
+// refuses the connection's subscriptions: the outbox sends nothing, and a Dispatch whose inbox was
+// never confirmed reports itself not ready.
+func DispatchOutboxInbox(machineID string) string {
+	return DispatchReplyPrefix(machineID) + ".outbox"
+}
+
 // Dispatch is the grant of Dispatch's one NATS user, which envoy-dispatch and the envoy-listener
 // beside it share: the listener grant (listenerGrant) of the listener's machine id, then what
 // Dispatch itself needs. It holds no session-consumer call (sessionConsumerCalls), so the listener
@@ -561,6 +574,10 @@ func DispatchReservedDurables() []string {
 // too (contracts.LegacyAgentSubject): Dispatch queues a person's targeted message there for a
 // session no store of the listener's holds (internal/dispatch/api/message_queue_publish.go).
 //
+// Dispatch may also publish private.*.notifications.dispatch.record.>, the private form of a
+// project's Legion records. NATS cannot require its first project token to equal the record's own,
+// so the publisher must enforce that equality.
+//
 // Dispatch may publish and subscribe on the document-room subjects (bus.RoomSubjectPrefix).
 // Replies stay under that prefix, so Dispatch needs neither allow_responses nor publish
 // access to _INBOX.>. No other grant in this package reaches the room subjects. A user
@@ -571,6 +588,7 @@ func Dispatch(machineID string) Permissions {
 	listener = publishing(listener, githubLane)
 	publish := listener.Publish
 	publish = append(publish, bus.DirectSendOriginSubject)
+	publish = append(publish, contracts.PrivateSubject("*", contracts.DispatchRecordTopicPrefix+">"))
 	for _, durable := range DispatchDurables() {
 		publish = append(publish,
 			jsAPI+"CONSUMER.INFO."+bus.Stream+"."+durable,
@@ -659,6 +677,13 @@ func MachineIDToken(id string) bool {
 
 func ServiceMachineID(id string) bool {
 	return MachineIDToken(id) && !strings.ContainsAny(id, "/=") && id != "-"
+}
+
+// DispatchMachineID reports whether id is a machine id Dispatch can run as (ENVOY_MACHINE_ID): an
+// id MachineIDToken and bus.CheckListenerMachineID take whose outbox inbox (DispatchOutboxInbox)
+// bus.QuotedAsItIs holds, as bus.DialReplyPath requires.
+func DispatchMachineID(id string) bool {
+	return MachineIDToken(id) && bus.CheckListenerMachineID(id) == nil && bus.QuotedAsItIs(DispatchOutboxInbox(id))
 }
 
 func Daemon() Permissions {
