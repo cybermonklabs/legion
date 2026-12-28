@@ -87,7 +87,7 @@ const currentRead: PageRead = {
   kind: "current",
   refetch: () => Promise.reject(new Error("a current read is not asked again")),
   replaced: false,
-  replacedNow: () => false,
+  stateNow: () => ({ kind: "current", replaced: false }),
 };
 
 const waitingDocuments = [

@@ -58,13 +58,13 @@ export function useListingRead(listing: IssueListing, open: boolean, enabled = t
   const allIn = whole.data !== undefined || complete;
   const total = whole.data?.length ?? page?.total;
   const { fetchStatus, refetch } = whole;
-  const { error, kind, replaced, replacedNow } = usePageRead(query.queryKey, {
+  const { error, kind, replaced, stateNow } = usePageRead(query.queryKey, {
     data: rows,
     fetchStatus,
     refetch,
   });
-  const latest = useRef(replacedNow);
-  latest.current = replacedNow;
+  const latest = useRef(stateNow);
+  latest.current = stateNow;
   return useMemo(
     () =>
       ({
@@ -75,7 +75,7 @@ export function useListingRead(listing: IssueListing, open: boolean, enabled = t
         kind,
         refetch,
         replaced,
-        replacedNow: () => latest.current(),
+        stateNow: () => latest.current(),
         total,
       }) as ListingRead,
     [allIn, rows, error, fetchStatus, kind, refetch, replaced, total]

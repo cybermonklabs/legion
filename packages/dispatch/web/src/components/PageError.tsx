@@ -1,6 +1,6 @@
 import { type ReactNode, type RefCallback, useCallback, useRef } from "react";
 
-import type { PageRead } from "../api/page-error";
+import type { PageRead, ReadState } from "../api/page-error";
 import { giveFocusBack, takeFocusOfReplaced } from "./focus-place";
 import { QueryError } from "./QueryError";
 
@@ -9,14 +9,15 @@ import { QueryError } from "./QueryError";
  * back once they have answered.
  */
 export function useErrorControl(
-  reads: readonly Pick<PageRead, "replacedNow">[]
+  reads: readonly Pick<PageRead, "stateNow">[],
+  stands: (read: ReadState) => boolean = ({ replaced }) => replaced
 ): RefCallback<HTMLElement> {
-  const latest = useRef(reads);
-  latest.current = reads;
+  const standsNow = useRef(() => false);
+  standsNow.current = () => reads.some((read) => stands(read.stateNow()));
   return useCallback((control: HTMLElement | null) => {
     if (control === null) return undefined;
     takeFocusOfReplaced(control);
-    return () => giveFocusBack(control, () => !latest.current.some((read) => read.replacedNow()));
+    return () => giveFocusBack(control, () => !standsNow.current());
   }, []);
 }
 

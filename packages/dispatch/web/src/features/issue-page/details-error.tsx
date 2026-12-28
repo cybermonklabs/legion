@@ -52,7 +52,6 @@ export function DetailsErrorLine({
     },
     words: { busy: RETRYING, idle: CONTROL_LABELS.retry },
   });
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `failure` is the trigger, not a read
   useEffect(() => {
     if (retried !== undefined) retried.current = false;
   }, [failure, retried]);

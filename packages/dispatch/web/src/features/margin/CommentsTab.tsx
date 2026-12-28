@@ -207,7 +207,7 @@ export const MarginAskCard = memo(function MarginAskCard({
 });
 
 function CommentsError({ read }: { readonly read: PageRead }): ReactNode {
-  const control = useErrorControl([read]);
+  const control = useErrorControl([read], ({ error }) => error !== undefined);
   return (
     <QueryError
       message="Could not load this document's comments."
