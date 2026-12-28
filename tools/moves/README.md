@@ -15,6 +15,7 @@ A build that parses a kind but has no transform for it refuses that kind's maps 
 A build older than a map's kind or one of its fields refuses that map as `bad-move-map`, with a reason that says the kind is none of the kinds the build knows, or that the map is not the manifest schema because of an unknown field ("Build `legion-carry`", below).
 A map of any supported kind may also apply full-index diffs with `patches` and `patches_base`.
 A map may also set `bazel_format: true` to run native Gazelle after its kind and patches, with buildozer and buildifier ("Bazel files after a move", below).
+A map may also set `biome_format: true` to run Biome on changed TypeScript, JavaScript, JSON, JSONC and CSS files after its kind, patches and `bazel_format` ("TypeScript and JSON files after a move", below).
 
 ## Build `legion-carry`
 
@@ -25,6 +26,7 @@ The presence of `legion-carry` alone does not prove that.
 Build the tools yourself when the pod has no `legion-carry`, when that binary refuses a map as `unsupported-kind`, or when it refuses a map that `main` holds as `bad-move-map`, with a reason that says the map's kind is none of the kinds it knows, or that the map is not the manifest schema because of an unknown field.
 Build them too when that binary refuses a map that `main` holds as `malformed-split`, with a reason that says the starts name the entries in a list that holds one path twice in a row: a build that reads one start for each entry, not one for each run of an entry, refuses a joiner whose entries hold several runs.
 Also build them when a map needs `bazel_format` and the image lacks matching buildozer or buildifier.
+Also build them when a map needs `biome_format` and the image lacks `biome` on `PATH`.
 
 For a developer checkout or an older image, build from cybermonklabs/legion's fetched `main`, not from the branch being carried, which may predate the tool or the required transform.
 When you carry a branch of cybermonklabs/legion, build in a worktree of the fetched `origin/main`:
@@ -76,6 +78,7 @@ It needs git 2.43 or later, and jj on `PATH` for a jj workspace.
 A `go_decl_extract` carry also needs `go` on `PATH`: it reads the installed standard-library export data to resolve a possible `unresolved-member` refusal.
 A `module_merge` also needs `go` on `PATH`, with support for the folded modules' Go versions and the `go mod edit -tool` and `-ignore` flags.
 A map with `bazel_format: true` also needs `bazel`, buildozer and buildifier on `PATH` ("Bazel files after a move", below).
+A map with `biome_format: true` also needs `biome` on `PATH` ("TypeScript and JSON files after a move", below).
 A carry or a move that reads TypeScript or JavaScript files needs Bun on `PATH`.
 Its first run installs TypeScript from the `bun.lock` embedded in the binary into `legion-carry/` under your user cache directory, with `bun install --frozen-lockfile`, which checks it against the hash the lock records and reads npm's registry once.
 It computes the merge without your global and system git configuration and attributes, so no merge driver, rename setting or conflict style of yours changes it, and it keeps only the `GIT_SSH*`, `GIT_ASKPASS`, `GIT_TERMINAL_PROMPT`, `GIT_TRACE*` and identity variables of your environment for that.
@@ -468,7 +471,7 @@ Neither a missing base nor a base with no patch files is accepted.
 Each diff section must have exactly one full `index` line, including full zero IDs for new or deleted files.
 The carry reads the files from the target's immutable registry tree, never from the carried branch's replacement files.
 
-The order is always the kind transform, then each patch, then `bazel_format` when the map sets it.
+The order is always the kind transform, then each patch, then `bazel_format` when the map sets it, then `biome_format` when the map sets it.
 Before applying the patches, the carry generates the kind transform of `patches_base` in the object store.
 This makes generated preimage blobs available in a fresh clone even when the branch's merge base is older or newer.
 Git applies each diff with `git apply --cached --3way` through a temporary index, without changing the checkout.
@@ -663,6 +666,41 @@ Run at most two build steps concurrently, through that runner's standard Bazel r
 Without `bazel`, buildozer, buildifier or the fixture source, the native tests skip with the missing prerequisite and this setup path.
 A verification run must supply all of them and have no FAIL or SKIP.
 
+
+### TypeScript and JSON files after a move
+
+`biome_format: true` runs `biome format --write` on every changed TypeScript, JavaScript, JSON, JSONC and CSS file of the transformed tree.
+The checkout must include a `biome.json` configuration at its root.
+Biome must be on `PATH`.
+The worker image installs the pinned `@biomejs/biome` from the root `package.json` as `biome` on `PATH`.
+A missing `biome` is a `no-biome-tool` refusal that names it.
+
+The formatter checks out the transformed tree in a scratch directory and runs Biome on the changed files.
+Only files whose extension Biome handles (`.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.json`, `.jsonc`, `.css`) are passed.
+Symlinks are skipped.
+The formatted output is read back into the git tree.
+
+The order is always the kind transform, then each patch, then `bazel_format` when the map sets it, then `biome_format` when the map sets it.
+A map may set both `bazel_format` and `biome_format`.
+
+For a `file_rename` that moves TypeScript or JSON files onto a different Biome scope (a directory whose `biome.json` overrides differ), include the Biome-formatted files in `writes`:
+
+```json
+{
+  "id": "20261228120000-envoy-biome",
+  "kind": "file_rename",
+  "sources": ["packages/claude-envoy"],
+  "destinations": ["plugins/claude-code-envoy"],
+  "biome_format": true,
+  "reads": ["packages/claude-envoy/**"],
+  "writes": ["packages/claude-envoy/**", "plugins/claude-code-envoy/**", "biome.json"]
+}
+```
+
+If a patch conflicts on the carried head, the carry skips formatting on that head and reports `FORMATTING PENDING`, the same as for `bazel_format`.
+Once the conflict is resolved, run `biome format --write` on the files the map changed, then commit.
+
+The Bazel target declares no `biome` and runs without network, so a map that sets `biome_format` fails it; only the native Go run can check such a map.
 ## Make a move
 
 1. Write the map, with a split's splitter and the joiner it names beside it, and commit them alone.
@@ -679,7 +717,7 @@ Its synthetic comparison and projection fixtures run as `//tools/moves/registry:
 On a pull request, a local run or a manual run outside `main`, the test checks the whole branch head.
 For each added map, it applies that map to the head's merge-base tree with the base: `origin/main` in a native Go run, and in Bazel the commit named by `LEGION_BASE_SHA`, which CI sets to the commit the tested tree lands onto.
 It compares the generated tree with the head, excluding the map's own registry directory.
-The Bazel target declares no `bazel`, buildozer or buildifier and runs without network, so a map that sets `bazel_format` fails it; only the native Go run below can check such a map.
+The Bazel target declares no `bazel`, buildozer, buildifier or `biome` and runs without network, so a map that sets `bazel_format` or `biome_format` fails it; only the native Go run below can check such a map.
 Run it yourself with `go -C tools test ./moves/registry -run TestRegistryMoves -count=1 -v` after `git fetch origin main`.
 In jj, resolve any conflicts and run `jj new` before the test, so the move commit is the working copy's single parent.
 CI names its mode in `REGISTRY_MODE` and the head it checks in `REGISTRY_HEAD_SHA`; in head mode the test fails where the checkout stands on another head.

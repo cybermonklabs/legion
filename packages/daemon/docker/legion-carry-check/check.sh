@@ -167,3 +167,73 @@ git diff --exit-code --no-ext-diff main HEAD -- . ':!entries/edited' ':!renamed.
 [ -z "$(git status --porcelain)" ] || fail 'carry left a dirty worktree or untracked files'
 printf 'legion-carry-check: every other path matches main byte for byte, including shared.md skeleton; worktree clean\n'
 printf 'legion-carry-check: PASS (file_split and file_rename)\n'
+
+# biome_format check
+biome_found=$(command -v biome) || fail 'biome is not on PATH'
+printf 'legion-carry-check: command -v biome: %s\n' "$biome_found"
+
+git checkout -q main
+git checkout -qb biome-main
+
+cat > biome.json <<'EOF'
+{
+  "$schema": "https://biomejs.dev/schemas/2.5.15/schema.json",
+  "formatter": {
+    "enabled": true,
+    "indentStyle": "space",
+    "indentWidth": 2,
+    "lineWidth": 80,
+    "lineEnding": "lf"
+  }
+}
+EOF
+
+mkdir -p src
+cat > src/hello.ts <<'EOF'
+export function hello(name: string): string {
+    return "hello, " + name;
+}
+EOF
+git add biome.json src/hello.ts
+git commit -qm 'add biome config and source'
+biome_base=$(git rev-parse HEAD)
+
+biome_id=20261208000002-biome-rename
+biome_dir="tools/moves/registry/$biome_id"
+mkdir -p "$biome_dir"
+cat > "$biome_dir/manifest.json" <<EOF
+{
+  "id": "$biome_id",
+  "kind": "file_rename",
+  "sources": ["src"],
+  "destinations": ["lib"],
+  "biome_format": true,
+  "reads": ["src/**"],
+  "writes": ["src/**", "lib/**"]
+}
+EOF
+git add "$biome_dir"
+git commit -qm 'record biome rename map'
+legion-carry apply "$biome_id" || fail 'biome file_rename apply exited non-zero'
+[ -f lib/hello.ts ] || fail 'biome file_rename apply did not create lib/hello.ts'
+[ ! -e src/hello.ts ] || fail 'src/hello.ts remains after its rename'
+git add .
+git commit -qm 'apply biome rename map'
+biome_main=$(git rev-parse HEAD)
+
+git checkout -qb biome-branch "$biome_base"
+cat > src/hello.ts <<'EOF'
+export function hello(name: string): string {
+    return "hello, " + name + "!";
+}
+EOF
+git add src/hello.ts
+git commit -qm 'edit source on biome branch'
+biome_branch=$(git rev-parse HEAD)
+
+legion-carry biome-main || fail 'biome legion-carry exited non-zero'
+printf 'legion-carry-check: biome legion-carry exited 0\n'
+[ -f lib/hello.ts ] || fail 'lib/hello.ts is missing after biome carry'
+[ ! -e src/hello.ts ] || fail 'src/hello.ts remains after biome carry'
+printf 'legion-carry-check: biome carry moved src/hello.ts to lib/hello.ts\n'
+printf 'legion-carry-check: PASS (biome_format)\n'

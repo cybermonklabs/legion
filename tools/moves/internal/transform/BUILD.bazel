@@ -4,6 +4,7 @@ go_library(
     name = "transform",
     srcs = [
         "bazelformat.go",
+        "biomeformat.go",
         "goextract.go",
         "goextract_analyze.go",
         "goextract_rewrite.go",
