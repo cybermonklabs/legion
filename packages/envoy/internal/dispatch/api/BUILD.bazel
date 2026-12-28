@@ -589,8 +589,6 @@ go_test_part(
     tags = _API_PART_TAGS,
 )
 
-# A filled template is the test binary's own, so each of these targets runs the cases that fill the
-# corpus before its cases that count reads.
 # keep
 [
     go_test_part(
