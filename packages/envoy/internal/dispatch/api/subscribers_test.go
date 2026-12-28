@@ -272,7 +272,8 @@ func TestListIssueSubscribersFiltersEnrichesAndSortsByLastSeen(t *testing.T) {
 
 // An issue's subscribers include the sessions that follow it in its stored project's form, and
 // every issue of that project, as well as the old form, on both versions, through a listener that
-// serves the filters. A listener that answers each read whole, as one that predates the filters
+// serves the filters. A session that follows two broader topics and no topic of the issue is
+// listed via the first of them in the listener's order. A listener that answers each read whole, as one that predates the filters
 // does, answers the session read with a registered session that no interest names, so the list is
 // refused 503 ENVOY_UNAVAILABLE rather than answered; the removals still answer as through the
 // other.
@@ -308,6 +309,7 @@ func TestPublicIssueSubscribersIncludeProjectOnlyInterests(t *testing.T) {
 						"legacy-only":   {legacy},
 						"both":          {legacy, project},
 						"wide":          {"notifications.dispatch.>"},
+						"two-broad":     {"notifications.dispatch.>", broad},
 						"wrong-project": {"notifications.dispatch.issue." + owner.wrongProject + ".>"},
 					}, []map[string]any{{"session_id": "idle", "title": "follows nothing", "state": envoy.StateLive, "last_seen": 1800000000000}})
 					state.mu.Lock()
@@ -337,16 +339,16 @@ func TestPublicIssueSubscribersIncludeProjectOnlyInterests(t *testing.T) {
 							for _, row := range rows {
 								counts[row.SessionID]++
 							}
-							if listener.filters && (len(rows) != 5 || counts["project-only"] != 1 || counts["project-exact"] != 1 ||
-								counts["legacy-only"] != 1 || counts["both"] != 1 || counts["wide"] != 1) {
+							if listener.filters && (len(rows) != 6 || counts["project-only"] != 1 || counts["project-exact"] != 1 ||
+								counts["legacy-only"] != 1 || counts["both"] != 1 || counts["wide"] != 1 || counts["two-broad"] != 1) {
 								t.Fatalf("public subscriber audience = %#v", rows)
 							}
 							for _, row := range rows {
 								switch row.SessionID {
-								case "project-only", "wide":
-									via := broad
-									if row.SessionID == "wide" {
-										via = "notifications.dispatch.>"
+								case "project-only", "wide", "two-broad":
+									via := "notifications.dispatch.>"
+									if row.SessionID == "project-only" {
+										via = broad
 									}
 									if row.Removable || row.Via != via {
 										t.Errorf("broad subscriber = %#v, want non-removable via %q", row, via)
