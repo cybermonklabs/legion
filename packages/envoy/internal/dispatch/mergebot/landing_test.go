@@ -44,6 +44,7 @@ type landingGitHub struct {
 	onMerge       func()
 	failStack     bool
 	loseStack     bool
+	stackMessage  func(int, string) string
 	workflows     []bool
 	autoMerge     map[int]bool
 	onPost        func(githubapp.CheckRunPost)
@@ -306,9 +307,13 @@ func (g *landingGitHub) applyStack(top int, message string) string {
 	var sha string
 	for _, layer := range g.stacks[top] {
 		sha = g.apply(layer)
-		if message != "" {
+		layerMessage := message
+		if g.stackMessage != nil {
+			layerMessage = g.stackMessage(layer, message)
+		}
+		if layerMessage != "" {
 			commit := g.commits[sha]
-			commit.Message += "\n\n" + message
+			commit.Message += "\n\n" + layerMessage
 			g.commits[sha] = commit
 		}
 	}
@@ -552,13 +557,10 @@ func logLines(logs string, parts ...string) []string {
 	return lines
 }
 
-const noTrailers = `msg="dispatch: merge bot: a pull request landed with no Train-Run or Train-Member trailer"`
+const noTrailers = "has invalid Train-Run or Train-Member trailers"
 
-// GitHub's auto-merge can merge a pull request on the bot's merge-bot post, before the bot's own
-// squash merge sends its message, so that squash commit holds no trailers. The bot reads the
-// commit's message when it counts the merge as its own and logs, at Info, that the pull request
-// landed with no trailer, naming it, its commit and the run. A merge whose answer the bot lost
-// went out with the bot's message and carries its trailers: the bot logs nothing for it.
+// GitHub can auto-merge on the check post before the bot sends its squash message.
+// Its commit lacks the required trailers. A squash whose answer was lost still has them.
 func TestMergeBotLandsDirectSayingWhichMergesCarryNoTrailers(t *testing.T) {
 	t.Run("auto-merge", func(t *testing.T) {
 		r, g := newLandingRig(t)
@@ -566,12 +568,10 @@ func TestMergeBotLandsDirectSayingWhichMergesCarryNoTrailers(t *testing.T) {
 		run := fmt.Sprintf("build:%s/%d", staging.ID, staging.Pushes[0].N)
 		g.autoMerge[2] = true
 		r.step(t)
-		if !landed(t, r) || !slices.Contains(g.calls, "auto-merge #2") {
-			t.Fatalf("the auto-merge did not land: staging=%+v calls=%v", r.first(t), g.calls)
-		}
-		logs := r.logs.String()
-		if lines := logLines(logs, noTrailers); len(lines) != 1 || len(logLines(lines[0], "level=INFO", "number=2", "run="+run, "commit=squash-")) != 1 {
-			t.Fatalf("want one Info line naming #2, its commit and the run; logs:\n%s", logs)
+		failure := landingFailure(t, r)
+		if landed(t, r) || !slices.Contains(g.calls, "auto-merge #2") ||
+			!strings.Contains(failure, "#2's squash "+g.pulls[2].mergeCommit+" "+noTrailers+" for run "+run) {
+			t.Fatalf("auto-merge without trailers was not refused: failure=%q calls=%v", failure, g.calls)
 		}
 	})
 	t.Run("answer lost", func(t *testing.T) {
@@ -598,11 +598,9 @@ func TestMergeBotLandsDirectSayingASquashHasAMalformedRunTrailer(t *testing.T) {
 		}
 	}
 	r.step(t)
-	if !landed(t, r) {
-		t.Fatalf("the staging did not land: %+v", r.first(t))
-	}
-	if lines := logLines(r.logs.String(), noTrailers); len(lines) != 1 || len(logLines(lines[0], "number=2", "commit=squash-")) != 1 {
-		t.Fatalf("want one Info line for #2's malformed run trailer, got %v", lines)
+	failure := landingFailure(t, r)
+	if landed(t, r) || !strings.Contains(failure, "#2's squash "+g.pulls[2].mergeCommit+" "+noTrailers) || g.pulls[3].merged {
+		t.Fatalf("the malformed run trailer did not stop landing: failure=%q calls=%v", failure, g.calls)
 	}
 }
 
@@ -764,7 +762,7 @@ func TestMergeBotReadyStopsOnATitleEdit(t *testing.T) {
 	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2"}) {
 		t.Fatalf("merges = %v, want #1 merged and #2's merge refused, nothing after", got)
 	}
-	if g.check("head-2") != "failure" || g.check("head-3") != "" || g.check("head-4") != "" {
+	if g.check("head-2") != "failure" || g.check("head-3") != "failure" || g.check("head-4") != "failure" {
 		t.Fatalf("merge-bot: head-2 %q head-3 %q head-4 %q", g.check("head-2"), g.check("head-3"), g.check("head-4"))
 	}
 	var discarded bool
@@ -810,13 +808,14 @@ func TestMergeBotLandsDirectCountingAMergeAlreadyDoneAsItsOwn(t *testing.T) {
 	}
 }
 
-func TestMergeBotLandsDirectCountingAnAutoMergeOnItsPostAsItsOwn(t *testing.T) {
+func TestMergeBotLandsDirectRejectingAutoMergeWithoutTrailers(t *testing.T) {
 	t.Run("main at the auto-merge", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		g.autoMerge[2] = true
 		r.step(t)
-		want := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
-		if got := g.merges(); !slices.Equal(got, want) || !landed(t, r) || !slices.Contains(g.calls, "auto-merge #2") {
+		want := []string{"merge #1 head-1", "merge #2 head-2"}
+		if got := g.merges(); !slices.Equal(got, want) || landed(t, r) ||
+			!strings.Contains(landingFailure(t, r), noTrailers) || !slices.Contains(g.calls, "auto-merge #2") {
 			t.Fatalf("auto-merge: merges=%v want %v staging=%+v failure=%q calls=%v", got, want, r.first(t), landingFailure(t, r), g.calls)
 		}
 	})
@@ -952,22 +951,24 @@ func TestMergeBotReadsOnlyTheAcceptedRunAndTestedMember(t *testing.T) {
 	const prefix = "A change\n\nTrain-Run: "
 	const members = "\nTrain-Member: #2 head-2\nTrain-Member: #3 head-3"
 	member := mergebot.Member{Number: 3, Head: "head-3"}
+	stack := []mergebot.Member{{Number: 2, Head: "head-2"}, member}
 	for _, row := range []struct {
 		name, message, run string
+		members            []mergebot.Member
 		want               bool
 	}{
-		{"legacy run", prefix + "41\nTrain-Member: #3 head-3", "41", true},
-		{"stack members", prefix + build + members, build, true},
-		{"malformed build run", prefix + "build:invalid/0" + members, build, false},
-		{"wrong build push", prefix + "build:01940000-0000-7000-8000-000000000001/3" + members, build, false},
-		{"malformed numeric run", prefix + "41x\nTrain-Member: #3 head-3", "41", false},
-		{"missing member", prefix + build + "\nTrain-Member: #2 head-2", build, false},
-		{"wrong head", prefix + build + "\nTrain-Member: #2 head-2\nTrain-Member: #3 other-head", build, false},
-		{"repeated member", prefix + build + members + "\nTrain-Member: #3 other-head", build, false},
+		{"legacy run", prefix + "41\nTrain-Member: #3 head-3", "41", stack[1:], true},
+		{"stack members", prefix + build + members, build, stack, true},
+		{"malformed build run", prefix + "build:invalid/0" + members, build, stack, false},
+		{"wrong build push", prefix + "build:01940000-0000-7000-8000-000000000001/3" + members, build, stack, false},
+		{"malformed numeric run", prefix + "41x\nTrain-Member: #3 head-3", "41", stack[1:], false},
+		{"missing member", prefix + build + "\nTrain-Member: #2 head-2", build, stack, false},
+		{"wrong head", prefix + build + "\nTrain-Member: #2 head-2\nTrain-Member: #3 other-head", build, stack, false},
+		{"repeated member", prefix + build + members + "\nTrain-Member: #3 other-head", build, stack, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if got := mergebot.HasLandTrailersForTest(row.message, row.run, member); got != row.want {
-				t.Fatalf("accepted %q for %+v with run %q = %t, want %t", row.message, member, row.run, got, row.want)
+			if got := mergebot.HasLandTrailersForTest(row.message, row.run, row.members...); got != row.want {
+				t.Fatalf("accepted %q for %+v with run %q = %t, want %t", row.message, row.members, row.run, got, row.want)
 			}
 		})
 	}
@@ -1000,6 +1001,37 @@ func TestMergeBotReadsStackTrailersAfterTheirSquashesLand(t *testing.T) {
 			want := []string{fmt.Sprintf("Train-Run: %s\nTrain-Member: #1 head-1", run), fmt.Sprintf("Train-Run: %s\nTrain-Member: #4 head-4", run)}
 			if !slices.Equal(g.messages, want) {
 				t.Fatalf("direct squash messages = %q, want %q", g.messages, want)
+			}
+		})
+	}
+}
+
+func TestMergeBotRejectsAStackWithUnequalMemberTrailers(t *testing.T) {
+	for _, fault := range []string{"missing_member", "extra_member", "reordered_members"} {
+		t.Run(fault, func(t *testing.T) {
+			r, g := newLandingRig(t, 2, 3)
+			g.stackMessage = func(number int, message string) string {
+				lines := strings.Split(message, "\n")
+				switch fault {
+				case "missing_member":
+					return strings.Join([]string{lines[0], lines[number-1]}, "\n")
+				case "extra_member":
+					return message + "\nTrain-Member: #4 head-4"
+				default:
+					return strings.Join([]string{lines[0], lines[2], lines[1]}, "\n")
+				}
+			}
+			r.step(t)
+			r.step(t)
+			if !g.pulls[2].merged || !g.pulls[3].merged {
+				t.Fatalf("the stack fixture did not apply both squashes: %v", g.calls)
+			}
+			actions, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if g.pulls[4].merged || len(actions) != 2 || !actions[1].ConfirmedAt.IsZero() || landingFailure(t, r) == "" {
+				t.Fatalf("invalid stack trailers were accepted: actions=%+v failure=%q calls=%v", actions, landingFailure(t, r), g.calls)
 			}
 		})
 	}

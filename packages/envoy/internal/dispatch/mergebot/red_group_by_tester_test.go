@@ -511,6 +511,39 @@ func TestMergeBotRedGroupRecoversTheLastSquashInStageMode(t *testing.T) {
 	}
 }
 
+func TestMergeBotStageRecoveryRejectsAnInvalidFinalSquashTrailer(t *testing.T) {
+	requireDatabaseInCI(t)
+	r, g, records, finish := testerBuildStaging(t)
+	var landed string
+	records.beforeConfirm = func(layers []mergebot.MergeLayer) error {
+		if layer := layers[len(layers)-1]; layer.Number == 4 {
+			landed = layer.Commit
+			return fmt.Errorf("the process stopped before recording the last merge")
+		}
+		return nil
+	}
+	r.step(t)
+	started := r.first(t)
+	finish(started, testerBuildFailure(testerUnrelatedTarget, "z/z.go"))
+	r.step(t)
+	if landed == "" || landed != g.main || len(g.merges()) != len(started.Members) {
+		t.Fatalf("the last squash did not reach the confirmation boundary: main=%s last=%s calls=%v", g.main, landed, g.calls)
+	}
+	records.beforeConfirm = nil
+	commit := g.commits[landed]
+	commit.Message = "Squash without the train trailers"
+	g.commits[landed] = commit
+	r.b.Modes[stagingRepo] = mergebot.ModeStage
+	r.step(t)
+	actions, err := r.s.Merges(t.Context(), stagingRepo, started.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(actions) != len(started.Members) || !actions[len(actions)-1].ConfirmedAt.IsZero() || landingFailure(t, r) == "" {
+		t.Fatalf("stage recovery confirmed a squash without its trailers: actions=%+v failure=%q", actions, landingFailure(t, r))
+	}
+}
+
 func TestMergeBotBuildServiceRollback(t *testing.T) {
 	requireDatabaseInCI(t)
 	for _, tc := range []struct {
