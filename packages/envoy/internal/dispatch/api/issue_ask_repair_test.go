@@ -246,7 +246,7 @@ func TestTheIssueAskRepairRunsItsFirstLeasedPassWhenItsLoopStarts(t *testing.T) 
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		RunIssueAskRepair(ctx, f.deps, leases, time.Minute)
+		RunIssueAskRepair(ctx, f.deps, leases, time.Minute, 0)
 	}()
 	testwait.Eventually(t, "the first pass to take the issue ask repair lease", func() bool {
 		held, err := duty.LeaseHeld(ctx, f.database.Pool, IssueAskRepairLease)
@@ -920,16 +920,18 @@ func TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument(t *testing.
 
 	leases := storetest.Leases(t, f.database.Pool)
 	loopCtx, stopLoop := context.WithCancel(ctx)
+	wake := make(chan struct{}, 1)
 	loopDone := make(chan struct{})
 	go func() {
 		defer close(loopDone)
-		f.documents.RunBlockIndexReconciliation(loopCtx, leases)
+		f.documents.RunBlockIndexReconciliationOnWake(loopCtx, leases, wake)
 	}()
 	defer func() {
 		stopLoop()
 		<-loopDone
 	}()
 	testwait.UntilPolling(t, 20*time.Millisecond, "the block-index loop to index the closed issue's document, with no document owed (its indexed version and the count owed)", func() (string, bool) {
+		signal(wake)
 		var indexed *int
 		var owed int
 		if err := f.database.Pool.QueryRow(ctx, `
