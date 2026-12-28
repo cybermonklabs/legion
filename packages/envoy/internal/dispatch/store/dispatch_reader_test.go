@@ -37,7 +37,10 @@ var dispatchReaderNeverRead = []string{
 
 var withheldAfterTheCutover = []string{"passkey_links.token_sha256", "workflow_run_launches.binding_id"}
 
-const readerColumnBeforeTheCutover = "pull_request_heads.ci_read_whole_sha"
+const (
+	readerColumnBeforeTheCutover = "pull_request_heads.ci_read_whole_sha"
+	readerEventHourColumn        = "priority_members.newest_event_hour"
+)
 
 var readerLegionFenceColumns = []string{
 	"issue_role_holder_revisions.issue_key",
@@ -199,10 +202,11 @@ func TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration(t *testing.T) {
 	}
 	tx := readerTx(t, st)
 	columns := readColumnCensus(t, tx)
-	wantUnread := append(slices.Clone(readerLegionFenceColumns), readerColumnBeforeTheCutover)
-	slices.Sort(wantUnread)
-	if unread := unreadColumns(columns); !slices.Equal(unread, wantUnread) {
-		t.Errorf("reader cannot read %v at the cutover, want %v alone; name non-secret columns in the grant migration", unread, wantUnread)
+	want := []string{readerEventHourColumn, readerColumnBeforeTheCutover}
+	want = append(want, readerLegionFenceColumns...)
+	slices.Sort(want)
+	if unread := unreadColumns(columns); !slices.Equal(unread, want) {
+		t.Errorf("reader cannot read %v at the cutover, want %v alone; name non-secret columns in the grant migration", unread, want)
 	}
 	if !columns["schema_migrations.version"] {
 		t.Error("reader cannot read schema_migrations.version after the runner's migrate")
@@ -251,6 +255,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				"issue_folds.project_key",
 				"issue_folds.title_folded",
 				"issues_never_appended.key",
+				readerEventHourColumn,
 				"pull_request_heads.commit_keys",
 				"pull_request_heads.commit_keys_base",
 				"pull_request_heads.commit_keys_head",
