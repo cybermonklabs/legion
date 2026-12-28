@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"testing"
 
@@ -50,7 +49,7 @@ func TestAnUpgradeKeepsTheUncountedRunOfTheReleaseBeforeAndGivesItsSessionTheTas
 		if err := pool.QueryRow(context.Background(), `select coalesce(max(id), 0) from daemon_boot where project = $1`, r.cfg.Project).Scan(&boot); err != nil {
 			t.Fatalf("read the boot's ID: %v", err)
 		}
-		mark = fmt.Sprintf("boot:%s:%d", r.cfg.Project, boot)
+		mark = bootPassEvent(r.cfg.Project, boot)
 		return boot != 0 && len(textRows(t, pool, `select event_id from processed_events where source = 'daemon' and event_id = $1`, mark)) == 1
 	})
 	if got := textRows(t, pool, `select a->>'id' from task_workflow_imports i, jsonb_array_elements(i.payload->'attempts') a

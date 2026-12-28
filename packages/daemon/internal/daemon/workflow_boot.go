@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -48,6 +49,7 @@ func (w *workflowRuntime) recordBoot(ctx context.Context, st *store.Store, run s
 		return err
 	}
 	w.bootRecord, w.bootStore, w.bootSchemaVersion = id, st, schemaVersion
+	w.engine.AwaitBoot(w.bootFact(id))
 	if reset.EarlierBoot != 0 {
 		w.log.Info("legion workflow boot found that an earlier release, or this release without the workflow, booted since this release's last boot with it, and put the project's design gates in version mode",
 			"earlierBoot", reset.EarlierBoot, "boot", id, "rowsReset", reset.Rows, "gateSeeds", reset.Seeds, "issuesWithMovedAnswers", len(reset.Moved))
@@ -223,6 +225,20 @@ func (w *workflowRuntime) terminalCustody(ctx context.Context, terminal []superv
 	return w.bootStore.TaskClaimsHeld(read, tokens)
 }
 
+const (
+	bootRetryFirst = time.Second
+	bootRetryMax   = 30 * time.Second
+)
+
+func (w *workflowRuntime) runBooted(ctx context.Context, bootID int64) {
+	retryUntilApplied(ctx, w.log, bootRetryFirst, bootRetryMax, "apply its boot", func(ctx context.Context) error {
+		if err := w.booted(ctx, bootID); err != nil {
+			return err
+		}
+		return w.repairOwnersAcceptances(ctx)
+	})
+}
+
 func retryUntilApplied(ctx context.Context, log *slog.Logger, first, most time.Duration, what string, apply func(context.Context) error) {
 	wait := first
 	for attempt := 1; ; attempt++ {
@@ -240,6 +256,43 @@ func retryUntilApplied(ctx context.Context, log *slog.Logger, first, most time.D
 		}
 		wait = min(2*wait, most)
 	}
+}
+
+func (w *workflowRuntime) booted(ctx context.Context, bootID int64) error {
+	return w.applyBoot(ctx, intake.DaemonBooted{Boot: bootID, Links: w.readLinksAtBoot(ctx)})
+}
+
+func (w *workflowRuntime) applyBoot(ctx context.Context, fact intake.DaemonBooted) error {
+	source, eventID := w.bootFact(fact.Boot)
+	for {
+		_, err := intake.ApplyFact(ctx, w.pool, source, eventID, fact, w.handlers...)
+		if err == nil {
+			break
+		}
+		var held *intake.KeptReviewHold
+		without, left := fact, false
+		if errors.As(err, &held) {
+			without, left = intake.BootWithout(fact, held)
+		}
+		if !left {
+			return fmt.Errorf("apply the boot of %s: %w", w.dispatchProject, err)
+		}
+		w.log.Warn("legion daemon's boot leaves out a pull request a kept review holds back; it stays unrecorded with its facts kept, and its link read is queued",
+			"source", source, "event_id", eventID, "repo", held.PullRequest.Repo, "number", held.PullRequest.Number, "error", err)
+		fact = without
+	}
+	if fact.Links != nil {
+		for _, read := range fact.Links.Reads {
+			if read.Branch != "" {
+				w.setLinkHead(read.Repo, read.Number, read.BaseRepo, read.Branch)
+			}
+		}
+	}
+	return nil
+}
+
+func (w *workflowRuntime) bootFact(bootID int64) (source, eventID string) {
+	return "daemon", fmt.Sprintf("boot:%s:%d", w.dispatchProject, bootID)
 }
 
 func (w *workflowRuntime) owedTaskDelivered(ctx context.Context, issue string, id core.EffectID, at time.Time) error {
@@ -261,4 +314,12 @@ func (w *workflowRuntime) workflowCore(_ record.Store, engine *workflow.Engine) 
 	adapter := workflowcore.New(w.records, engine)
 	w.runner = workflowcore.Runner(w.pool, adapter).WithClock(engine)
 	return workflowcore.NewEvents(w.runner, adapter)
+}
+
+func (w *workflowRuntime) repairOwnersAcceptances(ctx context.Context) error {
+	id := "owners-acceptance-repair:" + w.dispatchProject
+	if _, err := intake.ApplyFact(ctx, w.pool, "daemon", id, intake.OwnersAcceptanceRepair{}, w.handlers...); err != nil {
+		return fmt.Errorf("repair the owners' acceptances of %s a release before left: %w", w.dispatchProject, err)
+	}
+	return nil
 }

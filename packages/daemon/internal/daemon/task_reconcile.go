@@ -1106,7 +1106,7 @@ const bootPassLine = "legion workflow boot finished its first task roster pass"
 // bootPassEvent is the processed event that marks the end of a boot's first roster pass: every issue
 // the pass offered has had its reconcile, its task import among them.
 func bootPassEvent(project string, boot int64) string {
-	return fmt.Sprintf("boot:%s:%d", project, boot)
+	return fmt.Sprintf("boot-pass:%s:%d", project, boot)
 }
 
 func (q *taskIssueQueue) beginBootPassLocked() *rosterPass {
