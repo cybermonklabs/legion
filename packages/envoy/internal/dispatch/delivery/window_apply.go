@@ -612,7 +612,7 @@ func (in *Intake) parkPastCap(ctx context.Context, subject string, cause error) 
 	defer cancel()
 	repo, number, _ := windowSubjectOf(in.windowRepos, subject)
 	if parkErr := in.parkWindowSource(parkCtx, windowSource{repo: repo, number: number}, windowRepairNotApplied, cause); parkErr != nil && !errors.Is(parkErr, duty.ErrFenced) {
-		in.windowLog().Error("dispatch delivery: a merge window event past its deliveries could not be parked; the slow reconcile reads it",
+		in.windowLog().Error("dispatch delivery: a merge window event past its deliveries could not be parked",
 			"subject", subject, "error", parkErr)
 	}
 }

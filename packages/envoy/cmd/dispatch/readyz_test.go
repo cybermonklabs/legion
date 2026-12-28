@@ -68,7 +68,7 @@ func requireReadyz(t *testing.T, baseURL string, bound time.Duration, missing ..
 	}
 }
 
-func waitReadyz(t *testing.T, p *dispatchProcess, missing ...string) {
+func waitListening(t *testing.T, p *dispatchProcess) {
 	t.Helper()
 	listening := p.listeningLine()
 	testwait.Eventually(t, "Dispatch to log "+listening, func() bool {
@@ -82,6 +82,11 @@ func waitReadyz(t *testing.T, p *dispatchProcess, missing ...string) {
 	if !strings.Contains(p.Output.String(), listening) {
 		t.Fatalf("Dispatch exited before it logged %q:\n%s", listening, p.Output)
 	}
+}
+
+func waitReadyz(t *testing.T, p *dispatchProcess, missing ...string) {
+	t.Helper()
+	waitListening(t, p)
 	var last readyzObservation
 	defer func() {
 		if !last.matches(missing) {

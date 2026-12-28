@@ -133,7 +133,12 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 	if t.Failed() {
 		return
 	}
-	for name, class := range configCheckClasses(t, slices.Sorted(maps.Keys(rendered))) {
+	const unlisted = "DISPATCH_NO_SETTING_LISTS_THIS"
+	classes := configCheckClasses(t, append(slices.Sorted(maps.Keys(rendered)), unlisted))
+	if classes[unlisted] != "unknown" {
+		t.Fatalf("envoy-dispatch config check classed %s %q, want unknown: the test reads its output wrongly and would judge no rendered name", unlisted, classes[unlisted])
+	}
+	for name, class := range classes {
 		if _, emitted := rendered[name]; emitted && (class == "unknown" || class == "removed") {
 			t.Errorf("envoy-dispatch config check classes %s %s, which the component renders in %s", name, class, rendered[name])
 		}

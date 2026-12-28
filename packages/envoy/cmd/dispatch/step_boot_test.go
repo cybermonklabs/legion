@@ -514,7 +514,7 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 		env := stepEnvironment(t, db)
 		delete(env, "DISPATCH_MIGRATE_STEP")
 		p := stepProcess(t, db, env)
-		p.WaitForOutput(t, p.listeningLine())
+		waitListening(t, p)
 		lock, err := db.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)

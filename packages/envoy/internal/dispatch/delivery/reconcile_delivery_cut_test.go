@@ -997,16 +997,19 @@ func TestAMergeWhoseWindowWriteAloneFailsAtTheCapLogsNothingAfterThePark(t *test
 // is handed back after the window has logged its line.
 //
 // Fails where the line of a park that failed, or of an event that names no repository of the
-// window, says the envelope was acknowledged.
+// window, is any other than the whole line below: one that says the envelope was acknowledged, or
+// that the slow reconcile reads it, which reads only open pull requests, and this one is merged.
 func TestAWindowEventTheWindowCouldNotRecordIsNotLoggedAsAcknowledged(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name, line, windowRepo, body string
-		refused                      []string
+		name, stem, line, windowRepo, body string
+		refused                            []string
 	}{
-		{name: "its park failed", line: "dispatch delivery: a merge window event past its deliveries could not be parked",
+		{name: "its park failed", stem: "dispatch delivery: a merge window event past its deliveries could not be parked",
+			line:       "dispatch delivery: a merge window event past its deliveries could not be parked",
 			windowRepo: "acme/widgets", refused: []string{"pull_request_window_facts", "merge_window_repairs"}},
-		{name: "it names no repository of the window", line: "dispatch delivery: a merge window event names no repository of the window",
+		{name: "it names no repository of the window", stem: "dispatch delivery: a merge window event names no repository of the window",
+			line:       "dispatch delivery: a merge window event names no repository of the window; the window recorded nothing",
 			windowRepo: "acme/gadgets", body: "not a body"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -1044,18 +1047,12 @@ func TestAWindowEventTheWindowCouldNotRecordIsNotLoggedAsAcknowledged(t *testing
 			if handedBack := messagesOf(logs(), "dispatch delivery: could not retain the owed envelope; handing it back"); len(handedBack) == 0 {
 				t.Fatal("the merge whose owed write failed was not handed back")
 			}
-			var lines []string
+			if len(messagesOf(logs(), row.line)) == 0 {
+				t.Errorf("the window did not log %q", row.line)
+			}
 			for _, record := range logs() {
-				if msg := fmt.Sprint(record["msg"]); strings.HasPrefix(msg, row.line) {
-					lines = append(lines, msg)
-				}
-			}
-			if len(lines) == 0 {
-				t.Fatalf("the window logged no line starting %q", row.line)
-			}
-			for _, line := range lines {
-				if strings.Contains(line, "acknowledged") {
-					t.Errorf("the window logged %q for an envelope the intake handed back", line)
+				if msg := fmt.Sprint(record["msg"]); strings.HasPrefix(msg, row.stem) && msg != row.line {
+					t.Errorf("the window logged %q for a merged pull request the intake handed back, want %q", msg, row.line)
 				}
 			}
 		})
