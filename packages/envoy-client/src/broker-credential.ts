@@ -253,7 +253,10 @@ function dropHeld(key: ClientKey, token: string | undefined): void {
   CLIENTS.get(key.session)?.get(key.variables)?.made?.client?.drop(token);
 }
 
-export function dropTradedToken(env: BrokerEnvironment, traded: TradedToken): void {
+export function dropTradedToken(
+  env: BrokerEnvironment,
+  traded: Pick<TradedToken, "session" | "token">
+): void {
   if (usesTokenFile(env)) return;
   dropHeld(keyOf(env, traded.session), traded.token.accessToken);
 }
