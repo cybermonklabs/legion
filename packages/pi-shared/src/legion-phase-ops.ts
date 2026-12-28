@@ -16,14 +16,12 @@ import {
   LEGION_PLAN_RATING_LEAST,
   LEGION_PLAN_RATING_MOST,
   LEGION_PLAN_REASON_MAX,
-  LEGION_REVIEW_EVENTS,
   LegionInstant,
   type LegionIssue,
   legionHandoffReportRules,
   legionPlanRatingLoneField,
   legionPlanRatingScale,
   legionPlanReasonRules,
-  legionReviewBodyMissing,
 } from "@legion/contracts/legion-api";
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { messageFor } from "@legion/envoy-client/errors";
@@ -62,7 +60,6 @@ export const PHASE_OPS = [
   "acknowledge_wait",
   "read_build",
   "report_defect",
-  "submit_review",
 ] as const;
 export type PhaseOp = (typeof PHASE_OPS)[number];
 
@@ -139,41 +136,14 @@ const reportPullRequest = z.object({
     .strictObject({
       repository: z.string().regex(/^[^/\s]+\/[^/\s]+$/),
       number: z.number().int().positive(),
+      repository_id: z.number().int().positive().optional(),
+      pull_id: z.number().int().positive().optional(),
+      merge_commit: z.string().regex(COMMIT_ID_PATTERN).optional(),
     })
     .optional(),
 });
 
-const REVIEW_COMMENT_REFUSAL =
-  "submit_review's comments each give `path`, `line` (a whole number of 1 or more), `side` LEFT or RIGHT where it names one, and `body`";
-
-const reviewComment = z.strictObject(
-  {
-    path: z.string({ error: REVIEW_COMMENT_REFUSAL }).min(1, { error: REVIEW_COMMENT_REFUSAL }),
-    line: z
-      .number({ error: REVIEW_COMMENT_REFUSAL })
-      .int({ error: REVIEW_COMMENT_REFUSAL })
-      .min(1, { error: REVIEW_COMMENT_REFUSAL }),
-    side: z.enum(["LEFT", "RIGHT"], { error: REVIEW_COMMENT_REFUSAL }).optional(),
-    body: z.string({ error: REVIEW_COMMENT_REFUSAL }).min(1, { error: REVIEW_COMMENT_REFUSAL }),
-  },
-  { error: REVIEW_COMMENT_REFUSAL }
-);
-
-const REVIEWED_PULL_REQUEST_REFUSAL =
-  "submit_review's pull_request names `repo`, as owner/name, and `number`, a whole number of 1 or more";
-
-const reviewedPullRequest = z.strictObject(
-  {
-    repo: z
-      .string({ error: REVIEWED_PULL_REQUEST_REFUSAL })
-      .regex(/^[^/\s]+\/[^/\s]+$/, { error: REVIEWED_PULL_REQUEST_REFUSAL }),
-    number: z
-      .number({ error: REVIEWED_PULL_REQUEST_REFUSAL })
-      .int({ error: REVIEWED_PULL_REQUEST_REFUSAL })
-      .min(1, { error: REVIEWED_PULL_REQUEST_REFUSAL }),
-  },
-  { error: REVIEWED_PULL_REQUEST_REFUSAL }
-);
+const reportedMerge = z.object({ head: z.string().regex(COMMIT_ID_PATTERN) });
 
 function returnTo(op: "handoff_complete" | "request_backward_move") {
   const error = `${op}'s return_to is a whole number of 1 or more: the place of a step of your task, 1 for its first`;
@@ -285,14 +255,6 @@ export const PhaseOpArguments = z.discriminatedUnion(
           error: "failed_tasks must name distinct implementation inputs",
         })
         .optional(),
-      merged_pull_request: z
-        .strictObject({
-          repo: z.string().regex(/^[^/\s]+\/[^/\s]+$/),
-          number: z.number().int().positive(),
-          head: z.string().regex(COMMIT_ID_PATTERN),
-          merge_commit: z.string().regex(COMMIT_ID_PATTERN),
-        })
-        .optional(),
     })
       .refine(
         (args) => legionPlanRatingLoneField(args.plan_rating, args.plan_reason) !== "rating",
@@ -334,17 +296,6 @@ export const PhaseOpArguments = z.discriminatedUnion(
         .string({ error: DEFECT_CHECK_REFUSAL })
         .refine((value) => value.trim() !== "", { error: DEFECT_CHECK_REFUSAL })
         .optional(),
-    }),
-    operation("submit_review", {
-      event: z.enum(LEGION_REVIEW_EVENTS, {
-        error: "submit_review's event is approve, request_changes or comment",
-      }),
-      body: z.string({ error: "submit_review's body is text" }).optional(),
-      head: z.string().regex(COMMIT_ID_PATTERN).optional(),
-      comments: z.array(reviewComment, { error: REVIEW_COMMENT_REFUSAL }).optional(),
-      pull_request: reviewedPullRequest.optional(),
-    }).refine((args) => !legionReviewBodyMissing(args.event, args.body), {
-      error: "submit_review's body is required for request_changes and comment",
     }),
   ],
   {
@@ -409,9 +360,7 @@ export const PHASE_OP_SENTENCES = {
     "`holdReason: task-stopped` means the owner stopped a task, or Legion stopped it because a role or model is no longer defined. " +
     "When a person sets a root held for a stopped task to `todo`, the task restarts at its first step. " +
     "If it never started, its gate and prerequisites still apply. A missing role or model keeps the task stopped.\n\n" +
-    "Read a failed claim's `failure` for its cause, detail, time and attempt counts. " +
-    "Use `submittedReviews` to tell which claim and session posted a review through the review app. " +
-    "It lists reviews newest first, with each pull request, review ID, event, head and submission time. `entry` identifies the phase start the claim served.\n\n",
+    "Read a failed claim's `failure` for its cause, detail, time and attempt counts.\n\n",
   requestBackwardMove:
     "For a plan with ordered steps, use request_backward_move to return a task to an earlier phase. Set `to` to that phase. Give a `reason`. " +
     "Phase workers can move only their own issue. The owning architect specifies `issue` to move a task from `accepting`. " +
@@ -443,24 +392,6 @@ export const PHASE_OP_SENTENCES = {
     "read_build reports the package and version this process loaded and the API contract it supports. " +
     "Cite that version instead of the version at a path on disk. " +
     "If Legion cannot read the daemon's contract, `daemonContract` is null and `daemonContractNote` explains why.\n\n",
-  submitReview:
-    "submit_review posts a GitHub review as the review app. Use it for an authorized retained reviewer or review step assignment. " +
-    "A bound review task reports its verdict to Dispatch with `handoff_complete`. Its binding alone does not authorize `submit_review`.\n\n" +
-    "Set `event` to `approve`, `request_changes` or `comment`. Only `approve` may omit `body`. " +
-    "For inline `comments`, give `path`, `line` starting at 1, and `body`. Set `side` to `LEFT` or `RIGHT` if needed. " +
-    "Omit `pull_request` to review your task's own pull request at `LEGION_REVIEW_HEAD`, the head set when your review pane started. " +
-    "To name a pull request, give `repo` (owner/name) and `number`. You can name your task's pull request, an open linked pull request your task works on, or an assigned pull request. " +
-    `If you supply \`head\`, give the full commit ID you read (${COMMIT_ID_RULE_WORDS}). ` +
-    "If you omit it, Legion uses the recorded head. For the reviewer, a matching assignment's head takes precedence. " +
-    "For the reviewer, a confirmed review at the exact assigned target and head clears the assignment, including when an identical named request returns the already recorded review. " +
-    "The result gives `reviewId` and `head`. A `comment` alone does not decide a review. " +
-    "For a retained review phase with assigned pull requests, submit one review per target before calling `handoff_complete` once. " +
-    "For a separate retained assignment for fresh approval after a base merge, submit the review without completing. " +
-    "Send its link to the architect and the current worker.\n\n" +
-    "On `REVIEW_HEAD_MOVED`, review the new head before submitting a new decision. For your task's default target, wait for a pane with that head. " +
-    "On `GITHUB_WRITE_FAILED`, resend the same review at the same head. Legion first checks whether GitHub already posted it. " +
-    "On `REVIEW_SUBMISSION_AMBIGUOUS`, check the refusal. If the review is not visible yet, retry the same review at the same head after the two-minute wait. " +
-    "For different inline findings or several matches, inspect the pull request. If either remains unresolved, tell the architect and end the turn without completing.\n\n",
 } as const;
 
 export function legionToolDescription(host: {
@@ -478,7 +409,7 @@ export function legionToolDescription(host: {
     "Use the current task's identity only, even if your session received another task. " +
     "If the task has no identity line, omit `task_report`. The daemon then processes the handoff.\n\n" +
     "For a bound task, give `verdict: pass` or `verdict: fail` if the task requires a verdict. " +
-    "Review and acceptance tasks require a verdict. A bound review does not require `submit_review` first. " +
+    "Review and acceptance tasks require a verdict. " +
     "For an ordinary bound test task, Dispatch uses the check evidence at the reported revision. " +
     "For a failed task with multiple attested inputs, give each failed input's task slug in `failed_tasks`. " +
     "Do not use `return_to` in a task-form plan.\n\n" +
@@ -531,21 +462,20 @@ export function legionToolDescription(host: {
     "When you open a pull request for a bound task, include `pull_request` in the JSON `report`. " +
     "Give `repository` as owner/name and `number` as the pull request number. Do not change the copy in `task_report`.\n" +
     "A merge into a join branch or another issue's branch does not qualify. " +
-    "If GitHub deleted the branch after an eligible merge, match `@-` and the report's `head` to the recorded pull request head. " +
+    "After GitHub deletes a merged branch, a bound task uses the pull request in its task identity. An earlier task uses Dispatch's verified merge for the pull request assigned to its imported launch. " +
+    "Stand on the recorded head and name it in `report`. If the branch has already merged and the earlier launch has no saved pull number, ask the architect to assign the remaining work with the exact pull request. " +
     "If `@-` differs, preserve your newer work before following the tool's recovery instructions. " +
     "An early eligible merge keeps the ordinary steps. The previous change's merge cannot complete a new change.\n\n" +
     "Only a retained merge assignment sends an ordinary summary with `handoff_complete`. " +
     "Send it before a direct merge or submission to another route, or when queued. This records no merge. " +
-    "After GitHub confirms the merge, call `handoff_complete` with `summary` and `merged_pull_request`. " +
-    "Copy `repo` (owner/name), `number`, `head` and `merge_commit` from GitHub. " +
-    "For a bound merge task, include its copied `task_report` only for the assigned pull request's matching protected merge and finalization in Dispatch. " +
-    "The bound report takes no failed verdict or return. Send refusals directly to the assigned worker who can act. " +
+    "A bound merger reporting a confirmed protected merge sends `summary`, its copied `task_report` and `report` with `head` and `pull_request` containing `repository`, `number` and `merge_commit`. " +
+    "Report only the assigned pull request's matching protected merge and finalization in Dispatch. " +
+    "Omit `verdict`, `return_to` and `failed_tasks`: the bound report takes no failed verdict or return. Send refusals directly to the assigned worker who can act. " +
     "If a tester must identify a failed input, the merger sends the protected merge refusal and its cause directly to that tester first. " +
     "Use Envoy. The message records no refusal in Dispatch's workflow. The tester's report determines the named return. " +
     "Notify the architect only if it has a decision or no assigned worker can act. " +
-    "Without that identity, the daemon verifies the merge with GitHub. Send no other report fields. " +
-    "If the response is lost, resend the same report. Do not repeat the merge. " +
-    "If GitHub does not confirm the report, read the pull request again before reporting.\n\n" +
+    "For a task with no `Task report identity:` line, report nothing of the merge to Legion: Dispatch records the delivery and Legion reads it from Dispatch. " +
+    "If the response is lost, resend the same report. Do not repeat the merge.\n\n" +
     "Only for a retained `Production check of <KEY>` look task, copy its `check_opened_at` and `look_id`. " +
     "Keep the opening time's format (RFC 3339) and microseconds. `check_opened_at` selects the production check path. " +
     "Use `look_id` only with `check_opened_at`. " +
@@ -865,30 +795,6 @@ export async function executePhaseOp(
       });
     case "read_build":
       return readBuild(runtime);
-    case "submit_review": {
-      const { comments, pull_request: pullRequest } = args;
-      // biome-ignore lint/complexity/useLiteralKeys: claude-envoy disallows dot access on ProcessEnv.
-      const head =
-        pullRequest === undefined ? (runtime.env ?? process.env)["LEGION_REVIEW_HEAD"] : args.head;
-      if (pullRequest === undefined && (head === undefined || !COMMIT_ID_PATTERN.test(head))) {
-        throw new Error(
-          `submit_review requires LEGION_REVIEW_HEAD, the whole commit your review pane read (${COMMIT_ID_RULE_WORDS}). Use the review pane that supplies legion review-read.`
-        );
-      }
-      return retryWhileDaemonRestarts(
-        "submit_review",
-        async () =>
-          daemon.reviewSubmit({
-            grantId: await mintClaimGrant(daemon, claim),
-            event: args.event,
-            ...(head === undefined ? {} : { head }),
-            body: args.body ?? "",
-            ...(comments === undefined ? {} : { comments }),
-            ...(pullRequest === undefined ? {} : { pullRequest }),
-          }),
-        runtime.restart
-      );
-    }
   }
 }
 
@@ -924,7 +830,15 @@ async function completeTaskReport(
   const { phase } = task;
   const { role, sessionID } = runtime.claim;
   const retro = role === "retro" && phase === "step";
-  const merged = args.merged_pull_request;
+  const body = JSON.parse(args.report ?? "{}");
+  const pull = reportPullRequest.safeParse(body);
+  if (!pull.success) {
+    throw new Error(
+      "A result pull request requires a valid repository and number. Any supplied GitHub IDs must be positive integers."
+    );
+  }
+  const pullRequest = pull.data.pull_request;
+  const hasMerge = body.pull_request?.merge_commit !== undefined;
   const merger = role === "merger" && phase === "step";
   if (
     (phase !== "planning" &&
@@ -935,8 +849,7 @@ async function completeTaskReport(
     namesCheck(args) ||
     args.verdict === "pending" ||
     args.wake_at !== undefined ||
-    (!retro && args.plan_rating !== undefined) ||
-    (!merger && merged !== undefined)
+    (!retro && args.plan_rating !== undefined)
   ) {
     throw new Error(
       "task_report only reports a regular task. Follow the task's own instructions for production checks, retros and merges."
@@ -948,11 +861,14 @@ async function completeTaskReport(
   ) {
     throw new Error("A retro task report carries no verdict, handoff report or failed_tasks.");
   }
+  if (hasMerge && !merger) {
+    throw new Error("Only a bound merger can report a pull request's merge commit.");
+  }
   if (
-    merged !== undefined &&
-    (args.verdict !== undefined || args.report !== undefined || args.failed_tasks !== undefined)
+    hasMerge &&
+    (args.verdict !== undefined || args.return_to !== undefined || args.failed_tasks !== undefined)
   ) {
-    throw new Error("A merger task report carries only summary, task_report and merged_pull_request.");
+    throw new Error("A merger reports its protected merge with summary, task_report and report.");
   }
   const issue = task.issue ?? runtime.claim.issue;
   const identity: TaskReportIdentity = [
@@ -971,15 +887,17 @@ async function completeTaskReport(
     ...(task.after_receipt === undefined ? {} : { after_receipt: task.after_receipt }),
     summary: args.summary,
   };
-  if (pending === undefined && merged !== undefined) {
+  if (pending === undefined && hasMerge) {
+    const merge = reportedMerge.safeParse(body);
+    if (!merge.success || pullRequest?.merge_commit === undefined) {
+      throw new Error(
+        "A merger's report must name the pull request and the full head and merge commit IDs."
+      );
+    }
     pending = store.save(identity, {
       ...submission,
-      commit: merged.head,
-      pull_request: {
-        repository: merged.repo,
-        number: merged.number,
-        merge_commit: merged.merge_commit,
-      },
+      commit: merge.data.head,
+      pull_request: pullRequest,
     });
   } else if (pending === undefined && retro) {
     const { plan_rating: rating, plan_reason: reason } = args;
@@ -1002,8 +920,6 @@ async function completeTaskReport(
       role,
       args.report
     );
-    const pull = reportPullRequest.safeParse(JSON.parse(args.report ?? "{}"));
-    const pullRequest = pull.success ? pull.data.pull_request : undefined;
     pending = store.save(identity, {
       ...submission,
       ...(args.verdict === undefined ? {} : { verdict: args.verdict }),
@@ -1014,11 +930,14 @@ async function completeTaskReport(
       ...(pullRequest === undefined ? {} : { pull_request: pullRequest }),
     });
   }
-  const dispatch = await runtime.dispatch?.();
-  if (dispatch === undefined) {
-    throw new Error("Dispatch is not configured for this session. The task report is saved for replay.");
+  const freshDispatch = runtime.dispatch;
+  const dispatch = await freshDispatch?.();
+  if (dispatch === undefined || freshDispatch === undefined) {
+    throw new Error(
+      "Dispatch is not configured for this session. The task report is saved for replay."
+    );
   }
-  return store.send(pending, dispatch, runtime.restart?.signal);
+  return store.send(pending, dispatch, freshDispatch, runtime.restart?.signal);
 }
 
 async function completeHandoff(
@@ -1027,29 +946,6 @@ async function completeHandoff(
   rating: PlanRatingGiven | undefined
 ): Promise<Readonly<Record<string, unknown>>> {
   const { daemon, claim } = runtime;
-  if (args.merged_pull_request !== undefined) {
-    if (
-      claim.role !== "merger" ||
-      namesCheck(args) ||
-      args.verdict !== undefined ||
-      args.report !== undefined ||
-      args.wake_at !== undefined ||
-      args.failed_tasks !== undefined ||
-      rating !== undefined
-    ) {
-      throw new Error(
-        "Only the merger may report a merged_pull_request. Send only summary and merged_pull_request."
-      );
-    }
-    const { repo, number, head, merge_commit: mergeCommit } = args.merged_pull_request;
-    return daemon.handoffComplete({
-      grantId: await mintClaimGrant(daemon, claim),
-      summary: args.summary,
-      verdict: "",
-      commit: head,
-      mergedPullRequest: { repo, number, mergeCommit },
-    });
-  }
   const rootArchitect = claim.role === "architect" && claim.issue === claim.tree;
   if (namesCheck(args)) {
     if (rootArchitect) throw new Error(ROOT_COMPLETION_REFUSAL);
@@ -1124,8 +1020,26 @@ async function completeHandoff(
       ...rating,
     });
   }
+  const repository = record.repo;
+  const mergedPullForBranch =
+    runtime.dispatch === undefined || repository === undefined
+      ? {}
+      : {
+          mergedPullForBranch: async (branch: string, head: string) =>
+            (await runtime.dispatch?.())?.mergedWorkflowPull(claim.issue, {
+              claim: claim.claimToken,
+              launch: claim.generation,
+              repository,
+              branch,
+              head,
+            }),
+        };
   const report = await runtime.handoffReport(
-    record.tasks === undefined ? record : { ...record, step: claimStep(runtime, record) },
+    {
+      ...record,
+      ...(record.tasks === undefined ? {} : { step: claimStep(runtime, record) }),
+      ...mergedPullForBranch,
+    },
     claim.role,
     args.report
   );

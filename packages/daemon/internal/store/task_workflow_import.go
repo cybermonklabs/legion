@@ -965,6 +965,20 @@ type StagedTaskWorkflowReport struct {
 }
 
 func StageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue string, token claim.Token, session string, generation uint64, facts report.Facts) (bool, error) {
+	return stageLegacyTaskWorkflowReport(ctx, pool, issue, token, session, generation, LegacyReviewReplay{}, facts)
+}
+
+type LegacyReviewReplay struct {
+	Session    string
+	Generation uint64
+	Entry      int64
+}
+
+func StageResumedLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue string, token claim.Token, session string, generation uint64, prior LegacyReviewReplay, facts report.Facts) (bool, error) {
+	return stageLegacyTaskWorkflowReport(ctx, pool, issue, token, session, generation, prior, facts)
+}
+
+func stageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue string, token claim.Token, session string, generation uint64, prior LegacyReviewReplay, facts report.Facts) (bool, error) {
 	var scoped bool
 	err := Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		var legacy, tasks, payload json.RawMessage
@@ -991,6 +1005,18 @@ func StageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 			if c.live() && c.Token == string(token) && c.Session == session && c.Generation == generation {
 				hasClaim = true
 				break
+			}
+		}
+		// A replay names the claim's earlier process; the claim lock below
+		// still checks the process that sends it.
+		liveSession, liveGeneration := session, generation
+		replay := !hasClaim && prior.Session != "" && prior.Entry > 0
+		if replay {
+			for _, c := range source.Claims {
+				if c.live() && c.Token == string(token) && c.Session == prior.Session && c.Generation < generation {
+					session, generation, hasClaim = c.Session, c.Generation, true
+					break
+				}
 			}
 		}
 		if !hasClaim {
@@ -1051,6 +1077,10 @@ func StageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 				return nil
 			}
 		}
+		if replay && (selected == nil || selected.Role != string(claim.RoleReviewer) || selected.Entry != prior.Entry ||
+			selected.Generation != int64(prior.Generation) || selected.Generation != issueGeneration) {
+			return ErrLegacyTaskReportNotCurrent
+		}
 		if selected != nil && len(payload) == 0 && selected.Kind == "step" {
 			_, stopped, err := source.SelectedTaskForRun(issue, tasks, issueGeneration, *selected)
 			if err != nil || stopped {
@@ -1063,7 +1093,7 @@ func StageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 		var live bool
 		err = tx.QueryRow(ctx, `select session = $3 and generation = $4 and
 			state not in ('failed', 'retired') and process_ended_generation is distinct from generation
-			from claims where token = $1 and issue = $2 for update`, token, issue, session, int64(generation)).Scan(&live)
+			from claims where token = $1 and issue = $2 for update`, token, issue, liveSession, int64(liveGeneration)).Scan(&live)
 		if errors.Is(err, pgx.ErrNoRows) || err == nil && !live {
 			return ErrLegacyTaskReportNotCurrent
 		}
@@ -1074,7 +1104,15 @@ func StageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 			return archivedReplay
 		}
 		var replaced bool
-		if err := tx.QueryRow(ctx, `select exists(select 1 from task_agent_launches
+		if replay {
+			// The earlier process's launch ended when its session changed; only another live
+			// launch of that process replaces the staged report it replays.
+			if err := tx.QueryRow(ctx, `select exists(select 1 from task_agent_launches
+				where issue = $1 and claim_token = $2 and session = $3 and process_generation = $4
+				and ended_at is null and attempt <> $5::uuid)`, issue, token, session, int64(generation), attempt).Scan(&replaced); err != nil {
+				return err
+			}
+		} else if err := tx.QueryRow(ctx, `select exists(select 1 from task_agent_launches
 			where issue = $1 and claim_token = $2 and process_generation = $3
 			and ((ended_at is null and (attempt <> $4::uuid or launch <> $3 or session not in ('', $5)))
 				or (ended_at is not null and attempt = $4::uuid and launch = $3)))`, issue, token, int64(generation), attempt, session).Scan(&replaced); err != nil {
@@ -1086,11 +1124,40 @@ func StageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 		if kept := source.ArchivedPhaseReport(issue, *selected, owned); kept != nil {
 			return kept.Replay(facts)
 		}
-		if refusal := report.Validate(selected.Role, claim.IsPlanRoleName(claim.Role(selected.Role)), facts); refusal != nil {
+		if selected.Role == string(claim.RoleReviewer) && selected.Entry > 0 && commitid.Valid(facts.Commit) {
+			pull, err := importedSideReview(ctx, tx, issue, token, session, *selected, facts.Commit)
+			if err != nil {
+				return err
+			}
+			facts.PullRequest = pull
+		}
+		toValidate := facts
+		if facts.PullRequest != nil {
+			if (facts.Verdict != "" && facts.Verdict != "pass" && facts.Verdict != "fail") || facts.ReturnTo != nil || len(facts.FailedTasks) != 0 {
+				return &InvalidLegacyTaskReport{Refusal: &report.Refusal{Code: "REVIEW_REPORT_INVALID", Message: "an assigned side review records its verdict without returning or failing the task's inputs"}}
+			}
+			toValidate.Verdict = ""
+		}
+		if refusal := report.Validate(selected.Role, claim.IsPlanRoleName(claim.Role(selected.Role)), toValidate); refusal != nil {
 			return &InvalidLegacyTaskReport{Refusal: refusal}
 		}
 		body, err := json.Marshal(facts)
 		if err != nil {
+			return err
+		}
+		if replay {
+			if facts.PullRequest == nil {
+				return ErrLegacyTaskReportNotCurrent
+			}
+			var same bool
+			err := tx.QueryRow(ctx, `select session = $4 and facts = $5::jsonb from task_workflow_import_reports
+				where issue = $1 and attempt = $2::uuid and launch = $3`, issue, attempt, int64(generation), session, body).Scan(&same)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrLegacyTaskReportNotCurrent
+			}
+			if err == nil && !same {
+				return ErrLegacyTaskReportChanged
+			}
 			return err
 		}
 		var same bool
@@ -1104,6 +1171,29 @@ func StageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 		return err
 	})
 	return scoped, err
+}
+
+func importedSideReview(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, session string, run LegacyTaskRun, head string) (*report.ResultPullRequest, error) {
+	rows, err := tx.Query(ctx, `select distinct lower(repo), number from submitted_reviews
+		where issue = $1 and claim = $2 and session = $3 and entry = $4 and head = $5
+		  and assigned and review_id is not null and number <> $6
+		  and ($7::timestamptz is null or recorded_at >= $7)`,
+		issue, token, session, run.Entry, head, run.PRNumber, run.StartedAt)
+	if err != nil {
+		return nil, err
+	}
+	pull, err := pgx.CollectExactlyOneRow(rows, func(row pgx.CollectableRow) (*report.ResultPullRequest, error) {
+		var pull report.ResultPullRequest
+		err := row.Scan(&pull.Repository, &pull.Number)
+		return &pull, err
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if errors.Is(err, pgx.ErrTooManyRows) {
+		return nil, fmt.Errorf("%w: more than one assigned pull was reviewed at %s", ErrLegacyTaskReportNotCurrent, head)
+	}
+	return pull, err
 }
 
 func retainedReportAttempt(payload json.RawMessage, issue, session string, generation uint64, token string) (string, error) {
@@ -1159,10 +1249,52 @@ func CompleteTaskWorkflowReport(ctx context.Context, pool TxPool, issue string, 
 	if !receipt.ForLaunch(issue, staged.Attempt, staged.Launch, staged.Session) {
 		return fmt.Errorf("Dispatch returned another report identity for %s launch %d", staged.Attempt, staged.Launch)
 	}
+	if staged.Facts.PullRequest != nil && receipt.Status == report.Historical {
+		if !receipt.Facts.SameAs(staged.Facts) {
+			return fmt.Errorf("Dispatch returned different facts for the assigned review of %s", issue)
+		}
+		return completeAssignedReviewReport(ctx, pool, issue, staged, receipt)
+	}
 	return Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `update task_workflow_import_reports set receipt = $4::jsonb where
 			issue = $1 and attempt = $2::uuid and launch = $3 and receipt is null`, issue, staged.Attempt, int64(staged.Launch), receipt)
 		return err
+	})
+}
+
+func completeAssignedReviewReport(ctx context.Context, pool TxPool, issue string, staged StagedTaskWorkflowReport, receipt report.Receipt) error {
+	return TransactScoped(ctx, pool, "finish an assigned side review", treelock.ForIssues(issue), func(ctx context.Context, tx pgx.Tx) error {
+		var legacy, tasks json.RawMessage
+		var generation int64
+		if err := tx.QueryRow(ctx, `select legacy, tasks, generation from task_workflow_imports where issue = $1 for update`, issue).
+			Scan(&legacy, &tasks, &generation); err != nil {
+			return err
+		}
+		var source LegacyTaskSource
+		if err := json.Unmarshal(legacy, &source); err != nil {
+			return err
+		}
+		// The staged report may belong to a run the import opened for an uncounted start.
+		source, err := source.WithUncountedRuns(issue, generation, tasks)
+		if err != nil {
+			return err
+		}
+		for _, run := range source.Runs {
+			if run.Kind != "step" || run.Role != string(claim.RoleReviewer) || run.ID(issue) != staged.Attempt {
+				continue
+			}
+			if _, err := tx.Exec(ctx, `update step_starts set run = 'ended', end_commit = $8
+				where issue = $1 and generation = $2 and task = $3 and kind = 'step'
+				  and attempt = row($4::integer, $5::bigint)::retained_attempt and claim = $6 and entry = $7 and run = 'open'`,
+				issue, run.Generation, run.Task, run.Place, run.Starts, run.Claim, run.Entry, receipt.Commit); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `update task_workflow_import_reports set receipt = $4::jsonb
+				where issue = $1 and attempt = $2::uuid and launch = $3 and receipt is null`,
+				issue, staged.Attempt, int64(staged.Launch), receipt)
+			return err
+		}
+		return fmt.Errorf("the historical report of %s names no imported reviewer entry", issue)
 	})
 }
 

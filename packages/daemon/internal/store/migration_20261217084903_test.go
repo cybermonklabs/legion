@@ -51,7 +51,7 @@ func TestTheWayBackOfTheComposedCoreLeavesOnlyRowsTheReleaseBeforeDecodes(t *tes
 	before := emptyStore(t)
 	migrateThrough(t, before, coreRunnerVersion-1)
 	applyNoWayBackAbove(t, before, coreRunnerVersion-1)
-	if got, want := slices.DeleteFunc(schemaShape(t, st), severalMergesRollbackResidue), schemaShape(t, before); !reflect.DeepEqual(got, want) {
+	if got, want := slices.DeleteFunc(slices.DeleteFunc(schemaShape(t, st), severalMergesRollbackResidue), cancelledCloseSeqKept), schemaShape(t, before); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
 		t.Fatalf("the way back left a schema other than the release before's with the migrations that carry no way back: extra %q; missing %q", extra, missing)
 	}

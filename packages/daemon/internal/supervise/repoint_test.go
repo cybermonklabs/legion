@@ -49,13 +49,6 @@ func TestEveryReplacementOfARunningProcessStopsItBeforeItsStartChargingNothing(t
 			h := controllerUp(t)
 			return h, func() { h.must(profileStale(h)) }
 		}},
-		{"a reviewer's moved head", func(t *testing.T) (*harness, func()) {
-			h, recorded := newReviewerHarness(t, "head-1")
-			h.reach(StateIdle)
-			recorded.set("head-2")
-			h.specs.setReviewHead("head-2")
-			return h, func() { h.must(ReviewHeadMoved{Claim: h.token, Generation: h.generation(), Head: "head-2"}) }
-		}},
 		{"the stall backstop", func(t *testing.T) (*harness, func()) {
 			h := newHarness(t)
 			h.workingOnATask("implement the plan")

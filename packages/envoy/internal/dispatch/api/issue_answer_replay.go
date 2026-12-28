@@ -260,7 +260,7 @@ func (details keptConflictDetails) project(hides func(string) bool) (issues, rea
 	if details.code == "PARENT_STATUS_CONFLICT" {
 		text.WriteString(" A closed issue has no open issue below it.")
 	} else {
-		text.WriteString(" It is accepted or closed only once each child is done or in icebox.")
+		text.WriteString(" It is accepted only once each child is done or in icebox, and closed only once each child is done.")
 	}
 	if visible != nil {
 		issues, err = json.Marshal(visible)

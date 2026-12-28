@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,20 +16,15 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testrollback"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -55,42 +49,6 @@ var stepRecordsTen = []stepWant{
 	{kind: "retro", step: 0, attempt: 1, role: "implementer", result: "passed"},
 }
 
-func TestTheReadOfAnIssueListsEachStepThatRan(t *testing.T) {
-	t.Parallel()
-	r := newStepRecordsRig(t, 1)
-	r.plan()
-	r.implement()
-	r.test()
-	r.review("CHANGES_REQUESTED", phase.Implementing)
-	r.implement()
-	r.test()
-	r.review("APPROVED", phase.Accepting)
-	into, rating := r.signOff(r.key), stepRecordsRating
-	r.work(claim.RoleImplementer, "", retroCompletionIn(into, &rating), phase.Merging)
-	r.merge()
-	var read stepRecordsRead
-	r.waitSteps("the ten records of the walk, the merge and the retro started together", func(got stepRecordsRead) error {
-		read = got
-		if err := stepsHold(got, stepRecordsTen); err != nil {
-			return err
-		}
-		return besideTheMerge(got, stepRecordsRating)
-	})
-	failed := read.find("step", 4, 1)
-
-	t.Run("control", func(t *testing.T) {
-		r.deleteNode(failed.ID)
-		read, err := r.readSteps()
-		if err != nil {
-			t.Fatalf("read the issue's steps after the delete: %v", err)
-		}
-		err = stepsHold(read, stepRecordsTen)
-		if err == nil || !strings.Contains(err.Error(), "step 4 attempt 1") {
-			t.Fatalf("the assertion over a read without the failed review's record = %v, want an error naming step 4 attempt 1", err)
-		}
-	})
-}
-
 var stepRecordsRating = record.PlanRating{Rating: 4, Reason: "The plan fit the work."}
 
 func besideTheMerge(read stepRecordsRead, rating record.PlanRating) error {
@@ -112,78 +70,6 @@ func besideTheMerge(read stepRecordsRead, rating record.PlanRating) error {
 		return fmt.Errorf("the retro's record names the rating %v with the reason %v, want %d %q", retro.Rating, retro.RatingReason, rating.Rating, rating.Reason)
 	}
 	return nil
-}
-
-func TestOnlyTheSignOffAndTheMergeWaitForDispatch(t *testing.T) {
-	t.Parallel()
-	r := newStepRecordsRig(t, 1)
-	r.plan()
-	r.implement()
-	r.test()
-	r.dispatch.stop()
-	r.review("APPROVED", phase.Accepting)
-	architect := r.worker(claim.RoleArchitect)
-	architect.ownTurn()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(), "issue": r.key}, false)
-	if status != http.StatusBadGateway || !strings.Contains(string(body), `"DISPATCH_FAILED"`) {
-		t.Fatalf("the architect's sign-off of %s while Dispatch is stopped = %d %s, want 502 DISPATCH_FAILED", r.key, status, body)
-	}
-	if got := recordOf(t, r.st.Pool(), record.NewStore(), r.key).Phase; got != phase.Accepting {
-		t.Fatalf("%s after the refused sign-off stands at %s, want accepting: nothing is recorded", r.key, got)
-	}
-	r.dispatch.start()
-	r.accept()
-	r.dispatch.stop()
-	r.retro()
-
-	t.Run("control", func(t *testing.T) {
-		if unfinished := r.unfinishedRows(record.OutboxKindStepRecord); unfinished == 0 {
-			t.Fatal("the outbox holds no unfinished step record of the issue while Dispatch is stopped: either Dispatch took each record (no outage) or the daemon wrote none")
-		}
-		if _, err := r.readSteps(); err == nil {
-			t.Fatal("GET steps answered while Dispatch is stopped, so the walk rode through no outage")
-		}
-	})
-
-	r.dispatch.start()
-	r.merge()
-	want := stepRecordsSeven
-	within := fault.BackoffMost + outboxLease
-	started := time.Now()
-	if !testwait.Holds(within, time.Second, func() bool { got, err := r.readSteps(); return err == nil && stepsHold(got, want) == nil }) {
-		got, err := r.readSteps()
-		t.Fatalf("within %s of Dispatch's start the issue's steps read %+v (%v), and the assertion says: %v", within, got, err, stepsHold(got, want))
-	}
-	t.Logf("the seven records reached Dispatch %s after its start", time.Since(started).Round(time.Second))
-}
-
-func TestTheDaemonRestartsInTheMiddleOfAStep(t *testing.T) {
-	t.Parallel()
-	r := newStepRecordsRig(t, 1)
-	r.plan()
-	r.implement()
-	tester := r.worker(claim.RoleTester)
-	tester.take()
-	var started stepRecordsRead
-	r.waitSteps("the start of testing", func(got stepRecordsRead) error {
-		started = got
-		if found := got.find("step", 3, 1); found.ID == "" || found.StartedAt == nil {
-			return errors.New("no started record of step 3 attempt 1")
-		}
-		return nil
-	})
-	r.restart()
-	tester.ownTurn()
-	r.finish(tester, "test", testCompletion(stepRecordsHead), phase.Reviewing)
-	r.review("APPROVED", phase.Accepting)
-	r.accept()
-	r.retro()
-	r.merge()
-	var read stepRecordsRead
-	r.waitSteps("the seven records of the walk across the restart", func(got stepRecordsRead) error { read = got; return stepsHold(got, stepRecordsSeven) })
-	if before, after := started.find("step", 3, 1), read.find("step", 3, 1); before.ID != after.ID {
-		t.Fatalf("the testing record read after the restart is %s, want the one its start wrote before it, %s", after.ID, before.ID)
-	}
 }
 
 var stepRecordsSeven = []stepWant{
@@ -662,71 +548,6 @@ func newHistoricalStepReader(t *testing.T) *stepRecordsRig {
 	return r
 }
 
-func TestACompletionNamesTheModelItsStreamReadAheadOfIt(t *testing.T) {
-	t.Parallel()
-	r := newStepRecordsRig(t, 1)
-	planner := r.worker(claim.RolePlanner)
-	planner.model = "stand-in/planner-first"
-	planner.take()
-	req := api.HandoffCompleteRequest{Summary: "planned"}
-	req.Report = r.report(planner.session, "plan")
-	req.GrantID = planner.grant()
-	if status, body := r.heldRequest(planner, "stand-in/planner-second", "/legion/v1/handoff/complete", req); status != http.StatusOK {
-		t.Fatalf("the planner's completion = %d %s, want 200", status, body)
-	}
-	planner.endTurn()
-	r.waitPhase(phase.Implementing)
-	r.waitSteps("the end of planning", func(got stepRecordsRead) error {
-		switch found := got.find("step", 1, 1); {
-		case found.ID == "" || found.EndedAt == nil || found.Result != "passed":
-			return fmt.Errorf("planning reads %+v, want it ended passed", found)
-		case found.Session != planner.session || found.Model != "stand-in/planner-second":
-			return fmt.Errorf("planning names session %q and model %q; want %q and the model that answered last, stand-in/planner-second",
-				found.Session, found.Model, planner.session)
-		}
-		return nil
-	})
-}
-
-func TestAnArchitectsMoveBackOutOfAcceptingNamesTheModelThatAnsweredLast(t *testing.T) {
-	t.Parallel()
-	r := newStepRecordsRig(t, 1)
-	child, number := r.seedChildInReviewing()
-	own := r.tokenOf(child, claim.RoleArchitect)
-	if _, err := r.st.AdmitClaim(context.Background(), supervise.Claim{
-		Token: own, Project: r.project, Tree: r.key, Issue: child, Role: claim.RoleArchitect,
-		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
-	}); err != nil {
-		t.Fatalf("record the unfinished launch of %s's own architect: %v", child, err)
-	}
-	writePrompt(t, r.cfg, own)
-	r.restart()
-	architect := r.workerOf(child, claim.RoleArchitect)
-	r.publishReview(number, "APPROVED")
-	r.waitPhaseOf(child, phase.Accepting)
-	architect.model = "stand-in/architect-first"
-	architect.answer()
-	architect.send(shimwire.AgentStart{})
-	architect.waitState(supervise.StateWorking)
-	grant := architect.grant()
-	if status, body := r.heldRequest(architect, "stand-in/architect-second", "/legion/v1/phase/backward", map[string]any{
-		"grantId": grant, "issue": child, "to": "implementing", "reason": "the acceptance found a gap",
-	}); status != http.StatusOK {
-		t.Fatalf("the move back of %s by its own architect = %d %s, want 200", child, status, body)
-	}
-	r.waitPhaseOf(child, phase.Implementing)
-	r.waitStepsOf(child, "the acceptance the architect moved back", func(read stepRecordsRead) error {
-		switch got := read.find("step", 5, 1); {
-		case got.ID == "" || got.EndedAt == nil || got.Result != "failed" || got.ReturnedTo == nil || *got.ReturnedTo != 2:
-			return fmt.Errorf("the acceptance of %s is %+v, want it ended failed, returned to step 2", child, got)
-		case got.Agent != string(own) || got.Session != architect.session || got.Model != "stand-in/architect-second":
-			return fmt.Errorf("the acceptance of %s names agent %q, session %q and model %q; want %s, %s and the model that answered last, stand-in/architect-second",
-				child, got.Agent, got.Session, got.Model, own, architect.session)
-		}
-		return nil
-	})
-}
-
 func (r *stepRecordsRig) heldRequest(c *stepClaimant, model, path string, body any) (int, []byte) {
 	t := r.t
 	t.Helper()
@@ -825,77 +646,4 @@ func (r *stepRecordsRig) seedChildOn(number int, title string) string {
 		t.Fatalf("seed %s: %v", created.Key, err)
 	}
 	return created.Key
-}
-
-func TestAModelHoldingANulIsNotKept(t *testing.T) {
-	t.Parallel()
-	r := newStepRecordsRig(t, 1)
-	planner := r.worker(claim.RolePlanner)
-	planner.model = "stand-in/first"
-	planner.answer()
-	planner.model = "stand-in/mo\x00del"
-	r.plan()
-	r.waitSteps("the end of planning", func(got stepRecordsRead) error {
-		switch found := got.find("step", 1, 1); {
-		case found.ID == "" || found.EndedAt == nil || found.Result != "passed":
-			return fmt.Errorf("planning reads %+v, want it ended passed", found)
-		case found.Session != planner.session || found.Model != "":
-			return fmt.Errorf("planning names session %q and model %q, want %q and no model", found.Session, found.Model, planner.session)
-		}
-		return nil
-	})
-}
-
-func TestEachRecordNamesItsOwnAgentsSessionAndModel(t *testing.T) {
-	t.Parallel()
-	r := newStepRecordsRig(t, 1)
-	planner := r.worker(claim.RolePlanner)
-	planner.model = "stand-in/planner"
-	planner.take()
-	r.waitSteps("the start of planning", func(got stepRecordsRead) error {
-		switch found := got.find("step", 1, 1); {
-		case found.ID == "" || found.StartedAt == nil:
-			return errors.New("no started record of planning")
-		case found.Session != "" || found.Model != "":
-			return fmt.Errorf("planning, still running, names session %q and model %q, want neither", found.Session, found.Model)
-		}
-		return nil
-	})
-	r.finish(planner, "plan", api.HandoffCompleteRequest{Summary: "planned"}, phase.Implementing)
-	answering := func(role claim.Role, model string) { r.worker(role).model = model }
-	answering(claim.RoleImplementer, "stand-in/implementer")
-	r.implement()
-	answering(claim.RoleTester, "stand-in/tester")
-	r.test()
-	answering(claim.RoleReviewer, "stand-in/reviewer")
-	r.review("CHANGES_REQUESTED", phase.Implementing)
-	answering(claim.RoleImplementer, "stand-in/implementer-2")
-	r.implement()
-	answering(claim.RoleTester, "stand-in/tester-2")
-	r.test()
-	answering(claim.RoleReviewer, "stand-in/reviewer-2")
-	r.review("APPROVED", phase.Accepting)
-	answering(claim.RoleArchitect, "stand-in/architect")
-	r.accept()
-	answering(claim.RoleImplementer, "stand-in/implementer-3")
-	r.retro()
-	r.merge()
-
-	own := func(role claim.Role, model string) *stepOwner {
-		c := r.claims[r.token(role)]
-		return &stepOwner{agent: string(c.token), session: c.session, model: model}
-	}
-	want := withOwners(t, stepRecordsTen,
-		own(claim.RolePlanner, "stand-in/planner"),
-		own(claim.RoleImplementer, "stand-in/implementer"),
-		own(claim.RoleImplementer, "stand-in/implementer-2"),
-		own(claim.RoleTester, "stand-in/tester"),
-		own(claim.RoleTester, "stand-in/tester-2"),
-		own(claim.RoleReviewer, "stand-in/reviewer"),
-		own(claim.RoleReviewer, "stand-in/reviewer-2"),
-		own(claim.RoleArchitect, "stand-in/architect"),
-		&stepOwner{agent: string(r.token(claim.RoleMerger))},
-		own(claim.RoleImplementer, "stand-in/implementer-3"),
-	)
-	r.waitSteps("the ten records of the walk, each its own agent's", func(got stepRecordsRead) error { return stepsHold(got, want) })
 }

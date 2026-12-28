@@ -75,6 +75,12 @@ func TestTheCloseRequestMigrationAndItsWayBack(t *testing.T) {
 		t.Fatalf("status_write_ids stands after migration %d, want it dropped", closeRequestRowsVersion)
 	}
 
+	var refusedNotice int64
+	if err := store.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
+		values ('notice', 'LEGION-208', '{"kind":"close-refused","role":"architect","reason":"Dispatch did not close LEGION-208"}', 0, now(), '', '')
+		returning id`).Scan(&refusedNotice); err != nil {
+		t.Fatalf("queue a close-refused notice: %v", err)
+	}
 	block := wayBackOf(t, closeRequestRowsVersion, "the release whose close is a request")
 	for run := 1; run <= 2; run++ {
 		if _, err := store.Pool().Exec(ctx, block, pgx.QueryExecModeSimpleProtocol); err != nil {
@@ -93,6 +99,23 @@ func TestTheCloseRequestMigrationAndItsWayBack(t *testing.T) {
 		if got := columnShape(t, store, "status_write_ids", column); got != want {
 			t.Errorf("status_write_ids.%s after the way back = %q, want %q, as the release before made it", column, got, want)
 		}
+	}
+	for _, trigger := range []string{"status_write_ids_tree_fence", "status_write_ids_truncate_fence"} {
+		var fenced bool
+		if err := store.Pool().QueryRow(ctx, `select exists (select 1 from pg_trigger t join pg_proc p on p.oid = t.tgfoid
+			where t.tgrelid = 'status_write_ids'::regclass and t.tgname = $1 and p.proname = 'legion_tree_fence')`, trigger).Scan(&fenced); err != nil {
+			t.Fatalf("read trigger %s after the way back: %v", trigger, err)
+		}
+		if !fenced {
+			t.Errorf("status_write_ids after the way back has no %s, want the write fence the release before gave it", trigger)
+		}
+	}
+	var refusedLeft int
+	if err := store.Pool().QueryRow(ctx, `select count(*) from outbox where id = $1`, refusedNotice).Scan(&refusedLeft); err != nil {
+		t.Fatal(err)
+	}
+	if refusedLeft != 0 {
+		t.Errorf("the close-refused notice stands after the way back, want it deleted: the release before refuses that notice kind")
 	}
 	if got := timesRecorded(t, store, closeRequestRowsVersion); got != 0 {
 		t.Errorf("the version rows of migration %d after the way back = %d, want none", closeRequestRowsVersion, got)

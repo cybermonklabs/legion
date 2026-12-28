@@ -195,7 +195,8 @@ func mergedCloseBehindATestingTurn(t *testing.T, configure ...func(*Options)) (*
 	const issue, root = "LEGION-209", "LEGION-208"
 	const merge = "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0"
 	h, facts, tester, machine := taskTurnBeforeClose(t, issue, root, claim.RoleTester, configure...)
-	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, rows record.Store) error {
+	rows := record.NewStore()
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := rows.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestMerged, Issue: issue, Repo: "acme/widgets",
 			Number: 42, Branch: "legion/LEGION-209", HeadSHA: headSHA, MergeSHA: merge, Failing: []string{}}); err != nil {
 			return err
@@ -204,7 +205,9 @@ func mergedCloseBehindATestingTurn(t *testing.T, configure ...func(*Options)) (*
 			Number: 42, MergeSHA: merge, Role: claim.RoleTester, OpenedAt: checkOpenedAt, BoundAt: checkOpenedAt.Add(48 * time.Hour),
 			Looks: 1, LookOpen: true, LookWakeAt: &checkOpenedAt, Generation: 1,
 			LookID: checkLookID, LookIDLook: 1, LookIDOpenedAt: checkOpenedAt})
-	})
+	}); err != nil {
+		t.Fatalf("write the merge and production check: %v", err)
+	}
 	opened := recordedCheck(t, h, issue)
 	if !opened.Open() || opened.Role != claim.RoleTester || opened.Looks != 1 || !opened.LookOpen {
 		t.Fatalf("the check after the merged close = %+v, want the tester's open look 1", opened)

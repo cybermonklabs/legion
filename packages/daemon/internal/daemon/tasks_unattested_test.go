@@ -4,13 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -198,72 +196,6 @@ func independentReaderPlan() tasksPlan {
 		needs: map[string][]string{"c": {"a"}, "m": {"c"}},
 		steps: map[string]string{"a": "implementer", "c": "input-check", "m": "implementer tester"},
 		text:  map[string]string{"c": "Check a's committed work and report pass or fail."},
-	}
-}
-
-func TestAnImplementationTaskWaitsForItsIndependentAttester(t *testing.T) {
-	t.Parallel()
-	for _, reader := range []struct {
-		name  string
-		phase phase.Phase
-	}{
-		{"read_only_checker", phase.Step},
-		{"externally_prepared_legacy_tester", phase.Testing},
-	} {
-		t.Run(reader.name, func(t *testing.T) {
-			t.Parallel()
-			r := newTasksRig(t, false)
-			if reader.phase == phase.Testing {
-				r.seedLegacyTasksPlan(tasksPlan{
-					order: []string{"a", "c"},
-					needs: map[string][]string{"c": {"a"}},
-					steps: map[string]string{"a": "implementer", "c": "tester"},
-				})
-			} else {
-				r.giveTasksPlanWithInputCheck(independentReaderPlan())
-			}
-			r.openGate(phase.Implementing)
-			if !r.runAttests() {
-				t.Fatalf("the run of %s has task attestations disabled", r.key)
-			}
-			start := r.takeStarts("a")["a"]
-			step, _ := taskStepOf(start.prompt)
-			r.workStep(start.agent, step)
-
-			checker, check := r.stepWhere("c's attesting step", func(step taskStep) bool {
-				return step.task == "c" && step.phase == string(reader.phase)
-			})
-			r.assertAWaitedForC(reader.phase)
-			head := r.lasts["a"]
-			if reader.phase == phase.Testing {
-				r.prepareLegacyTask(checker, check, head)
-				r.workStep(checker, check)
-			} else {
-				if checker.role != "input-check" || check.dir != r.issueDir() || check.branch != claim.IssueBranch(r.key) ||
-					head == "" || !strings.Contains(check.text, "Input revisions: a at `"+head+"`.") {
-					t.Fatalf("c got %+v as %s; want the input checker in the issue's working copy pinned to a at %s", check, checker.role, head)
-				}
-				r.inPod(check.dir, "fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", "origin", head)
-				if got := r.inPod(check.dir, "show", head+":a.txt"); got != strings.TrimSpace(r.workOf("a")["a.txt"]) {
-					t.Fatalf("c read a.txt at %s as %q; want a's committed work", head, got)
-				}
-				req := api.HandoffCompleteRequest{Summary: "a's work passes", Verdict: "pass", Commit: head}
-				if status, body := r.complete(checker, req); status != http.StatusOK {
-					t.Fatalf("c's custom reader completion = %d %s, want 200", status, body)
-				}
-				checker.endTurn()
-			}
-			r.walkOn(nil)
-			if reader.phase == phase.Step {
-				branch := claim.TaskBranch(r.key, "c")
-				if _, made := r.copyOf(branch); made || r.repo.Head(t, branch) != "" || r.openPullOf(branch) != 0 {
-					t.Fatalf("the read-only checker acquired a branch, working copy, or pull request for %s", branch)
-				}
-			}
-			if state, passes := r.taskStates()["a"], r.attestationsOf("a"); state != record.TaskDone || !slices.Equal(passes, []string{"c@1"}) {
-				t.Errorf("task a ended %s with passing attestations %v, want done and attested by c's first step (c@1)", state, passes)
-			}
-		})
 	}
 }
 

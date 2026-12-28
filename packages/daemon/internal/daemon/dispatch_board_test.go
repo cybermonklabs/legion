@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -62,13 +63,17 @@ type liveDispatch struct {
 	blocks            []dispatch.DocumentBlock
 	documentBlocks    map[string][]dispatch.DocumentBlock
 	documents         string
-	verifications     map[string]liveVerification
 	closeWaits        map[string][]string
+	verifications     map[string]liveVerification
 	refusing, refused map[string]bool
 	retained          map[string][]liveDispatchEvent
 	retainedWrites    map[string]bool
 	results           map[string]dispatch.IssueResults
 	replyHolds        map[string]*liveStatusReplyHold
+	closeAsks         map[string][]dispatch.CloseRequest
+	closeRecords      map[string]dispatch.CloseRecord
+	closeRefusals     map[string][]liveCloseRefusal
+	runReports        map[string]report.Receipt
 	workflows         map[string]dispatch.WorkflowSnapshot
 	taskPlans         map[string][]dispatch.TaskPlanWrite
 	runLaunches       map[string]map[string][]liveRunLaunch
@@ -226,7 +231,9 @@ func newLiveDispatch(t *testing.T, project string) *liveDispatch {
 	b := &liveDispatch{t: t, project: project, issues: map[string]liveDispatchIssue{}, handoffs: map[string]map[string]any{},
 		steps: map[string]map[string]any{}, plans: map[string]map[string]any{}, logs: map[string][]json.RawMessage{},
 		retained: map[string][]liveDispatchEvent{}, retainedWrites: map[string]bool{},
-		results: map[string]dispatch.IssueResults{}, replyHolds: map[string]*liveStatusReplyHold{}}
+		results: map[string]dispatch.IssueResults{}, replyHolds: map[string]*liveStatusReplyHold{},
+		closeAsks: map[string][]dispatch.CloseRequest{}, closeRecords: map[string]dispatch.CloseRecord{},
+		closeRefusals: map[string][]liveCloseRefusal{}}
 	server := httptest.NewServer(sharedScratchBroker().answersWhoami(b))
 	t.Cleanup(server.Close)
 	b.url = server.URL
@@ -545,6 +552,17 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.retireRunLaunch(key, path, req, w)
 	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/plans/") && b.showsWorkflow(key):
 		b.takeTaskPlan(key, strings.TrimPrefix(path, "/api/v2/issues/"+key+"/plans/"), req, w)
+	case req.Method == http.MethodGet && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/runs/") && strings.HasSuffix(path, "/report"):
+		b.showRunReport(key, strings.TrimSuffix(strings.TrimPrefix(path, "/api/v2/issues/"+key+"/runs/"), "/report"), req, w)
+	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/runs/") && strings.HasSuffix(path, "/report"):
+		b.takeRunReport(key, strings.TrimSuffix(strings.TrimPrefix(path, "/api/v2/issues/"+key+"/runs/"), "/report"), req, w)
+	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/runs/") &&
+		strings.Contains(path, "/report-applications/"):
+		_, _ = io.WriteString(w, `{}`)
+	case req.Method == http.MethodPost && key != "" && path == "/api/v2/issues/"+key+"/close":
+		b.takeCloseRequest(key, req, w)
+	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key+"/close":
+		b.showCloseState(key, req, w)
 	default:
 		b.t.Errorf("Dispatch request = %s %s", req.Method, path)
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)

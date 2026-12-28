@@ -246,7 +246,6 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 }
 
 var silencedTree = map[record.HeldReason]bool{
-	record.HeldRootMergeRead:      true,
 	record.HeldTreeClosed:         false,
 	record.HeldTreeParked:         false,
 	record.HeldLabelOff:           false,

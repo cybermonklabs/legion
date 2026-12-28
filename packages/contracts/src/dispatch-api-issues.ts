@@ -78,6 +78,7 @@ export const issueFields = /* @__PURE__ */ lazySchema("issueFields", () => ({
   created_at: z.string(),
   updated_at: z.string(),
   closed_at: z.string().nullable(),
+  cancelled_close_seq: z.number().int().positive().optional(),
   primary_artifact_id: z.string(),
   verification_artifact_id: z.string().optional(),
   plan_artifact_id: z.string().optional(),
@@ -122,8 +123,8 @@ export const issueEventChangesFields = /* @__PURE__ */ lazySchema(
       .readonly()
       .optional(),
     p0_role: z.literal("controller").optional(),
-    status_rights: z.literal(true).optional(),
-    status_role: z.literal("controller").optional(),
+    status_rights: z.boolean().optional(),
+    status_role: z.enum(["controller", "managing_parent", "person"]).optional(),
     write_id: z.uuid().optional(),
     acceptance_previous_status: issueFields.status.optional(),
     closed_by_person: z.literal(true).optional(),
@@ -265,6 +266,28 @@ export const IssueDeployedEventPayloadSchema = /* @__PURE__ */ lazySchema(
 );
 
 export type IssueDeployedEventPayload = z.output<typeof IssueDeployedEventPayloadSchema>;
+
+/** The causes an `issue.stopped` notice may carry: envoy's `DispatchStopCauses`. */
+export const DISPATCH_STOP_CAUSES = ["backlog", "label_removed", "cancelled"] as const;
+
+/**
+ * The payload of `issue.stopped`, the notice Dispatch writes on each open descendant of an issue
+ * whose write stops it: a move into backlog, icebox or triage (cause `backlog`), a removal of the
+ * legion label, or a close as cancelled. The event is the recipient's own and claims no stop of
+ * it; `by` names the stopped issue and `by_seq` the stopping event's own sequence on that issue.
+ * `cause` is the originating cause, never "ancestor".
+ */
+export const IssueStoppedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "IssueStoppedEventPayloadSchema",
+  () =>
+    z.strictObject({
+      by: z.string(),
+      by_seq: z.number().int().positive(),
+      cause: z.enum(DISPATCH_STOP_CAUSES),
+    })
+);
+
+export type IssueStoppedEventPayload = z.output<typeof IssueStoppedEventPayloadSchema>;
 
 export const DeployRecordedEventPayloadSchema = /* @__PURE__ */ lazySchema(
   "DeployRecordedEventPayloadSchema",

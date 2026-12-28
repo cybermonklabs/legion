@@ -64,7 +64,8 @@ with changes (kind, id, members) as (values
 )
 insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
 select changed.kind, changed.id, member.key, 'value', member.value, now(), '{"kind":"system","id":"block-schema-plan-task-defect"}'::jsonb, 0, null, true
-from changed cross join lateral jsonb_each_text(changed.members) member;
+from changed cross join lateral jsonb_each_text(changed.members) member
+order by changed.kind collate "C", changed.id collate "C", member.key collate "C";
 
 with prior as (
     select id, state, visibility, attributes from graph_nodes where kind = 'attribute' and id = 'plan_task/fixes_defect'

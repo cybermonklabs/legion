@@ -18,11 +18,11 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/launches/{number}/execution", Caller: callerRule{Kind: callerTaskExecutionDaemon}, Versions: onlyV2,
 		Sight: sightPath,
-		Description: "Record the resolved execution model or confirmed end time for an exact task launch. The proven daemon of " +
-			"the team that took the attempt supplies its stored team run and binding ID. Repeating the same observation succeeds. " +
-			"Replacing an existing observation is refused. This writes facts for an existing launch even after it has retired.",
+		Description: "Record execution observations for an exact task launch, even after it retires. The proven executing daemon supplies " +
+			"the stored team run and binding ID. Outside task release requires distinct scope evidence: an exact stopped generation or a fenced launch that never started. " +
+			"Repeating the same observation succeeds; replacing it is refused.",
 		Handler: s.putTaskLaunchExecution, Resource: "launch-execution", Kind: kindSingleton,
-		Body: requestBody{Kind: bodyJSON, Type: report.LaunchExecution{}}, Shape: routeShape{Status: http.StatusOK, Response: struct{}{}},
+		Body: requestBody{Kind: bodyJSON, Type: report.LaunchExecution{}}, Shape: routeShape{Status: http.StatusOK, Response: report.LaunchExecutionReceipt{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue, NoRequestKey: true, NoCommand: "program-only:launch-execution",
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal,
 			runReportMissingRefusal, runReportConflictRefusal},
@@ -42,10 +42,10 @@ func (s *server) putTaskLaunchExecution(w http.ResponseWriter, r *http.Request) 
 		if input.TeamRun, err = runReportUUID("team_run", input.TeamRun); err != nil {
 			return nil, err
 		}
-		if input.ExecutionModel == nil && input.EndedAt == nil ||
+		if input.ExecutionModel == nil && input.EndedAt == nil && input.ScopeEnd == nil ||
 			input.ExecutionModel != nil && !contracts.StepAgentTextHolds(*input.ExecutionModel) ||
 			input.EndedAt != nil && input.EndedAt.IsZero() {
-			return nil, errorf(apicode.RunReportInput, "an execution observation requires a model name or a nonzero end time")
+			return nil, errorf(apicode.RunReportInput, "an execution observation requires a model name, a nonzero end time, or scope evidence")
 		}
 		if input.EndedAt != nil {
 			// Keep exact replay consistent with PostgreSQL's timestamp precision.
@@ -58,12 +58,25 @@ func (s *server) putTaskLaunchExecution(w http.ResponseWriter, r *http.Request) 
 			return nil, errReportMissing
 		case errors.Is(err, workflowstore.ErrTaskExecutionAuthority):
 			return nil, errorf(apicode.RunReportForbidden, "%s", err)
-		case errors.Is(err, workflowstore.ErrTaskExecutionConflict):
+		case errors.Is(err, workflowstore.ErrTaskScopeInput):
+			return nil, errorf(apicode.RunReportInput, "%s", err)
+		case errors.Is(err, workflowstore.ErrTaskStale):
+			return nil, errReportStale
+		case errors.Is(err, workflowstore.ErrTaskExecutionConflict), errors.Is(err, workflowstore.ErrTaskScopeConflict):
 			return nil, errorf(apicode.RunReportConflict, "%s", err)
 		case err != nil:
 			return nil, taskWriteError(err)
-		case !changed:
-			return struct{}{}, nil
+		}
+		// The receipt echoes the scope evidence at PostgreSQL's precision, so an exact replay
+		// compares equal; Dispatch keeps the launch's own session with the stored copy.
+		receipt := report.LaunchExecutionReceipt{}
+		if proof := input.ScopeEnd; proof != nil {
+			echo := *proof
+			echo.At = echo.At.UTC().Truncate(time.Microsecond)
+			receipt.ScopeEnd = &echo
+		}
+		if !changed {
+			return receipt, nil
 		}
 		// The issue's readers need a wake. A private executing daemon's identity is not part of it.
 		event, err := s.appendEvent(ctx, write.tx, issueOwner(write.issue).event(
@@ -72,6 +85,6 @@ func (s *server) putTaskLaunchExecution(w http.ResponseWriter, r *http.Request) 
 			return nil, err
 		}
 		write.events = append(write.events, event)
-		return struct{}{}, nil
+		return receipt, nil
 	})
 }

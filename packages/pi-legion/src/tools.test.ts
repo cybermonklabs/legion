@@ -128,7 +128,6 @@ function recordingDaemon(options: {
     "withdrawDefect",
     "rootClose",
     "childRerun",
-    "reviewAssign",
     "planRegister",
     "taskStop",
     "issueStatus",
@@ -140,7 +139,6 @@ function recordingDaemon(options: {
     "intakeReplay",
     "intakeDiscard",
     "handoffComplete",
-    "reviewSubmit",
   ];
   const daemon = {
     grant: async (input: object) => {
@@ -426,58 +424,6 @@ test("Oh My Pi completes a bound retro through Dispatch with its plan rating", a
   expect(calls).toEqual([]);
 });
 
-test("pull_request takes assign_review's number and submit_review's object, each operation holding it to its own form", async () => {
-  const parameters = toolFor(claimSession("architect")).parameters as z.ZodType;
-  const head = "51de000000000000000000000000000000000042";
-  const assignment = {
-    op: "assign_review",
-    issue: "LEGION-209",
-    repo: "acme/widgets",
-    pull_request: 42,
-    head,
-  };
-  const review = {
-    op: "submit_review",
-    event: "approve",
-    pull_request: { repo: "acme/widgets", number: 1247 },
-  };
-  expect(parameters.safeParse(assignment).error).toBeUndefined();
-  expect(parameters.safeParse(review).error).toBeUndefined();
-  const { calls, daemon } = recordingDaemon({});
-  await expect(
-    defectTool(daemon, claimSession("architect")).execute(
-      "",
-      { ...assignment, pull_request: { repo: "acme/widgets", number: 42 } },
-      undefined,
-      undefined,
-      context()
-    )
-  ).resolves.toMatchObject({
-    isError: true,
-    content: [
-      {
-        type: "text",
-        text: expect.stringContaining("assign_review's pull_request is the pull request's number"),
-      },
-    ],
-  });
-  await expect(
-    defectTool(daemon, claimSession("reviewer")).execute(
-      "",
-      { ...review, pull_request: 1247 },
-      undefined,
-      undefined,
-      context()
-    )
-  ).resolves.toMatchObject({
-    isError: true,
-    content: [
-      { type: "text", text: expect.stringContaining("submit_review's pull_request names `repo`") },
-    ],
-  });
-  expect(calls.filter(([name]) => name === "reviewAssign" || name === "reviewSubmit")).toEqual([]);
-});
-
 const rootRecord = (completionRetroReport: boolean) => ({
   issues: {
     "LEGION-208": {
@@ -691,55 +637,10 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
     details: {},
   });
   expect(calls.at(-1)).toEqual(["childRerun", { grantId: "grant-208", issue: "LEGION-209" }]);
-  const head = "51de000000000000000000000000000000000042";
-  const assignment = {
-    op: "assign_review",
-    issue: "LEGION-209",
-    repo: "acme/widgets",
-    pull_request: 42,
-    head,
-  } as const;
-  await expect(run(architect, assignment)).resolves.toMatchObject({ details: {} });
-  expect(calls.at(-1)).toEqual([
-    "reviewAssign",
-    { grantId: "grant-208", issue: "LEGION-209", repo: "acme/widgets", pullRequest: 42, head },
-  ]);
-  const sha256Head = `51de${"0".repeat(58)}46`;
-  await expect(run(architect, { ...assignment, head: sha256Head })).resolves.toMatchObject({
-    details: {},
-  });
-  expect(calls.at(-1)).toEqual([
-    "reviewAssign",
-    {
-      grantId: "grant-208",
-      issue: "LEGION-209",
-      repo: "acme/widgets",
-      pullRequest: 42,
-      head: sha256Head,
-    },
-  ]);
-  const beforeRefusedAssignments = calls.length;
-  for (const [refused, words] of [
-    [{ pull_request: 0 }, "assign_review's pull_request is the pull request's number"],
-    [{ pull_request: "42" }, "assign_review's pull_request is the pull request's number"],
-    [{ head: head.slice(0, 12) }, "assign_review's head is the pull request's whole head commit"],
-    [{ head: head.toUpperCase() }, "assign_review's head is the pull request's whole head commit"],
-    [
-      { head: sha256Head.slice(0, 63) },
-      "assign_review's head is the pull request's whole head commit",
-    ],
-    [{ repo: " " }, "assign_review requires repo"],
-  ] as const) {
-    await expect(run(architect, { ...assignment, ...refused })).resolves.toMatchObject({
-      isError: true,
-      content: [{ type: "text", text: expect.stringContaining(words) }],
-    });
-  }
-  expect(calls).toHaveLength(beforeRefusedAssignments);
   await expect(run(architect, { op: "read_record", issue: "LEGION-208" })).resolves.toMatchObject({
     details: { record: state.issues["LEGION-208"] },
   });
-  for (const op of ["sign_off", "close_root", "rerun_child", "assign_review"]) {
+  for (const op of ["sign_off", "close_root", "rerun_child"]) {
     await expect(run(worker, { op, issue: "LEGION-208" })).resolves.toMatchObject({
       isError: true,
     });
@@ -2103,47 +2004,6 @@ test("a named look's report posts its check_opened_at and look_id, and a step's 
   );
   expect(calls.at(-1)?.[1]).not.toHaveProperty("checkOpenedAt");
   expect(calls.at(-1)?.[1]).not.toHaveProperty("lookId");
-});
-
-test("submit_review posts the review through the daemon and answers its id and head", async () => {
-  const answer = { reviewId: 3021984, head: TIP };
-  const { calls, daemon } = recordingDaemon({ answers: { reviewSubmit: answer } });
-  const comments = [{ path: "src/a.ts", line: 3, side: "RIGHT", body: "This branch never runs." }];
-  const result = await defectTool(daemon, claimSession("reviewer"), {
-    LEGION_REVIEW_HEAD: TIP,
-  }).execute(
-    "",
-    {
-      op: "submit_review",
-      event: "request_changes",
-      body: "The test misses the empty case.",
-      comments,
-      pull_request: { repo: "acme/widgets", number: 1247 },
-      head: STANDING,
-    },
-    undefined,
-    undefined,
-    context()
-  );
-  expect(result).not.toHaveProperty("isError", true);
-  expect(result).toMatchObject({ details: answer });
-  expect(calls).toEqual([
-    [
-      "grant",
-      { sessionId: "ses_208", secret: CLAIM_SECRET, tree: "LEGION-208", issue: "LEGION-208" },
-    ],
-    [
-      "reviewSubmit",
-      {
-        grantId: "grant-208",
-        event: "request_changes",
-        head: STANDING,
-        body: "The test misses the empty case.",
-        comments,
-        pullRequest: { repo: "acme/widgets", number: 1247 },
-      },
-    ],
-  ]);
 });
 
 const DEFECT_REPORT = {
@@ -3820,11 +3680,9 @@ test("an architect's operation set is the tree's operations and none of the agen
       "escalate",
       "sign_off",
       "report_defect",
-      "submit_review",
       "withdraw_defect",
       "close_root",
       "rerun_child",
-      "assign_review",
       "read_record",
       "handoff_complete",
       "ready_for_update",

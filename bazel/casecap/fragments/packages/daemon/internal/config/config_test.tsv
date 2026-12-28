@@ -68,7 +68,6 @@
 ["TestAnswersWithNoConversationStoreStillRefusesAMalformedBlock"]	300
 ["TestAnswersWithNoWebSearchBlockOrNoAnthropicProviderOfferNoTool"]	300
 ["TestBackendsAreTheBackendsInUse"]	300
-["TestBlockerMergeWaitConfigurationDefaultsOff"]	300
 ["TestBothReadersAcceptTheLiveSpendAttributes"]	300
 ["TestBothReadersRefuseWhatTheDetectorWouldThrowOn"]	300
 ["TestClaimFirstTurnBoundGolden"]	300
@@ -87,8 +86,6 @@
 ["TestExchangeAudienceNeedsAgentSecrets"]	300
 ["TestFactScopeDefaultsToTreeAndRefusesUnknownValues"]	300
 ["TestGitHubAppsOneAppForBothRolesIsReadWhereBothRolesNameOneApp"]	300
-["TestGitHubGraphQLShareRefuses"]	300
-["TestGitHubGraphQLShareTakesAShareOfAWhole"]	300
 ["TestHashExperimentRefusesWeightsOutsideBothClientsRange"]	300
 ["TestHashExperimentRequiresAnIssueUnit"]	300
 ["TestHashExperimentRequiresUTCWholeSecondStart"]	300
@@ -204,7 +201,6 @@
 ["TestProjectMemoryRefusals"]	300
 ["TestProjectMemoryUnderKubernetesMustBeInTheOperatorsMounts"]	300
 ["TestProjectProductionCheckIsTheTesterUnlessTheFileTurnsItOff"]	300
-["TestProjectReviewOnGitHubIsApproveAndRefusesCommentUntilTheVerdict"]	300
 ["TestProviderKeysMayNotNameAGhVariableEveryPaneSets"]	300
 ["TestProviderKeysMayNotNameAnAgentSecretsVariable"]	300
 ["TestReadGroupSecretPointer"]	300

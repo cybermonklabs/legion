@@ -14,7 +14,8 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
   They read the daemon's answers through `@legion/contracts/legion-api` schemas, since the Go daemon owns that shape.
   A regular completion with the current task's report identity goes directly to Dispatch with the host's session credential.
   The identity belongs to the task message, not to the claim or the session: a reused session can receive the next task before the previous turn ends.
-  A completion without that identity goes to the daemon, as do production checks, retros and merge reports.
+  A bound merger can send the head and merge commit of its protected delivery in the same report, which Dispatch checks against the recorded merge.
+  A completion without a task report identity goes to the daemon, as do production checks.
 
 - The steps every host takes alike: a person's turn from Dispatch, the live view's session side, the commit trailers and the role skills.
 

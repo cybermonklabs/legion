@@ -5,12 +5,11 @@ package record
 type StopCause string
 
 const (
-	// StopBacklog is a person's move of the issue to backlog, icebox or triage.
+	// StopBacklog is a move of the issue to backlog, icebox or triage by a person or the
+	// project's controller, its verification park included.
 	StopBacklog StopCause = "backlog"
 	// StopLabelRemoved is the removal of the issue's legion label.
 	StopLabelRemoved StopCause = "label_removed"
-	// StopAncestor is the stop of an issue above this one, in this project or another.
-	StopAncestor StopCause = "ancestor"
 	// StopCancelled is the close of the issue as cancelled.
 	StopCancelled StopCause = "cancelled"
 )
@@ -21,4 +20,18 @@ type StopInput struct {
 	Issue string
 	By    string
 	Cause StopCause
+
+	// BySeq is the Dispatch sequence of By's own event that made the stop, in By's own project: the
+	// by_seq Dispatch's notice of the stop carries to each open descendant of By. A stop that knows
+	// it claims (issue, By, BySeq) on each issue it marks or releases, so the same stop reaching an
+	// issue again by another route applies nothing there. Zero where the entry does not know it.
+	BySeq int64
+
+	// LeaveStatus is set when the caller owns the named issue's leave.
+	LeaveStatus string
+
+	// SparesIssue leaves the named issue itself unmarked, so the stop holds only what lies beneath
+	// it. A managing parent's park of its child is one (R35): that parent may resume the child it
+	// parked, which a mark on the child refuses, while R36 holds the open issues beneath the child.
+	SparesIssue bool
 }

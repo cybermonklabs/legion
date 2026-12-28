@@ -2,7 +2,6 @@ package admit
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -57,11 +56,6 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 	apply(t, pool, admission, "dispatch-event", intake.DispatchIssue{Key: movedIssue, Seq: 2, Type: "issue.updated",
 		Status: "in_progress", Title: "a person renamed it", Rank: "U", HandedOver: true, ResolvedRepo: "acme/widgets"}, engine)
 	assertMoved("a Dispatch event of the issue", at(1))
-
-	now = at(2)
-	applyMovement(t, pool, admission, engine, "github", "pull-request-opened", intake.PullRequestOpened{
-		Repo: "acme/widgets", Number: 7, Branch: claim.IssueBranch(movedIssue), HeadSHA: "a1", UpdatedAt: at(2)})
-	assertMoved("a GitHub event of its pull request", at(2))
 
 	now = at(3)
 	applyMovement(t, pool, admission, engine, "api", "tester-handoff", intake.HandoffComplete{Issue: movedIssue,
@@ -149,93 +143,6 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 	}
 	assertMoved("the daemon's own status write coming back as an event its own session authored", at(24))
 
-	now = at(26)
-	applyMovement(t, pool, admission, engine, "github", "pull-request-synchronize-redelivered",
-		intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 7, Branch: claim.IssueBranch(movedIssue),
-			HeadSHA: "a1", UpdatedAt: at(26)})
-	inTx(t, pool, func(tx pgx.Tx) {
-		pr, err := record.NewStore().PullRequestOnBranch(ctx, tx, movedIssue, claim.IssueBranch(movedIssue))
-		if err != nil || pr == nil {
-			t.Fatalf("read the pull request of %s = %+v, %v", movedIssue, pr, err)
-		}
-		if !pr.HeadUpdatedAt.Equal(at(26)) {
-			t.Fatalf("the redelivered synchronize left the pull request of %s carrying GitHub's clock %s, want %s: the write must be one the record takes, or this case proves nothing",
-				movedIssue, pr.HeadUpdatedAt.Format(time.RFC3339Nano), at(26).Format(time.RFC3339Nano))
-		}
-	})
-	assertMoved("a pull request write that is news of nothing", at(24))
-
-	now = at(27)
-	applyMovement(t, pool, admission, engine, "github", "checks-settled",
-		intake.PullRequestChecks{Repo: "acme/widgets", Number: 7, HeadSHA: "a1", Generation: 1, Snapshot: "settled-a1",
-			CheckRuns: []record.AttemptRun{{Name: "unit", ID: 70}}, Failing: []string{}, Cancelled: []string{}})
-	inTx(t, pool, func(tx pgx.Tx) {
-		pr, err := record.NewStore().PullRequestOnBranch(ctx, tx, movedIssue, claim.IssueBranch(movedIssue))
-		if err != nil || pr == nil {
-			t.Fatalf("read the pull request of %s = %+v, %v", movedIssue, pr, err)
-		}
-		if pr.CheckedHead != "a1" || pr.Snapshot != "settled-a1" {
-			t.Fatalf("the settlement left the pull request of %s checked at %q behind fence %q, want head a1 at settled-a1: the write must be one the record takes, or this case proves nothing",
-				movedIssue, pr.CheckedHead, pr.Snapshot)
-		}
-	})
-	assertMoved("a CI settlement the record takes", at(27))
-
-	read := func(id string, base string, state record.MergeState) {
-		t.Helper()
-		applyMovement(t, pool, admission, engine, "github", id, intake.PullRequestMergeability{Repo: "acme/widgets",
-			Number: 7, Base: base, HeadSHA: "a1", Mergeable: record.MergeabilityMergeable, MergeState: state})
-	}
-	recordedPR := func() record.PullRequest {
-		t.Helper()
-		var got record.PullRequest
-		inTx(t, pool, func(tx pgx.Tx) {
-			pr, err := record.NewStore().PullRequestOnBranch(ctx, tx, movedIssue, claim.IssueBranch(movedIssue))
-			if err != nil || pr == nil {
-				t.Fatalf("read the pull request of %s = %+v, %v", movedIssue, pr, err)
-			}
-			got = *pr
-		})
-		return got
-	}
-	now = at(28)
-	read("merge-state-first", "main", record.MergeStateClean)
-	assertMoved("GitHub's first merge-state read of the pull request", at(28))
-
-	now = at(29)
-	applyMovement(t, pool, admission, engine, "github", "base-push", intake.BasePush{Repo: "acme/widgets", Branch: "main", After: "b1"})
-	if got := recordedPR().BaseMoved; got != "b1" {
-		t.Fatalf("the base push left the pull request of %s with its base moved to %q, want b1: the push must be one the record takes, or the case below proves nothing", movedIssue, got)
-	}
-	assertMoved("a push onto the base branch", at(28))
-
-	now = at(30)
-	read("merge-state-after-base-push", "main", record.MergeStateClean)
-	if got := recordedPR().BaseMoved; got != "" {
-		t.Fatalf("the read after the base push left the pull request of %s with its base moved to %q, want none: the read must be one the record takes, or this case proves nothing", movedIssue, got)
-	}
-	assertMoved("a merge-state read that only clears the moved base", at(28))
-
-	now = at(31)
-	read("merge-state-blocked", "main", record.MergeStateBlocked)
-	assertMoved("a merge-state read that changes GitHub's merge state alone", at(31))
-
-	now = at(32)
-	read("merge-state-retargeted", "release", record.MergeStateBlocked)
-	if got := recordedPR().Base; got != "release" {
-		t.Fatalf("the retargeted read left the pull request of %s on base %q, want release: the read must be one the record takes, or this case proves nothing", movedIssue, got)
-	}
-	assertMoved("a merge-state read that changes the base branch alone", at(32))
-
-	now = at(33)
-	applyMovement(t, pool, admission, engine, "github", "merge-state-confirmed", intake.PullRequestMergeability{Repo: "acme/widgets",
-		Number: 7, Base: "release", HeadSHA: "a1", Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateBlocked, ReadAt: at(33)})
-	if got := recordedPR().StateReadAt; !got.Equal(at(33)) {
-		t.Fatalf("the confirming read left the pull request of %s read at %s, want %s: the read must be one the record takes, or this case proves nothing",
-			movedIssue, got.Format(time.RFC3339Nano), at(33).Format(time.RFC3339Nano))
-	}
-	assertMoved("a merge-state read that only confirms what is recorded, moving its read time", at(32))
-
 	t.Run("the daemon marks the phases and the starts it writes itself", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
@@ -252,7 +159,6 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 			GitHubRepo: "acme/widgets", Project: testProject, Title: readmitted, Tree: readmitted,
 			Phase: phase.Done, Generation: 1, Status: record.DoneStatus, DispatchStatus: record.DoneStatus,
 			Rank: "W", HandedOver: true, LastDispatchSeq: 1})
-		confirmNeverMerged(t, pool, readmitted)
 
 		var engineNow, passNow time.Time
 		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
@@ -400,78 +306,6 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		}
 	})
 
-	t.Run("the listener's settlement that decides nothing is no movement of its issue", func(t *testing.T) {
-		t.Parallel()
-		pool := migratedPool(t)
-		const issueKey = "LEGION-783"
-		now := fixedNow
-		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-			Clock: func() time.Time { return now }}, nil, workflowtest.Core)
-		admission := New(record.NewStore(), engine, 1, testProject, nil)
-		admission.now = func() time.Time { return fixedNow }
-
-		seedSlotted(t, pool, issueKey, "U")
-		stands := issue(t, pool, issueKey)
-		stands.Phase, stands.Status, stands.DispatchStatus, stands.LastDispatchSeq = phase.Testing, "testing", "testing", 1
-		putIssue(t, pool, stands)
-		pullRequest := func() record.PullRequest {
-			t.Helper()
-			var got record.PullRequest
-			inTx(t, pool, func(tx pgx.Tx) {
-				pr, err := record.NewStore().PullRequestOnBranch(ctx, tx, issueKey, claim.IssueBranch(issueKey))
-				if err != nil || pr == nil {
-					t.Fatalf("read the pull request of %s = %+v, %v", issueKey, pr, err)
-				}
-				got = *pr
-			})
-			return got
-		}
-
-		base := movedAt(t, pool, issueKey).Add(time.Minute)
-		now = base
-		applyMovement(t, pool, admission, engine, "github", "pull-request-opened-"+issueKey, intake.PullRequestOpened{
-			Repo: "acme/widgets", Number: 8, Branch: claim.IssueBranch(issueKey), HeadSHA: "a1", UpdatedAt: base})
-		now = base.Add(time.Minute)
-		applyMovement(t, pool, admission, engine, "github", "pull-request-synchronized-"+issueKey, intake.PullRequestSynchronized{
-			Repo: "acme/widgets", Number: 8, Branch: claim.IssueBranch(issueKey), Before: "a0", Sender: "legion-implementer[bot]",
-			HeadSHA: "a2", UpdatedAt: base.Add(time.Minute)})
-		if pr := pullRequest(); pr.HeadSHA != "a2" || pr.Run == nil {
-			t.Fatalf("the synchronize left the pull request of %s at %s with a head run open %t, want a2 with one open: the settlements below are about a run that is open",
-				issueKey, pr.HeadSHA, pr.Run != nil)
-		}
-		moved := movedAt(t, pool, issueKey)
-
-		now = base.Add(time.Hour)
-		settle := func(n int) {
-			t.Helper()
-			applyMovement(t, pool, admission, engine, "github", fmt.Sprintf("checks-%s-%d", issueKey, n), intake.PullRequestChecks{
-				Repo: "acme/widgets", Number: 8, HeadSHA: "a1", Generation: 1, Snapshot: fmt.Sprintf("settled-a1-%d", n),
-				CheckRuns: []record.AttemptRun{{Name: "unit", ID: int64(80 + n)}}, Failing: []string{}, Cancelled: []string{}})
-		}
-		settle(1)
-		applyMovement(t, pool, admission, engine, "github", "checks-"+issueKey+"-1-redelivered", intake.PullRequestChecks{
-			Repo: "acme/widgets", Number: 8, HeadSHA: "a1", Generation: 1, Snapshot: "settled-a1-1",
-			CheckRuns: []record.AttemptRun{{Name: "unit", ID: 81}}, Failing: []string{}, Cancelled: []string{}})
-		if got := movedAt(t, pool, issueKey); !got.Equal(moved) {
-			t.Fatalf("after a settlement of %s that decides nothing, and its redelivery, the record says the issue last moved at %s, want %s still",
-				issueKey, got.Format(time.RFC3339Nano), moved.Format(time.RFC3339Nano))
-		}
-		for n := 2; pullRequest().Run != nil; n++ {
-			if n > 64 {
-				t.Fatalf("the head run of %s is still open after %d settlements: the case needs the write that closes it", issueKey, n)
-			}
-			settle(n)
-		}
-		if pr := pullRequest(); pr.HeadSHA != "a2" || pr.CheckedHead == "a1" {
-			t.Fatalf("the settlements left the pull request of %s at %s checked at %q, want a2 and no settlement of a1 standing: the write that closed the run must decide nothing",
-				issueKey, pr.HeadSHA, pr.CheckedHead)
-		}
-		if got := movedAt(t, pool, issueKey); !got.Equal(moved) {
-			t.Fatalf("after the settlement of %s that closed its head run and decided nothing the record says the issue last moved at %s, want %s still: the daemon recording a fence it read is no movement",
-				issueKey, got.Format(time.RFC3339Nano), moved.Format(time.RFC3339Nano))
-		}
-	})
-
 	t.Run("the boot's resume of a claim level with its entry is no movement of its issue", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
@@ -506,11 +340,11 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 			}
 		}
 		if !resumed {
-			t.Fatalf("the boot left the outbox %#v, want the resume by rule that sends %s's suspended implementer its phase's resume task at no entry: the boot must take the level branch of the resume, or this case proves nothing",
+			t.Fatalf("the boot left the outbox %#v, want the resume by rule that sends %s's queued implementer its phase's resume task at no entry: the boot must take the level branch of the resume, or this case proves nothing",
 				effects(t, pool), issueKey)
 		}
 		if got := movedAt(t, pool, issueKey); !got.Equal(before) {
-			t.Fatalf("after the boot resumed %s's suspended implementer the record says the issue last moved at %s, want %s still: the resume is the daemon coming back and re-asserting work the worker holds, and marking it would reset every stopped tree's quiet time at every restart",
+			t.Fatalf("after the boot resumed %s's queued implementer the record says the issue last moved at %s, want %s still: the resume is the daemon coming back and re-asserting work the worker holds, and marking it would reset every stopped tree's quiet time at every restart",
 				issueKey, got.Format(time.RFC3339Nano), before.Format(time.RFC3339Nano))
 		}
 	})

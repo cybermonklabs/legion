@@ -21,21 +21,29 @@ func TestAStartQueuedBeforeAStopTakesNoWorkAfterTheResume(t *testing.T) {
 	if starts := rig.architectStarts(doorChild); starts != 1 {
 		t.Fatalf("the child's release queued %d starts of its architect, want the one first start this test holds", starts)
 	}
-	rig.apply("root-parked", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "backlog", HandedOver: true,
-		Title: "root", Rank: "U"})
-	reopenTheRoot(rig)
-	setTheChildToTodo(rig)
-	if starts := rig.architectStarts(doorChild); starts != 1 {
-		t.Fatalf("the child's architect has %d queued starts after the stop and both resumes, want the held start alone", starts)
+	var held record.OutboxRow
+	if err := rig.pool.QueryRow(rig.ctx, `select id, kind, issue, payload from outbox where issue = $1
+		and kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = 'architect'`, doorChild).
+		Scan(&held.ID, &held.Kind, &held.Issue, &held.Payload); err != nil {
+		t.Fatalf("read the child's first architect start before its stop: %v", err)
 	}
+	stopTheRootForOldStart(rig)
+	resumeTheRootForOldStart(rig)
+	setTheChildToTodo(rig)
 
 	called := len(rig.rt.Calls())
-	rig.drain()
+	if err := rig.runner.execute(rig.ctx, held); err != nil {
+		t.Fatalf("the first start held from before the stop = %v, want it finished without acting", err)
+	}
 	if launches := launchesSince(rig.rt, token, called); len(launches) != 0 {
 		t.Fatalf("the start queued before the stop launched the child's architect %+v after the resume, want it to take no work", launches)
 	}
-	if starts := rig.architectStarts(doorChild); starts != 0 {
-		t.Fatalf("the child's architect still has %d queued starts, want the held start finished", starts)
+	if err := rig.runner.runRow(rig.ctx, held); err != nil {
+		t.Fatalf("drain the first start row %d: %v", held.ID, err)
+	}
+	var left bool
+	if err := rig.pool.QueryRow(rig.ctx, `select exists (select 1 from outbox where id = $1)`, held.ID).Scan(&left); err != nil || left {
+		t.Fatalf("the first start row %d remains after draining: %t, error %v; want it finished", held.ID, left, err)
 	}
 	if got := readIssue(t, rig.pool, doorChild); got.Phase == phase.Done || got.Generation != 2 {
 		t.Fatalf("the child after its own todo stands at %s, generation %d, want it re-entered at generation 2", got.Phase, got.Generation)
@@ -47,36 +55,96 @@ func TestAStartQueuedBeforeAStopTakesNoWorkAfterTheResume(t *testing.T) {
 // rather than Spawn.
 func TestARetryQueuedBeforeAStopTakesNoWorkAfterTheResume(t *testing.T) {
 	t.Parallel()
-	rig := newChildArchitectRig(t)
-	token := mustClaimToken(t, doorChild, claim.RoleArchitect)
-	rig.written("release", childAt("todo", 2))
-	rig.drain()
-	rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
-	held, err := record.NewOutboxRow(doorChild, record.SuperviseRequest{Op: "start", Tree: doorRoot, Role: claim.RoleArchitect,
-		Generation: 1, Task: "Continue the design."}, time.Now())
-	if err != nil {
-		t.Fatalf("build the start the child's architect is owed before the stop: %v", err)
-	}
+	for _, tc := range []struct {
+		name   string
+		fenced bool
+	}{
+		{name: "the stop's fence kept", fenced: true},
+		{name: "control: the stop's fence removed", fenced: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newChildArchitectRig(t)
+			token := mustClaimToken(t, doorChild, claim.RoleArchitect)
+			rig.written("release", childAt("todo", 2))
+			rig.drain()
+			rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
+			held, err := record.NewOutboxRow(doorChild, record.SuperviseRequest{Op: "start", Tree: doorRoot, Role: claim.RoleArchitect,
+				Generation: 1, Task: "Continue the design."}, time.Now())
+			if err != nil {
+				t.Fatalf("build the start the child's architect is owed before the stop: %v", err)
+			}
 
-	rig.apply("root-parked", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "backlog", HandedOver: true,
-		Title: "root", Rank: "U"})
-	rig.drain()
-	if got := rig.machine(doorChild, claim.RoleArchitect).Claim(); got.State != supervise.StateQueued || got.Session != "ses-child-architect" {
-		t.Fatalf("the child's architect after the stop = %s with session %q, want it queued with its session kept, so a start of it is a retry: the case's premise",
-			got.State, got.Session)
-	}
-	reopenTheRoot(rig)
-	setTheChildToTodo(rig)
+			stopTheRootForOldStart(rig)
+			rig.drain()
+			if got := rig.machine(doorChild, claim.RoleArchitect).Claim(); got.State != supervise.StateQueued || got.Session != "ses-child-architect" {
+				t.Fatalf("the child's architect after the stop = %s with session %q, want it queued with its session kept, so a start of it is a retry: the case's premise",
+					got.State, got.Session)
+			}
+			resumeTheRootForOldStart(rig)
+			setTheChildToTodo(rig)
 
-	called := len(rig.rt.Calls())
-	if err := rig.runner.execute(rig.ctx, held); err != nil {
-		t.Fatalf("the start held from before the stop = %v, want it finished without acting", err)
+			if tc.fenced {
+				called := len(rig.rt.Calls())
+				if err := rig.runner.execute(rig.ctx, held); err != nil {
+					t.Fatalf("the start held from before the stop = %v, want it finished without acting", err)
+				}
+				if launches := launchesSince(rig.rt, token, called); len(launches) != 0 {
+					t.Fatalf("the start held from before the stop retried the child's architect %+v after the resume, want no launch", launches)
+				}
+				if got := rig.machine(doorChild, claim.RoleArchitect).Claim(); got.State != supervise.StateQueued {
+					t.Fatalf("the child's architect after the held start = %s, want it still queued", got.State)
+				}
+			}
+
+			var fence int64
+			if err := rig.pool.QueryRow(rig.ctx, `select stopped_start_row from claims where token = $1`, string(token)).Scan(&fence); err != nil || fence <= 0 {
+				t.Fatalf("the fence of the child's architect after the stop = %d, %v; want the stop's release row", fence, err)
+			}
+			if !tc.fenced {
+				if _, err := rig.pool.Exec(rig.ctx, `update claims set stopped_start_row = 0 where token = $1`, string(token)); err != nil {
+					t.Fatalf("remove the fence: %v", err)
+				}
+			}
+			current := readIssue(t, rig.pool, doorChild).GenerationOf("start", claim.RoleArchitect)
+			below, err := record.NewOutboxRow(doorChild, record.SuperviseRequest{Op: "start", Tree: doorRoot, Role: claim.RoleArchitect,
+				Generation: current, Task: "Continue the design."}, time.Now())
+			if err != nil {
+				t.Fatalf("build a start of the current generation: %v", err)
+			}
+			below.ID = fence - 1
+			called := len(rig.rt.Calls())
+			if err := rig.runner.execute(rig.ctx, below); err != nil {
+				t.Fatalf("the start of generation %d at row %d, just below the fence %d = %v, want it finished", current, below.ID, fence, err)
+			}
+			if launched := len(launchesSince(rig.rt, token, called)) != 0; launched == tc.fenced {
+				t.Fatalf("the start of generation %d at row %d, below the fence %d, launched the child's architect: %t; want %t",
+					current, below.ID, fence, launched, !tc.fenced)
+			}
+		})
 	}
-	if launches := launchesSince(rig.rt, token, called); len(launches) != 0 {
-		t.Fatalf("the start held from before the stop retried the child's architect %+v after the resume, want no launch", launches)
+}
+
+func stopTheRootForOldStart(rig *childArchitectRig) {
+	rig.t.Helper()
+	rig.apply("root-stopped", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
+		Status: "backlog", HandedOver: true, Title: "root", Rank: "U", PersonActor: "smoke", StatusChanged: true, StatusMoveSeq: 3})
+	for _, key := range []string{doorRoot, doorChild} {
+		if got := readIssue(rig.t, rig.pool, key); got.StoppedBy != doorRoot || got.Phase != phase.Done {
+			rig.t.Fatalf("a person's root backlog left %s at %s, stopped by %q; want done, stopped by %s", key, got.Phase, got.StoppedBy, doorRoot)
+		}
 	}
-	if got := rig.machine(doorChild, claim.RoleArchitect).Claim(); got.State != supervise.StateQueued {
-		t.Fatalf("the child's architect after the held start = %s, want it still queued", got.State)
+}
+
+func resumeTheRootForOldStart(rig *childArchitectRig) {
+	rig.t.Helper()
+	rig.apply("root-todo", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated",
+		Status: "todo", HandedOver: true, Title: "root", Rank: "U", PersonActor: "smoke", StatusChanged: true, StatusMoveSeq: 4})
+	if got := readIssue(rig.t, rig.pool, doorRoot); got.StoppedBy != "" {
+		rig.t.Fatalf("the root after its person's todo is stopped by %q, want the stop cleared", got.StoppedBy)
+	}
+	if got := readIssue(rig.t, rig.pool, doorChild); got.StoppedBy != doorRoot || got.Phase != phase.Done {
+		rig.t.Fatalf("the root's resume left its child at %s, stopped by %q; want done, stopped by %s", got.Phase, got.StoppedBy, doorRoot)
 	}
 }
 
@@ -87,12 +155,13 @@ func setTheChildToTodo(rig *childArchitectRig) {
 	if child.DispatchStatus == "todo" {
 		seq++
 		rig.apply("child-backlog", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated",
-			Status: "backlog", Title: doorChild, Parent: doorRoot, Rank: "V", PersonActor: "smoke"})
+			Status: "backlog", Title: doorChild, Parent: doorRoot, Rank: "V", PersonActor: "smoke", StatusChanged: true, StatusMoveSeq: seq})
 	}
 	rig.apply("child-todo", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: seq + 1, Type: "issue.updated",
-		Status: "todo", Title: doorChild, Parent: doorRoot, Rank: "V", PersonActor: "smoke"})
-	if got := readIssue(rig.t, rig.pool, doorChild); got.Phase == phase.Done || got.Tree != doorRoot || got.Generation != child.Generation+1 {
-		rig.t.Fatalf("the child after a person's todo = %s in the tree of %s at generation %d, want it re-entered in the tree of %s at generation %d",
-			got.Phase, got.Tree, got.Generation, doorRoot, child.Generation+1)
+		Status: "todo", Title: doorChild, Parent: doorRoot, Rank: "V", PersonActor: "smoke", StatusChanged: true, StatusMoveSeq: seq + 1})
+	if got := readIssue(rig.t, rig.pool, doorChild); got.Phase == phase.Done || got.Tree != doorRoot ||
+		got.Generation != child.Generation+1 || got.StoppedBy != "" {
+		rig.t.Fatalf("the child after a person's todo = %s in the tree of %s at generation %d, stopped by %q; want it re-entered and not stopped in the tree of %s",
+			got.Phase, got.Tree, got.Generation, got.StoppedBy, doorRoot)
 	}
 }

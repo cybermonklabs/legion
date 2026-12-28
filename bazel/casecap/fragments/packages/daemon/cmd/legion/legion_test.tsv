@@ -382,7 +382,6 @@
 ["TestPlainStateShowsAWaitsTextAsTerminalText"]	300
 ["TestPlainStateSummarizesTheAgentsInAToolCall"]	300
 ["TestPlainStateSummarizesTheHeldLifecycleRows"]	300
-["TestPlainStateSummarizesTheMergeWaits"]	300
 ["TestPlainStateSummarizesTheOpenProductionChecks"]	300
 ["TestPlainStateSummarizesThePendingStatusWrites"]	300
 ["TestPrePushResolvesTheSourceAfterEveryCheck"]	300

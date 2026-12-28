@@ -117,7 +117,6 @@
 ["TestALongSessionsWholeRowWriteStaysHOT"]	300
 ["TestALongStatementSurvivesTheIdleBound"]	300
 ["TestAMarkOfAClaimRunsAtReadCommittedWhateverTheDatabasesDefault"]	300
-["TestAMergeReadHasOneDatabaseWideSlot"]	300
 ["TestAMessageMarkOutlivesMachineWritesButStandsOnlyUntilTheNextTurn"]	300
 ["TestANewAgentGivenTheNameOfAClaimFromBeforeTheUpgradeStartsASessionOfItsOwn"]	300
 ["TestANilInFlightTracksNoOperations"]	300
@@ -301,8 +300,6 @@
 ["TestMalformedWorkflowCloseCannotSelectOperatorAuthority"]	300
 ["TestMarkDeliveryRanIsFencedOnTheDeliveryID"]	300
 ["TestMarkDeliveryRanMakesTheCreditOfTheCopyFinal"]	300
-["TestMergeReadSlotMarksItsCallerAndReturnsItsConnection"]	300
-["TestMergeReadSlotReleasesTwiceWithoutPanic"]	300
 ["TestMergedHeadsAreEveryMergedHeadTheIssuesRecordNames"]	300
 ["TestMergedIntoIssueBaseMigrationAndWayBack"]	300
 ["TestMessageWakePacingUpgradeAndWayBack"]	300
@@ -471,8 +468,6 @@
 ["TestTheFirstViewOfAReleaseIsOneReadOnlySnapshot"]	300
 ["TestTheFleetAlertLinesMigrationAddsItsTableToADatabaseMainsMigrationsMade"]	300
 ["TestTheFollowedTopicWayBackLeavesStartsTheReleaseBeforeDecodes"]	300
-["TestTheForwardMergeCarryWayBackLeavesRowsTheReleaseBeforeDecodes"]	300
-["TestTheForwardMergeReadMigrationAddsItsIndependentColumnAndItsWayBackRemovesReadsDatabaseWide"]	300
 ["TestTheGateBasisArrivesWith20261114064234"]	300
 ["TestTheGatesReviewMarksArriveWith0055"]	300
 ["TestTheGatewayClassMigrationRollsForwardAndItsWayBackRunsAgain"]	300
@@ -510,7 +505,6 @@
 ["TestTheMemoryDrawIsCopiedIntoTheAssignmentsBy20261111045636"]	300
 ["TestTheMergeCommitAndTheProductionCheckArriveWith0049"]	300
 ["TestTheMergeHoldsRowsGoAndTheCheckRefusesTheirKind"]	300
-["TestTheMergeReadSlotCountsInItsCallersClass"]	300
 ["TestTheMigrationAddsVerifyingAndKeepsEveryRow"]	300
 ["TestTheMigrationBackfillDeclaresNothingOld"]	300
 ["TestTheMigrationClearsTheStartFailureOfAClaimWhoseAgentIsUp"]	300
@@ -567,6 +561,14 @@
 ["TestTheProjectPauseRecordsWith20261115194357"]	300
 ["TestTheProjectPauseWayBackLeavesWhatTheReleaseBeforeReads"]	300
 ["TestTheProjectReleaseMigrationAppliesOverTodaysRows"]	300
+["TestThePublishedNoticePayloadGoesUpBackAndUpAgain"]	300
+["TestThePublishedNoticePayloadMigrationAppliesBesideWritersThatKeepWriting"]	300
+["TestThePublishedNoticePayloadMigrationGivesUpWhenItsBudgetIsSpent"]	300
+["TestThePublishedNoticePayloadMigrationWaitsOutAWriterWithinItsBudget"]	300
+["TestThePublishedNoticePayloadWayBackRefusesAQueuedCopy"]	300
+["TestThePublishedNoticePayloadWayBackRefusesAnUnexpiredProof"]	300
+["TestThePublishedNoticePayloadWayBackRunsOnAnEmptyStore"]	300
+["TestThePublishedNoticePayloadWayBackRunsOnceTheProofAndTheCopyHaveSettled"]	300
 ["TestThePullRequestsByTaskWayBackKeepsTheRowOfEachIssuesMerge"]	300
 ["TestTheQueuedWaitingForSlotNoticeIsGoneAfter20261109060737"]	300
 ["TestTheReleaseOfTheCyberPolicyHoldsLeavesFailedClaimsAndStartsThatDecode"]	300

@@ -54,6 +54,7 @@ type Issue struct {
 	TreeGeneration        uint64
 	ReadmittedGeneration  uint64
 	ReadmittedSeq         int64
+	TodoMoveSeq           int64
 	Merge                 Merge
 	CloseWaitSince        *time.Time
 	CloseWait             json.RawMessage
@@ -69,7 +70,6 @@ type Issue struct {
 	JoinedReviewTasks     []string
 	ObservedStepRole      claim.Role
 	ClaimLeft             *ClaimLeft
-	MergeReadWaits        bool
 	StoppedBy             string
 }
 
@@ -239,6 +239,11 @@ func (i Issue) TaskRootNeedsHistory(revision int64) bool {
 // VerifiedClosedRoot reports whether the root still stands at its verified close.
 func (i Issue) VerifiedClosedRoot() bool {
 	return claim.IsTreeRoot(i.Key, i.Tree) && i.Parent == nil && i.ClosedOnChecksAt != nil && i.Status == DoneStatus
+}
+
+// StrandedTodo says the issue is a child left at done with status todo while its tree was not live.
+func (i Issue) StrandedTodo() bool {
+	return !claim.IsTreeRoot(i.Key, i.Tree) && i.Status == "todo" && i.Phase == phase.Done && i.StoppedBy == ""
 }
 
 func (i Issue) Readmittable() bool {

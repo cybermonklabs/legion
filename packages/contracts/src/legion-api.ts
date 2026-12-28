@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { DISPATCH_HANDOFF_BODY_MAX, isJsonObjectText, PROJECT_KEY_PATTERN } from "./dispatch-tools";
-import { COMMIT_ID_PATTERN } from "./dispatch-tools-constants";
 import {
   PlanTaskArchiveSchema,
   PlanTaskCancellationSchema,
@@ -935,7 +934,6 @@ const legionCapabilityState = /* @__PURE__ */ lazySchema("legionCapabilityState"
 const legionSettings = /* @__PURE__ */ lazySchema("legionSettings", () =>
   z.looseObject({
     worker_boot_timeout_seconds: z.number().int().positive().optional(),
-    blocker_merge_ends_wait: z.boolean().optional(),
     goal_check_interval_minutes: z.number().positive().optional(),
   })
 );
@@ -2108,13 +2106,6 @@ export const LegionHandoffCompleteRequest = /* @__PURE__ */ lazySchema(
           .min(1)
           .refine((tasks) => new Set(tasks).size === tasks.length)
           .optional(),
-        mergedPullRequest: z
-          .strictObject({
-            repo: nonEmptyString,
-            number: z.number().int().positive(),
-            mergeCommit: z.string().regex(COMMIT_ID_PATTERN),
-          })
-          .optional(),
       })
       .refine(
         (request) =>
@@ -2136,51 +2127,6 @@ export const LegionHandoffCompleteRequest = /* @__PURE__ */ lazySchema(
       )
       .refine((request) => request.lookId === undefined || request.checkOpenedAt !== undefined, {
         message: "lookId is carried only by a report naming checkOpenedAt",
-      })
-      .refine(
-        (request) =>
-          request.mergedPullRequest === undefined ||
-          (request.commit !== undefined &&
-            COMMIT_ID_PATTERN.test(request.commit) &&
-            request.verdict === "" &&
-            request.report === undefined &&
-            request.checkOpenedAt === undefined &&
-            request.wakeAt === undefined &&
-            request.planRating === undefined &&
-            request.failedTasks === undefined),
-        { message: "a merge report names the pull request, its head and its merge commit alone" }
-      )
-);
-
-export function legionReviewBodyMissing(event: string, body: string | undefined): boolean {
-  return event !== "approve" && goBlankPattern.test(body ?? "");
-}
-
-export const LegionReviewSubmitRequest = /* @__PURE__ */ lazySchema(
-  "LegionReviewSubmitRequest",
-  () =>
-    z
-      .strictObject({
-        grantId: nonEmptyString,
-        event: z.enum(LEGION_REVIEW_EVENTS),
-        head: z.string().regex(COMMIT_ID_PATTERN).optional(),
-        body: z.string(),
-        comments: z
-          .array(
-            z.strictObject({
-              path: nonEmptyString,
-              line: z.number().int().positive(),
-              side: z.enum(["LEFT", "RIGHT"]).optional(),
-              body: nonEmptyString,
-            })
-          )
-          .optional(),
-        pullRequest: z
-          .strictObject({ repo: nonEmptyString, number: z.number().int().positive() })
-          .optional(),
-      })
-      .refine((request) => !legionReviewBodyMissing(request.event, request.body), {
-        message: "body is required for request_changes and comment",
       })
 );
 
@@ -2388,18 +2334,6 @@ export const LegionChildRequest = /* @__PURE__ */ lazySchema("LegionChildRequest
     grantId: nonEmptyString,
     issue: nonEmptyString,
   })
-);
-
-export const LegionReviewAssignRequest = /* @__PURE__ */ lazySchema(
-  "LegionReviewAssignRequest",
-  () =>
-    z.strictObject({
-      grantId: nonEmptyString,
-      issue: nonEmptyString,
-      repo: nonEmptyString,
-      pullRequest: z.number().int().positive(),
-      head: z.string().regex(COMMIT_ID_PATTERN),
-    })
 );
 
 export const LegionPlanRegisterRequest = /* @__PURE__ */ lazySchema(

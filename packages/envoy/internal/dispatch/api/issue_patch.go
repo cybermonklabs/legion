@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 const IssuePatchApplicationName = "dispatch-issue-patch"
@@ -37,6 +38,8 @@ const issueUpdatedNow = "greatest(updated_at, clock_timestamp())"
 type updateIssueInput struct {
 	Title          *string               `json:"title"`
 	Status         *string               `json:"status"`
+	FoldedInto     *string               `json:"folded_into,omitempty"`
+	FoldReason     *string               `json:"fold_reason,omitempty"`
 	Rank           *rankInput            `json:"rank"`
 	Labels         *[]string             `json:"labels"`
 	LabelsAdd      *[]string             `json:"labels_add"`
@@ -231,6 +234,16 @@ type issueWriteResult struct {
 	admissionReply  json.RawMessage
 }
 
+// parkPlansStop answers whether a status write to status, from the status prior its issue stood in
+// when the write read it before any lock, is planned as a stop. A park is a stop only from a status
+// that is not parked (stopCauseOf): a move between two parked statuses, backlog to icebox, stops
+// nothing, so it plans no stop and takes no lock for one. A park this read misses, of an issue that
+// left the parked statuses before the write locked it, is refused 409 PARENT_CONTENDED under the
+// locks. A status the write could not read ("") is not parked, so a park from it plans a stop.
+func parkPlansStop(prior, status string) bool {
+	return isBacklogStatus(status) && !isBacklogStatus(prior)
+}
+
 // issueEligibilityActor writes the issue.eligibility_changed notice on each open issue a blocker
 // waits: the notice is Dispatch's, never the blocker's writer's, whose project a reader of the
 // waiting issue may not see.
@@ -360,10 +373,14 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 	}
 	closes := input.Status != nil && status == "done"
+	fold, err := parseIssueFold(input, key, status)
+	if err != nil {
+		return issueWriteResult{}, err
+	}
 	var verifiedRead *verifiedCloseCheckRead
 	p0 := p0Write{priority: priority, namesPriority: priorityProvided, parent: parent, namesParent: parentProvided}
 	// through (refuseP0BeforeSettlement). A close that moves the issue between equal neighbours while
-	if closes {
+	if closes && fold == nil {
 		if err := s.probeEqualMove(ctx, call); err != nil {
 			return issueWriteResult{}, err
 		}
@@ -374,8 +391,10 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		if input.Labels != nil {
 			replacement = &labels
 		}
-		if err := s.refuseUnauthorizedCloseBeforeSettlement(ctx, call, parentProvided, parent, replacement, labelsAdd); err != nil {
-			return issueWriteResult{}, err
+		if !call.close.needsManagingParent() {
+			if err := s.refuseUnauthorizedCloseBeforeSettlement(ctx, call, parentProvided, parent, replacement, labelsAdd); err != nil {
+				return issueWriteResult{}, err
+			}
 		}
 		if call.close != nil {
 			s.settleIssueBeforeClose(call.outliving, key)
@@ -434,14 +453,59 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, err
 	}
 
+	// A write that may stop its issue is planned here, before any lock, because a stop locks more
+	// than its own write needs. The plan must hold whenever stopCauseOf can stop the issue below; a
+	// stop it misses is refused 409 PARENT_CONTENDED there. A reasoned close is read by its reason,
+	// not by `call.close.cancelled`: judgeVerifiedClose sets that flag only after the locks, and only
+	// a close with a reason can be cancelled (issue_close.go). A label list without legion is a stop
+	// only when the issue carries legion now; read unlocked, a label a concurrent write adds is the
+	// stop the plan misses.
+	mayCancel := closes && (fold != nil || call.close != nil && call.close.reason != "")
+	// A status write takes the dependency locks when it can open or close an issue: a close, or a move
+	// out of an issue that is not open now (stopFanoutOpenSQL), read unlocked here as the labels are
+	// below; a reopen this read misses is refused once the issue is locked. A blocker is met by its
+	// done status (issue_unmet_blockers), so a reopen can unmeet the blocker a checked admission reads,
+	// and must not commit between that read and the admission's commit. A move between two open
+	// statuses changes no blocker and no stop's open descendants, and takes none. The same read gives
+	// the status a park moves out of (parkPlansStop).
+	mayReopen, prior := false, ""
+	if input.Status != nil && !closes {
+		if err := tx.QueryRow(ctx, `select not (`+stopFanoutOpenSQL+`), i.status from issues i where i.key = $1`, key).Scan(&mayReopen, &prior); err != nil &&
+			!errors.Is(err, pgx.ErrNoRows) {
+			return issueWriteResult{}, err
+		}
+	}
+	mayPark := input.Status != nil && parkPlansStop(prior, status)
+	mayRemoveLegion := false
+	if input.Labels != nil && !carriesLegion(labels) {
+		var current []string
+		if err := tx.QueryRow(ctx, `select labels from issues where key = $1`, key).Scan(&current); err != nil &&
+			!errors.Is(err, pgx.ErrNoRows) {
+			return issueWriteResult{}, err
+		}
+		mayRemoveLegion = carriesLegion(current)
+	}
+	mayStop := mayCancel || mayPark || mayRemoveLegion
+	// A planned stop takes the dependency locks that every parent write and every status write that
+	// opens or closes an issue takes, so no issue joins or leaves the stopped issue's open descendants
+	// while the stop runs: the recipients it reads below are the ones it commits with. A park or a
+	// label removal need not open or close its issue, so it takes them as a planned stop; without
+	// them a reparent under a closed descendant, whose owner the stop does not lock, could land
+	// between the stop's last read of its recipients and its commit.
 	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided ||
-		input.RefuseOpenForeignChildren || input.Status != nil || input.CheckAdmission
+		input.RefuseOpenForeignChildren || closes || mayReopen || input.CheckAdmission || fold != nil || mayStop
 	ruleStatus := input.Status != nil && s.deps.ParentStatusRule.On()
-	var checkStatusRights bool
+	var checkStatusRights, provenSessions, authorityChain bool
 	var project string
-	if dependencyWrite || ruleStatus || input.Rank != nil || restoreRank {
+	if dependencyWrite || input.Status != nil || input.Rank != nil || restoreRank {
 		if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
 			return issueWriteResult{}, err
+		}
+		if input.Status != nil || parentProvided {
+			var err error
+			if provenSessions, err = readProvenSessionsShared(ctx, tx, project); err != nil {
+				return issueWriteResult{}, err
+			}
 		}
 		checkStatusRights = ruleStatus && s.deps.ParentStatusRule.holds(project)
 		if dependencyWrite {
@@ -449,6 +513,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 				return issueWriteResult{}, err
 			}
 		}
+		authorityChain = checkStatusRights || provenSessions || fold != nil
 		if restoreRank || (input.Rank != nil && !rankPlan.Equal) {
 			if err := boardrank.Lock(ctx, tx, project); err != nil {
 				return issueWriteResult{}, err
@@ -483,9 +548,12 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 
 	named := make([]string, 0, 3+len(inheriting))
+	if fold != nil {
+		named = append(named, fold.target)
+	}
 	if parent != nil {
 		named = append(named, *parent)
-		if checkStatusRights {
+		if authorityChain {
 			var ancestors []string
 			if err := tx.QueryRow(ctx, `select `+sameProjectAncestorsTerm("$1", "$2"), *parent, project).Scan(&ancestors); err != nil {
 				return issueWriteResult{}, err
@@ -509,9 +577,19 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	for _, below := range inheriting {
 		named = append(named, below.Key)
 	}
+	// A planned stop reads its recipients here, before the first owner lock, so that they join the one
+	// sorted set of owners this write locks rather than being locked one at a time after it.
+	var stopOwners []string
+	if mayStop {
+		stopOwners, err = stopFanoutRecipients(ctx, tx, key)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		named = append(named, stopOwners...)
+	}
 	var chain []string
 	if input.Status != nil || parentProvided {
-		chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, checkStatusRights, named...)
+		chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, authorityChain || call.close.needsManagingParent(), named...)
 	} else {
 		err = lockPatchOwners(ctx, tx, key, named...)
 	}
@@ -538,8 +616,14 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if s.afterIssueLoad != nil {
 		s.afterIssueLoad(ctx, key)
 	}
+	if fold != nil && before.Status == "done" {
+		if err := fold.verifyRetry(ctx, tx, key, call.writer); err != nil {
+			return issueWriteResult{}, err
+		}
+		return issueWriteResult{issue: before, previousLastSeq: before.LastSeq}, nil
+	}
 	if call.close != nil {
-		answered, err := s.judgeVerifiedClose(ctx, tx, before, call.close, verifiedRead)
+		answered, err := s.judgeVerifiedClose(ctx, tx, before, call.close, verifiedRead, call.writer)
 		if err != nil {
 			return issueWriteResult{}, err
 		}
@@ -603,6 +687,13 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	closing := closes && before.ClosedAt == nil
 	reopening := input.Status != nil && !closes && before.ClosedAt != nil
+	// A status write that opens its issue holds the dependency locks (mayReopen). One that read its
+	// issue open before the locks, and finds it closed under them, holds none, so it is refused with
+	// 409 PARENT_CONTENDED and the retry plans the reopen.
+	if input.Status != nil && !dependencyWrite && (before.ClosedAt != nil || before.Status == "done") {
+		return issueWriteResult{}, errorf(apicode.ParentContended,
+			"%s closed while this request read it, so its reopen was not locked. Read the issue and retry.", key)
+	}
 	var reopen patchReopenDecision
 	if before.ClosedAt != nil {
 		fields := fieldsOnClosedIssue(call, before, componentsProvided,
@@ -621,7 +712,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 	}
 	var recheckCloseBasis bool
-	if closing && call.close == nil {
+	if closing && call.close == nil && fold == nil {
 		recheckCloseBasis, err = s.confirmCloseCheckRead(ctx, tx, key, call.closeRead)
 		if err != nil {
 			return issueWriteResult{}, err
@@ -660,9 +751,20 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		statusAfter = &status
 	}
 	plan := issueWritePlanOfPatch(before, statusAfter, parentProvided, parent)
-	statusAuthority, err := s.authorizeChildStatus(ctx, tx, call.writer, plan.steps[0], labelsAfter, true)
-	if err != nil {
-		return issueWriteResult{}, err
+	plan.steps[0].fold = fold != nil
+	var statusAuthority statusAuthorization
+	if call.close.needsManagingParent() {
+		statusAuthority.marked = true
+	} else {
+		statusAuthority, err = s.authorizeManagementWrite(ctx, tx, call.writer, plan.steps[0], provenSessions, labelsAfter, true)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+	}
+	if fold != nil {
+		if err := fold.verifyTarget(ctx, tx, call.writer); err != nil {
+			return issueWriteResult{}, err
+		}
 	}
 	if reopen == reopenAsController && s.deps.ParentStatusRule.holds(before.Project) {
 		statusAuthority.controller = true
@@ -684,7 +786,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 	}
 	if input.RefuseOpenForeignChildren {
-		if err := refuseOpenForeignChildren(ctx, tx, key, before.Project, callerProject); err != nil {
+		if err := refuseOpenForeignChildren(ctx, tx, key, before.Project, callerProject, status); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -714,8 +816,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if input.Title != nil {
 		set("title", *input.Title)
 	}
-	writeStatus := input.Status != nil
-	if checkStatusRights && status == "todo" && !statusChanged && before.Parent != nil && call.writeID == "" {
+	writeStatus := input.Status != nil && (!statusAuthority.repeatParkNoop || call.writeID != "")
+	if (checkStatusRights || provenSessions) && status == "todo" && !statusChanged && before.Parent != nil && call.writeID == "" {
 		managed, err := legionManagedStatus(ctx, tx, key)
 		if err != nil {
 			return issueWriteResult{}, err
@@ -885,6 +987,11 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
+	if statusAuthority.managingResume {
+		if err := requireRunnableChild(ctx, tx, key); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
 	if input.Advances != nil {
 		if err := writeIssueAdvances(ctx, tx, key, heldAdvances, advances, actor, s.clock().Now().UTC()); err != nil {
 			return issueWriteResult{}, err
@@ -996,15 +1103,28 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, err
 	}
 	payload.P0Role = p0Role
-	payload.StatusRights = statusAuthority.marked
-	if statusAuthority.controller {
-		payload.StatusRole = "controller"
+	switch {
+	case statusAuthority.marked:
+		payload.StatusRights = new(true)
+	case input.Status == nil || statusAuthority.repeatParkNoop:
+		markParkUnchanged(&payload)
+	}
+	payload.StatusRole = statusAuthority.parkRole
+	if statusAuthority.controller && statusChanged || labelController {
+		payload.StatusRole = controllerStatusRole
 	}
 	payload.WriteID = call.writeID
 	payload.AcceptancePreviousStatus = call.acceptancePreviousStatus(before, after, closing)
 	payload.ClosedByPerson = closing && call.writer.credential.IsPerson()
 	if eventType == "issue.closed" {
-		payload.Close = call.close.mark(actor)
+		if fold != nil {
+			if err := workflowstore.RevokeFoldedTaskAttempts(ctx, tx, key); err != nil {
+				return issueWriteResult{}, err
+			}
+			payload.Close = fold.mark(actor)
+		} else {
+			payload.Close = call.close.mark(actor)
+		}
 	}
 	var movedAssignees []string
 	if slices.Contains(changedFields, "assignee") {
@@ -1075,6 +1195,52 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, err
 	}
 	appended = append(appended, event)
+	// R36's fan-out. The transaction this runs in opens at `pool.BeginTx` and commits at
+	// `ledger.CommitReading`; every statement between them, this one included, commits or rolls
+	// back together, so no daemon is told of a stop that did not happen. It sits **after** the
+	// stopping event is queued (appended above) because the notification's `by_seq` is that
+	// event's own sequence, read from the stopped issue's row when the notification inserts.
+	//
+	// It re-derives no authority. `stopCauseOf` reads the issue's state before and after this
+	// write, and the close disposition this same write records on its `issue.closed` event, and
+	// nothing else. By the time it runs, a status move has passed `statusAuthority`, a label
+	// removal has passed `checkLegionLabelRemoval`, and a close has passed its own authorization:
+	// `judgeVerifiedClose` for a reasoned close, `authorizeChildFold` for a fold. So a write that
+	// was refused never reaches here, and a write that was permitted is not judged a second time.
+	//
+	// Cancellation is read from the recorded disposition rather than from `call.close.cancelled`
+	// because two writers cancel a close here and only one of them sets that flag: a fold carries
+	// its cancellation in `fold.mark`, with `call.close` nil. Reading the flag would stop the
+	// descendants of a reasoned cancellation and leave a folded child's running.
+	//
+	// A stop runs only as planned before the locks (mayStop): with the dependency locks held and its
+	// recipients locked in the one sorted set of owners, with the stopped issue. A stop the plan
+	// missed, a label removal from an issue that gained legion after the plan read it, holds neither,
+	// so it is refused with 409 PARENT_CONTENDED and the retry plans it. The recipients are read
+	// again under the locks. Every Dispatch writer that moves an issue into or out of the set, or
+	// opens or closes one, takes the dependency locks this stop holds, so the two reads agree; a
+	// writer that skipped them would change the set here, and the stop is then refused the same way
+	// rather than lock the new recipient late, out of the owner order a concurrent writer takes.
+	cancelled := payload.Close != nil && payload.Close.Disposition == model.IssueCloseCancelled
+	if cause, stops := stopCauseOf(before, after, cancelled); stops {
+		if !mayStop {
+			return issueWriteResult{}, errorf(apicode.ParentContended,
+				"%s changed while this request read it, so its stop was not locked. Read the issue and retry.", key)
+		}
+		recipients, err := stopFanoutRecipients(ctx, tx, key)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		if !slices.Equal(stopOwners, recipients) {
+			return issueWriteResult{}, errorf(apicode.ParentContended,
+				"%s's open descendants changed while this request waited to lock them. Read the issue and retry.", key)
+		}
+		stopEvents, err := s.queueDescendantStops(ledger, actor, key, cause, recipients)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		appended = append(appended, stopEvents...)
+	}
 	if previousClaim != nil {
 		released, err := s.queueEvent(ledger, claimEvent("issue.released", key, actor, after, previousClaim, "closed", payload.Ancestors))
 		if err != nil {
@@ -1382,6 +1548,7 @@ func (s *server) queueInheritedPriorityEvents(
 		payload := model.NewIssueEventPayload(issue, model.ReferenceChanges{})
 		payload.Changed = changed
 		payload.Ancestors = chains[key]
+		markParkUnchanged(&payload)
 		event, err := s.queueEvent(ledger, issueOwner(key).event("issue.updated", actor, payload))
 		if err != nil {
 			return nil, err

@@ -41,22 +41,6 @@ func (w Walk) joinedPlace(role claim.Role) int {
 	return 0
 }
 
-func (w Walk) agentsAt() []claim.Agent {
-	var agents []claim.Agent
-	if places := w.joinAt(w.Place); len(places) > 1 {
-		for _, at := range places {
-			if agent := w.Steps[at-1].AgentName(); agent != "" {
-				agents = append(agents, agent)
-			}
-		}
-		return agents
-	}
-	if step, ok := w.stepAt(w.Place); ok && step.AgentName() != "" {
-		agents = append(agents, step.AgentName())
-	}
-	return agents
-}
-
 func joinedTable(line []phase.Phase, steps []record.PlanStep) []Row {
 	rows := StoredTableOf(line)
 	together := func(at int) bool { return steps[at-1].Together }

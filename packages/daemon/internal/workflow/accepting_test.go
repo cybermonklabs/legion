@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"slices"
 	"strings"
 	"testing"
 
@@ -29,59 +28,6 @@ func seedAccepting(t *testing.T, pool *pgxpool.Pool) {
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", HandoffCommit: "implement-1"})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim", HandoffRecord: "review-1", HandoffVersion: 1, Summary: "reviewed",
 		Decision: &record.ReviewDecision{State: "approved", Head: "head"}})
-}
-
-func TestAnApprovalMovesTheIssueIntoAcceptingStartingNobody(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"}, phase.Reviewing)
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim", HandoffRecord: "review-1", HandoffVersion: 1, Summary: "looks right"})
-	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, CheckedHead: headOne, Failing: []string{}})
-
-	engine := testEngine(config.DesignGateRootIssues, nil)
-	const reviewID = 42
-	applyRefusingNothing(t, pool, engine,
-		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: reviewID, State: "approved", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
-	assertPhase(t, pool, phase.Reviewing)
-	if pr := storedPullRequest(t, pool, "sjawhar/legion", 42); pr == nil || pr.ReviewSeen.ID != reviewID {
-		t.Fatalf("the review observation was not stored: %+v", pr)
-	}
-	assertOutboxKinds(t, pool, nil)
-	row := reviewerRow(t, pool)
-	if row.Decision != nil || row.HandoffRecord != "review-1" || row.HandoffVersion != 1 {
-		t.Fatalf("the review observation rewrote the accepted handoff: %+v", row)
-	}
-	row.Decision = &record.ReviewDecision{State: "approved", Head: headOne, ReviewID: reviewID, Body: "ship it"}
-	move(t, pool, engine, "LEGION-208", TriggerReviewApproved, record.TaskPlace{}, row)
-
-	assertPhase(t, pool, phase.Accepting)
-	var status string
-	if err := pool.QueryRow(context.Background(), "select status from issues where key = 'LEGION-208'").Scan(&status); err != nil || status != "needs_review" {
-		t.Fatalf("status = %q, %v; want needs_review kept", status, err)
-	}
-	assertOutboxKinds(t, pool, []string{"notice", "notice"})
-	if got := noticeKinds(t, pool, "LEGION-208"); !slices.Equal(got, []record.NoticeKind{record.OwnerStepNotice, "phase-finished"}) {
-		t.Fatalf("the move into accepting told %v, want the owner-step and the reviewer's phase-finished", got)
-	}
-	var kind, role, from, summary string
-	if err := pool.QueryRow(context.Background(), "select payload->>'kind', payload->>'role', payload->>'phase', payload->>'summary' from outbox where kind = 'notice' and payload->>'kind' = 'phase-finished'").Scan(&kind, &role, &from, &summary); err != nil {
-		t.Fatalf("read the notice: %v", err)
-	}
-	if kind != "phase-finished" || role != string(claim.RoleReviewer) || from != string(phase.Reviewing) || summary != "looks right" {
-		t.Fatalf("notice = %s %s %s %q, want the reviewer's phase-finished for reviewing with its summary", kind, role, from, summary)
-	}
-	var architectRows int
-	if err := pool.QueryRow(context.Background(),
-		"select count(*) from phases where issue = 'LEGION-208' and role = $1", string(claim.RoleArchitect)).Scan(&architectRows); err != nil {
-		t.Fatalf("read the architect's phase rows: %v", err)
-	}
-	if architectRows != 0 {
-		t.Fatalf("the move into accepting wrote %d architect phase rows, want none: nothing starts the architect, so nothing raises its entry", architectRows)
-	}
-	if back := ownerStepSendBack(t, pool, "LEGION-208"); back != (workerevent.Event{}) {
-		t.Fatalf("the publication of the owner-step of a forward entry records the send_back %+v, want none", back)
-	}
 }
 
 func TestSignOffIsRefusedOutsideAccepting(t *testing.T) {

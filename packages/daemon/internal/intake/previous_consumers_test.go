@@ -29,13 +29,14 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 		logs := &lockedBuffer{}
 		spec := consumerSpec(logs)
 		spec.Project = "ACME"
-		const earlier = "legion-go-ACME-dispatch-server"
+		const earlier, github = "legion-go-ACME-dispatch-server", "legion-go-ACME-github"
 		const earlierDelete = "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-ACME-dispatch-server"
-		kept := []string{"legion-go-ACME-dispatch", "legion-go-ACME-github", "legion-go-ACME-wake",
-			"legion-go-CAPTURE-dispatch-server", "legion-go-CAPTURE-dispatch"}
+		const githubDelete = "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-ACME-github"
+		kept := []string{"legion-go-ACME-dispatch", "legion-go-ACME-wake",
+			"legion-go-CAPTURE-dispatch-server", "legion-go-CAPTURE-dispatch", "legion-go-CAPTURE-github"}
 		openCurrentConsumers(t, js, pool, spec)
-		createConsumers(t, stream, earlier, "legion-go-CAPTURE-dispatch-server", "legion-go-CAPTURE-dispatch")
-		requireConsumers(t, stream, append([]string{earlier}, kept...))
+		createConsumers(t, stream, earlier, github, "legion-go-CAPTURE-dispatch-server", "legion-go-CAPTURE-dispatch", "legion-go-CAPTURE-github")
+		requireConsumers(t, stream, append([]string{earlier, github}, kept...))
 		watch := watchDeletes(t, js.Conn().ConnectedUrl())
 		logs.Reset()
 
@@ -43,10 +44,11 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 			t.Fatalf("the start: %v", err)
 		}
 		requireConsumers(t, stream, kept)
-		if deletes := watch.read(t, js.Conn()); !slices.Equal(deletes, []watchedDelete{{subject: earlierDelete, answered: true}}) {
-			t.Fatalf("the start's deletes = %+v, want one, on %s, answered with no error", deletes, earlierDelete)
+		if deletes := watch.read(t, js.Conn()); !slices.Equal(deletes, []watchedDelete{{subject: earlierDelete, answered: true}, {subject: githubDelete, answered: true}}) {
+			t.Fatalf("the start's deletes = %+v, want two, on %s and %s, answered with no error", deletes, earlierDelete, githubDelete)
 		}
 		requireLogLine(t, logs, "level=INFO", "an earlier release's durable consumer is deleted", "consumer="+earlier)
+		requireLogLine(t, logs, "level=INFO", "an earlier release's durable consumer is deleted", "consumer="+github)
 		if line := logLine(logs.String(), "level=WARN", "an earlier release's durable consumer"); line != "" {
 			t.Fatalf("the start logged a delete that failed: %s", line)
 		}
@@ -62,8 +64,9 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 		}
 		requireConsumers(t, stream, kept)
 		const consumerNotFound = 10014
-		if deletes := watch.read(t, restarted); !slices.Equal(deletes, []watchedDelete{{subject: earlierDelete, answered: true, code: consumerNotFound}}) {
-			t.Fatalf("the second start's deletes = %+v, want one, on %s, answered %d, consumer not found", deletes, earlierDelete, consumerNotFound)
+		if deletes := watch.read(t, restarted); !slices.Equal(deletes, []watchedDelete{{subject: earlierDelete, answered: true, code: consumerNotFound},
+			{subject: githubDelete, answered: true, code: consumerNotFound}}) {
+			t.Fatalf("the second start's deletes = %+v, want two, on %s and %s, each answered %d, consumer not found", deletes, earlierDelete, githubDelete, consumerNotFound)
 		}
 		if line := logLine(logs.String(), "an earlier release's durable consumer"); line != "" {
 			t.Fatalf("the second start, whose delete found the consumer gone, logged: %s", line)
@@ -76,7 +79,7 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 			if len(earlier) == 0 {
 				t.Fatalf("previousConsumerNames(%q) lists no name", project)
 			}
-			current := []string{dispatchConsumerName(project), githubConsumerName(project), WakeConsumerName(project)}
+			current := []string{dispatchConsumerName(project), WakeConsumerName(project)}
 			for _, name := range earlier {
 				if slices.Contains(current, name) {
 					t.Errorf("previousConsumerNames(%q) lists %s, which this release opens: every start would delete a current consumer", project, name)
@@ -90,7 +93,7 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 		spec := consumerSpec(&lockedBuffer{})
 		spec.Project = "ACME"
 		earlier := previousConsumerNames(spec.Project)
-		current := []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project), WakeConsumerName(spec.Project)}
+		current := []string{dispatchConsumerName(spec.Project), WakeConsumerName(spec.Project)}
 		openCurrentConsumers(t, js, pool, spec)
 		createConsumers(t, stream, earlier...)
 		requireConsumers(t, stream, slices.Concat(earlier, current))
@@ -128,7 +131,7 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 		if want := time.Duration(len(earlier)) * previousConsumerDeleteBound; took < want || took >= want+deleteBoundMargin {
 			t.Fatalf("the start took %s, want at least its refused deletes' bounds, %s, and less than %s more", took, want, deleteBoundMargin)
 		}
-		for _, name := range []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project), WakeConsumerName(spec.Project)} {
+		for _, name := range []string{dispatchConsumerName(spec.Project), WakeConsumerName(spec.Project)} {
 			if _, err := stream.Consumer(ctx, name); err != nil {
 				t.Fatalf("the start opened no %s: %v", name, err)
 			}

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -24,6 +25,7 @@ func TestNativeReopenCarriesItsRequestIndependentlyOfTheLateFailure(t *testing.T
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	admission.engine.UseTaskSynchronize()
 	const root, result = "LEGION-REOPEN-SCOPE", "a45df778-7cbd-44bf-88a8-904d3f019d26"
+	const older = "46b9281f-d609-45a2-b310-a6c77ed36863"
 	const scope = "Change only the published handover instructions."
 	putIssue(t, pool, record.Issue{
 		Key: root, Tree: root, Project: testProject, Title: "reopen", Rank: "A", HandedOver: true,
@@ -34,7 +36,18 @@ func TestNativeReopenCarriesItsRequestIndependentlyOfTheLateFailure(t *testing.T
 		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
-		_, err := record.NewStore().PutDefect(ctx, tx, record.Defect{
+		records := record.NewStore()
+		olderID, err := records.PutDefect(ctx, tx, record.Defect{
+			Issue: root, Generation: 2, Kind: record.DefectKindCheck, Text: "Failed result " + older,
+			Check: "document", Result: older, ReportedAt: fixedNow.Add(-time.Minute),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := records.CarryDefects(ctx, tx, root, 3, "", []int64{olderID}); err != nil {
+			t.Fatal(err)
+		}
+		_, err = records.PutDefect(ctx, tx, record.Defect{
 			Issue: root, Generation: 3, Kind: record.DefectKindCheck, Text: "Failed result " + result,
 			Check: "document", Result: result, ReportedAt: fixedNow,
 		})
@@ -58,12 +71,16 @@ func TestNativeReopenCarriesItsRequestIndependentlyOfTheLateFailure(t *testing.T
 		}) {
 			t.Fatalf("the new change lost the distinct request or recorded failure: %+v", kept)
 		}
+		if prior, err := records.Defect(ctx, tx, root, olderID); err != nil || prior == nil || !prior.Open() || prior.CarriedBy != 3 {
+			t.Fatalf("prior check result = %+v, %v; want it still open and carried only by generation 3", prior, err)
+		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 	brief := architectStart(t, pool, admission, root, "")
-	if !strings.Contains(brief, scope) || !strings.Contains(brief, result) || strings.Contains(brief, "reopened for the following check failures") {
+	if !strings.Contains(brief, scope) || !strings.Contains(brief, result) || strings.Contains(brief, older) ||
+		strings.Contains(brief, "reopened for the following check failures") {
 		t.Fatalf("the first brief did not keep the request and prior result distinct: %s", brief)
 	}
 }
@@ -77,7 +94,7 @@ func TestNativeVerifiedReopenKeepsReadmissionWithoutALateFailure(t *testing.T) {
 	putIssue(t, pool, record.Issue{
 		Key: root, Tree: root, Project: testProject, Title: "reopen without a retained failure", Rank: "A", HandedOver: true,
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Done,
-		Generation: 3, Status: "todo", DispatchStatus: "todo", LastDispatchSeq: reopenSeq, ClosedOnChecksAt: new(fixedNow),
+		Generation: 3, Status: "todo", DispatchStatus: "todo", LastDispatchSeq: reopenSeq, TodoMoveSeq: reopenSeq, ClosedOnChecksAt: new(fixedNow),
 	})
 	ctx := intake.WithTaskRootReopen(pg.InClass(t.Context(), pg.ClassFacts), root, reopenSeq)
 	if err := store.Transact(ctx, testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {

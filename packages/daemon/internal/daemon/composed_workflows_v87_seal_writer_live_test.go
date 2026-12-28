@@ -37,63 +37,6 @@ import (
 
 const v87SealWait = 20 * time.Second
 
-func TestComposedWorkflowsSealV87(t *testing.T) {
-	// Not parallel: the writer and the candidate take turns on the same project.
-	if obsoleteHoldsLoadedRevision != "7a5969af083f634b7d189a758c6760cabd0dbead" {
-		t.Fatal("early project must be sealed by the pinned v28.13.1 executable")
-	}
-	p, board, dir := openV87Writer(t)
-	mode := os.Getenv("LEGION_E2E_COMPOSED_EARLY_SEAL")
-	if mode == "migrate" {
-		var newest int64
-		if err := p.st.Pool().QueryRow(t.Context(), `select max(version) from schema_version`).Scan(&newest); err != nil {
-			t.Fatalf("read the migrated copy's schema version: %v", err)
-		}
-		board.stop()
-		writeV87Receipt(t, filepath.Join(dir, "v87-early-migrate.json"), map[string]any{
-			"writer": obsoleteHoldsLoadedRevision, "newest": newest, "complete": true,
-		})
-		return
-	}
-	prior := readV87PrePlan(t, dir)
-	r := &ownerStepsRig{stepRecordsRig: v87SharedSteps(t, p, board, prior)}
-	tree := v87ControllerTreeGitHub(t, r.github.url)
-	r.tune = func(o *overrides) { o.githubAPI = tree }
-	var settled map[string]string
-	var pause int64
-	var pauseSession string
-	switch mode {
-	case "paused":
-		pause, pauseSession = pauseV87OldProject(t, r)
-	case "unpaused":
-		settled = sealV87EarlyProject(t, r, prior)
-	case "schema":
-		var records int
-		if err := r.st.Pool().QueryRow(t.Context(), `select count(*) from issues`).Scan(&records); err != nil || records != 0 {
-			t.Fatalf("fresh v28.13.1 schema contains %d issues: %v", records, err)
-		}
-	case "overlap":
-		r.boot()
-		if r.d.state().Issues[prior.Issues[0].Issue].Phase == "" {
-			t.Fatal("the earlier daemon did not serve the original live issue")
-		}
-		writeV87Receipt(t, filepath.Join(dir, "v87-overlap-ready.json"), map[string]any{
-			"writer": obsoleteHoldsLoadedRevision, "project": prior.Project, "dispatch": board.base, "daemon": r.d.base,
-		})
-		if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
-			t.Fatal(err)
-		}
-		r.d.stop()
-	default:
-		t.Fatalf("the early writer cannot seal unknown mode %q", mode)
-	}
-	board.stop()
-	writeV87Receipt(t, filepath.Join(dir, "v87-early-"+mode+".json"), map[string]any{
-		"writer": obsoleteHoldsLoadedRevision, "project": prior.Project, "settled": settled,
-		"pause": pause, "pause_session": pauseSession, "complete": true,
-	})
-}
-
 func v87ControllerTreeGitHub(t *testing.T, upstream string) string {
 	t.Helper()
 	target, err := url.Parse(upstream)

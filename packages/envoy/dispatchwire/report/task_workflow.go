@@ -53,10 +53,13 @@ type TaskOpenInput struct {
 
 // TaskRelease names the close, and while closed, the launches the caller must stop.
 type TaskRelease struct {
-	Task      string      `json:"task"`
-	ReleaseID string      `json:"release_id"`
-	ClosedAt  *time.Time  `json:"closed_at,omitempty"`
-	Launches  []LaunchEnd `json:"launches" nullable:"false"`
+	Task              string      `json:"task"`
+	ReleaseID         string      `json:"release_id"`
+	ClosedAt          *time.Time  `json:"closed_at,omitempty"`
+	Launches          []LaunchEnd `json:"launches" nullable:"false"`
+	RetiredWithoutEnd []LaunchEnd `json:"retired_without_end,omitempty" nullable:"false"`
+	ScopeEndCensus    bool        `json:"scope_end_census,omitempty"`
+	StopProofLaunches []LaunchEnd `json:"stop_proof_launches,omitempty" nullable:"false"`
 }
 
 // LaunchEnd identifies one confirmed launch within the task's attempt history.
@@ -149,6 +152,7 @@ type TaskSlot struct {
 	Attempt                string                 `json:"attempt,omitempty"`
 	TeamRun                string                 `json:"team_run,omitempty"`
 	ReleaseID              string                 `json:"release_id,omitempty"`
+	ReleaseRequired        bool                   `json:"release_required,omitempty"`
 	ClosedAt               *time.Time             `json:"closed_at,omitempty"`
 	CompletedWithoutCommit bool                   `json:"completed_without_commit,omitempty"`
 	DeliveryReady          *bool                  `json:"delivery_ready,omitempty"`
@@ -194,8 +198,10 @@ type AttemptLaunch struct {
 	ReadinessRevision int64             `json:"readiness_revision,omitempty"`
 	ExecutionModel    *string           `json:"execution_model" required:"true"`
 	EndedAt           *time.Time        `json:"ended_at" required:"true"`
+	ScopeEndedAt      *time.Time        `json:"scope_ended_at,omitempty"`
 	RoleType          string            `json:"role_type,omitempty"`
 	ReviewBase        string            `json:"-"`
+	BindingID         string            `json:"binding_id,omitempty"`
 	ReviewComparison  *ReviewComparison `json:"-"`
 }
 
@@ -223,6 +229,7 @@ type TaskAttempt struct {
 	Definition        AttemptPlanTask        `json:"definition"`
 	RoleType          string                 `json:"role_type,omitempty"`
 	Previous          string                 `json:"previous_attempt,omitempty"`
+	CustodyPrevious   *string                `json:"custody_previous,omitempty"`
 	StartedAt         *time.Time             `json:"started_at,omitempty"`
 	FixCheck          string                 `json:"fix_check,omitempty"`
 	Inputs            []AttemptInput         `json:"inputs" nullable:"false"`

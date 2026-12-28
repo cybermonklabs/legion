@@ -34,7 +34,6 @@ func samples() map[string][]Event {
 		"RecordedDeath":         {RecordedDeath{}},
 		"ReportSettled":         {ReportSettled{}},
 		"StallBackstop":         {StallBackstop{}},
-		"ReviewHeadMoved":       {ReviewHeadMoved{}},
 		"TurnPastBound":         {TurnPastBound{}},
 		"PodUpdateSignalled":    {PodUpdateSignalled{}},
 		"RequestSpawn":          {RequestSpawn{}},
@@ -244,8 +243,6 @@ func fenced(ev Event, c Claim) Event {
 		return ReportSettled{Claim: c.Token}
 	case StallBackstop:
 		return StallBackstop{Claim: c.Token, Bound: time.Hour, Deadline: epoch.Add(-time.Hour)}
-	case ReviewHeadMoved:
-		return ReviewHeadMoved{Claim: c.Token, Generation: c.Generation, Head: "head-2"}
 	case TurnPastBound:
 		return TurnPastBound{Claim: c.Token, Bound: time.Hour, TurnStart: c.LastTurnStart}
 	case PodUpdateSignalled:

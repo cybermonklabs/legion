@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -372,9 +371,7 @@ func TestAMergeWhileTheTreeLingersStandsTheChildInVerifying(t *testing.T) {
 		}
 		return starts
 	}
-	if _, err := applyRankedFact(t, context.Background(), pool, "github", "merged", intake.PullRequestMerged{Repo: "acme/widgets", Number: 42, MergeSHA: "merge"}, engine, admission); err != nil {
-		t.Fatalf("ApplyFact merge: %v", err)
-	}
+	takeMergeOf(t, pool, engine, "LEGION-209", 42, "merge")
 	if got, starts := issue(t, pool, "LEGION-209"), childStarts(); got.Phase != phase.Verifying || got.Status != "testing" || len(starts) != 0 {
 		t.Fatalf("the merged child while its tree lingers = %s/%s with starts %v, want verifying/testing with none", got.Phase, got.Status, starts)
 	}
@@ -808,7 +805,7 @@ func TestReconcileReadmitsALingeringRootSetBackToTodo(t *testing.T) {
 	putIssue(t, pool, record.Issue{Key: "LEGION-LINGER", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: "lingering", Tree: "LEGION-LINGER", Phase: phase.Done, Generation: 3, Status: "done", Rank: "A", LingerUntil: &until})
 	confirmNeverMerged(t, pool, "LEGION-LINGER")
 
-	reconcile(t, pool, admission, []dispatch.IssueSummary{{Key: "LEGION-LINGER", ResolvedRepo: "acme/widgets", Title: "lingering", Status: "todo", Rank: "A", HandedOver: handed}})
+	reconcileListed(t, pool, admission, []intake.DispatchIssue{provenListing(dispatch.IssueSummary{Key: "LEGION-LINGER", ResolvedRepo: "acme/widgets", Title: "lingering", Status: "todo", Rank: "A", HandedOver: handed, LastSeq: 1}, 1)}, 1, 1, true)
 	readmitted := issue(t, pool, "LEGION-LINGER")
 	if readmitted.Generation != 4 || readmitted.LingerUntil != nil || readmitted.Phase != phase.Admitted || readmitted.Status != "in_progress" {
 		t.Fatalf("reconciled root = %#v, want generation 4, admitted, and no linger", readmitted)
@@ -826,7 +823,7 @@ func TestReadmissionDuringANextChangeLeavesNoChangeOpen(t *testing.T) {
 		NextChange: 3, NextChanges: 1, MergerCompletionOwed: true})
 	confirmNeverMerged(t, pool, "LEGION-LINGER")
 
-	reconcile(t, pool, admission, []dispatch.IssueSummary{{Key: "LEGION-LINGER", ResolvedRepo: "acme/widgets", Title: "lingering", Status: "todo", Rank: "A", HandedOver: handed}})
+	reconcileListed(t, pool, admission, []intake.DispatchIssue{provenListing(dispatch.IssueSummary{Key: "LEGION-LINGER", ResolvedRepo: "acme/widgets", Title: "lingering", Status: "todo", Rank: "A", HandedOver: handed, LastSeq: 1}, 1)}, 1, 1, true)
 	readmitted := issue(t, pool, "LEGION-LINGER")
 	if readmitted.Generation != 4 || readmitted.NextChange != 0 || readmitted.MergerCompletionOwed {
 		t.Fatalf("re-admitted root = generation %d, next change %d, merger completion owed %v; want generation 4, no change open and nothing owed",
@@ -863,7 +860,7 @@ func TestReadmissionClearsTheGenerationOfEveryIssueOfTheTree(t *testing.T) {
 	})
 	confirmNeverMerged(t, pool, "LEGION-LINGER")
 
-	reconcile(t, pool, admission, []dispatch.IssueSummary{{Key: "LEGION-LINGER", ResolvedRepo: "acme/widgets", Title: "lingering", Status: "todo", Rank: "A", HandedOver: handed}})
+	reconcileListed(t, pool, admission, []intake.DispatchIssue{provenListing(dispatch.IssueSummary{Key: "LEGION-LINGER", ResolvedRepo: "acme/widgets", Title: "lingering", Status: "todo", Rank: "A", HandedOver: handed, LastSeq: 1}, 1)}, 1, 1, true)
 
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
@@ -975,7 +972,7 @@ func TestCapturedDispatchTodoEventAdmitsAndProjectsActiveSlot(t *testing.T) {
 		}
 		return nil, false, nil
 	}
-	consumers, err := intake.OpenConsumers(context.Background(), js, testpg.ForProject(pool), intake.ConsumerSpec{Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}, AckWait: time.Second, NakDelay: time.Millisecond, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	consumers, err := intake.OpenConsumers(context.Background(), js, testpg.ForProject(pool), intake.ConsumerSpec{Project: "CAPTURE", AckWait: time.Second, NakDelay: time.Millisecond, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		ReadDispatchEvent: readBack, ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the admission's consumers")})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)

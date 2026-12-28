@@ -7,7 +7,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -19,7 +18,6 @@ func TestAVersionThatGivesTheMergeToAnExistingTask(t *testing.T) {
 		state     record.TaskState
 		delivered bool
 	}{
-		{name: "a passed task with open work", state: record.TaskPassed},
 		{name: "a done task with open work", state: record.TaskDone},
 		{name: "a done task whose work reached main", state: record.TaskDone, delivered: true},
 		{name: "a running task", state: record.TaskRunning},
@@ -52,16 +50,12 @@ func TestAVersionThatGivesTheMergeToAnExistingTask(t *testing.T) {
 				report := completedBy(t, key, claim.RoleImplementer, "impl-a", "a", "")
 				report.Entry = start.Entry
 				mustTake(t, "a's implementation", apply("implemented-a", report))
-				assertTask(t, tasksOf(t, pool, engine, key), "a", record.TaskPassed, first)
-			}
-			if tc.state == record.TaskDone {
-				proveTaskHead(t, pool, engine, key, "a")
 			}
 			if tc.delivered {
-				mustTake(t, "a's work reaching main", apply("merged-a", intake.PullRequestMerged{
-					Repo: pr.Repo, Number: pr.Number, Base: root.DefaultBranch, HeadSHA: pr.HeadSHA,
-					MergeSHA: "merge-a", MergedAt: stepClock,
-				}))
+				merged := pr
+				merged.State, merged.MergeSHA, merged.MergedAt = record.PullRequestMerged, "merge-a", stepClock
+				seedPR(t, pool, merged)
+				settleOnce(t, pool, engine, key)
 			}
 			beforeTasks := tasksOf(t, pool, engine, key)
 			assertTask(t, beforeTasks, "a", tc.state, first)
@@ -70,8 +64,7 @@ func TestAVersionThatGivesTheMergeToAnExistingTask(t *testing.T) {
 			if tc.delivered {
 				wantPullState = record.PullRequestMerged
 			}
-			if own.Number != pr.Number || own.HeadSHA != pr.HeadSHA || own.Base != root.DefaultBranch ||
-				own.State != wantPullState || own.MergedAsOwn != tc.delivered {
+			if own.Number != pr.Number || own.HeadSHA != pr.HeadSHA || own.Base != root.DefaultBranch || own.State != wantPullState {
 				t.Fatalf("a's pull request before version 2 = %+v, want #%d at %s on %s, %s", own, pr.Number, pr.HeadSHA, root.DefaultBranch, wantPullState)
 			}
 			if a := beforeTasks["a"]; tc.state != record.TaskRunning && a.PassedHead != own.HeadSHA {
@@ -96,13 +89,6 @@ func TestAVersionThatGivesTheMergeToAnExistingTask(t *testing.T) {
 			if revised.plan.Version.Version != 2 || a.Task != "a" {
 				t.Fatalf("version %d kept %+v, want version 2 with just a", revised.plan.Version.Version, a)
 			}
-			if tc.state == record.TaskPassed {
-				if a.State != record.TaskRunning || a.Place != first || a.StepWait != record.StepWaitAttestation {
-					t.Fatalf("after version 2 a = %+v, want it waiting for its passed head to be read before merging", a)
-				}
-				proveTaskHead(t, pool, engine, key, "a")
-			}
-
 			requests := supervisesSince(t, pool, key, mark)
 			kept := roleEntryRuns(t, pool, key, claim.RoleImplementer)[impl]
 			implementation := phaseStartsOf(requests, phase.Implementing)

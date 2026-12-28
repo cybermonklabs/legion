@@ -1,6 +1,7 @@
 package record
 
 import (
+	"fmt"
 	"slices"
 	"time"
 
@@ -53,7 +54,6 @@ type PullRequest struct {
 	MergeReadFence     time.Time
 	ConflictingHead    string
 	ConflictRead       *ConflictRead
-	ForwardRead        *ForwardRead
 	ConflictNotice     *ConflictNoticeState
 	MergeSHA           string
 	MergedAt           time.Time
@@ -163,4 +163,9 @@ func (r LinkRefusal) OutOfSet() bool {
 
 func (r LinkRefusal) HoldsClose() bool {
 	return r == LinkRefusedUnserved || r == LinkRefusedUnreadable
+}
+
+func ConflictNotice(pr *PullRequest) string {
+	return fmt.Sprintf("Pull request https://github.com/%s/pull/%d at %s conflicts with %s. The merger handles the conflict during merging.",
+		pr.Repo, pr.Number, pr.HeadSHA, pr.Base)
 }

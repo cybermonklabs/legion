@@ -94,8 +94,6 @@ type Config struct {
 	WorkerWakesPerMinute int
 	WorkerWakeBurst      int
 
-	GitHubGraphQLShare float64
-
 	OperatorTokenFile          string
 	StateTokenFile             string
 	EnvoyURL                   string
@@ -122,7 +120,6 @@ type Config struct {
 	PodUpdateMaxOpenRounds      *int
 	PodUpdateRoundsPerMinute    *int
 	ControllerWakeInterval      time.Duration
-	BlockerMergeEndsWait        bool
 	ControllerLaunch            ControllerLaunch
 	ControllerP0                bool
 	ControllerTurnBound         time.Duration
@@ -150,9 +147,6 @@ const (
 	defaultWorkerWakesPerMinute = 0
 	defaultRuntimeName          = "tmux"
 	defaultEnvoyURL             = "http://127.0.0.1:9020"
-
-	DefaultGitHubGraphQLShare = 0.5
-	MinGitHubGraphQLShare     = 0.01
 
 	maxTimerSeconds = 2_147_483
 	maxTimerMinutes = maxTimerSeconds / 60
@@ -184,6 +178,8 @@ var warnedKeys = map[string]string{
 	"pod_update_notice_hours":    "the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
 	"github_session_rest_budget": "legion gh no longer limits or refuses an agent session's REST calls to api.github.com for their number, since Legion sets no limit on an agent's GitHub calls; its ETag cache still revalidates each eligible read; remove github_session_rest_budget from legion.yaml",
 	"controller_only_exchange":   "under dispatch_token_broker, which a daemon with a dispatch_url needs to boot, every session trades for a Dispatch credential of its own, so a setting that gave one to the daemon-launched controller alone has nothing left to do; remove controller_only_exchange from legion.yaml",
+	"github_graphql_share":       "the daemon reads no pull request's merge state from GitHub, so no GraphQL query of it is paced; remove github_graphql_share from legion.yaml",
+	"blocker_merge_ends_wait":    "the daemon reads no blocker's pull requests from GitHub, so a blocked_by link waits for its blocker to be done; remove blocker_merge_ends_wait from legion.yaml",
 	"role_prompt_files":          "Legion ignores the setting and opens no listed files. Remove role_prompt_files from legion.yaml. Put instructions in the issue's repository: .legion/roles/<role>.md, such as .legion/roles/reviewer.md. https://github.com/cybermonklabs/legion/blob/main/docs/deployment.md#roles-beyond-legions-own",
 	"roles":                      "Legion ignores the setting and defines no role from it. Remove roles from legion.yaml. A role comes from the issue's plan, each a plan_role block of it, and from the issue repository's role files, .legion/roles/<role>.md, each of which adds to or replaces one of Legion's roles in that repository's work or, for a name none of Legion's, defines a role of its own (INFRA-3570)",
 }
@@ -218,8 +214,6 @@ type fileConfig struct {
 	Instructions     *string
 	PlanGuidance     *string
 	WorkerStreamPort *int
-
-	BlockerMergeEndsWait *bool
 
 	WorkerWakesPerMinute        *int
 	OperatorTokenFile           *string
@@ -265,7 +259,6 @@ type fileConfig struct {
 	WorkerStallBackstops        map[claim.Role]time.Duration
 	RepositoryRenames           []ghrepo.Rename
 	LeakCheck                   *fileLeakCheck
-	GitHubGraphQLShare          *float64
 	Hooks                       *[]Hook
 	PrepushRepositories         []string
 	Warnings                    []string
@@ -866,20 +859,6 @@ func readUnitOrOff(value *yaml.Node, key string, unit time.Duration, most int) (
 	return duration, nil
 }
 
-func readShare(value *yaml.Node, key string) (*float64, error) {
-	if value.Tag == "!!null" {
-		return nil, nil
-	}
-	var read float64
-	if (value.Tag != "!!int" && value.Tag != "!!float") || value.Decode(&read) != nil {
-		return nil, fmt.Errorf("%s must be a number", key)
-	}
-	if math.IsNaN(read) || math.IsInf(read, 0) || read < MinGitHubGraphQLShare || read > 1 {
-		return nil, fmt.Errorf("%s must be at least %v and at most 1", key, MinGitHubGraphQLShare)
-	}
-	return &read, nil
-}
-
 func validURL(value, key string) (*url.URL, error) {
 	parsed, err := url.Parse(value)
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
@@ -938,7 +917,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		Runtime:                 Runtime{Name: defaultRuntimeName},
 		AdmissionCap:            defaultAdmissionCap,
 		WorkerWakesPerMinute:    defaultWorkerWakesPerMinute,
-		GitHubGraphQLShare:      DefaultGitHubGraphQLShare,
 		EnvoyURL:                defaultEnvoyURL,
 		Gates:                   Gates{Design: DesignGateRootIssues.Steps()},
 		Linger:                  72 * time.Hour,
@@ -1075,10 +1053,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		cfg.ControllerSessionMaxAge = *file.ControllerSessionMaxAge
 	}
 
-	if file.GitHubGraphQLShare != nil {
-		cfg.GitHubGraphQLShare = *file.GitHubGraphQLShare
-	}
-
 	if err := resolveStage2(file, configDir, &cfg); err != nil {
 		return Config{}, err
 	}
@@ -1090,7 +1064,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		return Config{}, err
 	}
 	resolveControllerP0(file, &cfg)
-	cfg.BlockerMergeEndsWait = file.BlockerMergeEndsWait != nil && *file.BlockerMergeEndsWait
 	if file.Capabilities != nil {
 		cfg.Capabilities = *file.Capabilities
 	}

@@ -23,11 +23,7 @@ func (w historicalPlanWriter) Apply(ctx context.Context, tx pgx.Tx, fact intake.
 	if refusal, err := w.requestRefusal(ctx, tx, fact); err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
 	}
-	result, err := w.planGiven(ctx, tx, given)
-	if err != nil || result.Refusal != nil {
-		return result, err
-	}
-	return result, w.askMergeState(ctx, tx, fact)
+	return w.planGiven(ctx, tx, given)
 }
 
 func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven) (intake.Result, error) {

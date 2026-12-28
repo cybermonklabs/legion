@@ -181,7 +181,7 @@ import {
 } from "@legion/contracts/http-status";
 import { errorClass, isCleanUrl, requestForText, urlForText } from "@legion/contracts/log-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
-import type { ZodType } from "zod";
+import { z, type ZodType } from "zod";
 import { version as envoyClientVersion } from "../package.json" with { type: "json" };
 import { type ApproveRoute, credentialDeadline, type RequestCredential } from "./bearer";
 import { type IssueNeedsAnswer, rowStores, WRITE_ROWS } from "./dispatch-write-rows";
@@ -190,6 +190,22 @@ import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
 import { rfc3339Millis } from "./rfc3339";
 import { type WriteEvent, type WriteState, writeStep } from "./write-outcome";
+
+const legacyWorkflowMerges = z.object({
+  issue: z.string(),
+  legacy_merged_pulls: z
+    .array(
+      z.object({
+        claim: z.string(),
+        launch: z.number().int().positive(),
+        repository: z.string(),
+        number: z.number().int().positive(),
+        branch: z.string(),
+        head: z.string(),
+      })
+    )
+    .optional(),
+});
 
 const DISPATCH_URL_SETTING = "the configured Dispatch URL";
 
@@ -989,8 +1005,14 @@ function isStoredKeyAnswer(status: number, code: string | undefined): boolean {
   );
 }
 
+export const RUN_REPORT_PULL_IDENTITY_UNAVAILABLE = "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE";
+
 function storedNothing(status: number, code: string | undefined): boolean {
-  return isStoredKeyAnswer(status, code) || (status === 503 && code === TRANSACTION_TIMEOUT);
+  return (
+    isStoredKeyAnswer(status, code) ||
+    (status === 503 &&
+      (code === TRANSACTION_TIMEOUT || code === RUN_REPORT_PULL_IDENTITY_UNAVAILABLE))
+  );
 }
 
 function answerEvent(answer: WriteAnswer, canTellDeadToken: boolean): WriteEvent {
@@ -2582,6 +2604,33 @@ export class DispatchClient {
     );
   }
 
+  /** Read the assigned pull and check its recorded merge against the local head. */
+  async mergedWorkflowPull(
+    issue: string,
+    subject: { claim: string; launch: number; repository: string; branch: string; head: string }
+  ): Promise<
+    | { repo: string; number: number; state: "merged"; head: string }
+    | { state: "unverified" }
+    | undefined
+  > {
+    const answer = await this.#json("GET", ["api", "v2", "issues", issue, "workflow"]);
+    const records = legacyWorkflowMerges.parse(answer);
+    if (records.issue !== issue) return { state: "unverified" };
+    const [pull, ...duplicates] =
+      records.legacy_merged_pulls?.filter(
+        (pull) =>
+          pull.claim === subject.claim &&
+          pull.launch === subject.launch &&
+          pull.branch === subject.branch &&
+          pull.repository.toLowerCase() === subject.repository.toLowerCase()
+      ) ?? [];
+    if (pull === undefined) return undefined;
+    if (duplicates.length > 0 || pull.head === "" || pull.head !== subject.head) {
+      return { state: "unverified" };
+    }
+    return { repo: pull.repository, number: pull.number, state: "merged", head: pull.head };
+  }
+
   async writePersonWait(
     issue: string,
     id: string,
@@ -2629,7 +2678,12 @@ export class DispatchClient {
         signal
       );
     } catch (error) {
-      if (error instanceof DispatchServiceError && error.fromDispatch && error.status < 500) {
+      if (
+        error instanceof DispatchServiceError &&
+        error.fromDispatch &&
+        (error.status < 500 ||
+          (error.status === 503 && error.code === RUN_REPORT_PULL_IDENTITY_UNAVAILABLE))
+      ) {
         throw scrubError(
           new DispatchServiceError(redact(error.code), error.status, redact(messageFor(error)))
         );

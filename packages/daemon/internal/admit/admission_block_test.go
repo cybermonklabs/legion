@@ -243,24 +243,13 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestAFactThatWritesNoRecordJudgesNoAdmissionBlock(t *testing.T) {
+func TestAListenerFactThatWritesOnlyAClaimJudgesNoAdmissionBlock(t *testing.T) {
 	t.Parallel()
-	const root, unrecorded, worker = "LEGION-101", "LEGION-102", "LEGION-103"
+	const root, worker = "LEGION-101", "LEGION-103"
 	pool := migratedPool(t)
 	admission, reads := passCounted(t, 1)
 	reads.Store = publishingStore()
 	seedWaiting(t, pool, root, "A")
-
-	applyAsTheDaemon(t, pool, admission, "github", "push", intake.Push{Repo: "acme/widgets", Branch: "legion/" + unrecorded,
-		Before: "1111111", After: "2222222", Pusher: "someone", Sender: "someone"}, admission.engine)
-
-	if reads.live != 0 {
-		t.Errorf("the push read the project's live records %d times, want 0: a fact that writes no record judges no block", reads.live)
-	}
-	events := admissionEvents(t, pool)
-	if len(events) != 0 {
-		t.Errorf("the push queued %d admission events, want none: a fact that writes no record judges no block", len(events))
-	}
 
 	token := putWorkerClaim(t, pool, worker, worker, claim.RoleImplementer, 1, supervise.StateWorking)
 	pods, err := claimStore(t, pool).PodRecordsOf(testProject)
@@ -283,8 +272,9 @@ func TestAFactThatWritesNoRecordJudgesNoAdmissionBlock(t *testing.T) {
 	if reads.live != 0 {
 		t.Errorf("the report read the project's live records %d times, want 0: a fact that writes only a claim judges no block", reads.live)
 	}
-	if after := admissionEvents(t, pool); len(after) != len(events) {
-		t.Errorf("the report queued %d admission events, want none: a fact that writes only a claim judges no block", len(after)-len(events))
+	events := admissionEvents(t, pool)
+	if len(events) != 0 {
+		t.Errorf("the report queued %d admission events, want none: a fact that writes only a claim judges no block", len(events))
 	}
 
 	tick(t, pool, admission, "tick")

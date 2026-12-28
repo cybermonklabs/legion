@@ -1254,6 +1254,7 @@ type daemon struct {
 	transport *http.Transport
 	client    *http.Client
 	base      string
+	logs      *syncBuffer
 	stopped   atomic.Bool
 	storeOnce sync.Once
 	st        *store.Store
@@ -1299,6 +1300,7 @@ func startDaemonLoggingFor(t, fail *testing.T, cfg config.Config, o overrides, l
 	d := &daemon{
 		t: t, cfg: cfg, cancel: cancel, done: make(chan error, 1), transport: transport,
 		client: &http.Client{Transport: transport},
+		logs:   kept,
 		base:   "http://127.0.0.1:" + strconv.Itoa(cfg.Port),
 	}
 	serving := make(chan struct{})
@@ -2529,4 +2531,27 @@ func TestEveryLaunchSecretsPointerIsRefusedAsAPaneVariable(t *testing.T) {
 	if runtime.PaneVariableRefusal(workspace.GitBaseURLVariable, "https://git.example.test") == "" {
 		t.Errorf("runtime.tmux.pane_env may set %s, the git base URL every launch of a daemon with git_base_url is told", workspace.GitBaseURLVariable)
 	}
+}
+
+func answerRoleFileRead(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/")
+	parts := strings.SplitN(rest, "/", 3)
+	if !isRepository || len(parts) != 3 {
+		return false
+	}
+	switch tail := parts[2]; {
+	case tail == "git/ref/heads/main":
+		_, _ = io.WriteString(w, `{"ref":"refs/heads/main","object":{"sha":"`+repositoriesGitHubHead+`","type":"commit"}}`)
+	case strings.HasPrefix(tail, "contents/.legion/roles/"):
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+	case tail == "git/trees/"+repositoriesGitHubHead:
+		_, _ = io.WriteString(w, `{"sha":"`+repositoriesGitHubHead+`","tree":[],"truncated":false}`)
+	default:
+		return false
+	}
+	return true
 }

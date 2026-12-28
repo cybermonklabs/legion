@@ -44,9 +44,11 @@ func (w *workflowRuntime) settleTaskDelivery(ctx context.Context, snapshot dispa
 	defer unpin()
 	c := m.View().Claim
 	p := c.Pending
+	// A report can reach Dispatch before the turn's result reaches this daemon; the drop waits for that
+	// result, which marks the delivery ran (supervise.Machine.DropSettledTaskDelivery).
 	if p != nil && p.TaskLaunch != nil && *p.TaskLaunch == launch.TaskLaunch &&
 		(c.State != supervise.StateWorking || p.ConfirmedAt.IsZero()) {
-		return m.DropTaskDelivery(ctx, launch.TaskLaunch)
+		return m.DropSettledTaskDelivery(ctx, launch.TaskLaunch)
 	}
 	return nil
 }

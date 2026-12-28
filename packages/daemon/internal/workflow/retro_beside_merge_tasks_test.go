@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -11,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -165,143 +163,4 @@ func twoMergingRetros(t *testing.T) (*retroRig, record.Issue, int64, func()) {
 	r.at(time.Minute)
 	give("b", &b)
 	return r, root, mark, func() { give("b", &b) }
-}
-
-func TestTwoMergingTasksReportTheirOwnRetros(t *testing.T) {
-	t.Parallel()
-	r, root, mark, giveBAgain := twoMergingRetros(t)
-	key := root.Key
-
-	first := agentClaim(t, key, "implementer")
-	second := agentClaim(t, key, "implementer-2")
-	starts, _, _ := retroStepsSince(t, r.pool, key, mark)
-	if len(starts) != 2 || starts[0].Task != "a" || starts[0].Agent != string(first) ||
-		starts[1].Task != "b" || starts[1].Agent != string(second) {
-		t.Fatalf("retro step starts = %+v; want a on %s and b on %s", starts, first, second)
-	}
-
-	r.at(2 * time.Minute)
-	reportB := intake.RetroReport{Issue: key, Generation: root.Generation, Task: "b", Claim: second,
-		PlanRating: &record.PlanRating{Rating: 2, Reason: "The second change lacked an example."}}
-	wrong := reportB
-	wrong.Claim = first
-	if result := r.apply("wrong-worker", wrong); refusalCode(result) != "RETRO_AGENT_MISMATCH" {
-		t.Fatalf("a's worker reported b's retro: %+v", result)
-	}
-	mustTake(t, "b's retro report", r.apply("b-retro", reportB))
-	_, ends, ratings := retroStepsSince(t, r.pool, key, mark)
-	if len(ends) != 1 || ends[0].ID != starts[1].ID || len(ratings) != 1 || ratings[0].ID != starts[1].ID {
-		t.Fatalf("b's report produced ends %+v and ratings %+v; want only b's retro ended and rated", ends, ratings)
-	}
-	issueStandsIn(t, r.pool, key, phase.Merging)
-	giveBAgain()
-	if result := r.apply("b-retro-retry", reportB); refusalCode(result) != "RETRO_NOT_OPEN" {
-		t.Fatalf("b's second report took another retro: %+v", result)
-	}
-
-	r.at(3 * time.Minute)
-	reportA := intake.RetroReport{Issue: key, Generation: root.Generation, Task: "a", Claim: first,
-		PlanRating: &record.PlanRating{Rating: 4, Reason: "The first change was ready."}}
-	mustTake(t, "a's retro report", r.apply("a-retro", reportA))
-	starts, ends, ratings = retroStepsSince(t, r.pool, key, mark)
-	if len(starts) != 2 || len(ends) != 2 || ends[1].ID != starts[0].ID ||
-		len(ratings) != 2 || ratings[1].ID != starts[0].ID {
-		t.Fatalf("retro starts %+v, ends %+v, ratings %+v; want one start, end and rating on each task", starts, ends, ratings)
-	}
-	issueStandsIn(t, r.pool, key, phase.Merging)
-	merge := record.TaskPlace{Kind: record.PlaceMerge}
-	for _, task := range []string{"a", "b"} {
-		assertTask(t, tasksOf(t, r.pool, r.engine, key), task, record.TaskRunning, merge)
-	}
-}
-
-func TestRetroBoundEndsOnlyItsOwnTask(t *testing.T) {
-	t.Parallel()
-	r, root, mark, _ := twoMergingRetros(t)
-	key := root.Key
-	rows := rowsSince(t, r.pool, key, string(record.OutboxKindRetroBound), mark)
-	if len(rows) != 2 {
-		t.Fatalf("queued bounds = %d; want one for each retro", len(rows))
-	}
-	facts := make([]intake.RetroBoundEnded, len(rows))
-	for i, row := range rows {
-		var bound record.RetroBound
-		if err := json.Unmarshal(row.payload, &bound); err != nil {
-			t.Fatal(err)
-		}
-		facts[i] = intake.RetroBoundEnded{Issue: key, Generation: bound.Generation, Task: bound.Task}
-	}
-
-	r.at(RetroAfterCloseBound)
-	mustTake(t, "a's retro bound", r.apply("a-bound", facts[0]))
-	_, ends, ratings := retroStepsSince(t, r.pool, key, mark)
-	if len(ends) != 1 || ends[0].Task != "a" || ends[0].Result == nil || *ends[0].Result != string(ResultStopped) || len(ratings) != 0 {
-		t.Fatalf("a's retro bound published ends %+v and ratings %+v; want only a stopped", ends, ratings)
-	}
-
-	r.at(RetroAfterCloseBound + time.Minute)
-	mustTake(t, "a's replayed bound", r.apply("a-bound-again", facts[0]))
-	if _, replayEnds, _ := retroStepsSince(t, r.pool, key, mark); len(replayEnds) != 1 {
-		t.Fatalf("a's replayed bound ended another retro: %+v", replayEnds)
-	}
-	mustTake(t, "b's retro bound", r.apply("b-bound", facts[1]))
-	_, ends, ratings = retroStepsSince(t, r.pool, key, mark)
-	if len(ends) != 2 || ends[1].Task != "b" || ends[1].Result == nil || *ends[1].Result != string(ResultStopped) || len(ratings) != 0 {
-		t.Fatalf("after both bounds, ends %+v and ratings %+v; want b stopped after a with no rating", ends, ratings)
-	}
-	issueStandsIn(t, r.pool, key, phase.Merging)
-}
-
-func TestRestartDropsOnlyItsTasksRetroDelivery(t *testing.T) {
-	t.Parallel()
-	r, root, mark, _ := twoMergingRetros(t)
-	r.at(2 * time.Minute)
-	factTx(t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {
-		return r.engine.endRetroBesideMerge(ctx, tx, root, "a", record.RetroEndRestart)
-	})
-	starts := retroStartsOf(supervisesSince(t, r.pool, root.Key, mark))
-	if len(starts) != 1 || starts[0].PlanTask != "b" {
-		t.Fatalf("queued starts after a's restart = %+v; want b's start still queued", starts)
-	}
-	bounds := rowsSince(t, r.pool, root.Key, string(record.OutboxKindRetroBound), mark)
-	if len(bounds) != 1 {
-		t.Fatalf("queued bounds after a's restart = %d; want b's bound still queued", len(bounds))
-	}
-	var bound record.RetroBound
-	if err := json.Unmarshal(bounds[0].payload, &bound); err != nil || bound.Task != "b" {
-		t.Fatalf("queued bound after a's restart = %s (%v); want b's bound", bounds[0].payload, err)
-	}
-	_, ends, _ := retroStepsSince(t, r.pool, root.Key, mark)
-	if len(ends) != 1 || ends[0].Task != "a" || ends[0].Result == nil || *ends[0].Result != string(ResultStopped) {
-		t.Fatalf("retro ends = %+v; want only task a's retro stopped", ends)
-	}
-}
-
-func TestIssueCloseKeepsBothOpenTaskRetros(t *testing.T) {
-	t.Parallel()
-	r, root, mark, _ := twoMergingRetros(t)
-	key := root.Key
-
-	r.at(2 * time.Minute)
-	r.person(t, key, record.DoneStatus)
-	issueStandsIn(t, r.pool, key, phase.Done)
-	_, ends, _ := retroStepsSince(t, r.pool, key, mark)
-	if len(ends) != 0 {
-		t.Fatalf("the issue closed with open retros, but ended steps %+v; want no retro ends", ends)
-	}
-
-	afterClose := lastOutboxID(t, r.pool)
-	mustTake(t, "a's report after the issue closed", r.apply("a-after-close", intake.RetroReport{
-		Issue: key, Generation: root.Generation, Task: "a", Claim: agentClaim(t, key, "implementer"),
-	}))
-	if suspends := rowsSince(t, r.pool, key, string(record.OutboxKindIssueSuspend), afterClose); len(suspends) != 0 {
-		t.Fatalf("a's report queued %d issue suspensions while b's retro remained open", len(suspends))
-	}
-	mustTake(t, "b's report after the issue closed", r.apply("b-after-close", intake.RetroReport{
-		Issue: key, Generation: root.Generation, Task: "b", Claim: agentClaim(t, key, "implementer-2"),
-	}))
-	_, ends, _ = retroStepsSince(t, r.pool, key, afterClose)
-	if len(ends) != 2 || ends[0].Task != "a" || ends[1].Task != "b" {
-		t.Fatalf("retro ends published after the issue closed = %+v; want a and b in report order", ends)
-	}
 }

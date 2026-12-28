@@ -110,8 +110,8 @@ func TestReconcileReentersAParkedChildSetBackToTodoInABootSummary(t *testing.T) 
 	})
 	confirmNeverMerged(t, pool, "LEGION-CHILD")
 
-	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
-		{Key: "LEGION-CHILD", ResolvedRepo: "acme/widgets", Title: "child", Status: "todo", Parent: &parent, Rank: "B", LastSeq: 5},
+	reconcileListed(t, pool, admission, []intake.DispatchIssue{
+		provenListing(dispatch.IssueSummary{Key: "LEGION-CHILD", ResolvedRepo: "acme/widgets", Title: "child", Status: "todo", Parent: &parent, Rank: "B", LastSeq: 5}, 5),
 	}, 10, 10, true)
 
 	got := issue(t, pool, "LEGION-CHILD")
@@ -209,8 +209,8 @@ func TestANewerTodoListingReadmitsAClosedRoot(t *testing.T) {
 	})
 	confirmNeverMerged(t, pool, "LEGION-CLOSED")
 
-	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
-		{Key: "LEGION-CLOSED", ResolvedRepo: "acme/widgets", Title: "renamed", Status: "todo", Rank: "B", HandedOver: true, LastSeq: 2},
+	reconcileListed(t, pool, admission, []intake.DispatchIssue{
+		provenListing(dispatch.IssueSummary{Key: "LEGION-CLOSED", ResolvedRepo: "acme/widgets", Title: "renamed", Status: "todo", Rank: "B", HandedOver: true, LastSeq: 2}, 2),
 	}, 10, 10, true)
 
 	got := issue(t, pool, "LEGION-CLOSED")

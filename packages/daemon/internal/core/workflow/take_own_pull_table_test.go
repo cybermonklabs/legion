@@ -15,12 +15,10 @@ func takeOwnState(xPull, mPull string) State {
 		PullRequest: PullRequest{State: xPull, Head: "x1", Repo: "o/r", Number: 31, Task: "x"},
 		Tasks: []Task{
 			{ID: "x", Line: []LineStep{takeOwnImplStep("LEG-7/impl-x")}, At: 1, State: TaskRunning,
-				PassedHead: "x1", JoinedHead: "x1", JoinedInputs: []Input{{Key: "head:x", Head: "x1"}}, ReadComparedKnown: true,
-				PullState: xPull, PullHead: "x1", PullRepo: "o/r", PullNumber: 31},
+				PassedHead: "x1", JoinedHead: "x1", JoinedInputs: []Input{{Key: "head:x", Head: "x1"}}, PullState: xPull, PullHead: "x1", PullRepo: "o/r", PullNumber: 31},
 			{ID: "m", Line: []LineStep{takeOwnImplStep("LEG-7/impl-m"), {Phase: Merging, Role: Merger, Claim: "LEG-7/merger"}},
 				At: 1, State: TaskRunning, Wait: WaitAttestation, Needs: []string{"x"}, PassedHead: "m1", JoinedHead: "m1",
 				JoinedInputs: []Input{{Key: "head:m", Head: "m1"}, {Key: "x", Head: "x1"}}, JoinAttempt: 1,
-				ReadCompared: []Input{{Key: "x", Head: "x1"}}, ReadComparedKnown: true,
 				PullState: mPull, PullHead: "m1", PullRepo: "o/r", PullNumber: 32},
 		},
 		Runs: []Run{{Task: "x", Place: 1, Role: Implementer, Claim: "LEG-7/impl-x", Entry: 1, Given: true},
@@ -299,7 +297,6 @@ func TestSeparateMergeReadyTogetherShareClaim(t *testing.T) {
 	s.Tasks[0].Wait = WaitAttestation
 	s.Tasks[1].Needs = nil
 	s.Tasks[1].JoinedInputs = []Input{{Key: "head:m", Head: "m1"}}
-	s.Tasks[1].ReadCompared = nil
 	s.Rows = append(s.Rows, Row{Task: "x", Place: 1, Role: Implementer, Claim: "LEG-7/impl-x", Commit: "x1", Completed: 90,
 		Record: "rec-x", Version: 1})
 	s.RunningAgentsKnown = true
@@ -352,7 +349,7 @@ func TestSeparateMergeLegacyGateResumesSavedStep(t *testing.T) {
 				switch effect.Kind {
 				case EffectOweTask:
 					starts = append(starts, effect.Owe)
-				case EffectEndStep, EffectReadInputs:
+				case EffectEndStep:
 					t.Fatalf("resuming a completed step ran it again: %v", effectKindsOf(effects))
 				}
 			}

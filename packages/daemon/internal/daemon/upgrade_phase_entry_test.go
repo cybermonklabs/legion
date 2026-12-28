@@ -194,7 +194,10 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 			if err := putPreEntryIssue(ctx, tx, issues[shape.key]); err != nil {
 				return err
 			}
-			if err := records.PutSlot(ctx, tx, record.Slot{Issue: shape.key, Index: index, AdmittedAt: time.Now().UTC()}); err != nil {
+			// The release before the entry wrote its slot row as this insert. Today's PutSlot also reads
+			// admission_slot_reservations, a table that release's schema does not hold.
+			if _, err := tx.Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, $2, $3)`,
+				shape.key, index, time.Now().UTC()); err != nil {
 				return err
 			}
 		}

@@ -20,7 +20,7 @@ const pullRequestColumns = `issue, ` + pullRequestPlan + `, ` + pullRequestLinke
 	generation, snapshot, statuses, pushes, head_moves, head_run, review_seen, review_seen_at, state,
 	checked_head, mergeability, merge_state, reviews_requested, head_checks, null_mergeable_reads, null_mergeable_since,
 	evidence_read_at, state_read_at, merge_read_fence,
-	conflicting_head, merge_sha, conflict_read, forward_read, conflict_notice, merged_at, merged_as_own,
+	conflicting_head, merge_sha, conflict_read, conflict_notice, merged_at, merged_as_own,
 	review_decision, dismissed_review_ids, review_applied, review_applied_at, review_applied_head, direct_review, review_fences`
 
 const pullRequestPlan = `(select json_build_object('githubRepo', i.github_repo, 'repo', i.repo, 'defaultBranch', i.default_branch, 'tasks',
@@ -656,55 +656,6 @@ func setsOf(byIssue map[string][]pullRequestRow) map[string][]PullRequest {
 	return sets
 }
 
-type ProjectedPullRequests struct {
-	Merge *PullRequest
-	Set   []PullRequest
-	Tasks map[string]*PullRequest
-}
-
-func (s *Postgres) ProjectionPullRequests(ctx context.Context, tx pgx.Tx, issues []string) (map[string]ProjectedPullRequests, error) {
-	if len(issues) == 0 {
-		return nil, nil
-	}
-	describe := issuesRead("read the pull requests for the projection of", "read the pull requests for the projection of", issues)
-	byIssue, err := issueRows(ctx, tx, issues, describe, "ProjectionPullRequests")
-	if err != nil {
-		return nil, err
-	}
-	merges, sets := mergesOf(byIssue), setsOf(byIssue)
-	runs, err := taskRunPullRequests(ctx, tx, issues, "", describe)
-	if err != nil {
-		return nil, err
-	}
-	requests := make(map[string]ProjectedPullRequests, len(byIssue))
-	for issue, rows := range byIssue {
-		projected := ProjectedPullRequests{Set: sets[issue]}
-		if merge, merged := merges[issue]; merged {
-			projected.Merge = &merge
-		}
-		read := make(map[string]bool)
-		for _, row := range rows {
-			if row.Task == "" || read[row.Task] {
-				continue
-			}
-			read[row.Task] = true
-			at := taskPullRequestIndex(rows, runs[issue], row.Task)
-			if at < 0 {
-				continue
-			}
-			if projected.Tasks == nil {
-				projected.Tasks = make(map[string]*PullRequest)
-			}
-			own := rows[at].PullRequest
-			projected.Tasks[row.Task] = &own
-		}
-		if projected.Merge != nil || projected.Set != nil || projected.Tasks != nil {
-			requests[issue] = projected
-		}
-	}
-	return requests, nil
-}
-
 func taskRunPullRequests(ctx context.Context, tx pgx.Tx, issues []string, only, describe string) (map[string]map[string]*RunPullRequest, error) {
 	rows, err := tx.Query(ctx, `select plan_tasks.issue, plan_tasks.task, run.pr_repo, run.pr_number
 		from plan_tasks join issues on issues.key = plan_tasks.issue and issues.generation = plan_tasks.generation
@@ -900,7 +851,7 @@ func latestRunPullRequest(ctx context.Context, tx pgx.Tx, task TaskID, place Tas
 func scanPullRequest(row scanner) (*pullRequestRow, error) {
 	var scanned pullRequestRow
 	pr := &scanned.PullRequest
-	var plan, failing, cancelled, checkRuns, statuses, pushes, moves, run, conflictRead, forwardRead, conflictNotice, reviewDecision, directReview, reviewFences []byte
+	var plan, failing, cancelled, checkRuns, statuses, pushes, moves, run, conflictRead, conflictNotice, reviewDecision, directReview, reviewFences []byte
 	var mergedAt, draftAt, draftChangedAt *time.Time
 	if err := row.Scan(&pr.Issue, &plan, &pr.Linked, &pr.Repo, &pr.Number, &pr.Branch, &pr.Base, &pr.BaseMoved, &pr.HeadSHA,
 		&pr.HeadConfirmed, &pr.HeadUpdatedAt, &pr.Draft, &draftAt, &draftChangedAt, &failing, &cancelled, &checkRuns, &pr.Generation, &pr.Snapshot, &statuses,
@@ -908,7 +859,7 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 		&pr.CheckedHead, &pr.Mergeability, &pr.MergeState, &pr.ReviewsRequested, &pr.HeadChecks, &pr.NullMergeableReads,
 		&pr.NullMergeableSince, &pr.EvidenceReadAt,
 		&pr.StateReadAt, &pr.MergeReadFence, &pr.ConflictingHead, &pr.MergeSHA,
-		&conflictRead, &forwardRead, &conflictNotice, &mergedAt, &pr.MergedAsOwn, &reviewDecision,
+		&conflictRead, &conflictNotice, &mergedAt, &pr.MergedAsOwn, &reviewDecision,
 		&pr.DismissedReviewIDs, &pr.ReviewApplied.ID, &pr.ReviewApplied.SubmittedAt, &pr.ReviewAppliedHead, &directReview, &reviewFences); err != nil {
 		return nil, err
 	}
@@ -959,11 +910,6 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 	if conflictRead != nil {
 		if err := json.Unmarshal(conflictRead, &pr.ConflictRead); err != nil {
 			return nil, fmt.Errorf("decode the first conflicting read: %w", err)
-		}
-	}
-	if forwardRead != nil {
-		if err := json.Unmarshal(forwardRead, &pr.ForwardRead); err != nil {
-			return nil, fmt.Errorf("decode the forward-merge read: %w", err)
 		}
 	}
 	if conflictNotice != nil {

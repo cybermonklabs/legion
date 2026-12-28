@@ -14,6 +14,21 @@
     "release_id": {
       "type": "string"
     },
+    "retired_without_end": {
+      "items": {
+        "$ref": "#/components/schemas/LaunchEnd"
+      },
+      "type": "array"
+    },
+    "scope_end_census": {
+      "type": "boolean"
+    },
+    "stop_proof_launches": {
+      "items": {
+        "$ref": "#/components/schemas/LaunchEnd"
+      },
+      "type": "array"
+    },
     "task": {
       "type": "string"
     },

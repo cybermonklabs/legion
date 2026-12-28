@@ -385,12 +385,7 @@ func (r *outbox) nextDue(ctx context.Context, issue string, kinds []record.Outbo
 func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 	if r.hold != nil && r.hold(listed) {
 		now := r.nowFor(listed.Kind)
-		nextAt, cause := now.Add(outboxHoldRecheck), errOutboxRowHeld
-		if limit, ok := r.deferral(listed.Kind, now); ok {
-			nextAt = limit.until
-			cause = fmt.Errorf("deferred until %s behind row %d's GitHub rate limit: %w", limit.until.Format(time.RFC3339), limit.row, limit.err)
-		}
-		if err := r.retryAt(ctx, listed, nextAt, cause); err != nil {
+		if err := r.retryAt(ctx, listed, now.Add(outboxHoldRecheck), errOutboxRowHeld); err != nil {
 			r.log.Error("outbox row hold not recorded; it waits for a wake or the sweep", "row", listed.ID, "error", err)
 			return err
 		}
@@ -410,13 +405,6 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 		return err
 	}
 	if !claimed {
-		return nil
-	}
-	if limit, ok := r.deferral(row.Kind, r.now().UTC()); ok {
-		cause := fmt.Errorf("deferred until %s behind row %d's GitHub rate limit: %w", limit.until.Format(time.RFC3339), limit.row, limit.err)
-		if err := r.retryAt(ctx, row, limit.until, cause); err != nil {
-			r.log.Error("outbox row deferral not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
-		}
 		return nil
 	}
 	if r.releaseHolds(row) {

@@ -115,6 +115,7 @@ type nextChangeRetryRow struct {
 	name      string
 	root, key string
 	waits     bool
+	noBasis   bool
 	why       string
 }
 
@@ -125,6 +126,8 @@ func TestTheRetryOfANextChangesStoppedFirstWorkerStartsAtTheBranch(t *testing.T)
 			why: "the change's first start left the outbox but its task never reached the worker, so the retry's start is the change's first start to reach it and must tell it to start its working copy at the branch the merge moved"},
 		{name: "a retry while the first start still waits for a slot", root: "LEGION-930", key: "LEGION-931", waits: true,
 			why: "the change's first start never ran and the retry's start takes its place, so it must still tell the worker to start its working copy at the branch the merge moved"},
+		{name: "a retry with no durable next-change start", root: "LEGION-932", key: "LEGION-933", noBasis: true,
+			why: "a missing next-change start must not borrow the issue's older merge"},
 	}
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
@@ -135,6 +138,14 @@ func TestTheRetryOfANextChangesStoppedFirstWorkerStartsAtTheBranch(t *testing.T)
 		place := branchStart(row.key)
 		first := record.SuperviseRequest{Op: "start", Tree: row.root, Role: role, Generation: changeGeneration, Phase: phase.Implementing,
 			Task: firstEntryTask(row.key), Entry: seededEntry, StartAt: &place}
+		if row.noBasis {
+			inTx(t, pool, func(tx pgx.Tx) {
+				if err := record.NewStore().PutNextChangeStart(t.Context(), tx, row.key, record.Merge{}); err != nil {
+					t.Fatalf("clear the saved next-change start of %s: %v", row.key, err)
+				}
+			})
+			first.StartAt = nil
+		}
 		inTx(t, pool, func(tx pgx.Tx) {
 			if err := workflow.StartOrOwe(context.Background(), tx, record.NewStore(), row.key, first, fixedNow); err != nil {
 				t.Fatalf("owe %s the change's first start through the workflow's own writer: %v", row.key, err)
@@ -170,6 +181,12 @@ func TestTheRetryOfANextChangesStoppedFirstWorkerStartsAtTheBranch(t *testing.T)
 				starts[0].Entry != seededEntry || starts[0].Generation != changeGeneration {
 				t.Fatalf("the worker starts of %s after the retry = %+v, want the one the retry wrote, a resend of the entry %d its run stands on in generation %d",
 					row.key, starts, seededEntry, changeGeneration)
+			}
+			if row.noBasis {
+				if got := starts[0].StartAt; got != nil {
+					t.Fatalf("the retry without a saved starting merge names %+v, want none: %s", got, row.why)
+				}
+				return
 			}
 			if got, want := starts[0].StartAt, branchStart(row.key); got == nil || *got != want {
 				t.Fatalf("the retry's start of %s starts its working copy at %+v, want %+v: %s", row.key, got, want, row.why)

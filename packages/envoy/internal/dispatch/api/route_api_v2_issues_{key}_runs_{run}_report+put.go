@@ -16,6 +16,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"Send a summary and the verdict, commit, return_to and failed_tasks where the role calls for them. " +
 			"A new report summary follows the item block limits and cannot contain an ask block. " +
 			"A task may report its result pull request with the exact commit. " +
+			"Send the original GitHub repository_id and pull_id together so Dispatch can confirm the pull before its attribution arrives. " +
+			"If Dispatch cannot confirm the original identity, retry the same submission. " +
 			"A planner, implementer, tester or reviewer must send its handoff in body as one JSON object written as text; other roles send no body. " +
 			"Fields shown as Markdown, including text entries in proof, obey the body limits and cannot contain an ask block. " +
 			"Dispatch writes an accepted receipt, any handoff, and one workflow.report.accepted event together. " +
@@ -27,6 +29,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Replay: replayRecovered(s, s.replayRunReport),
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal, issueClosedRefusal,
 			runReportInputRefusal, runReportForbiddenRefusal, runReportMissingRefusal, runReportConflictRefusal,
+			{Condition: apicode.RunReportPullUnproved, Code: apicode.RunReportPullIdentityUnavailable},
 			valuePastBoundRefusal, bodyDecisionBlockRefusal},
 	}
 })

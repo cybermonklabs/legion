@@ -223,7 +223,7 @@ func openChildHoldsTheSignOff(t *testing.T, otherRoot bool) {
 	seedMirrorChild(t, pool, restingNeverLet, "in_progress", basisAncestor)
 
 	held := applyFactsRaw(t, pool, engine)("signoff-held", rootsSignOff(t, pool, engine, basisAncestor))
-	if message := refusedWith(t, held, signOffChildOpen, restingNeverLet); strings.Contains(message, gatedRoot) {
+	if message := refusedWith(t, held, "SIGNOFF_CHILD_OPEN", restingNeverLet); strings.Contains(message, gatedRoot) {
 		t.Fatalf("the refusal %q names %s, which is no child of the ancestor", message, gatedRoot)
 	}
 	if got := phaseOf(t, pool, basisAncestor); got != phase.Accepting {

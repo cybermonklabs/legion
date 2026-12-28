@@ -352,4 +352,6 @@ A run longer than three minutes belongs in an external build Job, not an issue p
 Bazel runs these tests under the race detector in `//packages/daemon/internal/daemon:daemon_test`, with PostgreSQL and JetStream supplied by the target.
 The merge bot's full Bazel suite runs this target; pull-request CI selects only affected small tests.
 
-The end-to-end proof `scripts/e2e/production-check-look-id.sh` checks that reports name their look and that completed tasks are retired.
+The receiver trace must contain each distinct role-topic, direct-session and Dispatch-comment payload. A message must leave the check's saved identity and schedule, and the issue's phase, status, generation and linger deadline, unchanged.
+
+Two checks of one role come due while that role holds the turn of the first look. The other look must have no wire arrival before the held turn ends. Each look then reaches the role in one prompt with its own identifier. The role process records arrivals before acknowledging them, including which turn was running at each arrival. The schedule advances the workflow and supervision clocks. The outbox continues to read wall time.

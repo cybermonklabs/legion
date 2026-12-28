@@ -45,8 +45,6 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	a.Pending = &planning
 	r.seed(r.root(X, phase.Planning), a, r.running(X, claim.RoleArchitect, supervise.StateIdle))
 	r.seed(r.root(Y, phase.Implementing), r.stopped(Y, claim.RoleImplementer))
-	head := strings.Repeat("c", 40)
-	r.pullRequest(Y, 4201, head)
 	r.seed(r.root(W, phase.Implementing), r.running(W, claim.RoleImplementer, supervise.StateReady))
 	r.seed(r.root(V, phase.Implementing), r.unfinished(V, claim.RoleImplementer))
 	q := "Q" + randomSuffix(t)
@@ -100,7 +98,7 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	}
 
 	r.applyFact("listener", "wake-b", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(B), At: r.clock.Now(), Report: "report-b"})
-	r.applyFact("github", "checks-c", intake.PullRequestChecks{Repo: liveRepo, Number: 4201, HeadSHA: head, Failing: []string{"build"}})
+	r.enqueue(Y, record.RoleMessage{Role: string(C), Body: "Read the issue before you continue."})
 	r.enqueue(X, record.HookPrompt{Hook: "back-to-planning", Role: claim.RolePlanner, From: phase.Implementing, To: phase.Planning,
 		Count: 1, Counts: map[string]int{phase.Pair(phase.Implementing, phase.Planning): 1}, Prompt: "Read the thread first."})
 	r.applyFact("api", "handoff-a", intake.HandoffComplete{Issue: X, Role: claim.RolePlanner, Claim: A, Generation: 1,
@@ -134,7 +132,7 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 			claim             claim.Token
 		}{
 			{"B's wake", X, string(record.OutboxKindSupervise), B},
-			{"C's CI settlement", Y, string(record.OutboxKindRoleMessage), C},
+			{"C's role message", Y, string(record.OutboxKindRoleMessage), C},
 			{"A's notice", X, string(record.OutboxKindHookPrompt), A},
 			{"the start of X's next phase", X, string(record.OutboxKindSupervise), implementerOfX},
 		} {
@@ -144,7 +142,7 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 		}
 		r.noneDue(state.Paused.Held)
 		if starts := r.startRows(Y, claim.RoleImplementer); len(starts) != 0 {
-			return fmt.Sprintf("C's starts = %v, want none: its CI settlement is a role message the pause holds", starts)
+			return fmt.Sprintf("C's starts = %v, want none: its role message is work the pause holds", starts)
 		}
 		return ""
 	}

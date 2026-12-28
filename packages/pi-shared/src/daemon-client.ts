@@ -56,9 +56,6 @@ import {
   type LegionReadyRequest,
   LegionRegisterResponse,
   type LegionRegistration,
-  LegionReviewAssignRequest,
-  LegionReviewSubmitRequest,
-  LegionReviewSubmitResponse,
   LegionRootCloseRequest,
   LegionSignOffRequest,
   LegionStallStoppedRequest,
@@ -162,9 +159,6 @@ export interface LegionDaemonClient {
   readonly handoffComplete: (
     input: z.input<typeof LegionHandoffCompleteRequest>
   ) => Promise<z.output<typeof LegionHandoffCompleteResponse>>;
-  readonly reviewSubmit: (
-    input: z.input<typeof LegionReviewSubmitRequest>
-  ) => Promise<z.output<typeof LegionReviewSubmitResponse>>;
   readonly issueStatus: (
     input: z.input<typeof LegionIssueStatusRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
@@ -236,9 +230,6 @@ export interface LegionDaemonClient {
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
   readonly childRerun: (
     input: z.input<typeof LegionChildRequest>
-  ) => Promise<z.output<typeof LegionEmptyResponse>>;
-  readonly reviewAssign: (
-    input: z.input<typeof LegionReviewAssignRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
   readonly planRegister: (
     input: z.input<typeof LegionPlanRegisterRequest>
@@ -788,13 +779,6 @@ export function createLegionDaemonClient(
         LegionHandoffCompleteResponse,
         input
       ),
-    reviewSubmit: (input) =>
-      post(
-        "/legion/v1/reviews/submit",
-        LegionReviewSubmitRequest,
-        LegionReviewSubmitResponse,
-        input
-      ),
     issueStatus: (input) =>
       post("/legion/v1/issues/status", LegionIssueStatusRequest, LegionEmptyResponse, input),
     freshSession: (input) =>
@@ -898,8 +882,6 @@ export function createLegionDaemonClient(
       post("/legion/v1/roots/close", LegionRootCloseRequest, LegionEmptyResponse, input),
     childRerun: (input) =>
       post("/legion/v1/children/rerun", LegionChildRequest, LegionEmptyResponse, input),
-    reviewAssign: (input) =>
-      post("/legion/v1/reviews/assign", LegionReviewAssignRequest, LegionEmptyResponse, input),
     planRegister: (input) =>
       post(
         "/legion/v1/plans/register",

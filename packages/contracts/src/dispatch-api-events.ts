@@ -55,6 +55,7 @@ import type {
   IssuePullRequestClosedEventPayload,
   IssueReleasedEventPayload,
   IssueRoleHoldersChangedEventPayload,
+  IssueStoppedEventPayload,
 } from "./dispatch-api-issues";
 import type {
   MessageAcceptedEventPayload,
@@ -379,6 +380,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "issue.deployed";
       readonly payload: IssueDeployedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "issue.stopped";
+      readonly payload: IssueStoppedEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "deploy.recorded";

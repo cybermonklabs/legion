@@ -230,7 +230,7 @@ func TestARegistrationOnAnAncestorClosedSinceItsReadIsRefused(t *testing.T) {
 	if result := closeRootNow(t, pool, "close", basisAncestor); result.Refusal != nil {
 		t.Fatalf("the ancestor's close_root = %+v, want it closed", result.Refusal)
 	}
-	closeAskedThenClosed(t, pool, apply, basisAncestor)
+	apply("ancestor-closed", queuedCloseEvent(t, pool, basisAncestor))
 	if closed := storedIssue(t, pool, basisAncestor); closed.Status != record.DoneStatus {
 		t.Fatalf("the ancestor after Dispatch closed it has status %q, want done", closed.Status)
 	}

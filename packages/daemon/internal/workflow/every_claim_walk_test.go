@@ -19,31 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		reach func(t *testing.T)
-	}{
-		{"Engine.suspend names the second claim of a role in a suspend row", suspendReachesSecondClaim},
-		{"the retire_task of the admission pass names the second claim that works the step", retireTaskReachesSecondClaim},
-		{"queuedReadmission keeps the re-admission of the second claim's held start", queuedReadmissionReachesSecondClaim},
-		{"step_stop names the second claim that works the stopped step", stepStopReachesSecondClaim},
-		{"lookStart names the second claim that works the check's step in its start row", lookStartReachesSecondClaim},
-		{"retireLook names the second claim that works the check's step in its retire_look row", lookRetirementReachesSecondClaim},
-		{"closeCheck names the second claim that works the check's step in its issue_close row", checkCloseReachesSecondClaim},
-		{"stopIssueAfterRetro spares the second claim that works an open check's step", retroEndSparesSecondClaim},
-		{"StopLeftTree names the second claim of a role left in the old tree in its suspend row", stopLeftTreeReachesSecondClaim},
-		{"leave names the second claim of a role of a leaving issue in its suspend row", leaveReachesSecondClaim},
-		{"beginLinger names the second claim of a role of a lingering tree's member in its suspend row", beginLingerReachesSecondClaim},
-		{"closeTreeRows names the second claim of a role of a lingering tree's member in its tree_close row", lingerCloseReachesSecondClaim},
-		{"queuedPhaseOwners starts the second claim that works an ended owner's step", suspendedOwnerReachesSecondClaim},
-		{"claimTargets names the second claim that works a role's step before any claim of it is stored", claimTargetsFallbackReachesSecondClaim},
-	} {
-		t.Run(tc.name, func(t *testing.T) { tc.reach(t) })
-	}
-}
-
 func walkSecondAgent(t *testing.T, issue string, role claim.Role) claim.Token {
 	t.Helper()
 	token, err := claim.AgentToken("legion", issue, claim.NumberedAgentName(role, claim.FirstAgentNumber))
@@ -172,7 +147,7 @@ func lookLifeSecondAgent(t *testing.T) (checkRig, claim.Token) {
 	}
 	seedRunAt(t, rig.pool, "LEGION-209", 7, place.StepPlace(plan.DefaultTask), want,
 		record.RunEntry{Entry: 2, Task: "Test the change.", Given: "Test the change."}, time.Now().UTC().Truncate(time.Microsecond), false)
-	rig.apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
+	takeMergeOf(t, rig, "LEGION-209", 43, "merge-43")
 	rig.closeChild()
 	return rig, want
 }
@@ -314,7 +289,7 @@ func TestTheChecksCloseReachesTheRolesOwnClaimThatWorksTheStep(t *testing.T) {
 	}
 	seedRunAt(t, rig.pool, "LEGION-209", 7, place.StepPlace(plan.DefaultTask), own,
 		record.RunEntry{Entry: 2, Task: "Test the change.", Given: "Test the change."}, time.Now().UTC().Truncate(time.Microsecond), false)
-	rig.apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
+	takeMergeOf(t, rig, "LEGION-209", 43, "merge-43")
 	rig.closeChild()
 	if rowNamesClaim(t, rig.pool, "LEGION-209", "issue_close", own) {
 		t.Fatalf("the merge's close reaches the role's own claim %s before the pass; it must spare the claim the look runs on", own)
@@ -409,7 +384,7 @@ func lingeringTreeOfTwoClaims(t *testing.T) (*pgxpool.Pool, *Engine, record.Issu
 		Title: "member", Tree: "LEGION-208", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1}
 	second := seedTwoImplementerClaims(t, pool, engine, member)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.beginLinger(ctx, tx, root, "done", retroClosePlan{}, "a test", true)
+		return engine.beginLinger(ctx, tx, root, "done", retroClosePlan{}, "a test", true, false, nil)
 	}); err != nil {
 		t.Fatalf("begin the linger of %s: %v", root.Key, err)
 	}
@@ -544,5 +519,30 @@ func claimTargetsFallbackReachesSecondClaim(t *testing.T) {
 	}
 	if !rowNamesClaim(t, pool, issue.Key, "end_session", own) {
 		t.Fatalf("no suspend row of %s reaches the role's own stored claim %s beside the second claim %s", issue.Key, own, second)
+	}
+}
+
+func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		reach func(t *testing.T)
+	}{
+		{"endSessions names the second claim of a role in an end_session row", suspendReachesSecondClaim},
+		{"the retire_task of the admission pass names the second claim that works the step", retireTaskReachesSecondClaim},
+		{"queuedReadmission keeps the re-admission of the second claim's held start", queuedReadmissionReachesSecondClaim},
+		{"step_stop names the second claim that works the stopped step", stepStopReachesSecondClaim},
+		{"lookStart names the second claim that works the check's step in its start row", lookStartReachesSecondClaim},
+		{"retireLook names the second claim that works the check's step in its retire_look row", lookRetirementReachesSecondClaim},
+		{"closeCheck names the second claim that works the check's step in its issue_close row", checkCloseReachesSecondClaim},
+		{"stopIssueAfterRetro spares the second claim that works an open check's step", retroEndSparesSecondClaim},
+		{"StopLeftTree names the second claim of a role left in the old tree in its end_session row", stopLeftTreeReachesSecondClaim},
+		{"leave names the second claim of a role of a leaving issue in its end_session row", leaveReachesSecondClaim},
+		{"beginLinger names the second claim of a role of a lingering tree's member in its end_session row", beginLingerReachesSecondClaim},
+		{"closeTreeRows names the second claim of a role of a lingering tree's member in its tree_close row", lingerCloseReachesSecondClaim},
+		{"queuedPhaseOwners starts the second claim that works an ended owner's step", suspendedOwnerReachesSecondClaim},
+		{"claimTargets names the second claim that works a role's step before any claim of it is stored", claimTargetsFallbackReachesSecondClaim},
+	} {
+		t.Run(tc.name, func(t *testing.T) { tc.reach(t) })
 	}
 }

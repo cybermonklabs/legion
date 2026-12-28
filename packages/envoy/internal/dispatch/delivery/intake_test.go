@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"log/slog"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -174,6 +176,46 @@ func seedProjectRepository(t *testing.T, ctx context.Context, pool *store.Pool, 
 	`, key, name, repo); err != nil {
 		t.Fatalf("seed the project with its default repository: %v", err)
 	}
+	if _, err := pool.Exec(ctx, `insert into project_repository_ids (project, repo, repository_id) values ($1, lower($2), $3)
+		on conflict (project, repo) do nothing`, key, repo, testRepositoryID(repo)); err != nil {
+		t.Fatalf("record the GitHub id of %s for %s: %v", repo, key, err)
+	}
+}
+
+// testRepositoryID is the GitHub repository id the fixtures give repo where a test names none.
+// Production records a project's repository id from GitHub's repository read and a pull carries
+// its own, so a seeded project and an envelope or pull read under the same name agree. The
+// delivery repository is 31, the id the identity tests name for it.
+func testRepositoryID(repo string) int64 {
+	if strings.EqualFold(repo, deliveryRepo) {
+		return 31
+	}
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(strings.ToLower(repo)))
+	return 1_000_000 + int64(h.Sum32()%1_000_000)
+}
+
+func testPullRequestID(repo string, number int) int64 {
+	return testRepositoryID(repo)*100_000 + int64(number)
+}
+
+// withTestIDs gives a pull request envelope's payload each of GitHub's ids it names none of, as
+// the listener sends them; an id the payload names, even as 0, stays its own.
+func withTestIDs(payload map[string]string, repo string, number int) map[string]string {
+	if repo == "" {
+		return payload
+	}
+	filled := maps.Clone(payload)
+	if filled == nil {
+		filled = map[string]string{}
+	}
+	if _, named := filled["pull_repository_id"]; !named {
+		filled["pull_repository_id"] = strconv.FormatInt(testRepositoryID(repo), 10)
+	}
+	if _, named := filled["pull_request_id"]; !named {
+		filled["pull_request_id"] = strconv.FormatInt(testPullRequestID(repo, number), 10)
+	}
+	return filled
 }
 
 func seedDeliveryProject(t *testing.T, ctx context.Context, pool *store.Pool) {
@@ -183,7 +225,7 @@ func seedDeliveryProject(t *testing.T, ctx context.Context, pool *store.Pool) {
 
 func publishPullRequestEnvelope(t *testing.T, natsClient *bus.Client, owner, repo string, number int, fields map[string]string) uint64 {
 	t.Helper()
-	payload, err := json.Marshal(fields)
+	payload, err := json.Marshal(withTestIDs(fields, owner+"/"+repo, number))
 	if err != nil {
 		t.Fatalf("encode payload: %v", err)
 	}

@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 )
@@ -291,23 +290,6 @@ func (r *ownerStepsRig) standsAsItWas(after, task, before string) {
 			r.t.Fatalf("after %s the step starts of %s are %q, want each a start of task %s", after, r.key, starts, task)
 		}
 	}
-}
-
-func TestOnePlanHoldsTheOwnersTextAndThePlannersBlocks(t *testing.T) {
-	t.Parallel()
-	t.Run("default steps with a planner", func(t *testing.T) {
-		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 3, config.Project{})
-		r.ownersPlanOverThePlannersBlocks()
-		r.on(r.issues[1].key)
-		r.ownerPlacesThePlannersBlocks()
-		r.on(r.issues[2].key)
-		r.ownerLeavesABlockAtTheTop()
-	})
-	t.Run("default steps with no planner", func(t *testing.T) {
-		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1,
-			config.Project{DefaultSteps: []planwords.Step{{Role: "implementer"}, {Role: "reviewer"}}})
-		r.ownerWritesThePlan()
-	})
 }
 
 func (r *ownerStepsRig) ownersPlanOverThePlannersBlocks() {

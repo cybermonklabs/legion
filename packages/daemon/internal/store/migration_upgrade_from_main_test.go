@@ -160,7 +160,7 @@ func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 	if _, err := store.migrate(ctx, baseline); err != nil {
 		t.Fatalf("migrate the baseline without the branch's migrations: %v", err)
 	}
-	kinds := []string{"step_record", "plan_record", "conflict_confirm", "merge_forward", "design_changes",
+	kinds := []string{"step_record", "plan_record", "merge_forward", "design_changes",
 		"phase_ended", "pending_basis_seed", "reparent_seed"}
 	for _, kind := range kinds {
 		if _, err := store.pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
@@ -369,8 +369,8 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 			check: func(t *testing.T, store *Store) {
 				const left = `select kind || ' ' || coalesce(payload->>'kind', '-') from outbox
 					where kind in ('merge_holds_changed', 'notice', 'merge_queue_removal') order by id`
-				if got, want := rowsAsText(t, store, left), []string{"notice -", "merge_queue_removal -", "notice child-closed"}; !slices.Equal(got, want) {
-					t.Errorf("the notices and merger's messages after the upgrade = %v, want %v: the merge holds' row and notice gone, every other row kept", got, want)
+				if got, want := rowsAsText(t, store, left), []string{"notice -", "notice child-closed"}; !slices.Equal(got, want) {
+					t.Errorf("the notices and merger's messages after the upgrade = %v, want %v: the merge holds' row and notice gone with the merge-queue removal, every other row kept", got, want)
 				}
 			},
 		},

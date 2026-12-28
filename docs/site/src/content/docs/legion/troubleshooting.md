@@ -416,14 +416,11 @@ The daemon answers this itself for every issue that is not working now, in `why`
 legion state --config legion.yaml --json | jq '.issues["<KEY>"] | {why, waitingLine}'
 ```
 
-`why.state` is
-`waiting` for an issue that waits (in the admission line, as a merged issue in `verifying` whose close waits, or as an issue of `admission.active` whose next change's start waits for the head of the merge that change starts from, the newest merge of the run in the issue's own repository), `blocked` for one a Dispatch link or an open
-child below it holds, and `unlisted` for one the record holds in the workflow that stands in
-none of the three admission lists; `why.reason` is the sentence. An issue holding an admission
-slot carries no `why` unless it also stands in `admission.waiting` or `admission.blocked`, or
-its next change's start waits for the head of the merge that change
-starts from, the newest merge of the run in the issue's own repository: an answered root reads `waiting`, a next change whose record names no merged head reads
-`waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge the next change starts from), and an issue at work whose worker runs, one `held` and a root
+`why.state` is `waiting` for an issue in the admission line or waiting in `verifying` for Dispatch to verify its close.
+`blocked` names a Dispatch blocker or open child, and `unlisted` covers an issue that the record holds in the workflow and no admission list places.
+`why.reason` explains the state.
+An answered root in the admission line reads `waiting`.
+An issue at work whose worker runs, one `held` and a root
 whose ask a person has not answered yet, which `waitingOn` answers for, read nothing. Neither
 does an issue the record does not hold in the workflow (`done`, `backlog`, `icebox`,
 `triage`). The daemon serves
@@ -432,13 +429,7 @@ the rest of the line's own members; from an older daemon, or an older pod, read 
 follows.
 
 If `why` names a blocker, check its status in Dispatch.
-By default the issue waits for the blocker to reach `done`.
-If `blocker_merge_ends_wait` is on, check the pull requests against the [merge conditions](/legion/legion/concepts/#admission-and-the-legion-label).
-For a planned task, check the pull request on its merge step, not another pull request from the same branch.
-If GitHub shows the merge but the merge run is still open, that merge cannot end the wait.
-Dispatch receives the pull request when the run ends.
-A merge from before a reopen does not end the wait for an issue that has not started.
-The issue can start after a controller read confirms the merge conditions, if no other hold remains.
+The issue waits for the blocker to reach `done`.
 
 Check, in order:
 
@@ -1126,7 +1117,6 @@ What brings a root's architect back depends on where its tree stands:
   the same pair, each at the `last_seq` of a reading made right before it: the `backlog` write
   moves the root's `last_seq`, and so do the tree's roles as they stop, so read it again before the
   `todo`, once `legion state` shows the root's claims stopped.
-  On a root whose work merged, the pair starts one next change of it instead.
 
   ```sh
   dispatch api --path /api/v1/issues/<KEY> | jq .last_seq
@@ -1134,11 +1124,6 @@ What brings a root's architect back depends on where its tree stands:
   dispatch api --path /api/v1/issues/<KEY> | jq .last_seq
   legion issue status <KEY> todo    --sequence <last_seq> --config legion.yaml --operator-token-file operator-token
   ```
-
-  A root that closed with no merge in its record is the exception. The controller's pair and this
-  pair leave it waiting for its merge read. Only a person's pair in the Dispatch dashboard runs its
-  tree again. The operator's grant proves no person: under `controller: operator`, the
-  controller's agent holds the operator token too.
 
 `legion claims retry --claim <token>` relaunches a failed architect with fresh budgets.
 It also retries a failed phase worker, or a queued one whose session ended, at its current step entry, if that worker still owns the entry.
@@ -2124,57 +2109,9 @@ These arrive as comments on the Dispatch issue:
   started its worker, and each role answers in its own turn. No hook writes to an architect: the
   daemon's own wake to an architect is a notice. For an issue with a plan, the moves back are one
   task's, and the line ends with that task: `… Prompted: implementer, tester, reviewer. Task: a.`
-- **A red check.** Nothing moves for it. The daemon names every check GitHub reported, with the
-  conclusion GitHub gave it, in one message each to the architect that owns the issue, the worker
-  of the issue's current phase and the implementer, and judges none of them. Re-run a check that
-  failed on itself, have the implementer fix code that is at fault, or leave it to GitHub, which
-  holds the merge under the base branch's own required checks.
-- **A review round that no review decides.** Legion's reviewer must approve the head or request
-  changes; a plain comment leaves the issue in `needs_review`, and the architect asks the reviewer
-  for the decision. Only the review App or an account with write access to the repository decides a
-  round, so an approval or request for changes from anyone else leaves it undecided too. A review
-  from the review App decides a round only when it is the reviewer's own: the reviewer submits it
-  with the `legion` tool's `submit_review`. For its task's own pull request, the tool sends
-  `LEGION_REVIEW_HEAD`. With `pull_request`, optional `head` is the commit read on that pull request.
-  If omitted, the daemon uses its recorded head. `REVIEW_HEAD_MOVED` refuses a supplied head
-  the record has left. The daemon records the review's
-  id, claim, session, head and entry (`submittedReviews`). A review decides only when that recorded
-  head is the pull request's current head, compared exactly, when the daemon hears of the review
-  from its webhook; the daemon reads no review from GitHub's list. GitHub rewrites a review's `commit_id` to the
-  current head, so its record of a review can name a head the review never saw, and no clock tells
-  a force push that puts an earlier head back from the arrival of that head the first time; the
-  daemon's own record is the word for the code the review read. A review-App review that no such
-  record names, such as one another session of the review App posted (the controller's, an
-  architect's), is nobody's and decides nothing; the remedy is the reviewer's own review through
-  `submit_review`. A person's review decides by its webhook on the `commit_id`
-  that event carried. A person's
-  approval leaves the issue in `needs_review` until the reviewer completes its round, since an
-  agent can approve on a person's account: a review the reviewer submits after it decides the
-  round instead, and the reviewer's completion at the approved head with no review of its own ends
-  the round on the person's approval. A completion at another head, or at none, leaves the round
-  stuck, and the stuck notice names both heads: the reviewer has not read the approved code, and
-  its review of the head ends the round. The daemon reads the author's permission from GitHub
-  before it applies the review: an account GitHub answers `404` for, or a `403` that is not its
-  rate limit, has no write access, and stands so for five minutes; write access is read again
-  for every review.
-  Any other failed read is retried, a rate limit once the wait GitHub names has passed, and while
-  that wait stands the daemon reads nothing from GitHub. The daemon logs each review that decides
-  nothing for permission reasons as `workflow: a review decides nothing: its author is neither the
-  review App nor an account with write access to the repository`, with the author's login, and logs
-  a permission it read as no write access with GitHub's own answer. A `403` that is not a rate limit
-  is logged at error as `workflow: GitHub refuses the review App's installation a review author's
-  repository permission`, naming the installation's owner: the review App's installation cannot
-  read the repository's collaborators, so until it can, no review but the review App's decides a
-  round.
-- **A review round stuck on an approval of an earlier head.** The architect is told `the reviewer
-  approved <sha> on pull request #<n>, which does not approve head <sha>: a push since may have
-  changed code, so only an APPROVE of <head> or a REQUEST_CHANGES ends the round`. The approval
-  counts for the head it names and no other, since any push may change code, and a push on its way
-  from that head leaves it undecided until the new head arrives. The remedy is the reviewer's
-  approval of the head itself, which ends the round once the record reaches that head and GitHub
-  reports that head one the issue may advance on.
 - **A review round whose pull request has already merged.** The reviewer submits its review of the
-  task's own pull request with `submit_review` as for an open one, and the daemon posts it at the
+  task's own pull request through the retained review route (`POST /legion/v1/reviews/submit`,
+  which an existing plugin's `submit_review` sends) as for an open one, and the daemon posts it at the
   merged head its record holds. An approval an earlier round submitted does not decide this one, so
   the reviewer submits its approval again, which ends the round. After a `request_changes`, Legion
   sends nothing back and tells the reviewer to complete its step; that completion is taken even
@@ -2183,21 +2120,6 @@ These arrive as comments on the Dispatch issue:
   Where the reviewer's review assignment names a head the pull request left before it merged, a
   review submitted with no `head` is refused with `REVIEW_HEAD_MOVED`: the reviewer reads the merged
   head and names it.
-- **A later review round reads the whole change, or from an older commit.** The reviewer's task of
-  a later round names `Last reviewed commit: <sha>`, and the reviewer reads the difference from that
-  commit to the head. A review moves that commit only when it is the reviewer's own (the daemon
-  recorded it from the reviewer's `submit_review` under the reviewer's claim), the reviewer's phase
-  row holds the task of an entry, and the entry the daemon recorded with the review, the claim's
-  entry when it was submitted, is the entry on that row. A review recorded at another entry whose
-  submission reached the daemon after the standing entry was first raised, such as one a carried reviewer
-  submits before its claim serves the new entry, decides its round as any other and leaves the commit
-  where it stands; so does a person's review. One whose submission reached the daemon before the standing
-  entry was first raised decides nothing, whatever entry it names, even if the daemon posted it after, such as a
-  submission still in flight when its task entered
-  reviewing again. The next round then reads from an older commit, or the whole change where none
-  stands, and a new generation clears the commit, so its first round reads the whole change. The
-  `submittedReviews` that `read_record` lists show the entry and head of each review of the
-  reviewer's.
 - **The merger merges nothing.** It merges nothing while the head conflicts with its base, which
   GitHub can neither merge nor start pull-request CI for: the merger merges the base forward itself
   while the issue stays in `merging`, and it merges the new head once the checks the repository
@@ -2244,9 +2166,7 @@ These arrive as comments on the Dispatch issue:
   branch; …`; the issue moves on once a pull request is recorded open at the completion's commit,
   by its opened, a reopen or a push of that commit. A merge recorded after such a completion moves
   nothing: it tells the architect `pr-merged`, and the implementer's next completion moves the
-  issue on it. A pull request recorded open at another head tells the architect, and when the
-  daemon's next read of the issue finds none open on the branch the architect is told too
-  ([An architect is told `pull-request-missing`](#an-architect-is-told-pull-request-missing)).
+  issue on it.
 - **A worker's completion refused `HANDOFF_STALE_ENTRY`.** The phase the completing turn was
   working ended under that turn, and the role has since been handed the phase's work again: the
   issue left the phase and came back, as when a request for changes ended a review round the
@@ -2417,9 +2337,14 @@ moment of the move, which `legion state --json` also shows on the issue as `repo
 
 ## A status change did not stick
 
-Dispatch commits the issue status. An authorized change on a running issue stands. A change
-to `done`, `backlog`, `icebox` or `triage` takes the issue out of the workflow. The daemon requests
-`in_progress` when it starts an issue and asks Dispatch for verified close when the work is ready to close.
+Dispatch commits the issue status. An authorized change on a running issue stands, including a
+person's `in_progress` or `needs_review` on an issue in `verifying`. A change
+to `done`, `backlog`, `icebox` or `triage` takes the issue out of the workflow. The controller can
+pause an issue in `verifying` with `backlog` or `icebox` and keep its checks. To resume
+verification, move the issue to `todo` or another status in the workflow.
+The daemon requests
+`in_progress` when it starts a `todo` issue and asks Dispatch for verified close when the work is ready to close;
+it writes no `testing`, `needs_review` or `retro` and sets no status back.
 Read the issue's task records for work in progress.
 
 When the daemon's own status writes to Dispatch are failing, `legion state` says so on its
@@ -2450,9 +2375,9 @@ such a wait passes two minutes the daemon logs a warning, `outbox row held behin
 running lifecycle row`, with `row`, `kind`, `issue`, `waitsOn` and `waited`: search the log for
 it, then look at what the row `waitsOn` names is doing.
 
-## GitHub events wait
+## Intake events wait
 
-A pull request's opened, push, review or CI settlement, or a Dispatch status change, reaches the
+A Dispatch status change, or a wake report of the Envoy listener, reaches the
 daemon as a message on the `ENVOY_NOTIFICATIONS` stream and waits there until the daemon's durable
 consumer for it gets to it. `legion state` shows how far behind each consumer is on
 its `consumer` lines ([Running Legion](/legion/legion/running-legion/#observe)), and `--json`
@@ -2463,11 +2388,8 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
 ```
 
 - **`waiting`** is how many messages the consumer has not handled: not yet delivered, or delivered
-  and not yet acknowledged. It counts the events the daemon acknowledges without acting on too: a
-  pull request on a branch that is not an issue's `legion/<KEY>`, a review or CI settlement of a
-  pull request the daemon does not record, and a run of a workflow that is no configured deploy.
-  Those take no database transaction, so a backlog of them drains quickly. `0 waiting` is a
-  consumer that is caught up.
+  and not yet acknowledged. It counts the events the daemon acknowledges without acting on too.
+  `0 waiting` is a consumer that is caught up.
 - **`oldest`** (`oldestAt`, `oldestAgeSeconds`) is how long ago the oldest waiting message was
   stored: how long the event at the back of the line has waited. Seconds are normal. Minutes that
   keep growing are a consumer behind its stream, and once it handles the first delivery of a
@@ -2516,18 +2438,10 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   both causes). That count can miss a message the server has stored and not yet counted, so a held
   root can be released a moment early.
 
-While a GitHub event waits, or was lost on its way, nothing comes round to make up for it on a
-timer. The daemon's read of an issue's pull request
-([Running Legion](/legion/legion/running-legion/#the-github-apps)) is the backstop, and it runs
-at the daemon's start and after every handoff: it records the open pull request GitHub lists on
-the issue's branch, and applies a head, a review or an approval-carrying push GitHub shows. An
-event that waits for a phase no handoff is coming for waits for the consumer to catch up. An event
-the daemon gave up waits for a replay ([A message the intake gave up](#a-message-the-intake-gave-up)).
-
 ## A message the intake gave up
 
-The daemon takes each GitHub event, each Dispatch event and each wake report of the Envoy listener
-as a message of one of its three durable consumers ([GitHub events wait](#github-events-wait)).
+The daemon takes each Dispatch event and each wake report of the Envoy listener
+as a message of one of its two durable consumers ([Intake events wait](#intake-events-wait)).
 When the handling of a message fails, the daemon puts the message back, and JetStream delivers it
 again: one second after the first failure, and twice as long after each later failure, up to five
 minutes. When GitHub's rate limit names a longer wait, the daemon waits that long. Each failure
@@ -2787,44 +2701,6 @@ An event the daemon cannot decode fails each attempt that still includes it, bec
 The line comes back at each attempt, every 10 minutes once the interval reaches its cap.
 A person can end the repeated line with an edit or move that writes the issue's next event: once the daemon applies that event at or past the omitted summary's sequence, the retry owes no further read.
 
-## An architect is told `pull-request-missing`
-
-The notice's reason names the issue, the repository, the branch and the handoff commit: `<KEY>'s
-implementer completed at <commit>, and GitHub shows no open pull request on <owner>/<repo>
-legion/<KEY>, so <KEY> stays in implementing.` The daemon's read of that issue — made at its own start and after
-every handoff — found an issue in `implementing` whose implementer recorded its handoff, with no
-open or merged pull request recorded and none GitHub lists open on its branch. That happens
-when the implementer's completion was applied without GitHub's answer (the read failed), or when
-the pull request was closed without merging since. An own pull request merged since tells the architect
-`pr-merged` instead, and the implementer's completion moves the issue on it.
-
-For a next change after a retained predecessor merge, with no own pull request and only an external record corrected,
-the architect uses the [independent-result procedure](/legion/legion/concepts/#a-next-change-without-a-pull-request).
-Do not open an empty pull request or claim a completion for that route.
-
-For ordinary PR-based work, the issue stays in `implementing` until a pull request is open on the branch at the handoff commit.
-The implementer opens it, and the daemon records it from its webhook or its next read of the issue.
-The daemon then moves the issue to its task's next step, or to its merge and its retro where implementing is the last step.
-When the work should not go on, the architect decides the issue's phase as for a pull request closed without merging.
-The notice comes once per handoff commit, from whichever read finds it first.
-
-The same notice tells of a completion that waits on a pull request open at another head:
-`<KEY>'s implementer completed at <commit>, and its pull request #<n> on <owner>/<repo>
-legion/<KEY> is open at <head> as the daemon records it, so <KEY> stays in implementing: …`. The
-daemon moves an issue on only on a pull request at the commit its implementer's completion
-reports, so a pull request that opens, reopens or is pushed at another head after that completion
-leaves the issue waiting, and so does one recorded at another head when the completion was
-applied without GitHub's answer. The reason gives the way on for the two heads it names: where the
-pull request's head holds the completion's commit, the implementer stands on that head
-(`jj git fetch`, then, if it succeeds, `jj new 'exactly(remote_bookmarks(exact:"legion/<KEY>", exact:"origin"), 1)'`) and completes there with a report whose `head`
-names it; where the completion's commit is newer, GitHub did not move the pull request onto the
-push, and the implementer carries it with an empty commit of its own, pushes it and completes at
-that new commit. The daemon then moves the issue on. This notice comes each time the pull request
-opens or reopens, or its head moves, at a head other than the completion's commit, a head already
-told among them, and once when the daemon holds a completion applied without GitHub's answer on
-such a pull request. A pull request the daemon records from a completion's own read of GitHub
-tells nothing: that completion decides the issue.
-
 ## GitHub, NATS and the Secrets Broker
 
 - **`github_app_not_installed: <role> not installed on <owner>`.** Install that GitHub App (the
@@ -2855,17 +2731,13 @@ tells nothing: that completion decides the issue.
   hands on the events stored after it while it waits out its retry. Each failure of such an event
   writes the warning with `retry_in` and `delivered` instead, and a wait that is no failure writes
   `an intake fact waits and is applied again after its delay` at INFO
-  ([GitHub events wait](#github-events-wait)); a
+  ([Intake events wait](#intake-events-wait)); a
   second delivery of an event that had already applied writes `an intake fact was delivered again
   and dropped as already applied` ([a handling that outlives its window](#a-handling-that-outlives-its-window)).
-  Every event that consumer has not reached waits: on the GitHub consumer a pull request's opened
-  or push, on the Dispatch consumer a status change. `legion state`'s `consumer` lines
+  Every event that consumer has not reached waits: on the Dispatch consumer a status change, on
+  the wake consumer a wake report. `legion state`'s `consumer` lines
   (`consumers` in `--json`) show how many wait and how old the oldest is now, and whether the
-  consumer has stalled ([GitHub events wait](#github-events-wait)). The daemon's read of an
-  issue's pull request, at its start and after every handoff, still records the pull request
-  GitHub lists, applies a lost head, review or approval-carrying push, and tells an architect
-  `pull-request-missing`, so an issue whose next handoff lands does not wait for the backlog to
-  drain.
+  consumer has stalled ([Intake events wait](#intake-events-wait)).
 - **`admission: pass`** (an info line with `fact`, `owed`, `began`, `duration`, `paid`, `reads`, `paused`, `admitted` and `released`).
   One admission pass committed: the read of the project's live records that releases the slots no issue needs any more, admits the waiting line while slots are free and judges the admission block.
   A pass holds the fact lock that every fact takes, so while passes are long and close together every consumer waits behind them.
@@ -3122,13 +2994,10 @@ tells nothing: that completion decides the issue.
 - **`webhook App missing on <repo>: <reason>`** in `legion state` (its entry in
   `repositories.withoutWebhookApp` in `--json`). Dispatch's GitHub App, the Envoy App whose
   webhook carries GitHub's events, is not known to be installed on a repository a live record
-  names. With `Dispatch's GitHub App is not installed on <repo>: …`, GitHub sends Legion none of
+  names. With `Dispatch's GitHub App is not installed on <repo>: …`, GitHub sends Dispatch none of
   that repository's events and nothing redelivers them.
-  The repository is worked.
-  The daemon's read of an issue's pull request, at the daemon's start and after every handoff
-  ([GitHub events wait](#github-events-wait)), still brings in an opened pull request, a new head,
-  the head's mergeability and merge state, a merge and a deciding review.
-  Those reads do not replace missing CI settlement events, so an issue waiting on one still needs it.
+  The repository is worked, but the daemon reads a pull request's state, checks and delivery only
+  from Dispatch, so an issue waiting on one of them waits until the App is installed.
   An operator installs Dispatch's GitHub App on the repository ([The GitHub Apps](/legion/legion/running-legion/#the-github-apps));
   the daemon asks Dispatch again on its own, 30 s doubling to 10 min, and the line goes at the
   first answer that the App is installed.

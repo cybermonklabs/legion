@@ -175,9 +175,6 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			}
 			opening = false
 		}
-		if err := e.pullRequestOnEntry(ctx, tx, s); err != nil {
-			return err
-		}
 	}
 	return nil
 }

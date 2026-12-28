@@ -44,7 +44,13 @@ begin
   if not issue_planned_blocker_delivery_enabled() then
     return null;
   end if;
-  if tg_table_name = 'events' then
+  if tg_table_name = 'merge_window_repositories' then
+    if (old.repo, old.default_branch) is not distinct from (new.repo, new.default_branch) then
+      return null;
+    end if;
+    select array_agg(distinct h.issue_key) into seeds from pull_request_heads h
+      where lower(h.repo) in (old.repo, new.repo) and h.state = 'merged' and h.issue_key is not null;
+  elsif tg_table_name = 'events' then
     seeds := array[new.issue_key];
   else
     if tg_table_name = 'workflow_task_slots' then
@@ -99,6 +105,8 @@ create trigger delivery_rank_plan_inputs after insert or update of issue_key, ta
 create trigger delivery_rank_binding_inputs after insert or update of issue_key, task_key, repo, number or delete on workflow_task_pull_requests
   for each row execute function delivery_rank_queue_inputs();
 create trigger delivery_rank_pull_inputs after insert or update of issue_key, repo, number, head_sha, state, base_ref, merge_commit_sha, attribution_complete or delete on pull_request_heads
+  for each row execute function delivery_rank_queue_inputs();
+create trigger delivery_rank_base_inputs after insert or update of repo, default_branch or delete on merge_window_repositories
   for each row execute function delivery_rank_queue_inputs();
 create trigger delivery_rank_finalization_inputs after insert on events
   for each row when (new.type = 'pull_request.finalized' and new.payload @> '{"protected":true}')

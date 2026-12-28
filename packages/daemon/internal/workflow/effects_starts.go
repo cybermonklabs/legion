@@ -201,10 +201,6 @@ func (e *Engine) StartAdmittedChildArchitect(ctx context.Context, tx pgx.Tx, iss
 }
 
 func (e *Engine) childArchitectStart(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.SuperviseRequest, error) {
-	requested, err := changeCarriesRequest(ctx, tx, e.store, issue)
-	if err != nil {
-		return record.SuperviseRequest{}, err
-	}
 	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleArchitect, Generation: issue.GenerationOf("start", claim.RoleArchitect),
 		Readmission: issue.Readmitted()}
 	if e.taskSynchronize && start.Readmission != nil && !record.OnNextChange(issue) {
@@ -230,9 +226,6 @@ func (e *Engine) childArchitectStart(ctx context.Context, tx pgx.Tx, issue recor
 			start.Task = ArchitectStartTask(brief)
 			return start, nil
 		}
-	}
-	if requested {
-		start.Task = requestedTask(issue)
 	}
 	return start, nil
 }

@@ -128,9 +128,14 @@ func (r *livenessRig) apply(source, id string, fact intake.Fact) {
 
 func (r *livenessRig) publish(key, typ string, changed ...string) {
 	r.t.Helper()
+	r.publishBy(key, typ, busPerson, changed...)
+}
+
+func (r *livenessRig) publishBy(key, typ string, actor map[string]any, changed ...string) {
+	r.t.Helper()
 	issue := r.board.issue(key)
 	r.eventID++
-	raw := busEvent{ID: r.eventID, Key: key, Type: typ, Seq: issue.seq, Actor: busPerson, At: r.clock.Now(), Payload: map[string]any{
+	raw := busEvent{ID: r.eventID, Key: key, Type: typ, Seq: issue.seq, Actor: actor, At: r.clock.Now(), Payload: map[string]any{
 		"key": key, "status": issue.status, "title": issue.title, "rank": issue.rank, "labels": []string{"legion"}, "parent": nil,
 		"resolved_repo": liveRepo, "changed": changed, "last_seq": issue.seq, "blocked_by": []string{}, "claim": nil,
 		"rank_revision": issue.revision,
@@ -181,14 +186,15 @@ func (r *livenessRig) rerank(key, rank string) {
 
 func (r *livenessRig) finish(key string) {
 	r.t.Helper()
+	r.closed[key] = true
+	r.logf("%s finishes", key)
+	r.apply("api", "close-"+key, intake.CloseRoot{Issue: key, Reason: "finished"})
 	r.board.change(key, func(i *livenessIssue) {
 		i.seq++
 		i.revision++
 		i.status = "done"
 	})
-	r.closed[key] = true
-	r.logf("%s finishes", key)
-	r.apply("api", "close-"+key, intake.CloseRoot{Issue: key, Reason: "finished"})
+	r.publishBy(key, "issue.closed", map[string]any{"kind": "session", "id": dispatch.DaemonSession(key)}, "status")
 	r.quiet()
 	r.check()
 }

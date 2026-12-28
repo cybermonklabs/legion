@@ -27,8 +27,6 @@ async function daemonFixture(name: string): Promise<unknown> {
 
 const DEFECT_RECORDED = { defect: "41", state: "recorded", nextChange: 4 }
 
-const REVIEW_POSTED = { reviewId: 3021984, head: "b".repeat(40) }
-
 interface Request {
   readonly method: string
   readonly path: string
@@ -50,7 +48,6 @@ async function daemon(
     "/legion/v1/handoff/complete": await daemonFixture("handoff-complete.json"),
     "/legion/v1/phase/backward": {},
     "/legion/v1/defects/report": DEFECT_RECORDED,
-    "/legion/v1/reviews/submit": REVIEW_POSTED,
   }
   const requests: Request[] = []
   const stub = (async (input, init) => {
@@ -110,10 +107,6 @@ const paneEnv = {
 
 const noBranchHead = async (): Promise<never> => {
   throw new Error("no branch-head lookup expected")
-}
-
-const noReport = async (): Promise<never> => {
-  throw new Error("no handoff report lookup expected")
 }
 
 const grantRequest = {
@@ -468,7 +461,9 @@ test("Claude completes a bound retro through Dispatch with its optional plan rat
     daemon: client,
     claim: () => claim,
     env: { ...paneEnv, DISPATCH_STATE_DIR: scratch() },
-    handoffReport: noReport,
+    handoffReport: async (): Promise<never> => {
+      throw new Error("no handoff report expected")
+    },
     branchHead: noBranchHead,
     dispatch: async () =>
       new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
@@ -500,42 +495,6 @@ test("Claude completes a bound retro through Dispatch with its optional plan rat
     },
   ])
   expect(requests).toEqual([])
-})
-
-test("submit_review posts the review, its inline comments and the pull request it names, and answers the review's id and head", async () => {
-  const { client, requests } = await daemon()
-  const reviewer = { ...implementer, role: "reviewer" as const }
-  const comments = [{ path: "src/a.ts", line: 3, side: "RIGHT", body: "This branch never runs." }]
-  const answer = await executeLegionTool(
-    {
-      daemon: client,
-      claim: () => reviewer,
-      env: paneEnv,
-      handoffReport: noReport,
-      branchHead: noBranchHead,
-    },
-    {
-      op: "submit_review",
-      event: "request_changes",
-      body: "The test misses the empty case.",
-      comments,
-      pull_request: { repo: "acme/widgets", number: 1247 },
-      head: "a".repeat(40),
-    },
-  )
-  expect(answer).toEqual(REVIEW_POSTED)
-  expect(requests.map(({ path }) => path)).toEqual([
-    "/legion/v1/grants",
-    "/legion/v1/reviews/submit",
-  ])
-  expect(requests.at(-1)?.body).toEqual({
-    grantId: "grant-for-one-command",
-    event: "request_changes",
-    head: "a".repeat(40),
-    body: "The test misses the empty case.",
-    comments,
-    pullRequest: { repo: "acme/widgets", number: 1247 },
-  })
 })
 
 test("ready_for_update reads the running step's directory and branch from the daemon fixture", async () => {

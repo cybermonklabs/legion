@@ -43,7 +43,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - Different issues can reconcile at the same time, with work for one issue ordered by that issue's revision and key.
   Admission, pause and release keep their own records.
   Task reconciliation uses no shared project lock and holds no database lock across a network call or process start.
-  Repository deliveries and existing wakes retain their source receipts and cue the issue that needs to read again.
+  Existing wakes retain their source receipts and cue the issue that needs to read again.
 
 - `intake.ApplyFact` commits a processed event mark in the same transaction as its handlers' changes before the delivery is acknowledged.
   Delivery is at least once and unordered across topics.
@@ -113,6 +113,21 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Dispatch decides verified close from its own evidence and commits the issue status.
   The daemon takes the closed state from Dispatch.
 
+- The retained phase workflow accepts worker requests through `handoff_complete` and `request_backward_move`.
+  People and controllers may move issues through their authorized Dispatch status writes.
+  An architect uses `sign_off`, `release_children`, `rerun_child`, `close_root` or, from accepting, `request_backward_move`.
+  Only an architect grant permits `release_children`, `rerun_child`, `sign_off` or `close_root`; the first two reach only issues beneath that architect's issue.
+
+- A session's status write is not a phase decision; the daemon can record the Dispatch status and leave the retained run in its own phase.
+  A controller may park merged verification and resume its own project's stopped child with `todo`, without dropping its checks.
+  A stopped root needs a person's own `todo` or one the daemon writes for a person's approval of its primary spec.
+  A listing can update the Dispatch status the daemon shows, but only the issue's own authorized event can resume a stop.
+  Resuming a parent does not resume its stopped descendants.
+  Stopped roots keep their queue entry and visible blockers without becoming eligible for a slot.
+  Verification parks with no stop recorded still resume on an in-workflow status.
+  Neither a session nor a controller can close it with a status write.
+  A person's manual close does not record a check pass.
+
 - Legion admits a root, or an orphan as a root of its own, only when it carries the `legion` label, so it can share a Dispatch project with people and other agents; a child runs under its tree without the label.
   Under the main admission rule, P0 issues hold slots outside `admission_cap`, under a bound of their own where `admission_p0_bound` sets one.
 
@@ -152,6 +167,9 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   An applicable CI failure goes to the implementation fix immediately. Later findings go to that active fix.
   An accepted historical report remains readable while the current attempt keeps its own evidence.
 
+- The daemon writes the reviewer's round rules into each task and held message of the reviewer, under the project's `review_on_github` (`reviewround.Contract`), so a repository role file in `mode: replace` cannot drop them.
+  Under those rules the reviewer posts its own GitHub review with `gh api`; Legion posts none.
+
 - The branch belongs to the task and stays stable across plan edits.
   The producer or joiner prepares its checkout and opens or reuses the pull request when its task merges separately.
 
@@ -162,8 +180,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - A review report carries its exact checked revision. A repeat review receives the previous report and revision for the same task.
   A GitHub review serves the repository's merge rules. The worker's Dispatch report supplies the task verdict.
-  In a retained approval-mode phase round, the review App's decision must match the submission that `submit_review` recorded in `submitted_reviews` for the claim, session and reviewed head. GitHub can rewrite `commit_id`, so use the recorded head. The review has no footer.
-  The daemon includes `reviewround.Contract` in the task or held message for that round, including when the repository replaces the role prompt.
+  In a retained approval-mode phase round, the review App's decision must match the submission that an existing plugin's `submit_review` recorded in `submitted_reviews` for the claim, session and reviewed head (`review-routes-retained` keeps that route for such plugins). GitHub can rewrite `commit_id`, so use the recorded head. The review has no footer.
 
 - In a retained phase round, a review whose submission reached the daemon (`recorded_at`) before the reviewer's entry was first raised decides nothing, whatever entry its record names and whatever time GitHub gives it: a submission can still be queued, in flight or half read when its task enters reviewing again.
   One that reached it after that raise decides, whichever entry it names, since a carried reviewer can submit before its claim serves the new entry.
@@ -177,7 +194,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The merger works on the assigned pull request at its recorded head under the repository's rules.
   Its retro can run alongside it and holds neither the merge nor the close.
   Dispatch verifies close from protected delivery, current check passes, closed children and the absence of open defects and requests.
-  A defect found after delivery goes into the issue's next change. Cancellation and manual close convey neither delivery nor a pass.
+  The daemon asks that close when the issue's workflow snapshot shows every task delivered or passed, every pull request merged into a protected branch and every current check passed; it reads none of that from GitHub.
+  A defect found after delivery is a new task of the issue's plan. Cancellation and manual close convey neither delivery nor a pass.
 
 - The daemon submits no pull request merge and changes no merge setting.
   A merger report can lead the daemon to read GitHub.
@@ -239,9 +257,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   When none of those dependencies still blocks this generation, the daemon ends the wait and wakes the worker through the same path as the deadline.
   The decision uses the Dispatch mirror, not the worker's free-text reason for waiting.
   The controller tick refreshes blocker status for each waiting worker, even when another task keeps working, the issue has no slot or the worker runs a retro after close.
-  With `blocker_merge_ends_wait`, the daemon retains each confirmed delivery for the waiting issue's generation.
-  Every planned merge must reach its default branch.
-  A plan with no merges needs the blocker to close.
+  A dependency still blocks until its blocker is `done`: the daemon reads no blocker's pull requests, so no merge ends the wait.
   A project pause defers this wake until settlement after the pause.
   The retro has its own wait, independent of the merge and close.
   A pod-update message is no news.
@@ -252,20 +268,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Otherwise, releasing the slot would hold starts for tasks that are not waiting.
   A release for declared waits writes its time on each of them, and that time on any run of the issue's current generation lets the slot come back without a free one.
 
-- The review launch pins the branch and base revisions from the assignment.
-  The built-in reviewer uses an active assignment from its tree's architect (`assign_review`) in preference to its task's pull request, even if the latter is open.
-  The assignment is active only while the issue's generation, its tree's run, and its own pull request still match the assignment's basis.
-  When the reviewer names a pull request, a matching active assignment can supply the head.
-  An unnamed submission still targets the task's own pull request.
-  A confirmed submission clears the exact matching assignment in the transaction that records or reads back the review.
-  Returning an identical confirmed review also fulfills an assignment of the same pull request at the same head, without another post.
-  To replace an unfinished side review, assign the pull request of the task the reviewer serves.
-  When `submit_review` completes that replacement, subsequent launches read the task's pull request at its current head.
-  An issue can record or link an assigned pull request without changing the assignment.
-  The launch reads that choice in one snapshot, so the head that fences delivery is the head it reviews.
-  An assigned pull request GitHub answers at another head holds the launch, charged nothing, until the architect's next assignment or three hours and five minutes from the launch, five minutes past the longest Envoy keeps a role message for an absent holder;
-  then the attempt is charged, and the attempt that spends the launch budget fails the claim under the cause `assigned_head_moved`.
-  Recording an assignment retries a reviewer failed under that cause and no other failed reviewer, so repeated assignments cannot restart a crash-looping one.
+- The review launch pins the head and base revisions its Dispatch task names.
+  A reviewer posts its own GitHub review; the daemon posts none.
 
 - The issue's working copy and every task's working copy share one clone of the repository; a task's working copy is a jj workspace of that clone.
   The task brief names the working copy and the exact checkout it should use.
@@ -348,7 +352,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A round its `replace_pod` opens replaces a pod only when a read of the pod finds no unpushed work, or when no path could read the pod's disk and a confirmation on record lets its workspace go.
   A replacement check that finds the project paused holds the round.
   The sweep checks the pause again after the workspace read; a launch checks it before that read but does not repeat the check afterward.
-  An architect's operations name a task or an issue, and some reach its agents that way: `stop_task` stops the worker of the task's running step, `assign_review` retries a reviewer that failed because its assigned head moved, and an operation that ends an issue's work, such as `close_root`, stops the issue's agents, except those that a retro or a production check keeps.
+  An architect's operations name a task or an issue, and some reach its agents that way: `stop_task` stops the worker of the task's running step, and an operation that ends an issue's work, such as `close_root`, stops the issue's agents, except those that a retro or a production check keeps.
 
 - A failed role-lane delivery is the daemon's liveness signal and starts no worker recovery task.
   `noticeAnswered` and `reholdNotice` in `internal/daemon/notice_exceptions.go` decide whether to retry a notice, leave it waiting or end it.
@@ -391,10 +395,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Both architects keep the root goal-check instructions in `architect-operations.md`, even under `mode: replace`.
   The task brief or the daemon's refusal supplies the submission or report requirements that the runtime enforces. Repository role files cannot remove that text.
   A role file with an invalid mode falls back to its last good copy, and with no copy the launch fails; the controller reads its repository's skills at the same commit as its role files.
-  A launch's role file is one the daemon read from GitHub, and when a read fails a launch can carry the copy the daemon last kept (`readFile` in `internal/daemon/repository_role.go`).
-  The daemon holds a commit for the default branch, learned from head reads and the pushes it hears, and while it trusts the commit it holds (`knownHead`) and keeps a copy of a role file at it, `readCurrent` gives a launch that copy instead of reading the file from GitHub.
-  A 404 saying GitHub knows no such commit is not evidence that the role file is absent (`commitUnknown` and `roleFileMissing` in `internal/daemon/repository_role.go`).
-  The daemon trusts a held commit for at most an hour from when it learned it (`knownHead`), so a push it never hears steers role-file reads to an older commit at most until an hour after the daemon learned the commit it holds; other events, such as a heard push, can end that trust sooner.
+  A launch reads the commit the default branch's head names and its role file at that commit; a 404 saying GitHub knows no such commit is read once more and then fails the read, never meaning no file.
   The boot gate checks that Oh My Pi resolves every task agent and skill that Legion's role prompts and pi-legion's shipped skills and agents name (root `ARCHITECTURE.md`, "Skills, in `skills/`").
 
 - Where a Claude Code role's environment holds `ANTHROPIC_API_KEY`, that environment alone decides where its model calls go, and no settings file does, the repository's included (`HoldModelRoute` in `internal/claudelaunch`).

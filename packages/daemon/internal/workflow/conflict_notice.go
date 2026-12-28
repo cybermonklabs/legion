@@ -37,13 +37,6 @@ func conflictNoticeOwed(s TaskScope, pr *record.PullRequest) bool {
 	return pr != nil && pr.State == record.PullRequestOpen && record.InWorkflow(s.issue) && classify.ConflictRound(*pr)
 }
 
-func conflictStepLeft(s TaskScope, at phase.Phase, owner claim.Token, runs []record.Run) (bool, error) {
-	if at != phase.Step {
-		return false, nil
-	}
-	return conflictWorkerLeft(s, at, owner, runs)
-}
-
 func conflictWorkerLeft(s TaskScope, at phase.Phase, owner claim.Token, runs []record.Run) (bool, error) {
 	role := s.walk.endingRole(at)
 	if role == "" || role == claim.RoleArchitect {
@@ -52,58 +45,6 @@ func conflictWorkerLeft(s TaskScope, at phase.Phase, owner claim.Token, runs []r
 	}
 	worker, err := taskWorker(s, role, runs)
 	return err == nil && owner != worker, err
-}
-
-func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
-	issue := s.issue
-	if !conflictNoticeOwed(s, pr) {
-		return nil
-	}
-	state := conflictNoticeOf(pr, issue.Generation)
-	at := conflictAt(s)
-	if state != nil && state.Delivered {
-		return nil
-	}
-	runs, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
-	if err != nil {
-		return err
-	}
-	if state != nil && state.Phase == at {
-		left, err := conflictStepLeft(s, at, state.Owner, runs)
-		if err != nil || !left {
-			return err
-		}
-	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-		return err
-	}
-	unnamable := e.logUnnamable(ctx, "workflow: could not address a conflict notice", "pullRequest", pr.Number)
-	to := roleRecipient{issue: issue.Key, role: s.walk.endingRole(at), row: issue.Key}
-	if to.role == "" || to.role == claim.RoleArchitect {
-		owner, err := e.owningArchitect(ctx, tx, issue)
-		if err != nil {
-			return err
-		}
-		to.issue, to.role = owner, claim.RoleArchitect
-	} else {
-		if to.worker, err = taskWorker(s, to.role, runs); err != nil {
-			return unnamable(to, err)
-		}
-	}
-	addressed, err := e.addressRoles(ctx, tx, issue.Project, []roleRecipient{to}, unnamable, nil)
-	if err != nil || len(addressed) == 0 {
-		return err
-	}
-	owner := addressed[0]
-	notice := conflictNoticePayload(s, pr)
-	pr.ConflictNotice = &record.ConflictNoticeState{Generation: notice.Generation, Head: notice.Head, Phase: at, Owner: owner.token}
-	if err := e.store.PutConflictNotice(ctx, tx, issue.Key, pr.Repo, pr.Number, *pr.ConflictNotice); err != nil {
-		return err
-	}
-	if queued, err := e.store.QueuedConflictNotice(ctx, tx, owner.issue, owner.token, notice); err != nil || queued {
-		return err
-	}
-	return e.enqueue(ctx, tx, owner.issue, record.RoleMessage{Role: string(owner.token), Body: record.ConflictNotice(pr), Conflict: &notice})
 }
 
 func matchesConflictNotice(pr *record.PullRequest, notice record.ConflictDelivery, token claim.Token) bool {

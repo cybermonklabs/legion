@@ -26,8 +26,6 @@ import (
 
 const pwBackFromRetro = "the retro found a defect to fix"
 
-const pwReviewSummary = "every thread of the round read"
-
 func pwAdmission(t *testing.T, cap int) *Admission {
 	t.Helper()
 	admission := quiet(t, cap)
@@ -145,17 +143,6 @@ func pwLate(key string, role claim.Role, token claim.Token, rec string) intake.H
 		late.Verdict = "pass"
 	}
 	return late
-}
-
-func pwReviewed(t *testing.T, pool *pgxpool.Pool) {
-	t.Helper()
-	seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleReviewer, Claim: pwRoleToken(t, spParent, claim.RoleReviewer), Summary: pwReviewSummary,
-		HandoffCommit: "head-42", HandoffRecord: "review-1", HandoffVersion: 1, CompletedAt: fixedNow.Add(-time.Hour)}, 1, "", fixedNow.Add(-2*time.Hour))
-}
-
-func pwReview(state, body string) intake.PullRequestReview {
-	return intake.PullRequestReview{Repo: "acme/widgets", Number: 42, ID: 7, SubmittedAt: fixedNow.Add(-time.Minute), State: state,
-		CommitID: "head-42", HeadSHA: "head-42", Author: "a-maintainer", AuthorCanWrite: true, Body: body}
 }
 
 func pwNoticeKinds(t *testing.T, pool *pgxpool.Pool, key string) map[record.NoticeKind]int {
@@ -1002,7 +989,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			t.Fatalf("the held task = %q, want the tester's task with no base-merge sentence, %q", wait.Task, pwTask(spParent, phase.Testing))
 		}
 
-		pwApplied(t, pool, admission, "github", "merged", intake.PullRequestMerged{Repo: "acme/widgets", Number: 42, MergeSHA: "merge-42"})
+		recordMerged(t, pool, 42, "merge-42")
 		pnChildMerged(t, pool, spChild, spParent, 51)
 		spPass(t, pool, admission)
 
@@ -1122,7 +1109,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		token := pwMidPhase(t, pool, spParent, phase.Testing, supervise.StateIdle)
 		seedMirrorChild(t, pool, spChild, "todo", spParent)
 
-		pwApplied(t, pool, admission, "github", "merged", intake.PullRequestMerged{Repo: "acme/widgets", Number: 42, MergeSHA: "merge-42"})
+		recordMerged(t, pool, 42, "merge-42")
 
 		if got := issue(t, pool, spParent); got.Phase != phase.Testing || got.ChildrenWait != nil {
 			t.Fatalf("the parent after the merge = phase %s, held start %+v; want testing", got.Phase, got.ChildrenWait)

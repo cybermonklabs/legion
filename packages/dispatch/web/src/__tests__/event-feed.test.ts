@@ -2342,6 +2342,7 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     key: "CORE-1",
     previous_holders: [],
   }),
+  "issue.stopped": event("issue.stopped", { by: "CORE-0", by_seq: 14, cause: "backlog" }),
   "issue.updated": event("issue.updated", issue()),
   "message.accepted": event("message.accepted", { target: "session:planner" }),
   "message.answered": event("message.answered", { id: "message-2" }),
@@ -2503,6 +2504,7 @@ const eventsByType: Record<EventType, DispatchEvent> = {
 
 const WHOLE_REFRESH: Partial<Record<EventType, readonly ReadName[]>> = {
   "check.state_changed": ["detail", "labelledProjectList", "log", "projectList", "results"],
+  "issue.stopped": ["detail", "labelledProjectList", "log", "projectList"],
   "result.superseded": ["detail", "labelledProjectList", "log", "projectList", "results"],
 };
 

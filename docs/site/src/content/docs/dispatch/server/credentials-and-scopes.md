@@ -443,7 +443,12 @@ The bind and the retirement of a run's launch, and the return and the applicatio
 The handler then takes a report only from the launch's own worker, or from the issue's daemon that forwards that worker's report, and shows a receipt only to its worker or to the issue's daemon.
 A step record and its commits, for a run of role `acceptance` alone, may also be written by the issue's assignee on a credential that holds the `person` scope (`stepWriter`, `refuseAllButTheAssignee` in `internal/dispatch/api/steps.go`).
 A broker token that proves the daemon's session but holds no `legion-status` writes none of those records as the daemon.
-A Legion issue's status, its `legion` label and its parent are written by every credential that may write the project, as any other issue's are.
+Removing a Legion issue's `legion` label needs a person or the project's proven controller in every project.
+With `proven_sessions` enabled, moving Legion work to `triage`, `icebox`, `backlog` or `done`, or changing its parent, generally requires a person or the project's proven controller.
+A proven managing architect can park an active child, resume its own eligible park, or move work within its own Legion tree.
+The daemon's status writes follow the parent-status rule.
+That rule also covers child status and root backlog moves in listed projects. [Statuses](/legion/dispatch/issues-and-projects/#statuses)
+Other issue writes follow the project's normal permissions.
 
 ## Project scope
 

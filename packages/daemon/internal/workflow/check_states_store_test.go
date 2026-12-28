@@ -176,17 +176,6 @@ func TestTheImplementerHearsTheCurrentCheckFailureBeforeSettlement(t *testing.T)
 	if again := roleMessagesOf(t, pool, issue); len(again) != 2 {
 		t.Errorf("run 9 was already reported as part of a mapped result: %+v", again)
 	}
-	applyRefusingNothing(t, pool, engine,
-		settledRunsAt(headOne, 1, []record.AttemptRun{{Name: "unit", ID: 7}, {Name: "integration", ID: 8}}, "unit", "integration"))
-	var reports []string
-	for _, message := range roleMessagesOf(t, pool, issue) {
-		if message.Role == roleToken(t, claim.RoleImplementer) {
-			reports = append(reports, message.Body)
-		}
-	}
-	if len(reports) != 3 || strings.Contains(reports[2], `"unit"`) || !strings.Contains(reports[2], `"integration"`) {
-		t.Fatalf("the suite settlement sent the implementer %+v, want a summary with the other failure but not a repeat of run 7", reports)
-	}
 }
 
 type beginCounter struct {

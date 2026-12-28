@@ -16,6 +16,7 @@ Record defects and reusable lessons. The retro itself neither returns work nor h
 Run every step in your own session, even for a small change. A retro can work beside the merger or after close.
 Use the delivery and revision in the task brief. Do not edit the working copy, move a branch or bookmark, commit or push.
 Only the assigned merger may integrate the base during the merge.
+The retro is a task with no phase.
 For read failures or refused Dispatch or GitHub writes, follow [When the retro stops](#when-the-retro-stops).
 
 ## Steps

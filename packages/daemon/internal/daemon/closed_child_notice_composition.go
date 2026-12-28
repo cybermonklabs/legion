@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 func (w *workflowRuntime) offerClosedChildCheckNotice(ctx context.Context, tx pgx.Tx, issue string, notice record.ClosedChildCheckNotice) error {
@@ -35,6 +37,12 @@ func (w *workflowRuntime) offerClosedChildCheckNotice(ctx context.Context, tx pg
 func (r *outbox) deliverClosedChildCheckNotice(ctx context.Context, row record.OutboxRow, queued record.ClosedChildCheckNotice) error {
 	if r.notices == nil || r.supervisor == nil {
 		return errors.New("closed-child notice delivery requires an Envoy publisher and claim supervisor")
+	}
+	if lapsed, err := r.closedChildCopyLapsed(ctx, queued); err != nil || lapsed {
+		if lapsed {
+			r.dropClosedChildNotice(row, "re-held copy lapsed")
+		}
+		return err
 	}
 	close, result, reason, err := r.readClosedChildNoticeProof(ctx, row.Issue, queued.Proof)
 	if err != nil {
@@ -78,10 +86,7 @@ func (r *outbox) deliverClosedChildCheckNotice(ctx context.Context, row record.O
 		if err := r.waitForEarlierNotice(row, tree, owner, runs); err != nil {
 			return err
 		}
-		key, err := r.sendKey(ctx, row)
-		if err != nil {
-			return err
-		}
+		key := record.AfterRefusals(queued.Notice.PublishKey(row), row.Refusals)
 		topic := notify.RoleTopicPrefix + string(owner)
 		kept, _, err := r.keepFirstPublish(ctx, row, noticeSummary(notice.Kind, row.Issue), notice, key, topic, nil)
 		if err != nil {
@@ -95,6 +100,9 @@ func (r *outbox) deliverClosedChildCheckNotice(ctx context.Context, row record.O
 	if !isRole || !ancestors[owner] {
 		r.dropClosedChildNotice(row, "first destination is no longer an active workflow ancestor")
 		return nil
+	}
+	if err := r.keepClosedChildNotice(ctx, row, queued); err != nil {
+		return err
 	}
 	_, err = r.publishTo(ctx, row, topic, row.FirstPublish.Message, notice)
 	if err == nil {
@@ -115,6 +123,54 @@ func (r *outbox) deliverClosedChildCheckNotice(ctx context.Context, row record.O
 
 func (r *outbox) dropClosedChildNotice(row record.OutboxRow, reason string) {
 	r.log.Info("outbox closed-child notice finished without publishing", "row", row.ID, "issue", row.Issue, "reason", reason)
+}
+
+// publishedClosedChildNotice is what a closed-child check notice's published key keeps
+// (store.KeepPublishedNotice): its issue and its outbox payload as the composition offered it, proof
+// included and no copy counted.
+type publishedClosedChildNotice struct {
+	Issue  string          `json:"issue"`
+	Notice json.RawMessage `json:"notice"`
+}
+
+// keepClosedChildNotice keeps the key the notice goes out under, before each attempt, with the notice
+// as it was offered: the publish carries the plain notice alone and the row is gone once published,
+// so a listener's exception of the publish is re-held from what the key keeps (closedChildException).
+// Each attempt keeps the same notice, so the key and its notice live 72 hours from the latest.
+func (r *outbox) keepClosedChildNotice(ctx context.Context, row record.OutboxRow, queued record.ClosedChildCheckNotice) error {
+	offered, _ := queued.Notice.Published(row.ID)
+	offered.Resends = 0
+	encoded, err := record.NewOutboxRow(row.Issue, record.ClosedChildCheckNotice{Notice: offered, Proof: queued.Proof}, row.CreatedAt)
+	if err != nil {
+		return fmt.Errorf("encode the closed-child check notice of %s to keep with its key: %w", row.Issue, err)
+	}
+	kept, err := json.Marshal(publishedClosedChildNotice{Issue: row.Issue, Notice: encoded.Payload})
+	if err != nil {
+		return fmt.Errorf("encode the closed-child check notice of %s to keep with its key: %w", row.Issue, err)
+	}
+	if err := store.KeepPublishedNotice(ctx, r.pool, row.FirstPublish.DedupeKey, kept); err != nil {
+		return fmt.Errorf("keep the key of the closed-child check notice of %s: %w", row.Issue, err)
+	}
+	return nil
+}
+
+// closedChildCopyLapsed reports whether queued is a re-held copy queued more than 72 hours ago
+// (store.PublishedControllerNoticeRetention, the time a published key is kept). The exception path
+// writes the copy's mark, reholdMark of the count it copies from, in the transaction that queues it,
+// and never deletes it, so a copy with no mark is lapsed too. Delivery drops a lapsed copy before any
+// read or route, so a copy that can never reach its architect (Dispatch never answers, no ancestor
+// architect runs, no holder answers) ends within its 72 hours and one retry's wait, at most 64 s
+// (fault.Backoff), and the way back of 20261228011817 waits out every copy on time alone.
+func (r *outbox) closedChildCopyLapsed(ctx context.Context, queued record.ClosedChildCheckNotice) (bool, error) {
+	if queued.ResendOf == 0 {
+		return false, nil
+	}
+	mark := reholdMark(record.OutboxKey(queued.ResendOf), queued.Resends-1)
+	kept, err := store.ProcessedWithin(ctx, r.pool, reholdMarks, mark, store.PublishedControllerNoticeRetention)
+	if err != nil {
+		return false, fmt.Errorf("read when the copy of closed-child notice row %d was queued: %w", queued.ResendOf, err)
+	}
+	return !kept, nil
 }
 
 func (r *outbox) readClosedChildNoticeProof(ctx context.Context, child string, proof record.ClosedChildNoticeProof) (*intake.TaskChildClose, intake.DispatchResultChanged, string, error) {

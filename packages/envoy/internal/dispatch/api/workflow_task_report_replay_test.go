@@ -18,8 +18,9 @@ func TestTaskReportRetirementPreservesSubmissionIdentityAndDisposition(t *testin
 			worker := f.worker(t, "session-joiner")
 			binding := f.confirmAt(t, attempt, worker, taskWorkflowHead)
 			path := "/runs/" + attempt
+			repositoryID, pullID := testPullIDs(settlementRepo, settlementPull)
 			facts := report.Facts{Summary: "Joined work", Commit: taskWorkflowHead, Verdict: "pass",
-				PullRequest: &report.ResultPullRequest{Repository: settlementRepo, Number: settlementPull}}
+				PullRequest: &report.ResultPullRequest{Repository: settlementRepo, Number: settlementPull, RepositoryID: repositoryID, PullID: pullID}}
 			if disposition == report.Historical {
 				wantStatus(t, "retire the launch before its report arrives",
 					f.call(t, http.MethodDelete, path+"/launches/1?cancel=true", f.daemon, nil), http.StatusOK)

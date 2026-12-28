@@ -223,8 +223,8 @@ func TestAReadyGrandchildCountsForSignOffUnderASignedOffRoot(t *testing.T) {
 		Branch: "legion/LEGION-209", HeadSHA: "head", CheckedHead: "head", Failing: []string{}})
 
 	result := signOffNow(t, pool, "signoff-209", "LEGION-209")
-	if result.Refusal == nil || result.Refusal.Code != signOffChildInWorkflow || !strings.Contains(result.Refusal.Message, "LEGION-300") {
-		t.Fatalf("sign-off of LEGION-209 = %+v, want %s naming LEGION-300", result.Refusal, signOffChildInWorkflow)
+	if result.Refusal == nil || result.Refusal.Code != "SIGNOFF_CHILD_IN_WORKFLOW" || !strings.Contains(result.Refusal.Message, "LEGION-300") {
+		t.Fatalf("sign-off of LEGION-209 = %+v, want SIGNOFF_CHILD_IN_WORKFLOW naming LEGION-300", result.Refusal)
 	}
 	if got := issueRecord(t, pool, "LEGION-209"); got.Phase != phase.Accepting {
 		t.Fatalf("LEGION-209 after the refusal = %s, want accepting", got.Phase)

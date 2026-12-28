@@ -6,10 +6,6 @@ import {
   zodSchemaApi,
 } from "@legion/contracts";
 import {
-  COMMIT_ID_PATTERN,
-  COMMIT_ID_RULE_WORDS,
-} from "@legion/contracts/dispatch-tools-constants";
-import {
   LEGION_PHASES,
   type LegionClaimRequest,
   LegionGateRegisterRequest,
@@ -93,11 +89,9 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "escalate",
     "sign_off",
     "report_defect",
-    "submit_review",
     "withdraw_defect",
     "close_root",
     "rerun_child",
-    "assign_review",
     "read_record",
     "handoff_complete",
     "ready_for_update",
@@ -113,7 +107,6 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "declare_wait",
     "read_build",
     "report_defect",
-    "submit_review",
   ],
   controller: [
     "read_build",
@@ -142,7 +135,6 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   withdraw_defect: ["issue", "defect", "reason"],
   close_root: ["issue", "reason"],
   rerun_child: ["issue"],
-  assign_review: ["issue", "repo", "pull_request", "head"],
   read_build: [],
   read_state: ["issue", "issues", "phase", "settings"],
   set_status: ["issue", "status", "sequence"],
@@ -523,7 +515,7 @@ function toolSchema(pi: PiApi): unknown {
       .string()
       .describe(
         "For take_task, give the original task key or slug, or @plan for the issue's plan. " +
-          "For stop_task, give the selected plan's task ID, or default for the project's default steps. " +
+          "For stop_task, give the selected plan's task ID, or default for the project's default steps; stop_task always requires task. " +
           "For sign_off or request_backward_move, give the plan_task block ID if multiple tasks have open steps or multiple are in accepting."
       )
       .optional(),
@@ -551,18 +543,6 @@ function toolSchema(pi: PiApi): unknown {
     failed_tasks: phaseOp.failed_tasks,
     report: phaseOp.report,
     task_report: phaseOp.task_report,
-    merged_pull_request: phaseOp.merged_pull_request,
-    event: phaseOp.event,
-    body: phaseOp.body,
-    comments: phaseOp.comments,
-    pull_request: z
-      .unknown()
-      .describe(
-        'For submit_review, name a pull request with {"repo":"owner/name","number":42}. ' +
-          "For assign_review, give only its number. The number must be a positive integer. " +
-          `Use \`head\` for the full commit ID (${COMMIT_ID_RULE_WORDS}).`
-      )
-      .optional(),
     round: phaseOp.round,
     defect: phaseOp.defect,
     head: phaseOp.head,
@@ -624,12 +604,6 @@ function toolSchema(pi: PiApi): unknown {
       .string()
       .describe(
         "For confirm_pod_release, give the reference to the person's answer, such as dispatch://<KEY>/ask/<id>."
-      )
-      .optional(),
-    repo: z
-      .string()
-      .describe(
-        "For assign_review, give the reviewer's issue repository as owner/name. It must contain the pull request."
       )
       .optional(),
   });
@@ -834,7 +808,6 @@ export function createLegionTool(deps: {
       after:
         PHASE_OP_SENTENCES.requestBackwardMove +
         PHASE_OP_SENTENCES.reportDefect +
-        PHASE_OP_SENTENCES.submitReview +
         PHASE_OP_SENTENCES.readBuild +
         "### Architect operations\n\n" +
         "- `withdraw_defect (issue, defect, reason)`: Withdraw a defect on an issue you own. Copy the ID from `report_defect`. " +
@@ -937,23 +910,27 @@ export function createLegionTool(deps: {
         "A return from `merging` ends the open retro. A later acceptance does not open it again. Check the task record after signing off. " +
         "On `SIGNOFF_STALE_GENERATION` or `SIGNOFF_STALE_ENTRY`, read the issue and its evidence again before deciding.\n" +
         "  - Finish issues below yours that are still in the workflow, except those in `verifying`. " +
+        "Finish or end open Dispatch children too, including children running as their own trees: `SIGNOFF_CHILD_OPEN` names them. " +
         "Prove that the parent's tested base contains every merge it needs from its children. " +
         "Follow the architect's acceptance procedure if evidence is missing. It specifies who independently decides each check and what proof they need. " +
         "Missing evidence alone needs no backward move.\n" +
         "  - When a parent waits in `awaiting_children`, act on its open children. " +
         "When no open child remains, Legion restores the held start. " +
         "If the parent's pull request has not merged and the held step is after `implementer`, the task returns to its first step after `implementer`. " +
-        "That step can use a custom role. Read the record again, including when the parent's pull request merged during the wait.\n" +
+        "That step can use a custom role. Read the record again, including when the parent's pull request merged during the wait: a merged parent may still need sign-off.\n" +
         "- `close_root (issue, reason)`: Request verified close in Dispatch for a root or child you own. " +
-        "Legion queues the request and writes no status itself. Only Dispatch closes the issue. " +
-        "Dispatch requires protected delivery and passing checks. It refuses close if a child, pull request or defect remains open. " +
+        "Legion queues the request and writes no status itself. Only Dispatch closes the issue, and Legion takes the close from Dispatch's event. " +
+        "Dispatch requires protected delivery and passing checks. It refuses close if a child, an attributed pull request or a defect remains open. " +
         "It also refuses close if an ask remains unanswered and unresolved. " +
-        "On a `close-refused` notice, use Dispatch's code and reason to resolve the hold before calling `close_root` again. " +
+        "On a `close-refused` notice, use Dispatch's code and reason (`CLOSE_CHILD_OPEN`, `CLOSE_PULL_REQUEST_OPEN`, `CLOSE_DELIVERY_MISSING`, " +
+        "`CLOSE_CHECK_FAILED`, `CLOSE_CHECK_PENDING`, `CLOSE_DEFECT_OPEN` or `CLOSE_ASK_OPEN`) to resolve the hold before calling `close_root` again. " +
         "On `CLOSE_REVISION_STALE`, read the issue again before deciding.\n" +
         "\n#### Children\n\n" +
         "- To end a child you own before its work merges, write the status in Dispatch. " +
-        "Use `dispatch issue-update --issue <KEY> --status done --reason '<why>'` for finished work, a fold or work no longer needed. " +
-        "For a fold, name the issue that takes the work. " +
+        "Use `dispatch issue-update --issue <KEY> --status done --reason '<why>'` for finished work or work no longer needed. " +
+        "To fold a child, read its last_seq with `dispatch api --path /api/v1/issues/<child>`. From the current parent's proven session run " +
+        "`dispatch issue-update --issue <child> --status done --folded-into <carrier> --reason '<why>' --expected-sequence <last_seq>`. " +
+        "If the reply is lost, repeat the same command with the original sequence. The carrier is the issue that takes over the work. " +
         "For each issue that waits on this child, change its blocker first: `dispatch issue blocker add --issue <dependent> --blocked-by <carrier>`, " +
         "then `dispatch issue blocker remove --issue <dependent> --blocked-by <child>`. " +
         "Find dependent issues under Referenced by in `dispatch read`. Leaving blockers on the child can let dependent work start too soon. " +
@@ -962,11 +939,7 @@ export function createLegionTool(deps: {
         "Close it with your own GitHub App (`gh pr close`) before writing `done`, or immediately after if you already wrote `done`.\n" +
         "- When the child leaves the workflow, Legion stops other workers but keeps any open retro and the merged child's production check. " +
         "Legion keeps their current turns and pods they still need. The notice to a kept worker ends its phase work and tells a retro worker that the retro follows.\n" +
-        "- Legion sets back an agent's exit write (`done`, `backlog`, `icebox` or `triage`) during `verifying` or an active next change. " +
-        "It also intercepts an agent's `done` after the child's work merged in this run. " +
-        "The owning architect's `done` can move a stopped, merged child to `verifying` instead of closing it. " +
-        "Finish the checks or involve a person. " +
-        "Repeat a reversed write only after the stated cause clears and you decide that the move still fits.\n" +
+        "- An agent's exit write (`done`, `backlog`, `icebox` or `triage`) stands and takes the issue out of the workflow; Legion writes no status back.\n" +
         "- Write `backlog` or `icebox` on a person's instruction, or start a restart with `backlog` then `rerun_child`. " +
         "Comment on the child with the reason. Leave children already at `done` unchanged.\n" +
         "- After a write, read the child with `dispatch read --issue <KEY>`. For a recorded child, also wait until `read_record` shows the move. " +
@@ -987,22 +960,6 @@ export function createLegionTool(deps: {
         "On `ISSUE_CHANGED`, read the child and decide again if a different write changed it or is still in progress. " +
         "If Legion has not taken a Dispatch status change, wait until it does before deciding again.\n" +
         "- If a release or rerun reports that a write may have landed, read the child's status and decide again. It may already be `todo`.\n" +
-        "\n#### Review assignment\n\n" +
-        "- `assign_review (issue, repo, pull_request, head)`: Assign a pull request to the reviewer of an issue in your tree. " +
-        `Give the current full head commit ID from GitHub (${COMMIT_ID_RULE_WORDS}). Assign it before asking for the review. ` +
-        "The assigned target takes precedence even when the reviewer's task has an open pull request. " +
-        "You can assign a pull request an issue already records or links. Recording or linking it later does not clear the assignment. " +
-        "Use the named issue's repository. `REVIEW_REPOSITORY_MISMATCH` means a different repository. `ISSUE_OUTSIDE_TREE` means the issue is outside your tree. " +
-        "`PULL_REQUEST_NOT_FOUND` means GitHub could not find the pull request. `PULL_REQUEST_FROM_FORK` means its head is in a fork. These refusals record no assignment. " +
-        "A reviewer already running at another head restarts at the assigned head after its turn or before its next task. " +
-        "Assign the new head if a push arrives before the review. An approval GitHub still counts needs no new assignment. " +
-        "If GitHub reports a different head at launch, Legion waits up to 3 hours 5 minutes for a new assignment. It then fails that launch. " +
-        "A new assignment retries a reviewer that failed with `assigned_head_moved`, not one that failed otherwise. " +
-        "On `DAEMON_STOPPING`, the assignment is recorded but the retry did not start. Assign again after the daemon returns. " +
-        "On `HEAD_NOT_CURRENT`, assign the head GitHub reports. On `GITHUB_UNREAD` or `REVIEW_ASSIGNMENT_STALE`, read the pull request and issue again before assigning. " +
-        "A new assignment replaces the previous one. To replace an unfinished side review, assign the reviewer's task pull request at the head GitHub reports. " +
-        "A confirmed review at the assigned target and head clears the matching assignment. An identical request that returns the recorded review counts too. " +
-        "After the replacement review, the next launch reads the task's pull request at its current head. Starting the issue's next change clears any unfinished assignment.\n" +
         "\n### Controller operations\n\n" +
         "- `read_state`: Read the project summary without arguments. It lists admission, wake pacing, pause, capabilities and open intake give-ups. " +
         "It shows GitHub read or App installation failures for repositories Legion has checked. " +
@@ -1429,30 +1386,6 @@ export function createLegionTool(deps: {
             await client.childRerun({
               grantId,
               issue: requiredString(parameters, operation, "issue"),
-            });
-            return jsonSuccess({});
-          }
-          case "assign_review": {
-            const issue = requiredString(parameters, operation, "issue");
-            const repo = requiredString(parameters, operation, "repo");
-            const pullRequest = parameters.pull_request;
-            if (!isWholeFromOne(pullRequest)) {
-              throw new Error(
-                `${operation}'s pull_request is the pull request's number, a whole number from 1`
-              );
-            }
-            const head = requiredString(parameters, operation, "head");
-            if (!COMMIT_ID_PATTERN.test(head)) {
-              throw new Error(
-                `${operation}'s head is the pull request's whole head commit: ${COMMIT_ID_RULE_WORDS}`
-              );
-            }
-            await client.reviewAssign({
-              grantId: await mintClaimGrant(client, active),
-              issue,
-              repo,
-              pullRequest,
-              head,
             });
             return jsonSuccess({});
           }

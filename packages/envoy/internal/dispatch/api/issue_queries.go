@@ -568,8 +568,14 @@ func issueSummaryColumnsWithMoved(advances, moved string, values listingValues) 
 	       ` + issueComponentsColumns + `,
 	       ` + values.repoColumns + `,
 	       to_char(i.due_date, 'YYYY-MM-DD'),
-	       i.closed_at`
+	       i.closed_at, ` + cancelledCloseSequence
 }
+
+const cancelledCloseSequence = `case when i.status = 'done' then coalesce((
+	select case when e.payload #>> '{close,disposition}' = 'cancelled' then e.seq else 0 end
+	from events e where e.issue_key = i.key and e.type = 'issue.closed' and e.seq <= i.last_seq
+	order by e.seq desc limit 1
+), 0) else 0 end`
 
 const issueMovedColumns = `moved.created_at, moved.actor`
 
@@ -1454,6 +1460,10 @@ func writeIssueSummaryJSON(w *entryJSON, issue *displaymodel.IssueSummary) {
 	w.time(issue.UpdatedAt)
 	w.out = append(w.out, `,"closed_at":`...)
 	w.moment(issue.ClosedAt)
+	if issue.CancelledCloseSeq > 0 {
+		w.out = append(w.out, `,"cancelled_close_seq":`...)
+		w.out = strconv.AppendInt(w.out, issue.CancelledCloseSeq, 10)
+	}
 	w.out = append(w.out, `,"last_seq":`...)
 	w.out = strconv.AppendInt(w.out, int64(issue.LastSeq), 10)
 	if issue.RankRevision != nil {
@@ -1503,7 +1513,7 @@ func (r *issueSummaryRow) targets(leading ...any) []any {
 	targets = append(targets, r.progress.targets()...)
 	targets = append(targets, r.components.targets()...)
 	targets = append(targets, r.repo.targets()...)
-	return append(targets, &r.issue.DueDate, &r.issue.ClosedAt)
+	return append(targets, &r.issue.DueDate, &r.issue.ClosedAt, &r.issue.CancelledCloseSeq)
 }
 
 // summaryEligibility answers whether any blocker holds the issue, and the unmet blockers its
@@ -1762,7 +1772,7 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 	}
 	reader := s.readDisplayTrees(ctx, trees)
 	registerApprovalGateTrees(reader, read.ApprovalGate)
-	read.Artifacts = artifactReadsWithVersionCounts(parts.artifacts, parts.versionCounts, reader)
+	read.Artifacts = artifactReadsWithVersionCounts(ctx, parts.artifacts, parts.versionCounts, reader)
 	read.OpenAsks = issueOpenAsksOf(parts.asks, parts.replies, reader)
 	if read.Issue.Components.Mode == "none" {
 		reader.textOf(&read.ComponentsReasonTree, read.Issue.Components.Reason)
@@ -2099,7 +2109,7 @@ var issueRowLiveColumns = issueRowColumnsBeforeDecisions + refs.DecisionsDocumen
 
 var issueRowColumnsAfterProgress = `,
 		       ` + issueComponentsColumns + `,
-		       ` + refs.IssueRepoColumns + `, to_char(i.due_date, 'YYYY-MM-DD')`
+		       ` + refs.IssueRepoColumns + `, to_char(i.due_date, 'YYYY-MM-DD'), ` + cancelledCloseSequence
 
 const issueRowFrom = `
 		from issues i
@@ -2180,7 +2190,7 @@ func scanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, 
 	targets = append(targets, progress.targets()...)
 	targets = append(targets, components.targets()...)
 	targets = append(targets, repo.targets()...)
-	targets = append(targets, &issue.DueDate)
+	targets = append(targets, &issue.DueDate, &issue.CancelledCloseSeq)
 	if err := row.Scan(append(targets, extra...)...); err != nil {
 		return model.Issue{}, model.IssueProgress{}, err
 	}

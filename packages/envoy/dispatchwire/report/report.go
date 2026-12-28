@@ -58,9 +58,11 @@ type Facts struct {
 }
 
 type ResultPullRequest struct {
-	Repository  string `json:"repository" required:"true"`
-	Number      int    `json:"number" required:"true" minimum:"1"`
-	MergeCommit string `json:"merge_commit,omitempty"`
+	Repository   string `json:"repository" required:"true"`
+	Number       int    `json:"number" required:"true" minimum:"1"`
+	RepositoryID int64  `json:"repository_id,omitempty" minimum:"1"`
+	PullID       int64  `json:"pull_id,omitempty" minimum:"1"`
+	MergeCommit  string `json:"merge_commit,omitempty"`
 }
 
 func (f Facts) SameAs(other Facts) bool {
@@ -88,11 +90,13 @@ type Binding struct {
 }
 
 type Placement struct {
-	Workspace   string `json:"workspace" enum:"issue,worktree,pod"`
-	PlaceKey    string `json:"place_key"`
-	Repository  string `json:"repository,omitempty"`
-	Revision    string `json:"revision,omitempty"`
-	PullRequest int    `json:"pull_request,omitempty"`
+	Workspace    string `json:"workspace" enum:"issue,worktree,pod"`
+	PlaceKey     string `json:"place_key"`
+	Repository   string `json:"repository,omitempty"`
+	Revision     string `json:"revision,omitempty"`
+	PullRequest  int    `json:"pull_request,omitempty"`
+	RepositoryID int64  `json:"repository_id,omitempty" minimum:"1"`
+	PullID       int64  `json:"pull_id,omitempty" minimum:"1"`
 }
 
 type Confirmation struct {
@@ -148,10 +152,32 @@ func SameReviewComparison(left, right *ReviewComparison) bool {
 }
 
 type LaunchExecution struct {
-	BindingID      string     `json:"binding_id" required:"true"`
-	TeamRun        string     `json:"team_run" required:"true"`
-	ExecutionModel *string    `json:"execution_model,omitempty"`
-	EndedAt        *time.Time `json:"ended_at,omitempty"`
+	BindingID      string        `json:"binding_id" required:"true"`
+	TeamRun        string        `json:"team_run" required:"true"`
+	ExecutionModel *string       `json:"execution_model,omitempty"`
+	EndedAt        *time.Time    `json:"ended_at,omitempty"`
+	ScopeEnd       *TaskScopeEnd `json:"scope_end,omitempty"`
+}
+
+const (
+	TaskScopeStopped    = "stopped"
+	TaskScopeNotStarted = "not_started"
+)
+
+type TaskScopeEnd struct {
+	Kind       string    `json:"kind" enum:"stopped,not_started"`
+	Session    string    `json:"session,omitempty"`
+	Generation uint64    `json:"generation,omitempty" minimum:"1"`
+	At         time.Time `json:"at"`
+}
+
+func (e TaskScopeEnd) Valid() bool {
+	return !e.At.IsZero() && (e.Kind == TaskScopeStopped && e.Generation > 0 ||
+		e.Kind == TaskScopeNotStarted && e.Generation == 0 && e.Session == "")
+}
+
+type LaunchExecutionReceipt struct {
+	ScopeEnd *TaskScopeEnd `json:"scope_end,omitempty"`
 }
 
 type Submission struct {

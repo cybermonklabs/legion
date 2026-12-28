@@ -85,9 +85,6 @@ func (e *Engine) defectReport(ctx context.Context, tx pgx.Tx, fact intake.Defect
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.waitNamesDefects(ctx, tx, issue, nil); err != nil {
-		return intake.Result{}, err
-	}
 	if fact.Role != claim.RoleArchitect {
 		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "defect-reported", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
 			"The %s reported defect %d of %s at head %s. The next change of %s carries it after the merge; withdraw it with withdraw_defect where it is no defect.",
@@ -148,16 +145,6 @@ func (e *Engine) defectWithdrawal(ctx context.Context, tx pgx.Tx, fact intake.De
 	if !ended {
 		return intake.Result{}, fmt.Errorf("withdraw defect %d of %s: the record read it open and ended none", defect.ID, issue.Key)
 	}
-	if err := e.waitNamesDefects(ctx, tx, issue, []record.WaitWithdrawal{{ID: defect.ID, Kind: defect.Kind, Text: defect.Text, Reason: reason, At: now}}); err != nil {
-		return intake.Result{}, err
-	}
-	if after, err := e.store.Issue(ctx, tx, issue.Key); err != nil {
-		return intake.Result{}, err
-	} else if after != nil && checksJudged(*after) {
-		if err := e.askCloseRead(ctx, tx, *after); err != nil {
-			return intake.Result{}, err
-		}
-	}
 	e.logOnCommit(ctx, "workflow: a reported defect was withdrawn", "issue", issue.Key, "defect", defect.ID, "phase", issue.Phase)
 	return intake.Result{Defect: &intake.DefectAnswer{Defect: defect.ID, State: intake.DefectWithdrawn}}, nil
 }
@@ -206,40 +193,10 @@ func (e *Engine) ownsBySignOff(ctx context.Context, tx pgx.Tx, architect claim.T
 	return record.ArchitectAbove(ctx, e.store, tx, architect, issue)
 }
 
-func (e *Engine) waitNamesDefects(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal) error {
-	if issue.Phase == phase.Verifying {
-		return e.judgeCloseNoting(ctx, tx, issue, withdrawn)
-	}
-	if worksOpenChange(issue) {
-		return e.judgeOpenChange(ctx, tx, issue, withdrawn, false)
-	}
-	if !record.StandsIn(issue, phase.Retro, phase.Merging) && len(issue.CloseWait) == 0 {
-		return nil
-	}
-	open, err := e.store.OpenDefects(ctx, tx, issue.Key)
-	if err != nil {
-		return err
-	}
-	stored, err := storedWaitOf(issue)
-	if err != nil {
-		return err
-	}
-	stored.Defects = nil
-	for _, defect := range open {
-		if defect.Kind != record.DefectKindCheck && defect.Kind != record.DefectKindProduction {
-			stored.Defects = append(stored.Defects, waitReason(defect))
-		}
-	}
-	stored.Withdrawn = append(stored.Withdrawn, withdrawn...)
-	if err := putStoredWait(&issue, stored); err != nil {
-		return err
-	}
-	if err := e.WriteIssue(ctx, tx, issue); err != nil {
-		return err
-	}
-	return e.publishWait(ctx, tx, issue)
-}
-
 func foldedDefectText(text string) string {
 	return strings.Join(strings.Fields(text), " ")
+}
+
+func checkReasonStands(defect record.Defect, issue record.Issue) bool {
+	return !record.CarriedNow(defect, issue) || record.OnNextChange(issue) && defect.CarriedBy == issue.NextChange
 }

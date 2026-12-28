@@ -3,6 +3,7 @@ package admit
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -551,13 +552,6 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		return returned, nil, err
 	}
 
-	if read, ok := fact.(intake.MergeRead); ok {
-		if err := a.applyMergeRead(ctx, tx, read); err != nil {
-			return nil, nil, err
-		}
-		_, returned, err := a.promoteWritten(ctx, tx)
-		return returned, nil, err
-	}
 	observation, ok := fact.(intake.DispatchIssue)
 	if !ok {
 		if _, deadline := fact.(intake.SignalDeadline); deadline {
@@ -1149,6 +1143,7 @@ func (a *Admission) putNewRoot(ctx context.Context, tx pgx.Tx, observation intak
 		HandedOver:      observation.HandedOver,
 		LastDispatchSeq: observation.Seq,
 		DispatchStatus:  observation.Status,
+		TodoMoveSeq:     observation.TodoMove(),
 		Repo:            resolution.Repo,
 		DefaultBranch:   resolution.DefaultBranch,
 		GitHubRepo:      resolution.GitHubRepo,
@@ -1278,6 +1273,10 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		if summary.LabelledTriageRoot() && summary.LabelSetByPerson() {
 			return a.queuePersonHandover(ctx, tx, summary.Key, "triage", "listing")
 		}
+		if summary.Status == record.DoneStatus && summary.CancelledCloseSeq > 0 && summary.Parent != "" {
+			_, err := a.engine.Apply(ctx, tx, summary)
+			return err
+		}
 		if summary.Status != "todo" {
 			return nil
 		}
@@ -1300,17 +1299,22 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	if err := a.engine.ApplyRepositoryChange(ctx, tx, *stored, summary); err != nil {
 		return err
 	}
-	seq := max(stored.LastDispatchSeq, summary.Seq)
-	status := stored.Status
-	moves := summary.Status != stored.Status
-	if !moves && summary.Status == record.DoneStatus && stored.Phase == phase.Done && stored.DispatchStatus != record.DoneStatus &&
-		stored.Behind(summary.Seq) {
-		decides, err := a.engine.PersonsMoveDecides(ctx, tx, *stored)
-		if err != nil {
-			return fmt.Errorf("read whether a person's done of %s ends what it may end: %w", summary.Key, err)
+	if NativeOrdinaryRootAdmission(*stored, summary) {
+		readmitted, proven := summary.ReadmissionSeq()
+		if !proven {
+			a.logUnprovenReadmission(ctx, *stored, summary)
+			return nil
 		}
-		moves = decides
+		return a.readmit(ctx, tx, *stored, observed{
+			Title: summary.Title, Parent: summary.Parent, Rank: summary.Rank, Priority: summary.Priority, Resolved: summary.Resolved,
+			Status: "todo", Shown: summary.Status, Ancestry: summary.Ancestry, HandedOver: handed, Seq: summary.Seq, ReadmittedSeq: readmitted, TodoMove: readmitted,
+		}, false)
 	}
+	seq := max(stored.LastDispatchSeq, summary.Seq)
+	readmitted, proven := summary.ReadmissionSeq()
+	status := stored.Status
+	moves := summary.Status != stored.Status || summary.Status == record.DoneStatus &&
+		(summary.CancelledCloseSeq > 0 || summary.FoldedCloseSeq > 0)
 	if moves && stored.Behind(summary.Seq) {
 		if _, err := a.engine.Apply(ctx, tx, summary); err != nil {
 			return fmt.Errorf("apply engine transition for %s: %w", summary.Key, err)
@@ -1322,14 +1326,38 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		if !refreshed.Behind(summary.Seq) {
 			return nil
 		}
+		if summary.Status == "todo" && !proven && !claim.IsTreeRoot(refreshed.Key, refreshed.Tree) {
+			a.logUnprovenReadmission(ctx, *refreshed, summary)
+			return nil
+		}
 		stored, status = refreshed, summary.Status
 	}
 	o := observed{
 		Title: summary.Title, Parent: summary.Parent, Rank: summary.Rank, Priority: summary.Priority, Resolved: summary.Resolved,
-		Status: status, Shown: summary.Status, Ancestry: summary.Ancestry, HandedOver: handed, Seq: seq,
+		Status: status, Shown: summary.Status, Ancestry: summary.Ancestry, HandedOver: handed, Seq: seq, ReadmittedSeq: readmitted, TodoMove: summary.TodoMove(),
 	}
 	if summary.Status == "todo" && handed && stored.Readmittable() && !stored.Outdates(record.EventSeq, summary.Seq) {
-		return a.readmitRequest(ctx, tx, *stored, o, workflow.RequestOf(summary))
+		if proven {
+			return a.readmit(ctx, tx, *stored, o, false)
+		}
+		a.logUnprovenReadmission(ctx, *stored, summary)
+		return nil
+	}
+	orphan, err := a.orphan(ctx, tx, *stored, summary.Status, handed)
+	if err != nil {
+		return err
+	}
+	if orphan {
+		move, proven := workflow.ReadmissionOf(*stored, summary)
+		if !proven {
+			a.logUnprovenReadmission(ctx, *stored, summary)
+			return nil
+		}
+		o.ReadmittedSeq, o.TodoMove = move, move
+		pg.OnCommit(ctx, func() {
+			a.log.Info("admission orphan", "issue", stored.Key, "parent", summary.Parent, "via", "listing")
+		})
+		return a.readmitOrphan(ctx, tx, *stored, o)
 	}
 	if summary.Status == "todo" && stored.Status == "in_progress" {
 		if _, running := live[stored.Tree]; running {
@@ -1347,10 +1375,71 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 			return nil
 		}
 	}
-	if err := a.strandedRequest(ctx, tx, *stored, summary.Status, workflow.RequestOf(summary)); err != nil {
+	if err := a.stampMovePastQueuedClose(ctx, tx, stored, summary); err != nil {
 		return err
 	}
-	return a.recordObservation(ctx, tx, *stored, o)
+	reenters := summary.Status == "todo" && summary.TodoMove() > 0 && stored.StrandedTodo() && stored.TodoMoveSeq == 0
+	if err := a.recordObservation(ctx, tx, *stored, o); err != nil || !reenters {
+		return err
+	}
+	refreshed, err := a.store.Issue(ctx, tx, stored.Key)
+	if err != nil || refreshed == nil {
+		return err
+	}
+	return a.engine.ReenterChild(ctx, tx, *refreshed, workflow.RecordedFact(*refreshed))
+}
+
+// stampMovePastQueuedClose records on the child's stored wait a move that is not the daemon's and
+// reaches it past the close it asked Dispatch for. record.ChildOpen reads that stamp, so the
+// parent waits for the child again.
+//
+// The queued close request is the key, not ClosedOnChecksAt: a child whose request still waits in
+// the outbox has asked for a close Dispatch has not given, and that is the whole interval in which
+// a person's move takes it back into its work. A child with no queued request is one Dispatch has
+// already closed, or one that never asked, and neither is taken back by a listing.
+//
+// An actor is the whole proof of the writer. The daemon's own echo of the status the child ended
+// in carries DaemonActor, and a listing whose event window holds no status change carries no actor
+// at all; neither stamps. A stale listing never reaches here, since applyListed returns above for
+// a sequence the record outdates, and the stamp only ever rises.
+func (a *Admission) stampMovePastQueuedClose(ctx context.Context, tx pgx.Tx, stored *record.Issue, summary intake.DispatchIssue) error {
+	if summary.DaemonActor || summary.DispatchUser() == "" || record.OutOfWorkflow(summary.Status) ||
+		!record.ClosedByItsRecord(*stored) || !stored.Behind(summary.Seq) {
+		return nil
+	}
+	queued, err := a.store.CloseRequestQueued(ctx, tx, stored.Key, stored.Generation)
+	if err != nil {
+		return err
+	}
+	if !queued {
+		return nil
+	}
+	var wait record.StoredWait
+	if len(stored.CloseWait) > 0 {
+		if err := json.Unmarshal(stored.CloseWait, &wait); err != nil {
+			return fmt.Errorf("read the stored wait of %s for the move past its queued close: %w", stored.Key, err)
+		}
+	}
+	if wait.ClosedAtSeq == 0 {
+		wait.ClosedAtSeq = stored.LastDispatchSeq
+	}
+	if summary.Seq <= wait.PersonMovedAtSeq {
+		return nil
+	}
+	wait.PersonMovedAtSeq = summary.Seq
+	encoded, err := json.Marshal(wait)
+	if err != nil {
+		return fmt.Errorf("record the move of %s past its queued close: %w", stored.Key, err)
+	}
+	stored.CloseWait = encoded
+	a.log.Info("admission: a move that is not the daemon's reached an issue past the close it asked Dispatch for; its parent waits for it again",
+		"issue", stored.Key, "status", summary.Status, "sequence", summary.Seq, "closedAtSeq", wait.ClosedAtSeq)
+	return nil
+}
+
+func (a *Admission) logUnprovenReadmission(ctx context.Context, stored record.Issue, summary intake.DispatchIssue) {
+	a.logOnCommit(ctx, "admission: a listing re-admits no issue whose Dispatch event log proves no move back to todo; it waits for the issue's next event or the next reconcile",
+		"issue", stored.Key, "listed", summary.Seq, "recorded", stored.LastDispatchSeq)
 }
 
 func (a *Admission) unrecordedSummaryStale(ctx context.Context, tx pgx.Tx, summary intake.DispatchIssue) (bool, error) {
@@ -1370,14 +1459,36 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 	if stored.Outdates(record.EventSeq, observation.Seq) {
 		return nil
 	}
-	if a.engine.TaskRootStatusWaitsForHistory(stored, observation) ||
-		a.engine.NeedsTaskRootReopen(stored) && observation.Status != record.DoneStatus && !intake.TaskRootReopened(ctx, observation.Key, observation.Seq) {
+	if a.engine.TaskRootStatusWaitsForHistory(stored, observation) {
 		return nil
 	}
 	handed := observation.HandedOver
+	readmitted, proven := workflow.ReadmissionOf(stored, observation)
 	o := observed{
 		Title: observation.Title, Parent: observation.Parent, Rank: observation.Rank, Priority: observation.Priority, Resolved: observation.Resolved,
-		Status: observation.Status, Shown: observation.Status, Ancestry: observation.Ancestry, HandedOver: handed, Seq: observation.Seq,
+		Status: observation.Status, Shown: observation.Status, Ancestry: observation.Ancestry, HandedOver: handed, Seq: observation.Seq, ReadmittedSeq: readmitted, TodoMove: observation.TodoMove(),
+	}
+	if stored.StoppedBy != "" && !record.OutOfWorkflow(observation.Status) {
+		o.Status = stored.Status
+		return a.recordObservation(ctx, tx, stored, o)
+	}
+	if a.engine.NeedsTaskRootReopen(stored) && observation.Status != record.DoneStatus {
+		if observation.Status != "todo" || !handed || observation.Parent != "" || !intake.TaskRootReopened(ctx, observation.Key, observation.Seq) {
+			return nil
+		}
+		if !proven {
+			return a.leaveUnproven(ctx, stored, observation)
+		}
+		o.TodoMove = readmitted
+		request := workflow.RequestOf(observation)
+		request.Recorded = stored.Status == "todo"
+		return a.continueChange(ctx, tx, stored, o, request)
+	}
+	if NativeOrdinaryRootAdmission(stored, observation) {
+		if !proven {
+			return a.leaveUnproven(ctx, stored, observation)
+		}
+		return a.readmit(ctx, tx, stored, o, false)
 	}
 	if observation.DaemonActor && observation.HandedOver && observation.Status == "todo" {
 		if handover, err := a.store.Handover(ctx, tx, stored.Key); err != nil || handover == nil {
@@ -1390,33 +1501,60 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 				return err
 			}
 			if !handover.Cancelled && root != nil && root.LingersAt(handover.Generation) {
+				if !proven {
+					return a.leaveUnproven(ctx, stored, observation)
+				}
 				pg.OnCommit(ctx, func() {
 					a.log.Info("admission hand-over", "issue", stored.Key, "tree", handover.Tree, "linger", handover.Generation)
 				})
-				return a.readmitHanded(ctx, tx, stored, o, requestOn(stored, observation))
+				return a.readmitHanded(ctx, tx, stored, o)
 			}
 		}
 	}
 	if observation.Status == "todo" && handed && stored.Readmittable() {
-		return a.readmitRequest(ctx, tx, stored, o, workflow.RequestOf(observation))
+		if !proven {
+			return a.leaveUnproven(ctx, stored, observation)
+		}
+		return a.readmit(ctx, tx, stored, o, false)
 	}
 	orphan, err := a.orphan(ctx, tx, stored, observation.Status, handed)
 	if err != nil {
 		return err
 	}
+	if orphan && !proven {
+		return a.leaveUnproven(ctx, stored, observation)
+	}
 	if orphan {
 		pg.OnCommit(ctx, func() { a.log.Info("admission orphan", "issue", stored.Key, "parent", observation.Parent) })
-		return a.readmitOrphan(ctx, tx, stored, o, requestOn(stored, observation))
-	}
-	if err := a.strandedRequest(ctx, tx, stored, observation.Status, workflow.RequestOf(observation)); err != nil {
-		return err
+		return a.readmitOrphan(ctx, tx, stored, o)
 	}
 	return a.recordObservation(ctx, tx, stored, o)
 }
 
+const unprovenObservationLine = "admission: an event re-admits no issue whose move back to todo nothing proves; the issue reconcile reads its Dispatch event log for that move"
+
+func (a *Admission) leaveUnproven(ctx context.Context, stored record.Issue, observation intake.DispatchIssue) error {
+	a.logOnCommit(ctx, unprovenObservationLine, "issue", stored.Key, "seq", observation.Seq, "recorded", stored.LastDispatchSeq)
+	a.engine.RereadOnCommit(ctx, stored.Key)
+	return nil
+}
+
+// NativeOrdinaryRootAdmission is the eligibility of a native ordinary root's re-admission on a
+// todo: a verifying root, not at its verified close, whose history read (TaskRootHistory) covers
+// exactly the record up to the todo. The listing's proof of the move back to todo
+// (daemon listingReadmits) reads the same predicate.
+func NativeOrdinaryRootAdmission(stored record.Issue, observation intake.DispatchIssue) bool {
+	history := observation.TaskRootHistory
+	return stored.Phase == phase.Verifying && !stored.VerifiedClosedRoot() &&
+		stored.Parent == nil && claim.IsTreeRoot(stored.Key, stored.Tree) &&
+		observation.Parent == "" && observation.HandedOver && observation.Status == "todo" &&
+		history != nil && history.After == stored.LastDispatchSeq && history.Through == observation.Seq &&
+		stored.Behind(observation.Seq)
+}
+
 func (a *Admission) consumeHandover(ctx context.Context, tx pgx.Tx, fact intake.Handover) error {
 	stored, err := a.store.Issue(ctx, tx, fact.Issue)
-	if err != nil || stored == nil {
+	if err != nil || stored == nil || stored.StoppedBy != "" {
 		return err
 	}
 	handover, err := a.store.Handover(ctx, tx, fact.Issue)
@@ -1445,8 +1583,9 @@ func (a *Admission) consumeHandover(ctx context.Context, tx pgx.Tx, fact intake.
 	})
 	o := observed{
 		Title: stored.Title, Parent: deref(stored.Parent), Rank: stored.Rank, Priority: stored.Priority, Resolved: stored.Resolved, Ancestry: stored.Ancestry, Seq: stored.LastDispatchSeq,
+		ReadmittedSeq: stored.LastDispatchSeq,
 	}
-	return a.readmitHanded(ctx, tx, *stored, o, workflow.RecordedRequest(*stored))
+	return a.readmitHanded(ctx, tx, *stored, o)
 }
 
 func (a *Admission) orphan(ctx context.Context, tx pgx.Tx, stored record.Issue, status string, handed bool) (bool, error) {
@@ -1474,6 +1613,8 @@ type observed struct {
 	Ancestry                           []string
 	HandedOver                         bool
 	Seq                                int64
+	ReadmittedSeq                      int64
+	TodoMove                           int64
 }
 
 func (a *Admission) recordObservation(ctx context.Context, tx pgx.Tx, stored record.Issue, o observed) error {
@@ -1483,7 +1624,7 @@ func (a *Admission) recordObservation(ctx context.Context, tx pgx.Tx, stored rec
 	}
 	if stored.Title == o.Title && stored.Rank == o.Rank && stored.Priority == o.Priority && stored.Resolved == o.Resolved && stored.Status == o.Status && stored.DispatchStatus == o.Shown &&
 		stored.HandedOver == o.HandedOver && sameParent(stored.Parent, record.ParentOf(o.Parent)) && stored.LastDispatchSeq == o.Seq &&
-		slices.Equal(stored.Ancestry, ancestry) {
+		stored.TodoMoveSeq >= o.TodoMove && slices.Equal(stored.Ancestry, ancestry) {
 		return nil
 	}
 	stored.Title = o.Title
@@ -1493,6 +1634,7 @@ func (a *Admission) recordObservation(ctx context.Context, tx pgx.Tx, stored rec
 	stored.Resolved = o.Resolved
 	stored.Status = o.Status
 	stored.DispatchStatus = o.Shown
+	stored.TodoMoveSeq = max(stored.TodoMoveSeq, o.TodoMove)
 	stored.HandedOver = o.HandedOver
 	stored.LastDispatchSeq = o.Seq
 	stored.Ancestry = ancestry
@@ -1550,9 +1692,10 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	}
 	stored.Generation++
 	stored.TreeGeneration = stored.Generation
-	stored.ReadmittedGeneration, stored.ReadmittedSeq = stored.Generation, o.Seq
+	stored.ReadmittedGeneration, stored.ReadmittedSeq = stored.Generation, o.ReadmittedSeq
 	stored.NextChange, stored.MergerCompletionOwed = 0, false
 	stored.Status, stored.DispatchStatus = "todo", "todo"
+	stored.TodoMoveSeq = max(stored.TodoMoveSeq, o.TodoMove)
 	stored.Rank = o.Rank
 	stored.Priority = o.Priority
 	stored.Resolved = o.Resolved
@@ -1563,20 +1706,12 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 		if err := a.store.CarryPlan(ctx, tx, stored.Key, oldGeneration, stored.Generation, true); err != nil {
 			return fmt.Errorf("carry the plan to re-admitted orphan %s: %w", stored.Key, err)
 		}
-		if err := a.engine.EnterCarriedVerification(ctx, tx, &written); err != nil {
-			return fmt.Errorf("enter carried verification of re-admitted orphan %s: %w", stored.Key, err)
-		}
 	}
 	if err := a.engine.WriteIssue(ctx, tx, written); err != nil {
 		return fmt.Errorf("record re-admission %s: %w", stored.Key, err)
 	}
 	if err := a.engine.EndOpenRetro(ctx, tx, stored, record.RetroEndTodo); err != nil {
 		return fmt.Errorf("end the open retro of re-admitted %s: %w", stored.Key, err)
-	}
-	if !orphan {
-		if err := a.engine.CarryOpenRequests(ctx, tx, stored.Key, stored.Generation); err != nil {
-			return fmt.Errorf("carry the open requests of re-admitted %s: %w", stored.Key, err)
-		}
 	}
 	if err := a.store.MarkIssueMoved(ctx, tx, stored.Key, a.now()); err != nil {
 		return err
@@ -2279,7 +2414,6 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			return 0, released, fmt.Errorf("list admission slots: %w", err)
 		}
 	}
-	now := a.now()
 	rows, facts, line, dropped, err := a.judgeAdmissionLine(ctx, tx, issues, slots, pending, facts, nil)
 	if err != nil {
 		return 0, released, err
@@ -2292,15 +2426,6 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		issues, slots = read.issues, read.slots
 		rows, facts, line, dropped, err = a.judgeAdmissionLine(ctx, tx, issues, slots, pending, read.facts, rows)
 		return err
-	}
-	acceptancesChanged, err := blockers.AcceptStartedMerges(ctx, tx, a.store, rows, issues, slots, facts, now)
-	if err != nil {
-		return 0, released, err
-	}
-	if acceptancesChanged {
-		if err := refreshLine(); err != nil {
-			return 0, released, err
-		}
 	}
 	read.slots = slots
 	judgement := a.judged(read, rows, facts, line, dropped)
@@ -2716,9 +2841,6 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				if !takes {
 					a.readTaskAfterCommit(ctx, issue.Key)
 				}
-			}
-			if err := blockers.AcceptMerges(ctx, tx, a.store, rows, issue); err != nil {
-				return admitted, released, err
 			}
 			admitted++
 		}
@@ -3240,7 +3362,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 	}
 	owed := owedStartsByIssue(owedRows)
 	wake := func(member record.Issue, carried bool) error {
-		if record.OutOfWorkflow(member.Status) {
+		if record.OutOfWorkflow(member.Status) || (member.Key != root.Key && member.StoppedBy != "") {
 			return nil
 		}
 		if !carried && member.Phase != phase.Admitted && a.usesLegacyChildWaits(ctx, member) {
@@ -3831,21 +3953,7 @@ func (a *Admission) reenterStrandedChildren(ctx context.Context, tx pgx.Tx, cand
 		if child.Key == candidate.Key || child.Tree != candidate.Tree {
 			continue
 		}
-		if child.Status != "todo" || child.Phase != phase.Done {
-			continue
-		}
-		request := workflow.RecordedRequest(child)
-		route, err := a.engine.RouteRequest(ctx, tx, child, request)
-		if err != nil {
-			return fmt.Errorf("route the request of stranded child %s: %w", child.Key, err)
-		}
-		switch route {
-		case workflow.RequestWaits:
-			continue
-		case workflow.RequestStartsChange:
-			if _, err := a.engine.StartRequestedChange(ctx, tx, child.Key, request, workflow.ChangeInPlace(child)); err != nil {
-				return fmt.Errorf("start the next change of stranded child %s: %w", child.Key, err)
-			}
+		if child.Status != "todo" || child.Phase != phase.Done || child.StoppedBy != "" {
 			continue
 		}
 		if err := a.engine.ReenterChild(ctx, tx, child, workflow.RecordedFact(child)); err != nil {

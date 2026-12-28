@@ -108,29 +108,25 @@ func TestOutsideTaskLaunchExecutionUsesExactObservedEvidenceAndRetries(t *testin
 			if machine.Claim().ProcessEndedAt().IsZero() {
 				t.Fatal("the exact process has no confirmed end")
 			}
-			if err := st.RecordTaskProcessExit(ctx, launch); err != nil {
-				t.Fatal(err)
-			}
-		} else {
-			exact, err := st.ReadTaskLaunch(ctx, key, team.TeamRun)
-			if err != nil || exact.ProcessLocator == nil || exact.Session != c.Session || exact.ProcessGeneration != c.Generation {
-				t.Fatalf("recovery did not find the exact registered launch: found locator %t, generation %d, err %v",
-					exact.ProcessLocator != nil, exact.ProcessGeneration, err)
-			}
-			different := *exact.ProcessLocator
-			different.Incarnation += "-stale"
-			if err := st.RecordObservedTaskExit(ctx, exact, runtime.Observation{Kind: runtime.Gone, At: ended, Locator: different}); !errors.Is(err, store.ErrTaskCustodyChanged) {
-				t.Fatalf("recovery accepted a different process incarnation: %v", err)
-			}
-			assertExecutionCount(t, st, n*2+1)
-			observation := runtime.Observation{Kind: runtime.Gone, At: ended, Locator: *exact.ProcessLocator}
-			if err := st.RecordObservedTaskExit(ctx, exact, observation); err != nil {
-				t.Fatal(err)
-			}
-			observation.At = ended.Add(time.Second)
-			if err := st.RecordObservedTaskExit(ctx, exact, observation); err != nil {
-				t.Fatal(err)
-			}
+		}
+		exact, err := st.ReadTaskLaunch(ctx, key, team.TeamRun)
+		if err != nil || exact.ProcessLocator == nil || exact.Session != c.Session || exact.ProcessGeneration != c.Generation {
+			t.Fatalf("recovery did not find the exact registered launch: found locator %t, generation %d, err %v",
+				exact.ProcessLocator != nil, exact.ProcessGeneration, err)
+		}
+		different := *exact.ProcessLocator
+		different.Incarnation += "-stale"
+		if err := st.RecordTaskScopeEnd(ctx, exact, runtime.Observation{Kind: runtime.Gone, At: ended, Locator: different}); !errors.Is(err, store.ErrTaskCustodyChanged) {
+			t.Fatalf("recovery accepted a different process incarnation: %v", err)
+		}
+		assertExecutionCount(t, st, n*2+1)
+		observation := runtime.Observation{Kind: runtime.Gone, At: ended, Locator: *exact.ProcessLocator}
+		if err := st.RecordTaskScopeEnd(ctx, exact, observation); err != nil {
+			t.Fatal(err)
+		}
+		observation.At = ended.Add(time.Second)
+		if err := st.RecordTaskScopeEnd(ctx, exact, observation); err != nil {
+			t.Fatal(err)
 		}
 		assertExecutionCount(t, st, n*2+2)
 		if _, err := st.ReserveTaskLaunch(ctx, key, team.TeamRun, worker); !errors.Is(err, store.ErrTaskCustodyChanged) {
@@ -138,7 +134,8 @@ func TestOutsideTaskLaunchExecutionUsesExactObservedEvidenceAndRetries(t *testin
 		}
 		path := fmt.Sprintf("/api/v2/issues/%s/runs/%s/launches/%d/execution", key.Issue, key.Attempt, key.Launch)
 		wants[executionRequest{Path: path, Binding: launch.BindingID, Team: team.TeamRun, Model: models[n]}] = 1
-		wants[executionRequest{Path: path, Binding: launch.BindingID, Team: team.TeamRun, End: ended}] = 1
+		wants[executionRequest{Path: path, Binding: launch.BindingID, Team: team.TeamRun,
+			Scope: report.TaskScopeEnd{Kind: report.TaskScopeStopped, Session: c.Session, Generation: c.Generation, At: ended}}] = 1
 	}
 
 	worker, machine, _ := readyExecutionWorker(t, r, life.Epoch, "uncertain-exit-worker")
@@ -179,13 +176,14 @@ func TestOutsideTaskLaunchExecutionUsesExactObservedEvidenceAndRetries(t *testin
 		if proof.ExecutionModel != nil {
 			seen.Model = *proof.ExecutionModel
 		}
-		if proof.EndedAt != nil {
-			seen.End = proof.EndedAt.UTC()
+		if proof.ScopeEnd != nil {
+			seen.Scope = *proof.ScopeEnd
+			seen.Scope.At = seen.Scope.At.UTC()
 		}
 		mu.Lock()
 		calls = append(calls, seen)
 		mu.Unlock()
-		w.WriteHeader(http.StatusOK)
+		writeOutsideTaskTestJSON(t, w, report.LaunchExecutionReceipt{ScopeEnd: proof.ScopeEnd})
 	}))
 	t.Cleanup(server.Close)
 	clockNow := time.Now().UTC().Add(time.Hour)
@@ -223,7 +221,7 @@ func TestOutsideTaskLaunchExecutionUsesExactObservedEvidenceAndRetries(t *testin
 
 type executionRequest struct {
 	Path, Binding, Team, Model string
-	End                        time.Time
+	Scope                      report.TaskScopeEnd
 }
 
 type configuredExecutionSpecs struct{}

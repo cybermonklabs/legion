@@ -232,6 +232,10 @@ func TestAnExplicitMergeOptOutSurvivesAnImageRollbackAndPlanCarry(t *testing.T) 
 			}
 		}
 	})
+	cutover, err := migrations.WayBack(migrations.RetainedTaskHistory)
+	must(t, err)
+	_, err = st.Pool().Exec(ctx, cutover)
+	must(t, err)
 	_, err = st.Pool().Exec(ctx, down)
 	must(t, err)
 	_, err = st.Pool().Exec(ctx, `alter table plan_tasks drop column does_not_merge`)

@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/commitid"
@@ -21,9 +20,7 @@ import (
 	"github.com/sjawhar/envoy/subjectforms"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 type IssueHint struct {
@@ -59,6 +56,14 @@ type TaskIssueLifecycle struct {
 	Parked        bool
 	Resumed       bool
 	Reopened      bool
+	// OwnTodo is the daemon's own status move to todo. The event alone names no person: it resumes
+	// a stop only where the apply transaction's own-write attribution settles it as a write a person
+	// asked for (DispatchIssue.PersonAskedOwnStatus).
+	OwnTodo bool
+	// ParentParked is the managing parent's park of its child (R35), which is Parked too, but its
+	// stop holds only what lies beneath the child: that parent may resume the child it parked, which
+	// a mark on the child refuses (rerun_child, CHILD_STOPPED).
+	ParentParked bool
 }
 
 type taskLifecyclePayload struct {
@@ -111,6 +116,25 @@ func ReadTaskIssueFact(ctx context.Context, read taskIssueEventReader, hint Issu
 		return nil, fmt.Errorf("Dispatch event %d for %s at revision %d is unavailable", hint.Event, hint.Issue, hint.Revision)
 	}
 	return taskCloseFactOf(event)
+}
+
+// ReadTaskStopReached reads back the stop another issue's stop delivered to this one, by the stored
+// identity its notification named, as the regular consumer reads every Dispatch fact back before it
+// applies. Found is false where Dispatch does not store that event: the regular consumer drops such
+// a notification, and so does the issue worker.
+func ReadTaskStopReached(ctx context.Context, read taskIssueEventReader, hint IssueHint) (StopReached, bool, error) {
+	if hint.Kind != StopReachedEventType {
+		return StopReached{}, false, fmt.Errorf("the notification of %s at revision %d is %s, not %s", hint.Issue, hint.Revision, hint.Kind, StopReachedEventType)
+	}
+	event, found, err := readTaskIssueEvent(ctx, read, hint)
+	if err != nil || !found {
+		return StopReached{}, false, err
+	}
+	fact, err := decodeStopReached(event)
+	if err != nil {
+		return StopReached{}, false, fmt.Errorf("decode the stop of %s at revision %d: %w", hint.Issue, hint.Revision, err)
+	}
+	return fact.(StopReached), true, nil
 }
 
 func taskCloseFactOf(event dispatchEvent) (Fact, error) {
@@ -428,9 +452,13 @@ func decodeTaskIssueLifecycle(event dispatchEvent) (TaskIssueLifecycle, Dispatch
 		return change, issue, nil
 	}
 	personOrController := personOf(dispatch.Actor(event.Actor)) != "" || payload.StatusRole == "controller"
-	change.Parked = personOrController && taskIssueParked(payload.Status)
+	// Dispatch names the managing parent only on the park of the child's active work that it verified
+	// for that parent's proven session (DispatchIssue.ManagingParentPark), a move to backlog.
+	change.ParentParked = issue.ManagingParentPark && payload.Status == "backlog"
+	change.Parked = (personOrController || change.ParentParked) && taskIssueParked(payload.Status)
 	change.Resumed = personOrController && payload.Status == "todo"
 	change.Reopened = change.Resumed && slices.Contains(payload.Changed, "closed_at")
+	change.OwnTodo = event.daemonActor() && payload.Status == "todo"
 	return change, issue, nil
 }
 
@@ -1066,11 +1094,7 @@ func (r consumerRun) acknowledgeTaskSource(ctx context.Context, message jetstrea
 	if r.spec.HandoffIssue == nil {
 		return acknowledged(ctx, message, metadata, r, failed, true)
 	}
-	hint, err := r.sourceIssueHint(ctx, decoded.Fact)
-	if err != nil {
-		r.returnTaskSource(message, err)
-		return false
-	}
+	hint := r.sourceIssueHint(decoded.Fact)
 	if !projectIssueKey(hint.Issue, r.spec.Project) {
 		return acknowledged(ctx, message, metadata, r, failed, true)
 	}
@@ -1089,72 +1113,15 @@ func (r consumerRun) acknowledgeTaskSource(ctx context.Context, message jetstrea
 	return false
 }
 
-func (r consumerRun) sourceIssueHint(ctx context.Context, fact Fact) (IssueHint, error) {
-	switch f := fact.(type) {
-	case ListenerWake:
-		token := claim.Token(f.Role)
-		issue, _ := token.Issue()
-		project, _ := token.Project()
-		if f.Kind == ListenerWakeRole && f.Kept && strings.EqualFold(project, r.spec.Project) {
-			return IssueHint{Issue: issue, Kind: ListenerWakeRole, Reload: true}, nil
-		}
-	case PullRequestReview:
-		return r.pullRequestIssueHint(ctx, f.Repo, f.Number, "github.review")
-	case PullRequestMerged:
-		read, cancel := context.WithTimeout(ctx, r.spec.HandlerLimit)
-		defer cancel()
-		return selectedTaskMergeHint(read, r.spec, r.pool, f)
-	case PullRequestOpened:
-		return r.pullRequestIssueHint(ctx, f.Repo, f.Number, "github.pull_request_opened")
-	case PullRequestSynchronized:
-		return r.pullRequestIssueHint(ctx, f.Repo, f.Number, "github.pull_request_synchronized")
-	case PullRequestDraft:
-		return r.pullRequestIssueHint(ctx, f.Repo, f.Number, "github.pull_request_draft")
+func (r consumerRun) sourceIssueHint(fact Fact) IssueHint {
+	wake, ok := fact.(ListenerWake)
+	token := claim.Token(wake.Role)
+	issue, _ := token.Issue()
+	project, _ := token.Project()
+	if ok && wake.Kind == ListenerWakeRole && wake.Kept && strings.EqualFold(project, r.spec.Project) {
+		return IssueHint{Issue: issue, Kind: ListenerWakeRole, Reload: true}
 	}
-	return IssueHint{}, nil
-}
-
-func (r consumerRun) pullRequestIssueHint(ctx context.Context, repo string, number int, kind string) (IssueHint, error) {
-	read, cancel := context.WithTimeout(ctx, r.spec.HandlerLimit)
-	defer cancel()
-	return pullRequestIssueHint(read, r.pool, r.spec.Renames, repo, number, kind)
-}
-
-func pullRequestIssueHint(ctx context.Context, pool store.TxPool, renames ghrepo.Renames, repo string, number int, kind string) (IssueHint, error) {
-	pr, err := store.ReadOnly(ctx, pool, "read the issue of a GitHub pull request", func(ctx context.Context, tx pgx.Tx) (*record.PullRequest, error) {
-		return ghrepo.Under(renames, repo, func(name string) (*record.PullRequest, error) {
-			return record.NewStore().PullRequestRowByNumber(ctx, tx, name, number)
-		})
-	})
-	if err != nil || pr == nil {
-		return IssueHint{}, err
-	}
-	return IssueHint{Issue: pr.Issue, Kind: kind, Reload: true}, nil
-}
-
-func prepareTaskMerge(ctx context.Context, spec ConsumerSpec, pool store.TxPool, fact Fact) (Fact, error) {
-	merge, ok := fact.(PullRequestMerged)
-	if !ok {
-		return fact, nil
-	}
-	hint, err := selectedTaskMergeHint(ctx, spec, pool, merge)
-	merge.TaskIssue = hint.Issue
-	return merge, err
-}
-
-func selectedTaskMergeHint(ctx context.Context, spec ConsumerSpec, pool store.TxPool, merge PullRequestMerged) (IssueHint, error) {
-	if spec.SelectedTaskWorkflow == nil {
-		return IssueHint{}, nil
-	}
-	hint, err := pullRequestIssueHint(ctx, pool, spec.Renames, merge.Repo, merge.Number, "github.pull_request_merged")
-	if err != nil || !projectIssueKey(hint.Issue, spec.Project) {
-		return IssueHint{}, err
-	}
-	selected, err := spec.SelectedTaskWorkflow(ctx, hint.Issue)
-	if err != nil || !selected {
-		return IssueHint{}, err
-	}
-	return hint, nil
+	return IssueHint{}
 }
 
 func (r consumerRun) returnTaskSource(message jetstream.Msg, cause error) {

@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +14,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -348,6 +351,125 @@ func TestAVerifiedCloseRefusesAnOpenChildAndReplaysTheRefusal(t *testing.T) {
 	}
 }
 
+// The daemon's close_root asks this close and refuses nothing on its own children, so this is the one
+// judge of R41: every child Dispatch shows at a status but done holds the close, whatever work a
+// daemon holds for it. A child a stop parked shows backlog here; icebox and another project's child
+// hold it too. The control shows a done child does not.
+func TestAVerifiedCloseRefusesEachChildNotDoneInIceboxParkedOrOfAnotherProject(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, project, foreign, status string
+	}{
+		{name: "a child in icebox", project: "VCIA", status: "icebox"},
+		{name: "a child a stop parked in backlog", project: "VCIB", status: "backlog"},
+		{name: "a child of another project in icebox", project: "VCIC", foreign: "VCIX", status: "icebox"},
+		{name: "control: a child done", project: "VCID", status: "done"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCloseRig(t, tc.project)
+			rig.protectedMerge(t, 70)
+			childProject := rig.project
+			if tc.foreign != "" {
+				if response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": tc.foreign, "name": "Elsewhere"}, "alice"); response.Code != http.StatusCreated {
+					t.Fatalf("create project %s: %d %s", tc.foreign, response.Code, response.Body.String())
+				}
+				childProject = tc.foreign
+			}
+			child := createChildIssue(t, rig.handler, childProject, rig.issue, "A child spec\n")
+			if response := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"status": tc.status}, "alice"); response.Code != http.StatusOK {
+				t.Fatalf("move %s to %s: %d %s", child.Key, tc.status, response.Code, response.Body.String())
+			}
+			closed := rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t))
+			if tc.status == "done" {
+				wantClosed(t, closed, closeOutcomeClosed)
+				return
+			}
+			wantCloseRefused(t, closed, apicode.CloseChildOpen, child.Key)
+			if status := rig.status(t); status == "done" {
+				t.Fatalf("%s after the refused close stands %s, want it open while %s is %s", rig.issue, status, child.Key, tc.status)
+			}
+		})
+	}
+}
+
+// R41 (approved spec v176, #w-close-tree): "A parent cannot close before its children." The child
+// rule holds at each level and counts the closing issue's direct children (Main's ruling on
+// INFRA-3570, 2026-12-28). A person's done of a child runs no close check where the parent status
+// rule holds in no project, so a child can be done with its own child still open; that grandchild
+// does not hold its grandparent's verified close, which is no cancellation and notifies no one.
+func TestAVerifiedCloseAboveAClosedChildSucceedsWithItsGrandchildOpenAndNotifiesNoOne(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, project, foreign string }{
+		{name: "a grandchild of the same project", project: "VCIG"},
+		{name: "a grandchild of another project", project: "VCIK", foreign: "VCIL"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCloseRig(t, tc.project)
+			rig.protectedMerge(t, 70)
+			grandchildProject := rig.project
+			if tc.foreign != "" {
+				if response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": tc.foreign, "name": "Elsewhere"}, "alice"); response.Code != http.StatusCreated {
+					t.Fatalf("create project %s: %d %s", tc.foreign, response.Code, response.Body.String())
+				}
+				grandchildProject = tc.foreign
+			}
+			child := createChildIssue(t, rig.handler, rig.project, rig.issue, "A child spec\n")
+			grandchild := createChildIssue(t, rig.handler, grandchildProject, child.Key, "A grandchild spec\n")
+			rig.patchDone(t, child.Key)
+			if status := readMarkedIssueState(t, rig.database, child.Key).status; status != "done" {
+				t.Fatalf("premise: %s after a person's done stands %s, want done with %s open beneath it", child.Key, status, grandchild.Key)
+			}
+			wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
+			if mark := rig.closedMark(t); mark == nil || mark.Disposition != model.IssueCloseVerified {
+				t.Fatalf("the close of %s with %s open beneath its done child recorded %+v, want verified", rig.issue, grandchild.Key, mark)
+			}
+			if status := readMarkedIssueState(t, rig.database, grandchild.Key).status; status == "done" {
+				t.Fatalf("%s after the close of %s stands done, want it open: a close moves no issue beneath it", grandchild.Key, rig.issue)
+			}
+			var notices int
+			if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from events where type = $1`, contracts.DispatchIssueStopped).Scan(&notices); err != nil {
+				t.Fatalf("count the stop notifications: %v", err)
+			}
+			if notices != 0 {
+				t.Fatalf("the verified close of %s with %s open beneath its done child %s notified %d issues, want none", rig.issue, grandchild.Key, child.Key, notices)
+			}
+		})
+	}
+}
+
+// TestAReasonedCancellationAboveAClosedChildSucceedsAndNotifiesItsOpenGrandchild is the pair of the
+// case above on a reasoned cancellation, in both scopes: every direct child of the cancelled issue
+// closed and the closed child's own child open. The cancellation succeeds, the closed child is
+// passed through, and the open grandchild alone is notified, with the cancelled cause.
+func TestAReasonedCancellationAboveAClosedChildSucceedsAndNotifiesItsOpenGrandchild(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, project string }{
+		{name: "a grandchild of the same project", project: brokerTestProject},
+		{name: "a grandchild of another project", project: legionOtherProject},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFoldRig(t)
+			closedChild := f.rig.issueIn(t, brokerTestProject, f.child, "in_progress", "legion")
+			openUnderClosed := f.rig.issueIn(t, tc.project, closedChild, "in_progress", "legion")
+			for _, key := range []string{f.grandchild, closedChild} {
+				f.rig.moveAsPerson(t, key, "done")
+			}
+			if cancelled := f.reasonedClose(t); cancelled.Code != http.StatusOK {
+				t.Fatalf("with every child of %s closed and %s open beneath the closed %s, the reasoned close answered %d %s; want 200",
+					f.child, openUnderClosed, closedChild, cancelled.Code, cancelled.Body.String())
+			}
+			payload := newestEventPayload[map[string]any](t, f.rig.database, "issue.closed", f.child)
+			if mark, ok := payload["close"].(map[string]any); !ok || mark["disposition"] != model.IssueCloseCancelled {
+				t.Fatalf("premise: the reasoned close of %s recorded close %v, want disposition cancelled", f.child, payload["close"])
+			}
+			f.requireCancelledNotices(t, "the reasoned cancellation", []string{openUnderClosed})
+		})
+	}
+}
+
 func TestAVerifiedCloseNamesOnlyTheChildrenItsCallerMayRead(t *testing.T) {
 	t.Parallel()
 	rig := newCloseRig(t, "VCLV")
@@ -378,13 +500,102 @@ func TestTheCloseStateNamesARefusalsChildrenOnlyAsItsReaderMayRead(t *testing.T)
 	}
 	private := createChildIssue(t, rig.handler, "VCLH", rig.issue, "A child of a private project\n")
 	seedExec(t, rig.database, "make VCLH private", `update projects set visibility = 'private' where key = 'VCLH'`)
-	wantCloseRefused(t, rig.close(t, tourPerson("alice"), uuid.NewString(), rig.revision(t)), apicode.CloseChildOpen, private.Key)
-	if state := rig.closeState(t, tourPerson("alice")); state.Request == nil || !strings.Contains(state.Request.Reason, private.Key) {
+	actor, requestID, revision := tourPerson("alice"), uuid.NewString(), rig.revision(t)
+	first := rig.close(t, actor, requestID, revision)
+	wantCloseRefused(t, first, apicode.CloseChildOpen, private.Key)
+	if state := rig.closeState(t, actor); state.Request == nil || !strings.Contains(state.Request.Reason, private.Key) {
 		t.Fatalf("alice reads the newest request %+v, want its reason naming %s", state.Request, private.Key)
 	}
 	state := rig.closeState(t, rig.daemon)
-	if state.Request == nil || strings.Contains(state.Request.Reason, private.Key) || !strings.Contains(state.Request.Reason, "1 it cannot name") {
-		t.Fatalf("the daemon of %s reads the newest request %+v, want its reason counting %s and naming it not", rig.project, state.Request, private.Key)
+	if state.Request == nil || state.Request.RequestID != requestID || state.Request.Code == nil || *state.Request.Code != apicode.CloseChildOpen.Name() {
+		t.Fatalf("the restricted reader got request %+v, want the recorded child refusal %s", state.Request, requestID)
+	}
+	if strings.Contains(state.Request.Reason, private.Key) || !strings.Contains(state.Request.Reason, "1 it cannot name") {
+		t.Fatalf("the restricted reader got child reason %q, want a count of 1 and no private child key", state.Request.Reason)
+	}
+	if len(state.Blockers) != 1 || state.Blockers[0].Rule != apicode.CloseChildOpen.Name() ||
+		state.Blockers[0].Count != 1 || len(state.Blockers[0].Keys) != 0 {
+		t.Fatalf("the restricted reader got blockers %+v, want one child counted with no keys", state.Blockers)
+	}
+	rig.patchDone(t, private.Key)
+	if again := rig.close(t, actor, requestID, revision); !sameCloseRecord(again, first) {
+		t.Fatalf("the actor's replay got %d %s, want the first answer %d %s", again.Code, again.Body, first.Code, first.Body)
+	}
+}
+
+func TestAVerifiedCloseReplaysTheActorsFirstAnswerAfterSightChanges(t *testing.T) {
+	t.Parallel()
+	rig := newCloseRig(t, "VCLRS")
+	rig.protectedMerge(t, 70)
+	const childProject = "VCLRT"
+	wantStatus(t, "create the child's public project", dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects",
+		map[string]string{"key": childProject, "name": "Child project"}, "alice"), http.StatusCreated)
+	child := createChildIssue(t, rig.handler, childProject, rig.issue, "A child initially readable by the daemon\n")
+	requestID, revision := uuid.NewString(), rig.revision(t)
+	first := rig.close(t, rig.daemon, requestID, revision)
+	wantCloseRefused(t, first, apicode.CloseChildOpen, child.Key)
+
+	seedExec(t, rig.database, "make the child's project private", `update projects set visibility = 'private' where key = $1`, childProject)
+	state := rig.closeState(t, rig.daemon)
+	if state.Request == nil || strings.Contains(state.Request.Reason, child.Key) || !strings.Contains(state.Request.Reason, "1 it cannot name") {
+		t.Fatalf("after sight changed, GET got request %+v, want a count of 1 and no private child key", state.Request)
+	}
+	if again := rig.close(t, rig.daemon, requestID, revision); !sameCloseRecord(again, first) {
+		t.Fatalf("after sight changed, POST replay got %d %s, want the first answer %d %s", again.Code, again.Body, first.Code, first.Body)
+	}
+}
+
+func TestTheCloseStateNamesARefusalsJoiningPullRequestsOnlyAsItsReaderMayRead(t *testing.T) {
+	t.Parallel()
+	rig := newCloseRig(t, "VCLJS")
+	actor := tourPerson("alice")
+	const joinerProject, joiner = "VCLJH", closeRepo + "#1360"
+	wantStatus(t, "create the joiner's project", dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects",
+		map[string]string{"key": joinerProject, "name": "Joiner project"}, "alice"), http.StatusCreated)
+	joinerIssue := issueOfProject(t, rig.handler, joinerProject, "The joiner's issue", afterMergeChecks)
+	seedExec(t, rig.database, "make the joiner's project private", `update projects set visibility = 'private' where key = $1`, joinerProject)
+	seedJoinedPulls(t, rig.database, rig.issue, &joinerIssue, true)
+	requestID, revision := uuid.NewString(), rig.revision(t)
+	first := rig.close(t, actor, requestID, revision)
+	wantCloseRefused(t, first, apicode.CloseDeliveryMissing, closeRepo+"#1358", closeRepo+"#1359", joiner)
+
+	if state := rig.closeState(t, actor); state.Request == nil || !strings.Contains(state.Request.Reason, joiner) {
+		t.Fatalf("the actor reads request %+v, want its reason naming %s", state.Request, joiner)
+	}
+	wantRestrictedReason := func(t *testing.T, state issueCloseState) {
+		t.Helper()
+		if state.Request == nil || state.Request.RequestID != requestID || state.Request.Code == nil ||
+			*state.Request.Code != apicode.CloseDeliveryMissing.Name() {
+			t.Fatalf("the restricted reader got request %+v, want the recorded delivery refusal %s", state.Request, requestID)
+		}
+		if strings.Contains(state.Request.Reason, joiner) || strings.Contains(state.Request.Reason, joinerIssue) ||
+			!strings.Contains(state.Request.Reason, "1 joining pull request it cannot name") {
+			t.Fatalf("the restricted reader got delivery reason %q, want a count of 1 and no private joiner", state.Request.Reason)
+		}
+	}
+	t.Run("while the joiner is open", func(t *testing.T) {
+		state := rig.closeState(t, rig.daemon)
+		wantRestrictedReason(t, state)
+		if len(state.Blockers) != 1 || state.Blockers[0].Rule != apicode.CloseDeliveryMissing.Name() ||
+			state.Blockers[0].Count != 2 || !slices.Equal(state.Blockers[0].Keys, []string{closeRepo + "#1358", closeRepo + "#1359"}) {
+			t.Fatalf("the restricted reader got blockers %+v, want the two input pulls and no private joiner", state.Blockers)
+		}
+	})
+	finishJoinedPull(t, rig.database)
+	t.Run("after the joiner delivers", func(t *testing.T) {
+		state := rig.closeState(t, rig.daemon)
+		wantRestrictedReason(t, state)
+		if len(state.Blockers) != 0 {
+			t.Fatalf("the delivered joiner's inputs still block the close: %+v", state.Blockers)
+		}
+	})
+	t.Run("before Dispatch stored the joiner's project", func(t *testing.T) {
+		seedExec(t, rig.database, "use the earlier refusal storage", `update issue_close_requests set children = '[]' where issue_key = $1 and request_id = $2`,
+			rig.issue, requestID)
+		wantRestrictedReason(t, rig.closeState(t, rig.daemon))
+	})
+	if again := rig.close(t, actor, requestID, revision); !sameCloseRecord(again, first) {
+		t.Fatalf("the actor's replay got %d %s, want the first answer %d %s", again.Code, again.Body, first.Code, first.Body)
 	}
 }
 
@@ -474,7 +685,25 @@ func TestAVerifiedCloseRefusesWorkWithNoDelivery(t *testing.T) {
 	t.Run("a merge into the default branch with no merge commit", func(t *testing.T) {
 		t.Parallel()
 		rig := newCloseRig(t, "VCLMC")
+		seedExec(t, rig.database, "remove the merge window's default branch", `delete from merge_window_repositories where repo = $1`, closeRepo)
+		seedExec(t, rig.database, "record the repository's discovered default branch",
+			`insert into repository_default_branches (repo, default_branch, read_at) values ($1, 'main', now())`, closeRepo)
 		writeKnownMergeOnBase(t, rig.database, closeRepo, 73, headCommit, rig.issue, "main", "")
+		response := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/issues/"+rig.issue+"/workflow", nil, "alice")
+		workflow := decodeBody[struct {
+			PullRequests []struct {
+				Number    int    `json:"number"`
+				Base      string `json:"base"`
+				Merge     string `json:"merge"`
+				State     string `json:"state"`
+				Protected *bool  `json:"protected"`
+			} `json:"pull_requests"`
+		}](t, wantStatus(t, "read the workflow's merged pull request", response, http.StatusOK))
+		pulls := workflow.PullRequests
+		if len(pulls) != 1 || pulls[0].Number != 73 || pulls[0].Base != "main" || pulls[0].State != "merged" ||
+			pulls[0].Merge != "" || pulls[0].Protected == nil || *pulls[0].Protected {
+			t.Fatalf("workflow pull requests = %+v, want one merged pull request with protected false and no merge SHA on main; body = %s", pulls, response.Body)
+		}
 		wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseDeliveryMissing, closeRepo+"#73")
 	})
 	t.Run("no recorded default branch", func(t *testing.T) {
@@ -520,6 +749,187 @@ func TestAVerifiedCloseRefusesWorkWithNoDelivery(t *testing.T) {
 		rig.protectedMerge(t, 71)
 		wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
 	})
+	t.Run("only the joined pull request delivers its task", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			task, head string
+			reported   int
+		}{
+			{"joiner", integrationCommit, 1360},
+			{"input", headCommit, 1358},
+		} {
+			t.Run(tc.task, func(t *testing.T) {
+				t.Parallel()
+				rig := newCloseRig(t, "VCLJ")
+				plan := map[string]any{"tasks": []any{closeTask(tc.task, map[string]any{"merges": true})}}
+				wantStatus(t, "register the task plan", rig.putPlan(t, uuid.NewString(), plan), http.StatusOK)
+				receipt := uuid.NewString()
+				rig.seedAttempt(t, tc.task, uuid.NewString(), receipt, fmt.Sprintf(`{"repository":%q,"number":%d}`, closeRepo, tc.reported))
+				seedExec(t, rig.database, "the commit the task reported",
+					`update workflow_run_reports set commit_id = $2 where id = $1`, receipt, tc.head)
+
+				seedJoinedPulls(t, rig.database, rig.issue, &rig.issue, false)
+
+				response := rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t))
+				if tc.reported == 1360 {
+					wantClosed(t, response, closeOutcomeClosed)
+				} else {
+					wantCloseRefused(t, response, apicode.CloseDeliveryMissing, tc.task)
+				}
+			})
+		}
+	})
+}
+
+func TestAVerifiedCloseFollowsTheJoinersMergeOutsideTheIssue(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		attributed bool
+	}{{"another issue", true}, {"no issue", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCloseRig(t, "VCLJT")
+			var joiner *string
+			if tc.attributed {
+				other := issueOfProject(t, rig.handler, rig.project, "The joiner's issue", afterMergeChecks)
+				joiner = &other
+			}
+			seedJoinedPulls(t, rig.database, rig.issue, joiner, true)
+			t.Run("pending without a plan", func(t *testing.T) {
+				wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseDeliveryMissing,
+					"acme/widgets#1358", "merged through acme/widgets#1360")
+			})
+			plan := map[string]any{"tasks": []any{closeTask("input", map[string]any{"merges": true})}}
+			wantStatus(t, "register the input task's plan", rig.putPlan(t, uuid.NewString(), plan), http.StatusOK)
+			rig.seedAttempt(t, "input", uuid.NewString(), uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":1358}`, closeRepo))
+			t.Run("pending with a plan", func(t *testing.T) {
+				wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseDeliveryMissing,
+					"input", "merged through acme/widgets#1360")
+			})
+			finishJoinedPull(t, rig.database)
+			t.Run("delivered", func(t *testing.T) {
+				wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
+			})
+		})
+	}
+}
+
+func TestAVerifiedCloseJudgesTheProductionCheckAtTheJoinersMerge(t *testing.T) {
+	t.Parallel()
+	rig := newCloseRig(t, "VCLJP")
+	seedJoinedPulls(t, rig.database, rig.issue, nil, false)
+	plan := map[string]any{"tasks": []any{closeTask("input", map[string]any{"merges": true})}}
+	wantStatus(t, "register the input task's plan", rig.putPlan(t, uuid.NewString(), plan), http.StatusOK)
+	input := uuid.NewString()
+	rig.seedAttempt(t, "input", input, uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":1358}`, closeRepo))
+	workflow, err := workflowstore.ReadTaskWorkflow(t.Context(), rig.database.Pool, rig.issue)
+	if err != nil || workflow.Plan == nil {
+		t.Fatalf("read the input's plan: %v", err)
+	}
+	key := workflowstore.GeneratedProductionTaskKey(workflow.Plan.Generation, "default/input")
+	seedExec(t, rig.database, "the input's production check slot",
+		`insert into workflow_task_slots (issue_key, task_key, task_id) values ($1, $2, $2)`, rig.issue, key)
+
+	rig.seedProductionCheck(t, key, input, "pass", integrationCommit)
+	t.Run("pass at the input's recorded merge", func(t *testing.T) {
+		state := rig.closeState(t, rig.daemon)
+		if len(state.Blockers) != 1 || state.Blockers[0].Rule != apicode.CloseCheckPending.Name() ||
+			!slices.Equal(state.Blockers[0].Keys, []string{key}) {
+			t.Fatalf("an input-SHA pass left blockers %+v, want %s for %s", state.Blockers, apicode.CloseCheckPending.Name(), key)
+		}
+	})
+	rig.seedProductionCheck(t, key, input, "fail", mergeCommit)
+	t.Run("failure at the joiner's merge", func(t *testing.T) {
+		wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseCheckFailed, key)
+	})
+	rig.seedProductionCheck(t, key, input, "pass", mergeCommit)
+	t.Run("pass at the joiner's merge", func(t *testing.T) {
+		wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
+	})
+}
+
+func TestAVerifiedCloseDoesNotWaitForAnIneligibleJoiner(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, base, state string }{
+		{"a closed joiner", "main", "closed"},
+		{"a joiner on a side branch", "release/1", "open"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCloseRig(t, "VCLJI")
+			seedJoinedPulls(t, rig.database, rig.issue, nil, true)
+			seedExec(t, rig.database, "the ineligible joiner's state and base", `update pull_request_heads
+				set base_ref = $1, state = case when number = 1360 then $2 else state end
+				where repo = $3 and number in (1358, 1359, 1360)`, tc.base, tc.state, closeRepo)
+			refusal := wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseDeliveryMissing)
+			if strings.Contains(refusal.Reason, "waiting for the protected merge") {
+				t.Fatalf("the refusal promises protected delivery from an ineligible joiner: %q", refusal.Reason)
+			}
+		})
+	}
+}
+
+func TestAVerifiedCloseFollowsTheProtectedMergeThroughJoiners(t *testing.T) {
+	t.Parallel()
+	for _, tc := range joinedMergeChainCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCloseRig(t, "VCLJC")
+			commit := tc.seed(t, rig.database, rig.issue)
+			plan := map[string]any{"tasks": []any{closeTask("input", map[string]any{"merges": true})}}
+			wantStatus(t, "register the input task's plan", rig.putPlan(t, uuid.NewString(), plan), http.StatusOK)
+			rig.seedAttempt(t, "input", uuid.NewString(), uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":1358}`, closeRepo))
+			workflow, err := workflowstore.ReadTaskWorkflow(t.Context(), rig.database.Pool, rig.issue)
+			if err != nil {
+				t.Fatalf("read the input task's delivery evidence: %v", err)
+			}
+			pull := workflow.Pull(closeRepo, 1358)
+			if pull == nil {
+				t.Fatal("the workflow did not read the input pull request")
+			}
+			if tc.pending {
+				commit = ""
+			}
+			if got := workflow.DeliveryMerge(pull); got != commit {
+				t.Errorf("the input's delivery merge = %q, want %q", got, commit)
+			}
+			response := rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t))
+			if tc.pending {
+				wantCloseRefused(t, response, apicode.CloseDeliveryMissing, "input", "waiting for the protected merge")
+				return
+			}
+			wantClosed(t, response, closeOutcomeClosed)
+		})
+	}
+}
+
+func TestAVerifiedCloseCountsAMergeAtTheHeadOfAReleasePullRequest(t *testing.T) {
+	t.Parallel()
+	rig := newCloseRig(t, "VCLR")
+	plan := map[string]any{"tasks": []any{closeTask("work", map[string]any{"merges": true})}}
+	wantStatus(t, "register the task plan", rig.putPlan(t, uuid.NewString(), plan), http.StatusOK)
+	rig.seedAttempt(t, "work", uuid.NewString(), uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":70}`, closeRepo))
+	rig.protectedMerge(t, 70)
+	writeHeadOnBase(t, rig.database, closeRepo, 71, mergeCommit, "open", "", "release/1")
+
+	wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
+}
+
+func TestAVerifiedCloseCountsAMergeWithAMatchingHead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range matchingMergeHeadCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCloseRig(t, "VCLH")
+			plan := map[string]any{"tasks": []any{closeTask("work", map[string]any{"merges": true})}}
+			wantStatus(t, "register the task plan", rig.putPlan(t, uuid.NewString(), plan), http.StatusOK)
+			rig.seedAttempt(t, "work", uuid.NewString(), uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":70}`, closeRepo))
+			tc.seed(t, rig.database, closeRepo, rig.issue, 70)
+
+			wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
+		})
+	}
 }
 
 func TestAVerifiedCloseRequiresThePlannedTasksOwnProtectedMerge(t *testing.T) {
@@ -941,6 +1351,11 @@ func closeTask(id string, fields map[string]any) map[string]any {
 
 func (rig closeRig) seedAttempt(t *testing.T, task, attempt, receipt, pullRequest string) {
 	t.Helper()
+	var pull report.ResultPullRequest
+	if err := json.Unmarshal([]byte(pullRequest), &pull); err != nil {
+		t.Fatal(err)
+	}
+	repositoryID, pullID := testPullIDs(pull.Repository, pull.Number)
 	key := "default/" + task
 	for _, step := range []struct {
 		what, query string
@@ -952,9 +1367,11 @@ func (rig closeRig) seedAttempt(t *testing.T, task, attempt, receipt, pullReques
 			values ($1, $2, $3, $4, gen_random_uuid(), $5, 'plan', 1, jsonb_build_object('id', $4::text, 'role', 'implementer'))`,
 			[]any{rig.issue, attempt, key, task, rig.project}},
 		{"its launch", `insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
-			values ($1, $2, 1, $3, 'task', 0, 1, 'session-' || $3, gen_random_uuid())`, []any{rig.issue, attempt, task}},
-		{"its report", `insert into workflow_run_reports (id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, result_pull_request)
-			values ($3, $1, $2, 1, 'The work.', 'pass', $4, '{}', $5::jsonb)`, []any{rig.issue, attempt, receipt, headCommit, pullRequest}},
+			values ($1, $2, 1, $2::uuid::text, 'task', 0, 1, 'session-' || $2::uuid::text, gen_random_uuid())`, []any{rig.issue, attempt}},
+		{"its report", `insert into workflow_run_reports
+			(id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, result_pull_request, pull_repository_id, pull_request_id)
+			values ($3, $1, $2, 1, 'The work.', 'pass', $4, '{}', $5::jsonb, $6, $7)`,
+			[]any{rig.issue, attempt, receipt, headCommit, pullRequest, repositoryID, pullID}},
 		{"the slot's attempt", `update workflow_task_slots set attempt = $3 where issue_key = $1 and task_key = $2`, []any{rig.issue, key, attempt}},
 	} {
 		seedExec(t, rig.database, step.what, step.query, step.args...)

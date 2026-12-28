@@ -1,12 +1,15 @@
 package daemon
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,12 +18,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -32,9 +37,361 @@ func TestProductionOutsideTaskUsesExecutingAdmission(t *testing.T) {
 	}
 }
 
+func TestFoldedSourceKeepsItsOutsideWorkerUntilTheTeamStops(t *testing.T) {
+	t.Parallel()
+	checkProductionOutsideTaskRelease(t, "folded source", "build")
+}
+
 func TestOutsideTaskTransferKeepsLaunchAndRelease(t *testing.T) {
 	t.Parallel()
 	checkProductionOutsideTaskRelease(t, "team lifecycle", "generate-client")
+}
+
+func TestOutsideRepairWaitsForPredecessorOnAnotherClaim(t *testing.T) {
+	for _, kind := range []string{"repair", "released", "person released same claim", "person released same claim with receipt", "old producer", "missing local launch", "session save interrupted", "result without scope end", "unknown result without scope end", "worker exit with live task child", "legacy local end", "legacy local end on same claim"} {
+		t.Run(kind, func(t *testing.T) { checkOutsideReplacementPredecessor(t, kind) })
+	}
+}
+
+func checkOutsideReplacementPredecessor(t *testing.T, kind string) {
+	t.Helper()
+	t.Parallel()
+	ctx := t.Context()
+	st, take := newOutsideBeforeReservation(t)
+	rig := newIssueRig(t)
+	rig.sup.store, rig.sup.deps.Store = st, st
+	source := outsideBeforeReservationSnapshot(take, true)
+	source.Repository = new("example/project")
+	slot, first := source.Tasks[0], source.Attempts[0]
+	const repair = "573d12f7-38bb-40f0-8485-242e6636f47a"
+	personReleased := kind == "person released same claim" || kind == "person released same claim with receipt"
+	released := kind == "released" || personReleased
+	sameClaim := kind == "legacy local end on same claim" || personReleased
+	processStarts := func() int { return len(rig.rt.CallsOf("Spawn")) + len(rig.rt.CallsOf("Resume")) }
+	ordinaryExit := kind == "worker exit with live task child" || sameClaim
+	if ordinaryExit {
+		rig.sup.deps.TaskClaim, rig.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+	}
+	var published atomic.Pointer[report.LaunchExecution]
+	var provedAt time.Time
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	var endProved bool
+	var stopCalls int
+	var stopped runtime.Locator
+	var stoppedGeneration uint64
+	refused := errors.New("the predecessor is still running")
+	scope := &outsideScopeFixture{Runtime: rig.rt, prove: func(_ context.Context, loc runtime.Locator, generation uint64) error {
+		stopCalls++
+		stopped, stoppedGeneration = loc, generation
+		if !endProved {
+			return refused
+		}
+		now = now.Add(time.Second)
+		provedAt = now
+		return nil
+	}}
+	rig.sup.deps.Runtime = scope
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && r.URL.Path == "/api/v2/issues/"+source.Issue+"/runs/"+first.ID+"/launches/1/execution" {
+			var execution report.LaunchExecution
+			if err := json.NewDecoder(r.Body).Decode(&execution); err != nil || execution.TeamRun != take.TeamRun ||
+				execution.BindingID == "" || execution.EndedAt == nil || execution.ExecutionModel != nil {
+				t.Errorf("wrong execution observation: %+v, %v", execution, err)
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			published.Store(&execution)
+			writeOutsideTaskTestJSON(t, w, struct{}{})
+			return
+		}
+		if r.Method != http.MethodPut || (r.URL.Path != "/api/v2/issues/"+source.Issue+"/runs/"+first.ID+"/launches/1" &&
+			r.URL.Path != "/api/v2/issues/"+source.Issue+"/runs/"+repair+"/launches/1") {
+			t.Errorf("unexpected Dispatch request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		var request report.Binding
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.TeamRun != take.TeamRun ||
+			request.BindingID == "" || request.Repository != *source.Repository {
+			t.Errorf("wrong launch binding: %+v, %v", request, err)
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		writeOutsideTaskTestJSON(t, w, report.Confirmation{Placement: &report.Placement{
+			Repository: *source.Repository, Workspace: "issue", PlaceKey: source.Issue,
+		}})
+	}))
+	t.Cleanup(server.Close)
+	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	work := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION",
+		projectID: rig.project, outbox: &outbox{supervisor: rig.sup}, log: quietLogger(), now: func() time.Time { return now }}
+	if err := work.runSelectedTask(ctx, client, source, slot, first); err != nil {
+		t.Fatal(err)
+	}
+	initial, found, err := st.LatestTaskLaunch(ctx, source.Issue, slot.Key, first.ID)
+	if err != nil || !found || initial.ProcessLocator == nil || initial.ProcessGeneration == 0 || processStarts() != 1 {
+		t.Fatalf("the original task did not start: launch %+v, found %t, error %v", initial, found, err)
+	}
+	if !released && kind != "missing local launch" {
+		checkProofAtStart := func(ctx context.Context) error {
+			prior, err := st.ReadTaskLaunch(ctx, initial.TaskLaunch, initial.TeamRun)
+			if err != nil || prior.BindingID != initial.BindingID || prior.ScopeEnd == nil || !prior.ScopeEnd.At.Equal(provedAt) {
+				return fmt.Errorf("replacement reached the runtime without the exact committed scope end: %+v, %v", prior.ScopeEnd, err)
+			}
+			return nil
+		}
+		rig.rt.OnSpawn, rig.rt.OnResume = checkProofAtStart, checkProofAtStart
+	}
+	var live func(string)
+	var stop func()
+	if ordinaryExit {
+		live, stop = outsideTaskLiveChild(t)
+		live("before-worker-exit")
+		m, unpin, found, err := rig.sup.MachineOf(ctx, initial.Claim)
+		if err != nil || !found {
+			t.Fatalf("read the exact original claim: found %t, err %v", found, err)
+		}
+		defer unpin()
+		const session = "ordinary-outside-worker"
+		rig.conns.Register(initial.Claim, fake.NewConn())
+		for _, ev := range []supervise.Event{
+			supervise.RequestRegister{Claim: initial.Claim, Generation: initial.ProcessGeneration, Session: session,
+				SessionFile: "/sessions/" + session + ".jsonl", PluginContract: api.DaemonAPIVersion()},
+			supervise.RequestReady{Claim: initial.Claim, Generation: initial.ProcessGeneration, Session: session},
+		} {
+			if err := m.Handle(ctx, ev); err != nil {
+				t.Fatalf("register the original worker: %v", err)
+			}
+		}
+		if err := st.RecordTaskSession(ctx, initial, session); err != nil {
+			t.Fatal(err)
+		}
+		rig.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+		if err := m.StopTaskProcess(ctx, initial.ProcessGeneration); err != nil {
+			t.Fatalf("observe the old worker gone through the ordinary stop path: %v", err)
+		}
+		worker, found, err := st.ReadClaim(ctx, initial.Claim)
+		if err != nil || !found || worker.ProcessEndedAt().IsZero() || worker.ProcessEnded.Generation != initial.ProcessGeneration {
+			t.Fatalf("the ordinary observation did not persist the original process end: found %t, generation %d, ended %s, err %v",
+				found, worker.ProcessEnded.Generation, worker.ProcessEndedAt(), err)
+		}
+		sender := &outbox{pool: st.Pool(), records: record.NewStore(), dispatch: client, dispatchProject: "LEGION",
+			project: rig.project, now: func() time.Time { return time.Now().Add(time.Hour) }, log: quietLogger()}
+		if drained, _ := sender.drain(ctx, first.TeamIssue, []record.OutboxKind{taskExecutionKind}); !drained {
+			t.Fatal("could not drain the existing execution publication lane")
+		}
+		live("after-ordinary-exit")
+	}
+	if err := st.RecordObservedTaskExit(ctx, initial, runtime.Observation{
+		Locator: *initial.ProcessLocator, Kind: runtime.NotRecordedProcess, At: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	initial, err = st.ReadTaskLaunch(ctx, initial.TaskLaunch, initial.TeamRun)
+	if err != nil || initial.EndedAt == nil || !ordinaryExit && initial.ExecutionEndedAt != nil {
+		t.Fatalf("the predecessor must have a bookkeeping end without scope proof: %+v, %v", initial, err)
+	}
+	first.Current, first.Launches = false, []dispatch.WorkflowLaunch{{Number: 1, Retired: true}}
+	if personReleased {
+		first.Launches[0].BindingID = initial.BindingID
+		first.Launches[0].ScopeEndedAt = &now
+		if kind == "person released same claim with receipt" {
+			grant := outsideTaskGrantOf(source.Issue, first)
+			if err := st.RecordOutsideTaskRelease(ctx, grant, custodyTestRelease); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if ordinaryExit {
+		first.Launches[0].Session = initial.Session
+		if seen := published.Load(); seen != nil {
+			if seen.BindingID != initial.BindingID || seen.TeamRun != initial.TeamRun {
+				t.Fatalf("published end described another launch: %+v", seen)
+			}
+			first.Launches[0].EndedAt = seen.EndedAt
+		}
+	}
+	legacyLocal := kind == "legacy local end" || sameClaim
+	legacyEnd := now
+	if legacyLocal {
+		if _, err := st.Pool().Exec(ctx, `update task_agent_launches set execution_ended_at = $2 where binding_id = $1::uuid`,
+			initial.BindingID, legacyEnd); err != nil {
+			t.Fatal(err)
+		}
+	}
+	switch kind {
+	case "result without scope end":
+		first.Launches[0].EndResult = "checkout_mismatch"
+	case "unknown result without scope end":
+		first.Launches[0].EndResult = "retained_result"
+	case "missing local launch":
+		if _, err := st.Pool().Exec(ctx, `delete from task_agent_launches where issue=$1 and attempt=$2`,
+			source.Issue, first.ID); err != nil {
+			t.Fatal(err)
+		}
+	case "session save interrupted":
+		raw, err := json.Marshal(map[string]string{"session": "session-confirmed-before-crash", "binding_id": initial.BindingID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, &first.Launches[0]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	next := first
+	next.ID, next.Previous, next.Current, next.Launches = repair, first.ID, true, nil
+	// Decode a workflow snapshot from the producer at this boundary. An empty
+	// value means that a verified Open ended custody; omission is not proof.
+	switch kind {
+	case "repair", "missing local launch", "session save interrupted", "result without scope end", "unknown result without scope end", "worker exit with live task child", "legacy local end", "legacy local end on same claim":
+		raw, err := json.Marshal(map[string]string{"custody_previous": first.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, &next); err != nil {
+			t.Fatal(err)
+		}
+	case "released", "person released same claim", "person released same claim with receipt":
+		if err := json.Unmarshal([]byte(`{"custody_previous":""}`), &next); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !sameClaim {
+		next.Definition.Agent = "outside-repair"
+	}
+	source.Attempts = []dispatch.WorkflowAttempt{first, next}
+	slot.Attempt = repair
+	source.Tasks[0] = slot
+	if kind == "missing local launch" {
+		for range 2 {
+			if err := work.runSelectedTask(ctx, client, source, slot, next); err == nil {
+				t.Fatal("the Dispatch launch without a local row did not hold the replacement")
+			}
+			if starts := processStarts(); starts != 1 || stopCalls != 0 {
+				t.Fatalf("a missing locator authorized stop or spawn: %d starts, %d stops", starts, stopCalls)
+			}
+		}
+		now := time.Now().UTC()
+		first.Launches[0].BindingID = initial.BindingID
+		first.Launches[0].EndedAt = &now
+		source.Attempts[0] = first
+		if err := work.runSelectedTask(ctx, client, source, slot, next); err == nil || processStarts() != 1 || stopCalls != 0 {
+			t.Fatalf("an old Dispatch execution timestamp without scope proof released the predecessor: %v", err)
+		}
+		first.Launches[0].BindingID = ""
+		first.Launches[0].ScopeEndedAt = &now
+		source.Attempts[0] = first
+		if err := work.runSelectedTask(ctx, client, source, slot, next); err == nil || processStarts() != 1 || stopCalls != 0 {
+			t.Fatalf("a Dispatch scope end without the exact binding released the predecessor: %v", err)
+		}
+		first.Launches[0].BindingID = initial.BindingID
+		source.Attempts[0] = first
+		if err := work.runSelectedTask(ctx, client, source, slot, next); err != nil {
+			t.Fatal(err)
+		}
+		if starts := processStarts(); starts != 2 || stopCalls != 0 {
+			t.Fatalf("exact Dispatch end did not permit one replacement: %d starts, %d stops", starts, stopCalls)
+		}
+		return
+	}
+	if !released {
+		err := work.runSelectedTask(ctx, client, source, slot, next)
+		if ordinaryExit {
+			live("after-replacement-check")
+			if seen := published.Load(); seen != nil || initial.ExecutionEndedAt != nil {
+				t.Fatalf("ordinary worker exit published scope end with a live task child: wire %+v, stored %v, starts %d",
+					seen, initial.ExecutionEndedAt, processStarts())
+			}
+			stop()
+		}
+		if starts := processStarts(); starts != 1 {
+			t.Fatalf("repair started before the original task scope was proven stopped: got %d launches", starts)
+		}
+		if !errors.Is(err, refused) || stopCalls != 1 {
+			t.Fatalf("unproven scope did not request an exact stop and retry: %d stops, error %v", stopCalls, err)
+		}
+		endProved = true
+	}
+	if personReleased {
+		stop()
+	}
+	for range 2 {
+		if err := work.runSelectedTask(ctx, client, source, slot, next); err != nil {
+			t.Fatal(err)
+		}
+	}
+	continued, found, err := st.LatestTaskLaunch(ctx, source.Issue, slot.Key, repair)
+	if err != nil || !found || continued.ProcessLocator == nil || (continued.Claim == initial.Claim) != sameClaim ||
+		continued.TeamRun != initial.TeamRun || processStarts() != 2 {
+		t.Fatalf("replacement did not start once after the exact end: %+v, found %t, %d starts, error %v",
+			continued, found, processStarts(), err)
+	}
+	ended, err := st.ReadTaskLaunch(ctx, initial.TaskLaunch, initial.TeamRun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if released {
+		if stopCalls != 0 || ended.ScopeEnd != nil || !legacyLocal && ended.ExecutionEndedAt != nil {
+			t.Fatalf("a fresh take after verified Open must not stop or rewrite the retired grant: %d stop calls, end %v, scope %+v",
+				stopCalls, ended.ExecutionEndedAt, ended.ScopeEnd)
+		}
+	} else if stopCalls != 2 || !reflect.DeepEqual(stopped, *initial.ProcessLocator) ||
+		stoppedGeneration != initial.ProcessGeneration || ended.ExecutionEndedAt == nil {
+		t.Fatalf("the gate must prove and record the original scope's exact end: %d stops, locator %+v, generation %d, end %v",
+			stopCalls, stopped, stoppedGeneration, ended.ExecutionEndedAt)
+	}
+	if !released && (ended.ScopeEnd == nil || !ended.ScopeEnd.At.Equal(provedAt)) {
+		t.Fatalf("scope end was recorded as %+v, but proof arrived at %s", ended.ScopeEnd, provedAt)
+	}
+	if legacyLocal && (ended.ExecutionEndedAt == nil || !ended.ExecutionEndedAt.Equal(legacyEnd)) {
+		t.Fatalf("re-proving scope end replaced the older execution timestamp: %+v", ended)
+	}
+}
+
+func outsideTaskLiveChild(t *testing.T) (func(string), func()) {
+	t.Helper()
+	child := exec.CommandContext(t.Context(), "/bin/cat")
+	input, err := child.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := child.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	stopped := false
+	t.Cleanup(func() {
+		if !stopped {
+			_ = child.Process.Kill()
+			_ = child.Wait()
+		}
+	})
+	reader := bufio.NewReader(output)
+	live := func(mark string) {
+		t.Helper()
+		if _, err := fmt.Fprintln(input, mark); err != nil {
+			t.Fatal(err)
+		}
+		seen, err := reader.ReadString('\n')
+		if err != nil || seen != mark+"\n" {
+			t.Fatalf("task child %d did not respond to %q: %q, %v", child.Process.Pid, mark, seen, err)
+		}
+	}
+	stop := func() {
+		t.Helper()
+		if err := input.Close(); err != nil {
+			t.Fatal(err)
+		}
+		err := child.Wait()
+		stopped = true
+		if err != nil || !child.ProcessState.Success() {
+			t.Fatalf("task child did not end: %v", err)
+		}
+	}
+	return live, stop
 }
 
 func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) {
@@ -68,9 +425,10 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 		t.Fatal(err)
 	}
 	var confirmed, closed, opened atomic.Int32
-	var teamStopped atomic.Bool
+	var teamStopped, sourceFolded atomic.Bool
 	endedAt := time.Now()
 	var releaseID atomic.Pointer[string]
+	var executionEnd atomic.Pointer[time.Time]
 	suspension := record.IssueSuspend{Tree: teamIssue, Generation: 1, TreeGeneration: 1}
 	row, err := record.NewOutboxRow(teamIssue, suspension, time.Now())
 	if err != nil {
@@ -111,6 +469,10 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 		case "GET /api/v2/issues/LEGION-210/workflow":
 			current := source
 			current.Tasks = append([]dispatch.WorkflowTaskSlot{}, source.Tasks...)
+			if sourceFolded.Load() {
+				current.Open, current.Status = false, record.DoneStatus
+				current.Tasks[0].LaunchReady, current.Tasks[0].ReleaseRequired = false, true
+			}
 			if opened.Load() != 0 {
 				current.Tasks[0].Attempt, current.Tasks[0].TeamRun = "", ""
 				current.Tasks[0].Ready, current.Tasks[0].LaunchReady = true, false
@@ -130,7 +492,8 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 			_ = json.NewEncoder(w).Encode(report.Confirmation{Placement: &report.Placement{Repository: "example/project", Workspace: "issue", PlaceKey: sourceIssue}})
 		case "POST /api/v2/issues/LEGION-210/tasks/build/release/close":
 			var request dispatch.TaskReleaseClose
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.TeamRun != team.TeamRun || request.Attempt != attemptID || !teamStopped.Load() {
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.TeamRun != team.TeamRun ||
+				request.Attempt != attemptID || !teamStopped.Load() && !sourceFolded.Load() {
 				t.Errorf("closed the wrong task custody: %+v, %v", request, err)
 				w.WriteHeader(http.StatusConflict)
 				return
@@ -142,13 +505,32 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 			}
 			releaseID.CompareAndSwap(nil, &id)
 			writeOutsideTaskTestJSON(t, w, dispatch.TaskRelease{Task: "build", ReleaseID: *releaseID.Load(), ClosedAt: &endedAt,
-				Launches: []dispatch.TaskLaunchEnd{{Attempt: attemptID, Number: 1}}})
+				Launches: []dispatch.TaskLaunchEnd{{Attempt: attemptID, Number: 1}}, ScopeEndCensus: true})
+		case "PUT /api/v2/issues/LEGION-210/runs/" + attemptID + "/launches/1/execution":
+			var execution report.LaunchExecution
+			launch, found, readErr := st.LatestTaskLaunch(r.Context(), sourceIssue, "build", attemptID)
+			if err := json.NewDecoder(r.Body).Decode(&execution); err != nil || closed.Load() == 0 ||
+				readErr != nil || !found || launch.ScopeEnd == nil || execution.ExecutionModel != nil ||
+				execution.TeamRun != team.TeamRun || execution.BindingID != launch.BindingID || execution.EndedAt != nil ||
+				!reflect.DeepEqual(execution.ScopeEnd, launch.ScopeEnd) {
+				t.Errorf("recorded the wrong execution end: %+v, decode %v, saved %+v, read %v", execution, err, launch, readErr)
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			executionEnd.Store(&execution.ScopeEnd.At)
+			writeOutsideTaskTestJSON(t, w, report.LaunchExecutionReceipt{ScopeEnd: execution.ScopeEnd})
 		case "POST /api/v2/issues/LEGION-210/tasks/build/release/open":
+			if sourceFolded.Load() {
+				opened.Add(1)
+				t.Error("the daemon tried to open the folded source's grant")
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
 			var request dispatch.TaskReleaseOpen
 			id := releaseID.Load()
 			launch, found, readErr := st.LatestTaskLaunch(r.Context(), sourceIssue, "build", attemptID)
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.TeamRun != team.TeamRun || id == nil || request.ReleaseID != *id ||
-				readErr != nil || !found || launch.EndedAt == nil ||
+				readErr != nil || !found || launch.EndedAt == nil || executionEnd.Load() == nil ||
 				len(request.Ended) != 1 || request.Ended[0] != (dispatch.TaskLaunchEnd{Attempt: attemptID, Number: 1, BindingID: launch.BindingID}) {
 				t.Errorf("opened with the wrong stop proof: %+v, %v", request, err)
 				w.WriteHeader(http.StatusConflict)
@@ -204,6 +586,85 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 	if err := boot.outbox.suspendIssue(ctx, row, suspension); err != nil || closed.Load() != 0 || opened.Load() != 0 {
 		t.Fatalf("a stale lifecycle row started a new close: %v, %d closes and %d opens", err, closed.Load(), opened.Load())
 	}
+	if firstActor == "folded source" {
+		sourceFolded.Store(true)
+		folded, err := client.WorkflowSnapshot(ctx, sourceIssue)
+		if err != nil || folded.Open || folded.Status != record.DoneStatus || len(folded.Tasks) != 1 {
+			t.Fatalf("read folded source: %+v, %v", folded, err)
+		}
+		slot := folded.Tasks[0]
+		if slot.Key != "build" || slot.TeamRun != team.TeamRun || slot.Attempt != attemptID ||
+			!slot.ReleaseRequired || slot.ClosedAt != nil || slot.Cancelled || slot.LaunchReady || launch.EndedAt != nil {
+			t.Fatalf("the fold must name the original open grant and its running launch: slot %+v, launch %+v", slot, launch)
+		}
+		scope.prove = func(ctx context.Context, loc runtime.Locator, _ uint64) error {
+			return rig.rt.Stop(ctx, loc)
+		}
+		// A release flag from the source cannot end work controlled by another team.
+		for _, reconciler := range []*workflowRuntime{work, boot} {
+			if err := reconciler.applyOutsideTasks(ctx, folded, client); err != nil || closed.Load() != 0 || opened.Load() != 0 ||
+				len(rig.rt.CallsOf("Stop")) != 0 || len(rig.rt.CallsOf("Spawn")) != 1 {
+				t.Fatalf("the folded source changed outside execution: %v, %d closes, %d opens, %d stops, and %d starts",
+					err, closed.Load(), opened.Load(), len(rig.rt.CallsOf("Stop")), len(rig.rt.CallsOf("Spawn")))
+			}
+		}
+		retained, err := st.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
+		if err != nil || !reflect.DeepEqual(retained, launch) {
+			t.Fatalf("source fold changed the executing team's binding: before %+v, after %+v, error %v", launch, retained, err)
+		}
+		observed, err := rig.rt.Probe(ctx, *launch.ProcessLocator)
+		if err != nil || observed.Kind != runtime.Alive {
+			t.Fatalf("the outside process is %s after the source fold: %v", observed.Kind, err)
+		}
+
+		teamStopped.Store(true)
+		scopeCalls := 0
+		scope.prove = func(ctx context.Context, loc runtime.Locator, generation uint64) error {
+			scopeCalls++
+			if closed.Load() != 1 || generation != launch.ProcessGeneration || !reflect.DeepEqual(loc, *launch.ProcessLocator) {
+				t.Fatalf("scope end got locator %+v generation %d and %d closes, want %+v generation %d after one close",
+					loc, generation, closed.Load(), launch.ProcessLocator, launch.ProcessGeneration)
+			}
+			return rig.rt.Stop(ctx, loc)
+		}
+		if err := work.applyTaskSnapshot(ctx, folded, client, nil); err != nil || closed.Load() != 1 || scopeCalls != 1 || opened.Load() != 0 {
+			t.Fatalf("executing team's stop = %v with %d closes, %d scope ends and %d opens, want one close, one scope end and no opens",
+				err, closed.Load(), scopeCalls, opened.Load())
+		}
+		ended, err := st.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
+		if err != nil || ended.EndedAt == nil {
+			t.Fatalf("no durable end for the old launch: %+v, %v", ended, err)
+		}
+		original := ended
+		original.EndedAt = nil
+		if !reflect.DeepEqual(launch, original) {
+			t.Fatalf("team stop changed the original binding: before %+v, after %+v", launch, ended)
+		}
+		observed, err = rig.rt.Probe(ctx, *launch.ProcessLocator)
+		if err != nil || observed.Kind != runtime.Gone {
+			t.Fatalf("old process scope is %s after the team stopped: %v", observed.Kind, err)
+		}
+		closedSource, err := client.WorkflowSnapshot(ctx, sourceIssue)
+		if err != nil || len(closedSource.Tasks) != 1 || closedSource.Tasks[0].ClosedAt == nil ||
+			closedSource.Tasks[0].Attempt != attemptID || closedSource.Tasks[0].TeamRun != team.TeamRun {
+			t.Fatalf("the original grant did not remain closed: %+v, %v", closedSource, err)
+		}
+		if err := work.applyTaskSnapshot(ctx, closedSource, client, nil); err != nil || closed.Load() != 1 || scopeCalls != 1 || opened.Load() != 0 {
+			t.Fatalf("replay of the team's stop = %v with %d closes, %d scope ends and %d opens, want one close, one scope end and no opens",
+				err, closed.Load(), scopeCalls, opened.Load())
+		}
+		replayed, err := st.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
+		if err != nil || !reflect.DeepEqual(replayed, ended) {
+			t.Fatalf("replay changed the old launch: before %+v, after %+v, error %v", ended, replayed, err)
+		}
+		executing, err := client.WorkflowSnapshot(ctx, teamIssue)
+		local, localErr := store.ReadTaskTeam(ctx, st.Pool(), "LEGION", teamIssue, team.TeamRun)
+		if err != nil || !executing.Open || executing.Status != "backlog" || !holdsOwnPlan(executing, "LEGION", team.TeamRun) ||
+			localErr != nil || !local.Admitted || local.StoppedBy != "" || local.Status != "in_progress" {
+			t.Fatalf("the team stop no longer identifies the original execution: Dispatch %+v, %v; local %+v, %v", executing, err, local, localErr)
+		}
+		return
+	}
 	wrongScope := errors.New("the task's detached scope has not ended")
 	scope.prove = func(_ context.Context, loc runtime.Locator, generation uint64) error {
 		if loc.Claim != launch.Claim || generation != launch.ProcessGeneration || loc.Incarnation != launch.ProcessLocator.Incarnation || closed.Load() == 0 {
@@ -235,6 +696,15 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 	if err := first(); !errors.Is(err, wrongScope) || closed.Load() != 1 || opened.Load() != 0 {
 		t.Fatalf("unproved scope returned %v with %d closes and %d opens", err, closed.Load(), opened.Load())
 	}
+	if err := st.RecordObservedTaskExit(ctx, launch, runtime.Observation{
+		Kind: runtime.NotRecordedProcess, At: time.Now(), Locator: *launch.ProcessLocator,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := st.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
+	if err != nil || saved.EndedAt == nil || saved.ExecutionEndedAt != nil {
+		t.Fatalf("bookkeeping observation must leave the exact execution end unknown: %+v, %v", saved, err)
+	}
 	scope.prove = func(ctx context.Context, loc runtime.Locator, generation uint64) error {
 		if loc.Claim != launch.Claim || generation != launch.ProcessGeneration || loc.Incarnation != launch.ProcessLocator.Incarnation {
 			t.Fatalf("retry targeted a different process: %s/%d at %q", loc.Claim, generation, loc.Incarnation)
@@ -247,6 +717,10 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 	}
 	if err := boot.applyOutsideTasks(ctx, closedSource, client); err != nil || opened.Load() != 0 {
 		t.Fatalf("a closed snapshot with exact end proof returned %v with %d opens", err, opened.Load())
+	}
+	saved, err = st.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
+	if err != nil || saved.ExecutionEndedAt == nil {
+		t.Fatalf("the restarted release did not recover the exact execution end: %+v, %v", saved, err)
 	}
 	if _, err := st.Pool().Exec(ctx, `update issues set generation = 2 where key = $1`, teamIssue); err != nil {
 		t.Fatal(err)

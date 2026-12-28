@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -80,6 +81,7 @@ type composedWorkerReportInput struct {
 	Facts                                   report.Facts
 	Replay                                  bool
 	AwaitNextTask                           bool
+	ExpectClosedStream                      bool
 	OtherSession, OtherSubject, OtherKeyDir string
 	Review                                  *api.ReviewSubmitRequest
 }
@@ -767,8 +769,13 @@ func composedWorkerProcess(t *testing.T) error {
 			}
 			replayed = &repeated
 		}
-		if err := stream.writer.WriteFrame(shimwire.AgentEnd{}); err != nil {
-			return err
+		endErr := stream.writer.WriteFrame(shimwire.AgentEnd{})
+		if submission.ExpectClosedStream {
+			if !errors.Is(endErr, syscall.EPIPE) {
+				return fmt.Errorf("the stopped daemon's old worker stream must refuse AgentEnd: %v", endErr)
+			}
+		} else if endErr != nil {
+			return endErr
 		}
 		next = submission.AwaitNextTask
 		return output.Encode(composedWorkerMessage{Receipt: &receipt, Refusal: refusal, ReplayReceipt: replayed})

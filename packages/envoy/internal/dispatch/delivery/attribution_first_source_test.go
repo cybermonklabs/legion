@@ -81,16 +81,21 @@ func firstSourceURL(number int) string {
 	return "https://github.com/acme/gadgets/pull/" + strconv.Itoa(number)
 }
 
+// firstSourcePullJSON is GitHub's answer for pull request number of acme/gadgets, with its ids: a
+// rename (baseRepo) keeps the repository's id, as GitHub keeps it.
 func firstSourcePullJSON(number int, pull firstSourcePull) map[string]any {
 	updated := cmp.Or(pull.updated, firstSourceUpdated)
 	answer := map[string]any{
+		"id":     testPullRequestID("acme/gadgets", number),
 		"number": number, "title": pull.title, "body": pull.body, "html_url": firstSourceURL(number),
 		"user": map[string]any{"login": "octocat"}, "state": "open", "merged": pull.merged, "updated_at": updated,
 		"head": map[string]any{
 			"ref": pull.branch, "sha": firstSourceHead(number),
 			"repo": headRepositoryJSON(pull.headRepository()),
 		},
-		"base": map[string]any{"ref": "main", "repo": map[string]any{"full_name": pull.baseRepository()}},
+		"base": map[string]any{"ref": "main", "repo": map[string]any{
+			"id": testRepositoryID("acme/gadgets"), "full_name": pull.baseRepository(),
+		}},
 	}
 	if pull.merged {
 		answer["state"], answer["merged_at"] = "closed", firstSourceUpdated

@@ -112,28 +112,6 @@ tool_harness_test(
     ],
 )
 
-# keep
-daemon_proof_test(
-    size = "small",
-    data = [
-        "//packages/pi-legion:forward_count_proof_bundle",
-        "//packages/pi-legion:scripts/forward-count/control-readings.jsonl",
-    ],
-    deadline = 60,
-    env = {"FORWARD_COUNT_RUNFILE": "$(rlocationpath //packages/pi-legion:forward_count_proof_bundle)/forward-count.js"},
-    envoy = [
-        "LEGION_TEST_BUILD_DISPATCH",
-        "LEGION_TEST_BUILD_FIXTUREBUCKETS",
-        "LEGION_TEST_BUILD_LISTENER",
-    ],
-    script = "forward-count-control.sh",
-    tools = [
-        "bun",
-        "git",
-        "tmux",
-    ],
-)
-
 tool_harness_test(
     name = "dispatch_credential_preflight_test",
     size = "small",

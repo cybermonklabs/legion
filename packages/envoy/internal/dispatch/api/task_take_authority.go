@@ -86,6 +86,7 @@ func readActiveTaskTeamRun(ctx context.Context, q store.Queryer, issue, project,
 			and coalesce(a.task->>'team_issue', i.key) = i.key
 			and i.closed_at is null and i.status = any($5::text[])
 			and exists (select 1 from unnest(i.labels) label where lower(label) = 'legion')
+			and a.task->'revoked_by_fold' is distinct from 'true'::jsonb
 			and slot.closed_at is null and not slot.cancelled`, issue, project, run,
 		workflowstore.PlanningTaskKey, model.IssueStatusesInFlight).Scan(&attempt)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -740,7 +741,7 @@ func readTaskPlanHolder(ctx context.Context, q store.Queryer, issue string) (tas
 	var held taskPlanHolder
 	err := q.QueryRow(ctx, `select coalesce(a.id::text, ''), coalesce(a.task->>'team_issue', s.issue_key),
 		coalesce(a.team_project, ''), coalesce(a.team_run::text, ''), coalesce(a.task->>'team_plan_attempt', ''),
-		(s.closed_at is null and not s.cancelled and a.id is not null)
+		(s.closed_at is null and not s.cancelled and a.id is not null and a.task->'revoked_by_fold' is distinct from 'true'::jsonb)
 		from workflow_task_slots s left join workflow_task_attempts a on a.issue_key = s.issue_key and a.id = s.attempt
 		where s.issue_key = $1 and s.task_key = $2`, issue, workflowstore.PlanningTaskKey).
 		Scan(&held.Attempt, &held.TeamIssue, &held.TeamProject, &held.TeamRun, &held.TeamPlanAttempt, &held.Current)

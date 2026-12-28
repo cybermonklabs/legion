@@ -230,7 +230,6 @@ func defaultsFor(port int) Config {
 		WorkerWakesPerMinute:                    0,
 		FactScope:                               FactScopeTree,
 		WorkerWakeBurst:                         1,
-		GitHubGraphQLShare:                      0.5,
 		EnvoyURL:                                "http://127.0.0.1:9020",
 		NatsURLs:                                []string{"nats://127.0.0.1:4222"},
 		DispatchURL:                             "http://127.0.0.1:8080",
@@ -666,6 +665,48 @@ func TestLoadReadsNothingFromProjectDeploys(t *testing.T) {
 			}
 			if len(cfg.Warnings) != 1 {
 				t.Errorf("Warnings = %#v, want the one line DEMO's key raises", cfg.Warnings)
+			}
+		})
+	}
+}
+
+func TestLoadRefusesEachProjectThatStillSetsWatchedWorkflows(t *testing.T) {
+	for _, tc := range []struct{ name, projects, refused string }{
+		{"a project with a list and another with an empty list",
+			"  DEMO:\n    watched_workflows:\n" +
+				"      - acme/widgets/x.yaml@schedule,push\n" +
+				"  OTHER:\n    watched_workflows: []\n" +
+				"  QUIET: {}\n", "projects.DEMO.watched_workflows"},
+		{"a project with an empty list after a quiet project",
+			"  QUIET: {}\n" +
+				"  OTHER:\n    watched_workflows: []\n", "projects.OTHER.watched_workflows"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := strings.Replace(minimalFile, "projects:\n  DEMO: {}\n", "projects:\n"+tc.projects, 1)
+			cfg, err := Load(writeConfigFile(t, body), noEnv)
+			if want := `Unknown key "` + tc.refused + `"`; err == nil || err.Error() != want {
+				t.Fatalf("Load a file that still sets watched_workflows = %#v, %v; want the error %q", cfg, err, want)
+			}
+		})
+	}
+	if cfg, err := Load(writeConfigFile(t, minimalFile), noEnv); err != nil || cfg.Warnings != nil {
+		t.Errorf("Load the file that sets no watched_workflows = %#v, %v; want no error and no warning", cfg.Warnings, err)
+	}
+}
+
+func TestLoadReadsNothingFromProjectWatchedWorkflows(t *testing.T) {
+	for _, tc := range []struct{ name, workflows string }{
+		{"a string where the reader wanted a list", "acme/widgets/x.yaml"},
+		{"an entry of no workflow's form", "[acme/widgets]"},
+		{"an event GitHub has no trigger for", "[acme/widgets/x.yaml@nosuchevent]"},
+		{"one workflow twice", "[acme/widgets/x.yaml, Acme/Widgets/x.yaml@push]"},
+		{"the key with nothing under it", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := strings.Replace(minimalFile, "projects:\n  DEMO: {}\n", "projects:\n  DEMO:\n    watched_workflows: "+tc.workflows+"\n", 1)
+			cfg, err := Load(writeConfigFile(t, body), noEnv)
+			if want := `Unknown key "projects.DEMO.watched_workflows"`; err == nil || err.Error() != want {
+				t.Errorf("Load = %#v, %v; want the error %q whatever the key holds: the daemon reads nothing from it", cfg, err, want)
 			}
 		})
 	}
@@ -2322,6 +2363,8 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "worker_background_hours", line: "worker_background_hours: 6", class: modelled},
 		{key: "max_fix_attempts", line: "max_fix_attempts: 3", class: warned},
 		{key: "review_round_cap", line: "review_round_cap: 3", class: warned},
+		{key: "github_graphql_share", line: "github_graphql_share: 0.5", class: warned},
+		{key: "blocker_merge_ends_wait", line: "blocker_merge_ends_wait: true", class: warned},
 		{
 			key: "pod_update_retask_hours", line: "pod_update_retask_hours: 1", class: warned,
 			want: "setting pod_update_retask_hours changes nothing: no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",

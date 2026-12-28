@@ -66,9 +66,6 @@ func (w *workflowRuntime) prepareTaskWorkflow(ctx context.Context, issue string)
 		if input.Plan != nil {
 			input.Plan.ProductionCheckRole = new(w.productionCheckRole())
 		}
-		if err := w.outbox.keepTaskImportAncestry(ctx, issue, stage, source, &input); err != nil {
-			return err
-		}
 		if err := w.keepPreparedTaskBranches(ctx, issue, team, &stage, &input); err != nil {
 			return err
 		}

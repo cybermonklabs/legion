@@ -744,8 +744,6 @@ func heldReasonStandIn(reason record.HeldReason) (record.HeldReason, bool) {
 		return record.HeldChildrenFirst, true
 	case record.HeldCloseWaits:
 		return record.HeldAtWork, true
-	case record.HeldRootMergeRead:
-		return record.HeldTreeClosed, true
 	}
 	return "", false
 }

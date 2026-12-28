@@ -2,11 +2,8 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"log/slog"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -23,11 +20,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/pause"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -111,7 +106,7 @@ func barrierConsumers(t *testing.T, pool *store.Pool) (jetstream.JetStream, *int
 		t.Fatalf("open JetStream: %v", err)
 	}
 	consumers, err := intake.OpenConsumers(context.Background(), js, pool, intake.ConsumerSpec{
-		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")},
+		Project: "CAPTURE",
 		AckWait: time.Second, NakDelay: time.Millisecond, Logger: quietLogger(),
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the writer rows"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the writer rows"),
@@ -142,53 +137,6 @@ func consumeUntil(ctx context.Context, consumers *intake.Consumers, handled <-ch
 	case <-ctx.Done():
 		return ended()
 	}
-}
-
-func checksThroughTheConsumer(t *testing.T) (*store.Pool, func(context.Context) error) {
-	t.Helper()
-	pool := testpg.CloneStore(t, "legion_writer_barrier").Pool()
-	records := record.NewStore()
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := recordtest.SeedAt(ctx, tx, records, record.Issue{Key: "CAPTURE-1", Tree: "CAPTURE-1", Project: "CAPTURE", Title: "widgets",
-			Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", Repo: "acme/widgets", DefaultBranch: "main",
-			GitHubRepo: "acme/widgets"}, phase.Implementing); err != nil {
-			return err
-		}
-		return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: "CAPTURE-1", Repo: "acme/widgets", Number: 7, Branch: "legion/CAPTURE-1",
-			HeadSHA: "f2f134541b30dfa5160a5d1ce5e17b76c967c661", State: record.PullRequestOpen, Generation: 1})
-	}); err != nil {
-		t.Fatalf("record CAPTURE-1's pull request acme/widgets#7: %v", err)
-	}
-	js, consumers := barrierConsumers(t, pool)
-	group := func(names ...string) map[string]any { return map[string]any{"count": len(names), "checks": names} }
-	payload, err := json.Marshal(map[string]any{
-		"kind": "checks", "repo": "acme/widgets", "number": "7", "sha": "f2f134541b30dfa5160a5d1ce5e17b76c967c661",
-		"check_runs": []map[string]any{{"name": "unit", "id": 73}}, "generation": 1, "snapshot": "barrier-checks",
-		"settled_at": time.Now().UnixMilli(), "failed": group(), "passed": group("unit"), "running": group(), "queued": group(),
-		"cancelled": group(), "skipped": group(), "failing_checks": []any{},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	envelope, err := json.Marshal(map[string]any{"event_id": "barrier-checks", "source": "github", "source_event_id": "barrier-checks",
-		"topic": "checks", "dedupe_key": "barrier-checks", "issued_at": time.Now().UnixMilli(), "payload_summary": "checks settled",
-		"payload": string(payload), "trace_id": "barrier-checks"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := js.Publish(context.Background(), "notifications.github.acme.widgets.pr.7.checks", envelope); err != nil {
-		t.Fatalf("publish the checks settlement: %v", err)
-	}
-	handled := make(chan struct{})
-	var once bool
-	handler := applyFunc(func(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
-		if _, ok := fact.(intake.PullRequestChecks); ok && !once {
-			once = true
-			close(handled)
-		}
-		return intake.Result{}, nil
-	})
-	return pool, func(ctx context.Context) error { return consumeUntil(ctx, consumers, handled, handler) }
 }
 
 func duplicateThroughTheConsumer(t *testing.T) (*store.Pool, func(context.Context) error) {
@@ -239,25 +187,9 @@ func deliveredConflictNotice(t *testing.T) (*store.Pool, func(context.Context) e
 	runner, id, _ := queueConflictNoticeOn(t, listenerOK())
 	queued, ok := outboxRowOf(t, runner.pool, id)
 	if !ok {
-		t.Fatalf("UNKNOWN: the outbox holds no row %d", id)
+		t.Fatalf("the outbox has no saved conflict row %d", id)
 	}
 	return runner.pool, func(ctx context.Context) error { return runner.runRow(ctx, queued) }
-}
-
-func closeWaitWithWithdrawal(t *testing.T) (*store.Pool, func(context.Context) error) {
-	t.Helper()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	since := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
-	entered := since.Add(time.Minute)
-	putOutboxIssue(t, pool, records, waitingIssue(t, since, record.StoredWait{Entered: entered,
-		Withdrawn: []record.WaitWithdrawal{{ID: 3, Text: "the retry never stops", Reason: "same as defect 5", At: entered.Add(time.Hour)}},
-		Defects:   []record.WaitReason{{ID: 5, Kind: record.DefectKindDefect, Text: "the cache never expires", Since: entered}}}))
-	runner := &outbox{log: slog.New(slog.NewTextHandler(io.Discard, nil)), pool: pool, records: records,
-		dispatch: &closeWaitBoard{outboxDispatch: &outboxDispatch{}}}
-	row := mustOutboxRow(t, "LEGION-208", record.CloseWaitPublish{Generation: 3}, time.Now())
-	row.ID = 81
-	return pool, func(ctx context.Context) error { return runner.execute(ctx, row) }
 }
 
 func noReaderRecord(t *testing.T, write func(context.Context, *testing.T, *noReaderReholdRig) error) (*store.Pool, func(context.Context) error) {
@@ -311,7 +243,6 @@ func reconciled(t *testing.T) (*store.Pool, func(context.Context) error) {
 }
 
 var writerRows = []writerRow{
-	{name: "intake handler: a GitHub checks fact published to the consumer", prepare: checksThroughTheConsumer},
 	{name: "intake handler: a redelivered applied fact (recordDuplicate)", prepare: duplicateThroughTheConsumer},
 	onBarrierRig("supervise loop: a ClaimFailed", nil, func(ctx context.Context, rig *barrierRig) error {
 		_, err := intake.ApplyFact(ctx, rig.pool, "supervise", "barrier-failed", intake.ClaimFailed{})
@@ -343,7 +274,6 @@ var writerRows = []writerRow{
 	onBarrierRig("outbox lane: dropHandover", nil, func(ctx context.Context, rig *barrierRig) error {
 		return rig.runner.dropHandover(ctx, "TEST-1", record.StatusWrite{})
 	}),
-	{name: "outbox lane: closeWaitPublish", prepare: closeWaitWithWithdrawal},
 	onBarrierRig("outbox lane: writeSettlement", nil, func(ctx context.Context, rig *barrierRig) error {
 		return rig.runner.writeSettlement(ctx, "TEST-1", 1, func(context.Context, pgx.Tx) error { return nil })
 	}),

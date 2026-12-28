@@ -364,57 +364,45 @@ func TestIssueRowReturnsWorkflowFields(t *testing.T) {
 	}
 }
 
-func TestBlockerEvidenceRequiresGenerationObserved(t *testing.T) {
-	t.Parallel()
-	const clearTime = "2026-01-02T01:20:03.123456Z"
+// A fold and a parent's reasoned cancellation both close an issue as cancelled. The receipt tells
+// them apart by the request its close names: a fold names none (close_request_id null), and a
+// reasoned cancellation names its close request, so only the fold is read as one.
+func TestFoldCloseSequenceUsesTheCommittedCloseReceipt(t *testing.T) {
+	const request = "6bb8ade0-6c22-46a9-a4b2-e0291a1a5cdd"
 	for _, tc := range []struct {
-		name   string
-		value  any
-		valid  bool
-		clear  any
-		wantAt time.Time
+		name string
+		wire map[string]any
+		seq  int64
+		bad  bool
 	}{
-		{name: "missing"},
-		{name: "null"},
-		{name: "false", value: false, valid: true},
-		{name: "cleared", value: false, valid: true, clear: clearTime, wantAt: time.Date(2026, 1, 2, 1, 20, 3, 123456000, time.UTC)},
-		{name: "true", value: true, valid: true},
+		{"fold", map[string]any{"state": "closed", "revision": 4, "disposition": "cancelled", "close_sequence": 3, "close_request_id": nil}, 3, false},
+		{"reasoned cancellation", map[string]any{"state": "closed", "revision": 4, "disposition": "cancelled", "close_sequence": 3, "close_request_id": request}, 0, false},
+		{"cancelled without the close's request", map[string]any{"state": "closed", "revision": 4, "disposition": "cancelled", "close_sequence": 3}, 0, false},
+		{"ordinary", map[string]any{"state": "closed", "revision": 4, "disposition": "ordinary", "close_request_id": nil}, 0, false},
+		{"verified", map[string]any{"state": "closed", "revision": 4, "disposition": "verified", "close_request_id": request}, 0, false},
+		{"reopened", map[string]any{"state": "open", "revision": 4, "disposition": nil, "close_request_id": nil}, 0, false},
+		{"future sequence", map[string]any{"state": "closed", "revision": 4, "disposition": "cancelled", "close_sequence": 5, "close_request_id": nil}, 0, true},
+		{"fold without a sequence", map[string]any{"state": "closed", "revision": 4, "disposition": "cancelled", "close_request_id": nil}, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			const key = "LEGION-8"
-			evidence := map[string]any{
-				"created_at": "2026-01-02T00:00:00Z", "reopened_at": []any{},
-				"generations": []any{}, "plans": []any{}, "merges": []any{},
-				"pull_requests": []any{}, "dependents": []any{},
-			}
-			if tc.name != "missing" {
-				evidence["generation_observed"] = tc.value
-			}
-			if tc.name != "false" {
-				evidence["generation_cleared_at"] = tc.clear
-			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assertBearer(t, r)
-				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/"+key || r.URL.RawQuery != "exclude=artifacts&include=blocker_evidence" {
-					t.Errorf("unexpected blocker evidence request: %s %s", r.Method, r.URL)
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/LEGION-8/close" {
+					t.Errorf("request = %s %s, want GET /api/v2/issues/LEGION-8/close", r.Method, r.URL.Path)
 				}
-				writeJSON(t, w, map[string]any{
-					"key": key, "project": "LEGION", "status": "in_progress", "last_seq": 47,
-					"external_links": []any{}, "blocker_evidence": evidence,
-				})
+				writeJSON(t, w, tc.wire)
 			}))
 			defer server.Close()
-
-			got, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).BlockerEvidence(t.Context(), key)
-			if !tc.valid {
-				if err == nil || !strings.Contains(err.Error(), "incomplete blocker evidence") {
-					t.Fatalf("read blocker evidence with %s generation_observed: got %v, want incomplete evidence", tc.name, err)
+			seq, revision, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).
+				FoldCloseSequence(t.Context(), "LEGION-8")
+			if tc.bad {
+				if err == nil {
+					t.Fatalf("accepted the fold receipt %v, whose sequence is not in 1 to its revision", tc.wire)
 				}
-			} else if err != nil || got.GenerationObserved != tc.value {
-				t.Fatalf("read blocker evidence = %v, %v; want generation_observed = %v", got, err, tc.value)
+				return
 			}
-			if tc.valid && !got.GenerationClearedAt.Equal(tc.wantAt) {
-				t.Errorf("generation_cleared_at = %s, want %s", got.GenerationClearedAt, tc.wantAt)
+			if err != nil || seq != tc.seq || revision != 4 {
+				t.Fatalf("fold sequence %d, revision %d, error %v, want %d, 4, nil", seq, revision, err, tc.seq)
 			}
 		})
 	}

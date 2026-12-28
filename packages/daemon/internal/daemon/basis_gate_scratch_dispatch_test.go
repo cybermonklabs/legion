@@ -1015,14 +1015,6 @@ func TestBasisGateRefusals(t *testing.T) {
 	cases.refused("P recorded by the daemon in merging", call(), http.StatusConflict, "BASIS_ACCEPTED", "the daemon records "+parent.Key+" in merging")
 }
 
-func crossProjectRigs(t *testing.T, admissionCap int) (legion, other *personHandoverRig) {
-	t.Helper()
-	natsURL := testnats.URL(t)
-	scratch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL})
-	return newProjectRigOn(t, scratch, natsURL, "LEGION", "acme/widgets", admissionCap),
-		newProjectRigOn(t, scratch, natsURL, "OTHR", "acme/gadgets", admissionCap)
-}
-
 func (r *personHandoverRig) linkAcross(ctx context.Context, child, parent string) error {
 	conn, err := pgx.Connect(ctx, r.scratch.database)
 	if err != nil {
@@ -1061,66 +1053,6 @@ func (r *personHandoverRig) controllerTick(ticks chan<- time.Time) {
 	testwait.Eventually(r.t, "the daemon to apply the controller tick", func() bool {
 		return controllerTicks(r.t, r.pool) > before
 	})
-}
-
-func (r *personHandoverRig) architectCall(path string, body map[string]any) (int, api.Failure) {
-	r.t.Helper()
-	status, answer := r.d.request(http.MethodPost, path, body, false)
-	var failure api.Failure
-	if status != http.StatusOK {
-		if err := json.Unmarshal(answer, &failure); err != nil {
-			r.t.Fatalf("decode the refusal %d %s: %v", status, answer, err)
-		}
-	}
-	return status, failure
-}
-
-func TestRegistrationIsRefusedOnceAnotherProjectsDaemonAcceptsTheAncestor(t *testing.T) {
-	t.Parallel()
-	legion, other := crossProjectRigs(t, 2)
-	legion.boot()
-	other.boot()
-
-	parent := other.create(asSession, "Quarterly billing overhaul",
-		map[string]any{"labels": []string{"legion"}, "spec": requirementsMarkdown("Billing", "o1", "o2")})
-	approval := other.approve(parent.PrimaryArtifactID)
-	parentGrant := other.admit(parent.Key)
-	other.moveRecord(parent.Key, phase.Accepting)
-
-	root := legion.create(asSession, "Ledger export rewrite", map[string]any{"labels": []string{"legion"}})
-	rootGrant := legion.admit(root.Key)
-	legion.mustLinkAcross(root.Key, parent.Key)
-	legion.writeDocument(root.Key, "verification.md", checksMarkdown(verificationCheck{id: "k1", serves: []string{specBlock(parent.Key, "o1")}}))
-	legion.mustLinkAcross(root.Key, "")
-	if shown := legion.issue(root.Key); shown.Parent != nil {
-		t.Fatalf("%s stands under %s in Dispatch, want no parent before the sign-off", root.Key, *shown.Parent)
-	}
-
-	if status, refusal := other.architectCall("/legion/v1/signoff", map[string]any{"grantId": parentGrant(), "issue": parent.Key}); status != http.StatusOK {
-		t.Fatalf("the sign-off of %s = %d %+v, want 200", parent.Key, status, refusal)
-	}
-	testwait.Eventually(t, "OTHR's daemon to record "+parent.Key+" in retro", func() bool {
-		return other.record(parent.Key).Phase == phase.Retro
-	})
-	legion.mustLinkAcross(root.Key, parent.Key)
-	answer := <-sendHeld(t, legion.d, "/legion/v1/gates/register", basisCall(rootGrant(), root, 1, parent.PrimaryArtifactID, approval.Version, basisReasonOf(400)))
-	if answer.err != nil {
-		t.Fatalf("the registration of %s on %s failed: %v", root.Key, parent.Key, answer.err)
-	}
-	var failure api.Failure
-	if answer.status != http.StatusOK {
-		if err := json.Unmarshal(answer.body, &failure); err != nil {
-			t.Fatalf("decode the refusal %d %s: %v", answer.status, answer.body, err)
-		}
-	}
-	if answer.status != http.StatusConflict || failure.Code != "BASIS_ACCEPTED" || !strings.Contains(failure.Error, parent.Key) {
-		t.Fatalf("%s's registration on %s once OTHR's daemon recorded its acceptance = %d %s, want 409 BASIS_ACCEPTED naming %s",
-			root.Key, parent.Key, answer.status, answer.body, parent.Key)
-	}
-	if facts, gates := legion.gateFacts(root.Key), legion.gates(root.Key); facts != 0 || len(gates) != 0 {
-		t.Fatalf("the refused registration left %d gate facts and the gate rows %+v on %s, want none", facts, gates, root.Key)
-	}
-	t.Logf("once OTHR's daemon accepted %s, %s's registration on it was refused %s: %s", parent.Key, root.Key, failure.Code, failure.Error)
 }
 
 func TestPendingBasisOnAnotherProjectOpensAtTheTick(t *testing.T) {

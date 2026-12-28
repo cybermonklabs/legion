@@ -51,7 +51,7 @@ func (s *server) projectEventRelationships(ctx context.Context, event *model.Eve
 		return false, fmt.Errorf("decode event %d: %w", event.ID, err)
 	}
 	sees := func(project string) bool { return slices.Contains(viewer.Sees, project) }
-	projected, err := projection.Apply(fields, sees, seesUnknownReplySource)
+	projected, err := projection.Apply(fields, event.Project, sees, seesUnknownReplySource)
 	if err != nil {
 		return false, fmt.Errorf("project event %d: %w", event.ID, err)
 	}
@@ -131,16 +131,90 @@ func hidesWorkflowEventActor(event model.Event, viewer model.Viewer) bool {
 	if !contracts.DispatchWorkflowActorScoped(event.Type) {
 		return false
 	}
-	actor := contracts.DispatchWorkflowActor{Kind: event.Actor.Kind, ID: event.Actor.ID}
-	if event.Actor.Project != nil {
-		actor.Project = *event.Actor.Project
-	}
-	if event.Actor.Act != nil {
-		actor.ActingSession = event.Actor.Act.Session
-	}
-	return actor.HiddenFrom(event.Project, func(project string) bool {
+	return hidesDispatchActor(event.Actor, event.Project, func(project string) bool {
 		return slices.Contains(viewer.Sees, project)
 	})
+}
+
+func hidesDispatchActor(actor model.Actor, source string, sees func(string) bool) bool {
+	attribution := contracts.DispatchWorkflowActor{Kind: actor.Kind, ID: actor.ID}
+	if actor.Project != nil {
+		attribution.Project = *actor.Project
+	}
+	if actor.Act != nil {
+		attribution.ActingSession = actor.Act.Session
+	}
+	return attribution.HiddenFrom(source, sees)
+}
+
+func visibleArtifactActor(ctx context.Context, source string, actor model.Actor) model.Actor {
+	if viewerHidesRows(ctx) && hidesDispatchActor(actor, source, referenceSeen(ctx)) {
+		return model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
+	}
+	return actor
+}
+
+func visibleVersionAuthors(ctx context.Context, source string, authors []model.Actor) []model.Actor {
+	if source == "" || !viewerHidesRows(ctx) {
+		return authors
+	}
+	sees := referenceSeen(ctx)
+	hidden := func(actor model.Actor) bool { return hidesDispatchActor(actor, source, sees) }
+	if !slices.ContainsFunc(authors, hidden) {
+		return authors
+	}
+	// The decoder shares author backing arrays between versions.
+	return slices.DeleteFunc(slices.Clone(authors), hidden)
+}
+
+func visibleArtifactAttribution(ctx context.Context, artifact model.Artifact) model.Artifact {
+	if artifact.Project == "" || !viewerHidesRows(ctx) {
+		return artifact
+	}
+	artifact.CreatedBy = visibleArtifactActor(ctx, artifact.Project, artifact.CreatedBy)
+	if artifact.DeletedBy != nil {
+		if deletedBy := visibleArtifactActor(ctx, artifact.Project, *artifact.DeletedBy); deletedBy != *artifact.DeletedBy {
+			artifact.DeletedBy = &deletedBy
+		}
+	}
+	artifact.Approval = visibleArtifactApproval(ctx, artifact.Project, artifact.Approval)
+	var copied bool
+	for i, version := range artifact.Versions {
+		authors := visibleVersionAuthors(ctx, artifact.Project, version.Authors)
+		if len(authors) == len(version.Authors) {
+			continue
+		}
+		if !copied {
+			artifact.Versions = slices.Clone(artifact.Versions)
+			copied = true
+		}
+		artifact.Versions[i].Authors = authors
+	}
+	return artifact
+}
+
+func visibleArtifactApproval(ctx context.Context, source string, stored *model.ArtifactApproval) *model.ArtifactApproval {
+	if stored == nil || !viewerHidesRows(ctx) {
+		return stored
+	}
+	approval := *stored
+	changed := false
+	if approval.By != nil {
+		if by := visibleArtifactActor(ctx, source, *approval.By); by != *approval.By {
+			approval.By = &by
+			changed = true
+		}
+	}
+	if approval.RequestedBy != nil {
+		if by := visibleArtifactActor(ctx, source, *approval.RequestedBy); by != *approval.RequestedBy {
+			approval.RequestedBy = &by
+			changed = true
+		}
+	}
+	if !changed {
+		return stored
+	}
+	return &approval
 }
 
 func projectChildEventParent(event *model.Event, viewer model.Viewer) bool {

@@ -42,69 +42,6 @@ func passCounted(t *testing.T, cap int) (*Admission, *passReads) {
 	return admission, reads
 }
 
-func TestAGitHubFactThatWritesNoRecordRunsNoAdmissionPass(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		fact intake.Fact
-	}{
-		{name: "a push to a branch no issue records", fact: intake.Push{Repo: "acme/widgets", Branch: "legion/LEGION-UNRECORDED",
-			Before: "1111111", After: "2222222", Pusher: "someone", Sender: "someone"}},
-		{name: "a push to a base no recorded pull request is on", fact: intake.BasePush{Repo: "acme/widgets", Branch: "main",
-			After: "3333333"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			admission, reads := passCounted(t, 1)
-			seedWaiting(t, pool, "LEGION-ROOT", "A")
-
-			applyAsTheDaemon(t, pool, admission, "github", "push", tc.fact, admission.engine)
-
-			if reads.live != 0 {
-				t.Fatalf("the push read the project's live records %d times, want 0: a fact that writes no record runs no pass", reads.live)
-			}
-			assertSlots(t, pool, nil)
-			assertWaiting(t, pool, []string{"LEGION-ROOT"})
-		})
-	}
-}
-
-func TestAFactThatWritesAnIssueRecordOwesOnePassThatPromotesTheLine(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission, reads := passCounted(t, 2)
-	timer := timed(admission)
-	seedSlottedInPhase(t, pool, testProject, "LEGION-PR", "A", phase.Implementing, nil)
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutPullRequest(context.Background(), tx, record.PullRequest{State: record.PullRequestOpen,
-			Issue: "LEGION-PR", Repo: "acme/widgets", Number: 12, Branch: "legion/LEGION-PR", HeadSHA: "1111111", Base: "main",
-			Failing: []string{}}); err != nil {
-			t.Fatalf("seed the pull request of LEGION-PR: %v", err)
-		}
-	})
-	seedWaiting(t, pool, "LEGION-ROOT", "B")
-	tick(t, pool, quiet(t, 0), "rank")
-
-	applyUnsettled(t, pool, "github", "push", intake.Push{Repo: "acme/widgets", Branch: "legion/LEGION-PR",
-		Before: "1111111", After: "2222222", Pusher: "someone", Sender: "someone"},
-		Handlers(record.NewStore(), testProject, admission.engine, admission)...)
-
-	if !pushRecorded(t, pool, "LEGION-PR", "2222222") {
-		t.Fatal("the pull request's record holds no push to 2222222, want the push the workflow writes into it")
-	}
-	if reads.live != 0 {
-		t.Fatalf("the push read the project's live records %d times, want none: it owes its pass", reads.live)
-	}
-	assertWaiting(t, pool, []string{"LEGION-ROOT"})
-
-	assertOneOwedAdmissionPass(t, pool, admission, reads, timer)
-	assertSlots(t, pool, []record.Slot{
-		{Issue: "LEGION-PR", Index: 0, AdmittedAt: fixedNow},
-		{Issue: "LEGION-ROOT", Index: 1, AdmittedAt: fixedNow},
-	})
-	assertWaiting(t, pool, nil)
-}
-
 func TestACompletionThatWritesItsPhaseRowAloneOwesThePass(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -182,15 +119,4 @@ func TestACatchUpReleaseAPauseHeldBackIsOwedThePassAfterTheResume(t *testing.T) 
 	applyAsTheDaemon(t, pool, admission, "timer", "resumed-linger", intake.LingerExpired{Issue: "LEGION-UNRELATED", Generation: 1}, engineStub{})
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-HELD", Index: 0, AdmittedAt: fixedNow}})
 	assertWaiting(t, pool, nil)
-}
-
-func pushRecorded(t *testing.T, pool *pgxpool.Pool, issue, sha string) bool {
-	t.Helper()
-	var recorded bool
-	if err := pool.QueryRow(context.Background(), `select exists (select 1 from pull_requests,
-		jsonb_array_elements(coalesce(pull_requests.pushes::jsonb, '[]')) as push where issue = $1 and push->>'sha' = $2)`,
-		issue, sha).Scan(&recorded); err != nil {
-		t.Fatalf("read the pushes of %s's pull request: %v", issue, err)
-	}
-	return recorded
 }

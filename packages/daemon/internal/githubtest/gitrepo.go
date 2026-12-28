@@ -28,6 +28,7 @@ type GitRepo struct {
 	env           []string
 	mu            sync.Mutex
 	pulls         []PullRequest
+	id            int64
 }
 
 func GitRepository(t *testing.T, owner, name, defaultBranch string) *GitRepo {
@@ -48,6 +49,23 @@ func GitRepository(t *testing.T, owner, name, defaultBranch string) *GitRepo {
 
 func (g *GitRepo) Dir() string {
 	return g.dir
+}
+
+// Identify makes the stand-in answer with GitHub's numeric ids as GitHub does: the repository's
+// id on its read and on each pull's base and head, and each pull's own id, id*10000+number.
+// A repository never identified answers without ids, as an old stand-in did.
+func (g *GitRepo) Identify(id int64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.id = id
+}
+
+func (g *GitRepo) repository() map[string]any {
+	repo := map[string]any{"full_name": g.owner + "/" + g.name}
+	if g.id > 0 {
+		repo["id"] = g.id
+	}
+	return repo
 }
 
 func (g *GitRepo) Commit(t *testing.T, branch string, files map[string]string, message string) string {
@@ -150,7 +168,11 @@ func (g *GitRepo) Handler(w http.ResponseWriter, r *http.Request) bool {
 	onPull = onPull && !strings.Contains(number, "/")
 	switch {
 	case r.Method == http.MethodGet && path == prefix:
-		g.answer(w, http.StatusOK, map[string]string{"full_name": g.owner + "/" + g.name, "default_branch": g.defaultBranch})
+		g.mu.Lock()
+		repo := g.repository()
+		g.mu.Unlock()
+		repo["default_branch"] = g.defaultBranch
+		g.answer(w, http.StatusOK, repo)
 	case r.Method == http.MethodGet && strings.HasPrefix(path, prefix+"/git/ref/heads/"):
 		g.readRef(w, strings.TrimPrefix(path, prefix+"/git/ref/heads/"))
 	case r.Method == http.MethodPost && path == prefix+"/git/refs":
@@ -592,13 +614,16 @@ func (g *GitRepo) pullRead(w http.ResponseWriter, pull PullRequest, listed bool)
 }
 
 func (g *GitRepo) pullAnswer(pull PullRequest, head, base string, listed bool) map[string]any {
-	repo := map[string]string{"full_name": g.owner + "/" + g.name}
+	repo := g.repository()
 	answer := map[string]any{
 		"number": pull.Number, "state": pull.State, "title": pull.Title, "body": pull.Body, "draft": false,
 		"html_url":  fmt.Sprintf("https://github.com/%s/%s/pull/%d", g.owner, g.name, pull.Number),
 		"base":      map[string]any{"label": g.owner + ":" + pull.Base, "ref": pull.Base, "sha": base, "repo": repo},
 		"head":      map[string]any{"label": g.owner + ":" + pull.Head, "ref": pull.Head, "sha": head, "repo": repo},
 		"merged_at": nil, "closed_at": nil, "merge_commit_sha": nil,
+	}
+	if g.id > 0 {
+		answer["id"] = g.id*10000 + int64(pull.Number)
 	}
 	if !listed {
 		answer["merged"] = false

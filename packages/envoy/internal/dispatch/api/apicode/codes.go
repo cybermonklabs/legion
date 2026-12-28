@@ -1019,11 +1019,12 @@ var (
 	// reservation serves.
 	SessionMoveNotFound = v2Only("SESSION_MOVE_NOT_FOUND", http.StatusNotFound)
 
-	RunReportInput      = v2Only("RUN_REPORT_INPUT", http.StatusBadRequest)
-	RunReportForbidden  = v2Only("RUN_REPORT_FORBIDDEN", http.StatusForbidden)
-	RunReportMissing    = v2Only("RUN_REPORT_NOT_FOUND", http.StatusNotFound)
-	RunReportConflict   = v2Only("RUN_REPORT_CONFLICT", http.StatusConflict)
-	WorkflowWaitMissing = v2Only("WORKFLOW_WAIT_NOT_FOUND", http.StatusNotFound)
+	RunReportInput                   = v2Only("RUN_REPORT_INPUT", http.StatusBadRequest)
+	RunReportForbidden               = v2Only("RUN_REPORT_FORBIDDEN", http.StatusForbidden)
+	RunReportMissing                 = v2Only("RUN_REPORT_NOT_FOUND", http.StatusNotFound)
+	RunReportConflict                = v2Only("RUN_REPORT_CONFLICT", http.StatusConflict)
+	RunReportPullIdentityUnavailable = v2Only("RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", http.StatusServiceUnavailable)
+	WorkflowWaitMissing              = v2Only("WORKFLOW_WAIT_NOT_FOUND", http.StatusNotFound)
 
 	CloseInput           = v2Only("CLOSE_INPUT", http.StatusBadRequest)
 	CloseCallerForbidden = v2Only("CLOSE_CALLER_FORBIDDEN", http.StatusForbidden)

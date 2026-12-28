@@ -494,7 +494,11 @@ func TestAdmissionReleasesADurablyStoppedIssueBeforePromotingTheQueue(t *testing
 	t.Parallel()
 	const stopped, next = "LEGION-900", "LEGION-901"
 	pool := migratedPool(t)
-	slo := slottedRoot(t, pool, stopped, phase.Testing, "testing", "A", 0)
+	seedSlottedInPhase(t, pool, testProject, stopped, "A", phase.Testing, func(issue *record.Issue) {
+		issue.Status = "testing"
+		issue.DispatchStatus = "testing"
+	})
+	slo := record.Slot{Issue: stopped, Index: 0, AdmittedAt: fixedNow}
 	seedWaiting(t, pool, next, "B")
 	admission := quiet(t, 1)
 	tick(t, pool, admission, "the first issue is still active")

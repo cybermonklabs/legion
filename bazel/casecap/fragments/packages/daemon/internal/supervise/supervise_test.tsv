@@ -192,7 +192,6 @@
 ["TestAMachineEndedWhileItsWriteIsInFlightIsCountedCancelled"]	300
 ["TestAMachineRefusesLimitsOrTimeoutsThatCannotWork"]	300
 ["TestAMalformedRequestFailsTheClaim"]	300
-["TestAMessageHeldForAReviewerHoldsOnlyAtTheHeadItsProcessWasLaunchedAt"]	300
 ["TestAMessageMarkWhoseReadFailsTakesTheEventsMark"]	300
 ["TestAMessageStartedTurnEndedFromOutsideFarPastTheLimitNeverFailsTheClaim"]	300
 ["TestAMessageWakeLetOutLongAfterItsMarkSaysItCameLate"]	300
@@ -221,7 +220,6 @@
 ["TestAPausedRolesPodEndedFromOutsideIsNotLaunchedUntilTheResume"]	300
 ["TestAPausesReleaseJoinsAnOutsideEndsRelaunchToTheSecondQueueAndADeathsToTheFirst"]	300
 ["TestAPermanentEnrollmentRefusalWaitsForTheNextHello"]	300
-["TestAPlanReviewRoleRelaunchesAtTheNewReviewHead"]	300
 ["TestAPlanRolesNewTypeDecidesItsNextEntrysPhaseTask"]	300
 ["TestAPlanTaskStartSupersedesOnlyAnotherTasksEarlierStartInItsRun"]	300
 ["TestAPluginRoundAnEarlierDaemonLeftEndsAndReleasesTheTaskItHeld"]	300
@@ -306,7 +304,6 @@
 ["TestARegistrationThatOvertakesTheHelloStillRegisters"]	300
 ["TestARegistrationUnderAPaneUserNamesOnlyThePanesOwnData"]	300
 ["TestARelaunchMovedToAnEarlierPlaceLogsThatPlacesWait"]	300
-["TestARelaunchRaisedForAHeadIsRaisedAgainOnceALaunchRecordsAnother"]	300
 ["TestARelaunchRecordsADeath"]	300
 ["TestARelaunchRecordsADeathASuspensionLandsOver"]	300
 ["TestARelaunchRecordsADisplacement"]	300
@@ -351,7 +348,6 @@
 ["TestARelaunchTheLaunchCheckRefusesWithAWaitLogsTheWaitOnceAtInfo"]	300
 ["TestARelaunchTheLaunchCheckRefusesWithAWaitThatIsNotRoutineIsLoggedAtWarn"]	300
 ["TestARelaunchTheLaunchCheckRefusesWithTheReleasesWaitJoinedToAFaultIsLoggedAtWarnAndAnswered"]	300
-["TestARelaunchWhoseDecisionFailedIsRaisedAgain"]	300
 ["TestARelaunchingDecisionActsOnlyOnceItsLaunchingWriteLands"]	300
 ["TestAReleaseFreesAClaimsOtherNamesOnlyOnceTheBrokerCarriesNothingOfThem"]	300
 ["TestAReleaseFreesNoNameTheBrokerHasNotReleased"]	300
@@ -391,7 +387,6 @@
 ["TestAReportThatFindsTheProcessRunningClearsTheStoredCharge"]	300
 ["TestARequestFromASessionWhoseIDHoldsNULIsTheClaimsOwnAfterARestart"]	300
 ["TestARequestItsOwnRowRefusesWritesNothingInTheWindow"]	300
-["TestARequestOverEnvoyAtAMovedHeadGoesOnInAProcessAtTheRecordedHead"]	300
 ["TestARequestRefusedForItsStandingCutsNoStartInFlight"]	300
 ["TestARequestsStandingIsJudgedUnderTheLockAtItsFirstAct"]	300
 ["TestAResendOfTheGivenEntryQueuesItsTaskWhereTheEntryAloneDeclinesIt"]	300
@@ -449,9 +444,6 @@
 ["TestARetryTakenLaterRecordsTheRegistration"]	300
 ["TestARetryWhoseTakeBackWriteFailedKeepsItsID"]	300
 ["TestAReviewTaskLeavesTheWorkingCopyUnchanged"]	300
-["TestAReviewersOwnTurnAtItsLaunchHeadRelaunchesNothing"]	300
-["TestAReviewersTaskAtAnotherHeadGoesToAProcessLaunchedAtIt"]	300
-["TestAReviewersTaskWaitsForAProcessWhoseHeadTheMachineKnows"]	300
 ["TestARevivalDuringAReservedCleanupLaunchesNothingAndChargesNoBudget"]	300
 ["TestARevivedClaimBindsTheTreesOpenEpochBeforeItLaunches"]	300
 ["TestARevocationTheBrokerRefusesIsNotRetried"]	300
@@ -730,7 +722,6 @@
 ["TestAnUnstartedTreeCloseLeavesAClaimAStartHasRunAgainst"]	300
 ["TestAnotherAgentsReasonForLeavingASessionWinsOverANewSessions"]	300
 ["TestAnotherRolesTaskMovesNoHandshake"]	300
-["TestAnotherRolesTurnEndReadsNoReviewHead"]	300
 ["TestAnotherSessionIsRefusedTheClaim"]	300
 ["TestAstraAFailedClaimStaysFailedAcrossARestart"]	300
 ["TestAstraCrashBetweenTurnStartAndDeliveryPersistence"]	300
@@ -793,7 +784,6 @@
 ["TestNothingReadsARefusedDecisionBeforeTheRead"]	300
 ["TestOneClassificationNamesAProviderErrorAndDecidesItsFailure"]	300
 ["TestOnlyAClientErrorThatIsNoCredentialNoTimeoutAndNoRateLimitHoldsTheIssue"]	300
-["TestOnlyAReviewersTaskReadsTheHead"]	300
 ["TestOnlyTheTurnBoundLeavesTheTaskMarkedAsRead"]	300
 ["TestOwedSuccessCannotOutliveBackgroundLoss"]	300
 ["TestPGDiskTheNoteOfADiskLimitEvictionNamesWhatTheLimitCounts"]	300

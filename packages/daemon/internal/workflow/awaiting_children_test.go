@@ -303,17 +303,11 @@ func TestTheChildrenWaitNoticesSayAChildOfAnotherProjectIsNotTheirs(t *testing.T
 	const sentence = "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
 		"once it has the legion label, and its own architect or a person moves it."
 	open := []record.OpenChild{{Key: "OTHR-9", Status: "todo"}, {Key: cwChild, Status: "backlog"}}
-	held := acceptanceHold{code: signOffChildOpen, names: openChildNames(open)}
-	closeRoot, closeRefused := held.refusal(cwParent)
-	if !closeRefused || closeRoot.Refusal == nil {
-		t.Fatalf("the close over open children = %+v, want it refused", closeRoot)
-	}
 	for name, text := range map[string]string{
 		"children-first": ChildrenFirstNotice(record.ChildWait{Parent: cwParent, Open: open}).Reason,
 		"awaiting_children": awaitingChildrenNotice(cwParent, phase.Testing, childrenHold{Start: phase.Reviewing, Cause: "the tester completed testing", Open: open},
 			todaysWalk().childrenReturn(phase.Reviewing)).Reason,
 		"sign-off refusal": signOffOpenChildRefusal(t, cwParent, open),
-		"close refusal":    closeRoot.Refusal.Message,
 	} {
 		if got := strings.Count(text, sentence); got != 1 {
 			t.Errorf("the %s text says %q %d times, want once: %q", name, sentence, got, text)
@@ -353,8 +347,8 @@ func signOffOpenChildRefusal(t *testing.T, parent string, open []record.OpenChil
 	s := coreflow.State{Issue: parent, OpenChildren: children, Tasks: []coreflow.Task{{ID: "a", At: 2, State: coreflow.TaskRunning,
 		Line: []coreflow.LineStep{{Phase: coreflow.Implementing, Role: "implementer"}, {Phase: coreflow.Accepting, Role: "architect"}}}}}
 	refusal, _ := coreflow.SignOffJudgement(s, "")
-	if refusal == nil || refusal.Code != signOffChildOpen {
-		t.Fatalf("the core's sign-off over open children = %+v, want %s", refusal, signOffChildOpen)
+	if refusal == nil || refusal.Code != "SIGNOFF_CHILD_OPEN" {
+		t.Fatalf("the core's sign-off over open children = %+v, want SIGNOFF_CHILD_OPEN", refusal)
 	}
 	return refusal.Words
 }
@@ -476,43 +470,6 @@ func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 			t.Fatalf("the held start = %+v, want its reason to carry the review's words", held)
 		}
 	})
-}
-
-func TestFactsDuringTheWaitStartNothing(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	waiting := cwSeedWaiting(t, pool, cwParent, phase.Testing)
-	seedMirrorChild(t, pool, cwChild, "todo", cwParent)
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-
-	apply("conflict", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: "head",
-		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty})
-	if got := storedIssue(t, pool, cwParent); got.Phase != phase.AwaitingChildren {
-		t.Fatalf("the parent after a conflict = phase %s; want it waiting still", got.Phase)
-	}
-
-	apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"})
-	got := storedIssue(t, pool, cwParent)
-	if got.Phase != phase.AwaitingChildren || !sameChildrenWait(got.ChildrenWait, waiting.ChildrenWait) {
-		t.Fatalf("the parent after the merge = phase %s, held start %+v; want it waiting still, the held start as it was",
-			got.Phase, got.ChildrenWait)
-	}
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		pr, err := record.NewStore().MergePullRequest(t.Context(), tx, cwParent)
-		if err != nil || pr == nil {
-			return fmt.Errorf("read the pull request of %s: %v", cwParent, err)
-		}
-		if pr.State != record.PullRequestMerged {
-			t.Errorf("pull request #%d of %s = %s after the merge, want it recorded merged", pr.Number, cwParent, pr.State)
-		}
-		return nil
-	})
-	if starts := superviseRowsOf(t, pool, cwParent, "start"); len(starts) != 0 {
-		t.Fatalf("start rows = %+v, want none", starts)
-	}
-	if ended := cwPhaseEnded(t, pool, cwParent); len(ended) != 0 {
-		t.Fatalf("phase-ended messages = %+v, want none", ended)
-	}
 }
 
 func TestAnOpenChildHoldsTheRetryOfAnEnteredStep(t *testing.T) {

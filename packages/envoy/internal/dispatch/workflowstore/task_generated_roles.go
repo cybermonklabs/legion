@@ -136,9 +136,9 @@ func (w *TaskWorkflow) deriveGeneratedTaskSlot(slot *TaskSlot) bool {
 	slot.Role, slot.Serves, slot.MergeOccurrence = definition.Role, new(duty.serves), new(duty.occurrence(w.Issue))
 	attempt := w.Attempt(slot.Attempt)
 	if attempt != nil {
-		slot.TeamRun, slot.LaunchReady = attempt.TeamRun, w.LaunchAllowed(attempt)
+		w.deriveHeldTaskSlot(slot, attempt)
 	}
-	if !w.Open || slot.ClosedAt != nil || slot.Cancelled ||
+	if !w.Open || slot.ClosedAt != nil || slot.Cancelled || slot.ReleaseRequired ||
 		duty.role != generatedMerger && attempt != nil && attempt.Report != nil {
 		return true
 	}
@@ -159,13 +159,20 @@ func (w *TaskWorkflow) VisibleTaskSlots() []TaskSlot {
 	return slots
 }
 
-// HeldRetro allows a generated retro to finish after its issue closes.
+// IsGeneratedRetro reports whether the attempt is for a generated retro.
+func IsGeneratedRetro(a *TaskAttempt) bool {
+	task, generated := generatedTaskOf(a.TaskKey)
+	return generated && task.role == generatedRetro
+}
+
+// RevokedByFold reports whether the fold ended this attempt's authority.
+func (w *TaskWorkflow) RevokedByFold(a *TaskAttempt) bool {
+	return a != nil && w.byAttempt[a.ID].revokedByFold
+}
+
+// HeldRetro allows a current generated retro to finish through a non-cancelling close.
 func (w *TaskWorkflow) HeldRetro(attempt *TaskAttempt) bool {
-	if attempt == nil {
-		return false
-	}
-	task, generated := generatedTaskOf(attempt.TaskKey)
-	return generated && task.role == generatedRetro && attempt.Current
+	return !w.cancelledClose && attempt != nil && attempt.Current && !w.RevokedByFold(attempt) && IsGeneratedRetro(attempt)
 }
 
 // ProductionMerge gives the pull request a generated production attempt checks and the one merge it

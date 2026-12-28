@@ -5,14 +5,18 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
 type StatusChange struct {
-	Seq         int64
-	Changed     bool
-	Actor       dispatch.Actor
-	DaemonActor bool
+	Seq               int64
+	Changed           bool
+	Actor             dispatch.Actor
+	DaemonActor       bool
+	CancelledCloseSeq int64
+	FoldedCloseSeq    int64
+	StatusRole        claim.Role
 }
 
 func (c StatusChange) Person() string {
@@ -36,7 +40,10 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 		return change, nil
 	}
 	var issue struct {
-		Changed []string `json:"changed"`
+		Changed    []string              `json:"changed"`
+		Status     string                `json:"status"`
+		Close      issueCloseDisposition `json:"close"`
+		StatusRole string                `json:"status_role"`
 	}
 	if len(event.Payload) > 0 {
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
@@ -44,7 +51,19 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 		}
 	}
 	change.Changed = statusChanged(event.Type, issue.Changed)
+	change.CancelledCloseSeq = event.cancelledCloseSeq(issue.Status, issue.Close)
+	change.FoldedCloseSeq = event.foldedCloseSeq(issue.Status, issue.Close)
+	if change.Actor.Kind == "session" && !change.DaemonActor {
+		change.StatusRole = sessionStatusRole(change.Actor.ID, change.Changed, issue.StatusRole)
+	}
 	return change, nil
+}
+
+func sessionStatusRole(session string, moved bool, role string) claim.Role {
+	if session == "" || !moved || role != string(claim.RoleController) {
+		return ""
+	}
+	return claim.RoleController
 }
 
 func statusChanged(typ string, changed []string) bool {
@@ -73,6 +92,27 @@ func NewestStatusChange(events []json.RawMessage, upTo int64) (*StatusChange, er
 		}
 	}
 	return newest, nil
+}
+
+type StatusChangeTo struct {
+	StatusChange
+	Status string
+}
+
+func NewestStatusChangeUpTo(events []json.RawMessage, upTo int64) (*StatusChangeTo, error) {
+	change, err := NewestStatusChange(events, upTo)
+	if err != nil || change == nil {
+		return nil, err
+	}
+	for event, err := range walkIssueEvents(events) {
+		if err != nil {
+			return nil, err
+		}
+		if event.Seq == change.Seq {
+			return &StatusChangeTo{StatusChange: *change, Status: event.Status}, nil
+		}
+	}
+	return nil, fmt.Errorf("Dispatch event %d changed the issue's status, and the issue events of its page hold no event of that sequence", change.Seq)
 }
 
 func (a DispatchArtifact) NeedsEventLog() bool {

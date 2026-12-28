@@ -48,7 +48,6 @@ type Options struct {
 	Intake               GiveUps
 	Supervisor           Supervisor
 	AwaitStream          func(ctx context.Context, token claim.Token)
-	StreamPoint          func(ctx context.Context) (intake.StreamPoint, error)
 	PodUpdateRounds      func() PodUpdateRounds
 	RequestPodUpdate     func(ctx context.Context, issue string) (PodUpdateResponse, error)
 	BootTokens           *BootTokens
@@ -99,7 +98,6 @@ type Options struct {
 	ClaimReady           func(c supervise.Claim)
 	ClaimRegistered      func(c supervise.Claim)
 	HandoffCompleted     func(issue, task string)
-	ConfirmReportedMerge func(ctx context.Context, pr record.PullRequest, head, mergeCommit string) (bool, error)
 	WorkingCopyArg       func(issue record.Issue, branch string) string
 	PromptAgents         []string
 	CapabilityReported   func(ctx context.Context, c supervise.Claim, report capabilities.Report)
@@ -142,7 +140,6 @@ type server struct {
 	callerPod                func(addr netip.Addr) (runtime.CallerPod, bool)
 	supervisor               Supervisor
 	awaitStream              func(ctx context.Context, token claim.Token)
-	streamPoint              func(ctx context.Context) (intake.StreamPoint, error)
 	podUpdateRounds          func() PodUpdateRounds
 	requestPodUpdate         func(ctx context.Context, issue string) (PodUpdateResponse, error)
 	bootTokens               *BootTokens
@@ -188,7 +185,6 @@ type server struct {
 	claimReady               func(c supervise.Claim)
 	claimRegistered          func(c supervise.Claim)
 	handoffCompleted         func(issue, task string)
-	confirmReportedMerge     func(context.Context, record.PullRequest, string, string) (bool, error)
 	workingCopyArg           func(issue record.Issue, branch string) string
 	promptAgents             []string
 	capabilityReported       func(ctx context.Context, c supervise.Claim, report capabilities.Report)
@@ -248,7 +244,6 @@ func newServer(opts Options) *server {
 		callerPod:                opts.CallerPod,
 		supervisor:               opts.Supervisor,
 		awaitStream:              opts.AwaitStream,
-		streamPoint:              opts.StreamPoint,
 		podUpdateRounds:          opts.PodUpdateRounds,
 		requestPodUpdate:         opts.RequestPodUpdate,
 		bootTokens:               opts.BootTokens,
@@ -289,7 +284,6 @@ func newServer(opts Options) *server {
 		claimReady:               opts.ClaimReady,
 		claimRegistered:          opts.ClaimRegistered,
 		handoffCompleted:         opts.HandoffCompleted,
-		confirmReportedMerge:     opts.ConfirmReportedMerge,
 		workingCopyArg:           completion.workingCopyArg,
 		promptAgents:             opts.PromptAgents,
 		capabilityReported:       opts.CapabilityReported,

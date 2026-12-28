@@ -629,12 +629,6 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 	if m.deps.DeliveryWaits != nil && m.deps.DeliveryWaits(m.claim, reviews, PendingTaskHold) != nil {
 		return nil
 	}
-	if holds, err := m.reviewHeadHolds(ctx, false); err != nil {
-		m.logStoreFailure(ctx, err, slog.LevelWarn, reviewTaskHeadUnread, "delivery", p.ID)
-		return nil
-	} else if !holds {
-		return nil
-	}
 	if _, awaiting := m.timers[TimerTurn]; awaiting {
 		return nil
 	}
@@ -754,10 +748,6 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 }
 
 var (
-	reviewTaskHeadUnread = storeFailureLines{
-		failed:  "supervise: the record did not answer which head the reviewer's task is for; the task waits",
-		stopped: "supervise: the daemon's stop cut short the read of the head the reviewer's task is for; the task waits",
-	}
 	sendHoldUnanswered = storeFailureLines{
 		failed:  "supervise: the store did not answer whether this claim holds its session; the task waits",
 		stopped: "supervise: the daemon's stop cut short the hold of this claim's session; the task waits, and the claim's next decision asks again",
@@ -1021,7 +1011,11 @@ func (m *Machine) AdoptQueuedTaskDelivery(ctx context.Context, id string, reques
 }
 
 func (m *Machine) DropTaskDelivery(ctx context.Context, launch claim.TaskLaunch) error {
-	return m.dropTaskDelivery(ctx, launch, false)
+	return m.dropTaskDelivery(ctx, launch, nil, false)
+}
+
+func (m *Machine) DropBoundTaskDelivery(ctx context.Context, launch claim.TaskLaunch, proof claim.TaskLaunchProof) error {
+	return m.dropTaskDelivery(ctx, launch, &proof, false)
 }
 
 // DropSettledTaskDelivery drops the launch's delivery once Dispatch holds its task's report, but not
@@ -1029,13 +1023,14 @@ func (m *Machine) DropTaskDelivery(ctx context.Context, launch claim.TaskLaunch)
 // the delivery ran (promptResulted, markDeliveryRan), and a drop before it leaves the mark no row, so the
 // mark is lost without a word (markDeliveryRan takes ErrNoSuchDelivery as done).
 func (m *Machine) DropSettledTaskDelivery(ctx context.Context, launch claim.TaskLaunch) error {
-	return m.dropTaskDelivery(ctx, launch, true)
+	return m.dropTaskDelivery(ctx, launch, nil, true)
 }
 
-func (m *Machine) dropTaskDelivery(ctx context.Context, launch claim.TaskLaunch, settled bool) error {
+func (m *Machine) dropTaskDelivery(ctx context.Context, launch claim.TaskLaunch, proof *claim.TaskLaunchProof, settled bool) error {
 	m.mu.Lock()
 	defer m.unlock()
-	if p := m.claim.Pending; p == nil || p.TaskLaunch == nil || *p.TaskLaunch != launch || settled && m.resultPending() {
+	if p := m.claim.Pending; p == nil || p.TaskLaunch == nil || *p.TaskLaunch != launch || proof != nil && p.TaskLaunchProof != *proof ||
+		settled && m.resultPending() {
 		return nil
 	}
 	m.forgetSend()

@@ -93,6 +93,14 @@ var plannerCompletes = reviveMove{
 	},
 }
 
+func (move reviveMove) moved(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
+	t.Helper()
+	move.apply(t, pool, engine, key)
+	if got := phaseOf(t, pool, key); got != move.to {
+		t.Fatalf("%s left %s in %s, want %s", move.name, key, got, move.to)
+	}
+}
+
 var reviewerApproves = reviveMove{
 	name: "the reviewer's approval", from: phase.Reviewing, to: phase.Accepting,
 	seed: func(t *testing.T, pool *pgxpool.Pool, key string) {
@@ -109,33 +117,10 @@ var reviewerApproves = reviveMove{
 	},
 	apply: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 		t.Helper()
-		reviewer, err := claim.NewToken("legion", key, claim.RoleReviewer)
-		if err != nil {
-			t.Fatalf("the reviewer token of %s: %v", key, err)
-		}
-		review := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 43, ID: 11, State: "approved",
-			CommitID: headOne, Author: testReviewApp, Body: "ship it", Submitted: submittedAt(reviewer, headOne, 0)}
-		before := roleRowOf(t, pool, engine, key, claim.RoleReviewer)
-		mustTake(t, "the original review observation", applyFacts(t, pool, engine)("approved-"+key, review))
-		observed := storedPullRequest(t, pool, review.Repo, review.Number)
-		if observed == nil || observed.Issue != key || observed.ReviewSeen.ID != review.ID {
-			t.Fatalf("the child's review observation was not stored: %+v", observed)
-		}
-		if got := roleRowOf(t, pool, engine, key, claim.RoleReviewer); !reflect.DeepEqual(got, before) || phaseOf(t, pool, key) != phase.Reviewing {
-			t.Fatalf("the repository observation moved the child's authored review: %+v", got)
-		}
-		before.Decision = &record.ReviewDecision{State: review.State, Head: review.CommitID, Body: review.Body, ReviewID: review.ID}
-		seedPhase(t, pool, before)
-		move(t, pool, engine, key, TriggerReviewApproved, record.TaskPlace{}, before)
+		row := roleRowOf(t, pool, engine, key, claim.RoleReviewer)
+		row.Decision = &record.ReviewDecision{State: "approved", Head: headOne, Person: true}
+		move(t, pool, engine, key, TriggerReviewApproved, record.TaskPlace{}, row)
 	},
-}
-
-func (move reviveMove) moved(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
-	t.Helper()
-	move.apply(t, pool, engine, key)
-	if got := phaseOf(t, pool, key); got != move.to {
-		t.Fatalf("%s left %s in %s, want %s", move.name, key, got, move.to)
-	}
 }
 
 func TestAChildsNextPhaseStartRestartsItsFailedArchitect(t *testing.T) {

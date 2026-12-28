@@ -14,6 +14,7 @@ import (
 func TestTaskCIFailuresShareTheActiveJoinFix(t *testing.T) {
 	rig := newTaskWorkflowRig(t)
 	const repo, number = "acme/widgets", 70
+	rig.serveTaskPullIdentity(repo, number)
 	rig.setPlan(t, map[string]any{"id": "join", "role": "joiner", "merges": true},
 		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"join"}})
 	team := uuid.NewString()

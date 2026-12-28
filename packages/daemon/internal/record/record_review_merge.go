@@ -78,3 +78,11 @@ type ConflictNoticeState struct {
 	Delivered  bool        `json:"delivered,omitempty"`
 	SentLaunch uint64      `json:"sentLaunch,omitempty"`
 }
+
+type ReviewEvent string
+
+const (
+	ReviewApprove        ReviewEvent = "approve"
+	ReviewRequestChanges ReviewEvent = "request_changes"
+	ReviewComment        ReviewEvent = "comment"
+)

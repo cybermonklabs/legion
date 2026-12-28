@@ -263,7 +263,7 @@ func TestSessionNewsEndsADeclaredWaitBeforeItsBlockerCloses(t *testing.T) {
 
 func TestNewsWakesEndDeclaredWaitsAndQueueTheirOwnTasks(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"CI settlement", "role message", "session message"} {
+	for _, name := range []string{"role message", "session message"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			rig := newWakeRig(t)
@@ -276,8 +276,6 @@ func TestNewsWakesEndDeclaredWaitsAndQueueTheirOwnTasks(t *testing.T) {
 			run = declareWaitOn(t, rig.pool, rig.engine, run, "session-implementer", "wake-wait", wakeAt)
 			var fact intake.Fact
 			switch name {
-			case "CI settlement":
-				fact = settlement("head1", "build")
 			case "role message":
 				fact = intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), At: wakeAt, Report: "role-news"}
 			case "session message":
@@ -287,17 +285,7 @@ func TestNewsWakesEndDeclaredWaitsAndQueueTheirOwnTasks(t *testing.T) {
 			if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
 				t.Fatalf("%s queued worker starts: %+v", name, starts)
 			}
-			if name == "CI settlement" {
-				told := false
-				for _, message := range roleMessagesOf(t, rig.pool, "LEGION-208") {
-					if message.Role == string(token) && strings.Contains(message.Body, "head1") && strings.Contains(message.Body, "build") {
-						told = true
-					}
-				}
-				if !told {
-					t.Fatal("the settlement queued no implementer notice naming its head and check")
-				}
-			} else if marked := messageMarked(t, rig.pool); !slices.Contains(marked, string(token)) {
+			if marked := messageMarked(t, rig.pool); !slices.Contains(marked, string(token)) {
 				t.Fatalf("%s did not mark the implementer's message: %v", name, marked)
 			}
 			kept := runWaitOf(t, rig.pool, run.Ref)

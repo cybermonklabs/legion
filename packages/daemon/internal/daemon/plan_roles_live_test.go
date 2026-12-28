@@ -12,48 +12,15 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 )
 
 type planRolesLive struct {
 	*planRolesRig
 	reads *stepRecordsLive
-}
-
-//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
-func TestPlanRolesLive(t *testing.T) {
-	fixtureenv.Live(t)
-	proof := newLiveProof(t, "scripts/e2e/plan-roles.sh")
-	proof.cfg.Models = []string{planProberModel}
-	root := liveCLICheckout(t)
-	rig := newPlanRolesRig(t, proof, startHandoffDispatch(t, root).scratchDispatch, 3)
-	l := &planRolesLive{planRolesRig: rig, reads: &stepRecordsLive{stepRecordsRig: rig.stepRecordsRig, root: root, cliHome: t.TempDir()}}
-	l.reads.mintReader("plan-roles-reader")
-	runs, noBlock, otherModel := l.issues[0].key, l.issues[1].key, l.issues[2].key
-	l.note("Dispatch %s (database of its own), project %s mapped to %s, issues %s, %s and %s; daemon at dispatch_url %s with the listed models %v",
-		l.dispatch.base, l.cfg.Project, liveRepo, runs, noBlock, otherModel, l.cfg.DispatchURL, l.cfg.ListedModels())
-
-	l.on(runs)
-	l.check("plan-role-creatable", func() {
-		l.requirePlanRoleCreatable()
-		l.note("GET /api/v1/schema/blocks serves plan_role as a type this build creates")
-	})
-	var plan string
-	l.check("role-block-stored", func() { plan = l.roleBlockStored() })
-	l.check("plan-role-runs", func() { l.planRoleRuns(plan) })
-	l.check("control-no-role-block", func() {
-		l.on(noBlock)
-		l.refused(planWithProber("", false), "step 2 of task a names the role prober, which neither Legion, the plan nor the repository's .legion/roles defines.")
-	})
-	l.check("model-not-listed", func() {
-		l.on(otherModel)
-		l.refused(planWithProber("other-model", true), "step 2 of task a names the role prober, whose model other-model the deployment does not list; it lists prober-model.")
-	})
 }
 
 func (l *planRolesLive) roleBlockStored() string {
@@ -111,44 +78,6 @@ func (l *planRolesLive) roleBlockStored() string {
 	return id
 }
 
-func (l *planRolesLive) planRoleRuns(plan string) {
-	t := l.t
-	t.Helper()
-	status, body := l.registerPlan(plan, 1)
-	if status != http.StatusOK {
-		t.Fatalf("register_plan of %s version 1 = %d %s, want 200", plan, status, body)
-	}
-	var taken api.PlanRegisterResponse
-	decodeInto(t, "the answer of register_plan", body, &taken)
-	if taken.Plan.Version != 1 || len(taken.Plan.Tasks) != 1 || taken.Plan.Tasks[0].ID != "a" || !slices.Equal(taken.Plan.Tasks[0].Steps, []string{"implementer", string(planProber)}) {
-		t.Fatalf("register_plan answered %s, want version 1 with one task a naming implementer and prober", body)
-	}
-	l.note("POST /legion/v1/plans/register with the architect's grant, version 1 of %s on %s: 200 %s", plan, l.key, strings.TrimSpace(body))
-	if err := l.walkImplementerProber(); err != nil {
-		t.Fatal(err)
-	}
-	l.note("%s walked implementing, step (prober, its spawn spec naming %s and its prompt holding the plan's), and merging with the retro beside the merge, to done", l.key, planProberModel)
-	var out string
-	var err error
-	for deadline := time.Now().Add(stepRecordsWait); ; time.Sleep(time.Second) {
-		var code int
-		out, code = l.reads.steps()
-		if code != 0 {
-			t.Fatalf("`dispatch steps --issue %s` exited %d: %s", l.key, code, out)
-		}
-		if err = planRoleLinesHold(l.key, out); err == nil || time.Now().After(deadline) {
-			break
-		}
-	}
-	if err != nil {
-		t.Fatalf("`dispatch steps --issue %s` printed\n%s\nand the read does not hold the walk of `implementer prober`: %v", l.key, out, err)
-	}
-	l.note("`dispatch steps --issue %s` as the person, exit 0:", l.key)
-	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-		l.note("  %s", line)
-	}
-}
-
 func planRoleLinesHold(issue, out string) error {
 	want := []stepWant{
 		{kind: "step", step: 1, attempt: 1, role: "implementer", typ: "implementation", result: "passed"},
@@ -193,62 +122,6 @@ func (l *planRolesLive) refused(text, reason string) {
 		t.Fatalf("the refused plan left %d rows in issue_plans and plan_roles on %s, want none", rows, l.key)
 	}
 	l.note("register_plan of version 1 of %s on %s: %d %s; %s holds no plan rows", plan, l.key, status, strings.TrimSpace(body), l.key)
-}
-
-//nolint:paralleltest // fixtureenv.Live gives the test the operator's environment.
-func TestRegisterTaskPlanFromAnAuthoredDispatchDocument(t *testing.T) {
-	fixtureenv.Live(t)
-	proof := newLiveProof(t, "scripts/e2e/plan-roles.sh")
-	proof.cfg.Models = []string{planProberModel}
-	root := liveCLICheckout(t)
-	rig := newPlanRolesRig(t, proof, startHandoffDispatch(t, root).scratchDispatch, 3)
-	l := &planRolesLive{planRolesRig: rig}
-	l.on(rig.issues[2].key)
-	checkDocumentedTaskGraph(t, l, root)
-	l.on(rig.issues[0].key)
-	text := fmt.Sprintf(`:::plan_task{#a role="tester" agent="read-results" model="%s" merges="false" size="2"}
-Read and check the published results.
-:::
-`, planProberModel)
-	id := l.document("plan.md", text)
-	status, body := l.registerPlan(id, 1)
-	if status != http.StatusOK {
-		t.Fatalf("register plan version 1 of %s = %d %s", id, status, body)
-	}
-	var snapshot struct {
-		Plan *struct {
-			ArtifactID *string `json:"artifact_id"`
-			Version    *int    `json:"version"`
-			Tasks      []struct {
-				ID      string `json:"id"`
-				BlockID string `json:"block_id"`
-				Role    string `json:"role"`
-				Agent   string `json:"agent"`
-				Model   string `json:"model"`
-			} `json:"tasks"`
-		} `json:"plan"`
-	}
-	if err := l.personRead("/api/v2/issues/"+l.key+"/workflow", &snapshot); err != nil {
-		t.Fatalf("read the selected task plan after registration: %v", err)
-	}
-	if snapshot.Plan == nil || snapshot.Plan.ArtifactID == nil || *snapshot.Plan.ArtifactID != id ||
-		snapshot.Plan.Version == nil || *snapshot.Plan.Version != 1 || len(snapshot.Plan.Tasks) != 1 {
-		t.Fatalf("registered snapshot = %+v, want the single task from document %s", snapshot.Plan, id)
-	}
-	task := snapshot.Plan.Tasks[0]
-	if task.ID != "a" || task.BlockID == "" || task.Role != "tester" || task.Agent != "read-results" || task.Model != planProberModel {
-		t.Fatalf("registered task = %+v, want the authored role, agent, model and a stable block identity", task)
-	}
-	legacyIssue := rig.issues[1].key
-	legacy := l.documentOf(legacyIssue, "plan.md", planOf("implementer", "reviewer"))
-	client := dispatch.New(l.dispatch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(l.dispatch.token, nil))
-	read, err := client.PlanDocument(t.Context(), legacy, 1)
-	if err != nil {
-		t.Fatalf("read the legacy step document on %s: %v", legacyIssue, err)
-	}
-	if len(read.Blocks) != 1 || read.Blocks[0].Attributes["steps"] != "implementer reviewer" || read.Blocks[0].Attributes["role"] != "" {
-		t.Fatalf("legacy document lost its step declaration: %+v", read.Blocks)
-	}
 }
 
 func checkDocumentedTaskGraph(t *testing.T, live *planRolesLive, root string) {

@@ -2280,55 +2280,6 @@ func TestOutboxRoleMessageTheListenerRefusesForItsSizeEnds(t *testing.T) {
 	}
 }
 
-func TestOutboxRoleMessageThatWaitsOnANoHolderEndsOnTheListenersRefusal(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	for _, held := range []struct {
-		name  string
-		queue func(t *testing.T, listener *listenerStandIn) (*outbox, int64, string)
-	}{
-		{"a role message a pause held for the role it stopped", queuePauseHeldRoleMessage},
-		{"a merge-conflict notice", queueConflictNotice},
-	} {
-		for _, answer := range []struct {
-			name    string
-			status  int
-			body    string
-			refused bool
-		}{
-			{"the listener's 413 for a message past the max payload", http.StatusRequestEntityTooLarge, listenerTooLarge, true},
-			{"control: the listener's 404 for a role nobody holds", http.StatusNotFound, listenerNoHolder, false},
-		} {
-			t.Run(held.name+", "+answer.name, func(t *testing.T) {
-				listener := newListenerStandIn(t, answer.status, answer.body)
-				runner, id, topic := held.queue(t, listener)
-				row := claimedRow(t, runner, id)
-
-				err := runner.execute(ctx, row)
-				waits, permanent := errors.Is(err, wait.ErrWaiting), permanentRefusal(row, err)
-				runner.settle(ctx, row, err)
-
-				if published := listener.publishes(); len(published) != 1 || published[0].Topic != topic {
-					t.Fatalf("UNKNOWN: publishes = %+v, want the row's one publish to %s, so the listener's answer was met", published, topic)
-				}
-				_, kept := outboxRowOf(t, runner.pool, id)
-				if answer.refused {
-					var refused notify.ErrMessageRefused
-					if !errors.As(err, &refused) || refused.Status != answer.status || waits || !permanent || kept {
-						t.Fatalf("the run = %v (a wait: %t, refused for good: %t), row kept: %t; want the listener's %d refusal of the message itself, no wait, and the row finished at this run",
-							err, waits, permanent, kept, answer.status)
-					}
-					return
-				}
-				if !errors.Is(err, notify.ErrNoHolder) || !waits || permanent || !kept {
-					t.Fatalf("the run = %v (a wait: %t, refused for good: %t), row kept: %t; want a wait on the role nobody holds and the row kept for its next attempt",
-						err, waits, permanent, kept)
-				}
-			})
-		}
-	}
-}
-
 func TestOutboxNoticeTheListenerRefusesForItselfEnds(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2413,9 +2364,10 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 		{"a copy of an architect's notice of a pod no path can read", record.OutboxKindNotice, queueNoReaderNoticeCopy, store.NoReaderArchitect},
 		{"a controller's notice", record.OutboxKindControllerNotice, queueControllerNotice, ""},
 		{"a controller's notice of a pod no path can read", record.OutboxKindControllerNotice, queueNoReaderControllerNotice, store.NoReaderController},
-		{"the merger's message that its pull request left the merge queue", record.OutboxKindMergeQueueRemoval, queueMergeQueueRemoval, ""},
 		{"a role message", record.OutboxKindRoleMessage, queueRoleMessage, ""},
-		{"a merge-conflict notice", record.OutboxKindRoleMessage, queueConflictNotice, ""},
+		{"a saved conflict notice", record.OutboxKindRoleMessage, func(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+			return queueConflictNoticeOn(t, listener.publisher)
+		}, ""},
 		{"an update round's ask", record.OutboxKindUpdateAsk, queueUpdateAsk, ""},
 	}
 	answers := []struct {
@@ -2737,14 +2689,6 @@ func queueControllerNotice(t *testing.T, listener *listenerStandIn) (*outbox, in
 	return runner, noticeRowID(t, pool), controllerRoleTopic
 }
 
-func queueMergeQueueRemoval(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	runner, sup, pool, _ := pullRequestDeliveryRunnerAt(t, listener.publisher, phase.Merging, workflow.PhaseStatus(phase.Merging))
-	merger := launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleMerger)
-	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.MergeQueueRemoval{Number: 86, Head: "sha-1"}, time.Now().Add(-time.Minute)))
-	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(merger)
-}
-
 func queueRoleMessage(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 	t.Helper()
 	runner, sup, pool := hookRunner(t, listener.publisher)
@@ -2776,35 +2720,6 @@ func queuePauseHeldRoleMessage(t *testing.T, listener *listenerStandIn) (*outbox
 		t.Fatalf("UNKNOWN: the held row is owed under pause %d (%v), want pause %d, so it waits on a role nobody holds", owed, err, pause)
 	}
 	return runner, id, topic
-}
-
-func queueConflictNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	return queueConflictNoticeOn(t, listener.publisher)
-}
-
-func queueConflictNoticeOn(t *testing.T, publisher outboxNotices) (*outbox, int64, string) {
-	t.Helper()
-	runner, sup, pool, _ := conflictNoticeRunner(t, publisher)
-	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-	tester := launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleTester)
-	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
-		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
-		ReadAt: time.Now().Add(-2 * time.Minute)}
-	applyFact(t, pool, "github", "conflict-first", read, engine)
-	read.ReadAt = read.ReadAt.Add(time.Minute)
-	applyFact(t, pool, "github", "conflict-second", read, engine)
-	messages := roleMessageRows(t, pool, "LEGION-208")
-	if len(messages) != 1 {
-		t.Fatalf("UNKNOWN: the confirmed conflict queued the role messages %+v, want one conflict notice", messages)
-	}
-	payload, err := record.DecodeOutboxPayload(messages[0])
-	if message, ok := payload.(record.RoleMessage); err != nil || !ok || message.Conflict == nil {
-		t.Fatalf("UNKNOWN: the role message the confirmed conflict queued is %#v (%v), want a merge-conflict notice", payload, err)
-	}
-	at := time.Now().Add(4 * time.Minute)
-	runner.now = func() time.Time { return at }
-	return runner, messages[0].ID, notify.RoleTopicPrefix + string(tester)
 }
 
 func queueUpdateAsk(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
@@ -3888,193 +3803,6 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 	}
 	if remaining != 0 {
 		t.Fatalf("outbox rows left = %d, want the start written for the left phase finished, not retried", remaining)
-	}
-}
-
-func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		review record.ReviewDecision
-		accept bool
-		want   string
-	}{
-		{name: "approved, accepted into retro", review: record.ReviewDecision{State: "approved"}, accept: true, want: "Phase: retro."},
-		{name: "changes requested into the next round", review: record.ReviewDecision{State: "changes_requested", Body: "scripted changes requested, round 3"}, want: "round 3"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := isolatedOutboxPool(t)
-			records := record.NewStore()
-			ctx := context.Background()
-			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Reviewing, Generation: 1, Status: "needs_review"}
-			putOutboxIssue(t, pool, records, issue)
-			holdSlot(t, pool, issue.Key)
-			const head = "16973163c4b8a90d2e5f1736a8b0c4d9e2f51637"
-			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: "acme/widgets", Number: 118, Branch: "legion/LEGION-208", HeadSHA: head, CheckedHead: head, Failing: []string{}, State: record.PullRequestOpen,
-					Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
-			}); err != nil {
-				t.Fatalf("put the pull request: %v", err)
-			}
-			const reviewerClaim = "legion-legion-legion-208-reviewer"
-			seedReviewerSession(t, pool, "LEGION", "LEGION-208", "ses-reviewer")
-			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleReviewer, Claim: reviewerClaim}); err != nil {
-					return err
-				}
-				_, err := recordtest.SeedEntry(ctx, tx, records, issue.Key, claim.RoleReviewer,
-					record.RunEntry{Entry: 1, Task: "review this change"}, time.Time{})
-				return err
-			}); err != nil {
-				t.Fatal(err)
-			}
-			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-			sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
-			engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
-			clock := time.Now()
-			runner := &outbox{
-				dispatchProject: "LEGION",
-				pool:            pool, records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-				dispatch: &outboxDispatch{issue: dispatch.Issue{Key: issue.Key, Status: "needs_review"}}, notices: &outboxPublisher{},
-				handlers: []intake.Handler{engine}, now: func() time.Time { return clock }, log: quietLogger(),
-				acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-				}},
-				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
-			}
-			apply := func(id string, fact intake.Fact) {
-				t.Helper()
-				result, err := intake.ApplyFact(ctx, pool, "api", id, fact, engine)
-				if err != nil || result.Refusal != nil {
-					t.Fatalf("apply %s = %+v, %v", id, result.Refusal, err)
-				}
-			}
-			completes := func(id string, fact intake.HandoffComplete) {
-				t.Helper()
-				result, err := complete(t, ctx, pool, id, fact, engine)
-				if err != nil || result.Refusal != nil {
-					t.Fatalf("complete %s = %+v, %v", id, result.Refusal, err)
-				}
-			}
-			keepDecision := func(decision record.ReviewDecision) {
-				t.Helper()
-				row := rolePhaseRow(t, pool, issue.Key, claim.RoleReviewer)
-				decision.Head = head
-				row.Decision = &decision
-				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-					return records.PutPhase(ctx, tx, row)
-				}); err != nil {
-					t.Fatalf("keep the reviewer decision: %v", err)
-				}
-			}
-			due := func(what string) {
-				t.Helper()
-				clock = clock.Add(time.Hour)
-				if err := runner.RunOnce(ctx); err != nil {
-					t.Fatalf("run %s: %v", what, err)
-				}
-			}
-			implementer, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
-			if err != nil {
-				t.Fatalf("implementer claim token: %v", err)
-			}
-			tester, err := claim.NewToken("legion", issue.Key, claim.RoleTester)
-			if err != nil {
-				t.Fatalf("tester claim token: %v", err)
-			}
-			conn := fake.NewConn()
-			sup.deps.Conns.(*fake.Conns).Register(implementer, conn)
-
-			keepDecision(record.ReviewDecision{State: "changes_requested", Body: "scripted changes requested, round 2"})
-			completes("handoff:reviewer:reviewing:1", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RoleReviewer,
-				Claim: reviewerClaim, Commit: head, HandoffRecord: "review-round-1", HandoffVersion: 1})
-			due("the round-2 start")
-			machine, found := sup.Machine(implementer)
-			if !found {
-				t.Fatal("the round-2 start created no implementer claim")
-			}
-			ready := func() {
-				t.Helper()
-				generation := machine.Claim().Generation
-				for _, ev := range []supervise.Event{
-					supervise.StreamHello{Claim: implementer, Generation: generation},
-					supervise.RequestRegister{Claim: implementer, Generation: generation, Session: "ses-impl", SessionFile: "/tmp/impl.jsonl"},
-					supervise.RequestReady{Claim: implementer, Generation: generation, Session: "ses-impl"},
-				} {
-					if err := machine.Handle(ctx, ev); err != nil {
-						t.Fatalf("handle %T: %v", ev, err)
-					}
-				}
-			}
-			ready()
-			testwait.Eventually(t, "the round-2 task to be acknowledged", func() bool {
-				p := machine.Claim().Pending
-				return p != nil && !p.DeliveredAt.IsZero()
-			})
-
-			if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: implementer}); err != nil {
-				t.Fatalf("start the steer's turn: %v", err)
-			}
-			if err := machine.Handle(ctx, supervise.StreamLateRefusal{Claim: implementer, DeliveryID: machine.Claim().Pending.ID,
-				Error: "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."}); err != nil {
-				t.Fatalf("refuse the acknowledged prompt: %v", err)
-			}
-
-			completes("handoff:implementer:implementing:2", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RoleImplementer, Claim: implementer, Commit: "impl-round-2", HandoffRecord: "implement-round-2", HandoffVersion: 2})
-			due("the move to testing")
-			endTurn(ctx, t, machine, implementer)
-			if got := machine.Claim(); got.State != supervise.StateIdle || got.Pending != nil || len(rt.CallsOf("Stop")) != 0 {
-				t.Fatalf("after round 2's turn the implementer is %s holding %+v with %d stops, want idle, holding nothing, never stopped",
-					got.State, got.Pending, len(rt.CallsOf("Stop")))
-			}
-
-			completes("handoff:tester:testing:2", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RoleTester, Claim: tester, HandoffRecord: "test-round-2", HandoffVersion: 1, Verdict: "pass"})
-			due("the move to reviewing")
-			keepDecision(tc.review)
-			completes("handoff:reviewer:reviewing:2", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RoleReviewer,
-				Claim: reviewerClaim, Commit: head, HandoffRecord: "review-round-2", HandoffVersion: 2})
-			if tc.accept {
-				architect, err := claim.NewToken("legion", issue.Key, claim.RoleArchitect)
-				if err != nil {
-					t.Fatal(err)
-				}
-				var entry record.StepEntry
-				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-					entry, err = records.OpenStep(ctx, tx, issue.Key, issue.Generation, "")
-					return err
-				}); err != nil {
-					t.Fatalf("read the run of accepting: %v", err)
-				}
-				apply("signoff", intake.SignOff{Issue: issue.Key, By: architect, Generation: issue.Generation, Entry: entry})
-			}
-			implementerLaunches := func() int {
-				n := 0
-				for _, call := range rt.Calls() {
-					if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == implementer {
-						n++
-					}
-				}
-				return n
-			}
-			launches := implementerLaunches()
-			prompted := len(conn.Prompts())
-			due("the implementer's next start")
-			if got := implementerLaunches() - launches; got != 0 {
-				t.Fatalf("the implementer's next start launched it %d times, want none: the implementer is still live", got)
-			}
-			due("the rows still waiting")
-			testwait.Eventually(t, "the resident implementer to be handed a task", func() bool { return len(conn.Prompts()) > prompted })
-
-			handed := conn.Prompts()[prompted:]
-			if !strings.Contains(handed[0].Message, tc.want) {
-				t.Fatalf("for its next start, the implementer was first handed %q, want the task naming %q", handed[0].Message, tc.want)
-			}
-			for _, p := range handed {
-				if strings.Contains(p.Message, "round 2") {
-					t.Fatalf("for its next start, the implementer was handed the finished round's task %q", p.Message)
-				}
-			}
-		})
 	}
 }
 

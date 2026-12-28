@@ -7,10 +7,23 @@
       },
       "type": "array"
     },
+    "close_request_id": {
+      "format": "uuid",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "close_sequence": {
+      "format": "int64",
+      "minimum": 1,
+      "type": "integer"
+    },
     "disposition": {
       "enum": [
         "verified",
         "ordinary",
+        "cancelled",
         null
       ],
       "type": [
@@ -18,7 +31,13 @@
         "string"
       ]
     },
+    "folded_into": {
+      "type": "string"
+    },
     "issue": {
+      "type": "string"
+    },
+    "reason": {
       "type": "string"
     },
     "request": {
@@ -50,6 +69,7 @@
     "state",
     "blockers",
     "disposition",
+    "close_request_id",
     "request"
   ],
   "type": "object"

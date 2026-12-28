@@ -298,20 +298,8 @@ func TestTheBootGivesEachOpenLookWithoutItsOwnIDAnIDAndATask(t *testing.T) {
 				t.Fatalf("the check after the boot = %+v, want it open at look %d with its look open, as it was but for the look id: %+v", check, before.Looks, kept)
 			}
 			want := []string{string(record.OutboxKindSupervise)}
-			if unread != "" {
-				want = append([]string{string(record.OutboxKindCloseRead)}, want...)
-			}
 			if !slices.Equal(queued, want) {
-				t.Fatalf("rows the boot queued = %q, want %q: one start row of the look, after one read of the checks where the newest read is not usable (%q)", queued, want, unread)
-			}
-			reads := issueOutboxOf(t, rig.pool, child.Key, string(record.OutboxKindCloseRead))
-			if unread != "" {
-				var asked record.CloseRead
-				if len(reads) != 1 || json.Unmarshal(reads[0].payload, &asked) != nil || asked.Generation != child.Generation || reads[0].nextAt.After(rig.clock.now) {
-					t.Fatalf("%s's reads of its checks after the boot = %+v, want one at its generation %d, due now (%s)", child.Key, reads, child.Generation, rig.clock.now)
-				}
-			} else if len(reads) != 0 {
-				t.Fatalf("%s's reads of its checks after the boot = %+v, want none: its newest read decodes", child.Key, reads)
+				t.Fatalf("rows the boot queued = %q, want %q: one start row of the look", queued, want)
 			}
 			starts := lookStarts(t, rig.pool, child.Key)
 			if len(starts) != len(olderStarts)+1 || !slices.EqualFunc(starts[:len(olderStarts)], olderStarts, func(a, b record.SuperviseRequest) bool { return reflect.DeepEqual(a, b) }) {

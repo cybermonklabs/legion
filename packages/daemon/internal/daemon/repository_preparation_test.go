@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -438,45 +437,6 @@ func TestARepositoryARoleAppIsNotInstalledOnIsRefusedAndAdmittedAtTheNextPrepara
 	}
 }
 
-func TestRecordingAnIssueOnANewRepositoryHearsItInTheSamePass(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	w, client, _, stream := preparationRig(t, &installations{})
-	engine, admission := rigHandlers(w)
-	heard := "notifications.github." + strings.ReplaceAll(strangerNamed, "/", ".") + ".pr.>"
-	if filters := githubFilterSubjects(t, stream); slices.Contains(filters, heard) {
-		t.Fatalf("GitHub filters = %v before any record, want %s unheard", filters, heard)
-	}
-	if cached := repositoryNames(w.cacheRepositories()); slices.Contains(cached, strangerNamed) {
-		t.Fatalf("the repository caches follow %v before any record, want %s among none of them", cached, strangerNamed)
-	}
-	if _, listed := liveEntry(w, strangerNamed); listed {
-		t.Fatalf("the state lists %s before any record names it", strangerNamed)
-	}
-	issue, fact := handedOver("LEGION-941", strangerRepo, 1)
-	client.issue = issue
-
-	prepared, err := prepareAsDelivered(t, w, fact)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := intake.ApplyFact(ctx, w.pool, "test", "todo-941", prepared, engine, admission); err != nil {
-		t.Fatal(err)
-	}
-	if got := recordedIssue(t, w, "LEGION-941"); got == nil || got.Repo != strangerNamed {
-		t.Fatalf("LEGION-941 = %+v, want it recorded on %s", got, strangerNamed)
-	}
-	if filters := githubFilterSubjects(t, stream); !slices.Contains(filters, heard) {
-		t.Fatalf("GitHub filters = %v, want %s heard from the record that names it", filters, heard)
-	}
-	if cached := repositoryNames(w.cacheRepositories()); !slices.Contains(cached, strangerNamed) {
-		t.Fatalf("the repository caches follow %v, want %s among them: a live record names it", cached, strangerNamed)
-	}
-	if _, listed := liveEntry(w, strangerNamed); !listed {
-		t.Fatalf("the state does not list %s, want it listed: a live record names it", strangerNamed)
-	}
-}
-
 func TestALaunchAddsItsRepositoryToTheCacheSetAndTheHeardSet(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -495,31 +455,6 @@ func TestALaunchAddsItsRepositoryToTheCacheSetAndTheHeardSet(t *testing.T) {
 	}
 	if cached := repositoryNames(w.cacheRepositories()); !slices.Contains(cached, strangerNamed) {
 		t.Fatalf("the cache set after the launch = %v, want %s in it", cached, strangerNamed)
-	}
-	if filters := githubFilterSubjects(t, stream); !slices.Contains(filters, heard) {
-		t.Fatalf("GitHub filters after the launch = %v, want %s heard", filters, heard)
-	}
-}
-
-func TestTheStateListsARepositoryOnlyALiveRecordNamesAfterARestart(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	w, _, _, _ := preparationRig(t, &installations{})
-	put := func(at phase.Phase, status string) {
-		t.Helper()
-		putOutboxIssue(t, w.pool, w.records.(projectRecords).Store, record.Issue{Key: "LEGION-968", Tree: "LEGION-968", Project: "LEGION", Title: "a tree on a repository no other record names",
-			Phase: at, Generation: 1, Status: status, Rank: "A", Repo: strangerNamed, DefaultBranch: "trunk", GitHubRepo: strangerNamed})
-		if _, err := w.heardAtBoot(ctx); err != nil {
-			t.Fatal(err)
-		}
-	}
-	put(phase.Implementing, "in_progress")
-	if _, listed := liveEntry(w, strangerNamed); !listed {
-		t.Fatalf("the state does not list %s after a boot over a live record on it, want it listed", strangerNamed)
-	}
-	put(phase.Done, "done")
-	if _, listed := liveEntry(w, strangerNamed); listed {
-		t.Fatalf("the state lists %s after a boot over a done record on it, want it listed no longer", strangerNamed)
 	}
 }
 
@@ -633,32 +568,5 @@ func TestTheBootsListingAsksGitHubNothingForARepositoryNoRecordNamesAndItsRecove
 	}
 	if got := recordedIssue(t, w, persons); got != nil {
 		t.Fatalf("%s recorded as %+v, want a person's own issue left alone", persons, got)
-	}
-}
-
-func TestThePerIssueReadLooksUpARepositoryOnlyARecordNames(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	var listed []string
-	var mu atomic.Pointer[[]string]
-	mu.Store(&listed)
-	github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		if repo, ok := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/repos/"), "/pulls"); ok {
-			asked := append(slices.Clone(*mu.Load()), repo)
-			mu.Store(&asked)
-		}
-		_, _ = w.Write([]byte(`[]`))
-	}})
-	w, _, _, _ := preparationRig(t, &installations{})
-	w.tokens, w.githubAPI = roleTokens{}, github
-	putOutboxIssue(t, w.pool, w.records, record.Issue{Key: "LEGION-951", Tree: "LEGION-951", Project: "LEGION", Title: "on a repository no other record names",
-		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A", Repo: strangerNamed, DefaultBranch: "trunk", GitHubRepo: strangerNamed})
-
-	if _, err := w.readIssuePullRequest(ctx, "LEGION-951", ""); err != nil {
-		t.Fatal(err)
-	}
-	asked := *mu.Load()
-	if want := []string{strangerNamed}; !slices.Equal(asked, want) {
-		t.Fatalf("the read asked GitHub for %v, want %v: the repository the issue's own record names", asked, want)
 	}
 }

@@ -195,7 +195,6 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	}
 	fmt.Fprintln(stdout, awaitingSummary(state.Issues))
 	fmt.Fprintln(stdout, checksSummary(openChecks(state.Issues)))
-	fmt.Fprintln(stdout, mergeWaitsSummary(mergeWaits(state.Issues)))
 	fmt.Fprintln(stdout, roundsSummary(state.Issues))
 	fmt.Fprintln(stdout, openCallsSummary(state.Issues))
 	fmt.Fprintln(stdout, entrySummary(state.Issues))
@@ -469,81 +468,6 @@ func checksSummary(checks []issueCheck) string {
 	}
 	return fmt.Sprintf("open production checks: %d; the oldest, %s #%d at %s, worked by the %s, %s, next look %s",
 		len(checks), oldest.issue, oldest.check.PullRequest, merge, oldest.check.Role, look, oldest.check.NextWakeAt.UTC().Format(time.RFC3339))
-}
-
-type issueMergeWait struct {
-	issue string
-	wait  api.MergeWaitView
-	pull  *api.PullRequestView
-	own   *api.PullRequestView
-}
-
-func mergeWaits(issues map[string]api.Issue) []issueMergeWait {
-	var waits []issueMergeWait
-	for key, issue := range issues {
-		before := len(waits)
-		for _, task := range issue.Tasks {
-			if task.MergeWait != nil {
-				waits = append(waits, issueMergeWait{issue: key, wait: *task.MergeWait, pull: task.PullRequest, own: issue.PullRequest})
-			}
-		}
-		if len(waits) != before || issue.MergeWait == nil {
-			continue
-		}
-		pull := issue.PullRequest
-		if i := slices.IndexFunc(issue.PullRequests, func(p api.SetPullRequestView) bool { return p.Head == issue.MergeWait.WaitsOn }); i >= 0 {
-			pull = &issue.PullRequests[i].PullRequestView
-		}
-		waits = append(waits, issueMergeWait{issue: key, wait: *issue.MergeWait, pull: pull, own: issue.PullRequest})
-	}
-	slices.SortFunc(waits, func(a, b issueMergeWait) int {
-		return cmp.Or(olderHead(a.wait.HeadUpdatedAt, b.wait.HeadUpdatedAt), cmp.Compare(a.issue, b.issue))
-	})
-	return waits
-}
-
-func olderHead(a, b *time.Time) int {
-	switch {
-	case a == nil && b == nil:
-		return 0
-	case a == nil:
-		return 1
-	case b == nil:
-		return -1
-	}
-	return a.Compare(*b)
-}
-
-func mergeWaitsSummary(waits []issueMergeWait) string {
-	if len(waits) == 0 {
-		return "merge waits: none"
-	}
-	oldest := waits[0]
-	head := oldest.wait.WaitsOn
-	if len(head) > 7 {
-		head = head[:7]
-	}
-	number := "#unrecorded"
-	if pull := oldest.pull; pull != nil {
-		number = "#" + strconv.Itoa(pull.Number)
-		if oldest.own != nil && !strings.EqualFold(pull.Repo, oldest.own.Repo) {
-			number = pull.Repo + number
-		}
-	}
-	var reading string
-	state, at := oldest.wait.MergeState, oldest.wait.StateReadAt
-	switch {
-	case state != "" && at != nil:
-		reading = "GitHub said " + state + ", read " + at.UTC().Format(time.RFC3339)
-	case state != "":
-		reading = "GitHub said " + state + ", read time not recorded"
-	case at != nil:
-		reading = "read " + at.UTC().Format(time.RFC3339) + " with no merge state"
-	default:
-		reading = "no read recorded for this head"
-	}
-	return fmt.Sprintf("merge waits: %d; the oldest head, %s %s, head %s, %s",
-		len(waits), oldest.issue, number, head, reading)
 }
 
 type issueRound struct {

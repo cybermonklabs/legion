@@ -1,3 +1,4 @@
+drop trigger delivery_rank_base_inputs on merge_window_repositories;
 drop trigger delivery_rank_launch_inputs on workflow_run_launches;
 drop trigger delivery_rank_report_inputs on workflow_run_reports;
 drop trigger delivery_rank_finalization_inputs on events;

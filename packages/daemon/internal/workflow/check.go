@@ -100,14 +100,6 @@ func (e *Engine) openCheckWithSeq(ctx context.Context, tx pgx.Tx, issue record.I
 	return e.startLook(ctx, tx, issue, &check, cause, detail, false)
 }
 
-func (e *Engine) closeOpenChecksBefore(ctx context.Context, tx pgx.Tx, issue string, generation uint64, replacedBy string) error {
-	checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue)
-	if err != nil {
-		return err
-	}
-	return e.closeEarlierChecks(ctx, tx, checks, generation, replacedBy)
-}
-
 func (e *Engine) closeEarlierChecks(ctx context.Context, tx pgx.Tx, checks []record.ProductionCheck, generation uint64, replacedBy string) error {
 	for _, check := range checks {
 		if check.Open() && ofRunBefore(check, generation) {
@@ -193,22 +185,6 @@ func ranAgain(issue record.Issue, check record.ProductionCheck) bool {
 	return ofRunBefore(check, issue.Generation)
 }
 
-func (e *Engine) closeEarlierCheck(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
-	if err != nil {
-		return err
-	}
-	for i := range checks {
-		check := &checks[i]
-		if ofRunBefore(*check, issue.Generation) || check.ReplacedAssessment(issue) {
-			if err := e.markCheckClosed(ctx, tx, check, record.CheckNotRun, issue.Merge.SHA); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
 func (e *Engine) earlierRunsOpenChecks(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.ProductionCheck, error) {
 	checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
 	if err != nil {
@@ -218,6 +194,9 @@ func (e *Engine) earlierRunsOpenChecks(ctx context.Context, tx pgx.Tx, issue rec
 }
 
 func (e *Engine) startLook(ctx context.Context, tx pgx.Tx, issue record.Issue, check *record.ProductionCheck, cause, detail string, last bool) error {
+	if issue.StoppedBy != "" {
+		return nil
+	}
 	now := e.now()
 	checks, unread, target, err := e.lookChecks(ctx, tx, issue, *check)
 	if err != nil {
@@ -251,28 +230,8 @@ func (e *Engine) lookChecks(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil {
 		return nil, "", "", err
 	}
-	checks, unread, answer := lookChecksOf(read)
-	if unread != "" {
-		if err := e.askCloseRead(ctx, tx, issue); err != nil {
-			return nil, "", "", err
-		}
-	}
-	target := check.MergeSHA
-	if unread == "" && issue.Merge.SHA != "" && check.CountsFor(issue.Generation, issue.Merge) &&
-		strings.EqualFold(check.Repo, issue.Merge.Repo) {
-		stored, err := storedWaitOf(issue)
-		if err != nil {
-			return nil, "", "", err
-		}
-		if readCounted(read, stored, issue.Generation) {
-			facts, err := record.CloseCheckFacts(ctx, e.store, tx, issue, e.cfg.RepositoryRenames, answer.Results.Checks)
-			if err != nil {
-				return nil, "", "", err
-			}
-			target = facts.LookTarget(answer)
-		}
-	}
-	return checks, unread, target, nil
+	checks, unread, _ := lookChecksOf(read)
+	return checks, unread, check.MergeSHA, nil
 }
 
 func lookChecksOf(read *record.CheckRead) (checks []dispatch.CheckBlock, unread string, answer record.CheckReadAnswer) {
@@ -516,7 +475,7 @@ func (e *Engine) checkReported(ctx context.Context, tx pgx.Tx, fact intake.Check
 		if err := e.endLookPending(ctx, tx, check, fact.Summary); err != nil {
 			return intake.Result{}, err
 		}
-		return intake.Result{}, e.judgeCheckIssue(ctx, tx, check.Issue)
+		return intake.Result{}, nil
 	}
 	if err := e.markCheckClosed(ctx, tx, check, outcome, ""); err != nil {
 		return intake.Result{}, err
@@ -527,20 +486,6 @@ func (e *Engine) checkReported(ctx context.Context, tx pgx.Tx, fact intake.Check
 		}
 	}
 	return intake.Result{}, e.checkClosed(ctx, tx, check, outcome)
-}
-
-func (e *Engine) judgeCheckIssue(ctx context.Context, tx pgx.Tx, key string) error {
-	issue, err := e.store.Issue(ctx, tx, key)
-	if err != nil || issue == nil {
-		return err
-	}
-	if record.OnNextChange(*issue) {
-		return e.judgeOpenChange(ctx, tx, *issue, nil, false)
-	}
-	if issue.Phase != phase.Verifying {
-		return nil
-	}
-	return e.judgeClose(ctx, tx, *issue)
 }
 
 func (e *Engine) productionFail(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, summary string) error {
@@ -558,8 +503,7 @@ func (e *Engine) productionFail(ctx context.Context, tx pgx.Tx, check *record.Pr
 	}
 	e.logOnCommit(ctx, "workflow: a production check's fail is a reason of the next change", "issue", issue.Key,
 		"generation", issue.Generation, "mergeCommit", check.MergeSHA, "defect", id)
-	_, err = e.startChangeIfDue(ctx, tx, issue.Key)
-	return err
+	return nil
 }
 
 func (e *Engine) endLook(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, cause string, at time.Time, startHeld bool) error {
@@ -588,7 +532,7 @@ func (e *Engine) endLook(ctx context.Context, tx pgx.Tx, check *record.Productio
 	if err != nil {
 		return err
 	}
-	return e.judgeCheckIssue(ctx, tx, check.Issue)
+	return nil
 }
 
 func (e *Engine) endFailedLook(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck) error {
@@ -631,7 +575,7 @@ func (e *Engine) failedBetweenLooks(ctx context.Context, tx pgx.Tx, check *recor
 	if err := e.nameWake(ctx, tx, check, "the retry of a look nobody reported: "+failedLookCause(check.FailedLooks)+" after the look ended"); err != nil {
 		return err
 	}
-	return e.judgeCheckIssue(ctx, tx, check.Issue)
+	return nil
 }
 
 func checkRoleFailedReason(fact intake.ClaimFailed, check record.ProductionCheck, parked bool) string {
@@ -736,9 +680,6 @@ func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.Produ
 	if record.RunsAgain(issue) {
 		e.logOnCommit(ctx, "workflow: production check closed while its issue runs again; its claims and pod are the run's", "issue", issue.Key,
 			"mergeCommit", check.MergeSHA, "phase", issue.Phase)
-		if check.Reassesses(issue) {
-			return e.askCloseRead(ctx, tx, issue)
-		}
 		return nil
 	}
 	openChecks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
@@ -761,18 +702,6 @@ func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.Produ
 		}
 	}
 	if issue.Phase == phase.Verifying {
-		stored, err := storedWaitOf(issue)
-		if err != nil {
-			return err
-		}
-		check.OwedCloses = append(check.OwedCloses, record.OwedClose{ClosedAt: *check.ClosedAt, Outcome: check.Outcome,
-			Generation: check.Generation, MergeSHA: check.MergeSHA, Entered: stored.Entered})
-		if err := e.store.PutProductionCheck(ctx, tx, *check); err != nil {
-			return err
-		}
-		if err := e.askCloseRead(ctx, tx, issue); err != nil {
-			return err
-		}
 		if record.Lingering(root, e.now()) && !claim.IsTreeRoot(issue.Key, issue.Tree) && len(openChecks) == 0 {
 			retro, err := e.store.OpenRetroOfIssue(ctx, tx, issue.Key)
 			if err != nil {
@@ -936,7 +865,9 @@ func (e *Engine) checkWakeDue(ctx context.Context, tx pgx.Tx, fact intake.CheckW
 		if issue, _, err = e.checkIssue(ctx, tx, *check); err != nil {
 			return intake.Result{}, err
 		}
-		if record.VerificationParked(issue) {
+		if issue.StoppedBy != "" {
+			why = "its issue is stopped by " + issue.StoppedBy
+		} else if record.VerificationParked(issue) {
 			why = "its issue is parked in " + issue.Status
 		}
 	}
@@ -969,8 +900,8 @@ func (e *Engine) checkBound(ctx context.Context, tx pgx.Tx, fact intake.CheckBou
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if record.VerificationParked(issue) {
-		e.logOnCommit(ctx, "workflow: production check bound queues and starts nothing while its issue is parked", "issue", issue.Key,
+	if issue.StoppedBy != "" || record.VerificationParked(issue) {
+		e.logOnCommit(ctx, "workflow: production check bound queues and starts nothing while its issue is stopped or parked", "issue", issue.Key,
 			"mergeCommit", check.MergeSHA, "status", issue.Status, "look", check.Looks, "lookOpen", check.LookOpen)
 		return intake.Result{}, nil
 	}
@@ -994,6 +925,13 @@ func (e *Engine) startBoundLook(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return e.startLook(ctx, tx, issue, check, wakeBound,
 		fmt.Sprintf("%s since the check opened", boundText(check.BoundAt.Sub(check.OpenedAt))), true)
 }
+
+const (
+	noReadCause        = "no read of the checks"
+	undecodedReadCause = "the read's answer does not decode"
+)
+
+func readFailedCause(failure string) string { return "the read failed: " + failure }
 
 func (e *Engine) resumeChecks(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue.Key)

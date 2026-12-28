@@ -32,6 +32,7 @@ const refusalCode = z.enum(VerifiedCloseRefusalCodes);
 export const VerifiedCloseRequestSchema = z.object({
   request_id: z.uuid(),
   expected_revision: revision,
+  reason: z.string().refine((reason) => reason.trim().length > 0 && !reason.includes("\0")).optional(),
 });
 
 /**
@@ -60,31 +61,43 @@ const blocker = z.object({
 /**
  * `GET /api/v2/issues/{key}/close`: what blocks the verified close now, in rule order, and how
  * the issue closed once it has. An open issue with no blocker closes on the next request;
- * `blockers` lists only keys the reader may read and counts the rest.
+ * `blockers` lists only keys the reader may read and counts the rest. `close_request_id` is the
+ * request the newest close names: a verified close's or a parent's reasoned cancellation's, and
+ * null for a fold, an ordinary close or an open issue. A fold is a cancelled close with no request.
  */
 export const VerifiedCloseStateSchema = z.object({
   issue: key,
   revision,
   state: z.enum(["open", "closed"]),
   blockers: z.array(blocker),
-  disposition: z.enum(["verified", "ordinary"]).nullable(),
+  disposition: z.enum(["verified", "ordinary", "cancelled"]).nullable(),
+  close_request_id: z.uuid().nullable(),
+  close_sequence: revision.optional(),
+  folded_into: key.optional(),
+  reason: z.string().optional(),
   request: VerifiedCloseRecordSchema.nullable(),
 });
 
 /**
- * The `close` member of an `issue.closed` event: `verified` for a close Dispatch's verified close
- * committed, named by its request, and `ordinary` for any other done write.
+ * The `close` member of an `issue.closed` event identifies a verified, cancelled, or ordinary
+ * close. A parent cancellation records the same reason as the close request.
+ * A fold records the revision its original request used in `expected_sequence`.
  */
 export const IssueClosedDispositionSchema = z.object({
-  disposition: z.enum(["verified", "ordinary"]),
+  disposition: z.enum(["verified", "ordinary", "cancelled"]),
   request_id: z.uuid().nullable(),
   actor,
+  folded_into: key.optional(),
+  reason: z.string().min(1).optional(),
+  expected_sequence: z.number().int().positive().optional(),
 });
 
 /**
  * The payload of `pull_request.finalized`, on the stream of the issue a pull request is attributed
- * to, once per merged or closed state. `protected` is a merge into the repository's default branch
- * with a merge commit; `merge` is empty for a pull request closed unmerged.
+ * to, once per merged or closed state, and once more for that state whenever `protected` changes,
+ * as it does when Dispatch first records the repository's default branch. `protected` is a merge
+ * the pull request itself made into the repository's default branch with a merge commit; `merge` is
+ * empty for a pull request closed unmerged.
  */
 export const PullRequestFinalizedPayloadSchema = z.object({
   repository: key,
