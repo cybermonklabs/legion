@@ -813,7 +813,7 @@ func checkStateSubjects(ctx context.Context, q queryer, heads []delivery.Attribu
 	for _, head := range heads {
 		if head.Open {
 			branch, rowRepo := head.ApplicabilityBranch(), head.RowRepo()
-			add(head.Repo, head.HeadSHA, checkStatePullRequest{number: head.Number, branch: branch, rowRepo: rowRepo, wholeRead: head.CIReadWholeSHA})
+			add(head.Repo, head.HeadSHA, checkStatePullRequest{number: head.Number, branch: branch, rowRepo: rowRepo, wholeRead: head.CIReadWholeSHA, wholeAsks: head.CIReadWholeAsks})
 			repos, numbers = append(repos, head.Repo), append(numbers, head.Number)
 			branches, rowRepos = append(branches, branch), append(rowRepos, rowRepo)
 		}
@@ -971,7 +971,7 @@ func (c *checkStatesSettler) askWholeReads(ctx context.Context, wholeReads []che
 	for _, subject := range wholeReads {
 		for _, row := range subject.reads.clear {
 			if err := duty.WriteFenced(ctx, c.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-				return delivery.ClearCIWholeRead(ctx, tx, row.repo, row.number, subject.head)
+				return delivery.ClearCIWholeRead(ctx, tx, row.repo, row.number, subject.head, row.asks)
 			}); err != nil {
 				return fmt.Errorf("clear the request for a whole read of %s#%d at %s: %w", row.repo, row.number, subject.head, err)
 			}

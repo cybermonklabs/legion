@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -231,11 +232,12 @@ func rewriteAsBuildBefore(t *testing.T, rig *checkStatesRig, number int, sha str
 // publishes k3 yes and clears the request. A run of acme-lint in suite 502, with no delivery, then
 // changes nothing of k3, which needs no suite but 501, and the settle asks no whole read for it;
 // a request another issue's settle left on the row stands, since the record no longer holds every
-// suite of its runs; once 502's delivery lands, the settle clears it. A request set between a
-// settle's read of the row and its write stands too: that settle read no request to clear. #71,
-// open at H2, holds a run of k3's job in suite 503, which the CI reconcile's listing of the head's
-// workflow runs did not give: k3 reads unread there, its detail naming the listing. It fails at
-// main, whose settler takes the record's run of k3 and reads no suite.
+// suite of its runs; once 502's delivery lands, the settle clears it. A request made between a
+// settle's read of the row and its write stands too, whether that settle read no request or an
+// earlier one of the same commit: GitHub can have listed a run since. #71, open at H2, holds a run of
+// k3's job in suite 503, which the CI reconcile's listing of the head's workflow runs did not give:
+// k3 reads unread there, its detail naming the listing. It fails at main, whose settler takes the
+// record's run of k3 and reads no suite.
 func TestTheSettlerReadsUnreadWhereTheRecordLacksASuiteInLegacyMode(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRigWith(t, checkStatesWithCI, checkStatesRigOptions{})
@@ -281,12 +283,17 @@ func TestTheSettlerReadsUnreadWhereTheRecordLacksASuiteInLegacyMode(t *testing.T
 	}
 
 	overtaken := rig.settlerOf(t, rig.served.deps, "a settle a request overtakes", checkStatesHooks{afterCompute: func(string) {
-		rig.exec(t, `update pull_request_heads set ci_read_whole_sha = head_sha where repo = $1 and number = 70`, ciJobRepository)
+		if err := delivery.RequestCIWholeReads(t.Context(), rig.database.Pool,
+			[]delivery.CIWholeRead{{Repo: ciJobRepository, Number: 70, SHA: eachHeadH1}}); err != nil {
+			t.Errorf("ask a whole read of #70: %v", err)
+		}
 	}})
-	rig.owe(t, rig.issue)
-	settleBy(t, rig, overtaken)
-	if asked := wholeReadAsked(t, rig, 70); asked != eachHeadH1 {
-		t.Fatalf("#70's row asks a whole read of %q after a request landed between the settle's read of it and its write, want H1", asked)
+	for _, read := range []string{"no request", "the request before it"} {
+		rig.owe(t, rig.issue)
+		settleBy(t, rig, overtaken)
+		if asked := wholeReadAsked(t, rig, 70); asked != eachHeadH1 {
+			t.Fatalf("#70's row asks a whole read of %q after a request landed between the read of a settle that read %s and its write, want H1", asked, read)
+		}
 	}
 
 	rig.listener.actionsRun(owner, name, 71, eachHeadH2, checkStatesJob, 903, 503, "completed", "success", ciRunStartedAt, ciRunCompletedAt)

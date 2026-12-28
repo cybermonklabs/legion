@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const workflowRunsPath = "/repos/" + gitHubRepository + "/actions/runs"
@@ -320,6 +322,59 @@ func TestAPassThatLostItsLeaseLeavesALaterWholeReadRequest(t *testing.T) {
 	}
 }
 
+// A results read asks for a whole read because GitHub lists a run that the record lacks. A read that
+// began before it can have listed the head without that run, so the request must outlive that read's
+// end. Requests repeated before a read are one request: each read costs GitHub calls.
+func TestAWholeReadLeavesARequestMadeWhileItRan(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	pull := head(69)
+	h.listHeads(pull)
+	h.post("check_run", webhookFor("check_run", actionsRun(pull, 1, "ci-ok"), pull.number), "carried-69")
+	h.github.setCheckRuns(gitHubRepository, pull.sha, actionsRun(pull, 1, "ci-ok"))
+	h.github.setWorkflowRuns(gitHubRepository, pull.sha, ciRun())
+	h.pass()
+	readsOnce := func(after string) {
+		t.Helper()
+		sent := h.github.count()
+		h.pass()
+		h.pass()
+		if read := h.github.sincePath(sent, runsOf(pull)); len(read) != 1 {
+			t.Fatalf("%s two passes read the head's check runs %d times, want once", after, len(read))
+		}
+		if asked := h.wholeReadAsked(pull); asked != "" {
+			t.Fatalf("%s the request names %.7s after its read, want it cleared", after, asked)
+		}
+	}
+	h.askWholeRead(pull)
+	h.askWholeRead(pull)
+	readsOnce("after a request made twice")
+
+	h.askWholeRead(pull)
+	reading, answer, ended := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	letGo := sync.OnceFunc(func() { close(answer) })
+	h.github.onRequest(runsOf(pull), func() {
+		close(reading)
+		<-answer
+	})
+	go func() {
+		defer close(ended)
+		h.reconciler.Pass(h.ctx)
+	}()
+	defer func() {
+		letGo()
+		testwait.Receive(t, "the end of the pass that reads the head", ended)
+	}()
+	testwait.Receive(t, "the whole read's request for the head's check runs", reading)
+	h.askWholeRead(pull)
+	letGo()
+	testwait.Receive(t, "the end of the pass that read the head", ended)
+	if asked := h.wholeReadAsked(pull); asked != pull.sha {
+		t.Fatalf("after a whole read the request made while it ran names %q, want %.7s", asked, pull.sha)
+	}
+	readsOnce("after a request made during a read")
+}
+
 // A whole read a settle asked for, whose writes change the head's record, marks the issues that
 // hold its pull request owed a settle of their check states (markPullRequest), so the settler
 // reads the record it asked for: the record watch marks a write that adds a suite's facts, not one
@@ -477,7 +532,7 @@ func TestAWholeReadKeepsItsRequestWhereTheLookAfterItsWritesFails(t *testing.T) 
 				t.Fatalf("after a whole read whose look after its writes failed the head is stamped %+v, want ci_read_sha and ci_read_version null", left)
 			}
 			if row.settled {
-				if err := delivery.ClearCIWholeRead(h.ctx, h.pool, gitHubRepository, int(pull.number), pull.sha); err != nil {
+				if err := delivery.ClearCIWholeRead(h.ctx, h.pool, gitHubRepository, int(pull.number), pull.sha, 1); err != nil {
 					t.Fatalf("clear the request of #%d as a settle clears it: %v", pull.number, err)
 				}
 				if asked := h.wholeReadAsked(pull); asked != "" {

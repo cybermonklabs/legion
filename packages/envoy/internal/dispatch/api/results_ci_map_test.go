@@ -547,7 +547,7 @@ func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsReadInLegacyMode(t
 	if asked, other := ciReadWholeSHA(t, database, "acme/widgets", 70), ciReadWholeSHA(t, database, "acme/infra", 9); asked != ciEachHeadH1 || other != "" {
 		t.Errorf("after the read of one head whose record lacks a suite, #70 asks a whole read of %q and #9 of %q, want #70's head %s and none", asked, other, ciEachHeadH1)
 	}
-	if err := delivery.ClearCIWholeRead(t.Context(), database.Pool, "acme/widgets", 70, ciEachHeadH1); err != nil {
+	if err := delivery.ClearCIWholeRead(t.Context(), database.Pool, "acme/widgets", 70, ciEachHeadH1, 1); err != nil {
 		t.Fatalf("clear #70's whole-read request: %v", err)
 	}
 	github.set("acme/infra", ciEachHeadH3, completedRun(93, "go-checks", "success"), completedRun(96, "go-checks", "success"))
