@@ -41,6 +41,18 @@ func TestReadAnswersEachBlobInTheOrderAsked(t *testing.T) {
 	}
 }
 
+func TestReadWithMissingKeepsTheOtherBlob(t *testing.T) {
+	t.Parallel()
+	ids := []string{first, second}
+	texts, err := Read(answering(t, ids, first+" missing\n"+second+" blob 0\n\n"), []string{"missing", "empty"}, ids, AllowMissing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(texts) != 2 || texts[0] != nil || texts[1] == nil || len(texts[1]) != 0 {
+		t.Fatalf("Read answered %#v, want a missing blob followed by an empty blob", texts)
+	}
+}
+
 func TestAnAppendToOneTextLeavesTheNextAsGitWroteIt(t *testing.T) {
 	t.Parallel()
 	ids := []string{first, second}

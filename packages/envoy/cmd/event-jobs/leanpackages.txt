@@ -7,9 +7,6 @@
 # What it found, for the 10,794 proof files of the repository it was made for, at its commit c94eed79:
 #   No module that a proof file reaches declares a grammar that reads a rawIdent or raw text.
 #   Batteries.Tactic.HelpCmd takes a rawIdent in its #help commands. No proof file reaches it.
-#   Batteries.CodeAction.Misc, Batteries.Tactic.Case, Batteries.Tactic.Congr and Iris.BI.Lib.Atomic name
-#   parsers of Lean's in their code, which may make another. No proof file reaches them.
-#   Batteries.CodeAction.Misc also names the syntax kinds that Lean gives sorry and admit.
 #   Iris.ProofMode.ProofModeM declares throwIPMError and throwIPMErrorAt, which interpolate a string.
 #   Iris.Std.DelabRule defines a parser, leading_parser matchAlts. It was read by hand: it takes
 #   Lean's own match arms and nothing else.
@@ -18,15 +15,15 @@
 # or of a raw-text parser that leanprover/lean4 at ba40183e5ad35439ab699f42b4c3842c95080985 lacks.
 #
 # Each line below is a module, the words that start an interpolating form it reaches, and raw where it
-# reaches a grammar that may read raw text or code that can rewrite a placeholder. Run
-# vendor/fetch-packages.sh in a checkout, then
+# reaches a grammar that may alter declaration boundaries, read raw text or rewrite a placeholder.
+# Command entries record the declaring module and the mandatory leading token when readable.
+# Run vendor/fetch-packages.sh in a checkout, then
 #   event-jobs audit-lean-packages <checkout>
 # and put all it prints below this header. The first line of it is a digest of the job's Lean scan
-# (lean*.go, leanparsers.txt and leantoolchain.txt) and of the lines that follow. A test fails when
-# either has changed.
-# audit d7e9043f58e4f45ae689763284610d28aea1c7a207b703c7cc13caa4b5809d32
-Batteries raw
-Batteries.Classes.Cast
+# (lean*.go, leanparsers.txt and leantoolchain.txt) and of the lines that follow. A test fails when either has changed.
+# audit ef5557058a3cd347261639395bd0f4cbe56c88215a9e36c45a83f05e04880e67
+Batteries raw command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Alias:alias command:Batteries.Tactic.HelpCmd: command:Batteries.Tactic.HelpCmd:%23help command:Batteries.Tactic.Instances:%23instances command:Batteries.Tactic.Lemma:lemma command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.OpenPrivate:open command:Batteries.Tactic.OpenPrivate:export command:Batteries.Tactic.PrintDependents:%23print command:Batteries.Tactic.PrintOpaques:%23print command:Batteries.Tactic.PrintPrefix:%23print command:Batteries.Tactic.ShowUnused:%23show_unused
+Batteries.Classes.Cast command:Batteries.Util.LibraryNote:library_note
 Batteries.Classes.Order raw
 Batteries.Classes.RatCast
 Batteries.Classes.SatisfiesM
@@ -44,21 +41,21 @@ Batteries.Control.LawfulMonadState
 Batteries.Control.Lemmas
 Batteries.Control.Nondet.Basic
 Batteries.Control.OptionT
-Batteries.Data.Array raw
-Batteries.Data.Array.Basic raw
+Batteries.Data.Array raw command:Batteries.Tactic.Alias:alias
+Batteries.Data.Array.Basic raw command:Batteries.Tactic.Alias:alias
 Batteries.Data.Array.Init.Lemmas
-Batteries.Data.Array.Lemmas
+Batteries.Data.Array.Lemmas command:Batteries.Tactic.Alias:alias
 Batteries.Data.Array.Match
 Batteries.Data.Array.Merge
 Batteries.Data.Array.Monadic
 Batteries.Data.Array.Pairwise
-Batteries.Data.Array.Scan raw
+Batteries.Data.Array.Scan raw command:Batteries.Tactic.Alias:alias
 Batteries.Data.AssocList
 Batteries.Data.AssocList.Basic
 Batteries.Data.AssocList.Lemmas
-Batteries.Data.BinaryHeap raw
+Batteries.Data.BinaryHeap raw command:Batteries.Tactic.Alias:alias
 Batteries.Data.BinaryHeap.Basic
-Batteries.Data.BinaryHeap.Lemmas raw
+Batteries.Data.BinaryHeap.Lemmas raw command:Batteries.Tactic.Alias:alias
 Batteries.Data.BinaryHeap.WF
 Batteries.Data.BinomialHeap raw
 Batteries.Data.BinomialHeap.Basic raw
@@ -90,17 +87,17 @@ Batteries.Data.FloatArray
 Batteries.Data.HashMap
 Batteries.Data.HashMap.Basic
 Batteries.Data.Int
-Batteries.Data.List raw
+Batteries.Data.List raw command:Batteries.Tactic.Alias:alias
 Batteries.Data.List.ArrayMap
 Batteries.Data.List.Basic
-Batteries.Data.List.Count
+Batteries.Data.List.Count command:Batteries.Tactic.Alias:alias
 Batteries.Data.List.Init.Lemmas
 Batteries.Data.List.Interleave
-Batteries.Data.List.Lemmas
+Batteries.Data.List.Lemmas command:Batteries.Tactic.Alias:alias
 Batteries.Data.List.Matcher
 Batteries.Data.List.Monadic
 Batteries.Data.List.Pairwise
-Batteries.Data.List.Perm
+Batteries.Data.List.Perm command:Batteries.Tactic.Alias:alias
 Batteries.Data.List.Scan raw
 Batteries.Data.MLList
 Batteries.Data.MLList.Basic
@@ -114,11 +111,11 @@ Batteries.Data.Nat.Bitwise
 Batteries.Data.Nat.Bitwise.Lemmas
 Batteries.Data.Nat.Lemmas
 Batteries.Data.PairingHeap raw
-Batteries.Data.RBMap raw
+Batteries.Data.RBMap raw command:Batteries.Tactic.Alias:alias
 Batteries.Data.RBMap.Alter raw
 Batteries.Data.RBMap.Basic raw
 Batteries.Data.RBMap.Depth raw
-Batteries.Data.RBMap.Lemmas raw
+Batteries.Data.RBMap.Lemmas raw command:Batteries.Tactic.Alias:alias
 Batteries.Data.RBMap.WF raw
 Batteries.Data.Random
 Batteries.Data.Random.MersenneTwister
@@ -138,9 +135,9 @@ Batteries.Data.UInt raw
 Batteries.Data.UnionFind raw
 Batteries.Data.UnionFind.Basic raw
 Batteries.Data.UnionFind.Lemmas raw
-Batteries.Data.Vector raw
+Batteries.Data.Vector raw command:Batteries.Tactic.Alias:alias
 Batteries.Data.Vector.Basic raw
-Batteries.Data.Vector.Lemmas raw
+Batteries.Data.Vector.Lemmas raw command:Batteries.Tactic.Alias:alias
 Batteries.Data.Vector.Monadic
 Batteries.Lean.AttributeExtra
 Batteries.Lean.EStateM
@@ -174,69 +171,69 @@ Batteries.Lean.Util.EnvSearch
 Batteries.Linter raw
 Batteries.Linter.UnnecessarySeqFocus
 Batteries.Linter.UnreachableTactic raw
-Batteries.Logic
+Batteries.Logic command:Batteries.Tactic.Alias:alias
 Batteries.Recycling.MonadSatisfying
 Batteries.Recycling.MonadSatisfying.Array
 Batteries.Recycling.MonadSatisfying.Basic
 Batteries.Recycling.MonadSatisfying.Lean
 Batteries.Recycling.MonadSatisfying.List
 Batteries.Recycling.MonadSatisfying.Vector
-Batteries.Recycling.RBTree raw
+Batteries.Recycling.RBTree raw command:Batteries.Tactic.Alias:alias
 Batteries.Recycling.RBTree.Alter raw
 Batteries.Recycling.RBTree.Basic raw
 Batteries.Recycling.RBTree.Depth raw
-Batteries.Recycling.RBTree.Lemmas raw
+Batteries.Recycling.RBTree.Lemmas raw command:Batteries.Tactic.Alias:alias
 Batteries.Recycling.RBTree.WF raw
-Batteries.Tactic.Alias
+Batteries.Tactic.Alias command:Batteries.Tactic.Alias:alias
 Batteries.Tactic.Basic raw
 Batteries.Tactic.Case raw
 Batteries.Tactic.Congr raw
 Batteries.Tactic.Exact
 Batteries.Tactic.GeneralizeProofs
-Batteries.Tactic.HelpCmd raw
+Batteries.Tactic.HelpCmd raw command:Batteries.Tactic.HelpCmd: command:Batteries.Tactic.HelpCmd:%23help command:Batteries.Util.LibraryNote:library_note
 Batteries.Tactic.Init
-Batteries.Tactic.Instances
-Batteries.Tactic.Lemma
-Batteries.Tactic.Lint
+Batteries.Tactic.Instances command:Batteries.Tactic.Instances:%23instances
+Batteries.Tactic.Lemma command:Batteries.Tactic.Lemma:lemma
+Batteries.Tactic.Lint command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
 Batteries.Tactic.Lint.Basic
-Batteries.Tactic.Lint.Frontend
+Batteries.Tactic.Lint.Frontend command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
 Batteries.Tactic.Lint.Misc
-Batteries.Tactic.Lint.Simp
+Batteries.Tactic.Lint.Simp command:Batteries.Util.LibraryNote:library_note
 Batteries.Tactic.Lint.TypeClass
 Batteries.Tactic.NoMatch
-Batteries.Tactic.OpenPrivate raw
+Batteries.Tactic.OpenPrivate raw command:Batteries.Tactic.OpenPrivate:open command:Batteries.Tactic.OpenPrivate:export
 Batteries.Tactic.PermuteGoals
-Batteries.Tactic.PrintDependents
-Batteries.Tactic.PrintOpaques
-Batteries.Tactic.PrintPrefix raw
+Batteries.Tactic.PrintDependents command:Batteries.Tactic.PrintDependents:%23print
+Batteries.Tactic.PrintOpaques command:Batteries.Tactic.PrintOpaques:%23print
+Batteries.Tactic.PrintPrefix raw command:Batteries.Tactic.PrintPrefix:%23print
 Batteries.Tactic.SeqFocus raw
-Batteries.Tactic.ShowUnused
+Batteries.Tactic.ShowUnused command:Batteries.Tactic.ShowUnused:%23show_unused
 Batteries.Tactic.SqueezeScope
 Batteries.Tactic.Trans
 Batteries.Tactic.Unreachable
 Batteries.Util.Cache
 Batteries.Util.ExtendedBinder
-Batteries.Util.LibraryNote
+Batteries.Util.LibraryNote command:Batteries.Util.LibraryNote:library_note
 Batteries.Util.Panic
 Batteries.Util.Pickle
 Batteries.Util.ProofWanted raw
 BatteriesTest.ArrayMap
 BatteriesTest.Char raw
 BatteriesTest.GeneralizeProofs
-BatteriesTest.ImportLean raw
-BatteriesTest.ImportLeanExplicit raw
-BatteriesTest.Internal.DummyLabelAttr raw
-BatteriesTest.Internal.DummyLibraryNote
-BatteriesTest.Internal.DummyLibraryNote2
+BatteriesTest.ImportLean raw command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Alias:alias command:Batteries.Tactic.HelpCmd: command:Batteries.Tactic.HelpCmd:%23help command:Batteries.Tactic.Instances:%23instances command:Batteries.Tactic.Lemma:lemma command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.OpenPrivate:open command:Batteries.Tactic.OpenPrivate:export command:Batteries.Tactic.PrintDependents:%23print command:Batteries.Tactic.PrintOpaques:%23print command:Batteries.Tactic.PrintPrefix:%23print command:Batteries.Tactic.ShowUnused:%23show_unused
+BatteriesTest.ImportLeanExplicit raw command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Alias:alias command:Batteries.Tactic.HelpCmd: command:Batteries.Tactic.HelpCmd:%23help command:Batteries.Tactic.Instances:%23instances command:Batteries.Tactic.Lemma:lemma command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.OpenPrivate:open command:Batteries.Tactic.OpenPrivate:export command:Batteries.Tactic.PrintDependents:%23print command:Batteries.Tactic.PrintOpaques:%23print command:Batteries.Tactic.PrintPrefix:%23print command:Batteries.Tactic.ShowUnused:%23show_unused
+BatteriesTest.Internal.DummyLabelAttr
+BatteriesTest.Internal.DummyLibraryNote command:Batteries.Util.LibraryNote:library_note
+BatteriesTest.Internal.DummyLibraryNote2 command:Batteries.Util.LibraryNote:library_note
 BatteriesTest.MLList
 BatteriesTest.OpenPrivateDefs
 BatteriesTest.String
 BatteriesTest.absurd raw
-BatteriesTest.alias
-BatteriesTest.alias_module
-BatteriesTest.array raw
-BatteriesTest.array_scan raw
-BatteriesTest.binaryHeap raw
+BatteriesTest.alias command:Batteries.Tactic.Alias:alias
+BatteriesTest.alias_module command:Batteries.Tactic.Alias:alias
+BatteriesTest.array raw command:Batteries.Tactic.Alias:alias
+BatteriesTest.array_scan raw command:Batteries.Tactic.Alias:alias
+BatteriesTest.binaryHeap raw command:Batteries.Tactic.Alias:alias
 BatteriesTest.by_contra raw
 BatteriesTest.case raw
 BatteriesTest.congr raw
@@ -247,30 +244,30 @@ BatteriesTest.def_wanted_transparent raw
 BatteriesTest.except
 BatteriesTest.exfalso raw
 BatteriesTest.float
-BatteriesTest.help_cmd raw
-BatteriesTest.import_lean raw
-BatteriesTest.instances
+BatteriesTest.help_cmd raw command:Batteries.Tactic.HelpCmd: command:Batteries.Tactic.HelpCmd:%23help command:Batteries.Util.LibraryNote:library_note
+BatteriesTest.import_lean raw command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Alias:alias command:Batteries.Tactic.HelpCmd: command:Batteries.Tactic.HelpCmd:%23help command:Batteries.Tactic.Instances:%23instances command:Batteries.Tactic.Lemma:lemma command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.OpenPrivate:open command:Batteries.Tactic.OpenPrivate:export command:Batteries.Tactic.PrintDependents:%23print command:Batteries.Tactic.PrintOpaques:%23print command:Batteries.Tactic.PrintPrefix:%23print command:Batteries.Tactic.ShowUnused:%23show_unused
+BatteriesTest.instances command:Batteries.Tactic.Instances:%23instances
 BatteriesTest.isIndependentOf
 BatteriesTest.kmp_iterator
 BatteriesTest.kmp_matcher
-BatteriesTest.lemma_cmd
-BatteriesTest.library_note raw
-BatteriesTest.lintLocal
+BatteriesTest.lemma_cmd command:Batteries.Tactic.Lemma:lemma
+BatteriesTest.library_note raw command:Batteries.Tactic.HelpCmd: command:Batteries.Tactic.HelpCmd:%23help command:Batteries.Util.LibraryNote:library_note
+BatteriesTest.lintLocal command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
 BatteriesTest.lintTC
-BatteriesTest.lintTrace
-BatteriesTest.lint_coinductive
-BatteriesTest.lint_docBlame
-BatteriesTest.lint_docBlameThm
-BatteriesTest.lint_lean
+BatteriesTest.lintTrace command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+BatteriesTest.lint_coinductive command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+BatteriesTest.lint_docBlame command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+BatteriesTest.lint_docBlameThm command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+BatteriesTest.lint_lean command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
 BatteriesTest.lint_seqFocus
-BatteriesTest.lint_simpNF
-BatteriesTest.lint_simpNF_respectTransparency
+BatteriesTest.lint_simpNF command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+BatteriesTest.lint_simpNF_respectTransparency command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
 BatteriesTest.lint_unreachableTactic raw
 BatteriesTest.linterVisibility
-BatteriesTest.lintsimp
-BatteriesTest.lintunused raw
+BatteriesTest.lintsimp command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+BatteriesTest.lintunused raw command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
 BatteriesTest.listMatcherEmpty
-BatteriesTest.list_enumeration
+BatteriesTest.list_enumeration command:Batteries.Tactic.Alias:alias
 BatteriesTest.list_sublists
 BatteriesTest.mergeAdjacentDups
 BatteriesTest.mersenne_twister
@@ -278,332 +275,332 @@ BatteriesTest.nondet
 BatteriesTest.norm_cast
 BatteriesTest.omega.benchmark
 BatteriesTest.on_goal
-BatteriesTest.openPrivate raw
-BatteriesTest.print_opaques
-BatteriesTest.print_prefix raw
-BatteriesTest.register_label_attr raw
+BatteriesTest.openPrivate raw command:Batteries.Tactic.OpenPrivate:open command:Batteries.Tactic.OpenPrivate:export
+BatteriesTest.print_opaques command:Batteries.Tactic.PrintOpaques:%23print
+BatteriesTest.print_prefix raw command:Batteries.Tactic.PrintPrefix:%23print
+BatteriesTest.register_label_attr
 BatteriesTest.rfl
 BatteriesTest.seq_focus raw
 BatteriesTest.show_term
-BatteriesTest.show_unused
+BatteriesTest.show_unused command:Batteries.Tactic.ShowUnused:%23show_unused
 BatteriesTest.simp_trace
 BatteriesTest.simpa
-BatteriesTest.solve_by_elim raw
+BatteriesTest.solve_by_elim
 BatteriesTest.theorem_wanted raw
 BatteriesTest.trans
-BatteriesTest.tryThis
-BatteriesTest.vector raw
+BatteriesTest.tryThis command:BatteriesTest.tryThis:%23demo1 command:BatteriesTest.tryThis:%23demo
+BatteriesTest.vector raw command:Batteries.Tactic.Alias:alias
 BatteriesTest.where raw
 CheckImports
-DumpPortingData
-Iris throwIPMError throwIPMErrorAt raw
-Iris.Algebra
-Iris.Algebra.Agree
-Iris.Algebra.Auth
-Iris.Algebra.BigOp
-Iris.Algebra.CMRA
-Iris.Algebra.CMRABigOp
-Iris.Algebra.COFESolver
-Iris.Algebra.Chain
-Iris.Algebra.Csum
-Iris.Algebra.DFrac
-Iris.Algebra.DynReservationMap
-Iris.Algebra.Excl
-Iris.Algebra.Frac
-Iris.Algebra.Functions
-Iris.Algebra.GenMap
-Iris.Algebra.Heap
-Iris.Algebra.HeapView
-Iris.Algebra.IProp
-Iris.Algebra.IsOp
-Iris.Algebra.LeibnizMultiSet
-Iris.Algebra.LeibnizSet
-Iris.Algebra.Lib
-Iris.Algebra.Lib.DFracAgree
-Iris.Algebra.Lib.ExclAuth
-Iris.Algebra.Lib.FracAuth
-Iris.Algebra.Lib.MonoList
-Iris.Algebra.Lib.MonoNat
-Iris.Algebra.Lib.MonoZ
-Iris.Algebra.Lib.SetBij
-Iris.Algebra.Lib.TimeReceipts
-Iris.Algebra.Lib.UFracAuth
-Iris.Algebra.List
-Iris.Algebra.LocalUpdates
-Iris.Algebra.MaxPrefixList
-Iris.Algebra.Monoid
-Iris.Algebra.Mra
-Iris.Algebra.Numbers
-Iris.Algebra.OFE
-Iris.Algebra.Porting
-Iris.Algebra.ReservationMap
-Iris.Algebra.StepIndex
-Iris.Algebra.UFrac
-Iris.Algebra.UPred
-Iris.Algebra.Updates
-Iris.Algebra.Vector
-Iris.Algebra.View
-Iris.BI
-Iris.BI.Algebra
-Iris.BI.BI
-Iris.BI.BIBase
-Iris.BI.BigOp
-Iris.BI.BigOp.BigAndList
-Iris.BI.BigOp.BigAndMap
-Iris.BI.BigOp.BigOp
-Iris.BI.BigOp.BigOrList
-Iris.BI.BigOp.BigSepList
-Iris.BI.BigOp.BigSepMSet
-Iris.BI.BigOp.BigSepMap
-Iris.BI.BigOp.BigSepMap2
-Iris.BI.BigOp.BigSepSet
-Iris.BI.Classes
-Iris.BI.Cmra
-Iris.BI.DerivedLaws
-Iris.BI.DerivedLawsLater
-Iris.BI.Embedding
-Iris.BI.Extensions
-Iris.BI.Instances
-Iris.BI.InternalEq
-Iris.BI.LaterCredits
-Iris.BI.Lib throwIPMError throwIPMErrorAt raw
-Iris.BI.Lib.Atomic throwIPMError throwIPMErrorAt raw
-Iris.BI.Lib.BUpdPlain throwIPMError throwIPMErrorAt
-Iris.BI.Lib.Core throwIPMError throwIPMErrorAt
-Iris.BI.Lib.Counterexamples throwIPMError throwIPMErrorAt
-Iris.BI.Lib.Fixpoint throwIPMError throwIPMErrorAt
-Iris.BI.Lib.FixpointBanach
-Iris.BI.Lib.Fractional throwIPMError throwIPMErrorAt
-Iris.BI.Lib.GenHeap throwIPMError throwIPMErrorAt
-Iris.BI.Lib.InvHeap throwIPMError throwIPMErrorAt
-Iris.BI.Lib.Laterable throwIPMError throwIPMErrorAt
-Iris.BI.Lib.MonoList throwIPMError throwIPMErrorAt
-Iris.BI.Lib.MonoNat throwIPMError throwIPMErrorAt
-Iris.BI.Lib.MonoZ throwIPMError throwIPMErrorAt
-Iris.BI.Lib.ProphMap throwIPMError throwIPMErrorAt
-Iris.BI.Lib.Relations throwIPMError throwIPMErrorAt
-Iris.BI.MonPred
-Iris.BI.Notation
-Iris.BI.Plainly
-Iris.BI.SIProp
-Iris.BI.Sbi
-Iris.BI.SbiUnfold
-Iris.BI.Telescopes
-Iris.BI.Updates
-Iris.BI.WeakestPre
-Iris.Examples throwIPMError throwIPMErrorAt raw
-Iris.Examples.ClosedProofs throwIPMError throwIPMErrorAt
-Iris.Examples.Fix
-Iris.Examples.HeapLang throwIPMError throwIPMErrorAt raw
-Iris.Examples.IProp throwIPMError throwIPMErrorAt
-Iris.Examples.Namesets throwIPMError throwIPMErrorAt
-Iris.Examples.Proofs throwIPMError throwIPMErrorAt
-Iris.Examples.Resources throwIPMError throwIPMErrorAt
-Iris.HeapLang throwIPMError throwIPMErrorAt raw
-Iris.HeapLang.Completeness throwIPMError throwIPMErrorAt
-Iris.HeapLang.DerivedLaws throwIPMError throwIPMErrorAt
-Iris.HeapLang.Instances throwIPMError throwIPMErrorAt
-Iris.HeapLang.Lib throwIPMError throwIPMErrorAt raw
-Iris.HeapLang.Lib.Arith throwIPMError throwIPMErrorAt raw
-Iris.HeapLang.Lib.Array throwIPMError throwIPMErrorAt raw
-Iris.HeapLang.Lib.Assert throwIPMError throwIPMErrorAt raw
-Iris.HeapLang.Lib.ClairvoyantCoin throwIPMError throwIPMErrorAt raw
-Iris.HeapLang.Lib.Counter throwIPMError throwIPMErrorAt raw
-Iris.HeapLang.Lib.Diverge throwIPMError throwIPMErrorAt raw
-Iris.HeapLang.Lib.LandinsKnot throwIPMError throwIPMErrorAt raw
-Iris.HeapLang.Lib.LazyCoin throwIPMError throwIPMErrorAt raw
-Iris.HeapLang.Lib.Lock throwIPMError throwIPMErrorAt
-Iris.HeapLang.Lib.NondetBool throwIPMError throwIPMErrorAt raw
-Iris.HeapLang.Lib.Par throwIPMError throwIPMErrorAt raw
-Iris.HeapLang.Lib.Quicksort throwIPMError throwIPMErrorAt raw
-Iris.HeapLang.Lib.RwLock throwIPMError throwIPMErrorAt
-Iris.HeapLang.Lib.RwSpinLock throwIPMError throwIPMErrorAt raw
-Iris.HeapLang.Lib.Spawn throwIPMError throwIPMErrorAt raw
-Iris.HeapLang.Lib.SpinLock throwIPMError throwIPMErrorAt raw
-Iris.HeapLang.Lib.TicketLock throwIPMError throwIPMErrorAt raw
-Iris.HeapLang.Lib.Unwrap throwIPMError throwIPMErrorAt raw
-Iris.HeapLang.Linter throwIPMError throwIPMErrorAt
-Iris.HeapLang.Metatheory throwIPMError throwIPMErrorAt
-Iris.HeapLang.Notation throwIPMError throwIPMErrorAt
-Iris.HeapLang.Porting
-Iris.HeapLang.PrimitiveLaws throwIPMError throwIPMErrorAt
-Iris.HeapLang.ProofMode throwIPMError throwIPMErrorAt raw
-Iris.HeapLang.ProphErasure throwIPMError throwIPMErrorAt
-Iris.HeapLang.Semantics throwIPMError throwIPMErrorAt
-Iris.HeapLang.Syntax throwIPMError throwIPMErrorAt
-Iris.HeapLang.Tactic throwIPMError throwIPMErrorAt raw
-Iris.Init
-Iris.Instances throwIPMError throwIPMErrorAt
-Iris.Instances.Classical
-Iris.Instances.Classical.Instance
-Iris.Instances.Classical.Notation
-Iris.Instances.Data
-Iris.Instances.Data.SetNotation
-Iris.Instances.Data.State
-Iris.Instances.IProp throwIPMError throwIPMErrorAt
-Iris.Instances.IProp.Instance throwIPMError throwIPMErrorAt
-Iris.Instances.Lib throwIPMError throwIPMErrorAt
-Iris.Instances.Lib.Boxes throwIPMError throwIPMErrorAt
-Iris.Instances.Lib.CInvariants throwIPMError throwIPMErrorAt
-Iris.Instances.Lib.FUpd throwIPMError throwIPMErrorAt
-Iris.Instances.Lib.FUpdFromViewShift throwIPMError throwIPMErrorAt
-Iris.Instances.Lib.GhostMap throwIPMError throwIPMErrorAt
-Iris.Instances.Lib.GhostVar throwIPMError throwIPMErrorAt
-Iris.Instances.Lib.Invariants throwIPMError throwIPMErrorAt
-Iris.Instances.Lib.LaterCredits throwIPMError throwIPMErrorAt
-Iris.Instances.Lib.NaInvariants throwIPMError throwIPMErrorAt
-Iris.Instances.Lib.SavedProp throwIPMError throwIPMErrorAt
-Iris.Instances.Lib.SetBij throwIPMError throwIPMErrorAt
-Iris.Instances.Lib.TimeReceipts throwIPMError throwIPMErrorAt
-Iris.Instances.Lib.Token throwIPMError throwIPMErrorAt
-Iris.Instances.Lib.WSat throwIPMError throwIPMErrorAt
-Iris.Instances.UPred throwIPMError throwIPMErrorAt
-Iris.Instances.UPred.Instance throwIPMError throwIPMErrorAt
-Iris.Instances.UPred.ProofMode throwIPMError throwIPMErrorAt
-Iris.ProgramLogic throwIPMError throwIPMErrorAt raw
-Iris.ProgramLogic.AbstractEctxLangCompleteness throwIPMError throwIPMErrorAt
-Iris.ProgramLogic.AbstractLangCompleteness throwIPMError throwIPMErrorAt
-Iris.ProgramLogic.AbstractWeakestPre throwIPMError throwIPMErrorAt
-Iris.ProgramLogic.Adequacy throwIPMError throwIPMErrorAt
-Iris.ProgramLogic.Atomic throwIPMError throwIPMErrorAt raw
-Iris.ProgramLogic.EctxLanguage throwIPMError throwIPMErrorAt
-Iris.ProgramLogic.EctxLifting throwIPMError throwIPMErrorAt
-Iris.ProgramLogic.EctxiLanguage throwIPMError throwIPMErrorAt
-Iris.ProgramLogic.Language throwIPMError throwIPMErrorAt
-Iris.ProgramLogic.Lifting throwIPMError throwIPMErrorAt
-Iris.ProgramLogic.OwnP throwIPMError throwIPMErrorAt
-Iris.ProgramLogic.ThreadPool throwIPMError throwIPMErrorAt
-Iris.ProgramLogic.TotalAdequacy throwIPMError throwIPMErrorAt
-Iris.ProgramLogic.TotalEctxLifting throwIPMError throwIPMErrorAt
-Iris.ProgramLogic.TotalLifting throwIPMError throwIPMErrorAt
-Iris.ProgramLogic.TotalWeakestPre throwIPMError throwIPMErrorAt
-Iris.ProgramLogic.WeakestPre throwIPMError throwIPMErrorAt
-Iris.ProofMode throwIPMError throwIPMErrorAt
-Iris.ProofMode.Classes
-Iris.ProofMode.ClassesMake
-Iris.ProofMode.Display
-Iris.ProofMode.Expr
-Iris.ProofMode.Instances throwIPMError throwIPMErrorAt
-Iris.ProofMode.InstancesCmra
-Iris.ProofMode.InstancesEmbedding
-Iris.ProofMode.InstancesFrame
-Iris.ProofMode.InstancesInternalEq
-Iris.ProofMode.InstancesLater
-Iris.ProofMode.InstancesLaterCredits throwIPMError throwIPMErrorAt
-Iris.ProofMode.InstancesMake
-Iris.ProofMode.InstancesPlainly
-Iris.ProofMode.InstancesUpdates throwIPMError throwIPMErrorAt
-Iris.ProofMode.Modalities
-Iris.ProofMode.ModalityInstances
-Iris.ProofMode.MonPred
-Iris.ProofMode.NatCancel
-Iris.ProofMode.Patterns throwIPMError throwIPMErrorAt
-Iris.ProofMode.Patterns.CasesPattern
-Iris.ProofMode.Patterns.IntroPattern throwIPMError throwIPMErrorAt
-Iris.ProofMode.Patterns.SelPattern throwIPMError throwIPMErrorAt
-Iris.ProofMode.Patterns.SpecPattern
-Iris.ProofMode.Porting
-Iris.ProofMode.ProofModeM throwIPMError throwIPMErrorAt
-Iris.ProofMode.SolveSideCondition throwIPMError throwIPMErrorAt
-Iris.ProofMode.SynthInstance
-Iris.ProofMode.SynthInstanceAttr
-Iris.ProofMode.Tactics throwIPMError throwIPMErrorAt
-Iris.ProofMode.Tactics.Accu throwIPMError throwIPMErrorAt
-Iris.ProofMode.Tactics.Apply throwIPMError throwIPMErrorAt
-Iris.ProofMode.Tactics.Assumption throwIPMError throwIPMErrorAt
-Iris.ProofMode.Tactics.Basic throwIPMError throwIPMErrorAt
-Iris.ProofMode.Tactics.Cases throwIPMError throwIPMErrorAt
-Iris.ProofMode.Tactics.Clear throwIPMError throwIPMErrorAt
-Iris.ProofMode.Tactics.Combine throwIPMError throwIPMErrorAt
-Iris.ProofMode.Tactics.Eval throwIPMError throwIPMErrorAt
-Iris.ProofMode.Tactics.ExFalso throwIPMError throwIPMErrorAt
-Iris.ProofMode.Tactics.Exact throwIPMError throwIPMErrorAt
-Iris.ProofMode.Tactics.Exists throwIPMError throwIPMErrorAt
-Iris.ProofMode.Tactics.Frame throwIPMError throwIPMErrorAt
-Iris.ProofMode.Tactics.Have throwIPMError throwIPMErrorAt
-Iris.ProofMode.Tactics.HaveCore throwIPMError throwIPMErrorAt
-Iris.ProofMode.Tactics.Induction throwIPMError throwIPMErrorAt
-Iris.ProofMode.Tactics.Intro throwIPMError throwIPMErrorAt
-Iris.ProofMode.Tactics.Inv throwIPMError throwIPMErrorAt
-Iris.ProofMode.Tactics.LeftRight throwIPMError throwIPMErrorAt
-Iris.ProofMode.Tactics.Loeb throwIPMError throwIPMErrorAt
-Iris.ProofMode.Tactics.Mod throwIPMError throwIPMErrorAt
-Iris.ProofMode.Tactics.ModIntro throwIPMError throwIPMErrorAt
-Iris.ProofMode.Tactics.Pure throwIPMError throwIPMErrorAt
-Iris.ProofMode.Tactics.Rename throwIPMError throwIPMErrorAt
-Iris.ProofMode.Tactics.Revert throwIPMError throwIPMErrorAt
-Iris.ProofMode.Tactics.RevertIntro throwIPMError throwIPMErrorAt
-Iris.ProofMode.Tactics.Rewrite throwIPMError throwIPMErrorAt
-Iris.ProofMode.Tactics.Specialize throwIPMError throwIPMErrorAt
-Iris.ProofMode.Tactics.Split throwIPMError throwIPMErrorAt
-Iris.ProofMode.Tactics.Trivial throwIPMError throwIPMErrorAt
-Iris.ProofMode.UnifHints
-Iris.Std
-Iris.Std.BigOp
-Iris.Std.BitOp
-Iris.Std.Classes
-Iris.Std.CoPset
-Iris.Std.DelabRule
-Iris.Std.Equivalence
-Iris.Std.Expr
-Iris.Std.FromMathlib
-Iris.Std.GenMultiSets
-Iris.Std.GenMultiSetsInstances
-Iris.Std.GenSets
-Iris.Std.GenSetsInstances
-Iris.Std.HeapInstances
-Iris.Std.Infinite
-Iris.Std.Linter
+DumpPortingData command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris throwIPMError throwIPMErrorAt raw command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.Algebra command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.Algebra.Agree command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule
+Iris.Algebra.Auth command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.Algebra.BigOp command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias
+Iris.Algebra.CMRA command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Algebra.CMRABigOp command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias
+Iris.Algebra.COFESolver command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Algebra.Chain command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Algebra.Csum command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Algebra.DFrac command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.Algebra.DynReservationMap command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule
+Iris.Algebra.Excl command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Algebra.Frac command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.Algebra.Functions command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Algebra.GenMap command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Algebra.Heap command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.Algebra.HeapView command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.Algebra.IProp command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Algebra.IsOp command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule
+Iris.Algebra.LeibnizMultiSet command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias
+Iris.Algebra.LeibnizSet command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias
+Iris.Algebra.Lib command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.Algebra.Lib.DFracAgree command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.Algebra.Lib.ExclAuth command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.Algebra.Lib.FracAuth command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.Algebra.Lib.MonoList command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.Algebra.Lib.MonoNat command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.Algebra.Lib.MonoZ command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.Algebra.Lib.SetBij command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule
+Iris.Algebra.Lib.TimeReceipts command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.Algebra.Lib.UFracAuth command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.Algebra.List command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias
+Iris.Algebra.LocalUpdates command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Algebra.MaxPrefixList command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.Algebra.Monoid command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Algebra.Mra command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Algebra.Numbers command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule
+Iris.Algebra.OFE command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Algebra.Porting command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Algebra.ReservationMap command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule
+Iris.Algebra.StepIndex command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Algebra.UFrac command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.Algebra.UPred command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Algebra.Updates command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Algebra.Vector command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias
+Iris.Algebra.View command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.BI command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.BI.Algebra command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.BI.BI command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule
+Iris.BI.BIBase command:Iris.Std.DelabRule:delab_rule command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.BI.BigOp command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule
+Iris.BI.BigOp.BigAndList command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule
+Iris.BI.BigOp.BigAndMap command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule
+Iris.BI.BigOp.BigOp command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule
+Iris.BI.BigOp.BigOrList command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule
+Iris.BI.BigOp.BigSepList command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule
+Iris.BI.BigOp.BigSepMSet command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule
+Iris.BI.BigOp.BigSepMap command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule
+Iris.BI.BigOp.BigSepMap2 command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule
+Iris.BI.BigOp.BigSepSet command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule
+Iris.BI.Classes command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule
+Iris.BI.Cmra command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.BI.DerivedLaws command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule
+Iris.BI.DerivedLawsLater command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.BI.Embedding command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.BI.Extensions command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule
+Iris.BI.Instances command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule
+Iris.BI.InternalEq command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.BI.LaterCredits command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.BI.Lib throwIPMError throwIPMErrorAt raw command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.BI.Lib.Atomic throwIPMError throwIPMErrorAt raw command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.BI.Lib.BUpdPlain throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.BI.Lib.Core throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.BI.Lib.Counterexamples throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.BI.Lib.Fixpoint throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.BI.Lib.FixpointBanach command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.BI.Lib.Fractional throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.BI.Lib.GenHeap throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.BI.Lib.InvHeap throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.BI.Lib.Laterable throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.BI.Lib.MonoList throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.BI.Lib.MonoNat throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.BI.Lib.MonoZ throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.BI.Lib.ProphMap throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.BI.Lib.Relations throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.BI.MonPred command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.BI.Notation command:Iris.Std.DelabRule:delab_rule command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.BI.Plainly command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.BI.SIProp command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule
+Iris.BI.Sbi command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.BI.SbiUnfold command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.BI.Telescopes command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.BI.Updates command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.BI.WeakestPre command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule
+Iris.Examples throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.Examples.ClosedProofs throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.Examples.Fix command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Examples.HeapLang throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.Examples.IProp throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.Examples.Namesets throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.Examples.Proofs throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.Examples.Resources throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.HeapLang throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.HeapLang.Completeness throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.HeapLang.DerivedLaws throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.HeapLang.Instances throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.HeapLang.Lib throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.HeapLang.Lib.Arith throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.HeapLang.Lib.Array throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.HeapLang.Lib.Assert throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.HeapLang.Lib.ClairvoyantCoin throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.HeapLang.Lib.Counter throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.HeapLang.Lib.Diverge throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.HeapLang.Lib.LandinsKnot throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.HeapLang.Lib.LazyCoin throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.HeapLang.Lib.Lock throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.HeapLang.Lib.NondetBool throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.HeapLang.Lib.Par throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.HeapLang.Lib.Quicksort throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.HeapLang.Lib.RwLock throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.HeapLang.Lib.RwSpinLock throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.HeapLang.Lib.Spawn throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.HeapLang.Lib.SpinLock throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.HeapLang.Lib.TicketLock throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.HeapLang.Lib.Unwrap throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.HeapLang.Linter throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.HeapLang.Metatheory throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.HeapLang.Notation throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.HeapLang.Porting command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.HeapLang.PrimitiveLaws throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.HeapLang.ProofMode throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.HeapLang.ProphErasure throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.HeapLang.Semantics throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.HeapLang.Syntax throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.HeapLang.Tactic throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.Init command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Instances throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.Instances.Classical command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.Instances.Classical.Instance command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.Instances.Classical.Notation command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.Instances.Data command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Instances.Data.SetNotation command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Instances.Data.State command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Instances.IProp throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.Instances.IProp.Instance throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.Instances.Lib throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.Instances.Lib.Boxes throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.Instances.Lib.CInvariants throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.Instances.Lib.FUpd throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.Instances.Lib.FUpdFromViewShift throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.Instances.Lib.GhostMap throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.Instances.Lib.GhostVar throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.Instances.Lib.Invariants throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.Instances.Lib.LaterCredits throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.Instances.Lib.NaInvariants throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.Instances.Lib.SavedProp throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.Instances.Lib.SetBij throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.Instances.Lib.TimeReceipts throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.Instances.Lib.Token throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.Instances.Lib.WSat throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.Instances.UPred throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.Instances.UPred.Instance throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.Instances.UPred.ProofMode throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProgramLogic throwIPMError throwIPMErrorAt raw command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProgramLogic.AbstractEctxLangCompleteness throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProgramLogic.AbstractLangCompleteness throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProgramLogic.AbstractWeakestPre throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProgramLogic.Adequacy throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProgramLogic.Atomic throwIPMError throwIPMErrorAt raw command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProgramLogic.EctxLanguage throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProgramLogic.EctxLifting throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProgramLogic.EctxiLanguage throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProgramLogic.Language throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProgramLogic.Lifting throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProgramLogic.OwnP throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProgramLogic.ThreadPool throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProgramLogic.TotalAdequacy throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProgramLogic.TotalEctxLifting throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProgramLogic.TotalLifting throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProgramLogic.TotalWeakestPre throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProgramLogic.WeakestPre throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.Classes command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.ProofMode.ClassesMake command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.ProofMode.Display command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.ProofMode.Expr command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.ProofMode.Instances throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.InstancesCmra command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.ProofMode.InstancesEmbedding command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.ProofMode.InstancesFrame command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.InstancesInternalEq command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.InstancesLater command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.InstancesLaterCredits throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.InstancesMake command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.ProofMode.InstancesPlainly command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.ProofMode.InstancesUpdates throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.Modalities command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.ProofMode.ModalityInstances command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.ProofMode.MonPred command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.NatCancel command:Iris.ProofMode.SynthInstance:%23ipm_synth command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.ProofMode.Patterns throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.Patterns.CasesPattern command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.ProofMode.Patterns.IntroPattern throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.Patterns.SelPattern throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.Patterns.SpecPattern command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.ProofMode.Porting command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.ProofMode.ProofModeM throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.SolveSideCondition throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.SynthInstance command:Iris.ProofMode.SynthInstance:%23ipm_synth command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.ProofMode.SynthInstanceAttr command:Iris.Std.DelabRule:delab_rule command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.ProofMode.Tactics throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.Tactics.Accu throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.Tactics.Apply throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.Tactics.Assumption throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.Tactics.Basic throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.Tactics.Cases throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.Tactics.Clear throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.Tactics.Combine throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.Tactics.Eval throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.Tactics.ExFalso throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.Tactics.Exact throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.Tactics.Exists throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.Tactics.Frame throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.Tactics.Have throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.Tactics.HaveCore throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.Tactics.Induction throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.Tactics.Intro throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.Tactics.Inv throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.Tactics.LeftRight throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.Tactics.Loeb throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.Tactics.Mod throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.Tactics.ModIntro throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.Tactics.Pure throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.Tactics.Rename throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.Tactics.Revert throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.Tactics.RevertIntro throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.Tactics.Rewrite throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.Tactics.Specialize throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.Tactics.Split throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.Tactics.Trivial throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+Iris.ProofMode.UnifHints command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+Iris.Std command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule
+Iris.Std.BigOp command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Std.BitOp command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Std.Classes command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Std.CoPset command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias
+Iris.Std.DelabRule command:Iris.Std.DelabRule:delab_rule command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Std.Equivalence command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Std.Expr command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Std.FromMathlib command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Std.GenMultiSets command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias
+Iris.Std.GenMultiSetsInstances command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias
+Iris.Std.GenSets command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias
+Iris.Std.GenSetsInstances command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias
+Iris.Std.HeapInstances command:Batteries.Tactic.Alias:alias command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Std.Infinite command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias
+Iris.Std.Linter command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
 Iris.Std.Linter.DeclarationNames
 Iris.Std.Linter.DocPrime
-Iris.Std.Linter.DupNamespace
+Iris.Std.Linter.DupNamespace command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
 Iris.Std.Linter.Style
 Iris.Std.Linter.Whitespace
-Iris.Std.List
-Iris.Std.Namespaces
-Iris.Std.Nat
-Iris.Std.Notation
-Iris.Std.Option
-Iris.Std.PartialMap
-Iris.Std.Positives
-Iris.Std.Prod
-Iris.Std.Qq
-Iris.Std.Relation
-Iris.Std.Rewrite
-Iris.Std.RocqPorting
-Iris.Std.Set
-Iris.Std.TC
-Iris.Std.Tactic
-Iris.Std.Telescopes
-Iris.Std.Try
-Iris.Std.Vector
-IrisTest.Atomic throwIPMError throwIPMErrorAt raw
-IrisTest.BigOp throwIPMError throwIPMErrorAt
-IrisTest.Display throwIPMError throwIPMErrorAt
-IrisTest.Embedding throwIPMError throwIPMErrorAt
-IrisTest.HeapLang throwIPMError throwIPMErrorAt raw
-IrisTest.HeapLang.Apply throwIPMError throwIPMErrorAt raw
-IrisTest.HeapLang.HeapTactics throwIPMError throwIPMErrorAt raw
-IrisTest.HeapLang.Linter throwIPMError throwIPMErrorAt raw
-IrisTest.HeapLang.Notation throwIPMError throwIPMErrorAt raw
-IrisTest.HeapLang.Par throwIPMError throwIPMErrorAt raw
-IrisTest.HeapLang.Semantics throwIPMError throwIPMErrorAt
-IrisTest.HeapLang.Tactics throwIPMError throwIPMErrorAt raw
-IrisTest.HeapLang.WeakestPre throwIPMError throwIPMErrorAt raw
-IrisTest.HypMetadata throwIPMError throwIPMErrorAt
-IrisTest.Instances throwIPMError throwIPMErrorAt
-IrisTest.InstancesImport throwIPMError throwIPMErrorAt
-IrisTest.KernelIif throwIPMError throwIPMErrorAt
-IrisTest.Language throwIPMError throwIPMErrorAt
-IrisTest.Linter
-IrisTest.MonPred throwIPMError throwIPMErrorAt
-IrisTest.Notation
-IrisTest.SbiUnfold
-IrisTest.Tactics throwIPMError throwIPMErrorAt
-IrisTest.Telescopes throwIPMError throwIPMErrorAt
-IrisTest.UPred throwIPMError throwIPMErrorAt
-IrisTest.Updates
-IrisTest.WeakestPre throwIPMError throwIPMErrorAt raw
+Iris.Std.List command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias
+Iris.Std.Namespaces command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias
+Iris.Std.Nat command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Std.Notation command:Iris.Std.DelabRule:delab_rule command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Std.Option command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Std.PartialMap command:Batteries.Tactic.Alias:alias command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Std.Positives command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias
+Iris.Std.Prod command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Std.Qq command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Std.Relation command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Std.Rewrite command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Std.RocqPorting command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept
+Iris.Std.Set command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Std.TC command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Std.Tactic command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Std.Telescopes command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule
+Iris.Std.Try command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+Iris.Std.Vector command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+IrisTest.Atomic throwIPMError throwIPMErrorAt raw command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+IrisTest.BigOp throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule command:Iris.ProofMode.SynthInstance:%23ipm_synth
+IrisTest.Display throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+IrisTest.Embedding throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+IrisTest.HeapLang throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule command:Iris.ProofMode.SynthInstance:%23ipm_synth
+IrisTest.HeapLang.Apply throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+IrisTest.HeapLang.HeapTactics throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+IrisTest.HeapLang.Linter throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule command:Iris.ProofMode.SynthInstance:%23ipm_synth
+IrisTest.HeapLang.Notation throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule command:Iris.ProofMode.SynthInstance:%23ipm_synth
+IrisTest.HeapLang.Par throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+IrisTest.HeapLang.Semantics throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule command:Iris.ProofMode.SynthInstance:%23ipm_synth
+IrisTest.HeapLang.Tactics throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+IrisTest.HeapLang.WeakestPre throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+IrisTest.HypMetadata throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+IrisTest.Instances throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+IrisTest.InstancesImport throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+IrisTest.KernelIif throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias command:Iris.Std.DelabRule:delab_rule command:Iris.ProofMode.SynthInstance:%23ipm_synth
+IrisTest.Language throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+IrisTest.Linter command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters
+IrisTest.MonPred throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+IrisTest.Notation command:Iris.Std.DelabRule:delab_rule command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias
+IrisTest.SbiUnfold command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+IrisTest.Tactics throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+IrisTest.Telescopes throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+IrisTest.UPred throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
+IrisTest.Updates command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias
+IrisTest.WeakestPre throwIPMError throwIPMErrorAt command:Iris.Std.RocqPorting:%23rocq_ignore command:Iris.Std.RocqPorting:%23rocq_ignore_file command:Iris.Std.RocqPorting:%23rocq_concept command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Iris.Std.DelabRule:delab_rule command:Batteries.Tactic.Alias:alias command:Iris.ProofMode.SynthInstance:%23ipm_synth
 Qq
 Qq.AssertInstancesCommute
 Qq.Commands
@@ -632,4 +629,4 @@ QqTest.misc
 QqTest.mkPairwiseEquality
 QqTest.strengthenInstance
 QqTest.typeclass
-runLinter raw
+runLinter raw command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.Alias:alias

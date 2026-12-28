@@ -30,6 +30,7 @@ const (
 	leanArrow
 	leanDefine
 	leanGrammarCommand
+	leanAttributeRegistration
 	leanUncertain
 	leanRaw
 )
@@ -43,7 +44,8 @@ var leanNameKinds = map[string]leanKind{
 	"infix": leanGrammarCommand, "infixl": leanGrammarCommand, "infixr": leanGrammarCommand,
 	"prefix": leanGrammarCommand, "postfix": leanGrammarCommand, "binder_predicate": leanGrammarCommand,
 	"leading_parser": leanRaw, "trailing_parser": leanRaw, "register_parser_alias": leanRaw, "declare_simp_like_tactic": leanRaw,
-	"register_simp_attr": leanRaw, "register_sym_simp_attr": leanRaw, "register_grind_attr": leanRaw, "register_label_attr": leanRaw,
+	"register_simp_attr": leanAttributeRegistration, "register_sym_simp_attr": leanAttributeRegistration,
+	"register_grind_attr": leanAttributeRegistration, "register_label_attr": leanAttributeRegistration,
 }
 
 var leanOperators = []struct {
@@ -63,30 +65,73 @@ var leanFormArguments = map[string][]leanKind{
 	"logNamedWarning": {leanName}, "logNamedWarningAt": {leanName, leanName},
 }
 
+type sourceDeclaration struct {
+	Kind  string  `json:"kind"`
+	Name  *string `json:"name"`
+	Count uint32  `json:"count"`
+}
+
 type leanSource struct {
-	imports       []string
-	count         uint32
-	certain       bool
-	raw           bool
-	rewrites      bool
-	interpolators []string
+	imports           []string
+	count             uint32
+	certain           bool
+	raw               bool
+	rewrites          bool
+	interpolators     []string
+	declarations      []sourceDeclaration
+	commandGrammars   []leanCommandGrammar
+	commandReason     string
+	declarationReason string
+	headerUncertain   bool
+}
+
+func (s leanSource) uncertainty() string {
+	switch {
+	case s.rewrites:
+		return "its own text can rewrite a placeholder"
+	case s.commandReason != "":
+		return s.commandReason
+	case s.declarationReason != "":
+		return s.declarationReason
+	default:
+		return "its own text"
+	}
 }
 
 func readLean(text []byte, interpolators map[string]bool) leanSource {
+	var declarations leanDeclarations
+	source := scanLean(text, interpolators, &declarations)
+	source.declarationReason = declarations.reason
+	source.certain = source.certain && declarations.reason == ""
+	if source.certain {
+		source.declarations = declarations.list
+	}
+	return source
+}
+
+func scanLean(text []byte, interpolators map[string]bool, declarations *leanDeclarations) leanSource {
 	lexer := leanLexer{rest: text, interpolators: interpolators, opensLine: true}
 	imports, plain, known := lexer.header()
 	source := leanSource{imports: imports, certain: plain && known, raw: !known}
+	if declarations != nil && (!source.certain || !leanPlainHeader(text[:len(text)-len(lexer.rest)])) {
+		source.headerUncertain = true
+		declarations.reason = "unsupported Lean header"
+	}
 	var grammar leanGrammar
 	var arguments []leanKind
 	awaiting, formLine, prefixed, unclear := false, 0, false, false
 	for {
 		line, rest := lexer.line, lexer.rest
 		isMessage := awaiting && len(arguments) == 0 && line == formLine
+		inInterpolation := len(lexer.openBraces) > 0
 		token := lexer.next(prefixed || isMessage)
+		if declarations != nil {
+			declarations.read(token, lexer.rest, inInterpolation)
+		}
 		if token.kind == leanBlank {
 			continue
 		}
-		grammar.read(token)
+		grammar.read(token, lexer.rest)
 		switch {
 		case !awaiting:
 		case len(arguments) > 0 && token.kind == arguments[0]:
@@ -98,7 +143,12 @@ func readLean(text []byte, interpolators map[string]bool) leanSource {
 		switch token.kind {
 		case leanEnd:
 			source.raw, source.rewrites, source.interpolators = source.raw || grammar.raw, grammar.rewrites, grammar.interpolators
-			source.certain = source.certain && !source.raw && !source.rewrites && len(source.interpolators) == 0
+			source.commandGrammars = grammar.commands
+			if declarations != nil {
+				source.commandReason = leanCommandReason(text, source.commandGrammars)
+			}
+			source.certain = source.certain && !source.raw && !source.rewrites &&
+				len(source.interpolators) == 0 && source.commandReason == ""
 			return source
 		case leanUncertain, leanRaw:
 			source.certain = false
@@ -114,6 +164,65 @@ func readLean(text []byte, interpolators map[string]bool) leanSource {
 		}
 		prefixed = token.kind == leanPrefix
 	}
+}
+
+var leanDeclarationKinds = map[string]bool{
+	"theorem": true, "def": true, "abbrev": true, "instance": true, "example": true,
+	"axiom": true, "opaque": true, "structure": true, "inductive": true, "class": true, "coinductive": true,
+}
+
+var leanOtherCommands = map[string]bool{
+	"open": true, "set_option": true,
+	"attribute": true, "variable": true, "universe": true, "include": true, "omit": true,
+	"export": true, "initialize": true, "builtin_initialize": true, "register_option": true,
+	"macro_rules": true, "elab_rules": true, "add_decl_doc": true, "run_cmd": true,
+	"unlock_limits": true, "assert_not_exists": true, "assert_not_imported": true,
+	"deprecated_syntax": true, "deprecated_module": true, "init_quot": true, "docs_to_verso": true,
+	"register_tactic_tag": true, "tactic_extension": true, "recommended_spelling": true,
+	"gen_injective_theorems": true, "register_error_explanation": true,
+}
+
+// Hash commands share their prefix with terms such as 0#w and #v[0].
+var leanHashCommands = map[string]bool{
+	"#check": true, "#check_failure": true, "#check_assertions": true, "#import_path": true,
+	"#eval": true, "#eval!": true, "#reduce": true, "#synth": true, "#exit": true, "#print": true,
+	"#where": true, "#version": true, "#with_exporting": true, "#dump_async_env_state": true,
+	"#show_deprecated_modules": true, "#guard": true, "#guard_msgs": true, "#check_tactic": true,
+	"#check_simp": true, "#check_tactic_failure": true, "#discr_tree_key": true, "#discr_tree_simp_key": true,
+	"#grind_lint": true, "#guard_expr": true, "#guard_panic": true, "#info_trees": true, "#time": true, "#widget": true,
+}
+
+func leanHashName(rest []byte) string {
+	width, closed := leanNameWidth(rest)
+	if !closed {
+		return ""
+	}
+	return "#" + string(rest[:width])
+}
+
+func leanDeclarationWord(word string) bool {
+	return leanDeclarationKinds[word] || word == "lemma"
+}
+
+func leanScopeWord(word string) bool {
+	return word == "namespace" || word == "section" || word == "end" || word == "mutual"
+}
+
+func leanBoundaryWord(word string) bool {
+	kind := leanNameKinds[word]
+	return leanDeclarationWord(word) || leanScopeWord(word) || leanOtherCommands[word] ||
+		leanHashCommands[word] || kind == leanGrammarCommand || kind == leanAttributeRegistration ||
+		kind == leanModifier || word == "alias" || word == "with_weak_namespace" || word == "local" || word == "scoped"
+}
+
+func leanQualifiedName(namespace, name string) string {
+	if root, ok := strings.CutPrefix(name, "_root_."); ok {
+		return root
+	}
+	if namespace == "" {
+		return name
+	}
+	return namespace + "." + name
 }
 
 func leanInterpolatedWidth(text []byte) int {
@@ -140,11 +249,14 @@ type leanToken struct {
 	opensLine   bool
 	beginsLine  bool
 	inAttribute bool
+	line        int
+	column      int
 }
 
 type leanLexer struct {
 	rest         []byte
 	line         int
+	column       int
 	last         leanKind
 	beforeLast   leanKind
 	termEnded    bool
@@ -165,9 +277,16 @@ func (l *leanLexer) next(interpolated bool) leanToken {
 	line := l.line
 	token := l.read(interpolated)
 	token.opensLine, token.beginsLine, token.inAttribute = l.opensLine, line >= l.linesUsed, l.inAttributes > 0
+	token.line, token.column = line, l.column
 	l.rest = l.rest[len(token.text):]
 	l.opensLine = token.text[len(token.text)-1] == '\n'
-	l.line += bytes.Count(token.text, []byte("\n"))
+	newlines := bytes.Count(token.text, []byte("\n"))
+	l.line += newlines
+	if newlines == 0 {
+		l.column += len(token.text)
+	} else {
+		l.column = len(token.text) - bytes.LastIndexByte(token.text, '\n') - 1
+	}
 	isDot := token.kind == leanDot && len(token.text) == 1
 	l.afterField, l.afterLoose = isDot && l.termEnded || token.kind == leanPipeDot, isDot && !l.termEnded
 	last, _ := utf8.DecodeLastRune(token.text)
@@ -272,7 +391,11 @@ func (l *leanLexer) read(interpolated bool) leanToken {
 		return of(leanBlank, until(text, "\n"))
 	}
 	if bytes.HasPrefix(text, []byte("/-")) {
-		return of(leanBlank, leanBlockComment(text))
+		width, closed := leanBlockComment(text)
+		if !closed {
+			return of(leanUncertain, width)
+		}
+		return of(leanBlank, width)
 	}
 	if bytes.HasPrefix(text, []byte(`b"`)) {
 		return l.readString(leanOther, 2, false)
@@ -298,8 +421,8 @@ func (l *leanLexer) read(interpolated bool) leanToken {
 	switch {
 	case !closed:
 		return of(leanUncertain, width)
-	case kind == leanRaw:
-		return of(leanRaw, width)
+	case kind == leanRaw || kind == leanAttributeRegistration:
+		return of(kind, width)
 	case l.afterField:
 		return of(leanOther, width)
 	case kind == leanGrammarCommand && !l.afterLoose:
@@ -361,7 +484,7 @@ func until(text []byte, end string) int {
 	return len(text)
 }
 
-func leanBlockComment(text []byte) int {
+func leanBlockComment(text []byte) (int, bool) {
 	depth, i := 1, len("/-")
 	if bytes.HasPrefix(text, []byte("/--")) {
 		i = len("/--")
@@ -375,13 +498,13 @@ func leanBlockComment(text []byte) int {
 			depth--
 			i += 2
 			if depth == 0 {
-				return i
+				return i, true
 			}
 		default:
 			i++
 		}
 	}
-	return len(text)
+	return len(text), false
 }
 
 func leanRawString(text []byte) int {

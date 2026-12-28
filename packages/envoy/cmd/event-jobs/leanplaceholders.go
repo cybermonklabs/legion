@@ -8,6 +8,7 @@ import (
 var leanPlaceholderKinds = []string{
 	"Lean.Parser.Term.sorry", "Lean.Parser.Tactic.tacticSorry", "Lean.Parser.Tactic.tacticAdmit",
 	"Lean.Parser.Tactic.Grind.sorry", "Lean.Parser.Tactic.Grind.grindAdmit",
+	"Lean.Elab.Term.elabSorry",
 }
 
 func (g *leanGrammar) rewritesPlaceholder(token leanToken) bool {

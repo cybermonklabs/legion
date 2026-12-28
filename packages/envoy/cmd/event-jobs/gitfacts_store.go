@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
@@ -50,6 +51,9 @@ func (s *clickhouseGitStore) insert(ctx context.Context, table string, body []by
 		}
 		settings += fmt.Sprintf(", insert_quorum = %d, insert_quorum_parallel = 0", s.mergeQuorum)
 	}
+	if table == "git_merge_proofs" {
+		settings += ", input_format_json_ignore_unknown_keys_in_named_tuple = 0"
+	}
 	if err := s.client.Exec(ctx, "INSERT INTO events."+table+" SETTINGS "+settings+" FORMAT JSONEachRow\n"+string(body)); err != nil {
 		return fmt.Errorf("insert into events.%s: %w", table, err)
 	}
@@ -58,6 +62,47 @@ func (s *clickhouseGitStore) insert(ctx context.Context, table string, body []by
 
 func (s *clickhouseGitStore) columns(ctx context.Context, tables []string) (map[string][]string, error) {
 	return (&clickhouseCodeStore{client: s.client}).columns(ctx, tables)
+}
+
+func (s *clickhouseGitStore) checkProofFiles(ctx context.Context) error {
+	rows, err := rowsOf[struct {
+		Type string `json:"type"`
+	}](ctx, s.client, `SELECT type FROM system.columns
+WHERE database = 'events' AND table = 'git_merge_proofs' AND name = 'files'`+jsonRows)
+	if err != nil {
+		return fmt.Errorf("read the type of events.git_merge_proofs.files: %w", err)
+	}
+	if len(rows) != 1 || !proofFilesHaveDeclarationsAndReason(rows[0].Type) {
+		return fmt.Errorf("events.git_merge_proofs.files must end with a declarations array followed by reason LowCardinality(String)")
+	}
+	return nil
+}
+
+func proofFilesHaveDeclarationsAndReason(columnType string) bool {
+	fields, ok := strings.CutPrefix(columnType, "Array(Tuple(")
+	if !ok {
+		return false
+	}
+	fields, ok = strings.CutSuffix(fields, "))")
+	if !ok {
+		return false
+	}
+	const declarations = "declarations Array(Tuple("
+	const reason = "reason LowCardinality(String)"
+	depth, from, previous := 0, 0, ""
+	for i, char := range fields {
+		switch char {
+		case '(':
+			depth++
+		case ')':
+			depth--
+		case ',':
+			if depth == 0 {
+				previous, from = strings.TrimSpace(fields[from:i]), i+1
+			}
+		}
+	}
+	return depth == 0 && strings.HasPrefix(previous, declarations) && strings.TrimSpace(fields[from:]) == reason
 }
 
 func (s *clickhouseGitStore) listedRepositories(ctx context.Context) ([]listedRepository, error) {

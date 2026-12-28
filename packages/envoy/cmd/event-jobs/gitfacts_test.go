@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -95,9 +98,7 @@ func TestGitFactsBackfillReadsEachPullRequestsMergesAndConflicts(t *testing.T) {
 	if !reflect.DeepEqual(s.baseRows, wantBase) {
 		t.Errorf("git_base_commits = %+v, want %+v", s.baseRows, wantBase)
 	}
-	if !slices.Equal(s.sent, []string{"git_base_commits", "git_merges", "git_conflicts", "git_pr_runs", "git_runs"}) {
-		t.Errorf("inserts = %v, want base commits, merges, conflicts, then pull request runs, and the run last", s.sent)
-	}
+	requireFactsBeforeRuns(t, s.sent)
 }
 
 func TestGitFactsRunsAfterTheBackfillAskGitHubNothing(t *testing.T) {
@@ -910,13 +911,76 @@ func TestGitFactsWritesNoPullRequestRunWhenItsMergesAreRefused(t *testing.T) {
 	if err := h.job(factsAt(3)).run(context.Background()); !errors.As(err, &unconfirmed) || unconfirmed.table != "git_merges" {
 		t.Fatalf("run = %v, want it stopped at the unconfirmed merges insert", err)
 	}
-	if !slices.Equal(h.store.sent, []string{"git_base_commits", "git_merges"}) || len(h.store.runRows) != 0 || len(h.store.runs) != 0 {
-		t.Fatalf("inserts = %v, pull request runs %+v, runs %+v; want none after the refused merges", h.store.sent, h.store.runRows, h.store.runs)
+	if slices.Contains(h.store.sent, "git_pr_runs") || slices.Contains(h.store.sent, "git_runs") {
+		t.Fatalf("a refused facts insert wrote a run: %v", h.store.sent)
 	}
+	refusedInserts := len(h.store.sent)
 	h.store.refuse = ""
 	h.run(3)
-	if got := h.store.sent[2:]; !slices.Equal(got, []string{"git_base_commits", "git_merges", "git_conflicts", "git_pr_runs", "git_runs"}) {
-		t.Fatalf("control: inserts = %v, want git_pr_runs after git_merges and the other facts", got)
+	requireFactsBeforeRuns(t, h.store.sent[refusedInserts:])
+}
+
+func requireFactsBeforeRuns(t *testing.T, inserts []string) {
+	t.Helper()
+	firstRun := slices.Index(inserts, "git_pr_runs")
+	if firstRun <= 0 || firstRun != len(inserts)-2 || inserts[len(inserts)-1] != "git_runs" {
+		t.Fatalf("want facts inserts followed by the two run inserts, got %v", inserts)
+	}
+}
+
+func TestGitFactsRequiresDeclarationsAndReasonInTheProofFilesTuple(t *testing.T) {
+	t.Parallel()
+	const oldFields = "old_path String, new_path String, status LowCardinality(String), before_count Nullable(UInt32), after_count Nullable(UInt32), complete UInt8"
+	const declarations = ", declarations Array(Tuple(side String, kind String, name Nullable(String), count UInt32))"
+	const reason = ", reason LowCardinality(String)"
+	for _, tc := range []struct {
+		name, fields string
+		accepted     bool
+	}{
+		{"v4", oldFields, false},
+		{"without reason", oldFields + declarations, false},
+		{"v5", oldFields + declarations + reason, true},
+		{"nested declarations", oldFields + ", other Tuple(declarations Array(String))" + reason, false},
+		{"nested reason", oldFields + declarations + ", other Tuple(reason LowCardinality(String))", false},
+		{"reason before declarations", oldFields + reason + declarations, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			columns, err := newFakeGitStore(t).columns(t.Context(), slices.Concat(gitReadTables, slices.Collect(maps.Keys(gitWrittenRows))))
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Error(err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				query := string(body)
+				encoder := json.NewEncoder(w)
+				switch {
+				case strings.Contains(query, "groupArray(name)"):
+					for table, names := range columns {
+						if err := encoder.Encode(map[string]any{"table": table, "columns": names}); err != nil {
+							t.Error(err)
+						}
+					}
+				case strings.Contains(query, "system.columns") && strings.Contains(query, "'git_merge_proofs'") && strings.Contains(query, "'files'"):
+					if err := encoder.Encode(map[string]string{"type": "Array(Tuple(" + tc.fields + "))"}); err != nil {
+						t.Error(err)
+					}
+				default:
+					t.Errorf("unexpected schema query %q", query)
+					w.WriteHeader(http.StatusBadRequest)
+				}
+			}))
+			defer server.Close()
+			job := gitFactsJob{store: &clickhouseGitStore{client: telemetry.NewClient(server.URL, telemetry.Login{})}}
+			err = job.checkStore(t.Context())
+			if tc.accepted && err != nil || !tc.accepted && (err == nil || !strings.Contains(err.Error(), "declarations")) {
+				t.Fatalf("checkStore acceptance = %t, error = %v, want acceptance %t", err == nil, err, tc.accepted)
+			}
+		})
 	}
 }
 

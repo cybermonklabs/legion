@@ -1,22 +1,39 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os/exec"
 	"path"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/gitblob"
 )
 
-const leanExperimentPrefix = "linux-exp-"
+const (
+	completeProofs   = "declarations_complete"
+	incompleteProofs = "declarations_incomplete"
+	noProofSources   = "no_lean_or_rocq_file"
+)
 
 const (
-	completeProofs   = "complete"
-	incompleteProofs = "incomplete"
-	noProofPath      = "no_proof_path"
+	proofRocqNotRead        = "rocq_not_read"
+	proofLeanHeader         = "unsupported_lean_header"
+	proofLeanCommand        = "unsupported_lean_command"
+	proofLeanBlobUnreadable = "lean_blob_unreadable"
+	proofNotRegular         = "non_regular_file"
+	proofToolchainUnaudited = "toolchain_not_audited"
+	proofSourceRewrite      = "source_can_rewrite_placeholder"
+	proofImportRewrite      = "import_can_rewrite_placeholder"
+	proofImportRaw          = "import_reads_raw_text"
+	proofImportUnresolved   = "lean_import_unresolved"
 )
 
 const (
@@ -39,12 +56,19 @@ type gitMergeProofRow struct {
 }
 
 type proofFile struct {
-	OldPath  string  `json:"old_path"`
-	NewPath  string  `json:"new_path"`
-	Status   string  `json:"status"`
-	Before   *uint32 `json:"before_count"`
-	After    *uint32 `json:"after_count"`
-	Complete uint8   `json:"complete"`
+	OldPath      string            `json:"old_path"`
+	NewPath      string            `json:"new_path"`
+	Status       string            `json:"status"`
+	Before       *uint32           `json:"before_count"`
+	After        *uint32           `json:"after_count"`
+	Complete     uint8             `json:"complete"`
+	Declarations []sideDeclaration `json:"declarations"`
+	Reason       string            `json:"reason"`
+}
+
+type sideDeclaration struct {
+	Side string `json:"side"`
+	sourceDeclaration
 }
 
 type mergedClose struct {
@@ -66,9 +90,6 @@ type mergedPull struct {
 }
 
 func (j *gitFactsJob) mergeProofs(ctx context.Context, r *gitRun, read *repoRead, commits []gitBaseCommitRow) ([]gitMergeProofRow, error) {
-	if !strings.HasPrefix(path.Base(read.repo.name), leanExperimentPrefix) {
-		return nil, nil
-	}
 	repositoryID, err := j.store.repositoryID(ctx, read.repo.name)
 	if err != nil {
 		return nil, fmt.Errorf("read the repository's ID: %w", err)
@@ -171,13 +192,47 @@ func mergedPulls(repositoryID uint64, closes []mergedClose) map[string]mergedPul
 	return pulls
 }
 
-func isProofPath(name string) bool {
-	return path.Base(name) == "Proof.lean" && !strings.HasPrefix(name, "LinuxProof/")
+func runMergeProofs(ctx context.Context, dir string, in io.Reader, out io.Writer) error {
+	job := gitFactsJob{git: "git", leanAudit: linuxExperimentAudit()}
+	repo := repoRead{dir: dir, repo: codeRepository{name: dir}}
+	encoder := json.NewEncoder(out)
+	scanner := bufio.NewScanner(in)
+	for line := 1; scanner.Scan(); line++ {
+		pair := strings.Fields(scanner.Text())
+		if len(pair) != 2 || !proofObjectID(pair[0]) || !proofObjectID(pair[1]) {
+			return fmt.Errorf("line %d: expected a first-parent and commit object ID", line)
+		}
+		firstParent, sha := pair[0], pair[1]
+		evidence, files, err := job.proofFiles(ctx, &repo, firstParent, sha)
+		if err != nil {
+			return fmt.Errorf("line %d, commit %s: %w", line, sha, err)
+		}
+		row := struct {
+			SHA         string      `json:"sha"`
+			FirstParent string      `json:"first_parent"`
+			Evidence    string      `json:"evidence"`
+			Files       []proofFile `json:"files"`
+		}{sha, firstParent, evidence, files}
+		if err := encoder.Encode(row); err != nil {
+			return err
+		}
+	}
+	return scanner.Err()
+}
+
+func proofObjectID(id string) bool {
+	if len(id) != 40 && len(id) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(id)
+	return err == nil
 }
 
 func (j *gitFactsJob) proofFiles(ctx context.Context, read *repoRead, firstParent, sha string) (string, []proofFile, error) {
 	files := []proofFile{}
 	if firstParent == "" {
+		slog.Warn("git facts: a commit has no first parent; its proof evidence is incomplete",
+			"repository", read.repo.name, "commit", sha)
 		return incompleteProofs, files, nil
 	}
 	out, err := j.gitOutput(ctx, read.dir, "diff-tree", "-r", "-z", "--raw", "--no-abbrev", "-M", "-l0", firstParent, sha)
@@ -193,35 +248,51 @@ func (j *gitFactsJob) proofFiles(ctx context.Context, read *repoRead, firstParen
 	if err != nil {
 		return "", nil, err
 	}
-	evidence := noProofPath
+	blobs, err := j.proofBlobs(ctx, read, sha, changes)
+	if err != nil {
+		return "", nil, err
+	}
+	evidence := noProofSources
 	for _, change := range changes {
-		if !isProofPath(change.old.path) && !isProofPath(change.current.path) {
+		if !isProofSource(change.old.path) && !isProofSource(change.current.path) {
 			continue
 		}
 		file := proofFile{OldPath: change.old.path, NewPath: change.current.path, Status: change.status, Complete: 1}
+		file.Declarations = []sideDeclaration{}
 		for _, side := range []struct {
 			fileSide
 			commit string
 			count  **uint32
-		}{{change.old, firstParent, &file.Before}, {change.current, sha, &file.After}} {
-			if side.path == "" {
+			name   string
+		}{{change.old, firstParent, &file.Before, "before"}, {change.current, sha, &file.After, "after"}} {
+			if !isProofSource(side.path) {
 				continue
 			}
-			if *side.count, err = j.placeholders(ctx, read, side.commit, side.fileSide); err != nil {
+			result, err := j.proofSource(ctx, read, side.commit, side.fileSide, blobs[side.blob])
+			if err != nil {
 				return "", nil, err
 			}
-			if *side.count == nil {
-				file.Complete = 0
+			*side.count = result.count
+			if file.Reason == "" && result.reason != "" {
+				file.Reason, file.Complete = result.reason, 0
+			}
+			for _, declaration := range result.declarations {
+				file.Declarations = append(file.Declarations, sideDeclaration{Side: side.name, sourceDeclaration: declaration})
 			}
 		}
 		files = append(files, file)
 		if file.Complete == 0 {
 			evidence = incompleteProofs
-		} else if evidence == noProofPath {
+		} else if evidence == noProofSources {
 			evidence = completeProofs
 		}
 	}
 	return evidence, files, nil
+}
+
+func isProofSource(name string) bool {
+	ext := path.Ext(name)
+	return ext == ".lean" || ext == ".v"
 }
 
 type fileSide struct{ path, mode, blob string }
@@ -267,42 +338,95 @@ func rawChanges(out []byte) ([]rawChange, error) {
 	return changes, nil
 }
 
-func (j *gitFactsJob) placeholders(ctx context.Context, read *repoRead, commit string, side fileSide) (*uint32, error) {
-	if !strings.HasPrefix(side.mode, "100") {
-		return nil, nil
+func (j *gitFactsJob) proofBlobs(ctx context.Context, read *repoRead, sha string, changes []rawChange) (map[string][]byte, error) {
+	blobs := make(map[string][]byte)
+	var names, ids []string
+	for _, change := range changes {
+		for _, side := range [...]fileSide{change.old, change.current} {
+			if path.Ext(side.path) != ".lean" || !strings.HasPrefix(side.mode, "100") {
+				continue
+			}
+			if _, known := blobs[side.blob]; !known {
+				names, ids = append(names, side.path), append(ids, side.blob)
+				blobs[side.blob] = nil
+			}
+		}
 	}
-	text, err := j.gitOutput(ctx, read.dir, "cat-file", "blob", side.blob)
+	texts, err := gitblob.Read(func(stdin io.Reader, args ...string) ([]byte, error) {
+		cmd := j.gitCommand(ctx, read.dir, args...)
+		cmd.Stdin = stdin
+		return commandOutput(cmd, args[0])
+	}, names, ids, gitblob.AllowMissing)
 	if gitCannotRead(err) {
-		slog.Warn("git facts: a proof file cannot be read; its evidence is incomplete",
-			"repository", read.repo.name, "path", side.path, "blob", side.blob, "error", err)
-		return nil, nil
+		slog.Warn("git facts: changed blobs cannot be read; their proof evidence is incomplete",
+			"repository", read.repo.name, "commit", sha, "error", err)
+		return blobs, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	source, unknown := readLean(text, nil), "its own text"
-	if source.rewrites {
-		unknown = "its own text can rewrite the placeholder"
+	for i, text := range texts {
+		blobs[ids[i]] = text
 	}
+	return blobs, nil
+}
+
+type proofSideEvidence struct {
+	count        *uint32
+	declarations []sourceDeclaration
+	reason       string
+}
+
+func (j *gitFactsJob) proofSource(ctx context.Context, read *repoRead, commit string, side fileSide, text []byte) (proofSideEvidence, error) {
+	uncertain := func(code, detail string) (proofSideEvidence, error) {
+		logUncountedProofSide(read, commit, side, detail)
+		return proofSideEvidence{reason: code}, nil
+	}
+	if path.Ext(side.path) == ".v" {
+		return uncertain(proofRocqNotRead, "not read")
+	}
+	if !strings.HasPrefix(side.mode, "100") {
+		return uncertain(proofNotRegular, "not a regular file")
+	}
+	if text == nil {
+		return uncertain(proofLeanBlobUnreadable, "git cannot read the blob")
+	}
+	source := readLean(text, nil)
 	if source.certain {
 		modules, err := j.leanModulesAt(ctx, read, commit)
 		if err != nil {
-			return nil, err
+			return proofSideEvidence{}, err
 		}
 		scope := modules.scopeOf(source.imports)
+		if scope.unknown != "" {
+			code := scope.reasonCode
+			if code == "" {
+				code = proofImportUnresolved
+			}
+			return uncertain(code, scope.unknown)
+		}
+		if reason := leanCommandReason(text, scope.commands); reason != "" {
+			return uncertain(proofLeanCommand, reason)
+		}
 		if len(scope.interpolators) > 0 {
 			source = readLean(text, scope.interpolators)
 		}
-		if scope.unknown != "" {
-			source.certain, unknown = false, scope.unknown
-		}
 	}
-	if !source.certain {
-		slog.Warn("git facts: a proof file's placeholders cannot be counted with certainty; its evidence is incomplete",
-			"repository", read.repo.name, "commit", commit, "path", side.path, "blob", side.blob, "because", unknown)
-		return nil, nil
+	switch {
+	case source.certain:
+		return proofSideEvidence{count: &source.count, declarations: source.declarations}, nil
+	case source.rewrites:
+		return uncertain(proofSourceRewrite, source.uncertainty())
+	case source.headerUncertain:
+		return uncertain(proofLeanHeader, source.uncertainty())
+	default:
+		return uncertain(proofLeanCommand, source.uncertainty())
 	}
-	return &source.count, nil
+}
+
+func logUncountedProofSide(read *repoRead, commit string, side fileSide, reason string) {
+	slog.Warn("git facts: a proof file's placeholders cannot be counted with certainty; its evidence is incomplete",
+		"repository", read.repo.name, "commit", commit, "path", side.path, "blob", side.blob, "because", reason)
 }
 
 const (

@@ -53,6 +53,43 @@ func TestGitFactsLive(t *testing.T) {
 		t.Fatalf("the test schema creates no %s login", user)
 	}
 	login := telemetry.Login{User: user, Password: secret}
+	if !t.Run("ProofTupleRoundTrip", func(t *testing.T) {
+		const body = `{"repo":"example-org/tuple-fixture","files":[{"old_path":"Sample.lean","new_path":"Sample.lean","status":"modified","before_count":null,"after_count":0,"complete":0,"declarations":[{"side":"after","kind":"theorem","name":"witness","count":0}],"reason":"unsupported_lean_header"}]}` + "\n"
+		store := clickhouseGitStore{client: admin}
+		if !t.Run("v4 tuple refuses the row", func(t *testing.T) {
+			exec(t, "RENAME TABLE events.git_merge_proofs TO events.git_merge_proofs_v5_fixture")
+			t.Cleanup(func() {
+				exec(t, "DROP TABLE IF EXISTS events.git_merge_proofs")
+				exec(t, "RENAME TABLE events.git_merge_proofs_v5_fixture TO events.git_merge_proofs")
+			})
+			exec(t, `CREATE TABLE events.git_merge_proofs (
+				repo String, files Array(Tuple(old_path String, new_path String, status LowCardinality(String),
+					before_count Nullable(UInt32), after_count Nullable(UInt32), complete UInt8))
+				) ENGINE = Memory`)
+			if err := store.insert(ctx, "git_merge_proofs", []byte(body)); !telemetry.IsCode(err, 117) {
+				t.Fatalf("insert into v4 tuple = %v, want ClickHouse to refuse the extra fields", err)
+			}
+			if got := live.Query(t, telemetrytest.Admin, "SELECT count() FROM events.git_merge_proofs"); got != "0" {
+				t.Fatalf("refused v4 insert stored %s rows", got)
+			}
+			exec(t, "INSERT INTO events.git_merge_proofs FORMAT JSONEachRow\n"+body)
+			if got := live.Query(t, telemetrytest.Admin, "SELECT count() FROM events.git_merge_proofs"); got != "1" {
+				t.Fatalf("v4 insert without the setting stored %s rows, want 1", got)
+			}
+		}) {
+			return
+		}
+		if err := store.insert(ctx, "git_merge_proofs", []byte(body)); err != nil {
+			t.Fatalf("insert the same row into the current tuple: %v", err)
+		}
+		const query = "SELECT arrayMap(f -> (f.declarations, f.reason), files) " +
+			"FROM events.git_merge_proofs FINAL WHERE repo = 'example-org/tuple-fixture'"
+		if got, want := live.Query(t, telemetrytest.Admin, query), "[([('after','theorem','witness',0)],'unsupported_lean_header')]"; got != want {
+			t.Fatalf("current tuple round trip = %q, want %q", got, want)
+		}
+	}) {
+		return
+	}
 	exec(t, `INSERT INTO events.code_repositories (version, project, repository, former_names, start_at)
 VALUES (1, 'EXAMPLE', 'Example-Org/Example-Repo', [], '2026-01-01 00:00:00.000')`)
 	exec(t, `INSERT INTO events.review_apps (version, repo, login, kind)
@@ -221,15 +258,16 @@ VALUES (2, 'EXAMPLE', '`+proofRepo+`', [], '2026-01-01 00:00:00.000')`)
 		read := func(sha string) string {
 			t.Helper()
 			return count(t, "SELECT first_parent, repository_id, pr_state, ifNull(toString(pr), 'unknown'), ifNull(toString(merged_at), 'unknown'), evidence, "+
-				"arrayMap(f -> (f.old_path, f.new_path, f.status, f.before_count, f.after_count, f.complete), files) "+
+				"arrayMap(f -> (f.old_path, f.new_path, f.status, f.before_count, f.after_count, f.complete, f.declarations), files) "+
 				"FROM events.git_merge_proofs FINAL WHERE repo = "+quote(proofRepo)+" AND sha = "+quote(sha))
 		}
 		run(3)
-		deleted := "[('" + b + "','','deleted',1,NULL,1)]"
+		deleted := "[('" + b + "','','deleted',1,NULL,1,[('before','theorem','B_0',1)])]"
+		modified := "[('" + a + "','" + a + "','modified',1,0,1,[('before','theorem','A_0',1),('after','theorem','A_0',0)])]"
 		for sha, want := range map[string]string{
-			first:  p.base + "\t" + id + "\tmatched\t5\t2026-11-11 00:00:07.000\tcomplete\t[('" + a + "','" + a + "','modified',1,0,1)]",
-			second: first + "\t" + id + "\tnone\tunknown\tunknown\tcomplete\t" + deleted,
-			third:  second + "\t" + id + "\tnone\tunknown\tunknown\tno_proof_path\t[]",
+			first:  p.base + "\t" + id + "\tmatched\t5\t2026-11-11 00:00:07.000\tdeclarations_complete\t" + modified,
+			second: first + "\t" + id + "\tnone\tunknown\tunknown\tdeclarations_complete\t" + deleted,
+			third:  second + "\t" + id + "\tnone\tunknown\tunknown\tno_lean_or_rocq_file\t[]",
 		} {
 			if got := read(sha); got != want {
 				t.Errorf("the merge proof of %s = %q, want %q", sha, got, want)
@@ -238,13 +276,13 @@ VALUES (2, 'EXAMPLE', '`+proofRepo+`', [], '2026-01-01 00:00:00.000')`)
 		event("closed", 6, factsAt(3.1), map[string]string{"state": "closed", "merged": "true", "merge_commit_sha": second,
 			"merged_at": "2026-11-12T00:00:09Z", "repository_id": id})
 		run(4)
-		if got, want := read(second), first+"\t"+id+"\tmatched\t6\t2026-11-12 00:00:09.000\tcomplete\t"+deleted; got != want {
+		if got, want := read(second), first+"\t"+id+"\tmatched\t6\t2026-11-12 00:00:09.000\tdeclarations_complete\t"+deleted; got != want {
 			t.Errorf("the merge proof of %s after its close came with the repository's ID = %q, want %q", second, got, want)
 		}
 		event("closed", 5, factsAt(4.1), map[string]string{"state": "closed", "merged": "true", "merge_commit_sha": third, "repository_id": id})
 		conflicts := map[string]string{
-			first: p.base + "\t" + id + "\tconflict\tunknown\tunknown\tcomplete\t[('" + a + "','" + a + "','modified',1,0,1)]",
-			third: second + "\t" + id + "\tconflict\tunknown\tunknown\tno_proof_path\t[]",
+			first: p.base + "\t" + id + "\tconflict\tunknown\tunknown\tdeclarations_complete\t" + modified,
+			third: second + "\t" + id + "\tconflict\tunknown\tunknown\tno_lean_or_rocq_file\t[]",
 		}
 		run(5)
 		for sha, want := range conflicts {
@@ -265,8 +303,8 @@ VALUES (2, 'EXAMPLE', '`+proofRepo+`', [], '2026-01-01 00:00:00.000')`)
 		if got := count(t, "SELECT toString(run_at) FROM events.git_merge_proofs FINAL WHERE sha = "+quote(second)); got != factsStamp(4) {
 			t.Errorf("the merge proof of %s, whose close did not change, is of the run at %s, want the run at %s that last changed it", second, got, factsStamp(4))
 		}
-		if got := count(t, "SELECT count() FROM events.git_merge_proofs FINAL"); got != "3" {
-			t.Errorf("events.git_merge_proofs holds %s commits, want the experiment's 3", got)
+		if got := count(t, "SELECT count() FROM events.git_merge_proofs FINAL WHERE repo = "+quote(proofRepo)); got != "3" {
+			t.Errorf("events.git_merge_proofs holds %s commits for %s, want 3", got, proofRepo)
 		}
 	})
 }
