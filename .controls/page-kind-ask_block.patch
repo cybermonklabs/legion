@@ -1,0 +1,7 @@
+--- a/packages/envoy/internal/dispatch/refs/ask_block_nodes.go
++++ b/packages/envoy/internal/dispatch/refs/ask_block_nodes.go
+@@ -9,3 +9,3 @@
+ 
+-var _ = declareNodeKind("ask_block", resolvedKind(loadAskBlockNodes).withAccess(itemBlockSourceReadable(ItemAsk)).withCountTest(referencedByItemBlockTest(ItemAsk)))
++var _ = declareNodeKind("ask_block", resolvedKind(loadAskBlockNodes).withAccess(everyReader).withCountTest(referencedByItemBlockTest(ItemAsk)))
+ 

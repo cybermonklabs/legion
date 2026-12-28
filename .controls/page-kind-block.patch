@@ -1,0 +1,17 @@
+--- a/packages/envoy/internal/dispatch/refs/graph.go
++++ b/packages/envoy/internal/dispatch/refs/graph.go
+@@ -1539,3 +1539,3 @@
+ 
+-var _ = declareNodeKind("block", resolvedKind(loadBlockNodes).withAccess(blockSourceReadable).withCountTest(referencedByBlockTest))
++var _ = declareNodeKind("block", resolvedKind(loadBlockNodes).withAccess(everyReader).withCountTest(referencedByBlockTest))
+ 
+@@ -1561,7 +1561,7 @@
+ 	held, args := blockNodesAddressed(ids, who)
+-	viewer, err := readerArgument(binder(&args), who)
++	_, err := readerArgument(binder(&args), who)
+ 	if err != nil {
+ 		return err
+ 	}
+-	readable := documentAccess("a", viewer)
++	readable := documentAccess("a", nil)
+ 	storedJoin, storedColumns, seen := visibleStoredKind("block", "d.node_id", "$2")

@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/dispatch/refs/referenced_by.go
++++ b/packages/envoy/internal/dispatch/refs/referenced_by.go
+@@ -257,8 +257,8 @@
+ func referencedByCountStatement(who model.Actor, query ReferencedByQuery) (string, []any, error) {
+-	argument, err := readerAccess(who)
++	_, err := readerAccess(who)
+ 	if err != nil {
+ 		return "", nil, err
+ 	}
+-	rows, args, err := edgeRowsStatement(who, argument, Query{Direction: "in", Kind: "issue", ID: query.Issue})
++	rows, args, err := edgeRowsStatement(who, nil, Query{Direction: "in", Kind: "issue", ID: query.Issue})
+ 	if err != nil {
+ 		return "", nil, err

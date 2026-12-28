@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/refs/referenced_by.go
++++ b/packages/envoy/internal/dispatch/refs/referenced_by.go
+@@ -552,5 +552,4 @@
+ 
+ func loaderAdmits(block, document, address string) string {
+-	return `not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = ` + block + `.artifact_id and deletion.deleted_at is not null)
+-			and ` + document + `.ref_key = split_part(` + address + `, '#', 1)`
++	return document + `.ref_key = split_part(` + address + `, '#', 1)`
+ }
+ 
