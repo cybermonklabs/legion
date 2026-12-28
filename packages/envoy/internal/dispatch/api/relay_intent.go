@@ -620,13 +620,15 @@ func intentClaimMirrorSQL(table, setMore, where, columns, intentParam string) st
 }
 
 // intentSendClaimSQL is intentClaimMirrorSQL for the last claim before the send: it dates the
-// first try of this relay on the intent (delivery_intents.comment_relay_first_tried_at), and
-// answers, after columns, whether that try is the first.
-func intentSendClaimSQL(table, setMore, where, columns, intentParam string) string {
+// first try of this relay on the intent (delivery_intents.comment_relay_first_tried_at) and keeps
+// the form of its frame (direct_post_form), which formParam is where none is kept. It answers,
+// after columns, whether that try is the first, and the form.
+func intentSendClaimSQL(table, setMore, where, columns, intentParam, formParam string) string {
 	return intentClaimSQL(table, setMore, where, columns, intentParam, `,
-			    comment_relay_first_tried_at = coalesce(comment_relay_first_tried_at, (select claimed_at from att))`) + `
-		select att.*, tried.comment_relay_first_tried_at is null
-		from att, (select comment_relay_first_tried_at from delivery_intents where id = ` + intentParam + `) tried`
+			    comment_relay_first_tried_at = coalesce(comment_relay_first_tried_at, (select claimed_at from att)),
+			    direct_post_form = coalesce(direct_post_form, nullif(`+formParam+`::text, ''))`) + `
+		select att.*, tried.comment_relay_first_tried_at is null, coalesce(tried.direct_post_form, ` + formParam + `::text)
+		from att, (select comment_relay_first_tried_at, direct_post_form from delivery_intents where id = ` + intentParam + `) tried`
 }
 
 func intentClaimSQL(table, setMore, where, columns, intentParam, setIntentMore string) string {

@@ -807,6 +807,18 @@ So for each surface the two builds share, this is what build N+1 may change whil
 - **SQL.**
   [Expand and then contract across two releases](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md).
 
+- **The form in which a session is sent a direct post.**
+  A direct post, a broadcast's copy and a definition's question are stored as comments.
+  An agent's plugin that is older than this build's reads them only as messages, so the deployment starts by sending them as messages.
+  `GET /api/v2/settings/direct-post-form` answers the form, `message` or `comment`, with who last changed it and when.
+  `PUT` with `{"form": "comment"}` turns it, once every session runs a plugin that reads both, and `{"form": "message"}` turns it back.
+  It takes a person, or a credential with the `settings` scope whose body names its session in `actor`.
+  Each process reads the form at each send, so a turn needs no restart.
+  An attempt keeps the form of its first send, a post that the listener keeps for a stopped session arrives in the form that it was sent in, and a Retry is a new attempt.
+  A process that cannot read the form sends nothing until it can.
+  Without a stored form, or without the table, it sends the comment.
+  A turn changes nothing that is stored: the receipt of an attempt sent as a message says so (`delivered_as_message`).
+
 - **Posts beside the build before this one.**
   Every stored message is a comment with the same id, and triggers carry each act of the build before this one, which still reads and writes messages, from a message to its comment ([store README](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md), "Every stored message is a comment with the same id").
   Nothing that either build stores is lost, since the comments keep every post.
