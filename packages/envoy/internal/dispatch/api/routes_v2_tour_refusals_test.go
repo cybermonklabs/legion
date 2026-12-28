@@ -290,7 +290,7 @@ func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 					strings.ToLower(route.Method), "responses", strconv.Itoa(refusal.Code.Status())) == nil {
 					t.Errorf("%s does not declare a response at %d", name, refusal.Code.Status())
 				}
-				contract.holdRefusal(t, route, tour, request, refusal.Code)
+				contract.holdRefusal(t, route, tour, request, plantedCode(refusal))
 			})
 		}
 	}
