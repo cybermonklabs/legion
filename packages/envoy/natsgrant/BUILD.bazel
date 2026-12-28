@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 go_library(
     name = "natsgrant",
     srcs = [
+        "catchup.go",
         "census.go",
         "families.go",
         "flow_control.go",
@@ -17,6 +18,7 @@ go_library(
         "natsgrant.go",
         "privatehub.go",
         "protected.go",
+        "role.go",
         "role_leases.go",
     ],
     importpath = "github.com/sjawhar/envoy/natsgrant",
@@ -38,6 +40,7 @@ go_test(
     name = "natsgrant_test",
     size = "small",
     srcs = [
+        "catchup_test.go",
         "ci_lane_grant_test.go",
         "ci_repairs_test.go",
         "clickhouse_test.go",

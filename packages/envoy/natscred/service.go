@@ -20,6 +20,14 @@ const ServiceUser = "service"
 
 const StepDownUser = "stepdown"
 
+// CatchupStoreUser and CatchupAnswerUser are the two CONNECT users of the read service, which signs in
+// with one token as both: its storage login holds the natsgrant.CatchupStore grant and its answering
+// login the natsgrant.CatchupAnswer grant.
+const (
+	CatchupStoreUser  = "catchup-store"
+	CatchupAnswerUser = "catchup-answer"
+)
+
 // CaptureReadUser selects an account's capture-read entry and its natsgrant.CaptureRead grant,
 // separately from the default entry.
 const CaptureReadUser = "capture-read"
@@ -36,14 +44,14 @@ const HoldCensusUser = "hold-census"
 const OperatorUserPrefix = "operator-"
 
 // IsServiceUser reports whether user is a CONNECT user that a service presents beside its
-// platform identity token: ServiceUser, StepDownUser, CaptureReadUser, HoldCensusUser, or
-// OperatorUserPrefix and one account word of lower-case letters, digits and '_'. Every other user
-// is no service's, so the auth service reads no platform token beside it. Which entry a user asks
-// for, and whether a step declares the store account an operator user names, is the auth service's
-// to decide.
+// platform identity token: ServiceUser, StepDownUser, CaptureReadUser, CatchupStoreUser,
+// CatchupAnswerUser, HoldCensusUser, or OperatorUserPrefix and one account word of lower-case
+// letters, digits and '_'. Every other user is no service's, so the auth service reads no platform
+// token beside it. Which entry a user asks for, and whether a step declares the store account an
+// operator user names, is the auth service's to decide.
 func IsServiceUser(user string) bool {
 	switch user {
-	case ServiceUser, StepDownUser, CaptureReadUser, HoldCensusUser:
+	case ServiceUser, StepDownUser, CaptureReadUser, CatchupStoreUser, CatchupAnswerUser, HoldCensusUser:
 		return true
 	}
 	word, operator := strings.CutPrefix(user, OperatorUserPrefix)
@@ -64,6 +72,16 @@ type TokenReader interface {
 
 func Service(reader TokenReader) (nats.Option, Keeper) {
 	return serviceCredentialOf(reader, ServiceUser)
+}
+
+// CatchupStore is the connection credential of the read service's storage login.
+func CatchupStore(reader TokenReader) (nats.Option, Keeper) {
+	return serviceCredentialOf(reader, CatchupStoreUser)
+}
+
+// CatchupAnswer is the connection credential of the read service's answering login.
+func CatchupAnswer(reader TokenReader) (nats.Option, Keeper) {
+	return serviceCredentialOf(reader, CatchupAnswerUser)
 }
 
 func StepDown(reader TokenReader) (nats.Option, Keeper) {
