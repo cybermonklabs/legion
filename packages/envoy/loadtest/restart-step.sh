@@ -153,10 +153,10 @@ kill_and_restart() {
 }
 
 end_step() {
-  local rc=$?
+  local rc=$? pid
   if ((rc != 0)) && [ -n "${step:-}" ] && kill -0 "$step" 2>/dev/null; then
     note "ending the step: this script failed with $rc"
-    pkill -TERM -f "loadgen run -name $name -out $out" || true
+    for pid in $(pgrep -f "loadgen run -name $name -out $out" | sort -un); do kill -TERM "$pid" 2>/dev/null || true; done
     wait "$step" || true
   fi
 }
