@@ -2489,7 +2489,7 @@ func TestAStoredAnswerKeepsItsClaimWhileTheBrokerRefusesItsPublish(t *testing.T)
 	}
 	rig.ageClaims(CIRepairClaimLease + time.Minute)
 	refused := 0
-	rig.step.publishRefused = func() error {
+	rig.step.publishRefused = func(string) error {
 		refused++
 		return errors.New("the broker refuses the publish")
 	}
