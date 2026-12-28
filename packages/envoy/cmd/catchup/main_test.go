@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -102,21 +103,23 @@ func TestTheProgramServesItsHealthAndEverySeriesOfItsListAndStops(t *testing.T) 
 	const secret = "a-service-token"
 	token := filepath.Join(t.TempDir(), "token")
 	require.NoError(t, os.WriteFile(token, []byte(secret), 0o600))
-	host, ports, err := testport.LoopbackPorts(1)
-	require.NoError(t, err)
-	health := fmt.Sprintf("http://%s:%d", host, ports[0])
+	reservation, port, err := testport.Reserve(&syscall.SockaddrInet4{})
+	require.NoError(t, err, "reserve a port on every address")
+	t.Cleanup(func() { _ = syscall.Close(reservation) })
+	health := fmt.Sprintf("http://127.0.0.1:%d", port)
 	environ := []string{
 		"ENVOY_CATCHUP_NATS_URLS=" + hub(t, secret), "ENVOY_CATCHUP_NATS_TOKEN_FILE=" + token,
-		fmt.Sprintf("ENVOY_CATCHUP_HEALTH_PORT=%d", ports[0]),
+		fmt.Sprintf("ENVOY_CATCHUP_HEALTH_PORT=%d", port),
 	}
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	logs, code := &logtest.Buffer{}, make(chan int, 1)
 	go func() { code <- run(ctx, nil, environ, io.Discard, logs) }()
-	testwait.Until(t, "the program to be ready", func() (string, bool) {
+	testwait.Until(t, "the program to be ready or to end", func() (string, bool) {
 		status, body := get(t, health+"/readyz")
-		return body + logs.String(), status == http.StatusOK
+		return body + logs.String(), status == http.StatusOK || len(code) > 0
 	})
+	require.Empty(t, code, "the program ended before it was ready, its log:\n%s", logs)
 	status, _ := get(t, health+"/healthz")
 	require.Equal(t, http.StatusOK, status)
 	_, body := get(t, health+"/metrics")
