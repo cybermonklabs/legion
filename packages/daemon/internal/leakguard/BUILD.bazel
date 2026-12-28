@@ -15,6 +15,14 @@ PREPUSH_BOUND_TESTS = [
     "TestPushStepPrintsEachCommitTheBoundLeftUnrun",
 ]
 
+PREPUSH_RECORD_TESTS = [
+    "TestPushStepGivesTheChecksNoCallerGitContext",
+    "TestPushStepRecorderRecordsExecs",
+    "TestPushStepRunsNothingForALocalPush",
+    "TestPushStepRunsNothingWhenTheLeakCheckRefuses",
+    "TestPushStepTrustsNoUnlistedDestination",
+]
+
 go_library(
     name = "leakguard",
     srcs = [
@@ -214,7 +222,7 @@ go_test_part(
         "-test.run",
         PREPUSH_STEP_HARNESS,
         "-test.skip",
-        anchored(PREPUSH_SESSION_TESTS + PREPUSH_BOUND_TESTS),
+        anchored(PREPUSH_SESSION_TESTS + PREPUSH_BOUND_TESTS + PREPUSH_RECORD_TESTS),
     ],
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/leakguard/leakguard_prepush_step_test.tsv",
     data = glob(["testdata/**"]) + [
@@ -225,6 +233,30 @@ go_test_part(
     ],
     env = {"LEGION_PREPUSH_FIXTURE": "$(rlocationpath //packages/daemon/cmd/legion:legion_prepush_fixture)"},
     tags = ["x86_64"],
+    tools = [
+        "git",
+        "jj",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "leakguard_prepush_record_test",
+    size = "small",
+    of = "leakguard_test",
+    args = [
+        "-test.run",
+        anchored(PREPUSH_RECORD_TESTS),
+    ],
+    data = glob(["testdata/**"]) + [
+        "//packages/daemon:files_docker_all",
+        "//packages/daemon/cmd/legion:legion_prepush_fixture",
+    ],
+    env = {"LEGION_PREPUSH_FIXTURE": "$(rlocationpath //packages/daemon/cmd/legion:legion_prepush_fixture)"},
+    tags = [
+        "requires-ptrace",
+        "x86_64",
+    ],
     tools = [
         "git",
         "jj",
