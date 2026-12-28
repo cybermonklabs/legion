@@ -44,10 +44,12 @@ func MaySettleConversationNode(writer model.Actor) bool {
 
 // ConversationHeld is what the store holds of a requirement or a check: its state, its author, the
 // issue of_issue names, the state it held before it went gone (the newest state tuple that is not
-// gone) and who wrote its newest state.
+// gone), who wrote its newest state, and whether it was ever settled (a state tuple of it names
+// settled).
 type ConversationHeld struct {
 	Kind, ID, State, Issue, BeforeGone string
 	Author, StatedBy                   model.Actor
+	WasSettled                         bool
 }
 
 // RestoresTo is the state a restore of a gone node brings back: the state it held before the
@@ -68,7 +70,7 @@ func (e *ConversationPermissionError) Error() string {
 		return fmt.Sprintf("this credential may not write the %s %s %s: only a credential that holds approve writes one settled", e.Kind, e.ID, e.To)
 	}
 	return fmt.Sprintf("this credential may not move the %s %s from %s to %s: a credential that holds approve settles, unsettles, "+
-		"deletes and restores any of them, and another only deletes its own proposal and restores what it deleted", e.Kind, e.ID, e.From, e.To)
+		"deletes and restores any of them, and another only deletes a proposal it wrote itself that was never settled, and restores what it deleted", e.Kind, e.ID, e.From, e.To)
 }
 
 // ConversationMoveError refuses a state no write gives a requirement or a check from the one it
@@ -111,7 +113,10 @@ var conversationHeldSQL = `
 	       (select s.who from graph_tuples s
 	        where s.from_kind = key.kind and s.from_id = key.id and s.kind = '` + AttributeState + `'
 	          and s.to_kind = '` + KindValue + `'
-	        order by s.seq desc limit 1)
+	        order by s.seq desc limit 1),
+	       coalesce((select bool_or(s.to_id = '` + StateSettled + `') from graph_tuples s
+	        where s.from_kind = key.kind and s.from_id = key.id and s.kind = '` + AttributeState + `'
+	          and s.to_kind = '` + KindValue + `'), false)
 	from unnest($1::text[], $2::text[]) with ordinality as key(kind, id, position)
 	join graph_nodes held on held.kind = key.kind and held.id = key.id
 	order by key.position`
@@ -122,7 +127,7 @@ func scanConversationHeld(rows pgx.Rows) (map[[2]string]ConversationHeld, error)
 		var node ConversationHeld
 		var author, statedBy []byte
 		var issue, before *string
-		if err := rows.Scan(&node.Kind, &node.ID, &node.State, &author, &issue, &before, &statedBy); err != nil {
+		if err := rows.Scan(&node.Kind, &node.ID, &node.State, &author, &issue, &before, &statedBy, &node.WasSettled); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(author, &node.Author); err != nil {
@@ -163,7 +168,9 @@ func ReadConversationNode(ctx context.Context, q store.Queryer, kind, id string)
 // ConversationStateRefusal is the refusal of a write by writer that moves the requirement or
 // check held to state to, changing its text, fields, place or serves where content is true; held
 // is nil for a node the write creates. It is the one rule of these two kinds' states: the store's
-// writer holds every write to it, and a route that answers before it writes asks it too.
+// writer holds every write to it, and a route that answers before it writes asks it too. A writer
+// without approve deletes only a node it wrote itself (sameWriter) that was never settled, and
+// restores only such a node whose delete it wrote.
 func ConversationStateRefusal(kind, id string, held *ConversationHeld, to string, writer model.Actor, content bool) error {
 	approve := MaySettleConversationNode(writer)
 	permission := func(from string) error { return &ConversationPermissionError{Kind: kind, ID: id, From: from, To: to} }
@@ -179,7 +186,7 @@ func ConversationStateRefusal(kind, id string, held *ConversationHeld, to string
 		return &ConversationMoveError{Kind: kind, ID: id, To: to}
 	}
 	from := held.State
-	author := SameAuthor(held.Author, writer)
+	own := sameWriter(held.Author, writer)
 	move := &ConversationMoveError{Kind: kind, ID: id, From: from, To: to}
 	switch {
 	case from == to && to == StateGone && content:
@@ -190,7 +197,7 @@ func ConversationStateRefusal(kind, id string, held *ConversationHeld, to string
 		return nil
 	case from == StateGone && to != held.RestoresTo():
 		return move
-	case from == StateGone && (approve || to == StateProposed && author && SameAuthor(held.StatedBy, writer)):
+	case from == StateGone && (approve || to == StateProposed && own && sameWriter(held.StatedBy, writer)):
 		return nil
 	case from == StateGone:
 		return permission(from)
@@ -202,12 +209,24 @@ func ConversationStateRefusal(kind, id string, held *ConversationHeld, to string
 	case to == StateProposed && from == StateSettled:
 		return nil
 	case to == StateGone && (from == StateProposed || from == StateSettled):
-		if approve || from == StateProposed && author {
+		if approve || from == StateProposed && own && !held.WasSettled {
 			return nil
 		}
 		return permission(from)
 	}
 	return move
+}
+
+func sameWriter(written, writer model.Actor) bool {
+	return SameAuthor(written, writer) && written.Kind == writer.Kind && written.ID == writer.ID &&
+		actingSession(written) == actingSession(writer)
+}
+
+func actingSession(actor model.Actor) string {
+	if actor.Act == nil {
+		return ""
+	}
+	return actor.Act.Session
 }
 
 type conversationChange struct {
@@ -310,6 +329,7 @@ func queueConversationRules(b *store.WriteBatch, nodes []Node, tuples []Tuple) (
 	if len(links) > 0 {
 		queueConversationLinks(b, links)
 	}
+	queueConversationRestored(b, changes, links)
 	return changes, true
 }
 
@@ -347,6 +367,8 @@ func judgeConversationChanges(changes []conversationChange, held map[[2]string]C
 
 // ConversationShapeError refuses a write that leaves a requirement or a check naming other than
 // one issue by of_issue, or, while it is not gone, standing under other than one node by part_of.
+// It is a fault of the writer's own code, never of a caller's input: no route makes such a write,
+// so a route answers it as a server error.
 type ConversationShapeError struct {
 	Kind, ID      string
 	Parts, Issues int
@@ -408,10 +430,10 @@ var requirementOfIssueSQL = `exists (
 			where o.from_kind = '` + KindRequirement + `' and o.from_id = q.id and o.kind = '` + TupleOfIssue + `'
 			  and o.to_kind = '` + KindIssue + `' and o.to_id = issue.key and o.asserted))`
 
-var conversationLinksSQL = `
-	select linked.position
-	from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[]) with ordinality
-		as linked(kind, id, link, to_kind, to_id, issue, position)
+func conversationLinksFrom(linked string) string {
+	return `
+	select linked.kind, linked.id, linked.link, linked.to_kind, linked.to_id
+	from ` + linked + `
 	cross join lateral (
 		select coalesce(nullif(linked.issue, ''), (
 			select o.to_id from graph_tuples o
@@ -453,6 +475,21 @@ var conversationLinksSQL = `
 	end, false)
 	order by linked.position
 	limit 1`
+}
+
+var conversationLinksSQL = conversationLinksFrom(`unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[]) with ordinality
+		as linked(kind, id, link, to_kind, to_id, issue, position)`)
+
+var conversationRestoredSQL = conversationLinksFrom(`(
+		select key.kind, key.id, '` + TuplePartOf + `' as link, placed.to_kind, placed.to_id, '' as issue, key.position
+		from unnest($1::text[], $2::text[]) with ordinality as key(kind, id, position)
+		join graph_nodes held on held.kind = key.kind and held.id = key.id and held.state = '` + StateGone + `'
+		cross join lateral (
+			` + CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.asserted`,
+	`t.from_kind = key.kind and t.from_id = key.id and t.kind = '`+TuplePartOf+`' and t.to_kind <> '`+KindValue+`'`) + `
+		) placed
+		where placed.asserted and placed.to_kind <> '` + KindRequirement + `'
+	) linked`)
 
 func conversationLinkArgs(links []conversationLink) []any {
 	columns := make([][]string, 6)
@@ -464,51 +501,41 @@ func conversationLinkArgs(links []conversationLink) []any {
 	return []any{columns[0], columns[1], columns[2], columns[3], columns[4], columns[5]}
 }
 
-const conversationLinksRead = "read the sources and the requirements the write names"
-
-func conversationLinkRefusal(links []conversationLink, row pgx.Row) error {
-	var position int64
-	switch err := row.Scan(&position); {
+func conversationLinkRefusal(what string, row pgx.Row) error {
+	var refused ConversationLinkError
+	switch err := row.Scan(&refused.Kind, &refused.ID, &refused.Link, &refused.ToKind, &refused.ToID); {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil
 	case err != nil:
-		return fmt.Errorf("%s: %w", conversationLinksRead, err)
+		return fmt.Errorf("%s: %w", what, err)
 	}
-	link := links[position-1]
-	return &ConversationLinkError{Kind: link.kind, ID: link.id, Link: link.link, ToKind: link.toKind, ToID: link.toID}
+	return &refused
 }
 
 func queueConversationLinks(b *store.WriteBatch, links []conversationLink) {
-	b.Queue(conversationLinksRead, conversationLinksSQL, conversationLinkArgs(links)...).QueryRow(func(row pgx.Row) error {
-		return conversationLinkRefusal(links, row)
+	const what = "read the sources and the requirements the write names"
+	b.Queue(what, conversationLinksSQL, conversationLinkArgs(links)...).QueryRow(func(row pgx.Row) error {
+		return conversationLinkRefusal(what, row)
 	})
 }
 
-// RefuseLostSources is the ConversationLinkError of the first requirement or check of keys whose
-// current part_of names an ask, a comment, a message or a constraint a write may not place it
-// under now, nil where none does. A write that brings a node back from gone is judged by it once
-// its last change is written, so the node comes back only under a source that is there now, never
-// under one deleted while it was gone; a node that stayed live while its source went is not
-// judged, as nothing wrote it. A check under a requirement is judged instead by the requirements
-// it serves: that one among them, and one that is not gone (ChecksServingNothing), so it comes
-// back under a requirement deleted beside it while another it serves stayed.
-func RefuseLostSources(ctx context.Context, q store.Queryer, keys [][2]string) error {
-	var links []conversationLink
-	for _, key := range keys {
-		placed, err := CurrentOut(ctx, q, key[0], key[1], []string{TuplePartOf})
-		if err != nil {
-			return err
+func queueConversationRestored(b *store.WriteBatch, changes []conversationChange, links []conversationLink) {
+	var kinds, ids []string
+	for _, change := range changes {
+		if change.node == nil || change.node.State == StateGone || slices.ContainsFunc(links, func(link conversationLink) bool {
+			return link.kind == change.kind && link.id == change.id && link.link == TuplePartOf
+		}) {
+			continue
 		}
-		for _, tuple := range placed {
-			if tuple.ToKind != KindRequirement {
-				links = append(links, conversationLink{kind: key[0], id: key[1], link: tuple.Kind, toKind: tuple.ToKind, toID: tuple.ToID})
-			}
-		}
+		kinds, ids = append(kinds, change.kind), append(ids, change.id)
 	}
-	if len(links) == 0 {
-		return nil
+	if len(kinds) == 0 {
+		return
 	}
-	return conversationLinkRefusal(links, q.QueryRow(ctx, conversationLinksSQL, conversationLinkArgs(links)...))
+	const what = "read the source each requirement and check the write brings back stands under"
+	b.Queue(what, conversationRestoredSQL, kinds, ids).QueryRow(func(row pgx.Row) error {
+		return conversationLinkRefusal(what, row)
+	})
 }
 
 var checksServingNothingSQL = `

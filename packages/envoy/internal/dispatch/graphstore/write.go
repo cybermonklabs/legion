@@ -130,6 +130,10 @@ func QueueNodes(b *store.WriteBatch, write Uncaused) {
 		queueRefusal(b, err)
 		return
 	}
+	if err := uncausedConversation(write); err != nil {
+		queueRefusal(b, err)
+		return
+	}
 	if err := checkHeldValues(write.Tuples); err != nil {
 		queueRefusal(b, err)
 		return
@@ -137,6 +141,20 @@ func QueueNodes(b *store.WriteBatch, write Uncaused) {
 	queueNodes(b, write.Nodes, write.mark, len(write.Tuples), func(index int) Tuple {
 		return write.Tuples[index].Tuple
 	})
+}
+
+func uncausedConversation(write Uncaused) error {
+	for _, node := range write.Nodes {
+		if IsConversationKind(node.Kind) {
+			return fmt.Errorf("the %s %s is written by Write, whose guard holds the rules of requirements and checks, never by an uncaused write", node.Kind, node.ID)
+		}
+	}
+	for _, held := range write.Tuples {
+		if IsConversationKind(held.FromKind) {
+			return fmt.Errorf("the %s %s is written by Write, whose guard holds the rules of requirements and checks, never by an uncaused write", held.FromKind, held.FromID)
+		}
+	}
+	return nil
 }
 
 func heldTuplesRead(held []UncausedTuple) bool {
@@ -158,6 +176,10 @@ func Caused(ctx context.Context, tx pgx.Tx, write Uncaused, event int64) error {
 
 func QueueCaused(b *store.WriteBatch, write Uncaused, event int64) {
 	if err := checkHeldValues(write.Tuples); err != nil {
+		queueRefusal(b, err)
+		return
+	}
+	if err := uncausedConversation(write); err != nil {
 		queueRefusal(b, err)
 		return
 	}

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -169,6 +170,7 @@ func TestANodeStandsOnlyUnderASourceOfItsIssue(t *testing.T) {
 	forAlice := personalTokenOwnedBy(t, rig.database, "alice", model.ScopePerson)
 	bySession := func(kind, path string, body map[string]any) string {
 		t.Helper()
+		body["actor"] = map[string]any{"kind": "session", "id": actingSession}
 		response := agentRequest(t, rig.handler, http.MethodPost, path+"?session="+actingSession, body, forAlice)
 		if response.Code != http.StatusCreated {
 			t.Fatalf("a session writes the %s for alice: status=%d body=%s", kind, response.Code, response.Body.String())
@@ -560,11 +562,9 @@ func TestARestoredNodeComesBackOnlyWhereAWriteCouldPlaceIt(t *testing.T) {
 		t.Fatalf("a refused restore left %d nodes and %d tuples and the requirement %s, want %d, %d and gone",
 			afterNodes, afterTuples, state(gone), nodes, tuples)
 	}
-	moved := rig.write("restore it and move it under a message", "alice",
-		nodeOp("restore", gone), map[string]any{"op": "move", "node": gone.Address, "under": rig.source()})
-	if moved[1].State != graphstore.StateSettled {
-		t.Fatalf("the requirement restored and moved is %s, want settled", moved[1].State)
-	}
+	rig.refused("restore it and move it under a message in the same write", rig.send("alice",
+		nodeOp("restore", gone), map[string]any{"op": "move", "node": gone.Address, "under": rig.source()}),
+		http.StatusBadRequest, "NODE_NEEDS_SOURCE")
 
 	first, second := rig.requirement("alice", rig.source()), rig.requirement("alice", rig.source())
 	check := rig.check("alice", first.Address, second.Address)
@@ -636,5 +636,99 @@ func TestTwoWritesNamingEachOthersNodesAreRefusedWithoutWaiting(t *testing.T) {
 		case <-time.After(20 * time.Second):
 			t.Fatal("a write naming a node of another issue waits on that issue's writer")
 		}
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAnAgentOfAPersonDeletesOnlyAProposalItWroteThatWasNeverSettled(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": brokerTestProject, "name": "Broker"}); created.Code != http.StatusCreated {
+		t.Fatalf("create the project as a person: status=%d body=%s", created.Code, created.Body.String())
+	}
+	issued := rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": brokerTestProject, "title": "Rules an agent may not drop", "spec": "# Spec",
+	})
+	if issued.Code != http.StatusCreated {
+		t.Fatalf("create the issue as a person: status=%d body=%s", issued.Code, issued.Body.String())
+	}
+	key := decodeBody[struct {
+		Key string `json:"key"`
+	}](t, issued).Key
+	sent := rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+key+"/messages", map[string]any{"body": "Keep every write in order."})
+	if sent.Code != http.StatusCreated {
+		t.Fatalf("alice writes the source: status=%d body=%s", sent.Code, sent.Body.String())
+	}
+	source := "dispatch://" + key + "/message/" + decodeBody[struct {
+		ID string `json:"id"`
+	}](t, sent).ID
+	type agent struct {
+		caller  *brokerCaller
+		session string
+	}
+	agentOf := func(session string) *agent {
+		caller := newBrokerCaller(t)
+		answer := personScopedTokenAnswer(caller.jkt)
+		answer.Session = session
+		rig.broker.Says(session, answer)
+		return &agent{caller: caller, session: session}
+	}
+	a, b := agentOf("ses_a1b2c3d4e5f6"), agentOf("ses_f6e5d4c3b2a1")
+	path := "/api/v2/issues/" + key + "/node-operations"
+	send := func(by *agent, ops ...map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		if by == nil {
+			return rig.asPerson(t, http.MethodPost, path, map[string]any{"ops": ops})
+		}
+		return rig.serve(by.caller.presenting(t, http.MethodPost, path, by.session, map[string]any{"ops": ops}))
+	}
+	write := func(name string, by *agent, op map[string]any) nodeOperationAnswer {
+		t.Helper()
+		response := send(by, op)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d body=%s, want 200", name, response.Code, response.Body.String())
+		}
+		return decodeBody[nodeOperationsAnswer](t, response).Nodes[0]
+	}
+	refused := func(name string, response *httptest.ResponseRecorder) {
+		t.Helper()
+		if response.Code != http.StatusForbidden || decodeBody[refusalAnswer](t, response).Code != "DELETE_NOT_PERMITTED" {
+			t.Errorf("%s: status=%d body=%s, want 403 DELETE_NOT_PERMITTED", name, response.Code, response.Body.String())
+		}
+	}
+	create := map[string]any{"op": "create", "kind": "requirement", "text": "Writes keep their order.", "under": source}
+
+	accepted := write("alice writes a requirement", nil, create)
+	edited := write("an agent of alice edits it", a, nodeOp("text", accepted, "text", "Writes keep the order they were sent in."))
+	if accepted.State != graphstore.StateSettled || edited.State != graphstore.StateProposed {
+		t.Fatalf("alice's requirement is %s and %s after her agent's edit, want settled, then proposed", accepted.State, edited.State)
+	}
+	refused("that agent deletes the requirement it made proposed", send(a, nodeOp("delete", edited)))
+
+	proposal := write("an agent proposes a requirement", a, create)
+	settled := write("alice accepts it", nil, nodeOp("settle", proposal))
+	reworded := write("the agent edits it", a, nodeOp("text", settled, "text", "Writes keep the order they were sent in."))
+	refused("the agent deletes its proposal, which was accepted once", send(a, nodeOp("delete", reworded)))
+
+	own := write("an agent proposes another requirement", a, create)
+	var stored []byte
+	if err := rig.database.Pool.QueryRow(context.Background(), `select made_by from graph_nodes where id = $1`,
+		own.Address[len(own.Address)-36:]).Scan(&stored); err != nil {
+		t.Fatalf("read the proposal's author: %v", err)
+	}
+	var author model.Actor
+	if err := json.Unmarshal(stored, &author); err != nil {
+		t.Fatalf("decode the proposal's author %s: %v", stored, err)
+	}
+	if author.Kind != "session" || author.ID != a.session || author.Owner == nil || *author.Owner != brokerTestPerson || !author.Proven ||
+		author.Act == nil || author.Act.Session != a.session || !author.Act.SessionProven {
+		t.Fatalf("the agent's proposal is stored as written by %s, want a proven session owned by %s acting as itself", stored, brokerTestPerson)
+	}
+	refused("another agent of alice deletes it", send(b, nodeOp("delete", own)))
+	gone := write("the agent that wrote it deletes it", a, nodeOp("delete", own))
+	refused("another agent of alice restores it", send(b, nodeOp("restore", gone)))
+	back := write("the agent that deleted it restores it", a, nodeOp("restore", gone))
+	for _, node := range []nodeOperationAnswer{edited, reworded, back} {
+		write("alice deletes "+node.Address, nil, nodeOp("delete", node))
 	}
 }

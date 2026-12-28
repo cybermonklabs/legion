@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -80,10 +81,10 @@ func (r *conversationRules) tuple(id, kind, toKind, toID string, asserted bool, 
 	return Tuple{FromKind: KindRequirement, FromID: id, Kind: kind, ToKind: toKind, ToID: toID, At: r.at, Who: who, SourceEvent: NoEvent, Asserted: asserted}
 }
 
-func (r *conversationRules) requirement(source string, who model.Actor) string {
+func (r *conversationRules) requirement(source, state string, who model.Actor) string {
 	r.t.Helper()
 	id := uuid.NewString()
-	if err := r.write([]Node{r.node(id, StateSettled, who)}, []Tuple{
+	if err := r.write([]Node{r.node(id, state, who)}, []Tuple{
 		r.tuple(id, TupleOfIssue, KindIssue, r.issue(1), true, who),
 		r.tuple(id, TuplePartOf, KindComment, source, true, who),
 		r.tuple(id, AttributeText, KindValue, "Writes keep their order.", true, who),
@@ -93,11 +94,72 @@ func (r *conversationRules) requirement(source string, who model.Actor) string {
 	return id
 }
 
+func (r *conversationRules) moved(id, state string, who model.Actor, tuples ...Tuple) error {
+	r.t.Helper()
+	node, _, err := ReadAnyNode(r.ctx, r.database.Pool, KindRequirement, id)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.at = r.at.Add(time.Minute)
+	node.State, node.Restates, node.KeepsCause, node.Changed, node.MadeBy, node.MadeAt = state, false, true, true, who, r.at
+	return r.write([]Node{node}, tuples)
+}
+
+func ownedSession(session, owner string) model.Actor {
+	return model.Actor{
+		Kind: "session", ID: session, Owner: &owner, Proven: true,
+		Act:        &model.ActorAct{Session: session, SessionProven: true, Scopes: []string{model.ScopePerson}},
+		Credential: &model.Credential{Scopes: []string{model.ScopePerson}},
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAnAgentDeletesOnlyAProposalItWroteThatWasNeverSettled(t *testing.T) {
+	t.Parallel()
+	r := newConversationRules(t)
+	person, a, b := model.BrowserActor("alice"), ownedSession("ses_a1b2c3d4e5f6", "alice"), ownedSession("ses_f6e5d4c3b2a1", "alice")
+	refused := func(name string, err error) {
+		t.Helper()
+		var permission *ConversationPermissionError
+		if !errors.As(err, &permission) {
+			t.Errorf("%s: %v, want a ConversationPermissionError", name, err)
+		}
+	}
+	taken := func(name string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	edit := func(id string, who model.Actor) Tuple {
+		return r.tuple(id, AttributeText, KindValue, "Reworded by "+who.ID+".", true, who)
+	}
+
+	accepted := r.requirement(r.comment(), StateSettled, person)
+	taken("an agent of alice edits her settled requirement", r.moved(accepted, StateProposed, a, edit(accepted, a)))
+	refused("that agent deletes the requirement it made proposed", r.moved(accepted, StateGone, a))
+
+	reaccepted := r.requirement(r.comment(), StateProposed, a)
+	taken("alice accepts the agent's proposal", r.moved(reaccepted, StateSettled, person))
+	taken("the agent edits it", r.moved(reaccepted, StateProposed, a, edit(reaccepted, a)))
+	refused("the agent deletes its proposal, which was settled once", r.moved(reaccepted, StateGone, a))
+
+	proposal := r.requirement(r.comment(), StateProposed, a)
+	refused("another agent of alice deletes it", r.moved(proposal, StateGone, b))
+	taken("the agent that wrote it deletes it", r.moved(proposal, StateGone, a))
+	refused("another agent of alice restores it", r.moved(proposal, StateProposed, b))
+	taken("the agent that deleted it restores it", r.moved(proposal, StateProposed, a))
+
+	for _, id := range []string{accepted, reaccepted, proposal} {
+		taken("alice deletes "+id, r.moved(id, StateGone, person))
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestTheGuardJudgesTheStateTheStoreKeeps(t *testing.T) {
 	t.Parallel()
 	r := newConversationRules(t)
-	id := r.requirement(r.comment(), model.BrowserActor("alice"))
+	id := r.requirement(r.comment(), StateSettled, model.BrowserActor("alice"))
 	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef", Credential: &model.Credential{Scopes: []string{}}}
 	node, _, err := ReadAnyNode(r.ctx, r.database.Pool, KindRequirement, id)
 	if err != nil {
@@ -169,7 +231,7 @@ func TestARequirementStandsUnderOneNodeAndNamesOneIssue(t *testing.T) {
 	refused("a requirement written under no node and naming no issue", r.write([]Node{r.node(bare, StateProposed, alice)},
 		[]Tuple{text(bare)}))
 
-	id := r.requirement(source, alice)
+	id := r.requirement(source, StateSettled, alice)
 	refused("a write that retracts the requirement's part_of alone", r.write(nil,
 		[]Tuple{r.tuple(id, TuplePartOf, KindComment, source, false, alice)}))
 	refused("a second of_issue to another issue", r.write(nil,
@@ -184,14 +246,62 @@ func TestARequirementStandsUnderOneNodeAndNamesOneIssue(t *testing.T) {
 	if err != nil || len(placed) != 1 || placed[0].ToID != moved {
 		t.Fatalf("the moved requirement stands under %+v (%v), want the comment %s alone", placed, err, moved)
 	}
-	gone, _, err := ReadAnyNode(r.ctx, r.database.Pool, KindRequirement, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gone.State, gone.Restates, gone.KeepsCause, gone.Changed, gone.MadeAt, gone.MadeBy = StateGone, false, true, true, r.at.Add(time.Minute), alice
-	if err := r.write([]Node{gone}, nil); err != nil {
+	if err := r.moved(id, StateGone, alice); err != nil {
 		t.Fatalf("delete the requirement: %v", err)
 	}
 	refused("a gone requirement given a second of_issue", r.write(nil,
 		[]Tuple{r.tuple(id, TupleOfIssue, KindIssue, r.issue(2), true, alice)}))
+}
+
+// If this test fails because it is brittle, delete it.
+func TestARestoreStandsOnlyUnderASourceThatIsThereNow(t *testing.T) {
+	t.Parallel()
+	r := newConversationRules(t)
+	person := model.BrowserActor("alice")
+	source := r.comment()
+	id := r.requirement(source, StateSettled, person)
+	if err := r.moved(id, StateGone, person); err != nil {
+		t.Fatalf("delete the requirement: %v", err)
+	}
+	if _, err := r.database.Pool.Exec(r.ctx, `update comments set deleted_at = now() where id = $1::uuid`, source); err != nil {
+		t.Fatalf("delete its comment: %v", err)
+	}
+	var link *ConversationLinkError
+	if err := r.moved(id, StateSettled, person); !errors.As(err, &link) || link.ToID != source {
+		t.Fatalf("a restore under the comment deleted while the requirement was gone: %v, want a ConversationLinkError naming the comment", err)
+	}
+	there := r.comment()
+	if err := r.moved(id, StateSettled, person,
+		r.tuple(id, TuplePartOf, KindComment, source, false, person), r.tuple(id, TuplePartOf, KindComment, there, true, person)); err != nil {
+		t.Fatalf("a restore that moves the requirement under a comment that is there: %v", err)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestTheUncausedWritePathRefusesRequirementsAndChecks(t *testing.T) {
+	t.Parallel()
+	r := newConversationRules(t)
+	alice := model.BrowserActor("alice")
+	id := uuid.NewString()
+	nodes, tuples := []Node{r.node(id, StateProposed, alice)}, []Tuple{r.tuple(id, TupleOfIssue, KindIssue, r.issue(1), true, alice)}
+	for _, write := range []struct {
+		name  string
+		queue func(*store.WriteBatch)
+	}{
+		{"QueueNodes of a requirement", func(b *store.WriteBatch) { QueueNodes(b, PlanUncaused(nodes, nil)) }},
+		{"QueueCaused of a requirement's tuple", func(b *store.WriteBatch) { QueueCaused(b, PlanUncaused(nil, tuples), NoEvent) }},
+	} {
+		tx, err := r.database.Pool.Begin(r.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = store.RunWrite(r.ctx, tx, func(b *store.WriteBatch) error {
+			write.queue(b)
+			return nil
+		})
+		_ = tx.Rollback(r.ctx)
+		if err == nil || !strings.Contains(err.Error(), "never by an uncaused write") {
+			t.Errorf("%s: %v, want the refusal that sends it to Write", write.name, err)
+		}
+	}
 }

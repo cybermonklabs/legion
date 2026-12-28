@@ -90,13 +90,12 @@ func refuse(code apicode.Code, format string, args ...any) *Refusal {
 type nodeKey struct{ kind, id string }
 
 type batch struct {
-	tx       pgx.Tx
-	writer   model.Actor
-	issue    string
-	project  string
-	at       time.Time
-	touched  []nodeKey
-	restored []nodeKey
+	tx      pgx.Tx
+	writer  model.Actor
+	issue   string
+	project string
+	at      time.Time
+	touched []nodeKey
 }
 
 // Apply applies ops for writer to the issue in tx, in order, and answers the node each op leaves,
@@ -229,7 +228,6 @@ func (b *batch) apply(ctx context.Context, op NodeOperation) (nodeKey, error) {
 	case OpDelete:
 		return key, b.writeState(ctx, key, held, graphstore.StateGone)
 	case OpRestore:
-		b.restored = append(b.restored, key)
 		return key, b.writeState(ctx, key, held, held.RestoresTo())
 	}
 	return key, refuse(apicode.NodeOperationInput, "op %q is none of create, text, set, move, settle, unsettle, delete, restore", op.Op)
@@ -475,31 +473,7 @@ func (b *batch) judgeEnd(ctx context.Context) error {
 			}
 		}
 	}
-	if err := RefuseChecksServingNothing(ctx, b.tx, b.issue); err != nil {
-		return err
-	}
-	return b.judgeRestored(ctx)
-}
-
-func (b *batch) judgeRestored(ctx context.Context) error {
-	var back [][2]string
-	for _, key := range b.restored {
-		held, _, err := graphstore.ReadConversationNode(ctx, b.tx, key.kind, key.id)
-		if err != nil {
-			return err
-		}
-		if held.State != graphstore.StateGone && !slices.Contains(back, [2]string{key.kind, key.id}) {
-			back = append(back, [2]string{key.kind, key.id})
-		}
-	}
-	err := graphstore.RefuseLostSources(ctx, b.tx, back)
-	var link *graphstore.ConversationLinkError
-	if errors.As(err, &link) {
-		return refuse(apicode.NodeNeedsSource, "the restored %s %s comes back only under a source that is there now: %s; "+
-			"move it in the same write",
-			link.Kind, Address(link.Kind, link.ID), link.Error())
-	}
-	return err
+	return RefuseChecksServingNothing(ctx, b.tx, b.issue)
 }
 
 // RefuseChecksServingNothing refuses, with 409 REQUIREMENT_HAS_CHECKS, a write that leaves a check of

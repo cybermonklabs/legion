@@ -22,12 +22,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"check's, every attribute of the check block but serves, each a string; an empty value clears one in set, and a " +
 			"before_merge check, the default when, needs negative_control (400 NEGATIVE_CONTROL_REQUIRED). A credential that " +
 			"holds approve, which a signed-in browser's does, writes a node settled and settles, unsettles, deletes and " +
-			"restores any node; another writes proposed, deletes a proposal of the author its credential proves (the shared " +
-			"bearer proves none), restores what that author deleted, and its edit of a settled node makes it proposed again; " +
-			"else 403 SETTLE_NOT_PERMITTED or DELETE_NOT_PERMITTED. delete and " +
-			"restore act on the node alone, and restore brings back the state the node held before its delete. A node a write " +
-			"restores must, once its last op is applied, stand under a source a create could name, or for a check under a " +
-			"requirement it serves, else 400 NODE_NEEDS_SOURCE: one whose source went while it was gone comes back with a move in the same write. Every op but " +
+			"restores any node; another writes proposed, its edit of a settled node makes it proposed again, it deletes " +
+			"only a node it wrote itself that was never settled, and it restores only such a node whose delete it wrote: " +
+			"itself is the same author, kind, id and acting session, so two sessions of one person are two writers and the " +
+			"shared bearer is nobody; else 403 SETTLE_NOT_PERMITTED or DELETE_NOT_PERMITTED. delete and " +
+			"restore act on the node alone, and restore brings back the state the node held before its delete. A restore " +
+			"brings a node back only under a source a create could name, or for a check under a requirement it serves, " +
+			"else 400 NODE_NEEDS_SOURCE: one whose source went while it was gone stays gone. Every op but " +
 			"create takes the node's revision, and a revision that is not current is 409 NODE_CHANGED with the node and its " +
 			"current_revision. A write that leaves a check of the issue serving no requirement that is not gone is 409 " +
 			"REQUIREMENT_HAS_CHECKS naming the checks, so a requirement and the checks that serve it alone are deleted, and " +
