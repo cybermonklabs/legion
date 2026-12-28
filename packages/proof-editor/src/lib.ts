@@ -368,7 +368,11 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   insertPendingPicture(place: RetryPlace, picture: PendingPicture): boolean;
   blockIdAtSelection(): string | null;
   quoteSelection(): DocumentQuoteSelection | undefined;
-  quoteSourceRange(from: number, to: number, table?: QuoteTableSelection): AnchorSourceRange | undefined;
+  quoteSourceRange(
+    from: number,
+    to: number,
+    table?: QuoteTableSelection
+  ): AnchorSourceRange | undefined;
   reveal(): void;
   destroy(): Promise<void>;
 }

@@ -4,7 +4,7 @@
       "type": "string"
     },
     "from": {
-      "description": "Start offset in UTF-16 units from the start of the block's editor content.",
+      "description": "Start offset from the block's first content position. A text character occupies its UTF-16 width and an inline leaf occupies one position.",
       "minimum": 0,
       "type": "integer"
     },
@@ -12,7 +12,7 @@
       "type": "string"
     },
     "to": {
-      "description": "Exclusive end offset in UTF-16 units from the start of the block's editor content.",
+      "description": "Exclusive end offset in the same units as from.",
       "minimum": 1,
       "type": "integer"
     }

@@ -111,8 +111,16 @@ function retryHeld(store: HeldSends, mutationKey: MutationKey): void {
 }
 
 for (const anchor of [
-  { artifact: "project-file", block_range: { block_id: "third", from: 2, to: 8, quote: "ledger" }, quote: "ledger" },
-  { artifact: "project-file", source_snapshot: "snapshot-at-selection", quote: "first paragraph\nnext paragraph" },
+  {
+    artifact: "project-file",
+    block_range: { block_id: "third", from: 2, to: 8, quote: "ledger" },
+    quote: "ledger",
+  },
+  {
+    artifact: "project-file",
+    source_snapshot: "snapshot-at-selection",
+    quote: "first paragraph\nnext paragraph",
+  },
   {
     artifact: "project-file",
     quote: "head\nnext paragraph",

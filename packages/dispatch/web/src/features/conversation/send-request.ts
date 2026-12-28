@@ -315,7 +315,8 @@ export function requestFor(
 }
 
 function anchorInput(anchor: ComposerAnchor): AnchorInput {
-  const { artifact, block_range, mark_id, occurrence, quote, source_range, source_snapshot } = anchor;
+  const { artifact, block_range, mark_id, occurrence, quote, source_range, source_snapshot } =
+    anchor;
   if (block_range !== undefined) return { artifact, block_range };
   if (source_range !== undefined) return { artifact, source_range };
   if (source_snapshot !== undefined) return { artifact, source_snapshot };

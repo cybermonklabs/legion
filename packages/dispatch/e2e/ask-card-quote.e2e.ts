@@ -1416,7 +1416,9 @@ test("a live project quote keeps selected words across paragraphs and links to t
     await editArtifact(artifact.id, {
       ops: [{ find: "The forecast is sunny.", op: "replace", with: "The forecast is cloudy." }],
     });
-    await expect(page.locator(".ProseMirror p", { hasText: "The forecast is cloudy." })).toBeVisible();
+    await expect(
+      page.locator(".ProseMirror p", { hasText: "The forecast is cloudy." })
+    ).toBeVisible();
     await expect(field).toHaveValue(`${quote}What determines the order?`);
   });
   const sent = page.waitForResponse(

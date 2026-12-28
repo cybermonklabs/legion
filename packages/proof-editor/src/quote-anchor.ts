@@ -100,13 +100,20 @@ export function blockQuoteRange(
   to: number
 ): BlockQuoteRange | undefined {
   const { start, end } = quoteEdges(doc, from, to);
-  if (start === undefined || end === undefined || !start.node.isTextblock ||
-    start.position - start.offset !== end.position - end.offset) return undefined;
+  if (
+    start === undefined ||
+    end === undefined ||
+    !start.node.isTextblock ||
+    start.position - start.offset !== end.position - end.offset
+  )
+    return undefined;
   const comment = doc.type.schema.marks.proofComment;
   if (comment === undefined || !start.node.type.allowsMarkType(comment)) return undefined;
   const id = blockIdOf(start.node);
   if (id === null) return undefined;
-  const quote = start.node.textBetween(start.offset, end.offset, "", " ").replaceAll("\u0000", "\uFFFD");
+  const quote = start.node
+    .textBetween(start.offset, end.offset, "", " ")
+    .replaceAll("\u0000", "\uFFFD");
   if (quote.trim() === "") return undefined;
   return { block_id: id, from: start.offset, to: end.offset, quote };
 }

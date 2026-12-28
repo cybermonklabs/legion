@@ -1,0 +1,25 @@
+{
+  "properties": {
+    "end": {
+      "$ref": "#/components/schemas/AnchorSourcePoint"
+    },
+    "sha256": {
+      "description": "Lowercase SHA-256 hex digest of the endpoints and selected ProseMirror fragment, including block identity and visible formatting.",
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "start": {
+      "$ref": "#/components/schemas/AnchorSourcePoint"
+    },
+    "table_cells": {
+      "description": "Start and end name opposite table cell corners in document order. Both offsets must be zero. Only the cells in the rectangle are checked.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "start",
+    "end",
+    "sha256"
+  ],
+  "type": "object"
+}

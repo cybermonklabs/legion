@@ -75,19 +75,26 @@ function selectedNodes(
     const depth = ancestorEnds.length;
     if (!node.isLeaf) ancestorEnds.push(position + node.nodeSize);
     const selected = node.isText
-      ? (node.cut(Math.max(0, extent.from - position), Math.min(node.nodeSize, extent.to - position)).text ?? "")
-          .replaceAll("\u0000", "\uFFFD")
+      ? (
+          node.cut(
+            Math.max(0, extent.from - position),
+            Math.min(node.nodeSize, extent.to - position)
+          ).text ?? ""
+        ).replaceAll("\u0000", "\uFFFD")
       : "";
     const marks = node.marks
       .filter(({ type }) => Object.hasOwn(formatting, type.name))
-      .map(({ type, attrs }): QuoteMark =>
-        type.name === "link" ? [type.name, attrs.href ?? "", attrs.title ?? ""] : [type.name]
+      .map(
+        ({ type, attrs }): QuoteMark =>
+          type.name === "link" ? [type.name, attrs.href ?? "", attrs.title ?? ""] : [type.name]
       )
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
     const visibleMarks = marks.length === 0 ? null : marks;
     const previous = nodes.at(-1);
     if (
-      node.isText && previous?.type === "text" && previous.depth === depth &&
+      node.isText &&
+      previous?.type === "text" &&
+      previous.depth === depth &&
       JSON.stringify(previous.marks) === JSON.stringify(visibleMarks)
     ) {
       previous.text.push(selected);
@@ -133,12 +140,13 @@ export function quoteSourceRange(
   }
   if (startId === null || endId === null) return undefined;
   if (
-    !nodes.some(({ text, type }) =>
-      text.some((part) => goTrimSpace(part) !== "") ||
-      type === "image" ||
-      type === "hr" ||
-      type === "html" ||
-      type === "footnote_reference"
+    !nodes.some(
+      ({ text, type }) =>
+        text.some((part) => goTrimSpace(part) !== "") ||
+        type === "image" ||
+        type === "hr" ||
+        type === "html" ||
+        type === "footnote_reference"
     )
   ) {
     return undefined;
@@ -146,8 +154,17 @@ export function quoteSourceRange(
   const encoded = JSON.stringify([
     [startId, startOffset],
     [endId, endOffset],
-    nodes.map(({ depth, type, id, text, attrs, marks }) => [depth, type, id, text.join(""), attrs, marks]),
-  ]).replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
+    nodes.map(({ depth, type, id, text, attrs, marks }) => [
+      depth,
+      type,
+      id,
+      text.join(""),
+      attrs,
+      marks,
+    ]),
+  ])
+    .replaceAll("\u2028", "\\u2028")
+    .replaceAll("\u2029", "\\u2029");
   return {
     start: { block_id: startId, offset: startOffset },
     end: { block_id: endId, offset: endOffset },

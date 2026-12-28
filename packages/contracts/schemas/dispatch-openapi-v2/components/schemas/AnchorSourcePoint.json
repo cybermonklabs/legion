@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "block_id": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "offset": {
+      "description": "Position from the first content position of the named textblock. Text occupies its UTF-16 width and inline leaves occupy one position. For a block leaf use 0 before it and 1 after it.",
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    }
+  },
+  "required": [
+    "block_id",
+    "offset"
+  ],
+  "type": "object"
+}

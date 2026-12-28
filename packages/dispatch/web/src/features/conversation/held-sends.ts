@@ -305,7 +305,13 @@ const keptAnchorShape = shape.either(
   })
 ) satisfies Shape<ComposerAnchor>;
 
-const anchorFields = ["block_range", "mark_id", "occurrence", "source_range", "source_snapshot"] as const;
+const anchorFields = [
+  "block_range",
+  "mark_id",
+  "occurrence",
+  "source_range",
+  "source_snapshot",
+] as const;
 export const keptAnchor: Shape<ComposerAnchor> = (value): value is ComposerAnchor =>
   keptAnchorShape(value) &&
   anchorFields.filter((field) => Reflect.get(value, field) !== undefined).length === 1;

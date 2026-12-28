@@ -14,7 +14,11 @@ async function mixed() {
   return schema.nodeFromJSON({
     type: "doc",
     content: [
-      { type: "paragraph", attrs: { blockId: "distant" }, content: [{ type: "text", text: "Out" }] },
+      {
+        type: "paragraph",
+        attrs: { blockId: "distant" },
+        content: [{ type: "text", text: "Out" }],
+      },
       {
         type: "heading",
         attrs: { blockId: "heading", level: 2 },
@@ -49,7 +53,11 @@ async function mixed() {
         attrs: { blockId: "second" },
         content: [{ type: "text", text: "mirror follows" }],
       },
-      { type: "paragraph", attrs: { blockId: "after" }, content: [{ type: "text", text: "After" }] },
+      {
+        type: "paragraph",
+        attrs: { blockId: "after" },
+        content: [{ type: "text", text: "After" }],
+      },
     ],
   });
 }
@@ -100,8 +108,13 @@ test("a dense selected fragment does not duplicate the reply text in the request
   const body = `${paragraphs.map(() => `> ${line.trimEnd()}`).join("\n>\n")}\n\nReply.`;
   const sourceRange = quoteSourceRange(doc, 0, doc.content.size);
   expect(sourceRange?.end).toEqual({ block_id: "long-block-79", offset: line.length });
-  const wire = JSON.stringify({ body, anchor: { artifact: "artifact", source_range: sourceRange } });
+  const wire = JSON.stringify({
+    body,
+    anchor: { artifact: "artifact", source_range: sourceRange },
+  });
   expect(wire.length).toBeLessThan(JSON_REQUEST_MAX_BYTES);
   expect(wire.length - body.length).toBeLessThan(1_000);
-  expect(JSON.stringify({ body, fragment: paragraphs }).length).toBeGreaterThan(JSON_REQUEST_MAX_BYTES);
+  expect(JSON.stringify({ body, fragment: paragraphs }).length).toBeGreaterThan(
+    JSON_REQUEST_MAX_BYTES
+  );
 });

@@ -15,8 +15,12 @@
     "quote": {
       "type": "string"
     },
+    "source_range": {
+      "$ref": "#/components/schemas/AnchorSourceRange",
+      "description": "Exact range of live source for a project document comment without a mark. Use this or source_snapshot alone. Stale source returns 409 ANCHOR_ORPHANED."
+    },
     "source_snapshot": {
-      "description": "Base64-encoded Yjs snapshot of the live source for a project document comment without a mark.",
+      "description": "Base64-encoded Yjs snapshot for a project document comment without a mark. Retained for older drafts. The entire live document must still match.",
       "type": "string"
     }
   },

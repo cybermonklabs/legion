@@ -17,13 +17,14 @@ test("document Quote leaves q to the focused editable editor and works on the re
   const view = { dom: root, editable: true, hasFocus: () => document.activeElement === root };
   const quotes: string[] = [];
   const binding = documentQuoteKey(
-    () => ({
-      view,
-      quoteSelection() {
-        const range = documentQuoteRange(root);
-        return range === undefined ? undefined : { range, table: undefined };
-      },
-    }) as unknown as EditorHandle,
+    () =>
+      ({
+        view,
+        quoteSelection() {
+          const range = documentQuoteRange(root);
+          return range === undefined ? undefined : { range, table: undefined };
+        },
+      }) as unknown as EditorHandle,
     (_view, selected) => quotes.push(selected.range.toString())
   );
   const press = new KeyboardEvent("keydown", { key: "q" });

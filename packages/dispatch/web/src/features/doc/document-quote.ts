@@ -37,7 +37,9 @@ export function useDocumentQuoteReply(
         ? [readSelectionMarkdown(selection, view.dom)]
         : table.ranges.map(({ dom }) => readSelectionMarkdown(dom, dom.commonAncestorContainer));
     const blocks = reads.flatMap((part) => part.blocks);
-    const firstContentNode = reads.find((part) => part.firstContentNode !== undefined)?.firstContentNode;
+    const firstContentNode = reads.find(
+      (part) => part.firstContentNode !== undefined
+    )?.firstContentNode;
     if (blocks.length === 0) return;
     const route = documentRoute(artifact, version);
     refuse(undefined);

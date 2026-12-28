@@ -2125,7 +2125,10 @@ export class DispatchApiClient {
   }
 
   async getArtifactVersion(id: string, version: number): Promise<ArtifactVersionContent> {
-    const path = routeUrl("/api/v1/artifacts/{id}/versions/{number}", { id, number: String(version) });
+    const path = routeUrl("/api/v1/artifacts/{id}/versions/{number}", {
+      id,
+      number: String(version),
+    });
     const response = await this.response(
       path,
       { headers: { "Dispatch-Trees": "version-blocks" } },

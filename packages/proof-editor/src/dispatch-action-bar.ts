@@ -246,8 +246,7 @@ class ActionBarController {
     this.view = view;
     const access = accessOf(view);
     const range =
-      this.quoteButton !== undefined &&
-      (view.dom.ownerDocument.getSelection()?.isCollapsed ?? true)
+      this.quoteButton !== undefined && (view.dom.ownerDocument.getSelection()?.isCollapsed ?? true)
         ? null
         : getSelectionRange(view);
     const quote = this.quoteButton === undefined ? undefined : documentQuoteSelection(view)?.range;

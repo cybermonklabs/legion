@@ -107,7 +107,7 @@ func TestVerifyQuoteSourceRangeReadsOnlyTheSelectedTableCells(t *testing.T) {
 	digest := sha256.Sum256([]byte(encoding))
 	for _, row := range []struct {
 		name, audit, outside string
-		want error
+		want                 error
 	}{
 		{"rectangle unchanged", "**Audit**", "Other", nil},
 		{"unselected third column", "**Audit**", "Unselected long edit", nil},
