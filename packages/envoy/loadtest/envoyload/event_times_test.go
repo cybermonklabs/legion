@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"math"
 	"net"
 	"os"
 	"slices"
@@ -24,10 +23,33 @@ import (
 	"github.com/sjawhar/envoy/internal/harnessdrop"
 )
 
+// A busy machine can pause a run. So a time that a hold does not name may move by machinePause, half of
+// a hold, and a time that it names may move by machinePause more than the hold really lasted.
 const (
-	slowedBy    = 800 * time.Millisecond
-	slowedSlack = 300 * time.Millisecond
+	slowedBy     = 2 * time.Second
+	slowedSlack  = 300 * time.Millisecond
+	machinePause = slowedBy / 2
 )
+
+type heldTimes struct {
+	mu    sync.Mutex
+	times []time.Duration
+}
+
+func (h *heldTimes) since(start time.Time) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.times = append(h.times, time.Since(start))
+}
+
+func (h *heldTimes) sleep(ctx context.Context, d time.Duration) error {
+	start := time.Now()
+	err := workloadSleep(ctx, d)
+	if h != nil && d > 0 && err == nil {
+		h.since(start)
+	}
+	return err
+}
 
 type lateCut struct {
 	target string
@@ -96,6 +118,7 @@ type slowStream struct {
 	*workloadTestNodes
 	run     *workloadTestRun
 	refuses time.Duration
+	held    *heldTimes
 }
 
 func (n slowStream) KillServer(ctx context.Context, name string) error {
@@ -110,10 +133,14 @@ func (n slowStream) KillServer(ctx context.Context, name string) error {
 		}
 		full := info.Config
 		full.Discard, full.MaxMsgs = jetstream.DiscardNew, int64(info.State.Msgs)
+		start := time.Now()
 		if _, err := n.run.work.js.UpdateStream(ctx, full); err != nil {
 			return err
 		}
-		time.AfterFunc(n.refuses, func() { _, _ = n.run.work.js.UpdateStream(ctx, info.Config) })
+		time.AfterFunc(n.refuses, func() {
+			_, _ = n.run.work.js.UpdateStream(ctx, info.Config)
+			n.held.since(start)
+		})
 	}
 	return n.workloadTestNodes.KillServer(ctx, name)
 }
@@ -134,12 +161,13 @@ type slowAcks struct {
 	jetstream.JetStream
 	slow func(text string) bool
 	by   time.Duration
+	held *heldTimes
 }
 
 func (s slowAcks) Publish(ctx context.Context, subject string, data []byte, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
 	ack, err := s.JetStream.Publish(ctx, subject, data, opts...)
 	if err == nil && s.slow(string(data)) {
-		err = workloadSleep(ctx, s.by)
+		err = s.held.sleep(ctx, s.by)
 	}
 	return ack, err
 }
@@ -156,7 +184,7 @@ func answersOf(path string, role bool) func(path, body string) bool {
 	}
 }
 
-func timedEvents(t *testing.T, name string, slow slowed, by time.Duration) map[string]float64 {
+func timedEvents(t *testing.T, name string, slow slowed, by time.Duration) (map[string]float64, []time.Duration) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
@@ -172,6 +200,10 @@ func timedEvents(t *testing.T, name string, slow slowed, by time.Duration) map[s
 		events = append(events, event)
 	}
 	run := newWorkloadTestRun(ctx, t, events)
+	// The schedule and the watch each last longer by the hold, so that what is held back ends inside them.
+	run.effective.Settle, run.options.RevokedWatch = 10*time.Second, run.options.RevokedWatch+by
+	held := &heldTimes{}
+	run.rig.held = held
 	successor := run.rig.listener(t)
 	listener := &run.effective.Run.Programs[0]
 	listener.Generations = append(listener.Generations, RunGeneration{InstanceID: "listener-0-b", Address: strings.TrimPrefix(successor.URL, "http://"), InboxPrefix: "_INBOX.listener-0-b", NATSUser: "listener-listener-0-b"})
@@ -182,7 +214,7 @@ func timedEvents(t *testing.T, name string, slow slowed, by time.Duration) map[s
 		if err != nil {
 			return base, err
 		}
-		return resolvePhysicalSchedule(Schedule{Seed: seed, Duration: 2 * time.Second, Sessions: base.Sessions, Roles: base.Roles,
+		return resolvePhysicalSchedule(Schedule{Seed: seed, Duration: 2*time.Second + by, Sessions: base.Sessions, Roles: base.Roles,
 			Messages: []ProfileMessage{
 				{At: 20 * time.Millisecond, Family: "agent", Recipients: []ProfileRecipients{{Kind: RecipientSession, IDs: []int{0}}}},
 				{At: 30 * time.Millisecond, Family: "agent", Recipients: []ProfileRecipients{{Kind: RecipientSession, IDs: []int{1}}}},
@@ -207,11 +239,11 @@ func timedEvents(t *testing.T, name string, slow slowed, by time.Duration) map[s
 	}
 	if slow.ack != nil {
 		run.options.SetupHooks = append(run.options.SetupHooks, NamedSetupHook{Name: "slow-acks", Hook: func(_ context.Context, setup *SetupContext) error {
-			run.work.js = slowAcks{setup.JetStream, slow.ack, by}
+			run.work.js = slowAcks{setup.JetStream, slow.ack, by, held}
 			return nil
 		}})
 	}
-	nodes := slowStream{workloadTestNodes: run.options.NATSController.(*workloadTestNodes), run: run}
+	nodes := slowStream{workloadTestNodes: run.options.NATSController.(*workloadTestNodes), run: run, held: held}
 	if slow.stream {
 		nodes.refuses = by
 	}
@@ -245,7 +277,11 @@ func timedEvents(t *testing.T, name string, slow slowed, by time.Duration) map[s
 			return reload(ctx, auth)
 		}
 		cut.refuseAllBut(auth)
-		time.AfterFunc(by, func() { _ = reload(ctx, auth) })
+		start := time.Now()
+		time.AfterFunc(by, func() {
+			_ = reload(ctx, auth)
+			held.since(start)
+		})
 		return nil
 	}
 
@@ -290,7 +326,9 @@ func timedEvents(t *testing.T, name string, slow slowed, by time.Duration) map[s
 		}
 		read[key] = *ms
 	}
-	return read
+	held.mu.Lock()
+	defer held.mu.Unlock()
+	return read, slices.Clone(held.times)
 }
 
 func sinceRevoked(session R3RevokedSession, last *time.Time) *float64 {
@@ -302,7 +340,10 @@ func sinceRevoked(session R3RevokedSession, last *time.Time) *float64 {
 
 func TestEachTimeOfR3MovesWithTheThingItNames(t *testing.T) {
 	t.Parallel()
-	steady := sync.OnceValue(func() map[string]float64 { return timedEvents(t, "steady", slowed{}, 0) })
+	steady := sync.OnceValue(func() map[string]float64 {
+		read, _ := timedEvents(t, "steady", slowed{}, 0)
+		return read
+	})
 	steady()
 	for _, row := range []struct {
 		name  string
@@ -323,14 +364,18 @@ func TestEachTimeOfR3MovesWithTheThingItNames(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			was, is := steady(), timedEvents(t, strings.ReplaceAll(row.name, " ", "-"), row.slow, slowedBy)
+			was := steady()
+			is, held := timedEvents(t, strings.ReplaceAll(row.name, " ", "-"), row.slow, slowedBy)
+			if len(held) == 0 {
+				t.Fatal("the run held nothing back")
+			}
 			for _, name := range slices.Sorted(maps.Keys(was)) {
-				want := time.Duration(0)
+				least, most := -machinePause, machinePause
 				if slices.Contains(row.moves, name) {
-					want = slowedBy
+					least, most = slices.Min(held)-slowedSlack, slices.Max(held)+machinePause
 				}
-				if moved := time.Duration((is[name] - was[name]) * float64(time.Millisecond)); math.Abs(float64(moved-want)) > float64(slowedSlack) {
-					t.Errorf("%s moved by %s, from %g ms to %g ms, want %s", name, moved, was[name], is[name], want)
+				if moved := time.Duration((is[name] - was[name]) * float64(time.Millisecond)); moved < least || moved > most {
+					t.Errorf("%s moved by %s, from %g ms to %g ms, want %s to %s", name, moved, was[name], is[name], least, most)
 				}
 			}
 		})

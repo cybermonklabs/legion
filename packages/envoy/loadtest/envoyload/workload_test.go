@@ -95,6 +95,7 @@ type workloadTestRig struct {
 	refuseRows                 bool
 	relay                      func(host, recipient, text string, publish func())
 	answerAfter                func(path, body string) time.Duration
+	held                       *heldTimes
 	kept                       map[string][]func(session string) error
 }
 
@@ -409,7 +410,7 @@ func (r *workloadTestRig) answering(serve http.HandlerFunc) http.Handler {
 		req.Body = io.NopCloser(bytes.NewReader(body))
 		answer := httptest.NewRecorder()
 		serve(answer, req)
-		if err := workloadSleep(req.Context(), r.answerAfter(req.URL.Path, string(body))); err != nil {
+		if err := r.held.sleep(req.Context(), r.answerAfter(req.URL.Path, string(body))); err != nil {
 			return
 		}
 		maps.Copy(w.Header(), answer.Header())
@@ -443,7 +444,7 @@ func (r *workloadTestRig) holdMoves(ctx context.Context, after func(text string)
 			if moves && !r.awaitRegistered(ctx, recipient, host) {
 				return
 			}
-			if workloadSleep(ctx, wait) == nil {
+			if r.held.sleep(ctx, wait) == nil {
 				publish()
 			}
 		}()
