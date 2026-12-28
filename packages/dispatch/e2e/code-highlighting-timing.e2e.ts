@@ -1,5 +1,6 @@
 /** @stack real the server stores each spec as its first version and serves that version to a
  *  cold load of its page, which draws its code blocks from it */
+import { type ChildProcess, spawn } from "node:child_process";
 import { createIssue, createProject } from "./api";
 import { expect, type Page, test } from "./test";
 
@@ -8,6 +9,14 @@ declare global {
     codeFirstDraw?: Promise<number>;
   }
 }
+
+const busy: ChildProcess[] = [];
+test.beforeAll(() => {
+  for (let one = 0; one < 8; one += 1) busy.push(spawn("sh", ["-c", "while :; do :; done"]));
+});
+test.afterAll(() => {
+  for (const child of busy.splice(0)) child.kill("SIGKILL");
+});
 
 const DRAWN_BLOCKS = 20;
 const BLOCK_BODY = Array.from(
