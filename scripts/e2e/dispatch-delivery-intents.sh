@@ -47,7 +47,7 @@
 #
 # --timing runs no case: it sends 200 direct messages to a running session and prints p50, p95 and
 # p99 of the server's own time of each create, read from the server's own access lines
-# (`msg="dispatch: request"`, elapsed_ms). At this checkout's build it holds them to its bounds,
+# (`dispatch: request`, elapsed_ms). At this checkout's build it holds them to its bounds,
 # p95 at most 500 ms and p99 at most 2 s. It then sends a burst of 10 and a burst of 40 direct
 # messages at once to that session, each on a server started just before it (SIGTERM to the one
 # before, which hands the outbox's publisher hold back, and the new one's /healthz reporting
@@ -374,6 +374,7 @@ environment = {
     "DISPATCH_SERVER_URL": os.environ["DINTENTS_SERVER_URL"],
     "DISPATCH_SIGNING_KEY": os.environ["DINTENTS_SIGNING_KEY"],
     "DISPATCH_WEB_DIST": os.environ["DINTENTS_WEB_DIST"],
+    "ENVOY_MACHINE_ID": "dispatch-delivery-intents",
     "ENVOY_URL": os.environ["DINTENTS_ENVOY_URL"],
     "NATS_URLS": os.environ["DINTENTS_NATS_URLS"],
 }

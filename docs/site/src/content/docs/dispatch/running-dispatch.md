@@ -52,6 +52,9 @@ The `DISPATCH_POOL_SIZE_*` settings are optional, and only for pools the process
 When neither `NATS_URLS` nor `DISPATCH_NATS_DISABLED=1` is set, Dispatch reads the NATS address
 from `envoy.natsUrls` in `${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json`, the file agents use,
 whatever that file's `envoy.enabled` says, so set one of them explicitly.
+With NATS on, set `ENVOY_MACHINE_ID` to the machine id Dispatch's NATS grant is built for: the hub's `dispatchMachineId` user or the broker's `dispatch/<machine id>` entry, which is its listener's machine id, and envoy-infra's `gcp:Dispatch` and `aws:Dispatch` set it only with `ownReplyInbox`.
+Unset, Dispatch starts and sends each event by a single publish, with no fast batch, and takes the answers under `_INBOX.`; it logs one Warn line, and `/healthz` reports `outbox_one_at_a_time` `true`.
+Against a NATS server that grants nothing, any id serves that holds no wildcard, space, percent sign, double quote or character that does not print, such as a control character or U+200B, and no byte that is not UTF-8, and whose durable name `listener-<machine id>` is within NATS's 255-byte limit; Dispatch refuses any other id at startup, and `envoy-dispatch config check` and `migrate` refuse it too.
 A Dispatch that reaches NATS only through a SOCKS5 proxy, such as a tailnet sidecar's, sets
 `ENVOY_NATS_SOCKS5_PROXY` to the proxy's `host:port` (for example `127.0.0.1:1055`) with
 `ENVOY_ALLOW_REMOTE_NATS=1`, and every NATS connection then goes through the proxy, which is
@@ -319,8 +322,7 @@ one step fails that check beside a server still on the old key, and on a single 
 everyone out.
 
 Two rules come with it. The first release of Dispatch that takes several keys is never the release
-you first change the key in, and while the setting holds two keys, never roll back to a release
-older than that: such a release reads both keys as one, and signs everyone out. Removing a key
+you first change the key in: a server of the release before reads both keys as one, and signs everyone out. Removing a key
 revokes no refresh token at the issuer: whoever holds a database backup and the old key can still
 use the tokens sealed under it, and until step 3 the key's holder can sign a cookie. After a key
 leaks, do step 3 as soon as step 2 has rolled, and follow [Identity](/legion/dispatch/server/identity/).
@@ -539,26 +541,80 @@ A server with the step off serves before six optional indexes are built, by its 
 ([Migrations](#migrations)), so until one read finds nothing missing its `/readyz` reads the
 release prerequisites on the server's shared pool, within one second, and answers `503` naming
 what is missing as the list above does (`migration <version>_<name>` for each optional index not
-yet built), or naming only `database` when that read fails.
-After the gate opens, or after that first `200` of a server with the step off, `/readyz` answers
-`200` with `{"ready":true,"missing":[]}` when Postgres answers a ping on a dedicated health
-connection within one second, and `503` with `"missing":["database"]` otherwise. It does not
-check the release prerequisites again, and neither NATS nor the file store decides readiness.
+yet built), or `database` when that read fails, with `outbox_inbox` beside either while the
+outbox's reply path is not ready.
+After the gate opens, or once that read of a server with the step off finds nothing missing,
+`/readyz` answers `200` with `{"ready":true,"missing":[]}` when Postgres answers a ping on a
+dedicated health connection within one second and the outbox's reply path is ready, and `503`
+otherwise, with `missing` naming each part that is not: `database`, `outbox_inbox` or both. It
+does not check the release prerequisites again, and the file store does not decide readiness.
+NATS decides it only through the outbox's reply path: the outbox's own connection, its inbox and
+the subscription under that inbox that hears the stream's answers, which Dispatch's grant for
+`ENVOY_MACHINE_ID` admits. With that setting unset, the inbox is under `_INBOX.`, which the grant
+admits too, and the outbox sends no fast batch. `/readyz` reads the reply path's state directly, with
+no cache, so it answers without waiting on NATS. Once the NATS server has confirmed the
+subscription, the server stays ready for the life of its process, whatever the subscription does
+later. Until then, a refusal makes the server not ready, also after its connection ends, and
+`missing` names `outbox_inbox`. With no refusal, a subscription sent and not yet confirmed is not
+ready, and one not yet sent, as while NATS is down, is ready. While the inbox is refused, the outbox sends nothing. After a refusal, the outbox's
+connection reconnects by itself once the grant admits the inbox, and the outbox sends again once
+the subscription is confirmed after that reconnect.
+
+So a release whose grant lacks the inbox never becomes ready, while a grant withdrawn from running
+servers stops their outboxes and leaves them serving: their events wait in Postgres.
+Neither probe's status shows that second case. `/healthz` names the refusal in `outbox_inbox_refused`, and each server
+writes one line at `ERROR` the first time the NATS server refuses the inbox after each connect:
+
+```text
+level=ERROR msg="dispatch outbox: the server refused the outbox's inbox" inbox=<subscription> reason=<the NATS server's refusal>
+```
+
+Alert on the message of that line.
+
+A NATS that is down, unreachable or reconnecting, or a connection that NATS closed, leaves
+readiness as it was once the subscription was confirmed or refused, so an outage takes no confirmed
+server out of service.
+During an outage the deploy order is the only guard against a release whose grant lacks the
+outbox's inbox: a server that cannot reach NATS has sent no subscription and serves. A server
+started during the outage is not ready until its first confirmation after NATS returns.
 
 Use `GET /healthz` for dependency and build diagnostics. Before a step-on server opens
 application routes, `/healthz` and those routes answer `503 NOT_READY`, a body with none of the
-fields below; `/readyz` says why. After that, `/healthz` answers `200` when Postgres answers:
+fields below; `/readyz` says why. After that, `/healthz` answers `200` when Postgres answers and
+the outbox's reply path is ready, as `/readyz` reads it:
 
 ```json
-{"ok":true,"db":true,"nats":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false}
+{"ok":true,"db":true,"nats":null,"outbox_nats":null,"outbox_inbox":null,"outbox_inbox_refused":null,"outbox_one_at_a_time":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false}
 ```
 
-- `ok` is whether this server can serve requests, the same as `db`.
+- `ok` is whether this server can serve requests: `db` is true and the outbox's reply path is
+  ready, as `/readyz` reads it. `envoy-infra`'s `gcp:Dispatch` readiness probe without
+  `migrateStep`, `aws:Dispatch`'s load balancer target group, the Compose health check and its
+  auto-deployer read this status, so while NATS is up a release whose grant lacks the outbox's
+  inbox does not pass them.
 - `db` is whether Postgres answered within two seconds. When it does not, the answer is `503` with
   `db: false`.
 - `nats` is whether NATS is connected, or `null` when NATS is turned off. A server serves while NATS
   is down, so it never decides `ok` or the status, and a NATS that stops answering without closing
   the connection reads `false` within three seconds.
+- `outbox_nats` is whether the outbox's own NATS connection is connected, or `null` when NATS is
+  turned off. It never decides `ok`, the status or readiness. A process that does not run the
+  [`worker` role](#roles) opens no such connection: this field and the three below are
+  `null` there, and neither of its probes depends on the outbox's inbox.
+- `outbox_inbox` is the state of the subscription under the outbox connection's inbox since that
+  connection last connected: `not_subscribed` (no connection, or a subscription not yet sent),
+  `pending` (sent and not yet confirmed), `confirmed` or `refused`, or `null` when NATS is turned
+  off. It decides `ok` and readiness only while no outcome has settled, when `pending` is not
+  ready.
+- `outbox_inbox_refused` is the server's refusal of that subscription while a refusal is the last
+  settled outcome, or `null` otherwise and when NATS is turned off. While it is set, the outbox
+  sends nothing, and a server whose subscription was never confirmed answers `503` on `/healthz`,
+  with `ok: false`, and on `/readyz`; one confirmed before keeps answering `200` on both. A
+  connection that is lost, reconnecting or closed neither sets nor clears it: only a confirmation
+  after the connection has connected again clears it.
+- `outbox_one_at_a_time` is `true` while the outbox sends one publish at a time, with no fast batch, by
+  its own settings: `ENVOY_MACHINE_ID` is unset, or `DISPATCH_OUTBOX_LANE_WINDOW` is `1` or `2`. It is `null`
+  when NATS is turned off.
 - `missing_streams` is `[]` if the last stream read found `ENVOY_NOTIFICATIONS` and `["ENVOY_NOTIFICATIONS"]` if it confirmed the stream was missing.
   It is `null` when presence is unknown or NATS is turned off.
   It reports a cached result and does not decide `ok` or the status.
@@ -730,7 +786,7 @@ counts.
 ## Metrics
 
 `GET /metrics` needs no credential either, so whoever reaches the server's HTTP port can read it.
-It serves counters and gauges in the Prometheus text format.
+It serves counters, gauges and histograms in the Prometheus text format.
 `envoy_dispatch_outbox_publish_failures_total` counts each destination of an event publish that
 was not reached, labelled `reason`. `denied` is a publish NATS refused under the server's own
 grant, `refused` one NATS refuses however often it is retried,
@@ -749,6 +805,19 @@ here rather than with the failures above. An event whose every failure is such a
 back-off at INFO (`dispatch outbox: event waits for its role's holder`). An expired copy held in these states is
 counted here too, and logged at INFO (`dispatch outbox: an expired copy waits for its role's
 holder`). An event that reaches the dead-letter threshold logs at ERROR however it was held.
+
+`envoy_dispatch_outbox_send_seconds` is a histogram, with no label, of the seconds from each acknowledged publish of the outbox's NATS client, to a topic or to a session's subject, to its answer, leaving out role forwards: a one-at-a-time publish counts once, and a fast batch counts twice, its first message and its commit.
+Its buckets run from 1 ms to 50 ms, each at most 1.25 times the one below, and are coarser above, so its median reads the round trip to NATS.
+`envoy_dispatch_outbox_windows_total` counts each run of one owner's topic publishes the outbox handed to a JetStream fast batch, labelled `outcome`: `batch` where the batch covered the run whole, `stopped` where it stopped or went unanswered part-way with some of it sent, and `one_at_a_time` where none of it was sent.
+`DISPATCH_OUTBOX_LANE_WINDOW` sets how many publishes a run holds: a whole number from 1 to 1000, default 200. While `ENVOY_MACHINE_ID` is unset, every publish goes alone, whatever this setting says.
+`1` sends one publish at a time and hands nothing to a batch; a window of `2` also never batches because a batch requires at least three sends; a value outside the permitted range refuses startup.
+A stopped run's rest goes again at once, one publish at a time.
+So does every event that may have been sent before, which is each one numbered no higher than the last event the server read once it had taken the publisher hold and each one it sent and has not marked published: on a stream with more than one copy a fast batch counts as stored a message the stream has not committed yet, where a single publish answers that it is still in process and the outbox backs it off.
+In a run that went unanswered on a live connection, the first event the stream did not confirm backs off with one attempt counted, and the events behind it wait for it.
+Only a lost connection or a stopped pass releases a run's unconfirmed events to go again on the next scan with no attempt counted.
+After a take of the publisher hold, the events up to that last one go one publish at a time, and higher-numbered events go in runs again.
+`one_at_a_time` means none of the run was sent, whether a gate or a pre-send refusal stopped it.
+When the stream or its server disallows fast batches, the outbox logs `dispatch outbox: the stream takes no fast batch, so each lane sends one publish at a time` at WARN once, then `dispatch outbox: the stream takes fast batches again` once a batch goes whole.
 
 A comment's mention waits until every earlier event of its issue that its recipient may take first
 has been published, so the recipient takes them in order. The recipient is the mentioned session,
@@ -863,7 +932,9 @@ its first reading, and after GitHub no longer has the repository it read before.
   installation and writes another line.
 - For the REST core counter and the GraphQL counter: `core_used`, `core_limit` and `core_reset`,
   and `graphql_used`, `graphql_limit` and `graphql_reset`, with each reset in RFC 3339 UTC. The
-  used count is the largest observed in the established window, not necessarily the latest answer.
+  used count is the largest that the server's answers named for the line's own exact reset, not
+  necessarily the latest answer, and never a count of another reset, however near: GitHub can name
+  one counter's reset a second apart across answers, and each such reset keeps its own count.
 - `core_own` and `graphql_own`: the calls this server made on that counter since its last reset,
   by the part of Dispatch that made them. Those are `architecture_import` and `delivery_reconcile`
   (the import a push of a source's branch starts counts as `architecture_import` too),
@@ -1010,11 +1081,13 @@ which is the envelope's `source_event_id` and `dedupe_key`, so a message stored 
 ClickHouse. Each message carries the scope, the server's deployment (its pod name less the
 ReplicaSet's suffixes), process (`<host>/<pid>`) and start, a `seq` from 1 for each scope since the
 start, `read_at` and `previous_read_at` (null on `seq` 1), the installation's live rate windows
-(limit, remaining, used and reset of core and GraphQL), the calls since the scope's last message by
-caller kind, rate resource and status class (`2xx`, `304`, `3xx`, `4xx`, `5xx`, `error` for a call
-GitHub did not answer, or `refused` for a call the server refused before sending because a hold of
-its own was in force, under the resource it would have spent), every caller kind of the server
-listed with no calls where it made none, and the holds the server set or extended since then with
+(one for each reset of core and of GraphQL that the server's answers named, with its limit,
+remaining, reset and the largest used count those answers gave for that reset), the calls since
+the scope's last message by caller kind, rate resource and status class (`2xx`, `304`, `3xx`,
+`4xx`, `5xx`, `error` for a call GitHub did not answer, or `refused` for a call the server refused
+before sending because a hold of its own was in force, under the resource it would have spent),
+every caller kind of the server listed with no calls where it made none, and the holds the server
+set or extended since then with
 their cause. A refused call is counted in the messages alone, not on `/metrics`. A hold's id is
 `<scope>@<start in Unix milliseconds>` for a hold that stops every call of its scope or one
 caller's calls, and `<scope>/<resource>@<start in Unix milliseconds>` for a hold that stops one
@@ -1370,10 +1443,6 @@ release posts verdicts. Like every decision over the fleet, the agreement counts
 past the [registry's live window](/legion/dispatch/reference/limits/) as gone, so a server of the
 earlier release that falls silent and serves again after the cutover answers no rank either.
 
-A rollback to the earlier release runs migration
-`20261207062052_project_rank_orders_one_board_order`'s rollback script first, which puts every
-project on `board_rank_alone` and narrows the check ([Migrations](#migrations)).
-
 ## HNSW heap freezing
 
 Dispatch freezes HNSW-indexed heaps before wraparound autovacuum is due, with index cleanup disabled.
@@ -1461,9 +1530,8 @@ The fold reads only the 14,210 oldest of those rows, through `embeddings_write_c
 So the last two hours keep a row for each write statement and class, and once the sweep has caught up, each older hour holds one row for each class.
 Only the sweep reads the table among the server's code; the hourly read above is an operator's.
 It is a new-table migration: the release before it neither reads nor writes the table, and the triggers are the table's, so from the coverage start the release before's writes are counted too while it serves beside this one.
-A rollback to a release before this one leaves the triggers, the function and the table in place and takes no lock on `embeddings`: that release's writes still succeed and are counted, and nothing folds or deletes the rows until this release serves again, when its sweep folds that backlog at most 10,000 rows a pass.
 `20261224022140_embeddings_write_counts.down.sql` removes the counts altogether, by hand: it drops the triggers, the function and the table, and deletes the migration's row of `schema_migrations`, so the next boot of a build that holds the migration applies it again and its sweep installs the triggers.
-Dropping a trigger takes `ACCESS EXCLUSIVE` on `embeddings`, so the script sets a `lock_timeout` of 500 ms and gives up with "canceling statement due to lock timeout" behind any lock, a vacuum to prevent wraparound among them, and the operator runs it again once that ends; it is no part of a rollback.
+Dropping a trigger takes `ACCESS EXCLUSIVE` on `embeddings`, so the script sets a `lock_timeout` of 500 ms and gives up with "canceling statement due to lock timeout" behind any lock, a vacuum to prevent wraparound among them, and the operator runs it again once that ends.
 
 ## Migrations
 
@@ -1521,14 +1589,14 @@ A step-off server's `/readyz` names each one's migration until it is built.
 While one of those builds waits, Dispatch logs the blocking process, its redacted query and its transaction age.
 A failed build in a step-off server leaves its migration pending and does not prevent the other builds.
 Do not start a release that defers these indexes while an earlier release is still building them during startup.
-Before rolling back to a release that builds them at startup, wait until all their migration versions are recorded.
 
 This version reads what ten one-time fills of earlier releases wrote as complete, and runs none of them.
-Before you upgrade an existing database, run this query on it.
-If it does not answer `0`, keep the database on `legion-envoy-v51.1.1`, or a later release that still runs the fills, until it does.
+A database that `legion-envoy-v51.5.9` or a later release created has no older rows and needs no fill, whatever the query below answers.
+Before you upgrade any other existing database, run the query on it.
+If it does not answer `0`, run `legion-envoy-v51.1.1` on the database until it does: that release still runs the fills, and it starts with or without `pg_textsearch`.
 A database running an older release must first upgrade to `legion-envoy-v51.1.1` and wait for `0` before upgrading further.
 A failed query, including one whose fill tables do not exist yet, does not confirm completion.
-If this version already runs on a database that an earlier release created, and the query answers above `0`, run a release that still runs the fills until it answers `0`, then return to this version.
+If this version already runs on a database that a release before `legion-envoy-v51.5.9` created, and the query answers above `0`, run `legion-envoy-v51.1.1` until it answers `0`, then return to this version.
 Restoring a backup taken before the fills finished leaves the same gap under this release, and the auto-deployer starts the newest image without asking.
 
 ```sql
@@ -1545,7 +1613,6 @@ select (select count(*) from session_titles_backfill)
 ```
 
 Otherwise searches, issue lists, priorities, session names, the Legion board and Legion facts leave out or misreport the rows a fill had not reached.
-A database this version creates has no older rows and needs no fill, whatever the query answers.
 
 `migrate` also fails when it cannot count the asks outside `asks_anchor_artifact_id`; a start with
 the step off only logs a warning for that count.
@@ -1634,7 +1701,6 @@ migration that declares one for a build is refused; a migration that itself drop
 that run.
 
 Migration `20261224031500_role_statement_timeout` gives the server's database role a default `statement_timeout` of 30 seconds.
-A rollback of the image leaves the default; after such a rollback, to undo it, run the migration's `.down.sql` by hand, as that role in that database.
 
 Every server whose roles include `worker` starts four background repairs, and a step-on one a fifth; none of them holds up serving. With the step on, the
 server registers before it starts background work, and the decisions loop and the leased repairs
@@ -1710,23 +1776,9 @@ server ignores a write's `Idempotency-Key`, so while both run a write whose answ
 run once by each: the page and the `dispatch` command both retry such a write, and its retry can
 reach the other version. At one replica and without `roles`, the Deployment's `Recreate` already
 stops the old pod first; otherwise, scale to zero before the new version starts. Releases after it roll
-again. Rolling it back brings the hazard back the other way: a tab still open, and every
-`dispatch` client, which sends a failed write again under its key and asks nothing first, retry a
-write whose answer was lost against the earlier server, which runs it again. So fix it forward,
-as above; if you must roll back, stop this version first, knowing a write in flight at that
-moment may land twice. Rolling back to a build whose keyed layer passes a caller it cannot
-resolve on to the handler, rather than answering that caller itself, brings the double write back
-too, for as long as that build serves: a `dispatch` command that sends a failed write again
-without reading `/healthz` can have that build run it once with no key and again under its key.
-Do not roll Dispatch back past `91be99d7ce57`, the rollback floor and the first build with
-`/api/v2`, nor to a build that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
-rules out for what the database holds. The floor carries `b1c42d1d7d`, the first build whose keyed layer answers that caller itself
-(cybermonklabs/legion#4350). The database refuses the dashboard publish and the registration of a
-build before `dca0357eb`, which has no owner lock protocol. A build from `dca0357eb` up to the floor
-is admitted, and only the floor keeps it out; fix forward instead.
-Once a later release has dropped the broadcast send's old key table (migration `0141`),
-rolling back past this version also stops broadcasts: the earlier version's broadcast send reads and
-writes that table, so every broadcast send fails while the rest of that version keeps working. A tab opened
+again.
+Do not roll Dispatch back past `legion-envoy-v51.5.9`, the rollback floor, except to finish the
+one-time fills of an older database ([Migrations](#migrations)). Fix forward instead. A tab opened
 before the deploy needs a reload: its event route is gone and it shows
 **Live updates unavailable**, and its broadcast body still carries a field the new server refuses.
 
@@ -1760,8 +1812,7 @@ each eligible ready upper layer that lends its delivery rank to an open lower pu
 index on `lower_issue` serves `POST /api/v2/delivery-rank`, which reads the lending of the issues
 it ranks. The table declares no foreign key, so a pass's write takes no lock on `issues` or
 `projects`, and the read answers a row only where the caller may read both of its issues. The
-earlier release neither reads nor writes the table, so the two roll side by side, and rolling
-back past it is an image rollback alone.
+earlier release neither reads nor writes the table, so the two roll side by side.
 
 Migration `20261207062052_project_rank_orders_one_board_order` widens the check on
 `project_rank_orders.rank_order` to take `one_board_order` beside `priority_first` and
@@ -1780,44 +1831,13 @@ the table takes and narrows nothing, so the earlier release serves beside this o
 rolls: that release writes no value, since its create's row holds the column's default, null, and
 reads the two values it knows, which the check still takes.
 
-Before rolling Dispatch back to the release before this one, run
-`20261207062052_project_rank_orders_one_board_order.down.sql` by hand. It is one statement, so one
-transaction, and it first takes ACCESS EXCLUSIVE on `project_rank_orders` under a five-second
-`lock_timeout`, so no project create inserts its row between its steps; a wait past that fails it,
-changing nothing, and it is run again. It drops the default the cutover set, so a project created
-after it holds null, as the earlier release creates it; stores `board_rank_alone` wherever a row
-holds `one_board_order`; inserts a row holding `board_rank_alone` for each project that has none,
-reading `projects` with a reader's ACCESS SHARE alone; and narrows the check back to
-`priority_first` and `board_rank_alone`. It keeps the version's row, so the narrowed check and that
-row are the rollback's record. So the earlier release ranks every project that exists by board rank
-alone, within each project. The script does not undo the cutover: a project that ranked
-`priority_first` before the cutover ranks `board_rank_alone` after the rollback.
-
-A server of this release that still serves tries the cutover again at the announcer's next pass,
-every five seconds, and the narrowed check refuses it: the cutover reads the check from the
-catalog once it holds its lock, and its whole transaction rolls back. A server of this release that
-restarts after the script applies nothing at its boot, since the version is recorded, so its
-cutover is refused too: the rollback holds across restarts of that build while the fleet's latest
-announced agreement is on it. The earlier release boots on the version's row, a version it does
-not hold, as on every database a later release migrated. Once the earlier release has served alone
-and announced its build, the fleet's next agreement on a build of this release widens the check
-again and makes the cutover again. Any other build's agreement ends the hold the same way, so
-deploying another build of this release after the script, rather than the earlier release, rolls
-forward.
-
-Run the script only while one build serves, the build `/healthz` reports as `fleet_commit`. During
-a roll between two builds of this release, the latest announced agreement is on the older build,
-so once the newer build serves alone, its first agreement ends the hold: it widens the check and
-makes the cutover again in the middle of the rollback.
-
-If the build that served when the script ran keeps serving, or restarts, and no other build
-follows it, the hold does not end on its own: every announcer pass that holds the announcer's lock
-finds the fleet agreeing on that build, is refused and rolls back. So a server restarted on that
-build records no fleet build, and its `/healthz` reports `fleet_commit` as `null` until one of its
-passes finds another server holding the announcer's lock, which at one copy never happens. To end
-the hold, deploy another build: the earlier release, which completes the rollback, or another build
-of this release, which rolls forward. Or roll forward on the same build: from a checkout of this
-release, run the migration's `.up.sql` by hand,
+A database on which someone ran the migration's `.down.sql` holds the narrower check, so every
+announcer pass that finds the fleet agreeing on the build that served then fails to make the
+cutover and rolls back, and a server restarted on that build reports `fleet_commit` as `null` on
+`/healthz` until one of its passes commits without making the cutover and reads an earlier
+announcement, as when another server holds the announcer's lock. With one server that never happens.
+Deploy another build, or run the migration's `.up.sql` by hand from a checkout of the
+build that serves:
 
 ```sh
 PGOPTIONS='-c lock_timeout=5s -c search_path=public' \
@@ -1825,8 +1845,7 @@ PGOPTIONS='-c lock_timeout=5s -c search_path=public' \
   -f packages/envoy/internal/dispatch/store/migrations/20261207062052_project_rank_orders_one_board_order.up.sql
 ```
 
-which widens the check as the cutover's own widening does, so the announcer's next pass makes the
-cutover again.
+The next announcer pass then makes the cutover.
 
 ## The HTTP API
 
