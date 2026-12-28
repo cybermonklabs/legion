@@ -289,7 +289,33 @@ func (s *Store) StopServer(t testing.TB, name string) {
 		}
 	}
 	http.DefaultClient.CloseIdleConnections()
+	done := make(chan struct{})
+	var finished []chan struct{}
+	for _, server := range s.servers {
+		if server.Name == name || s.down[server.Name] {
+			continue
+		}
+		end := make(chan struct{})
+		finished = append(finished, end)
+		go func(server Server) {
+			defer close(end)
+			client := telemetry.NewClient(server.URL, Admin)
+			for {
+				state, err := client.Query(context.Background(), "SELECT (SELECT arrayStringConcat(groupArray(source_replica_hostname || ':' || toString(source_replica_port) || ' ' || table || ' ' || result_part_name || ' ' || toString(round(elapsed, 2))), ' | ') FROM system.replicated_fetches) AS fetches, (SELECT count() FROM system.replication_queue) AS queue, (SELECT sum(value) FROM system.metrics WHERE metric = 'HTTPConnectionsTotal') AS http_total, (SELECT sum(value) FROM system.metrics WHERE metric = 'HTTPConnectionsStored') AS http_stored, (SELECT arrayStringConcat(groupArray(user || ' ' || toString(round(elapsed, 2)) || ' ' || substring(query, 1, 60)), ' | ') FROM system.processes WHERE query_id != queryID()) AS processes FORMAT TSKV")
+				t.Logf("monitor: stop of %s, %s at %s: %s %v", name, server.Name, time.Now().Format("15:04:05.000"), strings.TrimSpace(state), err)
+				select {
+				case <-done:
+					return
+				case <-time.After(time.Second):
+				}
+			}
+		}(server)
+	}
 	s.takeDown(t, name, "stop", "SIGTERM")
+	close(done)
+	for _, end := range finished {
+		<-end
+	}
 }
 
 const keepAliveTimeout = 30 * time.Second
@@ -302,6 +328,7 @@ func dropConnections(t testing.TB, name string, server Server) {
 	for {
 		err := openConnections(ctx, client)
 		if err == nil {
+			t.Logf("monitor: %s drained for the stop of %s at %s", server.Name, name, time.Now().Format("15:04:05.000"))
 			return
 		}
 		select {
