@@ -167,9 +167,10 @@ type Deps struct {
 	// ended, 410 API_V1_ENDED. The router sets it as it registers the API; nil, as a test that
 	// mounts the API with no router leaves it, wraps nothing.
 	ReferenceReadGate func(http.Handler) http.Handler
-	// Routes is the routes of every module the composition composed (app.MountAPI), which the
-	// route indexes and the going catalogue read; nil, on a server built without the composition,
-	// reads the server's own table.
+	// Routes is the routes of every module the composition composed (app.MountAPI): the server
+	// mounts the rows of its table that it holds, refuses to start when it leaves one out, and
+	// lists it whole in the route indexes and the going catalogue; nil, on a server built without
+	// the composition, is the server's own table.
 	Routes []Route
 	// Reads is the read class of a route by "<method> <pattern>" over the composed routes, which a
 	// row that shares a /api/v1 route's core takes that route's class through (declaredRead); nil
@@ -1565,6 +1566,10 @@ func (s *server) mountRouteTable(mux RouteMux, routes []apiRoute) {
 		// caller served by nothing anyone decided (routeDecl.Sight, sight.go).
 		panic("api.Register: the route table holds a route whose sight class the gate cannot hold: " + strings.Join(refused, "; "))
 	}
+	rows, leftOut := composedRows(s.deps.Routes, routes)
+	if len(leftOut) > 0 {
+		panic("api.Register: the composition leaves out a route of the route table: " + strings.Join(leftOut, "; "))
+	}
 	// The route indexes and the going catalogue list every route the composition composed, which
 	// holds the operations of modules beside this table's rows.
 	composed := composedRoutes(s.deps.Routes, routes)
@@ -1595,7 +1600,7 @@ func (s *server) mountRouteTable(mux RouteMux, routes []apiRoute) {
 	// any other HTTP handler that would resolve the caller again.
 	goingWrites := http.NewServeMux()
 	s.goingWrites = goingWrites
-	for _, route := range routes {
+	for _, route := range rows {
 		handler := s.routeHandler(route)
 		mux.HandleFunc(route.Method+" "+route.Pattern, handler)
 		if route.Method == http.MethodGet && goingAgentReadRoute(route.Pattern) {

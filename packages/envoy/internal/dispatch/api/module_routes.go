@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 )
 
 // Route is one route a module of package api serves, as the composition of the modules reads it:
@@ -74,6 +76,26 @@ func composedRoutes(composed []Route, table []apiRoute) []apiRoute {
 		routes[index] = route.route
 	}
 	return routes
+}
+
+// composedRows is the rows that composed holds, each as table builds it, bound to the server that
+// serves it, and the name of each row of table that composed leaves out.
+func composedRows(composed []Route, table []apiRoute) (rows []apiRoute, leftOut []string) {
+	if composed == nil {
+		return table, nil
+	}
+	built := make(map[string]apiRoute, len(table))
+	for _, route := range table {
+		built[route.Method+" "+route.Pattern] = route
+	}
+	for _, route := range composed {
+		name := route.Method() + " " + route.Pattern()
+		if row, held := built[name]; held {
+			rows = append(rows, row)
+			delete(built, name)
+		}
+	}
+	return rows, slices.Sorted(maps.Keys(built))
 }
 
 // WriteRouteIndexOf writes the body the index of one version of the API answers over routes, the

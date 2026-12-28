@@ -407,7 +407,9 @@ The three share one module, which pins their dependency versions, and one image;
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
 - Dispatch's API is composed from one module list, `internal/dispatch/app/modules.go`, and each route is declared by exactly one module.
-  The composition refuses at start a route that two modules declare, a route with no handler and a route whose own declaration leaves its read class or its write scope undecided.
+  Each server builds every module of the list once, and mounts only what the composition holds, so two servers of one process share no handler.
+  The composition refuses at start a route that two modules declare, a route with no handler, a row of package `api`'s table that it leaves out, and a route whose own declaration leaves its read class or its write scope undecided.
+  A frozen `/api/v1` row whose handler another module gives names it by a handler key, and the composition refuses at start a key that no module binds, that two modules bind or that no frozen row names.
 - With no layout step, the hub's render and Cipher's placement are the single-account ones: the render declares no account and carries no step tag, and every client but the hold census's user sits in the account `BROKER_NATS_ACCOUNT` names.
 
 - Only the hold census's grant names a `$SYS` subject, and only its user, `hold-census`, sits in `$SYS`, admitted only while the writer hold is held.
