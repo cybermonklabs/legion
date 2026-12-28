@@ -1165,7 +1165,7 @@ To run the fill on an existing database, as the tables' owner:
    `update key_fill_control set duty = 0.25, wal_bytes_per_second = 2097152, paused = false;`.
    The first batch can start up to five and a half minutes later, when the job next reads the row.
 
-4. Watch the `dispatch: key fill` log, replication lag and free storage, and read `select table_name, next_block, filled, done_at from key_fills order by table_name;`.
+4. Watch the `dispatch: key fill` log, replication lag and free storage, and read `select table_name, next_block, filled, unsourced, done_at from key_fills order by table_name;`.
    To change the pace, for example to half the default, run `update key_fill_control set duty = 0.125, wal_bytes_per_second = 1048576;`.
    It holds from the next batch; a sleep that has begun keeps its length.
    To pause the fill, run `update key_fill_control set paused = true;`.
@@ -1191,6 +1191,8 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
 
 1. Read how it stands with `envoy-dispatch row-security status`.
    It says since when row security is on, or that it is off, names each point in the way of the first private project that Dispatch can find by itself, and lists the rest for a person to check.
+   It also names each table with rows that name a row that is not there, with the number that the key fill counted (`key_fills.unsourced`).
+   Nobody reads such a row once something is hidden, so read the numbers before you turn row security on; `on` prints them too, and refuses nothing for them.
 
 2. Turn it on with `envoy-dispatch row-security on`.
    It refuses, changes nothing and exits 1 while a [key fill](#key-fill) has not ended or is paused, while a partition lacks the policies of its table, or while the checks of the stored keys are not validated, and names each.

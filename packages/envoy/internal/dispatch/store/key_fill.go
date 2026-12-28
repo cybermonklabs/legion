@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgerrcode"
@@ -27,6 +28,8 @@ type keyFill struct {
 	progress  string
 	firstUses string
 	places    string
+	// unsourced is the condition over row t that its key_fills row counts in unsourced. Empty counts nothing.
+	unsourced string
 	around    aroundBatch
 	rowLimit  time.Duration
 	// afterMarks holds each batch of the walk back while a session tuple mark is left.
@@ -68,7 +71,7 @@ func (l RowSecurityList) keyFills() []keyFill {
 		if name == "search_opened_hits" {
 			add("search_records")
 		}
-		fill := keyFill{table: name, rowLimit: table.FillRowLimit}
+		fill := keyFill{table: name, rowLimit: table.FillRowLimit, unsourced: l.unsourcedRow(name)}
 		if len(table.CustomKeyColumns) != 0 {
 			fill.statement = `with changed as (
 				update public.` + name + ` set maker_key = maker_key
@@ -262,6 +265,32 @@ func keyFillsLeft(ctx context.Context, q Queryer) ([]string, error) {
 	return left, nil
 }
 
+// unsourcedRow is the condition that row t holds NobodyTarget, as its project or among its targets. It is empty for a
+// table whose rows take no key from another row.
+func (l RowSecurityList) unsourcedRow(name string) string {
+	table := l[name]
+	if len(table.edges()) == 0 {
+		return ""
+	}
+	var held []string
+	if !table.TargetOnly {
+		held = append(held, "t."+table.KeyColumn()+" = '"+NobodyTarget+"'")
+	}
+	if table.HasTargets() {
+		held = append(held, table.holdsMarker("t."+table.TargetColumn(), []string{NobodyTarget}))
+	}
+	return strings.Join(held, " or ")
+}
+
+// UnsourcedRows names each table in which the ended key fill counted rows whose source is not there, with their number.
+func (s *Store) UnsourcedRows(ctx context.Context) (counted []string, err error) {
+	if err := s.Pool.QueryRow(ctx, `select array(select unsourced || ' rows of ' || table_name from public.key_fills
+		where unsourced > 0 and done_at is not null order by table_name)`).Scan(&counted); err != nil {
+		return nil, fmt.Errorf("read which rows the key fill left without their source: %w", err)
+	}
+	return counted, nil
+}
+
 func (s *Store) fillKeys(ctx context.Context, log *slog.Logger, classes RowSecurityList, fills []keyFill) error {
 	var failed []error
 	held := map[string]bool{}
@@ -340,6 +369,15 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 		return err
 	}
 	said := s.clk().Now()
+	var unsourced func(ctx context.Context, tx pgx.Tx, first, past string) (int64, error)
+	if fill.unsourced != "" {
+		count := `select count(*) from ` + pgx.Identifier{"public", fill.over}.Sanitize() + ` t
+			where t.ctid >= $1::tid and t.ctid < $2::tid and (` + fill.unsourced + `)`
+		unsourced = func(ctx context.Context, tx pgx.Tx, first, past string) (found int64, err error) {
+			err = tx.QueryRow(ctx, count, first, past).Scan(&found)
+			return found, err
+		}
+	}
 	var peek func(context.Context, pgx.Tx) (blockPlace, error)
 	var prepare func(context.Context, pgx.Tx, string, string) error
 	if fill.firstUses != "" {
@@ -375,8 +413,8 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 		ready:    ready,
 		rowLimit: fill.rowLimit,
 		load: func(ctx context.Context, tx pgx.Tx) (place blockPlace, err error) {
-			err = tx.QueryRow(ctx, `select next_block, stale, done_at is not null, filled from key_fills where table_name = $1 for update`, progress).
-				Scan(&place.next, &place.stale, &place.done, &place.filled)
+			err = tx.QueryRow(ctx, `select next_block, stale, done_at is not null, filled, coalesce(unsourced, 0) from key_fills where table_name = $1 for update`, progress).
+				Scan(&place.next, &place.stale, &place.done, &place.filled, &place.unsourced)
 			return place, progressRowGone(ErrKeyFillsGone, err)
 		},
 		run: func(ctx context.Context, tx pgx.Tx, first, past string) (stale int64, err error) {
@@ -403,10 +441,15 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 			err = tx.QueryRow(ctx, statement, first, past).Scan(&stale, &changed)
 			return stale, err
 		},
+		unsourced: unsourced,
 		save: func(ctx context.Context, tx pgx.Tx, reached blockPlace) error {
+			var counted *int64
+			if unsourced != nil {
+				counted = &reached.unsourced
+			}
 			if _, err := tx.Exec(ctx, `
-				update key_fills set next_block = $2, stale = $3, filled = $4, done_at = case when $5 then now() end where table_name = $1`,
-				progress, reached.next, reached.stale, reached.filled, reached.done); err != nil {
+				update key_fills set next_block = $2, stale = $3, filled = $4, done_at = case when $5 then now() end, unsourced = $6 where table_name = $1`,
+				progress, reached.next, reached.stale, reached.filled, reached.done, counted); err != nil {
 				return err
 			}
 			if now := s.clk().Now(); reached.done || now.Sub(said) >= keyFillProgressEvery {
@@ -424,6 +467,11 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 			return s.fillFollowers(ctx, fill, progress, follow, reached, passed)
 		},
 		settings: "; " + keyFillTableSetting(fill.table),
+		committed: func(reached blockPlace) {
+			if reached.done && reached.unsourced > 0 {
+				log.Info("dispatch: the key fill leaves rows without their source", "table", fill.table, "rows", reached.unsourced)
+			}
+		},
 	}); err != nil {
 		return err
 	}
@@ -479,8 +527,8 @@ func (s *Store) prepareKeyFill(ctx context.Context, fill keyFill, progress strin
 }
 
 type blockPlace struct {
-	next, stale, filled int64
-	done                bool
+	next, stale, filled, unsourced int64
+	done                           bool
 }
 
 type blockStep struct {
@@ -559,6 +607,7 @@ type blockWalk struct {
 	ready     func(context.Context) error
 	load      func(context.Context, pgx.Tx) (blockPlace, error)
 	run       func(ctx context.Context, tx pgx.Tx, first, past string) (int64, error)
+	unsourced func(ctx context.Context, tx pgx.Tx, first, past string) (int64, error)
 	save      func(context.Context, pgx.Tx, blockPlace) error
 	committed func(blockPlace)
 	after     func(context.Context) error
@@ -674,10 +723,25 @@ func (s *Store) walkBatch(ctx context.Context, walk blockWalk, step *blockStep) 
 		}
 		place.stale += stale
 		place.filled += stale
+		// A process that stops inside a block takes that block again, so a block is counted once it is whole.
+		if walk.unsourced != nil && span.row == 0 {
+			if err := boundStatement(ctx, tx); err != nil {
+				return false, err
+			}
+			found, err := walk.unsourced(ctx, tx, fmt.Sprintf("(%d,0)", place.next), span.past)
+			if err != nil {
+				return false, err
+			}
+			place.unsourced += found
+		}
 	}
 	place.next = span.next
 	if span.row == 0 && place.next >= blocks {
-		place = blockPlace{filled: place.filled, done: place.stale == 0}
+		done := place.stale == 0
+		if !done {
+			place.unsourced = 0
+		}
+		place = blockPlace{filled: place.filled, unsourced: place.unsourced, done: done}
 	}
 	if walk.save != nil {
 		if err := walk.save(ctx, tx, place); err != nil {

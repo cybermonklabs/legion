@@ -43,7 +43,14 @@ Its `filled` counts the sessions that it looked at, and a session whose entries 
 At its end it logs `dispatch: the key fill leaves sessions without a project`: `sessions` counts them, and `wrote_in_the_last_30_days` counts the ones among them that wrote in that time.
 The third, `agent_sessions_keys`, fills the keys of the rows themselves.
 
-`key_fills` holds a row for each table, and for each further step over a table a row under the step's name: `next_block`, where the next batch starts; `stale`, the rows filled in this walk; `filled`, the rows filled so far; `started_at`, when a fill first began to write the table; and `done_at`, when the table was done.
+`key_fills` holds a row for each table, and for each further step over a table a row under the step's name: `next_block`, where the next batch starts; `stale`, the rows filled in this walk; `filled`, the rows filled so far; `unsourced`, the rows whose source is not there; `started_at`, when a fill first began to write the table; and `done_at`, when the table was done.
+A row can name a row that was deleted or is not saved yet.
+The fill marks it as closed: everybody reads it as before while nothing is hidden, and nobody reads it once something is.
+If the missing row comes later, the mark goes and the row gets its keys.
+A row whose source is there but has no key yet never gets the mark.
+`unsourced` counts the whole table once `done_at` is set, and until then the blocks that this walk has passed; it is empty for a table whose rows take no key from another row.
+Where it is not 0 at the end, the job also logs it, as `rows` in `dispatch: the key fill leaves rows without their source`.
+The number stops nothing.
 Before the first block of a table, the job commits `started_at` and waits until each transaction of this database that had begun to write by then has ended.
 The server's other databases hold no row of its tables, so their transactions do not count, whether open or prepared.
 It holds no lock while it waits, and it waits again after a restart, so a long transaction delays the fill and the fill delays no request.
@@ -51,7 +58,7 @@ A process that stops loses at most one uncommitted batch, and the next one repea
 To see what is left, run this as the tables' owner:
 
 ```sql
-select table_name, next_block, filled, done_at from key_fills order by table_name;
+select table_name, next_block, filled, unsourced, done_at from key_fills order by table_name;
 ```
 
 The job logs `dispatch: key fill` with the table, the step's name in `key_fills`, its rows and its block once a minute, and when a table is done.
