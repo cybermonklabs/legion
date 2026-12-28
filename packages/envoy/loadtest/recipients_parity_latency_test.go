@@ -5,9 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -97,10 +95,6 @@ func TestRecipientsParityLatencyReaderRequiresAValidSummary(t *testing.T) {
 }
 
 func TestRecipientsParityLatencyRemeasureCLIRefusesSetAsideSteps(t *testing.T) {
-	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, tc := range []struct {
 		name, summary string
 		invalid       int
@@ -132,18 +126,12 @@ func TestRecipientsParityLatencyRemeasureCLIRefusesSetAsideSteps(t *testing.T) {
 				}
 			}
 			for _, figure := range []string{"writes", "answers"} {
-				cmd := exec.Command(executable, "-test.run", "^TestRecipientsParityLatencyScriptCommand$", "--",
-					"-remeasure", figure, "-remeasure-base", strings.Join(dirs[:3], ","), "-remeasure-head", strings.Join(dirs[3:], ","))
-				cmd.Env = slices.DeleteFunc(cmd.Environ(), func(entry string) bool {
-					name, _, _ := strings.Cut(entry, "=")
-					return name == "TEST_TOTAL_SHARDS" || name == "TEST_SHARD_INDEX" || name == "TEST_SHARD_STATUS_FILE"
-				})
-				cmd.Env = append(cmd.Env, "PARITY_LATENCY_TEST_CHILD=1")
-				output, err := cmd.CombinedOutput()
+				var output bytes.Buffer
+				err := recipientsParityTo(&output, []string{"-remeasure", figure, "-remeasure-base", strings.Join(dirs[:3], ","), "-remeasure-head", strings.Join(dirs[3:], ",")})
 				if tc.invalid >= 0 {
-					if err == nil || !strings.Contains(string(output), dirs[tc.invalid]) ||
-						!strings.Contains(string(output), "set aside") || strings.Contains(string(output), "\nPASS\n") {
-						t.Fatalf("%s accepted a set-aside step or hid its identity: %v\n%s", figure, err, output)
+					if err == nil || !strings.Contains(err.Error(), dirs[tc.invalid]) ||
+						!strings.Contains(err.Error(), "set aside") || strings.Contains(output.String(), "\nPASS\n") {
+						t.Fatalf("%s accepted a set-aside step or hid its identity: %v\n%s", figure, err, &output)
 					}
 					continue
 				}
@@ -152,8 +140,8 @@ func TestRecipientsParityLatencyRemeasureCLIRefusesSetAsideSteps(t *testing.T) {
 					family = "GET /api/v1/agents/{session_id}/answers"
 				}
 				want := "  " + family + ": base p95 [30 40 50] p99 [30 40 50]; head p95 [20 25 35] p99 [20 25 35]; pass\nPASS\n"
-				if err != nil || !strings.HasSuffix(string(output), want) {
-					t.Fatalf("%s changed a valid comparison: %v\n%s", figure, err, output)
+				if err != nil || !strings.HasSuffix(output.String(), want) {
+					t.Fatalf("%s changed a valid comparison: %v\n%s", figure, err, &output)
 				}
 			}
 		})

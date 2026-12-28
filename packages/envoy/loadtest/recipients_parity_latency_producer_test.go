@@ -279,9 +279,7 @@ if [ "$2" = -remeasure ]; then
   printf '  POST /api/v1/issues: base p95 [1 1 1] p99 [1 1 1]; head p95 [1 1 1] p99 [1 1 1]; pass\nPASS\n'
   exit 0
 fi
-if [ "$1" = recipients-parity ]; then shift; fi
-exec "$PARITY_LATENCY_TEST_EXECUTABLE" -test.run '^TestRecipientsParityLatencyScriptCommand$' -- "$@"
-`), 0o755)
+`+strings.TrimPrefix(parityLoadgenClient, "#!/usr/bin/env bash\n")), 0o755)
 			if _, err := r.run(nil, "--base", "base", "--rate", "1", "--compare-only"); err == nil {
 				t.Fatal("comparison without retained database records succeeded")
 			}
@@ -399,7 +397,16 @@ func TestRecipientsParitySeedProbeRefusesUnknownRule(t *testing.T) {
 }
 
 func TestRecipientsParityLatencyScriptCompletedAggregationRecovery(t *testing.T) {
-	for _, kill := range []string{"before", "after", "publication", "completion-publication", "tables-sixth", "refused-sixth", "legacy-receiptless", "legacy-meta-receiptless"} {
+	recoverCompletedAggregation(t, "before", "after", "publication", "completion-publication")
+}
+
+func TestRecipientsParityLatencyScriptSixthReplayRecovery(t *testing.T) {
+	recoverCompletedAggregation(t, "tables-sixth", "refused-sixth", "legacy-receiptless", "legacy-meta-receiptless")
+}
+
+func recoverCompletedAggregation(t *testing.T, kills ...string) {
+	t.Helper()
+	for _, kill := range kills {
 		t.Run(kill, func(t *testing.T) {
 			r := newParityLatencyScriptRig(t)
 			if kill == "completion-publication" || kill == "tables-sixth" || kill == "refused-sixth" || strings.HasPrefix(kill, "legacy-") {
@@ -479,57 +486,60 @@ func TestRecipientsParityLatencyScriptCompletedAggregationRecovery(t *testing.T)
 }
 
 func TestRecipientsParityLatencyScriptRetiresIncompleteAcquisitionAcrossWindows(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		legacy     bool
-		failedKind bool
-	}{
-		{"retired before retry", false, false},
-		{"superseded journal without disposition", true, false},
-		{"failed retry kind read", true, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := newParityLatencyScriptRig(t)
-			r.useRealReplayProducer()
-			if _, err := r.latency([]string{"FAKE_SIXTH_REPLAY_REFUSAL=1"}, "1", "writes", "5m"); err == nil {
-				t.Fatal("expected the sixth replay to refuse")
-			}
-			if output, err := r.latency(nil, "1", "writes", "5m"); err != nil {
-				t.Fatalf("successful retry should pass absolute limits: %v\n%s", err, output)
-			}
-			id := r.identity("1", "writes", "5m")
-			disposition := filepath.Join(id, "acquisition-1", "disposition")
-			if b, err := os.ReadFile(disposition); err != nil || string(b) != "incomplete\n" {
-				t.Fatalf("refused acquisition disposition = %q, %v; want incomplete", b, err)
-			}
-			if tc.legacy {
-				if err := os.Remove(disposition); err != nil {
-					t.Fatal(err)
-				}
-			}
-			statePath := filepath.Join(id, "state.json")
-			before, err := os.ReadFile(statePath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.RemoveAll(filepath.Join(r.root, "runs")); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.MkdirAll(filepath.Join(r.root, "runs"), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if output, err := r.latency([]string{"FAKE_RAW=breach-fail"}, "1", "writes", "10m"); err == nil {
-				t.Fatalf("the other window's measured breach should fail\n%s", output)
-			}
-			replays := slices.Clone(r.calls("replay-calls"))
-			aggregations := slices.Clone(r.calls("aggregate-calls"))
-			if tc.failedKind {
-				publicPath := filepath.Join(r.root, "parity", "results", "latency-judgment-writes.json")
-				public, err := os.ReadFile(publicPath)
-				if err != nil {
-					t.Fatal(err)
-				}
-				r.write(filepath.Join(r.harness, "cat"), []byte(`#!/usr/bin/env bash
+	retireIncompleteAcquisitionAcrossWindows(t, false, false)
+}
+
+func TestRecipientsParityLatencyScriptRetiresIncompleteAcquisitionAcrossWindowsWithoutDisposition(t *testing.T) {
+	retireIncompleteAcquisitionAcrossWindows(t, true, false)
+}
+
+func TestRecipientsParityLatencyScriptRetiresIncompleteAcquisitionAcrossWindowsOnFailedKindRead(t *testing.T) {
+	retireIncompleteAcquisitionAcrossWindows(t, true, true)
+}
+
+func retireIncompleteAcquisitionAcrossWindows(t *testing.T, legacy, failedKind bool) {
+	t.Helper()
+	r := newParityLatencyScriptRig(t)
+	r.useRealReplayProducer()
+	if _, err := r.latency([]string{"FAKE_SIXTH_REPLAY_REFUSAL=1"}, "1", "writes", "5m"); err == nil {
+		t.Fatal("expected the sixth replay to refuse")
+	}
+	if output, err := r.latency(nil, "1", "writes", "5m"); err != nil {
+		t.Fatalf("successful retry should pass absolute limits: %v\n%s", err, output)
+	}
+	id := r.identity("1", "writes", "5m")
+	disposition := filepath.Join(id, "acquisition-1", "disposition")
+	if b, err := os.ReadFile(disposition); err != nil || string(b) != "incomplete\n" {
+		t.Fatalf("refused acquisition disposition = %q, %v; want incomplete", b, err)
+	}
+	if legacy {
+		if err := os.Remove(disposition); err != nil {
+			t.Fatal(err)
+		}
+	}
+	statePath := filepath.Join(id, "state.json")
+	before, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(r.root, "runs")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(r.root, "runs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := r.latency([]string{"FAKE_RAW=breach-fail"}, "1", "writes", "10m"); err == nil {
+		t.Fatalf("the other window's measured breach should fail\n%s", output)
+	}
+	replays := slices.Clone(r.calls("replay-calls"))
+	aggregations := slices.Clone(r.calls("aggregate-calls"))
+	if failedKind {
+		publicPath := filepath.Join(r.root, "parity", "results", "latency-judgment-writes.json")
+		public, err := os.ReadFile(publicPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.write(filepath.Join(r.harness, "cat"), []byte(`#!/usr/bin/env bash
 if [ "${!#}" -ef "$FAKE_KIND_READ_PATH" ]; then
   n=0
   if [ -f "$LOADTEST_ROOT/kind-reads" ]; then read -r n <"$LOADTEST_ROOT/kind-reads"; fi
@@ -539,44 +549,42 @@ if [ "${!#}" -ef "$FAKE_KIND_READ_PATH" ]; then
 fi
 PATH=${PATH#*:} exec cat "$@"
 `), 0o755)
-				env := []string{"FAKE_KIND_READ_PATH=" + filepath.Join(id, "acquisition-2", "kind")}
-				output, runErr := r.latency(env, "1", "writes", "5m")
-				if err := os.Remove(filepath.Join(r.harness, "cat")); err != nil {
-					t.Fatal(err)
-				}
-				if runErr == nil {
-					t.Fatalf("failed kind read did not refuse recovery\n%s", output)
-				}
-				for _, file := range []string{"raw-report.txt", "disposition"} {
-					if _, err := os.Stat(filepath.Join(id, "acquisition-1", file)); !os.IsNotExist(err) {
-						t.Fatalf("failed kind read published an older acquisition's %s: %v\n%s", file, err, output)
-					}
-				}
-				after, err := os.ReadFile(statePath)
-				if err != nil || !bytes.Equal(before, after) || !bytes.Equal(replays, r.calls("replay-calls")) ||
-					!bytes.Equal(aggregations, r.calls("aggregate-calls")) {
-					t.Fatalf("failed kind read changed judgment or acquired evidence: %v\n%s", err, output)
-				}
-				if after, err := os.ReadFile(publicPath); err != nil || !bytes.Equal(public, after) {
-					t.Fatalf("failed kind read changed public judgment: %v", err)
-				}
+		env := []string{"FAKE_KIND_READ_PATH=" + filepath.Join(id, "acquisition-2", "kind")}
+		output, runErr := r.latency(env, "1", "writes", "5m")
+		if err := os.Remove(filepath.Join(r.harness, "cat")); err != nil {
+			t.Fatal(err)
+		}
+		if runErr == nil {
+			t.Fatalf("failed kind read did not refuse recovery\n%s", output)
+		}
+		for _, file := range []string{"raw-report.txt", "disposition"} {
+			if _, err := os.Stat(filepath.Join(id, "acquisition-1", file)); !os.IsNotExist(err) {
+				t.Fatalf("failed kind read published an older acquisition's %s: %v\n%s", file, err, output)
 			}
-			if output, err := r.latency(nil, "1", "writes", "5m"); err != nil {
-				t.Fatalf("returning to the first window imported reused foreign steps: %v\n%s", err, output)
-			}
-			wantDisposition := "incomplete\n"
-			if tc.legacy {
-				wantDisposition = "superseded\n"
-			}
-			if b, err := os.ReadFile(disposition); err != nil || string(b) != wantDisposition {
-				t.Fatalf("superseded acquisition disposition = %q, %v; want %q", b, err, wantDisposition)
-			}
-			after, err := os.ReadFile(statePath)
-			if err != nil || !bytes.Equal(before, after) || !bytes.Equal(replays, r.calls("replay-calls")) ||
-				!bytes.Equal(aggregations, r.calls("aggregate-calls")) {
-				t.Fatalf("returning to the completed identity changed judgment or acquired evidence: %v", err)
-			}
-		})
+		}
+		after, err := os.ReadFile(statePath)
+		if err != nil || !bytes.Equal(before, after) || !bytes.Equal(replays, r.calls("replay-calls")) ||
+			!bytes.Equal(aggregations, r.calls("aggregate-calls")) {
+			t.Fatalf("failed kind read changed judgment or acquired evidence: %v\n%s", err, output)
+		}
+		if after, err := os.ReadFile(publicPath); err != nil || !bytes.Equal(public, after) {
+			t.Fatalf("failed kind read changed public judgment: %v", err)
+		}
+	}
+	if output, err := r.latency(nil, "1", "writes", "5m"); err != nil {
+		t.Fatalf("returning to the first window imported reused foreign steps: %v\n%s", err, output)
+	}
+	wantDisposition := "incomplete\n"
+	if legacy {
+		wantDisposition = "superseded\n"
+	}
+	if b, err := os.ReadFile(disposition); err != nil || string(b) != wantDisposition {
+		t.Fatalf("superseded acquisition disposition = %q, %v; want %q", b, err, wantDisposition)
+	}
+	after, err := os.ReadFile(statePath)
+	if err != nil || !bytes.Equal(before, after) || !bytes.Equal(replays, r.calls("replay-calls")) ||
+		!bytes.Equal(aggregations, r.calls("aggregate-calls")) {
+		t.Fatalf("returning to the completed identity changed judgment or acquired evidence: %v", err)
 	}
 }
 

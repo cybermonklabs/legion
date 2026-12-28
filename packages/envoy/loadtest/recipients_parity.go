@@ -687,7 +687,9 @@ func (r *parityReport) write(w io.Writer) {
 	}
 }
 
-func runRecipientsParity(args []string) error {
+func runRecipientsParity(args []string) error { return recipientsParityTo(os.Stdout, args) }
+
+func recipientsParityTo(stdout io.Writer, args []string) error {
 	fs := flag.NewFlagSet("recipients-parity", flag.ContinueOnError)
 	var ef endpointFlags
 	ef.register(fs)
@@ -721,7 +723,7 @@ func runRecipientsParity(args []string) error {
 			return errors.New("-judge-latency and -remeasure are separate modes")
 		}
 		judgment.out = *out
-		return runParityLatencyJudgment(judgment)
+		return runParityLatencyJudgment(stdout, judgment)
 	}
 	if *remeasure != "" {
 		if *remeasure != parityFigureWrites && *remeasure != parityFigureAnswers {
@@ -738,7 +740,7 @@ func runRecipientsParity(args []string) error {
 		if err != nil {
 			return err
 		}
-		return writeRemeasure(os.Stdout, *remeasure, parityRemeasure(*remeasure, base, head))
+		return writeRemeasure(stdout, *remeasure, parityRemeasure(*remeasure, base, head))
 	}
 	for _, f := range []struct{ name, value string }{{"-base-db", *baseDB}, {"-head-db", *headDB}, {"-base-step", *baseStep}, {"-head-step", *headStep}} {
 		if f.value == "" {
@@ -793,7 +795,7 @@ func runRecipientsParity(args []string) error {
 		return err
 	}
 	report.Latency = parityLatencies(baseLog, headLog)
-	report.write(os.Stdout)
+	report.write(stdout)
 	if *out != "" {
 		b, err := json.MarshalIndent(report, "", "  ")
 		if err == nil {
