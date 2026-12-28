@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readScenario } from "./production-read-evidence";
-import { fixtureRoute, fixtureRouteBytes } from "./production-route.fixture";
+import { fixtureRoute, fixtureRouteBytes, writeS2MergeFixture } from "./production-route.fixture";
 
 if (process.env.COMMAND_ONE_FIXTURE) {
   // The subprocess must install its browser mocks before loading the Playwright spec.
@@ -47,6 +47,24 @@ if (process.env.COMMAND_ONE_FIXTURE) {
     const unchanged = runCommand("unchanged");
     expect(unchanged.requests.slice(0, 2)).toEqual(["GET /healthz", "GET /api/v1/whoami"]);
     expect(unchanged.status, unchanged.output).toBe(4);
+    expect(
+      unchanged.events
+        .map(({ action }) => action)
+        .filter((action) => action === "authenticate" || /-step-(1|1-second|3)$/u.test(action))
+    ).toEqual([
+      "page-step-1",
+      "authenticate",
+      "page-step-1-second",
+      "authenticate",
+      "page-step-3",
+      "authenticate",
+      "cli-step-1",
+      "authenticate",
+      "cli-step-1-second",
+      "authenticate",
+      "cli-step-3",
+      "authenticate",
+    ]);
     expect(
       readScenario(unchanged.scenario).documents.every(({ checks }) =>
         checks.every(({ passed }) => passed)
@@ -100,6 +118,22 @@ if (process.env.COMMAND_ONE_FIXTURE) {
     expect(empty.requests).toEqual([]);
   }, 20_000);
 
+  test("production gives UNKNOWN before a document socket when the registry read fails", () => {
+    const denied = runCommand("denied-registry");
+    expect(denied.status, denied.output).toBe(2);
+    expect(denied.stderr).toContain("UNKNOWN: page-step-1: registry fixture denied the SELECT");
+    expect(denied.events.some(({ action }) => action === "authenticate")).toBe(false);
+    expect(denied.scenario).toBeUndefined();
+  });
+
+  test("production gives UNKNOWN before navigation when a registry receipt arrives too late", () => {
+    const delayed = runCommand("late-registry");
+    expect(delayed.status, delayed.output).toBe(2);
+    expect(delayed.stderr).toContain("UNKNOWN: page-step-1: registry evidence is too old");
+    expect(delayed.events.some(({ action }) => action === "authenticate")).toBe(false);
+    expect(delayed.scenario).toBeUndefined();
+  });
+
   test.each([
     ["alternate", /does not match the approved profile/u],
     ["missing", /DISPATCH_CHECK_PRODUCTION_ROUTE_FILE/u],
@@ -151,6 +185,21 @@ function runCommand(
     return text === undefined ? undefined : JSON.parse(text);
   };
   try {
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: directory, encoding: "utf8" }).trim();
+    git("init", "-q");
+    git(
+      "-c",
+      "user.name=Release Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "commit",
+      "--allow-empty",
+      "-qm",
+      "S2 merge and release"
+    );
+    const releaseCommit = git("rev-parse", "HEAD");
+    writeS2MergeFixture(directory, releaseCommit);
     const routeFile = join(directory, "production-route.json");
     if (!staging && profile !== "missing") {
       writeFileSync(
@@ -211,7 +260,9 @@ esac
           DISPATCH_CHECK_S2_TAG: "fixture-s2",
           DISPATCH_CHECK_S1_DIGEST: `sha256:${"1".repeat(64)}`,
           DISPATCH_CHECK_S2_DIGEST: s2Digest,
-          DISPATCH_CHECK_S2_COMMIT: "4".repeat(40),
+          DISPATCH_CHECK_S2_COMMIT: releaseCommit,
+          DISPATCH_CHECK_S2_MERGE_COMMIT: releaseCommit,
+          GIT_DIR: join(directory, ".git"),
           ...(staging
             ? { DISPATCH_CHECK_KUBE_CONTEXT: "none", DISPATCH_CHECK_OTHER_PROJECT: "OTHER" }
             : {}),

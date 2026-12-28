@@ -1,8 +1,15 @@
 import { expect, mock, spyOn, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import { join } from "node:path";
-import { fixtureRoute, fixtureRouteBytes, fixtureRouteSha256 } from "./production-route.fixture";
+import { deploymentEvidence } from "./production-read-evidence";
+import {
+  fixtureRoute,
+  fixtureRouteBytes,
+  fixtureRouteSha256,
+  writeS2MergeFixture,
+} from "./production-route.fixture";
 
 let machine: string = fixtureRoute.kube.host;
 const realOs = { ...os };
@@ -13,7 +20,34 @@ const { prepareSafeDeleteRun } = await import("./production-delete-preflight");
 
 const tag = "fixture";
 const image = `sha256:${"c".repeat(64)}`;
-const commit = "a".repeat(40);
+function releaseHistory(checkout: string) {
+  const git = (...args: string[]) =>
+    execFileSync("git", args, {
+      cwd: checkout,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+  const save = (message: string) => {
+    git(
+      "-c",
+      "user.name=Release Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "commit",
+      "--allow-empty",
+      "-qm",
+      message
+    );
+    return git("rev-parse", "HEAD");
+  };
+  git("init", "-q");
+  return {
+    before: save("before S2"),
+    mergeCommit: save("merge S2"),
+    s2Tag: save("first S2 release"),
+    served: save("later release"),
+  };
+}
 const operator = fixtureRoute.kube.identity;
 const kube = "--context fixture-production --namespace dispatch";
 const who = `${kube} auth whoami -o json`;
@@ -35,6 +69,7 @@ async function withFixture(check: (fixture: Fixture) => Promise<void>) {
   const calls = join(directory, "calls");
   const podFile = join(directory, "pods.json");
   const routeFile = join(directory, "production-route.json");
+  const { mergeCommit, s2Tag, served: commit } = releaseHistory(directory);
   const fleet = [{ pod: "dispatch-1", commit, document_delete: "project:FIXTURE" }];
   const requests: string[] = [];
   const fakeFetch = spyOn(globalThis, "fetch").mockImplementation(
@@ -61,6 +96,7 @@ async function withFixture(check: (fixture: Fixture) => Promise<void>) {
   );
   try {
     writeFileSync(routeFile, fixtureRouteBytes, { mode: 0o600 });
+    writeS2MergeFixture(directory, mergeCommit);
     writeFileSync(
       join(directory, "kubectl"),
       `#!/bin/sh
@@ -90,7 +126,10 @@ esac
       DISPATCH_CHECK_S1_DIGEST: image,
       DISPATCH_CHECK_S2_TAG: tag,
       DISPATCH_CHECK_S2_DIGEST: image,
-      DISPATCH_CHECK_S2_COMMIT: commit,
+      DISPATCH_CHECK_S2_COMMIT: s2Tag,
+      DISPATCH_CHECK_S2_MERGE_COMMIT: mergeCommit,
+      DISPATCH_CHECK_SERVED_COMMIT: commit,
+      DISPATCH_CHECK_SERVED_DIGEST: image,
     };
     const fixture: Fixture = {
       env,
@@ -111,7 +150,12 @@ esac
       requests,
       preflight: () => {
         writeFileSync(podFile, JSON.stringify({ items: fixture.pods }));
-        return prepareSafeDeleteRun(env, "caa00000-0000-4000-8000-000000000001", directory);
+        return prepareSafeDeleteRun(
+          env,
+          "caa00000-0000-4000-8000-000000000001",
+          directory,
+          directory
+        );
       },
     };
     await check(fixture);
@@ -137,6 +181,60 @@ test("production reads the roster with the approved profile and authenticated ac
     expect(fixture.kubeCalls()).toEqual([who, deploy, pods]);
     expect(fixture.requests).toEqual(["/healthz", "/api/v1/whoami"]);
   });
+});
+
+test("production accepts a served descendant of the S2 merge and still checks every pod", () => {
+  const checkout = mkdtempSync(join(realOs.tmpdir(), "safe-delete-release-"));
+  try {
+    const { before, mergeCommit, s2Tag, served } = releaseHistory(checkout);
+    const laterImage = `sha256:${"e".repeat(64)}`;
+    const evidence = {
+      releases: {
+        s1: { tag: "s1", digest: image },
+        s2: { tag: "s2", digest: image, commit: s2Tag, mergeCommit },
+        served: { commit: served, digest: laterImage },
+      },
+      health: {
+        commit: served,
+        fleet_commit: served,
+        document_delete: "project:FIXTURE",
+        fleet_pods: [{ pod: "dispatch-1", commit: served, document_delete: "project:FIXTURE" }],
+      },
+      kubernetes: {
+        context: "fixture",
+        replicas: 1,
+        pods: [{ name: "dispatch-1", phase: "Running", ready: true, digest: laterImage }],
+      },
+    };
+    expect(() => deploymentEvidence(evidence, "FIXTURE", "deployment", checkout)).not.toThrow();
+
+    const old = structuredClone(evidence);
+    old.releases.served.commit = old.health.commit = old.health.fleet_commit = before;
+    old.health.fleet_pods = old.health.fleet_pods.map((pod) => ({ ...pod, commit: before }));
+    expect(() => deploymentEvidence(old, "FIXTURE", "deployment", checkout)).toThrow(
+      "does not contain the S2 merge"
+    );
+
+    const wrongPod = structuredClone(evidence);
+    wrongPod.health.fleet_pods = wrongPod.health.fleet_pods.map((pod) => ({
+      ...pod,
+      commit: s2Tag,
+    }));
+    expect(() => deploymentEvidence(wrongPod, "FIXTURE", "deployment", checkout)).toThrow(
+      "pod commit does not match"
+    );
+
+    const wrongImage = structuredClone(evidence);
+    wrongImage.kubernetes.pods = wrongImage.kubernetes.pods.map((pod) => ({
+      ...pod,
+      digest: image,
+    }));
+    expect(() => deploymentEvidence(wrongImage, "FIXTURE", "deployment", checkout)).toThrow(
+      "image digest does not match"
+    );
+  } finally {
+    rmSync(checkout, { recursive: true, force: true });
+  }
 });
 
 test("production rejects a changed profile before Kubernetes or HTTP", async () => {
@@ -238,6 +336,7 @@ test("staging ignores the production route file and checks health and identity o
     fixture.env.DISPATCH_CHECK_KUBE_CONTEXT = "none";
     fixture.env.DISPATCH_CHECK_OTHER_PROJECT = "OTHER";
     fixture.env.DISPATCH_CHECK_PRODUCTION_ROUTE_FILE = `${fixture.routeFile}.missing`;
+    fixture.env.DISPATCH_CHECK_S2_COMMIT = fixture.env.DISPATCH_CHECK_SERVED_COMMIT;
     expect(await fixture.preflight()).toMatchObject({
       mode: "staging",
       deployment: { kubernetes: { context: "none", skipped: true } },
