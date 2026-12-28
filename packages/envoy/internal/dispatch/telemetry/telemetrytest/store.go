@@ -273,24 +273,51 @@ func (s *Store) QueryOn(t testing.TB, name string, login telemetry.Login, statem
 }
 
 // StopServer stops the store's server name with SIGTERM, as a deployment stops a replica. Its
-// graceful stop waits for every open connection, up to shutdown_wait_unfinished, and an idle
-// keep-alive one ends only at keep_alive_timeout, 30 seconds: the test's HTTP client holds one, and
-// so does the other replica's pool of interserver fetches. So before the signal each other running
-// server drops its connection cache and the test closes its idle connections. KillServer does
-// neither: a kill waits for no connection.
+// graceful stop waits for every open connection, up to shutdown_wait_unfinished, and an idle HTTP
+// keep-alive one ends only at keep_alive_timeout, 30 seconds: the test's client holds one, and so
+// does the other replica's pool once a part fetch from name ends. So before the signal each other
+// running server drops its connection cache until it holds no fetch and no HTTP session, for up to
+// keep_alive_timeout, and the test closes its idle connections. KillServer does neither: a kill
+// waits for no connection.
 func (s *Store) StopServer(t testing.TB, name string) {
 	t.Helper()
 	s.acted(t, name)
 	for _, server := range s.servers {
-		if server.Name == name || s.down[server.Name] {
-			continue
-		}
-		if err := telemetry.NewClient(server.URL, Admin).Exec(t.Context(), "SYSTEM DROP CONNECTIONS CACHE"); err != nil {
-			t.Fatalf("stop the store's server %s: drop the connection cache of %s: %v", name, server.Name, err)
+		if server.Name != name && !s.down[server.Name] {
+			dropConnections(t, name, server)
 		}
 	}
 	http.DefaultClient.CloseIdleConnections()
 	s.takeDown(t, name, "stop", "SIGTERM")
+}
+
+const keepAliveTimeout = 30 * time.Second
+
+func dropConnections(t testing.TB, name string, server Server) {
+	t.Helper()
+	client := telemetry.NewClient(server.URL, Admin)
+	deadline := time.Now().Add(keepAliveTimeout)
+	for {
+		if err := client.Exec(t.Context(), "SYSTEM DROP CONNECTIONS CACHE"); err != nil {
+			t.Fatalf("stop the store's server %s: drop the connection cache of %s: %v", name, server.Name, err)
+		}
+		open, err := client.Query(t.Context(), "SELECT (SELECT count() FROM system.replicated_fetches) + (SELECT sum(value) FROM system.metrics WHERE metric = 'HTTPConnectionsTotal') FORMAT TabSeparated")
+		if err != nil {
+			t.Fatalf("stop the store's server %s: read the fetches and HTTP sessions of %s: %v", name, server.Name, err)
+		}
+		if open = strings.TrimSpace(open); open == "0" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Logf("stop the store's server %s: %s still holds %s fetches and HTTP sessions after %s, so the stop waits for them", name, server.Name, open, keepAliveTimeout)
+			return
+		}
+		select {
+		case <-t.Context().Done():
+			t.Fatalf("stop the store's server %s: %s still holds %s fetches and HTTP sessions: %v", name, server.Name, open, t.Context().Err())
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 }
 
 func (s *Store) KillServer(t testing.TB, name string) { s.takeDown(t, name, "kill", "SIGKILL") }
