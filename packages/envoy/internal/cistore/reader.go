@@ -204,10 +204,11 @@ func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha strin
 	return merged, true, nil
 }
 
-// ReadCount counts the requests a Reader sends on the bucket under a context that carries it
-// (WithReadCount): one for each listing of a head's keys (headKeys) and one for each key it then
-// reads, whatever each answered. The merge gate writes the count of its read at a head in a log line,
-// so the line shows what one read of the record cost.
+// ReadCount counts what a Reader asks of the bucket under a context that carries it (WithReadCount):
+// one for each listing of a head's keys (headKeys) and one for each key it then reads, whatever each
+// answered. It leaves out the listings and the second read that kvwatch.ReadListed sends where the
+// first read of a listed key finds none. The merge gate writes the count of its read at a head in a
+// log line.
 type ReadCount struct {
 	listings, gets atomic.Int64
 }

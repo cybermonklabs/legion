@@ -11,6 +11,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -113,5 +114,35 @@ func TestARecordTheLeaderCannotReadIsNeverMissing(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+// TestAnUnreadableRecordOfAnotherRepositoryFailsNoRead: a repository of the same owner and a fork hold
+// a pull request at the asked commit, and the leader lists the record of each and finds no message
+// there. No read of the asked repository's records depends on them, nor does the note of one of its
+// jobs.
+func TestAnUnreadableRecordOfAnotherRepositoryFailsNoRead(t *testing.T) {
+	t.Parallel()
+	h := head{"example-org", "example-repo", "75", "7777777777777777777777777777777777777775"}
+	direct, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	store := openStore(t, direct)
+	unread := kvwatchtest.StartUnreadKeys(t, testnats.URL(t), bus.CIStateBucket)
+	for _, elsewhere := range []head{{h.owner, "another-repo", h.number, h.sha}, {"another-org", h.repo, h.number, h.sha}} {
+		if err := record(store, elsewhere.check("build", 910, "completed", "failure", "2026-12-01T09:00:00Z")); err != nil {
+			t.Fatalf("record %s: %v", elsewhere.key(), err)
+		}
+		unread.Miss(elsewhere.key(), -1)
+	}
+	conn := testnats.Connect(t, unread.URL())
+	reader, writer, ctx := settlerReader(t, conn), dispatchWriter(t, conn), testwait.Context(t)
+	for _, read := range listedRecordReads {
+		if answer, err := read.read(ctx, reader, writer, h); err != nil || answer != "" {
+			t.Errorf("%s = %q (%v), want no record", read.name, answer, err)
+		}
+	}
+	job := contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 911, Attempt: 2}
+	if err := openStore(t, conn).NoteJobAttempt(ctx, job); err != nil {
+		t.Errorf("the note of a job's second attempt = %v, want it kept", err)
 	}
 }

@@ -81,20 +81,25 @@ func (r *readerRig) rewriteWithoutPause(key string) (end func() (writes int64)) 
 	var ended atomic.Bool
 	started, written := make(chan struct{}), make(chan int64, 1)
 	go func() {
+		start := sync.OnceFunc(func() { close(started) })
 		var writes int64
 		for ; !ended.Load(); writes++ {
 			if writes == rewritesInFlight {
-				close(started)
+				start()
 			}
 			if _, err := js.PublishAsync("$KV."+bus.CIStateBucket+"."+key, stored.Value(), natsgo.StallWait(time.Minute)); err != nil {
 				r.t.Errorf("write %s again: %v", key, err)
 				break
 			}
 		}
+		start()
 		<-js.PublishAsyncComplete()
 		written <- writes - refused.Load()
 	}()
 	testwait.Receive(r.t, "the rewriter to fill its writes in flight", started)
+	if r.t.Failed() {
+		r.t.FailNow()
+	}
 	return func() int64 {
 		ended.Store(true)
 		return testwait.Receive(r.t, "the rewriter to end", written)
