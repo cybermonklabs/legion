@@ -662,7 +662,7 @@ async function codexRuntimeOptions(
     build: await runningBuild(installRoot, stateDirectory, warn),
     codexPid,
     configFile: sessionConfigFile("codex", process.env),
-    markerFile: process.env["LEGION_CODEX_THREAD_FILE"] ?? process.env["CODEX_ENVOY_MARKER_FILE"],
+    markerFile: process.env["LEGION_CODEX_THREAD_FILE"],
     podSession,
     podRefusal:
       podSession === undefined || registrant === String(codexPid)
@@ -1599,16 +1599,20 @@ function startCodexThreadRuntime(
         },
         RECORD_POLL_MS,
       )
-    // isRoot is resolved before this point: for no-marker it is true
-    // at once; for marker it was awaited above.  On a later marker
-    // replacement the tryReadMarker callback calls id.set() to
-    // upgrade or downgrade the identity.
-    const sessionId = isRoot ? (podSession ?? bound.session_id) : bound.session_id
-    const id = new SessionIdentity(sessionId, bound.cwd)
+    // Start the identity with bound.session_id.  codexRoleBroker in
+    // sessionSettings checks marker.threadId === sessionName, and the
+    // marker's threadId IS the bound thread UUID.  After settings
+    // resolve, onMarkerRead (and the initial upgrade below) calls
+    // id.set(podSession) when this thread is root.
+    const id = new SessionIdentity(bound.session_id, bound.cwd)
     // Wire the replacement callback: when the directory watcher fires
     // after the first read, update identity to match the new marker.
+    // The launcher lifecycle callback is composed in after the
+    // launcher delivery setup (see onLauncherMarkerChange below).
+    let onLauncherMarkerChange: () => void = () => undefined
     onMarkerRead = () => {
       id.set(isRoot ? (podSession ?? bound.session_id) : bound.session_id)
+      onLauncherMarkerChange()
     }
     const receiptWaitMs =
       markerFile !== undefined &&
@@ -1620,6 +1624,11 @@ function startCodexThreadRuntime(
       session: () => id.id,
       codexPaneWait: AbortSignal.any([stopping.signal, AbortSignal.timeout(receiptWaitMs)]),
     })
+    // Now that sessionSettings has resolved with the thread's own UUID
+    // (so codexRoleBroker matched the marker), upgrade the identity to
+    // the pod session when this thread is root.  The Envoy registration
+    // that happens later will use id.id, which now returns podSession.
+    if (isRoot && podSession !== undefined) id.set(podSession)
     if (notice !== null) warn(notice)
     const title = await sessionTitle(
       legacy === undefined
@@ -1946,10 +1955,14 @@ function startCodexThreadRuntime(
     // conversation.  Helpers run normal Envoy runtimes but do NOT
     // read the launcher -- only the root does.
     //
-    // isRoot and managedSession are already resolved: the marker was
-    // awaited at startup.
+    // On a marker replacement the directory watcher fires
+    // tryReadMarker, which updates isRoot and calls onMarkerRead.
+    // The onLauncherMarkerChange callback (composed below) destroys
+    // the former launcher delivery when this thread loses root, and
+    // creates a fresh one when it gains root.
     const launcherSocket = launcherSocketPath()
-    if (launcherSocket !== undefined && isLauncherReader(managedSession, bound.session_id, launcherSocket)) {
+    const bindLauncher = (): void => {
+      if (launcherSocket === undefined || !isLauncherReader(managedSession, bound.session_id, launcherSocket)) return
       const ld = createLauncherTurnDelivery({
         socketPath: launcherSocket,
         sessionId: runningSession(),
@@ -1958,18 +1971,29 @@ function startCodexThreadRuntime(
         signal: stopping.signal,
       })
       launcherDelivery = ld
-      // The launcher handles its own turn lifecycle (busy wait,
-      // conversation switch, proof).  deliveryKey is a filesystem-
-      // inbox concern (queue vs immediate write); the launcher
-      // protocol replaces both paths.
       deliver = async (item, _deliveryKey?) => {
         const result = await ld.deliver(item, stopping.signal)
         if (result.outcome === "confirmed") {
           codexDelivery.turnStarted()
         }
-        // stopped: launcher keeps the message for the next turn.
-        // closing: agent is being ended; Envoy keeps the message.
-        // Neither calls turnStarted.
+      }
+    }
+    const unbindLauncher = (): void => {
+      if (launcherDelivery !== undefined) {
+        launcherDelivery.destroy()
+        launcherDelivery = undefined
+        deliver = codexDelivery.deliver
+      }
+    }
+    bindLauncher()
+    // Wire the marker-replacement callback so that a root change
+    // retires the old launcher reader and binds the new root.
+    if (marker !== undefined && launcherSocket !== undefined) {
+      onLauncherMarkerChange = () => {
+        const wasRoot = launcherDelivery !== undefined
+        const nowRoot = isLauncherReader(managedSession, bound.session_id, launcherSocket)
+        if (wasRoot && !nowRoot) unbindLauncher()
+        else if (!wasRoot && nowRoot) bindLauncher()
       }
     }
 
