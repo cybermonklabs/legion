@@ -56,25 +56,40 @@ The lease (`lease.ts`) says who holds a role, and which call to the role service
 It gets the time and the random numbers as arguments and reaches nothing outside, so a test can play any order of events.
 The target `native_lint` refuses it the globals and imports that would, by a rule in `biome.json`; that rule cannot name `Math.random`.
 `native-lease-orders.test.ts` plays every short order of events against a small role service.
+It does not ask how long the waits are, but for the first one of a pending role, nor that the mailbox is read again after the same epoch is granted once more.
 
-What calls the lease has five duties, which the lease does not check:
+What calls the lease has seven duties, which the lease does not check:
 
 - It keeps one call open at most, and asks `nextCall` only while none is.
   `again` says what goes in place of an open call that had no answer.
 
 - It asks `holderBy` at the time that the lease's `holderBy` names, since `nextCall` does not give that time.
 
+- It passes on only the answer to the call that is open now.
+  An answer to an older one tells of a time before what the lease knows.
+
+- It passes on no answer to a call that went out under older rights.
+  New rights keep the epoch, so the epoch alone does not show it.
+
 - It passes on an answer that names no epoch (`superseded`, `claimAgain`, `notAllowed`) only where the epoch it was asked under is the one that the lease holds now.
 
-- It says in `settled` whether the host has answered its open calls and the service the receipts for them, since a release goes only then.
+- It says in `settled` whether the host has answered its open calls and the service the receipts for them.
+  Only the release of a role that the host lets go waits for that; a role that the rights refuse, and an epoch that a late claim brought, go at once.
 
 - It acts on `mail`: at `hold` it reads the mailbox from the start under the epoch of the lease, and at `lose` it gives the host nothing more.
 
 - What is still to be asked about a role stays in its lease until a definite answer ends it.
   So no lost answer, new connection or change of rights can drop it.
 
-- Each word of the host is a wish of its own, also the same word again, and only a definite answer to a claim that went out for that wish ends it.
+- Each word of the host is a wish of its own, also the same word again.
+  Only a definite answer to a claim that went out for that wish ends it, or `not_allowed`, whichever call brings that.
   Neither the answer to an older claim, nor the word `lost`, nor new rights end it: another session can have taken the role and let it go since the older claim went out, and then nobody would have the role.
+
+- An epoch that a `superseded` or a `not_allowed` has ended never holds again, also where the answer to an older claim still brings it.
+  Each new holder gets a higher one, and the host would take mail for a role that another session has.
+
+- A claim names the session before until the role is held for the first time, whatever the host has said or heard since.
+  Else the direct mail of that session would never come to this one.
 
 - A role that the host was told is lost counts as one that it does not want, until it asks again.
   Else a claim from before the loss, a new connection or new rights would give the session a role that its host knows as lost.
@@ -89,7 +104,7 @@ What calls the lease has five duties, which the lease does not check:
 
 - A claim that follows a lost lease keeps a growing distance to the last one, so that nothing goes round without a pause.
   It counts there also where a new connection or new rights make it due at once.
-  The waits for a role that another process of the session still holds have a count of their own, which starts again with each hold and each loss.
+  The waits for a role that another process of the session still holds have a count of their own, which goes on only while the host's last word is `pending`.
 
 - A wait (`wait.ts`) cannot be made without the time that ends it.
   A pause that the service named is never shortened, since it speaks of the service and not of the connection, the rights or the hold.
