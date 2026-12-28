@@ -81,7 +81,7 @@ The launches are:
 
 2. `A-resumed-older`: the daemon stops and boots on the same store and held API and stream sockets, now configured with the head image.
    The driver waits for the head daemon to accept a worker-stream hello from A's first generation.
-   It then checks that A's worker is idle and still has the same generation, session and pod.
+   It then checks that A's restored claim is idle and still has the same generation, session and pod.
    The driver does not ask the worker anything after that hello. The operator API then stops and retries A.
    The retried launch must have a newer generation, the same session, pod UID and actual imageID, and still run the older image in its own layout.
 
