@@ -428,12 +428,16 @@ outage. The hub refuses a token whose answer named the problem `try_again` for a
 since the auth service could not tell the session's mail path. Refusals of such a token drop
 nothing: the token client trades again 30 s after it (`PATH_ASK_EVERY_MS`), the keeper reconnects
 only with a token without that problem, and a first dial takes the token again before each redial.
+Where a token landed that the keeper did not trade itself, a session switch's or one that a CONNECT
+took, the connection's next status sets the keeper's timer by that token's own renewal time.
 `followNatsCredential(connection, credential,
 boundMs?)` is a session switch's: it takes the token of the session the name reads now and, where
-that is not the token the connection presented, reconnects and returns only once the connection
+the hub has not admitted the connection with that token yet (`BrokerNatsCredential.awaitsAdmission`),
+reconnects and returns only once the connection
 is back admitted with it, so a caller subscribes the new session's subjects after it, never
 before (the server refuses a subscribe the old session's user was not granted, and nats.js
-closes that subscription). It takes at most `boundMs`, `FOLLOW_DEADLINE_MS` (28 s) by default:
+closes that subscription). A call after one that failed waits for that admission too. It takes at
+most `boundMs`, `FOLLOW_DEADLINE_MS` (28 s) by default:
 the trade all of it but the connection's share, 8 s or half the bound.
 The module imports nats.js's types alone, since every bundle that reads `envoySettings` imports it.
 
@@ -1912,6 +1916,7 @@ When a selected file is missing, expired, or for another session, the client sen
 It neither uses the default token nor tries an exchange.
 Set `NATS_AUTH=broker` to use the file token for NATS.
 Code that supports both identities calls `sessionNatsCredential`; `brokerNatsCredential` only accepts exchange identities.
+A host with a `BrokerTokenClient` of its own gives `brokerNatsCredential` that client's functions (`NatsTokenFunctions`).
 An unreadable or invalid credential aborts that dial before `CONNECT`.
 An admitted connection keeps redialling and presents a fresh file when it can read one.
 

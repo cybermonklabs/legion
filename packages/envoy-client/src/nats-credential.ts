@@ -55,7 +55,8 @@ export interface BrokerNatsCredential {
   needsReconnect(): boolean;
   tokenGeneration(): number;
   tokenSession(): string | undefined;
-  asksAgain?(): boolean;
+  asksAgain(): boolean;
+  awaitsAdmission(): boolean;
   refused(code: string): BrokerTokenRefusal | undefined;
   admitted(dialedAt?: number): void;
   admissions(): NatsAdmissions;
@@ -135,19 +136,46 @@ export class SessionMovedError extends LoggableError {
   }
 }
 
+export type NatsToken = Omit<TradedToken, "identity">;
+
+/**
+ * How a broker credential trades, reads the token its client holds, and drops one. A host with a
+ * BrokerTokenClient of its own names that client here, so that it connects with the credential
+ * every host ships and not with a copy of it.
+ *
+ * @internal
+ */
+export interface NatsTokenFunctions {
+  readonly trade: (signal?: AbortSignal, waitForReady?: boolean) => Promise<NatsToken>;
+  readonly held: (session: string) => NatsToken | undefined;
+  readonly drop: (token: NatsToken) => void;
+}
+
+function sharedTokenFunctions(
+  env: BrokerEnvironment,
+  session: BrokerSessionName | undefined
+): NatsTokenFunctions {
+  return {
+    trade: brokerTokenFor(env, session),
+    held: (name) => heldTokenFor(env, name),
+    drop: (token) => dropTradedToken(env, token),
+  };
+}
+
 export function brokerNatsCredential(
   env: BrokerEnvironment,
   session: BrokerSessionName | undefined,
   source: string = NATS_AUTH_VAR,
-  tradeDeadlineMs: number = TRADE_DEADLINE_MS
+  tradeDeadlineMs: number = TRADE_DEADLINE_MS,
+  tokens: NatsTokenFunctions = sharedTokenFunctions(env, session)
 ): BrokerNatsCredential {
   if (usesTokenFile(env)) {
     throw new LoggableError("token-file NATS credentials require sessionNatsCredential");
   }
-  const traded = brokerTokenFor(env, session);
-  let held: TradedToken | undefined;
+  let held: NatsToken | undefined;
   let generation = 0;
   let presented: string | undefined;
+  let presentedAdmitted = false;
   let waitingFor: string | undefined;
   let switched = new AbortController();
   let connecting: Promise<void> | undefined;
@@ -162,7 +190,7 @@ export function brokerNatsCredential(
     waitingFor = name;
     const moved = switched.signal;
     const limit = signal === undefined ? moved : AbortSignal.any([signal, moved]);
-    return traded(limit, waitForReady).then(
+    return tokens.trade(limit, waitForReady).then(
       (taken) => {
         const now = sessionName(session);
         if (taken.session !== now) throw new SessionMovedError(taken.session, now);
@@ -180,7 +208,7 @@ export function brokerNatsCredential(
   const adopt = (): void => {
     const name = sessionName(session);
     if (name === "") return;
-    const inHand = heldTokenFor(env, name);
+    const inHand = tokens.held(name);
     if (inHand === undefined) return;
     if (held?.token.accessToken !== inHand.token.accessToken) generation += 1;
     held = inHand;
@@ -207,10 +235,12 @@ export function brokerNatsCredential(
     held?.renewsAt === undefined ? undefined : new Date(held.renewsAt);
   const needsReconnect = (): boolean =>
     presented !== undefined && held !== undefined && presented !== held.token.accessToken;
+  const awaitsAdmission = (): boolean =>
+    presented !== undefined && !(presentedAdmitted && presented === held?.token.accessToken);
   const drop = (): void => {
     const dropped = held;
     held = undefined;
-    if (dropped !== undefined) dropTradedToken(env, dropped);
+    if (dropped !== undefined) tokens.drop(dropped);
   };
   const tokenGeneration = (): number => generation;
   const tokenSession = (): string | undefined => held?.session;
@@ -261,6 +291,7 @@ export function brokerNatsCredential(
       } catch {
         return undefined;
       }
+      if (presented !== accessToken) presentedAdmitted = false;
       presented = accessToken;
       return auth;
     },
@@ -270,9 +301,11 @@ export function brokerNatsCredential(
     tokenGeneration,
     tokenSession,
     asksAgain,
+    awaitsAdmission,
     refused: refusals.refused,
     admitted: (dialedAt?: number) => {
       admissions = { count: admissions.count + 1, dialedAt };
+      presentedAdmitted = true;
       refusals.reset();
     },
     admissions: () => admissions,
@@ -399,7 +432,7 @@ export interface RefusalCountedToken {
   drop(): void;
   tokenGeneration(): number;
   tokenSession(): string | undefined;
-  asksAgain?(): boolean;
+  asksAgain(): boolean;
 }
 
 export function brokerTokenRefusals(token: RefusalCountedToken): {
@@ -413,7 +446,7 @@ export function brokerTokenRefusals(token: RefusalCountedToken): {
     refused: (code) => {
       const live = token.expiresAt().getTime() > Date.now();
       if (code !== REFUSED_CODE || !live || token.needsReconnect()) return undefined;
-      if (token.asksAgain?.() === true) {
+      if (token.asksAgain()) {
         return { droppedBefore: false, dropped: false, asksAgain: true };
       }
       const generation = token.tokenGeneration();
@@ -515,9 +548,17 @@ export function keepNatsCredential(
     if (due !== undefined) return Math.max(0, due.getTime() - Date.now());
     return renewDelay(credential.expiresAt().getTime(), landed, Date.now());
   };
-  let scheduledFor = {
+  const tokenInHand = () => ({
     expiry: credential.expiresAt().getTime(),
     generation: credential.tokenGeneration(),
+  });
+  let scheduledFor = tokenInHand();
+  const scheduleInHand = (landed: number): void => {
+    scheduledFor = tokenInHand();
+    retries = 0;
+    renewal.reset();
+    ended.reset();
+    schedule(untilRenewal(landed));
   };
   const sameToken = (): boolean =>
     credential.expiresAt().getTime() === scheduledFor.expiry &&
@@ -528,7 +569,7 @@ export function keepNatsCredential(
       await credential.renew(AbortSignal.timeout(TRADE_DEADLINE_MS));
       landed = Date.now();
       if (stopped) return;
-      if (credential.needsReconnect() && credential.asksAgain?.() !== true) {
+      if (credential.needsReconnect() && !credential.asksAgain()) {
         await connection.reconnect();
       }
     } catch (error) {
@@ -550,14 +591,7 @@ export function keepNatsCredential(
       retry();
       return;
     }
-    scheduledFor = {
-      expiry: credential.expiresAt().getTime(),
-      generation: credential.tokenGeneration(),
-    };
-    retries = 0;
-    renewal.reset();
-    ended.reset();
-    schedule(untilRenewal(landed));
+    scheduleInHand(landed);
   };
   const tick = async () => {
     timer = undefined;
@@ -580,6 +614,9 @@ export function keepNatsCredential(
   void (async () => {
     for await (const status of statuses) {
       if (stopped) return;
+      if (!renewing && credential.tokenGeneration() !== scheduledFor.generation) {
+        scheduleInHand(Date.now());
+      }
       if (status.type === RECONNECTED) {
         credential.admitted();
         refusal.reset();
@@ -601,7 +638,7 @@ export function keepNatsCredential(
             : "at the second refusal the token is dropped and another traded"
         }`
       );
-      if (counted.dropped) renewNow();
+      if (counted.dropped) schedule(65_000);
     }
   })().catch((error: unknown) => {
     if (!stopped) warn(`the NATS connection's status reader failed: ${natsFailureReason(error)}`);
@@ -670,15 +707,19 @@ export async function followNatsCredential(
         : `the NATS connection could not take the new session's token: ${tradeFailureReason(error)}`
     );
   }
-  if (!credential.needsReconnect()) return;
+  if (!credential.awaitsAdmission()) return;
   const reconnectMs = Math.max(0, Math.min(FOLLOW_RECONNECT_MS, bound - (Date.now() - started)));
   const deadline = AbortSignal.timeout(reconnectMs);
   const statuses: AsyncIterable<Status> & { stop?: () => void } = connection.status();
   const back = (async () => {
     for await (const status of statuses) {
       if (status.type !== RECONNECTED) continue;
-      if (!credential.needsReconnect()) return;
-      connection.reconnect().catch(() => {});
+      if (credential.needsReconnect()) {
+        connection.reconnect().catch(() => {});
+        continue;
+      }
+      if (credential.awaitsAdmission()) credential.admitted();
+      return;
     }
     throw new LoggableError(
       "the NATS connection's status ended before it came back as the new session"
