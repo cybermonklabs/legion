@@ -448,6 +448,7 @@ var rebuildFields = map[string]string{
 	"admitted":              built,
 	"stale":                 built,
 	"endRetires":            built,
+	"stopRow":               "kept: the outbox row a stop's own decision read (Deps.StopRow), which ended() of that decision writes into the claim's stop mark and clears",
 }
 
 func fieldValue(v reflect.Value, i int) any {

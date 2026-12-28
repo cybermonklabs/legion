@@ -448,6 +448,10 @@ type Deps struct {
 	PausedController        func() (int64, bool)
 	Worker                  func(context.Context) context.Context
 	BoundWrite              func(ctx context.Context, acquire, write time.Duration) (context.Context, context.CancelFunc)
+	// StopRow reads the outbox's last row id when a person or the controller stops a claim. The stop writes it
+	// as Claim.StoppedStartRow, so a start row queued before the stop does not start the stopped claim (R36).
+	// Nil reads no row: the mark then holds back only rows up to the claim's own last start row.
+	StopRow func(ctx context.Context) (int64, error)
 }
 
 func (d Deps) check() error {
@@ -610,6 +614,7 @@ type Machine struct {
 	startMu               sync.Mutex
 	cancelStart           context.CancelCauseFunc
 	startStopped          bool
+	stopRow               int64
 	storeFaultTold        time.Time
 	podRoundWaiting       bool
 	awaitsPod             *podRoundWait

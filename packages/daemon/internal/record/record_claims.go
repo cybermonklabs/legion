@@ -104,6 +104,7 @@ type RoleClaim struct {
 	CompletedPhase          supervise.PhaseCompletion
 	WorkRevision            supervise.WorkRevision
 	LastStartRow            int64
+	StoppedStartRow         int64
 	UpdateRound             string
 	Step                    supervise.StepRecord
 	ActivityAt              time.Time
@@ -123,6 +124,12 @@ type RoleClaim struct {
 }
 
 func (c RoleClaim) RunsNothing() bool { return supervise.RunsNothingState(c.State) }
+
+// StopHolds reports whether a person's or the controller's stop still holds the role: no start row was written
+// after it (supervise.Claim.StopHolds, spec R36).
+func (c RoleClaim) StopHolds() bool {
+	return supervise.Claim{LastStartRow: c.LastStartRow, StoppedStartRow: c.StoppedStartRow}.StopHolds()
+}
 
 func (c RoleClaim) GivenEntryOf(role claim.Role) int64 {
 	return supervise.GivenEntryOf(c.Role, c.GivenEntry, c.RoleEntries, role)

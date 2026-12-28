@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -105,6 +106,10 @@ func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error
 	m.claim.State = StateQueued
 	m.claim.EndKeptTask = m.endKeepsTask(kind)
 	m.claim.ProjectReleaseStopped = kind == releaseEnd
+	if kind == askedStopEnd {
+		m.claim.StoppedStartRow = stopMarkOf(max(m.stopRow, m.claim.LastStartRow))
+		m.stopRow = 0
+	}
 	if p := m.claim.Pending; p != nil && p.Phase != "" && !m.claim.EndKeptTask {
 		m.endRetires = p.ID
 	}
@@ -141,11 +146,82 @@ const (
 	stopEnd
 	closeEnd
 	exitEnd
+	// askedStopEnd is the stop a person (legion claims stop) or the project's controller asked for. It ends the
+	// session as stopEnd does, and it also marks the claim stopped (Claim.StopHolds), so that no start route
+	// starts the role again until a start that lifts the mark.
+	askedStopEnd
 )
+
+// StopHolds reports whether the stop mark that a person's or the controller's stop wrote still holds. A stop
+// writes StoppedStartRow as the outbox's last row id at the stop (Deps.StopRow), or the claim's own last start
+// row when that is later or no row id was read, and -1 for a claim with neither. A start row at or below the
+// mark was queued before the stop: running it raises LastStartRow to no more than the mark, so the mark still
+// holds and the start is refused (R36, "No older queued start, wait or retry starts stopped work"). A start row
+// written after the stop raises LastStartRow past the mark and lifts it, as does an asked retry or an asked
+// fresh session, which clear it. While it holds, the message wake, a person's answer, the boot and admission's
+// owed entry write no start for the claim.
+func (c Claim) StopHolds() bool {
+	return c.StoppedStartRow != 0 && c.LastStartRow <= max(c.StoppedStartRow, 0)
+}
+
+func stopMarkOf(row int64) int64 {
+	if row > 0 {
+		return row
+	}
+	return -1
+}
+
+// ErrStopHolds refuses a start of a claim a person or the controller stopped while its stop mark holds
+// (Claim.StopHolds). It is a kind of ErrStartStopped, so the outbox finishes the row without acting.
+var ErrStopHolds = fmt.Errorf("%w: a person or the controller stopped the claim, and no start written after the stop has reached it", ErrStartStopped)
+
+func (m *Machine) stopHeldStart(request string) error {
+	if !m.claim.StopHolds() {
+		return nil
+	}
+	m.log.Info("supervise: a person or the controller stopped this claim, and this start was written before the stop; it starts nothing",
+		"request", request, "lastStartRow", m.claim.LastStartRow, "stoppedStartRow", m.claim.StoppedStartRow)
+	return fmt.Errorf("%s %s: %w", request, m.claim.Token, ErrStopHolds)
+}
+
+// LiftStop lifts a person's or the controller's stop for a start the daemon writes after it without an outbox
+// start row: the task roster's first launch of a new task attempt (spec R36; a new task lifts a stop).
+func (m *Machine) LiftStop(ctx context.Context) error {
+	m.mu.Lock()
+	defer m.unlock()
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if m.claim.StoppedStartRow == 0 {
+		return nil
+	}
+	m.log.Info("supervise: a new task lifts the stop of this claim", "lastStartRow", m.claim.LastStartRow,
+		"stoppedStartRow", m.claim.StoppedStartRow)
+	m.claim.StoppedStartRow = 0
+	return m.persist(ctx)
+}
+
+// askedStopKind is the end a stop asked by by makes: a person's or the controller's stop marks the claim
+// stopped, except the daemon's own controller, which its keeper starts again.
+func (m *Machine) askedStopKind(ctx context.Context, by Asker) (endKind, error) {
+	if by == AskedByDaemon || m.claim.Role == claim.RoleController {
+		return stopEnd, nil
+	}
+	m.stopRow = 0
+	if m.deps.StopRow == nil {
+		return askedStopEnd, nil
+	}
+	row, err := m.deps.StopRow(ctx)
+	if err != nil {
+		return stopEnd, fmt.Errorf("stop %s: read the outbox's last row, which the stop mark holds back: %w", m.claim.Token, err)
+	}
+	m.stopRow = row
+	return askedStopEnd, nil
+}
 
 func (k endKind) cause() string {
 	switch k {
-	case stopEnd:
+	case stopEnd, askedStopEnd:
 		return endStopped
 	case closeEnd, exitEnd:
 		return noEnd
@@ -157,7 +233,7 @@ func (m *Machine) endKeepsTask(kind endKind) bool {
 	switch kind {
 	case closeEnd, deadEnd, releaseEnd:
 		return true
-	case stopEnd, exitEnd:
+	case stopEnd, askedStopEnd, exitEnd:
 		return !m.claim.treeRoot()
 	}
 	return false
@@ -219,5 +295,7 @@ func freshSessionOf(m *Machine, ctx context.Context, ev Event) error {
 		}
 	}
 	session := reviveSession{replacementReason: why, newCodexHome: true}
-	return m.revive(ctx, "fresh session", exemptWake(ev) && m.keptPlace.IsZero(), true, nil, StartWork{}, session, nil)
+	return m.revive(ctx, "fresh session", exemptWake(ev) && m.keptPlace.IsZero(), true, nil, StartWork{}, session, func() {
+		m.claim.StoppedStartRow = 0
+	})
 }
