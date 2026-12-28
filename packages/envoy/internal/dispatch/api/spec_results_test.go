@@ -18,8 +18,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
@@ -516,7 +516,7 @@ func TestAResultDispatchsReadWroteIsReadWithItsRecorder(t *testing.T) {
 	}
 	row := specresults.Row{
 		Project: specResultsProject, Check: probeCheck, ProcedureDigest: specCheckDigest(t, probeCheck), Job: "go-checks",
-		Run: oauthwire.Run{
+		Run: cipheroauth.Run{
 			Repository: specResultsRepository, WorkflowRef: specResultsRepository + "/" + workflow + "@refs/heads/main",
 			Ref: "refs/heads/topic", SHA: specResultsCommit, JobWorkflowSHA: specResultsWorkflowCommit, EventName: "push",
 			RunnerEnvironment: "github-hosted", Workflow: workflow, ID: 8, Attempt: 1, CheckRun: 98,
@@ -1019,7 +1019,7 @@ func TestOnlyAResultsTokenWritesTheRoute(t *testing.T) {
 		"the shared token":     {actor: model.Actor{Credential: scopelessCredential}},
 		"no credential at all": {actor: model.Actor{Kind: "session", ID: "s-1"}},
 		"a credential that names a run and is no results token": {actor: model.Actor{Owner: new("alice@example.com"),
-			Credential: &model.Credential{CI: &oauthwire.Run{Repository: "example-org/example-repo", CheckRun: 1}}}},
+			Credential: &model.Credential{CI: &cipheroauth.Run{Repository: "example-org/example-repo", CheckRun: 1}}}},
 	} {
 		request := brokerRequest(t, http.MethodPost, "/api/v1/projects/"+specResultsProject+"/results", passOf(probeCheck), "", "")
 		request.SetPathValue("key", specResultsProject)
@@ -1172,7 +1172,7 @@ func TestTheReadIsInRecordOrderNewestFirst(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	workflow := ".github/workflows/ci-results.yaml"
-	run := oauthwire.Run{
+	run := cipheroauth.Run{
 		Repository: specResultsRepository, WorkflowRef: specResultsRepository + "/" + workflow + "@refs/heads/topic",
 		Ref: "refs/heads/topic", SHA: specResultsCommit, JobWorkflowSHA: specResultsCommit, EventName: "push", RunnerEnvironment: "github-hosted",
 		Workflow: workflow, ID: 7, Attempt: 1, CheckRun: specResultsCheckRun,
@@ -1264,7 +1264,7 @@ func TestTheReadAnswersEachRecordedReadOfTheCommit(t *testing.T) {
 	recorded := readOf(specResultsProject, specResultsRepository, specResultsCommit, 9, 1)
 	row := specresults.Row{
 		Project: specResultsProject, Check: probeCheck, ProcedureDigest: specCheckDigest(t, probeCheck), Job: "go-checks",
-		Run: oauthwire.Run{
+		Run: cipheroauth.Run{
 			Repository: specResultsRepository, WorkflowRef: specResultsRepository + "/" + workflow + "@refs/heads/main",
 			Ref: "refs/heads/main", SHA: specResultsCommit, JobWorkflowSHA: specResultsCommit, EventName: "push",
 			RunnerEnvironment: "github-hosted", Workflow: workflow, ID: 9, Attempt: 1, CheckRun: 99,

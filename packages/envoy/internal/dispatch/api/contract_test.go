@@ -1,15 +1,14 @@
 // contract_test.go is the contract layer (built because every fake had been built from the
-// client's assumption): it mounts the real broker handlers
-// (brokerapi.Register with real services on
-// BROKER_TEST_DATABASE_URL, exactly as the cipher/api tests do)
+// client's assumption): it runs the real broker handlers and services on
+// BROKER_TEST_DATABASE_URL (ciphertest.NewContractBroker)
 // behind an httptest.Server, wires Dispatch's own routes to relay to it, and drives every UI
 // action through DISPATCH's routes as a signed-in human — proving the proxy round-trips a real
 // broker, which lists each person's pending requests and the expired ones nobody has dismissed,
 // decides a machine login, a dismissal and a revoke by the login Dispatch names, and refuses
 // every decision of a secret request with the page where a person signed in to the broker
 // decides it. A test needing a secret request decided decides it on
-// that page, signed in to the broker (ciphertest.Decide), as a person does. Skips without
-// BROKER_TEST_DATABASE_URL (via brokerstoretest.Open) or DISPATCH_TEST_DATABASE_URL (via
+// that page, signed in to the broker (ContractBroker.Approve), as a person does. Skips without
+// BROKER_TEST_DATABASE_URL (via the contract broker) or DISPATCH_TEST_DATABASE_URL (via
 // storetest.Open, already required by every other test in this package).
 package api
 
@@ -25,33 +24,14 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-
-	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	brokerapi "github.com/sjawhar/envoy/internal/cipher/api"
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
-	"github.com/sjawhar/envoy/internal/cipher/enroll"
-	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/cipher/machine"
-	"github.com/sjawhar/envoy/internal/cipher/oauth"
-	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/policy"
-	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
-	"github.com/sjawhar/envoy/internal/cipher/proof"
-	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
-	"github.com/sjawhar/envoy/internal/cipher/store"
-	brokerstoretest "github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/cipher/wire"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -60,7 +40,6 @@ import (
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
-	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -75,92 +54,18 @@ const (
 )
 
 type contractRig struct {
-	Dispatch       http.Handler
-	BrokerURL      string
-	brokerStore    *store.Store
-	dispatchStore  *dispatchstore.Store
-	dispatchToken  string
-	issuer         *oidctest.Issuer
-	issuerKey      *oidctest.Key
-	requestMachine *requests.Machine
-	machineLogins  *machine.Service
-	clock          *clocktest.Fake
+	Dispatch      http.Handler
+	BrokerURL     string
+	broker        *ciphertest.ContractBroker
+	dispatchStore *dispatchstore.Store
+	dispatchToken string
 }
 
 func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) *contractRig {
 	t.Helper()
-	brokerStore := brokerstoretest.Open(t)
-	stamps := clocktest.New(databaseNow(t, brokerStore.Pool).Truncate(time.Second).Add(-time.Second))
-
-	local := memory.New(
-		policytest.Secret("DEEL_API_KEY", contractApprover, policy.TierHuman, "deel-v1"),
-		policytest.Secret("AUTO_TOKEN", contractApprover, policy.TierAgent, "auto-v1"),
-		policytest.Secret("SHARED_KEY", policy.OwnerShared, policy.TierHuman, "shared-v1"),
-	)
-	cur := policytest.Bound(t, policytest.Loader(local), brokerStore, stamps)
-
-	brokerMux := http.NewServeMux()
-	brokerServer := httptest.NewServer(brokerMux)
-	testcleanup.Add(t, brokerServer.Close)
-
-	issuer := oidctest.New(t)
-	issuerKey := contractIssuerKey(t)
-	issuer.Publish(issuerKey)
-	subjects := ciphertest.Identities(t)
-	enr, err := enroll.New(&enroll.Service{
-		Store: brokerStore, Lease: pastTheRun, Pod: ciphertest.ClusterPods(t, issuer.URL(), contractTokenAudience),
-		Issuers:       []oidc.NamedIssuer{{URL: issuer.URL()}},
-		ServiceLogins: map[string]enroll.ServiceLogin{contractDaemonAccount: {Service: "legion-daemon"}},
-		Subjects:      subjects, Policy: subjects.Policy(),
-	}, requests.PendingEnder{})
-	if err != nil {
-		t.Fatalf("enroll.New: %v", err)
-	}
-	enr.Chain = enroll.NewChainVerifier(brokerStore, brokerServer.URL, time.Minute)
-	reqMachine := &requests.Machine{
-		Store: brokerStore, Policy: cur, Secrets: local,
-		PendingTTL: 12 * time.Hour,
-		Audience:   brokerServer.URL, Skew: time.Minute, Replay: enr.Replay, Clock: stamps,
-		Subjects: enr.Subjects, Issuers: enr.Issuers,
-	}
-	reqMachine.Chain = requests.NewChainVerifier(brokerStore, brokerServer.URL, time.Minute, reqMachine.Policy)
-	provider := ciphertest.NewOAuthProvider(t, brokerStore, issuer)
-	if len(introspection) != 0 {
-		oauthStore := oauthstore.New(brokerStore.Pool)
-		_, err := oauthStore.Secret(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		provider, err = oauth.New(oauth.Config{
-			DeviceLifetime: ciphertest.DeviceLifetime, AccessLifetime: 15 * time.Minute,
-			RefreshLifetime: 7 * 24 * time.Hour, VerificationURL: ciphertest.MachineLoginURL,
-			ProofSkew: time.Minute, DispatchSignIn: true,
-		}, oauthStore)
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	mach, err := machine.New(machine.Service{
-		Store: brokerStore, Enroll: enr, Policy: cur,
-		Audience: brokerServer.URL, Skew: time.Minute, PendingTTL: pastTheRun, CredentialLifetime: 7 * 24 * time.Hour,
-		OAuth: provider, Replay: enr.Replay, Clock: stamps,
-	}, requests.RecordWriter{})
-	if err != nil {
-		t.Fatalf("machine.New: %v", err)
-	}
-	dispatchClaims := issuer.Claims(contractDispatchAccount, contractTokenAudience)
-	dispatchClaims["iat"] = time.Now().Add(-5 * time.Second).Unix()
-	dispatchToken := issuer.Mint(t, issuerKey, dispatchClaims)
-	brokerapi.Register(brokerMux, brokerapi.Deps{
-		PublicURL:   brokerServer.URL,
-		APIAccounts: map[identity.Account]brokerapi.Account{ciphertest.ClusterAccount(t, contractDispatchAccount): ciphertest.Caller(t, "dispatch")},
-		Callers:     ciphertest.ClusterCallers(t, issuer.URL(), contractTokenAudience),
-		Enroll:      enr, Machine: reqMachine, MachineLogin: mach,
-		OAuth: provider, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
-		Proof:  &proof.Verifier{Skew: time.Minute, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},
-		Policy: cur, SecretsStore: aws.Name, SecretsPrefix: policytest.Prefix,
-		Approval: ciphertest.NewApprovalPage(t, ciphertest.SignIn(issuer, issuerKey), brokerServer.URL, brokerStore, reqMachine),
-		Clock:    clocktest.TimeoutsAtGiveUp(t, clock.Real()),
+	broker := ciphertest.NewContractBroker(t, ciphertest.ContractConfig{
+		Approver: contractApprover, DispatchAccount: contractDispatchAccount, DaemonAccount: contractDaemonAccount,
+		TokenAudience: contractTokenAudience, Lease: pastTheRun, DispatchSignIn: len(introspection) != 0,
 	})
 
 	dispatchDB := storetest.Open(t)
@@ -176,7 +81,7 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 	input := DepsInput{
 		Store: dispatchDB, Identity: headerIdentity(dispatchDB),
 		ServerURL: "https://dispatch.example", Docs: documentService, Events: events.NewBroker(),
-		AgentSecretsURL: brokerServer.URL, AgentSecretsTokenFile: accountTokenFile(t, dispatchToken),
+		AgentSecretsURL: broker.URL, AgentSecretsTokenFile: accountTokenFile(t, broker.DispatchToken),
 	}
 	if len(introspection) != 0 {
 		input.BrokerTokens = stubBrokerTokens(t, introspection[0])(dispatchDB)
@@ -193,24 +98,9 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 
 	return &contractRig{
-		Dispatch: dispatchMux, BrokerURL: brokerServer.URL, brokerStore: brokerStore, issuer: issuer, issuerKey: issuerKey,
-		dispatchStore: dispatchDB, dispatchToken: dispatchToken,
-		requestMachine: reqMachine, machineLogins: mach, clock: stamps,
+		Dispatch: dispatchMux, BrokerURL: broker.URL, broker: broker,
+		dispatchStore: dispatchDB, dispatchToken: broker.DispatchToken,
 	}
-}
-
-var (
-	contractIssuerKeyOnce   sync.Once
-	contractSharedIssuerKey *oidctest.Key
-)
-
-func contractIssuerKey(t *testing.T) *oidctest.Key {
-	t.Helper()
-	contractIssuerKeyOnce.Do(func() { contractSharedIssuerKey = oidctest.NewKey(t, "signing-key") })
-	if contractSharedIssuerKey == nil {
-		t.Fatalf("the contract rigs' shared issuer signing key: its generation failed in an earlier test")
-	}
-	return contractSharedIssuerKey
 }
 
 func contractSigningKey(t *testing.T) *ecdsa.PrivateKey {
@@ -220,27 +110,6 @@ func contractSigningKey(t *testing.T) *ecdsa.PrivateKey {
 		t.Fatalf("generate key: %v", err)
 	}
 	return key
-}
-
-func (rig *contractRig) newSessionEnrollment(t *testing.T, operator string) (enrollmentID string, key *ecdsa.PrivateKey) {
-	t.Helper()
-	ctx := context.Background()
-	key = contractSigningKey(t)
-	thumbprint, err := proof.Thumbprint(&key.PublicKey)
-	if err != nil {
-		t.Fatalf("thumbprint: %v", err)
-	}
-	credentialID := uuid.New()
-	if _, err := rig.brokerStore.Pool.Exec(ctx, `insert into launcher_credentials (id, operator, host, key_thumbprint, public_jwk, expires_at)
-		values ($1,$2,'test-host',$3,'{}'::jsonb, now() + interval '30 days')`, credentialID, operator, thumbprint); err != nil {
-		t.Fatalf("insert launcher_credentials: %v", err)
-	}
-	enrollmentID = uuid.NewString()
-	if _, err := rig.brokerStore.Pool.Exec(ctx, `insert into enrollments (id, kind, runtime_id, operator, thumbprint, launcher_credential_id, lease_expires_at)
-		values ($1,'session',$2,$3,$4,$5, now() + make_interval(secs => $6))`, enrollmentID, "session-"+t.Name(), operator, thumbprint, credentialID, pastTheRun.Seconds()); err != nil {
-		t.Fatalf("insert enrollments: %v", err)
-	}
-	return enrollmentID, key
 }
 
 func (rig *contractRig) brokerReq(t *testing.T, method, path string, headers map[string]string, body any) (int, []byte) {
@@ -290,23 +159,23 @@ type contractRequested struct {
 
 func (rig *contractRig) newSession(t *testing.T, operator string) contractSession {
 	t.Helper()
-	enrollmentID, key := rig.newSessionEnrollment(t, operator)
+	enrollmentID, key := rig.broker.NewSessionEnrollment(t, operator)
 	return contractSession{EnrollmentID: enrollmentID, Key: key}
 }
 
 func (rig *contractRig) request(t *testing.T, session contractSession, reason string, names ...string) contractRequested {
 	t.Helper()
-	details := make([]record.AuthorizationDetail, len(names))
+	details := make([]ciphertest.AuthorizationDetail, len(names))
 	for i, name := range names {
-		details[i] = record.AuthorizationDetail{Type: "agent_secret", Identifier: name, Actions: []string{"inject"}}
+		details[i] = ciphertest.AuthorizationDetail{Type: "agent_secret", Identifier: name, Actions: []string{"inject"}}
 	}
-	compact, err := record.Sign(session.Key, rig.BrokerURL, details, reason, "", nil, time.Now())
+	compact, err := ciphertest.SignRequest(session.Key, rig.BrokerURL, details, reason, "", nil, time.Now())
 	if err != nil {
-		t.Fatalf("record.Sign: %v", err)
+		t.Fatalf("ciphertest.SignRequest: %v", err)
 	}
-	p, err := proof.Sign(session.Key, session.EnrollmentID, http.MethodPost, rig.BrokerURL+"/v1/requests", time.Now())
+	p, err := ciphertest.SignProof(session.Key, session.EnrollmentID, http.MethodPost, rig.BrokerURL+"/v1/requests", time.Now())
 	if err != nil {
-		t.Fatalf("proof.Sign: %v", err)
+		t.Fatalf("ciphertest.SignProof: %v", err)
 	}
 	status, body := rig.brokerReq(t, http.MethodPost, "/v1/requests", map[string]string{"Proof": p},
 		map[string]any{"request": compact, "session_id": nil})
@@ -333,20 +202,20 @@ func (rig *contractRig) createPendingAgentSecretRecord(t *testing.T, reason stri
 
 func (rig *contractRig) approveOnBrokerPage(t *testing.T, login, recordID string) {
 	t.Helper()
-	ciphertest.Decide(t, rig.BrokerURL, rig.issuer, login, recordID, true)
+	rig.broker.Approve(t, login, recordID)
 }
 
 func (rig *contractRig) approveOnBrokerPageRefused(t *testing.T, login, recordID, code string) {
 	t.Helper()
-	ciphertest.DecideRefused(t, rig.BrokerURL, rig.issuer, login, recordID, true, code)
+	rig.broker.ApproveRefused(t, login, recordID, code)
 }
 
 func (rig *contractRig) grantOf(t *testing.T, session contractSession, requestID string) string {
 	t.Helper()
 	path := "/v1/requests/" + requestID
-	p, err := proof.Sign(session.Key, session.EnrollmentID, http.MethodGet, rig.BrokerURL+path, time.Now())
+	p, err := ciphertest.SignProof(session.Key, session.EnrollmentID, http.MethodGet, rig.BrokerURL+path, time.Now())
 	if err != nil {
-		t.Fatalf("proof.Sign: %v", err)
+		t.Fatalf("ciphertest.SignProof: %v", err)
 	}
 	status, body := rig.brokerReq(t, http.MethodGet, path, map[string]string{"Proof": p}, nil)
 	var read contractRequested
@@ -359,9 +228,9 @@ func (rig *contractRig) grantOf(t *testing.T, session contractSession, requestID
 func (rig *contractRig) values(t *testing.T, pending contractSession, grantID string) (int, map[string]string) {
 	t.Helper()
 	path := "/v1/grants/" + grantID + "/values"
-	p, err := proof.Sign(pending.Key, pending.EnrollmentID, http.MethodPost, rig.BrokerURL+path, time.Now())
+	p, err := ciphertest.SignProof(pending.Key, pending.EnrollmentID, http.MethodPost, rig.BrokerURL+path, time.Now())
 	if err != nil {
-		t.Fatalf("proof.Sign: %v", err)
+		t.Fatalf("ciphertest.SignProof: %v", err)
 	}
 	status, body := rig.brokerReq(t, http.MethodPost, path, map[string]string{"Proof": p}, nil)
 	var released struct {
@@ -384,12 +253,7 @@ type contractError struct {
 
 func (rig *contractRig) decisionEvents(t *testing.T, recordID string) int {
 	t.Helper()
-	var n int
-	if err := rig.brokerStore.Pool.QueryRow(context.Background(),
-		`select count(*) from credential_request_events where record_id=$1 and event in ('approved', 'denied')`, recordID).Scan(&n); err != nil {
-		t.Fatalf("count %s's decisions: %v", recordID, err)
-	}
-	return n
+	return rig.broker.DecisionEvents(t, recordID)
 }
 
 // TestContractDispatchDecidesNoSecretRequest: Dispatch's approve and deny of a pending secret
@@ -422,9 +286,7 @@ func TestContractDispatchDecidesNoSecretRequest(t *testing.T) {
 	}
 
 	rig.approveOnBrokerPage(t, contractApprover, pending.RecordID)
-	var decidedBy string
-	if err := rig.brokerStore.Pool.QueryRow(context.Background(),
-		`select login from credential_request_events where record_id=$1 and event='approved'`, pending.RecordID).Scan(&decidedBy); err != nil || decidedBy != contractApprover {
+	if decidedBy, err := rig.broker.ApprovedBy(pending.RecordID); err != nil || decidedBy != contractApprover {
 		t.Fatalf("approved event login = %q (%v), want %s", decidedBy, err, contractApprover)
 	}
 	if status, released := rig.values(t, pending, rig.grantOf(t, pending, pending.RequestID)); status != http.StatusOK || released["DEEL_API_KEY"] != "deel-v1" {
@@ -440,10 +302,10 @@ func TestContractMachineLoginDeniedThroughDispatch(t *testing.T) {
 	t.Parallel()
 	rig := newContractRig(t)
 	machineKey := contractSigningKey(t)
-	compact, err := record.Sign(machineKey, rig.BrokerURL,
-		[]record.AuthorizationDetail{{Type: "launcher_credential", Identifier: "contract-test-host"}}, "", contractApprover, nil, time.Now())
+	compact, err := ciphertest.SignRequest(machineKey, rig.BrokerURL,
+		[]ciphertest.AuthorizationDetail{{Type: "launcher_credential", Identifier: "contract-test-host"}}, "", contractApprover, nil, time.Now())
 	if err != nil {
-		t.Fatalf("record.Sign: %v", err)
+		t.Fatalf("ciphertest.SignRequest: %v", err)
 	}
 	code, recordID := rig.startMachineLogin(t, machineKey, compact, contractApprover)
 	denyPath := "/api/v1/credential-requests/" + recordID + "/deny"
@@ -535,9 +397,7 @@ func TestContractASharedSecretsRequestIsInItsOperatorsInboxAndAnyoneApprovesIt(t
 	}
 
 	rig.approveOnBrokerPage(t, contractOther, pending.RecordID)
-	var decidedBy string
-	if err := rig.brokerStore.Pool.QueryRow(context.Background(),
-		`select login from credential_request_events where record_id=$1 and event='approved'`, pending.RecordID).Scan(&decidedBy); err != nil || decidedBy != contractOther {
+	if decidedBy, err := rig.broker.ApprovedBy(pending.RecordID); err != nil || decidedBy != contractOther {
 		t.Fatalf("approved event login = %q (%v), want %s", decidedBy, err, contractOther)
 	}
 	if status, released := rig.values(t, pending, rig.grantOf(t, pending, pending.RequestID)); status != http.StatusOK || released["SHARED_KEY"] != "shared-v1" {
@@ -638,10 +498,10 @@ func TestContractAnAutomaticGrantIsListedRevokedAndThenAsksItsOwner(t *testing.T
 func (rig *contractRig) approveMachineLogin(t *testing.T, approver, host string) (string, *ecdsa.PrivateKey) {
 	t.Helper()
 	machineKey := contractSigningKey(t)
-	compact, err := record.Sign(machineKey, rig.BrokerURL,
-		[]record.AuthorizationDetail{{Type: "launcher_credential", Identifier: host}}, "", approver, nil, time.Now())
+	compact, err := ciphertest.SignRequest(machineKey, rig.BrokerURL,
+		[]ciphertest.AuthorizationDetail{{Type: "launcher_credential", Identifier: host}}, "", approver, nil, time.Now())
 	if err != nil {
-		t.Fatalf("record.Sign: %v", err)
+		t.Fatalf("ciphertest.SignRequest: %v", err)
 	}
 	code, recordID := rig.startMachineLogin(t, machineKey, compact, approver)
 	approvePath := "/api/v1/credential-requests/" + recordID + "/approve"
@@ -682,14 +542,14 @@ func (rig *contractRig) startMachineLogin(t *testing.T, key *ecdsa.PrivateKey, c
 
 func (rig *contractRig) deviceAuthorize(t *testing.T, key *ecdsa.PrivateKey, compact string, scopes ...string) (int, []byte) {
 	t.Helper()
-	jkt, err := proof.Thumbprint(&key.PublicKey)
+	jkt, err := ciphertest.Thumbprint(&key.PublicKey)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(scopes) == 0 {
-		scopes = []string{oauthwire.Scope}
+		scopes = []string{cipheroauth.Scope}
 	}
-	form := url.Values{"client_id": {oauthwire.ClientID}, "scope": {strings.Join(scopes, " ")}, "request": {compact}, "dpop_jkt": {jkt}}
+	form := url.Values{"client_id": {cipheroauth.ClientID}, "scope": {strings.Join(scopes, " ")}, "request": {compact}, "dpop_jkt": {jkt}}
 	response, err := http.Post(rig.BrokerURL+"/v1/oauth/device_authorization", "application/x-www-form-urlencoded", strings.NewReader(form.Encode()))
 	if err != nil {
 		t.Fatalf("POST /v1/oauth/device_authorization: %v", err)
@@ -715,13 +575,13 @@ func (rig *contractRig) lookupMachineLogin(t *testing.T, code, looker string) co
 func (rig *contractRig) enrollWithLauncher(t *testing.T, machineKey *ecdsa.PrivateKey, credentialID, runtimeID string) (int, []byte, contractSession) {
 	t.Helper()
 	key := contractSigningKey(t)
-	thumbprint, err := proof.Thumbprint(&key.PublicKey)
+	thumbprint, err := ciphertest.Thumbprint(&key.PublicKey)
 	if err != nil {
 		t.Fatalf("thumbprint: %v", err)
 	}
-	p, err := proof.SignLauncher(machineKey, credentialID, http.MethodPost, rig.BrokerURL+"/v1/enrollments", time.Now())
+	p, err := ciphertest.SignLauncherProof(machineKey, credentialID, http.MethodPost, rig.BrokerURL+"/v1/enrollments", time.Now())
 	if err != nil {
-		t.Fatalf("proof.SignLauncher: %v", err)
+		t.Fatalf("ciphertest.SignLauncherProof: %v", err)
 	}
 	status, body := rig.brokerReq(t, http.MethodPost, "/v1/enrollments", map[string]string{"Proof": p},
 		map[string]any{"kind": "session", "runtime_id": runtimeID, "thumbprint": thumbprint})
@@ -806,17 +666,14 @@ func TestContractAPersonRevokesTheirMachineLoginThroughDispatch(t *testing.T) {
 
 func (rig *contractRig) tokenLogin(t *testing.T) (string, *ecdsa.PrivateKey) {
 	t.Helper()
-	claims := rig.issuer.Claims(contractDaemonAccount, contractTokenAudience)
-	claims["iat"] = time.Now().Add(-5 * time.Second).Unix()
-	claims["exp"] = time.Now().Add(time.Hour).Unix()
 	key := contractSigningKey(t)
-	compact, err := record.Sign(key, rig.BrokerURL,
-		[]record.AuthorizationDetail{{Type: "launcher_credential", Identifier: "legion-daemon", Service: "legion-daemon"}}, "", "", nil, time.Now())
+	compact, err := ciphertest.SignRequest(key, rig.BrokerURL,
+		[]ciphertest.AuthorizationDetail{{Type: "launcher_credential", Identifier: "legion-daemon", Service: "legion-daemon"}}, "", "", nil, time.Now())
 	if err != nil {
-		t.Fatalf("record.Sign: %v", err)
+		t.Fatalf("ciphertest.SignRequest: %v", err)
 	}
 	status, body := rig.brokerReq(t, http.MethodPost, "/v1/launcher-credentials/token", nil,
-		map[string]any{"token": rig.issuer.Mint(t, rig.issuerKey, claims), "request": compact})
+		map[string]any{"token": rig.broker.MintAccountToken(t, contractDaemonAccount), "request": compact})
 	var login struct {
 		CredentialID string `json:"credential_id"`
 	}
@@ -865,10 +722,10 @@ func TestContractAServicesTokenLoginIsListedAndRevokedByAnyoneThroughDispatch(t 
 	}
 
 	daemonKey := contractSigningKey(t)
-	compact, err := record.Sign(daemonKey, rig.BrokerURL,
-		[]record.AuthorizationDetail{{Type: "launcher_credential", Identifier: "cluster.example", Service: "legion-daemon"}}, "", "", nil, time.Now())
+	compact, err := ciphertest.SignRequest(daemonKey, rig.BrokerURL,
+		[]ciphertest.AuthorizationDetail{{Type: "launcher_credential", Identifier: "cluster.example", Service: "legion-daemon"}}, "", "", nil, time.Now())
 	if err != nil {
-		t.Fatalf("record.Sign: %v", err)
+		t.Fatalf("ciphertest.SignRequest: %v", err)
 	}
 	status, body := rig.deviceAuthorize(t, daemonKey, compact)
 	if status != http.StatusBadRequest || !strings.Contains(string(body), "SERVICE_LOGS_IN_WITH_TOKEN") {
@@ -883,10 +740,10 @@ func TestContractAPersonsMachineLoginIsTheirsAloneToApproveThroughDispatch(t *te
 	t.Parallel()
 	rig := newContractRig(t)
 	machineKey := contractSigningKey(t)
-	compact, err := record.Sign(machineKey, rig.BrokerURL,
-		[]record.AuthorizationDetail{{Type: "launcher_credential", Identifier: "contract-test-host"}}, "", contractApprover, nil, time.Now())
+	compact, err := ciphertest.SignRequest(machineKey, rig.BrokerURL,
+		[]ciphertest.AuthorizationDetail{{Type: "launcher_credential", Identifier: "contract-test-host"}}, "", contractApprover, nil, time.Now())
 	if err != nil {
-		t.Fatalf("record.Sign: %v", err)
+		t.Fatalf("ciphertest.SignRequest: %v", err)
 	}
 	code, recordID := rig.startMachineLogin(t, machineKey, compact, contractOther)
 	resp := dispatchRequest(t, rig.Dispatch, http.MethodPost, "/api/v1/credential-requests/"+recordID+"/approve", map[string]any{"code": code}, contractOther)
@@ -953,35 +810,12 @@ func (rig *contractRig) inboxFor(t *testing.T, login string, want ...string) []c
 
 func (rig *contractRig) overdue(t *testing.T, requestID string) time.Time {
 	t.Helper()
-	var deadline time.Time
-	if err := rig.brokerStore.Pool.QueryRow(context.Background(), `update requests set pending_expires_at = now() - interval '1 hour'
-		where id=$1 returning pending_expires_at`, requestID).Scan(&deadline); err != nil {
-		t.Fatalf("move request %s past its deadline: %v", requestID, err)
-	}
-	return deadline
+	return rig.broker.Overdue(t, requestID)
 }
 
 func (rig *contractRig) expiredMachineLogin(t *testing.T, host, code string) (string, time.Time) {
 	t.Helper()
-	compact, err := record.Sign(contractSigningKey(t), rig.BrokerURL,
-		[]record.AuthorizationDetail{{Type: record.KindLauncherCredential, Identifier: host}}, "", contractApprover, nil, time.Now())
-	if err != nil {
-		t.Fatalf("record.Sign: %v", err)
-	}
-	body := record.Body{
-		Request:         compact,
-		Approver:        contractApprover,
-		Enrollment:      record.Enrollment{Kind: "-", RuntimeID: "-"},
-		LifetimeSeconds: new(3600),
-		RulesVersion:    "rules-v1",
-		ExpiresAt:       rig.clock.Now().Add(-time.Hour).UTC().Truncate(time.Second),
-		Code:            code,
-	}
-	if _, err := rig.brokerStore.Pool.Exec(context.Background(), `insert into credential_requests (id, body, kind, approver, code, expires_at)
-		values ($1,$2,'launcher_credential',$3,$4,$5)`, body.ID(), body.Canonical(), body.Approver, body.Code, body.ExpiresAt); err != nil {
-		t.Fatalf("insert the expired machine login for %s: %v", host, err)
-	}
-	return body.ID(), body.ExpiresAt
+	return rig.broker.ExpiredMachineLogin(t, host, code)
 }
 
 func (rig *contractRig) dismissThroughDispatch(t *testing.T, recordID, login string, body any) {
@@ -1012,10 +846,10 @@ func TestContractExpiredSecretRequestStaysInTheInboxUntilDismissed(t *testing.T)
 	both := []string{live.RecordID + "=pending", late.RecordID + "=expired"}
 
 	rows := rig.inboxFor(t, contractApprover, both...)
-	due := rig.clock.Now().Add(rig.requestMachine.PendingTTL)
+	due := rig.broker.Now().Add(rig.broker.RequestPendingTTL())
 	if !rows[0].ExpiresAt.Equal(due) || rows[0].ApproveURL != rig.BrokerURL+"/approve/"+live.RecordID {
 		t.Fatalf("the live row = %+v, want its deadline %s, the broker's clock plus its %s TTL, and its page on the broker",
-			rows[0], due, rig.requestMachine.PendingTTL)
+			rows[0], due, rig.broker.RequestPendingTTL())
 	}
 	if !rows[1].ExpiresAt.Equal(deadline) || rows[1].Kind != "agent_secret" || !slices.Equal(rows[1].Identifiers, []string{"DEEL_API_KEY"}) {
 		t.Fatalf("the overdue row = %+v, want the DEEL_API_KEY request with its deadline %s", rows[1], deadline)
@@ -1031,11 +865,11 @@ func TestContractExpiredSecretRequestStaysInTheInboxUntilDismissed(t *testing.T)
 		t.Fatalf("the overdue request has %d decisions after Dispatch's approve and deny, want none", n)
 	}
 
-	if n, err := rig.requestMachine.ExpirePending(context.Background(), deadline.Add(time.Microsecond)); err != nil || n != 1 {
+	if n, err := rig.broker.ExpirePendingRequests(context.Background(), deadline.Add(time.Microsecond)); err != nil || n != 1 {
 		t.Fatalf("the broker's sweep a microsecond past %s = %d, %v; want the overdue request alone expired", deadline, n, err)
 	}
 	rig.inboxFor(t, contractApprover, both...)
-	if n, err := rig.requestMachine.ExpirePending(context.Background(), due.Add(-time.Microsecond)); err != nil || n != 0 {
+	if n, err := rig.broker.ExpirePendingRequests(context.Background(), due.Add(-time.Microsecond)); err != nil || n != 0 {
 		t.Fatalf("the broker's sweep a microsecond before the live request's deadline %s = %d, %v; want nothing expired", due, n, err)
 	}
 
@@ -1065,20 +899,20 @@ func TestContractExpiredMachineLoginStaysInTheInboxUntilDismissed(t *testing.T) 
 	const expiredCode = "BCDF-GHJK"
 	expired, deadline := rig.expiredMachineLogin(t, "contract-expired-host", expiredCode)
 	machineKey := contractSigningKey(t)
-	compact, err := record.Sign(machineKey, rig.BrokerURL,
-		[]record.AuthorizationDetail{{Type: record.KindLauncherCredential, Identifier: "contract-live-host"}}, "", contractApprover, nil, time.Now())
+	compact, err := ciphertest.SignRequest(machineKey, rig.BrokerURL,
+		[]ciphertest.AuthorizationDetail{{Type: ciphertest.KindLauncherCredential, Identifier: "contract-live-host"}}, "", contractApprover, nil, time.Now())
 	if err != nil {
-		t.Fatalf("record.Sign: %v", err)
+		t.Fatalf("ciphertest.SignRequest: %v", err)
 	}
 	_, live := rig.startMachineLogin(t, machineKey, compact, contractApprover)
 	both := []string{live + "=pending", expired + "=expired"}
 
 	rows := rig.inboxFor(t, contractApprover, both...)
-	due := rig.clock.Now().Add(rig.machineLogins.PendingTTL)
+	due := rig.broker.Now().Add(rig.broker.MachineLoginPendingTTL())
 	if !rows[0].ExpiresAt.Equal(due) {
-		t.Fatalf("the live row = %+v, want its deadline %s, the broker's clock plus its %s TTL", rows[0], due, rig.machineLogins.PendingTTL)
+		t.Fatalf("the live row = %+v, want its deadline %s, the broker's clock plus its %s TTL", rows[0], due, rig.broker.MachineLoginPendingTTL())
 	}
-	if !rows[1].ExpiresAt.Equal(deadline) || rows[1].Kind != record.KindLauncherCredential ||
+	if !rows[1].ExpiresAt.Equal(deadline) || rows[1].Kind != ciphertest.KindLauncherCredential ||
 		!slices.Equal(rows[1].Identifiers, []string{"contract-expired-host"}) || rows[1].ApproveURL != "" {
 		t.Fatalf("the overdue row = %+v, want the machine contract-expired-host with its deadline %s and no page", rows[1], deadline)
 	}
@@ -1092,16 +926,14 @@ func TestContractExpiredMachineLoginStaysInTheInboxUntilDismissed(t *testing.T) 
 		t.Fatalf("the overdue machine login has %d decisions after Dispatch's approve and deny, want none", n)
 	}
 
-	if err := rig.machineLogins.ExpirePending(context.Background(), deadline.Add(time.Microsecond)); err != nil {
+	if err := rig.broker.ExpirePendingMachineLogins(context.Background(), deadline.Add(time.Microsecond)); err != nil {
 		t.Fatalf("the broker's machine-login sweep a microsecond past %s: %v", deadline, err)
 	}
-	var swept int
-	if err := rig.brokerStore.Pool.QueryRow(context.Background(),
-		`select count(*) from credential_request_events where record_id=$1 and event='expired'`, expired).Scan(&swept); err != nil || swept != 1 {
+	if swept, err := rig.broker.ExpiredEvents(expired); err != nil || swept != 1 {
 		t.Fatalf("the sweep wrote %d expired events for the overdue login (%v), want one", swept, err)
 	}
 	rig.inboxFor(t, contractApprover, both...)
-	if err := rig.machineLogins.ExpirePending(context.Background(), due.Add(-time.Microsecond)); err != nil {
+	if err := rig.broker.ExpirePendingMachineLogins(context.Background(), due.Add(-time.Microsecond)); err != nil {
 		t.Fatalf("the broker's machine-login sweep a microsecond before the live login's deadline %s: %v", due, err)
 	}
 	rig.inboxFor(t, contractApprover, both...)
@@ -1110,32 +942,12 @@ func TestContractExpiredMachineLoginStaysInTheInboxUntilDismissed(t *testing.T) 
 	rig.inboxFor(t, contractApprover, live+"=pending")
 }
 
-func (rig *contractRig) openBoxApprove(t *testing.T, machineAccount string) (store.ApproveRequest, string) {
+type contractBoxApprove struct{ ID, Code string }
+
+func (rig *contractRig) openBoxApprove(t *testing.T, machineAccount string) (contractBoxApprove, string) {
 	t.Helper()
-	thumbprint, err := proof.Thumbprint(&contractSigningKey(t).PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tx, err := rig.brokerStore.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(t.Context())
-	state, err := store.RecordPersonSignIn(t.Context(), tx, store.SignInTrade{
-		Person: contractApprover, Thumbprint: thumbprint, MachineAccount: machineAccount,
-		Account:    store.IssuerSubject{Issuer: rig.issuer.URL(), Subject: "box-owner"},
-		AskApprove: true, NewCode: oauth.NewUserCode,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if state.Request == nil || state.Request.Code == "" || state.Approve {
-		t.Fatalf("recording a new flagged sign-in gave %+v, want a pending approve request", state)
-	}
-	return *state.Request, thumbprint
+	id, code, thumbprint := rig.broker.OpenBoxApprove(t, contractApprover, machineAccount)
+	return contractBoxApprove{ID: id, Code: code}, thumbprint
 }
 
 func TestContractABoxApproveRequestIsDecidedOnlyAtTheBrowser(t *testing.T) {
@@ -1166,9 +978,7 @@ func TestContractABoxApproveRequestIsDecidedOnlyAtTheBrowser(t *testing.T) {
 	}
 	assertStored := func(t *testing.T, thumbprint string, want bool) {
 		t.Helper()
-		var got bool
-		err := rig.brokerStore.Pool.QueryRow(t.Context(), `select approve from person_signins where person=$1 and thumbprint=$2`,
-			contractApprover, thumbprint).Scan(&got)
+		got, err := rig.broker.StoredApprove(t.Context(), contractApprover, thumbprint)
 		if err != nil || got != want {
 			t.Fatalf("stored approve = %t (%v), want %t for %s", got, err, want, thumbprint)
 		}
@@ -1183,8 +993,8 @@ func TestContractABoxApproveRequestIsDecidedOnlyAtTheBrowser(t *testing.T) {
 		for _, path := range []string{"/api/v1/credential-requests/machine-lookup", "/api/v2/machine-login-lookups"} {
 			t.Run(path, func(t *testing.T) {
 				response := browser(t, http.MethodPost, path, map[string]string{"code": first.Code})
-				got := decodeBody[wire.RecordResponse](t, response)
-				if response.Code != http.StatusOK || got.Kind != wire.KindPersonSignInApprove || got.RecordID != first.ID ||
+				got := decodeBody[cipherwire.RecordResponse](t, response)
+				if response.Code != http.StatusOK || got.Kind != cipherwire.KindPersonSignInApprove || got.RecordID != first.ID ||
 					got.State != "pending" || got.MachineAccount == nil || *got.MachineAccount != machine ||
 					got.Thumbprint == nil || *got.Thumbprint != firstKey {
 					t.Fatalf("box-approve lookup = %d %s, want the pending request, machine account and box key", response.Code, response.Body.String())
@@ -1193,7 +1003,7 @@ func TestContractABoxApproveRequestIsDecidedOnlyAtTheBrowser(t *testing.T) {
 		}
 		response := browser(t, http.MethodPost, "/api/v1/credential-requests/"+first.ID+"/approve",
 			map[string]any{"code": first.Code, "scopes": []string{"approve"}})
-		if response.Code != http.StatusOK || decodeBody[wire.RecordResponse](t, response).State != "approved" {
+		if response.Code != http.StatusOK || decodeBody[cipherwire.RecordResponse](t, response).State != "approved" {
 			t.Fatalf("approve = %d %s, want 200 approved", response.Code, response.Body.String())
 		}
 		assertStored(t, firstKey, true)
@@ -1205,7 +1015,7 @@ func TestContractABoxApproveRequestIsDecidedOnlyAtTheBrowser(t *testing.T) {
 			http.StatusBadRequest, apicode.ScopesRequired.Name())
 		assertStored(t, secondKey, false)
 		response := browser(t, http.MethodPut, path, map[string]string{"state": "denied", "code": second.Code})
-		if response.Code != http.StatusOK || decodeBody[wire.RecordResponse](t, response).State != "denied" {
+		if response.Code != http.StatusOK || decodeBody[cipherwire.RecordResponse](t, response).State != "denied" {
 			t.Fatalf("deny = %d %s, want 200 denied after reading the decision", response.Code, response.Body.String())
 		}
 		assertStored(t, secondKey, false)
@@ -1217,7 +1027,7 @@ func TestContractABoxApproveRequestIsDecidedOnlyAtTheBrowser(t *testing.T) {
 					proxy := caller.presenting(t, row.method, row.path, proxyToken, row.body)
 					person := brokerRequest(t, row.method, row.path, row.body, "Bearer "+personal, "")
 					for _, r := range []*http.Request{proxy, person} {
-						r.Header.Set(wire.HeaderApproverBrowser, "true")
+						r.Header.Set(cipherwire.HeaderApproverBrowser, "true")
 						assertRefusal(t, send(r), http.StatusForbidden, browserRequired)
 						assertStored(t, thirdKey, false)
 					}
@@ -1254,13 +1064,13 @@ func TestContractABoxApproveRequestIsDecidedOnlyAtTheBrowser(t *testing.T) {
 		}
 		t.Run("approve-only token still decides a "+name, func(t *testing.T) {
 			key := contractSigningKey(t)
-			detail := record.AuthorizationDetail{Type: "launcher_credential", Identifier: "legacy-box"}
-			scope := oauthwire.Scope
+			detail := ciphertest.AuthorizationDetail{Type: "launcher_credential", Identifier: "legacy-box"}
+			scope := cipheroauth.Scope
 			if dispatchSignIn {
-				detail.Actions = []string{oauthwire.ScopePerson}
-				scope = oauthwire.ScopeDispatch
+				detail.Actions = []string{cipheroauth.ScopePerson}
+				scope = cipheroauth.ScopeDispatch
 			}
-			compact, err := record.Sign(key, rig.BrokerURL, []record.AuthorizationDetail{detail}, "A contract sign-in", contractApprover, nil, time.Now())
+			compact, err := ciphertest.SignRequest(key, rig.BrokerURL, []ciphertest.AuthorizationDetail{detail}, "A contract sign-in", contractApprover, nil, time.Now())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1273,7 +1083,7 @@ func TestContractABoxApproveRequestIsDecidedOnlyAtTheBrowser(t *testing.T) {
 			}
 			input := map[string]any{"code": created.Code}
 			response := send(caller.presenting(t, http.MethodPost, "/api/v1/credential-requests/machine-lookup", proxyToken, input))
-			got := decodeBody[wire.RecordResponse](t, response)
+			got := decodeBody[cipherwire.RecordResponse](t, response)
 			if response.Code != http.StatusOK || got.Kind != "launcher_credential" || got.State != "pending" || (got.DispatchScopes != nil) != dispatchSignIn {
 				t.Fatalf("approve-only lookup = %d %s, want the pending %s", response.Code, response.Body.String(), name)
 			}
@@ -1282,7 +1092,7 @@ func TestContractABoxApproveRequestIsDecidedOnlyAtTheBrowser(t *testing.T) {
 			}
 			path := "/api/v1/credential-requests/" + got.RecordID + "/approve"
 			response = send(caller.presenting(t, http.MethodPost, path, proxyToken, input))
-			if response.Code != http.StatusOK || decodeBody[wire.RecordResponse](t, response).State != "approved" {
+			if response.Code != http.StatusOK || decodeBody[cipherwire.RecordResponse](t, response).State != "approved" {
 				t.Fatalf("approve-only decision = %d %s, want 200 approved", response.Code, response.Body.String())
 			}
 		})

@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/cipherwire"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -32,7 +32,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:  s.listCredentialRequestsV2,
 		Resource: "credential-requests", Kind: kindCollection, Key: "{id}",
 		Query:    brokerListV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[wire.PendingEntry]{}, Refusals: brokerRefusalAnswers(brokerPendingCall)},
+		Shape:    routeShape{Status: http.StatusOK, Response: page[cipherwire.PendingEntry]{}, Refusals: brokerRefusalAnswers(brokerPendingCall)},
 		Refusals: listRefusals(brokerRefusals(nil, brokerPendingCall)...),
 	}
 })

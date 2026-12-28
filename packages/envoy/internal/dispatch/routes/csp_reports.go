@@ -14,8 +14,8 @@ import (
 
 	"golang.org/x/time/rate"
 
+	"github.com/sjawhar/envoy/cipherlimit"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
 const (
@@ -114,7 +114,7 @@ func (r *router) takeCSPReports(w http.ResponseWriter, req *http.Request) {
 	reservation := r.cspReportRate.ReserveN(now, len(reports))
 	if wait := reservation.DelayFrom(now); wait > 0 {
 		reservation.CancelAt(now)
-		w.Header().Set("Retry-After", strconv.Itoa(ratelimit.RetryAfterSeconds(wait)))
+		w.Header().Set("Retry-After", strconv.Itoa(cipherlimit.RetryAfterSeconds(wait)))
 		r.refuseCSPReports(w, http.StatusTooManyRequests, "too many CSP reports; retry later", codeCSPReportsRateLimited, "rate")
 		return
 	}

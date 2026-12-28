@@ -21,8 +21,9 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -35,7 +36,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/oidc"
-	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -651,7 +651,7 @@ func TestTheSocketCheckSpendsNoAddressBucket(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
 	rig := newDocumentSocketTokenRig(t, check, fake, brokerTokenOptions(func(options *ciphertoken.Options) {
-		options.AddressLimit = ratelimit.Limit{Every: time.Hour, Burst: 1}
+		options.AddressLimit = ciphertest.Limit{Every: time.Hour, Burst: 1}
 	}))
 	caller := newBrokerCaller(t)
 	const token = "a-token-whose-socket-outlives-an-empty-bucket"
@@ -688,7 +688,7 @@ func TestASocketCheckJoinedToARateLimitedRequestGetsTheBrokersAnswer(t *testing.
 	var holdNext atomic.Bool
 	atAddress, letGo := make(chan struct{}, 1), make(chan struct{})
 	rig := newDocumentSocketTokenRig(t, check, fake, brokerTokenOptions(func(o *ciphertoken.Options) {
-		o.AddressLimit = ratelimit.Limit{Every: time.Hour, Burst: 1}
+		o.AddressLimit = ciphertest.Limit{Every: time.Hour, Burst: 1}
 		o.Now = cacheClock.now
 		address := o.Address
 		o.Address = func(r *http.Request) string {

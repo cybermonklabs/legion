@@ -11,9 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
-	"github.com/sjawhar/envoy/internal/cipher/projectrepos"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -290,7 +289,7 @@ func TestTheBrokersProjectRepositoriesClientReadsThisRoute(t *testing.T) {
 		}
 		return ciphertoken.NewAccountToken("BROKER_PROJECT_REPOSITORIES_TOKEN_FILE", path)
 	}
-	reader := projectrepos.New(server.URL, tokenFile(issuer.mintAs(t, projectRepositoryReader)), server.Client())
+	reader := ciphertest.NewProjectRepositoriesReader(server.URL, tokenFile(issuer.mintAs(t, projectRepositoryReader)), server.Client())
 	ctx := t.Context()
 
 	got, err := reader.Repositories(ctx, "PRIV")
@@ -303,8 +302,8 @@ func TestTheBrokersProjectRepositoriesClientReadsThisRoute(t *testing.T) {
 	if got, err := reader.Repositories(ctx, "GONE"); err == nil || got != nil || !strings.Contains(err.Error(), fmt.Sprint(http.StatusNotFound)) {
 		t.Errorf("the client read a project Dispatch does not hold as %q, %v; want an error naming the 404", got, err)
 	}
-	unlisted := projectrepos.New(server.URL, tokenFile(issuer.mint(t, serviceTokenAudience)), server.Client())
-	if got, err := unlisted.Repositories(ctx, "PRIV"); !errors.Is(err, dispatchread.ErrBrokerRefused) || got != nil {
-		t.Errorf("an unlisted subject's client read PRIV's repositories as %q, %v; want dispatchread.ErrBrokerRefused", got, err)
+	unlisted := ciphertest.NewProjectRepositoriesReader(server.URL, tokenFile(issuer.mint(t, serviceTokenAudience)), server.Client())
+	if got, err := unlisted.Repositories(ctx, "PRIV"); !errors.Is(err, ciphertest.ErrDispatchReadRefused) || got != nil {
+		t.Errorf("an unlisted subject's client read PRIV's repositories as %q, %v; want ciphertest.ErrDispatchReadRefused", got, err)
 	}
 }

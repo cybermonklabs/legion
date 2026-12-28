@@ -16,7 +16,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
+	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/testcheckout"
@@ -416,7 +416,7 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedVerbatimOnV1(t *testing.T) {
 
 func TestAV2CredentialRouteAnswersTheBrokersKeySetOutageWithItsRetryAfter(t *testing.T) {
 	t.Parallel()
-	outage := unreadablekeysettest.Read(t).JSONRoute.Asking("90")
+	outage := ciphertest.ReadUnreadableKeySet(t).JSONRoute.Asking("90")
 	var brokerBody map[string]any
 	if err := json.Unmarshal(outage.Body, &brokerBody); err != nil || brokerBody["code"] != apicode.IssuerUnavailable.Name() {
 		t.Fatalf("the broker's captured outage %s is no JSON object naming %s: %v", outage.Body, apicode.IssuerUnavailable.Name(), err)

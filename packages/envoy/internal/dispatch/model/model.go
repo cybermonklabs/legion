@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -41,7 +41,7 @@ const (
 	// ScopeSettings permits writing Dispatch settings. A personal token holds it only where its
 	// maker named it, as ScopeP0. Readers retain it on a Dispatch sign-in's token before the
 	// sign-in can grant it.
-	ScopeSettings = oauthwire.ScopeSettings
+	ScopeSettings = cipheroauth.ScopeSettings
 	// ScopeIssueCreate permits issue creation where DISPATCH_ISSUE_CREATE_SCOPE is on.
 	// ScopePerson also permits it; neither scope bypasses access, P0 or parent rules. A
 	// credential that holds it and not ScopePerson and names one project creates in that project
@@ -50,7 +50,7 @@ const (
 	// request names it. Of the secrets broker's other tokens, it grants it only to the token of the
 	// pod BROKER_EXCHANGE_ISSUE_CREATE_PODS names for its account, such as a project's controller
 	// pod, and Dispatch reads it from the broker's answer (brokerTokenActor).
-	ScopeIssueCreate = oauthwire.ScopeIssueCreate
+	ScopeIssueCreate = cipheroauth.ScopeIssueCreate
 )
 
 // ScopeLegionStatus is the OAuth scope of a Legion daemon's own broker token. It proves that token
@@ -72,7 +72,7 @@ const (
 // agent_tokens.scopes do not name it either, so no personal token can hold it. The word is the
 // broker's own (oauthwire), so the scope the broker grants and the one Dispatch reads are one
 // string.
-const ScopeLegionStatus = oauthwire.ScopeLegionStatus
+const ScopeLegionStatus = cipheroauth.ScopeLegionStatus
 
 // Scopes is every OAuth scope a person's own credential can hold (ScopeLegionStatus is not one),
 // in the order a credential holding all of them carries them: the whole set a person's browser
@@ -151,7 +151,7 @@ type Credential struct {
 	KeyThumbprint        string `json:"-"`
 	Projects             []string
 	ResultsOnly          bool
-	CI                   *oauthwire.Run
+	CI                   *cipheroauth.Run
 	DeploysOnly          bool
 	ServiceAccount       bool
 	ServiceAccountIssuer string

@@ -22,7 +22,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -397,7 +397,7 @@ func TestAKeyBelongsToItsLogin(t *testing.T) {
 	}
 
 	owner, service := "Carol@example.com", "system:serviceaccount:legion:worker"
-	run := &oauthwire.Run{Repository: "example-org/example-repo", CheckRun: 97}
+	run := &cipheroauth.Run{Repository: "example-org/example-repo", CheckRun: 97}
 	for name, test := range map[string]struct {
 		actor model.Actor
 		human bool

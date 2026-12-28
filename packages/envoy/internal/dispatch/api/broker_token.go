@@ -12,13 +12,13 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipherlimit"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
 func (s *server) decideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
@@ -39,7 +39,7 @@ func (s *server) decideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
 
 func isDispatchJudge(r *http.Request) bool {
 	actor, ok := resolvedActor(r.Context())
-	return ok && actor.Kind == "session" && actor.Service != nil && *actor.Service == oauthwire.DispatchJudge
+	return ok && actor.Kind == "session" && actor.Service != nil && *actor.Service == cipheroauth.DispatchJudge
 }
 
 func servesDispatchJudge(r *http.Request, name string) bool {
@@ -260,7 +260,7 @@ func brokerTokenRefusal(err error) (*apiError, bool) {
 		refusal := errorf(apicode.BrokerUnavailable,
 			"the secrets broker cannot be reached; try again in a minute")
 		if wait, named := ciphertoken.RetryAfter(err); named {
-			refusal.retryAfter = ratelimit.RetryAfterSeconds(wait)
+			refusal.retryAfter = cipherlimit.RetryAfterSeconds(wait)
 		}
 		return refusal, true
 	}
@@ -275,7 +275,7 @@ func (s *server) verifyRefusal(err error) error {
 		wait := s.deps.BrokerTokens.RetryAfter()
 		refusal := errorf(apicode.BrokerTokenRateLimited,
 			"too many access tokens checked from this address; try again in %s", wait)
-		refusal.retryAfter = ratelimit.RetryAfterSeconds(wait)
+		refusal.retryAfter = cipherlimit.RetryAfterSeconds(wait)
 		return refusal
 	}
 	slog.Warn("dispatch: the DPoP proof store could not record a proof", "reason", proofStoreFault(err))

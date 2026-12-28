@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/cipherwire"
 )
 
 var _ = declareRoute(routeDecl{
@@ -17,6 +17,6 @@ var _ = declareRoute(routeDecl{
 	WriteClass:  scopeDeployment,
 	ID:          &idRoute{Reason: "a credential request id"},
 	Shape: routeShape{
-		Status: http.StatusOK, Response: wire.DismissResponse{},
+		Status: http.StatusOK, Response: cipherwire.DismissResponse{},
 	},
 })

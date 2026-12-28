@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/cipherwire"
 )
 
 var _ = declareRoute(routeDecl{
@@ -16,6 +16,6 @@ var _ = declareRoute(routeDecl{
 	Successor:   successorIs(http.MethodGet, "/credential-grants"),
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
 	Shape: routeShape{
-		Status: http.StatusOK, Response: wire.ApproverGrantsResponse{}, Params: credentialApproverQuery{},
+		Status: http.StatusOK, Response: cipherwire.ApproverGrantsResponse{}, Params: credentialApproverQuery{},
 	},
 })

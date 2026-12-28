@@ -14,7 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -305,7 +305,7 @@ func credentialTourSteps() []tourStep {
 			Method: http.MethodGet, Pattern: "/machine-logins", Status: http.StatusOK,
 			Setup: func(_ *testing.T, tour *routeTour) tourRequest {
 				tour.secrets.answer(http.MethodGet, "/v1/launcher-credentials", http.StatusOK,
-					wire.LauncherCredentialsResponse{Credentials: tourMachineLogins("alice")})
+					cipherwire.LauncherCredentialsResponse{Credentials: tourMachineLogins("alice")})
 				return tourRequest{As: alice}
 			},
 		},
@@ -326,19 +326,19 @@ func credentialTourSteps() []tourStep {
 	}
 }
 
-func tourLoginRecord(record, state string) wire.RecordResponse {
-	return wire.RecordResponse{
+func tourLoginRecord(record, state string) cipherwire.RecordResponse {
+	return cipherwire.RecordResponse{
 		RecordID: record, Kind: "launcher_credential", State: state, Approver: "alice",
 		Identifiers: []string{"tour-host"}, Reason: "the tour's machine", RulesVersion: "tour",
 		ExpiresAt: time.Now().UTC().Add(time.Hour), RequestedAt: time.Now().UTC(),
 	}
 }
 
-func tourMachineLogins(person string) []wire.LauncherCredentialResp {
+func tourMachineLogins(person string) []cipherwire.LauncherCredentialResp {
 	issued := time.Now().UTC().Truncate(time.Second)
 	service, subject := "legion-daemon", "system:serviceaccount:legion-system:legion-daemon"
 	podService, podSubject := "person-pods", "system:serviceaccount:people:"+person
-	return []wire.LauncherCredentialResp{
+	return []cipherwire.LauncherCredentialResp{
 		{
 			CredentialID: "tour-person-pod-login", Host: "people/" + person, Service: &podService, Subject: &podSubject,
 			Person: &person, IssuedAt: issued, ExpiresAt: issued.Add(time.Hour),

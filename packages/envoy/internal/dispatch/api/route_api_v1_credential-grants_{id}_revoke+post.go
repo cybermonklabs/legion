@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/cipherwire"
 )
 
 var _ = declareRoute(routeDecl{
@@ -18,6 +18,6 @@ var _ = declareRoute(routeDecl{
 	ID:          &idRoute{Reason: "a credential grant id"},
 	ApproveOnly: true,
 	Shape: routeShape{
-		Status: http.StatusOK, Response: wire.StateResponse{},
+		Status: http.StatusOK, Response: cipherwire.StateResponse{},
 	},
 })

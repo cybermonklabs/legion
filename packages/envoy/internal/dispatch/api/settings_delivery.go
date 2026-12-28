@@ -7,11 +7,11 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/cipherlimit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
 func (s *server) getDeliverySettings(w http.ResponseWriter, r *http.Request) {
@@ -105,7 +105,7 @@ func (s *server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 			case rateLimited || (ok && status.Status >= http.StatusInternalServerError):
 				refusal := errorf(apicode.GitHubUnreadable, "GitHub did not answer the read of %s %q: %s. Nothing was saved", workflow.field, *workflow.path, gitHubReason(err))
 				if rateLimited && limited.Wait > 0 {
-					refusal.retryAfter = ratelimit.RetryAfterSeconds(limited.Wait)
+					refusal.retryAfter = cipherlimit.RetryAfterSeconds(limited.Wait)
 				}
 				s.writeHandlerError(w, r, refusal)
 				return

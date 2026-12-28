@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/cipherlimit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -16,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
 // to. The record route takes such a commit (refuseUnknownCommit) and keeps the repository with
@@ -128,7 +128,7 @@ func linkedReadRefusal(repo, sha string, err error) error {
 	again := "record the result again"
 	retryAfter := 0
 	if rateLimited && limited.Wait > 0 {
-		retryAfter = ratelimit.RetryAfterSeconds(limited.Wait)
+		retryAfter = cipherlimit.RetryAfterSeconds(limited.Wait)
 		again = fmt.Sprintf("record the result again in %s, the wait GitHub named", time.Duration(retryAfter)*time.Second)
 	}
 	failed := fmt.Sprintf("GitHub could not be read for whether %s, a repository the issue links a pull request in, holds commit %s", repo, sha)

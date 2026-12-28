@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -195,9 +195,9 @@ var checkKinds = map[string]checkClass{
 	"message_deliveries.message_deliveries_urgency_check":      testedIn("api.validMessageUrgency", "api.TestTheCheckRowsAgreeWithValidMessageUrgency"),
 	"projects.projects_key_check":                              testedBy("contracts.ProjectKeyPattern", projectKeyRows),
 	"spec_check_results.spec_check_results_commit_sha_check":   testedBy("commitid.Valid", commitIDRows("commit_sha")),
-	"spec_check_results.spec_check_results_attempt_check":      testedBy("oauthwire.ParseCIRun", ciRunNumberRows("attempt")),
-	"spec_check_results.spec_check_results_check_run_id_check": testedBy("oauthwire.ParseCIRun", ciRunNumberRows("check_run_id")),
-	"spec_check_results.spec_check_results_run_id_check":       testedBy("oauthwire.ParseCIRun", ciRunNumberRows("run_id")),
+	"spec_check_results.spec_check_results_attempt_check":      testedBy("cipheroauth.ParseCIRun", ciRunNumberRows("attempt")),
+	"spec_check_results.spec_check_results_check_run_id_check": testedBy("cipheroauth.ParseCIRun", ciRunNumberRows("check_run_id")),
+	"spec_check_results.spec_check_results_run_id_check":       testedBy("cipheroauth.ParseCIRun", ciRunNumberRows("run_id")),
 	"spec_check_results.spec_check_results_verdict_check":      testedIn("api.validSpecCheckResultInput", "api.TestTheCheckRowsAgreeWithValidSpecCheckResultInput"),
 	"access_groups.access_groups_name_check":                   testedBy("access.ValidGroupName", groupNameRows),
 	"check_results.check_results_role_check": {
@@ -533,7 +533,7 @@ func ciRunNumberRows(column string) func() []storetest.CheckRow {
 		const sha = "0123456789abcdef0123456789abcdef01234567"
 		var rows []storetest.CheckRow
 		for _, value := range []int64{-1, 0, 1, 2} {
-			run := oauthwire.CIRun{
+			run := cipheroauth.CIRun{
 				Repository: repo, WorkflowRef: repo + "/.github/workflows/check.yml@refs/heads/main",
 				Ref: "refs/heads/main", SHA: sha, JobWorkflowSHA: sha, EventName: "push", RunnerEnvironment: "github-hosted",
 				RunID: "1", RunAttempt: "1", CheckRunID: "1",
@@ -547,7 +547,7 @@ func ciRunNumberRows(column string) func() []storetest.CheckRow {
 			case "run_id":
 				run.RunID = number
 			}
-			_, err := oauthwire.ParseCIRun(run)
+			_, err := cipheroauth.ParseCIRun(run)
 			rows = append(rows, storetest.CheckRow{Name: number, Values: map[string]any{column: value}, Go: err == nil})
 		}
 		return rows

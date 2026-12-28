@@ -25,11 +25,11 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -39,7 +39,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -870,7 +869,7 @@ func TestBrokerTokenRefusalsEachHaveTheirOwnCode(t *testing.T) {
 		{"an answer naming no validity", func(answer *ciphertoken.Introspection) { answer.ValidFor = nil },
 			http.StatusServiceUnavailable, "BROKER_UNAVAILABLE"},
 		{"an answer whose not-held deadline passed", func(answer *ciphertoken.Introspection) {
-			answer.NotHeldUntil, answer.ValidFor = oauthwire.NotHeldUntilPassed, new(int64(0))
+			answer.NotHeldUntil, answer.ValidFor = cipheroauth.NotHeldUntilPassed, new(int64(0))
 		}, http.StatusServiceUnavailable, "BROKER_UNAVAILABLE"},
 		{"an answer holding for no time before its token's expiry", func(answer *ciphertoken.Introspection) { answer.ValidFor = new(int64(0)) },
 			http.StatusUnauthorized, "BROKER_TOKEN_NOT_ACTIVE"},
@@ -1114,7 +1113,7 @@ func TestABrokerTokenTheBrokerCouldNotCheckIsAnswered503WithItsRetryAfter(t *tes
 	}
 	for _, asking := range []string{"5", "90"} {
 		t.Run("the broker's 503 asking "+asking+" s", func(t *testing.T) {
-			outage := unreadablekeysettest.Read(t).JSONRoute.Asking(asking)
+			outage := ciphertest.ReadUnreadableKeySet(t).JSONRoute.Asking(asking)
 			rig := newBrokerTokenRig(t)
 			rig.broker.Answers(presented, outage.Write)
 			unavailable(t, rig, asking)
@@ -1296,7 +1295,7 @@ func TestTheRateRefusalCarriesTheWaitInItsHeader(t *testing.T) {
 	t.Parallel()
 	bucketClock := clocktest.New(time.Now())
 	rig := newBrokerTokenRig(t, func(o *ciphertoken.Options) {
-		o.AddressLimit = ratelimit.Limit{Every: time.Minute, Burst: 1}
+		o.AddressLimit = ciphertest.Limit{Every: time.Minute, Burst: 1}
 		o.Now = bucketClock.Now
 	})
 	caller := newBrokerCaller(t)

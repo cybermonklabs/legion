@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/cipherwire"
 )
 
 var _ = declareRoute(routeDecl{
@@ -16,6 +16,6 @@ var _ = declareRoute(routeDecl{
 	Successor:   successorIs(http.MethodGet, "/me/signins"),
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
 	Shape: routeShape{
-		Status: http.StatusOK, Response: wire.PersonSignInsResponse{},
+		Status: http.StatusOK, Response: cipherwire.PersonSignInsResponse{},
 	},
 })

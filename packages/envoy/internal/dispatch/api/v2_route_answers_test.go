@@ -11,7 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -77,7 +77,7 @@ func TestTheCredentialStateNoOpAdmitsWhomTheBrokerLetsDecide(t *testing.T) {
 			}, "")
 			relayed := tour.secrets.callsTo(http.MethodPost, approve)
 			if test.unchanged {
-				if answered := decodeBody[wire.RecordResponse](t, response); response.Code != http.StatusOK || answered.RecordID != id || relayed != 0 {
+				if answered := decodeBody[cipherwire.RecordResponse](t, response); response.Code != http.StatusOK || answered.RecordID != id || relayed != 0 {
 					t.Fatalf("%s's approval answered %d %s and was relayed %d times, want 200 with the request as it stands, relayed never",
 						test.caller, response.Code, response.Body.String(), relayed)
 				}
@@ -130,7 +130,7 @@ func TestTheCredentialStateNoOpAdmitsWhomTheBrokerLetsDecide(t *testing.T) {
 				}, "")
 				relayed := tour.secrets.callsTo(http.MethodPost, deny)
 				if broker.status == http.StatusConflict {
-					if answered := decodeBody[wire.RecordResponse](t, response); response.Code != http.StatusOK || answered.RecordID != id || answered.State != "denied" || relayed != 1 {
+					if answered := decodeBody[cipherwire.RecordResponse](t, response); response.Code != http.StatusOK || answered.RecordID != id || answered.State != "denied" || relayed != 1 {
 						t.Fatalf("the deny sent again answered %d %s and was relayed %d times, want 200 with the login as it stands, relayed once",
 							response.Code, response.Body.String(), relayed)
 					}
@@ -150,7 +150,7 @@ func TestAPersonsPodLoginNamesItsPersonOnV2(t *testing.T) {
 	tour := newRouteTour(t)
 	route := tour.requireMounted(t, http.MethodGet, "/machine-logins")
 	tour.secrets.answer(http.MethodGet, "/v1/launcher-credentials", http.StatusOK,
-		wire.LauncherCredentialsResponse{Credentials: tourMachineLogins("alice")})
+		cipherwire.LauncherCredentialsResponse{Credentials: tourMachineLogins("alice")})
 	response := tour.send(t, route, tourRequest{As: tourPerson("alice")}, "")
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET /api/v2/machine-logins answered %d %s, want 200", response.Code, response.Body.String())

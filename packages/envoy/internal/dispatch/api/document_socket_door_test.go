@@ -10,12 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
@@ -122,7 +122,7 @@ func TestADocumentSocketRefusesEachCredentialItDoesNotAdmit(t *testing.T) {
 	ended := http.Header{"Cookie": {served.cookie.Name + "=" + served.cookie.Value}}
 
 	limited := newDocumentSocketTokenRig(t, time.Hour, nil, brokerTokenOptions(func(o *ciphertoken.Options) {
-		o.AddressLimit = ratelimit.Limit{Every: time.Minute, Burst: 1}
+		o.AddressLimit = ciphertest.Limit{Every: time.Minute, Burst: 1}
 	}))
 	limited.createSpec(t)
 	limitedDoor := openedDoor(t, limited.server, limited.artifactID, limited.cookie)

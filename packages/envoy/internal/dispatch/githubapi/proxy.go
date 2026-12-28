@@ -13,11 +13,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/cipherlimit"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
 const Prefix = "/api/github/rest/"
@@ -363,7 +363,7 @@ func appNotInstalled(w http.ResponseWriter, repository string, suspended bool) {
 
 func rateLimited(w http.ResponseWriter, path string, limited *githubapp.RateLimitError) {
 	slog.Warn("dispatch: GitHub proxy answered a rate limit", "path", path, "limit", limited)
-	seconds := strconv.Itoa(ratelimit.RetryAfterSeconds(limited.Wait))
+	seconds := strconv.Itoa(cipherlimit.RetryAfterSeconds(limited.Wait))
 	w.Header().Set("Retry-After", seconds)
 	api.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{
 		"error": "GitHub rate-limited the App; retry after " + seconds + "s",

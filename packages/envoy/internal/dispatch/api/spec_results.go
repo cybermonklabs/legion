@@ -9,8 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -112,7 +112,7 @@ func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 		Run: run, Verdict: input.Verdict, Observed: specresults.CutObserved(input.Observed),
 		Test: model.SpecCheckTest{Runner: check.Runner, Selector: check.Selector, Job: check.Job},
 		Recorder: model.SpecCheckRecorder{
-			Session: actor.Credential.Session, Principal: oauthwire.ResultPrincipal(run.Repository, run.Workflow),
+			Session: actor.Credential.Session, Principal: cipheroauth.ResultPrincipal(run.Repository, run.Workflow),
 		},
 	}
 	tx, err := s.begin(ctx)

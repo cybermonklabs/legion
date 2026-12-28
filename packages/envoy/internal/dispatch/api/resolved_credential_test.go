@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -157,7 +157,7 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 				return served.gateCallerRuleLate(apiRoute{routeRow: routeRow{Method: http.MethodPost, Pattern: "/api/v1/projects/{key}/results", Caller: callerRule{Kind: callerResultsToken}}}, next)
 			},
 			func() *http.Request {
-				results := &model.Credential{ResultsOnly: true, CI: &oauthwire.Run{Repository: "example-org/example-repo", CheckRun: 1}}
+				results := &model.Credential{ResultsOnly: true, CI: &cipheroauth.Run{Repository: "example-org/example-repo", CheckRun: 1}}
 				return decided(results, http.MethodPost, "/api/v1/projects/ACME/results")
 			}},
 		{"the project check of a write the deployment owns, for a broker token that names one project",

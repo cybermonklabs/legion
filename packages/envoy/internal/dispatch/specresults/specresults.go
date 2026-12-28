@@ -15,7 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"gopkg.in/yaml.v3"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
@@ -232,7 +232,7 @@ func (e *WorkflowReadError) Error() string { return "read " + e.What + ": " + e.
 
 func (e *WorkflowReadError) Unwrap() error { return e.Err }
 
-func (c *Reads) JobOfCheckRun(ctx context.Context, reader *Repository, run oauthwire.Run, checkRun githubapp.CheckRun, id string, check CheckFacts) (job, leg string, err error) {
+func (c *Reads) JobOfCheckRun(ctx context.Context, reader *Repository, run cipheroauth.Run, checkRun githubapp.CheckRun, id string, check CheckFacts) (job, leg string, err error) {
 	readings := readingsOf(checkRun.Name)
 	var shaped []checkRunReading
 	for _, reading := range readings {
@@ -482,7 +482,7 @@ func runeOffset(text string, n int) int {
 
 type Row struct {
 	Project, Check, ProcedureDigest, Job, Leg string
-	Run                                       oauthwire.Run
+	Run                                       cipheroauth.Run
 	Verdict, Observed                         string
 	Test                                      model.SpecCheckTest
 	Recorder                                  model.SpecCheckRecorder

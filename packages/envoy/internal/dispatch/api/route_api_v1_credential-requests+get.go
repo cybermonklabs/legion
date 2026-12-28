@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/cipherwire"
 )
 
 var _ = declareRoute(routeDecl{
@@ -16,7 +16,7 @@ var _ = declareRoute(routeDecl{
 	Successor:   successorIs(http.MethodGet, "/credential-requests"),
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
 	Shape: routeShape{
-		Status: http.StatusOK, Response: wire.PendingResponse{}, Params: credentialApproverQuery{},
+		Status: http.StatusOK, Response: cipherwire.PendingResponse{}, Params: credentialApproverQuery{},
 		Nullable: true,
 		TaggedAtV1: "A page polls this list while it is visible, and most polls find it as it was: a poll that " +
 			"names the tag of the list it holds is answered 304 with no body.",

@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -58,8 +58,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"dismissed": credentialRequestDismissV2Input{},
 		}},
 		Shape: routeShape{
-			Status: http.StatusOK, Response: wire.RecordResponse{},
-			Also:     []routeAnswer{{Status: http.StatusOK, Body: wire.DismissResponse{}}},
+			Status: http.StatusOK, Response: cipherwire.RecordResponse{},
+			Also:     []routeAnswer{{Status: http.StatusOK, Body: cipherwire.DismissResponse{}}},
 			Refusals: brokerRefusalAnswers(brokerDecisionCall, brokerDismissalCall, brokerLookupCall.without(apicode.NoSuchCode)),
 		},
 		Authorities: []authorityRule{
