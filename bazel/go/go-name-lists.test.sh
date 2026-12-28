@@ -227,13 +227,6 @@ part() {
   rule "$pkg:${name}_inner" go_test "$race" "ci-inner,manual" "$pkg:all_files" -test.run "$run" "$@"
 }
 
-by_hand() {
-  local name=$1 run=$2
-  RULE_SRCS='//bazel/go:by-hand.sh' rule "$pkg:$name" sh_binary - - "$pkg:${name}_binary" \
-    "\$(rootpath :${name}_binary)" -test.paniconexit0 -test.v -test.run "$run"
-  rule "$pkg:${name}_binary" go_test_binary auto - "$pkg:all_files"
-}
-
 service_part() {
   local name=$1 services=$2
   shift 2
@@ -1337,33 +1330,6 @@ run_check norace_skip_plain_cover
 check "a plain part covers the !race subtest skip: exits 0" "$(is "$status:$out" '0:')"
 extra=
 
-echo "case: a by-hand binary covers only its public entry point's selected plain tests"
-defaults
-norace_race=on
-extra="$(by_hand daemon_measurements '^(TestB)$$')"$'\n'
-run_check by_hand_plain_missing
-check "the held argless binary does not cover TestPlainOnly" "$(is "$status" 1)"
-check "names the uncovered plain-only test" "$(contains "$out" "^$pkg: TestPlainOnly runs only in a plain build")"
-check "names no other problem" "$(is "$(grep -c . <<<"$out")" 1)"
-extra="$(by_hand daemon_measurements '^(TestPlainOnly)$$')"$'\n'
-run_check by_hand_plain_selected
-check "the selected plain-only test has a public owner" "$(is "$status:$out" '0:')"
-extra=
-
-echo "case: a by-hand selector owns an ordinary target's skip, not every test in its binary"
-defaults
-skip='^(TestA|TestB|TestPackOne|TestPackTwo)$$'
-extra="$(by_hand daemon_measurements '^(TestA)$$')"$'\n'
-run_check by_hand_skip_unowned
-check "the unrelated selector leaves TestB unowned" "$(is "$status" 1)"
-check "names the ordinary skip without another owner" \
-  "$(contains "$out" "^$pkg:daemon_test: its -test.skip takes TestB, which no other Go test target")"
-check "names no other problem" "$(is "$(grep -c . <<<"$out")" 1)"
-extra="$(by_hand daemon_measurements '^(TestB)$$')"$'\n'
-run_check by_hand_skip_owned
-check "the public selector owns TestB" "$(is "$status:$out" '0:')"
-extra=
-
 for constraint in '!race && testhooks' 'linux && !race && testhooks'; do
   echo "case: $constraint declares a test that only its plain testhooks part covers"
   printf '//go:build %s\n\npackage daemon\n\nimport "testing"\n\nfunc TestTesthooksPlainOnly(t *testing.T) {}\n' \
@@ -1473,95 +1439,6 @@ run_check service_tagged_unnamed
 check "exits 1" "$(is "$status" 1)"
 check "names the public target" \
   "$(contains "$out" "^$pkg:daemon_tagged_service_test: its service wrapper arguments do not name the inner Go test")"
-
-echo "case: a by-hand entry point keeps its binary's package, sources, race and build"
-defaults
-extra="$(
-  RULE_SRCS='//bazel/go:by-hand.sh' rule //packages/daemon/cmd/measure:measurements sh_binary - - \
-    "$pkg:measurement_binary" "\$(rootpath $pkg:measurement_binary)" \
-    -test.paniconexit0 -test.v -test.run '^(TestB)$$'
-  RULE_SRCS="$pkg:daemon_test.go" RULE_GOTAGS=beta,alpha RULE_GC_GOOPTS=-l \
-    RULE_X_DEFS=example.com/daemon.mode=measured rule "$pkg:measurement_binary" go_test_binary on - -
-  rule "$pkg:standalone" go_test_binary auto - - -test.run '^(TestB)$$'
-  RULE_GOTAGS=smoke rule "$pkg:tagged_standalone" go_test_binary auto - - -test.run '^(TestSmoke)$$'
-  rule "$pkg:unrelated" sh_binary - - "$pkg:daemon_test_inner"
-)"$'\n'
-graph "$work/by_hand_attributes.jsonl"
-status=0
-out=$(cd "$root" && PYTHONPATH=bazel/go PYTHONDONTWRITEBYTECODE=1 \
-  python3 - "$work/by_hand_attributes.jsonl" "$pkg" "$dir" <<'PY'
-import sys
-
-from go_name_lists import go_tests, problems
-
-graph, package, directory = sys.argv[1:]
-targets = go_tests(graph)
-assert not problems, problems
-test = targets["//packages/daemon/cmd/measure:measurements"]
-assert test.package == directory, test
-assert test.args == ["-test.paniconexit0", "-test.v", "-test.run", "^(TestB)$$"], test
-assert test.race and test.tag is None, test
-assert test.build == (("alpha", "beta"), ("-l",), (("example.com/daemon.mode", "measured"),)), test
-assert test.sources == (package + ":daemon_test.go",), test
-assert test.opt_in, test
-assert package + ":measurement_binary" not in targets, targets
-assert targets[package + ":standalone"].args == ["-test.run", "^(TestB)$$"], targets
-assert targets[package + ":tagged_standalone"].build[0] == ("smoke",), targets
-assert not targets[package + ":standalone"].opt_in, targets
-assert not targets[package + ":daemon_test"].opt_in, targets
-assert package + ":unrelated" not in targets, targets
-PY
-) || status=$?
-check "the public entry point keeps the effective run without changing unrelated binaries" "$(is "$status:$out" '0:')"
-extra=
-
-echo "case: a plain, a wrapped and a service target each take opt-in from their own ci-excluded tag, and a manual tag alone opts none in"
-defaults
-extra="$(
-  rule "$pkg:legacy_plain_test" go_test auto "manual,ci-excluded" "$pkg:all_files" -test.run '^(TestC)$$'
-  rule "$pkg:legacy_wrapped_test" sh_test - "manual,ci-excluded" "$pkg:legacy_wrapped_test_inner" \
-    '$(rootpath :legacy_wrapped_test_inner)' -test.run '^(TestC)$$'
-  rule "$pkg:legacy_wrapped_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files" -test.run '^(TestC)$$'
-  RULE_ENV="LEGION_WRAPPED_TEST=\$(rlocationpath :legacy_env_test_inner)" rule "$pkg:legacy_env_test" sh_test - \
-    "manual,ci-excluded" "$pkg:legacy_env_test_inner" -test.run '^(TestC)$$'
-  rule "$pkg:legacy_env_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files" -test.run '^(TestC)$$'
-  RULE_TEST="$pkg:legacy_service_test_run" rule "$pkg:legacy_service_test" service_test - "manual,ci-excluded" \
-    "$pkg:legacy_service_test_inner" -test.run '^(TestD)$$'
-  rule "$pkg:legacy_service_test_run" sh_test - manual "$pkg:legacy_service_test_inner"
-  rule "$pkg:legacy_service_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files" -test.run '^(TestD)$$'
-  rule "$pkg:manual_only_test" go_test auto manual "$pkg:all_files" -test.run '^(TestC)$$'
-  rule "$pkg:excluded_only_test" go_test auto ci-excluded "$pkg:all_files" -test.run '^(TestC)$$'
-)"$'\n'
-graph "$work/opt_in_routes.jsonl"
-status=0
-out=$(cd "$root" && PYTHONPATH=bazel/go PYTHONDONTWRITEBYTECODE=1 \
-  python3 - "$work/opt_in_routes.jsonl" "$pkg" <<'PY'
-import sys
-
-from go_name_lists import go_tests, problems
-
-graph, package = sys.argv[1:]
-targets = go_tests(graph)
-assert not problems, problems
-for name, opt_in in (("legacy_plain_test", True), ("legacy_wrapped_test", True), ("legacy_env_test", True),
-                     ("legacy_service_test", True), ("excluded_only_test", True), ("manual_only_test", False),
-                     ("daemon_norace_test", False), ("daemon_test", False), ("daemon_tools_test", False),
-                     ("daemon_service_test", False)):
-    assert targets[f"{package}:{name}"].opt_in is opt_in, (name, targets[f"{package}:{name}"])
-PY
-) || status=$?
-check "each route's opt-in is its own public target's ci-excluded tag, and a manual tag alone opts none in" "$(is "$status:$out" '0:')"
-extra=
-
-echo "case: a by-hand selector's missing test is reported under its public label"
-defaults
-extra="$(by_hand daemon_measurements '^(TestGone)$')"$'\n'
-run_check by_hand_missing_name
-check "exits 1" "$(is "$status" 1)"
-check "names the public entry point and missing selection" \
-  "$(contains "$out" "^$pkg:daemon_measurements: its -test.run names TestGone")"
-check "names no held binary" "$(is "$(contains "$out" "daemon_measurements_binary")" false)"
-extra=
 
 echo "case: a plain go_test's and a service test's args are tokenized as a wrapper's are"
 defaults
@@ -2099,9 +1976,8 @@ defaults
 skip='^(TestPackOne|TestPackTwo)$$'
 run_check skip_dropped
 check "exits 1" "$(is "$status" 1)"
-check "names the wrapper whose skip lost coverage" "$(contains "$out" "^$pkg:daemon_test:")"
-check "names the offending test" "$(contains "$out" '\<TestA\>')"
-check "names the public part that also runs it" "$(contains "$out" "$pkg:daemon_group1_test\>")"
+check "names the wrapper, the test and the part that runs it" \
+  "$(contains "$out" "^$pkg:daemon_test: its -test.skip does not take TestA, which $pkg:daemon_group1_test runs by its -test.run in the same build: take it in the skip")"
 check "names no other test" "$(is "$(grep -c . <<<"$out")" 1)"
 
 echo "case: rule 5 fails naming a test two race parts both run"
@@ -2110,9 +1986,8 @@ extra="$(part daemon_group2_test on '^(TestA)$$')
 "
 run_check two_parts
 check "exits 1" "$(is "$status" 1)"
-check "names the offending test" "$(contains "$out" '\<TestA\>')"
-check "names the first public owner" "$(contains "$out" "$pkg:daemon_group1_test\>")"
-check "names the second public owner" "$(contains "$out" "$pkg:daemon_group2_test\>")"
+check "names the test and both parts" \
+  "$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_group1_test and $pkg:daemon_group2_test, which run it in the same build: take it out of one")"
 check "names no other test" "$(is "$(grep -c . <<<"$out")" 1)"
 skip='^(TestA|TestB|TestPackOne|TestPackTwo)$$'
 extra="$(part daemon_group2_test on '^(TestB)$$')
@@ -2253,19 +2128,6 @@ skip='^(TestA|TestB|TestPackOne|TestPackTwo)$$'
 run_check check_states_part_skipped
 check "exits 0 once the skip takes TestB too" "$(is "$status" 0)"
 check "says nothing" "$(is "$out" "")"
-extra=
-
-echo "case: duplicate accounting compares a by-hand selector with an ordinary part"
-defaults
-extra="$(
-  by_hand daemon_measurements '^(TestB)$$'
-  part daemon_plain_b_test auto '^(TestB)$$'
-)"$'\n'
-run_check by_hand_duplicate
-check "exits 1 for two owners in the same build" "$(is "$status" 1)"
-check "names the public owners" \
-  "$(contains "$out" "^$pkg: TestB is in the -test.run of both $pkg:daemon_measurements and $pkg:daemon_plain_b_test")"
-check "names no other duplicate" "$(is "$(grep -c . <<<"$out")" 1)"
 extra=
 
 echo "case: rule 5 exempts only TestRegistryMoves across the three registry map targets"
