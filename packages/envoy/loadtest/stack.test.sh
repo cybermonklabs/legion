@@ -412,6 +412,14 @@ case_replay_reuse() (
     grep -qF 'stack.sh setup' "$ROOT/notes" || fail "$command does not say how to replace a stale build record: $(<"$ROOT/notes")"
     expect_trace ''
   done
+  for answer in '{}' null; do
+    printf '%s\n' "$answer" >"$record"
+    for command in cmd_replay_prepare cmd_reset_replay; do
+      if ("$command") 2>"$ROOT/notes"; then fail "$command took the build record $answer"; fi
+      grep -qF 'stack.sh setup' "$ROOT/notes" || fail "$command does not say why it refused the build record $answer: $(<"$ROOT/notes")"
+      expect_trace ''
+    done
+  done
 
 )
 

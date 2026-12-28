@@ -395,7 +395,7 @@ cmd_replay_get() {
 build_key() {
   local build=$BIN/envoy-dispatch.json sha
   [ -f "$build" ] || die "no $build; run stack.sh setup first"
-  sha=$(jq -er .dispatch_binary_sha256 "$build")
+  sha=$(jq -er .dispatch_binary_sha256 "$build") || die "cannot read the Dispatch build record $build; run stack.sh setup again"
   BUILD_KEY=${sha:0:16}
   [[ $BUILD_KEY =~ ^[0-9a-f]{16}$ ]] || die "$build's dispatch_binary_sha256 '$sha' is not a sha256"
   BUILD_COMMIT=$(jq -r .dispatch_commit "$build")
