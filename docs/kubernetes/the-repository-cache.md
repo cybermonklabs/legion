@@ -28,6 +28,12 @@ A cache pod of a release before the annotation runs another image, so the daemon
 
 The process first fills its bare clone with `git init --bare` and a `git fetch --no-tags` of GitHub's current default branch, never with `git clone`: a clone asks GitHub for every annotated tag that points into the branch it brings, even with `--no-tags`, and the cache would then stream those tag objects.
 Each refresh fetches GitHub's current default branch alone with `--no-tags`.
+The first fill's fetch runs under a bound of two hours (`CacheFetchTimeout`), into a clone beside the cache's (`<repo>.git.clone-*`) that becomes the cache's clone only once the fetch ends.
+Git receives the whole pack before it resolves the pack's deltas, and writes the pack's checksum only after that, so on a large repository at a small CPU limit the resolving alone can outlast the bound.
+A first fill that its bound cuts, or that ends with its process, keeps the one pack git was writing and the default branch's commit that GitHub named when the fill began, in `<repo>.git.download` beside the clone, and logs `kept the <n> bytes of pack that the fill in <clone> downloaded, at <dir>, …`; a fill that finds the clone of a killed fill keeps its pack the same way before it removes that clone.
+The next first fill indexes that pack with `git index-pack` under a bound of its own, 12 hours (`CacheIndexTimeout`), in place of a download: it appends the checksum where git had not written it, points the default branch at the kept commit, makes that clone the cache's, and then fetches only what GitHub added since, as a refresh does.
+An index that its bound cuts keeps the pack again.
+The fill drops the kept pack, logs `dropped the download kept at <dir>: <why>`, and downloads the whole branch where the pack is of another branch, where git cannot index it (a download cut before its last byte), or where it does not hold the kept commit.
 Before and after each fetch, the cache checks its clone under the write lock.
 An unmarked older volume, or a clone holding a ref outside the branch `HEAD` names, is narrowed:
 one `git update-ref --stdin` removes those refs, then `git repack -a -d` runs under
