@@ -440,8 +440,23 @@ func TestAFirstAttemptThatIsShortAsksForNoJobs(t *testing.T) {
 			h.listHead()
 			settlements := h.subscribe()
 			h.rerunListed(rerunFirst())
+			before := h.github.countPath(checkRunsPath)
 			h.rerunDelivered(rerunFirst().but("build", func(j *rerunJob) { j.noteLost, j.runLost = true, true }))
+			// The suite short of build is read once, 2 minutes after its run ended: the read writes
+			// build, and the head settles with it. With verification on, Dispatch reads the head
+			// once more to verify the settlement.
+			h.wantRerunSettled(settlements, rerunSettlesIn, 1, 1, 2)
+			reads := 1
+			if verify {
+				reads = 2
+			}
+			if listed := h.github.countPath(checkRunsPath) - before; listed != reads {
+				t.Fatalf("GitHub was asked for the commit's check runs %d times by the settlement, want %d", listed, reads)
+			}
 			h.wantRerunHeld(settlements, time.Hour)
+			if listed := h.github.countPath(checkRunsPath) - before; listed != reads {
+				t.Fatalf("GitHub was asked for the commit's check runs %d times by an hour after the settlement, want %d", listed, reads)
+			}
 			if listed := h.github.countPath(rerunJobsPath); listed != 0 {
 				t.Fatalf("GitHub was asked for a first attempt's jobs %d times, want none", listed)
 			}

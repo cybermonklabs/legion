@@ -263,7 +263,7 @@ func TestOnlyAShortRerunIsAskedForAtOnce(t *testing.T) {
 		{"two short re-runs", true, []func(*State){suite("1", 2, 1, 2), suite("2", 3, 1, 3)}, app, true, map[string]string{"1": "91", "2": "92"}},
 		{"a short first attempt", true, []func(*State){suite("1", 1, 1, 2)}, app, false, map[string]string{}},
 		{"a short re-run beside a short first attempt", true, []func(*State){suite("1", 2, 1, 2), suite("2", 1, 1, 2)}, app, true, map[string]string{"1": "91"}},
-		{"a short re-run beside a run whose suite is missing", true, []func(*State){suite("1", 2, 1, 2), missing}, app, false, map[string]string{}},
+		{"a short re-run beside a run whose suite is missing", true, []func(*State){suite("1", 2, 1, 2), missing}, app, false, map[string]string{"1": "91"}},
 		{"a short re-run with a run that has not ended", true, []func(*State){suite("1", 2, 1, 2), running}, app, false, nil},
 		{"a short re-run no webhook marked", false, []func(*State){suite("1", 2, 1, 2)}, app, false, map[string]string{"1": "91"}},
 	} {

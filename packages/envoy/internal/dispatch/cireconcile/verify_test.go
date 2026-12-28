@@ -1724,6 +1724,43 @@ func TestAReadRequestOfAClosedOrMovedHeadIsDeletedUnread(t *testing.T) {
 	}
 }
 
+// A read request that Dispatch gives up, as on GitHub's 404 for the head's check runs, which no later
+// read of that request mends, is given up at its own revision alone: a newer request of the head, as
+// the listener writes at a later due of its plan once GitHub answers again, is read from GitHub.
+func TestAGivenUpReadRequestLeavesANewerRequestOfItsHeadToBeRead(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	advance := h.clockAt(h.ciClock.Now())
+	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+	pull := head(76)
+	h.seedHead(gitHubRepository, pull.number, pull.sha, "open", longAgo)
+	h.github.answerStatus(runsOf(pull), http.StatusNotFound)
+	h.writeReadRequest(pull)
+
+	h.verifyPass()
+	if asked := h.github.sincePath(0, runsOf(pull)); len(asked) != 1 {
+		t.Fatalf("the verify pass read the requested head %d times, want once", len(asked))
+	}
+	if !h.logged("ci verify gave up a read request") {
+		t.Fatalf("the read GitHub refused with a 404 was not given up:\n%s", h.logs.String())
+	}
+	if listed := h.readRequests(); len(listed) != 0 {
+		t.Fatalf("the given-up read request is still in the bucket: %+v", listed)
+	}
+
+	h.github.answerStatus(runsOf(pull), 0)
+	h.github.setCheckRuns(gitHubRepository, pull.sha, atHead(gitHubRepository, pull.sha, checkRun(pull.number, "ci-ok", "completed", "success", otherApp, "2026-11-30T05:33:00Z")))
+	h.writeReadRequest(pull)
+	advance(ReadRequestInterval)
+	h.verifyPass()
+	if asked := h.github.sincePath(0, runsOf(pull)); len(asked) != 2 {
+		t.Fatalf("the verify pass after the newer request read the head %d times in all, want twice: the newer request was not read", len(asked))
+	}
+	if listed := h.readRequests(); len(listed) != 0 {
+		t.Fatalf("the newer read request is still in the bucket: %+v", listed)
+	}
+}
+
 func (h *harness) settleThroughVerify(settlements *nats.Subscription) cistore.Summary {
 	h.t.Helper()
 	type answer struct {

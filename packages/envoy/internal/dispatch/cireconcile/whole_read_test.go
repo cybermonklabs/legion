@@ -739,3 +739,104 @@ func TestAListingWritesACompletedAttemptsCompletion(t *testing.T) {
 		}
 	}
 }
+
+// A read of a head that a re-run's suite holds short of its runs and that another suite holds for
+// its missing completion places the re-run's runs in their attempt, from its workflow run's jobs, and
+// writes the other suite's completion, in one read: the head is ready after it, with no second read
+// for the placement. The control is the re-run's suite alone.
+func TestAReadPlacesAShortRerunBesideASuiteMissingItsCompletion(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		pull    fakePull
+		missing bool
+	}{
+		{"beside a suite missing its completion", head(74), true},
+		{"alone", head(75), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, verdictAppID)
+			pull := row.pull
+			h.listHeads(pull)
+			h.github.setGrant(map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read", "statuses": "read", "actions": "read"})
+			run := func(suite, id int64, name, completedAt string) object {
+				listed := atHead(gitHubRepository, pull.sha, checkRun(id, name, "completed", "success", githubActionsApp, completedAt))
+				listed["check_suite"] = object{"id": suite}
+				return listed
+			}
+			suite := func(id int64, runs int, completedAt string) object {
+				listed := atHead(gitHubRepository, pull.sha, checkSuite(id, "completed", "success", githubActionsApp, completedAt))
+				listed["latest_check_runs_count"] = runs
+				return listed
+			}
+			job := func(id int64, name string) object {
+				return object{
+					"id": id, "name": name, "run_attempt": 2, "status": "completed", "head_sha": pull.sha,
+					"check_run_url": fmt.Sprintf("https://api.github.com/repos/%s/check-runs/%d", gitHubRepository, id),
+				}
+			}
+			st := cistore.State{
+				Checks: map[string]cistore.Check{
+					"build": {
+						Name: "build", CheckRunID: 21, URL: "https://github.com/" + gitHubRepository + "/runs/21", Status: "completed", Conclusion: "success",
+						ObservedAt: "2026-11-05T03:15:00Z", AppID: contracts.GithubActionsAppID, SuiteID: "900",
+						StartedAt: "2026-11-05T03:15:00Z", CompletedAt: "2026-11-05T03:15:00Z", RunAttempt: 2,
+					},
+					"test": {
+						Name: "test", CheckRunID: 12, URL: "https://github.com/" + gitHubRepository + "/runs/12", Status: "completed", Conclusion: "success",
+						ObservedAt: "2026-11-05T03:05:00Z", AppID: contracts.GithubActionsAppID, SuiteID: "900",
+						StartedAt: "2026-11-05T03:05:00Z", CompletedAt: "2026-11-05T03:05:00Z",
+					},
+				},
+				Suites: map[string]cistore.Suite{"900": {
+					ID: "900", AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "success",
+					ObservedAt: "2026-11-05T03:20:00Z", LatestRuns: 2, CompletedAttempt: 2,
+				}},
+				SuiteFacts: map[string]cistore.SuiteFacts{"900": {Path: ".github/workflows/ci.yaml", Event: "pull_request", RunID: "5001", Attempts: []cistore.Attempt{
+					{Number: 1, StartedAt: "2026-11-05T03:00:00Z", CompletedAt: "2026-11-05T03:09:00Z"},
+					{Number: 2, StartedAt: "2026-11-05T03:10:00Z", CompletedAt: "2026-11-05T03:20:00Z"},
+				}}},
+				LastEventAt: h.ciClock.Now().UnixMilli(),
+			}
+			runs := []object{
+				run(900, 11, "build", "2026-11-05T03:05:00Z"), run(900, 12, "test", "2026-11-05T03:05:00Z"),
+				run(900, 21, "build", "2026-11-05T03:15:00Z"), run(900, 22, "test", "2026-11-05T03:16:00Z"),
+			}
+			suites := []object{suite(900, 2, "2026-11-05T03:20:00Z")}
+			if row.missing {
+				st.Checks["lint"] = cistore.Check{
+					Name: "lint", CheckRunID: 31, URL: "https://github.com/" + gitHubRepository + "/runs/31", Status: "completed", Conclusion: "success",
+					ObservedAt: "2026-11-05T03:11:00Z", AppID: contracts.GithubActionsAppID, SuiteID: "901",
+					StartedAt: "2026-11-05T03:11:00Z", CompletedAt: "2026-11-05T03:11:00Z",
+				}
+				st.SuiteFacts["901"] = cistore.SuiteFacts{Path: ".github/workflows/lint.yaml", Event: "pull_request", RunID: "5002", Attempts: []cistore.Attempt{
+					{Number: 1, StartedAt: "2026-11-05T03:10:00Z", CompletedAt: "2026-11-05T03:12:00Z"},
+				}}
+				runs = append(runs, run(901, 31, "lint", "2026-11-05T03:11:00Z"))
+				suites = append(suites, suite(901, 1, "2026-11-05T03:12:00Z"))
+			}
+			h.putRecordAt(gitHubOwner, gitHubName, pull, h.marked(st))
+			h.github.setCheckRuns(gitHubRepository, pull.sha, runs...)
+			h.github.setCheckSuites(gitHubRepository, pull.sha, suites...)
+			h.github.setRunJobs(gitHubRepository, 5001, job(21, "build"), job(22, "test"))
+			if record := h.recordOf(pull, pull.number); record == nil || cistore.SettlementReady(*record) {
+				t.Fatalf("the record before the read is %+v, want one held", record)
+			}
+			h.writeReadRequest(pull)
+			from := len(h.github.received())
+
+			h.verifyPass()
+
+			if left := h.readRequests(); len(left) != 0 {
+				t.Fatalf("the verify pass left the read requests %+v, want the one answered:\n%s", left, h.logs.String())
+			}
+			if record := h.recordOf(pull, pull.number); record == nil || !cistore.SettlementReady(*record) {
+				t.Errorf("the record after the read is %+v, want it ready", record)
+			}
+			if listed := len(h.github.sincePath(from, "/repos/"+gitHubRepository+"/actions/runs/5001/jobs")); listed != 1 {
+				t.Errorf("the read listed the re-run's jobs %d times, want once", listed)
+			}
+		})
+	}
+}

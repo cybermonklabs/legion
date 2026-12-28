@@ -41,15 +41,15 @@ func TestAHeldHeadWaitingOnAnEndAsksDispatchToReadItOnABackoff(t *testing.T) {
 	bound := st.LastEventAt + heldBound.Milliseconds()
 	writer := &Writer{store: r.store}
 	ctx := context.Background()
-	answer := func(what string) {
+	answer := func(what string, askedAt int64) {
 		t.Helper()
 		entry, held := readRequestOf(t, r.store, h)
 		if !held {
 			t.Fatalf("%s: no read request of %s", what, h.key())
 		}
 		var request readRequest
-		if err := json.Unmarshal(entry.Value(), &request); err != nil || request.AskedAt == 0 || request != (readRequest{Kind: "read", Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, AskedAt: request.AskedAt}) {
-			t.Fatalf("%s: the read request holds %s (%v), want one naming %s", what, entry.Value(), err, h.key())
+		if err := json.Unmarshal(entry.Value(), &request); err != nil || request != (readRequest{Kind: "read", Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, AskedAt: askedAt}) {
+			t.Fatalf("%s: the read request holds %s (%v), want one naming %s asked at %d", what, entry.Value(), err, h.key(), askedAt)
 		}
 		if err := writer.DoneReading(ctx, contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, entry.Revision()); err != nil {
 			t.Fatalf("%s: delete the read request: %v", what, err)
@@ -65,7 +65,7 @@ func TestAHeldHeadWaitingOnAnEndAsksDispatchToReadItOnABackoff(t *testing.T) {
 	r.pass(bound - 1)
 	none("a millisecond before the bound")
 	r.pass(bound)
-	answer("at the bound")
+	answer("at the bound", bound)
 	changed, err := writer.RecordRuns(ctx, []contracts.CIObservation{
 		h.check("build", 9501, "completed", "success", "2026-11-30T01:00:00Z"),
 		h.check("deploy", 9502, "in_progress", "", "2026-11-30T01:01:00Z"),
@@ -80,7 +80,7 @@ func TestAHeldHeadWaitingOnAnEndAsksDispatchToReadItOnABackoff(t *testing.T) {
 	r.pass(bound + 20*minute - 1)
 	none("a millisecond before the second ask")
 	r.pass(bound + 20*minute)
-	answer("twenty minutes after the first ask")
+	answer("twenty minutes after the first ask", bound+20*minute)
 	r.pass(bound + 60*minute - 1)
 	none("a millisecond before the third ask")
 	r.pass(bound + 60*minute)
@@ -95,7 +95,7 @@ func TestAHeldHeadWaitingOnAnEndAsksDispatchToReadItOnABackoff(t *testing.T) {
 	if lines := warnings(r.logs, readLine); len(lines) != 4 || lines[3]["pending"] != true || lines[0]["asks"] != float64(1) || lines[3]["asks"] != float64(4) {
 		t.Fatalf("the loop logged %d read lines, want four, the last pending:\n%s", len(lines), r.logs.String())
 	}
-	answer("the pending request")
+	answer("the pending request", bound+60*minute)
 
 	r.record(h.check("lint", 9503, "queued", "", "2026-11-30T03:30:00Z"))
 	moved := cachedAsStored(t, r.store, h)
@@ -103,7 +103,7 @@ func TestAHeldHeadWaitingOnAnEndAsksDispatchToReadItOnABackoff(t *testing.T) {
 	r.pass(next - 1)
 	none("a millisecond before the new snapshot's bound")
 	r.pass(next)
-	answer("at the new snapshot's bound")
+	answer("at the new snapshot's bound", next)
 	if lines := warnings(r.logs, readLine); len(lines) != 5 || lines[4]["asks"] != float64(1) {
 		t.Fatalf("the new snapshot's first read line is %v, want asks 1:\n%s", lines, r.logs.String())
 	}
@@ -112,13 +112,15 @@ func TestAHeldHeadWaitingOnAnEndAsksDispatchToReadItOnABackoff(t *testing.T) {
 func TestAReadRequestThatWasNotWrittenIsAskedForAgainAfterAMinute(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name  string
-		suite string
-		ended bool
-		quiet time.Duration
+		name     string
+		suite    string
+		ended    bool
+		quiet    time.Duration
+		backstop bool
 	}{
-		{"a commit that waits on an end of a run the record knows no facts of", "711", false, heldAfter},
-		{"a re-run that ended short", "701", true, heldDebounce},
+		{"a commit that waits on an end of a run the record knows no facts of", "711", false, heldAfter, false},
+		{"a commit that waits on an end of a run the record knows the start of", "701", false, 0, true},
+		{"a re-run that ended short", "701", true, heldDebounce, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -145,6 +147,10 @@ func TestAReadRequestThatWasNotWrittenIsAskedForAgainAfterAMinute(t *testing.T) 
 				r.record(completedSuite(h, row.suite, 2, "2026-11-30T01:03:00Z"))
 			}
 			due := cachedAsStored(t, r.store, h).LastEventAt + row.quiet.Milliseconds()
+			if row.backstop {
+				// The plan's one due: 2 hours after the attempt the running check belongs to started.
+				due = time.Date(2026, 11, 30, 1, 0, 0, 0, time.UTC).Add(readBackstop).UnixMilli()
+			}
 			none := func(what string) {
 				t.Helper()
 				if entry, held := readRequestOf(t, r.store, h); held {
