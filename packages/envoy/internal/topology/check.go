@@ -233,6 +233,12 @@ func streamFields(declared, deployed nats.StreamConfig) fields[nats.StreamConfig
 	if declared.MirrorDirect != deployed.MirrorDirect {
 		f.add("mirror_direct", declared.MirrorDirect, deployed.MirrorDirect, "", func(c *nats.StreamConfig) { c.MirrorDirect = declared.MirrorDirect })
 	}
+	if declared.AllowMsgTTL != deployed.AllowMsgTTL {
+		refused := refusedIf(deployed.AllowMsgTTL, serverRefuses("message TTL status can not be disabled"))
+		f.add("allow_msg_ttl", declared.AllowMsgTTL, deployed.AllowMsgTTL, refused, func(c *nats.StreamConfig) {
+			c.AllowMsgTTL = declared.AllowMsgTTL
+		})
+	}
 	metadataFields(&f, declared.Metadata, deployed.Metadata, func(c *nats.StreamConfig) *map[string]string { return &c.Metadata })
 	if len(deployed.Sources) > 0 {
 		f.add("sources", none{}, sourceNames(deployed.Sources), "", func(c *nats.StreamConfig) { c.Sources = nil })
@@ -473,7 +479,7 @@ var streamRules = map[string]Rule{
 	"deny_purge":                declaredKey,
 	"allow_rollup_hdrs":         declaredKey,
 	"consumer_limits":           serverDefault(`{}`),
-	"allow_msg_ttl":             serverDefault(`false`).refusedOff("message TTL status can not be disabled"),
+	"allow_msg_ttl":             declaredKey,
 	"subject_delete_marker_ttl": serverDefault(""),
 	"allow_msg_counter":         serverDefault("").refusedAlways("stream configuration update can not change message counter setting"),
 	"allow_atomic":              serverDefault(""),

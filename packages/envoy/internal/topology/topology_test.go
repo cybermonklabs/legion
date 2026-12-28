@@ -1065,9 +1065,10 @@ func differenceKeys(differences []reconcile.Difference) []changeKey {
 func TestApplyUpdatesTowardTheDeclaredValues(t *testing.T) {
 	t.Parallel()
 	const (
-		measure = topology.MeasureStream
-		events  = topology.CIEventsStream
-		durable = topology.ClickHouseCIDurable
+		measure    = topology.MeasureStream
+		events     = topology.CIEventsStream
+		durable    = topology.ClickHouseCIDurable
+		mergeState = "KV_" + topology.MergeStateBucket
 	)
 	var cases []hubRow
 	for _, row := range []struct {
@@ -1106,6 +1107,12 @@ func TestApplyUpdatesTowardTheDeclaredValues(t *testing.T) {
 			h.cluster.CreateStream(t, made)
 			return 0
 		}, []changeKey{{measure, "", "subjects"}}},
+		{"per-message expiry on the merge-state bucket", func(t *testing.T) topology.Store { return rowNamed(t, mergeState) }, false, func(t *testing.T, h *hub) uint64 {
+			older := rowNamed(t, mergeState).Config()
+			older.AllowMsgTTL = false
+			h.cluster.CreateStream(t, older)
+			return 0
+		}, []changeKey{{mergeState, "", "allow_msg_ttl"}}},
 		{"an existing durable's ack wait", eventsRow, true, func(t *testing.T, h *hub) uint64 {
 			h.durableMade(t, func(c *nats.ConsumerConfig) { c.AckWait = 2 * time.Minute })
 			return 0

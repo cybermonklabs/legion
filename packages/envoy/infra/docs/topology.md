@@ -8,10 +8,10 @@ The table contains the key-value buckets `envoy_listener`, `legion_tasks` and `e
 It also contains `ENVOY_INTAKE_DELIVERIES` with `envoy-intake-github` and `envoy-intake-slack`, and the object store `envoy_intake_bodies`.
 Apply these intake rows before starting the [webhook intake receiver](../../cmd/intake-receiver/README.md).
 After them come the buckets `envoy_merge_state` and `envoy_webhook_redelivery`, and `KV_envoy_presence`, the stream of the bucket `envoy_presence`.
-The merge-state and webhook redelivery rows hold the settings their owning code gives each bucket
-(`mergestate.Open`: no age; `redeliver.OpenState`: an age of 72 hours), each at one value per key,
-on file storage at three replicas, so an apply over a bucket that code made raises its copies and
-changes nothing else.
+The merge-state bucket has no bucket-wide age and lets individual receipts expire.
+The webhook redelivery bucket keeps records for 72 hours.
+Both rows use file storage, one value per key and three replicas.
+For a bucket already configured by its owning code, an apply only raises the replica count.
 The presence row is the stream of a bucket of one value per key, a one-hour age, file storage and
 three replicas, with rollup headers refused and no subject delete marker; a client opens it as the
 bucket `envoy_presence`, and an apply over the bucket nats.go makes with those settings turns its
