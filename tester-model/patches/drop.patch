@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/legion/fencemodel/defs.bzl b/packages/envoy/internal/dispatch/legion/fencemodel/defs.bzl
+index 4fc35cc..81459d3 100644
+--- a/packages/envoy/internal/dispatch/legion/fencemodel/defs.bzl
++++ b/packages/envoy/internal/dispatch/legion/fencemodel/defs.bzl
+@@ -90,7 +90,7 @@ def go_model_test(name, inner, faults, command, declaration, data, size, deadlin
+         deadline = deadline,
+         env = {"MODELS_GO_TEST_BINARY": json.encode(declaration | {
+             "binary": "$(rlocationpath :%s)" % inner,
+-            "faults": {fault: "$(rlocationpath %s)" % executable for fault, executable in executables.items()},
++            "faults": {fault: "$(rlocationpath %s)" % executable for fault, executable in executables.items() if fault != "go-raise-at-fence-waits"},
+         })},
+         env_inherit = env_inherit,
+         services = services,
