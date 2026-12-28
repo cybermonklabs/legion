@@ -224,10 +224,7 @@ SELECT if(empty(counts.session_id), reads.session_id, counts.session_id) AS sess
   reads.candidates AS candidates, toUInt8(0) AS changed,
   CAST(NULL AS Nullable(String)) AS payload, counts.appended AS appended
 FROM call_counts AS counts FULL JOIN read_candidates AS reads ON counts.session_id = reads.session_id
-${
-  beforeWindow
-    ? ""
-    : `
+
 UNION ALL
 SELECT session_id, toUInt64(0), [], toUInt8(0), toNullable(payload), toUInt8(0)
 FROM transcripts.system_prompts AS p FINAL
@@ -236,8 +233,7 @@ WHERE p.host = {host:String} AND p.session_id = {session:String} AND p.ts < ${up
   AND p.kind = 'system-prompt' AND p.block_index >= 0 AND position(p.payload, '<skills>') > 0
   AND p.batch IN (SELECT batch FROM committed) AND p.batch >= ifNull(reset_batch, 0)
 GROUP BY session_id, payload
-`
-}
+
 UNION ALL
 SELECT session_id, toUInt64(0), [], toUInt8(1), NULL, toUInt8(0)
 FROM (
@@ -315,6 +311,7 @@ export async function readSessionSkills(
     earlierReads: period === "all" ? [] : null,
     reads: [],
   };
+  let callEvidence: z.infer<typeof callGroup> | undefined;
   let offered: Set<string> | null = null;
   let changed = false;
   let appended = false;
@@ -328,7 +325,7 @@ export async function readSessionSkills(
     cut,
     callGroup.parse,
     signal,
-    period === "before" ? "earlier calls" : "calls and offers"
+    period === "before" ? "earlier calls and offers" : "calls and offers"
   )) {
     if (group.sessionId !== cut.session) throw new Error("Unexpected session in skill evidence");
     if (group.appended) appended = true;
@@ -344,7 +341,10 @@ export async function readSessionSkills(
       for (const name of names) offered.add(name);
       continue;
     }
-    const reads = group.candidates
+    callEvidence = group;
+  }
+  if (callEvidence && !changed) {
+    const reads = callEvidence.candidates
       .sort(([id, at], [otherId, otherAt]) => at - otherAt || id.localeCompare(otherId))
       .flatMap(
         ([
@@ -362,20 +362,23 @@ export async function readSessionSkills(
           failed,
           listHash,
         ]) =>
-          parseSkillLoads({
-            tool,
-            command,
-            ended_at:
-              endedAt === null || endedAt >= cut.to || (resultAt !== null && resultAt >= cut.to)
-                ? null
-                : iso(endedAt),
-            is_error,
-            exit_code,
-            isAsync,
-            resultAt,
-            resultKind,
-            ...(listHash && loaded && failed ? { members: { listHash, loaded, failed } } : {}),
-          }).map((read, index) => ({
+          parseSkillLoads(
+            {
+              tool,
+              command,
+              ended_at:
+                endedAt === null || endedAt >= cut.to || (resultAt !== null && resultAt >= cut.to)
+                  ? null
+                  : iso(endedAt),
+              is_error,
+              exit_code,
+              isAsync,
+              resultAt,
+              resultKind,
+              ...(listHash && loaded && failed ? { members: { listHash, loaded, failed } } : {}),
+            },
+            offered ?? undefined
+          ).map((read, index) => ({
             ...read,
             id: `${id}:${index}`,
             at: iso(at),
@@ -392,7 +395,7 @@ export async function readSessionSkills(
       }
     }
     calls = {
-      callsObserved: group.callsObserved,
+      callsObserved: callEvidence.callsObserved,
       reads: period === "before" ? [...earlier.values()] : within,
       earlierReads: period === "all" ? [...earlier.values()] : null,
     };
@@ -409,7 +412,7 @@ export async function readSessionSkills(
           ? { callsObserved: null, reads: [], earlierReads: null, offered: null }
           : {
               ...calls,
-              offered: offered ? [...offered].sort() : null,
+              offered: period === "before" || !offered ? null : [...offered].sort(),
               ...(appended ? { appended: true } : {}),
             }),
       },

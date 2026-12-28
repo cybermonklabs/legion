@@ -28,6 +28,7 @@ const skillReadSchema = z.discriminatedUnion("state", [
       "reader-not-supported",
       "async-completion-unproven",
       "shell-output-unverified",
+      "guide-path-unresolved",
       "partial-read",
     ]),
   }),

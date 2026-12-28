@@ -346,6 +346,16 @@
     "expected": []
   },
   {
+    "name": "rejects a companion without a file extension",
+    "row": { "tool": "read", "command": "{\"path\":\"skill://example-skill/LICENSE\"}" },
+    "expected": []
+  },
+  {
+    "name": "rejects a nested guide file within another skill",
+    "row": { "tool": "read", "command": "{\"path\":\"skill://example-skill/reference/SKILL.md\"}" },
+    "expected": []
+  },
+  {
     "name": "rejects an unidentified SKILL.md in the working directory",
     "row": { "tool": "read", "command": "{\"path\":\"SKILL.md\"}" },
     "expected": []

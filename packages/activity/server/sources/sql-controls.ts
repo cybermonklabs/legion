@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { parseSkillLoads } from "../skill-loads";
 import {
+  readSessionSkills,
   skillCallsQuery,
   skillHistoryCallsQuery,
   skillPriorCallsQuery,
@@ -28,6 +29,7 @@ import {
   s,
   sqlCut,
 } from "./sql-workload";
+import type { StoreReader } from "./store";
 
 const time = (offset: number) => `fromUnixTimestamp64Milli(${at + offset}, 'UTC')`;
 const json = (value: unknown) => quote(JSON.stringify(value));
@@ -671,51 +673,103 @@ if (import.meta.main) {
 
   const historicalCalls = `values(${quote(evidenceFields)},
     ('${h}','${s}','before','retained.jsonl','read','{"path":"skill://retained"}',${time(-10)},${time(-9)},false,NULL,false,NULL,1,1),
+    ('${h}','${s}','unresolved','retained.jsonl','read','{"path":"skill://garden-tools/seeds"}',${time(-8)},${time(-7)},false,NULL,false,NULL,1,1),
     ('${h}','${s}','reset','replaced.jsonl','read','{"path":"skill://reset"}',${time(-10)},${time(-9)},false,NULL,false,NULL,1,1),
     ('${h}','${s}','late','retained.jsonl','read','{"path":"skill://late"}',${time(-10)},${time(-9)},false,NULL,false,NULL,3,1),
     ('${h}','${s}','left-boundary','retained.jsonl','read','{"path":"skill://left"}',${time(0)},${time(1)},false,NULL,false,NULL,1,1),
     ('${h}','${s}','right-boundary','retained.jsonl','read','{"path":"skill://right"}',${time(120_000)},${time(120_001)},false,NULL,false,NULL,1,1))`;
+  const historicalOffer = JSON.stringify("<skills>\n- garden-tools/seeds: Seeds.\n</skills>");
+  const excludedOffer = json("<skills>\n- garden-tools/roses: Roses.\n</skills>");
   const historicalRelations = {
     "transcripts.calls": historicalCalls,
     "transcripts.tool_calls": historicalCalls,
     "transcripts.messages": resultValues,
     "transcripts.resets": `values('host String, batch Int32, session_id String, scope Nullable(String), raw_file String', ('${h}',2,'${s}',NULL,'replaced.jsonl'))`,
-    "transcripts.system_prompts":
-      "values('host String, session_id String, raw_file String, ts Nullable(DateTime64(3)), kind String, block_index Int32, payload String, batch Int32', ('unselected','other','other.jsonl',NULL,'none',0,'',1))",
+    "transcripts.system_prompts": `values('host String, session_id String, raw_file String, ts Nullable(DateTime64(3)), kind String, block_index Int32, payload String, batch Int32',
+      ('${h}','${s}','retained.jsonl',${time(20)},'system-prompt',0,${quote(historicalOffer)},1),
+      ('${h}','${s}','retained.jsonl',${time(120_000)},'system-prompt',0,${excludedOffer},1),
+      ('${other}','${s}','retained.jsonl',${time(20)},'system-prompt',0,${excludedOffer},1),
+      ('${h}','other','retained.jsonl',${time(20)},'system-prompt',0,${excludedOffer},1),
+      ('${h}','${s}','replaced.jsonl',${time(20)},'system-prompt',0,${excludedOffer},1),
+      ('${h}','${s}','retained.jsonl',${time(20)},'system-prompt',0,${excludedOffer},3))`,
     "transcripts.loads": `values('host String, batch Int32, loaded_at DateTime64(3)', ('${h}',1,${time(1)}),('${h}',2,${time(2)}),('${h}',3,${time(10_000_000)}))`,
   };
-  for (const [query, expected, appended] of [
-    [skillPriorCallsQuery, "before", 1],
-    [skillCallsQuery, "left-boundary", 0],
-  ] as const) {
-    const result: { candidates: [string, ...unknown[]][]; appended: number }[] = readClickHouse(
-      tq,
-      fixtureQuery(
-        query,
-        [
-          ["host", h],
-          ["session", s],
-          ["from", String(at)],
-          ["to", String(at + 120_000)],
-          ["observedAt", String(sqlCut.observedAt)],
-        ],
-        historicalRelations
+  const historicalSelection = {
+    host: h,
+    session: s,
+    issue: "DEMO-1",
+    from: at,
+    to: at + 120_000,
+    observedAt: sqlCut.observedAt,
+  };
+  const readHistoryPeriod = async (
+    period: "before" | "window" | "all",
+    candidates: string[],
+    appended: number
+  ) => {
+    const payloads: string[] = [];
+    const read: StoreReader = async function* (query, params, decode) {
+      const result: {
+        candidates: [string, ...unknown[]][];
+        appended: number;
+        payload: string | null;
+      }[] = readClickHouse(
+        tq,
+        fixtureQuery(
+          query,
+          Object.entries(params).map(([key, value]) => [key, String(value)]),
+          historicalRelations
+        )
       )
-    )
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line));
-    assert.equal(result.length, 1);
-    const [row] = result;
-    assert(row);
-    assert.deepEqual(
-      row.candidates.map(([id]) => id),
-      [expected]
-    );
-    assert.equal(row.appended, appended);
-  }
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      const callRows = result.filter((row) => row.payload === null);
+      assert.equal(callRows.length, 1);
+      const [row] = callRows;
+      assert(row);
+      assert.deepEqual(row.candidates.map(([id]) => id).sort(), candidates);
+      assert.equal(row.appended, appended);
+      for (const row of result) {
+        if (row.payload !== null) payloads.push(row.payload);
+        yield decode(row);
+      }
+    };
+    const {
+      sessions: [session],
+    } = await readSessionSkills(read, historicalSelection, new AbortController().signal, period);
+    return { session, payloads };
+  };
+  const before = await readHistoryPeriod("before", ["before", "unresolved"], 1);
+  assert.deepEqual(
+    before.session.reads.map(({ id, name, state, reason }) => [id, name, state, reason]),
+    [
+      ["before:0", "retained", "loaded", null],
+      ["unresolved:0", "garden-tools/seeds", "unknown", "guide-path-unresolved"],
+    ]
+  );
+  assert.equal(before.session.offered, null);
+  assert.equal(before.session.earlierReads, null);
+  assert.equal(before.session.appended, true);
+  assert.deepEqual(before.payloads, [historicalOffer]);
+
+  const window = await readHistoryPeriod("window", ["left-boundary"], 0);
+  assert.deepEqual(
+    window.session.reads.map(({ id }) => id),
+    ["left-boundary:0"]
+  );
+  assert.deepEqual(window.session.offered, ["garden-tools/seeds"]);
+  assert.equal(window.session.appended, undefined);
+  assert.deepEqual(window.payloads, [historicalOffer]);
+
+  const all = await readHistoryPeriod("all", ["before", "left-boundary", "unresolved"], 1);
+  assert.deepEqual(all.session.earlierReads, before.session.reads);
+  assert.deepEqual(all.session.reads, window.session.reads);
+  assert.deepEqual(all.session.offered, window.session.offered);
+  assert.equal(all.session.appended, true);
+  assert.deepEqual(all.payloads, [historicalOffer]);
   console.log(
-    "skill history control: retained earlier read, committed reset, late batch and both window boundaries"
+    "skill history control: retained earlier reads, scoped catalog, committed reset, late batch and both window boundaries"
   );
 
   // The claim-period read on ClickHouse, with the columns the store adds: a root claim row

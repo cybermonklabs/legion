@@ -27,6 +27,7 @@ type Outcome =
         | "reader-not-supported"
         | "async-completion-unproven"
         | "shell-output-unverified"
+        | "guide-path-unresolved"
         | "partial-read";
     };
 
@@ -36,10 +37,12 @@ export type SkillLoad = {
   file: string | null;
 } & Outcome;
 
-const uri =
-  /^skill:\/\/((?:(?:agent-infra|pi-envoy)\/)?[A-Za-z0-9_-][A-Za-z0-9_.-]*)(?:\/SKILL\.md)?$/;
+const uri = /^skill:\/\/((?:pi-envoy\/)?[A-Za-z0-9_-][A-Za-z0-9_.-]*)(?:\/SKILL\.md)?$/;
+const qualifiedUri =
+  /^skill:\/\/([A-Za-z0-9_-][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)+?)(?:\/SKILL\.md)?$/;
 const nativeSkillName = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const readSelectors = /(?::(?:raw|[0-9,+-]+))+$/u;
+const wholeSelectorItem = /^\s*:?[0-9+-]+(?::(?:raw|[0-9+-]+))*(?=[;,\s]|$)/;
 const skillFile = /(?:^|\/)([A-Za-z0-9_-][A-Za-z0-9_.-]*)\/SKILL\.md$/;
 const literalShellPath = /^(?!-)[A-Za-z0-9_./-]+$/;
 const bracePath =
@@ -92,7 +95,11 @@ function outcome(row: SkillToolCall, shellOperands: number, hasSetup = false): O
   return { state: "loaded", reason: null };
 }
 
-function splitReadPaths(path: string, separators: string): string[] {
+function splitReadPaths(
+  path: string,
+  separators: string,
+  selectorContinuation = /^\s*:?[0-9+-]/
+): string[] {
   const parts: string[] = [];
   let start = 0;
   let depth = 0;
@@ -103,7 +110,11 @@ function splitReadPaths(path: string, separators: string): string[] {
     else if (char === "}") depth = Math.max(0, depth - 1);
     else if (depth === 0 && separators.includes(char)) {
       const left = path.slice(start, index).trim();
-      if (char === "," && /:[0-9,+-]+$/.test(left) && /^\s*:?[0-9+-]/.test(path.slice(index + 1)))
+      if (
+        char === "," &&
+        /:[0-9,+-]+$/.test(left) &&
+        selectorContinuation.test(path.slice(index + 1))
+      )
         continue;
       if (left) parts.push(left);
       start = index + 1;
@@ -114,43 +125,80 @@ function splitReadPaths(path: string, separators: string): string[] {
   return parts;
 }
 
-function confirmedSkillHeaders(parts: readonly string[], headers: readonly string[]): Set<string> {
-  const requests = parts.filter((part) => part.startsWith("skill://"));
+function readOperand(part: string) {
+  const selectors = readSelectors.exec(part)?.[0];
+  const file = part.replace(readSelectors, "");
+  const skill = uri.exec(file)?.[1];
+  const qualified = qualifiedUri.exec(file)?.[1];
+  const name = skill ?? qualified;
+  const literal = name && file === `skill://${name}/SKILL.md` ? `${name}/SKILL.md` : undefined;
+  return { part, selectors, file, skill, qualified, literal };
+}
+
+function skillBasename(name: string) {
+  return name.slice(name.lastIndexOf("/") + 1);
+}
+
+function bundleSkillHeaders(
+  parts: readonly string[],
+  headers: readonly string[],
+  offered?: ReadonlySet<string>
+) {
+  const requests = parts.filter((part) => part.startsWith("skill://")).map(readOperand);
   const items = headers.filter(
     (item) => item.startsWith("Skill file: ") || item.startsWith("Could not read skill://")
   );
+  const unresolved = requests.map(({ skill, qualified, literal }) => {
+    if (skill || !qualified) return undefined;
+    if (
+      qualified.indexOf("/") === qualified.lastIndexOf("/") ||
+      offered?.has(qualified) ||
+      (literal !== undefined && offered?.has(literal))
+    )
+      return qualified;
+    return undefined;
+  });
   const confirmed = new Set<string>();
+  const evidence = { confirmed, unresolved };
   if (
     items.length > requests.length ||
-    requests.some((part) => readSelectors.exec(part)?.[0]?.includes(":raw"))
+    requests.some(({ selectors }) => selectors?.includes(":raw"))
   )
-    return confirmed;
+    return evidence;
 
   // Reference files consume result slots too. A named error can anchor a preceding run
   // when the rest of the tool result was omitted.
   let pending: string[] = [];
-  for (const [index, part] of requests.entries()) {
+  for (const [index, { part, skill: known }] of requests.entries()) {
     const item = items[index];
     if (item === undefined) break;
     if (item.startsWith("Could not read ")) {
-      if (item !== `Could not read ${part}`) return confirmed;
+      if (item !== `Could not read ${part}`) return evidence;
+      unresolved[index] = undefined;
       for (const read of pending) confirmed.add(read);
       pending = [];
       continue;
     }
-    const skill = uri.exec(part.replace(readSelectors, ""))?.[1];
-    if (!skill) continue;
-    const name = skill.slice(skill.lastIndexOf("/") + 1);
-    if (!item.endsWith(`/${name}/SKILL.md`)) return confirmed;
-    pending.push(part);
+    const name = known ?? unresolved[index];
+    if (!name) continue;
+    if (!known && !item.endsWith("/SKILL.md") && item.endsWith(`/${name}`)) {
+      unresolved[index] = undefined;
+      continue;
+    }
+    if (!item.endsWith(`/${skillBasename(name)}/SKILL.md`)) return evidence;
+    if (known) pending.push(part);
   }
   if (items.length === requests.length) {
     for (const read of pending) confirmed.add(read);
   }
-  return confirmed;
+  return evidence;
 }
 
-function nativeRead(row: SkillToolCall, command: string): SkillLoad[] {
+function nativeRead(
+  row: SkillToolCall,
+  command: string,
+  offered?: ReadonlySet<string>
+): SkillLoad[] {
   const parameters = args(command);
   if (row.tool === "Skill") {
     const name = parameters?.skill;
@@ -174,9 +222,7 @@ function nativeRead(row: SkillToolCall, command: string): SkillLoad[] {
         .toUpperCase() === row.members.listHash
   );
   const identify = (part: string) => {
-    const selectors = readSelectors.exec(part)?.[0];
-    const file = part.replace(readSelectors, "");
-    const skill = uri.exec(file)?.[1];
+    const { selectors, file, skill } = readOperand(part);
     if (!skill && /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(file)) return [];
     const name = skill ?? skillFile.exec(file)?.[1];
     return name ? [{ part, selectors, file, skill, name }] : [];
@@ -184,14 +230,21 @@ function nativeRead(row: SkillToolCall, command: string): SkillLoad[] {
   const suspected = splitPaths.find(
     (parts) =>
       parts.length > 1 &&
-      (parts.some((part) => uri.test(part.replace(readSelectors, ""))) ||
+      (parts.some((part) => readOperand(part).skill !== undefined) ||
         parts.flatMap(identify).length > 1)
   );
-  const parts = verified ?? suspected ?? [path];
+  const possibleParts =
+    !verified && row.tool === "read" ? splitReadPaths(path, ";, \t\r\n", wholeSelectorItem) : [];
+  const hasQualifiedOperand =
+    possibleParts.length > 1 &&
+    possibleParts.some((part) => readOperand(part).qualified !== undefined);
+  const parts = verified ?? suspected ?? (hasQualifiedOperand ? possibleParts : [path]);
   const candidates = parts.flatMap(identify);
   const headers = row.members?.loaded ?? [];
-  const confirmed = verified ? confirmedSkillHeaders(verified, headers) : new Set<string>();
-  return candidates.map(({ part, selectors, file, skill, name }) => {
+  const bundle = verified ? bundleSkillHeaders(verified, headers, offered) : null;
+  const observed = offered?.size ? new Set<string>() : undefined;
+  const reads: SkillLoad[] = [];
+  for (const { part, selectors, file, skill, name } of candidates) {
     const partial =
       (selectors !== undefined && /\d/.test(selectors)) ||
       (row.tool === "Read" &&
@@ -203,12 +256,12 @@ function nativeRead(row: SkillToolCall, command: string): SkillLoad[] {
       row.ended_at !== null &&
       read.reason !== "async-completion-unproven"
     ) {
-      const basename = name.slice(name.lastIndexOf("/") + 1);
+      const basename = skillBasename(name);
       const unique =
-        candidates.filter((entry) => entry.name.slice(entry.name.lastIndexOf("/") + 1) === basename)
-          .length === 1;
+        candidates.filter((entry) => skillBasename(entry.name) === basename).length === 1 &&
+        !bundle?.unresolved.some((name) => name && skillBasename(name) === basename);
       const failed = verified && row.members?.failed.includes(part);
-      const hasHeader = skill ? unique && confirmed.has(part) : headers.includes(file);
+      const hasHeader = skill ? unique && bundle?.confirmed.has(part) : headers.includes(file);
       const conflictingHeader = skill
         ? headers.some(
             (header) =>
@@ -228,13 +281,50 @@ function nativeRead(row: SkillToolCall, command: string): SkillLoad[] {
       else read = { state: "unknown", reason: "bundle-result-unattributed" };
     }
     if (partial && read.state === "loaded") read = { state: "unknown", reason: "partial-read" };
-    return {
+    if (
+      observed?.has(name) &&
+      !verified &&
+      parts.length > 1 &&
+      read.state === "unknown" &&
+      skill?.includes("/") &&
+      offered?.has(name)
+    )
+      continue;
+    observed?.add(name);
+    reads.push({
       name,
       method: skill ? "skill-uri" : "file-path",
       file: skill || (parts.length > 1 && !verified) ? null : file,
       ...read,
-    };
-  });
+    });
+  }
+  if (!offered || !observed) return reads;
+
+  const attemptParts = verified ?? (possibleParts.length > 1 ? possibleParts : [path]);
+  const outcomeForAttempt = outcome(row, 0);
+  const recordAttempt = (
+    name: string,
+    reason: "bundle-result-unattributed" | "guide-path-unresolved"
+  ) => {
+    if (!offered.has(name) || observed.has(name)) return;
+    observed.add(name);
+    reads.push({
+      name,
+      method: "skill-uri",
+      file: null,
+      state: "unknown",
+      reason: outcomeForAttempt.state === "unknown" ? outcomeForAttempt.reason : reason,
+    });
+  };
+  for (const part of attemptParts) {
+    const { skill, qualified, literal } = readOperand(part);
+    const name = skill ?? qualified;
+    if (!name) continue;
+    if (name.includes("/"))
+      recordAttempt(name, skill ? "bundle-result-unattributed" : "guide-path-unresolved");
+    if (literal) recordAttempt(literal, "guide-path-unresolved");
+  }
+  return reads;
 }
 
 function shellRead(row: SkillToolCall, command: string): SkillLoad[] {
@@ -280,13 +370,13 @@ function shellRead(row: SkillToolCall, command: string): SkillLoad[] {
 }
 
 /** Identify literal skill file reads from tool arguments without executing those arguments. */
-export function parseSkillLoads(row: SkillToolCall): SkillLoad[] {
+export function parseSkillLoads(row: SkillToolCall, offered?: ReadonlySet<string>): SkillLoad[] {
   if (!row.command) return [];
   switch (row.tool) {
     case "read":
     case "Read":
     case "Skill":
-      return nativeRead(row, row.command);
+      return nativeRead(row, row.command, offered);
     case "bash":
     case "Bash":
     case "shell":

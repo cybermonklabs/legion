@@ -25,7 +25,7 @@ test("another successful guide in the same session makes the unobserved offer re
 test("a possible qualified match is never reported as an unobserved offer", () => {
   expect(
     unmatchedSkillOffers(
-      ["agent-infra/example"],
+      ["garden-tools/example"],
       [
         { name: "control", state: "loaded" },
         { name: "example", state: "unknown" },

@@ -21,14 +21,42 @@ An omitted completion field in a fixture takes the value shown in `server/skill-
 | `Skill` | One JSON object with a string `skill` name |
 | `bash`, `Bash`, `shell`, `exec_command` | The command string or a JSON object carrying it in `command`. `exec_command` also accepts `cmd`. |
 
-A native reader's path can be `skill://name`, `skill://pi-envoy/name`, `skill://agent-infra/name`, or a direct path ending in `/name/SKILL.md`.
+A native reader can establish a guide read through `skill://name`, `skill://pi-envoy/name`, or a direct path ending in `/name/SKILL.md`.
+Both URI forms accept a `/SKILL.md` suffix and use the name before it to identify the guide.
+For a URI such as `skill://example-guides/outline/SKILL.md`, the captured inventory can offer `example-guides/outline`, `example-guides/outline/SKILL.md`, or both.
+The name without the suffix keeps the evidence the native reader supports.
+An exact offered spelling records an Unknown attempt when Timeline cannot establish which guide the reader opened.
+The literal spelling records its own Unknown attempt when the URI ends in `/SKILL.md` and the inventory offers that spelling, even when a result confirms the name without the suffix.
+These Unknown attempts keep an existing completion or result reason such as `completion-missing`.
+An unresolved guide and its literal spelling otherwise use `guide-path-unresolved`.
+A recognized qualified guide that the path split misses uses `bundle-result-unattributed`.
+
+For a historical read from an unresolved namespace, the Timeline reports Unknown for each exact spelling that was offered and omits the read when neither was offered.
+The captured offer identifies the requested spelling, and a guide-shaped header can match more than one request.
+
 A name begins with a letter, digit, underscore or hyphen and can also contain a dot after its first character.
-A line selection, such as `:1-20`, is stripped from the reported file path. A successful selection is marked Unknown with a partial-read reason because it does not establish a full guide read.
+A line selection such as `:1-20` is stripped from the reported file path. An otherwise confirmed read with a line selection is marked Unknown with a partial-read reason because it covers only part of the guide.
 The skill URI is available when the reader used a URI.
 The filesystem path is unknown in that case.
 
 `read` accepts semicolon lists and recorded comma or whitespace lists of local paths. The path-list notice must match the requested operands before a member can be Loaded or Failed. A comma between line ranges stays part of the selector.
+Without a matching path-list notice, a qualified skill URI can supply an Unknown attempt when its exact name appears in the captured offers.
+A bare skill URI that the chosen split misses has no fallback attempt.
+Its offer can show Not observed if another guide loaded and the transcript is complete.
+For a repeated Unknown qualified read with an exact offer in such a list, the Timeline keeps the first row for that name in the call.
+Other repetitions remain visible, including bare skill URIs and local file paths that share a display name.
+The detector can recognize that operand between semicolon, comma or whitespace separators, even when the separators differ on either side.
+When looking for a qualified operand in an unverified list, the detector can treat the comma after a line range as a separator before a digit-leading path such as `2nd/SKILL.md`.
+An unresolved qualified URI can also identify a path list even if the captured inventory lacks that name.
+When the detector uses such a list without a matching notice, it classifies the local guide operands it recognizes as Unknown.
 The detector uses the full local file header or an explicit error for the requested operand. Skill URLs use the captured order. Reference files take their own result slots, and a partial sequence of headers needs a named result to anchor it.
+An unresolved URI can compete for a guide header when its name without the optional `/SKILL.md` suffix has two components or the captured offers contain either exact spelling.
+The literal spelling is available only when the request includes the suffix.
+Both spellings describe one result slot under the name without that suffix.
+A matching named failure or a matching companion file header releases only its own slot.
+A header ending in `/SKILL.md` keeps the slot unresolved even when the operand's name also ends in `/SKILL.md`.
+When two possible guide operands share a basename, a guide header with that basename alone leaves the read Unknown.
+A result header that does not match the request in its position can leave other guide reads in the list Unknown, even when their basenames differ.
 Missing or conflicting member evidence stays Unknown, even when the overall call succeeded.
 
 The shell grammar accepts a single invocation such as `cat -- a/{x,y}/SKILL.md a/README.md`.
@@ -50,8 +78,8 @@ An `exec` code cell is excluded because its success can mask failure in its `exe
 | Completion evidence | State |
 | --- | --- |
 | Completion and explicit success, plus zero exit status and usable output for a supported shell reader | Loaded, even when no offer inventory was captured |
-| A single-file read with a recorded error, including a file error in its matched tool result | Failed |
-| Missing completion, result, exit status or usable shell output, a partial reader, or an unattributed failure in a bundle or a command with a `cd` prefix | Unknown with the associated reason |
+| A single-file read of an identified guide with a recorded error, including a file error in its matched tool result | Failed |
+| An unresolved exact offered guide path, missing completion, result, exit status or usable shell output, a partial reader, or an unattributed failure in a bundle or a command with a `cd` prefix | Unknown with the associated reason |
 | An explicit inventory entry with no matching read and a different successful guide read on the same host and in the same session, using retained evidence up to the end of the selected window | Not observed |
 
 Activity matches a tool result by host, session, call ID, transcript file and result line.

@@ -34,6 +34,7 @@ const reasons: Record<NonNullable<SkillRead["reason"]>, string> = {
   "async-completion-unproven":
     "The result shows the command started. Its completion is unverified.",
   "shell-output-unverified": "The transcript has no usable shell output for this read.",
+  "guide-path-unresolved": "The transcript does not establish which guide this path resolves to.",
   "partial-read": "The tool returned selected lines. The full guide was not verified.",
   "tool-error": "The read tool reported an error.",
   "nonzero-exit": "The shell reader exited with an error.",

@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { unmatchedSkillOffers } from "../../../shared/skills";
 import type { StoreReader } from "../../sources/store";
 import { StoreResponseError } from "../../sources/store";
 import { readSessionSkills, skillHistoryCallsQuery } from "./skills";
@@ -117,6 +119,256 @@ test("keeps in-window results and earlier results separate for the selected sess
       },
     ],
   });
+});
+
+test("keeps an exact offered qualified read unknown when another guide loaded", async () => {
+  const rows: StoreReader = async function* (_sql, _params, decode) {
+    yield decode({
+      sessionId: "worker",
+      callsObserved: 3,
+      changed: 0,
+      payload: null,
+      candidates: [
+        [
+          "loaded",
+          start + 1,
+          "read",
+          '{"path":"skill://watering"}',
+          start + 2,
+          false,
+          null,
+          false,
+          start + 2,
+          "output",
+        ],
+        [
+          "unfinished",
+          start + 3,
+          "read",
+          '{"path":"skill://garden-tools/sample"}',
+          null,
+          null,
+          null,
+          false,
+          null,
+          null,
+        ],
+        [
+          "wrong-namespace",
+          start + 4,
+          "read",
+          '{"path":"skill://tool-shed/prune"}',
+          start + 5,
+          false,
+          null,
+          false,
+          start + 5,
+          "output",
+        ],
+        [
+          "earlier",
+          start - 3,
+          "Read",
+          '{"file_path":"skill://garden-tools/plans/layout/SKILL.md:raw"}',
+          start - 2,
+          false,
+          null,
+          false,
+          start - 2,
+          "output",
+        ],
+      ],
+    });
+    yield decode({
+      sessionId: "worker",
+      callsObserved: 0,
+      changed: 0,
+      candidates: [],
+      payload: JSON.stringify(
+        "<skills>\n- garden-tools/sample: Sample.\n- garden-tools/prune: Prune.\n</skills>"
+      ),
+    });
+    yield decode({
+      sessionId: "worker",
+      callsObserved: 0,
+      changed: 0,
+      candidates: [],
+      payload: JSON.stringify("<skills>\n- garden-tools/plans/layout: Layout.\n</skills>"),
+    });
+  };
+  const {
+    sessions: [session],
+  } = await readSessionSkills(rows, target, new AbortController().signal);
+  expect(session.reads.map(({ id, name, state, reason }) => [id, name, state, reason])).toEqual([
+    ["loaded:0", "watering", "loaded", null],
+    ["unfinished:0", "garden-tools/sample", "unknown", "completion-missing"],
+  ]);
+  expect(session.earlierReads?.map(({ name, state, reason }) => [name, state, reason])).toEqual([
+    ["garden-tools/plans/layout", "unknown", "guide-path-unresolved"],
+  ]);
+  expect(
+    unmatchedSkillOffers(session.offered ?? [], [...session.reads, ...(session.earlierReads ?? [])])
+  ).toEqual([{ name: "garden-tools/prune", state: "not_observed" }]);
+});
+
+test("a verified list keeps the exact attempt and leaves a shared basename unknown", async () => {
+  const verifiedPaths = [
+    "skill://garden-tools/soil/SKILL.md",
+    "skill://pi-envoy/soil",
+    "skill://tool-shed/prune",
+    "skill://watering",
+    "notes/guide skill://garden-tools/hidden draft.md",
+  ];
+  const listHash = createHash("sha256")
+    .update(`5 paths: ${verifiedPaths.join(", ")}`)
+    .digest("hex")
+    .toUpperCase();
+  const rows: StoreReader = async function* (_sql, _params, decode) {
+    yield decode({
+      sessionId: "worker",
+      callsObserved: 2,
+      changed: 0,
+      payload: null,
+      candidates: [
+        [
+          "verified",
+          start + 1,
+          "read",
+          JSON.stringify({ path: verifiedPaths.join("; ") }),
+          start + 2,
+          false,
+          null,
+          false,
+          start + 2,
+          "output",
+          [
+            "Skill file: /guides/garden-tools/soil/SKILL.md",
+            "Skill file: /guides/pi-envoy/soil/SKILL.md",
+            "Skill file: /guides/tool-shed/prune/SKILL.md",
+            "Skill file: /guides/watering/SKILL.md",
+          ],
+          [],
+          listHash,
+        ],
+        [
+          "suspected",
+          start + 3,
+          "read",
+          '{"path":"skill://garden-tools/seeds:1-2,5-6, skill://tool-shed/seeds"}',
+          start + 4,
+          true,
+          null,
+          false,
+          start + 4,
+          "file-error",
+        ],
+      ],
+    });
+    yield decode({
+      sessionId: "worker",
+      callsObserved: 0,
+      changed: 0,
+      candidates: [],
+      payload: JSON.stringify(
+        "<skills>\n- garden-tools/soil: Soil.\n- garden-tools/seeds: Seeds.\n- garden-tools/prune: Prune.\n- garden-tools/hidden: Hidden.\n</skills>"
+      ),
+    });
+  };
+  const {
+    sessions: [session],
+  } = await readSessionSkills(rows, target, new AbortController().signal);
+  expect(session.reads.map(({ id, name, state, reason }) => [id, name, state, reason])).toEqual([
+    ["verified:0", "pi-envoy/soil", "unknown", "bundle-result-unattributed"],
+    ["verified:1", "watering", "loaded", null],
+    ["verified:2", "garden-tools/soil", "unknown", "guide-path-unresolved"],
+    ["suspected:0", "garden-tools/seeds", "unknown", "guide-path-unresolved"],
+  ]);
+  expect(unmatchedSkillOffers(session.offered ?? [], session.reads)).toEqual([
+    { name: "garden-tools/hidden", state: "not_observed" },
+    { name: "garden-tools/prune", state: "not_observed" },
+  ]);
+});
+
+test("keeps an exact offered attempt across disagreeing native path splits", async () => {
+  const rows: StoreReader = async function* (_sql, _params, decode) {
+    yield decode({
+      sessionId: "worker",
+      callsObserved: 3,
+      changed: 0,
+      payload: null,
+      candidates: [
+        [
+          "loaded",
+          start + 1,
+          "read",
+          '{"path":"skill://watering"}',
+          start + 2,
+          false,
+          null,
+          false,
+          start + 2,
+          "output",
+        ],
+        [
+          "mixed",
+          start + 3,
+          "read",
+          '{"path":"skill://garden-tools/seeds; notes/a/SKILL.md /tmp/b/SKILL.md"}',
+          start + 4,
+          false,
+          null,
+          false,
+          start + 4,
+          "output",
+        ],
+        [
+          "repeated",
+          start + 5,
+          "read",
+          '{"path":"skill://garden-tools/seeds; skill://tool-shed/roses; notes/a/SKILL.md /tmp/b/SKILL.md skill://garden-tools/seeds"}',
+          start + 6,
+          false,
+          null,
+          false,
+          start + 6,
+          "output",
+        ],
+      ],
+    });
+    yield decode({
+      sessionId: "worker",
+      callsObserved: 0,
+      changed: 0,
+      candidates: [],
+      payload: JSON.stringify(
+        "<skills>\n- garden-tools/seeds: Seeds.\n- garden-tools/roses: Roses.\n</skills>"
+      ),
+    });
+  };
+  const {
+    sessions: [session],
+  } = await readSessionSkills(rows, target, new AbortController().signal);
+  expect(session.reads).toContainEqual({
+    id: "mixed:2",
+    at: "2025-01-01T00:00:00.003Z",
+    name: "garden-tools/seeds",
+    method: "skill-uri",
+    file: null,
+    state: "unknown",
+    reason: "guide-path-unresolved",
+  });
+  expect(session.reads.map(({ id, name, state, reason }) => [id, name, state, reason])).toEqual([
+    ["loaded:0", "watering", "loaded", null],
+    ["mixed:0", "a", "unknown", "bundle-result-unattributed"],
+    ["mixed:1", "b", "unknown", "bundle-result-unattributed"],
+    ["mixed:2", "garden-tools/seeds", "unknown", "guide-path-unresolved"],
+    ["repeated:0", "a", "unknown", "bundle-result-unattributed"],
+    ["repeated:1", "b", "unknown", "bundle-result-unattributed"],
+    ["repeated:2", "garden-tools/seeds", "unknown", "guide-path-unresolved"],
+  ]);
+  expect(unmatchedSkillOffers(session.offered ?? [], session.reads)).toEqual([
+    { name: "garden-tools/roses", state: "not_observed" },
+  ]);
 });
 
 test("a reset after the cutoff clears skill evidence for the selected session", async () => {
