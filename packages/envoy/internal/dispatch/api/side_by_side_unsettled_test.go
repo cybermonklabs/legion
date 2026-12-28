@@ -13,27 +13,32 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
-// The recorder sends nothing to a hook of sideBySideUnsettled, and names the reason, and sends each
-// other selected mount its world serves.
+// The recorder sends nothing to a hook of sideBySideUnsettled, at /api/v1 or /api/v2, and names the
+// reason, and sends each other selected mount its world serves.
 func TestTheRecorderSendsNothingToAHookThatLeavesADocumentUnsettled(t *testing.T) {
 	t.Parallel()
 	mounts := callerMounts(t)
-	selection := sidebyside.Selection{Mounts: []string{
+	unsettled := []string{
 		"POST /api/v1/artifacts/{id}/_test/newer-content",
 		"POST /api/v1/artifacts/{id}/_test/outside-schema",
+		"POST /api/v2/_test/artifacts/{id}/newer-content",
+		"POST /api/v2/_test/artifacts/{id}/outside-schema",
+	}
+	selection := sidebyside.Selection{Mounts: append([]string{
 		"POST /api/v1/artifacts/{id}/_test/emptied-task",
+		"POST /api/v2/_test/artifacts/{id}/emptied-task",
 		"GET /api/v1/artifacts/_test/rooms",
-	}}
+	}, unsettled...)}
 	sent, unsent := sideBySideSends(selection, callerServer{hooks: true}, false, mounts)
 	var names []string
 	for _, mount := range sent {
 		names = append(names, mount.name())
 	}
-	if want := []string{"POST /api/v1/artifacts/{id}/_test/emptied-task"}; !slices.Equal(names, want) {
+	if want := []string{"POST /api/v1/artifacts/{id}/_test/emptied-task", "POST /api/v2/_test/artifacts/{id}/emptied-task"}; !slices.Equal(names, want) {
 		t.Errorf("the writes world with test hooks sends %q, want %q", names, want)
 	}
-	if got, want := slices.Sorted(maps.Keys(unsent)), slices.Sorted(maps.Keys(sideBySideUnsettled)); !slices.Equal(got, want) || unsent[want[0]] == "" {
-		t.Errorf("the mounts it sends nothing are %q (%v), want %q, each with its reason", got, unsent, want)
+	if got := slices.Sorted(maps.Keys(unsent)); !slices.Equal(got, unsettled) || unsent[unsettled[0]] == "" || unsent[unsettled[3]] == "" {
+		t.Errorf("the mounts it sends nothing are %q (%v), want %q, each with its reason", got, unsent, unsettled)
 	}
 	if sent, unsent := sideBySideSends(selection, callerServer{}, false, mounts); len(sent) != 0 || len(unsent) != 0 {
 		t.Errorf("the writes world without test hooks sends %v and refuses %v, want nothing of either", sent, unsent)

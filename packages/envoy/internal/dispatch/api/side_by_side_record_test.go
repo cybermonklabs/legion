@@ -184,16 +184,22 @@ func TestSideBySideRecord(t *testing.T) {
 	}
 }
 
-// sideBySideUnsettled are the hooks whose write leaves a document that no settlement of this build
-// ends: the settlement skips a document holding an element this build cannot read, or one outside
-// the Proof schema, and leaves it owed (docs.skipUnreadableSettlement), so the settle after every
-// later request of its world would wait for ever. The recorder sends them nothing and says why.
-var sideBySideUnsettled = map[string]string{
-	"POST /api/v1/artifacts/{id}/_test/newer-content": "its write leaves a document holding an element this build cannot read, " +
-		"which this build never settles, so no settle of its world after it would end",
-	"POST /api/v1/artifacts/{id}/_test/outside-schema": "its write leaves a document outside the Proof schema, " +
-		"which this build never settles, so no settle of its world after it would end",
-}
+// sideBySideUnsettled are the hooks, at /api/v1 and at /api/v2 (testHookV2Pattern), whose write
+// leaves a document that no settlement of this build ends: the settlement skips a document holding
+// an element this build cannot read, or one outside the Proof schema, and leaves it owed
+// (docs.skipUnreadableSettlement), so the settle after every later request of its world would wait
+// for ever. The recorder sends them nothing and says why.
+var sideBySideUnsettled = func() map[string]string {
+	unsettled := map[string]string{}
+	for pattern, why := range map[string]string{
+		"/api/v1/artifacts/{id}/_test/newer-content":  "its write leaves a document holding an element this build cannot read",
+		"/api/v1/artifacts/{id}/_test/outside-schema": "its write leaves a document outside the Proof schema",
+	} {
+		why += ", which this build never settles, so no settle of its world after it would end"
+		unsettled[http.MethodPost+" "+pattern], unsettled[http.MethodPost+" "+testHookV2Pattern(pattern)] = why, why
+	}
+	return unsettled
+}()
 
 // sideBySideSends answers the selected mounts a world sends, in the order of mounts, and the
 // selected mounts it serves but sends nothing (sideBySideUnsettled), with the reason.
