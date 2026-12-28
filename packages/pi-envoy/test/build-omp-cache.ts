@@ -5,6 +5,7 @@ import {
   linkTree,
   parseCachePath,
   populatePrivateBuildNatives,
+  runPrivateBuildOmp,
   writeBuiltSize,
 } from "@legion/pi-shared/test/omp-natives";
 import {
@@ -23,9 +24,8 @@ const home = await mkdtemp(path.join(tmpdir(), "omp-cache-"));
 await mkdir(path.join(home, ".omp", "agent"), { recursive: true });
 const cache = await populatePrivateBuildNatives(path.resolve(output), binary);
 await linkTree(cache, path.join(home, ".omp", "natives"));
-const HANG_MS = 300_000;
-const errors = Bun.file(path.join(home, "stderr"));
-const start = Bun.spawn(
+const errors = await runPrivateBuildOmp(
+  "the load of the plugin",
   [
     binary,
     "models",
@@ -47,22 +47,10 @@ const start = Bun.spawn(
       HTTPS_PROXY: "http://127.0.0.1:9",
       NO_PROXY: "127.0.0.1,localhost",
     },
-    stdin: "ignore",
-    stdout: "ignore",
-    stderr: errors,
-    timeout: HANG_MS,
-    killSignal: "SIGKILL",
   }
 );
-const code = await start.exited;
-const stderr = await errors.text();
-if (start.signalCode === "SIGKILL") {
-  throw new Error(
-    `Oh My Pi was killed while it loaded the plugin, which may take ${HANG_MS / 1000} s: ${stderr}`
-  );
-}
-if (code !== 0 || stderr.includes("Failed to load extension")) {
-  throw new Error(`Oh My Pi exited ${code} and did not load the plugin: ${stderr}`);
+if (errors.includes("Failed to load extension")) {
+  throw new Error(`Oh My Pi did not load the plugin: ${errors}`);
 }
 orderParseCache(home);
 await snapshotPrivateBuildParseCache(parseCachePath(cache), home);
