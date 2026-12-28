@@ -141,6 +141,7 @@ func cloneColdReadArtifact(t *testing.T, memory *memoryHarness, sourceID string,
 
 func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	t.Parallel()
+
 	shape := admittedShape{name: "headings", markdown: heaviestAdmittedNamed(t, "headings")}
 	markdown := withSentinelWord(t, shape.markdown)
 	weight, err := docs.DocumentReadWeightForTest(markdown)
