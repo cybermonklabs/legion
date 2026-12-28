@@ -364,7 +364,7 @@ func requireStartWaitsForTheLeader(t *testing.T, options ...ConnectOption) {
 	const leaderless = "test.leaderless"
 	answerWithoutLeader(t, conn, js, leaderless)
 
-	creates.Misdirect(0, 1, leaderless)
+	creates.Misdirect(0, 1<<20, leaderless)
 	const leaderlessReads = 5
 	reads.Misdirect(0, leaderlessReads, leaderless)
 	requireRetentionHeld(t, holdRetention(client), logs)

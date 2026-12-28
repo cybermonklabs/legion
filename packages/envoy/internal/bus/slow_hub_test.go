@@ -301,7 +301,7 @@ func TestALostReadOfClickHousesDurableThatAnotherStartMadeIsSentAgain(t *testing
 	hub.reads.relay.Arm(1)
 	close(made)
 	awaitSent(t, hub.reads.relay, 1, "the read after the refused create, which the relay drops")
-	moveToUnlessEnded(t, fake, answered.Add(RequestTimeout/2), "the time to read the durable again", ensured.ended)
+	moveToUnlessEnded(t, fake, answered.Add(firstReadLimit), "the pace of the create's quick refusal", ensured.ended)
 	if _, err := ensured.await(t, "the start to go on with the second read"); err != nil {
 		t.Fatalf("a start whose read of another start's durable was lost = %v, want it to read again and go on", err)
 	}

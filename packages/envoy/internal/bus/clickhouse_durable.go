@@ -49,7 +49,8 @@ func (c *Client) EnsureClickHouseDurable(ctx context.Context) error {
 		end := waitClockOf(ctx).Now().Add(RequestTimeout)
 		creating, cancel := hangGuard(ctx, RequestTimeout)
 		defer cancel()
-		err = c.createClickHouseDurable(withTwoSendsBefore(creating, end), want)
+		creating = withTwoSendsBefore(creating, end)
+		err = c.createClickHouseDurable(creating, want)
 		if err == nil {
 			logger.Info("created ClickHouse's durable", "stream", Stream, "durable", ClickHouseDurable, "filters", want.FilterSubjects)
 			return nil
