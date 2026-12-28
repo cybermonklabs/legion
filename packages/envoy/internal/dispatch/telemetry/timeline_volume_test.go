@@ -264,6 +264,7 @@ func seedTimelineVolume(t *testing.T) *telemetrytest.Store {
 	setupStarted := time.Now()
 	store := migratedStoreWith(t, telemetrytest.EnvOptions())
 	t.Logf("setting up the migrated store and reader took %s", time.Since(setupStarted))
+	t.Cleanup(func() { logRefreshInserts(t, store, setupStarted) })
 	holdTimelineRefreshes(t, store)
 	needViews(t, store, timelineRefresh)
 	timelineIssues(t).send(store)

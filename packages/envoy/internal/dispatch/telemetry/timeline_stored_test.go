@@ -131,6 +131,45 @@ func startRefreshable(t *testing.T, store *telemetrytest.Store, view string) {
 	}
 }
 
+// logRefreshInserts logs, at the case's end, the refresh INSERTs of each refreshable view that the
+// server finished since since, with their CPU, and the restores since then (system.query_log). It
+// is evidence for INFRA-9347's held restore, not a check.
+func logRefreshInserts(t *testing.T, store *telemetrytest.Store, since time.Time) {
+	t.Helper()
+	ctx, admin := context.Background(), store.Client(telemetrytest.Admin)
+	window := "event_time_microseconds >= toDateTime64('" + since.UTC().Format("2006-01-02 15:04:05.000000") + "', 6, 'UTC') AND type IN ('QueryFinish', 'ExceptionWhileProcessing')"
+	if err := admin.Exec(ctx, "SYSTEM FLUSH LOGS"); err != nil {
+		t.Logf("refresh INSERTs: UNKNOWN, SYSTEM FLUSH LOGS: %v", err)
+		return
+	}
+	totals, err := admin.Query(ctx, "SELECT count(), countIf(query LIKE 'RESTORE DATABASE%'), countIf(query LIKE 'SYSTEM START VIEWS%'), countIf(client_name = 'refreshable materialized view') FROM system.query_log WHERE "+window+" FORMAT TabSeparated")
+	if err != nil || strings.HasPrefix(totals, "0\t") {
+		t.Logf("refresh INSERTs: UNKNOWN, the query log since %s answered %q (%v)", since.UTC().Format(time.RFC3339Nano), totals, err)
+		return
+	}
+	views, err := admin.Query(ctx, `SELECT multiIf(
+    query LIKE 'INSERT INTO events.timeline_changes (project, issue_key, reconciled)%', 'timeline_changes_reconcile',
+    query LIKE 'INSERT INTO events.timeline_changes (project, issue_key)%', 'timeline_changes_ci_due',
+    concat(extract(query, '^INSERT INTO events\\.([a-z_0-9]+)'), '_refresh')) AS view,
+  count(), round(sum(ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds']) / 1e6, 2)
+FROM system.query_log WHERE `+window+` AND client_name = 'refreshable materialized view'
+GROUP BY view ORDER BY view FORMAT TabSeparated`)
+	if err != nil {
+		t.Logf("refresh INSERTs: UNKNOWN, %v", err)
+		return
+	}
+	slow, err := admin.Query(ctx, "SELECT query_duration_ms, user, substring(replaceRegexpAll(query, '[[:space:]]+', ' '), 1, 110) FROM system.query_log WHERE "+window+
+		" AND user IN ('legion_dispatch', 'legion_read') AND query_kind = 'Select' ORDER BY query_duration_ms DESC LIMIT 5 FORMAT TabSeparated")
+	if err != nil || strings.TrimSpace(slow) == "" {
+		t.Logf("slowest reads: UNKNOWN, the query log answered %q (%v)", slow, err)
+	} else {
+		t.Logf("slowest reads by legion_dispatch and legion_read since %s (ms, user, query): %s", since.UTC().Format(time.RFC3339Nano), strings.ReplaceAll(strings.TrimSpace(slow), "\n", "; "))
+	}
+	fields := strings.Split(strings.TrimSpace(totals), "\t")
+	t.Logf("refresh INSERTs since %s, refreshable views held: %t; finished queries, RESTOREs, SYSTEM START VIEWS, refresh INSERTs: %s; by view (inserts, CPU s): %s",
+		since.UTC().Format(time.RFC3339Nano), store.HoldsViews(), strings.Join(fields, " "), strings.ReplaceAll(strings.TrimSpace(views), "\n", "; "))
+}
+
 func refreshTimeline(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	refreshView(t, store, timelineRefresh)
@@ -428,7 +467,9 @@ func runFollowsEachChange(t *testing.T) {
 // replayed and their end checked (runFollowsEachChange).
 func startFollowsEachChange(t *testing.T, first int) *followsEachChange {
 	t.Helper()
+	since := time.Now()
 	store := migratedStoreWith(t, telemetrytest.EnvOptions())
+	t.Cleanup(func() { logRefreshInserts(t, store, since) })
 	holdTimelineRefreshes(t, store)
 	// On a store that holds its views, the part's first refresh, after the replay, starts the
 	// timeline refresh.
