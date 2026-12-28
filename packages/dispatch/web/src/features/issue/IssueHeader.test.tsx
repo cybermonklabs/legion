@@ -908,7 +908,7 @@ test("a choice of the parent-status question hands the focus on once its write l
     await view.user.keyboard("{Enter}");
     const dialog = within(await view.q.findByRole("dialog", { name: "Move CORE-1 to Done?" }));
     const choice = dialog.getByRole("button", { name: "Move them with it" });
-    await waitFor(() => expect(choice).toBeEnabled());
+    await waitFor(() => expect(choice).not.toHaveAttribute("aria-disabled"));
     act(() => choice.focus());
     await view.user.keyboard("{Enter}");
     await waitFor(() => expect(choice).toHaveTextContent("Saving…"));
@@ -978,7 +978,7 @@ test("a choice of the parent-status question that lands with no answer hands the
     await view.user.keyboard("{Enter}");
     const dialog = within(await view.q.findByRole("dialog", { name: "Move CORE-1 to Done?" }));
     const choice = dialog.getByRole("button", { name: "Move them with it" });
-    await waitFor(() => expect(choice).toBeEnabled());
+    await waitFor(() => expect(choice).not.toHaveAttribute("aria-disabled"));
     act(() => choice.focus());
     await view.user.keyboard("{Enter}");
     await waitFor(() => expect(choice).toHaveTextContent("Saving…"));
