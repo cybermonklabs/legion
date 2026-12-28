@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The CI block every subagent brief carries, and the pod role's **CI reads**, name the command that makes each copy: `gh api --allow-escape-sequences repos/<owner>/<repo>/actions/jobs/<job id>/logs` for a job log and `gh api repos/<owner>/<repo>/actions/artifacts/<artifact id>/zip` for an artifact.
+  Without the flag, gh refuses a job log that holds colour codes, and that refusal became a permanent `<copy>.claim/error`, so every later reader reported the log UNKNOWN.
+  `legion gh` reads `gh api --allow-escape-sequences <endpoint>` as a call that writes nothing, as it reads the same call without the flag, so the job-log command gets the same guard and the same token as before, also for an owner the bundle holds no directory for.
+time: 2026-12-28T17:49:18Z
+custom:
+    Issue: INFRA-10224

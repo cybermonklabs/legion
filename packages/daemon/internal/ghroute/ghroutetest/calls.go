@@ -66,6 +66,7 @@ var APIReadSpellings = [][]string{
 	{"-X", "GET"}, {"--method", "GET"}, {"-H", "Accept: application/vnd.github+json"}, {"--header", "Accept: application/json"},
 	{"--paginate", "-q", ".[].number", "--cache", "60m"},
 	{"-X", "GET", "-H", "Accept: application/json", "--jq", ".[].number"},
+	{"--allow-escape-sequences"}, {"--allow-escape-sequences", "--paginate", "--jq", ".[].number"},
 }
 
 var APIReadEndpoints = []string{
@@ -83,6 +84,7 @@ var APIGuardedSpellings = [][]string{
 	{"-f", "x=y"}, {"-fk=v"}, {"--raw-field=k=v"}, {"-F", "k=v"}, {"--field=k=v"}, {"-iF", "k=v"},
 	{"--method", "GET", "-f", "state=open"}, {"--input", "-"}, {"--input=-"},
 	{"-H", "X-HTTP-Method-Override: POST"}, {"-H", "X-HTTP-Method: POST"}, {"-H", "X-Method-Override: POST"},
+	{"--allow-escape-sequences=true"}, {"--allow-escape-sequences", "-XPOST"}, {"--allow-escape-sequences", "-f", "x=y"},
 }
 
 var APIGuardedEndpoints = []string{
