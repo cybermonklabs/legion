@@ -3,6 +3,7 @@ package githubapp
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -271,7 +272,7 @@ func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call
 		answer.limited, kind = classifyLimitAt(status, response.Header, data, c.limitNow())
 		answer.primary = kind == githubrate.PrimaryLimit
 		if answer.limited != nil {
-			answer.limited.Incomplete = !answer.complete
+			answer.limited.Incomplete = !answer.complete || bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) && !json.Valid(data)
 		}
 	}
 	if err != nil && answer.limited == nil {
@@ -472,7 +473,7 @@ func (call *restCall) result(response *http.Response, body []byte, err error) ([
 		return nil, 0, nil, refused
 	}
 	if answer := call.answer; answer != nil && (response != nil || call.terminal) {
-		if answer.limited != nil && !answer.complete {
+		if answer.limited != nil && answer.limited.Incomplete {
 			return nil, 0, nil, answer.limited
 		}
 		if answer.limited != nil && !call.raw {
