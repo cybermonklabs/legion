@@ -668,11 +668,11 @@ test("Apply hands the focus to Discard, and on when the rows are read again more
 });
 
 test.each([
-  ["Discard", "discardPendingEdits"],
-  ["Apply to this document", "applyKeptRows"],
+  ["Discard", "Discarding…", "discardPendingEdits"],
+  ["Apply to this document", "Applying…", "applyKeptRows"],
 ] as const)(
-  "%s keeps the focus and takes no second press while the browser's database takes more than a minute, then hands the focus on",
-  async (name, change) => {
+  "%s says %s, keeps the focus and takes no second press while the browser's database takes more than a minute, then hands the focus on",
+  async (name, busy, change) => {
     const artifactId = documentId();
     const server = serverWith("shared", 100);
     await saveChanges(artifactId, alice, server, [(browser) => typeInto(browser, " typed")], 0);
@@ -713,6 +713,7 @@ test.each([
       jest.useRealTimers();
       expect(changeRows).toHaveBeenCalledTimes(1);
       expect(control).toHaveFocus();
+      expect(control).toHaveAccessibleName(busy);
 
       slow.resolve();
       await waitFor(() => expect(screen.queryByTestId("kept-edits")).not.toBeInTheDocument());

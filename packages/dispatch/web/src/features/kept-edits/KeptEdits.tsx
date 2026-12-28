@@ -207,7 +207,7 @@ function KeptEditEntry({
             })}
             type="button"
           >
-            Apply to this document
+            {applyHeld ? "Applying…" : "Apply to this document"}
           </button>
         )}
         <button
