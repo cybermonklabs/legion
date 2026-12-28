@@ -200,11 +200,16 @@ func decodeHoldBody(w http.ResponseWriter, r *http.Request, v any) error {
 	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
-	err := decoder.Decode(v)
-	if err == nil && decoder.More() {
-		err = errors.New("body must contain one JSON value")
+	if err := decoder.Decode(v); err != nil {
+		return err
 	}
-	return err
+	switch _, err := decoder.Token(); {
+	case err == nil:
+		return errors.New("body must contain one JSON value")
+	case !errors.Is(err, io.EOF):
+		return err
+	}
+	return nil
 }
 
 // readHoldBody is decodeHoldBody answering in the hold routes' refusal, 413 too_large or 400

@@ -3,7 +3,7 @@
 # must fail: TestALoginNeedsTimeLeftAfterTheHubsRequest/a_part_of_a_second_counts_as_a_whole_one
 --- a/packages/envoy/internal/cipher/natscallout/callout.go
 +++ b/packages/envoy/internal/cipher/natscallout/callout.go
-@@ -492,7 +492,7 @@
+@@ -485,7 +485,7 @@
  	if issued.IsZero() {
  		issued, left = now.Truncate(time.Second), left-unnamedTimeReserve
  	}

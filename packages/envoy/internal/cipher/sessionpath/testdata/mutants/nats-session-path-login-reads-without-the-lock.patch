@@ -3,9 +3,9 @@
 # must fail: TestALoginWaitsForAChangeThatIsNotCommitted/a-stored-path
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
-@@ -267,7 +267,7 @@
+@@ -262,7 +262,7 @@
  	}
- 	able := l.Actor || slices.Contains(programs, Native)
+ 	programs := l.programs()
  	for {
 -		stored, found, err := s.storedPath(ctx, s.Pool, l.Session, " for share")
 +		stored, found, err := s.storedPath(ctx, s.Pool, l.Session, "")

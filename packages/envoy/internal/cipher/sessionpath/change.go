@@ -4,14 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-)
 
-var transferID = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
 
 func (s Store) in(ctx context.Context, options pgx.TxOptions, fn func(pgx.Tx) (commit bool, err error)) error {
 	tx, err := s.Pool.BeginTx(ctx, options)
@@ -38,14 +37,14 @@ func (s Store) in(ctx context.Context, options pgx.TxOptions, fn func(pgx.Tx) (c
 // of the tool that hung before it sent its request moves no session after the move was given up.
 //
 // While a restore of the database is not finished, only the operator's two steps of it are judged,
-// FromAny and FromNone.
+// FromAny and FromNone. FromAny is the operator's alone at every time.
 //
 // A change takes its time only when it holds the session's row and has its lock on the table of
 // changes. So each login that read the path before is older than that time, each login after it
 // waits, and ChangedSince waits for a change that has its time and is not written yet.
 func (s Store) Change(ctx context.Context, rules Rules, r ChangeRequest) (Changed, *ChangeRefused, error) {
-	if rules.Offer == Restoring && !(r.Operator && (r.From == FromAny || r.From == FromNone)) {
-		return Changed{}, &ChangeRefused{Code: RefusedTryAgain}, nil
+	if refused := r.refusedAlone(rules); refused != nil {
+		return Changed{}, refused, nil
 	}
 	var v verdict
 	err := s.in(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) (bool, error) {
@@ -56,11 +55,16 @@ func (s Store) Change(ctx context.Context, rules Rules, r ChangeRequest) (Change
 	if err != nil {
 		return Changed{}, nil, err
 	}
+	if v.refused != nil && v.refused.Before {
+		state, err := s.Read(ctx, r.Session)
+		if err != nil {
+			return Changed{}, nil, err
+		}
+		v.refused.Changed = state.now()
+	}
 	return v.changed, v.refused, nil
 }
 
-// verdict is what a ChangeRequest gets. stores says that its transaction has something to commit, and
-// ends that its refusal ends the move.
 type verdict struct {
 	changed      Changed
 	refused      *ChangeRefused
@@ -76,16 +80,16 @@ func (s Store) change(ctx context.Context, tx pgx.Tx, rules Rules, r ChangeReque
 		path, err := s.pathNow(ctx, tx, r.Session)
 		return verdict{changed: answer(path, made)}, err
 	}
-	if code := refusedAlone(rules, r); code != "" {
-		return verdict{refused: &ChangeRefused{Code: code}}, nil
+	if r.From == FromAny && rules.Offer != Restoring {
+		return verdict{refused: invalid(`"from": "any" is taken only while the stack's setting says that a restore is not finished`)}, nil
 	}
 	if r.From == FromNone {
 		changed, stored, err := s.storeWhereNone(ctx, tx, r.Session)
 		return verdict{changed: changed, stores: stored}, err
 	}
 	if r.From != FromAny {
-		if refused, err := s.refusedBefore(ctx, tx, r); refused != nil || err != nil {
-			return verdict{refused: refused}, err
+		if code, err := s.refusedBefore(ctx, tx, r); code != "" || err != nil {
+			return verdict{refused: &ChangeRefused{Code: code, Before: true}}, err
 		}
 	}
 	savepoint, err := tx.Begin(ctx)
@@ -103,8 +107,6 @@ func (s Store) change(ctx context.Context, tx pgx.Tx, rules Rules, r ChangeReque
 	return v, s.keepRefusal(ctx, tx, r, v.refused.Code)
 }
 
-// judge makes the change that r asks for, or refuses it. Its lock on a session without a path leaves
-// a row that stores none.
 func (s Store) judge(ctx context.Context, tx pgx.Tx, rules Rules, r ChangeRequest) (verdict, error) {
 	now, err := s.lockAndTakeTheTime(ctx, tx, r.Session)
 	if err != nil {
@@ -145,7 +147,7 @@ func (s Store) judge(ctx context.Context, tx pgx.Tx, rules Rules, r ChangeReques
 	case transfer.elsewhere:
 		return verdict{refused: &ChangeRefused{Code: RefusedTransferUsed, Changed: stands}}, nil
 	case r.Transfer == "" && to == Legacy && newest != nil && newest.To == Native:
-		return verdict{refused: &ChangeRefused{Code: RefusedInvalid}}, nil
+		return verdict{refused: invalid(`"from": "any" stores "legacy" without a "transfer" only where the session's newest change is not to native`)}, nil
 	case r.Transfer == "" && path == to && found:
 		return verdict{changed: Changed{Path: r.To}}, nil
 	case r.Transfer == "":
@@ -172,7 +174,7 @@ func answer(path Path, c *RecordedChange) Changed {
 }
 
 func (s Store) madeBefore(ctx context.Context, tx pgx.Tx, r ChangeRequest) (*RecordedChange, error) {
-	if !transferID.MatchString(r.Transfer) {
+	if r.Transfer == "" {
 		return nil, nil
 	}
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('session-path-transfer ' || $1, 0))`, r.Transfer); err != nil {
@@ -189,32 +191,53 @@ func (s Store) madeBefore(ctx context.Context, tx pgx.Tx, r ChangeRequest) (*Rec
 	return &made, nil
 }
 
-func refusedAlone(rules Rules, r ChangeRequest) string {
-	to := Path(r.To)
-	valid := r.Session != "" && to.Known()
-	switch r.From {
-	case FromNone:
-		valid = valid && to == Legacy && r.Transfer == "" && r.Place == 0
-	case FromAny:
-		recorded := transferID.MatchString(r.Transfer) && r.Place > 0
-		valid = valid && rules.Offer == Restoring && (recorded || r.Transfer == "" && r.Place == 0)
-	default:
-		from := Path(r.From)
-		valid = valid && from.Known() && from != to && transferID.MatchString(r.Transfer) && r.Place == 0
+func (r ChangeRequest) refusedAlone(rules Rules) *ChangeRefused {
+	restoring := rules.Offer == Restoring
+	if r.By == "" || r.From == FromAny && !r.Operator && !restoring {
+		return &ChangeRefused{Code: RefusedNotOperator}
 	}
+	if why := r.fault(); why != "" {
+		return invalid(why)
+	}
+	if restoring && !(r.Operator && (r.From == FromAny || r.From == FromNone)) {
+		return &ChangeRefused{Code: RefusedTryAgain}
+	}
+	return nil
+}
+
+func invalid(why string) *ChangeRefused { return &ChangeRefused{Code: RefusedInvalid, Why: why} }
+
+func (r ChangeRequest) fault() string {
+	move, placed := r.Transfer != "", r.Place != 0
 	switch {
-	case !valid:
-		return RefusedInvalid
-	case r.By == "":
-		return RefusedNotOperator
+	case r.Session == "":
+		return "the request names no session"
+	case !Path(r.To).Known():
+		return `"to" is legacy or native`
+	case move && !native.ValidTransferID(r.Transfer):
+		return `"transfer" is 32 lower-case hex characters`
+	}
+	switch r.From {
+	case string(Legacy), string(Native):
+		if !move || placed || r.From == r.To {
+			return `"from": "legacy" or "native" takes a "transfer" and the other path in "to", and no "place"`
+		}
+	case FromNone:
+		if move || placed || r.To != string(Legacy) {
+			return `"from": "none" takes "to": "legacy", and no "transfer" and no "place"`
+		}
+	case FromAny:
+		if move != placed || placed && (r.Place < 1 || r.Place > native.JSONSequenceMax) {
+			return fmt.Sprintf(`"from": "any" takes a "transfer" with a "place" from 1 to %d, or neither`, native.JSONSequenceMax)
+		}
+	default:
+		return `"from" is legacy, native, none or any`
 	}
 	return ""
 }
 
 type transferUses struct{ here, back, elsewhere bool }
 
-// endsTheMove reports whether the refusal code stands from then on. A move that has changed the path
-// can still go back, once its program is updated.
 func endsTheMove(code string, moved bool) bool {
 	switch code {
 	case RefusedNoPath, RefusedOtherPath:
@@ -225,29 +248,14 @@ func endsTheMove(code string, moved bool) bool {
 	return false
 }
 
-// refusedBefore answers the kept refusal of r's move. It stands for both directions, so a late request
-// there changes no path after the way back was refused. A direction in which the move has made its
-// change never comes here: madeBefore answers it.
-func (s Store) refusedBefore(ctx context.Context, tx pgx.Tx, r ChangeRequest) (*ChangeRefused, error) {
-	refused := ChangeRefused{Before: true}
+func (s Store) refusedBefore(ctx context.Context, tx pgx.Tx, r ChangeRequest) (string, error) {
+	var code string
 	err := tx.QueryRow(ctx, `select error from `+s.table("session_path_refusals")+`
-		where session = $1 and transfer = $2`, r.Session, r.Transfer).Scan(&refused.Code)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return nil, nil
-	case err != nil:
-		return nil, fmt.Errorf("sessionpath: look for the move's refusal: %w", err)
+		where session = $1 and transfer = $2`, r.Session, r.Transfer).Scan(&code)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", fmt.Errorf("sessionpath: look for the move's refusal: %w", err)
 	}
-	path, err := s.pathNow(ctx, tx, r.Session)
-	if err != nil {
-		return nil, err
-	}
-	newest, err := s.newestChange(ctx, tx, r.Session)
-	if err != nil {
-		return nil, err
-	}
-	refused.Changed = answer(path, newest)
-	return &refused, nil
+	return code, nil
 }
 
 func (s Store) keepRefusal(ctx context.Context, tx pgx.Tx, r ChangeRequest, code string) error {
@@ -310,7 +318,9 @@ func (s Store) usesOf(ctx context.Context, tx pgx.Tx, r ChangeRequest) (transfer
 }
 
 func (s Store) setPath(ctx context.Context, tx pgx.Tx, session string, path Path, link string, at time.Time) error {
-	if _, err := tx.Exec(ctx, `update `+s.table("session_paths")+` set path = $2, link = $3, set_at = $4, used_at = $4 where session = $1`,
+	if _, err := tx.Exec(ctx, `update `+s.table("session_paths")+` as p set path = $2, link = $3, set_at = $4, used_at = $4,
+			holder = case when `+counts+` then p.holder end, programs = case when `+counts+` then p.programs end, actor = p.actor and `+counts+`
+		where p.session = $1`,
 		session, path, link, at); err != nil {
 		return fmt.Errorf("sessionpath: store the path: %w", err)
 	}
@@ -335,7 +345,8 @@ func (s Store) storeWhereNone(ctx context.Context, tx pgx.Tx, session string) (C
 	tag, err := tx.Exec(ctx, `insert into `+s.table("session_paths")+` as p (session, path, link, set_at, used_at)
 		select $1, 'legacy', $2, clock_timestamp(), clock_timestamp()
 		where coalesce((select c.to_path from `+s.table("session_path_changes")+` c where c.session = $1 order by c.place desc limit 1), 'legacy') = 'legacy'
-		on conflict (session) do update set path = excluded.path, link = excluded.link, set_at = excluded.set_at, used_at = excluded.used_at
+		on conflict (session) do update set path = excluded.path, link = excluded.link, set_at = excluded.set_at, used_at = excluded.used_at,
+			holder = excluded.holder, programs = excluded.programs, actor = excluded.actor
 		where not `+counts, session, newLink())
 	if err != nil {
 		return Changed{}, false, fmt.Errorf("sessionpath: store the path of a session without one: %w", err)

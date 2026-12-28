@@ -3,7 +3,7 @@
 # must fail: TestALoginNeedsTimeLeftAfterTheHubsRequest/a_request_that_names_no_time
 --- a/packages/envoy/internal/cipher/natscallout/callout.go
 +++ b/packages/envoy/internal/cipher/natscallout/callout.go
-@@ -490,7 +490,7 @@
+@@ -483,7 +483,7 @@
  func loginEnd(issued, now, expires time.Time) (time.Time, bool) {
  	left := min(userLife, expires.Sub(now))
  	if issued.IsZero() {

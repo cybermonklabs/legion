@@ -1,14 +1,15 @@
-# nats-session-path-client-first-refusal-untold: a refused first connection, which nats.go tells no handler of, is not counted.
+# nats-session-path-client-first-refusal-untold: the bus does not tell the credential that its first connection was refused, which nats.go tells the caller of Connect alone.
 # package: ./natscred/
-# must fail: TestARefusedFirstConnectionAsksForATokenAtItsSecondRefusal
---- a/packages/envoy/natscred/session.go
-+++ b/packages/envoy/natscred/session.go
-@@ -104,7 +104,7 @@
- 	c.mu.Lock()
- 	unanswered := c.refusals.unanswered
- 	c.mu.Unlock()
--	if unanswered {
-+	if false && unanswered {
- 		c.failed(nats.ErrAuthorization)
- 	}
- 	connected, reconnected, failed := o.ConnectedCB, o.ReconnectedCB, o.ReconnectErrCB
+# must fail: TestARefusedFirstConnectionAsksForATokenAtItsSecondRefusal/a_dial_of_the_bus
+--- a/packages/envoy/internal/bus/connect.go
++++ b/packages/envoy/internal/bus/connect.go
+@@ -391,9 +391,6 @@
+ 				return connected.conn, nil
+ 			}
+ 			lastErr = connected.err
+-			if callbacks.notConnected != nil {
+-				callbacks.notConnected(lastErr)
+-			}
+ 		case <-ctx.Done():
+ 			go func() {
+ 				connected := <-result

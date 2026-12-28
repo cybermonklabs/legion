@@ -3,7 +3,7 @@
 # must fail: TestEachRefusalOfAChangeInTheOrderOfItsTable/other-path-over-change-open
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -181,10 +181,10 @@
+@@ -270,10 +270,10 @@
  	switch {
  	case path == "":
  		return RefusedNoPath

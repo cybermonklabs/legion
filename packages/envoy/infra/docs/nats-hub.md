@@ -599,22 +599,24 @@ was moved since reads as `legacy`, and nothing would refuse it, so its unread ma
    | --- | --- |
    | Its newest stored change has a `place` as high as the tool's record and the log, or higher | nothing |
    | The log's last record for it, its list or the list's end by a move back (`left_by`), names a change with a higher `place` than the tool's record | that `place` with a new `transfer`: `native` for a list and for an end that the session wrote itself, `legacy` for an end by a move back |
-   | The tool's record has a change that was made | that change's `transfer`, `place` and path |
+   | The tool's record has changes that were made | the `transfer`, `place` and path of the newest of them |
    | Its list has not ended, or the session ended it itself | `{"from": "any", "to": "native"}` |
    | Every other session | nothing if it has a path, else `{"from": "none", "to": "legacy"}` |
 
 4. One minute after the last request, set `BROKER_NATS_SESSION_PROFILES` back. The programs ask every
    30 seconds in that time and come back by themselves.
 
-A `place` is the broker's own count of the session's changes, so no clock is compared. A request whose
+A `place` is the broker's own count of the session's changes, from 1 to 9007199254740991, so no clock
+is compared. A request whose
 `place` is not above the stored one changes nothing and answers the stored change.
 
 **The connections' labels.** Each connection of a session, a service or the ClickHouse reader carries
 labels in its user's tags, `envoy-<kind>:<32 hex digits>`, one for each record behind its right:
 `token`, `credential`, `signin`, `registration`, `binding`, `person`, `service`, `pod` and `path`. A
 `registration` is one session's own, also where several sessions share a pod or a machine. The digits
-are a keyed hash of the record's id. The key is the broker's database's own
-(`connection_label_key`), so a label tells an outsider nothing and differs from stack to stack.
+are a keyed hash of the record's id, for a `person` the address in lower case. The key is the
+broker's database's own (`connection_label_key`), so a label tells an outsider nothing and differs
+from stack to stack.
 
 ## The hub's listener
 

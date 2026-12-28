@@ -4,8 +4,8 @@
 # must fail: TestTwoSessionsAtOnceDoNotShareATransfer
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -139,9 +139,6 @@
- 	if !transferID.MatchString(r.Transfer) {
+@@ -177,9 +177,6 @@
+ 	if r.Transfer == "" {
  		return nil, nil
  	}
 -	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('session-path-transfer ' || $1, 0))`, r.Transfer); err != nil {

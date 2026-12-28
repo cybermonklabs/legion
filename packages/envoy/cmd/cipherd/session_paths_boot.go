@@ -18,14 +18,8 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// sessionPathPoolSize is the connections of the pool that every question about a session's mail path
-// uses, so that a table of paths that does not answer takes none that a secret request waits on.
 const sessionPathPoolSize = 8
 
-// nativeGrantBuild is the subjects, parted by commas, that a session on sessionpath.Native may publish
-// and subscribe to, SESSION standing for its id. The linker sets it in a test build alone: this
-// release has no grant for that path, and so refuses to start where a setting offers it
-// (refuseSessionPathSettings).
 var nativeGrantBuild string
 
 func nativeGrant() func(session string) (natsgrant.Permissions, error) {
@@ -38,8 +32,6 @@ func nativeGrant() func(session string) (natsgrant.Permissions, error) {
 	}
 }
 
-// refuseSessionPathSettings refuses settings that do not go together. While the stack restores its
-// database they stand as they will be afterwards, and none of them is used.
 func refuseSessionPathSettings(paths config.NATSSessionPaths, granted bool) error {
 	rules := paths.Rules
 	var faults []string
@@ -82,10 +74,9 @@ func (p sessionPaths) inTokens() oauth.PathSettings {
 		Tell: func(ctx context.Context, r sessionpath.TokenRequest) (sessionpath.Told, error) {
 			return p.store.Tell(ctx, p.rules, r)
 		},
-		Stored: func(ctx context.Context, session string) (string, error) {
-			return p.store.Stored(ctx, p.rules, session)
+		Stored: func(ctx context.Context, l sessionpath.Login) (sessionpath.Standing, error) {
+			return p.store.Stored(ctx, p.rules, l)
 		},
-		Offers:  p.rules.Offers,
 		Install: p.text,
 	}
 }
