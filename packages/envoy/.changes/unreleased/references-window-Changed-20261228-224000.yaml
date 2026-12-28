@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  A references read takes at most the first 1,265 characters of each comment's and message's body
+  from the database, whatever the body's length: the excerpts are cut from no more. This holds for
+  `GET /api/v1/references`, `GET /api/v2/references` and every other read that names a comment or a
+  message by its first words. No excerpt changes.
+time: 2026-12-28T22:40:00.000000000Z
+custom:
+    Issue: references-window
