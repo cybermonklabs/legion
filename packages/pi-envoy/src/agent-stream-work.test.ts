@@ -249,6 +249,32 @@ describe("a session's to-do list and subagents together", () => {
     expect(published.at(-1)).toEqual([]);
   });
 
+  test("after a fork, a subagent of the session before it is listed again when revived, until a move", () => {
+    let sessionFile = PARENT;
+    const published: AgentStreamSubagent[][] = [];
+    const session = new SessionWork({
+      publish: (_plan, subagents) => published.push([...subagents]),
+      sessionFile: () => sessionFile,
+    });
+    session.restore([], true);
+    session.lifecycle(lifecycle("Scout", "started"));
+    session.switching("fork");
+    sessionFile = "/sessions/2026-12-28T21-00-00-000Z_fork.jsonl";
+    session.restore([], true);
+    session.lifecycle(lifecycle("Scout", "completed"));
+    session.turnStarted([]);
+    session.turnEnded();
+    session.turnStarted([]);
+    expect(published.at(-1)).toEqual([]);
+
+    session.lifecycle(lifecycle("Scout", "started"));
+    expect(published.at(-1)?.map(({ id }) => id)).toEqual(["Scout"]);
+
+    session.restore([], true);
+    session.lifecycle(lifecycle("Scout", "started"));
+    expect(published.at(-1)).toEqual([]);
+  });
+
   test("a move announced with another reason, or none, lists no subagents", () => {
     for (const reason of ["new", "resume", undefined]) {
       const { published, session } = work();

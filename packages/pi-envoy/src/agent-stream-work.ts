@@ -98,6 +98,7 @@ export class SessionSubagents {
   readonly #deps: SessionSubagentsDeps;
   readonly #rows = new Map<string, AgentStreamSubagent>();
   readonly #endedIn = new Map<string, number>();
+  readonly #accepted = new Set<string>();
   #turn = 0;
   #turnRunning = false;
   #timer: Timer | undefined;
@@ -120,9 +121,10 @@ export class SessionSubagents {
     if (frame.status === "started") {
       const sessionFile = text(frame.sessionFile);
       const parent = this.#deps.sessionFile();
-      if (row === undefined && sessionFile !== undefined && parent !== undefined) {
+      if (!this.#accepted.has(id) && sessionFile !== undefined && parent !== undefined) {
         if (`${path.dirname(sessionFile)}.jsonl` !== parent) return;
       }
+      this.#accepted.add(id);
       const agent = text(frame.agent);
       this.#rows.set(id, {
         id,
@@ -188,6 +190,7 @@ export class SessionSubagents {
   clear(): void {
     this.#rows.clear();
     this.#endedIn.clear();
+    this.#accepted.clear();
     this.#publish();
   }
 
