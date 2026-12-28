@@ -183,6 +183,9 @@ func Declare[I, O any](set *Set, op Operation[I, O]) Operation[I, O] {
 		panic(fmt.Sprintf("module %s declares %s %s after its set was first read", set.module, op.Huma.Method, op.Huma.Path))
 	}
 	set.operations = append(set.operations, op.Facts())
+	declaring.Lock()
+	Declared = append(Declared, op.Facts())
+	declaring.Unlock()
 	return op
 }
 
@@ -193,3 +196,9 @@ func (set *Set) Operations() []OperationFacts {
 	set.sealed = true
 	return slices.Clone(set.operations)
 }
+
+// Declared is every operation that the process has declared. It is in no commit that lands.
+var (
+	declaring sync.Mutex
+	Declared  []OperationFacts
+)
