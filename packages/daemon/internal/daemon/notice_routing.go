@@ -47,6 +47,8 @@ var errNoticeRowGone = errors.New("the notice row was deleted under its lease")
 
 var errGoalCheckEnded = errors.New("the goal-check notice's opening no longer stands")
 
+var errFailureAnswered = errors.New("the child architect's failure no longer needs action: the architect ran again or was stopped")
+
 var errDesignGateReminderObsolete = errors.New("the design-gate reminder no longer applies")
 
 // Leaving admitted differs from other ways a reminder goes stale: the same run can become overdue again.
@@ -85,6 +87,15 @@ func (r *outbox) stillOwed(ctx context.Context, tx pgx.Tx, row record.OutboxRow,
 	if !leased {
 		return errNoticeRowGone
 	}
+	if notice, ok := payload.(record.Notice); ok && notice.Kind == "worker-died" && notice.Role == claim.RoleArchitect {
+		answered, err := r.failureAnswered(ctx, tx, row)
+		if err != nil {
+			return err
+		}
+		if answered {
+			return errFailureAnswered
+		}
+	}
 	request, asks := record.ChangesRequest(payload)
 	if !asks {
 		return nil
@@ -97,6 +108,26 @@ func (r *outbox) stillOwed(ctx context.Context, tx pgx.Tx, row record.OutboxRow,
 		return changesSuperseded{approved: superseded.By.Version}
 	}
 	return nil
+}
+
+func (r *outbox) failureAnswered(ctx context.Context, tx pgx.Tx, row record.OutboxRow) (bool, error) {
+	issue, err := r.records.Issue(ctx, tx, row.Issue)
+	if err != nil || issue == nil || claim.IsTreeRoot(issue.Key, issue.Tree) {
+		return false, err
+	}
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return false, err
+	}
+	token, err := claim.NewToken(project, issue.Key, claim.RoleArchitect)
+	if err != nil {
+		return false, err
+	}
+	held, err := r.heldClaim(ctx, tx, token)
+	if err != nil {
+		return false, err
+	}
+	return held.State == supervise.StateQueued || held.LastReady.After(row.CreatedAt), nil
 }
 
 type noticeRoute struct {
@@ -336,6 +367,9 @@ func noticeArchitect(project string, tree map[string]record.Issue, issue record.
 	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice || notice.Kind == record.GoalCheckNotice ||
 		notice.Kind == record.RefreshHeldNotice {
 		return claim.NewToken(project, issue.Key, claim.RoleArchitect)
+	}
+	if notice.Kind == "worker-died" {
+		return record.FailureArchitect(project, tree, issue, notice.Role)
 	}
 	return record.OwningArchitect(project, tree, issue, record.NoticeStartsAtParent(notice.Kind, notice.Role), runs)
 }

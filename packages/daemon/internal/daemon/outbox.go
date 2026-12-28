@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -1673,6 +1674,8 @@ func (r *outbox) publishDesignGates(ctx context.Context, payload record.DesignGa
 	return nil
 }
 
+const dispatchRoleFailureCauseBytes = 2000
+
 func (r *outbox) publishRoleHolders(ctx context.Context, payload record.RoleHoldersPublish) error {
 	if r.dispatch == nil {
 		return errors.New("role holders executor has no Dispatch client")
@@ -1689,7 +1692,16 @@ func (r *outbox) publishRoleHolders(ctx context.Context, payload record.RoleHold
 	for i, holder := range held {
 		holders[i] = dispatch.RoleHolder{Role: string(holder.Role), Session: holder.Session, Claim: string(holder.Claim), WorksStep: holder.WorksStep}
 	}
-	if err := r.dispatch.PutRoleHolders(ctx, payload.Issue, holders); err != nil {
+	var failures []dispatch.RoleFailure
+	for _, failure := range payload.Failures {
+		id := failure.ID()
+		if slices.ContainsFunc(failures, func(sent dispatch.RoleFailure) bool { return sent.ID == id }) {
+			continue
+		}
+		cause, _ := redact.Bytes(failure.Cause, dispatchRoleFailureCauseBytes)
+		failures = append(failures, dispatch.RoleFailure{ID: id, Role: string(failure.Role), Session: failure.Session, Cause: cause, At: failure.At.UTC()})
+	}
+	if err := r.dispatch.PutRoleHolders(ctx, payload.Issue, holders, failures); err != nil {
 		return fmt.Errorf("publish the role holders of %s: %w", payload.Issue, err)
 	}
 	return nil
@@ -1977,6 +1989,11 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if errors.Is(err, errGoalCheckEnded) {
 		r.log.Info("outbox goal-check notice finished without publishing: its opening no longer stands",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "opening", payload.GoalCheck.Opening)
+		return nil
+	}
+	if errors.Is(err, errFailureAnswered) {
+		r.log.Info("outbox notice finished without publishing: the child architect it is about ran again or was stopped",
+			"row", row.ID, "kind", payload.Kind, "issue", row.Issue)
 		return nil
 	}
 	var superseded changesSuperseded

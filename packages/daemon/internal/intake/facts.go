@@ -1359,6 +1359,10 @@ type ClaimFailed struct {
 	PendingLook *supervise.CheckLook `json:",omitempty"`
 
 	StartRow int64 `json:",omitzero"`
+
+	// Retrying says the claim is an architect that reached a budget a worker fails at and is started
+	// again; the claim did not fail.
+	Retrying bool `json:",omitzero"`
 }
 
 func (f ClaimFailed) namedIssue() (string, bool) { return f.Issue, true }

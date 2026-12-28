@@ -210,7 +210,7 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (boo
 			return false, err
 		}
 		if taskClaim {
-			return saveTaskClaimProcess(ctx, tx, c)
+			return s.saveTaskClaimProcess(ctx, tx, c)
 		}
 	}
 	holders, state, left := s.queuesRoleHolders(c), s.queuesState(c), s.queuesLeftSessionRelease(c)
@@ -226,13 +226,10 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (boo
 	if err != nil {
 		return false, err
 	}
-	if holders && (roleHolder(c.State, c.Session) != roleHolder(stored.state, stored.session) || over != stored.over) {
-		queued, err := EnqueueRoleHolders(ctx, tx, c.Project, c.Issue, time.Now().UTC())
-		if err != nil {
-			return false, fmt.Errorf("put claim %s: %w", c.Token, err)
-		}
-		if queued {
-			pg.OnCommit(ctx, func() { s.wakeRoleHolders(c.Issue) })
+	if holders && (roleHolder(c.State, c.Session) != roleHolder(stored.state, stored.session) || over != stored.over ||
+		len(c.Failures) > 0) {
+		if err := s.queueRoleHolders(ctx, tx, c); err != nil {
+			return false, err
 		}
 	}
 	if state != nil {
@@ -256,6 +253,17 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (boo
 		pg.OnCommit(ctx, func() { s.wakeLeftSessionRelease(c.Issue) })
 	}
 	return over, nil
+}
+
+func (s *Store) queueRoleHolders(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
+	queued, err := EnqueueRoleHolders(ctx, tx, c.Project, c.Issue, time.Now().UTC(), c.Failures...)
+	if err != nil {
+		return fmt.Errorf("put claim %s: %w", c.Token, err)
+	}
+	if queued {
+		pg.OnCommit(ctx, func() { s.wakeRoleHolders(c.Issue) })
+	}
+	return nil
 }
 
 type storedClaim struct {

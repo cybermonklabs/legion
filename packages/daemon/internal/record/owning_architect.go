@@ -36,8 +36,27 @@ func OwnerClaim(issue Issue) (claim.Token, error) {
 
 func NoticeStartsAtParent(kind NoticeKind, role claim.Role) bool {
 	aboutItsArchitect := role == claim.RoleArchitect &&
-		(kind == "worker-died" || kind == "worker-stalled" || kind == ProviderErrorsNotice || kind == ClaimWriteRefusedNotice)
+		(kind == "worker-stalled" || kind == ProviderErrorsNotice || kind == ClaimWriteRefusedNotice)
 	return aboutItsArchitect || kind == "child-closed" || kind == "child-status"
+}
+
+// FailureArchitect is the fixed recipient of a worker-died notice: the issue's own architect for a
+// worker's failure, and for an architect's failure the architect of the issue's parent, or the
+// root's own architect where the issue is a root or its parent is not recorded.
+func FailureArchitect(project string, tree map[string]Issue, issue Issue, role claim.Role) (claim.Token, error) {
+	key := issue.Key
+	if !claim.IsIssueKey(key) {
+		key = issue.Tree
+	}
+	if role == claim.RoleArchitect {
+		key = issue.Tree
+		if issue.Parent != nil && !claim.IsTreeRoot(issue.Key, issue.Tree) {
+			if parent, ok := tree[*issue.Parent]; ok {
+				key = parent.Key
+			}
+		}
+	}
+	return claim.NewToken(project, key, claim.RoleArchitect)
 }
 
 func OwningIssue(project string, tree map[string]Issue, issue Issue, fromParent bool, runs func(claim.Token) bool) string {

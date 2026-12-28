@@ -2,13 +2,56 @@ package supervise
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
+
+type RoleFailureKind string
+
+const (
+	RoleFailedToStart  RoleFailureKind = "start"
+	RoleDied           RoleFailureKind = "death"
+	RoleExitedIdle     RoleFailureKind = "exit"
+	RoleRetired        RoleFailureKind = "retired"
+	RoleProviderFailed RoleFailureKind = "provider_error"
+)
+
+// RoleFailure is a failed or unproductive exit of a claim's agent, carried from the machine to the
+// write that records it, which queues it for Dispatch's issue.role_failed record.
+type RoleFailure struct {
+	Claim   claim.Token     `json:"claim"`
+	Role    claim.Role      `json:"role"`
+	Kind    RoleFailureKind `json:"kind"`
+	Cause   string          `json:"cause"`
+	At      time.Time       `json:"at"`
+	Session string          `json:"session"`
+}
+
+// ID names the failure once for its issue, which is how Dispatch drops a failure sent again.
+func (f RoleFailure) ID() string {
+	return fmt.Sprintf("%s:%s:%s", f.Claim, f.Kind, f.At.UTC().Format(time.RFC3339Nano))
+}
+
+func (m *Machine) recordFailure(kind RoleFailureKind, cause string, at time.Time) {
+	m.failures = append(m.failures, RoleFailure{Claim: m.claim.Token, Role: m.claim.Role, Kind: kind, Cause: cause, At: at,
+		Session: m.claim.Session})
+}
+
+func (m *Machine) confirmFailures(written []RoleFailure) {
+	if len(written) == 0 || len(written) > len(m.failures) || !slices.Equal(written, m.failures[:len(written)]) {
+		return
+	}
+	m.failures = slices.Clip(m.failures[len(written):])
+	if len(m.failures) == 0 {
+		m.failures = nil
+	}
+}
 
 type EndedWork struct {
 	At                         time.Time              `json:"at"`
@@ -31,9 +74,11 @@ type EndedWork struct {
 	Reported                   bool                   `json:"reported"`
 	Told                       bool                   `json:"told,omitempty"`
 	ToldBy                     string                 `json:"toldBy,omitempty"`
+	FailedStarts               int                    `json:"failedStarts,omitempty"`
+	StartFailure               string                 `json:"startFailure,omitempty"`
 }
 
-func (e EndedWork) Tells() bool { return e.Cause != "" && !e.Told }
+func (e EndedWork) Tells() bool { return (e.Cause != "" || e.FailedStarts > 0) && !e.Told }
 
 func (e EndedWork) joined(newer EndedWork) EndedWork {
 	newer.Turn = newer.Turn || e.Turn
@@ -47,7 +92,17 @@ func (e EndedWork) joined(newer EndedWork) EndedWork {
 	}
 	newer.Kinds = kinds
 	newer.Reported = newer.Reported && e.Reported
+	newer.FailedStarts, newer.StartFailure = e.FailedStarts, e.StartFailure
 	return newer
+}
+
+func (e EndedWork) afterFailedStart(cause string, at time.Time, generation uint64) EndedWork {
+	if !e.Tells() {
+		e = EndedWork{At: at, Generation: generation, Reported: true}
+	}
+	e.FailedStarts++
+	e.StartFailure = cause
+	return e
 }
 
 func (e EndedWork) clone() EndedWork {

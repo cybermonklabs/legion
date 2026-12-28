@@ -2284,8 +2284,25 @@ func failSessionConflict(m *Machine, ctx context.Context, ev Event) error {
 }
 
 func exit(m *Machine, ctx context.Context, ev Event) error {
-	m.log.Info("supervise: the agent reported its exit", "reason", ev.(RequestExit).Reason)
+	reason := ev.(RequestExit).Reason
+	m.log.Info("supervise: the agent reported its exit", "reason", reason)
+	if m.exitLeavesNothingOpen(ctx) {
+		m.recordFailure(RoleExitedIdle, "its agent ended its session with no request, ask or wait open: "+reason, m.deps.Clock.Now())
+	}
 	return m.ended(ctx, exitEnd, releaseAfter)
+}
+
+func (m *Machine) exitLeavesNothingOpen(ctx context.Context) bool {
+	if m.claim.Role != claim.RoleArchitect || m.deps.ExitAwaits == nil {
+		return false
+	}
+	awaits, err := m.deps.ExitAwaits(ctx, m.claim)
+	if err != nil {
+		m.log.Warn("supervise: the read of whether the architect's exit leaves a request, ask or wait open failed; the exit records no failure",
+			"error", err)
+		return false
+	}
+	return !awaits
 }
 
 func openPodUpdate(m *Machine, ctx context.Context, ev Event) error {

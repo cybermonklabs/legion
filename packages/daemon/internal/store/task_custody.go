@@ -695,10 +695,15 @@ func (s *Store) RecordTaskProcessExit(ctx context.Context, saved SavedTaskLaunch
 	})
 }
 
-func saveTaskClaimProcess(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error) {
+func (s *Store) saveTaskClaimProcess(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error) {
 	over, err := upsertClaimAndWork(ctx, tx, c)
 	if err != nil {
 		return false, err
+	}
+	if len(c.Failures) > 0 && s.queuesRoleHolders(c) {
+		if err := s.queueRoleHolders(ctx, tx, c); err != nil {
+			return false, err
+		}
 	}
 	if a := c.TaskModelAnswer; a != nil {
 		if err := recordTaskExecutionModel(ctx, tx, c.Token, *a); err != nil {

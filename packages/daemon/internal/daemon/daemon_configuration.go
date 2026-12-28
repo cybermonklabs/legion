@@ -156,6 +156,7 @@ type plan struct {
 	treeClosable            func(ctx context.Context, c supervise.Claim) (bool, error)
 	phaseRole               func(ctx context.Context, issue string) (claim.Role, error)
 	waitsOnChildren         func(ctx context.Context, c supervise.Claim) (bool, error)
+	exitAwaits              func(ctx context.Context, c supervise.Claim) (bool, error)
 	cacheRepositories       func() []ghrepo.Repository
 	memoryGuardKills        *memoryGuardKills
 	volumeReports           *volumeTrimReports
@@ -171,6 +172,7 @@ type plan struct {
 	sessionLost             func(c supervise.Claim, cause supervise.SessionLoss, detail string)
 	sessionStoreFault       func(c supervise.Claim, detail string)
 	providerErrorRunReached func(c supervise.Claim, reason string)
+	architectRetrying       func(c supervise.Claim, cause supervise.FailureCause, detail string)
 	claimWriteRefused       func(supervise.WriteRefusal)
 	tools                   map[string]string
 	project                 string

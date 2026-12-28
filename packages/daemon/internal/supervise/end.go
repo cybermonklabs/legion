@@ -318,6 +318,7 @@ func (m *Machine) endOverADeadProcess(ctx context.Context, kind endKind) error {
 		}
 		return err
 	}
+	m.recordFailure(RoleDied, m.claim.LastDeathCause, m.claim.LastDeathAt)
 	m.recordEnd(ctx, endDied(m.goneDeath), m.goneDeath.Cause.Kind, false, false, false)
 	m.awaitRecord(afterRecord{stops: []processStop{{loc: cloneLocator(m.claim.Locator), made: true,
 		session: m.claim.Session, sessionFile: m.claim.SessionFile}}})
