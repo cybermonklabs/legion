@@ -186,7 +186,7 @@ func (s Store) noteRequest(ctx context.Context, r TokenRequest, programs []Path)
 }
 
 func (s Store) note(ctx context.Context, session string, stored storedPath, holder string, programs []Path, actor, used bool) (bool, error) {
-	news := stored.holder == "" && holder != "" ||
+	news := takesThePlaceOf(holder, stored.holder) ||
 		programs != nil && (stored.programs == nil || !slices.Equal(stored.programs, programs)) ||
 		actor && !stored.actor ||
 		used && stored.usedLongAgo
@@ -194,7 +194,7 @@ func (s Store) note(ctx context.Context, session string, stored storedPath, hold
 		return true, nil
 	}
 	tag, err := s.Pool.Exec(ctx, `update `+s.table("session_paths")+` set
-			holder = coalesce(holder, nullif($3, '')),
+			holder = case when holder is null or holder like 'service:%' and $3 like 'person:%' then nullif($3, '') else holder end,
 			programs = coalesce($4, programs),
 			actor = actor or $5,
 			used_at = case when $6 and used_at <= clock_timestamp() - interval '1 day' then clock_timestamp() else used_at end

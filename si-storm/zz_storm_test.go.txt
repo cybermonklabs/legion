@@ -1,0 +1,280 @@
+//go:build unix
+
+package main
+
+import (
+	"bufio"
+	"context"
+	"crypto/ecdsa"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"math/rand/v2"
+	"net"
+	"net/http"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testnats"
+)
+
+type fromAddress struct {
+	base    http.RoundTripper
+	address string
+}
+
+func (f fromAddress) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("X-Forwarded-For", f.address)
+	return f.base.RoundTrip(r)
+}
+
+type stormSession struct {
+	name, token string
+	key         *ecdsa.PrivateKey
+}
+
+type stormSide struct {
+	name, hub, databaseURL string
+	brokers                []*brokerProcess
+	sessions               []stormSession
+	mint                   func()
+	minted                 time.Time
+}
+
+func stormCount() int {
+	if n, err := strconv.Atoi(os.Getenv("STORM_SESSIONS")); err == nil {
+		return n
+	}
+	return 21700
+}
+
+func newStormSide(t *testing.T, name, binary string) *stormSide {
+	cluster, github := oidctest.New(t), oidctest.New(t)
+	key := cluster.PublishKey(t, "cluster-key")
+	github.PublishKey(t, "github-key")
+	keys := testnats.NewCalloutKeys(t)
+	s := &stormSide{name: name, hub: testnats.StartWithCallout(t, keys), databaseURL: storetest.URL(t)}
+	env := append(append(exchangeEnv(t, s.databaseURL, cluster, github, 3600), calloutSeedEnv(t, keys)...),
+		giveUpLine(t), "BROKER_NATS_URLS="+s.hub, "BROKER_NATS_K8S_AUDIENCE=envoy-nats", "BROKER_TRUSTED_PROXY_HEADER=X-Forwarded-For",
+		"BROKER_NATS_SERVICES=operator/-/*=system:serviceaccount:envoy-operator:envoy-operator")
+	for range 2 {
+		s.brokers = append(s.brokers, startBroker(t, brokerOptions{Binary: binary, Env: env}))
+	}
+	for _, b := range s.brokers {
+		b.AwaitRecord(t, "broker: the NATS auth service is answering", nil)
+	}
+	s.sessions = make([]stormSession, stormCount())
+	base := brokerTransport.Clone()
+	base.MaxIdleConnsPerHost = 64
+	s.mint = func() {
+		began := time.Now()
+		var next atomic.Int64
+		var wg sync.WaitGroup
+		for range 48 {
+			wg.Go(func() {
+				for {
+					i := int(next.Add(1)) - 1
+					if i >= len(s.sessions) || t.Failed() {
+						return
+					}
+					p, known := s.sessions[i], s.sessions[i].key != nil
+					if !known {
+						p = stormSession{name: fmt.Sprintf("ses_storm_%05d", i), key: proofKey(t)}
+					}
+					from := fromAddress{base, fmt.Sprintf("10.%d.%d.%d", i>>16&255, i>>8&255, i&255)}
+					broker := s.brokers[i%2]
+					live := &liveBroker{base: "http://" + broker.Addr, plain: &http.Client{Transport: from},
+						dpop: &http.Client{Transport: cipherclient.NewDPoPTransport(p.key, from)}}
+					if !known {
+						live.registered(t, mintPodToken(t, cluster, key, podAccount, enrolmentAudience, "pod-of-"+p.name), p.name, accountToken(t, cluster, key, registrarAccount))
+					}
+					status, answer := live.exchange(t, exchangeForm(mintPodToken(t, cluster, key, podAccount, exchangeAudience, "pod-of-"+p.name), p.name))
+					p.token, _ = answer["access_token"].(string)
+					if status != http.StatusOK || p.token == "" {
+						t.Errorf("token of %s = %d %v", p.name, status, answer["error"])
+						return
+					}
+					s.sessions[i] = p
+				}
+			})
+		}
+		wg.Wait()
+		if t.Failed() {
+			t.FailNow()
+		}
+		s.minted = time.Now()
+		fmt.Printf("STORM prepared %s: %d tokens in %s\n", name, len(s.sessions), time.Since(began).Round(time.Second))
+	}
+	return s
+}
+
+// signInRaw is one attempt: the connection of an admitted session, or the server's refusal.
+func signInRaw(ctx context.Context, hub string, p stormSession) (net.Conn, error) {
+	// A source address of its own for each dial: one address runs out of free ports in the second round.
+	d := net.Dialer{Timeout: 2 * time.Second, LocalAddr: &net.TCPAddr{IP: net.IPv4(127, byte(1+rand.N(100)), byte(rand.N(250)), byte(1+rand.N(250)))}}
+	conn, err := d.DialContext(ctx, "tcp", strings.TrimPrefix(hub, "nats://"))
+	if err != nil {
+		return nil, fmt.Errorf("dial: %w", err)
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			conn.Close()
+		}
+	}()
+	_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
+	in := bufio.NewReaderSize(conn, 4096)
+	line, err := in.ReadString('\n')
+	if err != nil {
+		return nil, fmt.Errorf("info: %w", err)
+	}
+	var info struct {
+		Nonce string `json:"nonce"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(strings.TrimSpace(line), "INFO ")), &info); err != nil {
+		return nil, fmt.Errorf("info: %w", err)
+	}
+	proof, err := cipherclient.ConnectionProof(p.key, p.token, info.Nonce)
+	if err != nil {
+		return nil, err
+	}
+	hello, _ := json.Marshal(map[string]any{"verbose": false, "pedantic": false, "jwt": "-", "sig": base64.RawURLEncoding.EncodeToString([]byte(proof)),
+		"auth_token": p.token, "lang": "go", "version": "1.56.1", "protocol": 1, "headers": true})
+	if _, err := fmt.Fprintf(conn, "CONNECT %s\r\nPING\r\n", hello); err != nil {
+		return nil, fmt.Errorf("connect: %w", err)
+	}
+	for {
+		line, err := in.ReadString('\n')
+		switch {
+		case err != nil:
+			return nil, fmt.Errorf("answer: %w", err)
+		case strings.HasPrefix(line, "PONG"):
+			_ = conn.SetDeadline(time.Time{})
+			ok = true
+			return conn, nil
+		case strings.HasPrefix(line, "PING"):
+			if _, err := conn.Write([]byte("PONG\r\n")); err != nil {
+				return nil, err
+			}
+		case strings.HasPrefix(line, "-ERR"):
+			return nil, fmt.Errorf("%s", strings.TrimSpace(line))
+		}
+	}
+}
+
+func short(err error) string {
+	text := err.Error()
+	for _, known := range []string{"Authorization Violation", "Authentication Timeout", "connection reset", "EOF", "i/o timeout", "refused"} {
+		if strings.Contains(text, known) {
+			return known
+		}
+	}
+	return text
+}
+
+func (s *stormSide) round(t *testing.T, label string, forget bool) time.Duration {
+	if time.Since(s.minted) > 35*time.Minute {
+		s.mint()
+	}
+	if forget {
+		conn, err := pgx.Connect(t.Context(), s.databaseURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = conn.Exec(t.Context(), `truncate session_paths`)
+		_ = conn.Close(context.Background())
+	}
+	const bound = 5 * time.Minute
+	ctx, cancel := context.WithTimeout(t.Context(), bound)
+	defer cancel()
+	in := make([]time.Duration, len(s.sessions))
+	conns := make([]net.Conn, len(s.sessions))
+	var attempts atomic.Int64
+	var mu sync.Mutex
+	refusals := map[string]int{}
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	var began time.Time
+	for i, p := range s.sessions {
+		wg.Go(func() {
+			<-start
+			for ctx.Err() == nil {
+				attempts.Add(1)
+				conn, err := signInRaw(ctx, s.hub, p)
+				if err == nil {
+					in[i], conns[i] = time.Since(began), conn
+					return
+				}
+				mu.Lock()
+				refusals[short(err)]++
+				mu.Unlock()
+				select {
+				case <-time.After(2*time.Second + rand.N(time.Second)):
+				case <-ctx.Done():
+				}
+			}
+		})
+	}
+	began = time.Now()
+	close(start)
+	wg.Wait()
+	admitted := make([]time.Duration, 0, len(in))
+	for i, took := range in {
+		if conns[i] != nil {
+			admitted = append(admitted, took)
+			conns[i].Close()
+		}
+	}
+	slices.Sort(admitted)
+	at := func(q float64) time.Duration {
+		if len(admitted) == 0 {
+			return 0
+		}
+		return admitted[int(q*float64(len(admitted)-1))].Round(time.Millisecond)
+	}
+	fmt.Printf("STORM round %-16s %-8s admitted %d of %d; half %s, 99%% %s, last %s; attempts %d; refusals %v\n",
+		label, s.name, len(admitted), len(in), at(.5), at(.99), at(1), attempts.Load(), refusals)
+	time.Sleep(3 * time.Second)
+	return at(1)
+}
+
+func TestZZStorm(t *testing.T) {
+	var limit syscall.Rlimit
+	_ = syscall.Getrlimit(syscall.RLIMIT_NOFILE, &limit)
+	limit.Cur = limit.Max
+	_ = syscall.Setrlimit(syscall.RLIMIT_NOFILE, &limit)
+	fmt.Printf("STORM files %d\n", limit.Cur)
+	var sides []*stormSide
+	for _, side := range strings.Fields(os.Getenv("STORM_SIDES")) {
+		name, binary, _ := strings.Cut(side, "=")
+		sides = append(sides, newStormSide(t, name, binary))
+	}
+	rounds, _ := strconv.Atoi(os.Getenv("STORM_ROUNDS"))
+	last := map[string][]time.Duration{}
+	for round := range rounds {
+		for _, s := range sides {
+			if s.name != "main" && s.name != "head" && round > 0 {
+				continue
+			}
+			last[s.name+" first"] = append(last[s.name+" first"], s.round(t, fmt.Sprintf("first-%d", round), true))
+			last[s.name+" again"] = append(last[s.name+" again"], s.round(t, fmt.Sprintf("again-%d", round), false))
+		}
+	}
+	for name, took := range last {
+		slices.Sort(took)
+		fmt.Printf("STORM median %-14s %s of %v\n", name, took[len(took)/2], took)
+	}
+}
