@@ -1,5 +1,6 @@
 """The explicit content comparison's recorded Git history and offline executable builds."""
 
+load("@rules_go//go:def.bzl", "go_test_binary")
 load("//bazel/go:defs.bzl", "go_case_cap")
 load("//bazel/sh:defs.bzl", "service_runner_test")
 load("//bazel/tools:defs.bzl", "tool_attributes")
@@ -78,6 +79,27 @@ content_cutover_builds = rule(
     toolchains = ["@rules_go//go:toolchain"],
     doc = "Offline cached builds of actual recorded head and merge-base, refusing declared sources that differ from the recorded head.",
 )
+
+def content_cutover_fixture(name, of, visibility):
+    """Compile the tests of the go_test `of`, written before it in this package, with the tag `basebuild`.
+
+    It is `manual`, a tag that go_tagged_inner cannot set, since only content_cutover_test runs it.
+    """
+    build = native.existing_rule(of + "_inner")
+    go_test_binary(
+        name = name,
+        srcs = build["srcs"],
+        embed = build.get("embed", []),
+        embedsrcs = build.get("embedsrcs", []),
+        deps = build.get("deps", []),
+        x_defs = dict(build.get("x_defs", {})),
+        gc_goopts = build.get("gc_goopts", []),
+        gotags = ["basebuild"],
+        target_compatible_with = build.get("target_compatible_with", []),
+        tags = ["manual"],
+        testonly = True,
+        visibility = visibility,
+    )
 
 def content_cutover_test(name, test, builds, inner, fixture, data = []):
     """Run one test of the explicit two-executable proof and its API fixture.
