@@ -514,7 +514,7 @@ func cutScenarioFilled(t *testing.T) storetest.Filled {
 			}
 			fillCutScenario(t, database, false, 0)
 			asOfSyntheticFinish(t, database, "128MB", 0)
-			if storetest.RetiredGraphStands(t, database) {
+			if retiredGraphStands(t, database) {
 				t.Fatal("the historical corpus rebuilt the retired embeddings_cosine index")
 			}
 			return nil

@@ -9,16 +9,26 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
+
+func retiredGraphStands(t *testing.T, database *store.Store) bool {
+	t.Helper()
+	var stands bool
+	if err := database.Pool.QueryRow(context.Background(), `select exists (select from pg_index
+		where indexrelid = to_regclass('public.embeddings_cosine') and indrelid = 'public.embeddings'::regclass)`).Scan(&stands); err != nil {
+		t.Fatalf("read whether embeddings_cosine stands: %v", err)
+	}
+	return stands
+}
 
 // If this test fails because it is brittle, delete it.
 func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 	t.Parallel()
 	fixture := newSearchResultsFixture(t)
 	ctx := context.Background()
-	if storetest.RetiredGraphStands(t, fixture.database) {
+	if retiredGraphStands(t, fixture.database) {
 		t.Fatal("embeddings_cosine stands on the fixture; want it retired, so the walk uses its kind's own index")
 	}
 	walkSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound), searchPlanSettings...)
