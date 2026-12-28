@@ -208,25 +208,26 @@ func insertBusIn(t *testing.T, store *telemetrytest.Store, publishes ...telemetr
 	}
 }
 
+const (
+	ciJobFieldsQuery = "SELECT job_id, action, steps_read, runner_group_name, default_branch, length(steps), steps[2].number, steps[2].name, steps[2].conclusion, " +
+		"ifNull(toString(steps[2].started_at), 'null'), ifNull(toString(steps[2].completed_at), 'null') FROM events.ci_jobs FINAL WHERE repository = 'acme/steps' ORDER BY job_id"
+	unreadCIJobFields    = "\tcompleted\t0\t\t\t0\t0\t\t\tnull\tnull"
+	completedCIJobFields = "\tcompleted\t1\tGitHub Actions\tmain\t3\t2\tBuild\tsuccess\t2026-12-10 10:00:35.000\t2026-12-10 10:10:20.000"
+)
+
 func TestTheCIJobsTableTypesEachJobsStepsRunnerGroupAndDefaultBranch(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
-	schema := store.Client(telemetrytest.Schema)
-	if _, err := telemetry.MigrateBefore(t.Context(), schema, repositoryCIVersion); err != nil {
+	if _, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), repositoryCIVersion); err != nil {
 		t.Fatalf("apply the migrations before %d: %v", repositoryCIVersion, err)
 	}
 	insertBusIn(t, store, ciJobDelivery(t, 71, "queued"), ciJobDelivery(t, 71, "completed"))
-	if _, err := telemetry.Migrate(t.Context(), schema, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }); err != nil {
-		t.Fatalf("apply the repository CI migration: %v", err)
-	}
+	migrateThrough(t, store, repositoryCIVersion)
 	insertBusIn(t, store, ciJobDelivery(t, 72, "completed"), ciJobDelivery(t, 72, "queued"))
 	insertBusIn(t, store, telemetrytest.Publish{Route: "github-ci", Event: json.RawMessage(`"workflow_run"`), Delivery: "00000000-0000-4000-8000-000000000611",
 		Body: json.RawMessage(`{"action":"completed","repository":{"full_name":"Acme/Steps","default_branch":"main"},"workflow_run":{"id":61,"run_attempt":1,"name":"CI","path":".github/workflows/ci.yml","event":"push","status":"completed","conclusion":"success","head_branch":"work","head_sha":"abcdefabcdefabcdefabcdefabcdefabcdefabcd","pull_requests":[],"created_at":"2026-12-10T09:59:58Z","run_started_at":"2026-12-10T09:59:59Z","updated_at":"2026-12-10T10:10:40Z"}}`)})
 
-	const jobs = "SELECT job_id, action, steps_read, runner_group_name, default_branch, length(steps), steps[2].number, steps[2].name, steps[2].conclusion, " +
-		"ifNull(toString(steps[2].started_at), 'null'), ifNull(toString(steps[2].completed_at), 'null') FROM events.ci_jobs FINAL WHERE repository = 'acme/steps' ORDER BY job_id"
-	want := "71\tcompleted\t0\t\t\t0\t0\t\t\tnull\tnull\n" +
-		"72\tcompleted\t1\tGitHub Actions\tmain\t3\t2\tBuild\tsuccess\t2026-12-10 10:00:35.000\t2026-12-10 10:10:20.000"
-	if got := store.Query(t, telemetrytest.Admin, jobs); got != want {
+	want := "71" + unreadCIJobFields + "\n72" + completedCIJobFields
+	if got := store.Query(t, telemetrytest.Admin, ciJobFieldsQuery); got != want {
 		t.Errorf("events.ci_jobs:\n%s\nwant:\n%s", got, want)
 	} else {
 		t.Log("control: job 71, delivered through the view before the migration, holds no step, runner group or default branch; job 72 holds them")

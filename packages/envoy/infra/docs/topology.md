@@ -107,6 +107,35 @@ use their backing stream name, `KV_<bucket>` or `OBJ_<bucket>`.
 `maxAge` of `0s` keeps one version of each key forever.
 Without `--json` it is a usage error.
 
+`StaticUserCensus` of `github.com/sjawhar/envoy/staticcensus` judges the static users of one stack's
+rendered `auth.conf`, and imports nothing of this module, so a caller needs no Pulumi.
+The caller also gives it a family table and the subjects the stack's streams capture.
+It judges each row of the table whose capture overlaps a captured subject, so a wider capture such as
+`notifications.envoy.>` judges a `notifications.envoy.mailbox.>` row.
+It returns each judged row's capture with each static user that can publish on it, as
+`static:<name>`, or `nkey:<public nkey>` where `auth.conf` gives no name, and an error naming each
+one the row does not name a writer.
+Where no row is captured, it returns no row and no error.
+It refuses an empty table and no captured subject.
+It reads an `auth.conf` only as this module's hub components write it, since nats-server reads forms
+that the census does not. It refuses a file that holds a seed or declares no user, a key that the
+components do not write in each block it reads, an account whose name is not of capital letters,
+digits and underscores, such as `$SYS`, and a value of another form, such as an import of a subject
+with a placeholder (`$1`, `{{...}}`).
+A user can publish on a subject that its publish allow reaches outside its denies, taken together,
+and on one that an import carries such a publish onto: a service import of its account, onto the
+imported subject, a stream import another account takes from its account, and chains of those.
+A user that can publish on `_R_.>` answers the service imports other accounts take from its account,
+and so can publish on every subject of those accounts.
+The census does not count an answer that the server itself stores: a JetStream API request, or an
+acknowledgement sent with a reply subject, can have the server store one on a captured reply subject,
+whatever the user's publish deny says.
+A static user whose name `auth.conf` does not give is a writer of no row. A user's name is the comment
+line of one word above it, where its line is its own JSON object and nothing else, as the components
+write it.
+`ReleasedFamilies` of the same package returns the rows of the release's own family table
+(`natsgrant.ProtectedFamilies`), to pass as that table.
+
 For a token file, list its service identity as `topology/-/*=<account>` in `BROKER_NATS_SERVICES`.
 To apply from Google Cloud, use `--google-audience <audience>` instead and list the workload's
 service account as `topology/-/*=google:<service account email>`. Use the audience the broker

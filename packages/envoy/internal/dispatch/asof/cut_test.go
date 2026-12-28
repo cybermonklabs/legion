@@ -10,7 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+func TestMain(m *testing.M) {
+	storetest.SetDefaultDecorators(asof.Decorate)
+	os.Exit(storetest.Main(m))
+}
 
 func TestParseCutRoundsDownToTheMicrosecond(t *testing.T) {
 	for _, row := range []struct {
