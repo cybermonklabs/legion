@@ -14,6 +14,7 @@ import { LegionWaitNewsRequest } from "@legion/contracts/legion-api"
 import { OWED_READ_BOUND_MS } from "@legion/pi-shared/phase-reminder"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { until } from "@legion/test-fixtures/wait"
+import { createCodexDelivery } from "../src/codex/codex-delivery"
 import { codexInboxDirectory, hookTakeState, putInbox, takeInbox } from "../src/codex/codex-inbox"
 import {
   attemptManagedCodexAdmission,
@@ -21,6 +22,7 @@ import {
   codexPhaseNewsDirectory,
   completeCodexHookOutput,
   confirmCodexWait,
+  hasPendingCodexHookTake,
   type PhaseSource,
   prepareCodexHookNews,
   prepareCodexWait,
@@ -522,6 +524,56 @@ test("a queue attempt keeps its lock when a file close that another step began l
   await read
   expect(anotherProgram).toBe("database is locked")
   expect((await readManagedCodexHandoff(source, inbox, entry))?.admission).toBe("attempted")
+})
+
+test("a stop at a lock asks the phase database for a waiting message once more, whatever waits behind the lock", async () => {
+  const home = scratch()
+  const stopping = new AbortController()
+  const source = { ...sourceIn(home), retryLockedUntil: stopping.signal }
+  const inbox = codexInboxDirectory(home, threadId)
+  const messageId = crypto.randomUUID()
+  let checks = 0
+  const delivery = createCodexDelivery({
+    sessionId: () => threadId,
+    inboxDirectory: () => inbox,
+    async prepareManagedHandoff(proposed, item) {
+      const { entry } = await prepareManagedCodexHandoff(source, inbox, proposed.entry, item)
+      return { inbox, entry, item, stage: true }
+    },
+    async managedHandoffTaken({ entry }) {
+      checks += 1
+      return (await readManagedCodexHandoff(source, inbox, entry))?.hostConfirmed === 1
+    },
+    keepManagedHandoff: ({ entry }) => hasPendingCodexHookTake(source, inbox, entry),
+    queue: async () => undefined,
+    warn: () => undefined,
+  })
+  delivery.turnStarted()
+  const outcome = delivery
+    .deliver({
+      content: "A person's message",
+      dispatchMessageId: messageId,
+      take: { sessionId: threadId, messageId },
+    })
+    .then(
+      () => "taken",
+      (error: Error) => error.message,
+    )
+  await until("the message to wait for its take", () => checks > 0)
+  await using _lock = await lockFromAnotherProgram(home)
+  using statements = spyOn(Database.prototype, "exec")
+  await until("a sweep to meet the lock", () =>
+    statements.mock.results.some(({ type }) => type === "throw"),
+  )
+  void delivery.turnEnded()
+  void delivery.turnEnded()
+  const beforeTheStop = checks
+  stopping.abort()
+  await delivery.stop()
+  expect(await outcome).toBe(
+    "the Codex session's delivery stopped before the hook's take was confirmed",
+  )
+  expect(checks - beforeTheStop).toBe(1)
 })
 
 test("the phase database is refused unless it is a private file of the worker", async () => {

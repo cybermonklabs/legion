@@ -32,15 +32,13 @@ test("a lifecycle that ends on a refused turn outcome names the daemon's answer 
   expect(stderr).toEndWith("403 INVALID_SECRET: claim is stale: <withheld>\n")
 })
 
-test("a lifecycle that ends on an event it does not know names the fault and withholds a secret in it", async () => {
+test("a lifecycle that ends on an event it does not know names each fault on one line and withholds a secret in it", async () => {
   await using role = await startLifecycle(scratch())
-  await role.send({ event: "probe", [registration.secret]: 1 })
-  const { code, stderr } = await role.finish()
-  expect(code).toBe(1)
-  expect(stderr).toStartWith(`${stopped}the bridge sent an event that this program does not know: `)
-  expect(stderr).toContain("Unrecognized key")
-  expect(stderr).toContain("<withheld>")
-  expect(stderr).not.toContain(registration.secret)
+  await role.send({ event: "turn-input", [registration.secret]: 1 })
+  expect(await role.finish()).toEqual({
+    code: 1,
+    stderr: `${stopped}the bridge sent an event that this program does not know: text: Invalid input: expected string, received undefined; Unrecognized key: "<withheld>"\n`,
+  })
 })
 
 test("a lifecycle that ends on a line that is not JSON repeats none of it", async () => {
@@ -65,6 +63,17 @@ test("a lifecycle that a damaged receipt ends names the receipt and repeats none
   expect(await role.finish()).toEqual({
     code: 1,
     stderr: `${stopped}Codex relay delivery receipt is not JSON\n`,
+  })
+})
+
+test("a lifecycle that a damaged state file ends names the file and repeats none of it", async () => {
+  const home = scratch()
+  const state = join(home, `phase-${threadId}.json`)
+  await writeFile(state, '{"state":a_damaged_state', { mode: 0o600 })
+  await using role = await startLifecycle(home)
+  expect(await role.finish()).toEqual({
+    code: 1,
+    stderr: `legion: The Codex phase reminder could not read ${state}: Codex phase state is not JSON\n`,
   })
 })
 

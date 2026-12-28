@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -1062,7 +1063,7 @@ func TestAnUnknownSessionIsQueuedForAMessageRoutePostAndNotForAnIssueComment(t *
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			listener, _ := sendFindsNoSessionListener(t)
-			handler, database, deps := newTakeOverWindowServer(t, testServerOptions{envoyURL: listener.URL, relay: true})
+			handler, database, deps := newTakeOverWindowServer(t, testServerOptions{envoyURL: listener.URL, clock: clock.Real(), relay: true})
 			issue := createInteractionIssue(t, handler, "TEST", "A mention whose send finds no session", "before")
 			created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/"+row.route, row.input, "alice")
 			if created.Code != http.StatusCreated {
@@ -1164,7 +1165,7 @@ func TestAQueuedIssueMessageReachesItsSessionWhenItRegisters(t *testing.T) {
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
 	defer listener.Close()
-	handler, database, _ := newTakeOverWindowServer(t, testServerOptions{envoyURL: listener.URL, agentPublisher: publisher, relay: true})
+	handler, database, _ := newTakeOverWindowServer(t, testServerOptions{envoyURL: listener.URL, agentPublisher: publisher, clock: clock.Real(), relay: true})
 	issue := createInteractionIssue(t, handler, "TEST", "A queued message reaches its registration", "before")
 	post := createIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Pick up this post when you register.", "target": "session:s1", "delivery": "steer",

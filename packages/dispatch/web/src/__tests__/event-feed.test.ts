@@ -271,11 +271,13 @@ const READS = {
     key: askThreadQuery("ask-6").queryKey,
   },
   unrelatedDetail: { key: issueQuery("CORE-9").queryKey },
+  unrelatedFullDetail: { key: issueQuery("CORE-9", true).queryKey },
   unrelatedMap: { key: issueMapQuery("CORE-9").queryKey },
   unrelatedPanel: {
     data: { edges: [], node: { id: "CORE-9", kind: "issue" } },
     key: ["references", "to", "dispatch://CORE-9"],
   },
+  unrelatedReferencesTab: { key: ["issue", "CORE-9", "references"] },
   userState: { key: userStateQuery().queryKey },
 } satisfies Record<string, { data?: unknown; key: QueryKey }>;
 
@@ -743,19 +745,18 @@ const rules: Record<string, Rule> = {
       refreshes: ["detail"],
       spares: ["inbox", "replies", "inboxThreads"],
     },
-  "a blocker change refreshes the detail of each blocker it names, whose Referenced by count moved":
-    {
-      event: event(
-        "issue.updated",
-        issue({
-          ancestors: [],
-          changed: ["blocked_by"],
-          references_changed: [{ id: "CORE-9", kind: "issue" }],
-        })
-      ),
-      refreshes: ["detail", "unrelatedDetail"],
-      spares: ["parent", "grandparent", "summary"],
-    },
+  "a blocker change refreshes the references of each blocker it names, and not its detail": {
+    event: event(
+      "issue.updated",
+      issue({
+        ancestors: [],
+        changed: ["blocked_by"],
+        references_changed: [{ id: "CORE-9", kind: "issue" }],
+      })
+    ),
+    refreshes: ["detail", "unrelatedReferencesTab", "unrelatedPanel"],
+    spares: ["parent", "grandparent", "summary", "unrelatedDetail", "unrelatedFullDetail"],
+  },
   "an advances change refreshes the priorities body, the summary and the work under a priority, and no backlink panel":
     {
       event: event("issue.updated", issue({ ancestors: [], changed: ["advances"] })),
@@ -1060,13 +1061,13 @@ const rules: Record<string, Rule> = {
     refreshes: ["ask", "inbox"],
     spares: ["projects", "pinned"],
   },
-  "a citation refreshes the cited issue's count, its references and its panel": {
+  "a citation refreshes the cited issue's references and its panel, and not its detail": {
     event: event("message.created", {
       id: "message-2",
       references_changed: [{ id: "CORE-9", kind: "issue" }],
     }),
-    refreshes: ["unrelatedDetail", "unrelatedPanel"],
-    spares: ["issuePanel", "parentPanel", "inbox"],
+    refreshes: ["unrelatedReferencesTab", "unrelatedPanel"],
+    spares: ["unrelatedDetail", "unrelatedFullDetail", "issuePanel", "parentPanel", "inbox"],
   },
   "a citation of an ask refreshes its reads, its Inbox row and its panel": {
     event: event("message.created", {
@@ -1159,12 +1160,12 @@ const rules: Record<string, Rule> = {
     refreshes: ["summary"],
     spares: ["specBlock", "specBlockPinned", "otherSpecBlock"],
   },
-  "an event cut past the server's cap that names no kinds (an older server) refreshes every issue and ask count and panel, and no document's":
+  "an event cut past the server's cap that names no kinds (an older server) refreshes every issue's references, every ask count and every panel of both, and no document's":
     {
       event: event("message.created", { id: "message-2", references_changed_truncated: true }),
       refreshes: [
-        "unrelatedDetail",
-        "parent",
+        "referencesTab",
+        "unrelatedReferencesTab",
         "issuePanel",
         "unrelatedPanel",
         "ask",
@@ -1172,7 +1173,15 @@ const rules: Record<string, Rule> = {
         "askPanel",
         "inbox",
       ],
-      spares: ["projects", "documentPanel", "specBlock", "commentBlock"],
+      spares: [
+        "unrelatedDetail",
+        "unrelatedFullDetail",
+        "parent",
+        "projects",
+        "documentPanel",
+        "specBlock",
+        "commentBlock",
+      ],
     },
   "an event that cut only documents refreshes every document panel and still the issue it names": {
     event: event("message.created", {
@@ -1185,27 +1194,46 @@ const rules: Record<string, Rule> = {
       "documentPanel",
       "specPanel",
       "specPanelBySlug",
-      "unrelatedDetail",
+      "unrelatedReferencesTab",
       "unrelatedPanel",
     ],
-    spares: ["parent", "issuePanel", "inbox", "asks", "askPanel", "docAsks", "specBlock"],
+    spares: [
+      "unrelatedDetail",
+      "unrelatedFullDetail",
+      "parent",
+      "issuePanel",
+      "inbox",
+      "asks",
+      "askPanel",
+      "docAsks",
+      "specBlock",
+    ],
   },
-  "an event that cut only issues refreshes every issue detail and issue panel": {
+  "an event that cut only issues refreshes every issue's references and panel, and no detail": {
     event: event("message.created", {
       id: "message-2",
       references_changed_truncated: true,
       references_changed_truncated_kinds: ["issue"],
     }),
     refreshes: [
-      "unrelatedDetail",
-      "parent",
-      "grandparent",
       "referencesTab",
+      "unrelatedReferencesTab",
       "issuePanel",
       "unrelatedPanel",
       "parentPanel",
     ],
-    spares: ["inbox", "asks", "askPanel", "documentPanel", "specBlock", "docAsks"],
+    spares: [
+      "unrelatedDetail",
+      "unrelatedFullDetail",
+      "parent",
+      "grandparent",
+      "inbox",
+      "asks",
+      "askPanel",
+      "documentPanel",
+      "specBlock",
+      "docAsks",
+    ],
   },
   "an event that cut only asks refreshes every ask read, ask list and panel, and the Inbox": {
     event: event("message.created", {

@@ -119,7 +119,7 @@ function issueDetails(artifacts: readonly Artifact[]): IssueDetails {
     project: "CORE",
     progress: { children: null, tasks: null },
     rank: "U",
-    referenced_by_count: 0,
+    referenced_by_count: null,
     repo: null,
     resolved_repo: null,
     route: null,

@@ -1,9 +1,11 @@
 import { Database } from "bun:sqlite"
 import { expect, test } from "bun:test"
 import { createHash } from "node:crypto"
+import { existsSync } from "node:fs"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { LegionWaitRequest } from "@legion/contracts/legion-api"
+import { stateAtPhase } from "@legion/pi-shared/test/daemon-state"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { until } from "@legion/test-fixtures/wait"
 import { readCodexPhaseNews } from "../src/legion/codex-phase-news"
@@ -13,7 +15,6 @@ import {
   type HeldLock,
   lockFromAnotherProgram,
   markThread,
-  type Refusals,
   recordRefusals,
   sourceIn,
 } from "./codex-lifecycle-fixture"
@@ -53,9 +54,9 @@ async function claimedThread(home: string, daemon: string) {
 async function startLegionTool(
   home: string,
   env: Readonly<Record<string, string>>,
-  refused: Refusals,
+  preload: string,
 ) {
-  const tool = Bun.spawn([process.execPath, "--preload", refused.preload, entry], {
+  const tool = Bun.spawn([process.execPath, "--preload", preload, entry], {
     cwd: home,
     env,
     stdin: "pipe",
@@ -90,22 +91,26 @@ async function startLegionTool(
     }),
   )
   await send({ method: "notifications/initialized" })
+  const callTool = (args: object): Promise<number> =>
+    request("tools/call", { name: "legion", arguments: args, _meta: { threadId } })
+  const sendCancel = (requestId: number): Promise<void> =>
+    send({ method: "notifications/cancelled", params: { requestId } })
+  const readsOn = async (): Promise<void> => {
+    await answer(await request("tools/list", {}))
+  }
   return {
     answer,
+    callTool,
     declareWait: (waitingOn: string, wakeAt = new Date(Date.now() + 60_000).toISOString()) =>
-      request("tools/call", {
-        name: "legion",
-        arguments: { op: "declare_wait", waiting_on: waitingOn, wake_at: wakeAt },
-        _meta: { threadId },
-      }),
+      callTool({ op: "declare_wait", waiting_on: waitingOn, wake_at: wakeAt }),
+    sendCancel,
+    readsOn,
     async cancel(requestId: number) {
-      await send({ method: "notifications/cancelled", params: { requestId } })
-      await answer(await request("tools/list", {}))
+      await sendCancel(requestId)
+      await readsOn()
     },
-    async closeInput() {
-      await tool.stdin.end()
-      return tool.exited
-    },
+    closeInput: async () => void (await tool.stdin.end()),
+    exited: tool.exited,
     async [Symbol.asyncDispose]() {
       tool.kill()
       await tool.exited
@@ -147,7 +152,7 @@ test("a cancelled declare_wait reaches no daemon, and a wait that the daemon has
   const home = scratch()
   const refused = await recordRefusals(home)
   await using daemon = await startWaitDaemon(home, "the build")
-  await using tool = await startLegionTool(home, daemon.env, refused)
+  await using tool = await startLegionTool(home, daemon.env, refused.preload)
 
   await daemon.lock()
   const atTheLock = await tool.declareWait("a check cancelled at the lock")
@@ -196,12 +201,118 @@ for (const { when, locksOnceItHas, taken } of [
     const home = scratch()
     const refused = await recordRefusals(home)
     await using daemon = await startWaitDaemon(home, locksOnceItHas)
-    await using tool = await startLegionTool(home, daemon.env, refused)
+    await using tool = await startLegionTool(home, daemon.env, refused.preload)
     if (locksOnceItHas === "") await daemon.lock()
     await tool.declareWait("CI")
     await until("the tool to meet the lock", refused.count)
-    expect(await endsBeforeMoreTries(tool.closeInput(), refused)).toBe(true)
+    await tool.closeInput()
+    expect(await endsBeforeMoreTries(tool.exited, refused)).toBe(true)
     await daemon.unlock()
     expect(daemon.taken).toEqual(taken)
   })
 }
+
+for (const end of ["a cancel", "a closed input"] as const) {
+  test(`${end} that comes while SQLite itself waits for the last lock keeps a declare_wait from the daemon`, async () => {
+    const home = scratch()
+    const waits = join(home, "sqlite-waits")
+    const locked = join(home, "sqlite-has-the-lock")
+    const preload = join(home, "wait-in-sqlite.ts")
+    await writeFile(
+      preload,
+      `
+import { Database } from "bun:sqlite"
+import { existsSync, writeFileSync } from "node:fs"
+const { exec } = Database.prototype
+let transactions = 0
+Database.prototype.exec = function (...args) {
+  if (args[0] === "BEGIN IMMEDIATE" && ++transactions === 2) {
+    writeFileSync(${JSON.stringify(waits)}, "")
+    while (!existsSync(${JSON.stringify(locked)})) Bun.sleepSync(5)
+  }
+  return exec.apply(this, args)
+}
+`,
+    )
+    await using daemon = await startWaitDaemon(home, "")
+    await using tool = await startLegionTool(home, daemon.env, preload)
+    const declared = await tool.declareWait("CI")
+    await until("SQLite to wait for the last lock", () => existsSync(waits))
+    if (end === "a cancel") await tool.sendCancel(declared)
+    else await tool.closeInput()
+    await writeFile(locked, "")
+    if (end === "a cancel") {
+      await tool.readsOn()
+      await tool.closeInput()
+    }
+    expect(await tool.exited).toBe(0)
+    expect(daemon.taken).toEqual([])
+    using journal = new Database(databaseIn(home), { readonly: true })
+    expect(journal.query("SELECT waiting_on, wait_id, settled FROM phase_input").all()).toEqual([
+      { waiting_on: "CI", wait_id: null, settled: 1 },
+    ])
+  })
+}
+
+test("a handoff_complete whose input closes while it reads the working copy still reaches the daemon, and the Legion tool then ends", async () => {
+  const home = scratch()
+  const reading = join(home, "reading-the-working-copy")
+  const closed = join(home, "input-closed")
+  const legion = join(home, "legion")
+  const workspace = join(home, "workspaces", "acme", "widgets", "legion-208")
+  await mkdir(workspace, { recursive: true })
+  const head = "a".repeat(40)
+  await writeFile(
+    legion,
+    `#!/bin/sh
+: > '${reading}'
+until [ -e '${closed}' ]; do sleep 0.02; done
+printf '%s\\n' '${head}'
+`,
+    { mode: 0o700 },
+  )
+  const preload = join(home, "record-the-close.ts")
+  await writeFile(
+    preload,
+    `
+import { writeFileSync } from "node:fs"
+process.stdin.once("end", () => setImmediate(() => writeFileSync(${JSON.stringify(closed)}, "")))
+`,
+  )
+  const state = stateAtPhase("implementing", { completionPhase: "implementing" }) as {
+    issues: Record<string, unknown>
+  }
+  const calls: string[] = []
+  const answered = (path: string, answer: unknown) => () => {
+    calls.push(path)
+    return Response.json(answer)
+  }
+  using daemon = Bun.serve({
+    port: 0,
+    hostname: loopbackHost(),
+    routes: {
+      "/legion/v1/issues/LEGION-208/record": answered("record", state.issues["LEGION-208"]),
+      "/legion/v1/grants": answered("grants", {
+        grantId: "grant-for-this-claim",
+        expiresAt: "2026-09-23T12:01:00Z",
+      }),
+      "/legion/v1/handoff/complete": answered("handoff/complete", {}),
+    },
+  })
+  const env = {
+    ...(await claimedThread(home, daemon.url.origin)),
+    PATH: process.env["PATH"] ?? "",
+    LEGION_CODEX_LEGION_BINARY: legion,
+    LEGION_WORKSPACE: workspace,
+  }
+  await using tool = await startLegionTool(home, env, preload)
+  await tool.callTool({
+    op: "handoff_complete",
+    summary: "Implemented and pushed the change",
+    report: JSON.stringify({ head, note: "Changes are ready for testing" }),
+  })
+  await until("the tool to read the working copy", () => existsSync(reading))
+  await tool.closeInput()
+  expect(await tool.exited).toBe(0)
+  expect(calls).toEqual(["record", "grants", "handoff/complete"])
+})

@@ -132,6 +132,7 @@ export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boole
   const threads = seed.items.filter((item) => item.kind === "thread").map((item) => item.id);
   switch (sent.pathname) {
     case issue:
+      return query === "referenced_by_count=none";
     case `${issue}/handoffs`:
     case `${issue}/legion`:
     case `${issue}/decisions`:

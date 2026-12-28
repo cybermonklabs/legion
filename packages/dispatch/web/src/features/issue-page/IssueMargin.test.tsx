@@ -2046,8 +2046,7 @@ test.each(PAGED_LISTS)(
 // If this test fails because it is brittle, delete it.
 test("Referenced by's control is in the page's ink, opens the list and reads the count", async () => {
   const user = userEvent.setup();
-  const { getIssue, restore } = stubIssueApi();
-  getIssue.mockResolvedValue({ ...issue, referenced_by_count: 3 });
+  const { restore } = stubIssueApi();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue({
     edges: [],
@@ -2087,8 +2086,7 @@ test("Referenced by's control is in the page's ink, opens the list and reads the
 
 test("in Details, Referenced by's Retry keeps the focus while the read it sent is out, and a second press sends none", async () => {
   const user = userEvent.setup();
-  const { getIssue, restore } = stubIssueApi();
-  getIssue.mockResolvedValue({ ...issue, referenced_by_count: 3 });
+  const { restore } = stubIssueApi();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockImplementation((_to, options) =>
     options === undefined ? Promise.reject(readFailure()) : Promise.resolve(NOTHING_REFERENCES)
@@ -2187,8 +2185,7 @@ test("in Details, Referenced by's Retry, pressed after the list's first read fai
 
 function referencedByDetails() {
   const user = userEvent.setup();
-  const { getIssue, restore } = stubIssueApi();
-  getIssue.mockResolvedValue({ ...issue, referenced_by_count: 3 });
+  const { restore } = stubIssueApi();
   const listKey = ["references", "to", buildDispatchReference({ key: "CORE-1", kind: "issue" })];
   let listAnswer = (): Promise<GraphReferences> => Promise.reject(readFailure());
   const getReferences = spyOn(api, "getReferences").mockImplementation((_to, options) =>
@@ -2349,43 +2346,6 @@ test("in Details, a refresh that fails over the list Referenced by holds keeps t
   }
 });
 
-test("in Details, Referenced by's Retry pressed at a count of 0 hands its focus to References' heading", async () => {
-  const user = userEvent.setup();
-  const { getIssue, restore } = stubIssueApi();
-  getIssue.mockResolvedValue({ ...issue, referenced_by_count: 3 });
-  const getReferences = spyOn(api, "getReferences").mockImplementation((_to, options) =>
-    options === undefined ? Promise.reject(readFailure()) : Promise.resolve(NOTHING_REFERENCES)
-  );
-  const { queryClient, unmount } = renderDetails(undefined, OPEN_DRAWER);
-  const stopBlurring = emulateChromiumFocusFixup();
-
-  try {
-    await user.click(
-      await screen.findByRole("button", { name: referencedByControlName(undefined) })
-    );
-    const list = await screen.findByRole("region", { name: "Referenced by" });
-    const retry = await within(list).findByRole("button", { name: "Retry" });
-    drawIssue(getIssue, queryClient, { ...issue, referenced_by_count: 0 });
-    await screen.findByText(referencedByControlName(0));
-
-    getReferences.mockResolvedValue(NOTHING_REFERENCES);
-    act(() => retry.focus());
-    await user.keyboard("{Enter}");
-    await within(list).findByText("Nothing references this yet.");
-    expect(retry, "the list answered, but its Retry is still drawn").not.toBeInTheDocument();
-    await settleFocus();
-    expect(
-      document.activeElement,
-      "Retry's read answered at a count of 0, and the focus fell to the page's body rather than to References' heading"
-    ).toBe(screen.getByRole("button", { name: MARGIN_SECTION_NAMES.references }));
-  } finally {
-    stopBlurring();
-    unmount();
-    getReferences.mockRestore();
-    restore();
-  }
-});
-
 test("outside Details, Referenced by draws its line over the list it holds, and its Retry is held while the read it sent is out", async () => {
   const user = userEvent.setup();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
@@ -2427,8 +2387,7 @@ test("outside Details, Referenced by draws its line over the list it holds, and 
 // If this test fails because it is brittle, delete it.
 test("closing References or Details takes an open Referenced by list, and its read, off the page", async () => {
   const user = userEvent.setup();
-  const { getIssue, restore } = stubIssueApi();
-  getIssue.mockResolvedValue({ ...issue, referenced_by_count: 3 });
+  const { restore } = stubIssueApi();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue({
     edges: [],
@@ -2484,7 +2443,7 @@ test("closing References or Details takes an open Referenced by list, and its re
 test("in Details, a window focus past 30 s reads no blocker's title, Blocks, Blocks' titles, Referenced by or project again", async () => {
   const user = userEvent.setup();
   const { getIssue, getMyState, restore } = stubIssueApi();
-  getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"], referenced_by_count: 3 });
+  getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"] });
   const blocker = buildDispatchReference({ key: "CORE-3", kind: "issue" });
   const waiter = buildDispatchReference({ key: "CORE-12", kind: "issue" });
   const titles = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] });
@@ -6175,14 +6134,6 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
       before: { issue: { ...issue, blocked_by: ["CORE-2"] } },
       focused: async () =>
         within(await drawnRow(PROPERTY_LABELS.blocked_by)).findByRole("link", { name: "CORE-2" }),
-    },
-  ],
-  [
-    "Referenced by's control, the last reference taken away",
-    {
-      after: { issue: { ...issue, referenced_by_count: 0 } },
-      before: { issue: { ...issue, referenced_by_count: 3 } },
-      focused: () => screen.findByRole("button", { name: referencedByControlName(undefined) }),
     },
   ],
   [

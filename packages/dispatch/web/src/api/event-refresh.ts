@@ -1670,7 +1670,10 @@ const TRUNCATED_KIND_READS: Readonly<Partial<Record<string, readonly RefreshTarg
         node.kind === "artifact" || (node.kind === "block" && node.parent?.kind === "artifact")
     ),
   ],
-  issue: [{ queryKey: ["issue"] }, referencePanels(({ node }) => node.kind === "issue")],
+  issue: [
+    { queryKey: ["issue"], when: (_data, query) => query.queryKey[2] === "references" },
+    referencePanels(({ node }) => node.kind === "issue"),
+  ],
 };
 
 const UNLISTED_TRUNCATED_KINDS: readonly string[] = ["issue", "ask"];
@@ -1689,8 +1692,6 @@ function changedReferenceTargets(event: DispatchEvent): RefreshTarget[] {
   for (const target of changedReferences(event)) {
     if (target.kind === "issue") {
       targets.push(
-        { exact: true, queryKey: ["issue", target.id] },
-        { exact: true, queryKey: ["issue", target.id, "full"] },
         { queryKey: ["issue", target.id, "references"] },
         referencePanel(buildDispatchReference({ key: target.id, kind: "issue" }))
       );
