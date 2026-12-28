@@ -86,10 +86,9 @@ type laneReReadStandIn struct {
 	reads  atomic.Int32
 }
 
-func (r *laneReReadStandIn) StoredMessageAt(_ context.Context, subject string, seq uint64) (bus.StoredMessage, uint64, error) {
+func (r *laneReReadStandIn) StoredMessageAt(_ context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
 	r.reads.Add(1)
-	stored, err := r.answer(subject, seq)
-	return stored, 0, err
+	return r.answer(subject, seq)
 }
 
 func TestALaneReReadThatFailsHoldsTheMessage(t *testing.T) {

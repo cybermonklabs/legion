@@ -302,7 +302,7 @@ func TestTheStoredCopyIsReadOnlyAtTheSequenceTheVerdictNamed(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(held, forward) {
 		t.Fatalf("the forward stored on %s under the send's key = %+v (%v), want the forward %+v, its role topic kept", subject, held, err, forward)
 	}
-	requireNoSearch(t, reads)
+	reads.RequireNoSearch(t)
 }
 
 func TestAnAnswersExpectsReplyIsTheAnsweredEnvelopesInTheRequestsSpelling(t *testing.T) {

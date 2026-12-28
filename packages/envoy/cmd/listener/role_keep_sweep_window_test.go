@@ -425,25 +425,30 @@ func TestASweepWhoseStartRestsOnAnUnreadableMessageWalksEveryKeptCopy(t *testing
 	waiting := keepUnended(t, harness.client, "sweep-mark-waiting")
 	end := keepEnded(t, harness.client, "sweep-mark-end", 0)
 
+	sweepFromTheStart := func(when string) {
+		t.Helper()
+		before := len(reads.Reads())
+		sweepAgain(t, harness.config, sweep)
+		sent := reads.Reads()[before:]
+		walked := slices.IndexFunc(sent, func(read bustest.StoredRead) bool {
+			return read.Kind == bustest.NextRead && read.Subject == bus.KeptTopicPrefix+">"
+		})
+		if walked < 0 || sent[walked].Seq > 1 {
+			t.Errorf("%s the pass did not walk the kept copies from the stream's start: %+v", when, sent)
+		}
+	}
+
 	reads.FailAt(mark.Sequence, -1)
 	reads.FailAt(end, -1)
-	sweepAgain(t, harness.config, sweep)
-	if sweep.from != from || sweep.mark != mark {
-		t.Errorf("a pass that could not read back the message its walk ended at, at %d, moved the start from %d, resting on %d, to %d, resting on %d", end, from, mark.Sequence, sweep.from, sweep.mark.Sequence)
+	sweepFromTheStart("with its start resting on an unreadable message")
+	if sweep.from != 0 || sweep.mark != (bus.KeptPosition{}) {
+		t.Errorf("a pass that could not read back the message its walk ended at, at %d, left the start at %d, resting on %d, want 0, resting on none", end, sweep.from, sweep.mark.Sequence)
 	}
 
 	reads.Heal()
-	reads.FailAt(mark.Sequence, -1)
-	before := len(reads.Reads())
-	sweepAgain(t, harness.config, sweep)
-	walked := slices.IndexFunc(reads.Reads()[before:], func(read bustest.StoredRead) bool {
-		return read.Kind == bustest.NextRead && read.Subject == bus.KeptTopicPrefix+">"
-	})
-	if walked < 0 || reads.Reads()[before+walked].Seq > 1 {
-		t.Errorf("the pass whose start rests on an unreadable message did not walk the kept copies from the stream's start: %+v", reads.Reads()[before:])
-	}
+	sweepFromTheStart("after a pass that dropped its start and did not end")
 	if sweep.from != waiting || sweep.mark.Sequence != end {
-		t.Errorf("the pass whose start rests on an unreadable message left the start at %d, resting on %d, want the waiting copy at %d and the message at %d", sweep.from, sweep.mark.Sequence, waiting, end)
+		t.Errorf("the first pass to end left the start at %d, resting on %d, want the waiting copy at %d and the message at %d", sweep.from, sweep.mark.Sequence, waiting, end)
 	}
 }
 

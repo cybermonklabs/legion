@@ -461,7 +461,7 @@ func TestUnreadableSweepStateDoesNotSilenceAnotherRolesPendingHandover(t *testin
 				sweep.mark = bus.KeptPosition{Sequence: stored.Sequence, Stored: stored.Time}
 				kind, subject = bustest.SequenceRead, ""
 			}
-			from, mark, stream := sweep.from, sweep.mark, sweep.stream
+			mark, stream := sweep.mark, sweep.stream
 			if row.fail {
 				reads.Fail(kind, subject, -1)
 			}
@@ -474,15 +474,15 @@ func TestUnreadableSweepStateDoesNotSilenceAnotherRolesPendingHandover(t *testin
 						witnessed = true
 					}
 				}
-				if pass == 1 || row.fail || !row.mark {
+				if pass == 1 || !row.mark {
 					if !witnessed {
 						t.Errorf("sweep %d sent no matching read of its %s (%s), faulted %t", pass, kind, subject, row.fail)
 					}
 				}
 				requirePending(1 + pass)
-				if row.fail && row.mark && (sweep.from != from || sweep.mark != mark || sweep.stream != stream) {
-					t.Errorf("the unreadable walk mark moved: from %d, mark %+v, stream %q; want %d, %+v, %q",
-						sweep.from, sweep.mark, sweep.stream, from, mark, stream)
+				if row.fail && row.mark && (sweep.from != 0 || sweep.mark != (bus.KeptPosition{}) || sweep.stream != stream) {
+					t.Errorf("with its mark unreadable sweep %d left the start at %d, resting on %+v, in stream %q; want 0, resting on nothing, in %q, so that the next one walks every kept copy",
+						pass, sweep.from, sweep.mark, sweep.stream, stream)
 				}
 				if row.fail && !row.mark {
 					after, err := js.GetLastMsg(bus.Stream, blocked)
@@ -761,19 +761,6 @@ func requireUnreadableOwnerMetrics(t *testing.T, met *metrics.Registry, sessions
 	}
 }
 
-func requireNoSearch(t *testing.T, reads *bustest.UnreadableReads) {
-	t.Helper()
-	sent := reads.Reads()
-	if len(sent) == 0 {
-		t.Fatal("the relay saw no stored-message read")
-	}
-	for _, read := range sent {
-		if read.Kind == bustest.NextRead || read.Kind == bustest.SinceRead {
-			t.Errorf("a read at a known sequence asked the server for the first message on %s from %d on, which holds the stream while it searches", read.Subject, read.Seq)
-		}
-	}
-}
-
 func requireUnreadableOwnerLine(t *testing.T, output, subject, kind, ownerKey, owner, writer string, sequence uint64) {
 	t.Helper()
 	const line = "envoy nats the stream's leader lists a message on the subject but cannot read it"
@@ -888,7 +875,7 @@ func TestAKeptCopyReadNamesTheRoleItsCallerKnows(t *testing.T) {
 	if _, _, err := readKeptRoleAt(testwait.Context(t), harness.client, role, kept.sequence); !errors.Is(err, natsgo.ErrMsgNotFound) {
 		t.Fatalf("read the removed copy = %v; want nats.ErrMsgNotFound", err)
 	}
-	requireNoSearch(t, reads)
+	reads.RequireNoSearch(t)
 }
 
 func TestADuplicateLegionHandoffReadNamesItsTargetSession(t *testing.T) {

@@ -3,6 +3,7 @@ package outbox
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -13,8 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func TestANoticeThatNamesNoCopyOfItsEventIsPassedOver(t *testing.T) {
@@ -292,20 +295,46 @@ func TestANoticeWhoseCopyTheServerCannotReadIsReadAgain(t *testing.T) {
 	}
 }
 
+func newRoleRigOfItsOwnServer(t *testing.T) (*testnats.Server, *roleRig) {
+	t.Helper()
+	server, url := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client, err := bus.Connect([]string{url})
+	if err != nil {
+		t.Fatalf("connect the outbox's client: %v", err)
+	}
+	t.Cleanup(func() { bustest.Close(t, client) })
+	conn := testnats.Connect(t, url, func(options *natsgo.Options) error {
+		options.AllowReconnect, options.MaxReconnect, options.ReconnectWait = true, -1, 10*time.Millisecond
+		return nil
+	})
+	return server, newRoleRigOn(t, url, client, conn)
+}
+
+func (r *roleRig) flipStored(t *testing.T, server *testnats.Server, body []byte) {
+	t.Helper()
+	server.FlipStored(t, bus.Stream, body)
+	if _, err := r.client.StreamID(testwait.Context(t)); err != nil {
+		t.Fatalf("reach the server that started again: %v", err)
+	}
+	testwait.Until(t, "the rig's own connection to come back", func() (natsgo.Status, bool) {
+		status := r.conn.Status()
+		return status, status == natsgo.CONNECTED
+	})
+}
+
 func TestAnExpiredCopyTheServerCannotReadStaysOwedItsKeep(t *testing.T) {
 	ctx := context.Background()
-	rig := newRoleRig(t)
+	server, rig := newRoleRigOfItsOwnServer(t)
 	const role = "expiry-owed-unreadable"
-	reads, deps := lanesReadThrough(t, rig)
-	outbox := holding(t, deps)
+	outbox := holding(t, rig.deps())
 	event := expiredOnce(t, rig, outbox, role)
 	kept := newestCopyOf(t, rig, role, event.ID)
+	if _, failed := outbox.readKeptExpiries(ctx, unfenced{}); failed {
+		t.Fatal("the read of the notice of a copy that is whole failed")
+	}
 
-	reads.Before(func(read bustest.StoredRead) {
-		if read.Kind == bustest.SequenceRead && read.Seq == kept.Sequence {
-			reads.FailAt(kept.Sequence, -1)
-		}
-	})
+	rig.flipStored(t, server, kept.Data)
 	outbox.passKeptExpiries(ctx, unfenced{})
 	if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 1 || rows[0].settled || rows[0].failures != 1 {
 		t.Fatalf("event %d's expiries are %+v, want the notice's one, owed its keep after one failed read of its copy", event.ID, rows)
@@ -314,14 +343,52 @@ func TestAnExpiredCopyTheServerCannotReadStaysOwedItsKeep(t *testing.T) {
 		t.Fatalf("event %d has %d role.undelivered records while its copy cannot be read, want none", event.ID, records)
 	}
 
-	reads.Before(nil)
-	reads.Heal()
+	rig.flipStored(t, server, kept.Data)
 	if _, err := rig.database.Pool.Exec(ctx, `update outbox_role_copy_expiries set next_attempt_at = now() where event_id = $1`, event.ID); err != nil {
 		t.Fatalf("make the expiry of event %d due: %v", event.ID, err)
 	}
 	outbox.passKeptExpiries(ctx, unfenced{})
 	if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 1 || rows[0].outcome == nil || *rows[0].outcome != expiryKept {
 		t.Fatalf("event %d's expiries are %+v once the server reads its copy, want it kept again", event.ID, rows)
+	}
+}
+
+func TestANoticeIsTakenWhereNoMessageUpToItsCopyReads(t *testing.T) {
+	server, rig := newRoleRigOfItsOwnServer(t)
+	const role = "expiry-damaged-oldest"
+	publish := func(body string) uint64 {
+		t.Helper()
+		ack, err := rig.client.JS().Publish(bus.KeptRoleSubject(role), []byte(body), natsgo.Context(testwait.Context(t)))
+		if err != nil {
+			t.Fatalf("store %s: %v", body, err)
+		}
+		return ack.Sequence
+	}
+	const damaged = `{"is":"the oldest message"}`
+	oldest, left, later := publish(damaged), publish(`{"is":"the copy that left"}`), publish("{}")
+	rig.flipStored(t, server, []byte(damaged))
+	if err := rig.client.JS().DeleteMsg(bus.Stream, left, natsgo.Context(testwait.Context(t))); err != nil {
+		t.Fatalf("remove the message at %d: %v", left, err)
+	}
+	for _, row := range []struct {
+		name     string
+		sequence uint64
+		owed     error
+	}{
+		{name: "the copy left after the damaged oldest message", sequence: left},
+		{name: "the copy is the damaged oldest message", sequence: oldest, owed: bus.ErrUnreadableSubject},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx := testwait.Context(t)
+			notice := bus.KeptCopyExpiry{Role: role, SourceEventID: "1", DedupeKey: "dispatch-1", EventID: "dispatch-1", Sequence: row.sequence}
+			if reason, err := noticedCopy(ctx, rig.client, bus.StoredMessage{Sequence: later}, notice); reason != "" || err != nil {
+				t.Errorf("the notice of the copy at %d is refused %q, %v; want it taken", row.sequence, reason, err)
+			}
+			_, held, err := readExpiredCopy(ctx, rig.deps(), expiredCopy{eventID: 1, role: role, sequence: row.sequence, dedupeKey: "dispatch-1"})
+			if held || !errors.Is(err, row.owed) {
+				t.Errorf("the expired copy at %d is held %t, %v; want it not held, with %v", row.sequence, held, err, row.owed)
+			}
+		})
 	}
 }
 
@@ -369,15 +436,7 @@ func TestALookupOfAnExpiredCopyNeverSearchesTheStream(t *testing.T) {
 		look("a message of another subject", other, false)
 		look("a sequence no message stands at", hole, false)
 	}
-	sent := reads.Reads()
-	if len(sent) == 0 {
-		t.Fatal("the relay saw no stored-message read of the lookups")
-	}
-	for _, read := range sent {
-		if read.Kind == bustest.NextRead || read.Kind == bustest.SinceRead {
-			t.Errorf("a lookup asked the server for the first message on %s from %d on, which holds the stream while it searches", read.Subject, read.Seq)
-		}
-	}
+	reads.RequireNoSearch(t)
 }
 
 // TestExpiryNoticeRefusalJudgesWhatTheOutboxChecksBeforeItsTransaction holds ExpiryNoticeRefusal

@@ -358,7 +358,7 @@ func noticedCopy(ctx context.Context, reader KeptLaneReader, stored bus.StoredMe
 		return fmt.Sprintf("it names the copy at sequence %d, which is not below its own %d", notice.Sequence, stored.Sequence), nil
 	}
 	held, err := laneCopyAt(ctx, reader, notice.Role, notice.Sequence, notice.CopyKind(), notice.SourceEventID, notice.DedupeKey)
-	if err != nil {
+	if err != nil && !errors.Is(err, bus.ErrUnreadableSubject) {
 		return "", err
 	}
 	switch held.state {
@@ -377,11 +377,17 @@ func noticedCopy(ctx context.Context, reader KeptLaneReader, stored bus.StoredMe
 	case laneCopyElsewhere:
 		return fmt.Sprintf("the stream holds at sequence %d a message on %s, which is no kept lane of role %s", notice.Sequence, held.subject, notice.Role), nil
 	}
-	if notice.Sequence < held.streamFirst {
+	first, firstErr := reader.NextStoredMessage(ctx, ">", 1)
+	switch {
+	case firstErr != nil && !errors.Is(firstErr, natsgo.ErrMsgNotFound):
+		return "", fmt.Errorf("read the first message the stream holds: %w", firstErr)
+	case firstErr != nil || notice.Sequence < first.Sequence:
 		return "", nil
+	case err != nil:
+		return "", err
 	}
 	return fmt.Sprintf("role %s's kept lane holds nothing at sequence %d, which is at or past the first message the stream holds (%d), so no copy of the lane's was dropped there",
-		notice.Role, notice.Sequence, held.streamFirst), nil
+		notice.Role, notice.Sequence, first.Sequence), nil
 }
 
 type laneCopyState int
@@ -395,26 +401,22 @@ const (
 )
 
 type laneCopy struct {
-	state       laneCopyState
-	item        contracts.Envelope
-	decodeErr   error
-	subject     string
-	streamFirst uint64
+	state     laneCopyState
+	item      contracts.Envelope
+	decodeErr error
+	subject   string
 }
 
 func laneCopyAt(ctx context.Context, reader KeptLaneReader, role string, seq uint64, want bus.KeptCopyKind, sourceEventID, dedupeKey string) (laneCopy, error) {
-	stored, first, err := reader.StoredMessageAt(bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, role), bus.KeptTopicPrefix+">", seq)
+	stored, err := reader.StoredMessageAt(bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, role), bus.KeptTopicPrefix+">", seq)
 	if errors.Is(err, natsgo.ErrMsgNotFound) {
-		return laneCopy{state: laneCopyNone, streamFirst: first}, nil
+		return laneCopy{state: laneCopyNone}, nil
 	}
 	if err != nil {
 		return laneCopy{}, fmt.Errorf("read role %s's kept copy at %d: %w", role, seq, err)
 	}
 	if owner, _, kept := bus.ParseKeptRoleSubject(stored.Subject); !kept || owner != role {
 		return laneCopy{state: laneCopyElsewhere, subject: stored.Subject}, nil
-	}
-	if owner, _, kept := bus.ParseKeptRoleSubject(stored.Subject); stored.Sequence != seq || !kept || owner != role {
-		return laneCopy{state: laneCopyNone}, nil
 	}
 	var item contracts.Envelope
 	if err := json.Unmarshal(stored.Data, &item); err != nil {

@@ -1019,8 +1019,8 @@ Each cycle reads the stream's identity, first sequence and `num_deleted` once, a
    The rest wait for the next cycle, and `envoy_session_delivery_presence_backlog` serves how many wait: nothing is dropped.
 
 4. A not-found answer proves the removal only where the stream leader's state says that the stream holds nothing at that sequence: one `stream_removed`, and the message leaves both owed gauges and is marked ended, so a late copy counts no second expiry.
-   nats-server gives the same answer for a message it holds and cannot read, and that message stays owed, as every not-found message does while more than 100,000 are removed from inside the stream.
-   It then counts once the stream's first sequence passes it.
+   nats-server gives the same answer for a message it holds and cannot read, and that message stays owed. While more than 100,000 are removed from inside the stream, so does every not-found message at or past the first one that the server can read.
+   It then counts once that first readable message lies past it.
    A timeout, a refusal, a reconnect or a malformed answer proves nothing: the message stays queued, and one WARN names the failure.
 
 5. A new stream identity retires every record of the old stream, with no expiry.
@@ -1716,8 +1716,8 @@ found a walked copy finished (one read, near the stream's end unless a lane hold
 back) - and finds the stream no longer holds it at its sequence with its stored time, as a stream
 restored from an older snapshot under the same identity between two passes does, and as a stream
 does once that message left at its age (the last two at WARN). A pass that finds the stream holds a
-message there that the server cannot read walks every kept copy too, at WARN, and moves the start
-only once it completes: a pass that ended there would leave every role unswept until that message
+message there that the server cannot read walks every kept copy too, at WARN, as does each pass after
+it until one completes: a pass that ended there would leave every role unswept until that message
 left. One case can go unnoticed: a stream restored to an older state and then to the newer one again,
 both under one identity and both within one pass, holds every message that pass reads back, though a
 head was read between the two. Before the walk, a pass checks the
@@ -2001,17 +2001,23 @@ Where the newest message on a subject cannot be read, the newest kept message of
 search in its place. So one damaged expiry notice holds back no older one, of any role. The outbox's read
 then fails with its cursor before the damaged notice, until that notice can be read or a newer one stands.
 A newest message that the stream holds and the server can no longer read back while a search runs is not
-gone (`bus.Client.KeptMessageAt`): the search fails, and its next try goes on from where it stopped.
+gone (`bus.Client.KeptMessageAt`), so the search fails. Its next try goes on from where it stopped if
+that message reads again. Else it begins past the cursor, so one damaged message cannot stop every
+later try.
 
 A search that ends before it finds a copy keeps how far it got (`bus.KeptSearch`), and the next pass goes
 on from there, or from the end of a sweep's walk that lies further on and still stands.
-`roleKeepDrainWindow` ends a drain's search, and two seconds end
-each slice of the outbox's. The handover behind a keep goes on, slice after slice, for as long as each
-crosses a message: a lane whose last ended copy is days old can have thousands of other roles'
-messages before the copy just kept. It reads the role's holder and the lane's cursor again before each
-slice, since the role can change hands meanwhile. The holder's later events wait behind it, so it ends
-at `keptHandoverBound`, 5 seconds, and the listener's sweep hands the copy over. The search for an
-expiry notice goes on in the outbox's next pass.
+`roleKeepDrainWindow` ends a drain's search. Two seconds end each search of the outbox's
+(`probeTimeout`), and the search for an expiry notice goes on in its next pass. The handovers behind
+the keeps of one batch share those two seconds, from the start of the first one, and each reads its
+role's claim, the holder's session, the lane's cursor and the lane within them (`keptHandovers`). The
+time is short because a batch stays open for its handovers, and once an event of another batch is
+blocked, no owner's events are read until every open batch has ended. A lane whose last ended copy is
+days old can have thousands of other roles' messages before the copy just kept. So a handover can run
+out of time, and the listener's sweep then hands the copy over. A keep that comes after those two
+seconds reads nothing, and the first one of each role is logged at WARN: reads that took the time may
+all have succeeded. The expiry pass and the fallback pass start the keeps of one role side by side. So
+the record of what a batch handed to a holder never moves back to a copy before the one it names.
 
 A stored-message read whose request goes unanswered is sent again while its caller waits, since a
 server that lost its leader never answers. The first answer to any of its requests ends it, one that
@@ -2540,11 +2546,18 @@ would hold every publish back until it met the lane's next copy. nats-server giv
 message it removed and for one it holds and cannot read, so the stream leader's state judges a miss
 between the stream's first and last sequence. With `num_deleted` at 0 the message is there and
 unreadable. Above 0, it is absent only if the leader lists its sequence among the removed ones
-(`deleted_details`). An unreadable copy fails the pass: its notice, and every later one behind it,
-waits for a next pass that can read the copy or finds the stream's first sequence past it. Where
-another server holds the copy whole, that is the first pass after that server leads the stream. The
-same holds for every miss while more than 100,000 messages are removed from inside the stream, since
-the server lists all of them or none.
+(`deleted_details`). The server lists all of them or none, and none above 100,000. Then a sequence
+below the first message that the server can read is absent, and every other miss counts as unreadable.
+
+nats-server's removal by age passes over a message that it cannot read. That message stays the
+stream's first, and every later one that leaves by age counts as removed from inside the stream. So
+before the outbox refuses a notice or fails on its copy, it asks for the first message that the server
+can read. Where that one lies past the copy, the outbox takes the notice: the copy left, or it is part
+of a damaged start of the stream, which never leaves by age and would hold back every notice for good.
+Any other unreadable copy fails the pass: its notice, and every later one behind it, waits for a next
+pass that can read the copy or finds the first readable message past it. Where another server holds the
+copy whole, that is the first pass after that server leads the stream. A copy that is to be kept again
+stays owed for as long as it cannot be read.
 It records each other notice in `outbox_role_copy_expiries`, keyed by the event, the role and
 the attempt, which is the outbox's own next attempt for that pair (the notice's own attempt is
 logged), so a repeated notice reopens the event's delivery to that role once. It then keeps the

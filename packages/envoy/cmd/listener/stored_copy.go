@@ -19,7 +19,7 @@ var errStoredCopyUnread = errors.New("no stored copy read")
 type storedPublish func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error)
 
 type storedReader interface {
-	StoredMessageAt(ctx context.Context, subject string, seq uint64) (stored bus.StoredMessage, first uint64, err error)
+	StoredMessageAt(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error)
 }
 
 type requestSender struct {
@@ -124,7 +124,7 @@ func readStoredAt(ctx context.Context, reader storedReader, subject string, seq 
 	if seq == 0 {
 		return bus.StoredMessage{}, fmt.Errorf("the stream's duplicate verdict on %s named no sequence", subject)
 	}
-	stored, _, err := reader.StoredMessageAt(ctx, subject, seq)
+	stored, err := reader.StoredMessageAt(ctx, subject, seq)
 	if err != nil {
 		return bus.StoredMessage{}, fmt.Errorf("read sequence %d of %s: %w", seq, subject, err)
 	}

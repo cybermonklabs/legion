@@ -26,13 +26,13 @@ type standInReader struct {
 	reads  int
 }
 
-func (r *standInReader) StoredMessageAt(ctx context.Context, _ string, _ uint64) (bus.StoredMessage, uint64, error) {
+func (r *standInReader) StoredMessageAt(ctx context.Context, _ string, _ uint64) (bus.StoredMessage, error) {
 	r.reads++
 	if r.stored != nil {
-		return *r.stored, 0, nil
+		return *r.stored, nil
 	}
 	<-ctx.Done()
-	return bus.StoredMessage{}, 0, ctx.Err()
+	return bus.StoredMessage{}, ctx.Err()
 }
 
 func TestARepeatWhoseCopyReadDoesNotAnswerAnswers503(t *testing.T) {

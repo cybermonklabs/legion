@@ -102,6 +102,23 @@ func (u *UnreadableReads) Reads() []StoredRead {
 	return slices.Clone(u.reads)
 }
 
+// RequireNoSearch fails t unless every read sent through u was of one message at its place: at a
+// sequence, the newest on a subject, or the first of the whole stream. nats-server crosses blocks for
+// any other, with every publish waiting.
+func (u *UnreadableReads) RequireNoSearch(t testing.TB) {
+	t.Helper()
+	sent := u.Reads()
+	if len(sent) == 0 {
+		t.Fatal("the relay saw no stored-message read")
+	}
+	for _, read := range sent {
+		first := read.Kind == NextRead && read.Subject == ">" && read.Seq <= 1
+		if (read.Kind == NextRead || read.Kind == SinceRead) && !first {
+			t.Errorf("a read at a known sequence asked the server for the first message on %s from %d on, which holds the stream while it searches", read.Subject, read.Seq)
+		}
+	}
+}
+
 func (u *UnreadableReads) rewrite(data []byte) ([]byte, error) {
 	var request struct {
 		Seq       uint64     `json:"seq,omitempty"`
