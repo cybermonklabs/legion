@@ -59,6 +59,18 @@ func ParseFragmentIntoReferring(markdown, parent string, labels []string, budget
 	})
 }
 
+func ParseFragmentAsBaseReferring(markdown string, opensDocument bool, labels []string) (*Node, error) {
+	return parseReferring(markdown, labels, nil, func(markdown string, _ *WriteBudget) (*Node, error) {
+		return ParseFragmentAsBase(markdown, opensDocument)
+	})
+}
+
+func ParseFragmentIntoAsBaseReferring(markdown, parent string, labels []string) (*Node, error) {
+	return parseReferring(markdown, labels, nil, func(markdown string, _ *WriteBudget) (*Node, error) {
+		return ParseFragmentIntoAsBase(markdown, parent)
+	})
+}
+
 func parseReferring(markdown string, labels []string, budget *WriteBudget, parse func(string, *WriteBudget) (*Node, error)) (*Node, error) {
 	referred := referredLabels(markdown, labels)
 	if len(referred) == 0 {
@@ -131,6 +143,17 @@ func withoutStandIns(doc *Node, referred []string) (*Node, bool) {
 
 func ParseInlineReferring(markdown string, labels []string, budget *WriteBudget) ([]*Node, error) {
 	nodes, err := ParseInline(markdown, budget)
+	return inlineReferring(markdown, labels, nodes, err, inlineMarkdown)
+}
+
+func ParseInlineAsBaseReferring(markdown string, labels []string) ([]*Node, error) {
+	nodes, err := ParseInlineAsBase(markdown)
+	reader := inlineMarkdown
+	reader.baseEmails = true
+	return inlineReferring(markdown, labels, nodes, err, reader)
+}
+
+func inlineReferring(markdown string, labels []string, nodes []*Node, err error, reader inlineReader) ([]*Node, error) {
 	if err != nil || strings.ContainsRune(markdown, 0) {
 		return nodes, err
 	}
@@ -138,7 +161,7 @@ func ParseInlineReferring(markdown string, labels []string, budget *WriteBudget)
 	if len(referred) == 0 {
 		return nodes, nil
 	}
-	referring, _, err := parseInlineWithDefinitions(markdown, referred, inlineMarkdown)
+	referring, _, err := parseInlineWithDefinitions(markdown, referred, reader)
 	if err != nil || !sameButReferences(nodes, referring) {
 		return nodes, nil
 	}

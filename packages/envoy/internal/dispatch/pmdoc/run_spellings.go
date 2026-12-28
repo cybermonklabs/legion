@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"cmp"
 	"crypto/sha256"
+	"maps"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -18,65 +19,94 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 		return
 	}
 	labels, signature := referencedLabels(nodes), inlineSignature(nodes)
-	firstReads := readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature)
-	if firstReads == readBackReaderCount {
+	first := readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature, false)
+	if first.count == readBackReaderCount {
 		return
 	}
-	written := string(r.b.Bytes()[from:])
-	var segments *runSegments
-	if firstReads == 0 {
-		segments = newRunSegments(nodes, prefix)
-	}
-	readsByBytes := map[[sha256.Size]byte]int{sha256.Sum256(r.b.Bytes()[from:]): firstReads}
-	keepsDeeper := func(spellings []runSpelling) bool {
-		reads := make([]int, len(spellings))
-		for index, spelling := range spellings {
-			r.b.Truncate(from)
-			r.segments = segments
-			discarded := r.writeInlineRun(nodes, prefix, context, spelling) && spelling.discardsFused()
-			r.segments = nil
-			bound := readBackReaderCount
-			if segments != nil && r.err == nil {
-				bound = segments.read(r.b.Bytes()[from:], spelling, readsByBytes)
-			}
-			if discarded {
-				reads[index] = -1
-				continue
-			}
-			digest := sha256.Sum256(r.b.Bytes()[from:])
-			count, read := readsByBytes[digest]
-			if !read {
-				count = bound
-				if bound > 0 && !segments.readWhole() {
-					count = readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature)
-				}
-				if count == readBackReaderCount {
-					return true
-				}
-				readsByBytes[digest] = count
-			}
-			reads[index] = count
+	readsByBytes := map[[sha256.Size]byte]runReads{sha256.Sum256(r.b.Bytes()[from:]): first}
+	var searched *runSegments
+	respell := func(baseEmails bool) bool {
+		digest := sha256.Sum256(r.b.Bytes()[from:])
+		firstRead, held := readsByBytes[digest]
+		if !held {
+			firstRead = readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature, baseEmails)
+			readsByBytes[digest] = firstRead
 		}
-		for under := readBackReaderCount - 1; under > firstReads; under-- {
+		firstReads := firstRead.count
+		if firstReads == readBackReaderCount {
+			return true
+		}
+		written := string(r.b.Bytes()[from:])
+		var segments *runSegments
+		if firstReads == 0 {
+			segments = newRunSegments(nodes, prefix, baseEmails)
+		}
+		searched = segments
+		keepsDeeper := func(spellings []runSpelling) bool {
+			reads := make([]int, len(spellings))
 			for index, spelling := range spellings {
-				if reads[index] >= under {
-					r.b.Truncate(from)
-					r.writeInlineRun(nodes, prefix, context, spelling)
-					return true
+				r.b.Truncate(from)
+				r.segments = segments
+				discarded := r.writeInlineRun(nodes, prefix, context, spelling) && spelling.discardsFused()
+				r.segments = nil
+				bound := runReads{count: readBackReaderCount}
+				if segments != nil && r.err == nil {
+					bound = segments.read(r.b.Bytes()[from:], spelling, readsByBytes)
+				}
+				if discarded {
+					reads[index] = -1
+					continue
+				}
+				digest := sha256.Sum256(r.b.Bytes()[from:])
+				read, held := readsByBytes[digest]
+				if !held {
+					read = bound
+					if bound.count > 0 && !segments.readWhole() {
+						read = readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature, baseEmails)
+					}
+					if read.count == readBackReaderCount {
+						return true
+					}
+					readsByBytes[digest] = read
+				}
+				reads[index] = read.count
+			}
+			for under := readBackReaderCount - 1; under > firstReads; under-- {
+				for index, spelling := range spellings {
+					if reads[index] >= under {
+						r.b.Truncate(from)
+						r.writeInlineRun(nodes, prefix, context, spelling)
+						return true
+					}
 				}
 			}
+			return false
 		}
-		return false
+		spellings := runSpellings(needs)
+		if keepsDeeper(spellings) || firstReads == 0 && (keepsDeeper(lastResorts(needs, spellings)) || keepsDeeper(finalResorts(needs, nestsMarks(nodes)))) {
+			return true
+		}
+		if firstReads == 0 && segments != nil && r.spellBySegment(segments, from, context, labels, signature, readsByBytes) {
+			return true
+		}
+		r.b.Truncate(from)
+		r.b.WriteString(written)
+		return firstReads > 0
 	}
-	spellings := runSpellings(needs)
-	if keepsDeeper(spellings) || firstReads == 0 && (keepsDeeper(lastResorts(needs, spellings)) || keepsDeeper(finalResorts(needs, nestsMarks(nodes)))) {
+	if respell(false) {
 		return
 	}
-	if firstReads == 0 && segments != nil && r.spellBySegment(segments, from, context, labels, signature, readsByBytes) {
+	held := len(readsByBytes)
+	maps.DeleteFunc(readsByBytes, func(_ [sha256.Size]byte, read runReads) bool { return read.moved })
+	if len(readsByBytes) == held && (searched == nil || !searched.moved) {
 		return
 	}
-	r.b.Truncate(from)
-	r.b.WriteString(written)
+	respell(true)
+}
+
+type runReads struct {
+	count int
+	moved bool
 }
 
 type runNeeds struct {
@@ -509,7 +539,7 @@ func writesAddressSyntax(nodes []*Node) (colons, dots, ats bool) {
 	return colons, dots, ats
 }
 
-func readsBackUnder(written []byte, prefix string, labels, signature []string) int {
+func readsBackUnder(written []byte, prefix string, labels, signature []string, baseEmails bool) runReads {
 	var lines strings.Builder
 	lines.Grow(len(written))
 	for start := 0; start < len(written); {
@@ -518,28 +548,34 @@ func readsBackUnder(written []byte, prefix string, labels, signature []string) i
 		start = next
 	}
 	source := lines.String()
+	var read runReads
 	readsBack := func(reader inlineReader) (bool, bool) {
+		reader.baseEmails = baseEmails
 		if readBackObserver != nil {
 			readBackObserver(source, reader)
 		}
-		parsed, diverged, err := parseInlineWithDefinitions(source, labels, reader)
+		parsed, diverged, moved, err := parseInlineWithDefinitions(source, labels, reader)
+		read.moved = read.moved || moved
 		return err == nil && slices.Equal(inlineSignature(parsed), signature), diverged
 	}
 	reads, diverged := readsBack(inlineMarkdown)
 	if !reads {
-		return 0
+		return read
 	}
+	read.count = 1
 	if strings.Contains(source, "~") {
 		if reads, diverged = readsBack(storedMarkdown); !reads {
-			return 1
+			return read
 		}
 	}
+	read.count = 2
 	if diverged {
 		if reads, _ = readsBack(flankingMarkdown); !reads {
-			return 2
+			return read
 		}
 	}
-	return readBackReaderCount
+	read.count = readBackReaderCount
+	return read
 }
 
 var readBackObserver func(markdown string, reader inlineReader)

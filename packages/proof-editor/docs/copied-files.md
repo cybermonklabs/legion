@@ -96,7 +96,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 
 30. Annotations, casts and assertions that make a file type-check, each of which erases before runtime.
 
-31. `src/lib.ts` imports `linkSchema` from `@milkdown/preset-commonmark` and uses it right before `commonmark`, with a comment saying why, and `src/lib-headless.ts` gets the same `link`-first mark order through `createProofSchema` (`./proof-schema.ts`), so `link` is the schemas' first mark and a link whose words hold a mark is drawn as one anchor that holds them.
+31. `src/lib.ts` installs `dispatchLinkSchema` before `withDispatchLinkSchema(commonmarkPreset)`. The headless editor keeps the same `link`-first order in `createProofSchema` so a link across marked words stays in one anchor.
 
 32. `src/lib-headless.ts`'s markdown writer (`serializeProcessor`) installs `remarkWithoutEmptyTexts` from `./without-empty-texts` after `remarkStringify`, with a comment saying why, so the headless engine writes a link that opens a marked run back as the same words.
 
@@ -169,7 +169,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 
 57. `src/tests/typed-block-commands.test.ts`'s case that `retypeBlock` leaves a block whose body the typed block's content rule refuses as it is (21's `retype`).
 
-58. `src/lib.ts` installs `clipboardPastePlugin` from `./clipboard-paste`, the paste behaviour a patch of `@milkdown/plugin-clipboard` used to hold, right before `gfm`, with a comment saying why: its paste handler answers before the gfm preset's table plugins and Milkdown's clipboard plugin.
+58. `src/lib.ts` registers `clipboardPastePlugin` before `gfm` to handle pastes before the table and clipboard plugins. Plain text goes directly from the Markdown reader to a slice. `pasteDefaultAttrsCtx` supplies the server-owned attributes to reset. Both schemas call `pastedLinkTarget` to recover Dispatch links from HTML.
+    `typedLeafMarksPlugin` keeps marks on text. `typedEmailLinksPlugin` repairs addresses after typing and paste. `loadDocument` identifies document loads so the plugin can distinguish them from typing.
 
 59. One list of remark plugins.
     `src/lib.ts` and `src/lib-headless.ts` register every remark plugin of their parse from the one list of `./remark-plugins`, legion's own, in its order, so the live editor and the headless engine read a body alike, and import none of the plugins the list registers.
@@ -369,7 +370,7 @@ Both sources are the files the packages published, before the repository's patch
 ## The Milkdown preset copies
 
 `src/editor/schema/headless-schemas.ts` copies the node and mark schemas of `@milkdown/preset-commonmark` and `@milkdown/preset-gfm` 7.22.1, the table cell alignment of `patches/@milkdown%2Fpreset-gfm@7.22.1.patch`, and the table specs that prosemirror-tables 1.8.5's `tableNodes` builds for them, under their MIT notices, so the headless engine loads none of Milkdown's editor packages.
-Each spec differs from its source by these edits alone: it is a plain spec in place of a `$nodeSchema` or `$markSchema` plugin; each attribute context the presets read is replaced by what it holds in Dispatch's editor, which is nothing, except the hard break's attributes, the heading id's default generator, and the link's, which `dispatchHrefAttribute` gives as `configureDispatchLinks` sets it; the emphasis and strong markers default to `*`, as the headless engine's remark options, which set neither, gave them; the paragraph writer leaves out the branch for `remark-preserve-empty-line`, which neither the editor nor the headless engine installs; each `parseDOM` rule's guard that refuses an element that is not an `HTMLElement` is one helper, `html`; and the type annotations, the formatting and the names (`…Spec`).
+Each spec differs from its source by these edits alone: it is a plain spec in place of a `$nodeSchema` or `$markSchema` plugin; each attribute context the presets read is replaced by what it holds in Dispatch's editor, which is nothing, except the hard break's attributes, the heading id's default generator, and the link's, which `dispatchHrefAttribute` gives as `configureDispatchLinks` sets it; the emphasis and strong markers default to `*`, as the headless engine's remark options, which set neither, gave them; the paragraph writer leaves out the branch for `remark-preserve-empty-line`, which neither the editor nor the headless engine installs; each `parseDOM` rule's guard that refuses an element that is not an `HTMLElement` is one helper, `html`; and the type annotations, the formatting and the names (`…Spec`). Both the view and this copy read a link's original Dispatch target through `pastedLinkTarget`.
 `tests/headless-schemas.test.ts` builds the presets at the pinned version and fails when a copy differs from its preset in its attributes, content, groups, `parseDOM` rules (read on HTML elements and on SVG elements of the same names), `toDOM`, or Markdown runners, so a Milkdown upgrade that drifts fails it.
 
 ## The three schema copies of the pinned tarball

@@ -166,6 +166,9 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
+	if err := forgetLiveRepairLinks(ctx, tx, artifactID); err != nil {
+		return RebuildReport{}, VersionResult{}, err
+	}
 	report.SourceVersion = latest.Number
 	report.ValidationError = validationErr.Error()
 	if closedStates != nil {

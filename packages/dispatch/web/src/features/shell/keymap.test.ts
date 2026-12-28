@@ -223,6 +223,52 @@ test("a chord fires within the timeout, shows its pending prefix, and expires af
   expect(inbox.fired()).toBe(1);
 });
 
+test("an editable chord leaves its prefix alone while disabled and rechecks when on completion", () => {
+  const { keymap, press } = harness();
+  const editor = document.createElement("div");
+  editor.contentEditable = "true";
+  let onLink = false;
+  const openLink = binding("document.open-link", "Alt+F8 Alt+F9", {
+    inEditable: true,
+    when: () => onLink,
+  });
+  keymap.register("global", [openLink.definition]);
+  const editorPress = { altKey: true, target: editor };
+
+  expect(press("F8", editorPress)).toBe(false);
+  expect(keymap.pending()).toBe("");
+  onLink = true;
+  expect(press("F9", editorPress)).toBe(false);
+  expect(openLink.fired()).toBe(0);
+
+  expect(press("F8", editorPress)).toBe(true);
+  expect(keymap.pending()).not.toBe("");
+  onLink = false;
+  expect(press("F9", editorPress)).toBe(false);
+  expect(keymap.pending()).toBe("");
+  expect(openLink.fired()).toBe(0);
+
+  onLink = true;
+  expect(press("F8", editorPress)).toBe(true);
+  expect(press("F9", editorPress)).toBe(true);
+  expect(openLink.fired()).toBe(1);
+});
+
+test("a disabled chord has no effect for its first press", () => {
+  const { keymap } = harness();
+  let enabled = false;
+  const action = binding("open-local", "Alt+F8 Alt+F9", { when: () => enabled });
+  keymap.register("global", [action.definition]);
+  const first = new KeyboardEvent("keydown", { altKey: true, key: "F8" });
+
+  expect(keymap.effectOf(first)).toBeUndefined();
+  expect(keymap.pending()).toBe("");
+  enabled = true;
+  expect(keymap.effectOf(first)).toBe("moves nothing");
+  expect(keymap.pending()).toBe("");
+  expect(action.fired()).toBe(0);
+});
+
 test("effectOf reads a press as the binding it would run declares, and runs nothing", () => {
   const { keymap, press } = harness();
   const status = binding("status", "s", { effect: "moves the reader" });

@@ -2,10 +2,11 @@ import { schemaCtx } from "@milkdown/core";
 import type { Ctx, MilkdownPlugin } from "@milkdown/ctx";
 import type { RemarkPluginRaw } from "@milkdown/kit/transformer";
 import { $markSchema, $nodeSchema, $remark } from "@milkdown/kit/utils";
-import { linkAttr, linkSchema } from "@milkdown/preset-commonmark";
+import { linkAttr } from "@milkdown/preset-commonmark";
 import { extendListItemSchemaForTask } from "@milkdown/preset-gfm";
 import type { Schema } from "@milkdown/prose/model";
 import { type BlockSchema, type HostBlockRenderer, typedBlockSpecs } from "./block-schema";
+import { dispatchLinkSchema } from "./dispatch-link-schema";
 import { dispatchHrefAttribute } from "./dispatch-links";
 import { dispatchAskSpec } from "./dispatch-marks";
 import { codeBlockSpecExt } from "./editor/schema/code-block-ext";
@@ -44,7 +45,7 @@ export function blockSchemaPlugins(
 }
 
 export function nativeDispatchLinkSchema(resolve: (reference: string) => string | undefined) {
-  return linkSchema.extendSchema((previous) => (ctx) => {
+  return dispatchLinkSchema.extendSchema((previous) => (ctx) => {
     const base = previous(ctx);
     const draw = base.toDOM;
     if (draw === undefined) return base;

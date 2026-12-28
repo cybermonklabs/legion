@@ -871,6 +871,10 @@ export function getArtifactText(id: string, options: ApiOptions = {}) {
   return get("/api/v1/artifacts/{id}/text", { params: { id } }, asTheDashboardReadsIt(options));
 }
 
+export function getArtifactTextBlocks(id: string, options: ApiOptions = {}) {
+  return get("/api/v1/artifacts/{id}/text", { params: { id }, query: { blocks: true } }, options);
+}
+
 export async function documentBase(
   id: string,
   options: ApiOptions = {}

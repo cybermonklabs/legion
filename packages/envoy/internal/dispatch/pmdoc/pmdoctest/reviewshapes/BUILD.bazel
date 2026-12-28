@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "reviewshapes",
+    srcs = ["reviewshapes.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/reviewshapes",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+# keep
+filegroup(
+    name = "reads_proof_editor",
+    srcs = ["reviewshapes.go"],
+    visibility = ["//packages/proof-editor:__pkg__"],
+)

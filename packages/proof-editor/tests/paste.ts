@@ -5,7 +5,7 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import * as proseView from "@milkdown/kit/prose/view";
 import * as Y from "yjs";
 
-const parseFromClipboard = (
+export const parseFromClipboard = (
   proseView as unknown as {
     __parseFromClipboard: (
       view: EditorView,
@@ -46,9 +46,9 @@ export function pasteClipboard(view: EditorView, clipboard: Clipboard): void {
   view.someProp("handlePaste", (handlePaste) => handlePaste(view, event, slice));
 }
 
-export function pasteHtml(view: EditorView, html: string, text = ""): void {
+export function pasteHtml(view: EditorView, html: string, text = "", preferPlain = false): void {
   const event = clipboardEvent({ html, text });
-  const slice = parseFromClipboard(view, text, html, false, view.state.selection.$from);
+  const slice = parseFromClipboard(view, text, html, preferPlain, view.state.selection.$from);
   if (
     view.someProp("handlePaste", (handlePaste) => handlePaste(view, event, slice ?? Slice.empty))
   ) {
@@ -101,6 +101,13 @@ export function cellPositions(view: EditorView): Array<{ pos: number; text: stri
     return true;
   });
   return cells;
+}
+
+export function cellAt(view: EditorView, text: string): number {
+  const cell = cellPositions(view).find((candidate) => candidate.text === text);
+  if (cell === undefined)
+    throw new Error(`the table holds no cell reading ${JSON.stringify(text)}`);
+  return cell.pos;
 }
 
 export function tableRows(doc: ProseMirrorNode): string[][] {

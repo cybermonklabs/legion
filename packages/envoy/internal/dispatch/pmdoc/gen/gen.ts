@@ -33,15 +33,23 @@ import {
   taskFormInputs,
 } from "./task-form-live.ts";
 
-const usage = "usage: bun gen.ts [--check | --questions <file>]";
+const usage = "usage: bun gen.ts [--check | --questions <file> [--answers <file>]]";
 const {
-  values: { check, questions: questionsPath },
+  values: { check, questions: questionsPath, answers: answersPath },
 } = parseScriptArgs(usage, {
-  options: { check: { type: "boolean", default: false }, questions: { type: "string" } },
+  options: {
+    check: { type: "boolean", default: false },
+    questions: { type: "string" },
+    answers: { type: "string" },
+  },
   allowPositionals: false,
 });
 if (check && questionsPath !== undefined) {
   console.error(`--questions cannot be used with --check\n${usage}`);
+  process.exit(2);
+}
+if (answersPath !== undefined && questionsPath === undefined) {
+  console.error(`--answers needs --questions\n${usage}`);
   process.exit(2);
 }
 
@@ -609,10 +617,10 @@ const nextEditorNames = `${JSON.stringify(
 )}\n`;
 
 type EngineQuestion = { kind: string; input: string };
-const answersOut = join(here, "..", "testdata", "engine-answers.json");
+const answersOut = answersPath ?? join(here, "..", "testdata", "engine-answers.json");
 let currentAnswers: string | undefined;
 try {
-  currentAnswers = readFileSync(answersOut, "utf8");
+  if (questionsPath === undefined) currentAnswers = readFileSync(answersOut, "utf8");
 } catch (error) {
   if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 }
@@ -711,6 +719,13 @@ for (const kind of (Object.keys(answerers) as (keyof typeof answerers)[]).sort()
   }
 }
 const nextAnswers = `[\n  ${answers.join(",\n  ")}\n]\n`;
+if (answersPath !== undefined) {
+  writeFileSync(answersOut, nextAnswers);
+  console.log(`wrote ${answersOut} (${answers.length} answers)`);
+  await proof.destroy();
+  await domWindow.happyDOM.close();
+  process.exit(0);
+}
 
 const next = `${JSON.stringify(fixtures, null, 2)}\n`;
 if (check) {

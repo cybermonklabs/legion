@@ -45,9 +45,8 @@ export function findRecordMark(
   let from = -1;
   let to = -1;
   let type = "";
-  let sawText = false;
   doc.descendants((node, pos) => {
-    if (!node.isInline) return true;
+    if (!node.isText) return true;
     const held = node.marks.find(
       (mark) => RECORD_MARK_TYPES.has(mark.type.name) && mark.attrs.id === markId
     );
@@ -57,10 +56,9 @@ export function findRecordMark(
       type = held.type.name;
     }
     to = pos + node.nodeSize;
-    if (node.isText) sawText = true;
     return true;
   });
-  return from === -1 || !sawText ? null : { range: { from, to }, type };
+  return from === -1 ? null : { range: { from, to }, type };
 }
 
 const recordMarkRemoval = new PluginKey("recordMarkRemoval");

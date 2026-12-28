@@ -29,26 +29,18 @@ func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, wi
 		return nil, err
 	}
 	inline := code || isInlineDocument(replacement)
+	var anchors, spans []pmdoc.Mark
 	if inline {
-		anchors, spans := pmdoc.MarksCovering(tree, match)
-		pmdoc.AddMarks(replacement, slices.DeleteFunc(anchors, func(mark pmdoc.Mark) bool {
+		marks, spanMarks := pmdoc.MarksCovering(tree, match)
+		anchors = slices.DeleteFunc(marks, func(mark pmdoc.Mark) bool {
 			markID, held := mark.Attrs.ID().Get()
 			return mark.Type == string(MarkSuggestion) && held && markID == id
-		}))
-		pmdoc.AddSpanMarks(replacement, pmdoc.WithoutWholeLinkWrittenAsItsText(tree, spans, match))
+		})
+		spans = pmdoc.WithoutWholeLinkWrittenAsItsText(tree, spanMarks, match)
 	}
-	next, cut, err := valid.SpliceCut(match, replacement)
-	if err != nil {
-		return nil, acceptSpliceRefusal(err)
-	}
-	found, err := matchedBlocks(valid, match)
+	next, found, err := spliceAccepted(valid, match, at, inline, anchors, spans, replacement, budget)
 	if err != nil {
 		return nil, err
-	}
-	if padsLikeTheBrowser(tree, match, at, inline) {
-		if next, err = padCutTables(next, found, cut, budget); err != nil {
-			return nil, acceptSpliceRefusal(err)
-		}
 	}
 	backs := blockReadBacks{}
 	if code {
@@ -74,10 +66,24 @@ func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, wi
 	if err := refuseBrokenAsks(tree, next); err != nil {
 		return nil, err
 	}
-	if err := refuseMisreadAccept(tree, next, with); err != nil {
-		return nil, err
+	written := func() (*pmdoc.Node, error) {
+		if code {
+			return next, nil
+		}
+		base, err := parseFragmentAsBase(with, opensDocument(tree, match.From))
+		if err != nil {
+			return nil, err
+		}
+		if isInlineDocument(base) {
+			continueText(base.Children[0], with, edgesOf(at, match))
+		}
+		baseNext, baseFound, err := spliceAccepted(valid, match, at, inline, anchors, spans, base, pmdoc.NewWriteBudget())
+		if err != nil {
+			return nil, err
+		}
+		return settleAccepted(valid, baseNext, baseFound, with), nil
 	}
-	return next, nil
+	return refuseMisreadAccept(tree, next, with, written)
 }
 
 func refuseCutLink(tree *pmdoc.Node, at pmdoc.TextblockAt, match pmdoc.Range, with string) error {
@@ -141,17 +147,38 @@ func refuseAcceptBy(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBl
 	return &ErrInvalidOp{Field: "replace_with", Reason: acceptRefusal(before.Node(), after, match, at, with, replacement, broke)}
 }
 
-func refuseMisreadAccept(before, after *pmdoc.Node, with string) error {
-	misread, err := pmdoc.NewMisread(before, after)
+func refuseMisreadAccept(before, after *pmdoc.Node, with string, written func() (*pmdoc.Node, error)) (*pmdoc.Node, error) {
+	stored, misread, err := pmdoc.FallBackMisread(before, after, written)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if misread == "" {
-		return nil
+		return stored, nil
 	}
-	return &ErrInvalidOp{Field: "replace_with", Reason: fmt.Sprintf(
+	return nil, &ErrInvalidOp{Field: "replace_with", Reason: fmt.Sprintf(
 		"replace_with %q leaves blocks the document reads back otherwise (%s); reject the suggestion", with, misread,
 	)}
+}
+
+func spliceAccepted(valid pmdoc.ValidDocument, match pmdoc.Range, at pmdoc.TextblockAt, inline bool, anchors, spans []pmdoc.Mark, replacement *pmdoc.Node, budget *pmdoc.WriteBudget) (*pmdoc.Node, matchBlocks, error) {
+	if inline {
+		pmdoc.AddMarks(replacement, anchors)
+		pmdoc.AddSpanMarks(replacement, spans)
+	}
+	next, cut, err := valid.SpliceCut(match, replacement)
+	if err != nil {
+		return nil, matchBlocks{}, acceptSpliceRefusal(err)
+	}
+	found, err := matchedBlocks(valid, match)
+	if err != nil {
+		return nil, matchBlocks{}, err
+	}
+	if padsLikeTheBrowser(valid.Node(), match, at, inline) {
+		if next, err = padCutTables(next, found, cut, budget); err != nil {
+			return nil, matchBlocks{}, acceptSpliceRefusal(err)
+		}
+	}
+	return next, found, nil
 }
 
 func acceptRefusal(before, after *pmdoc.Node, match pmdoc.Range, at pmdoc.TextblockAt, with string, replacement *pmdoc.Node, broke error) string {

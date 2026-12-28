@@ -26,7 +26,6 @@ import { history } from "@milkdown/plugin-history";
 import { listener } from "@milkdown/plugin-listener";
 import {
   commonmark,
-  linkSchema,
   remarkAddOrderInListPlugin,
   remarkHtmlTransformer,
   remarkInlineLinkPlugin,
@@ -84,7 +83,7 @@ import { caretBeforeEnterPlugin } from "./caret-before-enter";
 import { caretOnFocusPlugin } from "./caret-on-focus";
 import { caretThroughTheirChangesPlugin } from "./caret-through-their-changes";
 import { cellLineWidthsPlugin } from "./cell-line-widths-plugin";
-import { clipboardPastePlugin } from "./clipboard-paste";
+import { clipboardPastePlugin, pasteDefaultAttrsCtx } from "./clipboard-paste";
 import type { CodeHighlighter } from "./code-highlighting";
 import { codeHighlightingPlugin } from "./code-highlighting-plugin";
 import { collabCursorPlugin } from "./collab-cursor-plugin";
@@ -102,6 +101,7 @@ import {
   type OpenLink,
   openLinkAtCaret,
 } from "./dispatch-link-open";
+import { dispatchLinkSchema, withDispatchLinkSchema } from "./dispatch-link-schema";
 import { dispatchMarkEventsPlugin } from "./dispatch-mark-events";
 import type { MarkAction, RecordMarkPlacement, SelectionBarActionKind } from "./dispatch-marks";
 import { dispatchMarkHandler } from "./dispatch-marks";
@@ -211,6 +211,8 @@ import { relaxTableContentCheck, tableRepairPlugin } from "./table-repair";
 import { taskFormCommentPlugin } from "./task-form-comment-plugin";
 import { trailingNewlineInputPlugin } from "./trailing-newline-input";
 import { createTypedBlockCommands, type TypedBlockCommands } from "./typed-block-commands";
+import { typedEmailLinksPlugin } from "./typed-email-links";
+import { typedLeafMarksPlugin } from "./typed-leaf-marks";
 import { keepTheEditableInItsBox } from "./view-container";
 import { wholeTextInputPlugin } from "./whole-text-input";
 
@@ -466,6 +468,15 @@ function installCreationGate(ctx: Ctx, blockSchema: BlockSchema): void {
   });
 }
 
+function serverAttributes(blockSchema: BlockSchema): Record<string, string[]> {
+  return Object.fromEntries(
+    blockSchema.types.map((type) => [
+      type.name,
+      Object.keys(type.attributes).filter((name) => type.attributes[name]?.server === true),
+    ])
+  );
+}
+
 export interface ProofEditorConstruction {
   bind(): Promise<ProofEditorHandle>;
   setAccess(access: ProofEditorAccess): void;
@@ -539,6 +550,8 @@ async function theConstruction(
   const heatMapMode: HeatMapMode = opts.heatMapMode ?? "background";
   const proofMarks = opts.proofMarks ?? true;
   const sharedUndo = opts.undo === "shared";
+  const links =
+    opts.nativeLinkPath === undefined ? dispatchLinkSchema : nativeDispatchLinkSchema(opts.nativeLinkPath);
 
   const builder = Editor.make()
     .config((ctx) => {
@@ -546,11 +559,13 @@ async function theConstruction(
       ctx.set(defaultValueCtx, "");
       configureDispatchLinks(ctx, opts.webLinkReference);
       configureListTab(ctx);
+      if (opts.blockSchema) ctx.set(pasteDefaultAttrsCtx.key, serverAttributes(opts.blockSchema));
     })
     .config(nord)
-    .use(linkSchema)
-    .use(commonmarkPreset)
-    .use(opts.nativeLinkPath === undefined ? [] : nativeDispatchLinkSchema(opts.nativeLinkPath))
+    .use(withDispatchLinkSchema(commonmarkPreset, links))
+    .use(typedLeafMarksPlugin)
+    .use(typedEmailLinksPlugin)
+    .use(pasteDefaultAttrsCtx)
     .use(clipboardPastePlugin)
     .use(gfmPreset)
     .use(

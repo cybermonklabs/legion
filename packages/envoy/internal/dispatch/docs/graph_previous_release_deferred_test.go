@@ -46,7 +46,7 @@ func TestADeferredVersionThePreviousReleaseIndexesReachesTheStore(t *testing.T) 
 		t.Errorf("the request that deferred the version left it without this build's own mark (store_owed_at), which the release before this one cannot drain")
 	}
 
-	markdown, blocks, err := service.TextWithBlocks(ctx, document)
+	markdown, blocks, err := service.TextWithBlocksAsItStands(ctx, document)
 	if err != nil {
 		t.Fatalf("read the deferred document: %v", err)
 	}

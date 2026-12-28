@@ -40,6 +40,8 @@ func (linkifyGuard) Trigger() []byte { return linkifyTriggers }
 var (
 	linkifyBlockKey  = parser.NewContextKey()
 	literalDomainKey = parser.NewContextKey()
+	baseEmailsKey = parser.NewContextKey()
+	emailRuleMovedKey = parser.NewContextKey()
 )
 
 type linkifyBlock struct {
@@ -120,7 +122,9 @@ func (linkifyGuard) CloseBlock(parent ast.Node, block text.Reader, pc parser.Con
 	settleCut(pc, parent)
 	pc.Set(linkifyBlockKey, nil)
 	if count := countedElements(pc); count == nil || !count.passed() {
-		linkTextAddresses(parent, block.Source())
+		if linkTextAddresses(parent, block.Source(), pc.Get(baseEmailsKey) == nil) {
+			pc.Set(emailRuleMovedKey, true)
+		}
 	}
 }
 

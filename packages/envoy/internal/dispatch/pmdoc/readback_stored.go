@@ -61,8 +61,15 @@ func RefuseMisreadStored(before *Node, previous string, after *Node, markdown st
 	if err != nil {
 		return StoredVerdict{}, err
 	}
+	baseStored, err := baseStoredTextblocks(after, reading.read.Tree, markdown)
+	if err != nil {
+		return StoredVerdict{}, err
+	}
 	var verdict StoredVerdict
 	for _, found := range reading.found {
+		if found.id != "" && baseStored[found.id] == found.kind {
+			continue
+		}
 		if found.id != "" && (known.same[sameMisread{found.id, found.differs}] || known.keptSpread(found, before, after)) {
 			verdict.Excused = append(verdict.Excused, StoredMisread{Block: found.id, Kind: found.kind})
 			continue
@@ -75,6 +82,30 @@ func RefuseMisreadStored(before *Node, previous string, after *Node, markdown st
 		verdict.Refusal = refuseMisread(reading.misread(), nil, nil)
 	}
 	return verdict, nil
+}
+
+func baseStoredTextblocks(after, back *Node, markdown string) (map[string]string, error) {
+	base, err := parseRenderingAsBase(markdown)
+	if err != nil {
+		return nil, notRefusal(err)
+	}
+	var triples []textblockReadings
+	if !pairTextblocks(after, back, base, &triples) {
+		return nil, nil
+	}
+	var kinds map[string]string
+	for _, triple := range triples {
+		written := asWritten(triple.tree).Children
+		if triple.tree.ID() == "" || inlineEqual(written, triple.back.Children) || !inlineEqual(written, triple.base.Children) ||
+			!inlineEqual(withoutLinks(written), withoutLinks(triple.back.Children)) {
+			continue
+		}
+		if kinds == nil {
+			kinds = map[string]string{}
+		}
+		kinds[triple.tree.ID()] = triple.tree.Type + " text"
+	}
+	return kinds, nil
 }
 
 func refusedStoredVerdict(before *Node, previous string, after *Node, refused error) (StoredVerdict, error) {

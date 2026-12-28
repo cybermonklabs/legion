@@ -197,6 +197,13 @@ func storeRespelled(t *testing.T, database *store.Store, artifactID string, numb
 	storeVersionAs(t, database, artifactID, number, respelled, stamp)
 }
 
+func refuseVersion(t *testing.T, database *store.Store, artifactID string, number int, stamp *int) string {
+	t.Helper()
+	refused := "[spec]: https://example.com/spec\n\n" + versionText(t, database, artifactID, number)
+	storeVersionAs(t, database, artifactID, number, refused, stamp)
+	return refused
+}
+
 func TestAnUploadOfAnApprovedTextAnotherRendererVersionStoredCarriesTheApproval(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := settlingCarryDocuments(t, 20*time.Millisecond)

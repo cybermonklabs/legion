@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
 
+import type { EditorView } from "@milkdown/kit/prose/view";
+import { ySyncPluginKey } from "y-prosemirror";
 import { type DocumentJSON, type DocumentMarkJSON, documentFromJSON } from "../src/document-json";
 import { withoutLeafMarks } from "../src/editor/schema/leaf-marks";
 import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless";
@@ -138,9 +140,7 @@ for (const [mark, html, written] of markedRows) {
     await withMarksEditor(
       "",
       ({ handle, view }) => {
-        const { state } = view;
-        const content = documentFromJSON(state.schema, tree).content;
-        view.dispatch(state.tr.replaceWith(0, state.doc.content.size, content));
+        putTree(view, tree);
         live = handle.getMarkdown();
       },
       { proofMarks: false }
@@ -171,6 +171,16 @@ function writtenIn(where: keyof typeof containers, markdown: string): string {
   return markdown;
 }
 
+function putTree(view: EditorView, tree: DocumentJSON): void {
+  const { state } = view;
+  const content = documentFromJSON(state.schema, tree).content;
+  view.dispatch(
+    state.tr
+      .replaceWith(0, state.doc.content.size, content)
+      .setMeta(ySyncPluginKey, { isChangeOrigin: true })
+  );
+}
+
 async function bothWritings(
   engine: HeadlessProofEditor,
   tree: DocumentJSON
@@ -180,9 +190,7 @@ async function bothWritings(
   await withMarksEditor(
     "",
     ({ handle, view }) => {
-      const { state } = view;
-      const content = documentFromJSON(state.schema, tree).content;
-      view.dispatch(state.tr.replaceWith(0, state.doc.content.size, content));
+      putTree(view, tree);
       live = handle.getMarkdown();
     },
     { proofMarks: false }

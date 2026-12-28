@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { withMarksEditor } from "./marks-editor";
-import { pastePlainText, withHTMLElementGlobal } from "./paste";
+import { pastePlainText } from "./paste";
 
 const LEAF_IDENTITY: Record<string, string | undefined> = {
   footnote_reference: "label",
@@ -137,7 +137,7 @@ async function readHeadless(markdown: string): Promise<InlineReading[]> {
 async function readPastedPlainText(markdown: string): Promise<InlineReading[]> {
   let reading: InlineReading[] = [];
   await withMarksEditor("", ({ view }) => {
-    withHTMLElementGlobal(() => pastePlainText(view, markdown));
+    pastePlainText(view, markdown);
     reading = inlineReading(view.state.doc);
   });
   return reading;

@@ -1,11 +1,4 @@
-import {
-  DOMParser,
-  DOMSerializer,
-  type Fragment,
-  type Node as ProseMirrorNode,
-  type Schema,
-  type Slice,
-} from "@milkdown/kit/prose/model";
+import { type Node as ProseMirrorNode, type Schema, Slice } from "@milkdown/kit/prose/model";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { ParserState } from "@milkdown/transformer";
 import { assertCreatable, type BlockSchema } from "../src/block-schema";
@@ -94,8 +87,7 @@ export function unstamped(tree: DocumentJSON): DocumentJSON {
 }
 
 interface PasteStages {
-  readonly hardBreaks: readonly DocumentJSON[];
-  readonly dom: {
+  readonly slice: {
     readonly openStart: number;
     readonly openEnd: number;
     readonly content: readonly DocumentJSON[];
@@ -137,46 +129,31 @@ export async function pasteStages(
 }
 
 function pasteObserved(view: EditorView, markdown: string): PasteOutcome {
-  const serialized: Fragment[] = [];
-  const read: Slice[] = [];
-  const { serializeFragment } = DOMSerializer.prototype;
-  const { parseSlice } = DOMParser.prototype;
-  DOMSerializer.prototype.serializeFragment = function (
-    this: DOMSerializer,
-    ...args: Parameters<typeof serializeFragment>
-  ) {
-    serialized.push(args[0]);
-    return serializeFragment.apply(this, args);
-  };
-  DOMParser.prototype.parseSlice = function (
-    this: DOMParser,
-    ...args: Parameters<typeof parseSlice>
-  ) {
-    const slice = parseSlice.apply(this, args);
-    read.push(slice);
-    return slice;
-  };
+  const readings: Slice[] = [];
   const before = view.state.doc;
+  const dispatch = view.dispatch;
+  view.dispatch = (tr) => {
+    const reading: unknown = tr.getMeta("pasted-reading");
+    if (reading instanceof Slice) readings.push(reading);
+    dispatch.call(view, tr);
+  };
   try {
     withHTMLElementGlobal(() => pastePlainText(view, markdown));
   } catch (error) {
     return { refused: String(error), unchanged: view.state.doc.eq(before) };
   } finally {
-    DOMSerializer.prototype.serializeFragment = serializeFragment;
-    DOMParser.prototype.parseSlice = parseSlice;
+    view.dispatch = dispatch;
   }
-  const [hardBreaks] = serialized;
-  const [dom] = read;
-  if (hardBreaks === undefined || dom === undefined) {
-    throw new Error("UNKNOWN: the paste ran no DOM round trip of its parse");
+  if (readings.length !== 1) {
+    throw new Error(`UNKNOWN: expected one plain-text paste, captured ${readings.length}`);
   }
+  const [slice] = readings;
   return {
     stages: {
-      hardBreaks: (hardBreaks.toJSON() as DocumentJSON[] | null) ?? [],
-      dom: {
-        openStart: dom.openStart,
-        openEnd: dom.openEnd,
-        content: (dom.content.toJSON() as DocumentJSON[] | null) ?? [],
+      slice: {
+        openStart: slice.openStart,
+        openEnd: slice.openEnd,
+        content: (slice.content.toJSON() as DocumentJSON[] | null) ?? [],
       },
       placed: view.state.doc.toJSON() as DocumentJSON,
     },
@@ -193,13 +170,12 @@ export interface PasteDifference {
 const EDITORS_OWN = "(the editor's own)";
 
 export function pasteDifferences(parsed: DocumentJSON, stages: PasteStages): PasteDifference[] {
-  const { hardBreaks, dom, placed } = stages;
+  const { slice, placed } = stages;
   const carried = new Set<unknown>();
-  for (const node of dom.content) collectBlockIds(node, carried);
+  for (const node of slice.content) collectBlockIds(node, carried);
   const steps: [string, readonly DocumentJSON[], readonly DocumentJSON[]][] = [
-    ["withHardBreaks", parsed.content ?? [], hardBreaks],
-    ["DOMSerializer.serializeFragment, DOMParser.parseSlice", hardBreaks, dom.content],
-    ["Slice.maxOpen, replaceSelection", dom.content, editorsOwn(placed, carried).content ?? []],
+    ["asUploaded, withHardBreaks", parsed.content ?? [], slice.content],
+    ["replaceSelection", slice.content, editorsOwn(placed, carried).content ?? []],
   ];
   const differences: PasteDifference[] = [];
   for (const [transform, before, after] of steps) {

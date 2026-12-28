@@ -9,6 +9,7 @@ import { createAskMark, removeAskMark } from "./dispatch-marks";
 import { createFrameRead } from "./frame-read";
 import { coordsOutsideFolds } from "./outliner-folds";
 import { placementOf } from "./record-mark-retype";
+import { holdsText } from "./typed-leaf-marks";
 
 const actionBarKey = new PluginKey("dispatch-action-bar");
 const MARGIN = 12;
@@ -90,14 +91,15 @@ function accessOf(view: EditorView): ProofEditorAccess {
   return accesses.get(view) === "comment" ? "comment" : "read";
 }
 
-function holdsText(view: EditorView, range: MarkRange): boolean {
+function holdsWords(view: EditorView, range: MarkRange): boolean {
   return view.state.doc.textBetween(range.from, range.to, "", "").trim() !== "";
 }
 
 function offersActions(view: EditorView, range: MarkRange, defines: boolean): boolean {
   const access = accessOf(view);
+  if (!holdsText(view.state.doc, range.from, range.to)) return false;
   if (access === "edit") return true;
-  return (access === "comment" || defines) && holdsText(view, range);
+  return (access === "comment" || defines) && holdsWords(view, range);
 }
 
 function sameRange(left: MarkRange | null, right: MarkRange | null): boolean {
@@ -326,10 +328,12 @@ class ActionBarController {
   }
 
   act(kind: BarActionKind, range: MarkRange | null): boolean {
-    if (!isRangeValid(this.view, range)) return false;
+    if (!isRangeValid(this.view, range) || !offersActions(this.view, range, this.defines)) {
+      return false;
+    }
     if (kind === "define") {
       const onDefine = this.options.onDefine;
-      if (!onDefine || !holdsText(this.view, range)) return false;
+      if (!onDefine || !holdsWords(this.view, range)) return false;
       this.definedRange = range;
       this.hideBar();
       onDefine();
@@ -339,9 +343,7 @@ class ActionBarController {
       void this.runAction(kind, range);
       return true;
     }
-    if (kind !== "comment" || accessOf(this.view) !== "comment" || !holdsText(this.view, range)) {
-      return false;
-    }
+    if (kind !== "comment" || accessOf(this.view) !== "comment") return false;
     void this.reportQuoteComment(range);
     return true;
   }

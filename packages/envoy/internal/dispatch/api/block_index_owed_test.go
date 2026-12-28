@@ -453,7 +453,7 @@ func TestTheReferencesReadOfAnOwedDecisionAnswersTheOwedVersionsWordsNotAnEditsA
 		return nil
 	})
 	waitForLiveText(t, documentService, rig.specID, editedWords)
-	served, _, err := rig.deps.Docs.TextWithBlocks(ctx, rig.specID)
+	served, _, err := rig.deps.Docs.TextWithBlocksAsItStands(ctx, rig.specID)
 	if err != nil {
 		t.Fatalf("read the spec the server serves after the edit: %v", err)
 	}

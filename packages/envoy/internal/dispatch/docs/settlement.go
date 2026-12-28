@@ -56,6 +56,9 @@ type settlement struct {
 	reconciledAt   settlementRead
 	versioned      *pmdoc.Node
 	reconciliation settlementReconciliation
+	baseEmailLinks bool
+	remembered     []liveRepairLink
+	repairLinks    []liveRepairLink
 	readHead       int64
 	snapshotCursor int64
 	published      []model.Event
@@ -406,10 +409,26 @@ func (st *settlement) planRepairs(ctx context.Context) (settleStep, settleOutcom
 		}
 	}
 	st.reconciliation = reconciliation
+	if st.remembered, err = readLiveRepairLinks(ctx, st.tx, st.room); err != nil {
+		return settleDone, st.abandon(err)
+	}
+	untangled := withoutCrossedLinks(st.reconciled, st.remembered)
+	rendered := ""
+	if untangled == st.reconciled && st.readUnchanged(st.reconciled) && st.renderErr == nil {
+		rendered = st.markdown
+	}
+	if _, st.baseEmailLinks, err = fallBackEmailLinks(untangled, rendered); err != nil {
+		return settleDone, st.abandon(err)
+	}
+	st.baseEmailLinks = st.baseEmailLinks || untangled != st.reconciled
 	if s.afterSettleReconcile != nil {
 		s.afterSettleReconcile(st.room)
 	}
 	return settleOn, settleOutcome{}
+}
+
+func (st *settlement) readUnchanged(tree *pmdoc.Node) bool {
+	return tree == st.read && !st.reconciliation.changedTree()
 }
 
 func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutcome) {
@@ -423,15 +442,13 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 		}
 	}
 	if len(st.reconciliation.repairs) > 0 {
-		slot, update, err := s.applySuppressed(ctx, room, st.doc, st.reconciliation.writeLive)
-		st.keep(slot, update)
-		if err != nil {
-			return settleDone, st.abandon(fmt.Errorf("write reconciled typed blocks: %w", err))
+		if err := st.writeRepair(ctx, st.reconciliation.writeLive, "reconciled typed blocks"); err != nil {
+			return settleDone, st.abandon(err)
 		}
-		if slot != nil {
-			if err := ledger.storeRepair(ctx, tx, room, st.cursor, update); err != nil {
-				return settleDone, st.abandon(fmt.Errorf("store reconciled typed blocks: %w", err))
-			}
+	}
+	if st.baseEmailLinks {
+		if err := st.writeRepair(ctx, liveEmailLinksRepair(st.remembered, &st.repairLinks), "the base's email links"); err != nil {
+			return settleDone, st.abandon(err)
 		}
 	}
 
@@ -467,6 +484,20 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 		s.afterSettleVersionRead(room)
 	}
 	return settleOn, settleOutcome{}
+}
+
+func (st *settlement) writeRepair(ctx context.Context, mutate func(doc *crdt.Doc, origin any) error, what string) error {
+	slot, update, err := st.service.applySuppressed(ctx, st.room, st.doc, mutate)
+	st.keep(slot, update)
+	if err != nil {
+		return fmt.Errorf("write %s: %w", what, err)
+	}
+	if slot != nil {
+		if err := st.ledger.storeRepair(ctx, st.tx, st.room, st.cursor, update); err != nil {
+			return fmt.Errorf("store %s: %w", what, err)
+		}
+	}
+	return nil
 }
 
 func (st *settlement) appendEvents(ctx context.Context, events []model.Event, caused map[int][]*graphstore.Uncaused) error {

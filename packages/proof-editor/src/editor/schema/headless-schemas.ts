@@ -43,7 +43,7 @@ import type {
   NodeSchema,
   SerializerState,
 } from "@milkdown/kit/transformer";
-import { dispatchHrefAttribute } from "../../dispatch-links";
+import { dispatchHrefAttribute, pastedLinkTarget } from "../../dispatch-links";
 
 function html<T>(read: (dom: HTMLElement) => T): (dom: HTMLElement | string) => T {
   return (dom) => {
@@ -609,7 +609,7 @@ const linkSpec: MarkSchema = {
     {
       tag: "a[href]",
       getAttrs: html((dom) => ({
-        href: dom.getAttribute("href"),
+        href: pastedLinkTarget(dom),
         title: dom.getAttribute("title"),
       })),
     },

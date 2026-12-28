@@ -443,21 +443,26 @@ func editAsBrowser(t *testing.T, service *Service, artifactID string, browser *d
 
 func sendAsBrowser(t *testing.T, service *Service, artifactID string, browser *docstest.Peer, markdown string) (<-chan struct{}, func()) {
 	t.Helper()
+	return sendChangeAsBrowser(t, service, artifactID, browser, func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) error {
+		current, err := treeOfTransaction(txn, fragment)
+		if err != nil {
+			return fmt.Errorf("read the browser's copy of the document: %w", err)
+		}
+		target, err := parseReplacing(current, markdown)
+		if err != nil {
+			return fmt.Errorf("parse the browser's edit: %w", err)
+		}
+		return pmdoc.Update(txn, fragment, target)
+	})
+}
+
+func sendChangeAsBrowser(t *testing.T, service *Service, artifactID string, browser *docstest.Peer, change func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) error) (<-chan struct{}, func()) {
+	t.Helper()
 	fragment := browser.Doc.GetXmlFragment(fragmentName)
 	recorded, unsubscribe := observeBrowserUpdate(t, service, artifactID, browser)
 	var changeErr error
 	if _, err := browser.Send(func(txn *crdt.Transaction) {
-		current, err := treeOfTransaction(txn, fragment)
-		if err != nil {
-			changeErr = fmt.Errorf("read the browser's copy of the document: %w", err)
-			return
-		}
-		target, err := parseReplacing(current, markdown)
-		if err != nil {
-			changeErr = fmt.Errorf("parse the browser's edit: %w", err)
-			return
-		}
-		changeErr = pmdoc.Update(txn, fragment, target)
+		changeErr = change(txn, fragment)
 	}); err != nil || changeErr != nil {
 		unsubscribe()
 		t.Fatalf("send the browser's edit: %v %v", err, changeErr)
