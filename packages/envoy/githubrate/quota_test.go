@@ -69,46 +69,123 @@ func TestGitHubQuotaConcurrentResetWindows(t *testing.T) {
 	}
 }
 
-func TestHTTPQuotaRequiresAnAffirmativeGitHubRefusal(t *testing.T) {
+// TestTheOldRelaysObserverReadsByTheRefusalRule: ObserveHTTPQuotaResponse and
+// ObserveGraphQLQuotaResponse, to which the old Legion daemon's gh relay hands each of GitHub's
+// answers, read each by the refusal rule, as ReadAnswer reads the same answer: Kind is the rule's
+// class, NonRate the rule's kind of a refusal of no rate, and inspected whether the body the rule
+// needed was read whole. So "API rate limit exceeded" with no rate header is primary, not
+// secondary; a documented non-rate 403 (a permission, SAML enforcement, an IP allow list, a
+// suspended installation) is no rate refusal and names its kind, whatever limit its errors or its
+// headers name; a 401 is no rate refusal and names unauthorized; a 422 is a refusal only on rate
+// evidence; a body the rule cannot read whole is the rule's gap, unclassified where the headers name
+// no limit; and a query's 200 is read by its errors and its headers. The relay writes a rate
+// refusal from Kind alone, so a non-rate row's Kind is NoLimit. The controls: a secondary 403 with
+// Retry-After is secondary, a query's 200 typed RATE_LIMITED is primary, a 422 of a validation
+// failure is none, and a query's 200 cut off is a gap, under both readers. Each answer is observed
+// once, and its body passes on unchanged.
+//
+// The named revert: githubrate-old-relay-reads-by-its-own-classifier.
+func TestTheOldRelaysObserverReadsByTheRefusalRule(t *testing.T) {
 	t.Parallel()
+	const (
+		installationsLimit = `{"message":"API rate limit exceeded for installation ID 101."}`
+		secondaryLimit     = `{"message":"You have exceeded a secondary rate limit."}`
+		badCredentials     = `{"message":"Bad credentials"}`
+	)
+	headerless := http.Header{}
+	remaining := http.Header{"X-Ratelimit-Remaining": {"20"}}
+	spent := http.Header{"X-Ratelimit-Remaining": {"0"}}
+	retryAfter := func(value string) http.Header {
+		return http.Header{"X-Ratelimit-Remaining": {"20"}, "Retry-After": {value}}
+	}
+	padded := `{"message":"You have exceeded a secondary rate limit.","documentation_url":"` + strings.Repeat("a", limitPeek) + `"}`
 	for _, row := range []struct {
-		name, body, retryAfter string
-		kind                   LimitKind
-		inspected              bool
+		name      string
+		graphQL   bool
+		status    int
+		header    http.Header
+		body      string
+		kind      LimitKind
+		nonRate   string
+		inspected bool
 	}{
-		{"permission that quotes a name", `{"message":"Resource not accessible by integration for 'rate limit docs'."}`, "", NoLimit, true},
-		{"incidental secondary wording", `{"message":"Resource not accessible by integration for 'secondary rate limit'."}`, "", NoLimit, true},
-		{"documentation is not a message", `{"message":"Resource not accessible by integration","documentation_url":"https://example.test/secondary rate limit"}`, "", NoLimit, true},
-		{"primary wording without a header", `{"message":"API rate limit exceeded for installation ID 101."}`, "", SecondaryLimit, true},
-		{"provider secondary wording", `{"message":"You have exceeded a secondary rate limit."}`, "", SecondaryLimit, true},
-		{"duplicate messages", `{"message":"You have exceeded a secondary rate limit.","message":"Resource not accessible by integration"}`, "", NoLimit, false},
-		{"malformed reply keeps retry header", `{"message":"You have exceeded a secondary rate limit."`, "30", SecondaryLimit, false},
-		{"non-numeric retry header is not proof", `{"message":"Resource not accessible by integration."}`, "no retry", NoLimit, true},
-		{"negative retry header is not proof", `{"message":"Resource not accessible by integration."}`, "-30", NoLimit, true},
-		{"HTTP-date retry header survives invalid body", `{"message":`, "Wed, 21 Oct 2015 07:28:00 GMT", SecondaryLimit, false},
+		{"a permission's 403 that quotes a name", false, http.StatusForbidden, remaining,
+			`{"message":"Resource not accessible by integration for 'rate limit docs'."}`, NoLimit, NonRatePermission, true},
+		{"a permission's 403 with incidental secondary wording", false, http.StatusForbidden, remaining,
+			`{"message":"Resource not accessible by integration for 'secondary rate limit'."}`, NoLimit, NonRatePermission, true},
+		{"a permission's 403 whose documentation names a limit", false, http.StatusForbidden, remaining,
+			`{"message":"Resource not accessible by integration","documentation_url":"https://example.test/secondary rate limit"}`, NoLimit, NonRatePermission, true},
+		{"a 403 naming the installation's limit beside requests remaining", false, http.StatusForbidden, remaining, installationsLimit, PrimaryLimit, "", true},
+		{"a headerless 403 naming the installation's limit", false, http.StatusForbidden, headerless, installationsLimit, PrimaryLimit, "", true},
+		{"a 403 naming the secondary limit", false, http.StatusForbidden, remaining, secondaryLimit, SecondaryLimit, "", true},
+		{"a 403 of a body with its message twice", false, http.StatusForbidden, remaining,
+			`{"message":"You have exceeded a secondary rate limit.","message":"Resource not accessible by integration"}`, UnclassifiedLimit, "", false},
+		{"a 403 of a body cut off, with Retry-After 30", false, http.StatusForbidden, retryAfter("30"), secondaryLimit[:40], SecondaryLimit, "", false},
+		{"a permission's 403 whose Retry-After is no number", false, http.StatusForbidden, retryAfter("no retry"),
+			`{"message":"Resource not accessible by integration."}`, NoLimit, NonRatePermission, true},
+		{"a permission's 403 whose Retry-After is negative", false, http.StatusForbidden, retryAfter("-30"),
+			`{"message":"Resource not accessible by integration."}`, NoLimit, NonRatePermission, true},
+		{"a 403 of a body that is no JSON, with an HTTP-date Retry-After", false, http.StatusForbidden, retryAfter("Wed, 21 Oct 2015 07:28:00 GMT"),
+			`{"message":`, SecondaryLimit, "", false},
+		{"a SAML enforcement 403", false, http.StatusForbidden, remaining,
+			`{"message":"Resource protected by organization SAML enforcement. You must grant your Personal Access Token access to this organization."}`, NoLimit, NonRateSAMLEnforcement, true},
+		{"an IP allow list 403", false, http.StatusForbidden, remaining,
+			`{"message":"Although you appear to have the correct authorization credentials, the acme organization has an IP allow list enabled, and your IP address is not permitted to access this resource."}`,
+			NoLimit, NonRateIPAllowList, true},
+		{"a suspended installation's 403", false, http.StatusForbidden, remaining, `{"message":"This installation has been suspended"}`, NoLimit, NonRateSuspendedInstallation, true},
+		{"a permission's 403 whose errors name the secondary limit, with Retry-After 60", false, http.StatusForbidden, retryAfter("60"),
+			`{"message":"Resource not accessible by integration","errors":[{"message":"You have exceeded a secondary rate limit."}]}`, NoLimit, NonRatePermission, true},
+		{"a 401 with no request remaining", false, http.StatusUnauthorized, spent, badCredentials, NoLimit, NonRateUnauthorized, true},
+		{"a 422 of a validation failure with Retry-After 60", false, http.StatusUnprocessableEntity, retryAfter("60"), ruleValidation, SecondaryLimit, "", true},
+		{"a 422 of a validation failure with no request remaining", false, http.StatusUnprocessableEntity, spent, ruleValidation, PrimaryLimit, "", true},
+		{"a 422 of a validation failure", false, http.StatusUnprocessableEntity, remaining, ruleValidation, NoLimit, "", true},
+		{"a headerless 403 whose body passes the inspection limit", false, http.StatusForbidden, headerless, padded, UnclassifiedLimit, "", false},
+		{"a headerless 403 of a body in an encoding the rule does not read", false, http.StatusForbidden, http.Header{"Content-Encoding": {"br"}},
+			secondaryLimit, UnclassifiedLimit, "", false},
+		{"a secondary 403 with Retry-After 120", false, http.StatusForbidden, retryAfter("120"), secondaryLimit, SecondaryLimit, "", true},
+		{"a 404", false, http.StatusNotFound, remaining, `{"message":"Not Found"}`, NoLimit, "", true},
+		{"a query's 200 typed RATE_LIMITED", true, http.StatusOK, headerless, ruleTyped, PrimaryLimit, "", true},
+		{"a query's 200 typed RATE_LIMITED, with Retry-After 60", true, http.StatusOK, retryAfter("60"), ruleTyped, SecondaryLimit, "", true},
+		{"a query's 200 typed RATE_LIMITED naming no limit", true, http.StatusOK, headerless, `{"errors":[{"type":"RATE_LIMITED","message":"slow down"}]}`, UnclassifiedLimit, "", true},
+		{"a query's 200 whose errors are a permission's FORBIDDEN and a RATE_LIMITED", true, http.StatusOK, headerless,
+			`{"data":null,"errors":[{"type":"FORBIDDEN","message":"Resource not accessible by integration"},{"type":"RATE_LIMITED","message":"API rate limit already exceeded for installation ID 7."}]}`,
+			PrimaryLimit, "", true},
+		{"a query's 200 cut off", true, http.StatusOK, headerless, ruleTyped[:40], NoLimit, "", false},
+		{"a query's headerless 403 naming the installation's limit", true, http.StatusForbidden, headerless, installationsLimit, PrimaryLimit, "", true},
+		{"a query's 403 of a permission's message", true, http.StatusForbidden, remaining, rulePermission, NoLimit, NonRatePermission, true},
+		{"a query's 401", true, http.StatusUnauthorized, headerless, badCredentials, NoLimit, NonRateUnauthorized, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			response := &http.Response{
-				StatusCode: http.StatusForbidden,
-				Header:     http.Header{"X-Ratelimit-Remaining": {"20"}},
-				Body:       io.NopCloser(strings.NewReader(row.body)),
+			t.Parallel()
+			response := &http.Response{StatusCode: row.status, Header: row.header.Clone(), Body: io.NopCloser(strings.NewReader(row.body))}
+			var observed []QuotaResponse
+			var whole []bool
+			observe := func(answer QuotaResponse, inspected bool) {
+				observed, whole = append(observed, answer), append(whole, inspected)
 			}
-			if row.retryAfter != "" {
-				response.Header.Set("Retry-After", row.retryAfter)
+			if row.graphQL {
+				ObserveGraphQLQuotaResponse("101", response, time.Now(), observe)
+			} else {
+				ObserveHTTPQuotaResponse("101", "/repos/acme/widgets", response, time.Now(), observe)
 			}
-			count := 0
-			ObserveHTTPQuotaResponse("101", "/repos/acme/widgets", response, time.Now(), func(answer QuotaResponse, inspected bool) {
-				count++
-				if answer.Kind != row.kind || inspected != row.inspected {
-					t.Errorf("receipt = (%v, inspected=%t), want (%v, inspected=%t)", answer.Kind, inspected, row.kind, row.inspected)
-				}
-			})
 			body, err := io.ReadAll(response.Body)
 			if closeErr := response.Body.Close(); err != nil || closeErr != nil || string(body) != row.body {
-				t.Fatalf("body changed: got %q, read error %v, close error %v", body, err, closeErr)
+				t.Fatalf("the body the relay passes on = %q, read error %v, close error %v; want it unchanged", body, err, closeErr)
 			}
-			if count != 1 {
-				t.Fatalf("observed %d replies, want one", count)
+			if len(observed) != 1 {
+				t.Fatalf("the relay's observer observed the answer %d times; want once", len(observed))
+			}
+			got := observed[0]
+			if got.Kind != row.kind || got.NonRate != row.nonRate || whole[0] != row.inspected {
+				t.Errorf("the relay's observer read class %q, NonRate %q, inspected %t; want class %q, NonRate %q, inspected %t",
+					got.Kind.RefusalClass(), got.NonRate, whole[0], row.kind.RefusalClass(), row.nonRate, row.inspected)
+			}
+			passed, reading := ReadAnswer(row.status, row.header.Clone(), io.NopCloser(strings.NewReader(row.body)), row.graphQL)
+			_, _ = io.Copy(io.Discard, passed)
+			_ = passed.Close()
+			if class, gap := reading.Class(); got.Kind.RefusalClass() != class || got.NonRate != reading.NonRate() || whole[0] == gap {
+				t.Errorf("the relay's observer read class %q, NonRate %q, inspected %t; ReadAnswer reads the same answer as class %q, NonRate %q, gap %t",
+					got.Kind.RefusalClass(), got.NonRate, whole[0], class, reading.NonRate(), gap)
 			}
 		})
 	}
