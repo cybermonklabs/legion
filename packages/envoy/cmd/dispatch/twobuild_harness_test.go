@@ -453,13 +453,24 @@ func shortCommit(commit string) string {
 
 func getJSON(t *testing.T, p *dispatchProcess, path string, into any) []byte {
 	t.Helper()
-	answer := p.call(t, http.MethodGet, path, "", http.StatusOK)
-	if into != nil {
-		if err := json.Unmarshal(answer, into); err != nil {
-			t.Fatalf("decode GET %s: %v: %s", path, err, answer)
-		}
+	answer, err := tryGetJSON(context.Background(), p, path, into)
+	if err != nil {
+		t.Fatal(err)
 	}
 	return answer
+}
+
+func tryGetJSON(ctx context.Context, p *dispatchProcess, path string, into any) ([]byte, error) {
+	answer, err := p.tryCallWithin(ctx, http.MethodGet, path, "", http.StatusOK)
+	if err != nil {
+		return nil, err
+	}
+	if into != nil {
+		if err := json.Unmarshal(answer, into); err != nil {
+			return nil, answerError{fmt.Errorf("decode GET %s: %w: %s", path, err, answer)}
+		}
+	}
+	return answer, nil
 }
 
 func jsonBody(t *testing.T, value any) string {
