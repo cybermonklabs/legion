@@ -183,6 +183,8 @@ The engine is gone then, and the next one works in the same directory.
 A request may take as long as its units together.
 Then the engine kills your program and starts it again, and asks for each unit that had no end alone.
 See to it that what your program started ends with it.
+Where the engine ends your program, it ends each process below it first, by the program `kill`.
+A process that forked twice and was taken in by init is no longer below it and lives on, and so does each one where `kill` is not on `PATH`.
 
 ### When there is much to say
 
