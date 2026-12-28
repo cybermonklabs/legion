@@ -112,6 +112,16 @@ func beforeCounters(m jobj) jobj {
 	for _, build := range m["builds"].([]any) {
 		build.(jobj)["before_counters"] = true
 	}
+	for _, row := range m["programs"].([]any) {
+		row := row.(jobj)
+		program := RunProgram{Program: row["program"].(string), Edge: row["edge"].(bool)}
+		_, version, _ := strings.Cut(row["connection_names"].([]any)[0].(string), clientVersion)
+		names := []any{}
+		for _, name := range openedClientNames(program, RunGeneration{InstanceID: row["instance_id"].(string)}, true) {
+			names = append(names, name+clientVersion+version)
+		}
+		row["connection_names"] = names
+	}
 	return m
 }
 
@@ -157,18 +167,21 @@ func repeatStoredRows(record *EndRecord, store judgeTestStore) judgeTestStore {
 		return store
 	}
 	at := slices.IndexFunc(record.EventParts, func(ref ObjectRef) bool { return slices.Contains(held.Parts, ref.Object) })
-	rows, err := madeStoredRows(record.LoadSections)
-	if at < 0 || err != nil {
+	shown, errShown := madeEventRows(record.LoadSections)
+	rows, errRows := madeStoredRows(record.LoadSections)
+	if at < 1 || errors.Join(errShown, errRows) != nil {
 		return store
 	}
-	var data []byte
-	for _, row := range rows {
-		data = append(append(data, workloadRaw(row)...), '\n')
-	}
 	store = maps.Clone(store)
-	ref := &record.EventParts[at]
-	store[ref.Object], ref.Bytes, ref.SHA256 = data, uint64(len(data)), sha256Hex(data)
-	record.StoredRows = workloadRaw(ObservationParts{Parts: []string{ref.Object}, Count: len(rows)})
+	for i, lines := range [][]workloadEventLine{shown, rows} {
+		var data []byte
+		for _, row := range lines {
+			data = append(append(data, workloadRaw(row)...), '\n')
+		}
+		ref := &record.EventParts[at-1+i]
+		store[ref.Object], ref.Bytes, ref.SHA256 = data, uint64(len(data)), sha256Hex(data)
+	}
+	record.StoredRows = workloadRaw(ObservationParts{Parts: []string{record.EventParts[at].Object}, Count: len(rows)})
 	return store
 }
 
@@ -791,10 +804,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 		fault := func(m jobj) jobj { return first(m["faults"].(jobj)["drop_after_storage"]) }
 		checkJudgeRows(t, sideAJudges(), "h-v-event-faults", dropped, JudgeOptions{}, []judgeRow{
 			{"collateral loss inside the count and the band", nil, func(m jobj) {
-				lost := phaseOf(m, 0)["lost_deliveries"].([]any)
-				unreceived(m, "lost_deliveries", "lost")
-				lost = append(lost, phaseOf(m, 0)["lost_deliveries"].([]any)...)
-				phaseOf(m, 0)["lost_deliveries"], countsOf(m)["lost"] = lost, len(lost)
+				maps.Copy(m, madeDropBeside(1545, 16, 1).jobj())
 			}},
 			{"a log-only drop", map[string]ClauseStatus{"events.drop": ClauseIncomplete, "events.counts": ClauseFail}, func(m jobj) {
 				phaseOf(m, 0)["lost_deliveries"], countsOf(m)["lost"] = []any{}, 0
@@ -1061,7 +1071,10 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			{"no accounts without JetStream apart", refused(), func(m jobj) { delete(step(m, 0)["tally"].(jobj), "no_jetstream_accounts") }},
 			{"an unknown client", fails("audit.programs"), func(m jobj) {
 				tally := step(m, 1)["tally"].(jobj)
-				tally["by_client"] = jobj{"mystery": tally["by_client"].(jobj)["dispatch"], "dispatch": 2000}
+				clients := tally["by_client"].(jobj)
+				client := slices.Min(slices.Collect(maps.Keys(clients)))
+				clients["mystery"] = clients[client]
+				delete(clients, client)
 			}},
 			{"calls under a name no server lists for their program", fails("audit.programs"), func(m jobj) { program(m)["connection_names"] = jlist("envoy-role-lane") }},
 			{"a program no server lists a connection of", fails("audit.programs"), func(m jobj) { program(m)["connection_names"] = []any{} }},
@@ -1954,8 +1967,7 @@ func TestTheJudgeReadsEndedManagerJobRecords(t *testing.T) {
 		t.Fatalf("complete.json reads %+v", complete)
 	}
 	failed := read("failed.json")
-	if failed.RunID != failRun || !failed.Failed || failed.Complete || !failed.Ended() || failed.FailedCount != 2 ||
-		!slices.ContainsFunc(failed.Conditions, func(c ManagerJobCondition) bool { return c.Type == "Failed" && c.Reason == "BackoffLimitExceeded" }) {
+	if failed.RunID != failRun || !failed.Failed || failed.Complete || !failed.Ended() || failed.FailedCount != 2 {
 		t.Fatalf("failed.json reads %+v", failed)
 	}
 	for _, tc := range []struct {

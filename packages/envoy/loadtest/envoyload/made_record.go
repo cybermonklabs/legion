@@ -16,10 +16,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/sjawhar/envoy/alertrules"
 	"github.com/sjawhar/envoy/alerts"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 const (
@@ -34,7 +37,17 @@ const (
 	madeStoreClass    = "build-scratch"
 	madeMessageBytes  = 100
 	madeAbsent        = "load-session-absent"
+	madeRole          = "load-role-made"
+	madeVersion       = "made"
 	madeSettle        = 10 * time.Second
+	madeStreamID      = "made-stream"
+	madeStreamAge     = 72 * time.Hour
+	madeFirstSeq      = 1
+	madeUnfollowed    = "notifications.github.made"
+	// madeUnfollowedSeq is past each sequence of the messages that a made event adds later. Each
+	// phase of a run leaves madeUnfollowedGap sequences after its own for the fault that it plants.
+	madeUnfollowedSeq = 1_000_000
+	madeUnfollowedGap = 10
 
 	madePrometheusVersion = "3.16.0"
 )
@@ -50,6 +63,7 @@ type madeRecord struct {
 	processes []R3Process
 	evaluator EvaluatorRecord
 	audit     *AuditRecord
+	away      []SessionAbsence
 	endStop   map[string]any
 	routes    []map[string]any
 	stored    map[string][]byte
@@ -138,7 +152,8 @@ func (m *madeRecord) phase(index int, step owedStep) (PhaseRecord, error) {
 			StreamReadsThroughAt: new(ended.Add(10 * time.Second)),
 			Events:               []string{},
 		},
-		Stops: []StopTranscript{},
+		Stops:       []StopTranscript{},
+		TCPCounters: &PhaseTCPCounters{Start: madeTCPCounters(started, 500), End: madeTCPCounters(ended, 900)},
 		ServiceConsumers: serviceConsumerPhase{From: rampEnd, Until: ended,
 			Consumers: []serviceConsumerComparison{}},
 	}
@@ -155,22 +170,37 @@ func (m *madeRecord) phase(index int, step owedStep) (PhaseRecord, error) {
 	}
 	listeners := m.listeners()
 	for n := range madeSessions {
-		p.Registrations = append(p.Registrations, m.registration(madeSession(n), listeners[n%len(listeners)], started, started))
+		r := m.registration(madeSession(n), listeners[n%len(listeners)], started, started)
+		if index > 0 {
+			for _, f := range m.phases[index-1].Frames {
+				if f.SessionID == r.SessionID {
+					r.ResumePresent, r.ResumeSeq, r.ResumeStreamID = true, f.StreamSeq, f.StreamID
+				}
+			}
+		}
+		p.Registrations = append(p.Registrations, r)
 	}
 	if index == 0 {
-		p.Registrations = append(p.Registrations, m.registration(madeAbsent, listeners[0], started, started))
+		r, stopped := m.registration(madeAbsent, listeners[0], started, started), StopAnswer{Status: http.StatusOK, AnsweredAt: started.Add(time.Second), TookMS: 1}
+		r.Topics = append(r.Topics, contracts.RoleTopicPrefix+madeRole)
+		p.Registrations = append(p.Registrations, r)
 		p.Stops = append(p.Stops, StopTranscript{SessionID: madeAbsent, ListenerInstance: listeners[0], ClientInstanceID: madeAbsent + "-made", StartedAt: started.Add(time.Second),
-			RoleHandBacks: []RoleHandBack{}, Delete: StopAnswer{Status: http.StatusOK, AnsweredAt: started.Add(time.Second)}, Deleted: new(true)})
+			RoleHandBacks: []RoleHandBack{{Role: madeRole, StopAnswer: stopped}}, Delete: stopped, Deleted: new(true)})
 	}
+	load.Lag[actionRegistration] = latencySummary(slices.Repeat([]float64{0.5}, len(p.Registrations)))
 	for n := range madeMessages {
 		session, stored := n%madeSessions, rampEnd.Add(time.Duration(n+1)*time.Second)
 		p.Frames = append(p.Frames, FrameTranscript{SessionID: madeSession(session), ListenerInstance: listeners[session%len(listeners)], ReplyInbox: "_INBOX.made." + madeSession(session), ReplySubject: "_INBOX.made." + madeSession(session) + ".1",
-			Subject: "notifications.team." + madeSession(session), StreamSeq: uint64(1000*index + n + 1), StreamID: "made-stream", Delivered: 1,
+			Subject: "notifications.team." + madeSession(session), StreamSeq: uint64(1000*index + n + 1), StreamID: madeStreamID, Delivered: 1,
 			StoredAt: stored, ReceivedAt: stored.Add(time.Millisecond), ReceiptAt: new(stored.Add(time.Millisecond)), AnswerWord: bus.RelayReplyDone, AnsweredAt: stored.Add(time.Millisecond)})
 	}
 	p.count(madeMessages)
 	m.answers(&p)
 	return p, nil
+}
+
+func madeTCPCounters(at time.Time, opened int64) TCPCounters {
+	return TCPCounters{ReadAt: at, TCP: map[string]int64{"ActiveOpens": opened, "CurrEstab": 400, "RtoMin": 200}, TCPExt: map[string]int64{"DelayedACKs": 3 * opened}}
 }
 
 func (m *madeRecord) part(lines ...workloadEventLine) string {
@@ -190,10 +220,14 @@ func (m *madeRecord) answer(p *PhaseRecord, kind string, id uint64, started time
 
 func (m *madeRecord) published(p *PhaseRecord, id uint64) (workloadEventLine, AnswerSummary) {
 	answer := m.answer(p, "publish", id, p.RampEndAt.Add(time.Minute))
-	answer.Transport, answer.Status, answer.ScheduledAt = answerJetStream, answerPubAck, &answer.StartedAt
-	answer.Subject, answer.StreamSeq = new("notifications.made"), new(uint64(1))
-	took := latencySummary([]float64{1})
-	return workloadEventLine{answer.At, "request_answer", answer}, AnswerSummary{LatencySummary: took, FromSchedule: &took, ByStatus: map[string]int{answerPubAck: 1}}
+	answer.Transport, answer.Status, answer.ScheduledAt = answerJetStream, answerPubAck, new(answer.StartedAt.Add(-time.Millisecond))
+	last := p.StoredMessages[len(p.StoredMessages)-1]
+	if p.UnfollowedStored[madeUnfollowed] > 0 {
+		last.Subject, last.StreamSeq = madeUnfollowed, uint64(madeUnfollowedSeq+madeUnfollowedGap*len(m.phases))
+	}
+	answer.Subject, answer.StreamSeq = &last.Subject, &last.StreamSeq
+	p.Load.Lag[actionMessage] = latencySummary([]float64{0.5})
+	return workloadEventLine{answer.At, "request_answer", answer}, AnswerSummary{LatencySummary: latencySummary([]float64{1}), FromSchedule: new(latencySummary([]float64{2})), ByStatus: map[string]int{answerPubAck: 1}}
 }
 
 func (m *madeRecord) answers(p *PhaseRecord) {
@@ -213,7 +247,18 @@ func (m *madeRecord) answers(p *PhaseRecord) {
 
 func (m *madeRecord) registration(session, listener string, sent, answered time.Time) RegistrationTranscript {
 	return RegistrationTranscript{SessionID: session, ListenerInstance: listener, ListenerAddr: "http://" + m.address(listener), At: answered, SentAt: sent,
-		Topics: []string{"notifications.team." + session}, Status: http.StatusOK, RequestRecorded: true, ClientInstanceID: session + "-made", DeliveryEpoch: session + "-made"}
+		Topics: []string{"notifications.team." + session}, Status: http.StatusOK, RequestRecorded: true, ConsumerStart: 1, ClientInstanceID: session + "-made", DeliveryEpoch: session + "-made"}
+}
+
+func (m *madeRecord) connectionNames(program RunProgram, generation RunGeneration) []string {
+	build := m.record.Builds[slices.IndexFunc(m.record.Builds, func(b BuildResult) bool { return b.Program == program.Program && b.Drive == "" })]
+	names := openedClientNames(program, generation, build.BeforeCounters)
+	for i := range names {
+		if len(build.Controls) == 0 {
+			names[i] += clientVersion + cmp.Or(deref(build.Commit), madeVersion)
+		}
+	}
+	return names
 }
 
 func (m *madeRecord) address(listener string) string {
@@ -222,7 +267,7 @@ func (m *madeRecord) address(listener string) string {
 }
 
 func (m *madeRecord) changes() RecipientChanges {
-	changes := RecipientChanges{Follows: []FollowChange{}, Claims: []RoleClaim{}, Absences: []SessionAbsence{}}
+	changes := RecipientChanges{Follows: []FollowChange{}, Claims: []RoleClaim{}, Absences: slices.Clone(nonNilSlice(m.away))}
 	follows := map[string][]string{}
 	for _, p := range m.phases {
 		for _, r := range slices.SortedStableFunc(slices.Values(p.Registrations), func(a, b RegistrationTranscript) int { return a.SentAt.Compare(b.SentAt) }) {
@@ -231,8 +276,16 @@ func (m *madeRecord) changes() RecipientChanges {
 			}
 			follows[r.SessionID] = r.Topics
 			changes.Follows = append(changes.Follows, FollowChange{SessionID: r.SessionID, Change: ChangeFollow, Topics: r.Topics, AskedAt: r.SentAt, AnsweredAt: new(r.At)})
+			for _, topic := range r.Topics {
+				if role, named := strings.CutPrefix(topic, contracts.RoleTopicPrefix); named {
+					changes.Claims = append(changes.Claims, RoleClaim{Role: role, Change: ChangeClaim, SessionID: r.SessionID, AskedAt: r.At, AnsweredAt: new(r.At)})
+				}
+			}
 		}
 		for _, s := range p.Stops {
+			for _, back := range s.RoleHandBacks {
+				changes.Claims = append(changes.Claims, RoleClaim{Role: back.Role, Change: ChangeHandBack, SessionID: s.SessionID, AskedAt: s.StartedAt, AnsweredAt: new(back.AnsweredAt)})
+			}
 			changes.Follows = append(changes.Follows, FollowChange{SessionID: s.SessionID, Change: ChangeStop, Topics: []string{}, AskedAt: s.StartedAt, AnsweredAt: new(s.Delete.AnsweredAt)})
 			if s.SessionID == madeAbsent && p.Counts.Absent > 0 {
 				changes.Absences = append(changes.Absences, SessionAbsence{SessionID: s.SessionID, From: s.StartedAt})
@@ -271,13 +324,16 @@ func (p *PhaseRecord) count(deliveries int) {
 	for _, missed := range slices.Concat(p.LostDeliveries, p.UndecidedDeliveries) {
 		add(missed.StreamSeq, missed.Subject, "", missed.StoredAt)
 	}
-	last := uint64(0)
-	for seq := range messages {
+	last, at := uint64(0), p.RampEndAt
+	for seq, message := range messages {
 		last = max(last, seq)
+		if message.StoredAt.After(at) {
+			at = message.StoredAt
+		}
 	}
 	for len(messages) < deliveries {
 		last++
-		add(last, "notifications.team."+madeAbsent, "", p.RampEndAt)
+		add(last, "notifications.team."+madeAbsent, "", at)
 	}
 	families := slices.Sorted(maps.Keys(p.Load.StoredByFamily))
 	p.StoredMessages = slices.SortedFunc(maps.Values(messages), func(a, b StoredMessage) int { return cmp.Compare(a.StreamSeq, b.StreamSeq) })
@@ -295,7 +351,9 @@ func (p *PhaseRecord) count(deliveries int) {
 	p.UnfollowedStored = map[string]int{}
 	p.Offered.StoredPerSByFamily = map[string]float64{}
 	for family, stores := range p.Load.StoredByFamily {
-		p.UnfollowedStored[madeFamilySubject(family)] = max(0, int(stores.Stored-held[family]))
+		if unfollowed := int(stores.Stored - held[family]); unfollowed > 0 {
+			p.UnfollowedStored[madeFamilySubject(family)] = unfollowed
+		}
 		p.Offered.StoredPerSByFamily[family] = stores.Stored / p.EndedAt.Sub(p.RampEndAt).Seconds()
 	}
 	p.Counts = new(p.recount(madeChanges(), madeSettle).summary)
@@ -400,7 +458,7 @@ func (m *madeRecord) end(runID string) {
 	m.record = EndRecord{
 		Schema: ResultsSchema, RunID: runID, Status: StatusComplete, Failures: []FailureRecord{},
 		Attempt: AttemptRecord{PodUID: runID, StartedAt: madeAt(0), EndedAt: finished, DeadlineAt: finished.Add(time.Hour)},
-		Job:     JobRecord{Namespace: "builds", Name: "envoy-harness-" + runID, UID: runID, PodName: "envoy-harness-" + runID + "-00000"},
+		Job:     JobRecord{Namespace: "builds", Name: "envoy-harness-" + runID + "-00000", UID: runID, PodName: "envoy-harness-" + runID + "-00000-00000"},
 		Run:     m.meta,
 		Harness: HarnessMeta{Commit: m.run.Run.Harness.Commit, Controls: madePatches("", m.run.Run.Harness.Controls), LoadgenSHA256: sha256Hex([]byte("loadgen")), GoVersion: "go1.26.0",
 			Prometheus: &HarnessPrometheus{Version: madePrometheusVersion, ArchiveSHA256: sha256Hex([]byte("prometheus"))}},
@@ -463,7 +521,7 @@ func (m *madeRecord) runs() error {
 		m.programs = append(m.programs, map[string]any{
 			"program": program.Program, "mode": program.Mode, "measured": true, "instance_id": instance, "machine_id": machine, "edge": program.Edge,
 			"address": generation.Address, "inbox_prefix": cmp.Or(generation.InboxPrefix, "_INBOX."+instance), "nats_user": cmp.Or(generation.NATSUser, instance), "account": AccountENVOY,
-			"connection_names": programClientNames(program, generation)[:1], "pid": 40 + len(m.programs), "started_at": started, "ended_at": stopped, "build": program.Program, "r7_process_id": nil,
+			"connection_names": m.connectionNames(program, generation), "pid": 40 + len(m.programs), "started_at": started, "ended_at": stopped, "build": program.Program, "r7_process_id": nil,
 		})
 		output(program.Program, instance)
 		process(instance, "program")
@@ -524,7 +582,7 @@ func (m *madeRecord) ends(started, ended time.Time) {
 		if p["program"] == programListener {
 			listeners = append(listeners, map[string]any{"instance_id": p["instance_id"], "sigterm_at": started})
 			evidence = append(evidence, EventEvidence{Kind: "process_wait", At: ended,
-				Detail: string(workloadRaw(map[string]any{"instance_id": p["instance_id"], "exit_code": 0, "stdout_eof": true, "stderr_eof": true}))})
+				Detail: string(workloadRaw(map[string]any{"instance_id": p["instance_id"], "exit_code": 0, "signal": "", "stdout_eof": true, "stderr_eof": true}))})
 		}
 	}
 	for _, kind := range []string{"registration_transcripts", "recipient_transcripts"} {
@@ -581,6 +639,34 @@ func madeSamples(at time.Time, p ProcessResourceSummary) []resourceSample {
 		{At: at.Add(-interval), Memory: deref(p.PeakMemoryBytes), CPU: &busiest},
 		{At: at, Memory: deref(p.EndMemoryBytes), CPU: &last},
 	}
+}
+
+func madeEventRows(s *LoadSections) ([]workloadEventLine, error) {
+	var programs, processes []map[string]any
+	var phases []jvPhase
+	if err := errors.Join(json.Unmarshal(s.Programs, &programs), json.Unmarshal(s.Processes, &processes), json.Unmarshal(s.Phases, &phases)); err != nil {
+		return nil, err
+	}
+	var rows []workloadEventLine
+	at := madeAt(0)
+	for _, p := range programs {
+		rows = append(rows, workloadEventLine{at, processStartRow, p})
+	}
+	for _, p := range phases {
+		at = p.EndedAt
+		for _, c := range p.ServiceConsumers.Consumers {
+			for i := range c.Samples {
+				read := c.FirstReadAt
+				if i > 0 {
+					read = c.LastReadAt
+				}
+				info := jetstream.ConsumerInfo{Stream: bus.Stream, Name: c.Name, Created: c.Created, Config: jetstream.ConsumerConfig{Durable: c.Durable, FilterSubjects: c.FilterSubjects},
+					Delivered: jetstream.SequenceInfo{Stream: c.MaxDeliveredStreamSeq}}
+				rows = append(rows, workloadEventLine{read, consumersRow, consumerSampleRecord{ConsumerReadRecord: ConsumerReadRecord{At: read, StartedAt: read, Values: []*jetstream.ConsumerInfo{&info}}, Source: "api"}})
+			}
+		}
+	}
+	return append(rows, workloadEventLine{at, processSampleRow, processes}), nil
 }
 
 func madeStoredRows(s *LoadSections) ([]workloadEventLine, error) {
@@ -677,6 +763,11 @@ func (m *madeRecord) finish() (*EndRecord, error) {
 		}
 		*section.to = raw
 	}
+	shown, err := madeEventRows(sections)
+	if err != nil {
+		return nil, err
+	}
+	m.part(shown...)
 	rows, err := madeStoredRows(sections)
 	if err != nil {
 		return nil, err

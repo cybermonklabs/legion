@@ -2,18 +2,19 @@ package envoyload
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,10 +23,12 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roleholder"
 	"gopkg.in/yaml.v3"
 )
 
@@ -454,10 +457,6 @@ func driveReadOf(m jobj, drive, name string) jobj {
 	panic("no read " + name + " of " + drive)
 }
 
-func madeBoundaries(p *PhaseRecord) faultBoundaries {
-	return faultBoundaries{ArmedAt: &p.StartedAt, MeasuredFrom: &p.RampEndAt, WorkloadStoppedAt: &p.EndedAt, SettledAt: p.SettledAt, ComparisonCutAt: &p.ComparisonCutAt, RemovedAt: new(p.ComparisonCutAt.Add(time.Second))}
-}
-
 func madeShown(kind string, at time.Time, value any) EventEvidence {
 	return EventEvidence{Kind: kind, At: at, Detail: string(workloadRaw(value))}
 }
@@ -466,12 +465,15 @@ func madeStored(frame FrameTranscript) MovedMessage {
 	return MovedMessage{SessionID: frame.SessionID, Stored: StoredMessage{StreamSeq: frame.StreamSeq, Subject: frame.Subject, StoredAt: frame.StoredAt}}
 }
 
-func madeDrop(deliveries, dropped int) *madeCase {
+func madeDrop(deliveries, dropped int) *madeCase { return madeDropBeside(deliveries, dropped, 0) }
+
+// madeDropBeside is a drop beside which further deliveries, that no listener discarded, are lost.
+func madeDropBeside(deliveries, dropped, beside int) *madeCase {
 	c := madeFrom("runs/h-v-events-drop.yaml")
 	p := &c.phases[0]
 	template := p.Frames[0]
 	p.Frames = nil
-	cut := faultCut{StreamID: template.StreamID, MeasuredFrom: p.RampEndAt, WorkloadStoppedAt: p.EndedAt, SettledAt: *p.SettledAt, ComparisonCutAt: p.ComparisonCutAt}
+	cut := faultCut{StreamID: template.StreamID}
 	discards := []StoredDiscard{}
 	for i := range deliveries {
 		frame := template
@@ -483,111 +485,247 @@ func madeDrop(deliveries, dropped int) *madeCase {
 		frame.ReplyInbox = "_INBOX.made." + frame.SessionID
 		frame.ReplySubject = frame.ReplyInbox + ".1"
 		owed := LostDelivery{SessionID: frame.SessionID, StreamSeq: frame.StreamSeq, Subject: frame.Subject, StoredAt: frame.StoredAt}
-		cut.Stored = append(cut.Stored, StoredMessage{StreamSeq: owed.StreamSeq, Subject: owed.Subject, StoredAt: owed.StoredAt})
 		cut.Eligible = append(cut.Eligible, owed)
-		if i >= dropped {
+		if i >= dropped+beside {
 			p.Frames = append(p.Frames, frame)
 			continue
 		}
 		p.LostDeliveries = append(p.LostDeliveries, owed)
+		if i >= dropped {
+			continue
+		}
 		discards = append(discards, StoredDiscard{InstanceID: frame.ListenerInstance, At: frame.ReceivedAt, MachineID: fmt.Sprintf("machine-%d", session), ProcessID: fmt.Sprint(41 + session), SessionID: frame.SessionID,
 			StreamID: frame.StreamID, StreamSeq: frame.StreamSeq, Subject: frame.Subject, StoredAt: frame.StoredAt, Delivered: 1, AckSent: true})
 	}
 	p.count(deliveries)
-	for n := range p.Counts.Stored - deliveries {
-		cut.Stored = append(cut.Stored, StoredMessage{StreamSeq: uint64(deliveries + n + 1), Subject: "notifications.github.made", StoredAt: p.RampEndAt})
+	cut.Stored = slices.Clone(p.StoredMessages)
+	for _, subject := range slices.SortedFunc(maps.Keys(p.UnfollowedStored), func(a, b string) int {
+		return cmp.Or(-cmp.Compare(btoi(a == madeUnfollowed), btoi(b == madeUnfollowed)), cmp.Compare(a, b))
+	}) {
+		for range p.UnfollowedStored[subject] {
+			cut.Stored = append(cut.Stored, StoredMessage{StreamSeq: uint64(madeUnfollowedSeq + len(cut.Stored) - len(p.StoredMessages)), Subject: subject, Family: eventline.SubjectFamily(subject), StoredAt: p.EndedAt, Bytes: madeMessageBytes})
+		}
 	}
-	cut.Frames, cut.Lost, cut.Counts = p.Frames, p.LostDeliveries, *p.Counts
-	reconciliation := made(reconcileStoredDiscards(cut, discards))
-	c.faults["drop_after_storage"] = c.event(p, p.StartedAt, jobj{"every": 100, "dropped": dropped, "discarded_attempts": dropped, "matched_lost": dropped, "discard_records": discards, "reconciliation": reconciliation,
-		"lost": dropped, "lost_share": float64(dropped) / float64(deliveries), "fault_seen": true, "boundaries": madeBoundaries(p),
-		"evidence": []EventEvidence{madeShown("stream_id", p.ComparisonCutAt, cut.StreamID), madeShown("stored_messages", p.ComparisonCutAt, cut.Stored), madeShown("eligible_deliveries", p.ComparisonCutAt, cut.Eligible)}})
+	clock := p.StartedAt
+	c.plant(p, &clock, nil, nil, cut, &FaultContext{
+		DropStreamID: func(context.Context) (string, error) { return cut.StreamID, nil },
+		DropBuild: func(every int) (any, error) {
+			var processes []dropProcess
+			for _, listener := range c.listeners() {
+				program, _ := c.run.generation(programListener, listener)
+				process := c.programs[slices.IndexFunc(c.programs, func(p map[string]any) bool { return p["instance_id"] == listener })]
+				processes = append(processes, dropProcess{InstanceID: listener, MachineID: program.MachineID, PID: process["pid"].(int), StartedAt: process["started_at"].(time.Time), Build: made(c.run.dropBuildOf(c.record.Builds, listener, every))})
+			}
+			return processes, nil
+		},
+		ReadListenerDiscards: func(context.Context) ([]StoredDiscard, error) {
+			clock = p.ComparisonCutAt.Add(time.Second)
+			return discards, nil
+		},
+	})
 	return c
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// plant takes the fault of a phase through the driver's own steps, on the reads given.
+func (c *madeCase) plant(p *PhaseRecord, clock *time.Time, specs []SessionSpec, sessions Sessions, cut faultCut, reads *FaultContext) {
+	cut.Frames, cut.Registrations, cut.Lost, cut.Counts = p.Frames, p.Registrations, p.LostDeliveries, *p.Counts
+	cut.MeasuredFrom, cut.WorkloadStoppedAt, cut.SettledAt, cut.ComparisonCutAt = p.RampEndAt, p.EndedAt, *p.SettledAt, p.ComparisonCutAt
+	cut.Away = c.changes().asOf(p.ComparisonCutAt).absences()
+	phase := c.run.Run.Phases[slices.IndexFunc(c.run.Run.Phases, func(phase RunPhase) bool { return phase.Name == p.Name })]
+	e := &EventContext{Now: func() time.Time { return *clock }, Faults: reads, SessionSpecs: specs, Sessions: sessions}
+	record, err := plantFault(context.Background(), e, ScheduledEvent{Name: *p.Fault, Phase: p.Name, Params: phase.Fault.Params}, cut)
+	if err != nil && !strings.Contains(err.Error(), "was not observed in the measured window") {
+		panic(err)
+	}
+	c.faults[*p.Fault] = []any{record}
+}
+
+// recountAs counts a phase's deliveries by the follows, claims and absences that the record holds.
+func (c *madeCase) recountAs(p *PhaseRecord) {
+	counted := p.recount(c.changes(), madeSettle)
+	p.Counts, p.LostDeliveries, p.UndecidedDeliveries, p.UnowedReceipts, p.RoleForwards = &counted.summary, counted.lost, counted.undecided, counted.unowed, counted.forwarded
+	p.ServiceConsumers.Stored = p.Counts.Stored
+	p.StreamBytesPerDelivered = StreamBytesPerDeliveredMessage(*p.StreamBytesRead, p.Counts.Delivered)
 }
 
 func madeCountAtSend(excess int64) *madeCase {
 	c := madeFrom("runs/h-v-events-count-at-send.yaml")
 	p := &c.phases[0]
+	specs := make([]SessionSpec, peakNear(c.run.Phases[0].Profiles[0].Axes.LiveSessions.Value))
+	specs[0].ID = madeAbsent
+	for n := 1; n < shareOf(len(specs), 0.1); n++ {
+		specs[n].ID = madeSession(madeSessions + n)
+		c.register(p, madeSessions+n, c.listeners()[n%2], p.StartedAt)
+		c.away = append(c.away, SessionAbsence{SessionID: specs[n].ID, From: p.StartedAt})
+	}
 	p.count(madeMessages + 1)
-	reads := map[string][]ListenerMetricsRead{}
-	snapshots := []ObjectRef{}
 	receipts := int64(len(p.Frames))
-	for i, listener := range c.listeners() {
-		counted := receipts / 2
-		if i == 0 {
-			counted += excess
-		}
-		for _, read := range []struct {
-			name  string
-			at    time.Time
-			count int64
-		}{{metricsStart, p.RampEndAt, 5}, {metricsAfter, p.EndedAt, 5 + counted}} {
-			body := faultTestMetrics(read.count)
-			ref := ObjectRef{Object: "metrics/" + listener + "-" + read.name + ".prom", Bytes: uint64(len(body)), SHA256: sha256Hex(body), ObjectGeneration: madeGeneration}
+	clock := p.StartedAt
+	read := func(_ context.Context, when string) ([]ListenerMetricsRead, error) {
+		var reads []ListenerMetricsRead
+		for i, listener := range c.listeners() {
+			at, count := map[string]time.Time{metricsBefore: p.StartedAt, metricsStart: p.RampEndAt, metricsAfter: p.EndedAt}[when], int64(5)
+			if when == metricsAfter {
+				if count += receipts / 2; i == 0 {
+					count += excess
+				}
+			}
+			body := faultTestMetrics(count)
+			ref := ObjectRef{Object: "metrics/" + listener + "-" + when + ".prom", Bytes: uint64(len(body)), SHA256: sha256Hex(body), ObjectGeneration: madeGeneration}
 			c.store[ref.Object] = body
-			snapshots = append(snapshots, ref)
-			reads[read.name] = append(reads[read.name], ListenerMetricsRead{InstanceID: listener, AskedAt: read.at, At: read.at, Object: ref})
+			reads = append(reads, ListenerMetricsRead{InstanceID: listener, AskedAt: at, At: at, Object: ref, Body: body})
 		}
+		if when == metricsStart {
+			clock = p.ComparisonCutAt.Add(time.Second)
+		}
+		return reads, nil
 	}
-	var away []string
-	for n := range int(math.Ceil(c.run.Phases[0].Profiles[0].Axes.LiveSessions.Value * 0.1)) {
-		away = append(away, madeSession(madeSessions+n))
-	}
-	c.faults["count_at_send"] = c.event(p, p.StartedAt, jobj{"absent_share": 0.1, "delivered_counter": jobj{"before": 10, "after": 10 + receipts + excess, "delta": receipts + excess}, "distinct_receipts": receipts, "excess": excess,
-		"fault_seen": true, "snapshots": snapshots, "boundaries": madeBoundaries(p),
-		"evidence": []EventEvidence{madeShown("absent_sessions", p.ComparisonCutAt, away), madeShown("metrics_"+metricsStart, p.RampEndAt, reads[metricsStart]), madeShown("metrics_"+metricsAfter, p.EndedAt, reads[metricsAfter])}})
+	after := made(read(context.Background(), metricsAfter))
+	c.plant(p, &clock, specs, recordedSessions{}, faultCut{AfterMetrics: after}, &FaultContext{ReadListenerMetrics: read,
+		CountAtSendBuild: func() (any, error) { return c.run.countAtSendBuilds(c.record.Builds, c.listeners()) }})
 	return c
 }
 
 func madeStoreFaults() *madeCase {
 	c := madeFrom("runs/h-v-events-faults.yaml")
-	const former, next, role = 0, 2, "load-role-0"
+	const role, sender, event = "load-role-0", 3, "event-0"
+	follows := map[string][]string{}
 	for i := range c.phases {
 		p := &c.phases[i]
-		at := p.RampEndAt.Add(5 * time.Minute)
-		subject := "notifications.team." + madeSession(former)
-		act := StoreFaultAct{Marker: "made", ActedAt: at, Target: madeSession(former), Sends: []FaultSend{{Session: madeSession(3), To: subject, Outcome: "accepted", Status: http.StatusOK, At: at}}}
-		committed := StoreFaultCommitted{At: p.ComparisonCutAt}
-		seq := p.Frames[len(p.Frames)-1].StreamSeq + 1
-		told := func(seq uint64, subject string) FaultMessage {
-			return FaultMessage{Send: new(0), StreamSeq: seq, Subject: subject, EventID: "event-0", SenderSession: madeSession(3), StoredAt: at}
+		for n := range p.Registrations {
+			if topics := follows[p.Registrations[n].SessionID]; topics != nil {
+				p.Registrations[n].Topics = topics
+			}
 		}
-		received := func(session int, subject string) {
-			c.receive(p, session, "machine-0-a", subject, at)
-			p.Frames[len(p.Frames)-1].EventID = "event-0"
+		begun := p.RampEndAt.Add(5 * time.Minute)
+		if *p.Fault == "expired_or_restored_stream" {
+			begun = p.RampEndAt.Add((madeMessages + 1) * time.Second)
 		}
-		switch name := *p.Fault; name {
+		at := func(ms int) time.Time { return begun.Add(time.Duration(ms) * time.Millisecond) }
+		register := func(session, sent int, topics ...string) *RegistrationTranscript {
+			r := c.registration(madeSession(session), "machine-0-a", at(sent), at(sent+1))
+			if r.Topics = append(r.Topics, topics...); follows[r.SessionID] != nil {
+				r.Topics = follows[r.SessionID]
+			}
+			follows[r.SessionID] = r.Topics
+			p.Registrations = append(p.Registrations, r)
+			return &p.Registrations[len(p.Registrations)-1]
+		}
+		former, next := 0, 2
+		if *p.Fault == "role_transfer_unread_mail" {
+			former, next = 2, 1
+		}
+		act := StoreFaultAct{Marker: faultMarker(*p.Fault, c.run.Run.Seed, begun), ActedAt: begun, Target: madeSession(former),
+			Fence: uint64(madeUnfollowedSeq + madeUnfollowedGap*i)}
+		last, seq := p.Frames[len(p.Frames)-1].StreamSeq, act.Fence+1
+		committed := StoreFaultCommitted{At: p.ComparisonCutAt.Add(time.Second)}
+		told := func(seq uint64, subject string, ms int) StoredMessage {
+			return StoredMessage{StreamSeq: seq, Subject: subject, Family: eventline.SubjectFamily(subject), EventID: event, SenderSession: madeSession(sender), StoredAt: at(ms), Bytes: madeMessageBytes, Control: true}
+		}
+		ofRole := func(m StoredMessage, kept time.Time) StoredMessage {
+			m.Role, m.RecipientKind, m.KeepUntil = role, RecipientRole, kept.Add(roleholder.KeptRoleWindow)
+			return m
+		}
+		var stored, copies []StoredMessage
+		call := c.answer(p, "send_direct", 1000, at(3))
+		call.Control, call.SourceSession = true, madeSession(sender)
+		send := FaultSend{Session: madeSession(sender), Outcome: "accepted", At: call.At}
+		receiver, delivered := next, 7
+		direct := contracts.LegacyAgentSubject(madeSession(former))
+		switch *p.Fault {
 		case "lost_publish_answer":
-			act.Sends[0].Outcome, act.Sends[0].Status = "unknown", 0
-			act.ListenerStatus = &HopAnswer{Method: http.MethodPost, Path: publishRoute, ForwardedAt: at, Status: http.StatusOK, AnswerBytes: 40, AnsweredAt: &at, CutAt: at}
-			act.Stored = []FaultMessage{told(seq, subject)}
-			received(former, subject)
+			receiver, delivered = former, 5
+			send.To, send.Outcome, send.Error = "notifications.team."+madeSession(former), "unknown", "EOF"
+			call.Kind, call.Topic, call.Status = "publish", &send.To, "transport_error"
+			act.ListenerStatus = &HopAnswer{Method: http.MethodPost, Path: publishRoute, ForwardedAt: at(3), Status: http.StatusOK, AnswerBytes: 40, AnsweredAt: new(at(4)), CutAt: at(4)}
+			stored = []StoredMessage{told(seq, send.To, 3)}
 		case "paused_former_holder", "role_transfer_unread_mail":
+			paused := *p.Fault == "paused_former_holder"
+			if paused {
+				register(former, -60_000, contracts.RoleTopicPrefix+role)
+			}
+			register(next, 5, contracts.RoleTopicPrefix+role)
+			send.To = contracts.RoleTopicPrefix + role
+			call.Kind, call.Topic = "send_role", &send.To
 			act.Role = role
-			act.HoldersBefore, act.HoldersAfter = &RoleClaimRead{Role: role, Found: true, Holder: madeSession(former), At: at}, &RoleClaimRead{Role: role, Found: true, Holder: madeSession(next), At: at}
-			act.Claim = &FaultClaim{Session: madeSession(next), Role: role, At: at, FormerHolderDisconnected: name == "paused_former_holder"}
-			act.Unread = &SessionConsumerRead{Session: madeSession(former), Unread: 1, At: at}
-			direct, kept, forward := contracts.LegacyAgentSubject(madeSession(former)), bus.KeptRoleSubject(role), contracts.LegacyAgentSubject(madeSession(next))
-			act.Stored = []FaultMessage{told(seq, direct), told(seq+1, kept)}
-			committed.Copies = []FaultMessage{told(seq+2, forward)}
-			received(next, forward)
-			p.Frames[len(p.Frames)-1].StreamSeq = seq + 2
+			act.HoldersBefore = &RoleClaimRead{Role: role, Key: made(contracts.RoleClaimOf(role)).Key, Found: true, Holder: madeSession(former), Revision: 1, At: at(1)}
+			act.HoldersAfter = new(*act.HoldersBefore)
+			act.HoldersAfter.Holder, act.HoldersAfter.Revision, act.HoldersAfter.At = madeSession(next), 2, at(9)
+			act.Claim = &FaultClaim{Session: madeSession(next), Role: role, At: at(6), FormerHolderDisconnected: paused}
+			if paused {
+				act.DisconnectedAt, act.ReconnectedAt = new(at(2)), new(at(8))
+				register(former, 7)
+			} else {
+				consumer, _ := bus.SessionConsumerName(act.Target)
+				act.Unread, act.PolicyRestoredAt = &SessionConsumerRead{Session: act.Target, Consumer: consumer, NumAckPending: 1, AckFloor: act.Fence, Unread: 1, At: at(4)}, new(at(10))
+			}
+			first := ofRole(told(seq, direct, 3), at(3))
+			first.RoleForwards = &RoleFrameForward{SessionID: madeSession(next), StreamSeq: seq + 2, StoredAt: at(6)}
+			kept := ofRole(told(seq+1, bus.KeptRoleSubject(role), 4), at(3))
+			kept.CopyOf = seq
+			stored = []StoredMessage{first, kept}
+			copies = []StoredMessage{ofRole(told(seq+2, contracts.LegacyAgentSubject(madeSession(next)), 6), at(3))}
 		case "expired_or_restored_stream":
-			lowered := at.Add(time.Second)
-			act.Stored = []FaultMessage{told(seq, subject)}
-			act.Resume = &FaultResume{StreamID: "made-stream", Seq: seq - 1}
-			act.Expiry = &StreamExpiryRead{FirstSeqBefore: 1, FirstSeqAfter: seq + 1, Gone: []uint64{seq}, Remaining: []uint64{}, LoweredAt: lowered, ReadAt: lowered.Add(time.Second)}
-			c.register(p, former, "machine-0-a", lowered.Add(30*time.Second))
-			answer := &p.Registrations[len(p.Registrations)-1]
+			receiver = -1
+			send.To = act.Target
+			call.SessionID = &send.To
+			stored = []StoredMessage{told(seq, direct, 3)}
+			lowered := int((faultExpiryAge + time.Second) / time.Millisecond)
+			act.DisconnectedAt, act.ReconnectedAt = new(at(2)), new(at(lowered+4))
+			act.Resume = &FaultResume{StreamID: madeStreamID, Seq: last}
+			act.Expiry = &StreamExpiryRead{MaxAgeBefore: madeStreamAge, DuplicatesBefore: madeStreamAge, FirstSeqBefore: madeFirstSeq, MaxAgeSet: faultExpiryAge, DuplicatesSet: faultExpiryAge,
+				FirstSeqAfter: seq + 1, Gone: []uint64{seq}, Remaining: []uint64{}, LoweredAt: at(lowered), ReadAt: at(lowered + 1)}
+			answer := register(former, lowered+3)
 			answer.GapAnswer, answer.ResumePresent, answer.ResumeSeq, answer.ResumeStreamID = true, true, act.Resume.Seq, act.Resume.StreamID
+			committed.MaxAge = &MaxAgeRestoreRead{Restored: true, BeforeS: madeStreamAge.Seconds(), ReadS: madeStreamAge.Seconds(), Reads: 1, At: committed.At}
 		}
-		for _, message := range act.Stored {
-			committed.Messages = append(committed.Messages, FaultCommittedRead{StreamSeq: message.StreamSeq, Found: *p.Fault != "expired_or_restored_stream", EventID: message.EventID})
+		act.Sends = []FaultSend{send}
+		if receiver >= 0 {
+			all := slices.Concat(stored, copies)
+			message := all[len(all)-1]
+			frame := c.deliver(p, receiver, "machine-0-a", message.Subject, message.StoredAt, at(delivered), true)
+			p.Frames[len(p.Frames)-1].EventID, p.Frames[len(p.Frames)-1].StreamSeq = event, message.StreamSeq
+			p.StoredMessages = slices.DeleteFunc(p.StoredMessages, func(m StoredMessage) bool { return m.StreamSeq == frame.StreamSeq && m.Subject == "" })
 		}
+		p.StoredMessages = append(p.StoredMessages, slices.Concat(stored, copies)...)
 		p.count(len(p.Frames))
-		side := jobj{"source": "made", "value": "made", "at": at}
-		c.faults[*p.Fault] = c.event(p, p.StartedAt, jobj{"sender_status": side, "recipient_transcript": side, "committed_effect": side, "sends": []any{}, "misreceived": []any{}, "agree": true, "detected": true, "fault_seen": true,
-			"boundaries": madeBoundaries(p), "evidence": []EventEvidence{madeShown("fault_act", at, act), madeShown("committed_read", p.ComparisonCutAt, committed)}})
+		for _, m := range slices.Concat(stored, copies) {
+			p.StoredMessages = append(slices.DeleteFunc(p.StoredMessages, func(held StoredMessage) bool { return held.StreamSeq == m.StreamSeq }), m)
+		}
+		slices.SortFunc(p.StoredMessages, func(a, b StoredMessage) int { return cmp.Compare(a.StreamSeq, b.StreamSeq) })
+		c.recountAs(p)
+		p.RequestAnswers.Parts, p.RequestAnswers.Count = append(p.RequestAnswers.Parts, c.part(workloadEventLine{call.At, "request_answer", call})), p.RequestAnswers.Count+1
+		as := func(messages []StoredMessage) []FaultMessage {
+			all := []FaultMessage{}
+			for _, m := range messages {
+				all = append(all, FaultMessage{Send: new(0), StreamSeq: m.StreamSeq, Subject: m.Subject, EventID: m.EventID, SenderSession: m.SenderSession, StoredAt: m.StoredAt})
+			}
+			return all
+		}
+		act.Stored, committed.Copies = as(stored), as(copies)
+		for _, m := range stored {
+			read := FaultCommittedRead{StreamSeq: m.StreamSeq}
+			if act.Expiry == nil {
+				read.Found, read.EventID = true, m.EventID
+			}
+			committed.Messages = append(committed.Messages, read)
+		}
+		clock := p.StartedAt
+		reads := storeFaultReads{act: act, committed: committed}.context(*p.Fault)
+		for _, injector := range []*StoreFaultInjector{&reads.LosePublishAnswer, &reads.PauseFormerHolder, &reads.TransferUnreadMail, &reads.ExpireStream} {
+			injector.Committed = func(context.Context, StoreFaultAct) (StoreFaultCommitted, error) {
+				clock = committed.At.Add(time.Second)
+				return committed, nil
+			}
+		}
+		c.plant(p, &clock, nil, nil, faultCut{}, reads)
 	}
 	return c
 }
@@ -608,11 +746,12 @@ func madeUndecided() *madeCase {
 	c := madeEvents()
 	p := &c.phases[0]
 	const added = "notifications.team.made-added"
-	r := c.registration(madeSession(0), c.listeners()[0], p.RampEndAt.Add(100*time.Millisecond), p.RampEndAt.Add(900*time.Millisecond))
+	last := p.StoredMessages[len(p.StoredMessages)-1]
+	r := c.registration(madeSession(0), c.listeners()[0], last.StoredAt.Add(100*time.Millisecond), last.StoredAt.Add(900*time.Millisecond))
 	r.Topics = append(r.Topics, added)
 	p.Registrations = append(p.Registrations, r)
-	p.UndecidedDeliveries = append(p.UndecidedDeliveries, LostDelivery{SessionID: r.SessionID, StreamSeq: p.StoredMessages[len(p.StoredMessages)-1].StreamSeq + 1, Subject: added,
-		StoredAt: p.RampEndAt.Add(500 * time.Millisecond), Reason: UndecidedFollowChanging})
+	p.UndecidedDeliveries = append(p.UndecidedDeliveries, LostDelivery{SessionID: r.SessionID, StreamSeq: last.StreamSeq + 1, Subject: added,
+		StoredAt: last.StoredAt.Add(500 * time.Millisecond), Reason: UndecidedFollowChanging})
 	p.count(len(p.StoredMessages) + 1)
 	p.Counts = new(p.recount(c.changes(), madeSettle).summary)
 	return c
@@ -926,6 +1065,49 @@ func TestEachCheckFailsARecordThatLacksItsEvidence(t *testing.T) {
 			{"a follow that the record holds twice", "whole", "1 changes of what a session follows that no transcript of the session shows, or that stand in it twice", func(m jobj) {
 				changes := m["recipient_changes"].(jobj)
 				changes["follows"] = slices.Insert(changes["follows"].([]any), 0, changes["follows"].([]any)[0])
+			}},
+			{"a stop that the follows leave out", "whole", "1 stops that ended no following", func(m jobj) {
+				changes := m["recipient_changes"].(jobj)
+				changes["follows"] = slices.DeleteFunc(changes["follows"].([]any), func(c any) bool { return c.(jobj)["change"] == ChangeStop })
+			}},
+			{"a stop whose call took no time", "whole", "1 stops whose call took longer than the stop", func(m jobj) {
+				first(phaseOf(m, 0)["session_stops"])["delete"].(jobj)["took_ms"] = 0
+			}},
+			{"a registration without a topic that its session follows", "whole", "1 registrations that leave out a topic whose following did not end", func(m jobj) {
+				p, changes := phaseOf(m, 0), m["recipient_changes"].(jobj)
+				again := maps.Clone(first(p["registration_transcripts"]))
+				again["Topics"], again["SentAt"], again["At"] = []any{}, p["ended_at"], p["ended_at"]
+				p["registration_transcripts"] = append(p["registration_transcripts"].([]any), again)
+				changes["follows"] = append(changes["follows"].([]any), jobj{"session_id": again["SessionID"], "change": ChangeFollow, "topics": []any{}, "asked_at": again["SentAt"], "answered_at": again["At"]})
+			}},
+			{"a follow that names a topic twice", "whole", "1 changes that name a topic twice", func(m jobj) {
+				follow, registration := first(m["recipient_changes"].(jobj)["follows"]), first(phaseOf(m, 0)["registration_transcripts"])
+				twice := append(slices.Clone(follow["topics"].([]any)), follow["topics"].([]any)[0])
+				follow["topics"], registration["Topics"] = twice, twice
+			}},
+			{"a message numbered after one that the stream stored later", "whole", "messages out of the order in which the stream stored them", func(m jobj) {
+				first(phaseOf(m, 0)["stored_messages"])["StreamSeq"] = 1 << 20
+			}},
+			{"a role claim left out", "whole", "1 follows of a role that their session never claimed", func(m jobj) {
+				changes := m["recipient_changes"].(jobj)
+				changes["role_claims"] = changes["role_claims"].([]any)[1:]
+			}},
+			{"a role hand-back left out", "whole", "1 hand-backs of a stop or of a stored release that the role claims leave out", func(m jobj) {
+				changes := m["recipient_changes"].(jobj)
+				changes["role_claims"] = changes["role_claims"].([]any)[:1]
+			}},
+			{"a role hand-back that got no answer", "whole", "1 hand-backs that no stop and no stored release shows", func(m jobj) {
+				m["recipient_changes"].(jobj)["role_claims"].([]any)[1].(jobj)["answered_at"] = nil
+			}},
+			{"a role hand-back of another session", "whole", "1 hand-backs of a role that their session had not claimed", func(m jobj) {
+				m["recipient_changes"].(jobj)["role_claims"].([]any)[1].(jobj)["session_id"] = madeSession(0)
+			}},
+			{"a role claim that stands in it twice", "whole", "1 calls for a role that stand in it twice", func(m jobj) {
+				changes := m["recipient_changes"].(jobj)
+				changes["role_claims"] = slices.Insert(changes["role_claims"].([]any), 0, changes["role_claims"].([]any)[0])
+			}},
+			{"a registration of the schedule left out", "whole", "holds 4 registrations that its schedule sent, and began 5 actions that send one", func(m jobj) {
+				phaseOf(m, 0)["registration_transcripts"] = phaseOf(m, 0)["registration_transcripts"].([]any)[1:]
 			}},
 			{"a registration under another client's delivery epoch", "whole", "1 registrations of no client, or of one client under another's delivery epoch", func(m jobj) {
 				first(phaseOf(m, 0)["registration_transcripts"])["DeliveryEpoch"] = "another"
@@ -1409,7 +1591,7 @@ func auditRows() []evidenceRow {
 			less(tally(m)["by_server"].(jobj), jobServers[1], -1)
 		}},
 		{"calls of a connection with no name", "audit.programs", "tallies calls of connections with no name: map[Client:1]", func(m jobj) { tally(m)["unnamed_other_kinds"] = jobj{"Client": 1} }},
-		{"a program's calls under another program's name", "audit.programs", "tallies calls of machine-0-a under \"dispatch\"", func(m jobj) {
+		{"a program's calls under another program's name", "audit.programs", "tallies calls of machine-0-a under \"dispatch", func(m jobj) {
 			by := tally(m)["by_program"].(jobj)
 			by["machine-0-a"] = maps.Clone(by["dispatch-a"].(jobj))
 		}},
@@ -1521,14 +1703,17 @@ func judgeTestJob(record jobj, failed, succeeded int, condition string) jobj {
 		jobj{"name": "RUN_FILE_SHA256", "value": of.Run.FileSHA256}, jobj{"name": "HARNESS_COMMIT", "value": of.Harness.Commit}, jobj{"name": "NATS_STORE_CLASS", "value": madeStoreClass},
 		jobj{"name": "POD_DEADLINE_SECONDS", "value": strconv.Itoa(int(of.Attempt.DeadlineAt.Sub(of.Attempt.StartedAt).Seconds()) + 240)},
 	}
-	status := jobj{"conditions": []any{jobj{"type": condition, "status": "True"}}}
+	status := jobj{"conditions": []any{jobj{"type": condition, "status": "True"}}, "startTime": of.Attempt.StartedAt.Truncate(time.Second)}
+	if condition == jobComplete {
+		status["completionTime"] = of.Attempt.EndedAt.Add(time.Second).Truncate(time.Second)
+	}
 	if failed > 0 {
 		status["failed"] = failed
 	}
 	if succeeded > 0 {
 		status["succeeded"] = succeeded
 	}
-	return jobj{"apiVersion": "batch/v1", "kind": "Job", "metadata": jobj{"name": of.Job.Name, "namespace": of.Job.Namespace, "uid": "manager-uid"},
+	return jobj{"apiVersion": "batch/v1", "kind": "Job", "metadata": jobj{"name": of.Job.Name, "generateName": of.Job.Name[:strings.LastIndex(of.Job.Name, "-")+1], "namespace": of.Job.Namespace, "uid": "manager-uid"},
 		"spec": jobj{"template": jobj{"spec": jobj{"containers": []any{jobj{"name": "driver", "env": env}}}}}, "status": status}
 }
 
@@ -1592,6 +1777,11 @@ func TestTheJudgeCommandReadsTheNewestAttemptOfAJob(t *testing.T) {
 	lacking["attempt"].(jobj)["pod_uid"] = "pod-1"
 	delete(phaseOf(lacking, 0), "role_forwards")
 	older["pod-1/results.json"] = judgeRecordJSON(lacking)
+	ended := func(failed, succeeded int, condition, field string, value any) jobj {
+		job := judgeTestJob(lacking, failed, succeeded, condition)
+		job["status"].(jobj)[field] = value
+		return job
+	}
 	for _, row := range []struct {
 		name    string
 		objects map[string][]byte
@@ -1602,6 +1792,12 @@ func TestTheJudgeCommandReadsTheNewestAttemptOfAJob(t *testing.T) {
 		{"an attempt with no end", unended, judgeTestJob(lacking, 1, 0, "Failed"), "attempt killed (A5)"},
 		{"a second pod that failed before its driver", second, judgeTestJob(lacking, 2, 0, "Failed"), "attempt killed (A5)"},
 		{"a second pod that stored nothing", first, judgeTestJob(lacking, 1, 1, "Complete"), "ran 2 pods, and storage holds the attempts of 1"},
+		{"a Job that began after its attempt", first, ended(0, 1, jobComplete, "startTime", madeAt(24*time.Hour)), "before its Job did"},
+		{"a Job with no start", first, ended(0, 1, jobComplete, "startTime", nil), "before its Job did"},
+		{"a Job complete before its attempt ended", first, ended(0, 1, jobComplete, "completionTime", madeAt(0)), "not within 10m0s after it"},
+		{"a Job complete long after its attempt ended", first, ended(0, 1, jobComplete, "completionTime", madeAt(24*time.Hour)), "not within 10m0s after it"},
+		{"a Job that began at no time", first, ended(0, 1, jobComplete, "startTime", time.Time{}), "before its Job did"},
+		{"a failed Job with no failed pod", first, judgeTestJob(lacking, 0, 0, jobFailed), "failed, and none of its pods did"},
 		{"the record of an older harness", older, judgeTestJob(lacking, 0, 1, "Complete"), "/phases/* lacks role_forwards"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -1657,8 +1853,11 @@ func TestTheJudgeCommandReadsTheNewestAttemptOfAJob(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if report, err := JudgeRecord(t.Context(), "h-v-job", record, JudgeOptions{Attempt: parts}); err != nil || !report.Passed || !bytes.Equal(parts[keptJob], workloadRaw(row.job)) {
+			if report, err := JudgeRecord(t.Context(), "h-v-job", record, JudgeOptions{Attempt: parts}); err != nil || !report.Passed {
 				t.Fatalf("what -keep wrote reads %s (%v)\n%s", report.Status, err, verdictText(report))
+			}
+			if given, kept := made(ParseManagerJobRecord(workloadRaw(row.job))), made(ParseManagerJobRecord(parts[keptJob])); !reflect.DeepEqual(given, kept) {
+				t.Fatalf("-keep wrote the Job %+v, not %+v", kept, given)
 			}
 		})
 	}

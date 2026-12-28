@@ -135,6 +135,10 @@ type JszStreamConfig struct {
 	Retention string   `json:"retention"`
 	Storage   string   `json:"storage"`
 	Replicas  int      `json:"num_replicas"`
+
+	MaxAge     time.Duration     `json:"max_age"`
+	Duplicates time.Duration     `json:"duplicate_window"`
+	Metadata   map[string]string `json:"metadata"`
 }
 
 // JszStreamState is the part of a stream's state a read keeps.

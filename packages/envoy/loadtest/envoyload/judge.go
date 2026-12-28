@@ -297,11 +297,8 @@ func (r *judgeRegistry) contributors(check string) []checkContributor {
 
 // ManagerJobCondition is one condition of a Job's status.
 type ManagerJobCondition struct {
-	Type               string    `json:"type"`
-	Status             string    `json:"status"`
-	Reason             string    `json:"reason"`
-	Message            string    `json:"message"`
-	LastTransitionTime time.Time `json:"lastTransitionTime"`
+	Type   string `json:"type"`
+	Status string `json:"status"`
 }
 
 // ManagerJobRecord is the part of a saved manager Job record (kubectl get job -o json) the judge
@@ -310,14 +307,12 @@ type ManagerJobRecord struct {
 	Name           string
 	UID            string
 	Namespace      string
-	GenerateName   string
 	RunID          string
 	Complete       bool
 	Failed         bool
 	Active         int
 	FailedCount    int
 	SucceededCount int
-	Conditions     []ManagerJobCondition
 	StartTime      *time.Time
 	CompletionTime *time.Time
 	Env            map[string]string
@@ -329,43 +324,71 @@ func (j ManagerJobRecord) Ended() bool {
 	return (j.Complete || j.Failed) && j.Active == 0
 }
 
+// The two conditions that end a Job.
+const (
+	jobComplete = "Complete"
+	jobFailed   = "Failed"
+)
+
+type jobFields struct {
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Metadata   struct {
+		Name         string `json:"name"`
+		Namespace    string `json:"namespace"`
+		UID          string `json:"uid"`
+		GenerateName string `json:"generateName"`
+	} `json:"metadata"`
+	Spec struct {
+		Template struct {
+			Spec struct {
+				Containers []jobContainer `json:"containers"`
+			} `json:"spec"`
+		} `json:"template"`
+	} `json:"spec"`
+	Status struct {
+		Active         int                   `json:"active"`
+		Failed         int                   `json:"failed"`
+		Succeeded      int                   `json:"succeeded"`
+		Conditions     []ManagerJobCondition `json:"conditions"`
+		StartTime      *time.Time            `json:"startTime"`
+		CompletionTime *time.Time            `json:"completionTime"`
+	} `json:"status"`
+}
+
+type jobContainer struct {
+	Name string   `json:"name"`
+	Env  []jobEnv `json:"env"`
+}
+
+type jobEnv struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+var jobEnvRead = []string{"RUN_ID", "RUN", "RESULTS_FOLDER", "RUN_FILE_SHA256", "HARNESS_COMMIT", "NATS_STORE_CLASS", "POD_DEADLINE_SECONDS"}
+
+func readJobFields(data []byte) (jobFields, error) {
+	var job jobFields
+	if err := json.Unmarshal(data, &job); err != nil {
+		return jobFields{}, fmt.Errorf("job record: %w", err)
+	}
+	of := &job.Spec.Template.Spec
+	of.Containers = slices.DeleteFunc(of.Containers, func(c jobContainer) bool { return c.Name != "driver" })
+	for i := range of.Containers {
+		of.Containers[i].Env = slices.DeleteFunc(of.Containers[i].Env, func(e jobEnv) bool { return !slices.Contains(jobEnvRead, e.Name) })
+	}
+	job.Status.Conditions = slices.DeleteFunc(job.Status.Conditions, func(c ManagerJobCondition) bool { return c.Type != jobComplete && c.Type != jobFailed })
+	return job, nil
+}
+
 // ParseManagerJobRecord reads a Kubernetes Job record. It refuses a record that is no batch/v1
 // Job, that lacks its name, UID or namespace, whose driver container names no run, whose name is
 // not of its generateName and run, or whose conditions read both Complete and Failed.
 func ParseManagerJobRecord(data []byte) (ManagerJobRecord, error) {
-	var raw struct {
-		APIVersion string `json:"apiVersion"`
-		Kind       string `json:"kind"`
-		Metadata   struct {
-			Name         string `json:"name"`
-			Namespace    string `json:"namespace"`
-			UID          string `json:"uid"`
-			GenerateName string `json:"generateName"`
-		} `json:"metadata"`
-		Spec struct {
-			Template struct {
-				Spec struct {
-					Containers []struct {
-						Name string `json:"name"`
-						Env  []struct {
-							Name  string `json:"name"`
-							Value string `json:"value"`
-						} `json:"env"`
-					} `json:"containers"`
-				} `json:"spec"`
-			} `json:"template"`
-		} `json:"spec"`
-		Status struct {
-			Active         int                   `json:"active"`
-			Failed         int                   `json:"failed"`
-			Succeeded      int                   `json:"succeeded"`
-			Conditions     []ManagerJobCondition `json:"conditions"`
-			StartTime      *time.Time            `json:"startTime"`
-			CompletionTime *time.Time            `json:"completionTime"`
-		} `json:"status"`
-	}
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return ManagerJobRecord{}, fmt.Errorf("job record: %w", err)
+	raw, err := readJobFields(data)
+	if err != nil {
+		return ManagerJobRecord{}, err
 	}
 	if raw.APIVersion != "batch/v1" || raw.Kind != "Job" {
 		return ManagerJobRecord{}, fmt.Errorf("job record: %s %s is not a batch/v1 Job", raw.APIVersion, raw.Kind)
@@ -375,15 +398,12 @@ func ParseManagerJobRecord(data []byte) (ManagerJobRecord, error) {
 		return ManagerJobRecord{}, errors.New("job record: the Job has no name, uid or namespace")
 	}
 	job := ManagerJobRecord{
-		Name: md.Name, UID: md.UID, Namespace: md.Namespace, GenerateName: md.GenerateName,
-		Active: raw.Status.Active, FailedCount: raw.Status.Failed, SucceededCount: raw.Status.Succeeded, Conditions: raw.Status.Conditions,
+		Name: md.Name, UID: md.UID, Namespace: md.Namespace,
+		Active: raw.Status.Active, FailedCount: raw.Status.Failed, SucceededCount: raw.Status.Succeeded,
 		StartTime: raw.Status.StartTime, CompletionTime: raw.Status.CompletionTime,
 	}
 	var env map[string]string
 	for _, c := range raw.Spec.Template.Spec.Containers {
-		if c.Name != "driver" {
-			continue
-		}
 		if env != nil {
 			return ManagerJobRecord{}, fmt.Errorf("job record: Job %s has two driver containers", md.Name)
 		}
@@ -406,21 +426,21 @@ func ParseManagerJobRecord(data []byte) (ManagerJobRecord, error) {
 	if !runIDPattern.MatchString(job.RunID) {
 		return ManagerJobRecord{}, fmt.Errorf("job record: Job %s names no run id (%q)", md.Name, job.RunID)
 	}
-	if md.GenerateName != "" && (!strings.HasPrefix(md.Name, md.GenerateName) || !strings.HasSuffix(md.GenerateName, "-"+job.RunID+"-")) {
-		return ManagerJobRecord{}, fmt.Errorf("job record: Job %s is not of its generateName %s and its run %s", md.Name, md.GenerateName, job.RunID)
+	if !strings.HasPrefix(md.Name, md.GenerateName) || !strings.HasSuffix(md.GenerateName, "-"+job.RunID+"-") {
+		return ManagerJobRecord{}, fmt.Errorf("job record: Job %s is not of its generateName %q and its run %s", md.Name, md.GenerateName, job.RunID)
 	}
 	job.Env = env
-	for i, c := range job.Conditions {
-		if slices.ContainsFunc(job.Conditions[:i], func(before ManagerJobCondition) bool { return before.Type == c.Type }) {
+	for i, c := range raw.Status.Conditions {
+		if slices.ContainsFunc(raw.Status.Conditions[:i], func(before ManagerJobCondition) bool { return before.Type == c.Type }) {
 			return ManagerJobRecord{}, fmt.Errorf("job record: Job %s has two conditions %s", md.Name, c.Type)
 		}
 		if c.Status != "True" {
 			continue
 		}
 		switch c.Type {
-		case "Complete":
+		case jobComplete:
 			job.Complete = true
-		case "Failed":
+		case jobFailed:
 			job.Failed = true
 		}
 	}
@@ -639,6 +659,12 @@ func jobProblems(run RunMeta, opts JudgeOptions) []string {
 	if run.Variant != VariantInvalidBuild && !job.Complete {
 		problems.addf("the run's Job %s did not complete: %d of its pods failed", job.Name, job.FailedCount)
 	}
+	if run.Variant == VariantInvalidBuild && !job.Failed {
+		problems.addf("the Job %s did not fail, and its run file names a build that does not exist", job.Name)
+	}
+	if job.Failed && job.FailedCount == 0 {
+		problems.addf("the Job %s failed, and none of its pods did", job.Name)
+	}
 	if job.Complete && job.SucceededCount != 1 {
 		problems.addf("the Job %s completed, and %d of its pods succeeded", job.Name, job.SucceededCount)
 	}
@@ -671,6 +697,12 @@ func (v *judgeView) jobIssues(opts JudgeOptions) []string {
 	}
 	if base := job.Name + "-"; len(rec.Job.PodName) != min(len(base), podNameBase)+podNameRandom || !strings.HasPrefix(rec.Job.PodName, base[:min(len(base), podNameBase)]) {
 		issues.addf("the record names the pod %s, which the Job %s does not make", rec.Job.PodName, job.Name)
+	}
+	if job.StartTime == nil || job.StartTime.IsZero() || rec.Attempt.StartedAt.Before(*job.StartTime) {
+		issues.addf("the attempt started at %s, before its Job did, at %s", rec.Attempt.StartedAt, deref(job.StartTime))
+	}
+	if ended := rec.Attempt.EndedAt.Truncate(time.Second); job.Complete && (job.CompletionTime == nil || job.CompletionTime.Before(ended) || job.CompletionTime.After(ended.Add(jobEndSlack))) {
+		issues.addf("the attempt ended at %s, and its Job was complete at %s, not within %s after it", rec.Attempt.EndedAt, deref(job.CompletionTime), jobEndSlack)
 	}
 	seconds, err := strconv.Atoi(job.Env["POD_DEADLINE_SECONDS"])
 	if began := rec.Attempt.DeadlineAt.Add(-time.Duration(seconds) * time.Second); err != nil || began.After(rec.Attempt.StartedAt) {
@@ -1092,7 +1124,7 @@ func runJudgeCommand(ctx context.Context, client *StorageClient, args []string, 
 		opts.JobRecord = &job
 	}
 	var rec *EndRecord
-	var kept keptReads
+	var kept *keptReads
 	if *record != "" {
 		r, err := readEndRecord(*record)
 		if err != nil {
@@ -1140,7 +1172,7 @@ func runJudgeCommand(ctx context.Context, client *StorageClient, args []string, 
 		return err
 	}
 	if *keep != "" {
-		if err := kept.parts.write(*keep); err != nil {
+		if err := kept.write(*keep); err != nil {
 			return err
 		}
 		if _, err := fmt.Fprintf(out, "kept what the judge read in %s; judged against the run files of %s, so this is no verdict of %s\n", *keep, *runFiles, *check); err != nil {
@@ -1216,29 +1248,42 @@ type jvPhase struct {
 	Stops         json.RawMessage `json:"session_stops"`
 	Sessions      stepSessions    `json:"sessions"`
 
+	TCPCounters      *PhaseTCPCounters    `json:"tcp_counters"`
 	ServiceConsumers serviceConsumerPhase `json:"service_consumers"`
 
-	StoredMessages   []StoredMessage `json:"stored_messages"`
+	StoredRows       json.RawMessage `json:"stored_messages"`
+	StoredMessages   []StoredMessage `json:"-"`
 	UnfollowedStored map[string]int  `json:"unfollowed_stored"`
+
+	cache *judgeCache
 }
 
-func (p jvPhase) transcripts() (registrations []RegistrationTranscript, frames []FrameTranscript, err error) {
-	return registrations, frames, errors.Join(json.Unmarshal(p.Registrations, &registrations), json.Unmarshal(p.Frames, &frames))
+func (p jvPhase) transcripts() ([]RegistrationTranscript, []FrameTranscript, error) {
+	registrations := readRows[RegistrationTranscript](p.cache, "registrations", p.Registrations)
+	frames := readRows[FrameTranscript](p.cache, "frames", p.Frames)
+	return registrations.rows, frames.rows, errors.Join(registrations.err, frames.err)
+}
+
+func (p jvPhase) recounted(changes *RecipientChanges, settle time.Duration) (phaseCounts, error) {
+	if changes == nil || p.StoredMessages == nil || p.UnfollowedStored == nil {
+		return phaseCounts{}, fmt.Errorf("the record does not hold the stored messages of phase %s with each follow and role claim, so its counts stand on nothing", p.Name)
+	}
+	registrations, frames, err := p.transcripts()
+	if err != nil {
+		return phaseCounts{}, fmt.Errorf("the transcripts of phase %s do not read, so its counts stand on nothing: %w", p.Name, err)
+	}
+	return PhaseRecord{PhaseMeasures: p.PhaseMeasures, Registrations: registrations, Frames: frames, StoredMessages: p.StoredMessages, UnfollowedStored: p.UnfollowedStored}.recount(*changes, settle), nil
 }
 
 func (p jvPhase) countIssues(changes *RecipientChanges, settle time.Duration) []string {
 	if p.Counts == nil {
 		return []string{fmt.Sprintf("phase %s holds no counts", p.Name)}
 	}
-	if changes == nil || p.StoredMessages == nil || p.UnfollowedStored == nil {
-		return []string{fmt.Sprintf("the record does not hold the stored messages of phase %s with each follow and role claim, so its counts stand on nothing", p.Name)}
-	}
-	registrations, frames, err := p.transcripts()
+	again, err := p.recounted(changes, settle)
 	if err != nil {
-		return []string{fmt.Sprintf("the transcripts of phase %s do not read, so its counts stand on nothing: %v", p.Name, err)}
+		return []string{err.Error()}
 	}
 	var issues issueList
-	again := PhaseRecord{PhaseMeasures: p.PhaseMeasures, Registrations: registrations, Frames: frames, StoredMessages: p.StoredMessages, UnfollowedStored: p.UnfollowedStored}.recount(*changes, settle)
 	counted, shown := *p.Counts, again.summary
 	if !sameLatency(counted.StorageToReceipt, shown.StorageToReceipt) {
 		issues.addf("the storage-to-receipt times of phase %s are not those that its messages and transcripts show", p.Name)
@@ -1386,6 +1431,18 @@ type jvFault struct {
 	DiscardRecords []StoredDiscard `json:"discard_records"`
 	Boundaries     faultBoundaries `json:"boundaries"`
 	Evidence       evidenceList    `json:"evidence"`
+	StartedAt      time.Time       `json:"started_at"`
+	EndedAt        *time.Time      `json:"ended_at"`
+
+	fields map[string]any
+}
+
+func (r *jvFault) UnmarshalJSON(data []byte) error {
+	type plain jvFault
+	if err := json.Unmarshal(data, (*plain)(r)); err != nil {
+		return err
+	}
+	return json.Unmarshal(data, &r.fields)
 }
 
 type jvDrive struct {
@@ -1479,6 +1536,18 @@ func readJudgeView(in *JudgeInput) *judgeView {
 	}
 	phases := cached(in.cache, "phases", s.Phases, func() decoded {
 		section("phases", s.Phases, &v.phases)
+		for i := range v.phases {
+			p := &v.phases[i]
+			p.cache = in.cache
+			if !presentJSON(p.StoredRows) {
+				continue
+			}
+			if stored := readRows[StoredMessage](in.cache, "stored messages", p.StoredRows); stored.err != nil {
+				v.absent["phases"] = fmt.Sprintf("the record's phases do not read: %v", stored.err)
+			} else {
+				p.StoredMessages = stored.rows
+			}
+		}
 		return decoded{v.phases, v.absent["phases"]}
 	})
 	if v.phases = phases.phases; phases.why != "" {
@@ -1754,6 +1823,9 @@ func patchIssues(who string, refs []PatchRef) []string {
 
 // Kubernetes names a Job's pod by the Job's name and a hyphen, cut at 58 bytes, and 5 random ones.
 const podNameBase, podNameRandom = 58, 5
+
+// A pod ends after its driver has stored the end record, and the manager reads it from the worker cluster.
+const jobEndSlack = 10 * time.Minute
 
 func patchPaths(refs []PatchRef) []string {
 	paths := make([]string, 0, len(refs))
@@ -2040,7 +2112,7 @@ func judgeEventsSideA(ctx context.Context, in *JudgeInput) ([]ClauseVerdict, err
 	out.from(v, "events.resources", []string{"processes"}, func() ([]string, string) {
 		return processIssues(v), fmt.Sprintf("the peak and end memory and CPU of each of %d processes", len(v.processes))
 	})
-	out = append(out, noLossVerdict(v, "events.no-loss"), dropVerdict(v), countAtSendVerdict(ctx, in, v), storeFaultsVerdict(v))
+	out = append(out, noLossVerdict(v, "events.no-loss"), in.dropVerdict(ctx, v), countAtSendVerdict(ctx, in, v), in.storeFaultsVerdict(ctx, v))
 	return out, nil
 }
 
@@ -2163,10 +2235,8 @@ func noLossVerdict(v *judgeView, id string) ClauseVerdict {
 	if why, absent := v.absent["phases"]; absent {
 		return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: why}
 	}
-	planted := map[string]bool{}
-	for _, p := range v.run.Run.Phases {
-		planted[p.Name] = p.Fault != nil
-	}
+	// The clause of each of these faults holds its phase's losses to the ones that it planted.
+	loses := slices.Concat(phasesWithFault(v, "drop_after_storage"), phasesWithFault(v, "expired_or_restored_stream"))
 	var issues, unsettled issueList
 	clean, undecided := 0, 0
 	for _, p := range v.phases {
@@ -2174,7 +2244,7 @@ func noLossVerdict(v *judgeView, id string) ClauseVerdict {
 			first := p.UnowedReceipts[0]
 			issues.addf("phase %s received %d messages that nobody was owed, %s at sequence %d by session %s the first", p.Name, n, first.Subject, first.StreamSeq, first.SessionID)
 		}
-		if planted[p.Name] {
+		if slices.Contains(loses, p.Name) {
 			continue
 		}
 		clean++
@@ -2199,7 +2269,7 @@ func noLossVerdict(v *judgeView, id string) ClauseVerdict {
 		case p.SettledAt == nil:
 			unsettled.addf("phase %s ended before its settle: its %d lost deliveries are what was owed at its cut", p.Name, lost)
 		case lost > 0 || p.Counts.Lost > 0:
-			issues.addf("phase %s lost %d deliveries with no planted fault", p.Name, max(lost, p.Counts.Lost))
+			issues.addf("phase %s lost %d deliveries, and no fault planted there loses one", p.Name, max(lost, p.Counts.Lost))
 		case p.Counts.Delivered+p.Counts.Absent+p.Counts.Undecided != p.Counts.Eligible:
 			issues.addf("phase %s counts %d delivered, 0 lost, %d absent and %d undecided of %d owed deliveries", p.Name, p.Counts.Delivered, p.Counts.Absent, p.Counts.Undecided, p.Counts.Eligible)
 		}
@@ -2210,7 +2280,7 @@ func noLossVerdict(v *judgeView, id string) ClauseVerdict {
 	case len(unsettled) > 0:
 		return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: joinIssues(unsettled)}
 	}
-	return ClauseVerdict{ID: id, Status: ClausePass, Detail: fmt.Sprintf("no message received that nobody was owed, and no delivery lost in the %d settled phase(s) with no planted fault; %d undecided, since the listener was changing what the session follows or who holds the role", clean, undecided)}
+	return ClauseVerdict{ID: id, Status: ClausePass, Detail: fmt.Sprintf("no message received that nobody was owed, and no delivery lost in the %d settled phase(s) where no planted fault loses one; %d undecided, since the listener was changing what the session follows or who holds the role", clean, undecided)}
 }
 
 func driveLossVerdict(v *judgeView) ClauseVerdict {
@@ -2451,11 +2521,14 @@ func sameLatency(a, b LatencySummary) bool {
 type phaseAnswers struct {
 	issues []string
 	acks   LatencySummary
+	sent   []sentRequest
+	own    []sentRequest // the harness's own calls beside the load
 }
 
 func requestTimings(ctx context.Context, in *JudgeInput, phase jvPhase) phaseAnswers {
 	var issues issueList
 	var acks []float64
+	var sent, own []sentRequest
 	seen, count := map[uint64]bool{}, 0
 	samples, scheduled := map[string][]float64{}, map[string][]float64{}
 	statuses := map[string]map[string]int{}
@@ -2507,6 +2580,11 @@ func requestTimings(ctx context.Context, in *JudgeInput, phase jvPhase) phaseAns
 			return
 		}
 		seen[answer.RequestID] = true
+		if answer.Control {
+			own = append(own, sentOf(answer))
+		} else {
+			sent = append(sent, sentOf(answer))
+		}
 		if answer.MS < 0 || !answerOutcomeValid(answer) {
 			issues.addf("phase %s request %d has an invalid answer time or status: %s %q on %s",
 				phase.Name, answer.RequestID, answer.Kind, answer.Status, cmp.Or(answer.Transport, answerHTTP))
@@ -2546,7 +2624,7 @@ func requestTimings(ctx context.Context, in *JudgeInput, phase jvPhase) phaseAns
 			}
 		}
 	}
-	return phaseAnswers{issues: issues, acks: latencySummary(acks)}
+	return phaseAnswers{issues: issues, acks: latencySummary(acks), sent: sent, own: own}
 }
 
 type timingRegistration struct {
@@ -3003,7 +3081,7 @@ func (v *judgeView) faultPhase(fault string, r jvFault) *jvPhase {
 	return &v.phases[i]
 }
 
-func dropVerdict(v *judgeView) ClauseVerdict {
+func (in *JudgeInput) dropVerdict(ctx context.Context, v *judgeView) ClauseVerdict {
 	const id, fault = "events.drop", "drop_after_storage"
 	if why, absent := v.absent["phases"]; absent {
 		return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: why}
@@ -3026,7 +3104,7 @@ func dropVerdict(v *judgeView) ClauseVerdict {
 			unseen = append(unseen, fmt.Sprintf("%s[%d] shows neither discarded nor lost deliveries", fault, i))
 			continue
 		}
-		said, err := v.dropShown(*p, r)
+		said, err := in.dropShown(ctx, v, p, r)
 		if err != nil {
 			off = append(off, fmt.Sprintf("%s[%d]: %v", fault, i, err))
 			continue
@@ -3042,21 +3120,30 @@ func dropVerdict(v *judgeView) ClauseVerdict {
 	return ClauseVerdict{ID: id, Status: ClauseFail, Detail: joinIssues(shown)}
 }
 
-func (v *judgeView) dropShown(p jvPhase, r jvFault) (string, error) {
+func (in *JudgeInput) dropShown(ctx context.Context, v *judgeView, p *jvPhase, r jvFault) (string, error) {
+	const fault = "drop_after_storage"
 	every, err := eventCount(v.faultParams(p.Name), "every", 100)
 	if err != nil {
 		return "", err
 	}
-	cut, err := dropJudgeCut(p, r)
+	cut, err := v.faultCut(p)
 	if err != nil {
+		return "", err
+	}
+	counted, err := p.recounted(v.changes, v.run.Settle)
+	if err != nil {
+		return "", err
+	}
+	cut.Eligible, cut.Forwarded = counted.owed, counted.forwarded
+	if err := r.Evidence.read("stored_messages", &cut.Stored); err != nil {
+		return "", err
+	}
+	if cut.StreamID, err = in.storedStreamID(ctx, v); err != nil {
 		return "", err
 	}
 	comparison, err := reconcileStoredDiscards(cut, r.DiscardRecords)
 	if err != nil {
 		return "", err
-	}
-	if r.Outcome != "made" || r.Every != every {
-		return "", fmt.Errorf("the fault reads %s, for each delivery in %d, and its run file plants each in %d", r.Outcome, r.Every, every)
 	}
 	lost, eligible, processes := len(p.LostDeliveries), comparison.Eligible, len(comparison.Processes)
 	share, owed := float64(lost)/float64(max(eligible, 1)), float64(eligible)/float64(every)
@@ -3066,26 +3153,13 @@ func (v *judgeView) dropShown(p jvPhase, r jvFault) (string, error) {
 	if math.Abs(float64(lost)-owed) > float64(processes) {
 		return "", fmt.Errorf("the independent loss of %d of %d deliveries is not each %dth of them, %.2f, within one for each of the %d listener processes", lost, eligible, every, owed, processes)
 	}
+	answers := in.phaseAnswers(ctx, *p)
+	issues := append(p.wholeStoredIssues(cut.Stored, slices.Concat(answers.sent, answers.own)), v.faultRecordIssues(ctx, fault, p, r, v.dropReads(p, r, cut.StreamID), cut)...)
+	if len(issues) > 0 {
+		return "", errors.New(joinIssues(issues))
+	}
 	return fmt.Sprintf("discarded %d identities in %d attempts and independently lost %d of %d deliveries, %.3f%% (every %d, %d listener processes)",
 		comparison.Dropped, comparison.DiscardedAttempts, lost, eligible, 100*share, every, processes), nil
-}
-
-func dropJudgeCut(p jvPhase, r jvFault) (faultCut, error) {
-	cut := faultCut{Lost: p.LostDeliveries, MeasuredFrom: p.RampEndAt, WorkloadStoppedAt: p.EndedAt, ComparisonCutAt: p.ComparisonCutAt}
-	if p.Counts == nil || p.SettledAt == nil || r.Boundaries.MeasuredFrom == nil || r.Boundaries.WorkloadStoppedAt == nil ||
-		r.Boundaries.SettledAt == nil || r.Boundaries.ComparisonCutAt == nil {
-		return cut, errors.New("no independent settled phase or fault window")
-	}
-	cut.SettledAt = *p.SettledAt
-	if !cut.MeasuredFrom.Equal(*r.Boundaries.MeasuredFrom) || !cut.WorkloadStoppedAt.Equal(*r.Boundaries.WorkloadStoppedAt) ||
-		!cut.SettledAt.Equal(*r.Boundaries.SettledAt) || !cut.ComparisonCutAt.Equal(*r.Boundaries.ComparisonCutAt) {
-		return cut, errors.New("fault and independent phase windows differ")
-	}
-	cut.Counts = *p.Counts
-	if err := json.Unmarshal(p.Frames, &cut.Frames); err != nil {
-		return cut, fmt.Errorf("recipient transcripts: %w", err)
-	}
-	return cut, errors.Join(r.Evidence.read("stream_id", &cut.StreamID), r.Evidence.read("stored_messages", &cut.Stored), r.Evidence.read("eligible_deliveries", &cut.Eligible))
 }
 
 func readMetricsBodies(ctx context.Context, in *JudgeInput, reads []ListenerMetricsRead) error {
@@ -3157,6 +3231,10 @@ func countAtSendVerdict(ctx context.Context, in *JudgeInput, v *judgeView) Claus
 		}
 		if !window.PositiveExcess {
 			issues.addf("count_at_send[%d] counts %d delivered against %d distinct receipts in its measured window: no excess", i, window.DeliveredDelta, window.DistinctReceipts)
+			continue
+		}
+		if off := in.countRecordIssues(ctx, v, r); len(off) > 0 {
+			return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: fmt.Sprintf("count_at_send[%d]: %s", i, joinIssues(off))}
 		}
 	}
 	if len(issues) > 0 {
@@ -3165,28 +3243,34 @@ func countAtSendVerdict(ctx context.Context, in *JudgeInput, v *judgeView) Claus
 	return ClauseVerdict{ID: id, Status: ClausePass, Detail: fmt.Sprintf("each of %d count_at_send fault(s) counts delivered above the distinct receipts of its measured window", len(recs))}
 }
 
-func storeFaultShown(v *judgeView, name string, r jvFault) (agree bool, missing string, err error) {
+func (in *JudgeInput) storeFaultShown(ctx context.Context, v *judgeView, name string, r jvFault) (agree bool, missing string, err error) {
 	p := v.faultPhase(name, r)
 	if p == nil {
 		return false, "", errors.New("names no phase that plants it")
 	}
-	var act StoreFaultAct
-	var committed StoreFaultCommitted
-	var frames []FrameTranscript
-	var registrations []RegistrationTranscript
-	if err := errors.Join(r.Evidence.read("fault_act", &act), r.Evidence.read("committed_read", &committed), json.Unmarshal(p.Frames, &frames), json.Unmarshal(p.Registrations, &registrations)); err != nil {
+	cut, err := v.faultCut(p)
+	if err != nil {
+		return false, "", err
+	}
+	reads := storeFaultReads{registrations: cut.Registrations, frames: cut.Frames}
+	if err := errors.Join(r.Evidence.read("fault_act", &reads.act), r.Evidence.read("committed_read", &reads.committed)); err != nil {
 		return false, "", fmt.Errorf("does not hold the sender's calls, the transcripts and the committed effect: %w", err)
 	}
-	if len(act.Sends) == 0 || committed.At.IsZero() {
+	if len(reads.act.Sends) == 0 || reads.committed.At.IsZero() {
 		return false, "", errors.New("does not hold the sender's calls and the committed effect")
 	}
-	receipts := faultReceipts(frames, slices.Concat(act.Stored, committed.Copies), act.Target)
-	o, _ := observeStoreFault(name, act, committed, receipts, frames, registrations)
-	agree, missing = compareStoreFault(name, o)
-	return agree, missing, nil
+	receipts := faultReceipts(reads.frames, slices.Concat(reads.act.Stored, reads.committed.Copies), reads.act.Target)
+	o, _ := observeStoreFault(name, reads.act, reads.committed, receipts, reads.frames, reads.registrations)
+	if agree, missing = compareStoreFault(name, o); missing != "" {
+		return agree, missing, nil
+	}
+	if issues := append(in.storeFaultIssues(ctx, v, name, p, r, reads), v.faultRecordIssues(ctx, name, p, r, reads.context(name), cut)...); len(issues) > 0 {
+		return agree, "", errors.New(joinIssues(issues))
+	}
+	return agree, "", nil
 }
 
-func storeFaultsVerdict(v *judgeView) ClauseVerdict {
+func (in *JudgeInput) storeFaultsVerdict(ctx context.Context, v *judgeView) ClauseVerdict {
 	const id = "events.drive-faults"
 	if why, absent := v.absent["phases"]; absent {
 		return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: why}
@@ -3199,7 +3283,7 @@ func storeFaultsVerdict(v *judgeView) ClauseVerdict {
 			off.addf("%d phase(s) plant %s, the record holds %d fault record(s)", len(planted), name, len(recs))
 		}
 		for i, r := range recs {
-			agree, missing, err := storeFaultShown(v, name, r)
+			agree, missing, err := in.storeFaultShown(ctx, v, name, r)
 			switch {
 			case err != nil:
 				off.addf("%s[%d] %v", name, i, err)
@@ -4022,17 +4106,27 @@ func apiAuditControlRecord(runID string, change auditControlChange) (*madeRecord
 	if err != nil {
 		return nil, err
 	}
+	known, programs := harnessAuditClients(jobServers, false), map[string]AuditProgram{}
+	for _, p := range made.programs {
+		user, names := p["nats_user"].(string), p["connection_names"].([]string)
+		program := AuditProgram{InstanceID: p["instance_id"].(string)}
+		for _, name := range names {
+			client := auditClientBuild.ReplaceAllString(name, "")
+			program.ClientNames = append(program.ClientNames, client)
+			for i := range stated {
+				if stated[i].entry.user == user && stated[i].entry.client == client {
+					stated[i].entry.client = name
+				}
+			}
+		}
+		programs[user] = program
+	}
 	taken := stated
 	if change != nil {
 		taken = change(stated)
 	}
 	at, ptr := auditControlAt, func(t time.Time) *time.Time { return &t }
 	bounds := auditControlBounds()
-	known, programs := harnessAuditClients(jobServers, false), map[string]AuditProgram{}
-	for _, p := range made.programs {
-		names, _ := p["connection_names"].([]string)
-		programs[p["nats_user"].(string)] = AuditProgram{InstanceID: p["instance_id"].(string), ClientNames: names}
-	}
 	audit := AuditRecord{
 		Connections: []AuditConnectionRecord{}, Readiness: []AuditReadinessRecord{}, QuietPoint: []AuditQuietRecord{},
 		StreamConsumerStartedAt: ptr(at(150 * time.Second)),

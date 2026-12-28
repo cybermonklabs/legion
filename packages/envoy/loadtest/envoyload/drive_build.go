@@ -119,7 +119,7 @@ func (w *loadWorkload) startDriveProgram(ctx context.Context, drive, program str
 	if err := w.waitProgram(ctx, ReplicaProcess{InstanceID: generation.InstanceID, Address: generation.Address}, program); err != nil {
 		return child, "", err
 	}
-	return child, generation.Address, w.emit(ctx, "process_start", entry)
+	return child, generation.Address, w.emit(ctx, processStartRow, entry)
 }
 
 func (w *loadWorkload) stopDriveProgram(ctx context.Context, child *ProcessSpool) error {

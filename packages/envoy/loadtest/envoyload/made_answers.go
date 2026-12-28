@@ -85,6 +85,8 @@ func (s madeServer) jsz(first bool) map[string]any {
 		consumers = append(consumers, map[string]any{"name": madeSession(i), "cluster": cluster})
 	}
 	streams[0]["consumer_detail"] = consumers
+	streams[0]["config"] = JszStreamConfig{Name: bus.Stream, MaxAge: madeStreamAge, Duplicates: madeStreamAge, Metadata: map[string]string{bus.StreamIDMetadataKey: madeStreamID}}
+	streams[0]["state"] = JszStreamState{FirstSeq: madeFirstSeq}
 	page["account_details"] = []any{map[string]any{"name": AccountENVOY, "id": AccountENVOY, "stream_detail": streams}}
 	return page
 }

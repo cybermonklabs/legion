@@ -719,6 +719,9 @@ func recordIssues(t *testing.T, settle time.Duration, p PhaseRecord, changes Rec
 	if err := errors.Join(json.Unmarshal(workloadRaw(p), &read), json.Unmarshal(workloadRaw(changes), &from)); err != nil {
 		t.Fatal(err)
 	}
+	if err := json.Unmarshal(read.StoredRows, &read.StoredMessages); err != nil {
+		t.Fatal(err)
+	}
 	return read.countIssues(from, settle)
 }
 

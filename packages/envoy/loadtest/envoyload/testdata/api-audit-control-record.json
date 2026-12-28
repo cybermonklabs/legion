@@ -11,9 +11,9 @@
   },
   "job": {
     "namespace": "builds",
-    "name": "envoy-harness-api-audit-control",
+    "name": "envoy-harness-api-audit-control-00000",
     "uid": "api-audit-control",
-    "pod_name": "envoy-harness-api-audit-control-00000"
+    "pod_name": "envoy-harness-api-audit-control-00000-00000"
   },
   "run": {
     "file": "runs/controls/audit-made-record.yaml",
@@ -309,8 +309,8 @@
           "completed_at": "2026-12-10T00:52:00Z",
           "object": {
             "object": "reads/stepped-4-nats-0-_jsz_accounts=true_streams=true_consumers=true_config=true_limit=1024_offset=0",
-            "bytes": 71157,
-            "sha256": "e8b735d3e1430be10f715dc7b6419be750f03bf7e8a960f36e9484678ec9c11a",
+            "bytes": 71460,
+            "sha256": "83c26f54372079f0e04246d52cd5b6d975c4e061f1deb7b2d12191514403c98a",
             "object_generation": "1"
           },
           "error": null
@@ -325,8 +325,8 @@
           "completed_at": "2026-12-10T00:52:00Z",
           "object": {
             "object": "reads/stepped-4-nats-0-_jsz_accounts=true_streams=true_consumers=true_config=true_limit=1024_offset=0",
-            "bytes": 71157,
-            "sha256": "e8b735d3e1430be10f715dc7b6419be750f03bf7e8a960f36e9484678ec9c11a",
+            "bytes": 71460,
+            "sha256": "83c26f54372079f0e04246d52cd5b6d975c4e061f1deb7b2d12191514403c98a",
             "object_generation": "1"
           },
           "error": null
@@ -341,8 +341,8 @@
           "completed_at": "2026-12-10T00:52:00Z",
           "object": {
             "object": "reads/stepped-4-nats-0-_jsz_accounts=true_streams=true_consumers=true_config=true_limit=1024_offset=0",
-            "bytes": 71157,
-            "sha256": "e8b735d3e1430be10f715dc7b6419be750f03bf7e8a960f36e9484678ec9c11a",
+            "bytes": 71460,
+            "sha256": "83c26f54372079f0e04246d52cd5b6d975c4e061f1deb7b2d12191514403c98a",
             "object_generation": "1"
           },
           "error": null
@@ -357,8 +357,8 @@
           "completed_at": "2026-12-10T00:52:00Z",
           "object": {
             "object": "reads/stepped-4-nats-1-_jsz_accounts=true_streams=true_consumers=true_config=true_limit=1024_offset=0",
-            "bytes": 71157,
-            "sha256": "8a16a407b6d65192d89272078afadf0020c78fc0172b91d3d1ce99c2763f9f43",
+            "bytes": 71460,
+            "sha256": "27304ff6bcaeca77eaf4d6ee742c39f71cb704fdb1cdcc25e969b02da1a6778b",
             "object_generation": "1"
           },
           "error": null
@@ -373,8 +373,8 @@
           "completed_at": "2026-12-10T00:52:00Z",
           "object": {
             "object": "reads/stepped-4-nats-1-_jsz_accounts=true_streams=true_consumers=true_config=true_limit=1024_offset=0",
-            "bytes": 71157,
-            "sha256": "8a16a407b6d65192d89272078afadf0020c78fc0172b91d3d1ce99c2763f9f43",
+            "bytes": 71460,
+            "sha256": "27304ff6bcaeca77eaf4d6ee742c39f71cb704fdb1cdcc25e969b02da1a6778b",
             "object_generation": "1"
           },
           "error": null
@@ -389,8 +389,8 @@
           "completed_at": "2026-12-10T00:52:00Z",
           "object": {
             "object": "reads/stepped-4-nats-1-_jsz_accounts=true_streams=true_consumers=true_config=true_limit=1024_offset=0",
-            "bytes": 71157,
-            "sha256": "8a16a407b6d65192d89272078afadf0020c78fc0172b91d3d1ce99c2763f9f43",
+            "bytes": 71460,
+            "sha256": "27304ff6bcaeca77eaf4d6ee742c39f71cb704fdb1cdcc25e969b02da1a6778b",
             "object_generation": "1"
           },
           "error": null
@@ -405,8 +405,8 @@
           "completed_at": "2026-12-10T00:52:00Z",
           "object": {
             "object": "reads/stepped-4-nats-2-_jsz_accounts=true_streams=true_consumers=true_config=true_limit=1024_offset=0",
-            "bytes": 71157,
-            "sha256": "bd40efe38b88598512cab62ff02c304f5f1111319403b38299106c04b2de2f2f",
+            "bytes": 71460,
+            "sha256": "0699b685ce49f76553bb37ea8e172a2eb60e9a1376360de619a6ac39f0e6b17f",
             "object_generation": "1"
           },
           "error": null
@@ -421,8 +421,8 @@
           "completed_at": "2026-12-10T00:52:00Z",
           "object": {
             "object": "reads/stepped-4-nats-2-_jsz_accounts=true_streams=true_consumers=true_config=true_limit=1024_offset=0",
-            "bytes": 71157,
-            "sha256": "bd40efe38b88598512cab62ff02c304f5f1111319403b38299106c04b2de2f2f",
+            "bytes": 71460,
+            "sha256": "0699b685ce49f76553bb37ea8e172a2eb60e9a1376360de619a6ac39f0e6b17f",
             "object_generation": "1"
           },
           "error": null
@@ -437,8 +437,8 @@
           "completed_at": "2026-12-10T00:52:00Z",
           "object": {
             "object": "reads/stepped-4-nats-2-_jsz_accounts=true_streams=true_consumers=true_config=true_limit=1024_offset=0",
-            "bytes": 71157,
-            "sha256": "bd40efe38b88598512cab62ff02c304f5f1111319403b38299106c04b2de2f2f",
+            "bytes": 71460,
+            "sha256": "0699b685ce49f76553bb37ea8e172a2eb60e9a1376360de619a6ac39f0e6b17f",
             "object_generation": "1"
           },
           "error": null
@@ -452,7 +452,9 @@
       "address": "127.0.0.1:18080",
       "build": "listener",
       "connection_names": [
-        "envoy-listener machine-0-a"
+        "envoy-listener machine-0-a legion@0000000000000000000000000000000000000000",
+        "envoy-role-lane legion@0000000000000000000000000000000000000000",
+        "envoy-session-consumers legion@0000000000000000000000000000000000000000"
       ],
       "edge": false,
       "ended_at": "2026-12-10T00:53:59Z",
@@ -472,7 +474,9 @@
       "address": "127.0.0.1:18081",
       "build": "listener",
       "connection_names": [
-        "envoy-listener machine-1-a"
+        "envoy-listener machine-1-a legion@0000000000000000000000000000000000000000",
+        "envoy-role-lane legion@0000000000000000000000000000000000000000",
+        "envoy-session-consumers legion@0000000000000000000000000000000000000000"
       ],
       "edge": false,
       "ended_at": "2026-12-10T00:53:59Z",
@@ -492,7 +496,12 @@
       "address": "127.0.0.1:18090",
       "build": "dispatch",
       "connection_names": [
-        "dispatch"
+        "dispatch legion@0000000000000000000000000000000000000000",
+        "dispatch-agent-stream legion@0000000000000000000000000000000000000000",
+        "dispatch-ci-intake legion@0000000000000000000000000000000000000000",
+        "dispatch-ci-record-watch legion@0000000000000000000000000000000000000000",
+        "dispatch-legion-intake legion@0000000000000000000000000000000000000000",
+        "dispatch-private-projects legion@0000000000000000000000000000000000000000"
       ],
       "edge": false,
       "ended_at": "2026-12-10T00:53:59Z",
@@ -886,7 +895,20 @@
         "refused": {},
         "refused_actions": {},
         "not_served": {},
-        "lag": {},
+        "lag": {
+          "message": {
+            "count": 1,
+            "p50_ms": 0.5,
+            "p99_ms": 0.5,
+            "max_ms": 0.5
+          },
+          "registration": {
+            "count": 5,
+            "p50_ms": 0.5,
+            "p99_ms": 0.5,
+            "max_ms": 0.5
+          }
+        },
         "waited": {
           "bound": 0,
           "turn": 0
@@ -943,9 +965,9 @@
           },
           "from_schedule": {
             "count": 1,
-            "p50_ms": 1,
-            "p99_ms": 1,
-            "max_ms": 1
+            "p50_ms": 2,
+            "p99_ms": 2,
+            "max_ms": 2
           }
         },
         "webhook": {
@@ -1012,11 +1034,19 @@
           "listener_instance": "machine-0-a",
           "client_instance_id": "load-session-absent-made",
           "started_at": "2026-12-10T00:03:01Z",
-          "role_hand_backs": [],
+          "role_hand_backs": [
+            {
+              "role": "load-role-made",
+              "status": 200,
+              "answered_at": "2026-12-10T00:03:01Z",
+              "took_ms": 1,
+              "error": ""
+            }
+          ],
           "delete": {
             "status": 200,
             "answered_at": "2026-12-10T00:03:01Z",
-            "took_ms": 0,
+            "took_ms": 1,
             "error": ""
           },
           "deleted": true
@@ -1034,7 +1064,7 @@
           "ResumeSeq": 0,
           "ResumeStreamID": "",
           "GapAnswer": false,
-          "ConsumerStart": 0,
+          "ConsumerStart": 1,
           "Status": 200,
           "Err": "",
           "RequestRecorded": true,
@@ -1056,7 +1086,7 @@
           "ResumeSeq": 0,
           "ResumeStreamID": "",
           "GapAnswer": false,
-          "ConsumerStart": 0,
+          "ConsumerStart": 1,
           "Status": 200,
           "Err": "",
           "RequestRecorded": true,
@@ -1078,7 +1108,7 @@
           "ResumeSeq": 0,
           "ResumeStreamID": "",
           "GapAnswer": false,
-          "ConsumerStart": 0,
+          "ConsumerStart": 1,
           "Status": 200,
           "Err": "",
           "RequestRecorded": true,
@@ -1100,7 +1130,7 @@
           "ResumeSeq": 0,
           "ResumeStreamID": "",
           "GapAnswer": false,
-          "ConsumerStart": 0,
+          "ConsumerStart": 1,
           "Status": 200,
           "Err": "",
           "RequestRecorded": true,
@@ -1117,12 +1147,13 @@
           "ListenerAddr": "http://127.0.0.1:18080",
           "At": "2026-12-10T00:03:00Z",
           "Topics": [
-            "notifications.team.load-session-absent"
+            "notifications.team.load-session-absent",
+            "notifications.role.load-role-made"
           ],
           "ResumeSeq": 0,
           "ResumeStreamID": "",
           "GapAnswer": false,
-          "ConsumerStart": 0,
+          "ConsumerStart": 1,
           "Status": 200,
           "Err": "",
           "RequestRecorded": true,
@@ -1502,6 +1533,30 @@
         "until": "2026-12-10T00:09:00Z",
         "stored": 4292,
         "consumers": []
+      },
+      "tcp_counters": {
+        "start": {
+          "read_at": "2026-12-10T00:03:00Z",
+          "tcp": {
+            "ActiveOpens": 500,
+            "CurrEstab": 400,
+            "RtoMin": 200
+          },
+          "tcp_ext": {
+            "DelayedACKs": 1500
+          }
+        },
+        "end": {
+          "read_at": "2026-12-10T00:09:00Z",
+          "tcp": {
+            "ActiveOpens": 900,
+            "CurrEstab": 400,
+            "RtoMin": 200
+          },
+          "tcp_ext": {
+            "DelayedACKs": 2700
+          }
+        }
       }
     },
     {
@@ -1763,7 +1818,20 @@
         "refused": {},
         "refused_actions": {},
         "not_served": {},
-        "lag": {},
+        "lag": {
+          "message": {
+            "count": 1,
+            "p50_ms": 0.5,
+            "p99_ms": 0.5,
+            "max_ms": 0.5
+          },
+          "registration": {
+            "count": 4,
+            "p50_ms": 0.5,
+            "p99_ms": 0.5,
+            "max_ms": 0.5
+          }
+        },
         "waited": {
           "bound": 0,
           "turn": 0
@@ -1820,9 +1888,9 @@
           },
           "from_schedule": {
             "count": 1,
-            "p50_ms": 1,
-            "p99_ms": 1,
-            "max_ms": 1
+            "p50_ms": 2,
+            "p99_ms": 2,
+            "max_ms": 2
           }
         },
         "webhook": {
@@ -1893,10 +1961,10 @@
           "Topics": [
             "notifications.team.load-session-00000000"
           ],
-          "ResumeSeq": 0,
-          "ResumeStreamID": "",
+          "ResumeSeq": 9,
+          "ResumeStreamID": "made-stream",
           "GapAnswer": false,
-          "ConsumerStart": 0,
+          "ConsumerStart": 1,
           "Status": 200,
           "Err": "",
           "RequestRecorded": true,
@@ -1905,7 +1973,7 @@
           "PluginVersion": "",
           "ClientInstanceID": "load-session-00000000-made",
           "DeliveryEpoch": "load-session-00000000-made",
-          "ResumePresent": false
+          "ResumePresent": true
         },
         {
           "SessionID": "load-session-00000001",
@@ -1915,10 +1983,10 @@
           "Topics": [
             "notifications.team.load-session-00000001"
           ],
-          "ResumeSeq": 0,
-          "ResumeStreamID": "",
+          "ResumeSeq": 10,
+          "ResumeStreamID": "made-stream",
           "GapAnswer": false,
-          "ConsumerStart": 0,
+          "ConsumerStart": 1,
           "Status": 200,
           "Err": "",
           "RequestRecorded": true,
@@ -1927,7 +1995,7 @@
           "PluginVersion": "",
           "ClientInstanceID": "load-session-00000001-made",
           "DeliveryEpoch": "load-session-00000001-made",
-          "ResumePresent": false
+          "ResumePresent": true
         },
         {
           "SessionID": "load-session-00000002",
@@ -1937,10 +2005,10 @@
           "Topics": [
             "notifications.team.load-session-00000002"
           ],
-          "ResumeSeq": 0,
-          "ResumeStreamID": "",
+          "ResumeSeq": 11,
+          "ResumeStreamID": "made-stream",
           "GapAnswer": false,
-          "ConsumerStart": 0,
+          "ConsumerStart": 1,
           "Status": 200,
           "Err": "",
           "RequestRecorded": true,
@@ -1949,7 +2017,7 @@
           "PluginVersion": "",
           "ClientInstanceID": "load-session-00000002-made",
           "DeliveryEpoch": "load-session-00000002-made",
-          "ResumePresent": false
+          "ResumePresent": true
         },
         {
           "SessionID": "load-session-00000003",
@@ -1959,10 +2027,10 @@
           "Topics": [
             "notifications.team.load-session-00000003"
           ],
-          "ResumeSeq": 0,
-          "ResumeStreamID": "",
+          "ResumeSeq": 12,
+          "ResumeStreamID": "made-stream",
           "GapAnswer": false,
-          "ConsumerStart": 0,
+          "ConsumerStart": 1,
           "Status": 200,
           "Err": "",
           "RequestRecorded": true,
@@ -1971,7 +2039,7 @@
           "PluginVersion": "",
           "ClientInstanceID": "load-session-00000003-made",
           "DeliveryEpoch": "load-session-00000003-made",
-          "ResumePresent": false
+          "ResumePresent": true
         }
       ],
       "recipient_transcripts": [
@@ -2342,6 +2410,30 @@
         "until": "2026-12-10T00:19:00Z",
         "stored": 8586,
         "consumers": []
+      },
+      "tcp_counters": {
+        "start": {
+          "read_at": "2026-12-10T00:13:00Z",
+          "tcp": {
+            "ActiveOpens": 500,
+            "CurrEstab": 400,
+            "RtoMin": 200
+          },
+          "tcp_ext": {
+            "DelayedACKs": 1500
+          }
+        },
+        "end": {
+          "read_at": "2026-12-10T00:19:00Z",
+          "tcp": {
+            "ActiveOpens": 900,
+            "CurrEstab": 400,
+            "RtoMin": 200
+          },
+          "tcp_ext": {
+            "DelayedACKs": 2700
+          }
+        }
       }
     },
     {
@@ -2603,7 +2695,20 @@
         "refused": {},
         "refused_actions": {},
         "not_served": {},
-        "lag": {},
+        "lag": {
+          "message": {
+            "count": 1,
+            "p50_ms": 0.5,
+            "p99_ms": 0.5,
+            "max_ms": 0.5
+          },
+          "registration": {
+            "count": 4,
+            "p50_ms": 0.5,
+            "p99_ms": 0.5,
+            "max_ms": 0.5
+          }
+        },
         "waited": {
           "bound": 0,
           "turn": 0
@@ -2660,9 +2765,9 @@
           },
           "from_schedule": {
             "count": 1,
-            "p50_ms": 1,
-            "p99_ms": 1,
-            "max_ms": 1
+            "p50_ms": 2,
+            "p99_ms": 2,
+            "max_ms": 2
           }
         },
         "webhook": {
@@ -2733,10 +2838,10 @@
           "Topics": [
             "notifications.team.load-session-00000000"
           ],
-          "ResumeSeq": 0,
-          "ResumeStreamID": "",
+          "ResumeSeq": 1009,
+          "ResumeStreamID": "made-stream",
           "GapAnswer": false,
-          "ConsumerStart": 0,
+          "ConsumerStart": 1,
           "Status": 200,
           "Err": "",
           "RequestRecorded": true,
@@ -2745,7 +2850,7 @@
           "PluginVersion": "",
           "ClientInstanceID": "load-session-00000000-made",
           "DeliveryEpoch": "load-session-00000000-made",
-          "ResumePresent": false
+          "ResumePresent": true
         },
         {
           "SessionID": "load-session-00000001",
@@ -2755,10 +2860,10 @@
           "Topics": [
             "notifications.team.load-session-00000001"
           ],
-          "ResumeSeq": 0,
-          "ResumeStreamID": "",
+          "ResumeSeq": 1010,
+          "ResumeStreamID": "made-stream",
           "GapAnswer": false,
-          "ConsumerStart": 0,
+          "ConsumerStart": 1,
           "Status": 200,
           "Err": "",
           "RequestRecorded": true,
@@ -2767,7 +2872,7 @@
           "PluginVersion": "",
           "ClientInstanceID": "load-session-00000001-made",
           "DeliveryEpoch": "load-session-00000001-made",
-          "ResumePresent": false
+          "ResumePresent": true
         },
         {
           "SessionID": "load-session-00000002",
@@ -2777,10 +2882,10 @@
           "Topics": [
             "notifications.team.load-session-00000002"
           ],
-          "ResumeSeq": 0,
-          "ResumeStreamID": "",
+          "ResumeSeq": 1011,
+          "ResumeStreamID": "made-stream",
           "GapAnswer": false,
-          "ConsumerStart": 0,
+          "ConsumerStart": 1,
           "Status": 200,
           "Err": "",
           "RequestRecorded": true,
@@ -2789,7 +2894,7 @@
           "PluginVersion": "",
           "ClientInstanceID": "load-session-00000002-made",
           "DeliveryEpoch": "load-session-00000002-made",
-          "ResumePresent": false
+          "ResumePresent": true
         },
         {
           "SessionID": "load-session-00000003",
@@ -2799,10 +2904,10 @@
           "Topics": [
             "notifications.team.load-session-00000003"
           ],
-          "ResumeSeq": 0,
-          "ResumeStreamID": "",
+          "ResumeSeq": 1012,
+          "ResumeStreamID": "made-stream",
           "GapAnswer": false,
-          "ConsumerStart": 0,
+          "ConsumerStart": 1,
           "Status": 200,
           "Err": "",
           "RequestRecorded": true,
@@ -2811,7 +2916,7 @@
           "PluginVersion": "",
           "ClientInstanceID": "load-session-00000003-made",
           "DeliveryEpoch": "load-session-00000003-made",
-          "ResumePresent": false
+          "ResumePresent": true
         }
       ],
       "recipient_transcripts": [
@@ -3182,6 +3287,30 @@
         "until": "2026-12-10T00:29:00Z",
         "stored": 17174,
         "consumers": []
+      },
+      "tcp_counters": {
+        "start": {
+          "read_at": "2026-12-10T00:23:00Z",
+          "tcp": {
+            "ActiveOpens": 500,
+            "CurrEstab": 400,
+            "RtoMin": 200
+          },
+          "tcp_ext": {
+            "DelayedACKs": 1500
+          }
+        },
+        "end": {
+          "read_at": "2026-12-10T00:29:00Z",
+          "tcp": {
+            "ActiveOpens": 900,
+            "CurrEstab": 400,
+            "RtoMin": 200
+          },
+          "tcp_ext": {
+            "DelayedACKs": 2700
+          }
+        }
       }
     },
     {
@@ -3443,7 +3572,20 @@
         "refused": {},
         "refused_actions": {},
         "not_served": {},
-        "lag": {},
+        "lag": {
+          "message": {
+            "count": 1,
+            "p50_ms": 0.5,
+            "p99_ms": 0.5,
+            "max_ms": 0.5
+          },
+          "registration": {
+            "count": 4,
+            "p50_ms": 0.5,
+            "p99_ms": 0.5,
+            "max_ms": 0.5
+          }
+        },
         "waited": {
           "bound": 0,
           "turn": 0
@@ -3500,9 +3642,9 @@
           },
           "from_schedule": {
             "count": 1,
-            "p50_ms": 1,
-            "p99_ms": 1,
-            "max_ms": 1
+            "p50_ms": 2,
+            "p99_ms": 2,
+            "max_ms": 2
           }
         },
         "webhook": {
@@ -3573,10 +3715,10 @@
           "Topics": [
             "notifications.team.load-session-00000000"
           ],
-          "ResumeSeq": 0,
-          "ResumeStreamID": "",
+          "ResumeSeq": 2009,
+          "ResumeStreamID": "made-stream",
           "GapAnswer": false,
-          "ConsumerStart": 0,
+          "ConsumerStart": 1,
           "Status": 200,
           "Err": "",
           "RequestRecorded": true,
@@ -3585,7 +3727,7 @@
           "PluginVersion": "",
           "ClientInstanceID": "load-session-00000000-made",
           "DeliveryEpoch": "load-session-00000000-made",
-          "ResumePresent": false
+          "ResumePresent": true
         },
         {
           "SessionID": "load-session-00000001",
@@ -3595,10 +3737,10 @@
           "Topics": [
             "notifications.team.load-session-00000001"
           ],
-          "ResumeSeq": 0,
-          "ResumeStreamID": "",
+          "ResumeSeq": 2010,
+          "ResumeStreamID": "made-stream",
           "GapAnswer": false,
-          "ConsumerStart": 0,
+          "ConsumerStart": 1,
           "Status": 200,
           "Err": "",
           "RequestRecorded": true,
@@ -3607,7 +3749,7 @@
           "PluginVersion": "",
           "ClientInstanceID": "load-session-00000001-made",
           "DeliveryEpoch": "load-session-00000001-made",
-          "ResumePresent": false
+          "ResumePresent": true
         },
         {
           "SessionID": "load-session-00000002",
@@ -3617,10 +3759,10 @@
           "Topics": [
             "notifications.team.load-session-00000002"
           ],
-          "ResumeSeq": 0,
-          "ResumeStreamID": "",
+          "ResumeSeq": 2011,
+          "ResumeStreamID": "made-stream",
           "GapAnswer": false,
-          "ConsumerStart": 0,
+          "ConsumerStart": 1,
           "Status": 200,
           "Err": "",
           "RequestRecorded": true,
@@ -3629,7 +3771,7 @@
           "PluginVersion": "",
           "ClientInstanceID": "load-session-00000002-made",
           "DeliveryEpoch": "load-session-00000002-made",
-          "ResumePresent": false
+          "ResumePresent": true
         },
         {
           "SessionID": "load-session-00000003",
@@ -3639,10 +3781,10 @@
           "Topics": [
             "notifications.team.load-session-00000003"
           ],
-          "ResumeSeq": 0,
-          "ResumeStreamID": "",
+          "ResumeSeq": 2012,
+          "ResumeStreamID": "made-stream",
           "GapAnswer": false,
-          "ConsumerStart": 0,
+          "ConsumerStart": 1,
           "Status": 200,
           "Err": "",
           "RequestRecorded": true,
@@ -3651,7 +3793,7 @@
           "PluginVersion": "",
           "ClientInstanceID": "load-session-00000003-made",
           "DeliveryEpoch": "load-session-00000003-made",
-          "ResumePresent": false
+          "ResumePresent": true
         }
       ],
       "recipient_transcripts": [
@@ -4022,6 +4164,30 @@
         "until": "2026-12-10T00:39:00Z",
         "stored": 25757,
         "consumers": []
+      },
+      "tcp_counters": {
+        "start": {
+          "read_at": "2026-12-10T00:33:00Z",
+          "tcp": {
+            "ActiveOpens": 500,
+            "CurrEstab": 400,
+            "RtoMin": 200
+          },
+          "tcp_ext": {
+            "DelayedACKs": 1500
+          }
+        },
+        "end": {
+          "read_at": "2026-12-10T00:39:00Z",
+          "tcp": {
+            "ActiveOpens": 900,
+            "CurrEstab": 400,
+            "RtoMin": 200
+          },
+          "tcp_ext": {
+            "DelayedACKs": 2700
+          }
+        }
       }
     },
     {
@@ -4283,7 +4449,20 @@
         "refused": {},
         "refused_actions": {},
         "not_served": {},
-        "lag": {},
+        "lag": {
+          "message": {
+            "count": 1,
+            "p50_ms": 0.5,
+            "p99_ms": 0.5,
+            "max_ms": 0.5
+          },
+          "registration": {
+            "count": 4,
+            "p50_ms": 0.5,
+            "p99_ms": 0.5,
+            "max_ms": 0.5
+          }
+        },
         "waited": {
           "bound": 0,
           "turn": 0
@@ -4340,9 +4519,9 @@
           },
           "from_schedule": {
             "count": 1,
-            "p50_ms": 1,
-            "p99_ms": 1,
-            "max_ms": 1
+            "p50_ms": 2,
+            "p99_ms": 2,
+            "max_ms": 2
           }
         },
         "webhook": {
@@ -4413,10 +4592,10 @@
           "Topics": [
             "notifications.team.load-session-00000000"
           ],
-          "ResumeSeq": 0,
-          "ResumeStreamID": "",
+          "ResumeSeq": 3009,
+          "ResumeStreamID": "made-stream",
           "GapAnswer": false,
-          "ConsumerStart": 0,
+          "ConsumerStart": 1,
           "Status": 200,
           "Err": "",
           "RequestRecorded": true,
@@ -4425,7 +4604,7 @@
           "PluginVersion": "",
           "ClientInstanceID": "load-session-00000000-made",
           "DeliveryEpoch": "load-session-00000000-made",
-          "ResumePresent": false
+          "ResumePresent": true
         },
         {
           "SessionID": "load-session-00000001",
@@ -4435,10 +4614,10 @@
           "Topics": [
             "notifications.team.load-session-00000001"
           ],
-          "ResumeSeq": 0,
-          "ResumeStreamID": "",
+          "ResumeSeq": 3010,
+          "ResumeStreamID": "made-stream",
           "GapAnswer": false,
-          "ConsumerStart": 0,
+          "ConsumerStart": 1,
           "Status": 200,
           "Err": "",
           "RequestRecorded": true,
@@ -4447,7 +4626,7 @@
           "PluginVersion": "",
           "ClientInstanceID": "load-session-00000001-made",
           "DeliveryEpoch": "load-session-00000001-made",
-          "ResumePresent": false
+          "ResumePresent": true
         },
         {
           "SessionID": "load-session-00000002",
@@ -4457,10 +4636,10 @@
           "Topics": [
             "notifications.team.load-session-00000002"
           ],
-          "ResumeSeq": 0,
-          "ResumeStreamID": "",
+          "ResumeSeq": 3011,
+          "ResumeStreamID": "made-stream",
           "GapAnswer": false,
-          "ConsumerStart": 0,
+          "ConsumerStart": 1,
           "Status": 200,
           "Err": "",
           "RequestRecorded": true,
@@ -4469,7 +4648,7 @@
           "PluginVersion": "",
           "ClientInstanceID": "load-session-00000002-made",
           "DeliveryEpoch": "load-session-00000002-made",
-          "ResumePresent": false
+          "ResumePresent": true
         },
         {
           "SessionID": "load-session-00000003",
@@ -4479,10 +4658,10 @@
           "Topics": [
             "notifications.team.load-session-00000003"
           ],
-          "ResumeSeq": 0,
-          "ResumeStreamID": "",
+          "ResumeSeq": 3012,
+          "ResumeStreamID": "made-stream",
           "GapAnswer": false,
-          "ConsumerStart": 0,
+          "ConsumerStart": 1,
           "Status": 200,
           "Err": "",
           "RequestRecorded": true,
@@ -4491,7 +4670,7 @@
           "PluginVersion": "",
           "ClientInstanceID": "load-session-00000003-made",
           "DeliveryEpoch": "load-session-00000003-made",
-          "ResumePresent": false
+          "ResumePresent": true
         }
       ],
       "recipient_transcripts": [
@@ -4862,6 +5041,30 @@
         "until": "2026-12-10T00:49:00Z",
         "stored": 42931,
         "consumers": []
+      },
+      "tcp_counters": {
+        "start": {
+          "read_at": "2026-12-10T00:43:00Z",
+          "tcp": {
+            "ActiveOpens": 500,
+            "CurrEstab": 400,
+            "RtoMin": 200
+          },
+          "tcp_ext": {
+            "DelayedACKs": 1500
+          }
+        },
+        "end": {
+          "read_at": "2026-12-10T00:49:00Z",
+          "tcp": {
+            "ActiveOpens": 900,
+            "CurrEstab": 400,
+            "RtoMin": 200
+          },
+          "tcp_ext": {
+            "DelayedACKs": 2700
+          }
+        }
       }
     }
   ],
@@ -4920,8 +5123,8 @@
               "completed_at": "2026-12-10T00:12:00Z",
               "object": {
                 "object": "reads/stepped-0-nats-0-_jsz_accounts=true_streams=true_consumers=true_config=true_limit=1024_offset=0",
-                "bytes": 7257,
-                "sha256": "8f9e73c7eeefd5c66a231bfbb111444fcde1b57324a92aa3b0763093ed22ec59",
+                "bytes": 7560,
+                "sha256": "6c25282c207cbf928da5d4cf3880d73b1249cb718da898b27477f3dbad6d9da5",
                 "object_generation": "1"
               },
               "error": null
@@ -5695,8 +5898,8 @@
               "completed_at": "2026-12-10T00:12:00Z",
               "object": {
                 "object": "reads/stepped-0-nats-1-_jsz_accounts=true_streams=true_consumers=true_config=true_limit=1024_offset=0",
-                "bytes": 7257,
-                "sha256": "f4d9edf0f466a6c0f92ec989e9f6394c335fcc415afee1d105cf37d3ee313cc0",
+                "bytes": 7560,
+                "sha256": "c0fa84e120001659da3a4d85d5bd6af16879c4e8c21095753d0977a98ef4df26",
                 "object_generation": "1"
               },
               "error": null
@@ -6470,8 +6673,8 @@
               "completed_at": "2026-12-10T00:12:00Z",
               "object": {
                 "object": "reads/stepped-0-nats-2-_jsz_accounts=true_streams=true_consumers=true_config=true_limit=1024_offset=0",
-                "bytes": 7257,
-                "sha256": "80a2c684b9d9e4642da4797326efc711c83823376ceebb5434c5907a0195271a",
+                "bytes": 7560,
+                "sha256": "80ecc58490fc1dd9e01f4e99fec5292ad58eaca383011270166b2d7858a9f991",
                 "object_generation": "1"
               },
               "error": null
@@ -7274,8 +7477,8 @@
               "completed_at": "2026-12-10T00:22:00Z",
               "object": {
                 "object": "reads/stepped-1-nats-0-_jsz_accounts=true_streams=true_consumers=true_config=true_limit=1024_offset=0",
-                "bytes": 14357,
-                "sha256": "d79bc81460e60ae2aa6581ced199424decbf191d3e8afd5562dff928af8d5014",
+                "bytes": 14660,
+                "sha256": "dbf63b4347abdadfcfcf3b981e41e0ff18b1a1d37096d8b6a9898906c6519ede",
                 "object_generation": "1"
               },
               "error": null
@@ -8049,8 +8252,8 @@
               "completed_at": "2026-12-10T00:22:00Z",
               "object": {
                 "object": "reads/stepped-1-nats-1-_jsz_accounts=true_streams=true_consumers=true_config=true_limit=1024_offset=0",
-                "bytes": 14357,
-                "sha256": "9997ae4a199c69cd4011e0b9dcb96ccdbb9b6aebeaacc8abc1952d59a13de4bf",
+                "bytes": 14660,
+                "sha256": "497530af4e39be41258c4c871c045d99389cc5cb3d852b1f224a9d39de1523c2",
                 "object_generation": "1"
               },
               "error": null
@@ -8824,8 +9027,8 @@
               "completed_at": "2026-12-10T00:22:00Z",
               "object": {
                 "object": "reads/stepped-1-nats-2-_jsz_accounts=true_streams=true_consumers=true_config=true_limit=1024_offset=0",
-                "bytes": 14357,
-                "sha256": "29c39507f05ea10b7a5f52f75461e062505ed20bc0013b383f0c05326ed0887a",
+                "bytes": 14660,
+                "sha256": "b70236c37b3838401f814e203b0f8c4bddbda19cf76eb3239f638ae91863bc86",
                 "object_generation": "1"
               },
               "error": null
@@ -9628,8 +9831,8 @@
               "completed_at": "2026-12-10T00:32:00Z",
               "object": {
                 "object": "reads/stepped-2-nats-0-_jsz_accounts=true_streams=true_consumers=true_config=true_limit=1024_offset=0",
-                "bytes": 28557,
-                "sha256": "779b711da16f639cafb40f64944008cb7c88a8dd5221fc26deb04d6af7cda735",
+                "bytes": 28860,
+                "sha256": "715b38910f261b870547736c8d3780b642f75e7c935ec0841b6c92de64e39a82",
                 "object_generation": "1"
               },
               "error": null
@@ -10403,8 +10606,8 @@
               "completed_at": "2026-12-10T00:32:00Z",
               "object": {
                 "object": "reads/stepped-2-nats-1-_jsz_accounts=true_streams=true_consumers=true_config=true_limit=1024_offset=0",
-                "bytes": 28557,
-                "sha256": "4c094898b68ee8ed53f86f3e4253f8b2dbeca921de554616077f2e963faaf4a0",
+                "bytes": 28860,
+                "sha256": "57e0c5614bf8bbb67922b6b8b4fde4569e85f519e3e3a73d9e6253fc22bf1930",
                 "object_generation": "1"
               },
               "error": null
@@ -11178,8 +11381,8 @@
               "completed_at": "2026-12-10T00:32:00Z",
               "object": {
                 "object": "reads/stepped-2-nats-2-_jsz_accounts=true_streams=true_consumers=true_config=true_limit=1024_offset=0",
-                "bytes": 28557,
-                "sha256": "5b717d19c587cf1b9e52954d2f05b33d1cce154e3c41bcce66a38ce6648abdb3",
+                "bytes": 28860,
+                "sha256": "79ffc2bbe8b8ea085edaff8e252fab80076273cb3aece292dae5638e13fcb9eb",
                 "object_generation": "1"
               },
               "error": null
@@ -11982,8 +12185,8 @@
               "completed_at": "2026-12-10T00:42:00Z",
               "object": {
                 "object": "reads/stepped-3-nats-0-_jsz_accounts=true_streams=true_consumers=true_config=true_limit=1024_offset=0",
-                "bytes": 42757,
-                "sha256": "5789b5ecf3ea98df2eb0f4dc6f4ad65472c7315aef0f3e1324c589698b231224",
+                "bytes": 43060,
+                "sha256": "f24dd39c16fae5412eab57e9d6b88f9672684356e1f654774a75ee19237f5902",
                 "object_generation": "1"
               },
               "error": null
@@ -12757,8 +12960,8 @@
               "completed_at": "2026-12-10T00:42:00Z",
               "object": {
                 "object": "reads/stepped-3-nats-1-_jsz_accounts=true_streams=true_consumers=true_config=true_limit=1024_offset=0",
-                "bytes": 42757,
-                "sha256": "a415fad61633ed9ac06f89824a32d8b0bea05f77a84ec0ca330d5eb4c10b3830",
+                "bytes": 43060,
+                "sha256": "c61b69d8aa8a0d5b6c175e8949533d1e6c527b8e23cc70fef8b8a80886f8caba",
                 "object_generation": "1"
               },
               "error": null
@@ -13532,8 +13735,8 @@
               "completed_at": "2026-12-10T00:42:00Z",
               "object": {
                 "object": "reads/stepped-3-nats-2-_jsz_accounts=true_streams=true_consumers=true_config=true_limit=1024_offset=0",
-                "bytes": 42757,
-                "sha256": "b88c02ee85b0074f3081e78aebe8d941b5e9764d19c63dab68908abf8285f0fb",
+                "bytes": 43060,
+                "sha256": "afe3b85388977c93275cdaf2f57df958aab8314db6a06c0bb5f7951e2f4d515f",
                 "object_generation": "1"
               },
               "error": null
@@ -14336,8 +14539,8 @@
               "completed_at": "2026-12-10T00:52:00Z",
               "object": {
                 "object": "reads/stepped-4-nats-0-_jsz_accounts=true_streams=true_consumers=true_config=true_limit=1024_offset=0",
-                "bytes": 71157,
-                "sha256": "e8b735d3e1430be10f715dc7b6419be750f03bf7e8a960f36e9484678ec9c11a",
+                "bytes": 71460,
+                "sha256": "83c26f54372079f0e04246d52cd5b6d975c4e061f1deb7b2d12191514403c98a",
                 "object_generation": "1"
               },
               "error": null
@@ -15111,8 +15314,8 @@
               "completed_at": "2026-12-10T00:52:00Z",
               "object": {
                 "object": "reads/stepped-4-nats-1-_jsz_accounts=true_streams=true_consumers=true_config=true_limit=1024_offset=0",
-                "bytes": 71157,
-                "sha256": "8a16a407b6d65192d89272078afadf0020c78fc0172b91d3d1ce99c2763f9f43",
+                "bytes": 71460,
+                "sha256": "27304ff6bcaeca77eaf4d6ee742c39f71cb704fdb1cdcc25e969b02da1a6778b",
                 "object_generation": "1"
               },
               "error": null
@@ -15886,8 +16089,8 @@
               "completed_at": "2026-12-10T00:52:00Z",
               "object": {
                 "object": "reads/stepped-4-nats-2-_jsz_accounts=true_streams=true_consumers=true_config=true_limit=1024_offset=0",
-                "bytes": 71157,
-                "sha256": "bd40efe38b88598512cab62ff02c304f5f1111319403b38299106c04b2de2f2f",
+                "bytes": 71460,
+                "sha256": "0699b685ce49f76553bb37ea8e172a2eb60e9a1376360de619a6ac39f0e6b17f",
                 "object_generation": "1"
               },
               "error": null
@@ -16679,7 +16882,8 @@
         "session_id": "load-session-absent",
         "change": "follow",
         "topics": [
-          "notifications.team.load-session-absent"
+          "notifications.team.load-session-absent",
+          "notifications.role.load-role-made"
         ],
         "asked_at": "2026-12-10T00:03:00Z",
         "answered_at": "2026-12-10T00:03:00Z"
@@ -16692,7 +16896,22 @@
         "answered_at": "2026-12-10T00:03:01Z"
       }
     ],
-    "role_claims": [],
+    "role_claims": [
+      {
+        "role": "load-role-made",
+        "change": "claim",
+        "session_id": "load-session-absent",
+        "asked_at": "2026-12-10T00:03:00Z",
+        "answered_at": "2026-12-10T00:03:00Z"
+      },
+      {
+        "role": "load-role-made",
+        "change": "hand_back",
+        "session_id": "load-session-absent",
+        "asked_at": "2026-12-10T00:03:01Z",
+        "answered_at": "2026-12-10T00:03:01Z"
+      }
+    ],
     "absences": []
   },
   "consumer_reads": {
@@ -16824,7 +17043,7 @@
   ],
   "stored_rows": {
     "parts": [
-      "events-5.jsonl"
+      "events-6.jsonl"
     ],
     "count": 298
   },
@@ -16838,13 +17057,13 @@
           {
             "kind": "process_wait",
             "at": "2026-12-10T00:53:59Z",
-            "detail": "{\"exit_code\":0,\"instance_id\":\"machine-0-a\",\"stderr_eof\":true,\"stdout_eof\":true}",
+            "detail": "{\"exit_code\":0,\"instance_id\":\"machine-0-a\",\"signal\":\"\",\"stderr_eof\":true,\"stdout_eof\":true}",
             "object": null
           },
           {
             "kind": "process_wait",
             "at": "2026-12-10T00:53:59Z",
-            "detail": "{\"exit_code\":0,\"instance_id\":\"machine-1-a\",\"stderr_eof\":true,\"stdout_eof\":true}",
+            "detail": "{\"exit_code\":0,\"instance_id\":\"machine-1-a\",\"signal\":\"\",\"stderr_eof\":true,\"stdout_eof\":true}",
             "object": null
           },
           {
@@ -17434,20 +17653,20 @@
             "STREAM.INFO": 600
           },
           "by_client": {
-            "dispatch": 200,
-            "envoy-listener machine-0-a": 800,
-            "envoy-listener machine-1-a": 600,
+            "dispatch legion@0000000000000000000000000000000000000000": 200,
+            "envoy-listener machine-0-a legion@0000000000000000000000000000000000000000": 800,
+            "envoy-listener machine-1-a legion@0000000000000000000000000000000000000000": 600,
             "harness-admin": 400
           },
           "by_program": {
             "dispatch-a": {
-              "dispatch": 200
+              "dispatch legion@0000000000000000000000000000000000000000": 200
             },
             "machine-0-a": {
-              "envoy-listener machine-0-a": 800
+              "envoy-listener machine-0-a legion@0000000000000000000000000000000000000000": 800
             },
             "machine-1-a": {
-              "envoy-listener machine-1-a": 600
+              "envoy-listener machine-1-a legion@0000000000000000000000000000000000000000": 600
             }
           },
           "by_server": {
@@ -17597,20 +17816,20 @@
             "STREAM.INFO": 600
           },
           "by_client": {
-            "dispatch": 200,
-            "envoy-listener machine-0-a": 800,
-            "envoy-listener machine-1-a": 600,
+            "dispatch legion@0000000000000000000000000000000000000000": 200,
+            "envoy-listener machine-0-a legion@0000000000000000000000000000000000000000": 800,
+            "envoy-listener machine-1-a legion@0000000000000000000000000000000000000000": 600,
             "harness-admin": 400
           },
           "by_program": {
             "dispatch-a": {
-              "dispatch": 200
+              "dispatch legion@0000000000000000000000000000000000000000": 200
             },
             "machine-0-a": {
-              "envoy-listener machine-0-a": 800
+              "envoy-listener machine-0-a legion@0000000000000000000000000000000000000000": 800
             },
             "machine-1-a": {
-              "envoy-listener machine-1-a": 600
+              "envoy-listener machine-1-a legion@0000000000000000000000000000000000000000": 600
             }
           },
           "by_server": {
@@ -17760,20 +17979,20 @@
             "STREAM.INFO": 600
           },
           "by_client": {
-            "dispatch": 200,
-            "envoy-listener machine-0-a": 800,
-            "envoy-listener machine-1-a": 600,
+            "dispatch legion@0000000000000000000000000000000000000000": 200,
+            "envoy-listener machine-0-a legion@0000000000000000000000000000000000000000": 800,
+            "envoy-listener machine-1-a legion@0000000000000000000000000000000000000000": 600,
             "harness-admin": 400
           },
           "by_program": {
             "dispatch-a": {
-              "dispatch": 200
+              "dispatch legion@0000000000000000000000000000000000000000": 200
             },
             "machine-0-a": {
-              "envoy-listener machine-0-a": 800
+              "envoy-listener machine-0-a legion@0000000000000000000000000000000000000000": 800
             },
             "machine-1-a": {
-              "envoy-listener machine-1-a": 600
+              "envoy-listener machine-1-a legion@0000000000000000000000000000000000000000": 600
             }
           },
           "by_server": {
@@ -17923,20 +18142,20 @@
             "STREAM.INFO": 600
           },
           "by_client": {
-            "dispatch": 200,
-            "envoy-listener machine-0-a": 800,
-            "envoy-listener machine-1-a": 600,
+            "dispatch legion@0000000000000000000000000000000000000000": 200,
+            "envoy-listener machine-0-a legion@0000000000000000000000000000000000000000": 800,
+            "envoy-listener machine-1-a legion@0000000000000000000000000000000000000000": 600,
             "harness-admin": 400
           },
           "by_program": {
             "dispatch-a": {
-              "dispatch": 200
+              "dispatch legion@0000000000000000000000000000000000000000": 200
             },
             "machine-0-a": {
-              "envoy-listener machine-0-a": 800
+              "envoy-listener machine-0-a legion@0000000000000000000000000000000000000000": 800
             },
             "machine-1-a": {
-              "envoy-listener machine-1-a": 600
+              "envoy-listener machine-1-a legion@0000000000000000000000000000000000000000": 600
             }
           },
           "by_server": {
@@ -18086,20 +18305,20 @@
             "STREAM.INFO": 600
           },
           "by_client": {
-            "dispatch": 200,
-            "envoy-listener machine-0-a": 800,
-            "envoy-listener machine-1-a": 600,
+            "dispatch legion@0000000000000000000000000000000000000000": 200,
+            "envoy-listener machine-0-a legion@0000000000000000000000000000000000000000": 800,
+            "envoy-listener machine-1-a legion@0000000000000000000000000000000000000000": 600,
             "harness-admin": 400
           },
           "by_program": {
             "dispatch-a": {
-              "dispatch": 200
+              "dispatch legion@0000000000000000000000000000000000000000": 200
             },
             "machine-0-a": {
-              "envoy-listener machine-0-a": 800
+              "envoy-listener machine-0-a legion@0000000000000000000000000000000000000000": 800
             },
             "machine-1-a": {
-              "envoy-listener machine-1-a": 600
+              "envoy-listener machine-1-a legion@0000000000000000000000000000000000000000": 600
             }
           },
           "by_server": {
@@ -18285,38 +18504,44 @@
   "event_parts": [
     {
       "object": "events-0.jsonl",
-      "bytes": 1411,
-      "sha256": "a5d9af487ee383c7ad3f7ab34e8f07dc0e00c8d2ff2b397d95563ce902ccbb28",
+      "bytes": 1428,
+      "sha256": "3034c1ac1bd147a1faa2432cbd741cf9c03f2d96980a6065682daebaf27cfb54",
       "object_generation": "1"
     },
     {
       "object": "events-1.jsonl",
-      "bytes": 1411,
-      "sha256": "0e69986fd734b8120d9de1d0ebc981ccff2f5f2b2c6244e7f3c186b903685d8a",
+      "bytes": 1428,
+      "sha256": "5ef28d9c8a19850420d3dc02ff51ec5999213faa7506fe8a0972f10ba249135e",
       "object_generation": "1"
     },
     {
       "object": "events-2.jsonl",
-      "bytes": 1411,
-      "sha256": "42b45ac924c402a0344f4dd7e6879ef893be0dc10779525509c13b428ae6fa47",
+      "bytes": 1428,
+      "sha256": "5394f835eb1c490f7b83c1dd6e0eedfdd43fbc2402f606587db248414b7d7941",
       "object_generation": "1"
     },
     {
       "object": "events-3.jsonl",
-      "bytes": 1411,
-      "sha256": "c81a007bceeef1983e235312073f4267ec1ed06bfc736c7991f1043175ddba18",
+      "bytes": 1428,
+      "sha256": "422876e8c05e69ebcba7cd995aa31055e14b084800d04510123010f81db24e0f",
       "object_generation": "1"
     },
     {
       "object": "events-4.jsonl",
-      "bytes": 1411,
-      "sha256": "0ecf002f4ac1b1712c20a0bda3fbc2574f135592921a6f1a35eb7c8e2eba14e7",
+      "bytes": 1428,
+      "sha256": "23fe62113a25a5b2fe35e5fd10dcac88098856d16378b2031a66c3fc6df2cde9",
       "object_generation": "1"
     },
     {
       "object": "events-5.jsonl",
-      "bytes": 62605,
-      "sha256": "34b2f8ad7fc6e56f01261caf92cacceb2ae37a2c3b22c429b87dfe8167f4bc77",
+      "bytes": 4065,
+      "sha256": "dc14d98fa20e258ca582ace83eae16824d70132cf62fe7aef8f823f596c13e14",
+      "object_generation": "1"
+    },
+    {
+      "object": "events-6.jsonl",
+      "bytes": 62637,
+      "sha256": "4d30426b5b7988a474573b62191190a9d71c5021975b165c665278607e8bcedc",
       "object_generation": "1"
     }
   ],
@@ -18486,7 +18711,7 @@
       "verdict": "pass",
       "record": {
         "builds": 2,
-        "event_parts": 6,
+        "event_parts": 7,
         "problems": [],
         "process_outputs": 4
       }

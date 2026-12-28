@@ -426,7 +426,7 @@ func (p *profileRuntime) releaseRoles(ctx context.Context, sessions *workloadSes
 		lines := make([]json.RawMessage, len(batch))
 		releaseErr := runBounded(ctx, len(batch), workloadSessionConcurrency, func(i int) error {
 			record, err := p.releaseRole(ctx, sessions, batch[i], action)
-			lines[i] = workloadRaw(workloadEventLine{time.Now().UTC(), "profile_role_release", record})
+			lines[i] = workloadRaw(workloadEventLine{time.Now().UTC(), roleReleaseRow, record})
 			p.work.progress.polled()
 			return err
 		})

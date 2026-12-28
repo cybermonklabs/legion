@@ -357,6 +357,39 @@ type changeWalk struct {
 	changes []valueChange
 	repeats map[string][]repeatedValue
 	leave   map[*jsonNode]bool
+	ids     map[string][]string
+}
+
+var idFields = map[string]string{
+	"SessionID": "session", "session_id": "session", "SenderSession": "session", "owed_to": "session", "holder": "session",
+	"Role": "role", "role": "role", "ListenerInstance": "instance", "listener_instance": "instance", "instance_id": "instance",
+	"ClientInstanceID": "client", "client_instance_id": "client", "DeliveryEpoch": "client", "machine_id": "machine", "server": "server",
+	"StreamID": "stream", "ResumeStreamID": "stream", "durable": "durable", "phase": "phase", "EventID": "message", "event_id": "message",
+	"Subject": "subject", "subject": "subject", "Topics": "topic", "topics": "topic", "filter_subjects": "filter",
+}
+
+func idKind(path string) string {
+	return idFields[path[strings.LastIndexByte(strings.TrimSuffix(path, "/*"), '/')+1:len(strings.TrimSuffix(path, "/*"))]]
+}
+
+func (w *changeWalk) readIDs(text *jsonText, n *jsonNode, name string) {
+	if said, kind := text.text(n), idFields[name]; said != "" && kind != "" && !slices.Contains(w.ids[kind], said) {
+		w.ids[kind] = append(w.ids[kind], said)
+	}
+	for i, kid := range n.kids {
+		if n.kind == '{' {
+			name = n.keys[i]
+		}
+		w.readIDs(text, kid, name)
+	}
+}
+
+func (w *changeWalk) otherIDs(path, said string) []string {
+	all := w.ids[idKind(path)]
+	if at := slices.Index(all, said); len(all) > 0 && (at < 0 || len(all) > 1) {
+		return []string{all[(at+1)%len(all)]}
+	}
+	return nil
 }
 
 type repeatedValue struct {
@@ -558,7 +591,12 @@ func (w *changeWalk) text(t walkedText, n *jsonNode, rules schemaSpot, path stri
 	}
 	if said == "" {
 		if w.first(path, "blank") {
-			w.add(t, path, howFilled, false, edit(encodedJSON("filled")), edit(encodedJSON(sampleOf(rules))))
+			others := w.otherIDs(path, said)
+			tries := make([]jsonEdit, 0, len(others)+2)
+			for _, other := range append(others, "filled", sampleOf(rules)) {
+				tries = append(tries, edit(encodedJSON(other)))
+			}
+			w.add(t, path, howFilled, len(others) > 0, tries...)
 		}
 		return
 	}
@@ -574,11 +612,12 @@ func (w *changeWalk) text(t walkedText, n *jsonNode, rules schemaSpot, path stri
 		empty = time.Time{}.Format(time.RFC3339Nano)
 	}
 	w.add(t, path, howEmptied, true, edit(encodedJSON(empty)))
-	tries := make([]jsonEdit, 0, len(others))
-	for _, other := range others {
+	ids := w.otherIDs(path, said)
+	tries := make([]jsonEdit, 0, len(ids)+len(others))
+	for _, other := range append(ids, others...) {
 		tries = append(tries, edit(encodedJSON(other)))
 	}
-	w.add(t, path, howChanged, false, tries...)
+	w.add(t, path, howChanged, len(ids) > 0, tries...)
 }
 
 func sampleOf(rules schemaSpot) string {
@@ -645,7 +684,8 @@ func (w *changeWalk) together(text *jsonText) {
 }
 
 func recordChanges(text *jsonText, leave map[*jsonNode]bool) []valueChange {
-	w := &changeWalk{rules: readSchemaRules(), seen: map[string]bool{}, repeats: map[string][]repeatedValue{}, leave: leave}
+	w := &changeWalk{rules: readSchemaRules(), seen: map[string]bool{}, repeats: map[string][]repeatedValue{}, leave: leave, ids: map[string][]string{}}
+	w.readIDs(text, text.root, "")
 	w.rules.below[""] = schemaSpot{nodes: w.rules.flat(w.rules.document)}
 	w.value(walkedText{jsonText: text, outer: text}, text.root, "", "")
 	w.together(text)

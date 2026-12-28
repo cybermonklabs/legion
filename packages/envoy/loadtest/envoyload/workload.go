@@ -1150,7 +1150,7 @@ func (w *loadWorkload) launch(ctx context.Context, program RunProgram, generatio
 		maps.Copy(entry, readied)
 		w.recordMu.Unlock()
 	}
-	return replica, child, w.emit(ctx, "process_start", entry)
+	return replica, child, w.emit(ctx, processStartRow, entry)
 }
 
 func (w *loadWorkload) waitProgram(ctx context.Context, replica ReplicaProcess, program string) error {
@@ -1979,7 +1979,7 @@ func (w *loadWorkload) sampleProcesses(ctx context.Context) error {
 			}
 		}
 	}
-	return w.emit(ctx, "process_sample", w.processSnapshot())
+	return w.emit(ctx, processSampleRow, w.processSnapshot())
 }
 
 func (w *loadWorkload) recordContainer(name string, answer nodeAnswer, lost bool) error {
@@ -2396,7 +2396,7 @@ func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) 
 		w.lastConsumers = last
 	}
 	w.recordMu.Unlock()
-	failed := errors.Join(storageErr, w.emit(context.WithoutCancel(ctx), "consumers", value))
+	failed := errors.Join(storageErr, w.emit(context.WithoutCancel(ctx), consumersRow, value))
 	if _, unlisted := errors.AsType[streamsUnlisted](err); err != nil && !unlisted && failed == nil && ctx.Err() == nil {
 		return start, sampleMissed{err}
 	}
@@ -5455,8 +5455,8 @@ func (w *loadWorkload) eventMarker(name string) string {
 	return fmt.Sprintf("load event %d (%s): %s", w.readID.Add(1), harnessdrop.ControlMarker, name)
 }
 
-func (w *loadWorkload) faultMarker(name string, at time.Time) string {
-	return fmt.Sprintf("fault %s (%s) seed %d at %d", name, harnessdrop.ControlMarker, w.oc.Run.Run.Seed, at.UnixNano())
+func faultMarker(name string, seed int64, at time.Time) string {
+	return fmt.Sprintf("fault %s (%s) seed %d at %d", name, harnessdrop.ControlMarker, seed, at.UnixNano())
 }
 
 func (w *loadWorkload) markedMessages(ctx context.Context, fence uint64, marker string, on func(subject string) bool) ([]FaultMessage, error) {
@@ -5640,7 +5640,7 @@ func (w *loadWorkload) losePublishAnswer(sessions *workloadSessions, e *EventCon
 			if err != nil {
 				return err
 			}
-			act.Target, act.Marker = target, w.faultMarker("lost_publish_answer", act.ActedAt)
+			act.Target, act.Marker = target, faultMarker("lost_publish_answer", w.oc.Run.Run.Seed, act.ActedAt)
 			if act.Fence, err = w.drainStream(ctx); err != nil {
 				return errors.Join(err, hop.Close())
 			}
@@ -5687,7 +5687,7 @@ func (w *loadWorkload) pauseFormerHolder(sessions *workloadSessions, e *EventCon
 				return err
 			}
 			defer held.release()
-			act.Role, act.Target, act.Marker = role, former, w.faultMarker("paused_former_holder", act.ActedAt)
+			act.Role, act.Target, act.Marker = role, former, faultMarker("paused_former_holder", w.oc.Run.Run.Seed, act.ActedAt)
 			if act.HoldersBefore, err = w.readRoleClaim(ctx, role); err != nil {
 				return err
 			}
@@ -5730,7 +5730,7 @@ func (w *loadWorkload) transferUnreadMail(sessions *workloadSessions, e *EventCo
 				return err
 			}
 			defer held.release()
-			act.Role, act.Target, act.Marker = role, former, w.faultMarker("role_transfer_unread_mail", act.ActedAt)
+			act.Role, act.Target, act.Marker = role, former, faultMarker("role_transfer_unread_mail", w.oc.Run.Run.Seed, act.ActedAt)
 			spec, _ := sessions.spec(former)
 			if act.HoldersBefore, err = w.readRoleClaim(ctx, role); err != nil {
 				return err
@@ -5812,7 +5812,7 @@ func (w *loadWorkload) expireStream(sessions *workloadSessions, e *EventContext)
 						held.release()
 					}
 				}()
-				act.Target, act.Marker = target, w.faultMarker("expired_or_restored_stream", act.ActedAt)
+				act.Target, act.Marker = target, faultMarker("expired_or_restored_stream", w.oc.Run.Run.Seed, act.ActedAt)
 				if err := giveResumePoint(ctx, sessions, e, target); err != nil {
 					return err
 				}
@@ -5999,37 +5999,42 @@ func (w *loadWorkload) countAtSendBuild() (any, error) {
 	w.oc.Recorder.mu.Lock()
 	results := slices.Clone(w.oc.Recorder.builds)
 	w.oc.Recorder.mu.Unlock()
-	type taggedBuild struct {
-		Program      string   `json:"program"`
-		Commit       *string  `json:"commit"`
-		Digest       *string  `json:"digest"`
-		Tags         []string `json:"tags"`
-		BinarySHA256 string   `json:"binary_sha256"`
-		Instances    []string `json:"instances"`
-	}
-	var builds []taggedBuild
-	for _, replica := range replicas {
-		program, _, ok := w.generationOf(replica.InstanceID)
+	return w.oc.Run.countAtSendBuilds(results, instancesOf(replicas))
+}
+
+type countAtSendBuild struct {
+	Program      string   `json:"program"`
+	Commit       *string  `json:"commit"`
+	Digest       *string  `json:"digest"`
+	Tags         []string `json:"tags"`
+	BinarySHA256 string   `json:"binary_sha256"`
+	Instances    []string `json:"instances"`
+}
+
+func (run *EffectiveRun) countAtSendBuilds(results []BuildResult, listeners []string) (any, error) {
+	var builds []countAtSendBuild
+	for _, listener := range listeners {
+		program, _, ok := run.generationOf(listener)
 		if !ok {
-			return nil, fmt.Errorf("count_at_send: listener %s is no generation of the run", replica.InstanceID)
+			return nil, fmt.Errorf("count_at_send: listener %s is no generation of the run", listener)
 		}
 		index := slices.IndexFunc(results, func(r BuildResult) bool { return r.Program == program.Program && r.Drive == "" })
 		if index < 0 {
-			return nil, fmt.Errorf("count_at_send: listener %s runs no recorded build of %s", replica.InstanceID, program.Program)
+			return nil, fmt.Errorf("count_at_send: listener %s runs no recorded build of %s", listener, program.Program)
 		}
 		result := results[index]
 		if !slices.Contains(result.Tags, faultBuildTag) {
-			return nil, fmt.Errorf("count_at_send: listener %s runs the %s build with tags %v, without %s", replica.InstanceID, result.Program, result.Tags, faultBuildTag)
+			return nil, fmt.Errorf("count_at_send: listener %s runs the %s build with tags %v, without %s", listener, result.Program, result.Tags, faultBuildTag)
 		}
 		if result.BinarySHA256 == nil {
 			return nil, fmt.Errorf("count_at_send: the %s build records no binary SHA-256", result.Program)
 		}
-		if i := slices.IndexFunc(builds, func(b taggedBuild) bool { return b.Program == result.Program }); i >= 0 {
-			builds[i].Instances = append(builds[i].Instances, replica.InstanceID)
+		if i := slices.IndexFunc(builds, func(b countAtSendBuild) bool { return b.Program == result.Program }); i >= 0 {
+			builds[i].Instances = append(builds[i].Instances, listener)
 			continue
 		}
-		builds = append(builds, taggedBuild{Program: result.Program, Commit: result.Commit, Digest: result.Digest, Tags: result.Tags,
-			BinarySHA256: *result.BinarySHA256, Instances: []string{replica.InstanceID}})
+		builds = append(builds, countAtSendBuild{Program: result.Program, Commit: result.Commit, Digest: result.Digest, Tags: result.Tags,
+			BinarySHA256: *result.BinarySHA256, Instances: []string{listener}})
 	}
 	return builds, nil
 }
@@ -7098,7 +7103,11 @@ func (w *loadWorkload) driveListener() (ReplicaProcess, *listenerclient.Client, 
 }
 
 func (w *loadWorkload) generationOf(instanceID string) (RunProgram, RunGeneration, bool) {
-	for _, program := range w.oc.Run.Run.Programs {
+	return w.oc.Run.generationOf(instanceID)
+}
+
+func (run *EffectiveRun) generationOf(instanceID string) (RunProgram, RunGeneration, bool) {
+	for _, program := range run.Run.Programs {
 		for _, generation := range program.Generations {
 			if generation.InstanceID == instanceID {
 				return program, generation, true

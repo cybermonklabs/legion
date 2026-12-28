@@ -51,8 +51,8 @@ func wholeIssues(ctx context.Context, in *JudgeInput, v *judgeView) []string {
 	}
 	servers, replicas := clusterIssues(v)
 	return slices.Concat(issues, harnessIdentityIssues(v), targetIdentityIssues(v), profileVersionIssues(v, in), servers, replicas, chartIssues(v), v.programIssues(), v.routeIssues(),
-		v.outputIssues(), v.endIssues(), in.artifactIssues(ctx), v.endStopIssues(), v.evaluatorIssues(), v.unscheduledIssues(), v.eventIssues(),
-		durableIssues(ctx, in, v), in.answerIssues(ctx, v), in.storedRowIssues(ctx, v), in.auditReadIssues(ctx, v.audit), v.phaseTimeIssues(), in.transcriptIssues(v), v.measureIssues(), v.serviceConsumerIssues(), in.followIssues(v))
+		v.outputIssues(), in.outputPartIssues(ctx), v.endIssues(), in.artifactIssues(ctx), in.eventRowIssues(ctx, v), v.endStopIssues(), v.evaluatorIssues(), v.unscheduledIssues(), v.eventIssues(),
+		durableIssues(ctx, in, v), in.answerIssues(ctx, v), in.storedRowIssues(ctx, v), in.auditReadIssues(ctx, v.audit), v.phaseTimeIssues(), in.transcriptIssues(ctx, v), v.measureIssues(), v.serviceConsumerIssues(), in.followIssues(v))
 }
 
 func (v *judgeView) brokenBuildIssues() []string {
@@ -147,18 +147,54 @@ func (v *judgeView) programIssues() []string {
 		if first := v.phases; len(first) > 0 && instance == firstGeneration(program) && p.StartedAt.After(first[0].StartedAt) {
 			issues.addf("%s %s started at %s, after the load did", program.Program, instance, p.StartedAt)
 		}
-		known := programClientNames(program, generation)
-		if v.beforeCounters(program.Program) {
-			known = append(known, "envoy")
-		}
-		strange := slices.DeleteFunc(slices.Clone(p.ConnectionNames), func(name string) bool {
-			return slices.ContainsFunc(known, func(client string) bool { return name == client || strings.HasPrefix(name, client+" ") })
-		})
-		if len(p.ConnectionNames) == 0 || len(strange) > 0 || !slices.IsSorted(p.ConnectionNames) || len(slices.Compact(slices.Clone(p.ConnectionNames))) != len(p.ConnectionNames) {
-			issues.addf("the record names the connections %q of %s %s, which are not of its clients %q, each once", p.ConnectionNames, program.Program, instance, known)
+		if names := v.openedClientNames(program, generation); !v.opened(program.Program, names, p.ConnectionNames) {
+			issues.addf("the record names the connections %q of %s %s, and its build opens %q, each with the build's version", p.ConnectionNames, program.Program, instance, names)
 		}
 	}
 	return issues
+}
+
+func (v *judgeView) openedClientNames(program RunProgram, generation RunGeneration) []string {
+	return openedClientNames(program, generation, v.beforeCounters(program.Program))
+}
+
+func openedClientNames(program RunProgram, generation RunGeneration, beforeCounters bool) []string {
+	names := programClientNames(program, generation)
+	switch {
+	case program.Program == programDispatch && beforeCounters:
+		names = []string{"dispatch", "dispatch-agent-stream", "dispatch-legion-intake"}
+	case program.Program == programDispatch:
+		// These two intakes need a GitHub App, which a run gives a drive's Dispatch alone.
+		names = slices.DeleteFunc(names, func(name string) bool { return name == "dispatch-intake" || name == "dispatch-job-intake" })
+	case program.Program == programListener && beforeCounters:
+		names[slices.Index(names, listenerConnectionName(generation.InstanceID))] = "envoy"
+	}
+	slices.Sort(names)
+	return names
+}
+
+const clientVersion = " legion@"
+
+func (v *judgeView) opened(program string, clients, names []string) bool {
+	var shown, versions []string
+	for _, name := range names {
+		client, version, _ := strings.Cut(name, clientVersion)
+		shown, versions = append(shown, client), append(versions, version)
+	}
+	if !slices.Equal(shown, clients) || len(slices.Compact(versions)) != 1 {
+		return false
+	}
+	for _, b := range v.rec.Builds {
+		if b.Program != program || b.Drive != "" {
+			continue
+		}
+		// A build with a patch has no version, and the version of a build by digest is in no other place.
+		if len(b.Controls) > 0 {
+			return versions[0] == ""
+		}
+		return b.Commit == nil && versions[0] != "" || versions[0] == deref(b.Commit)
+	}
+	return false
 }
 
 func firstGeneration(program RunProgram) string {
@@ -449,7 +485,7 @@ func (v *judgeView) endStopIssues() []string {
 		}
 		w := o.WaitResult
 		err := json.Unmarshal([]byte(stop.Evidence[i].Detail), &wait)
-		if err != nil || wait.InstanceID != l.InstanceID || !reflect.DeepEqual(wait.ExitCode, w.ExitCode) || wait.Signal != deref(w.Signal) || !wait.StdoutEOF || !wait.StderrEOF {
+		if err != nil || !restated(stop.Evidence[i].Detail, wait) || wait.InstanceID != l.InstanceID || !reflect.DeepEqual(wait.ExitCode, w.ExitCode) || wait.Signal != deref(w.Signal) || !wait.StdoutEOF || !wait.StderrEOF {
 			issues.addf("the stop of %s at the run's end shows the Wait %s, and its output another", l.InstanceID, stop.Evidence[i].Detail)
 		}
 		if l.SIGTERMAt.Before(stop.StartedAt) || w.At.Before(l.SIGTERMAt) || stop.Evidence[i].At.Before(w.At) {
@@ -739,7 +775,7 @@ func (in *JudgeInput) followIssues(v *judgeView) []string {
 			stopped[key] = s
 		}
 	}
-	ended := map[string]bool{}
+	v.noteTopics(registered, wrong)
 	for _, c := range v.changes.Follows {
 		key, shown := askedFollow{c.SessionID, c.AskedAt.UnixNano()}, true
 		switch c.Change {
@@ -752,14 +788,13 @@ func (in *JudgeInput) followIssues(v *judgeView) []string {
 				key.at = c.AnsweredAt.UnixNano()
 				s, held := stopped[key]
 				shown = held && !c.AskedAt.Before(s.StartedAt) && !c.AskedAt.After(*c.AnsweredAt)
-				ended[c.SessionID] = true
 				delete(stopped, key)
 			}
 		}
 		wrong.note(!shown, "changes of what a session follows that no transcript of the session shows, or that stand in it twice", c.SessionID, c.AskedAt)
 	}
 	for _, stop := range stopped {
-		wrong.note(stop.Delete.Status == http.StatusOK && !ended[stop.SessionID], "stops that ended no following", stop.SessionID, stop.StartedAt)
+		wrong.note(stop.Delete.Status == http.StatusOK, "stops that ended no following", stop.SessionID, stop.StartedAt)
 	}
 	away := map[string]SessionAbsence{}
 	for _, a := range v.changes.Absences {
@@ -768,9 +803,6 @@ func (in *JudgeInput) followIssues(v *judgeView) []string {
 		wrong.note(a.From.Before(v.rec.Attempt.StartedAt) || a.From.After(v.rec.Attempt.EndedAt) || a.Until != nil && !a.From.Before(*a.Until), "absences that are no time of the attempt", a.SessionID, a.From)
 		wrong.note(twice && (last.Until == nil || a.From.Before(*last.Until)), "absences that begin in another of their session", a.SessionID, a.From)
 		away[a.SessionID] = a
-	}
-	for _, c := range v.changes.Claims {
-		wrong.note(c.Role == "" || c.SessionID != "" && clients[c.SessionID] == nil || c.AskedAt.Before(v.rec.Attempt.StartedAt) || c.AnsweredAt.Before(c.AskedAt) || c.AnsweredAt.After(v.rec.Attempt.EndedAt), "claims of no role, by no session of the run, or outside of the attempt", c.SessionID, c.AskedAt)
 	}
 	for _, what := range slices.Sorted(maps.Keys(wrong)) {
 		issues.addf("the record holds %d %s, the first of %s", wrong[what].count, what, wrong[what].first)
@@ -826,7 +858,7 @@ func (v *judgeView) namelessInboxListeners() []programSpan {
 	return spans
 }
 
-func (in *JudgeInput) transcriptIssues(v *judgeView) []string {
+func (in *JudgeInput) transcriptIssues(ctx context.Context, v *judgeView) []string {
 	var issues issueList
 	addresses := map[string]string{}
 	for _, p := range v.programs {
@@ -842,7 +874,7 @@ func (in *JudgeInput) transcriptIssues(v *judgeView) []string {
 	streams, clients, stops := map[string]bool{}, map[sessionClient]bool{}, map[sessionClient]stopSpan{}
 	var before stepSessions
 	for i, p := range v.phases {
-		read := cached(in.cache, "transcripts", slices.Concat(inputOf(addresses, plugins, nameless, p.PhaseMeasures, p.StoredMessages), p.Registrations, p.Frames, p.Stops), func() readTranscripts { return p.readTranscripts(addresses, plugins, nameless) })
+		read := cached(in.cache, "transcripts", slices.Concat(inputOf(addresses, plugins, nameless, p.PhaseMeasures), p.StoredRows, p.Registrations, p.Frames, p.Stops), func() readTranscripts { return p.readTranscripts(addresses, plugins, nameless) })
 		issues = append(issues, read.issues...)
 		for _, m := range p.StoredMessages {
 			if m.Unreadable && !refused[m.StreamSeq] {
@@ -866,6 +898,10 @@ func (in *JudgeInput) transcriptIssues(v *judgeView) []string {
 	}
 	if faulted := slices.ContainsFunc(v.run.Phases, func(p EffectivePhase) bool { return p.Fault != nil }); !faulted && len(streams) > 1 {
 		issues.addf("the transcripts name the streams %v, and nothing replaced the run's one", slices.Sorted(maps.Keys(streams)))
+	} else if !faulted {
+		if id, err := in.storedStreamID(ctx, v); err != nil || !streams[id] {
+			issues.addf("the transcripts name the stream %v, and the stored /jsz answers %q: %v", slices.Sorted(maps.Keys(streams)), id, err)
+		}
 	}
 	return issues
 }
@@ -936,8 +972,9 @@ func (p jvPhase) streamReadIssues(read readTranscripts, sessions readRange) []st
 		if kind := serviceReadKind(c.Name, c.Durable); kind != "" {
 			shown, first := consumers[kind], deliveries[kind]
 			consumers[kind] = readRange{shown.least + 1, shown.most + 1}
-			// stream_reads goes on after the last read of this comparison, until the phase has settled.
-			deliveries[kind] = readRange{first.least + c.Eligible, first.most + c.Eligible + c.Excluded[exclusionUnreadConsumer]}
+			// stream_reads goes on after the last read of this comparison, until the phase has settled, and
+			// a new consumer can begin at messages that were stored before it.
+			deliveries[kind] = readRange{first.least + c.Eligible, first.most + c.Eligible + c.Excluded[exclusionUnreadConsumer] + c.Excluded[exclusionCreatedAfterMessage]}
 		}
 	}
 	if got, want := p.StreamReads[StreamReadSession], read.delivered; p.undisturbed() && missed == 0 {
@@ -1008,7 +1045,7 @@ func (p jvPhase) readTranscripts(addresses map[string]string, plugins []sessionP
 		note(!started, "stops at no listener of the run", s.SessionID, s.StartedAt)
 		note((s.Delete.Status == http.StatusOK) != (s.Delete.Err == "") || s.Delete.Status != http.StatusOK && s.Deleted != nil, "stops whose status and answer disagree", s.SessionID, s.StartedAt)
 		note(s.StartedAt.IsZero() || s.Delete.AnsweredAt.Before(s.StartedAt) || s.Delete.AnsweredAt.After(p.ComparisonCutAt), "stops not made and answered before the phase's cut", s.SessionID, s.StartedAt)
-		note(s.Delete.TookMS < 0 || s.Delete.TookMS > float64(s.Delete.AnsweredAt.Sub(s.StartedAt))/float64(time.Millisecond)+1, "stops whose call took longer than the stop", s.SessionID, s.StartedAt)
+		note(s.Delete.TookMS <= 0 || s.Delete.TookMS > float64(s.Delete.AnsweredAt.Sub(s.StartedAt))/float64(time.Millisecond)+1, "stops whose call took longer than the stop", s.SessionID, s.StartedAt)
 		note(p.undisturbed() && s.Deleted != nil && !*s.Deleted, "stops of a session that was gone, with nothing that ended it", s.SessionID, s.StartedAt)
 		for _, back := range s.RoleHandBacks {
 			note(back.Role == "" || (back.Status == http.StatusOK) != (back.Err == "") || back.AnsweredAt.Before(s.StartedAt) || back.AnsweredAt.After(s.Delete.AnsweredAt), "role hand-backs that are not part of their stop", s.SessionID, s.StartedAt)
@@ -1069,17 +1106,20 @@ func (f sessionFaults) note(broken bool, what, session string, at time.Time) {
 }
 
 func (in *JudgeInput) answerIssues(ctx context.Context, v *judgeView) []string {
-	var issues issueList
-	for _, p := range v.phases {
+	copies, forwards := v.forwardIssues()
+	issues, all := issueList(forwards), make([]phaseAnswers, len(v.phases))
+	for i, p := range v.phases {
 		answers := in.phaseAnswers(ctx, p)
+		all[i] = answers
 		issues = append(issues, answers.issues...)
+		issues = append(issues, p.sentIssues(answers.sent, copies)...)
 		for _, s := range v.steps {
 			if s.Phase == p.Name && p.Step != nil && s.Index == *p.Step && !sameLatency(answers.acks, s.PublishAck) {
 				issues.addf("%s records other publish-acknowledgement times than its phase's stored answers show", stepName(s))
 			}
 		}
 	}
-	return issues
+	return append(issues, v.positionIssues(all)...)
 }
 
 func (in *JudgeInput) phaseAnswers(ctx context.Context, p jvPhase) phaseAnswers {
@@ -1105,6 +1145,10 @@ func (in *JudgeInput) readAgain(ctx context.Context, held StepServerReads) StepS
 		return in.citedObject(ctx, read.Object)
 	}}
 	return collector.collectServer(ctx, StepServer{Name: held.Server})
+}
+
+func (in *JudgeInput) stepReads(ctx context.Context, held StepServerReads) StepServerReads {
+	return cached(in.cache, "step reads", readRefs(held), func() StepServerReads { return in.readAgain(ctx, held) })
 }
 
 func readRefs(held StepServerReads) []byte {
@@ -1203,7 +1247,7 @@ func (in *JudgeInput) storedReadIssues(ctx context.Context, v *judgeView) []stri
 	for at, s := range v.steps {
 		listed := make([]StepServerReads, 0, len(s.Servers))
 		for _, held := range s.Servers {
-			again := cached(in.cache, "step reads", readRefs(held), func() StepServerReads { return in.readAgain(ctx, held) })
+			again := in.stepReads(ctx, held)
 			where := stepName(s) + " server " + held.Server
 			own := held
 			own.AdvisorySubscribers = nil

@@ -1,6 +1,7 @@
 package envoyload
 
 import (
+	"bytes"
 	"encoding/json"
 	"hash/maphash"
 	"slices"
@@ -9,8 +10,16 @@ import (
 )
 
 type judgeCache struct {
-	kept sync.Map
+	kept *sync.Map
 	full bool
+	// What was read of an object whose stored bytes differ is not what the cache holds of it.
+	without []byte
+}
+
+func newJudgeCache() *judgeCache { return &judgeCache{kept: &sync.Map{}} }
+
+func (c *judgeCache) withoutObject(name string) *judgeCache {
+	return &judgeCache{kept: c.kept, full: true, without: inputOf(name)}
 }
 
 type cacheKey struct {
@@ -22,7 +31,7 @@ type cacheKey struct {
 var cacheSeed = maphash.MakeSeed()
 
 func cached[T any](c *judgeCache, what string, input []byte, work func() T) T {
-	if c == nil {
+	if c == nil || len(c.without) > 0 && bytes.Contains(input, c.without[1:len(c.without)-1]) {
 		return work()
 	}
 	key := cacheKey{what, maphash.Bytes(cacheSeed, input), len(input)}
@@ -34,6 +43,18 @@ func cached[T any](c *judgeCache, what string, input []byte, work func() T) T {
 		c.kept.Store(key, made)
 	}
 	return made
+}
+
+type rowsRead[T any] struct {
+	rows []T
+	err  error
+}
+
+func readRows[T any](c *judgeCache, what string, raw json.RawMessage) rowsRead[T] {
+	return cached(c, what, raw, func() (read rowsRead[T]) {
+		read.err = json.Unmarshal(raw, &read.rows)
+		return read
+	})
 }
 
 func inputOf(values ...any) []byte {
@@ -61,5 +82,5 @@ func (in *JudgeInput) partInput(parts ...*ObservationParts) []byte {
 }
 
 func (p jvPhase) countInput(changes *RecipientChanges, settle time.Duration) []byte {
-	return slices.Concat(inputOf(p.PhaseMeasures, p.StoredMessages, p.UnfollowedStored, changes, settle), p.Registrations, p.Frames)
+	return slices.Concat(inputOf(p.PhaseMeasures, p.UnfollowedStored, changes, settle), p.StoredRows, p.Registrations, p.Frames)
 }

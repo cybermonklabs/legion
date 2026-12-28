@@ -1171,7 +1171,7 @@ Every unlisted clause must pass.
 A clause that a control expects to fail must fail by the control's own fault.
 `controlFaults` in `judge_control.go` holds, for each control and clause, the issues that its fault leaves and those that come with it.
 Where one of the first is missing, or an issue of neither kind stands beside them, the clause reads incomplete and the control does not pass.
-`events.drop`, `events.drive-faults`, `replay.signature` and `job.invalid-build` fail only where their fault shows, so they need no entry.
+`events.drop`, `events.drive-faults`, `replay.signature` and `job.invalid-build` fail only where their fault shows and nothing else is wrong with its record, so they need no entry.
 A new control needs its entry there.
 
 #### The short runs
@@ -1198,6 +1198,7 @@ tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --exclude=./scrub
 ```
 
 `-keep` writes each part that the judge opens and no other, so the archive holds nothing that no clause reads.
+Of the programs' output it writes the sizes and sums alone, in `sums.json`, because the judge only holds them to the record, and of the Job's record only the fields that the judge reads.
 The scrub may change the record, its Job's record and nothing else: each other part stands under the SHA-256 that the record cites, so a private value in one of them has to be kept out of the run.
 `TestNoShortRunNamesABucketOrAHost` holds each archive to the scrub's refusals.
 
@@ -1224,6 +1225,20 @@ Judged alone, each copy fails `audit.step-volume`, as every record with a step u
 `events.count-at-send` passes when the planted fault's delivered count exceeds the distinct receipts in the measured window.
 It reads both again: the count from the stored `/metrics` bodies of the window's start and of the comparison cut, the receipts from the phase's transcripts.
 `events.drive-faults` works each store fault's comparison out again too, from the act, the committed read and the phase's transcripts, and believes neither `agree` nor `detected`.
+
+Each of the three clauses holds the whole record of its fault, so an expected failure is the planted fault and nothing else.
+The judge takes the fault through the driver's own steps again (`plantFault` in `judge_faults.go`), with the reads that the record holds in place of the cluster's, and a field that comes out otherwise makes the clause incomplete.
+The reads have other accounts in the record, and the judge holds them to those:
+
+- each send of a store fault to its own line among the phase's `request_answer` lines, by sender, target, answer and time;
+- each message of a fault to the phase's `stored_messages`, and all that the drop fault counts to its `unfollowed_stored` too;
+- the holder of a role, and the claim that moved it, to `recipient_changes.role_claims`;
+- a session's way back and its resume point to its first registration after it was disconnected;
+- the stream's age, duplicate window and first sequence to the `/jsz` pages of the steps;
+- the builds and processes under a fault to `builds` and `programs`;
+- each time to the one before it in the fault's order, and all of them to the phase's own times.
+
+A delivery that a store fault's phase lost must be one that the fault removed from the stream.
 A `count_at_send` read requires a complete raw `/metrics` body.
 A refusal, empty body or body-read error fails the fault; a valid partial prefix is never a snapshot.
 A build with `before_counters: true` reports each rule whose series it does not serve as `not_served`, which fails nothing; for every other build such a rule fails the run, by the `not-served` clause of its check.
@@ -1654,6 +1669,20 @@ Beside an event or a fault the transcripts give a lower bound alone, less 10%: a
 The other kinds may there be 10% outside of their bounds.
 The Job's record is a second source for what the run was given: the driver's environment states the results folder, the run file's SHA-256, the harness commit, the store's class and the pod's deadline, and the record must name the same.
 Each control patch that the record names, of a build or of the harness, must have the SHA-256 of the committed `controls/` file.
+
+The judge reads each event part and each output part that the record cites, and holds it to its size, SHA-256 and generation.
+What the event parts hold is a second source for the record:
+
+- each program of `programs` to its `process_start` line, but for its end and its connection names;
+- each process of `processes` to the last `process_sample` line;
+- each consumer of a phase's `service_consumers` to the `consumers` and `profile_service_readers` lines of its window;
+- each hand-back in `role_claims` to a stop's `role_hand_backs` or a `profile_role_release` line, and each of those to a hand-back;
+- a phase's lag of messages and webhooks, its refusals, the messages that the stream took and the sender that each names to the `request_answer` lines.
+
+The lag of any other action, and what `load.waited` counts, has no line of its own: the record alone holds it.
+Each registration's `ConsumerStart` and `ResumeSeq` must follow from its client's first registration and from what its session received, and its topics from `recipient_changes`.
+In a run with no event and no fault, a session follows a role's messages exactly where it claimed the role.
+The stream's id must be the one in the last step's stored `/jsz` answers.
 
 Timing checks decode only the registration, stop and frame fields they need, once per relevant phase.
 They reconstruct the exact live session set from successful registrations and successful session deletes at the event boundary, including earlier phases for carried sessions.

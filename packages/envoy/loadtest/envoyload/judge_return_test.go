@@ -24,6 +24,18 @@ func TestEveryLoadCheckRequiresItsBuilds(t *testing.T) {
 	}
 }
 
+func TestEveryLoadCheckHoldsTheStoreVolumesToItsRunFile(t *testing.T) {
+	for _, check := range []string{"h-v-job", "h-v-profiles", "h-v-event-faults", "h-v-memory", "h-v-api-audit", "h-v-replay", "h-v-drive-events"} {
+		t.Run(check, func(t *testing.T) {
+			m := judgeRunOf(check)
+			m["cluster"].(jobj)["store_volume"] = madeJSON[jobj](natsStoreRates(madeStoreClass, 1))
+			if report := judgeOK(t, sideAJudges(), check, m, JudgeOptions{}); report.Passed || !strings.Contains(report.Error+verdictText(report), "each server's store is on the volume") {
+				t.Fatalf("volumes of another size: %s\n%s", report.Error, verdictText(report))
+			}
+		})
+	}
+}
+
 func TestTheJudgeRequiresTheResolvedBuildItRequested(t *testing.T) {
 	m := judgeRunOf("h-v-job")
 	for _, build := range m["builds"].([]any) {
@@ -265,6 +277,30 @@ func TestARunThatLosesOrRepeatsOneOfManyPhasesIsNotTheCommittedOne(t *testing.T)
 	}
 }
 
+func TestALossJudgedWithALongerSettleDoesNotPass(t *testing.T) {
+	const recounted = "its messages, follows, claims and transcripts show"
+	c := madeFrom("runs/h-v-job-head.yaml")
+	p := &c.phases[0]
+	lost := p.Frames[len(p.Frames)-1]
+	p.Frames = p.Frames[:len(p.Frames)-1]
+	changes := c.changes()
+	changes.Absences = append(changes.Absences, SessionAbsence{SessionID: lost.SessionID, From: lost.StoredAt.Add(c.run.Settle + 10*time.Second)})
+	p.LostDeliveries = append(p.LostDeliveries, LostDelivery{SessionID: lost.SessionID, StreamSeq: lost.StreamSeq, Subject: lost.Subject, StoredAt: lost.StoredAt})
+	p.Counts = new(p.recount(changes, c.run.Settle).summary)
+	if p.Counts.Lost != 1 {
+		t.Fatalf("the made record counts %+v, want one lost", *p.Counts)
+	}
+	m := c.jobj()
+	m["recipient_changes"] = madeJSON[jobj](changes)
+	if report := judgeOK(t, sideAJudges(), "h-v-job", m, JudgeOptions{}); strings.Contains(verdictText(report)+report.Error, recounted) {
+		t.Fatalf("the loss does not count as its own run file has it:\n%s\n%s", report.Error, verdictText(report))
+	}
+	editRunFile(m, func(file jobj) { file["settle"].(jobj)["bound"] = (2 * c.run.Settle).String() })
+	if report := judgeOK(t, sideAJudges(), "h-v-job", m, JudgeOptions{}); report.Passed || !strings.Contains(verdictText(report)+report.Error, recounted) {
+		t.Fatalf("with a longer settle the loss reads %s:\n%s\n%s", report.Status, report.Error, verdictText(report))
+	}
+}
+
 func TestTheStreamReadsAreWhatTheConsumersOfTheRunTook(t *testing.T) {
 	t.Parallel()
 	const read, unread = 700, 40
@@ -330,6 +366,45 @@ func TestTheStreamReadsAreWhatTheConsumersOfTheRunTook(t *testing.T) {
 			report := judgeOK(t, sideAJudges(), row.check, c.jobj(), JudgeOptions{})
 			if said := report.Error + verdictText(report); report.Passed != (row.says == "") || !strings.Contains(said, row.says) {
 				t.Fatalf("the record reads %s, want it to say %q:\n%s", report.Status, row.says, said)
+			}
+		})
+	}
+}
+
+func TestAStoredMessageNamesTheSenderOfItsRequest(t *testing.T) {
+	t.Parallel()
+	const (
+		direct = "notifications.agent.load-session-b"
+		topic  = "notifications.team.made"
+	)
+	stored := madeAt(time.Minute)
+	send := func(source string) sentRequest {
+		return sentRequest{kind: "send_direct", target: "load-session-b", source: source, status: "200", started: stored.Add(-time.Millisecond), answered: stored.Add(time.Millisecond)}
+	}
+	publish := func(source string) sentRequest {
+		return sentRequest{kind: "publish", target: topic, source: source, status: answerPubAck, seq: 7, started: stored.Add(-time.Millisecond), answered: stored.Add(time.Millisecond)}
+	}
+	for _, row := range []struct {
+		name, subject, sender string
+		sent                  []sentRequest
+		says                  string
+	}{
+		{"a direct message of its request", direct, "load-session-a", []sentRequest{send("load-session-a")}, ""},
+		{"a direct message of one of two requests at that moment", direct, "load-session-a", []sentRequest{send("load-session-c"), send("load-session-a")}, ""},
+		{"a direct message of another sender", direct, "load-session-c", []sentRequest{send("load-session-a")}, "1 messages from another sender"},
+		{"a direct message of no sender", direct, "", []sentRequest{send("load-session-a")}, "1 messages from another sender"},
+		{"a direct message of a request that names no sender", direct, "load-session-a", []sentRequest{send("")}, "1 messages from another sender"},
+		{"a publish of its sender", topic, "load-session-a", []sentRequest{publish("load-session-a")}, ""},
+		{"a publish of no sender", topic, "", []sentRequest{publish("")}, ""},
+		{"a publish of another sender", topic, "load-session-c", []sentRequest{publish("load-session-a")}, "does not hold 1 messages"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			p := jvPhase{PhaseMeasures: PhaseMeasures{Name: "made", RampEndAt: madeAt(0), EndedAt: madeAt(time.Hour)},
+				StoredMessages: []StoredMessage{{StreamSeq: 7, Subject: row.subject, StoredAt: stored, SenderSession: row.sender}}}
+			said := strings.Join(slices.Concat(p.publishedIssues(row.sent), p.addressedIssues(row.sent, nil)), "; ")
+			if row.says == "" && said != "" || !strings.Contains(said, row.says) {
+				t.Errorf("the phase says %q, want %q", said, row.says)
 			}
 		})
 	}

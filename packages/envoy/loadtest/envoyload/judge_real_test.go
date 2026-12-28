@@ -114,7 +114,7 @@ func shortRunOf(tb testing.TB, file string, files fs.FS, parts keptParts) *short
 	r.checks = r.whole.Run.Checks
 	var attempts []string
 	must(json.Unmarshal(parts[keptAttempts], &attempts))
-	r.opts = JudgeOptions{RunFiles: r.files, JobRecord: &job, Attempt: r.parts, cache: &judgeCache{}, State: &RunState{Earlier: make([]AttemptState, len(attempts)-1)}}
+	r.opts = JudgeOptions{RunFiles: r.files, JobRecord: &job, Attempt: r.parts, cache: newJudgeCache(), State: &RunState{Earlier: make([]AttemptState, len(attempts)-1)}}
 	r.opts.State.Newest.PodUID, _, _ = strings.Cut(attempts[len(attempts)-1], " ")
 	return r
 }
@@ -317,6 +317,9 @@ func (r *shortRun) jobInput() changedInput {
 			return nil, opts, err
 		}
 		job, err := ParseManagerJobRecord(data)
+		if err == nil && reflect.DeepEqual(job, *r.opts.JobRecord) {
+			err = errSameRun
+		}
 		opts.JobRecord = &job
 		return r.whole, opts, err
 	}}
@@ -371,7 +374,7 @@ func (r *shortRun) runFileInput() (changedInput, error) {
 
 func (r *shortRun) partInputs() []changedInput {
 	var inputs []changedInput
-	kinds := map[string]bool{resultsObject: true, failedObject: true, keptJob: true, keptAttempts: true}
+	kinds := map[string]bool{resultsObject: true, failedObject: true, keptJob: true, keptAttempts: true, keptSums: true}
 	for _, name := range slices.Sorted(maps.Keys(r.parts.keptParts)) {
 		kind := partDigits.ReplaceAllString(name, "N")
 		var row struct {
@@ -397,7 +400,7 @@ func (r *shortRun) partInputs() []changedInput {
 				} else {
 					parts[name] = spliced(data, 0, len(data), edits)
 				}
-				opts.Attempt, opts.cache = storedParts{parts, r.parts.generations}, nil
+				opts.Attempt, opts.cache = storedParts{parts, r.parts.generations}, r.opts.cache.withoutObject(name)
 				return r.whole, opts, nil
 			}})
 	}
@@ -488,9 +491,9 @@ func eachValueCounts(t *testing.T, check string) {
 		t.Run(r.file, func(t *testing.T) { r.eachValueCounts(t, check, excused) })
 	}
 	for _, v := range valuesThatMayChange {
-		judged := v.in == check || slices.ContainsFunc(runs, func(r *shortRun) bool { return r.file == v.in })
+		judged := v.in == check || v.in == everyRun && check == "h-v-job" || slices.ContainsFunc(runs, func(r *shortRun) bool { return r.file == v.in })
 		if judged && !excused[v] {
-			t.Errorf("%s %s does not pass in %s, so its line in valuesThatMayChange can go", v.path, v.how, v.in)
+			t.Errorf("%s %s does not pass in %s, so its line in valuesThatMayChange can go", v.path, v.how, cmp.Or(v.in, check))
 		}
 	}
 }

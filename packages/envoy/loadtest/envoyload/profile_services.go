@@ -363,7 +363,7 @@ func (r *profileServiceReaders) read(ctx context.Context, reader *profileService
 func (r *profileServiceReaders) record(ctx context.Context, action string, records []profileServiceRecord) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), profileServiceCleanupBound)
 	defer cancel()
-	return r.work.emit(ctx, "profile_service_readers", profileServiceEvent{Action: action, Readers: records})
+	return r.work.emit(ctx, serviceReadersRow, profileServiceEvent{Action: action, Readers: records})
 }
 
 func (r *profileServiceReaders) reads(id int) bool {
@@ -432,7 +432,7 @@ func (r *profileServiceReaders) Drain(ctx context.Context) error {
 		}
 		failures = errors.Join(failures, err)
 	}
-	return errors.Join(failures, r.record(ctx, "drained", records))
+	return errors.Join(failures, r.record(ctx, serviceReadersDrained, records))
 }
 
 // nats-server acknowledges a stored message before it adds the message to a consumer's pending

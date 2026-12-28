@@ -2,12 +2,11 @@ package envoyload
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+	"io/fs"
 	"maps"
 	"math"
 	"os"
@@ -1313,22 +1312,14 @@ func TestR3SummaryNamesMissingAndNullValues(t *testing.T) {
 // run with no event. Its four event times are the only ones missing, since no phase names an event.
 func TestTheRunRecordHoldsEveryCountAndTimeOfR3(t *testing.T) {
 	t.Parallel()
-	records, err := filepath.Glob("testdata/captured/run-9c715778-*/results.json.gz")
-	if err != nil || len(records) != 1 {
-		t.Fatalf("the captured records of a run against 9c715778 are %q (%v), want one", records, err)
+	kept, err := readKept(filepath.Join(shortRunsDir, "runs", "h-v-job-head"+keptArchive))
+	if errors.Is(err, fs.ErrNotExist) {
+		t.Skip("no short run is committed")
 	}
-	packed, err := os.ReadFile(records[0])
 	if err != nil {
 		t.Fatal(err)
 	}
-	reader, err := gzip.NewReader(bytes.NewReader(packed))
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err := io.ReadAll(reader)
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := kept.end()
 	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
 	if err != nil {
 		t.Fatal(err)
