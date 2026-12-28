@@ -73,7 +73,7 @@ wait "$server_pid" || true
 server_pid=""
 mark "migrated by the server"
 
-"$work/bin/legionbench" load -database "$url" -state-url "http://legion-daemon.invalid:13370" -ten-times -first-read \
+"$work/bin/legionbench" load -database "$url&statement_timeout=0" -state-url "http://legion-daemon.invalid:13370" -ten-times -first-read \
   -scale "${R7_SCALE:-1}" -seed "${R7_SEED:-5577}" -now "$now"
 psql "$url" -Atc "select 'RESULT r7 size database=' || pg_size_pretty(pg_database_size(current_database()))"
 mark "loaded"
