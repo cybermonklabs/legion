@@ -68,11 +68,6 @@ func (files Files) Refusal(repository, commit string) string {
 		repository, commit, problems, files.First)
 }
 
-func CheckRunCommitRefusal(headSHA, checkRun, run, runSHA string) string {
-	return fmt.Sprintf("GitHub names commit %s for %s, and %s tested commit %s: the check run is no job of this run",
-		headSHA, checkRun, run, runSHA)
-}
-
 type workflowJobs struct {
 	Problem     string   `json:"problem,omitempty"`
 	Matrix      []string `json:"matrix,omitempty"`
@@ -82,20 +77,17 @@ type workflowJobs struct {
 
 type Reads struct {
 	once      sync.Once
-	checkRuns *bytelru.Cache[string, []byte]
 	checks    *bytelru.Cache[string, []byte]
 	workflows *bytelru.Cache[string, []byte]
 }
 
 const (
-	specCheckRunCacheBytes = 1 << 20
 	specChecksCacheBytes   = 16 << 20
 	specWorkflowCacheBytes = 4 << 20
 )
 
 func (c *Reads) init() {
 	c.once.Do(func() {
-		c.checkRuns = bytelru.New[string, []byte](specCheckRunCacheBytes)
 		c.checks = bytelru.New[string, []byte](specChecksCacheBytes)
 		c.workflows = bytelru.New[string, []byte](specWorkflowCacheBytes)
 	})
@@ -140,17 +132,6 @@ func readCached[T any](cache *bytelru.Cache[string, []byte], key string, read fu
 		cache.Put(key, encoded)
 	}
 	return value, nil
-}
-
-func (c *Reads) CheckRun(ctx context.Context, reader *Repository, id int64) (githubapp.CheckRun, error) {
-	c.init()
-	return readCached(c.checkRuns, reader.full+"#"+strconv.FormatInt(id, 10), func() (githubapp.CheckRun, error) {
-		token, err := reader.installationToken(ctx)
-		if err != nil {
-			return githubapp.CheckRun{}, err
-		}
-		return reader.github.CheckRun(ctx, token, reader.owner, reader.name, id)
-	})
 }
 
 func (c *Reads) FilesAt(ctx context.Context, reader *Repository, commit string) (Files, error) {

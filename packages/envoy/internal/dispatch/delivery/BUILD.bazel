@@ -4,6 +4,7 @@ go_library(
     name = "delivery",
     srcs = [
         "agents.go",
+        "app_coverage.go",
         "applied_deliveries.go",
         "attribution.go",
         "attribution_reason.go",

@@ -1208,25 +1208,20 @@ var (
 	//
 	// RunNotThePairs marks a run outside the workflow, event and branch pairs of the former reader.
 	RunNotThePairs = v1Only("RUN_NOT_THE_PAIRS", http.StatusForbidden)
-	// CallNotMains refuses a push run whose referenced workflows name no call of its repository's
-	// .github/workflows/ci-results.yaml at refs/heads/main, at a commit.
+	// CallNotMains marks a push run whose referenced workflows named no call of the reporting
+	// workflow at the required ref and commit.
 	CallNotMains = v1Only("CALL_NOT_MAINS", http.StatusForbidden)
 	// CallerShapeRefused marks a push workflow whose call to the reporting workflow was invalid.
 	CallerShapeRefused = v1Only("CALLER_SHAPE_REFUSED", http.StatusForbidden)
-	// ArtifactMissing refuses a run whose reporting job has no artifact
-	// spec-report--<job id>--<attempt>.
+	// ArtifactMissing marks a run whose reporting job had no artifact for its attempt.
 	ArtifactMissing = v1Only("ARTIFACT_MISSING", http.StatusConflict)
-	// ArtifactNotTheRuns refuses a run whose listed artifact of a job's report GitHub names as an
-	// artifact of another run.
+	// ArtifactNotTheRuns marks a run whose listed report artifact belonged to another run.
 	ArtifactNotTheRuns = v1Only("ARTIFACT_NOT_THE_RUNS", http.StatusConflict)
-	// ArtifactExpired refuses a run whose artifact of a job's report GitHub lists as expired, or
-	// answers as gone.
+	// ArtifactExpired marks a run whose report artifact had expired or was gone.
 	ArtifactExpired = v1Only("ARTIFACT_EXPIRED", http.StatusConflict)
-	// ArtifactNotItsDigest refuses a run whose artifact of a job's report has bytes that are not its
-	// sha256 digest, or a digest that is no sha256.
+	// ArtifactNotItsDigest marks a run whose report artifact failed its SHA-256 digest check.
 	ArtifactNotItsDigest = v1Only("ARTIFACT_NOT_ITS_DIGEST", http.StatusConflict)
-	// ArtifactShapeRefused refuses a run whose artifact of a job's report is not a zip of the one
-	// file report.jsonl within the bound, a go test -json report.
+	// ArtifactShapeRefused marks a run whose report artifact failed the ZIP or report format check.
 	ArtifactShapeRefused = v1Only("ARTIFACT_SHAPE_REFUSED", http.StatusConflict)
 
 	// The refusals of a comment thread's followers routes (thread_followers.go): the follow and

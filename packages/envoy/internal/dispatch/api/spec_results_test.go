@@ -570,6 +570,35 @@ func TestTheRecorderIsThePrincipalTheBrokerAuthenticated(t *testing.T) {
 	}
 }
 
+func seedHistoricalRunRead(t *testing.T, ctx context.Context, tx pgx.Tx, read specresults.RunRead, outcome, code, words string, count int) {
+	t.Helper()
+	if _, err := tx.Exec(ctx, `
+		insert into spec_check_run_reads (repository, run_id, attempt, project_key, workflow_path, event, head_sha,
+			outcome, reason_code, reason, results)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, nullif($9, ''), nullif($10, ''), $11)`,
+		strings.ToLower(read.Repository), read.RunID, read.Attempt, read.Project, read.WorkflowPath,
+		read.Event, read.HeadSHA, outcome, code, words, count,
+	); err != nil {
+		t.Fatalf("seed historical read for run %d attempt %d: %v", read.RunID, read.Attempt, err)
+	}
+}
+
+func seedHistoricalSpecResult(t *testing.T, ctx context.Context, tx pgx.Tx, read specresults.RunRead, row specresults.Row) model.SpecCheckResult {
+	t.Helper()
+	seedHistoricalRunRead(t, ctx, tx, read, "recorded", "", "", 1)
+	row.Recorder = model.SpecCheckRecorder{
+		Session: "dispatch:ci-results-read", Principal: "workflow-results:" + row.Run.Repository + "/" + row.Run.Workflow,
+		Read: model.SpecCheckRead{
+			Repository: strings.ToLower(read.Repository), RunID: strconv.FormatInt(read.RunID, 10), Attempt: int(read.Attempt),
+		},
+	}
+	result, err := specresults.Insert(ctx, tx, row)
+	if err != nil {
+		t.Fatalf("seed a result of run %d attempt %d: %v", read.RunID, read.Attempt, err)
+	}
+	return result
+}
+
 func TestAResultDispatchsReadWroteIsReadWithItsRecorder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -594,16 +623,13 @@ func TestAResultDispatchsReadWroteIsReadWithItsRecorder(t *testing.T) {
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	written, alreadyRead, err := specresults.RecordRead(ctx, tx, read, []specresults.Row{row})
-	if err != nil || alreadyRead || len(written) != 1 {
-		t.Fatalf("the read = %d results, already read %v, %v: want its one result written", len(written), alreadyRead, err)
-	}
+	written := seedHistoricalSpecResult(t, ctx, tx, read, row)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
 
 	byRead := model.SpecCheckRecorder{
-		Session: specresults.ReadSession, Principal: "workflow-results:" + specResultsRepository + "/" + workflow,
+		Session: "dispatch:ci-results-read", Principal: "workflow-results:" + specResultsRepository + "/" + workflow,
 		Read: model.SpecCheckRead{Repository: specResultsRepository, RunID: "8", Attempt: 1},
 	}
 	byToken := model.SpecCheckRecorder{
@@ -611,7 +637,7 @@ func TestAResultDispatchsReadWroteIsReadWithItsRecorder(t *testing.T) {
 		Principal: "workflow-results:" + specResultsRepository + "/" + workflow,
 	}
 	results := rig.read(t, specResultsCommit, probeCheck)
-	if len(results) != 2 || results[0].ID != written[0].ID || results[0].Attestation.Predicate.Recorder != byRead ||
+	if len(results) != 2 || results[0].ID != written.ID || results[0].Attestation.Predicate.Recorder != byRead ||
 		results[1].ID != token.ID || results[1].Attestation.Predicate.Recorder != byToken {
 		t.Fatalf("the read answered %+v, want the read's result with recorder %+v, then the token's with %+v", results, byRead, byToken)
 	}
@@ -1338,13 +1364,9 @@ func TestTheReadAnswersEachRecordedReadOfTheCommit(t *testing.T) {
 		},
 		Verdict: "pass", Test: model.SpecCheckTest{Runner: "go", Selector: "example.com/m/p TestP", Job: "go-checks"},
 	}
-	var written []model.SpecCheckResult
+	var written model.SpecCheckResult
 	committed(func(tx pgx.Tx) {
-		results, alreadyRead, err := specresults.RecordRead(ctx, tx, recorded, []specresults.Row{row})
-		if err != nil || alreadyRead || len(results) != 1 {
-			t.Fatalf("the recorded read = %d results, already read %v, %v: want its one result written", len(results), alreadyRead, err)
-		}
-		written = results
+		written = seedHistoricalSpecResult(t, ctx, tx, recorded, row)
 	})
 	refused := []specresults.RunRead{
 		readOf(specResultsProject, specResultsRepository, specResultsCommit, 3, 1),
@@ -1355,9 +1377,7 @@ func TestTheReadAnswersEachRecordedReadOfTheCommit(t *testing.T) {
 	otherProjects := readOf("OTHER", specResultsRepository, specResultsCommit, 5, 1)
 	committed(func(tx pgx.Tx) {
 		for _, read := range append(slices.Clone(refused), elsewhere, otherProjects) {
-			if alreadyRead, err := specresults.RefuseRead(ctx, tx, read, code, words(read.RunID, read.Attempt)); err != nil || alreadyRead {
-				t.Fatalf("refuse run %d attempt %d = already read %v, %v: want it recorded", read.RunID, read.Attempt, alreadyRead, err)
-			}
+			seedHistoricalRunRead(t, ctx, tx, read, "refused", code, words(read.RunID, read.Attempt), 0)
 		}
 	})
 
@@ -1400,9 +1420,9 @@ func TestTheReadAnswersEachRecordedReadOfTheCommit(t *testing.T) {
 	if !slices.Equal(reads, want) {
 		t.Fatalf("run_reads at the commit is\n%+v\nwant\n%+v", reads, want)
 	}
-	if len(results) != 1 || results[0].ID != written[0].ID || results[0].Seq != written[0].Seq ||
+	if len(results) != 1 || results[0].ID != written.ID || results[0].Seq != written.Seq ||
 		results[0].Attestation.Predicate.Check != probeCheck {
-		t.Fatalf("results at the commit is %+v, want the recorded read's one result %s", results, written[0].ID)
+		t.Fatalf("results at the commit is %+v, want the recorded read's one result %s", results, written.ID)
 	}
 	for _, check := range []struct {
 		name    string

@@ -2,9 +2,7 @@
 
 These calls, `dispatch result --project`, and `dispatch results` with `--project` or `--issue`,
 are part of the `dispatch` command, which the package's [README](../README.md)
-("The `dispatch` command") describes. The jobs of `ci-results.yaml` make neither `dispatch
-result --project` nor `dispatch results`: each uploads its report, and Dispatch reads the run
-("A run Dispatch reads", below).
+("The `dispatch` command") describes.
 
 `dispatch result --project <KEY> --check <id> --verdict pass|fail|could_not_run --commit <sha>`
 is a CI job's record of its result of a check of the spec files, and the one call that is no

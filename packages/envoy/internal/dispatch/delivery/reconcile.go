@@ -49,6 +49,7 @@ type Reconcile struct {
 	branches          *Branches
 	prCloses          PullRequestCloses
 	ciRepair          *cievents.RepairStep
+	appCoverage       ProjectAppCoverage
 	atStart           bool
 	interval          time.Duration
 	gitHubReads       githubreads.Recorder
@@ -209,6 +210,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 		closeErr = r.prCloses.ClosePass(ctx, now)
 	}
 	r.runCIRepair(caller)
+	r.appCoverage.Check(ctx, now, r.pool, r.github, r.logger(), "dispatch delivery")
 	var replayErr error
 	logEarlyFailures := func() {
 		for _, step := range [...]struct {
