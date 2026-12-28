@@ -756,6 +756,34 @@ func TestSessionConsumerRestartWritesTheTopicsStoredWhenItHoldsTheLock(t *testin
 	requireFilters(t, rig.sessionConsumerRig, sessionID, followed)
 }
 
+func TestARelayRestartLeavesOutAFollowOfAListThatAnEarlierListenerStored(t *testing.T) {
+	t.Parallel()
+	rig := newRelayRigPatient(t)
+	addStreamSubject(t, rig.harness.client.JS(), bus.ListTopicPrefix+">")
+	const sessionID = "ses_restart_list"
+	const followed = "notifications.dispatch.issue.RESTARTLIST.>"
+	lists := []string{bus.ListTopicPrefix + sessionID, bus.ListTopicPrefix + "ses_restart_list_other"}
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	before, beforeSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	requireFrames(t, standIn.receive(t, 1), before)
+	awaitAcked(t, rig.consumers, sessionID, beforeSeq)
+
+	unlock := rig.deps.consumers.locks.lock(sessionID)
+	rig.relays.registered(sessionID, true, rig.deps.consumers.mark(), relayConsumerFloor{})
+	awaitLockUsers(t, &rig.deps.consumers.locks, sessionID, 2)
+	storeRawRow(t, rig.harness.registry, rig.harness.client, sessionID, append(lists, followed)...)
+	unlock()
+	awaitLockUsers(t, &rig.deps.consumers.locks, sessionID, 0)
+
+	for _, list := range lists {
+		rig.storeEvent(t, list)
+	}
+	item, _ := rig.storeEvent(t, "notifications.dispatch.issue.RESTARTLIST.comment")
+	requireFrames(t, standIn.receive(t, 1), item)
+	requireFilters(t, rig.sessionConsumerRig, sessionID, followed)
+}
+
 func TestRelayRunExitTakesOrRefusesEveryWake(t *testing.T) {
 	t.Parallel()
 	wokenFirst := &relayRun{resume: make(chan uint64, 1)}
@@ -3125,7 +3153,7 @@ func deliveryExceptionsFor(t *testing.T, client *bus.Client, exceptions <-chan *
 	t.Helper()
 	var reasons []string
 	for _, envelope := range exceptionFramesThroughMarker(t, client, exceptions, topic) {
-		var payload deliveryExceptionPayload
+		var payload listenerwire.RoleLaneException
 		if err := json.Unmarshal([]byte(envelope.Payload), &payload); err != nil {
 			t.Fatalf("decode the exception payload on %s: %v", envelope.Topic, err)
 		}
