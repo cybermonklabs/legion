@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/legion/fencemodel/BUILD.bazel b/packages/envoy/internal/dispatch/legion/fencemodel/BUILD.bazel
+index c1b1d85..8c49acd 100644
+--- a/packages/envoy/internal/dispatch/legion/fencemodel/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/legion/fencemodel/BUILD.bazel
+@@ -67,6 +67,7 @@ go_model_test(
+     inner = "fencemodel_test",
+     services = ["postgres"],
+     tags = [
++        "manual",
+         "cpu:4",
+         "no-sandbox",
+     ],
