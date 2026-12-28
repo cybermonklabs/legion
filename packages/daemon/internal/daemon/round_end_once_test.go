@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -95,7 +96,7 @@ var goneRoundEndLines = []string{podWentOverLine, podNotThereOverLine}
 func (r *podUpdateRig) replacementRows(where string) int {
 	r.t.Helper()
 	var n int
-	if err := r.pool.QueryRow(r.ctx, `select count(*) from pod_replacements where `+where).Scan(&n); err != nil {
+	if err := r.pool.QueryRow(pg.ForConcurrentWorker(r.ctx), `select count(*) from pod_replacements where `+where).Scan(&n); err != nil {
 		r.t.Fatalf("count the rows of pod replacements where %s: %v", where, err)
 	}
 	return n
