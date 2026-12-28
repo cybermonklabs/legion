@@ -48,6 +48,9 @@ until this session has taken them, including on resume before their frames arriv
 The server records a take in the thread's own host-record file, `codex-host-records/<thread>.jsonl` under `PLUGIN_DATA`.
 It does so once the message's complete row is in one of the thread's rollouts and is synced to disk, and Envoy gets `done` only after that record is saved.
 The inbox's `taken/` rename is only a reservation. Neither the PostToolUse hook's output nor a successful return of `codex queue` is a take: that return means stored, not consumed.
+A status line (an Envoy inbound outage, or its end) never goes to `codex queue`: it waits in its thread's own inbox for the hook's next tool call, so it starts no turn.
+One longer than a hook context is cut in its middle.
+No take is recorded for it, and a line that still waits when the server starts again is dropped.
 During a turn, the row is the hook context that Codex writes. The same text quoted by a person or printed by a tool takes nothing.
 A card has a mark of its own, and its row takes the card with that mark. A card pasted at the terminal takes nothing.
 A person's words have no mark, so before each `codex queue` run of them the server records the message with a digest of the exact input.

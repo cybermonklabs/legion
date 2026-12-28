@@ -18,6 +18,7 @@ import {
 import { Host, type Rig } from "./host-records-host";
 import type { Model } from "./host-records-model";
 import type { Schedule, Selection } from "./host-records-options";
+import { outageLine } from "./host-records-outage-line";
 import {
   measureReceipts,
   RECEIPT_LIMIT_MS,
@@ -646,6 +647,21 @@ export class Scenarios {
     });
     await host.capture("returned-and-back");
   }
+  private async outageLine(host: Host): Promise<void> {
+    await outageLine({
+      stack: this.stackCommand,
+      handle: async (label) => (await handled(this, host, label)).words,
+      restart: async () => {
+        await host.kill();
+        await host.start(true);
+      },
+      lines: () => host.stored("transcript"),
+      shown: (words) => this.shown(host, words),
+      records: async () => hostRecords(await host.stored("records")),
+      requests: () => this.model.requests,
+    });
+    await host.capture("outage-line");
+  }
   async receipt(host: Host, name: string, workload: ReceiptWorkload): Promise<void> {
     const control = name === "periodic-save-control";
     if (control) await host.periodicOnly();
@@ -687,7 +703,9 @@ export class Scenarios {
     const workload = schedule.case === "receipt-time" ? readReceiptWorkload() : undefined;
     const terminal =
       schedule.base ||
-      ["terminal-retained-handle", "side-question", "terminal-save"].includes(schedule.name);
+      ["terminal-retained-handle", "side-question", "terminal-save", "outage-line"].includes(
+        schedule.name
+      );
     const host = this.host(dir, terminal);
     host.localKeeper =
       host.placement === "local" &&
@@ -742,6 +760,9 @@ export class Scenarios {
           break;
         case "nats-restore":
           await streamRestored(this, host);
+          break;
+        case "outage-line":
+          await this.outageLine(host);
           break;
         case "queue-operation-only":
           await this.crash(host, "after-confirmRow", "session", true);

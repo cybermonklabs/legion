@@ -301,7 +301,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       message.kind === "card" && message.dispatchMessageId !== undefined
         ? { wrote: "message", dispatchMessageId: message.dispatchMessageId }
         : { wrote: "message" }
-    if (turn === undefined && !prompting) {
+    if (message.kind !== "status" && turn === undefined && !prompting) {
       if (person !== undefined) unwritten.delete(person)
       const sent = await submitPrompt(engine, message.text, message.kind === "person", {
         stamp,
@@ -330,8 +330,10 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       if (answer.deny !== undefined) return { deny: answer.deny, as: "row" }
       const { uuid } = answer
       const at = Date.now()
-      watched.set(uuid, { message, at, ...(turn === undefined ? {} : { turnId: turn }) })
-      if (turn === undefined && !prompting && !stoppedCard) pointAtUnread((each) => each === uuid)
+      if (message.kind !== "status") {
+        watched.set(uuid, { message, at, ...(turn === undefined ? {} : { turnId: turn }) })
+        if (turn === undefined && !prompting && !stoppedCard) pointAtUnread((each) => each === uuid)
+      }
       await named?.(uuid)
       send({
         kind: "append",

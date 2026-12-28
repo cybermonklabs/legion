@@ -43,6 +43,7 @@ async function managedParent(sessionID: string) {
     claimToken: binding.claimToken,
     generation,
     updateDirectory: `${markerFile}.update`,
+    retryLockedUntil: AbortSignal.abort(),
   }
 }
 

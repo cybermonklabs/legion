@@ -5,6 +5,7 @@ import { legacyAgentSubject } from "@legion/contracts"
 import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
 import { projectRecords } from "@legion/envoy-client/host/records"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { until } from "@legion/test-fixtures/wait"
 import { claudeHostRecordsFile, createClaudeHostRecords } from "../src/claude-host-records"
 import type { ClaudeKeeper } from "../src/claude-keeper"
 import type { ClaudeRecordRuntime } from "../src/claude-record-delivery"
@@ -28,6 +29,7 @@ import {
 } from "./channel-session-harness"
 import { personSendFrame } from "./dispatch-frames"
 import { isolatePaneEnvironment } from "./pane-environment"
+import { claudeProcess, Machine, MESSAGE, personMail } from "./stopped-session"
 
 isolatePaneEnvironment()
 
@@ -471,4 +473,47 @@ test("an opening that a shutdown cuts off saves nothing after it", async () => {
   release.resolve()
   expect(await opened.promise).toBe("unavailable")
   expect(await readdir(configDir)).toEqual([])
+})
+
+const OUTAGE = "notice: Envoy inbound unavailable"
+const OUTAGE_ENDED = "notice: Envoy inbound restored"
+
+test("the lines of an outage start no turn in a terminal and leave no record, and a message after them shows once, also after a restart", async () => {
+  const raw = personMail()
+  const machine = await new Machine().create()
+  machine.dispatch.stores(raw)
+  const process = await claudeProcess("a terminal", machine, { heartbeatMs: 10 })
+  await process.endTurn()
+  process.refuseRegistrations(true)
+  await until("the outage's row", async () => (await machine.shown(OUTAGE)) === 1)
+  process.refuseRegistrations(false)
+  await until("the row of its end", async () => (await machine.shown(OUTAGE_ENDED)) === 1)
+  process.startTurn()
+  expect(await process.settled(process.relay(raw))).toBe("done")
+
+  await process.kill()
+  const back = await claudeProcess("a terminal", machine)
+  expect(await back.settled(back.relay(raw))).toBe("done")
+  expect([await machine.shown(), await machine.shown("Envoy inbound")]).toEqual([1, 2])
+  expect([...process.prompts, ...back.prompts]).toEqual([])
+  expect((await machine.completions()).map(({ identity }) => identity.person?.id)).toEqual([
+    MESSAGE,
+  ])
+})
+
+test("the line of an outage shows in a terminal while a person's message still waits to be saved, and no prompt quotes it when the turn ends", async () => {
+  const raw = personMail()
+  const machine = await new Machine().create()
+  machine.dispatch.stores(raw)
+  const process = await claudeProcess("a terminal", machine, { heartbeatMs: 10 })
+  process.harness("has not written it")
+  const reply = process.relay(raw)
+  await until("Claude Code to hold the message", process.holds)
+  process.refuseRegistrations(true)
+  await until("the outage's row", async () => (await machine.shown(OUTAGE)) === 1)
+  expect(await machine.shown()).toBe(0)
+
+  expect(await process.stop()).toEqual([MESSAGE])
+  expect(await process.settled(reply)).toBe("done")
+  expect(process.prompts).toEqual([])
 })

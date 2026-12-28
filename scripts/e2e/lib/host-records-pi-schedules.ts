@@ -49,6 +49,7 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
   { case: "handled", name: "two-routes", placement: ["local"], run: twoRoutes },
   { case: "handled", name: "later-attempts", placement: ["local"], run: laterAttempts },
   { case: "handled", name: "nats-restore", placement: ["local"], run: streamRestored },
+  { case: "handled", name: "outage-line", placement: ["local"] },
   { case: "outage", name: "before-admission", placement: ["local"] },
   { case: "outage", name: "after-exposure", placement: ["local"] },
   { case: "outage", name: "database-stall", placement: ["local"], run: modelWaitsForLine },

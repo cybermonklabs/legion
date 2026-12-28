@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -754,6 +755,13 @@ export class CodexHost {
   }
   records(): Json[] {
     return hostRecords(present(this.recordsPath));
+  }
+  waitingItems(): string {
+    const waiting = join(this.stateDir, "codex-inbox", encodeURIComponent(this.id), "waiting");
+    if (!existsSync(waiting)) return "";
+    return readdirSync(waiting)
+      .map((name) => present(join(waiting, name)))
+      .join("\n");
   }
   events(): Json[] {
     return jsonl(present(join(this.proofDir, "events.jsonl"))).filter(

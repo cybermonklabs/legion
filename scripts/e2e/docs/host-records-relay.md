@@ -81,9 +81,10 @@ Unknown or inapplicable host, case or schedule combinations exit 2 without start
 
 - `conformance`: `store-unavailable`, `read-failure`, `effect-before-record`, `queue-operation-only` (pod also runs `replacement-fence`).
 
-- `handled`: `effect-before-record`, `record-before-answer`, `after-answer` (including a Retry-within-72h frame handed directly to the host), `before-effect`, `message-kinds`, `side-question`, `burst-admission`, `over-20000-records`, `source-collisions`, `two-routes`, `later-attempts`, `nats-restore`, `terminal-retained-handle`, `bridge-repeat-echo`.
+- `handled`: `effect-before-record`, `record-before-answer`, `after-answer` (including a Retry-within-72h frame handed directly to the host), `before-effect`, `message-kinds`, `side-question`, `burst-admission`, `over-20000-records`, `source-collisions`, `two-routes`, `later-attempts`, `nats-restore`, `terminal-retained-handle`, `bridge-repeat-echo`, `outage-line`.
   The first four run for a session message and for a person's message.
   The [Claude handled helper](lib/host-records-claude-handled.md) describes `message-kinds`, `side-question`, `over-20000-records`, `two-routes`, `later-attempts` and `nats-restore`.
+  The [outage step](lib/host-records-outage-line.md) describes `outage-line`, which runs in a terminal, because the notice of an outage starts a turn in a Legion pane.
 
 - `outage`: `before-admission`, `after-exposure`.
 
@@ -112,7 +113,8 @@ Unknown or inapplicable host, case or schedule combinations exit 2 without start
 
 - `conformance`: `store-unavailable`, `read-failure`, `effect-before-record`.
 
-- `handled`: `effect-before-record`, `record-before-answer`, `after-answer`, `before-effect`, `message-kinds`, `side-question`, `shell-command`, `burst-admission`, `over-20000-records`, `source-collisions`, `two-routes`, `later-attempts`, `nats-restore`.
+- `handled`: `effect-before-record`, `record-before-answer`, `after-answer`, `before-effect`, `message-kinds`, `side-question`, `shell-command`, `burst-admission`, `over-20000-records`, `source-collisions`, `two-routes`, `later-attempts`, `nats-restore`, `outage-line`.
+  The [outage step](lib/host-records-outage-line.md) describes `outage-line`.
 
 - `outage`: `before-admission`, `after-exposure`, `database-stall` (local SQL journal).
 
@@ -136,7 +138,8 @@ Excluded for Oh My Pi: `lost-record` (Pi stores records in the conversation jour
 
 - `conformance`: `store-unavailable`, `read-failure`, `effect-before-record`.
 
-- `handled`: `effect-before-record`, `record-before-answer`, `after-answer`, `before-effect`, `hook-context`, `spilled-message`, `shared-server`, `custom-endpoint`, `burst-admission`, `nats-restore`, `later-attempts`, `over-20000-records`, `source-collisions`, `side-question`, `codex-delayed-person`, `codex-first-row-only`, `codex-queue-refused`, `codex-go-back`.
+- `handled`: `effect-before-record`, `record-before-answer`, `after-answer`, `before-effect`, `hook-context`, `spilled-message`, `shared-server`, `custom-endpoint`, `burst-admission`, `nats-restore`, `outage-line`, `later-attempts`, `over-20000-records`, `source-collisions`, `side-question`, `codex-delayed-person`, `codex-first-row-only`, `codex-queue-refused`, `codex-go-back`.
+  The [outage step](lib/host-records-outage-line.md) describes `outage-line`.
 
 - `outage`: `before-admission`, `after-exposure`.
 

@@ -8,6 +8,7 @@ import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import { sessionConfigFile } from "@legion/envoy-client/session-settings"
+import { EnvoyApiError } from "@legion/envoy-client/transport"
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
@@ -32,7 +33,7 @@ import { createInboxNotifier } from "../src/legion-inbox"
 import { modSession } from "../src/mod-session"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { createUserTurnRouter } from "../src/user-turn-router"
-import { FakeNats, sessionOptions } from "./channel-session-harness"
+import { FakeNats, noInterest, recordingClient, sessionOptions } from "./channel-session-harness"
 import { personPostFrame, personSendFrame } from "./dispatch-frames"
 
 export const SESSION = "33333333-3333-4333-8333-333333333333"
@@ -111,10 +112,15 @@ export class Machine {
   }
 
   async outcome(): Promise<string | undefined> {
+    return (await this.completions())
+      .filter(({ identity }) => identity.person?.attempt === 1)
+      .at(-1)?.outcome.kind
+  }
+
+  async completions() {
     const read = await this.#records().read(PEOPLE)
     if (read.kind === "unavailable") throw new Error(read.reason)
-    const completions = read.kind === "found" ? read.value.completions : []
-    return completions.filter(({ identity }) => identity.person?.attempt === 1).at(-1)?.outcome.kind
+    return read.kind === "found" ? read.value.completions : []
   }
 
   async begun(raw: string, ...steps: readonly ("queued" | "started" | "withdrawn")[]) {
@@ -180,6 +186,7 @@ interface Claude {
   readonly options: Pick<ChannelSessionOptions, "claudeStop" | "notifier" | "router">
   readonly holds: () => boolean
   readonly startTurn: () => string
+  readonly endTurn: () => Promise<void>
   readonly writeLostRow: () => Promise<void>
   readonly end: () => void
 }
@@ -190,6 +197,7 @@ interface Around {
   readonly harness: () => Harness
   readonly dispatch: NonNullable<ChannelSessionOptions["dispatch"]>
   readonly ran: string[]
+  readonly prompts: string[]
 }
 
 type RouterOptions = Parameters<typeof createUserTurnRouter>[0]
@@ -281,6 +289,7 @@ async function bridge(around: Around): Promise<Claude> {
     },
     holds: () => held.length > 0,
     startTurn: () => `bridge-turn-${++turns}`,
+    endTurn: async () => undefined,
     async writeLostRow() {
       if (lost?.inputUuid === undefined) throw new Error("the bridge lost no row")
       await machine.row(identity.id, lost.inputUuid, lost.content)
@@ -306,7 +315,10 @@ function terminal(around: Around): Claude {
       else await machine.row(identity.id, uuid, message.content)
       return { uuid, message: { ...message, isMeta: true, role: "user" } }
     },
-    submit: async ({ text }) => ({ text }),
+    async submit({ text }) {
+      around.prompts.push(text)
+      return { text }
+    },
     storeGet: async () => undefined,
   }
   const attribute = async (row: ModRowAttribution) => {
@@ -342,7 +354,12 @@ function terminal(around: Around): Claude {
             case "session.recorded":
               return {}
             case "session.state":
-              return { interactive: true, idle: false, turnId: turn, unread: writer.unread() }
+              return {
+                interactive: true,
+                idle: turn === undefined,
+                turnId: turn,
+                unread: writer.unread(),
+              }
             case "session.withdraw":
               return { armed: writer.withdraw(args as ModCallArguments["session.withdraw"]) }
             case "session.withdraw-cancel": {
@@ -351,7 +368,9 @@ function terminal(around: Around): Claude {
             }
             case "session.message": {
               const input = args as ModCallArguments["session.message"]
-              return await writer.writeOnce(engine, input.eventId ?? "", input)
+              return await (input.eventId === undefined
+                ? writer.writeMessage(engine, input)
+                : writer.writeOnce(engine, input.eventId, input))
             }
             case "command.run": {
               const { command } = args as ModCallArguments["command.run"]
@@ -410,6 +429,14 @@ function terminal(around: Around): Claude {
       session.observe({ kind: "turn-start", turnId: turn })
       return turn
     },
+    async endTurn() {
+      if (turn === undefined) throw new Error("the terminal runs no turn")
+      const turnId = turn
+      turn = undefined
+      await writer.turnEnded(turnId, "answer")
+      session.observe({ kind: "turn-complete", turnId, stopReason: "answer" })
+      writer.pointAtTurnEnd(turnId)
+    },
     async writeLostRow() {
       if (lost === undefined) throw new Error("the terminal lost no row")
       await machine.row(identity.id, lost.uuid, lost.content)
@@ -446,12 +473,14 @@ export async function claudeProcess(
   const configFile = sessionConfigFile("claude", { ENVOY_CONFIG_FILE: configPath })
   const identity = new SessionIdentity(SESSION, "/tmp")
   const ran: string[] = []
+  const prompts: string[] = []
   const around: Around = {
     machine,
     identity,
     harness: () => harness,
     dispatch: (ms) => userTurnDispatchClient(identity, configFile, ms),
     ran,
+    prompts,
   }
   const claude = host === "a terminal" ? terminal(around) : await bridge(around)
   let turn = claude.startTurn()
@@ -459,6 +488,7 @@ export async function claudeProcess(
   await writeSessionHandoff(handoff, SESSION)
   const nats = new FakeNats()
   const openings: Opening[] = []
+  let refusesRegistrations = false
   const session = await startChannelSession(
     sessionOptions(identity, machine.stateDirectory, {
       ...claude.options,
@@ -468,6 +498,17 @@ export async function claudeProcess(
       handoffPid: HANDOFF_PID,
       registrationSettleMs: 50,
       heartbeatMs: options.heartbeatMs ?? 60_000,
+      client: recordingClient([], {
+        async subscribe({ sessionID }) {
+          if (!refusesRegistrations) return noInterest(sessionID)
+          throw new EnvoyApiError({
+            method: "POST",
+            url: "http://listener/v1/interests/subscribe",
+            status: 409,
+            responseBody: JSON.stringify({ error: "the listener takes no session" }),
+          })
+        },
+      }),
       hostRecords: {
         async open({ binding, listenerTopics, steps }) {
           const { configDir } = machine
@@ -498,6 +539,7 @@ export async function claudeProcess(
   }
   const live = {
     ran,
+    prompts,
     dispatch,
     holds: claude.holds,
     writeLostRow: claude.writeLostRow,
@@ -527,6 +569,13 @@ export async function claudeProcess(
       if (outcome?.outcome !== "stopped") throw new Error(JSON.stringify(outcome))
       return outcome.withdrawn
     },
+    refuseRegistrations(refused: boolean) {
+      refusesRegistrations = refused
+    },
+    startTurn() {
+      turn = claude.startTurn()
+    },
+    endTurn: claude.endTurn,
     async leaveAndReturn(): Promise<void> {
       await switchTo(ELSEWHERE)
       await switchTo(SESSION)

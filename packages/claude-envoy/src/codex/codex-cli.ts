@@ -155,6 +155,7 @@ export async function codexRelayPhaseSource(
   threadId: string,
   markerFile: string,
   generation: number,
+  retryLockedUntil: AbortSignal,
 ): Promise<PhaseSource> {
   const binding = CodexRoleBinding.parse(
     await readPrivateRoleState(codexRoleBindingPath(markerFile), "Codex role receipt"),
@@ -162,7 +163,13 @@ export async function codexRelayPhaseSource(
   if (binding.threadId !== threadId || !Number.isSafeInteger(generation) || generation < 1) {
     throw new Error("The Codex relay has no current parent role receipt")
   }
-  return { home, sessionID: threadId, claimToken: binding.claimToken, generation }
+  return {
+    home,
+    sessionID: threadId,
+    claimToken: binding.claimToken,
+    generation,
+    retryLockedUntil,
+  }
 }
 
 export async function prepareCodexRelayDelivery(
@@ -170,8 +177,15 @@ export async function prepareCodexRelayDelivery(
   threadId: string,
   markerFile: string,
   generation: number,
+  retryLockedUntil: AbortSignal,
 ): Promise<CodexRelayBinding | undefined> {
-  const source = await codexRelayPhaseSource(home, threadId, markerFile, generation)
+  const source = await codexRelayPhaseSource(
+    home,
+    threadId,
+    markerFile,
+    generation,
+    retryLockedUntil,
+  )
   const { wait } = await readCodexPhaseNews(source, false)
   if (wait === null) return undefined
   return {

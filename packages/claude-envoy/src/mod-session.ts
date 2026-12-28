@@ -12,6 +12,7 @@ import {
   type ModEvent,
   type ModRowAttribution,
   type ModSessionState,
+  type ModStatusMessage,
   type ModUnreadMessage,
   type ModWithdrawal,
   RECOVERY_MARKER_PREFIX,
@@ -74,6 +75,8 @@ export interface ModSession extends ModStopSession {
     readonly eventId?: string
     readonly dispatchMessageId?: string
   }): Promise<void>
+  /** Hands the session a status line, which the mod appends as a row and starts no turn for. */
+  showStatus(text: string): Promise<void>
   deliver(input: {
     readonly text: string
     readonly messageId: string
@@ -295,7 +298,7 @@ export function modSession(options: ModSessionOptions): ModSession {
   const attributions = new Map<string, RowAttribution>()
 
   const written = async (
-    message: ModUnreadMessage,
+    message: ModUnreadMessage | ModStatusMessage,
     content: readonly ModContentBlock[],
     eventId: string | undefined,
     attributionToken?: string,
@@ -369,6 +372,12 @@ export function modSession(options: ModSessionOptions): ModSession {
         eventId,
       )
       if (answer.deny !== undefined) throw new Error(`the session refused the card: ${answer.deny}`)
+    },
+    async showStatus(text) {
+      const answer = await written({ kind: "status", text }, [{ type: "text", text }], undefined)
+      if (answer.deny !== undefined) {
+        throw new Error(`the session refused the status line: ${answer.deny}`)
+      }
     },
     async attributeRow(arrived) {
       const row = attributions.get(arrived.token)

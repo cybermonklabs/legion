@@ -15,6 +15,8 @@ export interface CodexInboxItem {
   readonly cardDispatchMessageId?: string
   readonly take?: TakenMessage
   readonly identity?: HandledIdentity
+  /** True for a status line, which only the `PostToolUse` hook takes and no sweep queues. */
+  readonly status?: true
 }
 
 export type CodexInboxTaker = "hook" | "server"
@@ -132,7 +134,7 @@ export async function takeInbox(
   const taken: { name: string; item: CodexInboxItem }[] = []
   for (const name of names) {
     let release: (() => Promise<void>) | undefined
-    if (maxContextBytes !== undefined || prepareTake !== undefined) {
+    if (maxContextBytes !== undefined || prepareTake !== undefined || taker === "server") {
       let waitingItem: unknown
       try {
         waitingItem = JSON.parse(await readFile(join(waiting, name), "utf8"))
@@ -141,6 +143,7 @@ export async function takeInbox(
       }
       const item = waitingItem as CodexInboxItem
       if (typeof item?.content !== "string") continue
+      if (taker === "server" && item.status === true) continue
       const items = [...taken.map(({ item }) => item), item]
       if (maxContextBytes !== undefined && Buffer.byteLength(inboxContext(items)) > maxContextBytes)
         break
@@ -197,6 +200,26 @@ export const INBOX_CONTEXT_HEADER =
   "Messages delivered to this session while it worked (Envoy, through the Envoy plugin):"
 
 export const DISPATCH_ITEM_PREFIX = "A person wrote to you from Dispatch (message "
+
+const continuesCharacter = (byte: number | undefined): boolean =>
+  byte !== undefined && (byte & 0xc0) === 0x80
+
+/**
+ * A status line one hook context can carry, its middle cut out when it is longer. No sweep queues a
+ * status line, so one the hook could never take would hold back every line behind it.
+ */
+export function fitStatusLine(content: string): string {
+  const bytes = Buffer.from(content)
+  const room = HOOK_CONTEXT_MAX_BYTES - Buffer.byteLength(inboxContext([{ content: "" }]))
+  if (bytes.length <= room) return content
+  const mark = ` [... cut here; ${bytes.length} bytes in all ...] `
+  const half = Math.floor((room - Buffer.byteLength(mark)) / 2)
+  let headEnd = half
+  while (continuesCharacter(bytes[headEnd])) headEnd -= 1
+  let tailStart = bytes.length - half
+  while (continuesCharacter(bytes[tailStart])) tailStart += 1
+  return `${bytes.toString("utf8", 0, headEnd)}${mark}${bytes.toString("utf8", tailStart)}`
+}
 
 function dispatchItemLabel({ dispatchMessageId, dispatchAttempt }: CodexInboxItem): string {
   const attempt = dispatchAttempt === undefined ? "" : `, attempt ${dispatchAttempt}`

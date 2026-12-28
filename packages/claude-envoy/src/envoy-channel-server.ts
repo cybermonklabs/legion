@@ -58,7 +58,6 @@ import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import type { Binding, HostRead, RecordView } from "@legion/envoy-client/host/records"
 import {
   inboundRestoredNoticeText,
-  inboundUnavailable,
   inboundUnavailableNoticeText,
   UNREACHED_RETRY_TEXT,
 } from "@legion/envoy-client/inbound-outage"
@@ -268,6 +267,7 @@ import {
   userTurnState,
   userTurnStateFile,
 } from "./user-turn-state"
+import { inboundUnavailableWithTopics } from "./withheld-topics-outage"
 
 const CHANNEL_INSTRUCTIONS =
   "Use Envoy tools to message sessions, subscribe to events or manage role claims. " +
@@ -318,15 +318,21 @@ interface ChannelNotificationOf<Take, Block> {
   readonly dispatchMessageId?: string
   readonly take?: Take
   readonly blocks?: readonly Block[]
+  /** True for a notice that asks nothing of the model, which starts no turn in an idle session. */
+  readonly status?: true
   readonly carried?: string
   readonly inputUuid?: string
 }
 
 export type ChannelNotification = ChannelNotificationOf<TakenMessage, ModContentBlock>
 
-export function terminalNotifier(claude: Pick<ModSession, "show">): ChannelNotifier {
+export function terminalNotifier(claude: Pick<ModSession, "show" | "showStatus">): ChannelNotifier {
   return {
-    notification: async ({ content, blocks, eventId, dispatchMessageId }) => {
+    notification: async ({ content, blocks, eventId, dispatchMessageId, status }) => {
+      if (status === true) {
+        await claude.showStatus(content)
+        return "taken"
+      }
       await claude.show({
         content: blocks ?? [{ type: "text", text: content }],
         text: content,
@@ -422,6 +428,8 @@ interface ChannelWaitingMark {
 export interface ChannelDeliveryPath extends ChannelDelivery {
   markWaitingPersonMessages(): ChannelWaitingMark
   notice(content: string, addressed?: string): Promise<void>
+  /** Shows a notice that asks nothing of the model and wakes no idle session. */
+  status(content: string): Promise<void>
 }
 
 export interface FollowResult {
@@ -1416,6 +1424,16 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
         }
       })
     },
+    status(content) {
+      return queued(async () => {
+        if (input.stopping?.() === true) return
+        if (input.notifier.card !== undefined) {
+          await input.notifier.card({ content, status: true })
+        } else {
+          await input.notifier.notification({ content, status: true })
+        }
+      })
+    },
     inbox() {
       return [...inbox]
     },
@@ -1834,6 +1852,7 @@ function recordedDeliveryPath(context: RecordedDeliveryContext): ChannelDelivery
     inbox: () => (vars.recordDelivery ?? legacyDelivery).inbox(),
     notice: (content, addressed) =>
       (vars.recordDelivery ?? legacyDelivery).notice(content, addressed),
+    status: (content) => (vars.recordDelivery ?? legacyDelivery).status(content),
     markWaitingPersonMessages: () =>
       (vars.recordDelivery ?? legacyDelivery).markWaitingPersonMessages(),
   }
@@ -1935,6 +1954,8 @@ function installChannelSetup<Host extends object, Mod>(
   const turnStop = recordedTurnStop({ vars, stopHost })
   const showNotice = (content: string, addressed?: string): Promise<void> =>
     vars.shuttingDown ? Promise.resolve() : delivery.notice(content, addressed)
+  const showStatus = (content: string): Promise<void> =>
+    vars.shuttingDown ? Promise.resolve() : delivery.status(content)
   const handoffFile = handoffFileOf({ options })
 
   const serialized = <T>(write: () => Promise<T>): Promise<T> => {
@@ -2018,6 +2039,7 @@ function installChannelSetup<Host extends object, Mod>(
     turnStopLifetime,
     turnStop,
     showNotice,
+    showStatus,
     handoffFile,
     serialized,
     shutdownSettleMs,
@@ -2220,6 +2242,7 @@ function installRelay(
     sessionStderr,
     delivery,
     showNotice,
+    showStatus,
     serialized,
     dedupe,
     tellGapNotice,
@@ -2639,12 +2662,14 @@ function installRelay(
     await ledger.released(topics, settledShortKeys)
   }
 
-  const inboundOutage = inboundUnavailable(
+  const inboundOutage = inboundUnavailableWithTopics(
     (outage) => {
-      const { line, told } = INBOUND_UNAVAILABLE_LINES[outage.kind]
+      const { line, told, wakes } = INBOUND_UNAVAILABLE_LINES[outage.kind]
       const retrying = registrations.retryingText(UNREACHED_RETRY_TEXT)
       sessionStderr(line(outage.why, retrying))
-      showNotice(inboundUnavailableNoticeText(outage, retrying)).catch((noticeError: unknown) => {
+      const text = inboundUnavailableNoticeText(outage, retrying)
+      const shown = wakes ? showNotice(text) : showStatus(text)
+      shown.catch((noticeError: unknown) => {
         sessionStderr(
           `envoy-channel: the session could not be told ${told} — ${messageFor(noticeError)}\n`,
         )
@@ -2652,9 +2677,11 @@ function installRelay(
     },
     {
       restored: ({ kind }) => {
-        const { line, told } = INBOUND_RESTORED_LINES[kind]
+        const { line, told, wakes } = INBOUND_RESTORED_LINES[kind]
         sessionStderr(line)
-        showNotice(inboundRestoredNoticeText(kind)).catch((noticeError: unknown) => {
+        const text = inboundRestoredNoticeText(kind)
+        const shown = wakes ? showNotice(text) : showStatus(text)
+        shown.catch((noticeError: unknown) => {
           sessionStderr(
             `envoy-channel: the session could not be told ${told} — ${messageFor(noticeError)}\n`,
           )

@@ -16,6 +16,7 @@ export const codexSchedules: readonly CodexSchedule[] = [
   { host: "codex", case: "handled", name: "custom-endpoint", placement: ["local"] },
   { host: "codex", case: "handled", name: "burst-admission", placement: ["local"] },
   { host: "codex", case: "handled", name: "nats-restore", placement: ["local"] },
+  { host: "codex", case: "handled", name: "outage-line", placement: ["local"] },
   { host: "codex", case: "handled", name: "later-attempts", placement: ["local"] },
   { host: "codex", case: "handled", name: "over-20000-records", placement: ["local"] },
   { host: "codex", case: "handled", name: "source-collisions", placement: ["local"] },

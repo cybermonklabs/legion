@@ -35,6 +35,7 @@ import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
 import { confirmCodexHookTake, readCodexPhaseNews } from "../src/legion/codex-phase-news"
 import { codexRoleBindingPath } from "../src/legion/codex-role-binding"
 import { runStops, type Stop } from "./cleanup-sequence"
+import { neverEnds } from "./codex-role-fixture"
 import {
   ISSUE_MESSAGE_TOPIC,
   issueMessageFrame,
@@ -312,6 +313,7 @@ export function codexConversations() {
     const confirmedGaps: EnvoyGapKey[] = []
     let gap: EnvoyGapKey | undefined
     let firstRegistration = 0
+    let refusesRegistrations = false
     const services = Bun.serve({
       port: 0,
       hostname: loopbackHost(),
@@ -331,6 +333,9 @@ export function codexConversations() {
         if (read.refusal !== undefined) return read.refusal
         const interest = { session_id: thread, machine_id: "test", dir: root }
         if (pathname === "/v1/interests/subscribe") {
+          if (refusesRegistrations) {
+            return Response.json({ error: "the listener takes no session" }, { status: 409 })
+          }
           const delivery = read.body["delivery"] as DeliveryRequest
           const topics = read.body["topics"] as string[]
           registrations.push({ topics, delivery })
@@ -635,24 +640,33 @@ exit "$(cat "$call/exit")"
     }
 
     const confirmHookTakes = async (): Promise<void> => {
-      const source = { home, sessionID: thread, claimToken: MANAGED_ROLE, generation: 1 }
+      const source = {
+        home,
+        sessionID: thread,
+        claimToken: MANAGED_ROLE,
+        generation: 1,
+        retryLockedUntil: neverEnds,
+      }
       for (const take of (await readCodexPhaseNews(source, true)).hooks) {
         if (!(await confirmCodexHookTake(source, take))) throw new Error("no such hook take")
       }
     }
 
-    const recorded = (): readonly RecordedAttempt[] =>
+    const completions = () =>
       readFileSync(codexHostRecordsFile(state, thread), "utf8")
         .split("\n")
-        .flatMap((line): RecordedAttempt[] => {
-          if (line === "") return []
-          const { kind, payload } = JSON.parse(line)
-          const attempt = kind === "completion" ? payload.identity.person?.attempt : undefined
-          if (attempt === undefined) return []
-          const { outcome } = payload
-          const row = outcome.effect?.row.person?.attempt
-          return [{ attempt, kind: outcome.kind, ...(row === undefined ? {} : { row }) }]
-        })
+        .filter((line) => line !== "")
+        .map((line) => JSON.parse(line))
+        .filter(({ kind }) => kind === "completion")
+        .map(({ payload }) => payload)
+
+    const recorded = (): readonly RecordedAttempt[] =>
+      completions().flatMap(({ identity, outcome }): RecordedAttempt[] => {
+        const attempt = identity.person?.attempt
+        if (attempt === undefined) return []
+        const row = outcome.effect?.row.person?.attempt
+        return [{ attempt, kind: outcome.kind, ...(row === undefined ? {} : { row }) }]
+      })
 
     return {
       root,
@@ -684,10 +698,18 @@ exit "$(cat "$call/exit")"
       postToolUse,
       managedRole,
       confirmHookTakes,
+      completions,
       recorded,
       accepts,
       refuse: (messageId: string, code: string): void => {
         refusals.set(messageId, code)
+      },
+      outage: async (): Promise<void> => {
+        const before = waiting()
+        refusesRegistrations = true
+        await waitUntil("the outage to wait for the hook", () => waiting() === before + 1)
+        refusesRegistrations = false
+        await waitUntil("the end of the outage to wait as well", () => waiting() === before + 2)
       },
       unstage: (): void => rmSync(join(inbox, "waiting"), { recursive: true }),
       until: waitUntil,

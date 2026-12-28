@@ -74,6 +74,56 @@ test("cards that arrive during one turn go into one hook context, and one row an
   expect(run.queuedRuns()).toBe(0)
 })
 
+test("the lines of an outage start no turn and leave no record, and a restart that finds them waiting holds up no message", async () => {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal)
+  await run.outage()
+  const asked = run.person(FIRST_SEND, "Ship it.")
+  const sent = run.send(asked)
+  const queued = await run.nextRun()
+  expect(queued.message).toBe("Ship it.")
+  queued.end()
+  journal.append(...inputRows(queued.message, queued.clientId))
+  await run.until("the message's answer", () => sent.answers().includes("done"))
+  expect(run.waiting()).toBe(2)
+
+  await run.kill()
+  await run.start(journal)
+  expect(await run.relay(asked)).toBe("done")
+  expect(await run.relay(run.person(SECOND_SEND, "Then tag it."))).toBe("queued")
+  expect(run.queuedRuns()).toBe(2)
+  expect(run.completions()).toEqual([
+    expect.objectContaining({
+      identity: expect.objectContaining({ person: expect.objectContaining({ id: FIRST_SEND }) }),
+    }),
+  ])
+})
+
+test("the lines of an outage during a turn go to the hook with the message behind them, and only the message is recorded", async () => {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
+  journal.append(turnStarted)
+  await run.start(journal)
+  await run.outage()
+  const asked = run.person(FIRST_SEND, "Ship it.")
+  const sent = run.send(asked)
+  await run.until("the message to wait behind the lines", () => run.waiting() === 3)
+  const context = await run.postToolUse()
+  expect(context).toMatch(
+    /notice: Envoy inbound unavailable[\s\S]*notice: Envoy inbound restored[\s\S]*Ship it\.$/,
+  )
+  journal.append(hookContextRow(context))
+  await run.until("the message's answer", () => sent.answers().includes("done"))
+
+  await run.kill()
+  await run.start(journal)
+  expect(await run.relay(asked)).toBe("done")
+  expect(run.queuedRuns()).toBe(0)
+  expect(run.completions()).toHaveLength(1)
+  expect(run.recorded()).toEqual([{ attempt: 1, kind: "conversation", row: 1 }])
+})
+
 test("a person's words that the hook gave Codex are not shown again after a kill before their record", async () => {
   const run = open(THREAD)
   const journal = run.rollout({ made: 1 })

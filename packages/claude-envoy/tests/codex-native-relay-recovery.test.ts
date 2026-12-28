@@ -27,6 +27,7 @@ import {
   TurnCompleted,
   UserItem,
 } from "./codex-native-relay-fixture"
+import { neverEnds } from "./codex-role-fixture"
 
 const { nativeBinary, registerManagedTests, scratch } = nativeRelayFixture()
 
@@ -55,6 +56,7 @@ test.each(["evt-first", undefined])(
       sessionID: "01a2b5d3-56bd-7681-b489-339810d0ce49",
       claimToken: "claim",
       generation: 1,
+      retryLockedUntil: neverEnds,
     }
     const made = await prepareManagedCodexHandoff(source, join(source.home, "inbox"), "1.json", {
       dispatchMessageId: "message-1",

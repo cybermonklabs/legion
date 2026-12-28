@@ -56,6 +56,7 @@ import {
   releaseCodexHookTake,
 } from "../src/legion/codex-phase-news"
 import { recordedTakes } from "./codex-recorded-takes"
+import { neverEnds } from "./codex-role-fixture"
 import { FakeNatsServer } from "./fake-nats-server"
 import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -1070,7 +1071,13 @@ async function checkManagedLifecycle(
     if (zeroRecovery || observedHook) {
       const stateFile = join(home, `phase-${threadId}.json`)
       const receipts = codexPhaseNewsDirectory(home, threadId)
-      const source = () => ({ home, sessionID: threadId, claimToken, generation })
+      const source = () => ({
+        home,
+        sessionID: threadId,
+        claimToken,
+        generation,
+        retryLockedUntil: neverEnds,
+      })
       await postWait("the out-of-band CI check", firstWait)
       const observationTurn = await startTurn(observePrompt)
       await role.send({ event: "turn-started", text: observePrompt })
@@ -1099,7 +1106,13 @@ async function checkManagedLifecycle(
     if (zeroRecovery) {
       const stateFile = join(home, `phase-${threadId}.json`)
       const receipts = codexPhaseNewsDirectory(home, threadId)
-      const source = () => ({ home, sessionID: threadId, claimToken, generation })
+      const source = () => ({
+        home,
+        sessionID: threadId,
+        claimToken,
+        generation,
+        retryLockedUntil: neverEnds,
+      })
       if (staleZero) {
         await role.stop()
         const originalOwner = {
@@ -1214,7 +1227,13 @@ async function checkManagedLifecycle(
       acceptedAfterExpiry
     ) {
       const receipts = codexPhaseNewsDirectory(home, threadId)
-      const source = () => ({ home, sessionID: threadId, claimToken, generation })
+      const source = () => ({
+        home,
+        sessionID: threadId,
+        claimToken,
+        generation,
+        retryLockedUntil: neverEnds,
+      })
       let historicalClientId: string | undefined
       let historicalSequence: number | undefined
       if (historicalOwed) {
@@ -1874,7 +1893,7 @@ globalThis.fetch = (url, options) => {
       }
       const confirmed = variant === "confirmed direct wait"
       const journal = await readCodexPhaseNews(
-        { home, sessionID: threadId, claimToken, generation },
+        { home, sessionID: threadId, claimToken, generation, retryLockedUntil: neverEnds },
         false,
       )
       expect(journal.wait).toMatchObject({ id: confirmed ? firstWait : null, waitingOn: "CI" })
@@ -2052,7 +2071,10 @@ if (["reply", "refusal", "capacity"].includes(${JSON.stringify(fault)})) {
       await declareWait()
       expect(waiting?.id).toBe(firstWait)
       const declared = (
-        await readCodexPhaseNews({ home, sessionID: threadId, claimToken, generation }, false)
+        await readCodexPhaseNews(
+          { home, sessionID: threadId, claimToken, generation, retryLockedUntil: neverEnds },
+          false,
+        )
       ).wait
       expect(declared).toMatchObject({ id: firstWait })
       expect(await readFile(join(receipts, "wait-declaration-sequence"), "utf8")).toBe(
@@ -2060,7 +2082,13 @@ if (["reply", "refusal", "capacity"].includes(${JSON.stringify(fault)})) {
       )
     }
     const inbox = codexInboxDirectory(state, threadId)
-    const source = () => ({ home, sessionID: threadId, claimToken, generation })
+    const source = () => ({
+      home,
+      sessionID: threadId,
+      claimToken,
+      generation,
+      retryLockedUntil: neverEnds,
+    })
     if (!unbound) {
       sendOrdinary()
       await until(
@@ -2358,7 +2386,13 @@ await takeInbox(inbox, "hook", undefined, async (name) => {
         ).toBe(false)
         expect(reports).toEqual([])
         const recovered = await readCodexPhaseNews(
-          { home, sessionID: threadId, claimToken, generation },
+          {
+            home,
+            sessionID: threadId,
+            claimToken,
+            generation,
+            retryLockedUntil: neverEnds,
+          },
           true,
         )
         expect(recovered.hooks).toEqual([

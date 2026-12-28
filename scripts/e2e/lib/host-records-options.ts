@@ -35,6 +35,7 @@ export const schedules: readonly Schedule[] = [
   { case: "handled", name: "nats-restore", placement: ["local"] },
   { case: "handled", name: "terminal-retained-handle", placement: ["local"] },
   { case: "handled", name: "bridge-repeat-echo", placement: ["local"] },
+  { case: "handled", name: "outage-line", placement: ["local"] },
   { case: "outage", name: "before-admission", placement: ["local"] },
   { case: "outage", name: "after-exposure", placement: ["local"] },
   { case: "upgrade", name: "legacy-takeover", placement: ["local"], base: true },

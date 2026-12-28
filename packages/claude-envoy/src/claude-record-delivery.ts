@@ -540,6 +540,11 @@ export function createClaudeRecordDelivery(
     if (inbox.length > INBOX_LIMIT) inbox.pop()
   }
 
+  const show = async (notification: ChannelNotification): Promise<void> => {
+    if (input.notifier.card === undefined) await input.notifier.notification(notification)
+    else await input.notifier.card(notification)
+  }
+
   return {
     enqueue({ subject, raw, frame, late, deliveryKey }, lifetime) {
       const runtime = input.runtime()
@@ -1018,8 +1023,12 @@ export function createClaudeRecordDelivery(
           `the notice names session ${addressed}, and this process serves ${input.identity.id}`,
         )
       }
-      if (input.notifier.card === undefined) await input.notifier.notification({ content })
-      else await input.notifier.card({ content })
+      await show({ content })
+    },
+
+    async status(content) {
+      if (input.stopping?.() === true) return
+      await show({ content, status: true })
     },
 
     inbox: () => [...inbox],

@@ -1,11 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import {
-  appendFileSync,
-  mkdirSync,
-  readdirSync,
-  writeFileSync,
-} from "node:fs";
+import { appendFileSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { delayedPerson, firstRowOnly, goBack, queueRefused } from "./host-records-codex-captures";
 import {
@@ -34,6 +29,7 @@ import {
 } from "./host-records-codex-transitions";
 import type { Rig } from "./host-records-host";
 import type { Schedule, Selection } from "./host-records-options";
+import { outageLine } from "./host-records-outage-line";
 import type { Relay } from "./host-records-relay-wire";
 import { roleMessage } from "./host-records-role";
 import { type Json, Refusal, record, until } from "./host-records-runtime";
@@ -556,6 +552,21 @@ export class CodexScenarios {
     assert.equal(host.shown(fresh.words).length, 1);
     await host.capture("nats-restored");
   }
+  private async outageLine(host: CodexHost): Promise<void> {
+    await outageLine({
+      stack: this.context.stackCommand,
+      handle: async (label) => (await this.handled(host, marker(label))).words,
+      restart: async () => {
+        await host.kill();
+        await host.resume();
+      },
+      lines: async () => host.waitingItems(),
+      shown: (words) => this.shown(host, words),
+      records: async () => host.records(),
+      requests: () => this.model.requests,
+    });
+    await host.capture("outage-line");
+  }
   private async sideQuestion(host: CodexHost): Promise<void> {
     const asked = (id: string) =>
       this.model.requests.filter(({ latest }) => latest.includes(`HOST-RECORDS-SIDE:${id}`)).length;
@@ -701,6 +712,9 @@ export class CodexScenarios {
           break;
         case "handled/nats-restore":
           await this.natsRestore(await this.started(dir));
+          break;
+        case "handled/outage-line":
+          await this.outageLine(await this.started(dir));
           break;
         case "handled/side-question":
           await this.sideQuestion(await this.started(dir));
