@@ -299,6 +299,128 @@ func (m *sessionDelivery) confirmRegistered(ctx context.Context, d *listenerDeps
 	}
 }
 
+// confirmRegisteredFromPlan confirms the consumer of a session whose registration just wrote the
+// interest row at rowRevision with planTopics and the session entry with consumerStart. The first
+// pass of the fence uses that known data: it skips the session-entry and interest-row bucket reads
+// that registeredTarget makes (the registration just wrote both), builds the stored-row filter
+// from planTopics through storedRowFilter (which reads lane holders from the bucket), and calls
+// Ensure with that filter and consumerStart. When the fence finds the row revision unchanged, the
+// consumer is confirmed from the values this registration stored. When the fence finds the row
+// moved (another listener, a delete or a reaper wrote a different row between this registration's
+// UpsertPlanned and this confirmation), the fence's next pass falls through to the full
+// registeredTarget, which reads the bucket to learn what the other writer left.
+//
+// A lost connection is handled as confirmRegistered does (relockAfterReconnect), and after a
+// reconnect the full registeredTarget path is used: the reconnect invalidates the known data.
+func (m *sessionDelivery) confirmRegisteredFromPlan(
+	ctx context.Context, d *listenerDeps, sessionID string, ackFloor uint64,
+	planTopics []string, rowRevision uint64, consumerStart uint64,
+	unlock *func(),
+) repairResult {
+	if m == nil || m.consumers == nil {
+		return repairResult{}
+	}
+	firstPass := true
+	for {
+		var repair repairResult
+		if firstPass {
+			repair = m.repairRegisteredFromPlan(ctx, d, sessionID, ackFloor, planTopics, rowRevision, consumerStart)
+			firstPass = false
+			// The plan-based closure cannot retry with stale data. When the fence found the
+			// row moved (errFilterOlderRow), fall through to the full path whose closure
+			// reads the bucket on every pass.
+			if errors.Is(repair.err, errFilterOlderRow) {
+				continue
+			}
+		} else {
+			repair = m.repairRegistered(ctx, d, sessionID, ackFloor, repairAfterRegistration)
+		}
+		if !m.relockAfterReconnect(ctx, sessionID, unlock, repair.lost) {
+			return repair
+		}
+		// After a reconnect, known data is stale: use the full path.
+		firstPass = false
+	}
+}
+
+// repairRegisteredFromPlan is the first-pass variant of repairRegistered that skips the session-
+// entry and interest-row bucket reads. It builds the consumer target from planTopics and
+// consumerStart (the values the registration just wrote), still reads lane holders from the bucket
+// (storedRowFilter), and calls Ensure. The fence reads storedTopics after the write to verify the
+// row has not moved; if it has, the write closure signals filterWriteNotMade on its second call
+// (plan data is stale for a retry), and confirmRegisteredFromPlan's next iteration uses the full
+// repairRegistered which reads the bucket to learn what the other writer stored.
+func (m *sessionDelivery) repairRegisteredFromPlan(
+	ctx context.Context, d *listenerDeps, sessionID string, ackFloor uint64,
+	planTopics []string, rowRevision uint64, consumerStart uint64,
+) repairResult {
+	after := repairAfterRegistration
+	var result repairResult
+	var lost error
+	passed := false
+	result.err = fenceFilterWrite(ctx, m.logger, d.registry, sessionID, after, nil, func() (uint64, filterWriteOutcome) {
+		if m.beforeRepairPlan != nil {
+			m.beforeRepairPlan()
+		}
+		if passed {
+			// The fence found the row moved and called the closure again. Plan data is stale:
+			// signal the fence to stop. confirmRegisteredFromPlan's outer loop falls through
+			// to the full repairRegistered path.
+			return 0, filterWriteNotMade
+		}
+		passed = true
+		start := consumerStart
+		if ackFloor > 0 {
+			start = max(start, ackFloor+1)
+		}
+		filter, err := m.storedRowFilter(ctx, d.registry, sessionID, planTopics)
+		if err != nil {
+			m.logger.Warn("listener could not judge the topics of a session whose consumer it is confirming from its plan",
+				slog.String("session_id", sessionID), slog.String("error", err.Error()))
+			m.registrations.mark(sessionID)
+			return 0, filterWriteNotMade
+		}
+		result.revision = rowRevision
+		result.confirmed = false
+		if m.afterRepairPlan != nil {
+			m.afterRepairPlan()
+		}
+		start2, err := m.consumers.Ensure(ctx, sessionID, filter, start)
+		result.confirmed = err == nil
+		result.created = result.created || start2.Created
+		switch {
+		case err != nil:
+			m.registrations.mark(sessionID)
+			m.logger.Warn("listener could not repair the consumer of a session the bucket holds a record for",
+				slog.String("session_id", sessionID), slog.String("after", after), slog.Any("filter", filter),
+				slog.Uint64("consumer_start", start), slog.String("error", err.Error()))
+			if consumerCallAnswered(err) {
+				return 0, filterWriteNotMade
+			}
+			lost = cmp.Or(lost, lostConnection(err))
+		case start2.Created:
+			m.registrations.mark(sessionID)
+			m.logger.Warn("listener created the consumer of a session the bucket holds a record for again",
+				slog.String("session_id", sessionID), slog.String("after", after), slog.Any("filter", filter),
+				slog.Uint64("consumer_start", start), slog.Uint64("ack_floor", ackFloor))
+			m.consumerCounts.repaired(sessionID)
+		case start2.Updated:
+			m.logger.Warn("listener set the filter of the consumer of a session to the topics the bucket holds for it",
+				slog.String("session_id", sessionID), slog.String("after", after), slog.Any("filter", filter))
+		default:
+			return 0, filterWriteSettled
+		}
+		return rowRevision, filterWriteLanded
+	})
+	switch {
+	case !filterLeftUnconfirmed(result.err):
+	default:
+		m.filterUnconfirmed(sessionID)
+	}
+	result.lost = cmp.Or(lost, lostConnection(result.err))
+	return result
+}
+
 func (m *sessionDelivery) relockAfterReconnect(ctx context.Context, sessionID string, unlock *func(), err error) bool {
 	if !errors.Is(err, bus.ErrRequestLostWithConnection) {
 		return false

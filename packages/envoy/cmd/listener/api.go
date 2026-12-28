@@ -3011,7 +3011,11 @@ func (d *listenerDeps) registerPass(
 	}
 	if outcome.relayed() && !outcome.creating {
 		confirmCtx, cancel := withoutCancel(locked, d.clk(), budgetEnds)
-		repair := d.consumers.confirmRegistered(confirmCtx, d, body.SessionID, outcome.ackFloor, &unlock)
+		repair := d.consumers.confirmRegisteredFromPlan(
+			confirmCtx, d, body.SessionID, outcome.ackFloor,
+			plan.Topics, registered.rowRevision, entry.ConsumerStart,
+			&unlock,
+		)
 		registered.repairSettled = repair.err == nil && repair.confirmed && repair.revision == registered.rowRevision
 		cancel()
 	}
