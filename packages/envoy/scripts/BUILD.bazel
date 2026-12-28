@@ -1,5 +1,7 @@
 load("@dispatch_build_pins//:pins.bzl", "PINS")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//bazel:dispatch_inputs.bzl", "DISPATCH_RELEASE_RECIPE_FILES")
+load("//bazel:dispatch_release_recipe.bzl", "dispatch_release_recipe")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:module_seed.bzl", "go_module_seed")
@@ -803,10 +805,17 @@ sh_binary(
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
+filegroup(
+    name = "dispatch_release_recipe",
+    srcs = DISPATCH_RELEASE_RECIPE_FILES.values(),
+    visibility = ["//scripts:__pkg__"],
+)
+
 [
     dispatch_release_build(
         name = "dispatch_%s_release" % build,
         commit = PINS[pin],
+        recipe = dispatch_release_recipe("dispatch_%s_release_source" % build),
         source = "@dispatch_%s_release_source//:release" % build,
         tags = ["manual"],
         visibility = ["//packages/envoy/cmd/dispatch:__pkg__"] + (
@@ -830,6 +839,7 @@ sh_binary(
 
 dispatch_release_build(
     name = "issue_create_producer",
+    recipe = dispatch_release_recipe("dispatch_issue_create_source"),
     source = "@dispatch_issue_create_source//:release",
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )

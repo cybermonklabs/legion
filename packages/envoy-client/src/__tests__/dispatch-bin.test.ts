@@ -1,12 +1,12 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { join } from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
+import { dispatchEntry } from "../../test/dispatch-entry";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
-const ENTRY = join(import.meta.dir, "..", "..", "bin", "dispatch.ts");
+const ENTRY = dispatchEntry();
 const PROJECTS = 4000;
 
 const PICTURE_VERSION = "/api/v1/artifacts/01234567-0000-4000-8000-000000000003/versions/1";
