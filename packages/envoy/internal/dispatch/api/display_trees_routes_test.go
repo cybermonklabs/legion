@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -532,21 +533,12 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 
 	routes := 0
 	var reads atomic.Int64
-	var beside []func(*testing.T)
-	groups := 0
-	readBeside := func() {
-		if len(beside) == 0 {
-			return
-		}
-		groups++
-		walks := beside
-		beside = nil
-		t.Run(fmt.Sprintf("reads %d", groups), func(t *testing.T) {
-			for _, walk := range walks {
-				walk(t)
-			}
-		})
-	}
+	// The GETs between two fixed points run storedTextReadsAtOnce at a time, each as the case's own
+	// subtest on a goroutine the case bounds. As parallel subtests they gave up the case's
+	// -test.parallel slot and waited behind the shard's other cases for one (INFRA-9347).
+	beside := make(chan struct{}, storedTextReadsAtOnce)
+	var walking sync.WaitGroup
+	defer walking.Wait()
 	for _, route := range (&server{}).routes() {
 		name := route.Method + " " + route.Pattern
 		if route.Method != http.MethodGet && name != relatedRead && name != relatedSearchesRead {
@@ -572,24 +564,27 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 		walk := func(t *testing.T) {
 			reads.Add(int64(world.driveStoredText(t, route, targets, read.body, paths, documents[route.Version], cut)))
 		}
-		// A read served over POST, or a GET whose read class writes state, is a fixed point: it
+		// A read served over POST, or a GET whose read class declares a write, is a fixed point: it
 		// runs alone, after every read the table lists before it and before every read after it.
-		// The GETs between two fixed points write no state, so they run at once.
 		if route.Method != http.MethodGet || declaredClass(route).Writes != readWritesNothing {
-			readBeside()
+			walking.Wait()
 			t.Run(name, walk)
 			continue
 		}
-		beside = append(beside, func(t *testing.T) {
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				walk(t)
-			})
-		})
+		beside <- struct{}{}
+		walking.Add(1)
+		go func() {
+			defer walking.Done()
+			defer func() { <-beside }()
+			t.Run(name, walk)
+		}()
 	}
-	readBeside()
+	walking.Wait()
 	t.Logf("walked %d routes that answer stored text, in %d readings", routes, reads.Load())
 }
+
+// storedTextReadsAtOnce bounds the stored-text reads that run at once between two fixed points.
+const storedTextReadsAtOnce = 4
 
 func (w *driveWorld) driveStoredText(t *testing.T, route apiRoute, targets []string, body any, paths []storedTextPath, document map[string]any, cut string) int {
 	t.Helper()
