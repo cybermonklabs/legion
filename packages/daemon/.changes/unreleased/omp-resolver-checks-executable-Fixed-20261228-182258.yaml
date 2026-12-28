@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  The launcher's session peer check and the test helpers that read Oh My Pi's embedded natives take
+  the omp.real behind the agent-session wrapper only when it is a compiled executable. Where it is
+  a script, as in an image that wraps Oh My Pi twice, they take the compiled omp.real beside the
+  omp entry, and they refuse when neither file is a compiled executable.
+time: 2026-12-28T18:22:58Z
+custom:
+    Issue: omp-resolver-checks-executable
