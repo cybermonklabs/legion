@@ -24,7 +24,7 @@ func ciGapProved(reason string) bool {
 // recordCopyFetches writes one row per copy the copy lane fetched, before any of them is applied
 // or handed back. A stop that ends the fetch still writes them.
 func (c *CIIntake) recordCopyFetches(ctx context.Context, messages []bus.CIMessage) error {
-	if c.positionKey != bus.DispatchCICopiesPosition || len(messages) == 0 {
+	if c.positionKey != "" || len(messages) == 0 {
 		return nil
 	}
 	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), intakeHoldRenew)
