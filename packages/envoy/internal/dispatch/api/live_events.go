@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -233,7 +234,7 @@ func (d *socketEventDelivery) visiblePage(page []relayedEvent) ([]relayedEvent, 
 		return nil, errNoRequestViewer
 	}
 	readCtx := d.ctx
-	if pageRestricted || !viewerSeesEveryRow(viewer) {
+	if pageRestricted || !access.SeesEveryRow(viewer) {
 		if reader, ok := model.SocketReader(d.ctx); ok {
 			fresh, err := d.server.resolveSocketViewer(d.ctx, reader)
 			if err != nil {
@@ -244,7 +245,7 @@ func (d *socketEventDelivery) visiblePage(page []relayedEvent) ([]relayedEvent, 
 			readCtx = socketReaderContext(d.ctx, reader)
 		}
 	}
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		return page, nil
 	}
 	ids := make([]int64, len(page))
@@ -352,7 +353,7 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEv
 	if !held {
 		return nil, errNoRequestViewer
 	}
-	scoped := !viewerSeesEveryRow(viewer)
+	scoped := !access.SeesEveryRow(viewer)
 	var rows []model.Event
 	var err error
 	if scoped {
@@ -494,7 +495,7 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, publi
 	if !held {
 		return eventReplay{lag: lag}, errNoRequestViewer
 	}
-	if !viewerSeesEveryRow(viewer) {
+	if !access.SeesEveryRow(viewer) {
 		return s.scopedReplayThrough(ctx, from, published, publishedAt, complete, behind, lag)
 	}
 	missed, restricted, err := s.readEventRowsWithRestriction(systemLogRead(withHeldViewer(ctx, *model.ServerViewer)), model.Actor{}, eventRestrictedSelect+`
@@ -516,7 +517,7 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, publi
 				if err != nil {
 					return eventReplay{lag: lag}, err
 				}
-				if !viewerSeesEveryRow(fresh) {
+				if !access.SeesEveryRow(fresh) {
 					reader.Viewer = &fresh
 					return s.scopedReplayThrough(socketReaderContext(ctx, reader), from, published, publishedAt, complete, behind, lag)
 				}

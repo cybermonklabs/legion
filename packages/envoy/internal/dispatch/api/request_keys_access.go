@@ -96,7 +96,7 @@ func (s *server) prepareRemovedArtifactReplay(r *http.Request) (*http.Request, e
 		return r, errNoAdmittedCaller
 	}
 	r, viewer, resolved, viewerErr := s.requestViewerOf(r)
-	if viewerErr == nil && resolved && viewerSeesEveryRow(viewer) {
+	if viewerErr == nil && resolved && access.SeesEveryRow(viewer) {
 		return r, nil
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), keyedBookkeeping)
@@ -230,7 +230,7 @@ func (s *server) keyedPathVisible(w http.ResponseWriter, r *http.Request, handle
 		s.writeHandlerError(w, r, errNoRequestViewer)
 		return false
 	}
-	if viewerSeesEveryRow(viewer) || receivedOnly(r.Context()) {
+	if access.SeesEveryRow(viewer) || receivedOnly(r.Context()) {
 		return true
 	}
 	if mark {
@@ -502,7 +502,7 @@ func (s *server) authorizeKeyedAnswer(w http.ResponseWriter, r *http.Request, he
 // judged again: for everybody else the kept answer stands, whatever became of the rows that it names.
 func (s *server) callerMissesRows(r *http.Request) bool {
 	_, viewer, resolved, err := s.requestViewerOf(r)
-	return err != nil || resolved && !viewerSeesEveryRow(viewer)
+	return err != nil || resolved && !access.SeesEveryRow(viewer)
 }
 
 // withholdStoredAnswer answers a repeat whose first answer, a success of status, names a row that its caller
@@ -515,7 +515,7 @@ func withholdStoredAnswer(w http.ResponseWriter, r *http.Request, status int) {
 }
 
 func (s *server) keyedAnswerVisible(r *http.Request, held heldRequestKey, viewer model.Viewer) (bool, error) {
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		return true, nil
 	}
 	if handled, visible, err := s.agentMarkAnswerVisible(r, held); handled {
@@ -528,7 +528,7 @@ func (s *server) keyedAnswerVisible(r *http.Request, held heldRequestKey, viewer
 		return false, nil
 	}
 	ctx = withWriteViewer(ctx)
-	if writes, carried := viewerFrom(ctx); carried {
+	if writes, carried := carriedViewer(ctx, true); carried {
 		viewer = writes
 	}
 	if receivedOnly(ctx) && held.method == r.Method && held.path == r.URL.Path {
@@ -660,7 +660,7 @@ func (s *server) visibleReplayRecipients(ctx context.Context, stored *model.Writ
 	if stored == nil || len(stored.EventIDs) == 0 {
 		return stored
 	}
-	if viewer, err := s.requestViewer(ctx); err == nil && viewerSeesEveryRow(viewer) {
+	if viewer, err := s.requestViewer(ctx); err == nil && access.SeesEveryRow(viewer) {
 		return stored
 	}
 	rows, err := s.deps.Store.Pool.Query(ctx, `select id from events where id = any($1::bigint[]) order by id`, stored.EventIDs)

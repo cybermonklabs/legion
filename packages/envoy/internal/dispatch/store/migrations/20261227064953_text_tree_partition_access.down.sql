@@ -2,7 +2,7 @@
 do $partitions$
 declare
   part record;
-  rights text;
+  given record;
 begin
   for part in
     select c.oid::regclass as name,
@@ -23,10 +23,13 @@ begin
     if not (part.before ->> 'secured')::boolean then
       execute format('alter table only %s disable row level security', part.name);
     end if;
-    select string_agg(held, ', ') into rights from jsonb_array_elements_text(part.before -> 'rights') held;
-    if rights is not null then
-      execute format('grant %s on %s to dispatch_app', rights, part.name);
-    end if;
+    for given in
+      select role, string_agg(privilege, ', ') as rights
+        from jsonb_each(part.before -> 'rights') held(role, privileges), jsonb_array_elements_text(privileges) privilege
+       group by role
+    loop
+      execute format('grant %s on %s to %s', given.rights, part.name, given.role);
+    end loop;
   end loop;
 end
 $partitions$;

@@ -72,11 +72,11 @@ func itemOfKind(kind, id string) string {
 	return id
 }
 
-// TestACopyWhoseItemNobodyFindsIsReadByNobody stores copies of items that do not exist in each table that the registry marks
-// with NobodyWhen, one of each kind that the table takes: first without keys, as from before the release, and once the
-// key fill has ended with those of the table's own trigger. While everything is public they are read like any other row.
-// Beside a private project no reader reads one, not even a full member who sees every project, and each reader still reads
-// the copy whose message stands.
+// TestACopyWhoseItemNobodyFindsIsReadByNobody stores copies of items that do not exist in each table of itemCopies, one of
+// each kind that the table takes: first without keys, as from before the release, and once the key fill has ended with those
+// of the table's own trigger. While everything is public they are read like any other row. Beside a private project no
+// reader reads one, not even with the marker of a reader who sees every project, and each reader still reads the copy whose
+// message stands. The control gives the copies that marker.
 func TestACopyWhoseItemNobodyFindsIsReadByNobody(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -143,9 +143,14 @@ func TestACopyWhoseItemNobodyFindsIsReadByNobody(t *testing.T) {
 		slices.Sort(stored[table])
 	}
 
-	read := func(viewer Viewer, table string) (held []string) {
+	read := func(viewer Viewer, marker, table string) (held []string) {
 		t.Helper()
 		readAsTextSearcher(t, database, viewer, func(tx pgx.Tx) {
+			if marker != "" {
+				if _, err := tx.Exec(t.Context(), `select set_config('dispatch.viewer_sees', current_setting('dispatch.viewer_sees') || ',' || $1, true)`, marker); err != nil {
+					t.Fatal(err)
+				}
+			}
 			label := `kind || ' ' || ` + itemCopies[table].item
 			rows, err := tx.Query(t.Context(), `select `+label+` from `+table+` where `+label+` = any($1)`, stored[table])
 			if err != nil {
@@ -160,24 +165,35 @@ func TestACopyWhoseItemNobodyFindsIsReadByNobody(t *testing.T) {
 	}
 	everybody := Viewer{Person: "carol", Sees: []string{"SEEDA", "SEEDB"}, EveryProject: true, Open: true}
 	for _, table := range tables {
-		if held := read(everybody, table); !slices.Equal(held, stored[table]) {
+		if held := read(everybody, "", table); !slices.Equal(held, stored[table]) {
 			t.Errorf("while everything is public a full member reads %q in %s, want %q", held, table, stored[table])
 		}
 	}
 	changeRow(t, database, `update projects set visibility = 'private', owner = 'carol@example.com' where key = 'SEEDB'`)
-	for reader, viewer := range map[string]Viewer{
-		"a full member who sees every project": everybody,
-		"a full member outside":                {Person: "dave", Sees: []string{"SEEDA"}, Open: true},
-		"a limited member":                     {Person: "erin", Sees: []string{"SEEDA"}},
-		"a session of the public project":      {Session: "a-session", HeldTo: "SEEDA", Sees: []string{"SEEDA"}},
+	for reader, viewer := range map[string]struct {
+		Viewer
+		marker string
+	}{
+		"a full member who sees every project": {everybody, ""},
+		"a reader with the marker of a link":   {everybody, EveryProjectTarget},
+		"a full member outside":                {Viewer{Person: "dave", Sees: []string{"SEEDA"}, Open: true}, ""},
+		"a limited member":                     {Viewer{Person: "erin", Sees: []string{"SEEDA"}}, ""},
+		"a session of the public project":      {Viewer{Session: "a-session", HeldTo: "SEEDA", Sees: []string{"SEEDA"}}, ""},
 	} {
 		for _, table := range tables {
-			if held := read(viewer, table); !slices.Equal(held, []string{standing[table]}) {
+			if held := read(viewer.Viewer, viewer.marker, table); !slices.Equal(held, []string{standing[table]}) {
 				t.Errorf("beside a private project %s reads %q in %s, want %q alone", reader, held, table, standing[table])
 			}
 		}
 	}
 	requireRowSecurityExpectedKeys(t, database, tables)
+	for _, table := range tables {
+		storeInOrder(t, database, 2, storedStatement{`set local session_replication_role = replica`, nil},
+			storedStatement{`update ` + table + ` set target_project_keys = array[$1::text] where $2 = any(target_project_keys)`, []any{EveryProjectTarget, NobodyTarget}})
+		if held := read(everybody, EveryProjectTarget, table); !slices.Equal(held, stored[table]) {
+			t.Errorf("control: with the marker of a link the reader reads %q in %s, want %q", held, table, stored[table])
+		}
+	}
 }
 
 func kindsOfTables(t *testing.T, database *Store, tables []string) map[string][]string {

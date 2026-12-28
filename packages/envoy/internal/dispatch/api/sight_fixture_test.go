@@ -28,7 +28,7 @@ type sightFixture struct {
 	seen, hidden, empty                 projectFixture
 	hiddenChild, seenWaiting            string
 	hiddenSession, hiddenFile           string
-	hiddenHandoff                       string
+	hiddenHandoff, seenCites            string
 	walkValues, seenValues, emptyValues map[string]string
 	walkMarkers, walkReads              []string
 	hiddenNoLonger                      func(t *testing.T)

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -111,6 +112,16 @@ func TestTheKeyFillFinishesARowThatManyOthersTakeKeysFrom(t *testing.T) {
 	}
 }
 
+func slowReplies(t *testing.T, database *Store, each time.Duration) {
+	t.Helper()
+	changeRow(t, database, fmt.Sprintf(`create function slow_reply() returns trigger language plpgsql as $$
+		begin
+			perform pg_sleep(%f);
+			return new;
+		end $$;
+		create trigger slow_reply before update on messages for each row when (old.in_reply_to is not null) execute function slow_reply()`, each.Seconds()))
+}
+
 // Each reply here takes an eighth of the limit, so a page of a fixed size would run out of time and start again.
 func TestTheKeyFillCarriesKeysInPagesThatFitItsLimit(t *testing.T) {
 	t.Parallel()
@@ -124,12 +135,7 @@ func TestTheKeyFillCarriesKeysInPagesThatFitItsLimit(t *testing.T) {
 	// The walk writes what a reply can have before the message it quotes, so the replies get that here and the pages alone
 	// write the rest.
 	changeRow(t, database, `update messages set project_key = project_key where in_reply_to is not null`)
-	changeRow(t, database, fmt.Sprintf(`create function slow_reply() returns trigger language plpgsql as $$
-		begin
-			perform pg_sleep(%f);
-			return new;
-		end $$;
-		create trigger slow_reply before update on messages for each row when (old.in_reply_to is not null) execute function slow_reply()`, limit.Seconds()/8))
+	slowReplies(t, database, limit/8)
 	fills := quoting.fills()
 	ranOut := 0
 	fills[0].around = func(_ context.Context, batch func() (bool, error)) (bool, error) {
@@ -224,17 +230,21 @@ func TestTheKeyFillWaitsForARowThatAnotherTransactionHolds(t *testing.T) {
 	}
 }
 
-// Without the two conditions on the rows that a message passes its keys on to, one message carries all of its replies.
+// Without the two conditions on the rows that a message passes its keys on to, one message carries all of its replies. Here
+// they take five times the limit together, on a server of any speed.
 func TestTheKeyFillStopsAtAMessageThatCarriesItsReplies(t *testing.T) {
 	t.Parallel()
 	replies := manyChildrenCases[2]
+	replies.children = 40
 	for _, childrenFirst := range []bool{false, true} {
 		t.Run(fmt.Sprintf("stored first=%t", childrenFirst), func(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
+			limit := keyFillDeadlockTimeout(t, database) / 2
 			fillClock(t, database)
 			seedContentProjects(t, database)
 			replies.store(t, database, childrenFirst)
+			slowReplies(t, database, limit/8)
 			var installed string
 			if err := database.Pool.QueryRow(t.Context(), `select pg_get_functiondef('public.messages_row_security_propagate()'::regprocedure)`).Scan(&installed); err != nil {
 				t.Fatal(err)

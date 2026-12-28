@@ -32,7 +32,6 @@ lock table "public"."agent_sessions",
   "public"."doc_retired_clients",
   "public"."doc_snapshots",
   "public"."document_edit_notices",
-  "public"."document_search_backfill",
   "public"."dpop_proofs",
   "public"."embedding_issue_sources",
   "public"."event_write_ids",
@@ -54,7 +53,6 @@ lock table "public"."agent_sessions",
   "public"."issue_role_holders",
   "public"."issue_role_session_holders",
   "public"."issue_sessions",
-  "public"."issue_sessions_fill",
   "public"."issue_task_progress_rules",
   "public"."item_person_mentions",
   "public"."kept_delivery_expiries",
@@ -86,11 +84,9 @@ lock table "public"."agent_sessions",
   "public"."route_roster",
   "public"."route_roster_session_projects",
   "public"."search_coverage_counts",
-  "public"."search_coverage_filled",
   "public"."search_coverage_issues",
   "public"."search_items_bm25_terms",
   "public"."search_items_bm25_terms_fill",
-  "public"."search_items_fill",
   "public"."search_term_queue",
   "public"."search_term_stats",
   "public"."search_term_totals",
@@ -102,7 +98,6 @@ lock table "public"."agent_sessions",
   "public"."session_projects",
   "public"."session_reached_projects",
   "public"."session_titles",
-  "public"."session_titles_backfill",
   "public"."spec_check_results",
   "public"."spec_check_run_reads",
   "public"."spec_sources",
@@ -248,10 +243,6 @@ alter table only "public"."document_edit_notices" enable row level security;
 create policy dispatch_row_security on "public"."document_edit_notices" to dispatch_app using ((("project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[]))))) with check ((("project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))));
 create policy dispatch_other_roles on "public"."document_edit_notices" using (not (select public.dispatch_request_role()));
 create policy dispatch_open_role on "public"."document_edit_notices" to dispatch_open using (true) with check (true);
-alter table only "public"."document_search_backfill" enable row level security;
-create policy dispatch_row_security on "public"."document_search_backfill" to dispatch_app using (false) with check (false);
-create policy dispatch_other_roles on "public"."document_search_backfill" using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
-revoke select, insert, update, delete on "public"."document_search_backfill" from dispatch_app;
 alter table only "public"."dpop_proofs" enable row level security;
 create policy dispatch_row_security on "public"."dpop_proofs" to dispatch_app using (false) with check (false);
 create policy dispatch_other_roles on "public"."dpop_proofs" using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
@@ -345,10 +336,6 @@ alter table only "public"."issue_sessions" enable row level security;
 create policy dispatch_row_security on "public"."issue_sessions" to dispatch_app using ((("project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("project_key" is null and ((select public.dispatch_viewer_open()))))) with check ((("project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("project_key" is null and ((select public.dispatch_viewer_open())))));
 create policy dispatch_other_roles on "public"."issue_sessions" using (not (select public.dispatch_request_role()));
 create policy dispatch_open_role on "public"."issue_sessions" to dispatch_open using (true) with check (true);
-alter table only "public"."issue_sessions_fill" enable row level security;
-create policy dispatch_row_security on "public"."issue_sessions_fill" to dispatch_app using (false) with check (false);
-create policy dispatch_other_roles on "public"."issue_sessions_fill" using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
-revoke select, insert, update, delete on "public"."issue_sessions_fill" from dispatch_app;
 alter table only "public"."issue_task_progress_rules" enable row level security;
 create policy dispatch_row_security on "public"."issue_task_progress_rules" to dispatch_app using ((("project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("project_key" is null and ((select public.dispatch_viewer_open()))))) with check ((("project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("project_key" is null and ((select public.dispatch_viewer_open())))));
 create policy dispatch_other_roles on "public"."issue_task_progress_rules" using (not (select public.dispatch_request_role()));
@@ -473,10 +460,6 @@ alter table only "public"."search_coverage_counts" enable row level security;
 create policy dispatch_row_security on "public"."search_coverage_counts" to dispatch_app using (false) with check (false);
 create policy dispatch_other_roles on "public"."search_coverage_counts" using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
 revoke select, insert, update, delete on "public"."search_coverage_counts" from dispatch_app;
-alter table only "public"."search_coverage_filled" enable row level security;
-create policy dispatch_row_security on "public"."search_coverage_filled" to dispatch_app using (false) with check (false);
-create policy dispatch_other_roles on "public"."search_coverage_filled" using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
-revoke select, insert, update, delete on "public"."search_coverage_filled" from dispatch_app;
 alter table only "public"."search_coverage_issues" enable row level security;
 create policy dispatch_row_security on "public"."search_coverage_issues" to dispatch_app using ((("project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("project_key" is null and ((select public.dispatch_viewer_open()))))) with check ((("project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("project_key" is null and ((select public.dispatch_viewer_open())))));
 create policy dispatch_other_roles on "public"."search_coverage_issues" using (not (select public.dispatch_request_role()));
@@ -489,10 +472,6 @@ alter table only "public"."search_items_bm25_terms_fill" enable row level securi
 create policy dispatch_row_security on "public"."search_items_bm25_terms_fill" to dispatch_app using (false) with check (false);
 create policy dispatch_other_roles on "public"."search_items_bm25_terms_fill" using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
 revoke select, insert, update, delete on "public"."search_items_bm25_terms_fill" from dispatch_app;
-alter table only "public"."search_items_fill" enable row level security;
-create policy dispatch_row_security on "public"."search_items_fill" to dispatch_app using (false) with check (false);
-create policy dispatch_other_roles on "public"."search_items_fill" using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
-revoke select, insert, update, delete on "public"."search_items_fill" from dispatch_app;
 alter table only "public"."search_term_queue" enable row level security;
 create policy dispatch_row_security on "public"."search_term_queue" to dispatch_app using (false) with check (false);
 create policy dispatch_other_roles on "public"."search_term_queue" using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
@@ -537,10 +516,6 @@ alter table only "public"."session_titles" enable row level security;
 create policy dispatch_row_security on "public"."session_titles" to dispatch_app using ((("project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[]))))) with check ((("project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))));
 create policy dispatch_other_roles on "public"."session_titles" using (not (select public.dispatch_request_role()));
 create policy dispatch_open_role on "public"."session_titles" to dispatch_open using (true) with check (true);
-alter table only "public"."session_titles_backfill" enable row level security;
-create policy dispatch_row_security on "public"."session_titles_backfill" to dispatch_app using (false) with check (false);
-create policy dispatch_other_roles on "public"."session_titles_backfill" using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
-revoke select, insert, update, delete on "public"."session_titles_backfill" from dispatch_app;
 alter table only "public"."spec_check_results" enable row level security;
 create policy dispatch_row_security on "public"."spec_check_results" to dispatch_app using ((("project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("project_key" is null and ((select public.dispatch_viewer_open()))))) with check ((("project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("project_key" is null and ((select public.dispatch_viewer_open())))));
 create policy dispatch_other_roles on "public"."spec_check_results" using (not (select public.dispatch_request_role()));

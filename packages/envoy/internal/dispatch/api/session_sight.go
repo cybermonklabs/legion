@@ -235,7 +235,7 @@ func (s *server) refuseOutsidersNamed(ctx context.Context, askID string, targets
 		return nil
 	}
 	viewer, err := s.requestViewer(ctx)
-	if err != nil || viewerSeesEveryRow(viewer) {
+	if err != nil || access.SeesEveryRow(viewer) {
 		return err
 	}
 	prepared := recipientCheck{}

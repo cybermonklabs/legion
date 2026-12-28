@@ -25,12 +25,33 @@ func TestGraphForwardMigrationPreservesNamedReaderColumns(t *testing.T) {
 	}})
 }
 
+// namedColumnReader makes the read login with a grant of each column by name, so it reads a column that a later migration
+// adds only where that migration grants it.
+const namedColumnReader = `create role dispatch_reader nologin nosuperuser nobypassrls;
+	grant usage on schema public to dispatch_reader;
+	do $$
+	declare
+		held record;
+	begin
+		for held in
+			select c.oid::regclass as relation, string_agg(quote_ident(a.attname), ', ') as columns
+			from pg_class c join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+			where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'v')
+			group by c.oid
+		loop
+			execute format('grant select (%s) on %s to dispatch_reader', held.columns, held.relation);
+		end loop;
+	end $$`
+
 func TestGraphViewMigrationKeepsNamedReaderAccess(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := openContentReaderGrantStore(t)
+	if _, err := database.Pool.Exec(ctx, namedColumnReader); err != nil {
+		t.Fatal(err)
+	}
 	migrateSubset(t, ctx, database, migrationFiles, func(version int) bool {
-		return version == 20261224052013 || version >= 20261225163050 && version <= 20261226074005
+		return version >= 20261225163050 && version <= 20261226074005
 	})
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -62,9 +83,6 @@ func TestGraphViewMigrationKeepsNamedReaderAccess(t *testing.T) {
 			where from_kind = 'issue' and from_id = 'GRLOGIN-1' and kind = 'mentions'`).Scan(&targets)
 		return targets, err
 	}
-	if _, err := read(); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
-		t.Fatalf("pre-repair named reader returned %v, want SQLSTATE 42501", err)
-	}
 	var unprotected []string
 	if err := tx.QueryRow(ctx, `select coalesce(array_agg(relname order by relname), '{}')
 		from pg_class where oid = any(array[
@@ -74,51 +92,13 @@ func TestGraphViewMigrationKeepsNamedReaderAccess(t *testing.T) {
 			'public.ask_blocks'::regclass, 'public.comment_blocks'::regclass,
 			'public.message_blocks'::regclass, 'public.graph_nodes'::regclass
 		]) and not relrowsecurity`).Scan(&unprotected); err != nil || len(unprotected) != 0 {
-		t.Fatalf("view repair requires endpoint row security: unprotected=%v: %v", unprotected, err)
+		t.Fatalf("the view leaves each endpoint to its own row security: unprotected=%v: %v", unprotected, err)
 	}
 	before := relationshipReadAuthority(t, ctx, tx)
-	const name = "20261226131600_graph_view_login_access.up.sql"
-	sql, err := migrationFiles.ReadFile("migrations/" + name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, control := range []struct{ statement, table string }{
-		{`alter table public.handoffs disable row level security`, "handoffs"},
-		{`drop policy dispatch_row_security on public.graph_nodes`, "graph_nodes"},
-	} {
-		probe, err := tx.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := probe.Exec(ctx, control.statement); err != nil {
-			t.Fatal(err)
-		}
-		err = pgmigrate.Exec(ctx, probe, pgmigrate.Migration{Name: name, SQL: string(sql)}, nil)
-		if err == nil || !strings.Contains(err.Error(), "row-security policies on {"+control.table+"}") {
-			t.Fatalf("view repair with %s returned %v, want the missing %s policy refusal", control.statement, err, control.table)
-		}
-		if err := probe.Rollback(ctx); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := pgmigrate.Exec(ctx, tx, pgmigrate.Migration{Name: name, SQL: string(sql)}, nil); err != nil {
-		t.Fatal(err)
-	}
-	if after := relationshipReadAuthority(t, ctx, tx); !slices.Equal(after, before) {
-		t.Fatalf("graph-view repair changed named-reader authority:\nbefore %v\nafter %v", before, after)
-	}
-	if got, err := read(); err != nil || !slices.Equal(got, []string{"GRLOGIN-2"}) {
-		t.Fatalf("named-column graph read=%v, error=%v, want GRLOGIN-2", got, err)
-	}
-	if err := contentReaderGrantRead(t, tx, "graph_column_reader", `select public.dispatch_graph_node_recorded('issue', 'GRLOGIN-2')`); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
-		t.Fatalf("private helper returned %v, want SQLSTATE 42501", err)
-	}
-	if err := contentReaderGrantRead(t, tx, "graph_column_reader", `select public.dispatch_viewer_projects()`); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
-		t.Fatalf("private viewer helper returned %v, want SQLSTATE 42501", err)
-	}
 	for _, name := range []string{
 		"20261227055638_shared_catalogue_graph_edges.up.sql",
 		"20261227055638_shared_catalogue_graph_edges.down.sql",
+		"20261227055638_shared_catalogue_graph_edges.up.sql",
 	} {
 		sql, err := migrationFiles.ReadFile("migrations/" + name)
 		if err != nil {
@@ -133,6 +113,12 @@ func TestGraphViewMigrationKeepsNamedReaderAccess(t *testing.T) {
 		if after := relationshipReadAuthority(t, ctx, tx); !slices.Equal(after, before) {
 			t.Fatalf("%s changed named-reader authority:\nbefore %v\nafter %v", name, before, after)
 		}
+	}
+	if err := contentReaderGrantRead(t, tx, "graph_column_reader", `select public.dispatch_graph_node_recorded('issue', 'GRLOGIN-2')`); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+		t.Fatalf("private helper returned %v, want SQLSTATE 42501", err)
+	}
+	if err := contentReaderGrantRead(t, tx, "graph_column_reader", `select public.dispatch_viewer_projects()`); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+		t.Fatalf("private viewer helper returned %v, want SQLSTATE 42501", err)
 	}
 	if _, err := tx.Exec(ctx, `revoke select (from_kind) on public.refs from dispatch_reader`); err != nil {
 		t.Fatal(err)

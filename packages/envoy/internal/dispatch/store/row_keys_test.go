@@ -157,8 +157,7 @@ func TestTheKeyOfEveryTableCanBeReadFromItsParents(t *testing.T) {
 
 func TestAPullRequestsNewIssueReachesItsRows(t *testing.T) {
 	t.Parallel()
-	database := openMigratedTestStore(t, 20261225204641)
-	classes, _ := graphStageRegistry()
+	database := openTestStore(t)
 	ctx := context.Background()
 	for _, project := range []string{"ALPHA", "BETA", "GAMMA"} {
 		plant(t, database, "projects", map[string]any{"key": project})
@@ -198,7 +197,7 @@ func TestAPullRequestsNewIssueReachesItsRows(t *testing.T) {
 			_, before[row.table][number] = read(database.Pool, row.table, row.key, number)
 		}
 	}
-	keyRows(t, database, classes, "pull_request_heads", "pull_request_reviews", "pull_request_window_files", "delivery_runs", "delivery_run_jobs")
+	settleItems(t, database)
 	requireChain := func(q Queryer, number int, issue any, want string) {
 		t.Helper()
 		for _, row := range chain {
@@ -225,7 +224,7 @@ func TestAPullRequestsNewIssueReachesItsRows(t *testing.T) {
 			if _, err := tx.Exec(ctx, `update pull_request_heads set issue_key = $1 where repo = 'Org/Repo' and number = 1`, issue); err != nil {
 				return err
 			}
-			if err := classes.copyKeys(ctx, tx, "pull_request_heads", map[string]any{"repo": "Org/Repo", "number": 1}); err != nil {
+			if _, err := tx.Exec(ctx, `select public.settle_pull_request_item_claim_marks('org/repo', 1)`); err != nil {
 				return err
 			}
 			requireChain(tx, 1, issue, targets)
@@ -250,22 +249,24 @@ func TestAPullRequestsNewIssueReachesItsRows(t *testing.T) {
 
 func TestAResumedFillCannotRestoreAPullRequestsOldIssue(t *testing.T) {
 	t.Parallel()
-	database := openMigratedTestStore(t, 20261225204641)
-	classes, _ := graphStageRegistry()
+	database := openTestStore(t)
 	ctx := testwait.Context(t)
 	for _, project := range []string{"ALPHA", "BETA"} {
 		plant(t, database, "projects", map[string]any{"key": project})
 		plant(t, database, "issues", map[string]any{"key": project + "-1", "project_key": project})
 	}
 	plant(t, database, "pull_request_heads", map[string]any{"repo": "org/repo", "number": 1, "issue_key": "ALPHA-1", "state": "open"})
-	keyRows(t, database, classes, "pull_request_heads")
+	settleItems(t, database)
 	plant(t, database, "pull_request_reviews", map[string]any{"repo": "org/repo", "number": 1, "state": "APPROVED"})
+	changeRow(t, database, `alter table pull_request_reviews disable trigger user;
+		update pull_request_reviews set target_project_keys = null, target_owner_required = null, target_parties = null, source_rule_required = null, words_unread = null;
+		alter table pull_request_reviews enable trigger user`)
 	var before map[string]any
 	if err := database.Pool.QueryRow(ctx, `select to_jsonb(t) - `+pullRequestTargetMetadata+`
 		from pull_request_reviews t where repo = 'org/repo' and number = 1`).Scan(&before); err != nil {
 		t.Fatal(err)
 	}
-	statement, err := classes.fillStatement("pull_request_reviews")
+	statement, err := RowSecurityClasses.fillStatement("pull_request_reviews")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +289,7 @@ func TestAResumedFillCannotRestoreAPullRequestsOldIssue(t *testing.T) {
 			if _, err := moving.Exec(ctx, `update pull_request_heads set issue_key = 'BETA-1' where repo = 'org/repo' and number = 1`); err != nil {
 				return err
 			}
-			if err := classes.copyKeys(ctx, moving, "pull_request_heads", map[string]any{"repo": "org/repo", "number": 1}); err != nil {
+			if _, err := moving.Exec(ctx, `select public.settle_pull_request_item_claim_marks('org/repo', 1)`); err != nil {
 				return err
 			}
 			return moving.Commit(ctx)
@@ -525,8 +526,8 @@ func TestAQuotedRowsNewKeyLeavesTheQuotingRowItsWritersKey(t *testing.T) {
 		other   = "33333333-3333-4333-8333-333333333333"
 	)
 	author := map[string]any{"kind": "session", "id": "ses"}
-	for _, project := range []string{"ALPHA", "BETA", "GAMMA"} {
-		plant(t, database, "projects", map[string]any{"key": project})
+	for project, visibility := range map[string]string{"ALPHA": "private", "BETA": "public", "GAMMA": "public"} {
+		plant(t, database, "projects", map[string]any{"key": project, "visibility": visibility})
 	}
 	plant(t, database, "messages", map[string]any{"id": quoted, "target": "session:other", "author": map[string]any{"kind": "session", "id": "ses", "project": "ALPHA"}, "project_key": "ALPHA"})
 	plant(t, database, "messages", map[string]any{"id": quoting, "target": "session:ses", "author": map[string]any{"kind": "session", "id": "ses", "project": "BETA"}, "in_reply_to": quoted,
@@ -552,8 +553,18 @@ func TestAQuotedRowsNewKeyLeavesTheQuotingRowItsWritersKey(t *testing.T) {
 		"messages where id = '" + quoting + "'": "BETA - - {ALPHA} false {}",
 		"message_deliveries where attempt = 1":  "BETA - - {ALPHA} false {}",
 		"events where type = 'message.created'": "BETA - - {ALPHA} false {} - -",
-		"refs where from_kind = 'message'":      "BETA - - {GAMMA} false {}",
+		"refs where from_kind = 'message'":      "BETA - - {ALPHA,GAMMA} false {}",
 	})
+
+	// The quoting message keeps words from ALPHA, so its reference stays hidden with it, wherever the quoted message goes.
+	const (
+		read       = `select 'message' from messages where id = '` + quoting + `' union all select 'reference' from refs where from_id = '` + quoting + `' order by 1`
+		quotedOnly = `set local session_replication_role = replica; update refs set target_project_keys = '{GAMMA}' where from_id = '` + quoting + `'; set local session_replication_role = origin`
+	)
+	outsider := repositoryReader{"an open viewer outside ALPHA", "BETA,GAMMA", true}
+	requireRepositoryRows(t, database, outsider, "once the quoted message has moved", "", read)
+	requireRepositoryRows(t, database, repositoryReader{"an open member of ALPHA", "ALPHA,BETA,GAMMA", true}, "once the quoted message has moved", "", read, "message", "reference")
+	requireRepositoryRows(t, database, outsider, "where the reference holds the quoted message's project alone", quotedOnly, read, "reference")
 
 	changeRow(t, database, `update refs set to_id = $1 where from_kind = 'message'`, other)
 	changeRow(t, database, `update messages set body = 'elsewhere', author = '{"kind":"session","id":"other"}' where id = $1`, quoted)
@@ -562,7 +573,7 @@ func TestAQuotedRowsNewKeyLeavesTheQuotingRowItsWritersKey(t *testing.T) {
 	}
 	wantBelongings(t, database, classes, map[string]string{
 		"messages where id = '" + quoting + "'": "BETA - - {ALPHA} false {}",
-		"refs where from_kind = 'message'":      "BETA - - {GAMMA} false {}",
+		"refs where from_kind = 'message'":      "BETA - - {ALPHA,GAMMA} false {}",
 	})
 
 	changeRow(t, database, `update messages set body = 'again', author = '{"kind":"session","id":"ses","project":"GAMMA"}' where id = $1`, quoting)
@@ -573,7 +584,7 @@ func TestAQuotedRowsNewKeyLeavesTheQuotingRowItsWritersKey(t *testing.T) {
 		"messages where id = '" + quoting + "'": "GAMMA - - {ALPHA} false {}",
 		"message_deliveries where attempt = 1":  "BETA - - {ALPHA} false {}",
 		"events where type = 'message.created'": "BETA - - {ALPHA} false {} - -",
-		"refs where from_kind = 'message'":      "GAMMA - - {GAMMA} false {}",
+		"refs where from_kind = 'message'":      "GAMMA - - {ALPHA,GAMMA} false {}",
 	})
 }
 

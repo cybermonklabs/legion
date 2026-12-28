@@ -91,7 +91,7 @@ func TestSnapshotRefreshInstallsFreshRLSViewer(t *testing.T) {
 	if slices.Contains(viewer.Sees, privateTestProject) {
 		t.Fatalf("snapshot kept revoked project: %+v", viewer)
 	}
-	carried, _ := viewerFrom(readCtx)
+	carried := viewerFrom(readCtx)
 	if slices.Contains(carried.Sees, privateTestProject) {
 		t.Fatalf("snapshot carried listed write hold: %+v", carried)
 	}
@@ -105,7 +105,7 @@ func TestSnapshotRefreshInstallsFreshRLSViewer(t *testing.T) {
 		t.Fatal(err)
 	}
 	holdListedProject(listedCtx, raw, privateTestProject)
-	if held, _ := viewerFrom(listedCtx); !slices.Contains(held.Sees, privateTestProject) {
+	if held := viewerFrom(listedCtx); !slices.Contains(held.Sees, privateTestProject) {
 		t.Fatal("fixture did not install the admitted write-only hold")
 	}
 	rows, err := served.deps.Store.Pool.Query(listedCtx, `select key from issues where key=any($1) order by key`, []string{visible, revoked})

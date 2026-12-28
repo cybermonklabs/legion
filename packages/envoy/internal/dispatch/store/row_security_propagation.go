@@ -256,6 +256,16 @@ func (l RowSecurityList) withoutUnfilled(step propagationStep, on string) string
 	return "(" + on + ") and not (" + l.unfilledRow(step.table, row) + ")"
 }
 
+// holdsOtherKeys is true for a row t of the table whose stored keys differ from the expected ones.
+func (l RowSecurityList) holdsOtherKeys(name, expected string) string {
+	columns := l.KeyColumns(name)
+	stored, given := make([]string, len(columns)), make([]string, len(columns))
+	for index, column := range columns {
+		stored[index], given[index] = "t."+pgx.Identifier{column}.Sanitize(), "expected."+pgx.Identifier{"key_" + column}.Sanitize()
+	}
+	return "row(" + strings.Join(stored, ", ") + ") is distinct from (select row(" + strings.Join(given, ", ") + ") from (" + expected + ") expected)"
+}
+
 func (l RowSecurityList) keysRead(parent string, step propagationStep) []string {
 	columns := l.KeyColumns(parent)
 	above, below := l[parent], l[step.table]
@@ -353,8 +363,10 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 	}
 	const readStarted = "started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);\n"
 	changed := changedColumns(passed)
+	// The rows below a parent whose keys never change need them at its insert alone.
+	passesUpdates := func(step propagationStep) bool { return step.above || l[parent].FixedKeys == "" }
 	var inserted, updated strings.Builder
-	if parent == "artifact_versions" {
+	if l[parent].ConversationFileLock {
 		inserted.WriteString(conversationFileLockSQL())
 	}
 	if l[parent].LeavesUnfilled {
@@ -367,6 +379,9 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 				return "", err
 			}
 			inserted.WriteString(taken)
+		}
+		if !passesUpdates(upper.step) {
+			continue
 		}
 		for _, row := range []string{"new", "old"} {
 			taken, err := l.lockUpper(changed, upper.step.table, row, upper.step.on, upper.table, upper.on)
@@ -383,6 +398,12 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 			switch {
 			case parent == "agent_sessions":
 				onInsert.on = l.withoutUnfilled(step, step.inserted)
+			case l[parent].StoredAgain:
+				expected, err := l.keysOfRow(step.table, false)
+				if err != nil {
+					return "", err
+				}
+				onInsert.on = "(" + step.inserted + ") and " + l.holdsOtherKeys(step.table, expected)
 			case l[parent].LeavesUnfilled && !step.above:
 				onInsert.on = "(" + step.inserted + ") and ('" + step.table + "' = any(started) or not (" + l.unfilledRow(step.table, "t") + "))"
 			}
@@ -391,6 +412,9 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 				return "", err
 			}
 			inserted.WriteString(insertGuard(step.inserted, write))
+		}
+		if !passesUpdates(step) {
+			continue
 		}
 		if step.table == parent {
 			step.on = l.withoutUnfilled(step, step.on)
@@ -407,7 +431,7 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 		}
 	}
 	marks := ""
-	if sessionTuples || slices.ContainsFunc(steps, func(step propagationStep) bool { return !step.above }) {
+	if sessionTuples || slices.ContainsFunc(steps, func(step propagationStep) bool { return !step.above && passesUpdates(step) }) {
 		marks = "  if " + l.firstKeys(parent) + " then\n    " + readStarted + "  end if;\n"
 	}
 	declarations := ""
@@ -428,7 +452,7 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 	if l[parent].GenericPlanPropagation {
 		planCache = " set plan_cache_mode = force_generic_plan"
 	}
-	if l[parent].FixedKeys != "" && !slices.ContainsFunc(steps, func(step propagationStep) bool { return step.above }) {
+	if !slices.ContainsFunc(steps, passesUpdates) {
 		return fmt.Sprintf(`create or replace function public.%s_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp%s as $$
 begin

@@ -11,8 +11,8 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 	database := openTestStore(t)
 
 	initial := database.Pool.Stats()
-	if len(initial) != 1 || initial[0].Name != "system" || initial[0].Stat == nil || initial[0].Stat.MaxConns() != systemPoolSize {
-		t.Fatalf("initial Stats = %+v, want only system (MaxConns=%d)", initial, systemPoolSize)
+	if len(initial) != 1 || initial[0].Name != "system" || initial[0].Stat == nil || initial[0].Stat.MaxConns() != defaultSystemPoolSize {
+		t.Fatalf("initial Stats = %+v, want only system (MaxConns=%d)", initial, defaultSystemPoolSize)
 	}
 	if _, err := OpenRequestPool(ctx, database.Pool); err != nil {
 		t.Fatal(err)
@@ -33,7 +33,15 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 	if err := database.Pool.OpenRelay(); err != nil {
 		t.Fatalf("open relay pool: %v", err)
 	}
-	if _, err := database.Pool.Leases(); err != nil {
+	leases, err := database.Pool.Leases()
+	if err != nil {
+		t.Fatalf("get lease callers: %v", err)
+	}
+	lease, err := leases.For("pool stats test")
+	if err != nil {
+		t.Fatalf("reserve a lease connection: %v", err)
+	}
+	if _, err := lease.Pool(); err != nil {
 		t.Fatalf("open leases pool: %v", err)
 	}
 	listener, err := database.Pool.Listener(ctx)
@@ -61,8 +69,8 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 		name     string
 		maxConns int32
 	}{
-		{"requests", requestPoolSize},
-		{"system", systemPoolSize},
+		{"requests", sharedPoolSize - defaultSystemPoolSize},
+		{"system", defaultSystemPoolSize},
 		{"rooms", RoomsPoolSize},
 		{"room-appends", roomAppendsPoolSize},
 		{"health", healthPoolSize},

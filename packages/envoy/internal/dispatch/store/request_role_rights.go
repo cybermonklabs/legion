@@ -11,6 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
+const openRoleMigration = 20261225163006
+
 // changesRights finds a migration after which the two roles can differ. A new table, view or sequence gives both the same
 // default rights, a new function is PUBLIC's, and one that is replaced keeps the rights that it had.
 var changesRights = regexp.MustCompile(`(?i)\b(grant|revoke|privileges|policy|row level security)\b`)
@@ -39,8 +41,8 @@ const hiddenFromOpenRoleSQL = `select coalesce(array_agg(c.relname::text order b
 		and not exists (select from pg_catalog.pg_policy rule
 			where rule.polrelid = c.oid and to_regrole('` + OpenRole + `')::oid = any(rule.polroles))`
 
-// equalRequestRoles runs in the transaction of each migration that changesRights finds: a server of an earlier release
-// works as OpenRole while the migrations of a later one run.
+// equalRequestRoles runs in the transaction of each migration that changesRights finds, once the database has recorded
+// openRoleMigration: a server of an earlier release works as OpenRole while the migrations of a later one run.
 func equalRequestRoles(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, equalRequestRolesSQL, pgx.QueryExecModeExec); err != nil {
 		return fmt.Errorf("give %s the rights of %s: %w", OpenRole, RequestRole, err)
@@ -49,7 +51,7 @@ func equalRequestRoles(ctx context.Context, tx pgx.Tx) error {
 }
 
 // finishRequestRoles ends each run, also one with nothing to apply, so that it repairs a right that was given or taken by
-// hand.
+// hand. The run that makes OpenRole has no other call.
 func (s *Store) finishRequestRoles(ctx context.Context, locking pgmigrate.Locking) error {
 	return locking.RetryLockTimeouts(ctx, "the rights of "+OpenRole, func(ctx context.Context) error {
 		return s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {

@@ -17,9 +17,6 @@ import (
 // it, or a column of a list that the row holds.
 var writtenRowValue = regexp.MustCompile(`(?:\(\$1\)|\b[a-z_][a-z0-9_]*)\."?([a-z_]+)"?|\(InitPlan \d+\)`)
 
-// unsearchedStampReads plans each read of a source by the stamp of child, as the stamp reads it, and describes those
-// that no index serves with a value of the written row. A repository alone names one row of repo_projects, and most rows
-// of any other table.
 // searchesEachRepository is whether plan searches the key of delivery_runs by the run alone. The key starts with the
 // repository, which a stamp compares in lower case, so PostgreSQL skips from one repository to the next. The search is as
 // long as the list of repositories that have runs, and a deployment has few.
@@ -30,6 +27,9 @@ func searchesEachRepository(t *testing.T, plan json.RawMessage) bool {
 	})
 }
 
+// unsearchedStampReads plans each read of a source by the stamp of child, as the stamp reads it, and describes those
+// that no index serves with a value of the written row. A repository alone names one row of repo_projects, and one of
+// projects, whose key a change of the delivery log holds in the same column. It names most rows of any other table.
 func unsearchedStampReads(t *testing.T, planner propagationPlanner, classes RowSecurityList, child string) (planned int, problems []string) {
 	t.Helper()
 	sources, err := classes.stampSourcePlan(child)
@@ -44,7 +44,7 @@ func unsearchedStampReads(t *testing.T, planner propagationPlanner, classes RowS
 			continue
 		}
 		broad := []string{"repo"}
-		if source.Table == "repo_projects" {
+		if source.Table == "repo_projects" || source.Table == "projects" {
 			broad = nil
 		}
 		for _, problem := range planner.unsearched(t, plan, "p", writtenRowValue, broad...) {
@@ -55,14 +55,18 @@ func unsearchedStampReads(t *testing.T, planner propagationPlanner, classes RowS
 }
 
 // plantRepositoryRows gives the planner a reason to prefer an index on a number, a run or a commit to one on the
-// repository alone, or on the repository that a head is read through: on an empty table, both cost the same.
+// repository alone, or on the repository that a head is read through: on an empty table, both cost the same. The commits
+// of the items lie in many repositories, because with one PostgreSQL skips over the repository and searches one index
+// where the stamp has two.
 func plantRepositoryRows(t *testing.T, database *Store) {
 	t.Helper()
 	for _, planted := range []struct{ table, rows string }{
 		{"pull_request_heads", `(repo, number, head_sha, state, read_via) select 'acme/planted', n, md5(n::text), 'open', 'acme/fork'`},
 		{"pull_request_former_heads", `(repo, number, head_sha) select 'acme/planted', n, md5('former ' || n)`},
 		{"pull_request_items", `(repo, number) select 'acme/planted', n`},
-		{"pull_request_item_heads", `(repo, number, head_sha, head_ref, read_via) select 'acme/planted', n, md5(n::text), 'work', 'acme/fork'`},
+		{"pull_request_item_heads", `(repo, number, head_sha, head_ref, read_via) select 'acme/planted-' || n % 200, n, md5(n::text), 'work', 'acme/fork'`},
+		{"merge_bot_stagings", `(repo, id, group_id, base_sha, members, commits, ended_at)
+			select 'acme/planted', md5(n::text)::uuid, md5(n::text)::uuid, '', '[]', '[]', now()`},
 		{"delivery_pull_requests", `(repo, number, title, url, author) select 'acme/planted', n, '', '', ''`},
 		{"delivery_runs", `(repo, run_id, kind, head_sha, head_commit_at, started_at, url)
 			select 'acme/planted', n, 'deploy', md5(n::text), now(), now(), ''`},

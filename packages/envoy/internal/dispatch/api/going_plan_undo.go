@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -296,7 +297,7 @@ func (s *server) undoGoingEffects(ctx context.Context, id string, person model.A
 		return out, err
 	}
 	switch {
-	case viewerSeesEveryRow(reader.viewer):
+	case access.SeesEveryRow(reader.viewer):
 		out.Unavailable = 0
 	case len(out.Lines) == 0 && out.Unavailable != 0:
 		return out, errorf(apicode.GoingPlanChanged,
@@ -347,7 +348,7 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 		if l.Reversal != nil {
 			return *l.Reversal, true, nil
 		}
-		if linked, _ := goingReversalTargets(l.Effect); len(linked) > 1 && !viewerSeesEveryRow(reader.viewer) {
+		if linked, _ := goingReversalTargets(l.Effect); len(linked) > 1 && !access.SeesEveryRow(reader.viewer) {
 			visible, err := reader.visibleIssues(ctx, linked)
 			if err != nil {
 				return line, false, err

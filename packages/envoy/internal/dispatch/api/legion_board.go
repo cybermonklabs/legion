@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -397,11 +398,7 @@ func (p *legionBoardPopulation) observeProject(field string, value []byte) {
 }
 
 func (p *legionBoardPopulation) holdToSight(ctx context.Context, q store.Queryer) error {
-	viewer, held := viewerFrom(ctx)
-	if !held {
-		return errNoRequestViewer
-	}
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewerFrom(ctx)) {
 		return nil
 	}
 	keys := slices.Collect(maps.Keys(p.issues))

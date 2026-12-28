@@ -239,7 +239,7 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 	selected, err := s.deps.ResolveWriteDestinations(ctx, ids)
 	limited := !viewer.Open
 	answer.Known = answer.Known && err == nil && !limited
-	seen := map[string]int{}
+	added := map[string]int{}
 	add := func(item model.WriteRecipient) {
 		for _, attempt := range item.Attempts {
 			if item.Kind == "role" && attempt.SessionID == nil && !attempt.Kept {
@@ -247,11 +247,11 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 			}
 		}
 		key := item.Kind + ":" + item.ID
-		if index, exists := seen[key]; exists {
+		if index, exists := added[key]; exists {
 			answer.Items[index].Attempts = mergeWriteRecipientAttempts(answer.Items[index].Attempts, item.Attempts)
 			return
 		}
-		seen[key] = len(answer.Items)
+		added[key] = len(answer.Items)
 		answer.Items = append(answer.Items, item)
 	}
 	filter := namedPeopleFilter{ctx: ctx, q: s.deps.Store.Pool, viewer: viewer}
@@ -353,15 +353,21 @@ func (s *server) visibleWriteRecipientEvents(ctx context.Context, ids []int64) (
 	if len(ids) == 0 {
 		return ctx, &model.WriteRecipients{Known: true}
 	}
-	unread := &model.WriteRecipients{}
-	lazy, carried := requestViewerIn(ctx)
-	if !carried || lazy.read.Load() && lazy.err != nil {
-		return ctx, unread
+	unread := func(err error) (context.Context, *model.WriteRecipients) {
+		slog.WarnContext(ctx, "dispatch: name no recipient of a write whose events were not checked", "route", routeName(ctx), "error", err)
+		return ctx, &model.WriteRecipients{}
 	}
 	if s.nothingRestricted() {
 		return ctx, &model.WriteRecipients{Known: true, EventIDs: slices.Sorted(slices.Values(ids))}
 	}
-	if lazy.read.Load() && viewerSeesEveryRow(lazy.viewer) {
+	lazy, carried := requestViewerIn(ctx)
+	if !carried {
+		return unread(errNoRequestViewer)
+	}
+	if lazy.read.Load() && lazy.err != nil {
+		return unread(lazy.err)
+	}
+	if lazy.read.Load() && access.SeesEveryRow(lazy.viewer) {
 		return ctx, &model.WriteRecipients{Known: true, EventIDs: ids}
 	}
 	var viewer model.Viewer
@@ -370,20 +376,20 @@ func (s *server) visibleWriteRecipientEvents(ctx context.Context, ids []int64) (
 	} else {
 		var err error
 		if viewer, err = s.viewerOf(ctx, lazy.caller); err != nil {
-			return ctx, unread
+			return unread(err)
 		}
 		ctx = withReadViewer(ctx, &lazyViewer{caller: lazy.caller, viewer: viewer})
 	}
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		return ctx, &model.WriteRecipients{Known: true, EventIDs: ids}
 	}
 	rows, err := s.deps.Store.Pool.Query(ctx, `select id from events where id = any($1::bigint[]) order by id`, ids)
 	if err != nil {
-		return ctx, unread
+		return unread(err)
 	}
 	visible, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 	if err != nil {
-		return ctx, unread
+		return unread(err)
 	}
 	return ctx, &model.WriteRecipients{Known: len(visible) == len(ids), EventIDs: visible}
 }
@@ -407,7 +413,7 @@ func answerTargets(event model.Event) []string {
 // would be then. named are the targets of an answer's text. A target that the write itself names stays in the
 // answer as one that does not exist does, or its absence would tell the two apart.
 func (s *server) filterWriteRecipientIdentities(ctx context.Context, viewer model.Viewer, named []string, answer *model.WriteRecipients) error {
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		return nil
 	}
 	var sessions, roles []string

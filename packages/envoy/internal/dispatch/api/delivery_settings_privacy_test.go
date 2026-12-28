@@ -676,7 +676,7 @@ func TestDeliveryPipelineProjectsConfiguredJobNamesAfterComputingTheirTimings(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	population, err := served.readPipelinePopulation(withHeldViewer(t.Context(), *model.ServerViewer), rawSettings, at)
+	population, err := served.readPipelinePopulation(asServer(t.Context()), rawSettings, at)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -767,7 +767,7 @@ func TestDeliveryPipelineProjectsConfiguredJobNamesAfterComputingTheirTimings(t 
 			t.Errorf("filtering an attributed PR-check run changed repository-only deploy timing: %+v", answer.ProductionApply)
 		}
 	}
-	unprojected, err := served.readPipelinePopulation(withHeldViewer(t.Context(), *model.ServerViewer), rawSettings, at)
+	unprojected, err := served.readPipelinePopulation(asServer(t.Context()), rawSettings, at)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -925,7 +925,7 @@ func TestDeliveryTimelineAndMeasuresMatchProductionBeforeProjectingJobNames(t *t
 		}
 	}
 	served := directServer(f.deps)
-	population, err := served.readDeliveryPopulation(withHeldViewer(t.Context(), *model.ServerViewer), settings, at.Add(-12*time.Hour), at.Add(12*time.Hour), nil, true)
+	population, err := served.readDeliveryPopulation(asServer(t.Context()), settings, at.Add(-12*time.Hour), at.Add(12*time.Hour), nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}

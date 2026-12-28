@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,10 +29,8 @@ import (
 // no right from the request roles, so nothing that compares rights finds the tables that they change: transportTables
 // names them, and comments, whose write leads to three of them.
 var (
-	transportMigrations = []string{
-		"delivery_intents_writer_projects", "legion_read_projects", "agent_sessions_placed_by_edge", "undelivered_mark_dates", "undelivered_mark_end_stamp",
-	}
-	transportTables = []string{"agent_sessions", "comments", "delivery_intents", "legion_reads", "live_undelivered_marks_owed", "messages"}
+	transportMigrations = []int{20261227090000, 20261227150500, 20261227234000, 20261228043000, 20261228043001}
+	transportTables     = []string{"agent_sessions", "comments", "delivery_intents", "legion_reads", "live_undelivered_marks_owed", "messages"}
 )
 
 // transportRounds has one server of the release before write to each of transportTables, through its requests, its outbox
@@ -43,14 +42,17 @@ type transportRounds struct {
 	store    string
 	run      string
 	round    int
+	// seq is the newest state event of the daemon. A daemon that has published none answers no whole read.
+	seq atomic.Int64
 }
 
 func startTransportRounds(t *testing.T, builds *twoBuilds) *transportRounds {
 	t.Helper()
 	rounds := &transportRounds{listener: startIntentListener(t), store: uuid.NewString(), run: uuid.NewString()}
+	rounds.seq.Store(1)
 	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"daemon":{"project":"`+rolloutProject+`","schemaVersion":1,"stateSeq":0,"stateId":"`+rounds.store+`","stateRun":"`+rounds.run+`"},
+		_, _ = io.WriteString(w, `{"daemon":{"project":"`+rolloutProject+`","schemaVersion":1,"stateSeq":`+strconv.FormatInt(rounds.seq.Load(), 10)+`,"stateId":"`+rounds.store+`","stateRun":"`+rounds.run+`"},
 			"settings":{"dispatch_url":"http://dispatch.internal.example"},"admission":{"cap":2,"active":[]},"issues":{}}`)
 	}))
 	testcleanup.Add(t, daemon.Close)
@@ -144,9 +146,10 @@ func transportStateAt(round int) string {
 
 func (r *transportRounds) publishState(t *testing.T, issue string) {
 	t.Helper()
+	seq := r.seq.Add(1)
 	payload, err := json.Marshal(map[string]any{
-		"project": rolloutProject, "run": r.run, "stateId": r.store, "firstSeq": r.round, "seq": r.round, "at": transportStateAt(r.round),
-		"events": []map[string]any{{"seq": r.round, "kind": "change", "issue": issue, "changes": []map[string]any{{"field": "phase", "old": "planning", "new": "round " + strconv.Itoa(r.round)}}}},
+		"project": rolloutProject, "run": r.run, "stateId": r.store, "firstSeq": seq, "seq": seq, "at": transportStateAt(r.round),
+		"events": []map[string]any{{"seq": seq, "kind": "change", "issue": issue, "changes": []map[string]any{{"field": "phase", "old": "planning", "new": "round " + strconv.Itoa(r.round)}}}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -167,12 +170,22 @@ func TestAServerOfTheReleaseBeforeWorksOnBesideTheTransportMigrations(t *testing
 		t.Skipf("NOT RUN, so this proves nothing: the %s has no live_undelivered_marks_owed, so it is not of the release right before this one. Name that one with legion-remote-test --two-builds-previous <commit>", builds.previousName())
 	}
 	pending := (&rollout{side: &rolloutSide{builds: builds}}).pending(t)
-	changes := slices.DeleteFunc(slices.Clone(pending), func(migration pgmigrate.Migration) bool { return !slices.Contains(transportMigrations, migration.Name) })
+	outside := func(migration pgmigrate.Migration) bool {
+		return !slices.Contains(transportMigrations, migration.Version)
+	}
+	embedded, err := store.EmbeddedMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held := slices.DeleteFunc(embedded, outside); len(held) != len(transportMigrations) {
+		t.Fatalf("this tree has %d of the migrations %d", len(held), transportMigrations)
+	}
+	changes := slices.DeleteFunc(slices.Clone(pending), outside)
 	if len(changes) == 0 {
 		t.Skipf("the %s has these migrations already", builds.previousName())
 	}
 	if len(changes) != len(transportMigrations) {
-		t.Fatalf("this tree adds %d of the migrations %q", len(changes), transportMigrations)
+		t.Fatalf("the %s lacks %d of the migrations %d", builds.previousName(), len(changes), transportMigrations)
 	}
 
 	rounds := startTransportRounds(t, builds)

@@ -249,7 +249,7 @@ func TestAServerOfTheReleaseBeforeKeepsItsAnswersAndHoldsARestriction(t *testing
 		within, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
 		return pgx.BeginFunc(within, database.Pool, func(tx pgx.Tx) error {
-			_, err := access.SetMemberKind(within, tx, rolloutOutsider, model.MemberRestricted)
+			_, err := access.SetMemberKind(within, tx, rolloutOutsider, model.MemberRestricted, func(context.Context, pgx.Tx) error { return nil })
 			return err
 		})
 	}

@@ -394,10 +394,7 @@ func (s *server) eventsInSight(ctx context.Context, who model.Actor, arguments [
 func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments []any) (prefix, condition string, args []any, err error) {
 	param := "$" + strconv.Itoa(len(arguments)+1)
 	if caller.Credential == nil {
-		viewer, held := viewerFrom(ctx)
-		if !held {
-			return "", "", nil, errNoRequestViewer
-		}
+		viewer := viewerFrom(ctx)
 		if viewer.All {
 			return "", "", arguments, nil
 		}
@@ -428,7 +425,7 @@ func (s *server) ownMarksInSight(ctx context.Context, who model.Actor, arguments
 		return "", arguments, nil
 	}
 	viewer, err := s.requestViewer(ctx)
-	if err != nil || viewerSeesEveryRow(viewer) {
+	if err != nil || access.SeesEveryRow(viewer) {
 		return "", arguments, err
 	}
 	arguments = append(arguments, access.VisibilityArgument(viewer))
@@ -560,7 +557,7 @@ func (s *server) readEventPageWithRestriction(ctx context.Context, who model.Act
 	if err := s.filterEventThreadLogins(ctx, events); err != nil {
 		return nil, false, err
 	}
-	if viewer, held := viewerFrom(ctx); held && !viewerSeesEveryRow(viewer) {
+	if viewer := viewerFrom(ctx); !access.SeesEveryRow(viewer) {
 		if err := s.attachApprovalFollowers(ctx, events); err != nil {
 			return nil, false, err
 		}
@@ -767,7 +764,7 @@ func (s *server) attachAskEventFields(ctx context.Context, who model.Actor, even
 }
 
 func (s *server) attachApprovalFollowers(ctx context.Context, events []model.Event) error {
-	if viewer, held := viewerFrom(ctx); held && !viewer.All && viewerSeesEveryRow(viewer) {
+	if viewer := viewerFrom(ctx); !viewer.All && access.SeesEveryRow(viewer) {
 		return nil
 	}
 	ids := []int64{}

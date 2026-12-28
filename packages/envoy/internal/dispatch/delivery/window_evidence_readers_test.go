@@ -14,23 +14,17 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func windowEvidenceRequest(t *testing.T, pool *store.Pool) (*store.Pool, context.Context) {
 	t.Helper()
-	for _, relation := range []string{"ci_head_evidence", "ci_lane_head_holds"} {
-		name := pgx.Identifier{"public", relation}.Sanitize()
-		if _, err := pool.Exec(t.Context(), `alter table `+name+` enable row level security;
-			create policy window_evidence_nonrequest_probe on `+name+` using (not (select public.dispatch_request_role()));
-			create policy window_evidence_probe on `+name+` as restrictive to dispatch_app using (false) with check (false)`); err != nil {
-			t.Fatal(err)
-		}
-	}
-	request, err := store.OpenRequestPoolForTest(t.Context(), pool)
-	if err != nil {
+	if _, err := pool.Exec(t.Context(), `alter table ci_lane_head_holds enable row level security;
+		create policy window_evidence_nonrequest_probe on ci_lane_head_holds using (not (select public.dispatch_request_role()));
+		create policy window_evidence_probe on ci_lane_head_holds as restrictive to dispatch_app using (false) with check (false)`); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(request.Close)
+	request := storetest.Request(t, &store.Store{Pool: pool}).Pool
 	// The rules that the route of the window's tail declares.
 	ctx := store.WithOwnerRules(store.WithViewer(t.Context(), store.Viewer{Open: true}), t.Name(), []store.OwnerRule{
 		store.OwnerReadsRepositoryReferences, store.OwnerReadsMergeBatches,
@@ -52,15 +46,13 @@ func TestWindowEvidenceScalarsKeepRawRowsDeniedAndTheirSnapshot(t *testing.T) {
 	stale := w.view()
 	w.project(stale)
 	w.requireDecision("current projection", true, false)
-	for _, relation := range []string{"ci_lane_covers", "ci_receipt_debts", "ci_receipt_uncovered"} {
+	for _, relation := range []string{"ci_head_evidence", "ci_lane_covers", "ci_receipt_debts", "ci_receipt_uncovered"} {
 		_, err := w.reader.Exec(w.readCtx, `select from `+pgx.Identifier{"public", relation}.Sanitize())
 		requireClosed(t, "a raw read of "+relation, err)
 	}
-	for _, relation := range []string{"ci_head_evidence", "ci_lane_head_holds"} {
-		var count int
-		if err := w.reader.QueryRow(w.readCtx, `select count(*) from `+pgx.Identifier{"public", relation}.Sanitize()).Scan(&count); err != nil || count != 0 {
-			t.Fatalf("raw %s rows=%d, %v; want none", relation, count, err)
-		}
+	var count int
+	if err := w.reader.QueryRow(w.readCtx, `select count(*) from ci_lane_head_holds`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("raw ci_lane_head_holds rows=%d, %v; want none", count, err)
 	}
 	tx, err := w.reader.BeginTx(w.readCtx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -106,6 +98,31 @@ func TestWindowReceiptCurrentnessNeedsItsNarrowOwnerBoundary(t *testing.T) {
 	requireClosed(t, "a window without the receipt boundary", err)
 	w.exec(`alter function public.dispatch_ci_receipts_current(text, text) security definer`)
 	w.requireDecision("restored receipt boundary", false, true)
+}
+
+func TestARequestLearnsTheRepositoryIDOnlyOfANameWhoseRunsItReads(t *testing.T) {
+	t.Parallel()
+	w := newEventWindowTest(t)
+	w.exec(`insert into ci_check_runs (check_run_id, repo, repository_id, head_sha, stub, first_stored_at, last_message_at, stream_seq, stream_epoch, delivery)
+		values (1, 'acme/before-the-rename', 517, $1, true, now(), now(), 1, 1, ''), (2, 'acme/widgets', 517, $1, true, now(), now(), 1, 1, '')`, w.sha)
+	w.exec(`create policy window_check_runs_probe on ci_check_runs as restrictive to dispatch_app using (repo <> 'acme/before-the-rename')`)
+	for repo, want := range map[string]int64{"Acme/Widgets": 517, "acme/before-the-rename": 0, "acme/unknown": 0} {
+		var id int64
+		if err := w.reader.QueryRow(w.readCtx, `select repository_id from public.ci_window_evidence_stamp($1, $2)`, repo, w.sha).Scan(&id); err != nil || id != want {
+			t.Errorf("a request finds repository %d of %s, %v; want %d", id, repo, err, want)
+		}
+	}
+	if owner := mustRepositoryID(t, w.ctx, w.pool, "acme/before-the-rename"); owner != 517 {
+		t.Errorf("the owner finds repository %d of the name before the rename; want 517", owner)
+	}
+}
+
+func mustRepositoryID(t *testing.T, ctx context.Context, q store.Queryer, repo string) (id int64) {
+	t.Helper()
+	if err := q.QueryRow(ctx, `select public.ci_evidence_repository_id($1)`, repo).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
 }
 
 func TestWindowFilesReadHiddenInvalidationWithoutElevatingContent(t *testing.T) {
@@ -179,7 +196,8 @@ func TestTheWindowAnswersTheSameOnceItsServerTablesClose(t *testing.T) {
 	const views = `select concat(
 		(select string_agg(number || ' ' || array_to_string(files, ','), ';' order by number) from merge_window_current_file_lists),
 		' checks:', (select string_agg(number || ' ' || head_sha, ';' order by number) from pull_request_serving_window_checks))`
-	const reopened = `alter table ci_lane_covers disable row level security; grant select on ci_lane_covers to dispatch_app;
+	const reopened = `alter table ci_head_evidence disable row level security; grant select on ci_head_evidence to dispatch_app;
+		alter table ci_lane_covers disable row level security; grant select on ci_lane_covers to dispatch_app;
 		alter table ci_receipt_debts disable row level security; grant select on ci_receipt_debts to dispatch_app;
 		alter table merge_window_base_force_pushes disable row level security; grant select on merge_window_base_force_pushes to dispatch_app`
 	requireWindow := func(who, closed, before string) {
@@ -192,10 +210,13 @@ func TestTheWindowAnswersTheSameOnceItsServerTablesClose(t *testing.T) {
 		}
 	}
 
-	open := "window_open_" + uuid.NewString()[:8]
+	suffix := uuid.NewString()[:8]
+	open, login := "window_open_"+suffix, "window_login_"+suffix
 	err := pgx.BeginFunc(w.ctx, w.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(w.ctx, `create role `+open+` nologin nosuperuser nobypassrls in role dispatch_app;
-			grant `+open+`, dispatch_reader to current_user with set true, inherit false;
+			create role `+login+` nologin nosuperuser nobypassrls;
+			grant usage on schema public to `+login+`; grant select on all tables in schema public to `+login+`;
+			grant `+open+`, `+login+` to current_user with set true, inherit false;
 			set local dispatch.viewer_sees = ''; set local dispatch.viewer_person = 'reader'; set local dispatch.viewer_session = '';
 			set local dispatch.viewer_project = ''; set local dispatch.viewer_open = 'true'`); err != nil {
 			return err
@@ -212,7 +233,7 @@ func TestTheWindowAnswersTheSameOnceItsServerTablesClose(t *testing.T) {
 			err = probe.QueryRow(w.ctx, views).Scan(&seen)
 			return seen, err
 		}
-		for _, role := range []string{open, "dispatch_reader"} {
+		for _, role := range []string{open, login} {
 			closed, err := read(role, `select`)
 			if err != nil {
 				return fmt.Errorf("read the window's views as %s: %w", role, err)
@@ -223,7 +244,8 @@ func TestTheWindowAnswersTheSameOnceItsServerTablesClose(t *testing.T) {
 			}
 			requireWindow(role, closed, before)
 		}
-		_, err := tx.Exec(w.ctx, `drop role `+open)
+		_, err := tx.Exec(w.ctx, `revoke select on all tables in schema public from `+login+`; revoke usage on schema public from `+login+`;
+			drop role `+open+`, `+login)
 		return err
 	})
 	if err != nil {
@@ -265,6 +287,7 @@ func TestCIEvidenceDefinersGrantOnlyOpaqueRequestReads(t *testing.T) {
 	for _, function := range []struct{ signature, call string }{
 		{"public.dispatch_ci_head_generation(text, text, bigint)", "select public.dispatch_ci_head_generation('acme/widgets', 'h1', 0)"},
 		{"public.dispatch_ci_receipts_current(text, text)", "select public.dispatch_ci_receipts_current('acme/widgets', 'h1')"},
+		{"public.dispatch_ci_repository_id(text)", "select public.dispatch_ci_repository_id('acme/widgets')"},
 		{"public.dispatch_window_file_list_current(text, text, timestamptz)", "select public.dispatch_window_file_list_current('acme/widgets', 'main', now())"},
 	} {
 		var app, other, definer, pinned, stable, scalar bool
@@ -324,6 +347,7 @@ func TestCIEvidenceInvokersKeepNonrequestSourcePrivileges(t *testing.T) {
 	for _, function := range []string{
 		"public.dispatch_ci_head_generation(text, text, bigint)",
 		"public.dispatch_ci_receipts_current(text, text)",
+		"public.dispatch_ci_repository_id(text)",
 		"public.dispatch_window_file_list_current(text, text, timestamptz)",
 	} {
 		var allowed bool

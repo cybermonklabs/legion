@@ -40,6 +40,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1175,6 +1177,36 @@ func TestEventFedCIQueuesAndSupersedesAnOpenHeadWithoutAResultsRead(t *testing.T
 	requireCheckStatesCIFailure(t, rig, id)
 }
 
+func TestACISupersessionOfAHolderThatLostItsLeaseIsNotStored(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesWithTwoJobs)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJob, 901, "completed", "success", ciRunCompletedAt)
+	id := recordCheckStatesFallback(t, rig.handler, rig)
+	rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJobB, 902, "completed", "failure", ciRunCompletedAt)
+
+	held := newHoldOnce(t)
+	rig.settler.hooks.afterMarks = held.hook
+	settled := make(chan [3]bool, 1)
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
+	go func() {
+		ran, failed, owed := rig.settler.settle(ctx, rig.issue)
+		settled <- [3]bool{ran, failed, owed}
+	}()
+	held.await(t, "the former holder's settle")
+	pool, lease := rig.database.Pool, checkStatesLeasePrefix+rig.issue
+	dutytest.LoseLease(t, pool, lease)
+	if _, err := duty.AdvanceGeneration(t.Context(), pool, lease); err != nil {
+		t.Fatalf("the successor's take of the lease: %v", err)
+	}
+	held.release()
+	if outcome := testwait.Receive(t, "the former holder's settle", settled); outcome != [3]bool{false, true, false} {
+		t.Fatalf("the former holder's settle answered ran, failed, owed = %v, want a settle its refused write ended", outcome)
+	}
+	wantCheckStatesSupersession(t, rig, id, ciNeverSuperseded)
+	requireCheckStatesCIFailure(t, rig, id)
+}
+
 func recordCheckStatesFallback(t *testing.T, handler http.Handler, rig *checkStatesRig) string {
 	t.Helper()
 	response := recordResult(t, handler, rig.issue, resultBody("k4", "pass", eachHeadH1, map[string]any{"role": "tester"}))
@@ -2253,7 +2285,7 @@ func TestASettledCIRunPublishesTheStateOfItsCheckInLegacyMode(t *testing.T) {
 		settled(t, rig)
 		before := markIDs(marksHeld(t, rig.database, rig.issue))
 		after := lastEventID(t, rig.database)
-		ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(t.Context()))
+		ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())))
 		defer cancel()
 		rig.settler.hooks.afterCompute = func(string) { cancel() }
 		rig.settler.pass(ctx)

@@ -219,7 +219,7 @@ func (s *server) socketSeesEveryProject(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		return true, nil
 	}
 	return s.liveSockets.everyProject.start(ctx, s.socketAccess.Epoch(), socketViewerKey(viewer), func(ctx context.Context) (bool, error) {
@@ -233,7 +233,7 @@ func socketContextViewer(ctx context.Context) (model.Viewer, bool) {
 	if reader, ok := model.SocketReader(ctx); ok && reader.Viewer != nil {
 		return *reader.Viewer, true
 	}
-	return viewerFrom(ctx)
+	return carriedViewer(ctx, true)
 }
 
 func (s *server) socketReadsSession(ctx context.Context, session string) (bool, error) {
@@ -241,7 +241,7 @@ func (s *server) socketReadsSession(ctx context.Context, session string) (bool, 
 	if !held {
 		return false, errNoRequestViewer
 	}
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		return true, nil
 	}
 	ctx, cancel := s.socketReadContext(ctx)

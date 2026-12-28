@@ -237,19 +237,18 @@ func (p *privateProjects) current() ([]string, bool) {
 	return view.projects, true
 }
 
+// placed is the private projects of the state that the listener judges by. The answer that Dispatch stores decides
+// whether anything is hidden, and the list, read on its own beat, then says what.
 func (p *privateProjects) placed() ([]string, bool) {
-	if p.privacy != nil && p.privacy.current() == "" {
-		return nil, false
+	if p.privacy != nil {
+		switch p.privacy.current() {
+		case "":
+			return nil, false
+		case bus.PrivacyAnswerOpen:
+			return nil, true
+		}
 	}
 	return p.current()
-}
-
-func (p *privateProjects) public() bool {
-	if p.privacy != nil {
-		return p.privacy.current() == bus.PrivacyAnswerOpen
-	}
-	projects, readable := p.current()
-	return readable && len(projects) == 0
 }
 
 func (p *privateProjects) unknown() int64 {
@@ -583,7 +582,7 @@ func (h *privateHold) topicRefused(sessionID, topic string) (bool, error) {
 	if strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
 		return false, nil
 	}
-	if named := topicNamedProjects(topic); len(named) > 0 {
+	if named := contracts.SubjectProjects(topic); len(named) > 0 {
 		var unplaced error
 		for _, project := range named {
 			refused, err := h.refuses(project)
@@ -624,31 +623,6 @@ func (h *privateHold) refusedTopics(sessionID string, topics []string) ([]string
 		}
 	}
 	return refused, edgeTopicNotInProject, nil
-}
-
-func topicNamedProjects(topic string) []string {
-	var named []string
-	add := func(project string) {
-		if project != "" && project != contracts.NoProject && !slices.Contains(named, project) {
-			named = append(named, project)
-		}
-	}
-	if project, _, ok := contracts.SubjectProject(topic); ok {
-		add(project)
-	}
-	if rest, isIssue := strings.CutPrefix(topic, contracts.DispatchIssueTopicPrefix); isIssue {
-		if first, after, found := strings.Cut(rest, "."); found && first == "*" {
-			key, _, _ := strings.Cut(after, ".")
-			if project, isKey := contracts.IssueProject(key); isKey {
-				add(project)
-			}
-		}
-	}
-	if lane, isRole := strings.CutPrefix(topic, contracts.RoleTopicPrefix); isRole && !strings.ContainsAny(lane, "*>") {
-		claim, _ := contracts.RoleClaimOf(lane)
-		add(claim.Project)
-	}
-	return named
 }
 
 func reachesProject(topic, project string) bool {

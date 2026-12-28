@@ -247,12 +247,9 @@ func (s *server) readDeliveryRowsOn(ctx context.Context, pool store.Queryer, set
 		},
 	}
 	if withMeasures {
-		independent = append(independent, func(ctx context.Context) error {
-			return store.AsOwnerIn(ctx, pool, store.OwnerWalksIssueTree, func(q store.Queryer) error {
-				var err error
-				pop.unownedP0, err = delivery.ListUnownedP0(ctx, q, "")
-				return err
-			})
+		independent = append(independent, func(ctx context.Context) (err error) {
+			pop.unownedP0, err = delivery.ListUnownedP0(ctx, pool, "", viewerHidesRows(ctx))
+			return err
 		})
 	}
 	if withWaiting {

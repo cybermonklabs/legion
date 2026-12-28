@@ -77,7 +77,7 @@ type listenerItemProjection struct {
 
 func (s *server) projectListenerItem(ctx context.Context, item contracts.Envelope, summarize ListenerItemSummary) (listenerItemProjection, error) {
 	viewer, err := s.currentViewer(ctx)
-	if err != nil || viewerSeesEveryRow(viewer) {
+	if err != nil || access.SeesEveryRow(viewer) {
 		return listenerItemProjection{}, err
 	}
 	var frame map[string]json.RawMessage

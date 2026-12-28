@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/fold"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // The OAuth scopes a credential can hold. ScopePerson is "this credential acts as its person",
@@ -294,15 +296,9 @@ type Viewer struct {
 	EveryProject    bool
 	AnyPrivate      bool
 	Lists           []string
-	// HeldTo is the credential's single project scope, empty when it has none.
-	HeldTo              string
-	SessionTuplesMarked bool `json:"-"`
-}
+	HeldTo          string
 
-// SeesEveryRow reports whether no rule of who sees a project can hide a row from v: the server itself, or a full member
-// while every project is public.
-func (v Viewer) SeesEveryRow() bool {
-	return v.All || v.Open && !v.AnyPrivate
+	SessionTuplesMarked bool `json:"-"`
 }
 
 // ServerViewer is the server's own read of content that belongs to one owner, which each of its
@@ -3157,6 +3153,30 @@ func DeliveryTaken(state string) bool {
 // events_person_words_destinations, 20261125131000): a change of this list is a new index too.
 const PersonWordsEventTypesSQL = "('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')"
 
+// DispatchFormSessionSQL is the SQL expression of the session that subject, a SQL expression of a
+// subject, names as Dispatch's form of a session's copy (native.DispatchAgentSubject): the session
+// of a subject native.ParseDispatchAgentSubject accepts, and null for every other subject. Each
+// query that reads a session from a recorded subject reads this one definition; deliveryaudit's
+// comments.sql, a script psql runs, holds its text for d.subject.
+func DispatchFormSessionSQL(subject string) string {
+	session := `substring(` + subject + ` from '^` + regexp.QuoteMeta(native.DispatchAgentPrefix) +
+		`(?:` + regexp.QuoteMeta(contracts.NoProject) + `|` + unanchored(contracts.ProjectKeyPattern) + `)\.(` + native.SessionIDShape + `)$')`
+	return `(case when octet_length(` + session + `) <= ` + strconv.Itoa(native.NativeSessionIDMaxBytes) + ` then ` + session + ` end)`
+}
+
+// SessionOfTopicSQL is the SQL expression of the session that topic, a SQL expression of a
+// recorded topic, names on either form of a session's copy: what follows contracts.AgentTopicPrefix
+// on a session's own topic, the session of Dispatch's form (DispatchFormSessionSQL), and null for
+// every other topic.
+func SessionOfTopicSQL(topic string) string {
+	return `(case when ` + topic + ` like '` + contracts.AgentTopicPrefix + `%' then substr(` + topic + `, ` +
+		strconv.Itoa(len(contracts.AgentTopicPrefix)+1) + `) else ` + DispatchFormSessionSQL(topic) + ` end)`
+}
+
+func unanchored(pattern string) string {
+	return strings.TrimSuffix(strings.TrimPrefix(pattern, "^"), "$")
+}
+
 // MentionSweepWindow is how far back the delivery sweep resumes an owed mention attempt
 // (OwedMentionAttemptSQL): the window in which a repeat of a send is still recognised as a
 // duplicate (contracts.DeliveryDuplicateWindow), so a resend of one that did land is dropped
@@ -3326,10 +3346,12 @@ func MentionLiveSQL(row string) string {
 // family, the notifications.dispatch. subjects of its issue, document or project, which reach
 // every session that follows them. OwedAnySession is the session an event whose recipient read
 // failed may still owe a copy, unnamed because the read that would name it did not answer. Every
-// other word is a subject: notifications.agent.<session>, a send to that session, or a role's own
-// topic (contracts.RoleTopicPrefix), a role route not reached yet, whatever session holds the role
-// - the holder is read when a copy asks (MentionCopyRolesSQL), as the outbox reads it again at
-// each batch, so a holder that changed between the record and the copy is the one asked about.
+// other word is a subject: notifications.agent.<session>, a send to that session, whichever form
+// the copy goes on - a copy on Dispatch's form, notifications.dispatch.agent.<project>.<session>,
+// is owed as notifications.agent.<session> - or a role's own topic (contracts.RoleTopicPrefix), a
+// role route not reached yet, whatever session holds the role - the holder is read when a copy
+// asks (MentionCopyRolesSQL), as the outbox reads it again at each batch, so a holder that changed
+// between the record and the copy is the one asked about.
 const (
 	OwedTopicFamily = "topic-family"
 	OwedAnySession  = "any-session"
@@ -4462,12 +4484,13 @@ type ArtifactReferences struct {
 // and tuple store holds for it (graphstore.NodeStates; graphstore.VisibilityProject or
 // VisibilityAuthor), which are live and project for a node the store holds no row of. A node
 // reserved for its author reaches that author alone, so only its author reads Visibility author.
-// Every answer of this build carries both, but a server of the release before answers the same
-// reads without them during a roll, so the OpenAPI document marks them optional (`omitempty`,
-// which drops neither from a node of this build, every node holding both) and a reader takes a
-// node that carries neither as live and project.
-// A fact Dispatch never recorded is empty: MadeBy and ChangedBy are then `[]`, never null, and
-// MadeAt, ChangedAt, Parent and ParentVersion null; State and Visibility always hold a value.
+// A person that a link names (store.PersonLinkKinds) to a reader who does not see that person's node
+// carries Kind and ID alone, so neither State nor Visibility. Every other node of this build carries
+// both, but a server of the release before answers the same reads without them during a roll. The
+// OpenAPI document therefore marks them optional (`omitempty`), and a reader takes a node that
+// carries neither as live and project.
+// A fact that Dispatch never recorded, or that the reader does not see, is empty: MadeBy and
+// ChangedBy are then `[]`, never null, and MadeAt, ChangedAt, Parent and ParentVersion null.
 //
 // A block node (kind `block`, id `<document ref_key>#<block id>`) also carries BlockID, its
 // document's reference as Document, and ChangedVersion, the document version in which its text

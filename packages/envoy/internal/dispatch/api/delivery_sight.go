@@ -175,7 +175,7 @@ func titleFrom(titles map[string]string, session, recorded string) string {
 // session.
 func (s *server) hideDeliverySessions(ctx context.Context, q store.Queryer, attempts []deliveryIdentity) error {
 	viewer, err := s.currentViewer(ctx)
-	if err == nil && viewerSeesEveryRow(viewer) {
+	if err == nil && access.SeesEveryRow(viewer) {
 		return nil
 	}
 	var hidden map[string]bool
@@ -280,7 +280,7 @@ func (s *server) hideCommittedRecipients(ctx context.Context, attempts ...delive
 // row.
 func (s *server) hiddenCommentRecipients(ctx context.Context, owner owner) (string, error) {
 	viewer, err := s.currentViewer(ctx)
-	if err != nil || viewerSeesEveryRow(viewer) {
+	if err != nil || access.SeesEveryRow(viewer) {
 		return "", err
 	}
 	column, value, err := commentOwnerColumn(owner)

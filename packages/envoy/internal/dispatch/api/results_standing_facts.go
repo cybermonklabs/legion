@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -35,11 +36,8 @@ type standingFacts struct {
 }
 
 func (f *standingFacts) hidingViewer(ctx context.Context) (model.Viewer, bool, error) {
-	if _, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); !carried {
-		return model.Viewer{}, false, nil
-	}
 	viewer, err := f.server.requestViewer(ctx)
-	return viewer, err == nil && !viewerSeesEveryRow(viewer), err
+	return viewer, err == nil && !access.SeesEveryRow(viewer), err
 }
 
 var openedRepositoriesQuery = `with ` + store.RepositoryOpeningSQL("$1::text[]") + `
@@ -336,6 +334,25 @@ func (f *standingFacts) answeredCommitPulls(ctx context.Context, q store.Queryer
 		}
 	}
 	return own, nil
+}
+
+// hiddenHeadElsewhere says whether tested's commit is also the head of a pull request of issue in another repository,
+// for a caller from whom rows are hidden. It reads every repository, also one that is closed to the caller, since their
+// result would else be recorded for one repository where the commit names two.
+func (f *standingFacts) hiddenHeadElsewhere(ctx context.Context, issue string, tested checkStateSubject) (bool, error) {
+	if _, hides, err := f.hidingViewer(ctx); err != nil || !hides {
+		return false, err
+	}
+	subjects, err := judgedRead(ctx, f.server.deps.Store.Pool, func(q store.Queryer) ([]checkStateSubject, error) {
+		heads, err := f.server.deps.Attributor.HeadsAttributedTo(ctx, q, issue, delivery.HeadAnswers{}, nil, nil)
+		if err != nil {
+			return nil, err
+		}
+		return checkStateSubjects(ctx, q, heads)
+	})
+	return slices.ContainsFunc(subjects, func(subject checkStateSubject) bool {
+		return subject.head == tested.head && subject.repo != tested.repo
+	}), err
 }
 
 type storedHead struct{ stored, unattributed bool }

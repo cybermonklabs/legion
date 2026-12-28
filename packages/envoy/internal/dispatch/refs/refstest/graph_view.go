@@ -7,6 +7,8 @@ import (
 
 	pg_query "github.com/pganalyze/pg_query_go/v6"
 	pgquery "github.com/wasilibs/go-pgquery"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type GraphViewArm struct {
@@ -118,10 +120,17 @@ func graphViewEveryProjectReader(node *pg_query.Node) bool {
 
 func graphViewProjectionGuard(node *pg_query.Node, end string) bool {
 	outer := node.GetBoolExpr()
-	if outer.GetBoolop() != pg_query.BoolExprType_OR_EXPR || len(outer.GetArgs()) != 2 || !graphViewAppGuard(outer.GetArgs()[0]) {
+	alternatives := outer.GetArgs()
+	if outer.GetBoolop() != pg_query.BoolExprType_OR_EXPR || len(alternatives) < 2 || !graphViewAppGuard(alternatives[0]) {
 		return false
 	}
-	args := outer.GetArgs()[1].GetCoalesceExpr().GetArgs()
+	if len(alternatives) == 3 && end == "to" && graphViewPersonLink(alternatives[1]) {
+		alternatives = alternatives[1:]
+	}
+	if len(alternatives) != 2 {
+		return false
+	}
+	args := alternatives[1].GetCoalesceExpr().GetArgs()
 	if len(args) != 2 || args[0].GetSubLink().GetSubLinkType() != pg_query.SubLinkType_EXPR_SUBLINK {
 		return false
 	}
@@ -146,6 +155,24 @@ func graphViewProjectionGuard(node *pg_query.Node, end string) bool {
 	return graphViewEquality(kind) && graphViewEquality(id) &&
 		graphViewQualifiedColumn(kind.GetLexpr(), "endpoint", "kind") && graphViewEndpointKind(kind.GetRexpr(), end) &&
 		graphViewQualifiedColumn(id.GetLexpr(), "endpoint", "id") && graphViewEndpointAddress(id.GetRexpr(), end)
+}
+
+// graphViewPersonLink is whether node is store.PersonLinkSQL as PostgreSQL prints it, with the relations of
+// store.PersonLinkKinds and no other.
+func graphViewPersonLink(node *pg_query.Node) bool {
+	link := node.GetBoolExpr()
+	if link.GetBoolop() != pg_query.BoolExprType_AND_EXPR || len(link.GetArgs()) != 2 {
+		return false
+	}
+	end, relation := link.GetArgs()[0].GetAExpr(), link.GetArgs()[1].GetAExpr()
+	if !graphViewEquality(end) || !graphViewColumn(end.GetLexpr().GetColumnRef().GetFields(), "to_kind", true) ||
+		!graphViewTextLiteral(end.GetRexpr(), "person") ||
+		relation.GetKind() != pg_query.A_Expr_Kind_AEXPR_OP_ANY || len(relation.GetName()) != 1 ||
+		relation.GetName()[0].GetString_().GetSval() != "=" ||
+		!graphViewColumn(relation.GetLexpr().GetColumnRef().GetFields(), "kind", true) {
+		return false
+	}
+	return slices.EqualFunc(relation.GetRexpr().GetAArrayExpr().GetElements(), store.PersonLinkKinds, graphViewTextLiteral)
 }
 
 func graphViewUnrecordedGuard(node *pg_query.Node) bool {

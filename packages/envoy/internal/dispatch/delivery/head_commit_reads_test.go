@@ -299,27 +299,25 @@ func TestALimitedReaderStoresWhatGitHubAnsweredOfACommit(t *testing.T) {
 	}
 }
 
-func TestARequestStoresTheOwnersCommitReadInputsWithoutChangingItsAnswer(t *testing.T) {
+func TestARequestAnswersAndStoresTheOwnersAttribution(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name           string
-		title          string
-		sees           []string
-		refused        bool
-		viewerIssue    string
-		viewerComplete bool
-		storedIssue    string
-		storedSource   attributionSource
-		storedComplete bool
-		commitKeys     bool
+		name        string
+		title       string
+		sees        []string
+		refused     bool
+		issue       string
+		source      attributionSource
+		complete    bool
+		commitReads int32
+		commitKeys  bool
 	}{
 		{name: "the owner completes a title the viewer could not resolve", title: "HEAD-10: the work", refused: true,
-			storedIssue: "HEAD-10", storedSource: sourceTitleBody, storedComplete: true},
+			issue: "HEAD-10", source: sourceTitleBody, complete: true},
 		{name: "only the owner needs the commits", title: "GDGT-1 and HEAD-10: the work", sees: []string{"GDGT"},
-			viewerIssue: "GDGT-1", viewerComplete: true,
-			storedIssue: "HEAD-10", storedSource: sourceCommitMessage, storedComplete: true, commitKeys: true},
+			issue: "HEAD-10", source: sourceCommitMessage, complete: true, commitReads: 1, commitKeys: true},
 		{name: "the owner cannot complete the viewers title decision", title: "GDGT-1 and HEAD-10: the work", sees: []string{"GDGT"}, refused: true,
-			viewerIssue: "GDGT-1", viewerComplete: true, storedSource: sourceNone},
+			source: sourceNone, commitReads: 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -351,42 +349,35 @@ func TestARequestStoresTheOwnersCommitReadInputsWithoutChangingItsAnswer(t *test
 			client := fake.newTestClient()
 			pulls, err := NewAttributor().ReadCommitPulls(requestCtx, requests, client, &CommitMessageReads{}, gadgetsRepo, headReadX, time.Now())
 			if err != nil || !pulls.AtHead || len(pulls.Heads) != 1 {
-				t.Fatalf("read the heads as the viewer: %+v, %v; want one head and no error", pulls, err)
+				t.Fatalf("read the heads for the viewer: %+v, %v; want one head and no error", pulls, err)
 			}
-			requireViewerAnswer := func() {
-				t.Helper()
-				head := pulls.Heads[0]
-				if creditedTo(head.IssueKey) != row.viewerIssue || head.AttributionComplete != row.viewerComplete {
-					t.Fatalf("the viewer's head = %+v; want issue %q, complete %v", head, row.viewerIssue, row.viewerComplete)
-				}
+			if head := pulls.Heads[0]; creditedTo(head.IssueKey) != row.issue || head.AttributionSource != string(row.source) || head.AttributionComplete != row.complete {
+				t.Fatalf("the head the request answers with = %+v; want issue %q by %s, complete %v", head, row.issue, row.source, row.complete)
 			}
-			requireViewerAnswer()
 			if written, err := StoreCommitPulls(requestCtx, requests, events.NewBroker(), pulls); err != nil || written != 1 {
 				t.Fatalf("store the owner's head: %d rows, %v; want one and no error", written, err)
 			}
-			requireViewerAnswer()
 			head := readHead(t, ctx, pool, gadgetsRepo, number)
 			var digest *string
 			if err := pool.QueryRow(ctx, `select attribution_complete, read_inputs_digest from pull_request_heads where repo = $1 and number = $2`,
 				gadgetsRepo, number).Scan(&head.AttributionComplete, &digest); err != nil {
 				t.Fatalf("read the stored completeness and inputs: %v", err)
 			}
-			if creditedTo(head.IssueKey) != row.storedIssue || head.AttributionSource != string(row.storedSource) ||
-				head.AttributionComplete != row.storedComplete || (head.CheckedAt != nil) != row.storedComplete {
-				t.Fatalf("the stored head = %+v; want issue %q by %s, complete and read %v",
-					head, row.storedIssue, row.storedSource, row.storedComplete)
+			if creditedTo(head.IssueKey) != row.issue || head.AttributionSource != string(row.source) ||
+				head.AttributionComplete != row.complete || (head.CheckedAt != nil) != row.complete {
+				t.Fatalf("the stored head = %+v; want issue %q by %s, complete and read %v", head, row.issue, row.source, row.complete)
 			}
-			if row.storedComplete && (digest == nil || *digest == "") || !row.storedComplete && digest != nil {
-				t.Fatalf("the stored read inputs = %v; want a digest only for a complete owner read (%v)", digest, row.storedComplete)
+			if row.complete && (digest == nil || *digest == "") || !row.complete && digest != nil {
+				t.Fatalf("the stored read inputs = %v; want a digest only for a complete owner read (%v)", digest, row.complete)
 			}
 			keys := storedCommitKeysAt(t, ctx, pool, number, headReadX)
 			if row.commitKeys && !slices.Equal(keys, []string{"HEAD-10"}) || !row.commitKeys && keys != nil {
 				t.Fatalf("the stored commit keys = %v; want HEAD-10 only when the owner read the commits (%v)", keys, row.commitKeys)
 			}
-			if reads := commitReads.Load(); reads != 1 {
-				t.Fatalf("the viewer and owner read the commit list %d times; want once", reads)
+			if reads := commitReads.Load(); reads != row.commitReads {
+				t.Fatalf("the request read the commit list %d times; want %d", reads, row.commitReads)
 			}
-			if row.storedComplete {
+			if row.complete {
 				stale, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch)
 				if err != nil || len(stale) != 0 {
 					t.Fatalf("the reconcile offers %+v, %v; want no head after a complete owner read", stale, err)

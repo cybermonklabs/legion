@@ -34,13 +34,45 @@ $$;
 revoke all on function public.dispatch_window_file_list_current(text, text, timestamptz) from public, dispatch_row_limited;
 grant execute on function public.dispatch_window_file_list_current(text, text, timestamptz) to dispatch_app;
 
+-- A policy on ci_check_runs keeps a search by lower(repo) out of its index, so a request would read the runs one by one. This
+-- id is no answer for a request: ci_evidence_repository_id gives it to one that can read a run of that name.
+create function public.dispatch_ci_repository_id(p_repo text)
+returns bigint language sql stable parallel safe security definer
+set search_path = pg_catalog, public, pg_temp
+as $$
+    select repository_id from public.ci_check_runs where lower(repo) = lower(p_repo) and repository_id <> 0
+    order by lower(repo), head_sha limit 1
+$$;
+revoke all on function public.dispatch_ci_repository_id(text) from public, dispatch_row_limited;
+grant execute on function public.dispatch_ci_repository_id(text) to dispatch_app;
+
 do $$
 begin
     if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
         revoke all on function public.dispatch_ci_head_generation(text, text, bigint) from dispatch_reader;
         revoke all on function public.dispatch_ci_receipts_current(text, text) from dispatch_reader;
         revoke all on function public.dispatch_window_file_list_current(text, text, timestamptz) from dispatch_reader;
+        revoke all on function public.dispatch_ci_repository_id(text) from dispatch_reader;
     end if;
+end
+$$;
+
+create or replace function public.ci_evidence_repository_id(p_repo text)
+returns bigint language plpgsql stable parallel safe security invoker
+as $$
+begin
+    if row_security_active('public.ci_check_runs')
+        and has_function_privilege(current_user, 'public.dispatch_ci_repository_id(text)', 'execute') then
+        return (
+            select r.repository_id from public.ci_check_runs r
+            where r.repository_id = (select public.dispatch_ci_repository_id(p_repo)) and lower(r.repo) = lower(p_repo)
+            limit 1
+        );
+    end if;
+    return (
+        select r.repository_id from public.ci_check_runs r where lower(r.repo) = lower(p_repo) and r.repository_id <> 0
+        order by lower(r.repo), r.head_sha limit 1
+    );
 end
 $$;
 

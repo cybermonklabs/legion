@@ -4,9 +4,10 @@
 -- use a policy that admits it to every row. It must not be a member of dispatch_app: the policies of a role reach its
 -- members too, and PostgreSQL would then plan each of them for every read.
 --
--- A migration names dispatch_app alone. The runner calls dispatch_equal_request_roles() after each file that names a right
--- or a policy, in the file's transaction, so a server that works as dispatch_open never meets a table or a function that
--- only dispatch_app may use. The default rights serve a new table, also one that a server makes between two runs.
+-- A migration names dispatch_app alone. The runner calls dispatch_equal_request_roles() at the end of each run. Once this
+-- file is recorded it also calls it after each file that names a right or a policy, in the file's transaction, so a
+-- server that works as dispatch_open never meets a table or a function that only dispatch_app may use. The default
+-- rights serve a new table, also one that a server makes between two runs.
 --
 -- It is the first file of its release: a login that may not make the role or end its membership stops here, before a
 -- table is closed.

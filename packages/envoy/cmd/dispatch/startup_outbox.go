@@ -6,6 +6,8 @@ import (
 	"errors"
 	"log/slog"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -15,6 +17,9 @@ import (
 )
 
 func (startup *startupState) openOutboxPools() *store.Pool {
+	if !startup.runner.allows(jobOutboxPublisher) {
+		return nil
+	}
 	database := startup.database
 	if err := database.Pool.OpenRelay(); err != nil {
 		slog.Error("dispatch: open the delivery relay's pool", "error", err)
@@ -29,8 +34,11 @@ func (startup *startupState) openOutboxPools() *store.Pool {
 }
 
 func (startup *startupState) startOutbox(outboxPool *store.Pool) {
+	if outboxPool == nil {
+		return
+	}
 	ctx, natsClient, database := startup.ctx, startup.natsClient, startup.database
-	broker, met := startup.broker, startup.met
+	broker, met, runner := startup.broker, startup.met, &startup.runner
 	outboxPublishFailures := met.NewCounter(
 		"envoy_dispatch_outbox_publish_failures_total",
 		"Destinations of an outbox publish attempt that were not reached, by reason: denied (the server refused the send under the connection's own publish permissions), refused (NATS refuses it however often it is retried), holder (a fallback copy whose role forward its holder's resolution held pending, with nothing sent), unanswered (NATS took the forward and the stream did not acknowledge the copy it stored, which is the whole of a forward's answer) or failed (every other failure)",
@@ -40,7 +48,10 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		"Role forwards of an event or an expired copy that the holder's resolution held pending with nothing sent, by the holder's state: unresponsive (the holder is past the live window), undated (nothing dates the holder), unresolved (the role claim or the holder's session could not be read), unclaimed-controller (no live session holds the project's controller role) or ineligible-controller (the controller role's live holder may not read the project)",
 	)
 	deps := startup.roleHolderDeps(&store.Store{Pool: outboxPool})
-	deps.Broker, deps.Listen = broker, database.Pool.Listener
+	deps.Broker = broker
+	deps.Listen = func(ctx context.Context) (*pgx.Conn, error) {
+		return database.Pool.Dedicated(ctx, store.OutboxListenerApplicationName)
+	}
 	deps.Intents, deps.IntentStore = startup.background.RelayIntent, database
 	if natsClient != nil {
 		deps.Publisher = natsClient
@@ -54,18 +65,15 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	if natsClient != nil {
 		startup.outboxPublisher = running
 	}
-	stopped := make(chan struct{})
-	startup.outboxStopped = stopped
 	serving := startup.serving
-	go func() {
-		defer close(stopped)
+	startup.outboxStopped = runner.startTrackedJob(jobOutboxPublisher, func() {
 		select {
 		case <-ctx.Done():
 			return
 		case <-serving:
 		}
 		running.Run(ctx)
-	}()
+	})
 }
 
 func (startup *startupState) roleHolderDeps(database *store.Store) outbox.Deps {

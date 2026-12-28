@@ -75,6 +75,14 @@ func TestNoKeyFillPlansToReadATableWhole(t *testing.T) {
 			store(edge.Table)
 		}
 	}
+	// An analyzed table tells PostgreSQL that an id is unique. These have no statistics, so it would expect thousands of rows
+	// of one id, and a whole read that stops at the first of them would look cheap.
+	changeRow(t, database, `do $$ begin
+		perform pg_restore_attribute_stats('schemaname', 'public', 'relname', i.relname::text, 'attname', a.attname::text, 'inherited', false,
+			'null_frac', 0::real, 'avg_width', 37, 'n_distinct', (-1)::real)
+		from pg_index x join pg_class i on i.oid = x.indexrelid join pg_attribute a on a.attrelid = i.oid
+		where i.relnamespace = 'public'::regnamespace and x.indnatts = 1 and pg_get_expr(x.indexprs, x.indrelid) = '(id)::text';
+	end $$`)
 	connection, err := database.Pool.Acquire(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -93,7 +101,7 @@ func TestNoKeyFillPlansToReadATableWhole(t *testing.T) {
 		slices.Sort(read)
 		return read
 	}
-	const lowered = " and coalesce(t.ctid, t.ctid) = t.ctid"
+	const lowered = " and coalesce(t.ctid, t.ctid, t.ctid) = t.ctid"
 	for statement, over := range statements {
 		if read := wholeReads(over, statement); len(read) != 0 {
 			t.Errorf("the fill of %s reads %v whole for each batch", over, read)

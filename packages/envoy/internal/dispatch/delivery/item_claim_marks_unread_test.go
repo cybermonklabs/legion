@@ -450,7 +450,8 @@ func TestAResponseOnlyReadLeavesTheRemovalUnread(t *testing.T) {
 		mustEncode(t, w, []any{firstSourcePullJSON(unreadRemovalNumber, pull)})
 	})
 	before := rig.state(t)
-	pulls, err := NewAttributor().ReadCommitPulls(rig.outsider, rig.requests, fake.newTestClient(), &CommitMessageReads{},
+	requestCtx := store.WithOwnerRules(rig.outsider, t.Name(), []store.OwnerRule{store.OwnerStoresPullRequestHeads})
+	pulls, err := NewAttributor().ReadCommitPulls(requestCtx, rig.requests, fake.newTestClient(), &CommitMessageReads{},
 		gadgetsRepo, firstSourceHead(unreadRemovalNumber), firstSourceMerged.Add(time.Hour))
 	if err != nil || len(pulls.Heads) != 1 {
 		t.Fatalf("read the response-only head: %+v, %v; want one head", pulls, err)

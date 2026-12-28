@@ -209,11 +209,11 @@ func TestTheIndexCheckPairsLookupsOneToOne(t *testing.T) {
 	}{
 		{"the same lookups in another order", []indexSearch{by("a"), by("a", "b")}, []indexSearch{by("a", "b"), by("a")}, nil},
 		{"a wider lookup leaves the narrow one to the other", []indexSearch{by("a"), by("b")}, []indexSearch{by("a", "b"), by("a")}, nil},
-		{"one lookup of two is weaker", []indexSearch{by("a"), by("a")}, []indexSearch{by("a"), by("p")}, []IndexFault{{Without: []string{"a"}}}},
+		{"one lookup of two is weaker", []indexSearch{by("a"), by("a")}, []indexSearch{by("a"), by("p")}, []IndexFault{{Without: []string{"a"}, Kept: []string{"p"}}}},
 		{"one lookup fewer", []indexSearch{by("a"), by("a")}, []indexSearch{by("a")}, []IndexFault{{Check: true}}},
 		{"one lookup fewer beside a whole read of both", []indexSearch{by("a"), whole}, []indexSearch{whole}, []IndexFault{{Check: true}}},
 		{"no lookup", []indexSearch{by("a")}, nil, []IndexFault{{Check: true}}},
-		{"one weaker lookup for two", []indexSearch{by("c", "d"), by("a", "b")}, []indexSearch{by("a")}, []IndexFault{{Without: []string{"b"}}}},
+		{"one weaker lookup for two", []indexSearch{by("c", "d"), by("a", "b")}, []indexSearch{by("a")}, []IndexFault{{Without: []string{"b"}, Kept: []string{"a"}}}},
 		{"a whole read for a lookup", []indexSearch{by("a")}, []indexSearch{whole}, []IndexFault{{Without: []string{"a"}}, {Whole: true}}},
 		{"a lookup that only the request makes", []indexSearch{by("a")}, []indexSearch{by("a"), by("p")}, nil},
 	} {
@@ -234,9 +234,10 @@ func TestTheIndexCheckPairsLookupsOneToOne(t *testing.T) {
 			}
 			for _, want := range tc.want {
 				if !slices.ContainsFunc(got, func(f IndexFault) bool {
-					return f.Table == "probe" && f.Refused == nil && f.Whole == want.Whole && f.Check == want.Check && slices.Equal(f.Without, want.Without)
+					return f.Table == "probe" && f.Refused == nil && f.Whole == want.Whole && f.Check == want.Check &&
+						slices.Equal(f.Without, want.Without) && slices.Equal(f.Kept, want.Kept)
 				}) {
-					t.Errorf("the check answered %v, want whole=%t check=%t without=%q", got, want.Whole, want.Check, want.Without)
+					t.Errorf("the check answered %v, want whole=%t check=%t without=%q kept=%q", got, want.Whole, want.Check, want.Without, want.Kept)
 				}
 			}
 		})
@@ -952,9 +953,47 @@ func TestAnIndexExceptionAdmitsOnlyTheReadThatItNames(t *testing.T) {
 		{table: "small", sizeBound: "20 rows"},
 		{table: "small", reason: "one row for each setting"},
 		{reason: "names nothing", sizeBound: "20 rows"},
+		{table: "small", sender: "read", lost: "repo", reason: "names no column that it keeps", sizeBound: "20 rows"},
+		{table: "small", lost: "repo", kept: "head_sha", reason: "names no sender", sizeBound: "20 rows"},
 	} {
 		if _, err := withoutExceptions(faults, []indexException{exception}); err == nil {
 			t.Errorf("the check took the exception %+v, want it refused", exception)
+		}
+	}
+}
+
+func TestAnExceptionForALostColumnNeedsItsSenderAndTheColumnItKeeps(t *testing.T) {
+	t.Parallel()
+	exceptions := []indexException{
+		{
+			table: "heads", sender: "internal/heads.Read", lost: "repo", kept: "head_sha",
+			reason: "it still searches by the commit", sizeBound: "one search for each repository",
+		},
+		{
+			table: "heads", sender: "internal/heads.Read", lost: "number, repo", kept: partialIndexRows,
+			reason: "it can begin with the open heads", sizeBound: "the open heads",
+		},
+	}
+	const place = "internal/heads.Read (heads.go:7)"
+	for _, tc := range []struct {
+		name     string
+		fault    IndexFault
+		admitted bool
+	}{
+		{"by the commit", IndexFault{Table: "heads", Place: place, Without: []string{"repo"}, Kept: []string{"head_sha"}}, true},
+		{"by the commit from another sender", IndexFault{Table: "heads", Place: "internal/heads.ReadAll (heads.go:7)", Without: []string{"repo"}, Kept: []string{"head_sha"}}, false},
+		{"by the state alone", IndexFault{Table: "heads", Place: place, Without: []string{"repo"}, Kept: []string{"state"}}, false},
+		{"without the commit too", IndexFault{Table: "heads", Place: place, Without: []string{"head_sha", "repo"}, Kept: []string{"state"}}, false},
+		{"of a partial index", IndexFault{Table: "heads", Place: place, Without: []string{"number", "repo"}}, true},
+		{"of a partial index without another column", IndexFault{Table: "heads", Place: place, Without: []string{"head_sha", "repo"}}, false},
+		{"by the state where a partial index is excused", IndexFault{Table: "heads", Place: place, Without: []string{"number", "repo"}, Kept: []string{"state"}}, false},
+		{"whole", IndexFault{Table: "heads", Place: place, Whole: true}, false},
+		{"whole without the number", IndexFault{Table: "heads", Place: place, Whole: true, Without: []string{"number", "repo"}}, false},
+		{"in another table", IndexFault{Table: "rows", Place: place, Without: []string{"repo"}, Kept: []string{"head_sha"}}, false},
+	} {
+		kept, err := withoutExceptions([]IndexFault{tc.fault}, exceptions)
+		if err != nil || (len(kept) == 0) != tc.admitted {
+			t.Errorf("a search %s: the exceptions left %v, %v; want admitted=%t", tc.name, kept, err, tc.admitted)
 		}
 	}
 }

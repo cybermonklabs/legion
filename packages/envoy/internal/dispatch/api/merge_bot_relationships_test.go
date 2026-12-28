@@ -237,7 +237,7 @@ func TestTheMergeQueuesTailAnswersTheSameOnceItsServerTablesClose(t *testing.T) 
 	public := tails("with every project public", everyone)
 	turn("private")
 	private := tails("with PRIV private", outside)
-	for _, table := range []string{"merge_bot_groups", "merge_bot_queue_reads", "ci_lane_covers", "ci_receipt_debts", "merge_window_base_force_pushes"} {
+	for _, table := range []string{"merge_bot_groups", "merge_bot_queue_reads", "ci_head_evidence", "ci_lane_covers", "ci_receipt_debts", "merge_window_base_force_pushes"} {
 		seedExec(t, database, "open "+table, `alter table `+table+` disable row level security`)
 		seedExec(t, database, "grant "+table, `grant select on `+table+` to dispatch_app`)
 	}

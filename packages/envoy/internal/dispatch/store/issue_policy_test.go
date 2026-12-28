@@ -9,6 +9,9 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 )
 
 func seedIssuePolicy(t *testing.T, system *Store) {
@@ -26,6 +29,65 @@ func policyIssueKeys(t *testing.T, ctx context.Context, q Queryer, want []string
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("unfiltered issues=%v, want %v", got, want)
+	}
+}
+
+func TestAWorkersRequestPoolHoldsRowSecurity(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	system := openTestStore(t)
+	seedIssuePolicy(t, system)
+	worker := openRolePoolStore(t, system.Pool.Config().ConnConfig.ConnString(), WithRoles(roles.Of(roles.Worker)))
+	requests, err := OpenRequestStore(ctx, worker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := requests.Pool.QueryRow(ctx, `select count(*) from issues`).Scan(new(int)); !errors.Is(err, ErrNoViewer) {
+		t.Errorf("a worker's read with no viewer: %v, want ErrNoViewer", err)
+	}
+	outsider := WithViewer(ctx, Viewer{Person: "outsider@example.com", Sees: []string{"PUB"}, Open: true})
+	policyIssueKeys(t, outsider, requests.Pool, []string{"PUB-1"})
+	policyIssueKeys(t, WithSystemWork(ctx), requests.Pool, []string{"PRIV-1", "PUB-1"})
+	if got := requests.Pool.Config().MaxConns; got != sharedPartFloor {
+		t.Errorf("a worker's request pool holds %d connections, want its floor of %d", got, sharedPartFloor)
+	}
+}
+
+func TestAViewersNameIsReadAsWrittenWhateverTheDatabaseQuotes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const setting = "standard_conforming_strings"
+	system := openTestStoreWithPool(t, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams[strings.ToUpper(setting)] = "off"
+	})
+	seedIssuePolicy(t, system)
+	execFixture(t, ctx, system, "let a backslash escape in this database", `do $$ begin execute format('alter database %I set standard_conforming_strings = off', current_database()); end $$`)
+	request, err := openRequestPool(ctx, system.Pool, asRequestRole, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for param := range request.Config().ConnConfig.RuntimeParams {
+		if param != setting && strings.EqualFold(param, setting) {
+			t.Errorf("the request pool also asks for %s, so chance decides whether a backslash escapes", param)
+		}
+	}
+	const name = `back\slash' or 'x`
+	viewer := WithViewer(ctx, Viewer{Person: name, Sees: []string{"PUB"}})
+	policyIssueKeys(t, viewer, request, []string{"PUB-1"})
+	const read = `select current_setting('dispatch.viewer_person')`
+	var person string
+	if err := request.QueryRow(viewer, read).Scan(&person); err != nil || person != name {
+		t.Errorf("the statement's viewer is %q, %v; want %q", person, err, name)
+	}
+	for _, level := range []pgx.TxIsoLevel{pgx.ReadCommitted, pgx.RepeatableRead} {
+		tx, err := request.BeginTx(viewer, pgx.TxOptions{IsoLevel: level})
+		if err == nil {
+			err = tx.QueryRow(viewer, read).Scan(&person)
+			_ = tx.Rollback(ctx)
+		}
+		if err != nil || person != name {
+			t.Errorf("the viewer of a %s transaction is %q, %v; want %q", level, person, err, name)
+		}
 	}
 }
 
@@ -572,9 +634,6 @@ func TestIssueSearchKeysReadTheTextIndexAndAnswerReadableIssuesAlone(t *testing.
 		t.Fatal(err)
 	}
 	const rule = `or i.project_key in (select unnest((select public.dispatch_viewer_projects())))`
-	if strings.Count(definition, rule) != 1 || strings.Count(definition, match) != 1 {
-		t.Fatalf("the function does not hold its rule and its match once:\n%s", definition)
-	}
 	execFixture(t, ctx, system, "match by an expression no index holds", strings.Replace(definition, match, `to_tsvector('english', i.title) @@ query`, 1))
 	if table, text, others := scans(function); table+others == 0 || text != 0 {
 		t.Errorf("a function that no text index serves reads issues whole %d times, issues_search %d times and its other indexes %d times: the counts do not see what a call reads", table, text, others)

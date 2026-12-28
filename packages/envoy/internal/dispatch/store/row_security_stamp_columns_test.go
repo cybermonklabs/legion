@@ -241,6 +241,7 @@ var stampStates = map[string][]string{
 		`issue_key = null, author = '{"kind":"user","id":"carol"}'`,
 		`in_reply_to = '` + movedMessage + `', replies_to_quote = null, replies_to_block = null`,
 		`issue_key = 'KEYCASE-2', undelivered_role = 'stamp-role', undelivered_event_ids = '{900000002}' then copied_project_keys = '{ALPHA}'`,
+		`author = '{"kind":"system","id":"dispatch-reviewer"}', body = (select id || ' again, so that' from asks where id <> '` + movedAsk + `' limit 1)`,
 	},
 	"comments":                {`issue_key = null`},
 	"comment_list_marks":      {`issue_key = null`},
@@ -324,6 +325,7 @@ var stampValues = map[string][]string{
 		"SEEDB", "KEYCASE-2", "moved-session", "dave", "moved-key", "session", "issue", "comment", "comment_block", "message", "project", "event", "item",
 		"comments", "messages", "comment.created", "person:dave", "session:moved-session", "quoted", "credential",
 		movedArtifact, movedComment, movedMessage, "define:" + movedDefinition, "comment/" + movedComment + "#b1",
+		movedAsk + " again, so that",
 	},
 	"jsonb": {
 		`{"kind":"user","id":"dave","project":"SEEDB"}`, `[{"kind":"user","id":"dave","project":"SEEDB"}]`, `{"kind":"user","id":"dave"}`,
@@ -357,6 +359,7 @@ var stampUnmoved = map[string]string{
 	"going_run_events.name":                 copiedOnce,
 	"going_runs.continues":                  copiedOnce,
 	"going_runs.issues":                     copiedOnce,
+	"messages.body":                         copiedOnce,
 	"request_key_steps.entry":               copiedOnce,
 }
 

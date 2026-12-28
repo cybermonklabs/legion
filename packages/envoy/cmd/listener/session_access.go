@@ -307,7 +307,7 @@ func (m *sessionRelays) recipientWithholds(ctx context.Context, sessionID string
 		if m.cfg.privacy.current() == bus.PrivacyAnswerOpen {
 			return framePasses()
 		}
-		source, _, sourceErr := exactFrameField(msg.Data, "source")
+		source, _, sourceErr := roleframe.Field(msg.Data, "source")
 		if sourceErr != nil || source == "dispatch" || strings.HasPrefix(msg.Subject, bus.DispatchTopicPrefix) {
 			return frameGivesBack()
 		}
@@ -344,7 +344,7 @@ type frameField struct {
 }
 
 func findFrameField(data []byte, name string) (field frameField, found bool, err error) {
-	if _, named, err := exactJSONField(data, name); err != nil || !named {
+	if _, named, err := roleframe.JSONField(data, name); err != nil || !named {
 		return frameField{}, false, err
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))

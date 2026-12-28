@@ -150,11 +150,11 @@ func requireDeliverySettingsSightPositive(t *testing.T, route apiRoute) {
 					assertSnapshotSettings(t, ctx, tx, expectedProjects, reader.login, "", "", reader.full)
 					requireClosedToRequest(t, ctx, tx, "delivery_settings")
 					undeclared := store.WithOwnerRules(ctx, route.Method+" "+route.Pattern, nil)
-					if _, err := delivery.GetSettings(undeclared, tx); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+					if _, err := delivery.GetSettings(expectRuleRefusal(t, undeclared, delivery.OwnerReadsDeliverySettings), tx); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
 						t.Fatalf("undeclared settings read = %v, want ErrOwnerRuleNotDeclared", err)
 					}
 					called := false
-					if err := store.AsOwner(ctx, tx, delivery.OwnerWritesDeliverySettings, func(pgx.Tx) error {
+					if err := store.AsOwner(expectRuleRefusal(t, ctx, delivery.OwnerWritesDeliverySettings), tx, delivery.OwnerWritesDeliverySettings, func(pgx.Tx) error {
 						called = true
 						return nil
 					}); !errors.Is(err, store.ErrOwnerRuleNotDeclared) || called {

@@ -155,7 +155,7 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 	ctx := context.Background()
 	const commentWindows = 20000
 	random := rand.New(rand.NewPCG(8426, 6601))
-	vector := queryVector()
+	vector := queryVector()[:64]
 	vectors := make([]string, 5201+commentWindows)
 	for index := range vectors {
 		for axis := 1; axis < 64; axis++ {
@@ -163,6 +163,7 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 		}
 		vectors[index] = embed.Literal(vector)
 	}
+	padding := strings.Repeat(",0.00000000", embed.Dimension-len(vector))
 	identity := (&fakeEmbedder{}).Identity()
 	withEmbeddingsGraphsBuiltAfter(t, ctx, database, func() {
 		setEmbeddingsTriggers(t, ctx, database, "disable", "meaning_vectors_insert", "meaning_vectors_update")
@@ -187,25 +188,25 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 				  from projects where key like 'CACHES%'`, nil, 5100},
 			{`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
 				  select 'message_block', 'message/' || m.id || '#b1', m.body, md5(m.body), md5(m.body),
-				         $1, v.embedding::vector, now(), array['b1']
+				         $1, (left(v.embedding, -1) || $3 || ']')::vector, now(), array['b1']
 				  from (select m.*, row_number() over (order by m.issue_key, m.body) as n
 				          from messages m join issues i on i.key = m.issue_key
 				         where i.project_key = 'CACHE' or i.project_key like 'CACHES%') m
 				  join unnest($2::text[]) with ordinality v(embedding, n) using (n)
-				  order by m.issue_key, m.body`, []any{identity, vectors[:5100]}, 5100},
-			{`update embeddings e set embedding = v.embedding::vector, model = $1,
+				  order by m.issue_key, m.body`, []any{identity, vectors[:5100], padding}, 5100},
+			{`update embeddings e set embedding = (left(v.embedding, -1) || $3 || ']')::vector, model = $1,
 				         embedded_hash = e.content_hash, embedded_at = now()
 				  from (select id, ($2::text[])[(row_number() over (order by id))::int] as embedding
 				          from embeddings where kind = 'issue' and (id = 'CACHE-1' or id like 'CACHES%')) v
-				  where e.kind = 'issue' and e.id = v.id`, []any{identity, vectors[5100:5201]}, 101},
+				  where e.kind = 'issue' and e.id = v.id`, []any{identity, vectors[5100:5201], padding}, 101},
 			{`insert into comments (issue_key, author, body)
 				  values ('CACHE-1', '{"kind":"user","id":"alice"}', 'Another vector kind')`, nil, 1},
 			{`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
 				  select 'comment_block', 'comment/' || c.id || '#b' || v.n, c.body || ' ' || v.n,
-				         md5(c.body || ' ' || v.n), md5(c.body || ' ' || v.n), $1, v.embedding::vector, now(), array['b' || v.n]
+				         md5(c.body || ' ' || v.n), md5(c.body || ' ' || v.n), $1, (left(v.embedding, -1) || $3 || ']')::vector, now(), array['b' || v.n]
 				  from comments c cross join unnest($2::text[]) with ordinality v(embedding, n)
 				  where c.issue_key = 'CACHE-1'
-				  order by v.n`, []any{identity, vectors[5201:]}, commentWindows},
+				  order by v.n`, []any{identity, vectors[5201:], padding}, commentWindows},
 		} {
 			if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
 				tag, err := tx.Exec(ctx, step.sql, step.args...)
@@ -1425,6 +1426,31 @@ func growWithTheData(t *testing.T, fixture documentSearchFixture) {
 			select a.id, 'block-' || n, a.id || '#block-' || n, 'paragraph', '', 'Routine survey notes', 1, now()
 			from artifacts a cross join generate_series(1, 5) n
 			where a.project_key = $1 and a.slug like 'sheet-%'
+		`},
+		{"their handoffs", `
+			insert into handoffs (issue_key, phase, version, body, author)
+			select $1 || '-' || (n + 1), 'plan', 1, 'Routine handoff ' || n, '{"kind":"user","id":"alice"}'
+			from generate_series(1, 200) n
+		`},
+		{"their check results", `
+			insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256,
+				role, commit_sha, verdict, actor)
+			select $1 || '-' || (n + 1), $1 || '-' || (n + 1), a.id, 'block-1', 1, repeat('0', 64),
+				'tester', repeat('0', 40), 'pass', '{"kind":"user","id":"alice"}'
+			from (select id from artifacts where project_key = $1 and slug like 'sheet-%' order by id limit 1) a
+			cross join generate_series(1, 200) n
+		`},
+		{"the project's components", `
+			with source as (
+				insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by)
+				values ($1, 1, 'acme/survey', 'main', 1, '{"kind":"system","id":"test"}')
+				returning project_key, id
+			), snapshot as (
+				insert into architecture_snapshots (project_key, commit, files) values ($1, 'c1', '{}') returning id
+			)
+			insert into components (project_key, id, title, prose, snapshot_id, source_id)
+			select source.project_key, 'survey-' || n, 'Routine component ' || n, '', snapshot.id, source.id
+			from source cross join snapshot cross join generate_series(1, 200) n
 		`},
 	} {
 		if _, err := fixture.database.Pool.Exec(ctx, bulk.statement, fixture.project); err != nil {

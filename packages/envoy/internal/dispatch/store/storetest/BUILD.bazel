@@ -46,6 +46,7 @@ go_library(
         "session_history.go",
         "statement_timeout.go",
         "storetest.go",
+        "template_clock.go",
         "text_tree_partitions.go",
         "traced.go",
         "version_form.go",
@@ -59,6 +60,7 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storedrowstest",
         "//packages/envoy/internal/logtest",
@@ -99,6 +101,9 @@ go_test(
         "sent_test.go",
         "sent_wire_test.go",
         "storetest_test.go",
+        "template_clock_test.go",
+        "template_lock_timeout_test.go",
+        "template_restore_test.go",
         "trigger_owners_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/storetest/storetest_test.tsv",
@@ -109,7 +114,10 @@ go_test(
     race = "on",  # keep
     services = ["postgres"],
     deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",

@@ -28,5 +28,5 @@ func (state *startupState) startPrivacyAnswer() {
 	if err := state.privacyAnswer.Check(state.ctx, state.database); err != nil {
 		slog.Warn("dispatch: reconcile the stored privacy answer at startup", "error", err)
 	}
-	go state.privacyAnswer.Run(state.ctx, state.database)
+	state.runner.startJob(jobPrivacyAnswer, func() { state.privacyAnswer.Run(state.ctx, state.database) })
 }

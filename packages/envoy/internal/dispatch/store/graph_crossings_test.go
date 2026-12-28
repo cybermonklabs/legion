@@ -622,7 +622,7 @@ func runGraphCrossingOfLinkedFiles(t *testing.T, linked graphCrossingItem) {
 			}
 			for _, table := range []struct{ name, target string }{
 				{"refs", "target_project_keys"},
-				{"comment_block_refs", "array[target_project_key]"},
+				{"comment_block_refs", "target_project_keys"},
 				{"graph_tuples", "target_project_keys"},
 			} {
 				requireGraphCrossingText(t, database, "BETA {GAMMA}", `select project_key || ' ' || (`+table.target+`)::text from `+table.name+`

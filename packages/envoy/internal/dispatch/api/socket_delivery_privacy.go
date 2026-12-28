@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
@@ -10,18 +11,61 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
+// liveReaderKey tells the readers of a live view apart: empty for one who sees every row, else what the reader sees and
+// the credential it reads with. Two credentials of one person can see the same now and differ after the next grant.
+func liveReaderKey(reader model.Actor) string {
+	if reader.Viewer == nil {
+		return ""
+	}
+	key := socketViewerKey(*reader.Viewer)
+	if key == "" {
+		return ""
+	}
+	return key + access.CallerKey(reader)
+}
+
 func socketViewerKey(viewer model.Viewer) string {
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		return ""
 	}
 	encoded, _ := json.Marshal(viewer)
 	return string(encoded)
+}
+
+// missedAccessChange reports whether a page on a view that people share may see less than the one the view was just read
+// for, though no notice has told it. It then ends the access epoch as that notice would, so each page is given a view of
+// its own before it is sent anything more. While nothing is restricted it sends no statement.
+func (h *deliveryHub) missedAccessChange(ctx context.Context, view *deliveryView, spec deliveryLiveSpec) (bool, error) {
+	if h.server.nothingRestricted() {
+		return false, nil
+	}
+	h.mu.Lock()
+	callers := make([]model.Actor, 0, len(view.subs))
+	for sub := range view.subs {
+		// A socket reads its caller again before it writes a frame of an ended epoch.
+		if sub.caller.Credential != nil && !epochEnded(sub.readerEpoch) {
+			callers = append(callers, sub.caller)
+		}
+	}
+	h.mu.Unlock()
+	for _, caller := range callers {
+		viewer, err := h.server.readSocketViewer(ctx, caller)
+		if err != nil {
+			return false, fmt.Errorf("read what a shared view's subscriber sees: %w", err)
+		}
+		if !spec.answers(caller, viewer) {
+			h.server.socketAccess.Invalidate()
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (h *deliveryHub) refreshSocketReaders(g *hubGeneration, kept map[*deliverySub]struct{}) {
@@ -190,8 +234,8 @@ func (h *deliveryHub) sendForViewer(sub *deliverySub, frame any) bool {
 func (h *deliveryHub) sendFreshnessForViewer(sub *deliverySub, frame any, verdictOnSubscribe bool) bool {
 	if socket, ok := sub.conn.(*liveSocket); ok {
 		viewer := ""
-		if sub.view.spec.reader != nil && sub.view.spec.reader.Viewer != nil {
-			viewer = socketViewerKey(*sub.view.spec.reader.Viewer)
+		if sub.view.spec.reader != nil {
+			viewer = liveReaderKey(*sub.view.spec.reader)
 		}
 		_, freshness := frame.(DeliveryLiveFreshness)
 		isDelivery := sub.view.spec.classes().reads == viewReadsDelivery
@@ -281,8 +325,13 @@ func (socket *liveSocket) writeDeliveryFrame(ctx context.Context, frame queuedDe
 		if freshness && reader.Viewer.Restricted {
 			return true
 		}
-		newKey := socketViewerKey(*reader.Viewer)
+		newKey := liveReaderKey(reader)
 		if !freshness && (epochEnded(epoch) || newKey != frame.viewer || (frame.deliveryBody && newKey != "" && epochEnded(frame.epoch))) {
+			if epoch == frame.epoch && !epochEnded(epoch) {
+				// The hub has read a change of access that no notice told. This socket would refuse each frame made for the
+				// present access until one did, and the hub counts those frames as sent.
+				server.socketAccess.Invalidate()
+			}
 			if socket.deliveryDiscard == nil {
 				socket.deliveryDiscard = map[string]bool{}
 			}
@@ -369,7 +418,7 @@ func (s *server) projectDeliveryFrame(ctx context.Context, frame queuedDeliveryF
 	if err != nil {
 		return nil, err
 	}
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		return frame.wire, nil
 	}
 	if err := s.projectDeliveryFreshness(ctx, &fresh.Freshness); err != nil {

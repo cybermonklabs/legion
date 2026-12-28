@@ -65,7 +65,7 @@ func readParentStatusRepairs(ctx context.Context, q queryer, rule ParentStatusRu
 }
 
 func (s *server) repairParentStatuses(ctx context.Context) error {
-	ctx = withHeldViewer(ctx, *model.ServerViewer)
+	ctx = asServer(ctx)
 	pool, err := s.readyPool()
 	if err != nil {
 		return err

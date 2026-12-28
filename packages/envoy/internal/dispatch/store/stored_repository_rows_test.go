@@ -617,7 +617,7 @@ func testOpenRepositoryControls(t *testing.T, copies *storedRowCopies, world *st
 		},
 		{
 			name: "where one readable pull request admits a list", place: "merge_bot_stagings", reader: storedrowstest.Outsider,
-			change: policyReplacing(t, "merge_bot_stagings", `"target_project_keys" <@ `, `"target_project_keys" = '{}' or "target_project_keys" && `),
+			change: policyReplacing(t, "merge_bot_stagings", ` ?& "target_project_keys"`, ` ?| "target_project_keys" or "target_project_keys" = '{}'`),
 			kinds: rowKinds{
 				storedrowstest.ListsBothHoldsHidden:     storedrowstest.ClaimsOpen,
 				storedrowstest.ClaimsOpenLinkedByHidden: storedrowstest.ClaimsOpen, storedrowstest.BranchOpenBodyHidden: storedrowstest.ClaimsOpen,

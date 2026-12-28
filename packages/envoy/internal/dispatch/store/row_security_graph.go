@@ -2,7 +2,6 @@ package store
 
 import (
 	"fmt"
-	"io/fs"
 	"slices"
 	"strings"
 
@@ -18,8 +17,6 @@ var graphRowSecurityRelations = []string{
 func init() {
 	activateGraphRowSecurity(RowSecurityClasses)
 }
-
-const graphRowSecurity = "20261225204500_graph_row_security"
 
 // projectOfAgent is the project of the credential with which the agent that a tuple names did what the tuple says. An answer
 // hides such an agent from a reader who does not see that project (contracts.RedactDispatchActors), also where the agent's
@@ -55,47 +52,6 @@ func graphStageRegistry() (RowSecurityList, []string) {
 	return classes, tables
 }
 
-// contentStagesAbove are the content stages that follow the first graph stage in version order.
-var contentStagesAbove = []string{
-	"20261226000502_retained_document_revisions", "20261226000503_retained_search_maintenance",
-	"20261226000504_issue_sessions_parent", "20261227043000_session_tuple_marks",
-}
-
-// leftToContentStages leaves out of the SQL of stage each function and trigger that a content stage above it creates
-// again. A database that took the content stages first would otherwise keep other functions than one that took them in
-// version order, and the rollback of a content stage could not restore what stood before it. The joined stage installs
-// these functions with the sources of every surface.
-func leftToContentStages(files fs.FS, stage, sql string) (string, error) {
-	_, _, texts := createdObjects(sql)
-	for _, above := range contentStagesAbove {
-		if above < stage {
-			continue
-		}
-		content, err := fs.ReadFile(files, "migrations/"+above+".up.sql")
-		if err != nil {
-			return "", err
-		}
-		_, names, _ := createdObjects(string(content))
-		for _, name := range names {
-			sql = strings.Replace(sql, texts[name], "", 1)
-		}
-	}
-	return sql, nil
-}
-
-// stageStamps renders the stamps that stage changes. ahead is the version of the file of their functions.
-func stageStamps(files fs.FS, ahead, stage, about, stamps string) ([]RowSecurityMigration, error) {
-	stamps, err := leftToContentStages(files, stage, stamps)
-	if err != nil {
-		return nil, err
-	}
-	if stamps, err = changedStamps(files, ahead, stamps); err != nil {
-		return nil, err
-	}
-	_, step, _ := strings.Cut(stage, "_")
-	return stampMigrations(ahead+"_"+step+"_functions", stage, "-- "+about+"\nset local lock_timeout = '500ms';\n", stamps, ""), nil
-}
-
 // RowSecurityGraphSQL renders every graph stage in migration order.
 func RowSecurityGraphSQL() (string, error) {
 	migrations, err := RowSecurityGraphMigrations()
@@ -122,13 +78,9 @@ var (
 	}
 )
 
-// RowSecurityGraphMigrations adds every graph key before the stamps, and the policies after them. It also installs the
-// stamps of the TargetOnly tables, whose columns RowSecurityRepositoryColumnMigrations adds and which take no policy here.
+// RowSecurityGraphMigrations adds every graph key and the policies that read them. Until the joined stage installs the
+// stamps, a row holds no keys, which leaves it to full members.
 func RowSecurityGraphMigrations() ([]RowSecurityMigration, error) {
-	return rowSecurityGraphMigrations(migrationFiles)
-}
-
-func rowSecurityGraphMigrations(files fs.FS) ([]RowSecurityMigration, error) {
 	classes, tables := graphStageRegistry()
 	statements, err := rowSecuritySQL(classes, tables)
 	if err != nil {
@@ -138,14 +90,9 @@ func rowSecurityGraphMigrations(files fs.FS) ([]RowSecurityMigration, error) {
 	for _, name := range graphRowSecurityRelations {
 		columns[name] = statements.Columns[name]
 	}
-	// Migration 20261225204501 restates the view graph_edges with the rights of its reader.
+	// Migration 20261227055638 restates the view graph_edges with the rights of its reader.
 	delete(statements.Policies, "graph_edges")
 	added, err := classes.tableMigrations(graphColumns, columns)
-	if err != nil {
-		return nil, err
-	}
-	stamps, err := stageStamps(files, "20261225204459", graphRowSecurity,
-		"Graph, workflow, priority and backlink rows retain their endpoint protection, and repository rows their targets.", statements.Stamps)
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +100,7 @@ func rowSecurityGraphMigrations(files fs.FS) ([]RowSecurityMigration, error) {
 	if err != nil {
 		return nil, err
 	}
-	migrations := slices.Concat(added, stamps, policies, []RowSecurityMigration{{
+	migrations := slices.Concat(added, policies, []RowSecurityMigration{{
 		Name: "20261225204641_graph_reader_columns",
 		Up:   "-- Named graph and repository target grants for operators follow the row policies.\nset local lock_timeout = '500ms';\n" + statements.Grants,
 	}})

@@ -168,17 +168,8 @@ func SetViewer(ctx context.Context, tx pgx.Tx, viewer Viewer) error {
 }
 
 func installViewer(ctx context.Context, tx pgx.Tx, settings *viewerSettings) error {
-	for {
-		switch wrapped := tx.(type) {
-		case *cutTx:
-			tx = wrapped.Tx
-		case *trackedTx:
-			tx = wrapped.Tx
-		default:
-			batch := &pgx.Batch{QueuedQueries: []*pgx.QueuedQuery{settings.statement()}}
-			return tx.SendBatch(ctx, batch).Close()
-		}
-	}
+	batch := &pgx.Batch{QueuedQueries: []*pgx.QueuedQuery{settings.statement()}}
+	return unwrapped(tx).SendBatch(ctx, batch).Close()
 }
 
 const (
@@ -194,7 +185,7 @@ const viewerSettingsSQL = `set_config('dispatch.viewer_sees', $1, true), set_con
 	`set_config('dispatch.viewer_session', $3, true), set_config('dispatch.viewer_project', $4, true), ` +
 	`set_config('dispatch.viewer_open', $5, true)`
 
-const buildStep = "2"
+const buildStep = "3"
 
 // requestRoleSQL asks the database which role this transaction gets, and keeps the answer in the transaction. It stands
 // after the viewer's settings, since the answer depends on them.

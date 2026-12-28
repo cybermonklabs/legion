@@ -24,13 +24,12 @@ type rowSecurityLockTable struct {
 	order      []string
 	rank       int
 	candidates []string
-	reaches    []string
 }
 
 // RowSecurityLockBodySQL renders a lock-only PL/pgSQL body for a fixed RETURNS void wrapper.
 // It combines all inputs before ordering source rows, and takes no required-parent-only stamp locks.
 // Each statement runs only where an input can name a row of its source, since one that finds no row still locks the
-// whole table. The guards read the inputs alone.
+// whole table. The guards read the inputs alone, all in one pass.
 // Call it after composing the registry, outside runtime writes; it neither creates a SQL type nor renders grants.
 func RowSecurityLockBodySQL(classes RowSecurityList, inputs []RowSecurityLockInput) (string, error) {
 	return rowSecurityLockBody(classes, inputs, true)
@@ -38,9 +37,11 @@ func RowSecurityLockBodySQL(classes RowSecurityList, inputs []RowSecurityLockInp
 
 func rowSecurityLockBody(classes RowSecurityList, inputs []RowSecurityLockInput, guarded bool) (string, error) {
 	var tables []rowSecurityLockTable
-	var sessions, sessionReaches []string
+	var sessions []string
+	named := make([]map[string][]string, len(inputs))
 	for index, input := range inputs {
 		input.Rows = strings.TrimSuffix(strings.TrimSpace(input.Rows), ";")
+		inputs[index].Rows, named[index] = input.Rows, map[string][]string{}
 		sources, err := RowSecurityInsertSources(classes, input.Table)
 		if err != nil {
 			return "", fmt.Errorf("row security: lock input %d (%s): %w", index, input.Table, err)
@@ -61,10 +62,12 @@ func rowSecurityLockBody(classes RowSecurityList, inputs []RowSecurityLockInput,
 			}
 			return nil
 		}
-		reaching := func(conditions []string) string {
-			return "select from (\n" + input.Rows + "\n) t where " + strings.Join(conditions, " or ")
+		names := func(table, condition string) {
+			if !slices.Contains(named[index][table], condition) {
+				named[index][table] = append(named[index][table], condition)
+			}
 		}
-		reached := map[int][]string{}
+		var joins []rowSecurityLockJoin
 		for _, source := range sources {
 			if err := require(source.When + " and " + source.On); err != nil {
 				return "", fmt.Errorf("row security: lock input %d (%s), source %s: %w", index, input.Table, source.Table, err)
@@ -79,31 +82,33 @@ func rowSecurityLockBody(classes RowSecurityList, inputs []RowSecurityLockInput,
 				tables = append(tables, rowSecurityLockTable{name: source.Table, order: source.KeyColumns, rank: source.LockOrder})
 				at = len(tables) - 1
 			}
-			order := make([]string, len(source.KeyColumns))
-			for index, column := range source.KeyColumns {
-				order[index] = "p." + pgx.Identifier{column}.Sanitize()
+			join := slices.IndexFunc(joins, func(held rowSecurityLockJoin) bool { return guarded && held.table == at && held.on == source.On })
+			if join < 0 {
+				joins = append(joins, rowSecurityLockJoin{table: at, on: source.On})
+				join = len(joins) - 1
 			}
-			candidate := "select " + strings.Join(order, ", ") + " from (\n" + input.Rows + "\n) t join " +
-				pgx.Identifier{"public", source.Table}.Sanitize() + " p on (" + source.On + ") where (" + source.When + ")"
-			if !slices.Contains(tables[at].candidates, candidate) {
-				tables[at].candidates = append(tables[at].candidates, candidate)
+			if !slices.Contains(joins[join].whens, source.When) {
+				joins[join].whens = append(joins[join].whens, source.When)
 			}
 			condition, err := rowSecurityLockReach(source.When, source.On)
 			if err != nil {
 				return "", fmt.Errorf("row security: lock input %d (%s), source %s: %w", index, input.Table, source.Table, err)
 			}
-			if !slices.Contains(reached[at], condition) {
-				reached[at] = append(reached[at], condition)
-			}
+			names(source.Table, condition)
 		}
-		for at, conditions := range reached {
-			tables[at].reaches = append(tables[at].reaches, reaching(conditions))
+		for _, join := range joins {
+			candidate, err := join.candidateSQL(tables[join.table], input.Rows, guarded)
+			if err != nil {
+				return "", fmt.Errorf("row security: lock input %d (%s), source %s: %w", index, input.Table, tables[join.table].name, err)
+			}
+			if !slices.Contains(tables[join.table].candidates, candidate) {
+				tables[join.table].candidates = append(tables[join.table].candidates, candidate)
+			}
 		}
 		plan, err := classes.stampSessionPlan(input.Table)
 		if err != nil {
 			return "", fmt.Errorf("row security: lock input %d (%s) sessions: %w", index, input.Table, err)
 		}
-		var named []string
 		for _, session := range plan {
 			if !classes.sourceLock(session.Source, classes.stampGuardsParent(input.Table)).orders {
 				continue
@@ -119,28 +124,41 @@ func rowSecurityLockBody(classes RowSecurityList, inputs []RowSecurityLockInput,
 			if err != nil {
 				return "", fmt.Errorf("row security: lock input %d (%s) session: %w", index, input.Table, err)
 			}
-			if condition = "(" + condition + ")"; !slices.Contains(named, condition) {
-				named = append(named, condition)
-			}
-		}
-		if len(named) != 0 {
-			sessionReaches = append(sessionReaches, reaching(named))
+			names(sessionLockInput, "("+condition+")")
 		}
 	}
 	slices.SortFunc(tables, func(a, b rowSecurityLockTable) int { return cmp.Compare(a.rank, b.rank) })
-	var body strings.Builder
+	var guards []string
 	if len(sessions) != 0 {
-		body.WriteString("declare\n  lock_input_session_id text;\n")
+		guards = append(guards, sessionLockInput)
+	}
+	for _, table := range tables {
+		guards = append(guards, table.name)
+	}
+	var body strings.Builder
+	if len(sessions) != 0 || guarded && len(guards) != 0 {
+		body.WriteString("declare\n")
+		if len(sessions) != 0 {
+			body.WriteString("  lock_input_session_id text;\n")
+		}
+		if guarded {
+			for _, guard := range guards {
+				fmt.Fprintf(&body, "  names_%s boolean;\n", guard)
+			}
+		}
 	}
 	body.WriteString("begin\n")
-	lock := func(reaches []string, statement string) {
+	if guarded && len(guards) != 0 {
+		body.WriteString(rowSecurityLockGuardsSQL(guards, inputs, named))
+	}
+	lock := func(guard, statement string) {
 		if guarded {
-			statement = "  if exists (\n" + strings.Join(reaches, "\nunion all\n") + "\n  ) then\n" + statement + "  end if;\n"
+			statement = "  if names_" + guard + " then\n" + statement + "  end if;\n"
 		}
 		body.WriteString(statement)
 	}
 	if len(sessions) != 0 {
-		lock(sessionReaches, fmt.Sprintf(`  for lock_input_session_id in
+		lock(sessionLockInput, fmt.Sprintf(`  for lock_input_session_id in
     select distinct named.id from (
 %s
     ) named where named.id is not null order by named.id
@@ -159,7 +177,7 @@ func rowSecurityLockBody(classes RowSecurityList, inputs []RowSecurityLockInput,
 			order[index] = "p." + pgx.Identifier{column}.Sanitize()
 			keys[index] = pgx.Identifier{column}.Sanitize()
 		}
-		lock(table.reaches, fmt.Sprintf(`  perform 1 from %s p
+		lock(table.name, fmt.Sprintf(`  perform 1 from %s p
   join (
     select distinct %s from (
 %s
@@ -174,6 +192,68 @@ func rowSecurityLockBody(classes RowSecurityList, inputs []RowSecurityLockInput,
 	}
 	body.WriteString("end;\n")
 	return body.String(), nil
+}
+
+// sessionLockInput stands for the sessions among the tables that an input can name.
+const sessionLockInput = "sessions"
+
+// rowSecurityLockJoin is one condition by which the rows of an input name rows of a table, under every condition on the
+// input row alone that comes with it.
+type rowSecurityLockJoin struct {
+	table int
+	on    string
+	whens []string
+}
+
+// candidateSQL is the keys of the rows of table that rows names by the join. The guarded form joins each different value
+// of the columns that name a row once: a save of a long document names one node by many rows.
+func (j rowSecurityLockJoin) candidateSQL(table rowSecurityLockTable, rows string, guarded bool) (string, error) {
+	keys := make([]string, len(table.order))
+	for index, column := range table.order {
+		keys[index] = "p." + pgx.Identifier{column}.Sanitize()
+	}
+	from, relation := "(\n"+rows+"\n) t", pgx.Identifier{"public", table.name}.Sanitize()+" p on ("+j.on+")"
+	if !guarded {
+		return "select " + strings.Join(keys, ", ") + " from " + from + " join " + relation + " where (" + j.whens[0] + ")", nil
+	}
+	naming, err := columnsRead(j.on, "t")
+	if err != nil {
+		return "", err
+	}
+	if len(naming) == 0 {
+		return "", fmt.Errorf("the condition %q names a row by no column of the input", j.on)
+	}
+	for index, column := range naming {
+		naming[index] = "t." + pgx.Identifier{column}.Sanitize()
+	}
+	if when := anyOf(j.whens); when != "true" {
+		from += " where " + when
+	}
+	return "select " + strings.Join(keys, ", ") + " from (select distinct " + strings.Join(naming, ", ") + " from " + from + ") t join " + relation, nil
+}
+
+// rowSecurityLockGuardsSQL reads every input once, and says for each table whether a row can name a row of it.
+func rowSecurityLockGuardsSQL(guards []string, inputs []RowSecurityLockInput, named []map[string][]string) string {
+	variables, any := make([]string, len(guards)), make([]string, len(guards))
+	for index, guard := range guards {
+		variables[index], any[index] = "names_"+guard, "bool_or(input."+"names_"+guard+")"
+	}
+	var arms []string
+	for index, input := range inputs {
+		if len(named[index]) == 0 {
+			continue
+		}
+		columns := make([]string, len(guards))
+		for at, guard := range guards {
+			condition := "false"
+			if conditions := named[index][guard]; len(conditions) != 0 {
+				condition = strings.Join(conditions, " or ")
+			}
+			columns[at] = condition + " as names_" + guard
+		}
+		arms = append(arms, "    select "+strings.Join(columns, ",\n      ")+"\n    from (\n"+input.Rows+"\n) t")
+	}
+	return "  select " + strings.Join(any, ", ") + "\n  into " + strings.Join(variables, ", ") + "\n  from (\n" + strings.Join(arms, "\n    union all\n") + "\n  ) input;\n"
 }
 
 // rowSecurityLockReach is the condition on an input row t without which when and on join it to no row p. It leaves out

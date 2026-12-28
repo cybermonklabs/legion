@@ -112,7 +112,7 @@ func requireTargetOnlyServerPolicies(t *testing.T, database *Store, name string)
 	}
 	policies := []RowSecurityPolicy{
 		{Name: RowSecurityPolicyName, Command: "ALL", Permissive: true, Roles: []string{"dispatch_app"}, Using: "false", WithCheck: "false"},
-		{Name: "dispatch_other_roles", Command: "ALL", Permissive: true, Roles: []string{"public"}, Using: "not (select public.dispatch_request_role())"},
+		{Name: "dispatch_other_roles", Command: "ALL", Permissive: true, Roles: []string{"public"}, Using: neitherRequestRole},
 	}
 	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 		differences, err := contentPolicyDifferences(t.Context(), tx, name, policies)

@@ -26,6 +26,7 @@ type legionIssueResponse struct {
 	Read                       *legionIssueRead  `json:"read"`
 	RunsRevision               int64             `json:"runs_revision"`
 	startWait, startHoldReason string
+	readFor                    model.Viewer
 }
 
 type legionIssueState struct {
@@ -76,14 +77,13 @@ func (s *server) readLegionIssue(ctx context.Context, key string, detail *model.
 		return legionIssueResponse{}, err
 	}
 	defer tx.Rollback(ctx)
-	var viewer model.Viewer
-	if ctx, viewer, err = snapshotViewerOf(ctx, tx); err != nil {
+	answer := legionIssueResponse{Issue: key}
+	if ctx, answer.readFor, err = snapshotViewerOf(ctx, tx); err != nil {
 		return legionIssueResponse{}, err
 	}
-	answer := legionIssueResponse{Issue: key}
 	if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&answer.Project); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return legionIssueResponse{}, errorf(apicode.NotFound, "not found")
+			return answer, errorf(apicode.NotFound, "not found")
 		}
 		return legionIssueResponse{}, err
 	}
@@ -95,11 +95,11 @@ func (s *server) readLegionIssue(ctx context.Context, key string, detail *model.
 		return legionIssueResponse{}, err
 	default:
 		answer.Configured = true
-		everyProject, err := seesEveryProject(ctx, tx, viewer)
+		everyProject, err := seesEveryProject(ctx, tx, answer.readFor)
 		if err != nil {
 			return legionIssueResponse{}, err
 		}
-		read, err := readDaemonRead(ctx, tx, answer.Project, viewer, everyProject)
+		read, err := readDaemonRead(ctx, tx, answer.Project, answer.readFor, everyProject)
 		if err != nil {
 			return legionIssueResponse{}, err
 		}
@@ -198,11 +198,7 @@ func holdLegionIssueToSight(ctx context.Context, q store.Queryer, key string, wa
 	if state == nil {
 		return nil
 	}
-	viewer, held := viewerFrom(ctx)
-	if !held {
-		return errNoRequestViewer
-	}
-	if viewerSeesEveryRow(viewer) {
+	if !viewerHidesRows(ctx) {
 		return nil
 	}
 	seen, err := seenIssueKeys(ctx, q, state.BlockedBy)
@@ -268,11 +264,7 @@ func legionWaitSeen(ctx context.Context, q store.Queryer, wait *legionIssueWaiti
 	if wait == nil || (wait.Ask == "" && wait.ArtifactID == "") {
 		return true, nil
 	}
-	viewer, held := viewerFrom(ctx)
-	if !held {
-		return false, errNoRequestViewer
-	}
-	if viewerSeesEveryRow(viewer) {
+	if !viewerHidesRows(ctx) {
 		return true, nil
 	}
 	if wait.Ask != "" {

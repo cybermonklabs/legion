@@ -630,6 +630,9 @@ func TestDeployWriteRechecksClosedRepositoryAfterProgramLockWait(t *testing.T) {
 				} else {
 					seedExec(t, rig.database, "name the repository on the project that will turn private",
 						`update issues set repo = $1 where key = $2`, closedDeployRepo, rig.hidden)
+					// The holder and the waiting post must begin after the switch: no project can be made private while an
+					// older transaction is open.
+					storetest.TurnRowSecurityOn(t, rig.database)
 				}
 				ctx := t.Context()
 				holder, err := rig.database.Pool.Begin(ctx)

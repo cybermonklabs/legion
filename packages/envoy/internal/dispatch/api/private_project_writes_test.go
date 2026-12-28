@@ -196,7 +196,7 @@ func TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey(t *testing.T) {
 	private := rig.issue(t, privateTestProject, "A private project's issue", nil)
 	own := rig.issue(t, brokerTestProject, "An issue of the caller's own project", nil)
 	rig.makePrivate(t)
-	ctx := context.Background()
+	ctx := asServer(context.Background())
 	for _, site := range []struct {
 		name, code string
 		read       func(tx pgx.Tx, caller, key string) error
@@ -255,7 +255,7 @@ func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.
 	uploadDocument(t, rig.handler, "/api/v1/issues/"+parent, "verification.md", twoChecks)
 	own := rig.issue(t, brokerTestProject, "Records on a private project's check", map[string]any{"parent": parent})
 	rig.makePrivate(t)
-	ctx := context.Background()
+	ctx := asServer(context.Background())
 	for _, site := range []struct {
 		name, code string
 		status     int

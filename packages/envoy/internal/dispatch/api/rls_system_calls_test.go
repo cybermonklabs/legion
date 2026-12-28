@@ -42,7 +42,7 @@ var systemUses = map[string]systemUse{
 	"server.socketSeesEveryProject":       {1, "asks whether the socket's viewer sees every project, which a viewer that a policy hides a project from could not tell"},
 	"server.viewerOf":                     {2, "resolves the caller's viewer, under which its statements then run, and reads whether an open tuple mark of its session must be worked off first"},
 	"server.requestViewerOf":              {2, "whether there is a database to resolve the caller's viewer on"},
-	"actorAnswer.finish":                  {1, "whether there is a database to resolve the caller's viewer on"},
+	"actorAnswer.decide":                  {1, "whether there is a database to resolve the caller's viewer on"},
 	"server.documentSocketViewer":         {1, "whether there is a database to resolve the caller's viewer on"},
 	"server.brokerTokenActor":             {2, "reads a person pod's Sandbox assignment during broker authentication, before any viewer exists"},
 	"server.recordSessionToken":           {2, "records the session-person tie proved by a broker token during authentication, before any viewer exists"},

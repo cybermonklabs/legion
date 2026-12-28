@@ -11,7 +11,7 @@ import (
 )
 
 func (state *startupState) startListenerSessionAccess() (stopService func()) {
-	if state.natsClient == nil {
+	if state.natsClient == nil || !state.runner.recordJob(jobListenerAccess) {
 		return func() {}
 	}
 	service, err := envoybus.ConnectSessionAccess("dispatch-session-access", state.envoyConfig.Envoy.NatsURLs, state.env.lookup)

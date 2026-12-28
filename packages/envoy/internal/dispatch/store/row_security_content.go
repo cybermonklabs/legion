@@ -54,11 +54,11 @@ var contentRelations = []string{
 	"search_text_versions", "search_text_versions_spec", "session_owners", "session_titles", "spec_check_results",
 	"spec_check_run_reads", "user_agent_pin", "user_agent_read", "user_agent_reply_read", "user_agent_state",
 	"user_agent_thread_dismissed", "user_ask_snooze", "user_document_reads", "word_questions", "write_suggestions",
-	"block_grammar_owed", "check_states_owed", "doc_compaction_owed", "doc_settlements_pending", "document_search_backfill",
-	"embeddings_project_key_backfill", "going_run_grants", "key_fills", "meaning_vectors_fill", "meaning_vectors_owner_repairs",
+	"block_grammar_owed", "check_states_owed", "doc_compaction_owed", "doc_settlements_pending",
+	"going_run_grants", "key_fills", "meaning_vectors_fill", "meaning_vectors_owner_repairs",
 	"dpop_proofs", "podview_metric_cache", "podview_metric_refreshes", "reference_excerpt_backoff", "search_coverage_counts", "search_coverage_deltas",
-	"search_coverage_filled", "search_items", "search_items_bm25_terms", "search_items_bm25_terms_fill", "search_items_fill",
-	"search_items_queue", "session_titles_backfill", "server_process_excerpts_owed_by_document",
+	"search_items", "search_items_bm25_terms", "search_items_bm25_terms_fill",
+	"search_items_queue", "server_process_excerpts_owed_by_document",
 	"user_threads", "push_waits", "push_deliveries", "push_subscriptions", "request_keys", "request_key_steps",
 	"projects", "project_access", "project_access_changes", "project_controllers", "project_privacy_acks",
 	"project_privacy_preparations", "project_rank_orders", "project_role_holder_marks",
@@ -66,7 +66,7 @@ var contentRelations = []string{
 	"design_gate_changes", "design_gate_publications", "design_gates", "core_outage_effects", "core_outage_items",
 	"user_issue_state",
 	"issue_sessions", "spec_sources", "near_copy_checks", "related_checks",
-	"issue_sessions_fill", "session_moves", "text_tree_rebuild", "text_trees", "text_trees_legacy",
+	"session_moves", "text_tree_rebuild", "text_trees", "text_trees_legacy",
 	"word_records_cursor", "writing_check_events",
 	"session_projects", "session_reached_projects", "route_roster_session_projects",
 }
@@ -226,15 +226,26 @@ func init() {
 		secondProjectOf(undelivered),
 	})...)
 	event.EveryProjectWhen = "t.issue_key is null and t.artifact_id is null and t.project_key is null and t.type <> all (array[" + QuoteLiterals(ownerlessEventTypes) + "])"
+	event.EveryProjectReader = true
 	RowSecurityClasses["events"] = event
-	contentMigrationRegistry = cloneRowSecurityClasses(RowSecurityClasses)
+	contentMigrationRegistry = beforeJoinedStage(RowSecurityClasses)
 	documentRevisionSources(RowSecurityClasses)
 	for _, name := range []string{"issue_sessions", "search_coverage_issues"} {
 		table := RowSecurityClasses[name]
 		table.ParentGuard = true
 		RowSecurityClasses[name] = table
 	}
-	contentInstalledRegistry = cloneRowSecurityClasses(RowSecurityClasses)
+	contentInstalledRegistry = beforeJoinedStage(RowSecurityClasses)
+}
+
+// beforeJoinedStage gives the classes without what the joined stage changes in a table of the content stages. The files of
+// those stages belong to a release of their own, so what they render has to stay as it is.
+func beforeJoinedStage(source RowSecurityList) RowSecurityList {
+	classes := cloneRowSecurityClasses(source)
+	components, versions := classes["components"], classes["artifact_versions"]
+	components.FixedKeys, components.StoredAgain, versions.ConversationFileLock = "", false, false
+	classes["components"], classes["artifact_versions"] = components, versions
+	return classes
 }
 
 func contentSQLTables() []string {

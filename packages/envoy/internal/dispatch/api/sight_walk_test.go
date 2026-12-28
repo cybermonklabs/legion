@@ -3,12 +3,12 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"slices"
-	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -280,6 +280,20 @@ var sightKnownLeaks = map[string][]string{
 	"GET /api/v2/related-check-stats": {"project[]"},
 }
 
+// A document keeps the words its writer gave it, so these fields of SEEN's document hold the reference to HIDDEN that
+// its text cites (sightFixture.seenCites). Only that reference is accepted there, and nothing else of HIDDEN.
+var sightCitingFields = map[string]string{
+	"GET /api/v1/artifacts/{id}/events":                "[].payload.diff",
+	"GET /api/v2/artifacts/{id}/events":                "items[].payload.diff",
+	"GET /api/v1/events/log":                           "[].payload.diff",
+	"GET /api/v2/events":                               "items[].payload.diff",
+	"GET /api/v1/artifacts/{id}/text":                  "markdown",
+	"GET /api/v1/projects/{key}/artifacts/{slug}/text": "markdown",
+	"GET /api/v1/search":                               "results[].snippet",
+	"GET /api/v1/search/results":                       "results[].snippet",
+	"GET /api/v2/search-results":                       "items[].snippet",
+}
+
 var sightBlindExempt = map[string]string{
 	"GET /api/v1/credential-requests": "a credential request names a machine and the person asked, never a project's row",
 	"GET /api/v2/credential-requests": "a credential request names a machine and the person asked, never a project's row",
@@ -311,6 +325,9 @@ var sightBlindExempt = map[string]string{
 		"TestSessionTransportHistoryRoutesRespectVisibility holds a hidden session's history, with a viewer who sees it as its control",
 	"GET /api/v2/agents/{session_id}/stream/history": "the walk's server has no agent conversation relay, so every caller gets one refusal; " +
 		"TestSessionTransportHistoryRoutesRespectVisibility holds a hidden session's history, with a viewer who sees it as its control",
+	"GET /api/v1/people": "the people who have signed in, no project's row",
+	"GET /api/v1/users":  "the people who have signed in, no project's row",
+	"GET /api/v2/users":  "the people who have signed in, no project's row",
 }
 
 func seedEmptyProject(t *testing.T, rig *brokerTokenRig) projectFixture {
@@ -343,49 +360,109 @@ func (f *sightFixture) asEmpty(body string) string {
 	).Replace(body)
 }
 
+// sightLeak is a field that names HIDDEN, and the first entry of the answer's list that holds it there, or the whole
+// answer where the field stands in no list.
+type sightLeak struct{ field, entry string }
+
 func leakedFields(body string, markers []string, call sightCall) []string {
-	holds := func(text string) bool { return len(heldMarkers(markers, call, text)) > 0 }
-	if !holds(body) {
+	var fields []string
+	for _, leak := range sightLeaks(body, func(_, text string) bool { return len(heldMarkers(markers, call, text)) > 0 }) {
+		fields = append(fields, leak.field)
+	}
+	return fields
+}
+
+func sightLeaks(body string, holds func(field, text string) bool) []sightLeak {
+	if !holds("", body) {
 		return nil
 	}
 	var decoded any
 	numbers := json.NewDecoder(strings.NewReader(body))
 	numbers.UseNumber()
 	if !json.Valid([]byte(body)) || numbers.Decode(&decoded) != nil {
-		return []string{"(body)"}
+		return []sightLeak{{"(body)", body}}
 	}
-	found := map[string]bool{}
-	var walk func(path string, value any)
-	walk = func(path string, value any) {
+	entries := map[string]any{}
+	found := func(field string, entry any) {
+		if _, held := entries[field]; !held {
+			entries[field] = entry
+		}
+	}
+	var walk func(path string, value, entry any)
+	walk = func(path string, value, entry any) {
 		switch value := value.(type) {
 		case map[string]any:
 			for key, inner := range value {
-				if holds(key) {
-					found[path+"{}"] = true
+				if holds(path+"{}", key) {
+					found(path+"{}", entry)
 				}
-				walk(strings.TrimPrefix(path+"."+key, "."), inner)
+				walk(strings.TrimPrefix(path+"."+key, "."), inner, entry)
 			}
 		case []any:
 			for _, inner := range value {
-				walk(path+"[]", inner)
+				if strings.Contains(path, "[]") {
+					walk(path+"[]", inner, entry)
+				} else {
+					walk(path+"[]", inner, inner)
+				}
 			}
 		case string:
-			if holds(value) {
-				found[path] = true
+			if holds(path, value) {
+				found(path, entry)
 			}
 		case json.Number:
-			if holds(value.String()) {
-				found[path] = true
+			if holds(path, value.String()) {
+				found(path, entry)
 			}
 		}
 	}
-	walk("", decoded)
-	fields := make([]string, 0, len(found))
-	for field := range found {
-		fields = append(fields, field)
+	walk("", decoded, decoded)
+	leaks := make([]sightLeak, 0, len(entries))
+	for _, field := range slices.Sorted(maps.Keys(entries)) {
+		entry, _ := json.Marshal(entries[field])
+		leaks = append(leaks, sightLeak{field, string(entry)})
 	}
-	sort.Strings(fields)
-	return fields
+	return leaks
+}
+
+// withoutCitation takes the reference that SEEN's document cites out of text, also as a search for HIDDEN marks it.
+func (f *sightFixture) withoutCitation(text string) string {
+	marked := strings.Replace(f.seenCites, sightHidden, "<mark>"+sightHidden+"</mark>", 1)
+	return strings.NewReplacer(f.seenCites, "", marked, "").Replace(text)
+}
+
+// withoutOwnMarks takes the session out of each event of login's own agent marks in a page of the event log. A person
+// reads their own mark on a hidden session too, because its absence would show that the session exists.
+func withoutOwnMarks(t *testing.T, route apiRoute, status int, body, login string) string {
+	t.Helper()
+	if status != http.StatusOK || route.Pattern != "/api/v1/events/log" && route.Pattern != "/api/v2/events" {
+		return body
+	}
+	var answer any
+	numbers := json.NewDecoder(strings.NewReader(body))
+	numbers.UseNumber()
+	if err := numbers.Decode(&answer); err != nil {
+		t.Fatalf("decode %s as %s: %v", route.Pattern, login, err)
+	}
+	events, list := answer.([]any)
+	if page, paged := answer.(map[string]any); paged {
+		events, list = page["items"].([]any)
+	}
+	if !list {
+		t.Fatalf("%s answers %s no list of events: %.600s", route.Pattern, login, body)
+	}
+	for _, listed := range events {
+		event, _ := listed.(map[string]any)
+		payload, _ := event["payload"].(map[string]any)
+		if event["type"] == agentMarkEvent && payload["login"] == login {
+			delete(payload, "session_id")
+		}
+	}
+	kept, err := json.Marshal(answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(kept)
 }
 
 func requireKnownGlobalSightPositive(t *testing.T, route apiRoute) bool {
@@ -409,10 +486,11 @@ func requireKnownGlobalSightPositive(t *testing.T, route apiRoute) bool {
 //   - sightRestricted is sent every read, and every write the row's class refuses it, at HIDDEN's
 //     values, and every read at SEEN's, including its issue blocked by HIDDEN and its child of
 //     HIDDEN's issue: no field of an answer holds anything of HIDDEN (hiddenMarkers) beyond the
-//     values the request sent and the fields sightKnownLeaks names. Where a sightPath row refuses it, its answer is its answer at
-//     the values of rows nobody holds (sightMissing), byte for byte once each value is a
-//     placeholder (sightNormalized), and where another class refuses it the answer is 403
-//     RESTRICTED_MEMBER;
+//     values the request sent, the fields sightKnownLeaks names, the reference that SEEN's document
+//     cites (sightCitingFields) and the reader's own marks (withoutOwnMarks). Where a sightPath row
+//     refuses it, its answer is its answer at the values of rows nobody holds (sightMissing), byte for
+//     byte once each value is a placeholder (sightNormalized), and where another class refuses it the
+//     answer is 403 RESTRICTED_MEMBER;
 //   - sightOutsider, a full member who does not see HIDDEN, is held the same way on every row but
 //     a sightUntilPrivate one. There the gate admits every full member, since no statement holds
 //     those rows to a viewer yet, so the walk holds such a row to admitting it and counts it
@@ -518,10 +596,16 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 				}
 			}
 		}
-		for _, field := range leakedFields(scanned, markers, scanCall) {
-			if !slices.Contains(sightKnownLeaks[name], field) {
-				t.Errorf("%s (%s) at %s as %s: field %q names HIDDEN, and sightKnownLeaks does not list it: %d %.600s", name,
-					route.Sight, call.target, login, field, response.Code, response.Body.String())
+		holds := func(field, text string) bool {
+			if field != "" && field == sightCitingFields[name] {
+				text = f.withoutCitation(text)
+			}
+			return len(heldMarkers(markers, scanCall, text)) > 0
+		}
+		for _, leak := range sightLeaks(withoutOwnMarks(t, route, response.Code, scanned, login), holds) {
+			if !slices.Contains(sightKnownLeaks[name], leak.field) {
+				t.Errorf("%s (%s) at %s as %s: field %q names HIDDEN, and sightKnownLeaks does not list it: %d, in %.4000s", name,
+					route.Sight, call.target, login, leak.field, response.Code, leak.entry)
 			}
 		}
 	}

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/poolguard"
@@ -210,7 +211,7 @@ func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 			if unlisted() {
 				err = errKeptListLacksProject
 			}
-		case viewerSeesEveryRow(*caller.Viewer) && unlisted():
+		case access.SeesEveryRow(*caller.Viewer) && unlisted():
 			// While nothing is restricted no refresh ends the kept list, which lacks a project whose notice did not come.
 			var fresh model.Viewer
 			if fresh, err = s.readSocketViewer(ctx, caller); err == nil {

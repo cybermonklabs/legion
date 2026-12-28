@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -258,7 +259,7 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 
 func (s *server) visibleSubscribers(ctx context.Context, listed []subscriber) ([]subscriber, error) {
 	viewer, err := s.currentViewer(ctx)
-	if err != nil || viewerSeesEveryRow(viewer) {
+	if err != nil || access.SeesEveryRow(viewer) {
 		return listed, err
 	}
 	ids := make([]string, len(listed))

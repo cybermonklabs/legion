@@ -156,10 +156,11 @@ func (l RowSecurityList) fillRows(name string) string {
 	for _, on := range follows {
 		compared += " or exists (select from public." + name + " p where " + on + ")"
 	}
-	// The plan of a batch is made without its range, for which PostgreSQL then expects half a percent of the table. The last
-	// condition is always true and lowers that to about a batch. Without it, the plan for a large table reads other tables
-	// whole to find the sources of one batch.
-	return `select t.ctid as row_place, t.* from public.` + name + ` t where (` + compared + `) and coalesce(t.ctid, t.ctid) = t.ctid`
+	// The plan of a batch is made without its range, for which PostgreSQL then expects half a percent of the table. Each of
+	// the last two conditions is always true and divides that by two hundred. One alone leaves about a batch of the largest
+	// table, and for so many rows PostgreSQL reads their sources whole and hashes them, at each batch again.
+	return `select t.ctid as row_place, t.* from public.` + name + ` t where (` + compared +
+		`) and coalesce(t.ctid, t.ctid) = t.ctid and coalesce(t.ctid, t.ctid, t.ctid) = t.ctid`
 }
 
 func (l RowSecurityList) ownSources(name string) (waits, follows []string) {
@@ -542,7 +543,11 @@ func (l RowSecurityList) targetRowsFrom(name string, copied bool, read *stampSou
 	}
 	if !copied {
 		for _, marker := range table.ownMarkers() {
-			targets = append(targets, "select '"+marker+"'::text as project where ("+table.markerWhen(marker)+")")
+			when := table.markerWhen(marker)
+			if read != nil {
+				when = markerVariables[marker]
+			}
+			targets = append(targets, "select '"+marker+"'::text as project where ("+when+")")
 		}
 	}
 	if len(targets) == 0 {

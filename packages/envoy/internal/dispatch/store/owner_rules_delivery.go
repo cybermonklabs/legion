@@ -9,7 +9,8 @@ const OwnerRecordsWithdrawals OwnerRule = "record every message the stopped sess
 // OwnerStoresPullRequestHeads preserves attribution and events across hidden prior and new issue targets, and records a
 // pull request observed before its head or words have been read. It also stores what GitHub answered of a commit, which a
 // reader who may not read the repository's rows would otherwise make the server ask again, and asks the CI reconcile for
-// a whole read of a head that a check is judged at, which may be hidden from the check's reader.
+// a whole read of a head that a check is judged at, which may be hidden from the check's reader. A request that stores
+// nothing attributes the heads it reads by this rule too, so its answer credits the issue that a stored row would.
 const OwnerStoresPullRequestHeads OwnerRule = "store pull request heads independently of the caller"
 
 // OwnerReadsGitHubFactSettings reads only whether the operator selected stored CI answers.

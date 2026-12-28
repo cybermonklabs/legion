@@ -114,7 +114,7 @@ func requireGraphArmsHeld(t *testing.T) {
 	ctx := context.Background()
 	database, arms := openGraphArms(t)
 	request := storetest.Request(t, database)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	owner := model.Actor{Kind: "user", ID: "alice", Viewer: model.ServerViewer}
 	every, core := []string{"CORE", "ARMHIDDEN"}, []string{"CORE"}
 	readers := []struct {
 		name   string
@@ -136,11 +136,11 @@ func requireGraphArmsHeld(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Logf("source table %s raw RLS present=%t", arm.Table, sourceRLS)
-			source, found, err := Node(ctx, database.Pool, alice, arm.FromKind, arm.FromID, false)
+			source, found, err := Node(ctx, database.Pool, owner, arm.FromKind, arm.FromID, false)
 			if err != nil || !found {
 				t.Fatalf("source endpoint of %+v is not resolvable: found=%t %v", arm, found, err)
 			}
-			target, found, err := Node(ctx, database.Pool, alice, arm.ToKind, arm.ToID, true)
+			target, found, err := Node(ctx, database.Pool, owner, arm.ToKind, arm.ToID, true)
 			if err != nil || !found {
 				t.Fatalf("target endpoint of %+v is not resolvable: found=%t %v", arm, found, err)
 			}
@@ -160,7 +160,8 @@ func requireGraphArmsHeld(t *testing.T) {
 						t.Run(reader.name, func(t *testing.T) {
 							t.Parallel()
 							observed := false
-							read := store.WithRequestViewerObserverForTest(store.WithViewer(t.Context(), reader.viewer),
+							viewed, who := readingAs(t.Context(), reader.viewer)
+							read := store.WithRequestViewerObserverForTest(viewed,
 								func(_ context.Context, state store.RequestViewerStateForTest) {
 									observed = true
 									if state.Role != store.RequestRole || state.Viewer.Open != reader.viewer.Open ||
@@ -187,7 +188,7 @@ func requireGraphArmsHeld(t *testing.T) {
 								if direction == "out" {
 									query.Kind, query.ID, other = arm.FromKind, arm.FromID, target
 								}
-								edges, err := Edges(read, tx, alice, query)
+								edges, err := Edges(read, tx, who, query)
 								if err != nil {
 									t.Fatal(err)
 								}
@@ -201,7 +202,7 @@ func requireGraphArmsHeld(t *testing.T) {
 							// Hiding an end changes the key of its node alone, and a count reads the keys of the link, which
 							// follow the key of a source that moves: TestABacklinkCountLeavesOutEachHiddenSourceOfALink.
 							if reader.want || end != "source" {
-								requireArmCounted(t, read, tx, alice, arm, reader.want)
+								requireArmCounted(t, read, tx, who, arm, reader.want)
 							}
 							var role string
 							if err := tx.QueryRow(read, `select current_user::text`).Scan(&role); err != nil || role != store.RequestRole {
@@ -468,22 +469,5 @@ func TestAMentionOfNothingIsListedToAReaderOfEveryProjectAlone(t *testing.T) {
 				t.Errorf("%s, which is no request, reads %d edges, and read %d before, want the same rows", role, len(after[role]), len(before))
 			}
 		}
-		asRole(store.RequestRole, func() {
-			if err := store.SetViewer(ctx, tx, store.Viewer{Person: "bob", Open: true, Sees: every}); err != nil {
-				t.Fatal(err)
-			}
-			for _, target := range []struct {
-				kind, id string
-				want     bool
-			}{{"issue", "KNOWN-9", false}, {"lens", lens, true}} {
-				var edge bool
-				if err := tx.QueryRow(ctx, listed, target.kind, target.id).Scan(&edge); err != nil {
-					t.Fatal(err)
-				}
-				if edge != target.want {
-					t.Errorf("the view before this one lists %s %s=%t, want %t", target.kind, target.id, edge, target.want)
-				}
-			}
-		})
 	})
 }

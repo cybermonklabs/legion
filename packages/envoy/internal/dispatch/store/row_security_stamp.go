@@ -43,10 +43,6 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	if table.Owner == deploymentOwned && slices.ContainsFunc(table.Parents, func(parent RowSecurityParent) bool { return parent.Copy }) {
 		wasUnfilled += " or old.owner is not distinct from " + deploymentOwned
 	}
-	// A row keeps the home that it copied, so without this it would also keep the owner that it took while its source was missing.
-	if markers := l.reachableMarkers()[name]; len(markers) != 0 && slices.ContainsFunc(table.Parents, func(parent RowSecurityParent) bool { return parent.Copy }) {
-		wasUnfilled += " or " + table.holdsMarker("old."+table.TargetColumn(), markers)
-	}
 	fmt.Fprintf(&body, "if tg_op = 'UPDATE' then replacing := %s; copy_replacing := %s; was_unfilled := %s; end if;\n", changedColumns(replaced), changedColumns(table.CopyChanges), wasUnfilled)
 	if name == "going_request_sources" || name == "going_request_posts" || name == "going_events" {
 		body.WriteString("if tg_op = 'UPDATE' and copy_replacing then\n  new.copied_project_keys := null;\n  new.copied_owner_required := null;\n  new.copied_parties := null;\nend if;\n")
@@ -62,6 +58,7 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	if locks := sessions + values; locks != "" {
 		body.WriteString("t := new;\n" + locks)
 	}
+	body.WriteString(l.markerSteps(name))
 	owner := ""
 	if table.Writer && !table.TargetOnly && table.Owner != "" {
 		owner = cache.ownerValue(table.Owner)
@@ -151,10 +148,20 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	plain, err := cache.plainStampSQL()
+	if err != nil {
+		return "", err
+	}
+	// The full way sets up some hundred variables, so it is a block of its own, which a row of the short way never enters.
+	opened, closed := "", ""
+	if plain != "" {
+		opened, closed = "begin\n"+plain+"declare\n", ";\nend"
+	}
 	var renderedBody strings.Builder
-	fmt.Fprintf(&renderedBody, "create or replace function public.%s_row_security_stamp() returns trigger\nlanguage plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp%s as $$\ndeclare\n  t public.%s%%rowtype;\n  k record;\n  recorded_writer record;\n  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;\n", name, planCache, name)
+	fmt.Fprintf(&renderedBody, "create or replace function public.%s_row_security_stamp() returns trigger\nlanguage plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp%s as $$\ndeclare\n  t public.%s%%rowtype;\n%s  k record;\n  recorded_writer record;\n  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;\n", name, planCache, name, opened)
 	renderedBody.WriteString(cache.declarations())
 	renderedBody.WriteString("\nbegin\n")
+	fullWay := renderedBody.Len()
 	written := body.String()
 	renderedBody.WriteString(written[:scalarAt])
 	renderedBody.WriteString("t := new;\n")
@@ -165,11 +172,11 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	rendered := renderedBody.String()
 	body.Reset()
 	body.WriteString(rendered)
-	columns, err := columnsRead(rendered[strings.Index(rendered, "\nbegin\n"):], "t", "new", "old")
+	columns, err := columnsRead(plain+rendered[fullWay:], "t", "new", "old")
 	if err != nil {
 		return "", fmt.Errorf("stamp %s: %w", name, err)
 	}
-	body.WriteString("end\n$$;\n")
+	body.WriteString("end" + closed + "\n$$;\n")
 	fmt.Fprintf(&body, "revoke all on function public.%s_row_security_stamp() from public;\n", name)
 	if table.TargetOnly {
 		for _, source := range []string{table.KeyColumn(), "owner", table.PartiesColumn()} {
@@ -276,6 +283,31 @@ func namedSession(edge RowSecurityParent) (named, session string, err error) {
 		return "", "", fmt.Errorf("row security: the edge to %s on %q names a session through %v (%v)", edge.Table, edge.On, left, err)
 	}
 	return named, session, nil
+}
+
+var markerVariables = map[string]string{NobodyTarget: "marked_nobody", EveryProjectTarget: "marked_every_project"}
+
+// markerSteps decide which markers a row takes. They stand before the stamp reads the row's sources and after it has
+// locked the first use of a session. An item that is committed between the two reads then leaves the marker beside its
+// keys, which hides the row until the key fill or the next stamp. In the other order the row would have neither. A marker
+// whose item is there now counts as no keys, so that the stamp takes the item's copied keys as at an insert.
+func (l RowSecurityList) markerSteps(name string) string {
+	table := l[name]
+	markers := table.ownMarkers()
+	if len(markers) == 0 {
+		return ""
+	}
+	var sql strings.Builder
+	sql.WriteString("t := new;\n")
+	outdated := make([]string, len(markers))
+	for index, marker := range markers {
+		fmt.Fprintf(&sql, "%s := coalesce((%s), false);\n", markerVariables[marker], table.markerWhen(marker))
+		outdated[index] = "(" + table.holdsMarker("old."+table.TargetColumn(), []string{marker}) + ") and not " + markerVariables[marker]
+	}
+	if slices.ContainsFunc(table.edges(), func(parent RowSecurityParent) bool { return parent.Copy }) {
+		fmt.Fprintf(&sql, "if tg_op = 'UPDATE' and not was_unfilled then was_unfilled := %s; end if;\n", strings.Join(outdated, " or "))
+	}
+	return sql.String()
 }
 
 func (l RowSecurityList) stampSessionSteps(name string) (string, error) {

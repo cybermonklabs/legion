@@ -17,7 +17,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -591,7 +590,7 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	const settings = "select set_config('dispatch.viewer_sees', $1, true), set_config('dispatch.viewer_person', $2, true), " +
 		"set_config('dispatch.viewer_session', $3, true), set_config('dispatch.viewer_project', $4, true), " +
 		"set_config('dispatch.viewer_open', $5, true), set_config('role', set_config('dispatch.request_role', " +
-		"coalesce(public.dispatch_role_for_build(2), 'dispatch_app'), true), true)"
+		"coalesce(public.dispatch_role_for_build(3), 'dispatch_app'), true), true)"
 	if want := []string{access.VisibleProjectsSQL, "batch of 2 statements"}; !slices.Equal(trips, want) {
 		t.Errorf("row read round trips = %v; want its grant read and one batch of its two statements", issueReadStatementNames(trips))
 	}
@@ -863,7 +862,7 @@ func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 	fixture := buildFullIssueRead(t, handler)
 	deps.Store = storetest.SingleConnection(t, database)
 	served := directServer(deps)
-	ctx := withHeldViewer(context.Background(), *model.ServerViewer)
+	ctx := asServer(context.Background())
 
 	if _, err := served.readIssue(ctx, model.Actor{}, fixture.key, false, everyIssueReadPart); err != nil {
 		t.Fatalf("read the issue: %v", err)

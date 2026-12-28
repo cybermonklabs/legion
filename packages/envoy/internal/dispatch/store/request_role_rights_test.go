@@ -44,8 +44,6 @@ const roleDifferencesSQL = `
 	where array(select acl.privilege_type from aclexplode(made.defaclacl) acl where acl.grantee = 'dispatch_app'::regrole order by 1)
 		<> array(select acl.privilege_type from aclexplode(made.defaclacl) acl where acl.grantee = 'dispatch_open'::regrole order by 1)`
 
-const openRoleMigration = 20261225163006
-
 // keepRolesApart takes the work from the function that makes the rights equal, so that a run goes on without it.
 const keepRolesApart = `create or replace function public.dispatch_equal_request_roles() returns void language sql as 'select'`
 

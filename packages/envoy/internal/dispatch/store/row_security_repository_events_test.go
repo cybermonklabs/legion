@@ -110,8 +110,9 @@ func TestAnEventIsReadWithTheRowThatItCopies(t *testing.T) {
 	requireRepositoryRows(t, database, limitedOutsider, "without the source rule", former, copiedEvents, eachCopy("claimed", "closed", "opened", "unread")...)
 	requireRepositoryRows(t, database, openOutsider, "with neither the source rule nor the targets of the row", unfillCopiedEvents+"; "+former,
 		copiedEvents, eachCopy("claimed", "closed", "hidden", "opened", "unread")...)
+	// Only beside a private project is the batch's event held back from whoever does not see every project.
 	requireRepositoryRows(t, database, openOutsider, "while no project is private", `update projects set visibility = 'public'`, copiedEvents,
-		eachCopy("claimed", "closed", "elsewhere", "hidden", "opened", "unread")...)
+		eachCopyAndBatch("claimed", "closed", "elsewhere", "hidden", "opened", "unread")...)
 }
 
 func TestTheSourceRuleIsAddedToTheRuleOfEveryEvent(t *testing.T) {
@@ -327,7 +328,7 @@ func TestAnEventWithoutItsSourceRuleAdmitsAnOpenViewerAlone(t *testing.T) {
 	storeCopiedEvents(t, database, "claimed", "VISA", "acme/closed", 10)
 	const public = `update projects set visibility = 'public'; `
 	requireRepositoryRows(t, database, limitedOutsider, "filled while no project is private", public, copiedEvents, eachCopy("claimed")...)
-	requireRepositoryRows(t, database, openOutsider, "unfilled while no project is private", public+unfillCopiedEvents, copiedEvents, eachCopy("claimed")...)
+	requireRepositoryRows(t, database, openOutsider, "unfilled while no project is private", public+unfillCopiedEvents, copiedEvents, eachCopyAndBatch("claimed")...)
 	requireRepositoryRows(t, database, limitedOutsider, "unfilled while no project is private", public+unfillCopiedEvents, copiedEvents)
 	requireRepositoryRows(t, database, openOutsider, "unfilled beside a private project", unfillCopiedEvents, copiedEvents)
 }
@@ -627,7 +628,7 @@ func TestTheRowsThatTakeAnEventsTargetsKeepNoMarkerOfTheirOwn(t *testing.T) {
 	if !slices.Contains(marked["events"], EveryProjectTarget) {
 		t.Error("an event that copies a pull request with unread claims does not keep its '*'")
 	}
-	otherSources := map[string][]string{"outbox_role_copy_expiries": nil, "outbox_role_undelivered_notes": {"artifacts"}}
+	otherSources := map[string][]string{"outbox_role_copy_expiries": nil, "word_questions": nil, "outbox_role_undelivered_notes": {"artifacts"}}
 	for name, table := range RowSecurityClasses {
 		if name == "events" || !slices.ContainsFunc(table.edges(), func(edge RowSecurityParent) bool { return edge.Table == "events" && edge.Second }) {
 			continue

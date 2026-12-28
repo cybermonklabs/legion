@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -268,7 +269,7 @@ func (s *server) readRepeatedDeploy(ctx context.Context, pool *store.Pool, recor
 
 func (s *server) admitDeployWriteAfterLock(ctx context.Context, tx pgx.Tx, repo, program string) error {
 	ctx, viewer, err := snapshotViewerOf(ctx, tx)
-	if err != nil || viewerSeesEveryRow(viewer) {
+	if err != nil || access.SeesEveryRow(viewer) {
 		return err
 	}
 	if err := store.SetViewer(ctx, tx, storeViewerOf(viewer)); err != nil {

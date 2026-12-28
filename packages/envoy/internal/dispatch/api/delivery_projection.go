@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -28,7 +29,7 @@ func (s *server) projectDeliverySettings(ctx context.Context, settings delivery.
 	if err != nil {
 		return delivery.DeliverySettings{}, err
 	}
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		return settings, nil
 	}
 	every, err := seesEveryProject(ctx, s.deps.Store.Pool, viewer)

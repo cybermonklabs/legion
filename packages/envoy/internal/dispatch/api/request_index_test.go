@@ -106,7 +106,7 @@ func TestTheAskReadsKeepTheKeysOfTheirBlockProbes(t *testing.T) {
 	second := createAnswerListAsk(t, seed.handler, seed.secondIssue, "Who signs off?")
 	request := storetest.Request(t, seed.database)
 	viewer := store.WithViewer(t.Context(), store.Viewer{Person: "alice", Open: true})
-	reader := model.BrowserActor("alice")
+	reader := recordedReader(t, seed.database.Pool, model.BrowserActor("alice"))
 	for _, read := range []struct {
 		name string
 		send func(context.Context, []*model.Ask) error

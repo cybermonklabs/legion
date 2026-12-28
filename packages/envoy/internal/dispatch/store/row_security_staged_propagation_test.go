@@ -10,6 +10,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// contentStagesAbove are the content stages that follow the first graph stage in version order.
+var contentStagesAbove = []string{
+	"20261226000502_retained_document_revisions", "20261226000503_retained_search_maintenance",
+	"20261226000504_issue_sessions_parent", "20261227043000_session_tuple_marks",
+}
+
 func propagationDefinitions(t *testing.T, q Queryer) map[string]string {
 	t.Helper()
 	rows, err := q.Query(t.Context(), `select replace(p.proname::text, '_row_security_propagate', ''), pg_get_functiondef(p.oid)

@@ -362,49 +362,49 @@ func (q *itemUseQueryCounter) QueryRow(ctx context.Context, sql string, args ...
 func TestPullRequestItemAnswersUseCanonicalClaimsWithoutStoringThem(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name         string
-		branch       string
-		body         string
-		commits      []string
-		visibleLink  bool
-		hiddenLink   string
-		viewerSource string
-		viewerOwn    bool
-		hidden       bool
-		targets      []string
+		name        string
+		branch      string
+		body        string
+		commits     []string
+		visibleLink bool
+		hiddenLink  string
+		source      attributionSource
+		issue       string
+		hidden      bool
+		targets     []string
 	}{
 		{
 			name: "a hidden files link counts beside the own branch", branch: "own", hiddenLink: "files",
-			viewerSource: "branch", viewerOwn: true, hidden: true, targets: []string{"GDGT", "HIDE"},
+			source: sourceBranch, issue: "own", hidden: true, targets: []string{"GDGT", "HIDE"},
 		},
 		{
 			name: "a hidden exact link precedes the viewers own branch", branch: "own", hiddenLink: "exact",
-			viewerSource: "branch", viewerOwn: true, hidden: true, targets: []string{store.EveryProjectTarget, "GDGT", "HIDE"},
+			source: sourceExternalLink, issue: hiddenIssue, hidden: true, targets: []string{store.EveryProjectTarget, "GDGT", "HIDE"},
 		},
 		{
 			name: "a hidden cited issue precedes the viewers own branch", branch: "own",
 			body: "Closes https://github.com/acme/gadgets/issues/60.", hiddenLink: "cited",
-			viewerSource: "branch", viewerOwn: true, hidden: true, targets: []string{store.EveryProjectTarget, "GDGT", "HIDE"},
+			source: sourceGitHubIssueLink, issue: hiddenIssue, hidden: true, targets: []string{store.EveryProjectTarget, "GDGT", "HIDE"},
 		},
 		{
 			name: "a hidden commit remains a claim", branch: "work", commits: []string{"feat: work\n\nDispatch: HIDE-1"},
-			viewerSource: "none", hidden: true, targets: []string{"HIDE"},
+			source: sourceCommitMessage, issue: hiddenIssue, hidden: true, targets: []string{"HIDE"},
 		},
 		{
 			name: "a hidden body remains a claim", branch: "work", body: "Work.\n\nDispatch: HIDE-1",
-			viewerSource: "none", hidden: true, targets: []string{"HIDE"},
+			source: sourceTitleBody, issue: hiddenIssue, hidden: true, targets: []string{"HIDE"},
 		},
 		{
 			name: "a visible link does not read the skipped commits", branch: "work", visibleLink: true,
-			viewerSource: "external_link", viewerOwn: true, hidden: true, targets: []string{store.EveryProjectTarget, "GDGT"},
+			source: sourceExternalLink, issue: "own", hidden: true, targets: []string{store.EveryProjectTarget, "GDGT"},
 		},
 		{
 			name: "a visible link does not erase a hidden files link", branch: "work", visibleLink: true, hiddenLink: "files",
-			viewerSource: "external_link", viewerOwn: true, hidden: true, targets: []string{store.EveryProjectTarget, "GDGT", "HIDE"},
+			source: sourceExternalLink, issue: "own", hidden: true, targets: []string{store.EveryProjectTarget, "GDGT", "HIDE"},
 		},
 		{
 			name: "a complete unclaimed read stays unclaimed", branch: "work", commits: []string{"feat: work"},
-			viewerSource: "none",
+			source: sourceNone,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -443,15 +443,18 @@ func TestPullRequestItemAnswersUseCanonicalClaimsWithoutStoringThem(t *testing.T
 				t.Fatalf("read response-only pull request: %+v, %v; want one head", pulls, err)
 			}
 			head := pulls.Heads[0]
-			wantIssue := ""
-			if tc.viewerOwn {
-				wantIssue = rig.own
+			wantIssue, wantHeads := tc.issue, 0
+			if tc.issue == "own" {
+				wantIssue, wantHeads = rig.own, 1
 			}
-			if head.AttributionSource != tc.viewerSource || creditedTo(head.IssueKey) != wantIssue {
-				t.Fatalf("request-ranked attribution = %s/%s, want %s/%s", creditedTo(head.IssueKey), head.AttributionSource, wantIssue, tc.viewerSource)
+			if head.AttributionSource != string(tc.source) || creditedTo(head.IssueKey) != wantIssue {
+				t.Fatalf("the request's attribution = %s/%s, want %s/%s", creditedTo(head.IssueKey), head.AttributionSource, wantIssue, tc.source)
 			}
 			var answers HeadAnswers
 			answers.Add(pulls)
+			if heads, err := NewAttributor().HeadsAttributedTo(requestCtx, rig.requests, rig.own, answers, nil, nil); err != nil || len(heads) != wantHeads {
+				t.Errorf("the reader's issue is compared with the heads %+v, %v; want %d", heads, err, wantHeads)
+			}
 			partial := PullRequestItemUse{TargetProjectKeys: tc.targets}
 			if tc.hidden {
 				partial = PullRequestItemUse{GitHubItemUse: GitHubItemUse{Hidden: true}}
@@ -513,10 +516,11 @@ func TestItemClaimsFollowChangedAnswerWordsWithoutChangingTheHeadFold(t *testing
 	})
 	client := fake.newTestClient()
 	attributor := NewAttributor()
+	requestCtx := store.WithOwnerRules(rig.outsider, t.Name(), []store.OwnerRule{store.OwnerStoresPullRequestHeads})
 	var answers HeadAnswers
 	for index, body := range []string{"", "", "Closes https://github.com/acme/gadgets/issues/60.", "", "Closes https://github.com/acme/gadgets/issues/60."} {
 		pull.body = body
-		pulls, err := attributor.ReadCommitPulls(rig.outsider, rig.requests, client, &CommitMessageReads{},
+		pulls, err := attributor.ReadCommitPulls(requestCtx, rig.requests, client, &CommitMessageReads{},
 			gadgetsRepo, firstSourceHead(number), firstSourceMerged.Add(time.Hour))
 		if err != nil || len(pulls.Heads) != 1 {
 			t.Fatalf("read answer %d: %+v %v", index, pulls, err)
@@ -579,7 +583,8 @@ func TestItemClaimAnswerStampsPreserveStoredWordsAndUncertainty(t *testing.T) {
 			}
 			before := readHead(t, rig.ctx, rig.pool, gadgetsRepo, number)
 			missing = true
-			pulls, err := attributor.ReadPullRequestHead(rig.everyone, rig.requests, client, &CommitMessageReads{},
+			requestCtx := store.WithOwnerRules(rig.everyone, t.Name(), []store.OwnerRule{store.OwnerStoresPullRequestHeads})
+			pulls, err := attributor.ReadPullRequestHead(requestCtx, rig.requests, client, &CommitMessageReads{},
 				gadgetsRepo, number, firstSourceMerged.Add(2*time.Hour), HeadAnswers{})
 			if err != nil || len(pulls.Heads) != 1 {
 				t.Fatalf("read timestamp-only refusal: %+v %v", pulls, err)

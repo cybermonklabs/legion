@@ -320,7 +320,7 @@ func timingRequestPosts(series string) string {
 	(select post from public.going_request_posts post
 		where post.target_project_keys is not null and array_position(post.target_project_keys, null) is null limit 1) held,
 	lateral jsonb_populate_record(held.post, jsonb_build_object('request_id', md5('fill-timing-request-' || n)::uuid,
-		'comment_id', null, 'message_id', ` + timingSummary + `)) copy`
+		'comment_id', null, 'message_id', ` + timingSummary + `, 'target_project_keys', jsonb_build_array('SEEDB'))) copy`
 }
 
 func timingPostedRequests(series string) string {
@@ -368,14 +368,6 @@ var joinedTimingRows = map[string]timingRows{
 	"outbox_role_undelivered_notes": {
 		identity: `'role', 'fill-timing-joined-' || n, 'event_id', ` + timingSource,
 		payload:  `'item_ref', ` + timingWords,
-	},
-	"user_threads": {
-		identity: `'kind', 'message', 'thread_id', ` + timingSummary,
-		payload:  `'login', ` + timingWords,
-	},
-	"word_questions": {
-		identity: `'id', nextval(pg_get_serial_sequence('public.word_questions', 'id')), 'text_key', 'fill-timing-' || n, 'source', 'event', 'event_id', ` + timingNotice,
-		payload:  `'answers', ` + timingWords,
 	},
 	"project_access_changes": {
 		identity: `'event_id', (select named.id from public.events named where named.type = 'role.undelivered' and named.payload ->> 'role' = 'fill-timing-access-' || n)`,
@@ -528,6 +520,18 @@ var undeliveredTimingRows = map[string]timingRows{
 	"workflow_tuples_undelivered_copies": {
 		identity: `'seq', nextval('public.workflow_tuples_seq_seq'), 'kind', 'mentions', 'to_kind', 'message', 'to_id', ` + timingSummary,
 		payload:  `'who', ` + timingWriter,
+	},
+	"search_text_versions_undelivered_copies": {
+		identity: `'kind', 'message', 'id', ` + timingSummary + `, 'event_seq', n`,
+		payload:  `'body', ` + timingWords,
+	},
+	"user_threads_undelivered_copies": {
+		identity: `'kind', 'message', 'thread_id', ` + timingSummary,
+		payload:  `'login', ` + timingWords,
+	},
+	"word_questions_undelivered_copies": {
+		identity: `'id', nextval(pg_get_serial_sequence('public.word_questions', 'id')), 'text_key', 'fill-timing-' || n, 'source', 'event', 'event_id', ` + timingNotice,
+		payload:  `'answers', ` + timingWords,
 	},
 }
 

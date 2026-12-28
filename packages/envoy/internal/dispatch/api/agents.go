@@ -194,7 +194,7 @@ func (s *server) visibleSessionTitlesOn(ctx context.Context, q store.Queryer, id
 		return nil, err
 	}
 	_, copying := ctx.Value(contentProtectionKey{}).(*contentProtection)
-	if viewerSeesEveryRow(viewer) && !copying {
+	if access.SeesEveryRow(viewer) && !copying {
 		return nil, nil
 	}
 	selected := access.SessionContentClause("listed.id", "$2")
@@ -235,7 +235,7 @@ func (s *server) visibleSessionTitlesOn(ctx context.Context, q store.Queryer, id
 		if err := rows.Scan(destinations...); err != nil {
 			return nil, err
 		}
-		if viewerSeesEveryRow(viewer) {
+		if access.SeesEveryRow(viewer) {
 			if rosterTitle != nil {
 				titles[id] = *rosterTitle
 			} else {
@@ -309,7 +309,7 @@ func visibleSessions(ctx context.Context, q store.Queryer, ids []string, viewer 
 
 func sessionRows(ctx context.Context, q store.Queryer, ids []string, viewer model.Viewer) (seen map[string]bool, unrecorded []string, err error) {
 	seen = make(map[string]bool, len(ids))
-	if viewerSeesEveryRow(viewer) || len(ids) == 0 {
+	if access.SeesEveryRow(viewer) || len(ids) == 0 {
 		for _, id := range ids {
 			seen[id] = true
 		}

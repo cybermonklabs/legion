@@ -514,7 +514,7 @@ func relationshipRouteSuffix(route apiRoute) string {
 
 func relationshipNode(t *testing.T, tour *routeTour, kind, id string, target bool) model.GraphNode {
 	t.Helper()
-	node, found, err := refs.Node(t.Context(), tour.database.Pool, model.Actor{Kind: "user", ID: "alice"}, kind, id, target)
+	node, found, err := refs.Node(t.Context(), tour.database.Pool, recordedReader(t, tour.database.Pool, model.Actor{Kind: "user", ID: "alice"}), kind, id, target)
 	if err != nil || !found {
 		t.Fatalf("consumer fixture endpoint %s/%s is not resolvable: %v", kind, id, err)
 	}

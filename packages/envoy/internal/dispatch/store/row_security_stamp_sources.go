@@ -319,6 +319,9 @@ func (c *stampSourceCache) ownerValue(owner string) string {
 func (c *stampSourceCache) declarations() string {
 	var sql strings.Builder
 	sql.WriteString("source_scan boolean;\n")
+	for _, marker := range c.classes[c.name].ownMarkers() {
+		fmt.Fprintf(&sql, "%s boolean := false;\n", markerVariables[marker])
+	}
 	for _, source := range c.sources {
 		fmt.Fprintf(&sql, "%s boolean := false;\n", source.present)
 		for _, fact := range source.facts {

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -51,7 +52,7 @@ type askedAgents struct {
 }
 
 func hiddenAgents(ctx context.Context, q store.Queryer, viewer model.Viewer, named []contracts.DispatchWorkflowActor) (func(contracts.DispatchWorkflowActor) bool, error) {
-	if len(named) == 0 || viewerSeesEveryRow(viewer) {
+	if len(named) == 0 || access.SeesEveryRow(viewer) {
 		return hidesNoAgent, nil
 	}
 	if ctx.Value(sharedAnswerKey{}) != nil {
@@ -177,7 +178,7 @@ func workflowActors(actors []model.Actor) []contracts.DispatchWorkflowActor {
 }
 
 func hiddenActorsOf(ctx context.Context, q store.Queryer, actors ...model.Actor) (func(model.Actor) bool, error) {
-	viewer, _ := viewerFrom(ctx)
+	viewer := viewerFrom(ctx)
 	hides := hidesNoAgent
 	if viewerHidesRows(ctx) {
 		var err error
@@ -218,7 +219,7 @@ func hideAgents(ctx context.Context, q store.Queryer, texts [][]byte) error {
 		}
 		named = append(named, agents[index].Named()...)
 	}
-	viewer, _ := viewerFrom(ctx)
+	viewer := viewerFrom(ctx)
 	hides, err := hiddenAgents(ctx, q, viewer, named)
 	if err != nil {
 		return err
@@ -254,7 +255,7 @@ func (s *server) hiddenCommentAgents(ctx context.Context, owner owner) (string, 
 			named[index] = agentOfAct(actor)
 		}
 	}
-	viewer, _ := viewerFrom(ctx)
+	viewer := viewerFrom(ctx)
 	hides, err := hiddenAgents(ctx, s.deps.Store.Pool, viewer, named)
 	if err != nil {
 		return "", err

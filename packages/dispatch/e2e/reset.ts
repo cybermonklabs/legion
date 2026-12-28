@@ -158,6 +158,9 @@ const tables = [
   "github_snippet_refs",
   "github_read_claims",
   "pull_request_attribution_moves",
+  "pull_request_item_claim_marks",
+  "pull_request_item_heads",
+  "pull_request_items",
   "pull_request_link_reads",
   "pull_request_moves_owed",
   "pull_request_reads_owed",
@@ -196,6 +199,7 @@ const tables = [
   "merge_group_cancel_events",
   "merge_group_cancel_runs",
   "outbox_role_copy_expiries",
+  "live_undelivered_marks_owed",
   "outbox_role_undelivered_notes",
   "event_horizon",
   "graph_backfill_horizon",
@@ -217,6 +221,7 @@ const tablesIfPresent = [
   // It is optional here too, since an older server schema has none of these tables.
   "merge_bot_groups",
   "merge_bot_judgements",
+  "merge_bot_marks",
   "merge_bot_outcome_claims",
   "merge_bot_outcomes",
   "merge_bot_queue_reads",
@@ -322,6 +327,8 @@ const kept: Readonly<Record<string, string>> = {
     "kept for one release by migration 20261221082654_owner_lock_gate_retired for in-flight last-release owner_lock calls; after retirement, the server's owner-lock statements and protocol-0 refusal functions do not use this marker",
   duty_holds:
     "a live process's leases, keyed by no row a scenario writes: a renewal that finds no row drops the hold (internal/dispatch/duty/hold.go)",
+  duty_lease_generations:
+    "a live holder's generation of its lease, keyed by no row a scenario writes: with its row gone, every fenced write of that holder is refused (internal/dispatch/duty/fence.go)",
   duty_passes:
     "the period each leased loop of a live process last served, keyed by no row a scenario writes",
   github_repository_identity_cursor:

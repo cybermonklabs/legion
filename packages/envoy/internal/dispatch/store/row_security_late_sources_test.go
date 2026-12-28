@@ -291,6 +291,16 @@ func TestTheKeyFillCountsTheLinksWithoutTheirSource(t *testing.T) {
 		}
 		writeItems(t, tx, come)
 	})
+	fill := func(table string) {
+		t.Helper()
+		fills := rowSecurityKeyFills()
+		of := fills[slices.IndexFunc(fills, func(fill keyFill) bool { return fill.table == table })]
+		if err := database.fillTable(testwait.Context(t), discardLog, RowSecurityClasses, of); err != nil {
+			t.Fatalf("fill the keys of %s: %v", table, err)
+		}
+	}
+	// The nodes that the migrations store give their tuples their keys.
+	fill("graph_nodes")
 	for _, table := range sourcedLinks {
 		rows, unkeyed := 0, []string{}
 		_, added := rowSecurityStoredProtection(t, database, table)
@@ -303,10 +313,7 @@ func TestTheKeyFillCountsTheLinksWithoutTheirSource(t *testing.T) {
 				row.withoutTriggers(t, database, strings.Join(unkeyed, ", "), lost[0])
 			}
 		}
-		fill := rowSecurityKeyFills()[slices.IndexFunc(rowSecurityKeyFills(), func(fill keyFill) bool { return fill.table == table })]
-		if err := database.fillTable(testwait.Context(t), discardLog, RowSecurityClasses, fill); err != nil {
-			t.Fatalf("fill the keys of %s: %v", table, err)
-		}
+		fill(table)
 		var unsourced int
 		if err := database.Pool.QueryRow(t.Context(), `select unsourced from key_fills where table_name = $1 and done_at is not null`, table).Scan(&unsourced); err != nil {
 			t.Fatalf("read the count of %s: %v", table, err)

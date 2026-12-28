@@ -117,15 +117,16 @@ func (w *agentLinkWorld) links() []agentLink {
 	return []agentLink{constraint, decision}
 }
 
-func (w *agentLinkWorld) reading(who model.Actor) context.Context {
+func (w *agentLinkWorld) reading(who model.Actor) (context.Context, model.Actor) {
 	w.t.Helper()
 	viewer, err := access.Resolve(w.t.Context(), w.database.Pool, who)
 	if err != nil {
 		w.t.Fatalf("resolve what %s sees: %v", who.ID, err)
 	}
+	who.Viewer = &viewer
 	return store.WithViewer(w.t.Context(), store.Viewer{
 		Sees: viewer.Sees, EveryProject: viewer.EveryProject, Person: viewer.Person, Session: viewer.Session, HeldTo: viewer.HeldTo, Open: viewer.Open,
-	})
+	}), who
 }
 
 func agentLinkPerson(login string) model.Actor {
@@ -163,7 +164,7 @@ func TestALinkNamesAnAgentToWhoSeesTheProjectItWorkedFor(t *testing.T) {
 				if who.Kind == "session" || slices.Contains(seesHidden, who.ID) {
 					want = link.sources
 				}
-				read := w.reading(who)
+				read, who := w.reading(who)
 				edges, err := Edges(read, w.request.Pool, who, Query{Direction: "in", Kind: graphstore.KindSession, ID: link.agent})
 				if err != nil {
 					t.Fatal(err)
@@ -221,8 +222,7 @@ func TestAWithdrawnAgentLinkStaysGoneForWhoDoesNotSeeTheProjectOfItsWithdrawal(t
 	authored := []string{graphstore.TupleAuthoredBy}
 	require := func(when, login string, wantAfter int) {
 		t.Helper()
-		who := agentLinkPerson(login)
-		read := w.reading(who)
+		read, who := w.reading(agentLinkPerson(login))
 		for _, moment := range []struct {
 			name string
 			at   time.Time

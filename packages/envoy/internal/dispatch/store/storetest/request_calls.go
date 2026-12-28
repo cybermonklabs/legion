@@ -467,9 +467,12 @@ var (
 			listed = `create temp table listed on commit drop as select repo, number from public.pull_request_items`
 			asked  = `grant select on listed to dispatch_app`
 		)
+		// The harness plants marks by their ids from 1 on and leaves the sequence behind them, so these take ids below 0.
+		const marked = `insert into public.pull_request_item_claim_marks (id, repo, number) overriding system value
+			select -row_number() over (), repo, number from listed`
 		return []OwnerFunctionCall{
 			{Setup: []string{catalogueHushUnseen, listed, asked}, SQL: admission},
-			{Setup: []string{catalogueHushUnseen, listed, asked, `insert into public.pull_request_item_claim_marks (repo, number) select repo, number from listed`}, SQL: admission},
+			{Setup: []string{catalogueHushUnseen, listed, asked, marked}, SQL: admission},
 			{Setup: []string{catalogueHushUnseen, `create temp table listed on commit drop as select distinct repo, 999999 as number from public.deploys`, asked}, SQL: admission},
 		}
 	}
@@ -547,6 +550,11 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			`insert into public.ci_lane_covers (generation, repo, head_sha, covered_at, covered_delivery) values (999999, 'acme/catalogue', 'cat-head', now(), '')`,
 		},
 		Calls: ownerCalls(`select public.dispatch_ci_receipts_current('acme/catalogue', 'cat-head')`),
+	},
+	"dispatch_ci_repository_id": {
+		Rows: []string{`insert into public.ci_check_runs (check_run_id, repo, repository_id, head_sha, stub, first_stored_at, last_message_at, stream_seq, stream_epoch, delivery)
+			values (900000001, 'acme/catalogue', 1, 'cat-head', true, now(), now(), 1, 1, '')`},
+		Calls: ownerCalls(`select public.dispatch_ci_repository_id('acme/catalogue')`),
 	},
 	"dispatch_comment_anchor_keys": {
 		Rows:  []string{catalogueComments},
@@ -654,6 +662,10 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows:  []string{catalogueEvents},
 		Calls: ownerCalls(`select * from public.dispatch_person_words_event_keys('cat-topic', '2000-01-01 00:00:00+00', '2002-01-01 00:00:00+00')`),
 	},
+	"dispatch_person_words_form_event_keys": {
+		Rows:  []string{catalogueEvents},
+		Calls: ownerCalls(`select * from public.dispatch_person_words_form_event_keys(array['cat-topic'], '2000-01-01 00:00:00+00', '2002-01-01 00:00:00+00')`),
+	},
 	"dispatch_privacy_active": {
 		Rows: []string{catalogueProject},
 		Calls: []OwnerFunctionCall{
@@ -699,8 +711,8 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	"dispatch_role_for_build": {
 		Rows: []string{catalogueProject},
 		Calls: []OwnerFunctionCall{
-			{SQL: `select public.dispatch_role_for_build(2)`},
-			{Setup: []string{cataloguePublicProjects}, SQL: `select public.dispatch_role_for_build(2)`},
+			{SQL: `select public.dispatch_role_for_build(3)`},
+			{Setup: []string{cataloguePublicProjects}, SQL: `select public.dispatch_role_for_build(3)`},
 		},
 	},
 	"dispatch_search_coverage_facts": {
