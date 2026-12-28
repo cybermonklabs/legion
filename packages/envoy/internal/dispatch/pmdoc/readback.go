@@ -9,6 +9,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type skip struct {
@@ -21,9 +23,12 @@ var shapeOnly = skip{all: true, text: true}
 
 func (s skip) has(name string) bool { return s.all || s.names[name] }
 
+// WrittenReadBack is the check of a text that a write gives: Markdown is what its tree renders to,
+// Offsets where each block of that tree stands there, and Tree what Markdown reads back as.
 type WrittenReadBack struct {
 	Markdown string
 	Tree     *Node
+	Offsets  []BlockOffset
 }
 
 func ReadBack(doc *Node) (*Node, error) {
@@ -136,6 +141,10 @@ func refusedMisread(refused error) misread {
 }
 
 func documentMisread(doc *Node) (read WrittenReadBack, found misread, refused error, err error) {
+	return writtenMisread(doc, func(string) bool { return false })
+}
+
+func writtenMisread(doc *Node, givesDoc func(rendering string) bool) (read WrittenReadBack, found misread, refused error, err error) {
 	r, err := render(doc, maxSpanCells)
 	if err != nil {
 		if errors.Is(err, ErrSchema) {
@@ -143,8 +152,33 @@ func documentMisread(doc *Node) (read WrittenReadBack, found misread, refused er
 		}
 		return WrittenReadBack{}, misread{}, nil, err
 	}
-	reading, refused, err := storedMisread(doc, r.b.String())
-	return reading.read, reading.misread(), refused, err
+	rendering := r.b.String()
+	var reading storedReading
+	if givesDoc(rendering) {
+		reading = judgedReading(doc, WrittenReadBack{Markdown: rendering, Tree: readAgain(doc)})
+	} else if reading, refused, err = storedMisread(doc, rendering); refused != nil || err != nil {
+		return WrittenReadBack{}, misread{}, refused, err
+	}
+	reading.read.Offsets = r.blockOffsets
+	return reading.read, reading.misread(), nil, nil
+}
+
+func parsesAlike(markdown, rendering string) bool {
+	source, _ := text.WithoutLeadingMark(LineFeeds(markdown))
+	again, _ := text.WithoutLeadingMark(rendering)
+	return SameRendering(nulAsReplacement(source), again)
+}
+
+func readAgain(doc *Node) *Node {
+	again := cloneNode(doc)
+	Walk(again, func(node *Node) bool {
+		if !IsTypedBlock(node.Type) {
+			node.Attrs = node.Attrs.withoutID()
+		}
+		return true
+	})
+	EnsureBlockIDs(again)
+	return again
 }
 
 type sameMisread struct{ id, differs string }

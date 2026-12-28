@@ -29,12 +29,16 @@ func storedMisread(doc *Node, markdown string) (reading storedReading, refused e
 		}
 		return storedReading{}, nil, err
 	}
+	return judgedReading(doc, read), nil, nil
+}
+
+func judgedReading(doc *Node, read WrittenReadBack) storedReading {
 	written := asWritten(doc)
-	reading = storedReading{read: read, difference: readDifference(written, read.Tree, skip{})}
+	reading := storedReading{read: read, difference: readDifference(written, read.Tree, skip{})}
 	if reading.difference != "" {
 		reading.found = misreads(written, read.Tree, skip{})
 	}
-	return reading, nil, nil
+	return reading
 }
 
 type StoredMisread struct {

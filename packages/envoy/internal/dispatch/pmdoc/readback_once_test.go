@@ -1,0 +1,170 @@
+package pmdoc
+
+import (
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/parser"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+)
+
+type countedMarkdown struct {
+	goldmark.Markdown
+	readings *atomic.Int64
+}
+
+func (m countedMarkdown) Parser() parser.Parser {
+	m.readings.Add(1)
+	return m.Markdown.Parser()
+}
+
+const (
+	decisionHoldingOnlyAReading = "::::decision{#d1 replaced=\"false\"}\n\n\n:::reading{#r1}\nWe read it as Friday.\n:::\n::::\n"
+	askInItsStoredForm          = ":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich database?\n\n- Postgres\n- SQLite\n:::\n"
+	taskOfNinetyMinutes         = ":::plan_task{#t1 steps=\"implementer\" size=\"90\"}\nBuild it.\n:::\n"
+)
+
+var writes = []struct {
+	name string
+	read func(markdown string) (*Node, WrittenReadBack, error)
+	tree func(markdown string) (*Node, error)
+}{
+	{
+		"a new document",
+		func(markdown string) (*Node, WrittenReadBack, error) { return ParseWritten(markdown, nil) },
+		func(markdown string) (*Node, error) { return parseForWrite(markdown, nil, NewWriteBudget()) },
+	},
+	{"a replacement", ParseWrittenAsReplacement, parseReplacement},
+}
+
+//nolint:paralleltest // it counts the readings that the package's one reader of renderings makes.
+func TestAWriteReadsItsRenderingAgainOnlyWhereItDiffersFromTheText(t *testing.T) {
+	reader := blockReader
+	t.Cleanup(func() { blockReader = reader })
+	for _, row := range []struct {
+		name, markdown string
+		again          int64
+	}{
+		{"a text that renders to itself", "# Title\n\nOne *word*.\n\n- a\n- b\n", 0},
+		{"one with a byte order mark", text.ByteOrderMark + "One.\n", 0},
+		{"one with CR LF line ends", "One.\r\n\r\nTwo.\r\n", 0},
+		{"one with no final line feed", "One.\n\nTwo.", 0},
+		{"one that ends in empty lines", "One.\n\n\n", 0},
+		{"one that holds an ask as Dispatch writes it", askInItsStoredForm, 0},
+		{"one that holds a size in minutes", taskOfNinetyMinutes, 0},
+		{"one refused for its own shape", decisionHoldingOnlyAReading, 0},
+		{"a list Dispatch writes with another marker", "* a\n* b\n", 1},
+		{"a typed block with no id", ":::requirement{}\nOne.\n:::\n", 1},
+		{"a table whose cells Dispatch pads", "|a|b|\n|-|-|\n|c|d|\n", 1},
+	} {
+		for _, write := range writes {
+			var readings atomic.Int64
+			blockReader = markdownReader{md: countedMarkdown{reader.md, &readings}}
+			_, _, err := write.read(row.markdown)
+			blockReader = reader
+			if refused := row.markdown == decisionHoldingOnlyAReading; refused != errors.Is(err, ErrMisreadRendering) || !refused && err != nil {
+				t.Errorf("%s of %s: %v", write.name, row.name, err)
+			}
+			if got := readings.Load(); got != row.again {
+				t.Errorf("%s of %s read its rendering %d times, want %d", write.name, row.name, got, row.again)
+			}
+		}
+	}
+}
+
+func TestAWriteThatReadsItsTextOnceAnswersAsTwoReadingsDo(t *testing.T) {
+	t.Parallel()
+	texts := corpusMarkdown(t)
+	for name, markdown := range map[string]string{
+		"a decision that holds only a reading": decisionHoldingOnlyAReading,
+		"an ask as Dispatch writes it":         askInItsStoredForm,
+		"a size of 90 minutes":                 taskOfNinetyMinutes,
+		"a size spelled with a unit":           strings.Replace(taskOfNinetyMinutes, `"90"`, `"90m"`, 1),
+		"a size with a leading zero":           strings.Replace(taskOfNinetyMinutes, `"90"`, `"090"`, 1),
+		"a table past a write's padding":       "| a |" + strings.Repeat(" a |", 199) + "\n|" + strings.Repeat(" --- |", 200) + "\n" + strings.Repeat("| b |\n", 60),
+		"two byte order marks":                 text.ByteOrderMark + text.ByteOrderMark + "One.\n",
+		"a NUL":                                "One\x00two.\n",
+		"a lone CR":                            "One\rtwo.\n",
+		"a rendering that reads otherwise":     "2. [^N]:\n       12. *\n       --\n",
+	} {
+		texts = append(texts, namedMarkdown{name: name, markdown: markdown})
+	}
+	equal := 0
+	for _, one := range texts {
+		forms := []namedMarkdown{one}
+		if doc, err := Parse(one.markdown); err == nil {
+			if rendering, err := Render(doc); err == nil {
+				forms = append(forms,
+					namedMarkdown{name: one.name + ", rendered", markdown: rendering},
+					namedMarkdown{name: one.name + ", rendered, with no final line feed", markdown: withoutFinalLineFeeds(rendering)},
+				)
+			}
+		}
+		for _, form := range forms {
+			for _, write := range writes {
+				_, read, err := write.read(form.markdown)
+				want, wantErr := twoReadings(write.tree, form.markdown)
+				if withoutMintedIDs(fmt.Sprint(err), form.markdown) != withoutMintedIDs(fmt.Sprint(wantErr), form.markdown) {
+					t.Errorf("%s of %s: %v, and two readings answer %v", write.name, form.name, err, wantErr)
+					continue
+				}
+				if err != nil {
+					continue
+				}
+				if got, want := withoutMintedIDs(read.Markdown, form.markdown), withoutMintedIDs(want.Markdown, form.markdown); got != want {
+					t.Errorf("%s of %s stores %q, and two readings store %q", write.name, form.name, got, want)
+				}
+				if SameRendering(read.Markdown, form.markdown) {
+					equal++
+				}
+				if !holdingWrittenIDs(read.Tree, form.markdown).Equal(holdingWrittenIDs(want.Tree, form.markdown)) {
+					t.Errorf("%s of %s reads back as another tree than two readings give", write.name, form.name)
+				}
+			}
+		}
+	}
+	if equal < len(texts) {
+		t.Fatalf("%d writes of %d texts rendered to their own text, too few to hold the shortcut", equal, len(texts))
+	}
+}
+
+func twoReadings(tree func(string) (*Node, error), markdown string) (WrittenReadBack, error) {
+	doc, err := tree(markdown)
+	if err != nil {
+		return WrittenReadBack{}, err
+	}
+	read, found, refused, err := documentMisread(doc)
+	return read, refuseMisread(found, refused, err)
+}
+
+var mintedID = regexp.MustCompile(`[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}`)
+
+func withoutMintedIDs(text, markdown string) string {
+	names := map[string]string{}
+	return mintedID.ReplaceAllStringFunc(text, func(id string) string {
+		if strings.Contains(markdown, id) {
+			return id
+		}
+		if names[id] == "" {
+			names[id] = fmt.Sprintf("minted-%d", len(names)+1)
+		}
+		return names[id]
+	})
+}
+
+func holdingWrittenIDs(tree *Node, markdown string) *Node {
+	held := cloneNode(tree)
+	Walk(held, func(node *Node) bool {
+		if id := node.ID(); id != "" && !strings.Contains(markdown, id) {
+			node.Attrs = node.Attrs.withoutID()
+		}
+		return true
+	})
+	return held
+}

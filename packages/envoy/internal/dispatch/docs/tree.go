@@ -216,24 +216,37 @@ func opensDocument(tree *pmdoc.Node, position int) bool {
 }
 
 func parseReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, error) {
-	tree, _, err := parseWrittenReplacing(live, markdown)
-	return tree, err
+	written, err := parseWrittenReplacing(live, markdown)
+	return written.tree, err
 }
 
-func parseWrittenReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, pmdoc.WrittenReadBack, error) {
+type writtenText struct {
+	tree      *pmdoc.Node
+	read      pmdoc.WrittenReadBack
+	unchanged bool
+}
+
+func (w writtenText) render() (string, []pmdoc.BlockOffset, error) {
+	if w.unchanged {
+		return w.read.Markdown, w.read.Offsets, nil
+	}
+	return renderTreeWithOffsets(w.tree)
+}
+
+func parseWrittenReplacing(live *pmdoc.Node, markdown string) (writtenText, error) {
 	parsed, read, err := pmdoc.ParseWritten(markdown, live)
-	tree, err := writtenInput(markdown, parsed, err)
-	if err != nil {
-		return nil, pmdoc.WrittenReadBack{}, err
-	}
-	return tree, read, nil
+	return writtenInput(markdown, parsed, read, err)
 }
 
-func writtenInput(markdown string, parsed *pmdoc.Node, parseErr error) (*pmdoc.Node, error) {
+func writtenInput(markdown string, parsed *pmdoc.Node, read pmdoc.WrittenReadBack, parseErr error) (writtenText, error) {
 	if ask := askRefusalInstead(markdown, parseErr); ask != parseErr {
-		return nil, ask
+		return writtenText{}, ask
 	}
-	return uploadedInput(parsed, parseErr)
+	if parseErr != nil {
+		return writtenText{}, invalidMarkdown(parseErr)
+	}
+	tree, unchanged := pmdoc.AsUploaded(parsed)
+	return writtenText{tree: tree, read: read, unchanged: unchanged}, nil
 }
 
 func askRefusalInstead(markdown string, err error) error {
@@ -252,17 +265,20 @@ func askRefusalInstead(markdown string, err error) error {
 
 func uploadedInput(tree *pmdoc.Node, err error) (*pmdoc.Node, error) {
 	if err != nil {
-		if errors.Is(err, pmdoc.ErrSchema) {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidMarkdown, err)
-		}
-		return nil, err
+		return nil, invalidMarkdown(err)
 	}
 	return asUploaded(tree), nil
 }
 
+func invalidMarkdown(err error) error {
+	if errors.Is(err, pmdoc.ErrSchema) {
+		return fmt.Errorf("%w: %v", ErrInvalidMarkdown, err)
+	}
+	return err
+}
+
 func asUploaded(tree *pmdoc.Node) *pmdoc.Node {
-	out := pmdoc.StripAnchorMarks(tree)
-	pmdoc.StripServerOwnedAttrs(out)
+	out, _ := pmdoc.AsUploaded(tree)
 	return out
 }
 

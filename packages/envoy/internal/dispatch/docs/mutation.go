@@ -587,37 +587,38 @@ func SeedRendering(markdown string) (string, error) {
 }
 
 func seedRendering(markdown string) (renderedTree, pmdoc.WrittenReadBack, error) {
-	tree, read, err := parseWrittenReplacing(nil, markdown)
+	written, err := parseWrittenReplacing(nil, markdown)
 	if err != nil {
 		return renderedTree{}, pmdoc.WrittenReadBack{}, err
 	}
-	if err := validateWrittenAskBlocks(tree); err != nil {
+	if err := validateWrittenAskBlocks(written.tree); err != nil {
 		return renderedTree{}, pmdoc.WrittenReadBack{}, &ErrInvalidAskBlock{Reason: err}
 	}
-	canonical, offsets, err := renderTreeWithOffsets(tree)
+	canonical, offsets, err := written.render()
 	if err != nil {
 		return renderedTree{}, pmdoc.WrittenReadBack{}, err
 	}
 	if err := weighRendering("", canonical); err != nil {
 		return renderedTree{}, pmdoc.WrittenReadBack{}, err
 	}
-	checks := checkBlockNodes(tree)
+	checks := checkBlockNodes(written.tree)
 	if err := refuseCICheckText(introducedCIChecks(checks, nil)); err != nil {
 		return renderedTree{}, pmdoc.WrittenReadBack{}, err
 	}
 	if err := refuseCheckBranches(checks, nil); err != nil {
 		return renderedTree{}, pmdoc.WrittenReadBack{}, err
 	}
-	return renderedTree{tree: tree, markdown: canonical, offsets: offsets}, read, nil
+	return renderedTree{tree: written.tree, markdown: canonical, offsets: offsets}, written.read, nil
 }
 
 func ReplacementRendering(markdown string) (string, error) {
-	parsed, _, err := pmdoc.ParseWrittenAsReplacement(markdown)
-	tree, err := writtenInput(markdown, parsed, err)
+	parsed, read, err := pmdoc.ParseWrittenAsReplacement(markdown)
+	written, err := writtenInput(markdown, parsed, read, err)
 	if err != nil {
 		return "", err
 	}
-	return renderTree(tree)
+	stored, _, err := written.render()
+	return stored, err
 }
 
 func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, actor model.Actor) (Stored, error) {
@@ -705,11 +706,12 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 				return err
 			}
 		}
-		var target *pmdoc.Node
-		target, read, err = parseWrittenReplacing(current, markdown)
+		uploaded, err := parseWrittenReplacing(current, markdown)
 		if err != nil {
 			return &textRefusalError{err}
 		}
+		target := uploaded.tree
+		read = uploaded.read
 		if repairing {
 			if err := validateWrittenAskBlocks(target); err != nil {
 				return &ErrInvalidAskBlock{Reason: err}

@@ -164,20 +164,28 @@ func ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
 	if err != nil {
 		return nil, WrittenReadBack{}, err
 	}
-	return withWrittenReadBack(doc)
+	return withWrittenReadBack(doc, markdown)
 }
 
 func ParseWrittenAsReplacement(markdown string) (*Node, WrittenReadBack, error) {
-	doc, err := parseMarkdown(writtenReader, LineFeeds(markdown), fromStart, dropLeadingMark, true, "", NewWriteBudget(), nil)
+	doc, err := parseReplacement(markdown)
 	if err != nil {
 		return nil, WrittenReadBack{}, err
 	}
-	EnsureBlockIDs(doc)
-	return withWrittenReadBack(doc)
+	return withWrittenReadBack(doc, markdown)
 }
 
-func withWrittenReadBack(doc *Node) (*Node, WrittenReadBack, error) {
-	read, misread, refused, err := documentMisread(doc)
+func parseReplacement(markdown string) (*Node, error) {
+	doc, err := parseMarkdown(writtenReader, LineFeeds(markdown), fromStart, dropLeadingMark, true, "", NewWriteBudget(), nil)
+	if err != nil {
+		return nil, err
+	}
+	EnsureBlockIDs(doc)
+	return doc, nil
+}
+
+func withWrittenReadBack(doc *Node, markdown string) (*Node, WrittenReadBack, error) {
+	read, misread, refused, err := writtenMisread(doc, func(rendering string) bool { return parsesAlike(markdown, rendering) })
 	if err := refuseMisread(misread, refused, err); err != nil {
 		return nil, WrittenReadBack{}, err
 	}

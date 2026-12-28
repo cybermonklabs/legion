@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The check that `dispatch artifact` makes before an upload (`POST /api/v1/markdown/round-trip` and
+  `POST /api/v1/markdown/file-round-trip`), and an upload itself, read a text once where Dispatch
+  stores it as it was written. Dispatch reads what it would store a second time to prove that
+  nothing is lost. Where that text and the one it was given are the same but for a byte order mark,
+  CR LF line ends or line feeds at the end, the second reading told nothing new. The check also
+  renders a text once and no longer twice, unless the text holds an attribute that only Dispatch
+  writes, such as the `state` of an ask. No answer and no refusal changes.
+time: 2026-12-28T18:08:00Z
+custom:
+    Issue: INFRA-7366

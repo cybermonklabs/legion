@@ -53,7 +53,9 @@ func RetypeBlock(doc *Node, blockID, typeName string, attributes map[string]any)
 	return out, nil
 }
 
-func StripServerOwnedAttrs(doc *Node) {
+// StripServerOwnedAttrs gives each attribute of doc that only the server writes the value a write
+// that leaves it out gives it, and reports whether that changed one.
+func StripServerOwnedAttrs(doc *Node) (changed bool) {
 	walk(doc, func(node *Node, _ []int, _, _ int) bool {
 		typ, typed := typedBlock(node.Type)
 		if !typed {
@@ -63,15 +65,19 @@ func StripServerOwnedAttrs(doc *Node) {
 			if !attribute.Server {
 				continue
 			}
+			held, holds := node.Attrs.Block[attribute.Name]
 			value, ok := writtenDefault(typ, attribute)
 			if !ok {
 				delete(node.Attrs.Block, attribute.Name)
+				changed = changed || holds
 				continue
 			}
 			node.Attrs.Block[attribute.Name] = value
+			changed = changed || !holds || !sameRawAttrValue(held, value)
 		}
 		return true
 	})
+	return changed
 }
 
 func SetBlockAttributes(doc *Node, blockID string, attributes map[string]any) (*Node, error) {

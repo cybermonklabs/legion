@@ -1566,3 +1566,12 @@ func StripAnchorMarks(node *Node) *Node {
 	}
 	return cloneNode(writtenTree(node, false, false))
 }
+
+// AsUploaded is a copy of doc as an upload stores it, with no anchor mark and no attribute that only
+// the server writes. unchanged reports that doc held none of them, so the copy renders as doc does.
+func AsUploaded(doc *Node) (uploaded *Node, unchanged bool) {
+	written := writtenTree(doc, false, false)
+	uploaded = cloneNode(written)
+	stripped := StripServerOwnedAttrs(uploaded)
+	return uploaded, written == doc && !stripped
+}
