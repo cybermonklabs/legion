@@ -1296,7 +1296,7 @@ describe("a broker credential on a token client of the host's own", () => {
     try {
       const first = await client.token();
       expect(credential.authenticator("nonce-1")).toMatchObject({ auth_token: first.accessToken });
-      expect(credential.renewsAt?.()?.getTime()).toBe(client.renewalOf(first));
+      expect(credential.renewsAt?.()).toEqual(new Date(client.renewalOf(first)));
       credential.refused("AUTHORIZATION_VIOLATION");
       credential.refused("AUTHORIZATION_VIOLATION");
       expect(dropped).toEqual([first.accessToken]);
