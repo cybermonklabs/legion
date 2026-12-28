@@ -549,10 +549,30 @@ func TestADelegatedWriteOfAnOwnerlessCommentIsRefusedBeforeItsBody(t *testing.T)
 // records, on /api/v1 and /api/v2, that names it gives its single read's refusal. No answer holds
 // any text of the thread, and a comment on an issue and one on a project document, written as the
 // post is, read as they did under their own references and under the key no issue holds, each read
-// answering its own word.
+// answering its own word. That holds in each state the node store can hold the post's node and its
+// reply's in, and where they are visible to their author alone.
 func TestTheReferenceReadsSkipAnOwnerlessComment(t *testing.T) {
 	t.Parallel()
-	thread := newOwnerlessThread(t)
+	for _, stored := range []struct{ state, visibility string }{
+		{"live", "project"}, {"proposed", "project"}, {"settled", "project"}, {"overtaken", "project"}, {"gone", "project"},
+		{"live", "author"},
+	} {
+		t.Run(stored.state+" for the "+stored.visibility, func(t *testing.T) {
+			t.Parallel()
+			thread := newOwnerlessThread(t)
+			nodes, err := thread.database.Pool.Exec(context.Background(), `
+				update graph_nodes set state = $2, visibility = $3 where kind = 'comment' and id = any($1)
+			`, []string{thread.post, thread.reply}, stored.state, stored.visibility)
+			if err != nil || nodes.RowsAffected() != 2 {
+				t.Fatalf("store the nodes of the post and its reply: %d rows, %v, want 2", nodes.RowsAffected(), err)
+			}
+			thread.requireReferenceReadsSkipIt(t)
+		})
+	}
+}
+
+func (thread ownerlessThread) requireReferenceReadsSkipIt(t *testing.T) {
+	t.Helper()
 	post, tail := thread.ref(thread.post), refs.BlockRef(thread.ref(thread.post), thread.tailBlock)
 	kept, keptBlock := thread.ref(thread.kept), refs.BlockRef(thread.ref(thread.kept), thread.keptBlock)
 	unheld := thread.project + "-9999"
