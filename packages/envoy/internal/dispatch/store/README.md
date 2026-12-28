@@ -506,6 +506,7 @@ A reader names every item of its page or batch in one call, and reads `events` b
 A function reads `public.events`, which `asof.Bind` puts no shadow before, so a read at a cut still tests the time outside the call.
 A change of such an index's predicate changes its function too.
 `RowSecurityKeyLookupSQL` does the same for the expression indexes of other tables that a request searches, such as `dispatch_embedding_window_keys` (migration `20261227140000_content_key_lookups`).
+That one keeps a single plan (`plan_cache_mode = force_generic_plan`), because a search by meaning calls it once for each item it shows, and PostgreSQL 18 would plan it at each call.
 
 **Copied approvals retain the review's carried version.**
 Migration `20261210180602_asks_fill_approved_carries_version` fills a missing `approval.approved.carries_version` from the one matching approved review.
