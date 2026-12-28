@@ -111,7 +111,7 @@ export const ABSENT_FIELD_WORDS: Readonly<Record<string, string>> = {
   ci_unread: "whether the CI of each check could be read",
   commit_stands: "where the commit of each result stands now",
   currency: "the GitHub currency of each result",
-  not_counted: "why a result counts for nothing against the program's deploy now",
+  not_counted: "why a result counts for nothing against the current deploy or workflow",
   "checks/*/version": "the document version of each check",
   sha256: "the digest of the words of each check",
   check_words_moved: "whether the words of a check moved after each result",
