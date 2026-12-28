@@ -9,12 +9,12 @@
 // its settings and its outside services, is not compared; the report says so.
 //
 // The requests are the drives' (callerRequests: the read drives, the write drives, the v2 tour and
-// the caller kinds of testdata/caller_answers_base.json), which the base's binary records with the
-// seed (sidebyside.RecordTest). Each side's binary serves a world on a clone of the seed
-// (sidebyside.ServeTest). The run adds a change log to each clone (side_by_side.changes), sends each
-// request to both sides at once, charges each row a server wrote to the request it served or to the
-// settle after it, and writes <out>/report.json and <out>/report.md. The worlds run side by side,
-// each in processes and on databases of its own.
+// the caller kinds of testdata/caller_answers_base.json) and those made of each route's declaration
+// (sidebyside.Generate), which the base's binary records with the seed (sidebyside.RecordTest). Each
+// side's binary serves a world on a clone of the seed (sidebyside.ServeTest). The run adds a change
+// log to each clone (side_by_side.changes), sends each request to both sides at once, charges each row
+// a server wrote to the request it served or to the settle after it, and writes <out>/report.json and
+// <out>/report.md. The worlds run side by side, each in processes and on databases of its own.
 //
 // Usage:
 //
@@ -38,9 +38,11 @@
 // run found no difference, 1 where it found one, and 2 where it could not run, or where two sides
 // that agree show nothing: the base answered another status than the recorder, a side holds no row a
 // request names, neither side has an item in a list the recorder filled, or a drive failed on the
-// recorder and its route was answered 2xx to no other. go run answers 1 for both 1 and 2.
-// Where the base and the head build one server, as where a head changes tests alone, the report and the
-// last line say that both sides are the same code: such a run judges no change.
+// recorder and its route was answered 2xx to no other, a kind of request was neither sent to a route
+// nor named, or no request of the plan reached a route that production answers 2xx. go run
+// answers 1 for both 1 and 2. Where the base and the head build one server, as where a head changes
+// tests alone, the report and the last line say that both sides are the same code: such a run judges
+// no change.
 //
 // Where a read of the subject has a rule for who may see a row that looks at something other than
 // the project, such as a session, a party or an author, the subject writes two steps in the form of

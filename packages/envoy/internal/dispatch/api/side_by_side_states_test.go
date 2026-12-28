@@ -181,34 +181,39 @@ func deletedDocument(t *testing.T, w *callerWorld, mount callerMount, built call
 	return renamed(t, mount, built, func(named map[string]string) { named["id"], named["slug"] = document.ID, document.Slug }), "", nil
 }
 
-// twinRecord writes a second record whose id begins as the target's does, and names both by the
-// beginning they share.
+// twinRecord writes two copies of the target whose ids begin alike, and names both by that beginning.
+// Neither copy is the target: a write's target has another id on each side of the run, and a copy the
+// recorder writes has the same.
 func twinRecord(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) (callerBuilt, string, func(*testing.T)) {
 	t.Helper()
 	table, id := recordKind(mount.pattern), mount.pathValues(built.send.target)["id"]
 	if _, err := uuid.Parse(id); err != nil {
 		return built, "its valid request names its record by no id", nil
 	}
-	const shared = 8
-	twin := id[:shared] + uuid.NewString()[shared:]
-	change := map[string]any{"id": twin}
-	switch table {
-	case "artifacts":
-		change["slug"], change["name"], change["is_primary"] = "twin-"+twin, "twin-"+twin+".md", false
-		change["role"], change["ref_key"] = nil, nil
-	case "asks":
-		change["block_id"], change["block_artifact_id"] = nil, nil
-	}
-	changed, err := json.Marshal(change)
-	if err != nil {
-		t.Fatalf("encode the twin of %s: %v", id, err)
-	}
 	name := pgx.Identifier{table}.Sanitize()
-	seedExec(t, w.database, "the twin of "+table+" "+id, `insert into `+name+` select (jsonb_populate_record(null::`+name+`, to_jsonb(held) || $2::jsonb)).*
-		from `+name+` held where held.id = $1::uuid`, id, string(changed))
-	return renamed(t, mount, built, func(named map[string]string) { named["id"] = id[:shared] }), "", func(t *testing.T) {
+	shared := uuid.NewString()[:8]
+	var twins []string
+	for range 2 {
+		twin := shared + uuid.NewString()[len(shared):]
+		change := map[string]any{"id": twin}
+		switch table {
+		case "artifacts":
+			change["slug"], change["name"], change["is_primary"] = "twin-"+twin, "twin-"+twin+".md", false
+			change["role"], change["ref_key"] = nil, nil
+		case "asks":
+			change["block_id"], change["block_artifact_id"] = nil, nil
+		}
+		changed, err := json.Marshal(change)
+		if err != nil {
+			t.Fatalf("encode a copy of %s: %v", id, err)
+		}
+		seedExec(t, w.database, "a copy of "+table+" "+id, `insert into `+name+` select (jsonb_populate_record(null::`+name+`, to_jsonb(held) || $2::jsonb)).*
+			from `+name+` held where held.id = $1::uuid`, id, string(changed))
+		twins = append(twins, twin)
+	}
+	return renamed(t, mount, built, func(named map[string]string) { named["id"] = shared }), "", func(t *testing.T) {
 		t.Helper()
-		seedExec(t, w.database, "the twin of "+table+" "+id+" taken away", `delete from `+name+` where id = $1::uuid`, twin)
+		seedExec(t, w.database, "the copies of "+table+" "+id+" taken away", `delete from `+name+` where id = any($1::uuid[])`, twins)
 	}
 }
 
