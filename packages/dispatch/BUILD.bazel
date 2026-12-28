@@ -528,6 +528,7 @@ filegroup(
         "e2e/harness-signin.ts",
         "e2e/harness-start.ts",
         "e2e/http-relay.ts",
+        "e2e/issue-page-option.ts",
         "e2e/keyed-writes.ts",
         "e2e/local-instance-support.ts",
         "e2e/loopback-listener.ts",
@@ -1311,7 +1312,7 @@ e2e_import_closure(
     stack = "real",
 )
 
-_MULTIPROCESS_DASHBOARD_SHARDS = 21
+_MULTIPROCESS_DASHBOARD_SHARDS = 28
 
 _MULTIPROCESS_DASHBOARD_SPECS = glob(
     ["e2e/**/*.multiprocess.e2e.ts"],
