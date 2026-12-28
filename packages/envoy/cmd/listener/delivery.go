@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -101,6 +102,8 @@ type listenerDeliveryHandlerConfig struct {
 	clock                      clock.Clock
 	keptScanMax                int
 	keptDrainMax               int
+	keptSearchMax              uint64
+	sweeping                   bool
 }
 
 func (cfg listenerDeliveryHandlerConfig) clk() clock.Clock {
@@ -122,6 +125,10 @@ func (cfg listenerDeliveryHandlerConfig) keptDrainBound() int {
 		return cfg.keptDrainMax
 	}
 	return roleKeepDrainMax
+}
+
+func (cfg listenerDeliveryHandlerConfig) keptSearchBound() uint64 {
+	return cmp.Or(cfg.keptSearchMax, keptSearchReach)
 }
 
 func wireRoleForwarder(cfg listenerDeliveryHandlerConfig) listenerDeliveryHandlerConfig {

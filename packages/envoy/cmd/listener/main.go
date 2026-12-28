@@ -1587,6 +1587,11 @@ func main() {
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
 		legionKeyPolicy:              legionKeys,
 	}
+	kvLoopsCtx, kvLoopsCancel := context.WithCancel(context.Background())
+	// The routes serve claims while the durable bind still waits for the former listener, and a claim
+	// has the sweep's walk search for it only where the sweep runs.
+	kvLoopsDone := []<-chan struct{}{startKeptRoleSweep(kvLoopsCtx, deliveryConfig, roleWakeInterval,
+		sweepPhase(sweepPhaseSeed("kept role sweep"), roleWakeInterval))}
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
 
 	observeBeforeBind(stopping)
@@ -1610,7 +1615,7 @@ func main() {
 				slog.Int64("waited_ms", bind.waited.Milliseconds()),
 			)
 		}
-		shutdownListener(logger, parts, listenerLoops{})
+		shutdownListener(logger, parts, listenerLoops{stop: kvLoopsCancel, kvLoopsDone: kvLoopsDone})
 	}
 	deps.Store(ready)
 	logger.Info("envoy-listener ready (NATS connected)")
@@ -1647,8 +1652,7 @@ func main() {
 	// to settle the bucket's maximum age sooner is not asking for that (the two defaults say
 	// why). Each pass is judged against this listener's own live window, not counted, so the
 	// period moves when a gone holder's role is freed and nothing else.
-	kvLoopsCtx, kvLoopsCancel := context.WithCancel(context.Background())
-	kvLoopsDone := []<-chan struct{}{
+	kvLoopsDone = append(kvLoopsDone,
 		registry.StartReaper(kvLoopsCtx, func(sessionID string) (bool, error) { return sessionMayBeLive(clock.Real(), sessions, sessionID) }, sessionLastHeartbeat(sessions), 5*time.Minute, store.InterestReapGrace),
 		registry.StartRoleClaimReaper(kvLoopsCtx, func(sessionID string) bool { return roleHolderMayBeLive(logger, clock.Real(), sessions, sessionID) }, roleClaimReapInterval, sessionLive, sessionLive),
 		sessions.StartSessionReaper(kvLoopsCtx, sessionReapInterval, session.SessionReaper{
@@ -1661,10 +1665,7 @@ func main() {
 				delivery.deleteConsumer(ctx, ready, sessionID, nil)
 			},
 		}),
-	}
-
-	kvLoopsDone = append(kvLoopsDone, startKeptRoleSweep(kvLoopsCtx, deliveryConfig, roleWakeInterval,
-		sweepPhase(sweepPhaseSeed("kept role sweep"), roleWakeInterval)))
+	)
 
 	if repositories != nil {
 		edgeDone := make(chan struct{})
@@ -1790,6 +1791,10 @@ func openSessionDelivery(cfg config.Service, inactiveThreshold time.Duration, cl
 }
 
 func startSweep(ctx context.Context, clk clock.Clock, interval, phase time.Duration, pass func(context.Context)) <-chan struct{} {
+	return startWokenSweep(ctx, clk, interval, phase, nil, pass)
+}
+
+func startWokenSweep(ctx context.Context, clk clock.Clock, interval, phase time.Duration, woken <-chan struct{}, pass func(context.Context)) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -1800,6 +1805,8 @@ func startSweep(ctx context.Context, clk clock.Clock, interval, phase time.Durat
 				wait.Stop()
 				return
 			case <-wait.C():
+			case <-woken:
+				wait.Stop()
 			}
 			pass(ctx)
 		}

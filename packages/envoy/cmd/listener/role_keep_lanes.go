@@ -96,6 +96,12 @@ rounds:
 	for {
 		var earliest time.Time
 		var ready bool
+		var news <-chan struct{}
+		// A role has one channel at a time, so of two lanes that hold different ones the older is closed.
+		awaits := func(walk *keptLaneHandover) {
+			ready = ready || news != nil && news != walk.awaited.news
+			news = walk.awaited.news
+		}
 		for i := range walks {
 			walk := &walks[i]
 			if walk.done {
@@ -103,6 +109,15 @@ rounds:
 			}
 			if ctx.Err() != nil {
 				break rounds
+			}
+			if walk.awaited != nil {
+				select {
+				case <-walk.awaited.news:
+					walk.awaited = nil
+				default:
+					awaits(walk)
+					continue
+				}
 			}
 			if walk.due.IsZero() || !clk.Now().Before(walk.due) {
 				walk.done = walk.pass(ctx)
@@ -118,6 +133,10 @@ rounds:
 					walk.due = clk.Now().Add(walk.pause)
 				}
 			}
+			if walk.awaited != nil {
+				awaits(walk)
+				continue
+			}
 			if walk.due.IsZero() {
 				ready = true
 			} else if earliest.IsZero() || walk.due.Before(earliest) {
@@ -127,10 +146,10 @@ rounds:
 		if ready {
 			continue
 		}
-		if earliest.IsZero() {
+		if earliest.IsZero() && news == nil {
 			break
 		}
-		if wait := earliest.Sub(clk.Now()); wait > 0 && clk.Sleep(ctx, wait) != nil {
+		if !awaitKeptLane(ctx, clk, earliest, news) {
 			break
 		}
 	}
@@ -138,6 +157,9 @@ rounds:
 	failure := endedKeptRoleDrain(ctx)
 	for i := range walks {
 		walk := &walks[i]
+		if walk.awaited != nil && failure.windowEnded {
+			walk.err = walk.awaited
+		}
 		if !walk.done {
 			outcomes = append(outcomes, keptLaneOutcome{lane: walk.lane, handover: walk.outcome})
 		}
@@ -149,6 +171,27 @@ rounds:
 		return outcomes, nil
 	}
 	return outcomes, failure
+}
+
+func awaitKeptLane(ctx context.Context, clk clock.Clock, due time.Time, news <-chan struct{}) bool {
+	if news == nil {
+		wait := due.Sub(clk.Now())
+		return wait <= 0 || clk.Sleep(ctx, wait) == nil
+	}
+	var paused <-chan time.Time
+	if !due.IsZero() {
+		timer := clk.NewTimer(due.Sub(clk.Now()))
+		defer timer.Stop()
+		paused = timer.C()
+	}
+	select {
+	case <-paused:
+		return true
+	case <-news:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 type keptLaneOutcome struct {
@@ -202,6 +245,8 @@ type keptLaneHandover struct {
 	read           string
 	idle           int
 	backoff, pause time.Duration
+	searched       bus.KeptSearch
+	awaited        *keptWalkAwaited
 	outcome        keptRoleHandover
 	due            time.Time
 	done           bool
@@ -337,9 +382,9 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 			holder, entry = resolved.Holder, resolved.Entry
 		}
 	}
-	head.searched = cfg.roleKeepDrains.searchOf(s.lane)
+	head.searched = s.searched
 	result, err := walkKeptRole(ctx, *cfg, s.lane, holder, entry, head, s.now, s.guard.owe)
-	cfg.roleKeepDrains.searches.Store(s.lane, result.searched)
+	s.searched = result.searched
 	failure := walkFailure(err)
 	s.err, s.unconfirmed = failure, result.unconfirmed
 	s.outcome.waiting = result.waiting
@@ -378,6 +423,13 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 	switch result.end {
 	case roleKeepLaneDrained, roleKeepCopyWaits:
 		return true
+	case roleKeepAwaitsWalk:
+		if cfg.sweeping {
+			return true
+		}
+		cfg.roleKeepDrains.walks.ask(result.awaited.news)
+		s.awaited, s.pause = result.awaited, 0
+		return false
 	case roleKeepDrainFailed:
 		s.waitOut()
 		return false

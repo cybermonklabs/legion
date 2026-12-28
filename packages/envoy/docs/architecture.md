@@ -1954,10 +1954,10 @@ under the role's guard, each past its own cursor under its own claims, in turns
 read or a walk that failed, on its own widening pauses, or the default lane under another walk's
 claim, walked again after `bus.KeptRoleClaimWindow` - waits while the role's other
 lanes are walked, so no lane holds another back. A walk reads its lane's head again and starts
-after the cursor. It takes the next copy that the listener's last sweep walk found on the lane
+after the cursor. It takes the next copy that a walk of the listener's sweep found on the lane
 (`nextKeptCopyOn`), while the leader that the walk read from still leads and the stream still holds
-that copy and the message the walk ended at, each with its stored time, and searches for it where
-there is none (below). A walked copy of the lane that
+that copy and the message the walk runs to, each with its stored time, and searches for it, or waits for
+a walk that does, where there is none (below). A walked copy of the lane that
 the server cannot read fails the pass, so no later copy goes before it. A walk's end that it cannot
 read costs only the walk: the drain searches, since every role's drain rests on that one message. A copy
 that waits for a live holder, and a keep-time lane another walk holds a claim on, end that lane's
@@ -1987,34 +1987,51 @@ behind a keep of Dispatch's outbox, and in the outbox's read of the next expiry 
 lane's newest message, which is the next one where the stream counts it alone on the lane. Else it reads
 each message under `notifications.envoy.kept.>` in turn until one is of the lane.
 
-The search sends one request for each kept message it crosses, so a drain takes up the listener's
-last sweep walk that came to its end (`keptCopyWalk`): by lane, each copy the walk read, and the
-message it ended at, past which the drain looks for a later copy while the stream holds that message.
-Drains read that walk with no lock, so nothing changes it once the sweep has stored it. A sweep that
-read nothing, or whose walk failed, leaves the walk before it in place.
+The search sends one request for each kept message it crosses. The sweep's walk passes the kept messages
+of every role in order, so one walk finds the next copy of each lane. `keptWalks` holds what the walks
+found: by lane, each copy that the last finished walk read, and what the walk under way has read so far,
+with the newest kept message and the leader that each one began at. A drain takes the first copy on its
+lane past its cursor from there, at any moment of the walk (`nextKeptCopyOn`). Where none is listed, it
+looks for a later copy from where the walk got to, while the stream holds the message that the walk runs
+to. A sweep that read nothing, or whose walk failed, leaves the finished walk before it in place.
 
-Until a sweep's walk stands, after the listener's start and after each change of the stream's leader,
-each drain searches for itself: one for every claimed or returning role that has copies left and more
-than one message on its lane, beside the sweep's own walk. So the listener sends one of these searches
-at a time (`bus.WithKeptSearchesInTurn`), and a publish waits behind one of them, not behind several. A
-drain waits for the search that is out, then for those that asked before it, and never for the whole of
-a walk. The turn covers one request and its answer. It is not held while a search waits for its
-connection. A wait for the turn ends with the caller's context, and a search whose caller sets no
-deadline, as the sweep's, gets the client's ten seconds from the moment it has its turn. It has a price:
-with n drains searching, each of them and the sweep's walk take up to n + 1 times as long, so the walk
-that ends their searches stands later. A search that no server answers holds the others back until its
-own limit ends.
+After the listener's start and after each change of the stream's leader no walk stands, and each claimed
+or returning role that has more than one copy left on its lane has the same stretch before it. So a
+drain whose lane's newest copy lies `keptSearchReach` messages or more past where its search would begin
+does not search. It wakes the sweep, which starts a pass at once, or waits for the pass that runs. The
+first drain wakes it and all others take the same walk. The sweep starts before the listener serves
+claims, since it serves them while its durable bind still waits for the former listener. The lane is set
+aside until the walk finds a copy of its role or ends. The role's other lanes are walked meanwhile, and
+the wait counts in none of the walks' own sixty seconds. It ends with the handover's window, at ERROR,
+and the sweep hands over what is left.
 
-A claim goes before the sweep. While a drain that found a live holder searches, the sweep's walk sends no
-search of its own (`walkBehindClaims`). Claims can follow each other without end, and the walk is what
-makes their searches short. So one walk waits for them for one minute in all
-(`bus.KeptRoleClaimWindow`), then takes its turn among them. A drain that found no holder, as that of a
-newly kept message, has no such right: there is one for each kept message, so they could use up that
-minute in every walk.
+A drain searches for itself in these cases:
 
-Such a search is sent once, since nats-server runs each one that it gets, and it keeps its turn until
-its answer or the end of the client's ten seconds, also where its caller has left. A search that takes
-the server longer than that can still run beside the next one.
+- The stretch is shorter than `keptSearchReach`, and the walk under way is not in it. The bound is about one
+  second of a disk that reads 110 MiB/s, where one search passed 68,451 messages in 3.2 seconds. On a slower
+  disk that search takes longer.
+- The walk failed under a leader that still leads, or two passes in a row could not begin one. The drains go
+  on from where the walk stopped, until the next pass begins.
+- The leader gives no name, so no walk can be told from one of another leader.
+
+A handover of the sweep's own waits for no walk, since the sweep can be waiting for one of them to end. It
+leaves a lane with a long stretch to the next pass.
+
+The walk asks who leads the stream at a find, at most once a second. Where another server leads, or the
+same one again, what it found counts for no drain (below), so it ends there, and one new pass serves all
+drains. That pass starts at once where the walk had made a find. Where it had made none, the pass starts
+a second later, and so does each other pass that is woken right after one, so a hub restart with several
+changes of the leader starts no walk for each of them. A leader that is slow to answer is asked again
+and does not count as another one: a question to the stream can wait behind a search.
+
+The listener sends one of these searches at a time (`bus.WithKeptSearchesInTurn`), and a publish waits
+behind one of them, not behind several. That does not make one search shorter: a publish still waits for
+the longest one. A drain waits for the search that is out, then for those that asked before it, and never
+for the whole of a walk. The turn covers one request and its answer. It is not held while a search waits
+for its connection. A wait for the turn ends with the caller's context, and a search gets the client's ten
+seconds from the moment it has its turn. Such a search is sent once, since nats-server runs each one that it
+gets. It keeps its turn until its answer or the end of those ten seconds, also where its caller has left. A
+search that takes the server longer than that can still run beside the next one.
 
 Dispatch's outbox searches with no turns. The handovers behind one batch's keeps run side by side within
 the same two seconds, and the read of the next expiry notice has two seconds of its own (`probeTimeout`),
@@ -2023,13 +2040,13 @@ so a wait for each other would use that time up.
 A walk is what one leader read on its own disk, and another can hold whole a message that was damaged
 there (`bus.StreamLeader`). So after a drain has read a copy that the walk names, and before it takes
 that copy, it asks who leads the stream, with one `STREAM.INFO` that names no subject. Where another
-leader answers, or none, it searches from its lane's cursor. So does each drain until the next sweep has
-walked the kept messages under the new leader. A search asks the same before it takes a copy past a
+leader answers, or none, the copy counts as not found: the drain searches a short stretch itself, and has
+the sweep walk a long one under the new leader. A search asks the same before it takes a copy past a
 message that it crossed, and starts again after the cursor where the leader changed under it.
 
-Who leads and how many messages the lane holds are questions that a drain can go without, so each ends
-after one second. A search with no answer goes on from the cursor and keeps no progress, and a change of
-leader inside it goes unseen.
+Who leads and how many messages the lane holds are questions that a short search can go without, so each
+ends after one second. A search with no answer goes on from the cursor and keeps no progress, and a change of
+leader inside it goes unseen. A drain with a long stretch before it asks again.
 
 Where the newest message on a subject cannot be read, the newest kept message of any subject ends the
 search in its place. So one damaged expiry notice holds back no older one, of any role. The outbox's read
@@ -2039,11 +2056,8 @@ gone (`bus.Client.KeptMessageAt`), so the search fails. Its next try goes on fro
 that message reads again. Else it begins past the cursor, so one damaged message cannot stop every
 later try.
 
-A search keeps how far it got (`bus.KeptSearch`), and the next pass goes on from there, or from the end of
-a sweep's walk that lies further on and still stands. The listener keeps the last search of each lane past
-the drain that made it (`roleKeepGuards`). A drain of a newly kept message can search for a minute under
-the role's guard, for a holder it did not find at its start. The drain of a claim made meanwhile waits for
-that guard, and then goes on from there too.
+A search keeps how far it got (`bus.KeptSearch`), and the next pass of the same handover goes on from
+there, or from where a sweep's walk got to that lies further on and still stands.
 `roleKeepDrainWindow` ends a drain's search. Two seconds end each search of the outbox's
 (`probeTimeout`), and the search for an expiry notice goes on in its next pass. The handovers behind
 the keeps of one batch share those two seconds, from the start of the first one, and each reads its

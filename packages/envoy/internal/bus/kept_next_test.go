@@ -630,6 +630,56 @@ func TestOneStaleNewestMessageEndsNoSearch(t *testing.T) {
 	}
 }
 
+func TestALimitedSearchFindsWhatLiesInItsReachAndNamesTheRestFar(t *testing.T) {
+	t.Parallel()
+	infos := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.INFO."+bus.Stream)
+	reads := bustest.StartUnreadableReads(t, infos.URL())
+	client, err := bus.ConnectOwningStream([]string{reads.URL()}, bus.WithKeepInterval(time.Hour), bus.WithStreamSubjectsRefresh(time.Hour))
+	if err != nil {
+		t.Fatalf("connect through the relays: %v", err)
+	}
+	t.Cleanup(client.Close)
+	const reach = 3
+	lane := bus.KeptRoleSubject(nextKeptRole)
+	ended := keepBody(t, client, lane, `{"copy":"ended"}`)
+	for i := range 2 * reach {
+		keepBody(t, client, bus.KeptRoleSubject("another"), fmt.Sprintf(`{"copy":%d}`, i))
+	}
+	waiting := keepBody(t, client, lane, `{"copy":"waiting"}`)
+	keepBody(t, client, lane, `{"copy":"newest"}`)
+	keepBody(t, client, bus.KeptRoleSubject("another"), `{"copy":"last"}`)
+	ctx := testwait.Context(t)
+	end, leader, err := client.NewestKeptPosition(ctx)
+	if err != nil {
+		t.Fatalf("read the newest kept message: %v", err)
+	}
+	through := func(seq uint64) bus.KeptSearch {
+		return bus.KeptSearch{After: ended, Through: seq, Witness: end, Leader: leader}
+	}
+	for _, row := range []struct {
+		name     string
+		searched bus.KeptSearch
+		silent   int
+		far      bool
+	}{
+		{name: "a stretch past the limit", far: true},
+		{name: "a stretch that an earlier search passed most of", searched: through(waiting - 1)},
+		{name: "the same one behind a leader that answers the third question", searched: through(waiting - 1), silent: 2},
+		{name: "an earlier search that passed the lane's newest message and did not see it", searched: through(end.Sequence)},
+	} {
+		infos.Arm(row.silent)
+		before := len(reads.Reads())
+		stored, _, err := client.NextKeptMessageWithin(ctx, lane, ended, row.searched, reach)
+		searched := len(searchesSince(reads.Reads()[before:])) != 0
+		if row.far && (!errors.Is(err, bus.ErrKeptSearchFar) || searched) {
+			t.Errorf("%s: the search answered the message at %d (%v) and searched the kept messages: %t; want bus.ErrKeptSearchFar and no search", row.name, stored.Sequence, err, searched)
+		}
+		if !row.far && (err != nil || stored.Sequence != waiting) {
+			t.Errorf("%s: the search answered the message at %d (%v), want the one at %d", row.name, stored.Sequence, err, waiting)
+		}
+	}
+}
+
 type keptSearchHeld struct {
 	client *bus.Client
 	relay  *testnats.UnansweredRelay

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -102,6 +103,9 @@ func (s KeptSearch) Covers(after uint64) bool {
 	return s.After <= after && after < s.Through
 }
 
+// ErrKeptSearchFar is what NextKeptMessageWithin answers in place of a search past its limit.
+var ErrKeptSearchFar = errors.New("bus: the next kept message can lie further than this search may go")
+
 // NextKeptMessage answers for subject, a subject or a pattern under KeptTopicPrefix, what
 // NextStoredMessage answers from the sequence past after, and how far the search got, with an error
 // too. It goes on from searched where that covers after, its leader still leads and its Witness reads
@@ -125,6 +129,16 @@ func (s KeptSearch) Covers(after uint64) bool {
 // crossed message counts only while the leader that the search began under still leads. A search
 // that no leader answers for in time begins past after, answers what it read, and keeps no progress.
 func (c *Client) NextKeptMessage(ctx context.Context, subject string, after uint64, searched KeptSearch) (StoredMessage, KeptSearch, error) {
+	return c.NextKeptMessageWithin(ctx, subject, after, searched, math.MaxUint64)
+}
+
+// NextKeptMessageWithin is NextKeptMessage for a caller that can wait for another search of the same
+// stretch. Where the newest message of subject lies within sequences or more past the search's start,
+// it answers ErrKeptSearchFar and searches nothing. A search with no leader's answer begins past after,
+// further back than it may have to, so before it answers that, it asks a leader that was only slow
+// again. No limit holds where searched covers the newest message of subject: a search that has passed
+// that message did not find it, so another one of the same stretch would not either.
+func (c *Client) NextKeptMessageWithin(ctx context.Context, subject string, after uint64, searched KeptSearch, within uint64) (StoredMessage, KeptSearch, error) {
 	unowned := ctx
 	if role, _, ok := ParseKeptRoleSubject(subject); ok {
 		ctx = WithStoredReadOwner(ctx, KeptRoleReadOwner, role)
@@ -153,9 +167,9 @@ func (c *Client) NextKeptMessage(ctx context.Context, subject string, after uint
 	var leader StreamLeader
 	var messages uint64
 	asked, cancel := clock.WithShownTimeout(c.ownClock(), ctx, leaderAskBound)
-	info, err := c.filteredStreamInfo(asked, subject, 0)
+	info, unled := c.filteredStreamInfo(asked, subject, 0)
 	cancel()
-	if err == nil {
+	if unled == nil {
 		leader = info.leader()
 		for _, on := range info.State.Subjects {
 			messages += on
@@ -166,12 +180,14 @@ func (c *Client) NextKeptMessage(ctx context.Context, subject string, after uint
 		if stands || err != nil {
 			return stored, searched, err
 		}
-		return c.NextKeptMessage(unowned, subject, after, KeptSearch{})
+		return c.NextKeptMessageWithin(unowned, subject, after, KeptSearch{}, within)
 	}
 	next := after + 1
 	if searched.Covers(after) && (unread != nil || !searched.pastUnread) && searched.Leader.Is(leader) {
 		_, stands, err := c.KeptMessageAt(unowned, searched.Witness)
 		switch {
+		case stands && unread == nil && witness.Sequence <= searched.Through:
+			searched, within = KeptSearch{}, math.MaxUint64
 		case stands:
 			next = searched.Through + 1
 		case err == nil || errors.Is(err, ErrUnreadableSubject):
@@ -179,6 +195,15 @@ func (c *Client) NextKeptMessage(ctx context.Context, subject string, after uint
 		default:
 			return StoredMessage{}, searched, err
 		}
+	}
+	if witness.Sequence >= next && witness.Sequence-next >= within {
+		switch {
+		case unled == nil:
+			return StoredMessage{}, searched, ErrKeptSearchFar
+		case ctx.Err() == nil && errors.Is(unled, context.DeadlineExceeded):
+			return c.NextKeptMessageWithin(unowned, subject, after, searched, within)
+		}
+		return StoredMessage{}, searched, unled
 	}
 	for {
 		stored, err := c.NextStoredMessage(ctx, KeptTopicPrefix+">", next)
@@ -203,13 +228,13 @@ func (c *Client) NextKeptMessage(ctx context.Context, subject string, after uint
 		case stands:
 			if next > after+1 && leader.Name != "" {
 				if now, err := c.StreamLeader(ctx); err != nil || !now.Is(leader) {
-					return c.NextKeptMessage(unowned, subject, after, searched)
+					return c.NextKeptMessageWithin(unowned, subject, after, searched, within)
 				}
 			}
 			return stored, searched, nil
 		case err != nil && !errors.Is(err, nats.ErrMsgNotFound):
 			return StoredMessage{}, searched, err
 		}
-		return c.NextKeptMessage(unowned, subject, after, KeptSearch{})
+		return c.NextKeptMessageWithin(unowned, subject, after, KeptSearch{}, within)
 	}
 }
