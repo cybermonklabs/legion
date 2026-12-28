@@ -105,6 +105,7 @@ type MergeLayer struct {
 	ObservedMerged bool      `json:"observed_merged,omitempty"`
 }
 
+// MergeFailurePlan records each planned head and its progress. Posted counts resolved entries, including merged heads with no failure run ID.
 type MergeFailurePlan struct {
 	Heads       []string      `json:"heads,omitempty"`
 	Reason      string        `json:"reason,omitempty"`
@@ -157,6 +158,7 @@ type LandStore interface {
 	PlanFailure(ctx context.Context, id int64, layers []MergeLayer, reason string) (MergeAction, error)
 	SetFailurePostAttempt(ctx context.Context, id int64, index int, at *time.Time) error
 	AcknowledgeFailurePost(ctx context.Context, id int64, index int, runID int64) error
+	SkipMergedFailurePost(ctx context.Context, id int64, index int) error
 	PostedFailure(ctx context.Context, id int64, layers []MergeLayer) error
 	Drained(ctx context.Context, repo, drainID string) (bool, error)
 	JournalDrained(ctx context.Context, repo, drainID string) error

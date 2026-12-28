@@ -786,6 +786,16 @@ func (b *Bot) postPlannedFailure(ctx context.Context, store LandStore, reads Lan
 			}
 		}
 		if runID == 0 {
+			merged, err := refreshPlannedHead(ctx, store, reads, repo, a, post.HeadSHA)
+			if err != nil {
+				return false, err
+			}
+			if merged {
+				if err := store.SkipMergedFailurePost(ctx, a.ID, i); err != nil {
+					return false, err
+				}
+				continue
+			}
 			at := b.now()
 			if err := store.SetFailurePostAttempt(ctx, a.ID, i, &at); err != nil {
 				return false, err
@@ -804,6 +814,29 @@ func (b *Bot) postPlannedFailure(ctx context.Context, store LandStore, reads Lan
 		}
 	}
 	return true, store.PostedFailure(ctx, a.ID, a.Layers)
+}
+
+func refreshPlannedHead(ctx context.Context, store LandStore, reads LandReads, repo string, a MergeAction, head string) (bool, error) {
+	for i := range a.Layers {
+		layer := &a.Layers[i]
+		if layer.Head != head {
+			continue
+		}
+		if layer.ObservedMerged || layer.Commit != "" {
+			return true, nil
+		}
+		pull, err := reads.PullRequest(ctx, repo, layer.Number)
+		if err != nil {
+			return false, err
+		}
+		if err := recordLayerMerge(ctx, store, a.ID, a.Layers, layer, pull); err != nil {
+			return false, err
+		}
+		if layer.ObservedMerged {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func mergeBotPost(id int64, head string, success bool, reason string) githubapp.CheckRunPost {
@@ -944,9 +977,11 @@ func (b *Bot) sweepUnmergedChecks(ctx context.Context, repo string) {
 
 func (b *Bot) sweepAtStart(ctx context.Context, store LandStore, reads LandReads, writes LandWrites, repo string, landing []MergeAction) (bool, error) {
 	requests := map[string]bool{}
-	var own []MergeLayer
+	protectedHeads := map[string]bool{}
 	for _, a := range landing {
-		own = append(own, a.Layers...)
+		for _, layer := range a.Layers {
+			protectedHeads[layer.Head] = true
+		}
 		if a.Request == "" || a.Refused != "" || requests[a.Request] {
 			continue
 		}
@@ -960,9 +995,7 @@ func (b *Bot) sweepAtStart(ctx context.Context, store LandStore, reads LandReads
 	if err != nil {
 		return false, err
 	}
-	heads := slices.DeleteFunc(open, func(h HeadCheck) bool {
-		return slices.ContainsFunc(own, func(l MergeLayer) bool { return l.Number == h.Number && l.Head == h.Head })
-	})
+	heads := slices.DeleteFunc(open, func(h HeadCheck) bool { return protectedHeads[h.Head] })
 	if done, err := b.sweepHeads(ctx, store, reads, writes, repo, heads, headFailed); err != nil || !done {
 		return false, err
 	}

@@ -311,6 +311,37 @@ func TestMergeBotDrain(t *testing.T) {
 			t.Fatalf("the drain merged: %v", got)
 		}
 	})
+	t.Run("drain_replay_keeps_a_head_merged_after_the_failed_post", func(t *testing.T) {
+		r, g := pendingStack(t)
+		g.mu.Lock()
+		g.requests["request-1"].status, g.requests["request-1"].reason = mergebot.StackMergeFailed, "merge conflict between base and head"
+		g.failPostFor["failure"] = true
+		g.mu.Unlock()
+
+		r.b.Modes[stagingRepo] = mergebot.Drain("rollback-replay-after-merge")
+		r.step(t)
+		rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+		if err != nil || len(rows) != 2 || rows[1].FailurePlan.AttemptedAt == nil ||
+			!slices.Equal(rows[1].FailurePlan.Heads, []string{"head-2", "head-3"}) ||
+			g.check("head-2") != "success" || drainedBy(t, r, "rollback-replay-after-merge") {
+			t.Fatalf("control: the failed post left no pending plan with the success standing: rows %+v, calls %v, err %v", rows, g.calls, err)
+		}
+
+		g.mergeOutside(2)
+		mergebot.RestartForTest(r.b)
+		g.failPostFor["failure"] = false
+		r.b.Now = func() time.Time { return time.Now().Add(mergewindow.CheckCreateSettledAfter) }
+		stepUntilDrained(t, r, "rollback-replay-after-merge")
+		if failed := failurePosts(g, "head-2"); len(failed) != 0 || g.check("head-2") != "success" || g.check("head-3") != "failure" {
+			t.Fatalf("replay should keep the head that merged after the failed post and fail the unmerged head: head-2 %q, head-3 %q, posts %v",
+				g.check("head-2"), g.check("head-3"), g.posts())
+		}
+		rows, err = r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+		if err != nil || len(rows) != 2 || len(rows[1].Layers) != 2 || !rows[1].Layers[0].ObservedMerged || rows[1].FailurePlan.Posted != 2 ||
+			rows[1].FailurePlan.RunIDs[0] != 0 || rows[1].FailurePlan.RunIDs[1] <= 0 {
+			t.Fatalf("the journal should keep the observed merge and an ID only for the failure that posted: rows %+v, err %v", rows, err)
+		}
+	})
 	t.Run("pending_stack_call_settles", func(t *testing.T) {
 		r, g := pendingStack(t)
 		g.mu.Lock()
@@ -442,6 +473,31 @@ func TestMergeBotDrain(t *testing.T) {
 		}
 		if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge-async #3 head-3"}) {
 			t.Fatalf("the drain merged: %v", got)
+		}
+	})
+	t.Run("restart_keeps_the_pending_stack_check_when_another_pull_shares_its_head", func(t *testing.T) {
+		r, g := lostStackRequest(t)
+		g.mu.Lock()
+		g.pulls[40] = &landingPull{head: "head-2", base: "maintenance"}
+		g.mu.Unlock()
+		r.b.Modes[stagingRepo] = mergebot.Drain("rollback-shared-head")
+		r.step(t)
+		if requestStatus(g, "request-1") != mergebot.StackMergePending || drainedBy(t, r, "rollback-shared-head") {
+			t.Fatalf("control: the stack should still be pending and the drain incomplete: calls %v", g.calls)
+		}
+		if failed := failurePosts(g, "head-2"); len(failed) != 0 || g.check("head-2") != "success" {
+			t.Fatalf("the startup sweep cleared a shared check while the stack was pending: calls %v, head-2 %q", g.calls, g.check("head-2"))
+		}
+
+		g.mu.Lock()
+		g.requests["request-1"].status = mergebot.StackMergeMerged
+		for _, layer := range g.stacks[3] {
+			g.apply(layer)
+		}
+		g.mu.Unlock()
+		stepUntilDrained(t, r, "rollback-shared-head")
+		if got := g.check("head-2"); got != "success" {
+			t.Fatalf("the completed drain cleared the shared check on the merged head: got %q, calls %v", got, g.calls)
 		}
 	})
 	t.Run("closed_layers_leave_a_stack_merge_in_doubt", func(t *testing.T) {

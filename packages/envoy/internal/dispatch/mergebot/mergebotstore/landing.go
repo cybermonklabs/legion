@@ -166,6 +166,17 @@ func (s *Store) AcknowledgeFailurePost(ctx context.Context, id int64, index int,
 	return oneRow(tag, err, fmt.Sprintf("merge %d is not awaiting failure post %d", id, index))
 }
 
+func (s *Store) SkipMergedFailurePost(ctx context.Context, id int64, index int) error {
+	tag, err := s.pool.Exec(ctx, `update merge_bot_merges
+		set failure_plan=(failure_plan-'attempted_at') || jsonb_build_object('posted',$2::int+1)
+		where id=$1 and action in ('merge','success_posted') and confirmed_at is null
+		and coalesce((failure_plan->>'posted')::int,0)=$2
+		and exists (select 1 from jsonb_array_elements(layers) layer
+			where layer->>'head' = (failure_plan->'heads')->>$2::int
+			and ((layer->>'observed_merged')::boolean or layer->>'commit' <> ''))`, id, index)
+	return oneRow(tag, err, fmt.Sprintf("merge %d cannot skip failure post %d without a recorded merge", id, index))
+}
+
 func (s *Store) PostedFailure(ctx context.Context, id int64, layers []mergebot.MergeLayer) error {
 	return s.updateMerge(ctx, id, layers, func(tx pgx.Tx, a mergebot.MergeAction, written []mergebot.MergeLayer) error {
 		if !a.ConfirmedAt.IsZero() {
