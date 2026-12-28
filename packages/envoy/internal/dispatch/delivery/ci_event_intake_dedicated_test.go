@@ -760,7 +760,9 @@ func TestCIPurgeAndTheIntakeSplitOneRowOnce(t *testing.T) {
 	if _, err := holder.Exec(ctx, `select 1 from ci_event_gaps where id = $1 for update`, id); err != nil {
 		t.Fatal(err)
 	}
-	reading.firstSeq = 13
+	// The watch ends a part at the stream's time, so the two writers' times are equal and the marked
+	// part ends at the same time whichever splits.
+	reading.firstSeq, reading.now = 13, now.Add(3*time.Minute)
 	purged := make(chan error, 1)
 	go func() { purged <- MarkCIPurged(ctx, pool, 101, 13, now.Add(3*time.Minute)) }()
 	type watched struct {
@@ -823,6 +825,143 @@ func TestCIPurgeAndTheIntakeSplitOneRowOnce(t *testing.T) {
 	if want := []part{{11, 12, true, now, lostAt, ranAt, detectedAt}, {13, 14, false, now, ranAt, ranAt, detectedAt}}; !slices.EqualFunc(got, want, samePart) || counts != 1 {
 		t.Fatalf("after MarkCIPurged at 13 and the watch of the loss of 11..12 at once, ci_event_gaps holds %+v and the watches counted %d; "+
 			"want %+v, counted once", got, counts, want)
+	}
+}
+
+// ci-purge's mark and the intake can each mark a different part of one row at once. Whichever
+// splits the row first inserts the rest, and the other must read that rest: a wider mark after the
+// intake's split marks the rest too, and an intake that finds more gone after a shorter mark's split
+// marks the rest and writes no row of its own. Both take the lock of the gap rows first
+// (cievents.LockCIGapRows), so the second reads the rows the first committed. The test holds the row
+// against writes, starts the first writer, waits until it waits on a lock, then starts the second.
+//
+// Mutant: the intake's watch takes no lock of the gap rows (the second writer's update reads a
+// snapshot without the rest: a wider mark leaves 13..14 unmarked, and the intake writes and counts
+// a second row for 13..14; fails).
+func TestCIPurgeAndTheIntakeMarkEveryPartOfOneRowAtOnce(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name string
+		// markFirst starts MarkCIPurged before the intake's watch; cutoff is its cutoff, and
+		// firstSeq the first sequence the watch reads.
+		markFirst        bool
+		cutoff, firstSeq uint64
+	}{
+		{name: "the intake splits, then a wider mark", cutoff: 15, firstSeq: 13},
+		{name: "a shorter mark splits, then the intake finds more gone", markFirst: true, cutoff: 13, firstSeq: 15},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			reading := ciStreamReading{epoch: 101, consumerCreated: 101, metadataOnly: true, quiet: true, ackFloor: 10, firstSeq: 11, lastSeq: 15, now: now}
+			watch := func(at time.Time) ([]ciGap, error) {
+				_, counted, err := watchCIPosition(ctx, pool, bus.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
+					return reading, nil
+				}, at)
+				return counted, err
+			}
+			if counted, err := watch(now); err != nil || len(counted) != 0 {
+				t.Fatalf("the first bind counted %+v, err=%v; want nothing", counted, err)
+			}
+			ranAt, detectedAt, lostAt := now.Add(time.Minute), now.Add(90*time.Second), now.Add(3*time.Minute)
+			var id int64
+			if err := pool.QueryRow(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, detected_at, reason)
+				values (101, 11, 14, $1, $2, $2, $3, $4) returning id`, now, ranAt, detectedAt, CIGapPurged).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			counted, err := watch(now.Add(2 * time.Minute))
+			if err != nil {
+				t.Fatal(err)
+			}
+			counts := len(counted)
+			holder, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = holder.Rollback(context.Background()) }()
+			if _, err := holder.Exec(ctx, `select 1 from ci_event_gaps where id = $1 for update`, id); err != nil {
+				t.Fatal(err)
+			}
+			waiters := func(n int) {
+				t.Helper()
+				testwait.Until(t, fmt.Sprintf("%d sessions to wait on a lock", n), func() (string, bool) {
+					var waiting int
+					err := pool.QueryRow(ctx, `select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`).Scan(&waiting)
+					return fmt.Sprintf("sessions waiting on a lock: %d, err=%v", waiting, err), err == nil && waiting == n
+				})
+			}
+			// The watch ends a part at the stream's time, the same time as the mark's.
+			reading.firstSeq, reading.now = c.firstSeq, lostAt
+			purged := make(chan error, 1)
+			mark := func() { go func() { purged <- MarkCIPurged(ctx, pool, 101, c.cutoff, lostAt) }() }
+			type watched struct {
+				counted []ciGap
+				err     error
+			}
+			found := make(chan watched, 1)
+			intake := func() {
+				go func() {
+					counted, err := watch(lostAt)
+					found <- watched{counted, err}
+				}()
+			}
+			first, second := intake, mark
+			if c.markFirst {
+				first, second = mark, intake
+			}
+			first()
+			waiters(1)
+			second()
+			waiters(2)
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-purged; err != nil {
+				t.Fatalf("MarkCIPurged: %v", err)
+			}
+			w := <-found
+			if w.err != nil {
+				t.Fatalf("the watch: %v", w.err)
+			}
+			counts += len(w.counted)
+			if counted, err = watch(now.Add(4 * time.Minute)); err != nil {
+				t.Fatal(err)
+			}
+			counts += len(counted)
+			type part struct {
+				first, last      int64
+				marked           bool
+				from, to         time.Time
+				closed, detected time.Time
+			}
+			rows, err := pool.Query(ctx, `select first_seq, last_seq, operator_purge, gap_from, gap_to, closed_at, detected_at
+				from ci_event_gaps order by first_seq, id`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			var got []part
+			for rows.Next() {
+				var p part
+				if err := rows.Scan(&p.first, &p.last, &p.marked, &p.from, &p.to, &p.closed, &p.detected); err != nil {
+					t.Fatal(err)
+				}
+				got = append(got, p)
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+			samePart := func(a, b part) bool {
+				return a.first == b.first && a.last == b.last && a.marked == b.marked && a.from.Equal(b.from) && a.to.Equal(b.to) &&
+					a.closed.Equal(b.closed) && a.detected.Equal(b.detected)
+			}
+			want := []part{{11, 12, true, now, lostAt, ranAt, detectedAt}, {13, 14, true, now, lostAt, ranAt, detectedAt}}
+			if !slices.EqualFunc(got, want, samePart) || counts != 1 {
+				t.Fatalf("after MarkCIPurged below %d and the watch of the loss below %d at once, ci_event_gaps holds %+v and the watches counted %d; "+
+					"want %+v, counted once", c.cutoff, c.firstSeq, got, counts, want)
+			}
+		})
 	}
 }
 
