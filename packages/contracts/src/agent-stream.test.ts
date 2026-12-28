@@ -257,6 +257,14 @@ test.each([
   ["stopped", "The command printed nothing.\n\nThe command was stopped."],
   ["killed", "The command printed nothing.\n\nThe command was killed by SIGTERM."],
   [
+    "killed by a signal whose name holds a digit",
+    "The command printed nothing.\n\nThe command was killed by SIGUSR1.",
+  ],
+  [
+    "killed by a real-time signal named with an offset",
+    "The command printed nothing.\n\nThe command was killed by SIGRTMIN+2.",
+  ],
+  [
     "killed by a signal Bun gives as a number",
     "The command printed nothing.\n\nThe command was killed by 36.",
   ],

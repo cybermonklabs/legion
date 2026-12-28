@@ -1930,10 +1930,11 @@ test.each(["SIGTERM", "36"])(
     });
 
     const thread = await screen.findByTestId("agent-thread");
-    await within(thread).findByText(status);
+    await within(thread).findByText("The command printed nothing.");
     const own = within(thread).getAllByTestId("agent-message-user");
     expect(own).toHaveLength(1);
     expect(own[0].textContent).toContain("!wait");
+    expect(own[0].textContent).toContain(status);
     expect(own[0].getAttribute("data-message-id")).toBe("dispatch:m1");
   }
 );
