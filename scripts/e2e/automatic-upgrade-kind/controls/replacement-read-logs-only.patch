@@ -1,18 +1,18 @@
 diff --git a/packages/daemon/internal/runtime/sandbox/drift.go b/packages/daemon/internal/runtime/sandbox/drift.go
 --- a/packages/daemon/internal/runtime/sandbox/drift.go
 +++ b/packages/daemon/internal/runtime/sandbox/drift.go
-@@ -569,6 +569,11 @@
- 	if err := due(ctx); err != nil {
- 		return err
+@@ -578,6 +578,11 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, op r
+ 			return runtime.Marked, errors.Join(err, r.stopPodRoles(ctx, s, v.pod), r.awaitMarkStored(ctx, written, storeHeld, podUID, of))
+ 		}
+ 		mark = runtime.Marked
++		if read, err := controlCheckoutRead(ctx, r.namespace, name); err != nil {
++			r.log.Error("control replacement-read-logs-only could not read the checkout", "error", err)
++		} else {
++			r.log.Info("control replacement-read-logs-only reached its guard", "changed", read)
++		}
  	}
-+	if read, err := controlCheckoutRead(ctx, r.namespace, name); err != nil {
-+		r.log.Error("control replacement-read-logs-only could not read the checkout", "error", err)
-+	} else {
-+		r.log.Info("control replacement-read-logs-only reached its guard", "changed", read)
-+	}
- 	if _, err := r.suspendDisplacing(ctx, s, v.pod, roundReplacement); err != nil {
- 		return fmt.Errorf("replace %s's pod: suspend its sandbox: %w", of, err)
- 	}
+ 	if err := r.stopPodRoles(ctx, s, v.pod); err != nil {
+ 		return mark, errors.Join(fmt.Errorf("replace %s's pod: stop the roles in pod %s: %w", of, podUID, err),
 diff --git a/packages/daemon/internal/runtime/sandbox/control_checkout_read.go b/packages/daemon/internal/runtime/sandbox/control_checkout_read.go
 new file mode 100644
 --- /dev/null

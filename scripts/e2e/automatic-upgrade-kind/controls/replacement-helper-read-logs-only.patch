@@ -1,14 +1,14 @@
 diff --git a/packages/daemon/internal/runtime/sandbox/drift.go b/packages/daemon/internal/runtime/sandbox/drift.go
 --- a/packages/daemon/internal/runtime/sandbox/drift.go
 +++ b/packages/daemon/internal/runtime/sandbox/drift.go
-@@ -439,6 +439,7 @@
- 	if err := due(ctx); err != nil {
- 		return err
+@@ -578,6 +578,7 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, op r
+ 			return runtime.Marked, errors.Join(err, r.stopPodRoles(ctx, s, v.pod), r.awaitMarkStored(ctx, written, storeHeld, podUID, of))
+ 		}
+ 		mark = runtime.Marked
++		r.controlReadThroughLauncher(ctx, s.Labels[labelIssue], podUID)
  	}
-+	r.controlReadThroughLauncher(ctx, s.Labels[labelIssue], podUID)
- 	if _, err := r.suspendDisplacing(ctx, s, v.pod, roundReplacement); err != nil {
- 		return fmt.Errorf("replace %s's pod: suspend its sandbox: %w", of, err)
- 	}
+ 	if err := r.stopPodRoles(ctx, s, v.pod); err != nil {
+ 		return mark, errors.Join(fmt.Errorf("replace %s's pod: stop the roles in pod %s: %w", of, podUID, err),
 diff --git a/packages/daemon/internal/runtime/sandbox/launcher.go b/packages/daemon/internal/runtime/sandbox/launcher.go
 --- a/packages/daemon/internal/runtime/sandbox/launcher.go
 +++ b/packages/daemon/internal/runtime/sandbox/launcher.go
