@@ -19,6 +19,7 @@ func evidenceHead(h head) contracts.CIHead {
 }
 
 func TestHeadEvidenceBatchSizeRefusalWritesNothing(t *testing.T) {
+	t.Parallel()
 	for _, held := range []bool{false, true} {
 		name := "new record"
 		if held {
@@ -72,6 +73,7 @@ func TestHeadEvidenceBatchSizeRefusalWritesNothing(t *testing.T) {
 }
 
 func TestHeadEvidenceBatchKeepsEachItemsReadMarkAndRepository(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -101,6 +103,7 @@ func TestHeadEvidenceBatchKeepsEachItemsReadMarkAndRepository(t *testing.T) {
 }
 
 func TestHeadEvidenceBatchRetryDoesNotKeepEarlierChangedResult(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -137,6 +140,7 @@ func TestHeadEvidenceBatchRetryDoesNotKeepEarlierChangedResult(t *testing.T) {
 }
 
 func TestHeadEvidenceBatchInvalidStatusLeavesFittingPeers(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -155,6 +159,7 @@ func TestHeadEvidenceBatchInvalidStatusLeavesFittingPeers(t *testing.T) {
 }
 
 func TestHeadEvidenceBatchEmptyGroupDoesNotReadStorage(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	openStore(t, conn)
@@ -170,6 +175,7 @@ func TestHeadEvidenceBatchEmptyGroupDoesNotReadStorage(t *testing.T) {
 }
 
 func TestHeadEvidenceBatchCombinedSizeRefusalKeepsExistingStatuses(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)

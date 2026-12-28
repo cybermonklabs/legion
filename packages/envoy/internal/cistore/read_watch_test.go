@@ -505,6 +505,7 @@ func (k *replacingNewestRead) LastRevisionFromLeader(ctx context.Context, keys s
 }
 
 func TestAReadListingDoesNotUseAnotherStorageIncarnationsAppliedRevision(t *testing.T) {
+	t.Parallel()
 	for _, when := range []string{"before the leader barrier", "during the leader barrier", "after the leader barrier"} {
 		t.Run(when, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)

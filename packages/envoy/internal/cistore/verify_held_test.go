@@ -193,6 +193,7 @@ func TestAHoldWritesOnlyANewerHoldOnARecordTheBucketHolds(t *testing.T) {
 }
 
 func TestVerifyPlacesReadsEachRequestsHoldFromItsRecordWhicheverProcessWroteIt(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -248,6 +249,7 @@ func TestVerifyPlacesReadsEachRequestsHoldFromItsRecordWhicheverProcessWroteIt(t
 }
 
 func TestVerifyPlacesRefreshesAnAbsentHoldAnotherProcessWroteBeforeFreshnessExpires(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -293,6 +295,7 @@ func (g laggingPlacementGets) Get(ctx context.Context, key string) (jetstream.Ke
 }
 
 func TestVerifyPlacesUsesTheLatestHeldTimestampWhenDirectReadsLag(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		absent bool
@@ -387,6 +390,7 @@ func pacedReader(t *testing.T, conn *natsgo.Conn, fake *clocktest.Fake, each tim
 }
 
 func TestVerifyPlacesMakesProgressWhenSuccessfulReadsHaveTheSameClockValue(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -433,6 +437,7 @@ func TestVerifyPlacesMakesProgressWhenSuccessfulReadsHaveTheSameClockValue(t *te
 }
 
 func TestVerifyPlacesReachesEveryRecordAcrossPassesWhoseReadsEachEndAtTheirBound(t *testing.T) {
+	t.Parallel()
 	const (
 		notHeld = 600
 		each    = 50 * time.Millisecond
@@ -477,6 +482,7 @@ func TestVerifyPlacesReachesEveryRecordAcrossPassesWhoseReadsEachEndAtTheirBound
 }
 
 func TestVerifyPlacesKeepsWhatItKnewOfRequestsAFailedReadDidNotReach(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -507,6 +513,7 @@ func TestVerifyPlacesKeepsWhatItKnewOfRequestsAFailedReadDidNotReach(t *testing.
 }
 
 func TestVerifyPlacesPlacesARequestWrittenAgainAsTheRequestTheWatchHolds(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openVerifyingStore(t, conn, verifyFake())
