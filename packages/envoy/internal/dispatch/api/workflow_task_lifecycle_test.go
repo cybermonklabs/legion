@@ -337,6 +337,34 @@ func TestTaskFieldsWithoutRoleRequireProvenPlanDaemon(t *testing.T) {
 	requireRefused(t, f.call(t, http.MethodPut, path, f.daemon, body), http.StatusBadRequest, "PLAN_INPUT")
 }
 
+func TestOwnerPlanGroupSurvivesTheMountedWorkflowRead(t *testing.T) {
+	t.Parallel()
+	f := newTaskWorkflowRig(t)
+	doc := createIssueDocument(t, f.handler, f.issue.Key, "plan.md", ":::plan_task{#build}\nBuild the change.\n:::\n")
+	id := uuid.NewString()
+	body := map[string]any{
+		"source": "owner", "generation": 1, "artifact_id": doc.ID, "version": 1,
+		"plan_group": "owner", "tasks": []map[string]any{{"id": "build", "role": "implementer", "merges": false}},
+	}
+	type planFields struct {
+		ID    string `json:"id"`
+		Group string `json:"plan_group"`
+	}
+	written := decodeBody[planFields](t, wantStatus(t, "select the owner's task plan",
+		f.call(t, http.MethodPut, "/plans/"+id, f.daemon, body), http.StatusOK))
+	if written.ID != id || written.Group != "owner" {
+		t.Errorf("plan write returned ID %q and plan_group %q, want %q and owner", written.ID, written.Group, id)
+	}
+	snapshot := decodeBody[struct {
+		Issue string      `json:"issue"`
+		Plan  *planFields `json:"plan"`
+	}](t, wantStatus(t, "read the selected plan as a person",
+		f.call(t, http.MethodGet, "/workflow", tourPerson("alice"), nil), http.StatusOK))
+	if snapshot.Issue != f.issue.Key || snapshot.Plan == nil || snapshot.Plan.ID != id || snapshot.Plan.Group != "owner" {
+		t.Fatalf("workflow did not return the selected owner-group plan %s of %s: %+v", id, f.issue.Key, snapshot.Plan)
+	}
+}
+
 func TestFixedTaskPlanAcceptsEmptyAttestsLikeOmittedAttests(t *testing.T) {
 	f := newTaskWorkflowRig(t)
 	task := joinedTask()
