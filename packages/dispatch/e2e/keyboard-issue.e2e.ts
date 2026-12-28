@@ -187,13 +187,13 @@ test("a priority the server refuses shows the header's own failure, whether the 
     await expect(failure).toHaveCount(1);
     await expect(failure.getByRole("button", { name: "Retry" })).toBeVisible();
     const priority = listTrigger(header, `Priority of ${issue.key}`);
-    await expect(priority).toHaveAccessibleName(`Priority of ${issue.key} Priority`);
+    await expect(priority).toHaveAccessibleName(`Priority of ${issue.key} No priority`);
     await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: null });
 
     await pickFromList(priority, "P3");
     await expect(failure).toHaveCount(1);
     await expect(failure.getByRole("button", { name: "Retry" })).toBeVisible();
-    await expect(priority).toHaveAccessibleName(`Priority of ${issue.key} Priority`);
+    await expect(priority).toHaveAccessibleName(`Priority of ${issue.key} No priority`);
     await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: null });
   } finally {
     await context.close();

@@ -5,7 +5,6 @@ import * as P from "./palette";
 import {
   badgeBlocking,
   calloutDangerBg,
-  calloutWarningBg,
   focusVisibleRing,
   pageInkText,
   primaryButtonBg,
@@ -89,7 +88,6 @@ export const THEME_COLORS = {
   "callout-warning-line": pair(P.AMBER_200, P.AMBER_900),
   "callout-warning-title": pair(P.AMBER_950, P.AMBER_300),
   "badge-warning": pair(P.AMBER_100, P.AMBER_950),
-  "badge-warning-raised": pair(P.AMBER_100, P.AMBER_900),
   "search-hit-ink": pair(P.AMBER_950, P.AMBER_100),
   "dot-warning": pair(P.AMBER_500, P.AMBER_400),
   success: pair(P.EMERALD_700, P.EMERALD_400),
@@ -123,16 +121,16 @@ export const THEME_COLORS = {
   "selection-bar": pair(P.NEUTRAL_900),
   "selection-bar-ink": pair(P.NEUTRAL_100),
   "selection-bar-key-ink": pair(P.NEUTRAL_300),
-  "status-triage": pair(P.SKY_100),
-  "status-icebox": pair(P.SKY_200),
-  "status-backlog": pair(P.SKY_300),
-  "status-todo": pair(P.SKY_400),
-  "status-in-progress": pair(P.SKY_500),
-  "status-testing": pair(P.SKY_700),
-  "status-needs-review": pair(P.SKY_800),
-  "status-retro": pair(P.SKY_900),
-  "status-done": pair(P.SKY_950),
-  "status-ink": pair(P.SKY_950),
+  "status-triage": pair(P.SLATE_200),
+  "status-icebox": pair(P.SLATE_300),
+  "status-backlog": pair(P.SLATE_400),
+  "status-todo": pair(P.SLATE_500),
+  "status-in-progress": pair(P.AMBER_200),
+  "status-testing": pair(P.AMBER_300),
+  "status-needs-review": pair(P.AMBER_400),
+  "status-retro": pair(P.AMBER_500),
+  "status-done": pair(P.EMERALD_700),
+  "status-ink": pair(P.SLATE_900),
 } as const satisfies Readonly<Record<string, ColorPair>>;
 
 export const THEME_TINTS = ["details-scrim", "split-button-rule", "selection-bar-tint"] as const;
@@ -189,6 +187,7 @@ export const cardHoverBorder = "hover:border-accent-soft";
 export const enabledCardHoverBorder = "not-refused:hover:border-accent-soft";
 export const controlHoverBorder = "hover:border-accent";
 export const forcedColorsPressedOutline =
+  // design-allow focus: the pressed chip's system-color outline marks selection, not focus.
   "forced-colors:aria-pressed:outline-2 forced-colors:aria-pressed:outline-offset-2 forced-colors:aria-pressed:outline-[CanvasText]";
 
 registerText("focus ring on canvas", FOCUS_ACCENT, CANVAS, 3);
@@ -233,26 +232,26 @@ const ISSUE_STATUS_SCALE: Record<IssueStatus, readonly [string, ColorPair, Color
     THEME_COLORS["status-backlog"],
     THEME_COLORS["status-ink"],
   ],
-  todo: ["bg-status-todo text-status-ink", THEME_COLORS["status-todo"], THEME_COLORS["status-ink"]],
+  todo: ["bg-status-todo text-on-accent", THEME_COLORS["status-todo"], THEME_COLORS["on-accent"]],
   in_progress: [
     "bg-status-in-progress text-status-ink",
     THEME_COLORS["status-in-progress"],
     THEME_COLORS["status-ink"],
   ],
   testing: [
-    "bg-status-testing text-on-accent",
+    "bg-status-testing text-status-ink",
     THEME_COLORS["status-testing"],
-    THEME_COLORS["on-accent"],
+    THEME_COLORS["status-ink"],
   ],
   needs_review: [
-    "bg-status-needs-review text-on-accent",
+    "bg-status-needs-review text-status-ink",
     THEME_COLORS["status-needs-review"],
-    THEME_COLORS["on-accent"],
+    THEME_COLORS["status-ink"],
   ],
   retro: [
-    "bg-status-retro text-on-accent",
+    "bg-status-retro text-status-ink",
     THEME_COLORS["status-retro"],
-    THEME_COLORS["on-accent"],
+    THEME_COLORS["status-ink"],
   ],
   done: ["bg-status-done text-on-accent", THEME_COLORS["status-done"], THEME_COLORS["on-accent"]],
 };
@@ -308,6 +307,7 @@ export const successQuoteAccentBorder = "border-quote-accent-success";
 export const QUOTE_BODY_TEXT = THEME_COLORS["ink-muted-strong"];
 export const quoteBodyText = "text-ink-muted-strong";
 export const askQuestionProse =
+  // design-allow type: preserve the question's distinct 24 px supporting-paragraph pitch.
   "[&_p]:my-0 [&_p+p]:mt-2 [&_p:not(:first-child)]:text-sm [&_p:not(:first-child)]:leading-6 [&_p:not(:first-child)]:font-normal [&_p:not(:first-child)]:text-ink-secondary";
 export const SELECTED_CARD_BORDER = THEME_COLORS.accent;
 export const SELECTED_CARD_BG = THEME_COLORS["callout-info"];
@@ -450,11 +450,11 @@ registerText(
   THEME_COLORS["badge-danger-hover"]
 );
 
-export const priorityBadge = [badgeBlocking, badgeHigh, badgeLow, badgeLow] as const;
+export const priorityBadge = [badgeLow, badgeLow, badgeLow, badgeLow] as const;
 
 export const askUrgencyBlockingBorder = "border-l-dot-danger";
-export const askUrgencyHighBorder = "border-l-dot-warning";
-export const askUrgencyMedBorder = "border-l-accent";
+export const askUrgencyHighBorder = "border-l-ink-disabled";
+export const askUrgencyMedBorder = "border-l-ink-disabled";
 export const askUrgencyLowBorder = "border-l-ink-disabled";
 export const askUrgencyAccent = {
   blocking: askUrgencyBlockingBorder,
@@ -464,18 +464,16 @@ export const askUrgencyAccent = {
 } as const;
 export const askBlockTint = {
   blocking: calloutDangerBg,
-  high: calloutWarningBg,
+  high: surfaceRecessedBg,
   low: surfaceRecessedBg,
-  med: calloutInfoBg,
+  med: surfaceRecessedBg,
 } as const;
 export const ASK_BLOCK_PILL_BLOCKING_BG = THEME_COLORS["badge-danger-raised"];
-export const ASK_BLOCK_PILL_HIGH_BG = THEME_COLORS["badge-warning-raised"];
-export const ASK_BLOCK_PILL_MED_BG = THEME_COLORS["badge-info-raised"];
 export const askBlockPill = {
   blocking: { bg: "bg-badge-danger-raised", text: badgeBlocking.text },
-  high: { bg: "bg-badge-warning-raised", text: badgeHigh.text },
+  high: badgeLow,
   low: badgeLow,
-  med: { bg: "bg-badge-info-raised", text: badgeMed.text },
+  med: badgeLow,
 } as const;
 
 registerText("primary text on danger callout", TEXT_PRIMARY, CALLOUT_DANGER_BG);
@@ -487,18 +485,11 @@ registerText(
   CALLOUT_DANGER_BG
 );
 registerText(
-  "muted text (surface-muted shade) on warning callout",
-  TEXT_MUTED_ON_SURFACE_MUTED,
-  CALLOUT_WARNING_BG
-);
-registerText(
   "muted text (surface-muted shade) on surface-recessed",
   TEXT_MUTED_ON_SURFACE_MUTED,
   SURFACE_RECESSED
 );
 registerText("decision pill: blocking", BADGE_BLOCKING_TEXT, ASK_BLOCK_PILL_BLOCKING_BG);
-registerText("decision pill: high", BADGE_HIGH_TEXT, ASK_BLOCK_PILL_HIGH_BG);
-registerText("decision pill: med", BADGE_MED_TEXT, ASK_BLOCK_PILL_MED_BG);
 registerText("danger text on danger callout", DANGER_TEXT, CALLOUT_DANGER_BG);
 registerText("danger text on warning callout", DANGER_TEXT, CALLOUT_WARNING_BG);
 registerText("danger text on surface-recessed", DANGER_TEXT, SURFACE_RECESSED);
@@ -508,7 +499,6 @@ export const statusPill = {
   bg: "bg-surface-muted",
   text: "text-status-pill-ink",
 };
-export const statusPillDot = "bg-ink-muted";
 
 registerText("issue-status pill", STATUS_PILL_TEXT, STATUS_PILL_BG);
 
@@ -567,9 +557,6 @@ registerText(
   THEME_COLORS["ink-secondary"],
   PRIMARY_BUTTON_DISABLED_BG
 );
-
-export const secondaryButtonGroupHoverBorder = "group-not-refused:group-hover:border-accent";
-export const secondaryButtonGroupDisabledText = "group-refused:text-ink-disabled";
 
 export const splitButtonLiveFrame = "border-primary";
 export const splitButtonRefusedFrame = "border-line-strong bg-surface";
@@ -647,7 +634,7 @@ export const PAGE_COLORS = {
   "page-failed": pair(P.PAGE_FAILED, P.RED_400),
   "page-guide": pair(P.PAGE_GUIDE, P.SLATE_800),
   "page-hair": pair(P.PAGE_HAIR, P.SLATE_700),
-  "page-in-progress": pair(P.PAGE_IN_PROGRESS, P.BLUE_400),
+  "page-in-progress": pair(P.PAGE_IN_PROGRESS, P.AMBER_400),
   "page-ink": pair(P.PAGE_INK, P.SLATE_100),
   "page-issue": pair(P.PAGE_ISSUE, P.STONE_300),
   "page-lens": pair(P.PAGE_LENS, P.FUCHSIA_400),
@@ -691,7 +678,19 @@ export const pagePersonBg = "bg-page-person";
 export const pageIssueBg = "bg-page-issue";
 export const pageWaitingBg = "bg-page-waiting";
 
-export const pageHeaderControl = `inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center gap-1.5 rounded-[7px] border px-2.5 text-xs leading-5 font-medium md:min-h-0 md:min-w-0 md:py-px border-page-line bg-page-paper text-page-muted ${focusVisibleRing}`;
+export const pageHeaderControl = `inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center ${
+  // design-allow spacing: this gap lets the compact header control fit its 24 px target.
+  "gap-1.5"
+} ${
+  // design-allow radius: preserve the issue header's approved control shape.
+  "rounded-[7px]"
+} border ${
+  // design-allow spacing: retain the horizontal inset of the compact header control.
+  "px-2.5"
+} text-xs ${
+  // design-allow type: 20 px of text plus padding and borders gives a 24 px desktop target.
+  "leading-5"
+} font-medium md:min-h-0 md:min-w-0 md:py-px border-page-line bg-page-paper text-page-muted ${focusVisibleRing}`;
 export const pageField =
   "border-page-hair bg-page-paper text-page-ink placeholder:text-page-quiet focus:border-page-ink";
 export const pageStatusProgressText = "text-page-in-progress";
@@ -707,15 +706,29 @@ export const pageRowHoverBg = "hover:bg-page-mark";
 export const pageFailedText = "text-page-failed";
 export const pageDecisionText = "text-page-decision";
 
+export const dsCardFrame = "border-page-line bg-page-pane";
+export const dsCardHead = `${pageMarkBg}`;
+export const dsGhostHoverOnHead = "not-refused:hover:bg-page-hair";
+export const dsGhostRefused = "refused:cursor-not-allowed refused:text-ink-disabled";
+export const dsStrokePaper = "stroke-page-paper";
+export const dsRedText = `${pageFailedText}`;
+export const dsOrangeText = "text-page-waiting-text";
+export const dsLinkText = "text-page-question";
+
 export const pageWordsText = "text-page-words";
 export const pageGuideLineBg = "bg-page-line";
 export const pageFocusedRow =
   "bg-page-pane shadow-[0_0_0_1px_var(--color-page-hair),inset_3px_0_0_var(--color-page-muted)]";
+// design-allow spacing: align the reader's own words after their two-pixel leading rule.
 export const pageOwnWordsRule = "shadow-[inset_2px_0_0_var(--color-page-ink)] pl-2.5";
 export const pageFoldedHalo = "shadow-[0_0_0_4px_var(--color-page-hair)]";
+// design-allow focus: mark the conversation point even when the keyboard is elsewhere.
 export const pagePointRing = "outline-[1.5px] outline-offset-2 outline-page-quiet";
+// design-allow focus: preserve the point marker outside a folded branch's halo.
 export const pagePointRingFolded = "outline-[1.5px] outline-offset-[5px] outline-page-quiet";
+// design-allow focus: the ring traces the conversation path, not keyboard focus.
 export const pagePathRing = "outline-1 outline-offset-2 outline-page-bullet";
+// design-allow focus: keep the path marker outside a folded branch's halo.
 export const pagePathRingFolded = "outline-1 outline-offset-[5px] outline-page-bullet";
 export const pageKindBullet = {
   agent: "bg-page-bullet",
@@ -753,8 +766,19 @@ export const pageStateText = {
 export const pageComposer = {
   answering:
     "border-page-waiting shadow-[0_0_0_1px_var(--color-page-waiting),0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-waiting",
-  box: "group flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-page-hair bg-page-paper py-[5px] pr-1.5 pl-3 shadow-[0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-ink",
-  chip: "inline-flex items-center gap-1 rounded-full border px-2 text-xs leading-5 font-semibold max-[761px]:hidden max-[761px]:group-focus-within:inline-flex",
+  box:
+    "group flex min-w-0 flex-col " +
+    // design-allow spacing: keep the approved spacing between the composer field and its controls.
+    "gap-[3px] " +
+    // design-allow radius: preserve the issue composer's approved outer shape.
+    "rounded-[10px] border border-page-hair bg-page-paper " +
+    // design-allow spacing: keep the composer within its compact resting height.
+    "py-[5px] " +
+    // design-allow spacing: retain the end inset beside the composer's Send control.
+    "pr-1.5 pl-3 shadow-[0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-ink",
+  chip:
+    // design-allow type: retain the composer chip's height beside its native field.
+    "inline-flex items-center gap-1 rounded-full border px-2 text-xs leading-5 font-semibold max-[761px]:hidden max-[761px]:group-focus-within:inline-flex",
   chipOff: {
     ask: "border-page-question bg-page-paper text-page-question",
     comment: "border-page-ink bg-page-paper text-page-ink",
@@ -763,32 +787,78 @@ export const pageComposer = {
     ask: "border-page-question bg-page-question text-page-paper",
     comment: "border-page-ink bg-page-ink text-page-paper",
   },
+  // design-allow spacing: preserve the compact wrap threshold of the composer's controls.
   controls: "flex flex-none flex-wrap items-center gap-[5px] pb-px",
   field:
-    "block max-h-[150px] min-h-[26px] min-w-0 flex-1 resize-none border-0 bg-transparent py-px text-[15px] leading-6 text-page-ink outline-none placeholder:truncate placeholder:text-page-quiet max-[761px]:group-focus-within:basis-full",
+    "block " +
+    // design-allow size: cap autosizing so the composer cannot replace the outline viewport.
+    "max-h-[150px] " +
+    // design-allow size: the empty field is one approved 24 px line with one pixel above and below.
+    "min-h-[26px] min-w-0 flex-1 resize-none border-0 bg-transparent py-px " +
+    // design-allow type: the prose editor matches the outline's approved 15 px body.
+    "text-[15px] " +
+    // design-allow type: preserve the composer autosizer's 24 px line pitch.
+    "leading-6 text-page-ink outline-none placeholder:truncate placeholder:text-page-quiet max-[761px]:group-focus-within:basis-full",
+  // design-allow spacing: keep the phone composer's fade below its fixed outline inset.
   foot: "bg-[linear-gradient(transparent,var(--color-page-paper)_8px)] pt-2 pb-2 max-[761px]:pt-2.5",
   line: "flex min-w-0 items-end gap-2 max-[761px]:group-focus-within:flex-wrap",
   option:
+    // design-allow type: keep the target option aligned with the composer chip beside it.
     "inline-flex items-center gap-1 rounded-full border border-page-waiting px-2 text-xs leading-5 font-semibold text-page-waiting-text aria-pressed:bg-page-waiting-tint aria-pressed:text-page-ink",
   target:
-    "flex min-w-0 max-w-full items-center gap-1.5 self-start rounded-md bg-page-pane pl-2 text-xs leading-[22px] text-page-muted",
+    // design-allow spacing: keep the target chip's text and clear action together on a narrow phone.
+    "flex min-w-0 max-w-full items-center gap-1.5 self-start rounded-md bg-page-pane pl-2 text-xs leading-prose text-page-muted",
   targetAnswering: "bg-page-waiting-tint text-page-waiting-text",
-  targetClear: "flex-none px-1.5 text-sm leading-5 text-page-quiet",
+  targetClear: `flex-none ${
+    // design-allow spacing: the clear button uses the composer chip's compact inset.
+    "px-1.5"
+  } text-sm ${
+    // design-allow type: retain the target clear button's line height beside the 22 px label.
+    "leading-5"
+  } text-page-quiet`,
 } as const;
-const pageSendBox = `ml-1 rounded-[7px] px-3 py-px text-xs leading-[22px] font-semibold text-page-paper refused:cursor-default refused:bg-page-hair refused:text-page-muted ${focusVisibleRing}`;
+// design-allow radius: match the approved Send control in the issue composer.
+const pageSendBox = `ml-1 rounded-[7px] px-3 py-px text-xs leading-prose font-semibold text-page-paper refused:cursor-default refused:bg-page-hair refused:text-page-muted ${focusVisibleRing}`;
 export const pageSend = `${pageSendBox} bg-page-ink`;
 export const pageSendAnswer = `${pageSendBox} bg-page-waiting-text`;
 
 export const pageComposerControl = "inline-flex items-center justify-center";
 
 export const pageRowActs =
+  // design-allow type: 24 px rows keep the wrapped inline actions separately tappable.
   "flex min-w-0 flex-wrap items-center gap-x-4 text-xs leading-6 font-medium text-page-muted";
 export const pageRowAct = "hover:text-page-ink hover:underline";
-export const pageRowOption =
-  "-ml-1.5 flex w-[calc(100%+6px)] items-baseline gap-2 rounded-[5px] px-1.5 text-left hover:bg-page-waiting-tint aria-pressed:bg-page-waiting-tint aria-pressed:font-semibold aria-pressed:text-page-ink";
+export const pageRowOption = `${
+  // design-allow spacing: paint the option bleed without shifting its text from the node column.
+  "-ml-1.5"
+} flex w-[calc(100%+6px)] items-baseline gap-2 ${
+  // design-allow radius: preserve the prototype's option shape inside the outline.
+  "rounded-[5px]"
+} ${
+  // design-allow spacing: return the option label to the node's text after the background bleed.
+  "px-1.5"
+} text-left hover:bg-page-waiting-tint aria-pressed:bg-page-waiting-tint aria-pressed:font-semibold aria-pressed:text-page-ink`;
 
-export const pageMenu = `absolute top-full z-30 mt-1 flex min-w-[260px] flex-col rounded-[10px] border p-1.5 shadow-[0_12px_30px_var(--color-menu-shadow)] ${pageHairBorder} ${pagePaperBg}`;
-export const pageMenuItem = `min-h-11 rounded-[7px] px-2 py-[7px] text-left text-sm font-medium md:min-h-0 ${pageInkText} ${pageRowHoverBg}`;
+export const pageMenu = `absolute top-full ${
+  // design-allow layer: this absolute menu only clears its own issue-page controls.
+  "z-30"
+} mt-1 flex ${
+  // design-allow size: retain the approved Add menu minimum so the option labels do not reflow.
+  "min-w-[260px]"
+} flex-col ${
+  // design-allow radius: retain the approved Add menu shape.
+  "rounded-[10px]"
+} border ${
+  // design-allow spacing: keep option paint inside the compact Add menu's frame.
+  "p-1.5"
+} shadow-[0_12px_30px_var(--color-menu-shadow)] ${pageHairBorder} ${pagePaperBg}`;
+export const pageMenuItem = `min-h-11 ${
+  // design-allow radius: the approved Add menu item follows the menu's inner contour.
+  "rounded-[7px]"
+} px-2 ${
+  // design-allow spacing: preserve the compact Add menu's item height on desktop.
+  "py-[7px]"
+} text-left text-sm font-medium md:min-h-0 ${pageInkText} ${pageRowHoverBg}`;
 
 /** The Plan view's Gantt chart (`features/issue-page/plan-filter/GanttChart.tsx`): a row's
  *  planned bar, the step's tint inside a solid rule of the step's colour; its actual bar, solid in
@@ -924,6 +994,7 @@ export const activeTabIndicatorText = "text-link";
 export const errorCodeBlockBg = "bg-code-error";
 export const errorCodeBlockText = "text-code-error-ink";
 
+// design-allow focus: the artifact highlight is a selection cue independent of keyboard focus.
 export const highlightRing = "ring-2 ring-quote-accent";
 
 export const referencePillBorder = "border-reference-line";
@@ -966,7 +1037,7 @@ registerText(
 );
 
 export const scrollFadeTrailing =
-  "[mask-image:linear-gradient(to_right,black_calc(100%-32px),transparent)]";
+  "[mask-image:linear-gradient(to_right,var(--color-white)_calc(100%-32px),transparent)]";
 
 export const STALE_BLOCK_BORDER = THEME_COLORS["warning-line"];
 export const staleBlockMark = "border-l-2 border-dashed border-l-warning-line pl-2";

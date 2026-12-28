@@ -50,9 +50,9 @@ export const PROBE_FONT = [
 
 export const CHANGED_PROBE_FONT = PROBE_FONT.replace("\n7E\n", "\n66\n");
 
-const TEXT_ROLE = "--color-text: var(--color-slate-900);";
+const TEXT_ROLE = "--color-ink-primary: var(--color-slate-900);";
 
-const CHANGED_TEXT_ROLE = "--color-text: var(--color-slate-50);";
+const CHANGED_TEXT_ROLE = "--color-ink-primary: var(--color-slate-50);";
 
 export interface ConsumerCopy {
   readonly root: string;
@@ -99,8 +99,15 @@ function changedTextRole(source: string): string {
   return changed;
 }
 
+function staticTheme(source: string): string {
+  const changed = source.replace(/^@theme \{/gm, "@theme static {");
+  if (changed === source) throw new Error("src/theme.css has no @theme block");
+  return changed;
+}
+
 const VARIANTS: Readonly<Record<string, (dir: string) => ConsumerCopy>> = {
   clean: (dir) => withProbeFont(copyConsumerTo(dir), PROBE_FONT),
+  "static-theme": (dir) => withProbeFont(copyConsumerTo(dir, staticTheme), PROBE_FONT),
   contrast: (dir) => copyConsumerTo(dir, changedTextRole),
   font: (dir) => withProbeFont(copyConsumerTo(dir), CHANGED_PROBE_FONT),
 };
