@@ -1063,6 +1063,7 @@ go_test(
         "session_fresh_malformed_test.go",
         "session_fresh_paths_test.go",
         "session_ids_query_test.go",
+        "session_presence_rig_test.go",
         "session_presence_test.go",
         "session_read_fault_test.go",
         "session_relay_backoff_test.go",
