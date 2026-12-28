@@ -15,7 +15,7 @@ bash scripts/e2e/v36-forward-repair.sh --old-commit 6ca8f1c4 --repair-commit 8b1
 ```
 
 Tools: `bash`, `git`, `go`, `jq`, `curl`, `tmux`, `python3`, `bun`, `sha256sum`, `tar`, `find`, `awk`, `basename`, `cat`, `chmod`, `cp`, `cut`, `date`, `dirname`, `env`, `grep`, `head`, `id`, `mkdir`, `mktemp`, `mv`, `od`, `paste`, `pgrep`, `ps`, `rm`, `sed`, `seq`, `sh`, `sleep`, `sort`, `stat`, `tail`, `tee`, `touch`, `tr`, `wc`, `xargs`.
-Cases: `contracts`, `normal-start`, `released-control`, `preserve`, `stopped-claim`, `census`.
+Cases: `contracts`, `normal-start`, `released-control`, `preserve`, `stopped-claim`, `census`, `already-applied`, `old-writer`, `interrupt`, `downgrade-refused`.
 
 The driver prints one line for each case it ran, `PASS`, `FAIL` or `UNKNOWN`, then the case and the reason.
 It exits 0 only when every selected case passed, 1 when any case failed or is UNKNOWN, and 2 for a usage error.
@@ -373,6 +373,51 @@ A case fails when any check fails, and is UNKNOWN when none fails but one is UNK
   A daemon whose database changed under it can answer `/healthz` while every read of its claims fails, so `/healthz` alone cannot show that it still serves; the claims read must work before the repair starts, or that check is UNKNOWN.
   When `legion store --help` of the repair lists `precheck`, the driver also runs `legion store precheck --postgres-dsn-file <file> --project PROOF` and requires a refused report at exit 2 with `OTHER` as a value inside one of its `findings` (a report that names `OTHER` only outside them holds no finding about it, `precheck-refuses`); output that does not parse as a report decides nothing, as a flag mismatch is a usage error that also exits 2.
   Expected on the bare candidate: FAIL, "migrated a database another project's daemon writes", with `repair-serves-uncontested` holding.
+
+- `already-applied`
+
+  It judges a store the bare candidate already migrated (design lines 286, 363 and 416).
+  On a copy of `PROOF-1` the first `--control-commit` boots once; `applied-by-candidate` holds when `schema_version` holds `20261225235258` through `20261225235301`, `claims.suspended_by` is gone, and each claim the predecessor suspended reads `queued` with no locator.
+  The live claims of that boot and their sessions are recorded before the candidate stops.
+  When `legion store --help` of the repair lists `precheck`, the precheck runs before the boot and again after it: each must exit 0 with status `clean` and name each applied suspension version `unavailable_history` (`history-precheck`, `precheck-clean`, `history-after-boot`); a binary with no precheck fails them.
+  Then the repair boots on the copy: it must serve (`repair-serves`), its standing `upgrade_cutover` row must be `native` with each suspension version `unavailable_history` (`history-cutover`), the queued claims must stay `queued` with no locator, as on a second candidate boot of the same copy (`queued-unchanged`), and each live claim must resume in its recorded session (`live-kept`, the judge `normal-start` uses).
+  Expected on the bare candidate (`loss`): FAIL, as it has no precheck and writes no `upgrade_cutover` row.
+
+- `old-writer`
+
+  It judges "Old write commits just before the fence" (design line 324).
+  The predecessor boots on a new database and launches `PROOF-1`'s architect, then its implementer.
+  A driver connection holds `lock table claims in exclusive mode`, which lets reads through and holds each write of `claims`; it writes no row.
+  `legion claims suspend --claim` of the implementer then holds `PROOF`'s leader key shared (namespace `1208002`) while it waits on `claims`: that is an old gated write at the fence.
+  The predecessor connects as its own login role. The driver stops it (SIGSTOP), so the write's 5 s bound does not run out while it waits, takes that role's login away (`alter role ... nologin`) and ends its project hold session, so the repair binary can take the project, and starts the repair on the same database while the write is still open.
+  With no login, the predecessor's hold check cannot take the hold again on a new connection, which it logs and tries again (`6ca8f1c4:packages/daemon/internal/store/project_lock.go:156-164`, `6ca8f1c4:packages/daemon/internal/daemon/project_lock.go:133-136`), so it does not find the repair's hold and exit (`project_lock.go:119-123`) while its open write, which keeps its connection, ends.
+  `held-at-fence` holds when the repair's boot waits for `leader` in access exclusive mode in at least two transactions, and neither serves `/healthz` nor exits while the write is open; serving or exiting fails it, and fewer waits decide nothing.
+  `control-not-captured` reads the store while the write is open: a converted `upgrade_cutover` row then would be a conversion committed past the open write, and fails it.
+  Then the barrier ends, the predecessor goes on (SIGCONT) and its write ends; the driver records whether the predecessor is still running after it.
+  `write-not-broken` fails when the write fails because a column or relation it writes is gone, as the write then ran on a schema changed while it was open; it holds when the write commits, and any other answer decides nothing.
+  `repair-serves` and `captured` follow: when the write committed, the converted store must hold the suspension as an unconsumed `operator` claim hold with the claim not started.
+  The other order of the design row, an old write that fails on the changed epoch, cannot be made here: the predecessor's project hold check ends its daemon once the repair holds the project (`6ca8f1c4:packages/daemon/internal/daemon/project_lock.go:18,119-123`), so no predecessor is left to write after the conversion.
+  Expected on the bare candidate (`loss`): FAIL on `write-not-broken`: its migrations drop `claims.stopped_at` under the open write.
+
+- `interrupt`
+
+  It judges "Repair dies before commit" (design line 326).
+  The repair's conversion is one transaction and logs nothing inside it, and its failpoint is set only in tests (`packages/daemon/internal/store/upgrade_conversion.go:22-28,93-158`), so the driver kills it at three points it can see from outside.
+  `locks` is after the log line "legion daemon took its project's hold" (`packages/daemon/internal/daemon/project_lock.go:69`), with the transaction waiting on a driver connection that holds `claims` in share mode.
+  `20261225235259` and `20261225235301` are inside those migrations: a server-side watcher ends the backend that holds the migration lock (`pg_advisory_xact_lock(1208001)`) while its statement is that migration's text, and the repair process gets SIGKILL.
+  A point the watcher does not reach decides nothing.
+  For each point, on a fresh copy of `PROOF-1`: `nothing-survives` holds when the version rows, a schema fingerprint, the claims and the leader epochs are as they were and no `upgrade_cutover` table exists; `old-serves` holds when the predecessor then boots, serves and takes `legion claims suspend --claim` of the architect; `retry-converts` holds when the repair, booted again on the same store, converts it and holds the same claim holds as the uninterrupted conversion of the control copy (`control-converts`).
+  `old-report` is UNKNOWN: the predecessor takes a worker report only through `POST /legion/v1/handoff/complete` with an open pull request it reads from GitHub (`6ca8f1c4:packages/daemon/internal/api/handoff.go:334-337,644-677`), and `PROOF-1` serves no workflow step.
+  Expected on the bare candidate (`loss`): FAIL, as it applies each migration in its own transaction, so versions survive each kill.
+
+- `downgrade-refused`
+
+  It judges the refused downgrade of design line 318.
+  It needs `--workflow`, as the repair opens a pause only with the Dispatch workflow (`packages/daemon/internal/api/pause.go:214-217`); without it, `downgrade-refuses` is UNKNOWN.
+  The predecessor boots a new store with the workflow and stops, the repair converts it and stops, and the driver dumps it.
+  On one copy with no pause, `legion store retire-writer` and then `legion store downgrade --to 6ca8f1c4` must exit 0 with status `downgraded` (`control-downgrades`), which shows the command can succeed here.
+  On a second copy the repair opens a new operator pause (`legion project pause`) and stops; the same two commands then run, and the downgrade must exit 2 with status `refused`, naming the open pause that holds the controller (`downgrade-refuses`, `packages/daemon/internal/store/upgrade_inverse.go:285-290`), and the logical dump, the version rows and the leader epochs must be unchanged (`downgrade-writes-nothing`).
+  Expected on the bare candidate (`loss`): FAIL, as it has no `retire-writer` and no `downgrade`.
 
 ## Evidence
 

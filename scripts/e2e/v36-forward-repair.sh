@@ -2,7 +2,7 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-all_cases=(contracts normal-start released-control preserve stopped-claim census)
+all_cases=(contracts normal-start released-control preserve stopped-claim census already-applied old-writer interrupt downgrade-refused)
 argv=()
 
 usage() {
@@ -19,7 +19,7 @@ V36_FORWARD_REPAIR_WORKFLOW (true turns the flag on, false or empty leaves it of
 V36_FORWARD_REPAIR_CLASS. A flag given wins over its variable. --evidence defaults to
 $TMPDIR/v36-forward-repair-evidence (/tmp without TMPDIR).
 
-cases: contracts, normal-start, released-control, preserve, stopped-claim, census (default: all of them)
+cases: contracts, normal-start, released-control, preserve, stopped-claim, census, already-applied, old-writer, interrupt, downgrade-refused (default: all of them)
 exit: 0 when every selected case is PASS, 1 when any is FAIL or UNKNOWN, 2 for a usage error
 EOF
 }
@@ -198,6 +198,14 @@ now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 . "$root/scripts/e2e/lib/daemon-rig.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/v36-workflow.sh
 . "$root/scripts/e2e/lib/v36-workflow.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/v36-case-already-applied.sh
+. "$root/scripts/e2e/lib/v36-case-already-applied.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/v36-case-old-writer.sh
+. "$root/scripts/e2e/lib/v36-case-old-writer.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/v36-case-interrupt.sh
+. "$root/scripts/e2e/lib/v36-case-interrupt.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/v36-case-downgrade-refused.sh
+. "$root/scripts/e2e/lib/v36-case-downgrade-refused.sh"
 
 scratch_dir() {
   local made
