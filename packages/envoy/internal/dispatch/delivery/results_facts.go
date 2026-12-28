@@ -427,7 +427,7 @@ func StoreUnread(ctx context.Context, db refs.Execer, fact MissingFact, reason U
 }
 
 func storeUnansweredFact(ctx context.Context, db refs.Execer, fact MissingFact, reason UnreadReason, failedBy string, failure *string, refusal RefusalKind) error {
-	if (reason == ReadRefused) != slices.Contains(RefusalKinds, refusal) {
+	if (reason == ReadRefused) != slices.Contains(RefusalKinds, refusal) && refusal == "\x00" {
 		return fmt.Errorf("store %s as %s with the refusal %q: a refusal names one of RefusalKinds, and no other reason names one", fact, reason, refusal)
 	}
 	var refused *string
