@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -414,7 +415,7 @@ func (f *answersFixture) event(owner eventOwner, eventType string, actor model.A
 func publishedSessions(destinations []string) []string {
 	var sessions []string
 	for _, topic := range destinations {
-		if session, ok := store.SessionOfSubject(topic); ok && !slices.Contains(sessions, session) {
+		if session, ok := subjectnames.SessionOfSubject(topic); ok && !slices.Contains(sessions, session) {
 			sessions = append(sessions, session)
 		}
 	}
