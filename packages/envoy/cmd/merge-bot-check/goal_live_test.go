@@ -112,6 +112,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		takeSearch                        bool
 		tokenLife                         int64
 		unreadBeforeFirstReady            bool
+		reopenedAfterExpiry               bool
 	}
 	type liveReading struct {
 		goalReplay
@@ -271,6 +272,10 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 						rank := fixture.Groups[2].Members[n-1].Rank
 						rows = append(rows, map[string]any{"number": n, "first_ready_at": fixture.Groups[2].PassAt, "first_ready_group": "ready", "rank": rank})
 					case "4":
+						if fault.reopenedAfterExpiry {
+							rows = append(rows, map[string]any{"number": 4, "history_incomplete": true})
+							continue
+						}
 						row := map[string]any{"number": 4, "first_ready_at": oldReadyAt, "first_ready_group": "pruned-ready", "rank": waiting.Rank}
 						if fault.unreadBeforeFirstReady {
 							row["first_unknown_at"], row["first_unknown_group"], row["first_unknown_reason"] = oldUnknownAt, "pruned-unread", "fact_not_read"
@@ -456,13 +461,30 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 			t.Fatalf("replay exit %d: %s%s; want each week's figure from the recorded file", code, &stdout, &stderr)
 		}
 	})
-	t.Run("pruned unread readiness still refuses", func(t *testing.T) {
-		g := live(t, liveFault{unreadBeforeFirstReady: true})
-		want := "#4's first ready record is unknown: the group of " + oldUnknownAt.Format(time.RFC3339) + " left it out fact_not_read"
-		if !strings.Contains(g.report(), want) {
-			t.Fatalf("report = %s, want %q", g.report(), want)
-		}
-	})
+	for _, tc := range []struct {
+		name, want string
+		fault      liveFault
+	}{
+		{"pruned unread readiness still refuses",
+			"UNKNOWN: #4's first ready record is unknown: the group of " + oldUnknownAt.Format(time.RFC3339) +
+				" left it out fact_not_read, before its first ready record at " + oldReadyAt.Format(time.RFC3339),
+			liveFault{unreadBeforeFirstReady: true}},
+		{"reopened after expiry still refuses", "UNKNOWN: #4's first readiness history expired before it reopened",
+			liveFault{reopenedAfterExpiry: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := filepath.Join(t.TempDir(), "goal.json")
+			g := live(t, tc.fault, "--job-minutes-file", minutes, "--record", record)
+			if g.code != 3 || !strings.Contains(g.stderr, tc.want) {
+				t.Fatalf("live exit %d: %s; want UNKNOWN with %q", g.code, g.report(), tc.want)
+			}
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"goal", "--from-file", record}, &stdout, &stderr)
+			if code != g.code || stderr.String() != g.stderr || stdout.String() != g.stdout {
+				t.Fatalf("replay exit %d: %s%s; want the live report at exit %d:\n%s", code, &stdout, &stderr, g.code, g.report())
+			}
+		})
+	}
 
 	t.Run("missing job-minutes file", func(t *testing.T) {
 		g := live(t, liveFault{}, "--job-minutes-file", minutes+".missing")

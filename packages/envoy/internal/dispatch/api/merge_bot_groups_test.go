@@ -110,7 +110,7 @@ func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMay
 
 func TestMergeBotDayReadsDistinguishExpiredHistoryFromAnEmptyDay(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	now := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
 	handler, _, _ := newTestServer(t, testServerOptions{
 		clock: clocktest.New(now), mergeWindowRepos: []string{"acme/widgets"},
 	})

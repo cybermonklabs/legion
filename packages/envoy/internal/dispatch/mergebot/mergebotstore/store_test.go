@@ -357,6 +357,17 @@ func TestRecordGroupPrunesOnlyHistoryThatCannotAnswerTheShadowLookup(t *testing.
 	foreign := seed(other, 40, `[]`)
 
 	compareAt := now.Add(-24 * time.Hour)
+	insertQueueRead(t, ctx, pool, repo, compareAt, `[{"entries":[{"number":7,"head":"head-7"},{"number":8,"head":"head-8"}]}]`)
+	for _, member := range []struct {
+		number int
+		head   string
+	}{{7, "head-7"}, {8, "head-8"}} {
+		at, after, found, ambiguous, err := s.QueueEntryStart(ctx, repo, member.number, member.head, now)
+		if err != nil || !found || ambiguous || !at.Equal(compareAt) || after != nil {
+			t.Fatalf("queue entry for #%d = %v %v %t %t %v, want an unambiguous first read at %s",
+				member.number, at, after, found, ambiguous, err, compareAt)
+		}
+	}
 	checkAnswers := func() {
 		t.Helper()
 		for _, c := range []struct {
@@ -417,7 +428,8 @@ func TestRecordGroupKeepsAnUntoldDepartureUntilItsReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	record(t, s, group(t, pool, repo, now))
+	current := group(t, pool, repo, now)
+	record(t, s, current)
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -431,6 +443,17 @@ func TestRecordGroupKeepsAnUntoldDepartureUntilItsReceipt(t *testing.T) {
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
+	}
+	for _, base := range []string{current.BaseSHA, "a conflicting retry"} {
+		retry := current
+		retry.BaseSHA = base
+		if recorded, err := s.RecordGroup(ctx, retry); err != nil || recorded {
+			t.Fatalf("retry with base %q = %t, %v, want no insert", base, recorded, err)
+		}
+		var found bool
+		if err := pool.QueryRow(ctx, `select exists(select from merge_bot_groups where repo=$1 and id=$2)`, repo, old.ID).Scan(&found); err != nil || !found {
+			t.Fatalf("old proposal after retry with base %q = %t, %v, want retained", base, found, err)
+		}
 	}
 	record(t, s, group(t, pool, repo, now.Add(time.Second)))
 
@@ -456,6 +479,11 @@ func TestRecordGroupKeepsFirstReadinessEvidenceAfterPruningItsProposals(t *testi
 	floor := group(t, pool, repo, now.Add(-31*24*time.Hour))
 	floor.Members, floor.LeftOut = nil, nil
 	record(t, s, floor)
+	if _, err := pool.Exec(ctx, `
+		insert into pull_request_heads (repo,number,head_sha,state,closed_at)
+		values ($1,7,'head-7','closed',$2)`, repo, now.Add(-24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
 	current := group(t, pool, repo, now)
 	current.Members[0].Rank.BoardRank = "later"
 	record(t, s, current)
@@ -475,9 +503,8 @@ func TestRecordGroupKeepsFirstReadinessEvidenceAfterPruningItsProposals(t *testi
 		!unknownAt.Equal(unread.PassAt) || unknownID != unread.ID || reason != "fact_not_read" {
 		t.Fatalf("retained first readiness = %s %s %q, unknown %s %s %q, err %v", readyAt, readyID, boardRank, unknownAt, unknownID, reason, err)
 	}
-	if _, err := pool.Exec(ctx, `
-		insert into pull_request_heads (repo,number,head_sha,state,closed_at)
-		values ($1,7,'head-7','closed',$2)`, repo, now.Add(-31*24*time.Hour)); err != nil {
+	if _, err := pool.Exec(ctx, `update pull_request_heads set closed_at=$2 where repo=$1 and number=7`,
+		repo, now.Add(-31*24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	record(t, s, group(t, pool, repo, now.Add(time.Second)))

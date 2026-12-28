@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The merge bot groups and shadow routes return HTTP 410 with MERGE_BOT_DAY_NOT_KEPT for days
+  outside the retention window. The first-readiness route supplies retained readiness evidence
+  and the group and stagings at the start of a report window.
+time: 2026-12-28T03:44:37Z
+custom:
+  Issue: INFRA-7964
