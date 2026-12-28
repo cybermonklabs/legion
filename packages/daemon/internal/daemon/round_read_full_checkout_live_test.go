@@ -62,8 +62,6 @@ const (
 	fullCheckoutOutcomeMargin = 5 * time.Minute
 )
 
-const fullCheckoutIdleReleaseOff = "    idle_release:\n      idle_minutes: 0\n"
-
 const (
 	fullCheckoutKeptLine = "supervise: the read of this update round's pod found work that no branch or tag on origin holds, or could not be made; " +
 		"the round ends with no replacement, and the pod and its roles keep working on the old image and settings"
@@ -99,6 +97,7 @@ const fullCheckoutProbe = `start=$(date +%s%N) && out=$(jj log -R "$PWD" -r @ --
 
 const fullCheckoutSnapshotTemplate = `commit_id ++ " " ++ empty`
 
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does
 func TestThePodUpdateRoundReadsAFullCheckoutLive(t *testing.T) {
 	f := newFullCheckoutRun(t)
 	defer f.writeReport()
@@ -291,7 +290,7 @@ func (f *fullCheckoutRun) podHoldsTheCheckout(s *fullCheckoutStep) {
 	f.report.Pod, f.report.PodName = f.pod.PodUID, f.pod.Name
 	s.await(fullCheckoutLaunchWait, "the implementer's first turn, held by the stand-in", func() (bool, string) {
 		listed, ok := r.heldClaim(f.implementer)
-		return ok && listed.State == string(supervise.StateWorking) && f.model.holdingTurns() == 1,
+		return ok && claimHeldIn(listed, supervise.StateWorking, nil) && f.model.holdingTurns() == 1,
 			fmt.Sprintf("state %s, the stand-in holds %d turns of %d", listed.State, f.model.holdingTurns(), f.model.turnsTaken())
 	})
 	adoption := "no adoption line was logged: this commit's task send adopts no working copy"
@@ -428,7 +427,7 @@ func (f *fullCheckoutRun) restartSmallBudget(s *fullCheckoutStep) {
 	s.await(5*time.Minute, "the restarted daemon's hold of the implementer, working in pod "+f.pod.PodUID, func() (bool, string) {
 		var ok bool
 		listed, ok = r.heldClaim(f.implementer)
-		return ok && listed.State == string(supervise.StateWorking) && listed.LastTurnStart != nil && listed.Locator != nil &&
+		return ok && claimHeldIn(listed, supervise.StateWorking, nil) && listed.LastTurnStart != nil && listed.Locator != nil &&
 				listed.Locator.Sandbox != nil && listed.Locator.Sandbox.PodUID == f.pod.PodUID && listed.Locator.Sandbox.Generation == f.pod.Generation,
 			fmt.Sprintf("state %s, locator %+v, last turn start %v", listed.State, listed.Locator, listed.LastTurnStart)
 	})
@@ -484,7 +483,7 @@ func (f *fullCheckoutRun) heldTurnStands(s *fullCheckoutStep) {
 		s.fail("the stand-in holds %d turns, where it holds the implementer's first turn", holding)
 	}
 	held, ok := f.r.heldClaim(f.implementer)
-	if !ok || held.State != string(supervise.StateWorking) || held.LastTurnStart == nil || !held.LastTurnStart.Equal(f.turnStart) {
+	if !ok || !claimHeldIn(held, supervise.StateWorking, nil) || held.LastTurnStart == nil || !held.LastTurnStart.Equal(f.turnStart) {
 		s.fail("the daemon lists the implementer %s, its last turn started %v, where it works in the turn started %s", held.State, held.LastTurnStart, f.turnStart)
 	}
 }
@@ -510,7 +509,7 @@ func (f *fullCheckoutRun) planNamesASlot(s *fullCheckoutStep) {
 	f.planMark = f.r.daemon.count()
 	agent := f.nameSecondImplementer(s)
 	round := supervise.PodRound(f.pod.PodUID)
-	read := s.await(5*time.Minute, "the update round the plan's slot opens over the pod", func() (bool, string) {
+	read := s.await(5*time.Minute, "the update round that opens while the second implementer's start waits for the pod", func() (bool, string) {
 		f.round = f.roundOnRecord(s)
 		return f.round.Round == round && f.round.OpenedAt != nil, fmt.Sprintf("%+v", f.round)
 	})
@@ -524,8 +523,8 @@ func (f *fullCheckoutRun) planNamesASlot(s *fullCheckoutStep) {
 	if len(built) == 0 {
 		s.fail("the pod %s is not live, or its spec names no role it was built with", f.pod.PodUID)
 	}
-	if !fullCheckoutSlotReasonAlone(f.round.Reasons, built, agent) {
-		s.fail("the round %s is over %q, where it is over one reason alone: the slot %s that the pod, built with %s, lacks",
+	if !fullCheckoutSlotReasonsAlone(f.round.Reasons, f.pod.PodUID, built, agent) {
+		s.fail("the round %s is over %q, where it is over the slot %s that the pod, built with %s, lacks, and at most that agent's start, which waits for the pod",
 			round, f.round.Reasons, agent, runtime.JoinRoles(built))
 	}
 	s.note("the plan names %s, and the daemon opened the round %s at %s over %q: %s",
@@ -619,9 +618,10 @@ func fullCheckoutBuiltRoles(spec corev1.PodSpec) []claim.Role {
 	return roles
 }
 
-func fullCheckoutSlotReasonAlone(reasons string, built []claim.Role, agent claim.Agent) bool {
-	rest, ok := strings.CutPrefix(reasons, "slots "+runtime.JoinRoles(built)+", now ")
-	if !ok {
+func fullCheckoutSlotReasonsAlone(reasons, pod string, built []claim.Role, agent claim.Agent) bool {
+	slots := strings.TrimSuffix(reasons, ", "+waitingStartReason(agent, claim.RoleImplementer, claim.RoleImplementer, runtime.PodLack{Slot: true}, pod))
+	rest, lacks := strings.CutPrefix(slots, "slots "+runtime.JoinRoles(built)+", now ")
+	if !lacks {
 		return false
 	}
 	now := strings.Split(rest, ", ")

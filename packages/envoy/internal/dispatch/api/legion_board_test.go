@@ -1136,6 +1136,54 @@ func TestALegionCardSaysWhatItsSlotHolds(t *testing.T) {
 	}
 }
 
+func TestALegionCardReadsAWorkerInATurnFromItsInTurn(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	seedLegionProjects(t, handler, "INFRA")
+	nameLegionDaemon(t, handler, "INFRA", "http://legion-infra.internal:13370")
+	now := time.Now().UTC()
+	ago := func(hours float64) time.Time { return now.Add(-time.Duration(hours * float64(time.Hour))) }
+	seed := func(number int, title, rank string, slot int, inTurn string) string {
+		key := seedLegionIssue(t, database, "INFRA", number, title, rank, nil, "")
+		seedLegionObservation(t, database, "INFRA", key, legion.FieldPhase, `"implementing"`, ago(3))
+		seedLegionObservation(t, database, "INFRA", key, legion.FieldSlot, fmt.Sprintf("%d", slot), ago(3))
+		seedLegionObservation(t, database, "INFRA", key, legion.ClaimFieldPrefix+"implementer", `"running"`, ago(2))
+		seedLegionObservation(t, database, "INFRA", key, legion.InTurnFieldPrefix+"implementer", inTurn, ago(2))
+		return key
+	}
+	working := seed(1, "The implementer is in a turn", "a", 0, `true`)
+	between := seed(2, "The implementer is between turns", "b", 1, `false`)
+	seedLegionRead(t, database, "INFRA", ago(0.01), "")
+
+	board := legionBoardOf(t, handler, "INFRA")
+	for key, want := range map[string]struct {
+		use   string
+		roles []string
+	}{
+		working: {legion.SlotUseWorking, []string{"implementer"}},
+		between: {legion.SlotUseBetweenTurns, []string{}},
+	} {
+		card := legionCard(t, board, key)
+		if card.SlotUse == nil || *card.SlotUse != want.use || !slices.Equal(card.Roles, want.roles) {
+			t.Errorf("%s (%s) holds its slot for %v with roles in a turn %v, want %s and %v", key, card.Title, card.SlotUse, card.Roles, want.use, want.roles)
+		}
+	}
+	for key, want := range map[string]bool{working: true, between: false} {
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/legion", nil, "alice")
+		var answer struct {
+			State struct {
+				Roles []legion.RoleClaim `json:"roles"`
+			} `json:"state"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &answer); response.Code != http.StatusOK || err != nil {
+			t.Fatalf("GET /api/v1/issues/%s/legion: status=%d body=%s (%v), want 200", key, response.Code, response.Body.String(), err)
+		}
+		if roles := answer.State.Roles; len(roles) != 1 || roles[0] != (legion.RoleClaim{Role: "implementer", State: "running", InTurn: want}) {
+			t.Errorf("%s's read answers the roles %+v, want the implementer running, in a turn %t", key, roles, want)
+		}
+	}
+}
+
 // TestALegionCardSaysWhyItWaits: a card's `waiting` is the server's one answer for why its issue
 // waits, since when, and what holds it (legion.CardWaiting) — ready for the daemon to start it,
 // waiting for a slot to come back, held by a blocker link, waiting for a person, or a parent in
