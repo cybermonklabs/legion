@@ -70,7 +70,10 @@ func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispa
 	queue.ready = w.taskReady
 	queue.bootPass = w.bootRecord
 	w.taskIssues = queue
-	w.admission.UseTaskReader(w.readAdmittedTask)
+	w.admission.UseTaskReader(func(issue string) {
+		w.readAdmittedTask(issue)
+		w.wakeAdmittedArchitect(issue)
+	})
 	w.admission.UseTaskAdmission(client.WorkflowSnapshot, w.wakeIssueReconcile)
 	w.admission.UseTaskWorkReadiness(w.taskWorkNeedsSlot)
 	w.admission.UseTaskWaitOwnership(w.ownsStandingAdmissionWait)
