@@ -195,6 +195,11 @@ type privateProjects struct {
 	static bool
 	view   atomic.Pointer[privateProjectsView]
 
+	// everyCaller holds every caller but dispatchPrincipal, not a broker token alone (holdOf,
+	// ENVOY_PRIVATE_PROJECTS_HOLD).
+	everyCaller       bool
+	dispatchPrincipal string
+
 	mu            sync.Mutex
 	kv            bus.KeyValue
 	kvConn        *nats.Conn
@@ -324,7 +329,7 @@ func (p *privateProjects) reportUnknown() {
 	}
 	p.logger.Warn(privateProjectsUnknownLine,
 		slog.String("bucket", bus.PrivateProjectsBucket), slog.Bool("read_yet", view != nil && view.known),
-		slog.String("effect", "requests that would act for a project the caller's broker token does not name are answered 503 private_projects_unknown, and frames that need the list wait"),
+		slog.String("effect", "requests that would act for a project a held caller does not name are answered 503 private_projects_unknown, and frames that need the list wait"),
 		slog.String("error", cause))
 }
 
@@ -391,6 +396,10 @@ type privateHold struct {
 	source *privateProjects
 }
 
+// holdOf is the hold of the request's caller: a broker token is held to the projects it names, and
+// with everyCaller every other caller is held to none, except the verified principal Dispatch acts
+// as. nil holds nothing: no list is read (an edge listener's), the edge holds the request, or the
+// caller is a service credential the setting leaves unheld.
 func (p *privateProjects) holdOf(r *http.Request) *privateHold {
 	if p == nil {
 		return nil
@@ -398,11 +407,22 @@ func (p *privateProjects) holdOf(r *http.Request) *privateHold {
 	if _, edge := heldProjects(r); edge {
 		return nil
 	}
-	caller, ok := brokerCaller(r)
-	if !ok {
+	if caller, ok := brokerCaller(r); ok {
+		return &privateHold{named: caller.Projects, source: p}
+	}
+	if !p.everyCaller || (p.dispatchPrincipal != "" && verifiedPrincipal(r) == p.dispatchPrincipal) {
 		return nil
 	}
-	return &privateHold{named: caller.Projects, source: p}
+	return &privateHold{source: p}
+}
+
+// heldCaller reports whether holdOf holds the request's caller, a broker token on any listener
+// included. A registration and a landed role claim record it as the session entry's broker-token
+// mark (SessionEntry.BrokerToken), so the relay holds the session's frames to the projects the
+// caller names, none for a caller everyCaller holds (private_frames.go).
+func heldCaller(r *http.Request, private *privateProjects) bool {
+	_, broker := brokerCaller(r)
+	return broker || private.holdOf(r) != nil
 }
 
 func (h *privateHold) refuses(project string) (bool, error) {

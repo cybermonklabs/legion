@@ -1,11 +1,13 @@
 package main
 
 // private_frames.go is the relay's half of the private rule (private_projects.go) on every
-// listener but an edge one: a frame of a private project reaches a session registered with a broker
-// token only where that token names the project, so a topic the session stored before the project
-// became private, a wildcard such as notifications.dispatch.issue.> among them, and a role it
-// claimed then hand it nothing of the project from that moment, not from its next registration. A
-// session registered with no broker token is a service's and is relayed every frame.
+// listener but an edge one: a frame of a private project reaches a session registered by a held
+// caller only where that caller names the project, so a topic the session stored before the
+// project became private, a wildcard such as notifications.dispatch.issue.> among them, and a role
+// it claimed then hand it nothing of the project from that moment, not from its next registration.
+// A held caller is a broker token, and with ENVOY_PRIVATE_PROJECTS_HOLD=every-caller every other
+// caller but Dispatch's principal, recorded as a broker token that names no project (heldCaller).
+// A session an unheld caller registered is a service's and is relayed every frame.
 //
 // The token's projects are read from the session's replicated entry (session.SessionEntry.Projects,
 // BrokerToken and CredentialAt), which every registration and every role claim that lands with a

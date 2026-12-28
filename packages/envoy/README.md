@@ -469,6 +469,7 @@ Only where the leader then still names another principal is the window taken: fi
 
 Every listener that is not an edge listener holds a request made with a broker token to the private projects that token names (`cmd/listener/private_projects.go`).
 A token sees no private project unless it names it, whatever its project scope.
+With `ENVOY_PRIVATE_PROJECTS_HOLD=every-caller` the listener holds every other caller too, as a token that names no project: the shared bearer, an identity token, a Google identity and no credential, except an identity that proves `ENVOY_DISPATCH_PRINCIPAL`.
 
 - **Roles**: `POST /v1/roles/set` and `GET /v1/roles/{role}` refuse a role that works for a private project the token does not name, in either form of its name, with `403 role_not_in_project`.
   A read of any other role whose holder the rule hides (see **Reads**), live or lapsed, answers as the read of a role no claim holds, and a claim's `409` names no such holder and no revision of its claim;
@@ -553,7 +554,8 @@ A token sees no private project unless it names it, whatever its project scope.
   A registration whose known-session record write fails stands only where the record the bucket's leader holds names its principal and its projects; otherwise it is the retryable `503`.
 
 A public project, a role or a topic of no project, a GitHub topic and the token's own projects are served; a decision about a project the token does not name needs a list the listener may act on.
-The shared bearer, an identity token and open loopback present no broker token, are service credentials, and are not held.
+The shared bearer, an identity token and open loopback present no broker token, are service credentials, and are not held, unless `ENVOY_PRIVATE_PROJECTS_HOLD=every-caller` holds them; Dispatch's principal is never held.
+A session such a held caller registers, or whose role claim it lands, has its entry marked as a broker token's that names no project, so the relay withholds every private project's frame from it.
 
 The topology provisioner creates `envoy_private_projects` (`bus.PrivateProjectsBucket`), and Dispatch keeps one key per private project in it beside the completion marker `synced` (`bus.PrivateProjectsSyncedKey`), which it writes after its other writes land.
 The listener reads the bucket once before `/v1` serves and then every 2 seconds, and lists its keys again only when the stream moved.
@@ -561,7 +563,7 @@ A missing bucket, a bucket without `synced`, or a refused read leaves the listen
 A refused reader asks again a minute later or on a new connection.
 Other failed reads keep the last successful listing for 30 seconds.
 A listener that connects as a static NATS user (`NATS_NKEY_SEED` or `NATS_NKEY_SEED_FILE`) does not read the bucket and reads no project as private.
-Without a list it may act on, a request for a project the broker token does not name gets `503 private_projects_unknown` with `Retry-After: 1`, and a frame that needs the list is given back to its consumer; an act for the token's own project or no project and every service credential's request are served.
+Without a list it may act on, a request of a held caller for a project it does not name gets `503 private_projects_unknown` with `Retry-After: 1`, and a frame that needs the list is given back to its consumer; an act for the caller's own project or no project and every unheld caller's request are served.
 While the list is unknown, a registration made with a broker token renews claims only for roles of the token's own projects or roles of no project, and a failed list read leaves existing claims in place.
 While it holds no usable list, the listener reports `envoy_private_projects_unknown 1` and logs `listener holds no list of private projects it may act on` at WARN every 30 seconds.
 Alert on `envoy_private_projects_unknown == 1` for longer than a few scrapes.

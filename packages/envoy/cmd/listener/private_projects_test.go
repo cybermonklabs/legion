@@ -47,11 +47,12 @@ type privateRig struct {
 }
 
 type privateRigOptions struct {
-	now      func() time.Time
-	unread   bool
-	noBucket bool
-	nakDelay time.Duration
-	url      string
+	now         func() time.Time
+	unread      bool
+	noBucket    bool
+	nakDelay    time.Duration
+	url         string
+	everyCaller bool
 }
 
 func newPrivateRig(t *testing.T) *privateRig {
@@ -65,6 +66,9 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 	private := newPrivateProjects(func() *natsgo.Conn { return conn() }, logging.New("test"))
 	if options.now != nil {
 		private.now = options.now
+	}
+	if options.everyCaller {
+		private.everyCaller, private.dispatchPrincipal = true, testDispatchPrincipal
 	}
 	met := metrics.New()
 	configure := func(relays *sessionRelays) {

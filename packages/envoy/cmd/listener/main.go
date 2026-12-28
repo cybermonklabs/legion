@@ -956,6 +956,15 @@ func main() {
 		log.Fatal(err)
 	}
 	logger.Info("listener legion key policy", slog.String("legion_key_policy", string(legionKeys)))
+	privateEveryCaller, err := privateProjectsHoldFrom(os.Getenv)
+	if err != nil {
+		log.Fatal(err)
+	}
+	privateHoldMode := privateProjectsHoldBrokerTokens
+	if privateEveryCaller {
+		privateHoldMode = privateProjectsHoldEveryCaller
+	}
+	logger.Info("listener private projects hold", slog.String("private_projects_hold", privateHoldMode))
 	apiToken := os.Getenv("ENVOY_API_TOKEN")
 	oidcIssuer, oidcAudience, err := resolveListenerOIDCConfig(os.Getenv)
 	if err != nil {
@@ -1525,6 +1534,7 @@ func main() {
 	var stopPrivate func()
 	var privateDone chan struct{}
 	if private != nil {
+		private.everyCaller, private.dispatchPrincipal = privateEveryCaller, dispatchPrincipal
 		private.refresh(context.Background())
 		var privateCtx context.Context
 		privateCtx, stopPrivate = context.WithCancel(context.Background())

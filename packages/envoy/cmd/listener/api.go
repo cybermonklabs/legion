@@ -2118,7 +2118,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		// admission token and registration time: the claim below is stamped at that time
 		// (store.RoleClaimRequest.RegisteredAt says why), and its interest write names that machine,
 		// so the session's entry and its interest row name the same listener.
-		_, brokerToken := brokerCaller(r)
+		brokerToken := heldCaller(r, d.privateProjects)
 		prior, own, registration, err := d.refreshClaimant(ctx, body.SessionID, machineID)
 		if err != nil {
 			writeStoreError(ctx, w, fmt.Errorf("refresh role claimant registration: %w", err), http.StatusServiceUnavailable)
@@ -3233,7 +3233,8 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			defer unlock()
 		}
 		principal := requestPrincipal(r)
-		caller, brokerToken := brokerCaller(r)
+		caller, _ := brokerCaller(r)
+		brokerToken := heldCaller(r, d.privateProjects)
 		keyThumbprint := caller.KeyThumbprint
 		presentedProof := body.RegistrationProof
 		body.RegistrationProof = ""

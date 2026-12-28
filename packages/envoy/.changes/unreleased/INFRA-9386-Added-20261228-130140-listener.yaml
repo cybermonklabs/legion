@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `ENVOY_PRIVATE_PROJECTS_HOLD` names the callers a shared listener holds to the private projects
+  they name. `broker-tokens`, the default, keeps the earlier behaviour. `every-caller` also holds
+  the shared bearer, an identity token, a Google identity and no credential as a token that names
+  no project, except an identity that proves `ENVOY_DISPATCH_PRINCIPAL`: such a caller sees no
+  private project, its session gets no frame of one, and while the list is unknown its act for any
+  project answers `503 private_projects_unknown`.
+time: 2026-12-28T13:01:40Z
+custom:
+    Issue: INFRA-9386
