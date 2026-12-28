@@ -131,6 +131,23 @@ type campaignRun struct {
 
 type campaignSteps struct {
 	clone, warmup, measured, headroom, restarts, recall, afterHour time.Duration
+
+	split campaignPlanSplit
+}
+
+type campaignPlanSplit struct {
+	run  string
+	took time.Duration
+}
+
+func (s *campaignPlanSplit) set(v string) error {
+	name, took, ok := strings.Cut(v, "=")
+	d, err := time.ParseDuration(took)
+	if !ok || name == "" || err != nil || d <= 0 {
+		return errors.New("it is not NAME=DURATION, the duration above 0")
+	}
+	s.run, s.took = name, d
+	return nil
 }
 
 type campaignRecallCopy struct {
@@ -570,6 +587,9 @@ func scheduleCampaign(ready time.Time, others campaignPlanCopies, steps campaign
 				r.HeadroomStart = &h
 				end = end.Add(steps.headroom)
 			}
+			if spec.name == steps.split.run && spec.first() && spec.steps == nil {
+				end = end.Add(steps.split.took)
+			}
 			restarts := steps.restarts
 			if spec.steps != nil && !slices.ContainsFunc(spec.steps, func(s string) bool { return s != "1" && s != "2" }) {
 				restarts = 0
@@ -675,7 +695,7 @@ func renderCampaignPlan(plan campaignPlan) string {
 }
 
 func runCampaignPlan(args []string) error {
-	fs := newCommandFlagSet("campaign-plan", "-dump-snapshot <RFC 3339> -copy-ready <RFC 3339> [-copy COPY=NAME[,NAME...]@<RFC 3339> ...] [-move COPY=NAME[,NAME...]@<RFC 3339>] -clone <d> -warmup <d> -window <d> -headroom <d> -restarts <d> [-after-hour <d>] -wave NAME[:KIND][=WAIT][,NAME[:KIND][=WAIT]...] [-wave ...] [-places N] [-seventh NAME] [-rate NAME=BYTES_PER_S ...] [-scope-bytes NAME=BYTES ...] [-recall-time <d> -recall-copy COPY=NAME[,NAME...] ...] [-price NAME=USD_PER_MONTH ...] [-previous <shapes.json>] -out <plan.json>",
+	fs := newCommandFlagSet("campaign-plan", "-dump-snapshot <RFC 3339> -copy-ready <RFC 3339> [-copy COPY=NAME[,NAME...]@<RFC 3339> ...] [-move COPY=NAME[,NAME...]@<RFC 3339>] -clone <d> -warmup <d> -window <d> -headroom <d> -restarts <d> [-after-hour <d>] [-connection-memory-split NAME=<d>] -wave NAME[:KIND][=WAIT][,NAME[:KIND][=WAIT]...] [-wave ...] [-places N] [-seventh NAME] [-rate NAME=BYTES_PER_S ...] [-scope-bytes NAME=BYTES ...] [-recall-time <d> -recall-copy COPY=NAME[,NAME...] ...] [-price NAME=USD_PER_MONTH ...] [-previous <shapes.json>] -out <plan.json>",
 		`Plans one dump's shape runs on its copy, running nothing: the dump's restores, when each run's
 clone, measured replay and headroom steps start, whether each replay starts within its window, 24
 hours from its copy's ready time (its start_by; for a run of n4-48's move, -move, the prepared
@@ -772,6 +792,7 @@ JSON fields:
 	fs.DurationVar(&steps.headroom, "headroom", 0, "the headroom steps' total, after the measured hour, in wave 1's runs where the plan keeps them; 0 for none (required)")
 	fs.DurationVar(&steps.restarts, "restarts", 0, "the restart steps' total, the last steps of each run; 0 for none (required)")
 	fs.DurationVar(&steps.afterHour, "after-hour", 0, "item 2's time after a run's measured hour and before its headroom steps: its bound and the dry run's collection and restart, taken by each run at the head's build, never the base's control (default 0: none)")
+	fs.Func("connection-memory-split", "the -wave name of the run whose first run splits the memory of Dispatch's sessions, and that step's warm-up, replay and three states together, as NAME=DURATION, added after its headroom steps (default: no run)", steps.split.set)
 	var waves campaignWaves
 	fs.Var(&waves, "wave", "one wave's runs as NAME[:KIND][=WAIT][,NAME[:KIND][=WAIT]...], KIND the run's kind (first, second, control, control-delay, rerun or ladder; none is taken as a first run), WAIT its graph-wait estimate (a duration; with none, from -scope-bytes over -rate), repeated for each wave in wave order (at least one)")
 	places := fs.Int("places", campaignMaxPlaces, "the most runs that go at once, 1 to 6: fewer where a larger fleet or dispatch-scratch's quota leaves no room; a wave's runs past them queue for the first place to free")
@@ -817,6 +838,9 @@ JSON fields:
 		return slices.ContainsFunc(waves, func(w []campaignWaveRun) bool {
 			return slices.ContainsFunc(w, func(r campaignWaveRun) bool { return r.name == name })
 		})
+	}
+	if s := steps.split.run; s != "" && !named(s) {
+		return fmt.Errorf("-connection-memory-split names %s, which no -wave names", s)
 	}
 	for _, c := range copies {
 		for _, name := range c.runs {

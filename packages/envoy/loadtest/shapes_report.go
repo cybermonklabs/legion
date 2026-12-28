@@ -763,6 +763,7 @@ type shapeRun struct {
 	Readings           map[string]float64      `json:"readings"`
 	Neighbour          []shapeNeighbourReached `json:"neighbour,omitempty"`
 	DiskReads          *shapeDiskReads         `json:"disk_reads,omitempty"`
+	ConnectionMemory   *shapeConnectionMemory  `json:"connection_memory,omitempty"`
 	Prewarm            []shapePrewarmRow       `json:"prewarm,omitempty"`
 	Schedule           *mixScheduleRecord      `json:"schedule"`
 	MixSHA256          string                  `json:"mix_sha256,omitempty"`
@@ -1175,6 +1176,7 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 	if err := readRunRows(arg.Dir, &run); err != nil {
 		return run, price, where(err)
 	}
+	run.ConnectionMemory = readShapeConnectionMemory(arg.Dir)
 	void := func(class, reason string) {
 		run.VoidReasons = append(run.VoidReasons, reason)
 		if run.VoidClass == "" || class == voidServerCPU {
@@ -2953,6 +2955,7 @@ func renderShapesMarkdown(sum shapesSummary) string {
 		}
 	}
 	writeShapeDiskReads(&b, sum.Shapes)
+	writeShapeConnectionMemory(&b, sum)
 	b.WriteString("\n## Prewarm steps\n\n| Shape | Run | Step | Restart to first connection, s | Then back within the search limit, s | Graphs still cold |\n| --- | --- | --- | ---: | ---: | ---: |\n")
 	for _, s := range sum.Shapes {
 		for _, r := range s.Runs {
@@ -3043,7 +3046,9 @@ for a control), graph-walkable's graphs-warm.json, the prewarm's prewarm-log.txt
 prewarm-<step>.json, and, for a shared shape, the neighbour load's neighbour.json (neighbour-drive's)
 and neighbour-cpu.json (neighbour-cpu's), each refused, naming it, where it holds a field its writer
 does not write; a run without a run.json, or with another kind or layout, is refused, naming
-it. A shape's case is its -run's: shared, beside the other databases under their neighbour load,
+it. Its connection-memory.json (connection-memory's), where it holds one, gates nothing, and one that
+does not read is posted with why.
+A shape's case is its -run's: shared, beside the other databases under their neighbour load,
 or alone. A ladder run's NAME is its case and its tier's vCPUs (shared-96, alone-64).
 A run is void, and counts for nothing, when:
   - it started (its replay's warm-up) more than 24 hours after its copy was ready: by the judge's
@@ -3249,7 +3254,7 @@ copies_stopped, copies_held_check, limits, taken, take_again, recall_missed, cam
 price_record, its first run's price.json as written, its cpu_p95, the highest of its counted
 runs, its state (pending, late, passed, failed, stopped or held), and each run's counted, its
 neighbour load reached against its targets, its disk's reads by minute with those the neighbours
-left out (disk_reads, which changes no verdict), its prewarm steps, its schedule, summary.json's
+left out (disk_reads) and its database sessions' memory (connection_memory), which change no verdict, its prewarm steps, its schedule, summary.json's
 mix.schedule as written (null where the replay wrote none), its mix_sha256, and its index_upkeep)
 and SHAPES.md,
 which a rehearsal's report opens with a line saying so, whose row for
@@ -3349,6 +3354,7 @@ none is.`)
 		return err
 	}
 	sum.Rehearsal = rehearsal
+	sum.checkConnectionMemory()
 	if err := os.MkdirAll(*out, 0o755); err != nil {
 		return err
 	}

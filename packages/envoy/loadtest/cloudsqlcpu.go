@@ -161,6 +161,8 @@ func readCloudSQLSeries(ctx context.Context, client *http.Client, base string, t
 	return series[""], err
 }
 
+// readCloudSQLSeriesBy reads a metric's series by one of its labels, aligned to the minute by aligner, or, with
+// none, as the instance's samples stand.
 func readCloudSQLSeriesBy(ctx context.Context, client *http.Client, base string, tokens oauth2.TokenSource, project, metric, aligner, databaseID, label string, ws, we time.Time) (map[string][]cloudsqlPoint, error) {
 	endpoint := strings.TrimSuffix(base, "/") + "/v3/projects/" + url.PathEscape(project) + "/timeSeries"
 	points := map[string][]cloudsqlPoint{}
@@ -170,8 +172,10 @@ func readCloudSQLSeriesBy(ctx context.Context, client *http.Client, base string,
 		q.Set("filter", cloudsqlFilter(metric, databaseID))
 		q.Set("interval.startTime", ws.UTC().Format(time.RFC3339))
 		q.Set("interval.endTime", we.UTC().Format(time.RFC3339))
-		q.Set("aggregation.alignmentPeriod", promDuration(cloudsqlAlignment))
-		q.Set("aggregation.perSeriesAligner", aligner)
+		if aligner != "" {
+			q.Set("aggregation.alignmentPeriod", promDuration(cloudsqlAlignment))
+			q.Set("aggregation.perSeriesAligner", aligner)
+		}
 		if pageToken != "" {
 			q.Set("pageToken", pageToken)
 		}

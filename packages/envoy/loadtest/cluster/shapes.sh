@@ -4,7 +4,7 @@ cmd_shape() {
   scratch_shape_split "$@"
   dispatch_env_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   graph_bound_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
-  parse "$UP_VALUE_FLAGS prepared instance-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy prepare-record search-index-fix headroom headroom-duration prewarm prewarm-duration prewarm-at prewarm-past-60 prewarm-past-60-size prewarm-scope-bytes prewarm-log-pattern neighbour-profile neighbour-conns neighbour-start-minute wave run-kind hub-claim-bytes pause-max start-by after-hour-bound swap-index swap-index-bytes database-gauge-project $SQL_PROXY_FLAGS $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS keep-instance drop-neighbours base-build pause-after-measured print-requests" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
+  parse "$UP_VALUE_FLAGS prepared instance-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy prepare-record search-index-fix headroom headroom-duration prewarm prewarm-duration prewarm-at prewarm-past-60 prewarm-past-60-size prewarm-scope-bytes prewarm-log-pattern neighbour-profile neighbour-conns neighbour-start-minute wave run-kind hub-claim-bytes pause-max start-by after-hour-bound swap-index swap-index-bytes database-gauge-project $SQL_PROXY_FLAGS $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS keep-instance drop-neighbours base-build pause-after-measured print-requests connection-memory-split" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"
   if [ -n "${OPT[print-requests]:-}" ]; then
     shape_requests
@@ -48,7 +48,7 @@ cmd_shape() {
     die "shape: --run-kind '${OPT[run-kind]:-}' is not first, second, control, control-delay, rerun or ladder: the kind of run run.json records for the campaign's late-run rule"
   case ${OPT[run-kind]} in
     second | control | control-delay)
-      for f in headroom prewarm; do
+      for f in headroom prewarm connection-memory-split; do
         [ -z "${OPT[$f]:-}" ] ||
           die "shape: --run-kind ${OPT[run-kind]} takes no --$f: a second run and each control run hold the warm-up, the graph wait and the measured hour alone, since their headroom and prewarm steps would repeat the first run's"
       done
@@ -167,6 +167,7 @@ shape_hub_claim() {
     for f in ${HEADROOM_LIST[@]+"${HEADROOM_LIST[@]}"}; do
       HUB_W=$((HUB_W + $(awk -v f="$f" -v s=$((HUB_WU + SHAPE_HEADROOM_SECONDS)) 'BEGIN { x = f * s; printf "%d", (x == int(x) ? x : int(x) + 1) }')))
     done
+    [ -z "${OPT[connection-memory-split]:-}" ] || HUB_W=$((HUB_W + HUB_WU + SHAPE_HEADROOM_SECONDS + 3 * CONNECTION_MEMORY_STATE_SECONDS))
     HUB_W=$((HUB_W + ${#PREWARM_LIST[@]} * (HUB_WU + SHAPE_PREWARM_SECONDS)))
     [ -z "$SHAPE_PAST_60" ] || HUB_W=$((HUB_W + SHAPE_PAST_60_SIZE_SECONDS - SHAPE_PREWARM_SECONDS))
     hub_claim_size
@@ -225,19 +226,25 @@ shape_headroom_opts() {
   local spec=${OPT[headroom]:-} factors=() f seen=" "
   HEADROOM_LIST=() SHAPE_HEADROOM_DURATION="" SHAPE_HEADROOM_SECONDS=0
   if [ -z "$spec" ]; then
-    [ -z "${OPT[headroom-duration]:-}" ] || die "shape: --headroom-duration belongs to --headroom: the headroom steps after the measured replay"
-    return 0
+    if [ -z "${OPT[connection-memory-split]:-}" ]; then
+      [ -z "${OPT[headroom-duration]:-}" ] || die "shape: --headroom-duration belongs to --headroom: the headroom steps after the measured replay"
+      return 0
+    fi
+  else
+    [[ $spec =~ ^[0-9]+(\.[0-9]+)?(,[0-9]+(\.[0-9]+)?)*$ ]] || die "shape: --headroom '$spec' is not a list of factors above 1 (for example 1.2,1.5), each at most once"
+    IFS=, read -r -a factors <<<"$spec"
+    for f in "${factors[@]}"; do
+      awk -v n="$f" 'BEGIN { exit !(n > 1) }' && [[ $seen != *" $f "* ]] ||
+        die "shape: --headroom '$spec' is not a list of factors above 1 (for example 1.2,1.5), each at most once"
+      seen+="$f "
+      HEADROOM_LIST+=("$f")
+    done
   fi
-  [[ $spec =~ ^[0-9]+(\.[0-9]+)?(,[0-9]+(\.[0-9]+)?)*$ ]] || die "shape: --headroom '$spec' is not a list of factors above 1 (for example 1.2,1.5), each at most once"
-  IFS=, read -r -a factors <<<"$spec"
-  for f in "${factors[@]}"; do
-    awk -v n="$f" 'BEGIN { exit !(n > 1) }' && [[ $seen != *" $f "* ]] ||
-      die "shape: --headroom '$spec' is not a list of factors above 1 (for example 1.2,1.5), each at most once"
-    seen+="$f "
-    HEADROOM_LIST+=("$f")
-  done
   SHAPE_HEADROOM_DURATION=${OPT[headroom-duration]:-}
-  [ -n "$SHAPE_HEADROOM_DURATION" ] || die "shape: --headroom needs --headroom-duration D: each headroom step's window"
+  if [ -z "$SHAPE_HEADROOM_DURATION" ]; then
+    [ -z "$spec" ] || die "shape: --headroom needs --headroom-duration D: each headroom step's window"
+    die "shape: --connection-memory-split needs --headroom-duration D: its replay's window, which each headroom step has too"
+  fi
   valid duration "$SHAPE_HEADROOM_DURATION" || die "shape: --headroom-duration '$SHAPE_HEADROOM_DURATION' is not a whole number of s, m or h"
   SHAPE_HEADROOM_SECONDS=$(duration_seconds "$SHAPE_HEADROOM_DURATION")
 }
@@ -354,6 +361,7 @@ shape_run() {
   shape_warmup_plan
   REPLAY_STEP_FILES=("$RUN_DIR/instance.json") REPLAY_NEIGHBOUR_PROFILE=${OPT[neighbour-profile]:-}
   [ -n "$REPLAY_BASE_BUILD" ] || REPLAY_GRAPHS_WARM=deadline AFTER_HOUR_STEP=shape
+  CONNECTION_MEMORY_STEP=shape
   [ -z "$SWAP_BYTES" ] || printf '%s\n' "$SWAP_BYTES" >"$RUN_DIR/$HUB_STORE_RESERVE" || die "shape: writing $RUN_DIR/$HUB_STORE_RESERVE failed"
   REPLAY_STARTED_AT="" warmup=${OPT[warmup]-}
   if [ -n "$SHAPE_CACHE_ON" ]; then
@@ -377,10 +385,12 @@ shape_run() {
   [ -z "$REPLAY_GRAPHS_WARM" ] || REPLAY_GRAPHS_WARM=stall
   if [ -z "$REPLAY_VOID$REPLAY_LATE" ]; then
     ((${#PREWARM_LIST[@]} == 0)) || shape_prewarm_gate
-    ((${#HEADROOM_LIST[@]} == 0 && ${#PREWARM_LIST[@]} == 0)) || shape_untimed
+    ((${#HEADROOM_LIST[@]} == 0 && ${#PREWARM_LIST[@]} == 0)) && [ -z "${OPT[connection-memory-split]:-}" ] || shape_untimed
     ((${#HEADROOM_LIST[@]} == 0)) || shape_headroom
   fi
   REPLAY_GRAPHS_WARM=""
+  # With no graph wait, so that a cold graph in this step voids no later one.
+  [ -z "${OPT[connection-memory-split]:-}" ] || [ -n "$REPLAY_VOID$REPLAY_LATE" ] || shape_connection_memory
   if [ -z "$REPLAY_VOID$REPLAY_LATE" ] && ((${#PREWARM_LIST[@]} > 0)); then shape_prewarm; fi
   swap_index_step
   shape_upkeep_summary
@@ -1158,6 +1168,65 @@ shape_headroom() {
     [ -z "$REPLAY_VOID$REPLAY_LATE" ] || break
   done
   OPT[rate-multiple]=$rate OPT[session-multiple]=$sess OPT[duration]=$duration
+}
+
+shape_connection_memory() {
+  local duration=${OPT[duration]}
+  OPT[duration]=$SHAPE_HEADROOM_DURATION CONNECTION_MEMORY_SPLIT_STEP=memory CONNECTION_MEMORY_LOST=""
+  dispatch_start
+  replay_mix_run "$CONNECTION_MEMORY_SPLIT_STEP" "${OPT[mix]}" "${OPT[rate-multiple]}" "${OPT[session-multiple]}" "${OPT[mix-hour]}" "$SHAPE_HEADROOM_DURATION" "${OPT[probe]:-}"
+  OPT[duration]=$duration CONNECTION_MEMORY_SPLIT_STEP=""
+}
+
+connection_memory_count() {
+  local name=$1 dir=$2 script rc=0
+  CONNECTION_MEMORY_DRAIN_AT=""
+  # shellcheck disable=SC2016 # expanded by the runner's sh
+  script=$(printf '# connection-memory-states\n%s\n/work/loadgen connection-memory-states -pg-file "$f" -state drain\n' "$COPY_DSN_ENV_PREFIX")
+  runner_exec -t "$CONNECTION_MEMORY_COUNT_SECONDS" sh -c "$script" sh >"$dir/dispatch-sessions.json" || rc=$?
+  if ((rc != 0)) || ! jq -e '.states[0].counts[0].pools | objects' "$dir/dispatch-sessions.json" >/dev/null 2>&1; then
+    note "replay-mix $name: counting Dispatch's sessions as the drain starts (loadgen connection-memory-states) ended with $rc, so the run ships no $CONNECTION_MEMORY_STATES_FILE"
+    return 0
+  fi
+  CONNECTION_MEMORY_DRAIN_AT=$(utc_ms)
+}
+
+# Written as the copy's vectors are counted again, the first read of the instance after the servers' stop.
+connection_memory_record() {
+  local name=$1 dir=$2
+  [ -n "$CONNECTION_MEMORY_DRAIN_AT" ] || return 0
+  # shellcheck disable=SC2016 # jq's variables
+  jq --arg from "$CONNECTION_MEMORY_DRAIN_AT" --arg stopping "$REPLAY_STOPPING_AT" --arg stopped "$REPLAY_STOPPED_AT" --arg next "$(utc_ms)" \
+    '.states[0] += {from: $from, to: $stopping} | .states += [{name: "stopped", from: $stopped, to: $next, counts: []}]' \
+    "$dir/dispatch-sessions.json" >"$dir/$CONNECTION_MEMORY_STATES_FILE" || {
+    note "replay-mix $name: writing $dir/$CONNECTION_MEMORY_STATES_FILE failed, so the run ships none"
+    return 0
+  }
+  runner_put "$dir/$CONNECTION_MEMORY_STATES_FILE" "/work/steps/$name/$CONNECTION_MEMORY_STATES_FILE"
+}
+
+connection_memory_split() {
+  local name=$1 dir=$2 state job rc out
+  shift 2
+  out=/work/steps/$name/$(step_file "$name" "$CONNECTION_MEMORY_STATES_FILE")
+  for state; do
+    [ -z "$CONNECTION_MEMORY_LOST" ] || return 0
+    job=connection-memory-$state
+    endpoints "$job"
+    note "replay-mix $name: the sessions' memory: holding the state $state for three whole clock minutes (loadgen connection-memory-states)"
+    runner_start -C "$JOB_SECRETS" "$job" /work/loadgen connection-memory-states -pg-file "$JOB_SECRETS/pg-url" -state "$state" -states "$out"
+    rc=$(runner_wait "$job" "$CONNECTION_MEMORY_STATE_SECONDS" "$dir") || rc="no exit status"
+    [ "$rc" = 0 ] || {
+      CONNECTION_MEMORY_LOST=$state
+      note "replay-mix $name: the state $state ended with $rc (see $dir/$job.log), so the split of the sessions' memory stops there"
+    }
+  done
+}
+
+connection_memory_ship() {
+  local file
+  file=$(step_file "$1" "$CONNECTION_MEMORY_STATES_FILE")
+  ! kube_read exec "$RUNNER_POD" -c runner -- test -e "/work/steps/$1/$file" 2>/dev/null || step_job_files "$1" "$file"
 }
 
 shape_prewarm() {

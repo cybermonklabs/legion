@@ -1345,6 +1345,12 @@ case $verb in
         graph_walkable_fake "$c"
         exit $?
         ;;
+      # loadgen connection-memory-states' one count at the start of the measured step's drain, where
+      # FAKE_SESSIONS has the server answer it.
+      "sh -c # connection-memory-states"*)
+        [ -n "${FAKE_SESSIONS:-}" ] || { echo 'loadgen connection-memory-states: connect: connection refused' >&2; exit 1; }
+        echo '{"states":[{"name":"drain","counts":[{"at":"2026-10-28T10:01:05Z","pools":{"dispatch-leases":[{"pid":12,"backend_start":"2026-10-28T09:20:00Z"}],"shared":[{"pid":11,"backend_start":"2026-10-28T09:20:00Z"}]}}]}]}'
+        ;;
       # loadgen server-network on the instance's own database.
       "sh -c # server-network"*)
         [ -z "${FAKE_NETWORK_FAIL:-}" ] || { echo 'loadgen server-network: take the instance rows: connection refused' >&2; exit 1; }
@@ -3272,7 +3278,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   CLUSTER_TEST_OVERRIDE CLUSTER_TEST_JQ_FAULT FAKE_KILL_REMOVES FAKE_KILL_REPLACES CLUSTER_TEST_REFUSE \
   FAKE_HUB_DF_DIR FAKE_HUB_DF_FAIL FAKE_HUB_PVCS FAKE_RUN_OBJECTS_FAIL FAKE_EVENTS_FAIL \
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
-  FAKE_SCRATCH_SQL_FAIL FAKE_SCRATCH_ADDRESS FAKE_HNSW FAKE_HNSW_M1_MISSING FAKE_COPY_MULTIPLE FAKE_JUDGE_INPUT_FAIL FAKE_NETWORK_FAIL FAKE_SQL_FILE_FAIL FAKE_SEARCH_P95 \
+  FAKE_SCRATCH_SQL_FAIL FAKE_SCRATCH_ADDRESS FAKE_HNSW FAKE_HNSW_M1_MISSING FAKE_COPY_MULTIPLE FAKE_JUDGE_INPUT_FAIL FAKE_NETWORK_FAIL FAKE_SESSIONS FAKE_SQL_FILE_FAIL FAKE_SEARCH_P95 \
   FAKE_NEIGHBOUR_DBS FAKE_DROP_HELD FAKE_GRAPH_COLD FAKE_GRAPH_COLD_PREWARM FAKE_PREWARM_RATE_NONE FAKE_GRAPH_LATE FAKE_GRAPH_STALL_BAD FAKE_FILL_STATE FAKE_SEARCH_BUILD FAKE_SEARCH_INDEX FAKE_SEARCH_LEFT \
   FAKE_GRAPH_HOLD FAKE_YIELD_AT_CURRENT FAKE_SCRATCH_TRACK_IO FAKE_MAX_WAL_SIZE FAKE_HUB_STREAMS FAKE_GRAPH_TAKES FAKE_CALIBRATE_PROFILE \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
@@ -10391,6 +10397,79 @@ in_order "judged=$(kline '/work/loadgen judge-input ')" "after-hour=$started" "u
 grep -qxE 'shape [^ ]+ after-hour.json' "$fake/job-files-runs" && jq -e '[.[].name] == ["hour", "drain"]' "$fake/kept-periods.json" >/dev/null ||
   fail "the lost item 2's record was not shipped, or item 4 kept a restart that never served: $(cat "$fake/job-files-runs"); $(cat "$fake/kept-periods.json" 2>/dev/null)"
 pass "a restart whose pods are never ready within the start's own bound loses item 2 with that cause, stops the servers it started and goes on to step 3, which starts them itself and runs no item 2 and no count past its window, the run ending well; item 4 keeps the hour and the drain"
+}
+
+part_shape_connection_memory() {
+
+local run_dir counted recorded stopping states file=connection-memory-states.json split=/work/steps/memory/connection-memory-states-memory.json
+shape_setup
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-connection-memory
+mkdir -p "$fake/runner/work/steps/memory" && printf '{"states": []}\n' >"$fake/runner$split"
+FAKE_SESSIONS=1 run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --neighbour-profile "$nprofile" \
+  --headroom 1.2 --headroom-duration 1m --prewarm restart --prewarm-duration 1m --prewarm-at 30s --connection-memory-split
+((RC == 0)) || fail "shape with the split of the sessions' memory exited $RC: $(cat "$tmp/out")"
+run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)
+
+counted=$(kline '# connection-memory-states')
+stopping=$(kline_after "$counted" 'scale deployment dispatch --replicas 0')
+recorded=$(kline ":/work/steps/shape/$file")
+in_order "neighbour-stop=$(awk '/kill -TERM/ && /neighbour-shape/ { print NR; exit }' "$fake/kubectl.log")" "counted=$counted" \
+  "sampler-stop=$(awk '/kill -TERM/ && /scrape-shape/ { print NR; exit }' "$fake/kubectl.log")" "stopping=$stopping" "recorded=$recorded" \
+  "judged=$(kline '/work/loadgen judge-input ')" "shipped=$(awk -v f="$file" '/job-files -step/ && index($0, " shape ") && index($0, f) { print NR; exit }' "$fake/kubectl.log")" \
+  "measured=$(awk '/job-files -step/ && /run-measured.json/ { print NR; exit }' "$fake/kubectl.log")"
+[ "$(grep -c '# connection-memory-states' "$fake/kubectl.log")" = 1 ] || fail "a step but the measured one counted its sessions at its drain"
+jq -e '[.states[].name] == ["drain", "stopped"] and (.states[0].counts[0].pools | keys) == ["dispatch-leases", "shared"]
+  and .states[0].from < .states[0].to and .states[0].to <= .states[1].from and .states[1].from < .states[1].to and .states[1].counts == []' \
+  "$fake/runner/work/steps/shape/$file" >/dev/null ||
+  fail "the measured step's $file does not hold the drain to the servers' stop, with its one count, and the time from their stop to the next read of the instance: $(cat "$fake/runner/work/steps/shape/$file" 2>/dev/null)"
+
+states=$(grep '^connection-memory-' "$fake/runner-starts" | sed -E 's/^(connection-memory-[a-z_]+) .* -state ([a-z_]+) -states ([^ ]+).*$/\1 \2 \3/')
+[ "$states" = "connection-memory-step_end step_end $split
+connection-memory-shared_ended shared_ended $split
+connection-memory-stopped stopped $split" ] || fail "the split's three states did not each run once, in order, on the step memory's own file alone: $states"
+grep -qE '^replay-mix-memory .* -rate-multiple 10 -session-multiple 1 -duration 1m ' "$fake/runner-starts" ||
+  fail "the split's step does not replay at the measured rate for --headroom-duration: $(grep '^replay-mix-' "$fake/runner-starts")"
+[ "$(grep -oE '^replay-mix-[a-z0-9.-]+' "$fake/runner-starts" | paste -sd' ')" = "replay-mix-shape replay-mix-headroom-1.2 replay-mix-memory replay-mix-prewarm-restart" ] ||
+  fail "the split's step is not between the headroom and the prewarm steps: $(grep -oE '^replay-mix-[a-z0-9.-]+' "$fake/runner-starts" | paste -sd' ')"
+in_order "replay=$(kline 'run -source mix -allow-foreign -name memory ')" "step_end=$(kline '-state step_end')" "step_end-over=$(kline 'cat /work/logs/connection-memory-step_end.rc')" \
+  "shared_ended=$(kline '-state shared_ended')" "shared_ended-over=$(kline 'cat /work/logs/connection-memory-shared_ended.rc')" \
+  "stop=$(kline_after "$(kline '-state shared_ended')" 'scale deployment dispatch --replicas 0')" "stopped=$(kline '-state stopped')" \
+  "stopped-over=$(kline 'cat /work/logs/connection-memory-stopped.rc')" "shipped=$(kline 'connection-memory-states-memory.json' last)"
+[ "$(grep '^memory ' "$fake/job-files-runs" | sed -E 's/^memory [^ ]+ //')" = connection-memory-states-memory.json ] ||
+  fail "the split's step ships other than its states, under its own name: $(grep '^memory ' "$fake/job-files-runs")"
+! grep -qF 'judge-input -step /work/steps/memory ' "$fake/kubectl.log" ||
+  fail "the split's step was judged, so a judge's input that fails would end the run"
+jq -e '.void_step == null and ([.steps[].step] | index("graphs-warm-headroom-1.2") != null and index("graphs-warm-memory") == null)' "$fake/runner/work/steps/shape/shape.json" >/dev/null ||
+  fail "the split's step waited for the meaning graphs, so a cold one would void it and take the prewarm steps and the index swap with it: $(jq -c '[.void_step, [.steps[].step]]' "$fake/runner/work/steps/shape/shape.json")"
+jq -e '.hub_claim.window_seconds == 120 + 2232 + 1860 + 1860 + 900' "$fake/runner/work/steps/shape/shape.json" >/dev/null ||
+  fail "the hub's claims hold other than the 2-minute window, 1.2 times a warm-up and a minute, a prewarm step and the split's warm-up, minute and three states: $(jq -c .hub_claim "$fake/runner/work/steps/shape/shape.json")"
+pass "the measured step counts Dispatch's sessions once, at the start of its drain, and records the drain, the servers' stop and the next read of the instance, ending no session and holding for nothing; --connection-memory-split replays once more at the measured rate after the headroom steps, with no graph wait and no judge, holds the step's end, ends the shared pool's sessions and holds, stops the servers and holds, and ships the three states alone, its bytes in the hub's claims"
+}
+
+part_shape_connection_memory_lost() {
+
+local bad flags
+shape_setup
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-connection-memory-lost
+for bad in "--connection-memory-split|--connection-memory-split needs --headroom-duration D" \
+  "--connection-memory-split --headroom-duration soon|--headroom-duration 'soon' is not a whole number" \
+  "--headroom-duration 1m|--headroom-duration belongs to --headroom"; do
+  read -r -a flags <<<"${bad%%|*}"
+  run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --drop-neighbours "${flags[@]}"
+  { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "shape took '${bad%%|*}': $(cat "$tmp/out")"
+done
+run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_core[@]}" --wave 1 --run-kind second --drop-neighbours --connection-memory-split --headroom-duration 1m
+{ ((RC != 0)) && grep -qF -- "--run-kind second takes no --connection-memory-split" "$tmp/out"; } || fail "a second run took --connection-memory-split: $(cat "$tmp/out")"
+no_create || fail "a refused --connection-memory-split created something"
+FAKE_RC_FAIL_JOB=connection-memory-step_end run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --drop-neighbours --connection-memory-split --headroom-duration 1m
+((RC == 0)) || fail "a run whose sessions could not be counted exited $RC, not 0: $(cat "$tmp/out")"
+grep -qF 'so the run ships no connection-memory-states.json' "$tmp/out" && ! grep -q 'connection-memory-states' "$fake/job-files-runs" ||
+  fail "a count that failed was not said, or its file was shipped: $(cat "$fake/job-files-runs")"
+! grep -qE '^connection-memory-(shared_ended|stopped) ' "$fake/runner-starts" ||
+  fail "the split went on past a state that failed: $(grep '^connection-memory-' "$fake/runner-starts")"
+pass "--connection-memory-split needs the step's length and is refused on a second run; a count or a state that fails is said, ships no file, ends no session and holds no run"
 }
 
 part_shape_after_hour_base() {

@@ -204,7 +204,7 @@ type pgStatsDB interface {
 }
 
 var openPGStats = func(ctx context.Context, url string) (pgStatsDB, error) {
-	conn, err := pgx.Connect(ctx, url)
+	conn, err := connectAs(ctx, url, "loadgen-pg-statements")
 	if err != nil {
 		return nil, err
 	}

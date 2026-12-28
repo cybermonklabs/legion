@@ -107,6 +107,7 @@ go_library(
         "background_report.go",
         "backlog.go",
         "campaign.go",
+        "campaign_connection_memory.go",
         "campaign_job_files.go",
         "campaign_plan.go",
         "campaign_recall_disposition.go",
@@ -129,6 +130,8 @@ go_library(
         "cloudsqlcpu.go",
         "codepaths.go",
         "conditionalreads.go",
+        "connection_memory.go",
+        "connection_memory_states.go",
         "copy.go",
         "copy_census.go",
         "copy_checkpoint.go",
@@ -326,6 +329,7 @@ go_library(
         "server_speed.go",
         "sessions.go",
         "shapeprice.go",
+        "shapes_connection_memory.go",
         "shapes_disk_reads.go",
         "shapes_report.go",
         "sizing.go",
@@ -517,6 +521,7 @@ go_test(
         "cloudsqlcpu_test.go",
         "cluster_hub_size_test.go",
         "conditionalreads_test.go",
+        "connection_memory_test.go",
         "copy_vocabulary_test.go",
         "copyinv_search_kinds_test.go",
         "credential_file_test.go",
@@ -1846,6 +1851,7 @@ go_test(
 # gazelle:exclude campaign_check_hosts_test.go
 # gazelle:exclude campaign_check_versions_test.go
 # gazelle:exclude campaign_checks_test.go
+# gazelle:exclude campaign_connection_memory_test.go
 # gazelle:exclude campaign_decisions_test.go
 # gazelle:exclude campaign_degraded_test.go
 # gazelle:exclude campaign_fixture_test.go
@@ -1938,6 +1944,7 @@ go_test(
     name = "loadtest_campaign_runs_test",
     size = "small",
     srcs = [
+        "campaign_connection_memory_test.go",
         "campaign_decisions_test.go",
         "campaign_degraded_test.go",
         "campaign_fixture_test.go",
@@ -2244,6 +2251,7 @@ go_test(
 # gazelle:exclude prewarm_rate_test.go
 # gazelle:exclude prewarm_test.go
 # gazelle:exclude shapeprice_test.go
+# gazelle:exclude shapes_connection_memory_test.go
 # gazelle:exclude shapes_report_test.go
 # keep
 go_test(
@@ -2269,6 +2277,7 @@ go_test(
         "prewarm_test.go",
         "shape_fixture_test.go",
         "shapeprice_test.go",
+        "shapes_connection_memory_test.go",
         "shapes_report_fixture_test.go",
         "shapes_report_test.go",
         "shown_fixture_test.go",
@@ -2288,6 +2297,7 @@ go_test(
     ],
 )
 
+# gazelle:exclude connection_memory_states_test.go
 # gazelle:exclude graph_walkable_test.go
 # gazelle:exclude hnsw_test.go
 # gazelle:exclude link_cost_test.go
@@ -2300,6 +2310,7 @@ go_test(
     size = "small",
     srcs = [
         "cloudsql_fixture_test.go",
+        "connection_memory_states_test.go",
         "credential_file_test.go",
         "graph_walkable_test.go",
         "hnsw_test.go",

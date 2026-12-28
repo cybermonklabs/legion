@@ -1030,7 +1030,7 @@
 #                  --wave N --run-kind first|second|control|control-delay|rerun|ladder
 #                  [--keep-instance] [--base-build] [--dispatch-env NAME=VALUE]... [--graph-bound KIND>N|KIND>=N]... [--graph-kinds FILE]
 #                  [--production-env NAME=VALUE]... [--database-gauge-project P]
-#                  [--prewarm-log-pattern TEXT] [--headroom F[,F...] --headroom-duration D]
+#                  [--prewarm-log-pattern TEXT] [--headroom F[,F...]] [--connection-memory-split] [--headroom-duration D]
 #                  [--prewarm STEP[,STEP...] --prewarm-duration D --prewarm-at OFFSET
 #                   [--prewarm-past-60 ID [--prewarm-past-60-size D] --prewarm-scope-bytes N]]
 #                  [--hub-claim-bytes N] [--pause-after-measured --pause-max D] [--after-hour-bound D]
@@ -1077,7 +1077,7 @@
 #       not, as prepare does: shape.json's track_io_flag); replay-mix shape with every
 #       replay-mix flag given (its arms, --fault-delay among them, --warmup, --hot-set-relations and
 #       --embed-query-delays), which ships instance.json (the tool's last answer) with the step's
-#       files; the headroom steps; the prewarm steps; with the clone still there (with
+#       files; the headroom steps; the split of the sessions' memory; the prewarm steps; with the clone still there (with
 #       --keep-instance too, before the campaign's delete), every column of each related_checks row
 #       created in the measured window (the measured step's meta.json window_start to window_end), read
 #       in a SQL pod as psql's one JSON document {"columns": [names in the table's order, from the
@@ -1153,6 +1153,18 @@
 #       run. Each --headroom factor F (a number above 1) is one more replay-mix step, headroom-F,
 #       after the measured one, at --rate-multiple and --session-multiple times F for
 #       --headroom-duration, with no timed arm of the measured replay.
+#       The measured step also records what one of Dispatch's database sessions takes of the instance's
+#       memory, and only looks: loadgen connection-memory-states counts Dispatch's sessions by pool once,
+#       as the drain starts, and connection-memory-states.json holds that count, the drain until the
+#       servers' stop, and the time from their stop to the next read of the instance. It holds the run
+#       for nothing, and a count that fails is said, not fatal.
+#       With --connection-memory-split (never on a second run or a control), one more replay, the step
+#       memory, runs after the headroom steps and before the prewarm steps, at the measured replay's
+#       multiples for --headroom-duration, which it needs, with no neighbour load. After its drain it
+#       holds three states of three whole clock minutes each: the step's end, the shared pool's
+#       sessions ended (pg_terminate_backend), and the servers stopped. It waits for no graph and has
+#       no judge's input, so nothing in it voids the run or a later step. The one file it ships,
+#       connection-memory-states-memory.json, holds each state's times and its sessions at both ends.
 #       Each --prewarm step, restart, stop, restart:NAME=VALUE[,NAME=VALUE...] or
 #       stop:NAME=VALUE[,NAME=VALUE...] (a restart, or a stop and start, whose step carries server
 #       settings: each NAME a DISPATCH_ setting, at most once in the step, each VALUE on one line,
@@ -2216,6 +2228,10 @@ KEPT_PERIODS_FILE=kept-periods.json
 KEPT_LINES_FILE=kept-lines.json
 KEPT_LINES_GZ_FILE=kept-lines.jsonl.gz
 KEPT_HOUR_GAP_AFTER_SECONDS=60
+CONNECTION_MEMORY_STATES_FILE=connection-memory-states.json
+CONNECTION_MEMORY_COUNT_SECONDS=60
+CONNECTION_MEMORY_STATE_SECONDS=300
+CONNECTION_MEMORY_STEP="" CONNECTION_MEMORY_SPLIT_STEP="" CONNECTION_MEMORY_DRAIN_AT="" CONNECTION_MEMORY_LOST=""
 AFTER_HOUR_STEP="" AFTER_HOUR_BOUND_S="" AFTER_HOUR_SEEN=" " AFTER_HOUR_STREAM_PIDS=() AFTER_HOUR_PODS='[]' AFTER_HOUR_LOST="" AFTER_HOUR_RC=""
 SHAPE_PAUSE_START_S=""
 REPLAY_STOPPING_AT="" REPLAY_STOPPED_AT="" REPLAY_KILLED_POD="" REPLAY_KILLED_AT=""
@@ -8703,6 +8719,7 @@ replay_mix_run() {
   [ "$copy_source" != seed ] || attribution_passes_read "$name"
 
   local drain=$((REPLAY_DRAIN_SECONDS + 2 * REPLAY_SCRAPE_INTERVAL))
+  [ "$name" != "$CONNECTION_MEMORY_STEP" ] || connection_memory_count "$name" "$dir"
   note "replay-mix $name: draining for $drain s (60 s and two scrape intervals) with every Dispatch process up"
   sleep "$drain"
 
@@ -8716,6 +8733,7 @@ replay_mix_run() {
 
   replay_images_json "$name"
 
+  [ "$name" != "$CONNECTION_MEMORY_SPLIT_STEP" ] || connection_memory_split "$name" "$dir" step_end shared_ended
   replay_logs_follow "$name" "$dir"
   note "replay-mix $name: stopping each Dispatch process so it writes its final metrics lines"
   local stopd
@@ -8736,13 +8754,16 @@ replay_mix_run() {
     rc=$(runner_wait "pr-subscribers-$name" 60 "$dir")
     [ "$rc" = 0 ] || note "replay-mix $name: loadgen pr-subscribers ended with $rc; its record says what it held (see $dir/pr-subscribers-$name.log)"
   fi
+  [ "$name" != "$CONNECTION_MEMORY_SPLIT_STEP" ] || connection_memory_split "$name" "$dir" stopped
 
   replay_collect "$name" "$dir"
   replay_db_cpu "$name" "$dir"
   runner_exec cp "/work/logs/stub-embed-$name.log" "/work/steps/$name/stub-embed.log" ||
     note "replay-mix $name: copying the stub embedder's log into the step directory failed; judge-input reads no stub-embed.log"
+  [ "$name" != "$CONNECTION_MEMORY_STEP" ] || connection_memory_record "$name" "$dir"
   copy_vectors_after "$name"
-  replay_judge "$name" "/work/steps/$name/$base"
+  [ "$name" = "$CONNECTION_MEMORY_SPLIT_STEP" ] || replay_judge "$name" "/work/steps/$name/$base"
+  [ "$name" != "$CONNECTION_MEMORY_STEP" ] && [ "$name" != "$CONNECTION_MEMORY_SPLIT_STEP" ] || connection_memory_ship "$name"
   runner_stop stub-broker TERM || die "stopping the replay broker before credential removal failed"
   rc=$(runner_wait stub-broker 60)
   [[ $rc =~ ^[0-9]+$ ]] || die "waiting for the replay broker to stop failed"

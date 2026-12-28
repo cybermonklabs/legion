@@ -133,6 +133,28 @@ func TestCampaignPlanPutsItemTwoBetweenTheMeasuredHourAndStepThree(t *testing.T)
 	}
 }
 
+func TestCampaignPlanAddsTheMemorySplitToItsOwnFirstRunAlone(t *testing.T) {
+	plan := runCampaignPlanOn(t, "-copy-ready", "2026-12-01T06:00:00Z", "-wave", "a=1h,b=1h", "-wave", "a:second=0s", "-connection-memory-split", "a=1h")
+	for _, c := range []struct {
+		wave      int
+		name, end string
+	}{
+		{1, "a", "2026-12-01T11:00:00Z"},
+		{1, "b", "2026-12-01T10:00:00Z"},
+		{2, "a", "2026-12-01T13:00:00Z"},
+	} {
+		if r := planRun(t, plan, c.wave, c.name); !r.End.Equal(at(t, c.end)) {
+			t.Errorf("wave %d's %s ends at %s, want %s", c.wave, c.name, r.End, c.end)
+		}
+	}
+	for _, bad := range []string{"a", "a=soon", "a=-1h", "nobody=1h"} {
+		args := append([]string{"-out", filepath.Join(t.TempDir(), "plan.json")}, testPlanSteps...)
+		if err := runCampaignPlan(append(args, "-copy-ready", "2026-12-01T06:00:00Z", "-wave", "a=1h", "-connection-memory-split", bad)); err == nil || !strings.Contains(err.Error(), "-connection-memory-split") {
+			t.Errorf("-connection-memory-split %s ended with %v, want it refused by name", bad, err)
+		}
+	}
+}
+
 func TestCampaignPlanPlansAReplayPastItsStartBy(t *testing.T) {
 	plan := runCampaignPlanOn(t, "-copy-ready", "2026-12-01T06:00:00Z", "-wave", "a=1h,slow=24h", "-wave", "c=30m")
 	for _, c := range []struct {

@@ -31,6 +31,7 @@ In a `run-job` Job, `prepare`, `derive`, `shape` and `calibrate` give their runn
 There each of the four also checks every flag `up` takes before it makes its instance, so a flag `up` refuses makes none.
 Before the clone's delete, `shape` stores the related checks created in the measured hour as related-checks.json.
 Last, it measures the most bytes the instance sends, with nothing else running on it, as *network-limit.json* (`loadgen server-network`): one pod takes rows that the server makes itself on 32 connections for a minute.
+The measured step also gives what one of Dispatch's database sessions takes of the instance's memory, and how much is left for the file cache ([below](#what-one-database-session-takes)).
 `loadgen run` and `neighbour-drive` end that warm-up at the file the issue pod creates (`-warmup-end-file`, looked for every 10 s from `-warmup-min` on, `-warmup` at the latest), and the measured hour and the neighbour hour start at that end, which summary.json's and neighbour.json's `warmup` record.
 Beside a neighbour load both windows open on the first full clock minute after it, since Cloud Monitoring reads an instance's CPU in full clock minutes: `neighbour-drive -full-minute` logs the time its warm-up counts from, and `loadgen run -warmup-from` counts from the same.
 `neighbour-cpu` refuses a run whose window opens within a minute.
@@ -220,6 +221,7 @@ With `-recall-not-gating`, which a dry run gives it, no recall check gates a ver
 `campaign-plan` clones each run once a place is free and its copy is ready (`-copy`), recording `copy_fits` and `clone_fits`, takes n4-48's move as `-move COPY=NAME[,NAME...]@END` (the move holds no place, and its runs' window runs from the prepared copy's ready time), puts the first runs ahead of other runs among runs that can start (`-wave NAME:KIND`), plans an owed run on its steps alone, and holds each copy's recall check after its host run (`-recall-time`, `-recall-copy`).
 With `-one-recall-check`, the prepared copy's check decides the runs of its clones; a clone runs its own check on a dump where no run of the prepared copy is left to host one.
 With `-after-hour D` it puts item 2's time between the measured hour and step 3 of each run but the base's control, so the waves and the headroom steps' fit to each later replay's start-by count it. The campaign gives it item 2's bound (`-after-hour-bound`, default 20m, recorded in the state; a higher one needs INFRA-7170's architect) plus the dry run's times of the collection and the restart (`-after-hour-collection`, `-after-hour-restart`, each required but with `-dry-run`), and each run at the head's build `--after-hour-bound`.
+With `-connection-memory-split NAME=DURATION` it adds the split's step after the headroom steps of that run's first run, and of no other; the campaign's flag of that name takes the shape alone and works out the time.
 Once a run's files are in, the campaign posts item 2's times and how long the related-terms pass waited after the first restarted pod started, or that item 2 was lost or did not run and why; a dry run fails on a mark at the bound. shapes-result.md posts, for each run, item 1's count (seconds counted, the largest, missed and failed, to its end), item 2's counts before the restart and at the first ready pod, its two reads with any mark and its times, and item 4's lines, size, each pod's coverage and each write taken after a restart with both times, each or that it was lost and why; none of them changes a verdict or the named shape.
 While the index swap is owed (once, and once more for each `-resume -swap-again REFERENCE`, a request of INFRA-7302's architect), a first or second run of n4-48-inrow at the head's build takes the swap's bytes, the hub growth's 2 hours beside its full store, only where the room holds both after the running runs' stores and the waiting runs' least stores, and only then is given `--swap-index swap`; a run that cannot take them is no host, and the dry run's such run is given `--swap-index first-commands`. The campaign answers a host's ask go only where no run waits for a place, the host's own recall attempt is done, no recall result of its copy waits for a fix or a decision, and the host's instance's life less an hour holds the servers' start's 15 minutes and the swap's 2 hours; otherwise skip with why, and the next such run takes it. A started swap's yield and fix-room files end it as they end step 4. shapes-result.md posts each host's swap-index.json, or why it ran none; none of it changes a verdict or the named shape.
 A dry run that ends with no host having run the swap's first commands fails, naming each host and its refusal or end, as it fails on a mark at item 2's bound; since a dry run's checks gate nothing, no recall result of its copy waits for a fix or a decision there, and none refuses its host.
@@ -228,6 +230,73 @@ It copies each run's summary.json `mix.schedule` (each source minute's factor, o
 `cluster.sh catalog` runs `loadgen catalog-fetch` in a Job whose Google identity the Cloud Billing Catalog API accepts, which writes the Cloud SQL SKUs of us-west1 and us-central1 (`-regions`) to one file; `loadgen shape-price -catalog` prices each shape from that file, regional in us-west1 at 730 hours with the zonal, committed-use and us-central1 prices beside it, and prices the neighbours' own instance at the calibration's tier for a shape that runs Dispatch alone.
 A calibration that missed a limit is refused there and by the campaign.
 `-neighbour-tier-ruling VALUE,REFERENCE` lets one miss stand, the CPU of the target's highest minute up to VALUE times its target, and the campaign's state and result page then name the miss and where the ruling is written.
+
+## What one database session takes
+
+Cloud SQL shows no process's memory: it refuses `pg_log_backend_memory_contexts` to the run's login and gives no `/proc`.
+So a run divides what the whole instance's memory in use falls by, once sessions have gone, by how many went.
+
+Google gives an instance's memory by component, in percent of the whole and once a minute, as `cloudsql.googleapis.com/database/memory/components` ([the metric](https://docs.cloud.google.com/sql/docs/postgres/admin-api/metrics), [each component](https://docs.cloud.google.com/sql/docs/postgres/optimize-high-memory-usage)):
+
+- `usage`: what PostgreSQL's processes hold, `shared_buffers` among it.
+  It is the memory in use here.
+  `shared_buffers` stays in use while no server runs, so it cancels out of each difference.
+
+- `cache`: the operating system's page cache, which is the file cache here.
+
+- `free`: memory in no use.
+
+`loadgen connection-memory` takes each component's part of the three together times `database/memory/quota`.
+It writes *connection-memory.json*, with a reason in place of each figure it cannot give.
+The campaign runs it beside `neighbour-cpu`, waits as that does for samples Cloud Monitoring does not hold yet, and goes on without it where it fails.
+
+**Every run** gives one figure for all sessions.
+The measured step only looks: it ends no session and holds no state.
+
+- As the drain starts, with the neighbour load gone and every Dispatch process up, `loadgen connection-memory-states` counts Dispatch's sessions by pool, each with its `backend_start`.
+
+- *connection-memory-states.json* holds that count and two states: `drain`, to the servers' stop, and `stopped`, from their stop to the next read of the instance.
+
+- The mean for one session is the fall from the first state to the second over the sessions counted.
+  The drain lasts 70 s and holds one or two of the metric's samples, so the samples are read as they are, 5 s or more inside each state, and the file says how many there were.
+
+- The file cache is the last sample in the window's last 2 minutes.
+
+**One run** tells the shared pool's sessions from the others: the first run of the shape that `loadgen campaign -connection-memory-split SHAPE` names, which gets `shape --connection-memory-split`.
+After the headroom steps it replays once more, as the step `memory`, at the measured rate for `--headroom-duration` and with no neighbour load.
+That step waits for no meaning graph and has no judge's input, so it can void neither the run nor a later step.
+Three states of three whole clock minutes follow its drain, and *connection-memory-states-memory.json*, the one file it ships, holds each one's times and its sessions at both ends:
+
+1. `step_end`: Dispatch as it stands.
+
+2. `shared_ended`: after `pg_terminate_backend` of each session of the shared pool.
+
+3. `stopped`: after the servers' stop, once no session of Dispatch is left.
+
+Only the whole minutes inside a state count.
+
+- One shared session is the first fall over the shared sessions that went, told by pid and `backend_start`.
+
+- One other session is the second fall over the sessions there at the end of `shared_ended`: the other pools' and the fresh shared ones.
+
+- Dispatch opens fresh shared sessions during the second state, which hide some of the first fall.
+  So the figure for one is a little low, and `shared_mib_at_most` takes each fresh one for a session of the others.
+
+- Where the fresh ones come to more than a quarter of those ended, only the mean over all sessions is given.
+
+The split is a step of its own because ending sessions in the measured step could change its verdict: the judge takes each server's last figures from the lines it logs as it stops, after the window, so the errors of ended sessions would count.
+
+A session's pool is its `application_name`, and the shared pool's sessions have none.
+A server that leaves other pools without a name too gives one group, `unnamed`, for all of them.
+The harness's own sessions, `loadgen-*` and `psql`, are left out.
+
+SHAPES.md posts for each run its sessions by pool, the MiB for one and the file cache, and for the run with the split its two figures.
+Beside each run's own fall it sets what those two figures give for that run's sessions, which is the check on them.
+No verdict reads any of this.
+
+The split adds a warm-up, the headroom step's length and 15 minutes (three states, each of at most a partial minute, three whole ones and a minute for the sessions to go) to its run: 1 hour with the 30-minute warm-up and a 15-minute step.
+`campaign-plan`, the room the run's life leaves for a pause or a recall check, and the hub's claims all count it.
+The clone's `--delete-after` stays 35 hours after its create, and `-job-deadline` must still outlast that.
 
 ## The room a run asks for
 

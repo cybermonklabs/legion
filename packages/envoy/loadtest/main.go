@@ -115,6 +115,8 @@ var loadgenCommands = []struct {
 	{"neighbour-seed", "Make each neighbour database's test-owned database: its schema's migrations and synthetic rows at its measured sizes", runNeighbourSeed},
 	{"neighbour-drive", "Run each neighbour database's statements at the multiple of their calls in each minute and write neighbour.json", runNeighbourDrive},
 	{"neighbour-cpu", "Read the run's instance for each neighbour group's CPU and block accesses by minute beside its targets, and judge a calibration", runNeighbourCPU},
+	{"connection-memory-states", "Record Dispatch's database sessions by pool, and hold the states between which connection-memory divides the instance's memory", runConnectionMemoryStates},
+	{"connection-memory", "Read from Cloud Monitoring what one of Dispatch's database sessions takes of a shape run's instance and what is left for the file cache", runConnectionMemory},
 	{"server-speed", "Time one fixed computation on the server, over no table, to compare two instances' processors or an idle one with a busy one", runServerSpeed},
 	{"server-network", "Take rows that the server makes itself on every connection at once, to measure the most bytes an idle instance sends", runServerNetwork},
 	{"link-load", "Send one load at a steady rate to an idle instance, directly or through the Cloud SQL Auth Proxy, for link-cost to read", runLinkLoad},

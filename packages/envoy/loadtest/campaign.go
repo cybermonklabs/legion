@@ -139,6 +139,7 @@ type campaignConfig struct {
 	ColdReadRate        campaignPerShape  `json:"cold_read_rate"`
 	Headroom            []string          `json:"headroom"`
 	HeadroomDuration    campaignDuration  `json:"headroom_duration"`
+	MemorySplit         string            `json:"connection_memory_split,omitempty"`
 	PrewarmDuration     campaignDuration  `json:"prewarm_duration"`
 	PrewarmAt           campaignDuration  `json:"prewarm_at"`
 	PrewarmSessionMiBps float64           `json:"prewarm_session_mibps"`
@@ -1251,6 +1252,11 @@ func (c *campaign) run(ctx context.Context) error {
 	if err := c.finishJobs(ctx); err != nil {
 		return err
 	}
+	if c.st.Config.MemorySplit != "" {
+		if err := c.reportDue(ctx); err != nil {
+			return err
+		}
+	}
 	if err := c.instancesAfter(ctx); err != nil {
 		return err
 	}
@@ -2299,6 +2305,10 @@ func (c *campaign) storePlan(r campaignPlannedRun) (campaignRunStore, error) {
 			before, wall = before+v*(warmup+headroom), wall+warmup+headroom
 		}
 	}
+	if c.splitsMemory(r) {
+		split := c.memorySplitTime().Seconds()
+		before, wall = before+split, wall+split
+	}
 	if shape.DataCacheGB > 0 {
 		cache := max(0, (2*time.Hour).Seconds()-warmup)
 		before, wall = before+cache, wall+cache
@@ -2654,7 +2664,7 @@ var campaignSetFlags = []string{"--namespace", "--prepared", "--instance-part", 
 	"--regional", "--zone", "--storage-type", "--storage-gb", "--iops", "--throughput", "--data-cache", "--no-data-cache",
 	"--instance-prefix", "--tool-configmap", "--tool-key", "--scratch-sql-image", "--prod-address", "--reuse-copy",
 	"--neighbour-profile", "--drop-neighbours", "--wave", "--run-kind", "--base-build", "--dispatch-image", "--dispatch-commit",
-	"--headroom", "--headroom-duration", "--prewarm", "--prewarm-duration", "--prewarm-at", "--prewarm-past-60", "--prewarm-past-60-size",
+	"--headroom", "--headroom-duration", "--connection-memory-split", "--prewarm", "--prewarm-duration", "--prewarm-at", "--prewarm-past-60", "--prewarm-past-60-size",
 	"--prewarm-scope-bytes", "--warmup", "--duration", "--fault-delay", "--dump-bucket", "--dump-prefix", "--seed-manifest", "--seed-issue",
 	"--before-multiply-sql", "--shapes", "--hub-claim-bytes", "--pause-after-measured", "--pause-max", "--mark-sql", "--guard-sql", "--neighbour-prefix",
 	"--start-by", "--schedule", "--schedule-start-minute", "--neighbour-start-minute", "--prepare-record", "--search-index-fix", "--swap-index", "--swap-index-bytes",
@@ -2825,6 +2835,11 @@ func (c *campaign) drive(ctx context.Context, jobs []*campaignJob, places int, d
 				}
 				if !j.Fetched {
 					waiting++
+				}
+				if j.Fetched && j.Judged {
+					if err := c.readMemorySplit(ctx, j); err != nil {
+						return err
+					}
 				}
 				if j.Fetched && j.Judged && j.State == jobSucceeded {
 					if err := c.recordRun(j); err != nil {
@@ -3394,6 +3409,9 @@ func (c *campaign) laterSteps(shape tableShape, r campaignPlannedRun) time.Durat
 	var d time.Duration
 	if r.Kind.firstSteps() && r.Steps == nil && r.Headroom {
 		d += time.Duration(len(cfg.Headroom)) * time.Duration(cfg.Warmup+cfg.HeadroomDuration)
+	}
+	if c.splitsMemory(r) {
+		d += c.memorySplitTime()
 	}
 	if p := c.prewarmPlan(shape, r); len(p.items) > 0 {
 		d += time.Hour + time.Duration(len(p.items)-1)*time.Duration(cfg.PrewarmDuration)
@@ -4597,6 +4615,10 @@ func (c *campaign) settle(ctx context.Context) error {
 			return err
 		}
 	}
+	return c.reportDue(ctx)
+}
+
+func (c *campaign) reportDue(ctx context.Context) error {
 	if !c.st.ReportDue {
 		return nil
 	}
@@ -5166,6 +5188,7 @@ func (c *campaign) judge(ctx context.Context, j *campaignJob) error {
 			c.say("the run %s has no %s, which no verdict reads: %v. Cloud Monitoring keeps the window for 6 weeks: loadgen %s", j.Name, neighbourCPUFileName, err, strings.Join(read, " "))
 		}
 	}
+	c.readConnectionMemory(ctx, j, inst.Name)
 	code, err := c.tools.Loadgen(ctx, append([]string{"shape-price", "-catalog", c.st.Catalog.File, "-instance", filepath.Join(j.Dir, shapeInstanceFile)},
 		append(c.priceReadings(j.Dir, shape), "-out", filepath.Join(j.Dir, shapePriceFile))...))
 	if err := commandFailed("shape-price of "+j.Name, code, err); err != nil {
@@ -6217,6 +6240,9 @@ func (c *campaign) plan(ctx context.Context, out string, snapshot, ready time.Ti
 			}
 			recalls[key] = append(recalls[key], r.Shape)
 		}
+		if c.splitsMemory(r) {
+			args = append(args, "-connection-memory-split", r.Shape+"="+c.memorySplitTime().String())
+		}
 		if r.Kind.firstSteps() {
 			firsts = true
 			if r.Kind == shapeKindFirst && r.Shape == cfg.FirstWaveWaits {
@@ -6362,6 +6388,12 @@ func (c *campaign) sizeArgs(shape tableShape, r campaignPlannedRun, store *campa
 	var args []string
 	if r.Kind.firstSteps() && r.Steps == nil && r.Headroom && len(cfg.Headroom) > 0 {
 		args = append(args, "--headroom", strings.Join(cfg.Headroom, ","), "--headroom-duration", clusterSeconds(cfg.HeadroomDuration))
+	}
+	if c.splitsMemory(r) {
+		if !slices.Contains(args, "--headroom-duration") {
+			args = append(args, "--headroom-duration", clusterSeconds(cfg.HeadroomDuration))
+		}
+		args = append(args, "--connection-memory-split")
 	}
 	p := c.prewarmPlan(shape, r)
 	if len(p.items) > 0 {
@@ -7471,6 +7503,7 @@ check, or beside a server-code fix, with the version flags of the check their co
 	fs.Var(&coldReadRate, "cold-read-rate", "the dry run's cold read rate of a run's prewarm in bytes a second, until the shape's own step-1 prewarm gives one: a NUMBER for every run, or NAME=NUMBER for one shape's or ladder run's (the number alone is required)")
 	headroom := fs.String("headroom", "1.2,1.5", "a first run's headroom factors, comma-separated, each one more replay-mix step at that times the rate; empty for none")
 	headroomDuration := fs.Duration("headroom-duration", 15*time.Minute, "each headroom step's length")
+	memorySplit := fs.String("connection-memory-split", "", "the shape whose first run takes cluster.sh shape --connection-memory-split: one more replay after the headroom steps, for -headroom-duration, that tells what a session of Dispatch's shared pool takes of the instance's memory from what one of its other pools takes, which no verdict reads (default: no run)")
 	prewarmDuration := fs.Duration("prewarm-duration", 0, "each restart step's length (required with a shape's restarts)")
 	prewarmAt := fs.Duration("prewarm-at", 0, "how far into a restart step its restart comes (required with a shape's restarts)")
 	sessionMiBps := fs.Float64("prewarm-session-mibps", campaignSessionMiBps, "one prewarm session's sequential read rate in MiB/s, from which a run's session count, its first start's and each restart's, is computed (default: 91.93 MB/s, one pg_prewarm of a 13.2 GB meaning graph beside 112 concurrent walks, on a disk inferred to be Hyperdisk Balanced)")
@@ -7926,7 +7959,7 @@ check, or beside a server-code fix, with the version flags of the check their co
 				Image: *image, DispatchImage: *dispatchImage, BaseCommit: *baseCommit, JobDeadline: campaignDuration(*jobDeadline),
 				NeighbourTier: *neighbourTier, NeighbourTierRuling: *neighbourTierRuling, FirstWaveWaits: *firstWaveWaits, CopyTier: *copyTier, HyperdiskTier: *hyperdiskTier, CopyStorageGB: *copyStorageGB,
 				CopyTime: campaignDuration(*copyTime), Clone: campaignDuration(*clone), Warmup: campaignDuration(*warmup), Window: campaignDuration(*window),
-				HeadroomDuration: campaignDuration(*headroomDuration), PrewarmDuration: campaignDuration(*prewarmDuration),
+				HeadroomDuration: campaignDuration(*headroomDuration), MemorySplit: *memorySplit, PrewarmDuration: campaignDuration(*prewarmDuration),
 				PrewarmAt: campaignDuration(*prewarmAt), PrewarmSessionMiBps: *sessionMiBps, PrewarmProbeMs: *probeMs,
 				ScopeBytes: scopeBytes, ColdReadRate: coldReadRate, AfterHourBound: campaignDuration(*afterHourBound),
 				AfterHourCollection: campaignDuration(*afterHourCollection), AfterHourRestart: campaignDuration(*afterHourRestart),
@@ -8125,6 +8158,9 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	if _, ok := table.shape(cfg.FirstWaveWaits); !ok {
 		return fmt.Errorf("-first-wave-waits %s is no shape of the table", cfg.FirstWaveWaits)
 	}
+	if _, ok := table.shape(cfg.MemorySplit); cfg.MemorySplit != "" && !ok {
+		return fmt.Errorf("-connection-memory-split %s is no shape of the table", cfg.MemorySplit)
+	}
 	for _, f := range strings.Split(in.headroom, ",") {
 		if in.headroom == "" {
 			break
@@ -8134,8 +8170,8 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 		}
 		cfg.Headroom = append(cfg.Headroom, f)
 	}
-	if cfg.HeadroomDuration <= 0 && len(cfg.Headroom) > 0 {
-		return errors.New("-headroom-duration must be above 0 with headroom factors")
+	if cfg.HeadroomDuration <= 0 && (len(cfg.Headroom) > 0 || cfg.MemorySplit != "") {
+		return errors.New("-headroom-duration must be above 0 with headroom factors or -connection-memory-split")
 	}
 	needs := func(flag string, missing bool, why string) error {
 		if missing {
@@ -8891,7 +8927,7 @@ func (k kubeCampaignCluster) SwapAnswer(ctx context.Context, name, answer string
 type podCampaignTools struct{}
 
 var campaignCommands = map[string]func([]string) error{
-	"judge": runJudge, "neighbour-cpu": runNeighbourCPU, "shape-price": runShapePrice,
+	"judge": runJudge, "neighbour-cpu": runNeighbourCPU, "connection-memory": runConnectionMemory, "shape-price": runShapePrice,
 	"search-times": runSearchTimes, "shapes-report": runShapesReport, "campaign-plan": runCampaignPlan, "neighbour-schema": runNeighbourSchema,
 }
 
