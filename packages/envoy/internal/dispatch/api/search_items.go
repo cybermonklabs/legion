@@ -35,8 +35,8 @@ const (
 //
 // A pass drains again at once while a batch leaves rows behind (store.SearchItemsBatch's More): one that
 // took every row it asked for, which the time of the one before decides
-// (store.SearchItemsQueueBatchTarget), one that left text files, and one of several rows that the
-// statement_timeout ended, which goes on with fewer. It drains once more after its first batch that
+// (store.SearchItemsQueueBatchTarget), one that left text files, and one of several rows that a limit
+// of the server ended, which goes on with fewer. It drains once more after its first batch that
 // left none, where the queue holds a row by then. Rows that a person commits
 // while a batch runs wake every worker process, but the pass they wake in another process is refused
 // while this batch runs, so the one batch more writes them without a wait for this process's next

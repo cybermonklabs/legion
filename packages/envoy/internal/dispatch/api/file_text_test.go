@@ -334,6 +334,39 @@ func TestTheBacklogLaneWaitsForItsOwnItemAndPausesByItsText(t *testing.T) {
 	requireNextIn(t, "the lane that queued an owed item of 512 KiB", fake, next, pause-5*time.Second, pause)
 }
 
+// TestTheBacklogLaneGoesOnPastAnItemThatStaysQueued: the search items worker cannot write the item of
+// the lane's last file, so its row stays in the queue. The lane waits for it for
+// fileTextBacklogItemWait and then reads the next file, so it does not stop at such a file.
+//
+// Negative control: a lane that waits until the item is written never reads the second file.
+func TestTheBacklogLaneGoesOnPastAnItemThatStaysQueued(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := fileIssue(t, handler)
+	next := oweFileVersion(t, handler, database, issue, "next.log", []byte("the quokka\n"), 2*time.Hour)
+	stuck := oweFileVersion(t, handler, database, issue, "stuck.log", []byte("the wombat\n"), time.Hour)
+	fake := clocktest.New(fileTextClockStart)
+	lane := fileTextExtractorOn(database, fake).backlog(ctx, nil, nil).Pass
+	pass := func() {
+		t.Helper()
+		execFileText(t, database, "end the pause", `update file_text_backlog_turn set next_at = now()`)
+		lane(ctx)
+	}
+
+	pass()
+	requireFileTextState(t, database, "the latest owed file", stuck, 2, "text", "the wombat\n")
+	fake.Advance(fileTextBacklogItemWait - time.Second)
+	pass()
+	requireFileTextState(t, database, "the next file while the lane waits for its last item", next, 2, "pending", "")
+	fake.Advance(time.Second)
+	pass()
+	if waiting, err := database.DocumentItemsQueued(ctx, []string{stuck}); err != nil || !waiting {
+		t.Fatalf("the last file's item is queued: %v (%v), want it still queued", waiting, err)
+	}
+	requireFileTextState(t, database, "the next file after the wait", next, 2, "text", "the quokka\n")
+}
+
 // TestTheBacklogLaneNeitherWaitsNorPausesAfterABinaryFile: one pass of the backlog lane reads two
 // binary files, the latest owed, writes each not_text with its empty search item queued, and goes
 // on at once to the text file owed before them.

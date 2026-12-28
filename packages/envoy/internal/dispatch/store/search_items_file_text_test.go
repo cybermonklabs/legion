@@ -2,11 +2,13 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -217,51 +219,116 @@ func TestABatchOfTextFilesIsSizedByItsTimeInFiles(t *testing.T) {
 	}
 }
 
-// TestTheLimitEndsABatchOfTextFiles: the time limit ends a batch of files. One of several goes on with
-// half of them, so all are written. One of a single file moves its queue rows behind the others, so
-// the file behind it is written, and the error names it. A trigger raises the limit's error, as
-// searchItemsTheLimitEnds does.
-func TestTheLimitEndsABatchOfTextFiles(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	store := searchItemsTheLimitEnds(t, 1)
-	seedFileTextIssue(t, store)
-	drainSearchItems(t, store)
-	files := seedQueuedTextFiles(t, store, "slow-1.log", "slow-2.log", "slow-3.log", "slow-4.log")
-	store.searchItemsQueueFiles.Store(4)
-	if drained, err := store.DrainSearchItemsQueue(ctx, versions.HeadForm); err != nil {
-		t.Fatalf("the drain ended after %d rows: %v", drained, err)
-	}
-	written := func(ids []string) (n int) {
-		t.Helper()
-		if err := store.Pool.QueryRow(ctx, `select count(*) from search_items where id = any($1)`, ids).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-	if n := written(files); n != len(files) {
-		t.Fatalf("the drain wrote %d files, want all %d", n, len(files))
-	}
-
-	seedSearchItemsExec(t, store, "a limit that ends the slow file alone", `
+func seedFaultOfSlowItems(t *testing.T, store *Store, most int, message, code string) {
+	t.Helper()
+	seedSearchItemsExec(t, store, "the fault of slow items", fmt.Sprintf(`
 		create or replace function limit_ends_a_batch() returns trigger language plpgsql as $$
 		begin
-			if exists (select from written where text like 'slow%') then
-				raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled';
+			if (select count(*) from written where text like 'slow%%') > %d then
+				raise exception '%s' using errcode = '%s';
 			end if;
 			return null;
-		end $$`)
-	stuck := seedQueuedTextFiles(t, store, "slow-5.log")
-	behind := seedQueuedTextFiles(t, store, "quick.log")
-	_, err := store.DrainSearchItemsQueue(ctx, versions.HeadForm)
-	if err == nil || ReadCancellation(ctx, err) != TimedOut || !strings.Contains(err.Error(), "document "+stuck[0]+" alone, which now waits at the queue's end") {
-		t.Fatalf("the drain over a file that cannot be written answered %v, want the limit, the file's id and its move", err)
+		end $$`, most, message, code))
+}
+
+// TestTheLimitEndsABatchOfTextFiles: a limit of the server ends a batch of files, its time limit or the
+// stack of its text parser. One of several goes on with half of them, so all are written. One of a
+// single file moves its queue rows behind the others, so the file behind it is written, and the error
+// names it. A trigger raises the limit's error, as searchItemsTheLimitEnds does.
+//
+// Negative control: a batch that goes on with fewer files after the time limit alone writes none of
+// those that pass the parser's stack.
+func TestTheLimitEndsABatchOfTextFiles(t *testing.T) {
+	t.Parallel()
+	for _, limit := range []struct{ name, message, code string }{
+		{"the time limit", "canceling statement due to statement timeout", pgerrcode.QueryCanceled},
+		{"the parser's stack", "stack depth limit exceeded", pgerrcode.StatementTooComplex},
+	} {
+		t.Run(limit.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			store := searchItemsTheLimitEnds(t, 1)
+			seedFaultOfSlowItems(t, store, 1, limit.message, limit.code)
+			seedFileTextIssue(t, store)
+			drainSearchItems(t, store)
+			files := seedQueuedTextFiles(t, store, "slow-1.log", "slow-2.log", "slow-3.log", "slow-4.log")
+			store.searchItemsQueueFiles.Store(4)
+			if drained, err := store.DrainSearchItemsQueue(ctx, versions.HeadForm); err != nil {
+				t.Fatalf("the drain ended after %d rows: %v", drained, err)
+			}
+			written := func(ids []string) (n int) {
+				t.Helper()
+				if err := store.Pool.QueryRow(ctx, `select count(*) from search_items where id = any($1)`, ids).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+				return n
+			}
+			if n := written(files); n != len(files) {
+				t.Fatalf("the drain wrote %d files, want all %d", n, len(files))
+			}
+
+			seedFaultOfSlowItems(t, store, 0, limit.message, limit.code)
+			stuck := seedQueuedTextFiles(t, store, "slow-5.log")
+			behind := seedQueuedTextFiles(t, store, "quick.log")
+			_, err := store.DrainSearchItemsQueue(ctx, versions.HeadForm)
+			if !ReadSQLState(err).Is(limit.code) || !strings.Contains(err.Error(), "document "+stuck[0]+" alone, which now waits at the queue's end") {
+				t.Fatalf("the drain over a file that cannot be written answered %v, want the limit, the file's id and its move", err)
+			}
+			if _, err := store.DrainSearchItemsQueue(ctx, versions.HeadForm); err == nil {
+				t.Fatal("the second drain met no file that cannot be written")
+			}
+			if wrote, held := written(behind), written(stuck); wrote != 1 || held != 0 {
+				t.Errorf("after two drains the table holds %d of the file behind and %d of the one that cannot be written, want 1 and 0", wrote, held)
+			}
+		})
 	}
-	if _, err := store.DrainSearchItemsQueue(ctx, versions.HeadForm); err == nil {
-		t.Fatal("the second drain met no file that cannot be written")
-	}
-	if wrote, held := written(behind), written(stuck); wrote != 1 || held != 0 {
-		t.Errorf("after two drains the table holds %d of the file behind and %d of the one that cannot be written, want 1 and 0", wrote, held)
+}
+
+// TestAFailedBatchEndsItsTurn: a write fails with an error that is no limit of the server, so its row
+// keeps its place in the queue. A comment comes before each drain. Where a text file fails, each drain
+// writes that comment first. Where the comments fail, each drain after the first writes a file.
+//
+// Negative control: files that keep their turn after a failed batch are taken first by the second
+// drain, which writes no comment. Files that get no turn after a failed comment are never written.
+// Files that keep the size of 4 are both taken by the second drain, which then answers that no row
+// waits, though the comment does.
+func TestAFailedBatchEndsItsTurn(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		files   []string
+		comment string
+		written string
+		want    []int
+	}{
+		{"a file that fails", []string{"slow.log"}, quokkaComment, `select count(*) from search_items where kind = 'comment'`, []int{1, 2, 3}},
+		{"a comment that fails", []string{"first.log", "second.log"}, strings.Replace(quokkaComment, "About the quokka.", "slow", 1),
+			`select count(*) from search_items where kind = 'document'`, []int{0, 1, 2}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			store := searchItemsTheLimitEnds(t, 0)
+			seedFaultOfSlowItems(t, store, 0, "a fault of the item", pgerrcode.InternalError)
+			seedFileTextIssue(t, store)
+			drainSearchItems(t, store)
+			seedQueuedTextFiles(t, store, row.files...)
+			store.searchItemsQueueRows.Store(SearchItemsQueueBatch)
+			store.searchItemsQueueFiles.Store(4)
+			for drain, want := range row.want {
+				seedSearchItemsExec(t, store, "a comment", row.comment)
+				if _, err := store.DrainSearchItemsQueue(ctx, versions.HeadForm); !ReadSQLState(err).Is(pgerrcode.InternalError) {
+					t.Fatalf("drain %d answered %v, want the error of the item that fails", drain+1, err)
+				}
+				var written int
+				if err := store.Pool.QueryRow(ctx, row.written).Scan(&written); err != nil {
+					t.Fatal(err)
+				}
+				if written != want {
+					t.Fatalf("after drain %d the table holds %d of the rows that can be written, want %d", drain+1, written, want)
+				}
+			}
+		})
 	}
 }
 

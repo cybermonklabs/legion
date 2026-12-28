@@ -53,6 +53,10 @@ func (s SQLState) InsufficientResources() bool {
 	return pgerrcode.IsInsufficientResources(s.code) || strings.HasPrefix(s.code, pgerrcode.InsufficientResources[:2])
 }
 
+func (s SQLState) ProgramLimitExceeded() bool {
+	return pgerrcode.IsProgramLimitExceeded(s.code) || strings.HasPrefix(s.code, pgerrcode.ProgramLimitExceeded[:2])
+}
+
 func (s SQLState) OperatorIntervention() bool {
 	return pgerrcode.IsOperatorIntervention(s.code) || strings.HasPrefix(s.code, pgerrcode.OperatorIntervention[:2])
 }

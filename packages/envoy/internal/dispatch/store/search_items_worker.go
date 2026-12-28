@@ -89,7 +89,7 @@ type searchItemKey struct{ kind, id string }
 
 const moveSearchItemToQueueEndQuery = `update search_items_queue set id = default where kind = $1 and item_id = $2`
 
-const searchItemsBatchEndedLine = "dispatch: a search items worker batch ran into its time limit; the worker goes on with fewer rows"
+const searchItemsBatchEndedLine = "dispatch: a search items worker batch ran into a limit of the database server; the worker goes on with fewer rows"
 
 // DrainSearchItemsQueue drains the queue in batches, each a transaction of its own, until none leaves
 // rows behind (SearchItemsBatch's More), and answers how many rows it took in all. Its batches are
@@ -143,17 +143,19 @@ const searchItemsWorkerIdleQuery = `select set_config('idle_in_transaction_sessi
 // own: the time of one says nothing of the other's. It starts at one file each time a batch of files
 // does not follow another that left files, since many long files can come at once after many short
 // ones, and a size those had reached would hold up every write behind the batch. Files have the next
-// turn after a batch of other rows that left some, and after one that the statement_timeout ended.
-// So neither a steady stream of other rows nor one that can never be written keeps files waiting for
-// good, and another row waits behind one batch of files at most.
+// turn after a batch of other rows that took fewer than it asked for and left files, and after one
+// that failed. So a row that can never be written keeps no file waiting, files wait while other rows
+// fill every batch, and another row waits behind one batch of files at most.
 //
-// A batch of several rows or files that the statement_timeout ended wrote nothing, and the same ones
-// would end the same batch again, so the next asks for at most half of them: it answers no row, more,
-// and no error. Where one row or one file alone is ended, its batch moves it to the queue's end before
-// it lets the lease and the search items lock go, so no other process takes it first and the rows
-// behind it are next.
+// Two limits of the server end a batch: the statement_timeout, and one that PostgreSQL answers with an
+// error of class 54, as its text parser does where a text passes its stack. A batch of several rows or
+// files that a limit ended wrote nothing, and the same ones would end the same batch again, so the
+// next asks for at most half of them: it answers no row, more, and no error. Where one row or one file
+// alone is ended, its batch moves it to the queue's end before it lets the lease and the search items
+// lock go, so no other process takes it first and the rows behind it are next.
 // It then fails with an error that names its item. The move queues no row, so it wakes no worker. Any
-// other failure leaves the queue and the size as they were.
+// other failure leaves the queue and the size of the other rows as they were, and the turn goes to
+// files after a batch of other rows, and to other rows after a batch of files.
 //
 // Holding the lease, the batch takes the search items lock as every writer of search_items does
 // (DrainSearchItemsQueueIn), so it waits behind a transaction that takes that lock without it, and
@@ -174,7 +176,11 @@ func (s *Store) drainSizedSearchItemsBatch(ctx context.Context, form versions.Fo
 		FilesFirst: s.searchItemsQueueFilesFirst.Load(),
 	}
 	batch, held, took, err := s.drainSearchItemsQueueBatch(ctx, form, ask, worker)
-	if !held || err != nil && (batch.Taken == 0 || ReadCancellation(ctx, err) != TimedOut) {
+	if !held || err != nil && (batch.Taken == 0 || !endedByAServerLimit(ctx, err)) {
+		if batch.Taken > 0 {
+			s.searchItemsQueueFilesFirst.Store(batch.files == 0)
+			s.searchItemsQueueFiles.Store(1)
+		}
 		return 0, false, held, err
 	}
 	size, asked := &s.searchItemsQueueRows, ask.Rows
@@ -198,6 +204,10 @@ func (s *Store) drainSizedSearchItemsBatch(ctx context.Context, form versions.Fo
 		return 0, true, true, nil
 	}
 	return batch.Taken, batch.More, true, nil
+}
+
+func endedByAServerLimit(ctx context.Context, err error) bool {
+	return ReadCancellation(ctx, err) == TimedOut || ReadSQLState(err).ProgramLimitExceeded()
 }
 
 func nextSearchItemsQueueBatch(asked, taken int, held time.Duration) int {
@@ -238,13 +248,13 @@ func (s *Store) drainSearchItemsQueueBatch(ctx context.Context, form versions.Fo
 		if err := savepoint.Commit(ctx); err != nil {
 			return SearchItemsBatch{}, true, 0, fmt.Errorf("release the savepoint of a batch of the search items queue: %w", err)
 		}
-	case batch.counted() == 1 && ReadCancellation(ctx, failed) == TimedOut:
+	case batch.counted() == 1 && endedByAServerLimit(ctx, failed):
 		err := savepoint.Rollback(ctx)
 		if err == nil {
 			_, err = tx.Exec(ctx, moveSearchItemToQueueEndQuery, batch.first.kind, batch.first.id)
 		}
 		if err != nil {
-			return SearchItemsBatch{}, true, 0, fmt.Errorf("move %s %s, whose search item the time limit ended alone, to the queue's end: %w", batch.first.kind, batch.first.id, err)
+			return SearchItemsBatch{}, true, 0, fmt.Errorf("move %s %s, whose search item a limit ended alone, to the queue's end: %w", batch.first.kind, batch.first.id, err)
 		}
 		failed = fmt.Errorf("write the search item of %s %s alone, which now waits at the queue's end: %w", batch.first.kind, batch.first.id, failed)
 	default:

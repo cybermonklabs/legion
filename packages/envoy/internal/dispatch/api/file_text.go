@@ -18,6 +18,9 @@ import (
 const (
 	fileTextFreshGap   = 250 * time.Millisecond
 	fileTextBacklogGap = searchItemsWorkerGap
+
+	fileTextBacklogItemWait = 2 * time.Minute
+
 	// kept for one release: file-search-roll-repair
 	fileTextRollRetry = 10 * time.Second
 )
@@ -48,7 +51,8 @@ type FileTextWakes struct {
 // owes it nothing costs one read.
 //
 // The backlog lane writes one file's text at a time, waits until the search items queue holds none
-// of its own last file's items, and ends the turn every process's backlog lane shares a pause
+// of its own last file's items, for two minutes at most, since an item that cannot be written stays
+// queued, and ends the turn every process's backlog lane shares a pause
 // ahead, 30 s for each MiB of text it wrote (store.RunFileTextBacklogTurn). The worker writes a
 // file's item under the lock every search write waits for and holds it in proportion to the text,
 // about 1.3 s for 1 MiB of a service log on a quiet pod of two CPUs and 3 s on a busy one, so the
@@ -140,6 +144,7 @@ func (e *fileTextExtractor) backlog(ctx context.Context, wake, membership <-chan
 	// kept for one release: file-search-roll-repair
 	saidHeld := false
 	var wrote []string
+	var waitUntil time.Time
 	// kept for one release: file-search-roll-repair
 	return e.loop("backlog", duty.MergeWakes(ctx, wake, duty.FlagOnWake(ctx, membership, &membersChanged)), fileTextBacklogGap, func(ctx context.Context) (time.Time, error) {
 		since, err := e.lanesSince(ctx)
@@ -169,15 +174,14 @@ func (e *fileTextExtractor) backlog(ctx context.Context, wake, membership <-chan
 			if err != nil || !now {
 				return next, err
 			}
-			if len(wrote) > 0 {
+			if len(wrote) > 0 && e.clock.Now().Before(waitUntil) {
 				queued, err := e.database.DocumentItemsQueued(ctx, wrote)
 				if err != nil || queued {
 					return next, err
 				}
-				wrote = nil
 			}
 			result, err := e.database.RunFileTextBacklogTurn(ctx, e.open, since)
-			wrote = result.Texts
+			wrote, waitUntil = result.Texts, e.clock.Now().Add(fileTextBacklogItemWait)
 			if err != nil || len(result.Wrote) == 0 {
 				return next, err
 			}
