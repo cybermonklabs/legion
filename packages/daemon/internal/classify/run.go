@@ -12,7 +12,7 @@ func JudgementChanged(before, after record.PullRequest) bool {
 	b, a := judgementOf(before), judgementOf(after)
 	return b.HeadSHA != a.HeadSHA || b.CheckedHead != a.CheckedHead ||
 		!sameItems(b.Failing, a.Failing) || !sameItems(b.Cancelled, a.Cancelled) || !same(b.CheckRuns, a.CheckRuns) ||
-		b.Generation != a.Generation || b.Snapshot != a.Snapshot || !sameItems(b.Statuses, a.Statuses)
+		b.Generation != a.Generation || b.Snapshot != a.Snapshot || !sameItems(b.Statuses, a.Statuses) || !b.Report.Equal(a.Report)
 }
 
 func runStep(pr record.PullRequest, step record.RunStep) record.PullRequest {
@@ -82,6 +82,7 @@ func applyStep(pr record.PullRequest, step record.RunStep, names []record.Named,
 	case step.Reopened:
 		pr.CheckedHead, pr.Failing, pr.Cancelled, pr.CheckRuns, pr.Generation, pr.Snapshot = "", []string{}, nil, nil, 0, ""
 		pr.Statuses = nil
+		pr.Report = nil
 	}
 	return pr, true, names
 }
@@ -107,7 +108,7 @@ func ApplyCheckSettlement(pr record.PullRequest, candidate SettlementCandidate) 
 	}
 	step := record.Settlement{Head: candidate.Head, CheckRuns: clone(candidate.CheckRuns), Generation: candidate.Generation,
 		Snapshot: candidate.Snapshot, Failing: clone(candidate.Failing), Cancelled: clone(candidate.Cancelled),
-		Concluded: clone(candidate.Concluded), Statuses: clone(candidate.Statuses)}
+		Concluded: clone(candidate.Concluded), Statuses: clone(candidate.Statuses), Report: candidate.Report.Clone()}
 	if redundantSettlement(pr, step) {
 		return pr, false
 	}
@@ -128,7 +129,7 @@ func redundantSettlement(pr record.PullRequest, settlement record.Settlement) bo
 func sameSettlement(a, b record.Settlement) bool {
 	return a.Head == b.Head && a.Generation == b.Generation && a.Snapshot == b.Snapshot && sameItems(a.CheckRuns, b.CheckRuns) &&
 		sameItems(a.Failing, b.Failing) && sameItems(a.Cancelled, b.Cancelled) && sameItems(a.Concluded, b.Concluded) &&
-		sameItems(a.Statuses, b.Statuses)
+		sameItems(a.Statuses, b.Statuses) && a.Report.Equal(b.Report)
 }
 
 func settle(pr record.PullRequest, candidate SettlementCandidate) (record.PullRequest, bool) {
@@ -148,13 +149,13 @@ func settle(pr record.PullRequest, candidate SettlementCandidate) (record.PullRe
 
 func candidateOf(s record.Settlement) SettlementCandidate {
 	return SettlementCandidate{Head: s.Head, CheckRuns: clone(s.CheckRuns), Generation: s.Generation, Snapshot: s.Snapshot,
-		Failing: clone(s.Failing), Cancelled: clone(s.Cancelled), Concluded: clone(s.Concluded), Statuses: clone(s.Statuses)}
+		Failing: clone(s.Failing), Cancelled: clone(s.Cancelled), Concluded: clone(s.Concluded), Statuses: clone(s.Statuses), Report: s.Report.Clone()}
 }
 
 func judgementOf(pr record.PullRequest) record.Judgement {
 	return record.Judgement{HeadSHA: pr.HeadSHA,
 		CheckedHead: pr.CheckedHead, Failing: clone(pr.Failing), Cancelled: clone(pr.Cancelled), CheckRuns: clone(pr.CheckRuns),
-		Generation: pr.Generation, Snapshot: pr.Snapshot, Statuses: clone(pr.Statuses), Moves: clone(pr.Moves),
+		Generation: pr.Generation, Snapshot: pr.Snapshot, Report: pr.Report.Clone(), Statuses: clone(pr.Statuses), Moves: clone(pr.Moves),
 		Mergeability: pr.Mergeability, MergeState: pr.MergeState, ReviewsRequested: pr.ReviewsRequested, HeadChecks: pr.HeadChecks,
 		NullMergeableReads: pr.NullMergeableReads, NullMergeableSince: pr.NullMergeableSince, EvidenceReadAt: pr.EvidenceReadAt,
 		StateReadAt: pr.StateReadAt}
@@ -165,6 +166,7 @@ func withJudgement(pr record.PullRequest, j record.Judgement) record.PullRequest
 	pr.HeadSHA = j.HeadSHA
 	pr.CheckedHead, pr.Failing, pr.Cancelled, pr.CheckRuns = j.CheckedHead, clone(j.Failing), clone(j.Cancelled), clone(j.CheckRuns)
 	pr.Generation, pr.Snapshot, pr.Statuses = j.Generation, j.Snapshot, clone(j.Statuses)
+	pr.Report = j.Report.Clone()
 	pr.Moves = clone(j.Moves)
 	if pr.MergeState == record.MergeStateUnread && !keepRead {
 		pr.Mergeability, pr.MergeState, pr.StateReadAt = j.Mergeability, j.MergeState, j.StateReadAt

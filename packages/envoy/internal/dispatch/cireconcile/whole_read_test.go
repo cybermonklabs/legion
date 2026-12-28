@@ -86,7 +86,7 @@ func actionsRun(pull fakePull, id int64, name string) object {
 }
 
 var ciFacts = cistore.SuiteFacts{
-	Path: ".github/workflows/ci.yaml", Event: "pull_request", RunID: "5001",
+	Name: "CI", Path: ".github/workflows/ci.yaml", Event: "pull_request", RunID: "5001",
 	Attempts: []cistore.Attempt{{Number: 1, StartedAt: "2026-11-05T03:00:00Z"}},
 }
 
@@ -95,8 +95,8 @@ func ciRun() object {
 }
 
 // A read of a head whose record lacks the facts of a GitHub Actions suite of its runs, as one with
-// no record lacks them, lists the head's workflow runs once and writes the suite's workflow file,
-// event, run id and attempt into the record. A head whose record holds them lists nothing, and a
+// no record lacks them, lists the head's workflow runs once and writes the suite's workflow name,
+// file, event, run id and attempt into the record. A head whose record holds them lists nothing, and a
 // listing GitHub fails writes nothing of the suite while the head's runs are still recorded. A
 // listing that runs past ten pages, a thousand runs, is asked for its first ten pages alone and
 // then fails as GitHub's failure does: it writes nothing of the suite and is named at WARN with the
@@ -132,7 +132,7 @@ func TestAReadListsTheWorkflowRunsOfASuiteTheRecordLacks(t *testing.T) {
 	if record == nil {
 		t.Fatal("the read left the head no record")
 	}
-	if facts := record.SuiteFacts["900"]; !slices.Equal(facts.Attempts, ciFacts.Attempts) || facts.Path != ciFacts.Path ||
+	if facts := record.SuiteFacts["900"]; !slices.Equal(facts.Attempts, ciFacts.Attempts) || facts.Name != ciFacts.Name || facts.Path != ciFacts.Path ||
 		facts.Event != ciFacts.Event || facts.RunID != ciFacts.RunID || facts.Listed {
 		t.Fatalf("the record holds suite 900 as %+v, want the listing's facts %+v", facts, ciFacts)
 	}

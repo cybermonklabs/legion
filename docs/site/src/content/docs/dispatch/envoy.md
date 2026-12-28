@@ -126,6 +126,19 @@ and every `legion-verdict` run: the App's suite is the empty one GitHub makes on
 another App is no verdict, so it is dropped too. A commit status named `legion-verdict` is no check
 run: it stays in the settlement's `statuses` as an entry of its own.
 
+The payload's `check_run_details` lists distinct current or unresolved check runs, including runs with the same name.
+Each detail keeps its own outcome, check-run id, App, suite, URL, and recorded workflow identity.
+`run_counts` counts current outcomes and unresolved membership; `failing_checks` links current failed runs.
+`superseded_run_ids` names the recorded runs that others replaced; a run in neither it nor `check_run_details` is not shown to be replaced.
+The short summary uses the run-level census, and says that the result is incomplete before any count where a run is unresolved.
+The existing `check_runs`, status groups, `check_runs_by_app`, and `concluded_runs` remain name-level compatibility data, not evidence that every run passed.
+
+Derive counts from complete readable nonempty details, even when supplied counts are unreadable.
+Absent, empty, null, or unreadable details mean unknown run-level counts and result, even beside green legacy fields.
+Only successful current entries in a complete readable nonempty detail list support an all-passed report.
+A GitHub Actions suite holds settlement until its newest attempt has completed and GitHub's own run count shows that every member is recorded.
+The [settlement contract](https://github.com/cybermonklabs/legion/blob/main/packages/contracts/README.md#ci-check-settlement) defines current membership, workflow replacement, and the additive fields.
+
 A `merge_group` payload has `kind`, `action`, `repo`, `head_sha`, `head_ref`,
 `base_sha` and `base_ref`. Its action is `checks_requested` or `destroyed`.
 A `destroyed` payload also has `reason`, why GitHub destroyed the group: `dequeued`,
@@ -430,7 +443,9 @@ Dispatch appends one `check.state_changed` on an issue each time the state of on
 `before_merge` checks at a head changes or the failed CI runs to report change. The optional
 `failed_ci_run_ids` lists completed job failures for the notice. `results` names only the
 results that determine the check's standing. The daemon uses the failed run IDs, not the results,
-to avoid sending the same failure to the same worker twice for one task and head.
+to send a worker that notice once for a failure of one task and head. The CI settlement notice
+that follows lists the failed run again where the settlement gives its run details, since the
+first names the check alone.
 
 A release of Dispatch that withheld the event still stored
 each state, and the first start of a release that appends it publishes one event for each of

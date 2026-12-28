@@ -211,7 +211,7 @@ func (r scheduleReason) String() string {
 }
 
 func schedule(st cachedRecord, now int64, debounce time.Duration) (scheduleReason, int64) {
-	if st.SettledEmitted {
+	if st.SettledEmitted && !st.owesCensus {
 		return reasonIdle, 0
 	}
 	if verifyStopped(st, now) {
@@ -220,7 +220,7 @@ func schedule(st cachedRecord, now int64, debounce time.Duration) (scheduleReaso
 		}
 		return reasonRetry, st.VerifyRetryAt
 	}
-	if !st.ready {
+	if !st.ready || st.SettledEmitted {
 		if at := heldLineAt(st); now < at {
 			return reasonNotReady, at
 		}
@@ -420,7 +420,9 @@ func (z *summarizer) fileLocked(key string, now int64) (cachedRecord, bool) {
 	case verdictWait:
 		z.queue.set(key, at)
 	case verdictStuck:
-		z.oweHeldLocked(key, st)
+		if !st.SettledEmitted {
+			z.oweHeldLocked(key, st)
+		}
 		z.oweReadLocked(key, st, now)
 	case verdictHeld:
 		z.held[key] = struct{}{}
@@ -484,13 +486,11 @@ func (line owedLine) headFields() []slog.Attr {
 
 func logHeld(logger *logging.Logger, line owedLine, st State, verdictApp string) {
 	running := make([]string, 0)
-	for name, check := range st.Checks {
-		switch classify(check) {
+	runs := observedRuns(st, currentRuns(st))
+	for _, check := range runs {
+		switch classify(check.Check) {
 		case catRunning, catQueued:
-			if check.Name != "" {
-				name = check.Name
-			}
-			running = append(running, name+":"+check.Status)
+			running = append(running, check.Name+":"+check.Status)
 		}
 	}
 	sort.Strings(running)
@@ -518,7 +518,7 @@ func logHeld(logger *logging.Logger, line owedLine, st State, verdictApp string)
 	if everyCheckFinished {
 		level = slog.LevelWarn
 	}
-	gaps := suiteGaps(st, verdictApp)
+	gaps := membershipGaps(st, verdictApp)
 	held := make([]string, len(gaps))
 	for i, gap := range gaps {
 		held[i] = gap.suite + " " + string(gap.reason)
@@ -530,7 +530,7 @@ func logHeld(logger *logging.Logger, line owedLine, st State, verdictApp string)
 		slog.Int("running_count", runningCount),
 		slog.Any("suites", suites),
 		slog.Any("held", held),
-		slog.Bool("no_run_id", !hasCheckRunID(st)),
+		slog.Bool("no_run_id", !hasCheckRunID(runs)),
 	)...)
 }
 
@@ -614,14 +614,21 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 		}
 		return publishEnded
 	}
-	if err := pub.Publish(env); err != nil {
+	size, err := envelopeSize(env)
+	if err == nil {
+		err = settlementRefusal(key, size)
+	}
+	if err == nil {
+		err = pub.Publish(env)
+	}
+	if err != nil {
 		if errors.Is(err, bus.ErrRefused) {
 			logger.Error("checks settlement refused",
 				slog.String("error", err.Error()),
 				slog.String("topic", env.Topic),
 				slog.String("sha", state.SHA),
 			)
-			if err := store.markOverflowed(key); err != nil {
+			if err := store.markOverflowed(key, state.Generation); err != nil {
 				logger.Warn("checks overflow not recorded", slog.String("error", err.Error()), slog.String("sha", state.SHA))
 			}
 			return publishEnded
@@ -690,13 +697,28 @@ func settlementEnvelope(state State, issuedAt int64) (contracts.Envelope, error)
 }
 
 func settledPayloadSummary(sum Summary) string {
-	summary := fmt.Sprintf(
-		"checks settled on %s#%s @ %s: %d passed, %d failed, %d cancelled, %d skipped",
-		sum.Repo, sum.Number, sha7(sum.SHA), sum.Passed.Count, sum.Failed.Count,
-		sum.Cancelled.Count, sum.Skipped.Count,
-	)
-	if sum.Failed.Count > 0 {
-		summary += "; failing: " + strings.Join(sum.Failed.Checks, ", ")
+	summary := fmt.Sprintf("checks settled on %s#%s @ %s: ", sum.Repo, sum.Number, sha7(sum.SHA))
+	counts := countsOf(sum.CheckRunDetails)
+	if counts == nil {
+		summary += "check-run result unknown"
+	} else {
+		failing := map[string][]string{}
+		for _, detail := range sum.CheckRunDetails {
+			if detail.Group == catFailed.name() {
+				failing[detail.Disposition] = append(failing[detail.Disposition], detail.Name)
+			}
+		}
+		if counts.Unresolved > 0 {
+			summary += fmt.Sprintf("incomplete, %d unresolved", counts.Unresolved)
+			if names := failing[dispositionUnresolved]; len(names) > 0 {
+				summary += " (observed failing: " + strings.Join(names, ", ") + ")"
+			}
+			summary += "; "
+		}
+		summary += fmt.Sprintf("%d passed, %d failed, %d cancelled, %d skipped", counts.Passed, counts.Failed, counts.Cancelled, counts.Skipped)
+		if names := failing[dispositionCurrent]; len(names) > 0 {
+			summary += "; failing: " + strings.Join(names, ", ")
+		}
 	}
 	if len(sum.Statuses) > 0 {
 		var failing []string
