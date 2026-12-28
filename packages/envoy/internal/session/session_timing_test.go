@@ -48,7 +48,7 @@ func TestASessionRegistryGivenNoRequestWaitHasTenSeconds(t *testing.T) {
 	}
 }
 
-// The listener gives neither store a clock, and no other test fails for one that stands still.
+// The listener gives neither store a clock.
 func TestAStoreGivenNoClockReadsTheMachines(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)

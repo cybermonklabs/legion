@@ -2,9 +2,14 @@ package testnats_test
 
 import (
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -40,4 +45,36 @@ func loginLimit(t *testing.T, named string) time.Duration {
 		t.Fatalf("decode the server's settings: %v", err)
 	}
 	return time.Duration(settings.Seconds * float64(time.Second))
+}
+
+type withheldLogin struct{ net.Conn }
+
+func (c withheldLogin) Write(login []byte) (int, error) { return len(login), nil }
+
+type withheldFirstLogin struct{ dials atomic.Int32 }
+
+func (d *withheldFirstLogin) Dial(network, address string) (net.Conn, error) {
+	conn, err := net.Dial(network, address)
+	if err == nil && d.dials.Add(1) == 1 {
+		return withheldLogin{conn}, nil
+	}
+	return conn, err
+}
+
+func TestAwaitConnectSeedTriesAgainOnceTheServersLoginLimitEndedATry(t *testing.T) {
+	t.Parallel()
+	seed, public := testnats.User(t)
+	_, url := testnats.StartConfig(t, "authorization {\n  timeout: 0.5\n  users = [ { nkey: "+public+" } ]\n}\n", nil, false)
+	dialer := &withheldFirstLogin{}
+	conn, err := testnats.AwaitConnectSeed(t, url, seed, natsgo.SetCustomDialer(dialer))
+	if err != nil {
+		t.Fatalf("connect after %d tries: %v", dialer.dials.Load(), err)
+	}
+	conn.Close()
+	other, _ := testnats.User(t)
+	refused := &withheldFirstLogin{}
+	refused.dials.Store(1)
+	if _, err := testnats.AwaitConnectSeed(t, url, other, natsgo.SetCustomDialer(refused)); !errors.Is(err, natsgo.ErrAuthorization) {
+		t.Fatalf("a user the server does not know = %v after %d tries, want its refusal", err, refused.dials.Load()-1)
+	}
 }
