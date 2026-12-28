@@ -505,9 +505,8 @@ If base sources disagree on the target, it stays in the verdict.
 Build failures, timeouts and flaky results also stay in the verdict.
 After leaving out a target, the bot needs an empty list of leg defects and no defects in the remaining failed targets to treat the evidence as complete.
 
-The historical split-workflow replay compares the same leg and Bazel options of a completed GitHub run's newest attempt.
-A recorded dispatch must have readable event fields and may set only `request_id`, `migration-base`, `fresh=false`, `daily-comparison=false`, or an empty `job` or `two-builds-previous`.
-The one-job GitHub staging is judged on its own run's evidence.
+The GitHub tester judges a staging from that staging's own run.
+The historical checker can compare a recorded split-workflow run with the same leg and Bazel options of a completed base run.
 
 The `ci` job publishes `bazel-bep` for its run, and each `main-cache` job publishes
 `bazel-bep-<part>` for its part. Neither artifact nor a cache hit supplies a failed input key or
