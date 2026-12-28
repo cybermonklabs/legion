@@ -96,6 +96,10 @@ func TestTheTreeFactsMigrationStoresItsFirstSnapshotWithTheRefreshQuery(t *testi
 func TestTheStoredTreeFactsEqualTheLiveViews(t *testing.T) {
 	store := migratedStore(t)
 	holdTreeFactsRefresh(t, store)
+	// The case reads no timeline, CI, segment or blocker rows, so their refreshes (every 10 to 60
+	// seconds) would only take the server's CPU from its reads.
+	holdTimelineRefreshes(t, store)
+	holdBlockerRefreshes(t, store)
 	admin := store.Client(telemetrytest.Admin)
 	exec := func(t *testing.T, sql string) {
 		t.Helper()
@@ -123,54 +127,57 @@ func TestTheStoredTreeFactsEqualTheLiveViews(t *testing.T) {
 	whole := func(parent, status string) string {
 		return fmt.Sprintf(`{"parent":"%s","status":"%s","labels":[]}`, parent, status)
 	}
-	row := func(table string, id int, event, project, key, at, payload string) {
-		t.Helper()
-		dispatchRow(t, store, table, id, event, project, key, at, payload)
+	row := dispatchValues
+	start := func(id int, key, at, actor string) string {
+		return fmt.Sprintf("(%d, 'issue.updated', 'FS', '%s', '', 'session', '%s', '%s', '%s', '', 'FS', '', [], now64(3))", id, key, actor, at, whole("", "in_progress"))
 	}
-	row(liveEvents, 9700001, "project.created", "ST", "", t0, `{"visibility":"public"}`)
-	row(liveEvents, 9700002, "project.created", "SP", "", t0, `{"visibility":"public"}`)
-	row(liveEvents, 9700003, "project.created", "SX", "", t0, `{"visibility":"private"}`)
-	row(liveEvents, 9700010, "issue.created", "ST", "ST-1", t0, whole("", "todo"))
-	row(liveEvents, 9700011, "issue.created", "ST", "ST-2", t0, whole("ST-1", "todo"))
-	row(liveEvents, 9700012, "issue.created", "SX", "SX-1", t0, whole("", "todo"))
-	row(liveEvents, 9700013, "issue.created", "SP", "SP-1", t1, whole("", "todo"))
-	row(liveEvents, 9700014, "issue.updated", "ST", "ST-2", t2, whole("SX-1", "in_progress"))
-	row(liveEvents, 9700015, "issue.updated", "SX", "SX-1", t3, whole("SP-1", "todo"))
-	row(historyEvents, 9700020, "issue.created", "ST", "ST-3", t0, whole("ST-2", "todo"))
-	row(historyEvents, 9700021, "issue.closed", "ST", "ST-3", t4, whole("ST-2", "done"))
-	row(liveEvents, 9700030, "issue.created", "ST", "ST-4", t0, whole("ST-1", "todo"))
-	row(historyEvents, 9700030, "issue.created", "ST", "ST-90", t0, whole("ST-99", "todo"))
+	// Each INSERT runs the tables' materialized views once, so the facts go in as few statements as
+	// their order allows. Order counts only between two writes of one event id: the history copies of
+	// 9700031 and 9700082 go in before their live copies, and the live copy of 9700030 before its
+	// history copy; the history twin skips an event whose live row it finds, which the copy into
+	// events.issue_facts then puts back. The second live write of 9700032 goes in alone, after the
+	// first: of two rows of one key and one version, a merge keeps the later insert.
+	insertDispatchRows(t, store, historyEvents,
+		row(9700020, "issue.created", "ST", "ST-3", t0, whole("ST-2", "todo")),
+		row(9700021, "issue.closed", "ST", "ST-3", t4, whole("ST-2", "done")),
+		row(9700031, "issue.updated", "ST", "ST-4", t2, whole("ST-2", "todo")),
+		start(9700080, "FS-1", "2026-12-16 08:00:00.250", "history-actor"),
+		start(9700082, "FS-2", "2026-12-16 07:00:00.250", "history-copy"))
+	insertDispatchRows(t, store, liveEvents,
+		row(9700001, "project.created", "ST", "", t0, `{"visibility":"public"}`),
+		row(9700002, "project.created", "SP", "", t0, `{"visibility":"public"}`),
+		row(9700003, "project.created", "SX", "", t0, `{"visibility":"private"}`),
+		row(9700010, "issue.created", "ST", "ST-1", t0, whole("", "todo")),
+		row(9700011, "issue.created", "ST", "ST-2", t0, whole("ST-1", "todo")),
+		row(9700012, "issue.created", "SX", "SX-1", t0, whole("", "todo")),
+		row(9700013, "issue.created", "SP", "SP-1", t1, whole("", "todo")),
+		row(9700014, "issue.updated", "ST", "ST-2", t2, whole("SX-1", "in_progress")),
+		row(9700015, "issue.updated", "SX", "SX-1", t3, whole("SP-1", "todo")),
+		row(9700030, "issue.created", "ST", "ST-4", t0, whole("ST-1", "todo")),
+		row(9700031, "issue.updated", "ST", "ST-4", t2, whole("ST-1", "todo")),
+		row(9700032, "issue.created", "ST", "ST-5", t1, whole("ST-1", "todo")),
+		row(9700033, "issue.created", "ST", "ST-6", future, whole("ST-5", "todo")),
+		row(9700040, "issue.created", "RM", "RM-1", t0, whole("", "todo")),
+		row(9700041, "issue.created", "RM", "RM-2", t0, whole("RM-1", "todo")),
+		row(9700042, "issue.created", "RM", "RM-3", t0, whole("RM-2", "todo")),
+		row(9700043, "issue.updated", "RM", "RM-2", t3, `{"parent":null,"status":"todo","labels":[]}`),
+		row(9700050, "issue.created", "EX", "EX-2", t0, whole("EX-1", "todo")),
+		row(9700051, "issue.created", "EX", "EX-1", t2, whole("", "todo")),
+		row(9700060, "issue.created", "CY", "CY-1", t0, whole("CY-2", "todo")),
+		row(9700061, "issue.created", "CY", "CY-2", t0, whole("CY-1", "todo")),
+		row(9700070, "issue.created", "ST", "ZZ-1", t0, whole("ST-1", "in_progress")),
+		row(9700076, "issue.created", "FS", "FS-1", t0, whole("", "todo")),
+		row(9700077, "issue.created", "FS", "FS-2", t0, whole("", "todo")),
+		start(9700081, "FS-1", "2026-12-17 08:00:00.250", "live-actor"),
+		start(9700082, "FS-2", "2026-12-16 09:00:00.250", "live-copy"))
+	insertDispatchRows(t, store, historyEvents, row(9700030, "issue.created", "ST", "ST-90", t0, whole("ST-99", "todo")))
 	exec(t, `INSERT INTO events.issue_facts (event_id, type, project, issue_key, issued_at, payload, source_rank)
 SELECT event_id, type, project, issue_key, issued_at, payload, 0 FROM events.dispatch_events_history WHERE event_id = 9700030`)
-	row(historyEvents, 9700031, "issue.updated", "ST", "ST-4", t2, whole("ST-2", "todo"))
-	row(liveEvents, 9700031, "issue.updated", "ST", "ST-4", t2, whole("ST-1", "todo"))
-	row(liveEvents, 9700032, "issue.created", "ST", "ST-5", t1, whole("ST-1", "todo"))
-	row(liveEvents, 9700032, "issue.created", "ST", "ST-5", t1, whole("ST-3", "todo"))
-	row(liveEvents, 9700033, "issue.created", "ST", "ST-6", future, whole("ST-5", "todo"))
-	row(liveEvents, 9700040, "issue.created", "RM", "RM-1", t0, whole("", "todo"))
-	row(liveEvents, 9700041, "issue.created", "RM", "RM-2", t0, whole("RM-1", "todo"))
-	row(liveEvents, 9700042, "issue.created", "RM", "RM-3", t0, whole("RM-2", "todo"))
-	row(liveEvents, 9700043, "issue.updated", "RM", "RM-2", t3, `{"parent":null,"status":"todo","labels":[]}`)
-	row(liveEvents, 9700050, "issue.created", "EX", "EX-2", t0, whole("EX-1", "todo"))
-	row(liveEvents, 9700051, "issue.created", "EX", "EX-1", t2, whole("", "todo"))
-	row(liveEvents, 9700060, "issue.created", "CY", "CY-1", t0, whole("CY-2", "todo"))
-	row(liveEvents, 9700061, "issue.created", "CY", "CY-2", t0, whole("CY-1", "todo"))
+	insertDispatchRows(t, store, liveEvents, row(9700032, "issue.created", "ST", "ST-5", t1, whole("ST-3", "todo")))
 	exec(t, `INSERT INTO events.dispatch_events (event_id, type, project, issue_key, issued_at, payload)
 SELECT 9700100 + number, 'issue.created', 'DP', concat('DP-', toString(number)), toDateTime64('`+t1+`', 3, 'UTC'),
     concat('{"labels":[],"parent":"', if(number = 33, '', concat('DP-', toString(number + 1))), '"}')
 FROM numbers(34)`)
-	row(liveEvents, 9700070, "issue.created", "ST", "ZZ-1", t0, whole("ST-1", "in_progress"))
-	start := func(table string, id int, key, at, actor string) {
-		t.Helper()
-		exec(t, fmt.Sprintf(`INSERT INTO events.%s (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at)
-VALUES (%d, 'issue.updated', 'FS', '%s', '', 'session', '%s', '%s', '%s', '', 'FS', '', [], now64(3))`, table, id, key, actor, at, whole("", "in_progress")))
-	}
-	row(liveEvents, 9700076, "issue.created", "FS", "FS-1", t0, whole("", "todo"))
-	row(liveEvents, 9700077, "issue.created", "FS", "FS-2", t0, whole("", "todo"))
-	start(historyEvents, 9700080, "FS-1", "2026-12-16 08:00:00.250", "history-actor")
-	start(liveEvents, 9700081, "FS-1", "2026-12-17 08:00:00.250", "live-actor")
-	start(historyEvents, 9700082, "FS-2", "2026-12-16 07:00:00.250", "history-copy")
-	start(liveEvents, 9700082, "FS-2", "2026-12-16 09:00:00.250", "live-copy")
 	refreshTreeFacts(t, store)
 
 	read := func(t *testing.T, login telemetry.Login, query string) string {
