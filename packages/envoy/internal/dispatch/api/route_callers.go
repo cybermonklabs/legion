@@ -27,6 +27,7 @@ const (
 	CallerPersonApprove
 	CallerOwnSession
 	CallerLegionDaemon
+	CallerFenceRaiser
 	CallerRoleHolderDaemon
 	CallerNoticeDaemon
 	CallerResultsToken
@@ -58,7 +59,6 @@ const (
 	CallerSignInApprove
 	CallerReportSession
 	CallerReportDaemon
-	CallerFenceRaiser
 )
 
 type callerKindFacts struct {
@@ -97,7 +97,7 @@ func (kind callerKind) facts() callerKindFacts {
 	case callerBrowser:
 		return callerKindFacts{name: "callerBrowser", auth: "any", code: apicode.BrowserSignInRequired,
 			message: "a GitHub account is linked to a person's verified browser sign-in, and this request's credential is no verified browser sign-in",
-			refuses: refusesAllButABrowser}
+			refuses: func(_ *server, _ *http.Request, _ model.Actor, human bool) bool { return !human }}
 	case callerPerson:
 		return callerKindFacts{name: "callerPerson", auth: "any", scopes: v2PersonScope, intoAnotherSession: true}
 	case callerPersonApprove:
@@ -107,6 +107,9 @@ func (kind callerKind) facts() callerKindFacts {
 	case callerLegionDaemon:
 		return callerKindFacts{name: "callerLegionDaemon", auth: "any", code: apicode.StepWriter, path: "key", record: true,
 			refuse: (*server).refuseNotTheDaemon, refuses: refusesAPerson, lateGate: (*server).gateDaemonWriter}
+	case callerFenceRaiser:
+		return callerKindFacts{name: "callerFenceRaiser", auth: "any", code: apicode.FenceWriter, path: "key",
+			refuse: (*server).refuseFenceRaiser, fenceRefuses: refusesFenceRaiser}
 	case callerRoleHolderDaemon:
 		return callerKindFacts{name: "callerRoleHolderDaemon", auth: "any", code: apicode.RoleHolderForbidden, path: "key",
 			refuse: (*server).refuseNotTheDaemon, refuses: refusesAPerson, lateGate: (*server).gateDaemonWriter}
@@ -212,7 +215,7 @@ func (kind callerKind) facts() callerKindFacts {
 	case callerBrowserSignIn:
 		return callerKindFacts{name: "callerBrowserSignIn", auth: "browser", code: apicode.BrowserSignInRequired,
 			message:      "sign in to Dispatch in a browser to use this route",
-			scopeRefuses: refusesAllButABrowser}
+			scopeRefuses: func(_ *server, _ *http.Request, _ model.Actor, human bool) bool { return !human }}
 	case callerSignInPerson:
 		return callerKindFacts{name: "callerSignInPerson", auth: "sign-in", scopes: v2PersonScope, code: apicode.OAuthScopeRequired,
 			message: "sign in yourself to review or undo a command run", lateGate: (*server).gateSignedRunGrant}
@@ -238,9 +241,6 @@ func (kind callerKind) facts() callerKindFacts {
 	case callerReportDaemon:
 		return callerKindFacts{name: "callerReportDaemon", auth: "bearer", code: apicode.RunReportForbidden, browserLate: true, path: "key",
 			message: reportDaemonRefusal, lateGate: (*server).gateRunReport}
-	case callerFenceRaiser:
-		return callerKindFacts{name: "callerFenceRaiser", auth: "any", code: apicode.FenceWriter, path: "key",
-			refuse: (*server).refuseFenceRaiser, fenceRefuses: refusesFenceRaiser}
 	}
 	return callerKindFacts{}
 }
@@ -268,10 +268,6 @@ func refusesAPersonsPod(_ *server, _ *http.Request, actor model.Actor, _ bool) b
 
 func refusesAPerson(_ *server, _ *http.Request, actor model.Actor, _ bool) bool {
 	return actor.Credential.Holds(model.ScopePerson)
-}
-
-func refusesAllButABrowser(_ *server, _ *http.Request, _ model.Actor, human bool) bool {
-	return !human
 }
 
 // String is the kind's name as this file declares it.

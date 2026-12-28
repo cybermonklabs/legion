@@ -41,6 +41,7 @@ const (
 	callerPersonApprove           = CallerPersonApprove
 	callerOwnSession              = CallerOwnSession
 	callerLegionDaemon            = CallerLegionDaemon
+	callerFenceRaiser             = CallerFenceRaiser
 	callerRoleHolderDaemon        = CallerRoleHolderDaemon
 	callerNoticeDaemon            = CallerNoticeDaemon
 	callerResultsToken            = CallerResultsToken
@@ -72,7 +73,6 @@ const (
 	callerSignInApprove           = CallerSignInApprove
 	callerReportSession           = CallerReportSession
 	callerReportDaemon            = CallerReportDaemon
-	callerFenceRaiser             = CallerFenceRaiser
 
 	scopeProject       = ScopeProject
 	scopeSession       = ScopeSession
