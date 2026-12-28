@@ -248,9 +248,8 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 			sup.stop()
 		})
 		s.relaunchUnfinished([]claim.Token{mustClaimToken(t, "LEGION-208", claim.RoleTester)}, nil, false)
-		testwait.Holds(100*time.Millisecond, testwait.Poll, func() bool { return len(rt.CallsOf("ReconcileOrphans")) != 0 })
-		if calls := rt.CallsOf("ReconcileOrphans"); len(calls) != 0 {
-			t.Fatalf("the relaunch reconciled the boot's orphans %d times while the release holds, want never", len(calls))
+		if testwait.Holds(100*time.Millisecond, testwait.Poll, func() bool { return len(rt.CallsOf("ReconcileOrphans")) != 0 }) {
+			t.Fatalf("the relaunch reconciled the boot's orphans %d times while the release holds, want never", len(rt.CallsOf("ReconcileOrphans")))
 		}
 		release.unmark()
 		testwait.Eventually(t, "the relaunch's tick with the mark clear", func() bool {

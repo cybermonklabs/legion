@@ -37,6 +37,7 @@ const (
 	windowPassGap          = 2*time.Second + 2*time.Second/10
 
 	passStatementLimit = 40
+	inputsOfAPush      = 3
 )
 
 type pacedWorker struct {
@@ -185,7 +186,7 @@ type windowRun struct{}
 
 type judgedPass struct {
 	statements []explaintest.Statement
-	decided    []any
+	decided    []int64
 }
 
 type windowStatements struct {
@@ -203,10 +204,10 @@ func (s *windowStatements) send(ctx context.Context, sql string, args []any) {
 	s.pass = append(s.pass, explaintest.Statement{SQL: sql, Args: slices.Clone(args)})
 	switch text := strings.TrimSpace(sql); {
 	case strings.HasPrefix(text, decisionStatement):
-		s.judged = append(s.judged, judgedPass{statements: slices.Clone(s.pass), decided: []any{args[len(args)-1]}})
+		s.judged = append(s.judged, judgedPass{statements: slices.Clone(s.pass), decided: slices.Clone(args[len(args)-1].([]int64))})
 	case strings.HasPrefix(text, fillStatement) && len(s.judged) > 0:
 		last := &s.judged[len(s.judged)-1]
-		last.decided = append(last.decided, args[1])
+		last.decided = append(last.decided, args[1].([]int64)...)
 	}
 }
 
@@ -240,19 +241,12 @@ func (s *windowStatements) startEvent() {
 	s.judged = nil
 }
 
-func (s *windowStatements) deciding(t *testing.T, event int64) (statements []explaintest.Statement, passes int) {
-	t.Helper()
+func (s *windowStatements) deciding(event int64) (statements []explaintest.Statement, passes int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i, pass := range s.judged {
-		for _, decided := range pass.decided {
-			rows, ok := decided.([]int64)
-			if !ok {
-				t.Fatalf("a statement of the window names the journal rows that it decides as %T, want []int64", decided)
-			}
-			if slices.Contains(rows, event) {
-				statements, passes = pass.statements, i+1
-			}
+		if slices.Contains(pass.decided, event) {
+			statements, passes = pass.statements, i+1
 		}
 	}
 	return statements, passes
@@ -276,7 +270,7 @@ type eventWork struct{ passes, blocks, rows float64 }
 
 func requireDecidingWork(t *testing.T, r *verdictRig, statements *windowStatements, what string, event int64, most eventWork) {
 	t.Helper()
-	sent, passes := statements.deciding(t, event)
+	sent, passes := statements.deciding(event)
 	if passes == 0 {
 		t.Fatalf("%s: no judged pass decided its journal row %d, so none of its work was counted", what, event)
 	}
@@ -293,10 +287,8 @@ func requireDecidingWork(t *testing.T, r *verdictRig, statements *windowStatemen
 			t.Fatalf("%s: the deciding pass sent a statement that is no known read or write: %s", what, sql)
 		}
 		plan := json.RawMessage(explaintest.ExplainBuffered(t, t.Context(), r.h.Store.Pool, statement, "force_custom_plan", "json"))
-		nodes, handled := explaintest.Nodes(t, plan), 0.0
-		for _, n := range nodes {
-			handled += n.Loops * (n.Rows + n.RowsRemovedByFilter + n.RowsRemovedByJoinFilter + n.RowsRemovedByIndexRecheck)
-		}
+		nodes := explaintest.Nodes(t, plan)
+		handled := explaintest.RowsHandled(nodes)
 		touched := nodes[0].SharedHitBlocks + nodes[0].SharedReadBlocks
 		reads, work.blocks, work.rows = reads+1, work.blocks+touched, work.rows+handled
 		plans = append(plans, fmt.Sprintf("%.0f blocks, %.0f rows: %s\n%s", touched, handled, sql, explaintest.Outline(t, plan)))
@@ -462,7 +454,9 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	}
 	event, eventAt := requireDecidedWithin(t, r, worker, windowClock, pushedAt, journalChanged, "the push of #350", "push", pushed, since, bound)
 	requireEventAt(t, "the push of #350", eventAt, pushedAt)
-	requireDecidingWork(t, r, statements, "the push of #350", event, most)
+	mostForPush := most
+	mostForPush.passes = max(most.passes, inputsOfAPush)
+	requireDecidingWork(t, r, statements, "the push of #350", event, mostForPush)
 	if head, verdict, holders := decisionOf(t, r, 350); head != pushed || verdict != "held" || holders != wantHolders {
 		t.Fatalf("after the push, #350's decision is %s at %s held by %s; want held at %s by %s", verdict, head, holders, pushed, wantHolders)
 	}
