@@ -1,12 +1,7 @@
 """go_module_cache: the Go module cache that `go list -deps` of some packages reads, built once.
 
-A test that lists packages' dependencies with the workspace go (bazel/tools/defs.bzl's go tool)
-starts with an empty GOMODCACHE, so each child copied, checked against go.sum and unzipped every
-module the listed packages import from the module proxy before it could list anything: for
-cmd/legion, 173 modules. legiond_test declared no go, so its children ran the runner's go over the
-runner's module cache and proxy.golang.org. In CI's load that took longer than the tests' deadlines
-left them, as in #14689's `ci`. This rule does that work once, in a build action that the remote
-cache keeps, and the tests read its output (the go_legion_release tool), so a child only lists.
+The action checks the downloaded modules against go.sum and extracts them once for the release
+dependency listings. The go_legion_release tool supplies the action's output to those tests.
 
 The action copies the module files (//:go_work) and a go_import_skeleton of the packages'
 sources, the Go files cut after their imports, to a scratch tree at their workspace paths. In
@@ -26,9 +21,8 @@ The output keeps of that GOMODCACHE only what such a listing reads:
   path prefixes an import path, so it needs the root directory of a module that provides none of
   the packages (cloud.google.com/go/compute for cloud.google.com/go/compute/metadata). The files
   keep that directory in the tree: Bazel keeps no empty directory of a tree artifact.
-go reads no other file of an extracted module; only `go mod verify` reads them all. The action
-proves that for its own platforms and packages: it lists them again over the kept tree, made
-read-only, with GOPROXY=off, and fails unless each listing's output is the same, byte for byte.
+The action checks its own platforms and packages by listing them again over the kept tree,
+made read-only, with GOPROXY=off. It fails unless each listing's output is the same, byte for byte.
 
 A test names the tree through the go_legion_release tool: with-tools.sh sets GOMODCACHE to it,
 GOPROXY=off and CGO_ENABLED=0, so a module the tree lacks fails the listing and is never fetched
@@ -39,10 +33,8 @@ the test, and go refuses to embed a link ("cannot embed irregular file"), so wit
 the directory the link of the tree's legion-module-cache file points into, whose files are
 Bazel's own.
 
-go_module_cache_repository: a repository whose one target, :modcache, the `module_cache` macro of
-`definition` declares. The tree sits in a repository of its own, as go_module_proxy_repository's
-does, so that it is outside the main repository's runfiles, which the source_tree tool copies
-whole into each test's checkout.
+go_module_cache_repository supplies :modcache and the platforms read from the release manifest.
+The tree sits in a repository of its own so source_tree copies the main runfiles without it.
 """
 
 _SCRIPT = """\
@@ -165,15 +157,39 @@ go_module_cache = rule(
 )
 
 def _go_module_cache_repository_impl(rctx):
-    rctx.file("BUILD.bazel", """load("{definition}", "module_cache")
+    manifest = rctx.attr.platform_manifest
+    platforms = json.decode(rctx.read(manifest)).get(rctx.attr.platform_key)
+    if type(platforms) != "list" or not platforms:
+        fail("%s lists no platforms for %s" % (manifest, rctx.attr.platform_key))
+    rctx.file("platforms.bzl", "PLATFORMS = %s\n" % json.encode(platforms))
+    rctx.file("BUILD.bazel", """load("@@//bazel/go:module_cache.bzl", "go_module_cache")
+load(":platforms.bzl", "PLATFORMS")
 
-module_cache(name = "modcache")
-""".format(definition = rctx.attr.definition))
+go_module_cache(
+    name = "modcache",
+    module = {module},
+    module_files = {module_files},
+    packages = {packages},
+    platforms = PLATFORMS,
+    skeleton = {skeleton},
+    visibility = ["//visibility:public"],
+)
+""".format(
+        module = json.encode(rctx.attr.module),
+        module_files = json.encode(rctx.attr.module_files),
+        packages = json.encode(rctx.attr.packages),
+        skeleton = json.encode(rctx.attr.skeleton),
+    ))
 
 go_module_cache_repository = repository_rule(
     implementation = _go_module_cache_repository_impl,
     attrs = {
-        "definition": attr.string(mandatory = True, doc = "The canonical label of the .bzl file whose module_cache(name) macro declares the go_module_cache, public: @@//<package>:<file>.bzl."),
+        "module": attr.string(mandatory = True, doc = "The module path within the workspace, as in go_module_cache."),
+        "module_files": attr.string_list(mandatory = True, doc = "Canonical labels of workspace and module files, for example @@//:go_work."),
+        "packages": attr.string_list(mandatory = True, doc = "The package patterns listed, relative to module."),
+        "platform_key": attr.string(mandatory = True, doc = "The key of the GOOS/GOARCH list in the release manifest."),
+        "platform_manifest": attr.label(allow_single_file = True, mandatory = True, doc = "The release target JSON file."),
+        "skeleton": attr.string(mandatory = True, doc = "The canonical label of the import skeleton."),
     },
-    doc = "A repository whose target :modcache a main-repository macro declares (the module docstring).",
+    doc = "A repository with :modcache and the manifest's release platforms for the tests that read it.",
 )

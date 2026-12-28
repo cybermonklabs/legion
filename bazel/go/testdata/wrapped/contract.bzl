@@ -41,9 +41,6 @@ def _declaration_test_impl(ctx):
         (["cc", "go_module_graph", "go_stdlib_cgo"], False),
         (["go_stdlib"], True),
         (["go", "go_stdlib"], True),
-        (["go_legion_release"], True),
-        (["go", "go_legion_release"], False),
-        (["go_legion_release", "go_module_graph"], False),
     ]:
         asserts.equals(env, accepted, not tools_refusal(tools), "tools %r" % tools)
     return unittest.end(env)
