@@ -248,7 +248,13 @@ fn main() {
             if made == 0 {
                 _exit(0);
             }
-            println!("{}", made > 0);
+            let why = std::io::Error::last_os_error();
+            // The profile of a container can say that the call is not there, and then no recorder sees it.
+            if made < 0 && why.raw_os_error() == Some(ENOSYS) {
+                println!("clone3: {why}");
+                std::process::exit(3);
+            }
+            println!("{}", if made > 0 { "made".to_owned() } else { why.to_string() });
         },
         "born-with" => println!("{}", born_with(s(1))),
         "look" => println!("{:?}", std::fs::metadata(s(1)).map(|m| (m.len(), m.permissions()))),
