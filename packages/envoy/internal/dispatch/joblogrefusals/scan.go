@@ -76,7 +76,7 @@ type Finding struct {
 }
 
 var (
-	markLine     = regexp.MustCompile(`^github-rate-refusal class=(primary|secondary|graphql|git_transport|unclassified)(?: credential=(\S+))?$`)
+	markLine     = regexp.MustCompile(`^github-rate-refusal class=(primary|secondary|graphql|git_transport)(?: credential=(\S+))?$`)
 	credentialID = regexp.MustCompile(`for (installation|user) ID (\d+)`)
 	graphQLType  = regexp.MustCompile(`"type":\s*"RATE_LIMITED"`)
 
