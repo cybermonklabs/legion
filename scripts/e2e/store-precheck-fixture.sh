@@ -3,21 +3,23 @@ set -Eeuo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 drivers=$root/scripts/e2e/store-precheck-fixtures
+script_sha256=$(sha256sum "$0" | cut -d' ' -f1)
 invocation=$(printf '%q ' "$0" "$@")
 invocation=${invocation% }
 fixture_usage() {
-  echo 'usage: store-precheck-fixture.sh <case> --out <dir> [--pg-bin <dir>]' >&2
+  echo 'usage: store-precheck-fixture.sh <case> --out <dir> [--work <dir>] [--pg-bin <dir>]' >&2
   echo "cases: $(cd "$drivers" && find . -maxdepth 1 -name '*.go.in' -printf '%f\n' | sed 's/\.go\.in$//' | sort | paste -sd' ')" >&2
   exit 2
 }
 [ "$#" -ge 1 ] || fixture_usage
 case_name=$1
 shift
-out='' pg_bin=''
+out='' work_parent='' pg_bin=''
 while [ "$#" -gt 0 ]; do
   [ "$#" -ge 2 ] || fixture_usage
   case "$1" in
     --out) out=$2 ;;
+    --work) work_parent=$2 ;;
     --pg-bin) pg_bin=$2 ;;
     *) fixture_usage ;;
   esac
@@ -73,8 +75,10 @@ if [ -n "$release" ]; then
 fi
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
+work_parent=$(cd "${work_parent:-$out}" 2>/dev/null && pwd) ||
+  { echo "store-precheck-fixture.sh: --work names no directory: $work_parent" >&2; exit 2; }
 
-work=$(mktemp -d "${TMPDIR:-/tmp}/store-precheck-fixture.XXXXXXXX")
+work=$(mktemp -d "$work_parent/store-precheck-fixture.XXXXXXXX")
 pg_data=$work/pg
 pg_sock=$work/s
 pg_pid='' pg_start=''
@@ -113,7 +117,8 @@ fixture_now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 started=$(date +%s)
 fixture_note "$case_name: archiving $commit"
 tree=$work/tree
-mkdir -p "$tree"
+mkdir -p "$tree" "$work/tmp"
+export TMPDIR=$work/tmp
 git -C "$root" archive "$commit" | tar -x -C "$tree"
 producer_tree=$(git -C "$root" rev-parse "$commit^{tree}")
 [ -d "$tree/packages/daemon/$package" ] || fixture_fail "the tree of $commit holds no packages/daemon/$package"
@@ -141,7 +146,7 @@ superuser=$(id -un)
 fixture_role=legion_fixture
 mkdir -p "$pg_sock" "$work/tmp" "$work/home"
 chmod 700 "$pg_sock"
-[ "${#pg_sock}" -lt 90 ] || fixture_fail "the socket directory $pg_sock is too long for a unix socket path; set TMPDIR to a shorter directory"
+[ "${#pg_sock}" -lt 90 ] || fixture_fail "the socket directory $pg_sock is too long for a unix socket path; give --work a shorter directory"
 "$pg_bin/initdb" --pgdata "$pg_data" --username "$superuser" --auth-local=trust --auth-host=reject \
   --encoding=UTF8 --locale-provider=libc --locale=C.UTF-8 --no-sync >"$work/initdb.log" 2>&1 ||
   fixture_fail "initdb failed: $(tail -n 20 "$work/initdb.log")"
@@ -289,13 +294,14 @@ jq -n --arg case "$case_name" --arg commit "$commit" --arg sha "$dump_sha" --arg
 entry=$(jq -n --arg case "$case_name" --arg sha "$dump_sha" --argjson bytes "$dump_bytes" --arg project "$project" \
   --arg commit "$commit" --arg release "$release" --arg tree "$producer_tree" --arg package "$package" --arg test "$test" \
   --arg driver "scripts/e2e/store-precheck-fixtures/$case_name.go.in" --arg driver_sha "$(fixture_sha256 "$driver")" \
-  --arg shared_sha "$(fixture_sha256 "$shared")" \
+  --arg shared_sha "$(fixture_sha256 "$shared")" --arg script_sha "$script_sha256" \
   --arg checkout "$(git -C "$root" rev-parse HEAD)" --argjson binaries "$binaries" --arg go "$go_version" \
   --arg command "$invocation" --arg driver_command "$driver_command" --arg server "PostgreSQL $server" \
   --argjson versions "$versions" --argjson readback "$readback" --arg at "$(fixture_now)" --argjson seconds "$(($(date +%s) - started))" \
   '{case: $case, file: ($case + ".dump"), sha256: $sha, bytes: $bytes, readback_file: ($case + ".readback.json"), project: $project,
     producer: ({commit: $commit, tree: $tree, package: $package, test: $test, driver: $driver, driver_sha256: $driver_sha,
       shared: "scripts/e2e/store-precheck-fixtures/shared/fixture_dump.go.in", shared_sha256: $shared_sha,
+      script: "scripts/e2e/store-precheck-fixture.sh", script_sha256: $script_sha,
       checkout: $checkout, go: $go} + (if $release == "" then {} else {release: $release} end)),
     binaries: $binaries, command: $command, driver_command: $driver_command, server: $server,
     dump_command: "pg_dump --format=custom --no-owner --no-privileges (run by the driver before its test drops the database)",
