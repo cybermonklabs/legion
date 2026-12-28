@@ -117,6 +117,7 @@ function answerCut(socket: Socket, status: number, part: string): void {
 const writeRetry: DispatchWriteRetry = {
   pausesMs: [10, 10],
   withinMs: 10_000,
+  queueFullWithinMs: 10_000,
   silenceMs: 10_000,
   inFlightPauseMs: 10,
   inFlightWithinMs: 10_000,
@@ -322,7 +323,7 @@ describe("Dispatch command outcomes on a real connection", () => {
 
     const error = await follow(dispatch.url);
 
-    expect(dispatch.requests).toEqual([ASK_READ]);
+    expect(dispatch.requests).toEqual([ASK_READ, ASK_READ]);
     expect(error).toBeInstanceOf(DispatchUnreachableError);
     expect(writeOutcomeUnknown(error)).toBe(false);
   });
@@ -347,7 +348,7 @@ describe("Dispatch command outcomes on a real connection", () => {
 
       const error = await failed(dispatch.url, "dispatch_api", { path: API_ROUTE });
 
-      expect(dispatch.requests).toEqual([`GET ${API_ROUTE}`]);
+      expect(dispatch.requests).toEqual([`GET ${API_ROUTE}`, `GET ${API_ROUTE}`]);
       expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
     }
   );
@@ -371,7 +372,7 @@ describe("Dispatch command outcomes on a real connection", () => {
 
     const error = await follow(dispatch.url);
 
-    expect(dispatch.requests).toEqual([ASK_READ]);
+    expect(dispatch.requests).toEqual([ASK_READ, ASK_READ]);
     expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
   });
 });
