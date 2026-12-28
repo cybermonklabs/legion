@@ -105,6 +105,13 @@ func TestCIReceiptFilterUpgradeKeepsPendingCopies(t *testing.T) {
 	if before.NumPending != 1 || slices.Contains(before.Config.FilterSubjects, contracts.GitHubCIReceiptFilter) {
 		t.Fatalf("legacy durable: %+v; want the pending copy but not the receipt filter", before)
 	}
+	stream, err := rig.js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read the notification stream before the filter upgrade: %v", err)
+	}
+	if stream.State.Msgs != 2 {
+		t.Fatalf("the notification stream holds %d messages before the filter upgrade, want one copy and one receipt", stream.State.Msgs)
+	}
 	_, stop := rig.start()
 	defer stop()
 	rig.awaitAckFloor(receipt)
