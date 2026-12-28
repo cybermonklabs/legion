@@ -1168,9 +1168,9 @@ func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag st
 // *RateLimitError, and an answer GraphQLRateLimit reads as a GraphQL limit -- which the REST
 // classifier cannot see, since GitHub answers one with HTTP 200 as readily as with 403 -- is
 // recorded and returned as that error rather than as an answer. The caller therefore never has to
-// tell a rate-limited 200 from a good one. A 403 or 429 whose status and headers name a limit, and
-// a 200 whose errors entries say the query was refused for a limit, are that limit, recorded the
-// same way, even when the body was cut off after them.
+// tell a rate-limited 200 from a good one. A 403 or 429 whose status, headers or errors entries
+// name a limit, and a 200 whose errors entries say the query was refused for a limit, are that
+// limit, recorded under the same scope even when the body was cut off after what names it.
 //
 // Which scope that limit is recorded under is which of GitHub's two limits it is, and whose token
 // met it (recordGraphQLLimit). The REST transport records a limit under the scope that sent the
@@ -1296,24 +1296,16 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 }
 
 func (c *Client) cutOffGraphQLLimit(status int, header http.Header, body []byte) (*RateLimitError, bool) {
-	switch {
-	case c.limits == nil:
+	if c.limits == nil {
 		return nil, false
-	case status == http.StatusForbidden || status == http.StatusTooManyRequests:
-		if limited, kind := classifyLimitAt(status, header, body, c.limitNow()); limited != nil {
-			return limited, kind == githubrate.SecondaryLimit
-		}
-		// A refused query's own evidence is in its errors array, which a cut-off body can still hold
-		// whole, and the status and headers of such a refusal need not name the limit.
-		if evidence := readGraphQLLimitEvidence(body, true); evidence.kind != githubrate.NoLimit {
-			return evidence.pacingLimit(status, header, body, c.limitNow())
-		}
-	case status/100 == 2:
-		if evidence := readGraphQLLimitEvidence(body, true); evidence.kind != githubrate.NoLimit {
-			return evidence.pacingLimit(status, header, body, c.limitNow())
-		}
 	}
-	return nil, false
+	evidence := readGraphQLLimitEvidence(body, status/100 == 2)
+	switch {
+	case status == http.StatusForbidden || status == http.StatusTooManyRequests:
+	case status/100 != 2 || evidence.kind == githubrate.NoLimit:
+		return nil, false
+	}
+	return evidence.pacingLimit(status, header, body, c.limitNow())
 }
 
 func (c *Client) heldGraphQL(ctx context.Context, scopes []string) *RateLimitError {
