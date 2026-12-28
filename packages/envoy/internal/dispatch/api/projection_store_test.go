@@ -39,7 +39,8 @@ var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns()))
 // a row whose node was never written is refused inside the statement that writes it, the real
 // write paths leave every row they insert with its node and its tuples from the transaction that
 // inserted the row, and an update of a column a tuple projects carries the transaction of the
-// tuple it appended. The check of the migrations reads files alone, so it runs before
+// tuple it appended. The one exception is release 1's bridge (bridgeProjectionWrites).
+// The check of the migrations reads files alone, so it runs before
 // newProjectionRun, which skips the test where there is no database.
 func TestAProjectionRowCommitsOnlyWithItsNode(t *testing.T) {
 	t.Parallel()

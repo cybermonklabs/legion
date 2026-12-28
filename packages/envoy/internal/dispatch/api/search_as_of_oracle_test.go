@@ -1436,8 +1436,8 @@ func cutReadsCrossingFixture(t *testing.T, database *store.Store, handler http.H
 	crowdOneItemsWindows(t, database, embedder, "ask", refs.ItemAsk.WindowOwnerKey(front), project, 20, angledVector(0.9995, 2), frontBlock)
 	ctx := t.Context()
 	var issue string
-	if err := database.Pool.QueryRow(ctx, `select key from public.issues where project_key = $1 order by key limit 1`, project).Scan(&issue); err != nil {
-		t.Fatalf("read the first issue of %s: %v", project, err)
+	if err := database.Pool.QueryRow(ctx, `select key from public.issues where project_key = $1 and status <> 'done' order by key limit 1`, project).Scan(&issue); err != nil {
+		t.Fatalf("read the first open issue of %s: %v", project, err)
 	}
 	ask := createSearchAsk(t, handler, issue, "Which wibbleflorp passage do the soundings chart?")
 	blocks := []string{"b1", "b2"}

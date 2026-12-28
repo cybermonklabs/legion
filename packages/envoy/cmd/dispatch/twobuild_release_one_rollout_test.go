@@ -364,7 +364,9 @@ func requireReleaseOneLaterAttemptRefused(t *testing.T, roll *releaseOneRoll, wh
 
 // TestBothBuildsNumberTheAttemptsOfAMessageAlike: while the base holds the publisher, each build in
 // turn retries one message of the base, each in a mode not used yet; both sides hold the attempts 1,
-// 2 and 3, the base sends its own and leaves release 1's pending, though its claim has lapsed. Where
+// 2 and 3, the base sends its own and leaves release 1's pending, though its claim has lapsed. The
+// one that the base's later attempt overtook can be settled unsent by then: the two builds share the
+// lease of the maintenance sweep, so a sweep of release 1 can come first. Where
 // one build opens an attempt while the other's of the same number is not committed yet, the later
 // caller gets an error and nothing of its attempt is stored, whichever build it is. Release 1, once
 // it holds the publisher, sends its attempt that waited, and settles unsent the one that the base's
@@ -408,7 +410,9 @@ func TestBothBuildsNumberTheAttemptsOfAMessageAlike(t *testing.T) {
 	ageReleaseOneAttempts(t, roll.database, overtaken, waiting)
 	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the base's sweeps over release 1's attempts")
 	for _, post := range []string{overtaken, waiting} {
-		if attempt := releaseOneAttemptOf(t, roll.database, post, target, 2); attempt.State != model.DeliveryStatePending {
+		attempt := releaseOneAttemptOf(t, roll.database, post, target, 2)
+		settled := post == overtaken && attempt.State == model.DeliveryStateFailed
+		if attempt.State != model.DeliveryStatePending && !settled {
 			t.Errorf("while the base held the publisher release 1's attempt 2 of %s became %+v, want it pending", post, attempt)
 		}
 		for _, send := range roll.listener.sendsOf(post, "") {

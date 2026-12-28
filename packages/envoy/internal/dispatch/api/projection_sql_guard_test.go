@@ -661,6 +661,30 @@ func inspectEachSQL(t *testing.T, texts []string) func(sql string) (sqlProjectio
 	}
 }
 
+// bridgeProjectionWrites holds, by where each stands, the writes of a comment row that make its node
+// no part of their transaction: release 1's bridge runs in triggers, and a trigger writes no graph
+// node. The comment pass of the block-index tick states the node of each comment they leave without
+// one (graphcensus.WriteOwedObjectNodes).
+var bridgeProjectionWrites = map[string][]string{
+	"migration": {
+		"20261227170104_message_bridge.up.sql: insert into comments",
+		"20261227170104_message_bridge.up.sql: update comments setting direct_session_id (the comment's node, as one of its parties)",
+	},
+	"stored function": {
+		"message_comments_make(uuid[]): insert into comments",
+		"message_thread_takes_session(uuid): update comments setting direct_session_id (the comment's node, as one of its parties)",
+	},
+}
+
+func requireOnlyTheBridgeWritesAProjection(t *testing.T, kind string, writes []string) {
+	t.Helper()
+	slices.Sort(writes)
+	if want := bridgeProjectionWrites[kind]; !slices.Equal(writes, want) {
+		t.Errorf("each %s that writes a projected table:\n  %s\nwant the bridge's alone:\n  %s",
+			kind, strings.Join(writes, "\n  "), strings.Join(want, "\n  "))
+	}
+}
+
 func requireNoMigrationWritesAProjection(t *testing.T) {
 	t.Helper()
 	migrations := store.Migrations()
@@ -676,6 +700,7 @@ func requireNoMigrationWritesAProjection(t *testing.T) {
 	}
 	var actualDynamic []string
 	var dynamicInventory []string
+	var writes []string
 	type migration struct{ name, sql string }
 	var suspects []migration
 	var texts []string
@@ -719,7 +744,7 @@ func requireNoMigrationWritesAProjection(t *testing.T) {
 				t.Logf("migration %s: %s: no column it sets is one a tuple projects", name, write.clause)
 				continue
 			}
-			t.Errorf("migration %s writes %s: %s", name, write.table, write.clause)
+			writes = append(writes, name+": "+write.clause)
 		}
 		for _, dyn := range report.dynamicResolved {
 			dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s: %s (%s; %s)", name, dyn.kind, dyn.command, dyn.operand))
@@ -732,6 +757,7 @@ func requireNoMigrationWritesAProjection(t *testing.T) {
 	if read == 0 || upCount == 0 || downCount == 0 {
 		t.Fatalf("incomplete migration inventory: read=%d up=%d down=%d", read, upCount, downCount)
 	}
+	requireOnlyTheBridgeWritesAProjection(t, "migration", writes)
 	slices.Sort(actualDynamic)
 	if !slices.Equal(actualDynamic, expectedDynamic) {
 		t.Errorf("dynamic migration commands = %v, want the three verified DDL sites %v", actualDynamic, expectedDynamic)
@@ -809,6 +835,7 @@ func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context,
 	extC := map[string]int{}
 	extInternalAgg := map[string]int{}
 	var dynamicInventory []string
+	var functionWrites []string
 	var definitions []string
 	for _, r := range slices.Concat(routines, triggers) {
 		if strings.TrimSpace(r.defSQL) != "" {
@@ -838,6 +865,10 @@ func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context,
 					t.Logf("%s %s: %s: no column it sets is one a tuple projects", kind, r.label, write.clause)
 					continue
 				}
+				if kind == "stored function" {
+					functionWrites = append(functionWrites, r.label+": "+write.clause)
+					continue
+				}
 				t.Errorf("%s %s writes %s: %s", kind, r.label, write.table, write.clause)
 			}
 			for _, dyn := range report.dynamicResolved {
@@ -859,6 +890,7 @@ func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context,
 	for _, r := range routines {
 		checkRoutine("stored function", r)
 	}
+	requireOnlyTheBridgeWritesAProjection(t, "stored function", functionWrites)
 	routineSQLChecked := sqlChecked
 	if sqlChecked == 0 {
 		t.Fatal("no SQL or PL/pgSQL stored function was read, so nothing was checked")
