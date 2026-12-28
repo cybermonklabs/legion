@@ -4048,14 +4048,16 @@ export async function runEnvoyChannelServer(): Promise<void> {
             try {
               const decision = await hostAbiServer!.deliver(identity.id, messageId, {
                 type: "person-turn",
-                messageId,
-                identity: identityOf,
-                session: identity.id,
-                mode: rendered.delivery.mode,
                 content: rendered.content,
+                session: identity.id,
                 conversation: watcherConversation,
-                actor: rendered.dispatchActor,
-                issueKey: rendered.delivery.issueKey,
+                delivery: rendered.delivery,
+                envelopeSource: rendered.envelope?.source ?? "dispatch",
+                actor: rendered.dispatchActor ?? { kind: "user" },
+                frame: {
+                  storedAt: frame.storedAt,
+                  receivedAtMonotonicMs: frame.receivedAtMonotonicMs,
+                },
               })
               gateResult = decision.accepted ? "accepted" : "rejected"
             } catch (err) {
