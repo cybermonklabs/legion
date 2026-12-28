@@ -7,6 +7,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/eventline"
 )
 
 func (c *Client) StreamExists(ctx context.Context) (bool, error) {
@@ -52,6 +54,7 @@ func (c *Client) StreamExists(ctx context.Context) (bool, error) {
 func (c *Client) streamReadWatch(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext) error {
 	read := func(ctx context.Context) error {
 		_, err := js.StreamInfo(Stream, nats.Context(ctx))
+		eventline.APIError("Client.streamReadWatch", "STREAM.INFO", err)
 		return err
 	}
 	reports := conn.StatusChanged(nats.RECONNECTING, nats.DISCONNECTED, nats.CLOSED)
