@@ -2,7 +2,6 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -573,21 +572,11 @@ func (s *server) unsubscribeSession(
 }
 
 func (s *server) writeEnvoyError(w http.ResponseWriter, r *http.Request, err error) {
-	var refilling *envoy.RefillingError
-	if errors.As(err, &refilling) {
-		writeEnvoyRefilling(w, r, refilling.RetryAfter)
-		return
-	}
-	if errors.Is(err, envoy.ErrUnavailable) {
-		writeError(w, r, apicode.EnvoyUnavailable, err.Error())
+	if problem, mapped := envoyProblem(requestContext(r), err); mapped {
+		writeProblem(w, problem)
 		return
 	}
 	s.writeHandlerError(w, r, err)
 }
 
 const envoyRefillingRetryAfter = "5"
-
-func writeEnvoyRefilling(w http.ResponseWriter, r *http.Request, retryAfter string) {
-	w.Header().Set("Retry-After", cmp.Or(retryAfter, envoyRefillingRetryAfter))
-	writeError(w, r, apicode.EnvoyRefilling, "The agent list is refilling. Try again in a moment.")
-}
