@@ -23,8 +23,7 @@ func (m *Member[T]) UnmarshalJSON(raw []byte) error {
 		m.Null = true
 		return nil
 	}
-	m.Err = json.Unmarshal(raw, &m.Value)
-	return nil
+	return json.Unmarshal(raw, &m.Value)
 }
 
 func (Member[T]) memberOf() reflect.Type { return reflect.TypeFor[T]() }
