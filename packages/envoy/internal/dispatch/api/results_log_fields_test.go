@@ -38,20 +38,35 @@ type failedReadRig struct {
 }
 
 type failingGitHub struct {
-	fails  atomic.Pointer[string]
+	fails  atomic.Pointer[gitHubFailure]
+	failed atomic.Bool
 	pullOf atomic.Pointer[string]
+}
+
+type gitHubFailure struct {
+	pattern string
+	status  int
+}
+
+type failedReadPlant func(t *testing.T, rig failedReadRig) planted
+
+type planted struct {
+	what  string
+	fired func(*testing.T) bool
 }
 
 // A results read whose read or write of Dispatch's database or read of GitHub fails logs that
 // failure by its error's fields (apirefusal.LogFields) and never by its text: each row plants a
 // marker in the text of the error one read or write of the results read meets, and the marker
-// reaches no log line and no answer, while that read's own line holds the error's fields.
+// reaches no log line and no answer, while that read's own line holds the error's fields. Each
+// plant also records that it fired, so a plant that no statement or request of the read meets
+// fails the row as a plant that did not fire, and not as a log line that is missing.
 //
 //nolint:paralleltest // it swaps the default logger (captureDefaultLog, logtest.SetDefault).
 func TestAFailedReadOfAResultsReadLogsItsFieldsAndNotItsText(t *testing.T) {
 	for _, row := range []struct {
 		name, verification, logs string
-		plant                    func(t *testing.T, rig failedReadRig)
+		plant                    failedReadPlant
 	}{
 		{"the pull request heads of the check's issue", failedReadBeforeMerge,
 			"dispatch: read the pull request heads of a check's issue", plantFailedHeadsOfIssue},
@@ -65,7 +80,8 @@ func TestAFailedReadOfAResultsReadLogsItsFieldsAndNotItsText(t *testing.T) {
 			"dispatch: record for every process that a result commit's pull requests are stored",
 			plantFailedInsert("commit_pull_reads")},
 		{"GitHub's pull requests of the result's commit", failedReadBeforeMerge,
-			"dispatch: GitHub did not answer the pull requests of a result's commit", failGitHub(commitPullsRoute)},
+			"dispatch: GitHub did not answer the pull requests of a result's commit",
+			failGitHub(commitPullsRoute, http.StatusInternalServerError)},
 		{"the stored pull request heads of the result's commit", failedReadBeforeMerge,
 			"dispatch: read the stored pull request heads of a commit",
 			plantFailedRead("pull_request_heads", "bool_or(not attribution_complete and issue_key is distinct from $3::text)")},
@@ -81,9 +97,17 @@ func TestAFailedReadOfAResultsReadLogsItsFieldsAndNotItsText(t *testing.T) {
 			"dispatch: read the landing of a branch",
 			withMergedHead("integration/x", integrationCommit,
 				plantFailedRead("pull_request_heads", "and head_ref = $2 and state = 'merged'"))},
+		{"the stored answer whether the landing's head holds the merge", failedReadDefaultBranch,
+			"dispatch: read whether a commit holds a merge",
+			withLanding(plantFailedRead("commit_holds", "select holds from commit_holds where repo = lower($1)"))},
+		{"GitHub's comparison of the landing's head with the merge", failedReadDefaultBranch,
+			"dispatch: ask whether a commit holds a merge",
+			withLanding(failGitHub(compareRoute, http.StatusBadGateway))},
+		{"the record of the answer whether the landing's head holds the merge", failedReadDefaultBranch,
+			"dispatch: record whether a commit holds a merge", withLanding(plantFailedInsert("commit_holds"))},
 		{"the refresh of a merge with no merge commit", failedReadDefaultBranch,
 			"dispatch: refresh a merged pull request a results read orders",
-			withMergedHead("main", "", failGitHub(pullRequestRoute))},
+			withMergedHead("main", "", failGitHub(pullRequestRoute, http.StatusInternalServerError))},
 		{"the read of a refreshed merge", failedReadDefaultBranch,
 			"dispatch: read a refreshed merged pull request",
 			withMergedHead("main", "", plantFailedRead("pull_request_heads", "and number = $2 and state = 'merged'"))},
@@ -91,11 +115,11 @@ func TestAFailedReadOfAResultsReadLogsItsFieldsAndNotItsText(t *testing.T) {
 			"dispatch: read a commit's branch answer",
 			plantFailedRead("branch_commits", "select on_branch, checked_at from branch_commits")},
 		{"GitHub's comparison of the commit with the branch", failedReadDefaultBranch,
-			"dispatch: ask whether a commit is on a branch", failGitHub(compareRoute)},
+			"dispatch: ask whether a commit is on a branch", failGitHub(compareRoute, http.StatusInternalServerError)},
 		{"the record of the branch answer", failedReadDefaultBranch,
 			"dispatch: record a commit's branch answer", plantFailedInsert("branch_commits")},
 		{"GitHub's default branch of the repository", failedReadDefaultBranch,
-			"dispatch: read the default branch of a repository", failGitHub(repositoryRoute)},
+			"dispatch: read the default branch of a repository", failGitHub(repositoryRoute, http.StatusInternalServerError)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			gitHub := new(failingGitHub)
@@ -112,9 +136,12 @@ func TestAFailedReadOfAResultsReadLogsItsFieldsAndNotItsText(t *testing.T) {
 			forgetCommitPullReads(t, served)
 			served.branches = delivery.Branches{}
 			seedExec(t, database, "forget the branch answers", `delete from branch_commits`)
-			row.plant(t, failedReadRig{database: database, issue: issue.Key, gitHub: gitHub})
+			plant := row.plant(t, failedReadRig{database: database, issue: issue.Key, gitHub: gitHub})
 
 			response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/results", nil, "alice")
+			if !plant.fired(t) {
+				t.Fatalf("the plant %s did not fire: no statement or request of the results read met it", plant.what)
+			}
 			for line := range strings.Lines(logged.String()) {
 				if strings.Contains(line, plantedCredential) || strings.Contains(line, "upstream-only diagnostic") {
 					t.Errorf("a log line holds the failed read's text: %s", line)
@@ -153,9 +180,10 @@ func (g *failingGitHub) routes() []gitHubRoute {
 
 func (g *failingGitHub) route(pattern string, answer http.HandlerFunc) gitHubRoute {
 	return gitHubRoute{pattern: pattern, handler: func(w http.ResponseWriter, r *http.Request) {
-		if fails := g.fails.Load(); fails != nil && *fails == pattern {
+		if fails := g.fails.Load(); fails != nil && fails.pattern == pattern {
+			g.failed.Store(true)
 			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusInternalServerError)
+			w.WriteHeader(fails.status)
 			fmt.Fprintf(w, `{"message":%q}`, plantedUpstreamText)
 			return
 		}
@@ -163,28 +191,44 @@ func (g *failingGitHub) route(pattern string, answer http.HandlerFunc) gitHubRou
 	}}
 }
 
-func failGitHub(pattern string) func(*testing.T, failedReadRig) {
-	return func(_ *testing.T, rig failedReadRig) { rig.gitHub.fails.Store(&pattern) }
+func failGitHub(pattern string, status int) failedReadPlant {
+	return func(_ *testing.T, rig failedReadRig) planted {
+		rig.gitHub.fails.Store(&gitHubFailure{pattern: pattern, status: status})
+		return planted{
+			what:  fmt.Sprintf("GitHub's %d to %s", status, pattern),
+			fired: func(*testing.T) bool { return rig.gitHub.failed.Load() },
+		}
+	}
 }
 
-func withMergedHead(base, merge string, plant func(*testing.T, failedReadRig)) func(*testing.T, failedReadRig) {
-	return func(t *testing.T, rig failedReadRig) {
+func withMergedHead(base, merge string, plant failedReadPlant) failedReadPlant {
+	return func(t *testing.T, rig failedReadRig) planted {
 		if merge == "" {
 			writeHeadOnBase(t, rig.database, failedReadRepo, 43, newHeadCommit, "merged", rig.issue, base)
 		} else {
 			writeKnownMergeOnBase(t, rig.database, failedReadRepo, 43, newHeadCommit, rig.issue, base, merge)
 		}
-		plant(t, rig)
+		return plant(t, rig)
 	}
 }
 
-func plantFailedRead(table, statement string) func(*testing.T, failedReadRig) {
-	return func(t *testing.T, rig failedReadRig) {
-		seedExec(t, rig.database, "a failing read of "+table, fmt.Sprintf(`
+func withLanding(plant failedReadPlant) failedReadPlant {
+	return withMergedHead("integration/x", integrationCommit, func(t *testing.T, rig failedReadRig) planted {
+		writeKnownBranchLanding(t, rig.database, 143, "integration/x", "main", strayCommit, mergeCommit)
+		return plant(t, rig)
+	})
+}
+
+func plantFailedRead(table, statement string) failedReadPlant {
+	return func(t *testing.T, rig failedReadRig) planted {
+		what := fmt.Sprintf("a failing read of %s at %q", table, statement)
+		seedExec(t, rig.database, what, fmt.Sprintf(`
 			alter table %[1]s rename to planted_%[1]s;
+			create sequence planted_%[1]s_read_fired;
 			create function planted_%[1]s_read() returns boolean language plpgsql stable as $$
 			begin
 				if strpos(current_query(), '%[2]s') > 0 then
+					perform nextval('planted_%[1]s_read_fired');
 					raise exception using message = '%[3]s';
 				end if;
 				return true;
@@ -192,34 +236,54 @@ func plantFailedRead(table, statement string) func(*testing.T, failedReadRig) {
 			$$;
 			create view %[1]s as select * from planted_%[1]s where planted_%[1]s_read();`,
 			table, strings.ReplaceAll(statement, "'", "''"), plantedUpstreamText))
+		return firedBySequence(rig, what, "planted_"+table+"_read_fired")
 	}
 }
 
-func plantFailedInsert(table string) func(*testing.T, failedReadRig) {
-	return func(t *testing.T, rig failedReadRig) {
-		seedExec(t, rig.database, "a failing write of "+table, fmt.Sprintf(`
+func plantFailedInsert(table string) failedReadPlant {
+	return func(t *testing.T, rig failedReadRig) planted {
+		what := "a failing write of " + table
+		seedExec(t, rig.database, what, fmt.Sprintf(`
+			create sequence planted_%[1]s_insert_fired;
 			create function planted_%[1]s_insert() returns trigger language plpgsql as $$
 			begin
+				perform nextval('planted_%[1]s_insert_fired');
 				raise exception using message = '%[2]s';
 			end;
 			$$;
 			create trigger planted_%[1]s_insert before insert on %[1]s
 				for each row execute function planted_%[1]s_insert();`, table, plantedUpstreamText))
+		return firedBySequence(rig, what, "planted_"+table+"_insert_fired")
 	}
 }
 
-func plantFailedHeadsOfIssue(t *testing.T, rig failedReadRig) {
+func plantFailedHeadsOfIssue(t *testing.T, rig failedReadRig) planted {
 	writeHeadOf(t, rig.database, failedReadRepo, 70, rig.issue, prEventOf("opened", newHeadCommit, 0))
-	seedExec(t, rig.database, "a failing read of the heads of an issue", fmt.Sprintf(`
+	const what = "a failing read of the heads of an issue"
+	seedExec(t, rig.database, what, fmt.Sprintf(`
+		create sequence planted_heads_of_issue_fired;
 		create or replace function pull_request_head_in_repo(p_repo text, p_number integer) returns boolean
 		language plpgsql stable as $$
 		begin
+			perform nextval('planted_heads_of_issue_fired');
 			raise exception using message = '%s';
 		end;
 		$$;`, plantedUpstreamText))
+	return firedBySequence(rig, what, "planted_heads_of_issue_fired")
 }
 
-func plantFailedHeadStore(t *testing.T, rig failedReadRig) {
+func plantFailedHeadStore(t *testing.T, rig failedReadRig) planted {
 	rig.gitHub.pullOf.Store(&rig.issue)
-	plantFailedInsert("pull_request_heads")(t, rig)
+	return plantFailedInsert("pull_request_heads")(t, rig)
+}
+
+func firedBySequence(rig failedReadRig, what, sequence string) planted {
+	return planted{what: what, fired: func(t *testing.T) bool {
+		t.Helper()
+		var fired bool
+		if err := rig.database.Pool.QueryRow(t.Context(), "select is_called from "+sequence).Scan(&fired); err != nil {
+			t.Fatalf("read whether %s fired: %v", what, err)
+		}
+		return fired
+	}}
 }
