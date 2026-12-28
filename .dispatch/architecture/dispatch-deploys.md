@@ -10,6 +10,4 @@ paths:
   - packages/envoy/internal/cistore/reader_test.go
   - packages/envoy/dispatchwire/deploys
   - packages/envoy/dispatchwire/events/deploys.go
-  - packages/envoy/cmd/dispatch/boot_config_deploys.go
-  - packages/envoy/cmd/dispatch/settings_deploys.go
 ---
