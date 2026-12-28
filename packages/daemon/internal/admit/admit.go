@@ -2226,7 +2226,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			return 0, released, err
 		}
 		if !facts.RankFallback {
-			line = pending.rankedPrefix(line, facts.RankRanked)
+			line = pending.rankedPrefix(line, facts.RankGrantable)
 		}
 	} else if facts.RankRefresh {
 		a.askRank(ctx, rankAskOf(a.project, judgement))
@@ -2244,7 +2244,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	}()
 	waits := a.readWaits()
 	if !facts.RankCurrent && !facts.RankFallback {
-		waits.stop(judgement.line[len(rankedAdmissionPrefix(judgement.line, facts.RankRanked)):])
+		waits.stop(judgement.line[len(rankedAdmissionPrefix(judgement.line, facts.RankGrantable)):])
 	}
 	for {
 		stopped := false
@@ -2621,8 +2621,8 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				return admitted, released, err
 			}
 			if !facts.RankFallback {
-				line = pending.rankedPrefix(line, facts.RankRanked)
-				waits.stop(judgement.line[len(rankedAdmissionPrefix(judgement.line, facts.RankRanked)):])
+				line = pending.rankedPrefix(line, facts.RankGrantable)
+				waits.stop(judgement.line[len(rankedAdmissionPrefix(judgement.line, facts.RankGrantable)):])
 			}
 		}
 	}
