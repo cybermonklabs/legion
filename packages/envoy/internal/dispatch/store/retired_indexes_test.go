@@ -13,7 +13,9 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -344,6 +346,49 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 				})
 			}
 		})
+	}
+}
+
+func TestABoundedIndexRetirementUnlockEndsOnItsClock(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	if _, err := database.Pool.Exec(t.Context(), `drop index public.user_threads_unread, public.user_threads_dismissed`); err != nil {
+		t.Fatalf("remove the Inbox indexes from the unlock test database: %v", err)
+	}
+	gate := &holdSearchIndexUnlock{started: make(chan context.Context, 1), release: make(chan struct{})}
+	traced := storeWithPool(t, database.Pool.Config().ConnString(), func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = gate
+	})
+	defer close(gate.release)
+	fake := clocktest.New(time.Unix(0, 0))
+	type answer struct {
+		dropped []string
+		err     error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		dropped, err := traced.RetireIndexesOn(testwait.Context(t), fake, time.Minute, 2*time.Minute)
+		done <- answer{dropped, err}
+	}()
+	unlock := testwait.Receive(t, "the retirement to send its advisory unlock", gate.started)
+	armed := fake.Armed()
+	if len(armed) != 1 {
+		t.Fatalf("the retirement unlock has no single timeout on its clock: %v", armed)
+	}
+	cut := armed[0]
+	fake.Set(cut.Add(-time.Nanosecond))
+	if err := unlock.Err(); err != nil {
+		t.Fatalf("the retirement unlock ended before its clock reached the cut: %v", err)
+	}
+	select {
+	case got := <-done:
+		t.Fatalf("the retirement returned before its unlock's cut: %q, %v", got.dropped, got.err)
+	default:
+	}
+	fake.Set(cut)
+	got := testwait.Receive(t, "the retirement to return its timed-out unlock", done)
+	if !slices.Equal(got.dropped, []string{retiredGraph}) || !errors.Is(got.err, context.DeadlineExceeded) || !strings.Contains(got.err.Error(), "was not freed") {
+		t.Fatalf("the retirement answered %q, %v; want the retired graph and the returned unlock deadline with the key not freed", got.dropped, got.err)
 	}
 }
 
