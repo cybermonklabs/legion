@@ -330,7 +330,7 @@ func TestAMessageIsOwedToWhoFollowedItWhenItWasStored(t *testing.T) {
 	}
 }
 
-func TestAFormerRoleHolderIsOwedOnlyWhatCameAfterItsClaim(t *testing.T) {
+func TestARoleMessageIsOwedToTheHolderOfWhenItWasStored(t *testing.T) {
 	t.Parallel()
 	const role = "reviewer"
 	start := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
@@ -347,7 +347,7 @@ func TestAFormerRoleHolderIsOwedOnlyWhatCameAfterItsClaim(t *testing.T) {
 		want    string
 	}{
 		{"ses_next", 150, "ses_first"}, {"ses_next", 205, "ses_next"}, {"ses_next", 250, "ses_next"},
-		{"ses_first", 150, "ses_first"}, {"ses_first", 250, "ses_first"},
+		{"ses_first", 150, "ses_first"}, {"ses_first", 205, "ses_first"}, {"ses_first", 250, "ses_next"},
 	} {
 		msg := StoredMessage{Subject: contracts.LegacyAgentSubject(row.subject), RecipientKind: RecipientRole, Role: role, StoredAt: at(row.at)}
 		got := ledger.EligibleRecipients(msg).Recipients

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/harnessdrop"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/roleholder"
 )
 
 // StoredMessage is one message the stream stored, as the harness's ordered consumer read it. Bytes is
@@ -36,8 +37,15 @@ type StoredMessage struct {
 	EventID       string
 	RecipientKind string
 
-	// Role names the role of a role message on a session's agent subject.
+	// Role names the role of a role message on a session's agent subject or on a kept lane.
 	Role string
+
+	// KeepUntil is when the listener stops keeping a role message for the role's next holder.
+	KeepUntil time.Time `json:",omitzero"`
+
+	// CopyOf is the stream sequence of the message that this one on a kept lane is a copy of, 0 for a
+	// message that the stream holds on the kept lane alone.
+	CopyOf uint64 `json:",omitempty"`
 
 	// Control says that the harness sent the message for control (harnessdrop.ControlMarker), so
 	// the drop fault counts no delivery of it.
@@ -46,12 +54,34 @@ type StoredMessage struct {
 	RoleForwards *RoleFrameForward `json:",omitempty"`
 }
 
-// RoleFrameForward links a role message to one observed forward of its kept copy, to the session
-// that held the role by then. Previous links the message's earlier forwards.
+// RoleFrameForward links a role message to one observed forward of its kept copy: the session whose
+// subject the forward is on, and its own sequence and storage time. Previous links the message's
+// earlier forwards.
 type RoleFrameForward struct {
 	SessionID string
 	StreamSeq uint64
+	StoredAt  time.Time
 	Previous  *RoleFrameForward `json:",omitempty"`
+}
+
+func (m StoredMessage) forwards() []RoleFrameForward {
+	var all []RoleFrameForward
+	for forward := m.RoleForwards; forward != nil; forward = forward.Previous {
+		all = append(all, *forward)
+	}
+	slices.Reverse(all)
+	return all
+}
+
+func roleKeepUntil(keep bus.Keep, keptAt *int64, storedAt time.Time) time.Time {
+	start := storedAt
+	switch {
+	case !keep.Since.IsZero():
+		start = keep.Since
+	case keptAt != nil:
+		start = time.UnixMilli(*keptAt)
+	}
+	return start.Add(cmp.Or(keep.For, roleholder.KeptRoleWindow))
 }
 
 type roleCopyIdentity struct {
@@ -165,8 +195,11 @@ func (t *OfferedTracker) recordStreamMsg(m jetstream.Msg) {
 		stored.Role = role
 		stored.RecipientKind = RecipientRole
 	}
-	if _, _, kept := bus.ParseKeptRoleSubject(stored.Subject); kept {
-		stored.RecipientKind = RecipientRole
+	if role, _, kept := bus.ParseKeptRoleSubject(stored.Subject); kept {
+		stored.Role, stored.RecipientKind = role, RecipientRole
+	}
+	if stored.RecipientKind == RecipientRole {
+		stored.KeepUntil = roleKeepUntil(bus.KeepOf(m.Headers()), env.KeptAt, stored.StoredAt)
 	}
 	t.recordStored(stored, &env, m.Headers().Get(nats.MsgIdHdr))
 }
@@ -226,22 +259,27 @@ func (t *OfferedTracker) recordStored(m StoredMessage, env *listenerwire.Envelop
 		return false
 	}
 	if role, _, kept := bus.ParseKeptRoleSubject(m.Subject); kept {
-		owed, known := t.roleFrames[takenRoleFrameSequence(msgID, role)]
-		if known && env != nil && t.stored[owed[0]].Role == role && env.DedupeKey != "" {
-			t.roleCopies[roleCopyIdentity{role, env.DedupeKey}] = owed
+		m.CopyOf = takenRoleFrameSequence(msgID, role)
+		owed := []int{len(t.stored)}
+		if m.CopyOf != 0 {
+			owed = t.roleFrames[m.CopyOf]
+		}
+		if env != nil && env.DedupeKey != "" && len(owed) > 0 && (m.CopyOf == 0 || t.stored[owed[0]].Role == role) {
+			t.roleCopies[roleCopyIdentity{role, contracts.RoleForwardDedupePrefix + env.DedupeKey}] = owed
+			for _, key := range env.MentionDedupeKeys {
+				t.roleCopies[roleCopyIdentity{role, key}] = owed
+			}
 		}
 	} else if session, direct := agentSubjectSession(m.Subject); direct && m.RecipientKind == RecipientRole {
 		if m.Role == "" && env != nil {
 			m.Role = roleFromTopicOrMark(env.Topic, env.Role)
 		}
 		var owed []int
-		if env != nil {
-			if key, forward := strings.CutPrefix(env.DedupeKey, contracts.RoleForwardDedupePrefix); forward {
-				owed = t.roleCopies[roleCopyIdentity{m.Role, key}]
-			}
+		if env != nil && env.DedupeKey != "" {
+			owed = t.roleCopies[roleCopyIdentity{m.Role, env.DedupeKey}]
 		}
 		for _, i := range owed {
-			t.stored[i].RoleForwards = &RoleFrameForward{SessionID: session, StreamSeq: m.StreamSeq, Previous: t.stored[i].RoleForwards}
+			t.stored[i].RoleForwards = &RoleFrameForward{SessionID: session, StreamSeq: m.StreamSeq, StoredAt: m.StoredAt, Previous: t.stored[i].RoleForwards}
 		}
 		t.roleFrames[m.StreamSeq] = append(slices.Clone(owed), len(t.stored))
 	}

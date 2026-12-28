@@ -44,6 +44,7 @@ const (
 
 // SessionRecord is one session's row as the harness keeps it. AskedAt is when the harness asked the
 // listener for this state and Since when the listener had accepted it, both zero for the run's start.
+// A topic that the row changes is one the session may follow or not between the two.
 type SessionRecord struct {
 	SessionID     string
 	Topics        []string
@@ -56,9 +57,16 @@ type SessionRecord struct {
 	Since         time.Time
 }
 
-func (r SessionRecord) sameState(other SessionRecord) bool {
-	return slices.Equal(r.Topics, other.Topics) && r.State == other.State && r.Retained == other.Retained &&
-		r.ExpiredAt.Equal(other.ExpiredAt) && r.ValidRow == other.ValidRow && r.InvalidReason == other.InvalidReason
+type sessionRow struct {
+	SessionRecord
+	changing   []string
+	unanswered bool
+}
+
+func (r sessionRow) sameState(other sessionRow) bool {
+	return slices.Equal(r.Topics, other.Topics) && slices.Equal(r.changing, other.changing) && r.unanswered == other.unanswered &&
+		r.State == other.State && r.Retained == other.Retained && r.ExpiredAt.Equal(other.ExpiredAt) &&
+		r.ValidRow == other.ValidRow && r.InvalidReason == other.InvalidReason
 }
 
 // RoleRecord is one role as the harness keeps it: the session holding it, "" for none, when that
@@ -73,8 +81,9 @@ type RoleRecord struct {
 }
 
 // Recipient is one eligible recipient of a message: its kind and its id (a session id, kept:<role>
-// for a kept copy, or a durable's name). Unsure says that the message was stored while the listener
-// was changing what the session follows, so that the session can rightly receive it or not.
+// for a message on a role's kept lane, or a durable's name). Unsure says that the message was stored
+// while the listener was changing what the session follows, so that the session can rightly receive
+// it or not.
 type Recipient struct {
 	Kind   string
 	ID     string
@@ -82,6 +91,28 @@ type Recipient struct {
 }
 
 const keptRecipientPrefix = "kept:"
+
+// keptRoleSweepInterval is how often the listener walks the kept lanes of roles that no session
+// claims anew (roleWakeInterval, cmd/listener/wake.go).
+const keptRoleSweepInterval = 5 * time.Minute
+
+type obligation struct {
+	session  string
+	unsure   bool
+	holds    []roleHold
+	forwards []RoleFrameForward
+	kept     bool
+}
+
+type roleHold struct {
+	session string
+	asked   time.Time
+	since   time.Time
+	from    time.Time
+	until   time.Time
+	carrier uint64
+	awaits  string
+}
 
 // Exclusion is one candidate a message reached and that receives nothing, with the reason.
 type Exclusion struct {
@@ -111,18 +142,19 @@ type EligibleResult struct {
 	Recipients       []Recipient
 	Exclusions       []Exclusion
 	ServiceConsumers []ServiceConsumerEligibility
+
+	owed []obligation
 }
 
 // RecipientLedger is the harness's independent session, topic, role and durable state. Its methods
 // are safe for concurrent use.
 type RecipientLedger struct {
 	mu               sync.Mutex
-	sessions         map[string][]SessionRecord
+	sessions         map[string][]sessionRow
 	exact            map[string]map[string]bool
 	wildcard         map[string]map[string]bool
-	held             map[string]map[string]time.Time
-	holders          map[string][]RoleRecord
-	roles            map[string]RoleRecord
+	claims           map[string][]RoleRecord
+	everHeld         map[string]bool
 	serviceConsumers []*ServiceConsumerLifetime
 	serviceExact     map[string]map[*ServiceConsumerLifetime]bool
 	serviceWildcard  map[string]map[*ServiceConsumerLifetime]bool
@@ -136,12 +168,11 @@ type subjectExclusion struct {
 // NewRecipientLedger returns an empty ledger.
 func NewRecipientLedger() *RecipientLedger {
 	return &RecipientLedger{
-		sessions:        make(map[string][]SessionRecord),
+		sessions:        make(map[string][]sessionRow),
 		exact:           make(map[string]map[string]bool),
 		wildcard:        make(map[string]map[string]bool),
-		held:            make(map[string]map[string]time.Time),
-		holders:         make(map[string][]RoleRecord),
-		roles:           make(map[string]RoleRecord),
+		claims:          make(map[string][]RoleRecord),
+		everHeld:        make(map[string]bool),
 		serviceExact:    make(map[string]map[*ServiceConsumerLifetime]bool),
 		serviceWildcard: make(map[string]map[*ServiceConsumerLifetime]bool),
 	}
@@ -150,17 +181,27 @@ func NewRecipientLedger() *RecipientLedger {
 // PutSession records r as the session's record from r.Since on. Its earlier records stay known: a
 // message is owed by the record that held when the stream stored it.
 func (l *RecipientLedger) PutSession(r SessionRecord) {
-	r.Topics = slices.Clone(r.Topics)
-	if r.AskedAt.IsZero() {
-		r.AskedAt = r.Since
-	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	rows := l.sessions[r.SessionID]
-	if len(rows) > 0 && rows[len(rows)-1].sameState(r) {
-		return
+	if !r.AskedAt.IsZero() && r.AskedAt.Before(r.Since) {
+		l.askTopics(r.SessionID, r.Topics, r.AskedAt)
 	}
-	for _, topic := range r.Topics {
+	r.Topics = slices.Clone(r.Topics)
+	l.putRow(sessionRow{SessionRecord: r})
+}
+
+func (l *RecipientLedger) putRow(r sessionRow) {
+	rows := l.sessions[r.SessionID]
+	if len(rows) > 0 {
+		last := rows[len(rows)-1]
+		if last.sameState(r) {
+			return
+		}
+		if r.Since.Before(last.Since) {
+			r.Since = last.Since
+		}
+	}
+	for _, topic := range slices.Concat(r.Topics, r.changing) {
 		index := l.topicIndex(topic)
 		if index[topic] == nil {
 			index[topic] = map[string]bool{}
@@ -170,41 +211,115 @@ func (l *RecipientLedger) PutSession(r SessionRecord) {
 	l.sessions[r.SessionID] = append(rows, r)
 }
 
-func (l *RecipientLedger) rowsAt(id string, at time.Time) (rows []SessionRecord, settled bool) {
-	all := l.sessions[id]
-	first := 0
-	for i, r := range all {
+func (l *RecipientLedger) lastRow(id string) sessionRow {
+	if rows := l.sessions[id]; len(rows) > 0 {
+		return rows[len(rows)-1]
+	}
+	return sessionRow{SessionRecord: SessionRecord{SessionID: id, State: SessionLive, ValidRow: true}, unanswered: true}
+}
+
+func (r *sessionRow) unsettle(topics []string) {
+	r.changing = slices.Clone(r.changing)
+	for _, topic := range topics {
+		if !slices.Contains(r.changing, topic) {
+			r.changing = append(r.changing, topic)
+		}
+	}
+}
+
+func topicsWithout(topics, removed []string) []string {
+	return slices.DeleteFunc(slices.Clone(topics), func(topic string) bool { return slices.Contains(removed, topic) })
+}
+
+func (l *RecipientLedger) askTopics(id string, topics []string, at time.Time) {
+	row := l.lastRow(id)
+	dropped := topicsWithout(row.Topics, topics)
+	row.unsettle(slices.Concat(dropped, topicsWithout(topics, row.Topics)))
+	row.Topics, row.Since = topicsWithout(row.Topics, dropped), at
+	l.putRow(row)
+}
+
+// askFollow records that the listener is asked at at to have session id follow topics and nothing
+// else. A topic that this changes is one the session may follow or not until follow records the
+// listener's yes: a call that is refused or gets no answer can have been carried out in part.
+func (l *RecipientLedger) askFollow(id string, topics []string, at time.Time) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.askTopics(id, topics, at)
+}
+
+func (l *RecipientLedger) follow(id string, topics []string, at time.Time) {
+	if l == nil {
+		return
+	}
+	l.PutSession(SessionRecord{SessionID: id, Topics: topics, State: SessionLive, ValidRow: true, Since: at})
+}
+
+func (l *RecipientLedger) askUnfollow(id string, topics []string, at time.Time) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	row := l.lastRow(id)
+	kept := topicsWithout(row.Topics, topics)
+	row.unsettle(topicsWithout(row.Topics, kept))
+	row.Topics, row.Since = kept, at
+	l.putRow(row)
+}
+
+func (l *RecipientLedger) unfollow(id string, topics []string, at time.Time) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	row := l.lastRow(id)
+	row.Topics, row.changing, row.Since = topicsWithout(row.Topics, topics), topicsWithout(row.changing, topics), at
+	l.putRow(row)
+}
+
+func (l *RecipientLedger) stop(id string, at time.Time) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	row := l.lastRow(id)
+	row.State, row.Retained, row.Since = SessionStopped, true, at
+	l.putRow(row)
+}
+
+func (l *RecipientLedger) rowAt(id string, at time.Time) (row sessionRow, found bool) {
+	for _, r := range l.sessions[id] {
 		if r.Since.After(at) {
 			break
 		}
-		first, settled = i, true
+		row, found = r, true
 	}
-	for i := first; i < len(all) && (i == first && settled || !all[i].AskedAt.After(at)); i++ {
-		rows = append(rows, all[i])
-	}
-	return rows, settled
+	return row, found
 }
 
-func (l *RecipientLedger) reach(kind, id string, at time.Time, follows func(SessionRecord) bool, result *EligibleResult) {
-	rows, settled := l.rowsAt(id, at)
-	owed, why := 0, ""
-	for _, r := range rows {
-		if !follows(r) {
-			continue
-		}
-		if reason := rowExclusion(r, at); reason != "" {
-			why = reason
-			continue
-		}
-		owed++
+func (l *RecipientLedger) reach(msg StoredMessage, id string, own bool, result *EligibleResult) {
+	row, found := l.rowAt(id, msg.StoredAt)
+	if !found {
+		return
 	}
-	switch {
-	case owed > 0:
-		result.ByKind[kind]++
-		result.Recipients = append(result.Recipients, Recipient{Kind: kind, ID: id, Unsure: !settled || owed < len(rows)})
-	case why != "":
-		result.exclude(kind, id, why)
+	covers := func(topic string) bool { return subjectMatches(topic, msg.Subject) }
+	sure := own && !row.unanswered || slices.ContainsFunc(row.Topics, covers)
+	if !sure && !own && !slices.ContainsFunc(row.changing, covers) {
+		return
 	}
+	if why := rowExclusion(row.SessionRecord, msg.StoredAt); why != "" {
+		result.exclude(RecipientSession, id, why)
+		return
+	}
+	result.ByKind[RecipientSession]++
+	result.Recipients = append(result.Recipients, Recipient{Kind: RecipientSession, ID: id, Unsure: !sure})
+	result.owed = append(result.owed, obligation{session: id, unsure: !sure, holds: []roleHold{{session: id, from: msg.StoredAt, carrier: msg.StreamSeq}}})
 }
 
 func (l *RecipientLedger) topicIndex(topic string) map[string]map[string]bool {
@@ -217,34 +332,113 @@ func (l *RecipientLedger) topicIndex(topic string) map[string]map[string]bool {
 }
 
 // PutRole records r as the role's record from r.Since on. The role's earlier holders stay known: a
-// message stored while one of them held the role is owed to it.
+// message is owed to the holder of when the stream stored it, and passes on with the role.
 func (l *RecipientLedger) PutRole(r RoleRecord) {
+	if l == nil {
+		return
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if r.AskedAt.IsZero() {
 		r.AskedAt = r.Since
 	}
 	if r.HolderSessionID != "" {
-		if l.held[r.HolderSessionID] == nil {
-			l.held[r.HolderSessionID] = make(map[string]time.Time)
-		}
-		if first, ok := l.held[r.HolderSessionID][r.Role]; !ok || r.AskedAt.Before(first) {
-			l.held[r.HolderSessionID][r.Role] = r.AskedAt
-		}
+		l.everHeld[r.HolderSessionID] = true
 	}
-	l.holders[r.Role] = append(l.holders[r.Role], r)
-	l.roles[r.Role] = r
+	claims := l.claims[r.Role]
+	at := len(claims)
+	for at > 0 && claims[at-1].Since.After(r.Since) {
+		at--
+	}
+	l.claims[r.Role] = slices.Insert(claims, at, r)
 }
 
-func (l *RecipientLedger) holderAt(role string, at time.Time) string {
-	holder := ""
-	for _, r := range l.holders[role] {
-		if r.Since.After(at) {
+func (l *RecipientLedger) mayHold(role, session string, at time.Time) bool {
+	holds := false
+	for _, claim := range l.claims[role] {
+		switch {
+		case !claim.Since.After(at):
+			holds = claim.HolderSessionID == session
+		case !claim.AskedAt.After(at) && claim.HolderSessionID == session:
+			return true
+		}
+	}
+	return holds
+}
+
+// roleObligation follows a role message from the session that held the role when the stream stored
+// it to each one that takes the role while the listener keeps the message. on is the session whose
+// own subject carries it, "" for a message on the role's kept lane. A session that is claiming the
+// role holds it already for what its own subject carries, since the listener forwards before it
+// answers the claim. A claim by the message's own sender ends it: the listener forwards none back.
+func (l *RecipientLedger) roleObligation(msg StoredMessage, role, on string) obligation {
+	claims := l.claims[role]
+	next := 0
+	for next < len(claims) && !claims[next].Since.After(msg.StoredAt) {
+		next++
+	}
+	first := roleHold{since: msg.StoredAt, from: msg.StoredAt}
+	if next > 0 {
+		first.session = claims[next-1].HolderSessionID
+	}
+	if on != "" && l.mayHold(role, on, msg.StoredAt) {
+		first.session = on
+	}
+	switch {
+	case on == "":
+		first.from, first.awaits = msg.StoredAt.Add(keptRoleSweepInterval), UndecidedSweepDue
+	case first.session == on:
+		first.carrier = msg.StreamSeq
+	default:
+		first.awaits = UndecidedForwardLate
+	}
+	owed := obligation{holds: []roleHold{first}, kept: on == ""}
+	ended := first.session != "" && first.session == msg.SenderSession
+	if ended {
+		owed.holds[0].session = ""
+	}
+	for _, claim := range claims[next:] {
+		if ended || !msg.KeepUntil.IsZero() && !claim.AskedAt.Before(msg.KeepUntil) {
 			break
 		}
-		holder = r.HolderSessionID
+		last := &owed.holds[len(owed.holds)-1]
+		last.until = claim.Since
+		hold := roleHold{session: claim.HolderSessionID, asked: claim.AskedAt, since: claim.Since, from: claim.Since, awaits: UndecidedForwardLate}
+		if ended = hold.session != "" && hold.session == msg.SenderSession; ended {
+			hold.session = ""
+		}
+		owed.holds = append(owed.holds, hold)
 	}
-	return holder
+	for _, hold := range owed.holds {
+		if owed.session == "" {
+			owed.session = hold.session
+		}
+		if hold.session != "" && hold.session == on && on != owed.session && len(owed.forwards) == 0 {
+			owed.forwards = append(owed.forwards, RoleFrameForward{SessionID: on, StreamSeq: msg.StreamSeq, StoredAt: msg.StoredAt})
+		}
+	}
+	for _, forward := range msg.forwards() {
+		if !l.mayHold(role, forward.SessionID, forward.StoredAt) {
+			continue
+		}
+		owed.forwards = append(owed.forwards, forward)
+		for i := range owed.holds {
+			hold := &owed.holds[i]
+			if hold.session != forward.SessionID || forward.StoredAt.Before(hold.asked) || !hold.until.IsZero() && !forward.StoredAt.Before(hold.until) {
+				continue
+			}
+			hold.carrier, hold.from, hold.awaits = forward.StreamSeq, hold.since, UndecidedForwardLate
+			if forward.StoredAt.After(hold.since) {
+				hold.from = forward.StoredAt
+			}
+		}
+	}
+	for i := 1; i < len(owed.holds); i++ {
+		if hold, before := &owed.holds[i], owed.holds[i-1]; hold.carrier == 0 && hold.session == before.session {
+			hold.carrier = before.carrier
+		}
+	}
+	return owed
 }
 
 // ExcludeSubjects declares that no session receives a message whose subject pattern matches: a
@@ -260,11 +454,11 @@ func (l *RecipientLedger) ExcludeSubjects(pattern, reason string) {
 // stream stored msg. A session whose record changed at that moment is a recipient that is Unsure.
 // Service recipients require consumer observations and a phase window; use EligibleRecipientsInWindow.
 //
-// A role message (RecipientKind RecipientRole) is a role recipient alone. It is owed to the session
-// whose agent subject carries it where that session had asked for the message's role by then, whoever
-// held the role at that moment, since the listener can forward before it answers the claim. On
-// another session's subject it is owed to the role's holder when it was stored. A role's kept lane
-// reaches its next holder when the role keeps copies. A role forward to its sender is excluded.
+// A role message (RecipientKind RecipientRole) is a role recipient alone, whoever's agent subject
+// carries it: the session that held the role when the message was stored, or the one whose subject
+// carries it where that one was claiming the role. With no holder it is the next session that took
+// the role before the message's keep time ended. A role's kept lane reaches its next holder when the
+// role keeps copies. A role forward to its sender is excluded.
 // Every other message reaches each session whose topics match its subject by NATS wildcards, or
 // whose own agent subject it is in either form, except on the listener's own lanes (kept, resume,
 // takeover), which no session follows, and on a declared excluded subject. A reached session
@@ -304,7 +498,7 @@ func (l *RecipientLedger) sessionRecipients(msg StoredMessage, result *EligibleR
 	}
 	reached := map[string]bool{}
 	own, direct := agentSubjectSession(msg.Subject)
-	if direct && len(l.sessions[own]) > 0 {
+	if direct {
 		reached[own] = true
 	}
 	if subjectMatches(msg.Subject, msg.Subject) {
@@ -320,41 +514,57 @@ func (l *RecipientLedger) sessionRecipients(msg StoredMessage, result *EligibleR
 			result.exclude(RecipientSession, id, reason)
 			continue
 		}
-		l.reach(RecipientSession, id, msg.StoredAt, func(r SessionRecord) bool {
-			return direct && own == id || slices.ContainsFunc(r.Topics, func(topic string) bool { return subjectMatches(topic, msg.Subject) })
-		}, result)
+		l.reach(msg, id, direct && own == id, result)
 	}
 }
 
 func (l *RecipientLedger) roleRecipient(msg StoredMessage, result *EligibleResult) {
 	if role, _, kept := bus.ParseKeptRoleSubject(msg.Subject); kept {
-		if r, ok := l.roles[role]; ok && r.KeptCopy {
-			result.add(RecipientRole, keptRecipientPrefix+role)
-		} else {
+		claims := l.claims[role]
+		if len(claims) == 0 || !claims[len(claims)-1].KeptCopy {
 			result.exclude(RecipientRole, role, exclusionNotKept)
+			return
+		}
+		result.add(RecipientRole, keptRecipientPrefix+role)
+		if owed := l.roleObligation(msg, role, ""); msg.CopyOf == 0 && owed.session != "" {
+			result.owed = append(result.owed, owed)
 		}
 		return
 	}
-	holder, direct := agentSubjectSession(msg.Subject)
-	claimed, held := l.held[holder][msg.Role]
-	if direct && msg.Role != "" && (!held || claimed.After(msg.StoredAt)) {
-		holder = l.holderAt(msg.Role, msg.StoredAt)
-		if holder == "" {
-			result.exclude(RecipientRole, msg.Role, exclusionNotRoleHolder)
-			return
+	on, direct := agentSubjectSession(msg.Subject)
+	if !direct {
+		result.exclude(RecipientRole, msg.Subject, exclusionPrivateLane)
+		return
+	}
+	owed, holder := obligation{session: on, holds: []roleHold{{session: on, from: msg.StoredAt, carrier: msg.StreamSeq}}}, on
+	switch {
+	case msg.Role != "":
+		owed = l.roleObligation(msg, msg.Role, on)
+		holder = owed.session
+		if l.mayHold(msg.Role, msg.SenderSession, msg.StoredAt) && holder == "" {
+			holder = msg.SenderSession
 		}
+	case !l.everHeld[on]:
+		holder = ""
 	}
 	switch {
-	case !direct:
-		result.exclude(RecipientRole, msg.Subject, exclusionPrivateLane)
-	case holder == msg.SenderSession:
+	case holder == "" && msg.Role != "":
+		result.exclude(RecipientRole, msg.Role, exclusionNotRoleHolder)
+	case holder != "" && holder == msg.SenderSession:
 		result.exclude(RecipientRole, holder, exclusionSender)
-	case msg.Role == "" && len(l.held[holder]) == 0:
-		result.exclude(RecipientRole, holder, exclusionNotRoleHolder)
+	case holder == "":
+		result.exclude(RecipientRole, on, exclusionNotRoleHolder)
 	case len(l.sessions[holder]) == 0:
 		result.exclude(RecipientRole, holder, exclusionUnknown)
 	default:
-		l.reach(RecipientRole, holder, msg.StoredAt, func(SessionRecord) bool { return true }, result)
+		if row, found := l.rowAt(holder, msg.StoredAt); found {
+			if why := rowExclusion(row.SessionRecord, msg.StoredAt); why != "" {
+				result.exclude(RecipientRole, holder, why)
+				return
+			}
+		}
+		result.add(RecipientRole, holder)
+		result.owed = append(result.owed, owed)
 	}
 }
 

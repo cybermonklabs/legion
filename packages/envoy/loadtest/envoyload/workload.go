@@ -3713,6 +3713,7 @@ type workloadSessions struct {
 	stepPlanned       int
 	preparing         bool
 	dropStops         []StopTranscript
+	absences          sessionAbsences
 	profileReleaseErr error
 }
 
@@ -3778,21 +3779,20 @@ func (s *workloadSessions) StartSession(ctx context.Context, spec SessionSpec) e
 	if carried {
 		return s.carrySession(ctx, current, spec)
 	}
-	start, asked := spec, time.Now().UTC()
+	start := spec
 	start.RegistrationInterval = keepAliveInterval(spec.RegistrationInterval)
 	if err := retryRefused(ctx, func() error { return s.ListenerSessions.StartSession(ctx, start) }); err != nil {
 		return err
 	}
 	s.mu.Lock()
 	s.specs[spec.ID] = spec
+	s.reads(spec.ID, !spec.Policy.Absent && !spec.Revoked, time.Now().UTC())
 	if s.preparing {
 		s.step.Started++
 		s.work.progress.started()
 	}
 	s.mu.Unlock()
-	registered := time.Now().UTC()
-	s.work.tracker.RecordSessionStart(registered)
-	s.work.ledger.PutSession(SessionRecord{SessionID: spec.ID, Topics: spec.Topics, State: SessionLive, ValidRow: true, AskedAt: asked, Since: registered})
+	s.work.tracker.RecordSessionStart(time.Now().UTC())
 	s.mu.Lock()
 	var held []string
 	for role, holder := range s.roles {
@@ -3834,9 +3834,6 @@ func (s *workloadSessions) carrySession(ctx context.Context, current, spec Sessi
 		spec.Topics = current.Topics
 	}
 	spec.Revoked = current.Revoked
-	if spec.Revoked || spec.Policy.Absent {
-		spec.AwayAt = current.AwayAt
-	}
 	s.mu.Lock()
 	s.specs[spec.ID] = spec
 	s.step.Carried++
@@ -3853,26 +3850,20 @@ func (s *workloadSessions) StopSession(ctx context.Context, id string) error {
 	if _, err := s.running(id); err != nil {
 		return err
 	}
-	asked := time.Now().UTC()
 	stopErr := s.ListenerSessions.StopSession(ctx, id)
-	stopped := time.Now().UTC()
 	s.mu.Lock()
-	spec := s.specs[id]
 	delete(s.specs, id)
 	if s.preparing {
 		s.work.progress.stopped()
 	}
 	s.mu.Unlock()
-	s.work.ledger.PutSession(SessionRecord{SessionID: id, Topics: spec.Topics, State: SessionStopped, Retained: true, ValidRow: true, AskedAt: asked, Since: stopped})
-	s.work.tracker.RecordSessionEnd(stopped)
+	s.work.tracker.RecordSessionEnd(time.Now().UTC())
 	return stopErr
 }
 
 func (s *workloadSessions) dropSession(ctx context.Context, id string) error {
-	asked := time.Now().UTC()
 	err := retryRefused(ctx, func() error { return s.ListenerSessions.UnfollowTopics(ctx, id) })
 	if err == nil {
-		s.work.ledger.PutSession(SessionRecord{SessionID: id, State: SessionLive, ValidRow: true, AskedAt: asked, Since: time.Now().UTC()})
 		s.mu.Lock()
 		spec := s.specs[id]
 		spec.Topics = nil
@@ -3976,7 +3967,6 @@ func retryRefused(ctx context.Context, fn func() error) error {
 }
 
 func (s *workloadSessions) FollowTopics(ctx context.Context, id string, topics []string) error {
-	asked := time.Now().UTC()
 	if err := retryRefused(ctx, func() error { return s.ListenerSessions.FollowTopics(ctx, id, topics) }); err != nil {
 		return err
 	}
@@ -3985,7 +3975,6 @@ func (s *workloadSessions) FollowTopics(ctx context.Context, id string, topics [
 	spec.Topics = slices.Clone(topics)
 	s.specs[id] = spec
 	s.mu.Unlock()
-	s.work.ledger.PutSession(SessionRecord{SessionID: id, Topics: topics, State: SessionLive, ValidRow: true, AskedAt: asked, Since: time.Now().UTC()})
 	return nil
 }
 
@@ -4011,12 +4000,28 @@ func (s *workloadSessions) SetAnswerPolicy(id string, policy AnswerPolicy) error
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	spec := s.specs[id]
-	if policy.Absent && !spec.Policy.Absent && !spec.Revoked {
-		spec.AwayAt = at
+	if !policy.Absent {
+		at = time.Now().UTC()
 	}
+	s.reads(id, !policy.Absent && !spec.Revoked, at)
 	spec.Policy = policy
 	s.specs[id] = spec
 	return nil
+}
+
+// reads records under s.mu whether session id reads its messages from at on. It is kept apart from
+// the session's spec, which a restart of the session replaces.
+func (s *workloadSessions) reads(id string, reads bool, at time.Time) {
+	_, gone := s.absences.leftAt(id)
+	switch all := s.absences[id]; {
+	case reads && gone:
+		all[len(all)-1].until = at
+	case !reads && !gone:
+		if s.absences == nil {
+			s.absences = sessionAbsences{}
+		}
+		s.absences[id] = append(all, absence{from: at})
+	}
 }
 
 func (s *workloadSessions) recordRegistrations() []RegistrationTranscript {
@@ -4051,22 +4056,18 @@ func (s *workloadSessions) revoked(id string, at time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if spec, ok := s.specs[id]; ok {
-		if !spec.Policy.Absent {
-			spec.AwayAt = at
-		}
+		s.reads(id, false, at)
 		spec.Revoked = true
 		s.specs[id] = spec
 	}
 }
 
-func (s *workloadSessions) awaySessions() map[string]time.Time {
-	away := map[string]time.Time{}
+func (s *workloadSessions) awaySessions() sessionAbsences {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for id, spec := range s.specs {
-		if spec.Policy.Absent || spec.Revoked {
-			away[id] = spec.AwayAt
-		}
+	away := make(sessionAbsences, len(s.absences))
+	for id, all := range s.absences {
+		away[id] = slices.Clone(all)
 	}
 	return away
 }
@@ -4723,6 +4724,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		}
 		driver, err := NewListenerSessions(ListenerSessionsConfig{
 			Connect: w.connectSession, Listeners: listeners, Seed: schedule.Seed, RecordArrivals: w.driver().observed(), observed: w.driver().observed(),
+			recipients: w.ledger,
 		})
 		if err != nil {
 			return err
@@ -4918,7 +4920,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			w.tracker.StoredAfter(firstSeq), frames, registrations, away, w.ledger)
 		serviceCensus := w.serviceConsumerCensus(counted.stored, rampEnd, ended)
 		if clocked && fault != nil && phase.Fault.Name == "drop_after_storage" {
-			cut.Stored, cut.Eligible = counted.stored, counted.owed
+			cut.Stored, cut.Eligible, cut.Forwarded = counted.stored, counted.owed, counted.forwarded
 			cut.StreamID, cut.DropEvidenceErr = w.dropStreamID(context.WithoutCancel(ctx))
 		}
 		if fault != nil {
@@ -5386,14 +5388,12 @@ func (w *loadWorkload) bindRole(ctx context.Context, sessions *workloadSessions,
 	if _, ok := sessions.spec(id); !ok {
 		return fmt.Errorf("load workload: role holder %s is absent", id)
 	}
-	asked := time.Now().UTC()
 	if err := sessions.ListenerSessions.BindRole(ctx, id, role); err != nil {
 		return err
 	}
 	sessions.mu.Lock()
 	sessions.roles[role] = id
 	sessions.mu.Unlock()
-	w.ledger.PutRole(RoleRecord{Role: role, HolderSessionID: id, AskedAt: asked, Since: time.Now().UTC(), KeptCopy: true})
 	return nil
 }
 
@@ -5427,7 +5427,7 @@ func (w *loadWorkload) settleDeliveries(ctx context.Context, sessions *workloadS
 			return nil
 		}
 		if time.Since(began) >= settleHeartbeatAfter {
-			for _, id := range owedSessions(stored, lost) {
+			for _, id := range owedSessions(lost) {
 				if spec, known := sessions.spec(id); known && early[id] == 0 && sessions.SetRegistrationInterval(id, DefaultRegistrationInterval) == nil {
 					early[id] = sessionKeepAlive(spec)
 				}
@@ -5442,13 +5442,12 @@ func (w *loadWorkload) settleDeliveries(ctx context.Context, sessions *workloadS
 
 const settleHeartbeatAfter = 10 * time.Second
 
-func owedSessions(stored []StoredMessage, lost []LostDelivery) []string {
+func owedSessions(lost []LostDelivery) []string {
 	var ids []string
 	for _, d := range lost {
 		ids = append(ids, d.SessionID)
-		at, found := slices.BinarySearchFunc(stored, d.StreamSeq, func(m StoredMessage, seq uint64) int { return cmp.Compare(m.StreamSeq, seq) })
-		if found && stored[at].RoleForwards != nil {
-			ids = append(ids, stored[at].RoleForwards.SessionID)
+		if d.OwedTo != "" {
+			ids = append(ids, d.OwedTo)
 		}
 	}
 	return ids

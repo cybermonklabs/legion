@@ -368,9 +368,10 @@ type faultCut struct {
 	Lost              []LostDelivery
 	Stored            []StoredMessage
 	Eligible          []LostDelivery
+	Forwarded         []ForwardedRoleMessage
 	StreamID          string
 	DropEvidenceErr   error
-	Away              map[string]time.Time
+	Away              sessionAbsences
 	MeasuredFrom      time.Time
 	WorkloadStoppedAt time.Time
 	SettledAt         time.Time
@@ -681,7 +682,7 @@ func (f *countAtSendFault) finalize(_ context.Context, cut faultCut) error {
 	if len(cut.AfterMetrics) > 0 || cut.AfterMetricsErr != nil {
 		f.keepReads("metrics_after", cut.AfterMetrics)
 	}
-	f.e.evidence(&f.rec, "absent_sessions", slices.Sorted(maps.Keys(cut.Away)))
+	f.e.evidence(&f.rec, "absent_sessions", cut.Away.gone())
 	if f.start == nil {
 		return f.incomplete(errors.New("count_at_send has no /metrics reads at the start of its measured window"))
 	}

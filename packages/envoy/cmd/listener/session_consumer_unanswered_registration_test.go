@@ -175,7 +175,7 @@ func TestARegistrationThatWaitsBehindAnUnansweredConsumerReadIsAccepted(t *testi
 	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+name)
 	fake := clocktest.New(time.Now())
 	rig := newSessionConsumerRigWithConnections(t, client, url, relay.URL(), nil, []bus.ConnectOption{bus.WithClock(fake)})
-	rig.deps.consumers.clock = fake
+	rig.deps.clock, rig.deps.consumers.clock = fake, fake
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 
 	relay.Arm(2)

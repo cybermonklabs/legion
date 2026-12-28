@@ -4314,7 +4314,7 @@ func TestANormalLoadLeavesNoSessionMessageUnacknowledged(t *testing.T) {
 		t.Fatal(err)
 	}
 	driver, err := NewListenerSessions(ListenerSessionsConfig{
-		Connect: w.connectSession, Listeners: map[string]*listenerclient.Client{instance: client}, Seed: schedule.Seed,
+		Connect: w.connectSession, Listeners: map[string]*listenerclient.Client{instance: client}, Seed: schedule.Seed, recipients: w.ledger,
 	})
 	if err != nil {
 		t.Fatal(err)

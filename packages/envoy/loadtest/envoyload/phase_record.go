@@ -62,8 +62,9 @@ type PhaseRecord struct {
 }
 
 // ForwardedRoleMessage is a role message of a phase's measured window whose kept copy the listener
-// forwarded: the message as the stream stored it, the session it was owed to, "" for none, and its
-// forwards in the order the stream stored them. A receipt of a forward is a receipt of the message.
+// forwarded: the message as the stream stored it, the session it was first owed to, and its forwards
+// to a session that held its role by then, in the order the stream stored them. A receipt of a
+// forward is a receipt of the message.
 type ForwardedRoleMessage struct {
 	StreamSeq uint64        `json:"stream_seq"`
 	Subject   string        `json:"subject"`
@@ -118,7 +119,7 @@ type phaseCounts struct {
 	forwarded []ForwardedRoleMessage
 }
 
-func countPhase(window phaseWindow, stored []StoredMessage, frames []FrameTranscript, registrations []RegistrationTranscript, away map[string]time.Time, ledger *RecipientLedger) phaseCounts {
+func countPhase(window phaseWindow, stored []StoredMessage, frames []FrameTranscript, registrations []RegistrationTranscript, away sessionAbsences, ledger *RecipientLedger) phaseCounts {
 	counts := phaseCounts{stored: []StoredMessage{}, lost: []LostDelivery{}, undecided: []LostDelivery{}, unowed: []LostDelivery{}, forwarded: []ForwardedRoleMessage{}}
 	bySequence := map[uint64]StoredMessage{}
 	for _, message := range stored {
@@ -132,13 +133,10 @@ func countPhase(window phaseWindow, stored []StoredMessage, frames []FrameTransc
 		session string
 		seq     uint64
 	}
-	counted, forwards, owedTo := map[delivery]bool{}, map[delivery]bool{}, map[uint64]string{}
-	accounting := DeliveryAccounting{Registrations: registrations, Away: away, OnTheWay: window.onTheWay,
+	counted, forwards := map[delivery]bool{}, map[delivery]bool{}
+	accounting := DeliveryAccounting{Registrations: registrations, Away: away, OnTheWay: window.onTheWay, Until: window.receiptsUntil(),
 		Each: func(outcome DeliveryOutcome, d LostDelivery) {
 			counted[delivery{d.SessionID, d.StreamSeq}] = true
-			if bySequence[d.StreamSeq].RoleForwards != nil {
-				owedTo[d.StreamSeq] = d.SessionID
-			}
 			switch outcome {
 			case DeliveryLost:
 				counts.lost, counts.owed = append(counts.lost, d), append(counts.owed, d)
@@ -150,17 +148,21 @@ func countPhase(window phaseWindow, stored []StoredMessage, frames []FrameTransc
 		}}
 	counts.summary = accounting.CountStorageToReceipt(counts.stored, ledger, received)
 	for _, message := range counts.stored {
-		if message.RoleForwards == nil {
+		if message.RecipientKind != RecipientRole {
 			continue
 		}
-		forwarded := ForwardedRoleMessage{StreamSeq: message.StreamSeq, Subject: message.Subject, StoredAt: message.StoredAt, SessionID: owedTo[message.StreamSeq]}
-		for forward := message.RoleForwards; forward != nil; forward = forward.Previous {
-			at := delivery{forward.SessionID, forward.StreamSeq}
-			forwards[at] = true
-			forwarded.Forwards = append(forwarded.Forwards, RoleForward{SessionID: at.session, StreamSeq: at.seq, Counted: counted[at]})
+		for _, owed := range ledger.EligibleRecipients(message).owed {
+			if len(owed.forwards) == 0 || !counted[delivery{owed.session, message.StreamSeq}] {
+				continue
+			}
+			forwarded := ForwardedRoleMessage{StreamSeq: message.StreamSeq, Subject: message.Subject, StoredAt: message.StoredAt, SessionID: owed.session}
+			for _, forward := range owed.forwards {
+				at := delivery{forward.SessionID, forward.StreamSeq}
+				forwards[at] = true
+				forwarded.Forwards = append(forwarded.Forwards, RoleForward{SessionID: at.session, StreamSeq: at.seq, Counted: counted[at]})
+			}
+			counts.forwarded = append(counts.forwarded, forwarded)
 		}
-		slices.Reverse(forwarded.Forwards)
-		counts.forwarded = append(counts.forwarded, forwarded)
 	}
 	for _, frame := range received {
 		message, measured := bySequence[frame.StreamSeq]
@@ -190,29 +192,28 @@ func (p PhaseMeasures) recount(registrations []RegistrationTranscript, frames []
 	for _, f := range received {
 		had[delivery{f.SessionID, f.StreamSeq}] = true
 	}
-	stored, owed, counted := map[uint64]StoredMessage{}, map[uint64][]Recipient{}, map[delivery]bool{}
-	owe := func(session string, m StoredMessage) {
+	stored, owed, counted := map[uint64]StoredMessage{}, map[uint64][]obligation{}, map[delivery]bool{}
+	owe := func(session string, m StoredMessage, forwards ...RoleFrameForward) {
 		if _, found := stored[m.StreamSeq]; !found {
 			stored[m.StreamSeq] = m
 		}
 		if at := (delivery{session, m.StreamSeq}); !counted[at] {
 			counted[at] = true
-			owed[m.StreamSeq] = append(owed[m.StreamSeq], Recipient{Kind: RecipientSession, ID: session})
+			owed[m.StreamSeq] = append(owed[m.StreamSeq], obligation{session: session, forwards: forwards})
 		}
 	}
 	for _, f := range p.RoleForwards {
-		m, reached := StoredMessage{StreamSeq: f.StreamSeq, Subject: f.Subject, StoredAt: f.StoredAt}, had[delivery{f.SessionID, f.StreamSeq}]
+		reached, forwards := had[delivery{f.SessionID, f.StreamSeq}], make([]RoleFrameForward, 0, len(f.Forwards))
 		for _, forward := range f.Forwards {
 			at := delivery{forward.SessionID, forward.StreamSeq}
-			m.RoleForwards = &RoleFrameForward{SessionID: at.session, StreamSeq: at.seq, Previous: m.RoleForwards}
+			forwards = append(forwards, RoleFrameForward{SessionID: at.session, StreamSeq: at.seq})
 			reached = reached || had[at]
 			if !forward.Counted {
 				uncounted[at] = true
 			}
 		}
-		stored[m.StreamSeq] = m
-		if f.SessionID != "" && reached {
-			owe(f.SessionID, m)
+		if reached {
+			owe(f.SessionID, StoredMessage{StreamSeq: f.StreamSeq, Subject: f.Subject, StoredAt: f.StoredAt}, forwards...)
 		}
 	}
 	for _, f := range received {
@@ -225,5 +226,5 @@ func (p PhaseMeasures) recount(registrations []RegistrationTranscript, frames []
 			owe(d.SessionID, StoredMessage{StreamSeq: d.StreamSeq, Subject: d.Subject, StoredAt: d.StoredAt})
 		}
 	}
-	return DeliveryAccounting{Registrations: registrations}.count(slices.Collect(maps.Values(stored)), func(m StoredMessage) []Recipient { return owed[m.StreamSeq] }, received)
+	return DeliveryAccounting{Registrations: registrations}.count(slices.Collect(maps.Values(stored)), func(m StoredMessage) []obligation { return owed[m.StreamSeq] }, received)
 }

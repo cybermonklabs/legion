@@ -915,7 +915,7 @@ func TestTheRunCountsEachMessageFromItsStorageToItsReceipt(t *testing.T) {
 			lost = append(lost, d)
 		}
 	}
-	accounting.Away = map[string]time.Time{"ses_absent": at(1500 * time.Millisecond)}
+	accounting.Away = sessionAbsences{"ses_absent": {{from: at(1500 * time.Millisecond)}}}
 	accounting.OnTheWay = 200 * time.Millisecond
 	got := accounting.CountStorageToReceipt(stored, ledger, frames)
 
@@ -977,7 +977,7 @@ func TestADeliveryToASessionThatWentAwayIsCountedByItsReceiptAndItsStorage(t *te
 				frames = append(frames, FrameTranscript{SessionID: id, StreamSeq: seq, ReceivedAt: at(row.storedAt)})
 			}
 			named := map[DeliveryOutcome]int{}
-			got := DeliveryAccounting{Away: map[string]time.Time{id: at(away)}, OnTheWay: onTheWay,
+			got := DeliveryAccounting{Away: sessionAbsences{id: {{from: at(away)}}}, OnTheWay: onTheWay,
 				Each: func(outcome DeliveryOutcome, _ LostDelivery) { named[outcome]++ },
 			}.CountStorageToReceipt([]StoredMessage{{StreamSeq: 10, Subject: subject, StoredAt: at(row.storedAt)}}, ledger, frames)
 			got.StorageToReceipt = LatencySummary{}
@@ -1747,7 +1747,7 @@ func TestAPhasesRecordShowsItsCountsAgain(t *testing.T) {
 	role := func(seq uint64, ms int, name, holder, sender string, forwards ...*RoleFrameForward) StoredMessage {
 		m := StoredMessage{StreamSeq: seq, Subject: contracts.LegacyAgentSubject(holder), StoredAt: at(ms), RecipientKind: RecipientRole, Role: name, SenderSession: sender}
 		for _, forward := range forwards {
-			forward.Previous, m.RoleForwards = m.RoleForwards, forward
+			forward.StoredAt, forward.Previous, m.RoleForwards = at(ms+500), m.RoleForwards, forward
 		}
 		return m
 	}
@@ -1768,8 +1768,8 @@ func TestAPhasesRecordShowsItsCountsAgain(t *testing.T) {
 		return FrameTranscript{SessionID: session, StreamSeq: seq, Subject: stored[i].Subject, StoredAt: at(storedAt), ReceivedAt: at(receivedAt), GapHeader: seq == 13}
 	}
 	frames := []FrameTranscript{received("ses_c", 10, 1100, 1105), received("ses_c", 10, 1100, 1110), received("ses_b", 13, 2500, 2520), received("ses_b", 16, 2600, 2640)}
-	window := phaseWindow{rampEnd: at(1000), ended: at(5000), settled: at(6000), cut: at(6100)}
-	counted := countPhase(window, stored, frames, []RegistrationTranscript{}, map[string]time.Time{"ses_d": at(3050)}, ledger)
+	window := phaseWindow{rampEnd: at(1000), ended: at(5000), settled: at(6000), cut: at(6100), onTheWay: time.Second}
+	counted := countPhase(window, stored, frames, []RegistrationTranscript{}, sessionAbsences{"ses_d": {{from: at(3050)}}}, ledger)
 	if c := counted.summary; c.Eligible != 9 || c.Delivered != 4 || c.DeliveredTwice != 1 || c.Lost != 3 || c.Absent != 2 || c.Gaps != 1 || len(counted.unowed) != 0 {
 		t.Fatalf("the phase counts %+v with the unowed receipts %v, want 9 owed: 4 delivered, 1 twice, 3 lost and 2 absent, with 1 gap", c, counted.unowed)
 	}

@@ -72,7 +72,7 @@ func runPlantedFault(t *testing.T, e *EventContext, event ScheduledEvent, load f
 
 func faultTestCut(e *EventContext, frames []FrameTranscript, counts StorageToReceiptSummary) faultCut {
 	now := e.now()
-	return faultCut{Frames: frames, Counts: counts, Away: map[string]time.Time{}, MeasuredFrom: now.Add(-3 * time.Second),
+	return faultCut{Frames: frames, Counts: counts, Away: sessionAbsences{}, MeasuredFrom: now.Add(-3 * time.Second),
 		WorkloadStoppedAt: now.Add(-2 * time.Second), SettledAt: now.Add(-time.Second), ComparisonCutAt: now}
 }
 
@@ -332,7 +332,7 @@ func TestTheCountAtSendFaultSumsItsListenersBetweenTheirReads(t *testing.T) {
 				frame("s2", "r2", 8, bus.RelayReplyReceived, late),
 			}
 			c := faultTestCut(x.e, frames, StorageToReceiptSummary{})
-			c.Away = map[string]time.Time{"s0": {}}
+			c.Away = sessionAbsences{"s0": {{}}}
 			c.AfterMetrics, c.AfterMetricsErr = after, afterErr
 			return c
 		})

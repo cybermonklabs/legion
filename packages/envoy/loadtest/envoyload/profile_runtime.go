@@ -306,12 +306,9 @@ func (p *profileRuntime) claimKept(ctx context.Context, sessions *workloadSessio
 	if len(removed) != 1 || bus.RoleLane(removed[0]) || bus.OverlapsPrivateStreamSubject(removed[0]) {
 		return fmt.Errorf("physical schedule: kept role %s must exchange one unused ordinary follow", role)
 	}
-	asked := time.Now().UTC()
-	if _, err := session.client.Unsubscribe(ctx, listenerwire.UnsubscribeRequest{SessionID: holder, Topics: removed, ClientInstanceID: session.instance}); err != nil {
+	if err := sessions.ListenerSessions.unsubscribe(ctx, session, removed); err != nil {
 		return err
 	}
-	p.work.ledger.PutSession(SessionRecord{SessionID: holder, Topics: slices.DeleteFunc(slices.Clone(current), func(topic string) bool { return topic == removed[0] }),
-		State: SessionLive, ValidRow: true, AskedAt: asked, Since: time.Now().UTC()})
 	if err := workloadSleep(ctx, due.Add(keep.claimAt-keep.exchangeAt).Sub(time.Now())); err != nil {
 		return err
 	}
@@ -321,17 +318,14 @@ func (p *profileRuntime) claimKept(ctx context.Context, sessions *workloadSessio
 	session.mu.Lock()
 	session.topics = slices.Clone(keep.afterTopics)
 	session.mu.Unlock()
-	asked = time.Now().UTC()
 	if err := sessions.ListenerSessions.register(ctx, session); err != nil {
 		return err
 	}
-	registered := time.Now().UTC()
 	sessions.mu.Lock()
 	spec := sessions.specs[holder]
 	spec.Topics = slices.Clone(keep.afterTopics)
 	sessions.specs[holder] = spec
 	sessions.mu.Unlock()
-	p.work.ledger.PutSession(SessionRecord{SessionID: holder, Topics: keep.afterTopics, State: SessionLive, ValidRow: true, AskedAt: asked, Since: registered})
 	for {
 		cursor, err := p.work.legacy.GetLastMsg(bus.Stream, bus.KeptRoleCursorSubject(role), nats.Context(bounded))
 		if err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
@@ -544,7 +538,7 @@ func (p *profileRuntime) releaseRole(ctx context.Context, sessions *workloadSess
 		spec.Topics = slices.DeleteFunc(slices.Clone(spec.Topics), func(follow string) bool { return follow == topic })
 		sessions.specs[holder] = spec
 		sessions.mu.Unlock()
-		p.work.ledger.PutSession(SessionRecord{SessionID: holder, Topics: spec.Topics, State: SessionLive, ValidRow: true, AskedAt: asked, Since: answered})
+		p.work.ledger.unfollow(holder, []string{topic}, answered)
 	}
 	after, readErr := p.readRole(ctx, session.client.URL, role)
 	record["after"], record["vacancy_confirmed"] = after, after.Vacant

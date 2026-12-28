@@ -173,7 +173,7 @@ func TestEveryMessageTheHarnessSendsForControlCarriesTheMarker(t *testing.T) {
 	t.Cleanup(w.abandonSessions)
 	instance := program.Generations[0].InstanceID
 	driver, err := NewListenerSessions(ListenerSessionsConfig{
-		Connect: w.connectSession, Listeners: map[string]*listenerclient.Client{instance: w.clients[instance]}, Seed: 731,
+		Connect: w.connectSession, Listeners: map[string]*listenerclient.Client{instance: w.clients[instance]}, Seed: 731, recipients: w.ledger,
 	})
 	if err != nil {
 		t.Fatal(err)

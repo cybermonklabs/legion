@@ -1529,12 +1529,23 @@ A delivery is one pair of a stored message and one of its eligible recipients, w
 That state is the one of the moment the stream stored the message: the harness keeps each follow and each role claim with the time it asked for it and the time the listener accepted it.
 A follow that changed later neither adds nor removes a delivery.
 A message stored between the asking and the accepting can rightly reach the session or not: with a receipt it is delivered, and without one it is undecided.
-A role message is owed to the session whose subject carries it, where that session has held the role, whoever holds it by the count.
-On the subject of a session that never held the role, as a frame that does not decode can be stored, it is owed to the role's holder of when it was stored.
-The harness links a takeover's kept copy to the message it copies, by the stream sequence in its stored message id, then links its observed dedupe key to the next holder's forward, through every later move of the role.
+A call that the listener refuses or does not answer settles nothing: the follows that it asked for stay unsure until a later registration is accepted.
+
+A role message is owed to one session at a time.
+It is first owed to the session that holds the role when the stream stores it, or to the session whose own subject carries it while that session is claiming the role.
+A session that takes the role before the message's keep time ends (one hour, or the time that the message names) is owed it next, through the listener's forward.
+A former holder is owed nothing that is stored after the next claim was accepted, and a message's own sender is owed none.
+A receipt by any session that was owed the message, of the message itself or of a forward to it, is its receipt.
+A message that one of them had longer than the settle bound to read, and did not receive, is lost, whoever took the role later.
+Whether a session was away is asked of the last session that was owed the message, never of an earlier one.
+
+The harness links a takeover's kept copy to the message it copies, by the stream sequence in its stored message id, then links its dedupe key to the next holder's forward, through every later move of the role.
 Only a transcript receipt proves delivery; storing the kept copy alone does not.
 The original message and its forward remain distinct physical stores, so the next holder's receipt of the forward satisfies both deliveries, and a missed forward leaves both lost.
-A kept copy that no forward follows leaves the original lost.
+A message that the stream holds on the kept lane alone, since no session held the role or the listener could not read its claim, is owed to the role's next holder too.
+Where its forward is stored in the same measured window, only the forward counts, so that it counts once.
+
+`sessions_test.go` and `history_test.go` check these rules: the second plays random short histories through the driver against a stand-in for the listener, and compares the count with a simple one that reads only what the stand-in saw.
 
 | Field of each phase | What it counts |
 | --- | --- |
@@ -1543,14 +1554,14 @@ A kept copy that no forward follows leaves the original lost.
 | `counts.delivered` | the deliveries with at least one receipt in a transcript, a session that went absent or was revoked later among their recipients |
 | `counts.delivered_twice` | the deliveries whose recipient received a second frame of the message |
 | `counts.lost` | the deliveries with no receipt by the settle that are neither absent nor undecided; a stored message no transcript received is lost, never left out |
-| `counts.absent` | the deliveries with no receipt whose message was stored once its recipient had gone: from when the run made it absent, or began to revoke its credential |
-| `counts.undecided` | the deliveries with no receipt of a message stored while the recipient's follow was changing, and those that can have been on their way when their recipient went: the message was stored within the settle bound before, and the recipient received no later message, which it would only receive after this one. `delivered`, `lost`, `absent` and `undecided` add up to `eligible`, which `events.no-loss` checks |
+| `counts.absent` | the deliveries with no receipt that were owed to their recipient only once it had gone, from when the run made it absent or began to revoke its credential, and the role messages whose role no session holds any more |
+| `counts.undecided` | the deliveries with no receipt that can still be right: `follow_changing`, the message was stored while the listener was changing what the recipient follows; `recipient_left`, the recipient went within the settle bound of when it was owed the message, and received no later message, which it would only receive after this one; `forward_late`, the role's next holder was owed the message less than the settle bound before the count; `sweep_due`, the kept message waits for the listener's sweep of the kept lanes, which runs every 5 minutes. `delivered`, `lost`, `absent` and `undecided` add up to `eligible`, which `events.no-loss` checks |
 | `counts.gaps` | the gap notices, counted as the client reads them |
 | `counts.storage_to_receipt` | the time from storage to each first receipt: p50, p99 and max |
-| `lost_deliveries` | each delivery `counts.lost` counts, as that count counts it: the session, and the stored message's `stream_seq`, `subject` and `stored_at`; empty where it counts none |
-| `undecided_deliveries` | each delivery `counts.undecided` counts, in the same form |
+| `lost_deliveries` | each delivery `counts.lost` counts, as that count counts it: the session it was first owed to, the stored message's `stream_seq`, `subject` and `stored_at`, and `owed_to` where a later holder of its role is the one that missed it; empty where it counts none |
+| `undecided_deliveries` | each delivery `counts.undecided` counts, in the same form, with its `reason` |
 | `unowed_receipts` | each message a session received by the settle that the harness did not owe it, in the same form: a fault of the harness's record of who follows what, or a delivery the system should not have made |
-| `role_forwards` | each role message of the measured window whose kept copy the listener forwarded: its `stream_seq`, `subject` and `stored_at`, the `session_id` it was owed to, and each of its `forwards` in stream order, with the session, the `stream_seq` and `counted`, whether the phase counts the forward as a delivery of its own too; a receipt of a forward is a receipt of the message |
+| `role_forwards` | each role message of the measured window whose kept copy the listener forwarded: its `stream_seq`, `subject` and `stored_at`, the `session_id` it was first owed to, and each of its `forwards` to a session that held the role by then, in stream order, with the session, the `stream_seq` and `counted`, whether the phase counts the forward as a delivery of its own too; a receipt of a forward is a receipt of the message |
 | `unreadable_messages` | the stored messages the harness could not read, which no count holds; `events.counts` fails a phase with one |
 | `settled_at` | when the step's drain and settle ended; `null` where the step ended before them, as at a failure, so its counts hold what was owed at `comparison_cut_at`, not what was lost, and `events.no-loss` reads them as incomplete |
 | `comparison_cut_at` | when the step took the transcripts it counts |

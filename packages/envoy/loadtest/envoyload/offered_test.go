@@ -1,6 +1,7 @@
 package envoyload
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -406,7 +407,7 @@ func TestObservedUndecodableRoleFrameIsTrackedAsRoleNotSession(t *testing.T) {
 		name       string
 		stored     []StoredMessage
 		frames     []FrameTranscript
-		away       map[string]time.Time
+		away       sessionAbsences
 		want       StorageToReceiptSummary
 		wantLost   []uint64
 		latencyMin time.Duration
@@ -442,7 +443,7 @@ func TestObservedUndecodableRoleFrameIsTrackedAsRoleNotSession(t *testing.T) {
 		},
 		{
 			name: "an intentionally absent holder keeps the original obligation", stored: stored[:1],
-			away: map[string]time.Time{holder: stored[0].StoredAt},
+			away: sessionAbsences{holder: {{from: stored[0].StoredAt}}},
 			want: StorageToReceiptSummary{Stored: 1, Eligible: 1, Absent: 1},
 		},
 	} {
@@ -549,6 +550,119 @@ func TestARoleMessageWhoseRoleMovesIsCountedOnceByWhoReceivesIt(t *testing.T) {
 			got.StorageToReceipt, row.want.Stored = LatencySummary{}, len(row.stores)
 			if got != row.want {
 				t.Errorf("the counts are %+v, want %+v", got, row.want)
+			}
+		})
+	}
+}
+
+func TestAMissedRoleMessageIsJudgedByTheSessionThatWasOwedItLast(t *testing.T) {
+	t.Parallel()
+	const role, first, next, sender, key = "load-role-0", "ses_first", "ses_next", "ses_sender", "publish.1"
+	start := time.Date(2026, 12, 28, 3, 0, 0, 0, time.UTC)
+	at := func(offset time.Duration) time.Time { return start.Add(offset) }
+	const second = time.Second
+	window := phaseWindow{rampEnd: at(0), ended: at(2 * time.Hour), settled: at(2*time.Hour + 10*second), cut: at(2*time.Hour + 10*second), onTheWay: 10 * second}
+	type store struct {
+		at            time.Duration
+		subject       string
+		dedupe, msgID string
+		keep          bus.Keep
+	}
+	const forwarded = contracts.RoleForwardDedupePrefix
+	copyID := fmt.Sprintf("%s:%s:frame:1", forwarded+key, bus.KeptRoleSubject(role))
+	alone := func(at time.Duration) store { return store{at: at, subject: bus.KeptRoleSubject(role), dedupe: key} }
+	original := func(at time.Duration) store {
+		return store{at: at, subject: contracts.LegacyAgentSubject(first), dedupe: forwarded + key}
+	}
+	copied := func(at time.Duration) store {
+		return store{at: at, subject: bus.KeptRoleSubject(role), dedupe: "agent.takeover.a", msgID: copyID}
+	}
+	forward := func(at time.Duration, key string) store {
+		return store{at: at, subject: contracts.LegacyAgentSubject(next), dedupe: forwarded + key}
+	}
+	const never = time.Duration(-1)
+	for _, row := range []struct {
+		name       string
+		held       bool
+		claimed    time.Duration
+		claimer    string
+		firstLeft  time.Duration
+		nextLeft   time.Duration
+		stores     []store
+		received   []uint64
+		want       StorageToReceiptSummary
+		wantOwedTo string
+		wantReason string
+	}{
+		{name: "the former holder was away, the next one reads, and no forward came", held: true, claimed: 60 * second, firstLeft: 30 * second, nextLeft: never,
+			stores: []store{original(40 * second), copied(61 * second)}, want: StorageToReceiptSummary{Eligible: 1, Lost: 1}, wantOwedTo: next},
+		{name: "the former holder was away and the next one has the forward", held: true, claimed: 60 * second, firstLeft: 30 * second, nextLeft: never,
+			stores: []store{original(40 * second), copied(61 * second), forward(62*second, "agent.takeover.a")}, received: []uint64{3}, want: StorageToReceiptSummary{Eligible: 2, Delivered: 2}},
+		{name: "the former holder had long enough to read it and did not", held: true, claimed: 60 * second, firstLeft: never, nextLeft: 50 * second,
+			stores: []store{original(40 * second), copied(61 * second)}, want: StorageToReceiptSummary{Eligible: 1, Lost: 1}},
+		{name: "both holders were away", held: true, claimed: 60 * second, firstLeft: 30 * second, nextLeft: 50 * second,
+			stores: []store{original(40 * second), copied(61 * second)}, want: StorageToReceiptSummary{Eligible: 1, Absent: 1}},
+		{name: "a message on the kept lane alone that no forward follows", claimed: 60 * second, firstLeft: never, nextLeft: never,
+			stores: []store{alone(40 * second)}, want: StorageToReceiptSummary{Eligible: 1, Lost: 1}},
+		{name: "a message on the kept lane alone counts once, by its forward", claimed: 60 * second, firstLeft: never, nextLeft: never,
+			stores: []store{alone(40 * second), forward(61*second, key)}, received: []uint64{2}, want: StorageToReceiptSummary{Eligible: 1, Delivered: 1}},
+		{name: "a message on the kept lane alone whose forward came after the window", claimed: 60 * second, firstLeft: never, nextLeft: never,
+			stores: []store{alone(40 * second), forward(2*time.Hour+second, key)}, received: []uint64{2}, want: StorageToReceiptSummary{Eligible: 1, Delivered: 1}},
+		{name: "nobody claims the role", claimed: never, firstLeft: never, nextLeft: never,
+			stores: []store{alone(40 * second)}},
+		{name: "the keep time ended before the claim", claimed: 61*time.Minute + 40*second, firstLeft: never, nextLeft: never,
+			stores: []store{alone(40 * second)}},
+		{name: "a shorter keep time that the message names ended before the claim", claimed: 60 * second, firstLeft: never, nextLeft: never,
+			stores: []store{{at: 40 * second, subject: bus.KeptRoleSubject(role), dedupe: key, keep: bus.Keep{For: 10 * second}}}},
+		{name: "the message's own sender claims the role", claimed: 60 * second, claimer: sender, firstLeft: never, nextLeft: never,
+			stores: []store{alone(40 * second)}},
+		{name: "the claim came just before the window ended", claimed: 2*time.Hour + 5*second, firstLeft: never, nextLeft: never,
+			stores: []store{alone(2*time.Hour - 10*time.Minute)}, want: StorageToReceiptSummary{Eligible: 1, Undecided: 1}, wantReason: UndecidedForwardLate},
+		{name: "kept while the role is held, with the sweep not due", held: true, claimed: never, firstLeft: never, nextLeft: never,
+			stores: []store{alone(2*time.Hour - 2*time.Minute)}, want: StorageToReceiptSummary{Eligible: 1, Undecided: 1}, wantReason: UndecidedSweepDue},
+		{name: "kept while the role is held, with the sweep long past", held: true, claimed: never, firstLeft: never, nextLeft: never,
+			stores: []store{alone(time.Hour)}, want: StorageToReceiptSummary{Eligible: 1, Lost: 1}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ledger, tracker, away := NewRecipientLedger(), NewOfferedTracker(), sessionAbsences{}
+			for id, left := range map[string]time.Duration{first: row.firstLeft, next: row.nextLeft, sender: never} {
+				ledger.PutSession(SessionRecord{SessionID: id, State: SessionLive, ValidRow: true})
+				if left != never {
+					away[id] = []absence{{from: at(left)}}
+				}
+			}
+			if row.held {
+				ledger.PutRole(RoleRecord{Role: role, HolderSessionID: first, KeptCopy: true})
+			}
+			if row.claimed != never {
+				ledger.PutRole(RoleRecord{Role: role, HolderSessionID: cmp.Or(row.claimer, next), AskedAt: at(row.claimed), Since: at(row.claimed + time.Millisecond), KeptCopy: true})
+			}
+			for i, s := range row.stores {
+				envelope := listenerwire.Envelope{Topic: contracts.RoleTopicPrefix + role, DedupeKey: s.dedupe, SourceSession: sender}
+				tracker.recordStored(StoredMessage{StreamSeq: uint64(i + 1), Subject: s.subject, StoredAt: at(s.at), RecipientKind: RecipientRole, Role: role, SenderSession: sender,
+					KeepUntil: roleKeepUntil(s.keep, nil, at(s.at))}, &envelope, s.msgID)
+			}
+			var frames []FrameTranscript
+			for _, seq := range row.received {
+				s := row.stores[seq-1]
+				frames = append(frames, FrameTranscript{SessionID: next, StreamSeq: seq, Subject: s.subject, StoredAt: at(s.at), ReceivedAt: at(s.at + time.Millisecond)})
+			}
+			got := countPhase(window, tracker.Stored(), frames, nil, away, ledger)
+			summary := got.summary
+			summary.StorageToReceipt, summary.Stored = LatencySummary{}, 0
+			if summary != row.want {
+				t.Errorf("the counts are %+v, want %+v", summary, row.want)
+			}
+			for _, d := range slices.Concat(got.lost, got.undecided) {
+				if d.OwedTo != row.wantOwedTo || d.Reason != row.wantReason {
+					t.Errorf("the delivery is owed to %q later and undecided for %q, want %q and %q", d.OwedTo, d.Reason, row.wantOwedTo, row.wantReason)
+				}
+			}
+			again := PhaseMeasures{RampEndAt: window.rampEnd, EndedAt: window.ended, SettledAt: &window.settled, ComparisonCutAt: window.cut,
+				LostDeliveries: got.lost, UndecidedDeliveries: got.undecided, UnowedReceipts: got.unowed, RoleForwards: got.forwarded}.recount(nil, frames)
+			if again.Delivered != summary.Delivered || again.Lost != summary.Lost+summary.Undecided {
+				t.Errorf("the judge counts %+v from the record of %+v", again, summary)
 			}
 		})
 	}

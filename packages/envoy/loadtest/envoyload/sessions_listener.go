@@ -101,6 +101,7 @@ type ListenerSessionsConfig struct {
 	RecordArrivals    bool
 	observed          bool
 	registrationRetry func() time.Duration
+	recipients        *RecipientLedger
 }
 
 var _ Sessions = (*ListenerSessions)(nil)
@@ -467,12 +468,14 @@ func (s *ListenerSessions) sendRegistration(ctx context.Context, sess *listenerS
 		rec.KeepAlive, rec.KeepAliveLagMS = true, float64(time.Since(keepAliveDue))/float64(time.Millisecond)
 	}
 	rec.SentAt = s.now()
+	s.cfg.recipients.askFollow(sess.id, rec.Topics, rec.SentAt)
 	answer, err := sess.client.Subscribe(ctx, request)
 	sess.mu.Lock()
 	rec.At = s.now()
 	rec.Status, rec.Err = listenerAnswer(err)
 	switch {
 	case err == nil:
+		s.cfg.recipients.follow(sess.id, rec.Topics, rec.At)
 		if answer != nil && answer.Delivery != nil {
 			d := answer.Delivery
 			rec.GapAnswer = d.Gap != nil && *d.Gap
@@ -790,10 +793,12 @@ func (s *ListenerSessions) BindRole(ctx context.Context, sessionID, role string)
 	if err != nil {
 		return err
 	}
+	asked := s.now()
 	if err := sess.client.SetRole(ctx, sess.id, role, sess.instance); err != nil {
 		return fmt.Errorf("sessions: %s claim role %s: %w", sess.id, role, err)
 	}
 	at := s.now()
+	s.cfg.recipients.PutRole(RoleRecord{Role: role, HolderSessionID: sess.id, AskedAt: asked, Since: at, KeptCopy: true})
 	sess.mu.Lock()
 	if !slices.Contains(sess.roles, role) {
 		sess.roles = append(sess.roles, role)
@@ -861,9 +866,12 @@ func (s *ListenerSessions) stop(ctx context.Context, sess *listenerSession) erro
 		StartedAt: s.now(), RoleHandBacks: make([]RoleHandBack, 0, len(roles))}
 	var errs []error
 	for _, role := range roles {
-		began := time.Now()
+		began, asked := time.Now(), s.now()
 		_, err := sess.client.Unsubscribe(ctx, listenerwire.UnsubscribeRequest{SessionID: sess.id,
 			Topics: []string{contracts.RoleTopicPrefix + role}, ClientInstanceID: sess.instance})
+		if err == nil {
+			s.cfg.recipients.PutRole(RoleRecord{Role: role, AskedAt: asked, Since: s.now(), KeptCopy: true})
+		}
 		rec.RoleHandBacks = append(rec.RoleHandBacks, RoleHandBack{Role: role, StopAnswer: s.stopAnswer(began, err)})
 		var refusal *listenerclient.Refusal
 		if err != nil && !errors.As(err, &refusal) {
@@ -873,6 +881,7 @@ func (s *ListenerSessions) stop(ctx context.Context, sess *listenerSession) erro
 	began := time.Now()
 	answer, err := sess.client.DeleteSession(ctx, sess.id, sess.instance)
 	rec.Delete = s.stopAnswer(began, err)
+	s.cfg.recipients.stop(sess.id, rec.Delete.AnsweredAt)
 	if answer != nil {
 		rec.Deleted = answer.Deleted
 	}
@@ -1066,7 +1075,7 @@ func (s *ListenerSessions) FollowTopics(ctx context.Context, sessionID string, t
 		return err
 	}
 	defer func() { <-sess.turn }()
-	if err := sess.changeTopics(ctx, topics); err != nil {
+	if err := s.changeTopics(ctx, sess, topics); err != nil {
 		return err
 	}
 	return s.register(ctx, sess)
@@ -1082,10 +1091,10 @@ func (s *ListenerSessions) UnfollowTopics(ctx context.Context, sessionID string)
 		return err
 	}
 	defer func() { <-sess.turn }()
-	return sess.changeTopics(ctx, nil)
+	return s.changeTopics(ctx, sess, nil)
 }
 
-func (sess *listenerSession) changeTopics(ctx context.Context, topics []string) error {
+func (s *ListenerSessions) changeTopics(ctx context.Context, sess *listenerSession, topics []string) error {
 	sess.mu.Lock()
 	var removed []string
 	for _, topic := range sess.topics {
@@ -1095,15 +1104,22 @@ func (sess *listenerSession) changeTopics(ctx context.Context, topics []string) 
 	}
 	sess.mu.Unlock()
 	if len(removed) > 0 {
-		if _, err := sess.client.Unsubscribe(ctx, listenerwire.UnsubscribeRequest{
-			SessionID: sess.id, Topics: removed, ClientInstanceID: sess.instance,
-		}); err != nil {
+		if err := s.unsubscribe(ctx, sess, removed); err != nil {
 			return err
 		}
 	}
 	sess.mu.Lock()
 	sess.topics = slices.Clone(topics)
 	sess.mu.Unlock()
+	return nil
+}
+
+func (s *ListenerSessions) unsubscribe(ctx context.Context, sess *listenerSession, topics []string) error {
+	s.cfg.recipients.askUnfollow(sess.id, topics, s.now())
+	if _, err := sess.client.Unsubscribe(ctx, listenerwire.UnsubscribeRequest{SessionID: sess.id, Topics: topics, ClientInstanceID: sess.instance}); err != nil {
+		return err
+	}
+	s.cfg.recipients.unfollow(sess.id, topics, s.now())
 	return nil
 }
 
