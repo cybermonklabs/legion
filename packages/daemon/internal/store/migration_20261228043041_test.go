@@ -18,7 +18,7 @@ const noSandboxCheckVersion = 20261228043041
 func seedSandboxCheckCutover(t *testing.T) *Store {
 	t.Helper()
 	st := emptyStore(t)
-	migrateThrough(t, st, unownedReleaseRemovedVersion)
+	migrateThrough(t, st, noSandboxCheckVersion-1)
 	execAll(t, st, `insert into issues (key, tree, project, parent, title, phase, generation, tree_generation, status, rank, last_dispatch_seq) values
 		('LEGION-100', 'LEGION-100', 'LEGION', null, 'Running tree', 'implementing', 2, 17, 'in_progress', 'A', 1),
 		('LEGION-101', 'LEGION-100', 'LEGION', 'LEGION-100', 'Left child without live roles', 'done', 3, 1, 'backlog', 'B', 2),
