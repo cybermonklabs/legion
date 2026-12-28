@@ -3,7 +3,7 @@ title: Idle transactions
 ---
 ## Idle transactions
 
-Postgres ends a session of Dispatch that sits idle inside a transaction for 15 seconds (`idle_in_transaction_session_timeout`, which every connection of `store.Open` and `store.ConnConfig` sends).
+Postgres ends a session of Dispatch that sits idle inside a transaction for 15 seconds (`idle_in_transaction_session_timeout`, which every connection of `store.Open`, `store.Connect` and `store.ConnConfig` sends).
 The transaction rolls back and its locks go free, so a process that freezes or loses its link to Postgres does not hold up other writes without end.
 The next statement on the session fails with SQLSTATE `25P03`, a `5xx` for the request, which can be sent again under its `Idempotency-Key`.
 A session that waits for a lock runs a statement and is not idle.
