@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -160,33 +161,46 @@ func tourSteps() []tourStep {
 //     strong ETag and Cache-Control: private, no-cache, or its route's own, and answers 304 with no
 //     body to its own tag, and a row that names NoETag carries no ETag.
 //
-// Each subtest runs beside the others, on a tour of its own (newRouteTour) with steps of its own
-// (tourSteps): unknown-keys fingerprints the whole database around each write step and replays
-// counts the whole event log, so a write a subtest beside them made on a shared tour would read
-// as the step's own.
+// contract, unauthenticated, missing-objects and conditional-reads walk one tour together
+// (tourGroupWalk): each step is set up once, in its contract subtest, and its unauthenticated,
+// missing-objects and conditional-reads subtests send their requests on that setup before contract
+// sends its own. Those requests are refused or read, so none may commit a write but a DPoP proof
+// or a session's tie (serveWatched). A step set up on a tour of its own (SetupIsolated) is set up
+// again for each subtest, as is each step a filtered run leaves out of contract. The other
+// subtests run beside that walk, each on a tour of its own: unknown-keys fingerprints the whole
+// database around each write step, replays counts the whole event log, and undeclared-members
+// sends its writes, so a write made beside them on a shared tour would read as the step's own.
 func TestV2RouteTour(t *testing.T) {
 	t.Parallel()
-
-	t.Run("contract", func(t *testing.T) {
-		t.Parallel()
-		tour := newRouteTour(t)
-		steps := tourSteps()
-		contract := newTourContract(t)
-		for _, step := range steps {
-			t.Run(step.name(), func(t *testing.T) {
-				route := tour.stepRoute(t, step)
-				tour, request := step.setup(t, tour)
-				response := tour.send(t, route, request, "")
-				if response.Code != step.Status {
-					t.Fatalf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
-				}
-				contract.hold(t, route, response)
+	walk := newTourGroupWalk("contract", "unauthenticated", "missing-objects", "conditional-reads")
+	var running sync.WaitGroup
+	defer running.Wait()
+	defer close(walk.done)
+	group := func(name string, body func(t *testing.T)) {
+		running.Add(1)
+		go func() {
+			defer running.Done()
+			t.Run(name, body)
+		}()
+	}
+	for _, name := range walk.names {
+		running.Add(1)
+		go func() {
+			defer running.Done()
+			joined := false
+			t.Run(name, func(t *testing.T) {
+				joined = true
+				walk.join(name, t)
+				<-walk.done
+				walk.end(t, name)
 			})
-		}
-	})
+			if !joined {
+				walk.join(name, nil)
+			}
+		}()
+	}
 
-	t.Run("unknown-keys", func(t *testing.T) {
-		t.Parallel()
+	group("unknown-keys", func(t *testing.T) {
 		tour := newRouteTour(t)
 		steps := tourSteps()
 		for _, step := range steps {
@@ -227,8 +241,7 @@ func TestV2RouteTour(t *testing.T) {
 		}
 	})
 
-	t.Run("undeclared-members", func(t *testing.T) {
-		t.Parallel()
+	group("undeclared-members", func(t *testing.T) {
 		tour := newRouteTour(t)
 		steps := tourSteps()
 		for _, step := range steps {
@@ -268,48 +281,7 @@ func TestV2RouteTour(t *testing.T) {
 		}
 	})
 
-	t.Run("missing-objects", func(t *testing.T) {
-		t.Parallel()
-		tour := newRouteTour(t)
-		steps := tourSteps()
-		for _, step := range steps {
-			for _, missing := range step.Missing {
-				t.Run(step.name()+" "+missing.Param, func(t *testing.T) {
-					route := tour.stepRoute(t, step)
-					if !slices.Contains(patternWildcards(route.Pattern), missing.Param) {
-						t.Fatalf("names {%s}, which is no wildcard of %s", missing.Param, route.Pattern)
-					}
-					tour, request := step.setup(t, tour)
-					if keepsItsAnswer(route, request, missing.Param) {
-						t.Fatalf("names {%s} of %s, which names no object Dispatch stores: it keeps today's answer (ruling A)",
-							missing.Param, route.Pattern)
-					}
-					request = missing.naming(route, request)
-					response := tour.send(t, route, request, "")
-					if route.ProjectScopedCallers {
-						existing := maps.Clone(request.Path)
-						existing[missing.Param] = tour.project(t)
-						request.Path = existing
-						if problem := projectScopedMissingProblem(t, response, tour.send(t, route, request, "")); problem != "" {
-							t.Fatalf("naming {%s}: %s", missing.Param, problem)
-						}
-						return
-					}
-					wantStatus := http.StatusNotFound
-					if route.PrivacyStoresReach && route.Method == http.MethodPut {
-						wantStatus = missing.Code.Status()
-					}
-					if code, _ := refusalOf(t, response); response.Code != wantStatus || code != missing.Code.Name() {
-						t.Fatalf("naming {%s} %q: answered %d %s, want %d %s", missing.Param, missing.Value,
-							response.Code, response.Body.String(), wantStatus, missing.Code.Name())
-					}
-				})
-			}
-		}
-	})
-
-	t.Run("refused-writer-on-a-key-of-no-issue", func(t *testing.T) {
-		t.Parallel()
+	group("refused-writer-on-a-key-of-no-issue", func(t *testing.T) {
 		tour := newRouteTour(t)
 		sent := map[string]bool{}
 		for _, step := range tourSteps() {
@@ -345,29 +317,7 @@ func TestV2RouteTour(t *testing.T) {
 		}
 	})
 
-	t.Run("unauthenticated", func(t *testing.T) {
-		t.Parallel()
-		tour := newRouteTour(t)
-		steps := tourSteps()
-		for _, step := range steps {
-			if tour.stepRoute(t, step).Caller.Kind == callerNone {
-				continue
-			}
-			t.Run(step.name(), func(t *testing.T) {
-				route := tour.stepRoute(t, step)
-				tour, request := step.setup(t, tour)
-				request.As = tourCaller{}
-				response := tour.send(t, route, request, "")
-				want := cmp.Or(step.NoCredential, apicode.NoIdentity)
-				if code, _ := refusalOf(t, response); response.Code != http.StatusUnauthorized || code != want.Name() {
-					t.Fatalf("with no credential: answered %d %s, want 401 %s", response.Code, response.Body.String(), want.Name())
-				}
-			})
-		}
-	})
-
-	t.Run("replays", func(t *testing.T) {
-		t.Parallel()
+	group("replays", func(t *testing.T) {
 		tour := newRouteTour(t)
 		steps := tourSteps()
 		for _, step := range steps {
@@ -405,42 +355,190 @@ func TestV2RouteTour(t *testing.T) {
 		}
 	})
 
-	t.Run("command-sign-in-replays", func(t *testing.T) {
-		t.Parallel()
+	group("command-sign-in-replays", func(t *testing.T) {
 		testCommandSignInReplays(t)
 	})
-	t.Run("conditional-reads", func(t *testing.T) {
-		t.Parallel()
-		tour := newRouteTour(t)
-		steps := tourSteps()
-		held := 0
-		for _, step := range steps {
-			if step.Method != http.MethodGet || step.Status != http.StatusOK {
-				continue
+	walk.walk(t)
+}
+
+type tourGroupWalk struct {
+	names  []string
+	order  []string
+	mu     sync.Mutex
+	groups map[string]*testing.T
+	left   int
+	ready  chan struct{}
+	done   chan struct{}
+	held   int
+}
+
+type tourCheck struct {
+	group, name string
+	hold        func(t *testing.T, tour *routeTour, route apiRoute, request tourRequest)
+}
+
+func newTourGroupWalk(names ...string) *tourGroupWalk {
+	return &tourGroupWalk{
+		names: names, order: names[1:], groups: map[string]*testing.T{}, left: len(names),
+		ready: make(chan struct{}), done: make(chan struct{}),
+	}
+}
+
+func (walk *tourGroupWalk) join(name string, t *testing.T) {
+	walk.mu.Lock()
+	defer walk.mu.Unlock()
+	if t != nil {
+		walk.groups[name] = t
+	}
+	if walk.left--; walk.left == 0 {
+		close(walk.ready)
+	}
+}
+
+func (walk *tourGroupWalk) end(t *testing.T, name string) {
+	if name == "conditional-reads" && walk.held == 0 {
+		t.Fatal("UNKNOWN: the subtest held no /api/v2 GET route's JSON answer, so it proves nothing")
+	}
+}
+
+func (walk *tourGroupWalk) walk(t *testing.T) {
+	<-walk.ready
+	if len(walk.groups) == 0 {
+		return
+	}
+	tour := newRouteTour(t)
+	var contract *tourContract
+	if walk.groups["contract"] != nil {
+		contract = newTourContract(t)
+	}
+	for _, step := range tourSteps() {
+		walk.step(tour, contract, step)
+	}
+	awaitBackgroundWrites(t, tour.served)
+	for _, problem := range tour.commits.untold() {
+		t.Errorf("after the walk: %s", problem)
+	}
+}
+
+func (walk *tourGroupWalk) step(tour *routeTour, contract *tourContract, step tourStep) {
+	route, mounted := tour.routes[step.route()]
+	checks := walk.checks(step, route, mounted)
+	shared := false
+	if group := walk.groups["contract"]; group != nil {
+		group.Run(step.name(), func(t *testing.T) {
+			route := tour.stepRoute(t, step)
+			tour, request := step.setup(t, tour)
+			if step.SetupIsolated == nil {
+				shared = true
+				for _, check := range checks {
+					walk.groups[check.group].Run(check.name, func(t *testing.T) { check.hold(t, tour, route, request) })
+				}
 			}
-			t.Run(step.name(), func(t *testing.T) {
-				route := tour.stepRoute(t, step)
-				tour, request := step.setup(t, tour)
-				awaitBackgroundWrites(t, tour.served)
-				read := func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder {
-					sending := tour.request(t, route, request, "")
-					if gzip {
-						sending.Header.Set("Accept-Encoding", "gzip")
-					}
-					if ifNoneMatch != "" {
-						sending.Header.Set("If-None-Match", ifNoneMatch)
-					}
-					return tour.serve(sending)
-				}
-				if requireConditionalReads(t, route, read) {
-					held++
-				}
-			})
+			response := tour.send(t, route, request, "")
+			if response.Code != step.Status {
+				t.Fatalf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
+			}
+			contract.hold(t, route, response)
+		})
+	}
+	if shared {
+		return
+	}
+	for _, check := range checks {
+		walk.groups[check.group].Run(check.name, func(t *testing.T) {
+			route := tour.stepRoute(t, step)
+			tour, request := step.setup(t, tour)
+			check.hold(t, tour, route, request)
+		})
+	}
+}
+
+func (walk *tourGroupWalk) checks(step tourStep, route apiRoute, mounted bool) []tourCheck {
+	var checks []tourCheck
+	for _, group := range walk.order {
+		if walk.groups[group] == nil {
+			continue
 		}
-		if held == 0 {
-			t.Fatal("UNKNOWN: the subtest held no /api/v2 GET route's JSON answer, so it proves nothing")
+		switch group {
+		case "unauthenticated":
+			if !mounted || route.Caller.Kind != callerNone {
+				checks = append(checks, tourCheck{group, step.name(), func(t *testing.T, tour *routeTour, route apiRoute, request tourRequest) {
+					holdUnauthenticated(t, tour, step, route, request)
+				}})
+			}
+		case "missing-objects":
+			for _, missing := range step.Missing {
+				checks = append(checks, tourCheck{group, step.name() + " " + missing.Param, func(t *testing.T, tour *routeTour, route apiRoute, request tourRequest) {
+					holdMissingObject(t, tour, route, request, missing)
+				}})
+			}
+		case "conditional-reads":
+			if step.Method == http.MethodGet && step.Status == http.StatusOK {
+				checks = append(checks, tourCheck{group, step.name(), func(t *testing.T, tour *routeTour, route apiRoute, request tourRequest) {
+					if holdConditionalReads(t, tour, route, request) {
+						walk.held++
+					}
+				}})
+			}
 		}
-	})
+	}
+	return checks
+}
+
+func holdUnauthenticated(t *testing.T, tour *routeTour, step tourStep, route apiRoute, request tourRequest) {
+	t.Helper()
+	request.As = tourCaller{}
+	response := tour.sendWatched(t, route, request)
+	want := cmp.Or(step.NoCredential, apicode.NoIdentity)
+	if code, _ := refusalOf(t, response); response.Code != http.StatusUnauthorized || code != want.Name() {
+		t.Fatalf("with no credential: answered %d %s, want 401 %s", response.Code, response.Body.String(), want.Name())
+	}
+}
+
+func holdMissingObject(t *testing.T, tour *routeTour, route apiRoute, request tourRequest, missing tourMissing) {
+	t.Helper()
+	if !slices.Contains(patternWildcards(route.Pattern), missing.Param) {
+		t.Fatalf("names {%s}, which is no wildcard of %s", missing.Param, route.Pattern)
+	}
+	if keepsItsAnswer(route, request, missing.Param) {
+		t.Fatalf("names {%s} of %s, which names no object Dispatch stores: it keeps today's answer (ruling A)",
+			missing.Param, route.Pattern)
+	}
+	request = missing.naming(route, request)
+	response := tour.sendWatched(t, route, request)
+	if route.ProjectScopedCallers {
+		existing := maps.Clone(request.Path)
+		existing[missing.Param] = tour.project(t)
+		request.Path = existing
+		if problem := projectScopedMissingProblem(t, response, tour.sendWatched(t, route, request)); problem != "" {
+			t.Fatalf("naming {%s}: %s", missing.Param, problem)
+		}
+		return
+	}
+	wantStatus := http.StatusNotFound
+	if route.PrivacyStoresReach && route.Method == http.MethodPut {
+		wantStatus = missing.Code.Status()
+	}
+	if code, _ := refusalOf(t, response); response.Code != wantStatus || code != missing.Code.Name() {
+		t.Fatalf("naming {%s} %q: answered %d %s, want %d %s", missing.Param, missing.Value,
+			response.Code, response.Body.String(), wantStatus, missing.Code.Name())
+	}
+}
+
+func holdConditionalReads(t *testing.T, tour *routeTour, route apiRoute, request tourRequest) bool {
+	t.Helper()
+	awaitBackgroundWrites(t, tour.served)
+	read := func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder {
+		sending := tour.request(t, route, request, "")
+		if gzip {
+			sending.Header.Set("Accept-Encoding", "gzip")
+		}
+		if ifNoneMatch != "" {
+			sending.Header.Set("If-None-Match", ifNoneMatch)
+		}
+		return tour.serveWatched(t, sending)
+	}
+	return requireConditionalReads(t, route, read)
 }
 
 func (tour *routeTour) stepRoute(t *testing.T, step tourStep) apiRoute {
