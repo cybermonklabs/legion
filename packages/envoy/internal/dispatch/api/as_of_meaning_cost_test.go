@@ -271,16 +271,34 @@ var asOfMigrationBodies = sync.OnceValues(func() ([][]byte, error) {
 	}
 	slices.Sort(files)
 	comment := regexp.MustCompile(`--[^\n]*`)
+	// Each file is read and stripped on a goroutine of its own, at most GOMAXPROCS at once, into its
+	// own slot, so the bodies keep the files' order and the first failure in that order is returned.
+	stripped, baseline, failed := make([][]byte, len(files)), make([]bool, len(files)), make([]error, len(files))
+	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
+	var reads sync.WaitGroup
+	for index, file := range files {
+		slots <- struct{}{}
+		reads.Go(func() {
+			defer func() { <-slots }()
+			body, err := os.ReadFile(file)
+			if err != nil {
+				failed[index] = fmt.Errorf("read %s: %w", file, err)
+				return
+			}
+			if baseline[index] = pgmigrate.IsBaselineText(string(body)); !baseline[index] {
+				stripped[index] = comment.ReplaceAll(body, nil)
+			}
+		})
+	}
+	reads.Wait()
 	bodies := make([][]byte, 0, len(files))
-	for _, file := range files {
-		body, err := os.ReadFile(file)
-		if err != nil {
-			return nil, fmt.Errorf("read %s: %w", file, err)
+	for index := range files {
+		if failed[index] != nil {
+			return nil, failed[index]
 		}
-		if pgmigrate.IsBaselineText(string(body)) {
-			continue
+		if !baseline[index] {
+			bodies = append(bodies, stripped[index])
 		}
-		bodies = append(bodies, comment.ReplaceAll(body, nil))
 	}
 	return bodies, nil
 })
@@ -292,9 +310,11 @@ func asOfMigrationIndex(t *testing.T, name string) string {
 		t.Fatal(err)
 	}
 	creates := regexp.MustCompile(`(?is)create index (?:concurrently )?(?:if not exists )?` + regexp.QuoteMeta(name) + `\s.*?;`)
+	// The last migration that creates the index gives its statement, so the scan runs from the last
+	// back and stops at the first it finds.
 	statement := ""
-	for _, body := range bodies {
-		if found := creates.Find(body); found != nil {
+	for index := len(bodies) - 1; index >= 0 && statement == ""; index-- {
+		if found := creates.Find(bodies[index]); found != nil {
 			statement = string(found)
 		}
 	}
