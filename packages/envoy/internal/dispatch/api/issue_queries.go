@@ -616,12 +616,12 @@ func inheritedAdvancesOriginTerms(keys string) string {
 }
 
 func issuePriorityFilterTermsOver(projectFilter string, limited bool) string {
-	resolved := refs.IssuePriorityTermsOver("priority_candidates", "priority_inherited")
+	resolved := refs.IssuePriorityTermsOfRows("priority_candidates", "priority_inherited")
 	if limited {
-		resolved = refs.IssuePriorityReadTerms("priority_candidates", "priority_inherited")
+		resolved = refs.IssuePriorityReadTermsOfRows("priority_candidates", "priority_inherited")
 	}
 	return `priority_candidates as (
-		select i.key from issues i
+		select i.key, i.parent_key, i.priority from issues i
 		where (cardinality($7::smallint[]) > 0 or $8::boolean) and i.priority is null
 		  and ` + projectFilter + ` and ` + issueListOpenFilter + `
 	), ` + resolved + `, priority_none as (

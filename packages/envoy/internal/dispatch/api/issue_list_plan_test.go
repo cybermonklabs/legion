@@ -321,6 +321,8 @@ func TestThePriorityFilterClimbsOnceFromItsProjectsIssues(t *testing.T) {
 					case filtered && (node.Loops != 1 || base.Loops != 1):
 						t.Errorf("%s runs the priority filter's climb over %.0f loops from a base term run over %.0f, want one each:\n%s",
 							name, node.Loops, base.Loops, text)
+					case slices.ContainsFunc(base.everyNode(), func(node analyzedNode) bool { return node.RelationName == "issues" }):
+						t.Errorf("%s reads the issues the priority filter's climb starts from a second time:\n%s", name, text)
 					case filtered && (base.Rows == 0 || base.Rows > candidates):
 						t.Errorf("%s starts the priority filter's climb from %.0f issues, want at least one and at most LIST's %.0f with no priority of their own:\n%s",
 							name, base.Rows, candidates, text)
