@@ -3,6 +3,7 @@ import { expect, test } from "bun:test"
 import { existsSync, renameSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts"
+import { renderInbound } from "@legion/envoy-client/delivery"
 import { MOVED_BTW_REFUSAL, MOVED_COMMAND_REFUSAL } from "@legion/pi-shared/dispatch-user-turn"
 import { processRunning } from "@legion/test-fixtures/process-end"
 import { span } from "@legion/test-fixtures/wait"
@@ -506,12 +507,24 @@ test.each([
   },
 )
 
+const asItCame = (frame: RelayedFrame): RelayedFrame => frame
+const asTextCard = (frame: RelayedFrame): RelayedFrame => {
+  const deep = `${'{"a":'.repeat(9_999)}1${"}".repeat(9_999)}`
+  const envelope = JSON.parse(frame.payload)
+  const deepActor = envelope.payload.replace('"actor":{', `"actor":{"deep":${deep},`)
+  const payload = JSON.stringify({ ...envelope, payload: deepActor })
+  if (renderInbound(payload, THREAD, frame.subject).payloadShownAsText === undefined) {
+    throw new Error("a card lays out this payload")
+  }
+  return { ...frame, payload }
+}
 test.each([
-  ["this build", ", attempt 2"],
-  ["a build before the attempt was kept", ""],
+  ["this build", ", attempt 2", "comes again", asItCame],
+  ["this build", ", attempt 2", "comes again as a card that shows its payload as text", asTextCard],
+  ["a build before the attempt was kept", "", "comes again", asItCame],
 ] as const)(
-  "a second attempt that a managed worker took first keeps its number through a kill before it was shown, from a handoff of %s",
-  async (build, label) => {
+  "a second attempt that a managed worker took first keeps its number through a kill before it was shown, from a handoff of %s%s, and %s",
+  async (build, label, _, copyOf) => {
     const run = open(THREAD, { managed: true })
     const journal = run.rollout({ made: 1 })
     journal.append(turnStarted)
@@ -533,7 +546,7 @@ test.each([
     }
 
     await run.start(journal, { env })
-    const again = run.send(asked)
+    const again = run.send(copyOf(asked))
     const context = await run.postToolUse(env)
     expect(context).toContain(`(message ${FIRST_SEND}${label}):\nShip it.`)
     await run.confirmHookTakes()

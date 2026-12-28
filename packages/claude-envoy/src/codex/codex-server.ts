@@ -83,7 +83,7 @@ import {
   prepareManagedCodexHandoff,
   readCodexPhaseNews,
   readManagedCodexHandoff,
-  readManagedCodexHandoffOfEvent,
+  readManagedCodexHandoffsOf,
   readPreparedCodexHandoffs,
   recordManagedCodexNativeTake,
   releaseCodexHookTake,
@@ -237,12 +237,11 @@ export function codexCardNotifier(
   deliver: (item: CodexInboxItem, deliveryKey?: string) => Promise<void>,
 ): ChannelNotifier {
   return {
-    notification({ content, eventId, dispatchMessageId, take, identity, status }, deliveryKey) {
+    notification({ content, eventId, dispatchMessageId, identity, status }, deliveryKey) {
       const item: CodexInboxItem = {
         content,
         ...(eventId === undefined ? {} : { eventId }),
         ...(dispatchMessageId === undefined ? {} : { cardDispatchMessageId: dispatchMessageId }),
-        ...(take === undefined ? {} : { take }),
         ...(identity === undefined ? {} : { cardIdentity: identity }),
         ...(status === true ? { status } : {}),
       }
@@ -1836,18 +1835,18 @@ function startCodexThreadRuntime(
       resumeManagedHandoff:
         phaseRole === undefined
           ? undefined
-          : async (inbox, messageId, eventId, cardIdentity) => {
+          : async (inbox, card) => {
               if (record.session_id !== managedSession || record.codex_home !== bound.codex_home)
                 return
-              const handoff = await readManagedCodexHandoffOfEvent(
-                await phaseRole(),
-                messageId,
-                eventId,
-                cardIdentity?.person?.attempt,
-              )
-              if (handoff === null) return undefined
-              const planned = await planHandoff(handoff, inbox)
-              return isKeptHandoffOf(planned.item, { eventId, cardIdentity }) ? planned : undefined
+              for (const handoff of await readManagedCodexHandoffsOf(await phaseRole(), {
+                messageId: card.person?.id,
+                eventId: card.eventId,
+              })) {
+                const kept = await managedItem(handoff)
+                if (isKeptHandoffOf(kept, card))
+                  return await planHandoff(handoff, inbox, kept.identity)
+              }
+              return undefined
             },
       managedHandoffTaken:
         phaseRole === undefined
@@ -2070,19 +2069,7 @@ function startCodexThreadRuntime(
                 return undefined
               },
             }
-          : {
-              notification: ({ dispatchMessageId, ...notification }, key) =>
-                cards.notification(
-                  dispatchMessageId === undefined
-                    ? notification
-                    : {
-                        ...notification,
-                        dispatchMessageId,
-                        take: { sessionId: id.id, messageId: dispatchMessageId },
-                      },
-                  key,
-                ),
-            }
+          : cards
       const started = await startChannelSession({
         capabilities: () => CODEX_CAPABILITIES,
         client,

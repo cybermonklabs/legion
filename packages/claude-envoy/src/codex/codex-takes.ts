@@ -63,10 +63,11 @@ export function codexTakes(
     identity: HandledIdentity,
     input: string,
     clientId: string | undefined,
+    runId: string,
   ): Promise<CodexQueueRun> => {
     for (;;) {
       const saved = await ask(identity.sessionId, () =>
-        records.of(identity.sessionId).recordRun(identity, input, clientId),
+        records.of(identity.sessionId).recordRun(identity, input, clientId, runId),
       )
       if (saved.kind === "found") return saved.value
       await outageWait("it was not saved")
@@ -77,12 +78,13 @@ export function codexTakes(
     async queue(command, thread, item, relay) {
       const argument = fitArgument(item.content, join(stateDirectory, "codex-long-messages"))
       const clientId = relay?.admission?.clientId
-      recordQueued(codexInboxDirectory(stateDirectory, thread), argument, item, undefined, clientId)
+      const inbox = codexInboxDirectory(stateDirectory, thread)
+      const runId = recordQueued(inbox, argument, item, undefined, clientId)
       const sessionId = records.sessionOf(thread)
       const { identity } = item
       const run =
-        identity?.person !== undefined && identity.sessionId === sessionId
-          ? await recordRun(identity, argument, clientId)
+        identity !== undefined && runId !== undefined && identity.sessionId === sessionId
+          ? await recordRun(identity, argument, clientId, runId)
           : undefined
       try {
         if (relay === undefined) await queueMessage(command, thread, argument)

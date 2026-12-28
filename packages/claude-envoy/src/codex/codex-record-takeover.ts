@@ -3,7 +3,7 @@ import type { Binding, HostRead, RecordView } from "@legion/envoy-client/host/re
 import { personIdentity, takeOverClaudeRecords } from "../claude-record-takeover"
 import { readUserTurnState, userTurnStateFile } from "../user-turn-state"
 import type { CodexHostRecords, CodexQueueRun } from "./codex-host-records"
-import { codexInboxDirectory, legacyQueueRuns } from "./codex-inbox"
+import { codexInboxDirectory, sentRuns } from "./codex-inbox"
 
 export interface CodexTakeoverOptions {
   readonly binding: Binding
@@ -19,11 +19,20 @@ async function earlierRuns(
 ): Promise<readonly CodexQueueRun[]> {
   const { sessionId } = binding
   const inboxes = threads.map((thread) => codexInboxDirectory(stateDirectory, thread))
-  const runs = (await Promise.all(inboxes.map(legacyQueueRuns))).flat()
+  const runs = (await Promise.all(inboxes.map(sentRuns))).flat()
   const { handled } = await readUserTurnState(userTurnStateFile(stateDirectory, sessionId))
   return runs
     .filter((run) => run.sessionId === undefined || run.sessionId === sessionId)
-    .map(({ messageId, sessionId: _taker, ...run }): CodexQueueRun => {
+    .map(({ runId, at, digest, clientId, ...sent }): CodexQueueRun => {
+      const run = {
+        runId,
+        at,
+        digest,
+        outcome: "not-known" as const,
+        ...(clientId === undefined ? {} : { clientId }),
+      }
+      if (sent.identity !== undefined) return { ...run, identities: [sent.identity] }
+      const { messageId } = sent
       const prefix = `${messageId}#`
       const attempts = handled.flatMap((key) =>
         key.startsWith(prefix) ? [Number(key.slice(prefix.length))] : [],
@@ -31,12 +40,9 @@ async function earlierRuns(
       const known = attempts.length === 0 ? [1] : attempts
       return {
         ...run,
-        outcome: "not-known",
         identities: known.flatMap((attempt) =>
-          (["message", "comment"] as const).flatMap((resource) =>
-            (["aside", "steer"] as const).map((mode) =>
-              personIdentity(binding, messageId, attempt, mode, resource),
-            ),
+          (["aside", "steer"] as const).map((mode) =>
+            personIdentity(binding, messageId, attempt, mode),
           ),
         ),
       }

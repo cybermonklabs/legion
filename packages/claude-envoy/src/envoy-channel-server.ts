@@ -331,12 +331,11 @@ export function sessionCapabilities(session: {
   return legionPaneCapabilities(session)
 }
 
-interface ChannelNotificationOf<Take, Block> {
+interface ChannelNotificationOf<Block> {
   readonly content: string
   readonly eventId?: string
   readonly messageId?: string
   readonly dispatchMessageId?: string
-  readonly take?: Take
   readonly identity?: HandledIdentity
   readonly blocks?: readonly Block[]
   /** True for a notice that asks nothing of the model, which starts no turn in an idle session. */
@@ -347,7 +346,7 @@ interface ChannelNotificationOf<Take, Block> {
   readonly repeats?: string
 }
 
-export type ChannelNotification = ChannelNotificationOf<TakenMessage, ModContentBlock>
+export type ChannelNotification = ChannelNotificationOf<ModContentBlock>
 
 export type DeliveryReceiptAnswer =
   | { readonly as: "row"; readonly uuid: string }

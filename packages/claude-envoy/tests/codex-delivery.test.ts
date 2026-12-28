@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test"
+import { createHash } from "node:crypto"
 import {
   appendFileSync,
   closeSync,
@@ -13,7 +14,7 @@ import { join } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import { addCardMarks } from "@legion/envoy-client/host/card-correlation"
-import type { HandledIdentity } from "@legion/envoy-client/host/identity"
+import type { HandledIdentity, PersonIdentity } from "@legion/envoy-client/host/identity"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { settled as settledBeforeDeadline, until } from "@legion/test-fixtures/wait"
 import {
@@ -29,10 +30,10 @@ import {
   HOOK_CONTEXT_MAX_BYTES,
   inboxContext,
   inboxDeliveries,
-  legacyQueueRuns,
   putInbox,
   QUEUE_RUN_MAX_MS,
   recordQueued,
+  sentRuns,
   takeInbox,
   takenBy,
 } from "../src/codex/codex-inbox"
@@ -49,7 +50,11 @@ function inbox(): string {
   return directory
 }
 
-const send = (attempt: number, eventId: string, edited_at?: string): HandledIdentity => ({
+const send = (
+  attempt: number,
+  eventId: string,
+  changed: Partial<PersonIdentity> = {},
+): HandledIdentity => ({
   sessionId: "session/1",
   source: "dispatch",
   eventId,
@@ -59,7 +64,7 @@ const send = (attempt: number, eventId: string, edited_at?: string): HandledIden
     target: "session:session/1",
     mode: "steer",
     attempt,
-    ...(edited_at === undefined ? {} : { edited_at }),
+    ...changed,
   },
 })
 
@@ -241,16 +246,19 @@ describe("the Codex inbox", () => {
     expect(deliveries.queued("yes", made(at + 2_010))).toEqual({ dispatchMessageId: "second" })
   })
 
-  test("a run that the host's records hold too is no run of an earlier release", async () => {
+  test("the inbox names a run of this build with its whole message, and an earlier release's with its id", async () => {
     const directory = inbox()
     const at = 1_794_614_400_000
     const item = { content: "yes", eventId: "evt-1", dispatchMessageId: "owned" }
-    recordQueued(directory, "yes", { ...item, identity: send(1, "evt-1") }, at)
-    expect(await legacyQueueRuns(directory)).toEqual([])
-    recordQueued(directory, "yes", item, at + 1)
-    expect(await legacyQueueRuns(directory)).toEqual([
-      expect.objectContaining({ at: at + 1, messageId: "owned" }),
+    const identity = send(1, "evt-1")
+    const runId = recordQueued(directory, "yes", { ...item, identity }, at)
+    expect(recordQueued(directory, "yes", item, at + 1)).toBeUndefined()
+    const digest = createHash("sha256").update("yes").digest("hex")
+    expect(await sentRuns(directory)).toEqual([
+      { runId: expect.any(String), at, digest, identity, sessionId: "session/1" },
+      { runId: `legacy:${digest}:1`, at: at + 1, digest, messageId: "owned" },
     ])
+    expect((await sentRuns(directory))[0]?.runId).toBe(runId ?? "no run")
   })
 })
 
@@ -332,37 +340,41 @@ describe("createCodexDelivery", () => {
     }
   })
 
+  const { person: _, ...ownEventAsNews } = send(1, "evt-1")
   test.each([
-    ["the same attempt under its own event", send(1, "evt-1"), true],
-    ["the same attempt under another event", send(1, "evt-2"), true],
-    ["a Retry", send(2, "evt-2"), false],
-    ["a corrected text of the attempt", send(1, "evt-2", "2026-12-27T12:01:00Z"), false],
+    ["the same attempt under its own event", send(1, "evt-1"), true, true],
+    ["the same attempt under another event", send(1, "evt-2"), true, false],
+    ["the same attempt in another mode", send(1, "evt-2", { mode: "aside" }), true, false],
+    ["the event itself, with no attempt", ownEventAsNews, true, true],
+    ["a Retry", send(2, "evt-2"), false, false],
+    ["a corrected text", send(1, "evt-2", { edited_at: "2026-12-27T12:01:00Z" }), false, false],
   ] as const)(
-    "a card finds the handoff kept for a message by its attempt: %s",
-    (_, cardIdentity, isKept) => {
-      const kept = { content: "Ship it.", eventId: "evt-1", identity: send(1, "evt-1") }
-      expect(isKeptHandoffOf(kept, { eventId: "evt-1", cardIdentity })).toBe(isKept)
+    "a card finds the handoff kept for its message: %s",
+    (_, card, isKept, isOfEvent) => {
+      const event = { content: "Ship it.", dispatchMessageId: "owned", eventId: "evt-1" }
+      const attempt = { ...event, dispatchAttempt: 1 }
+      expect({
+        named: isKeptHandoffOf({ ...attempt, identity: send(1, "evt-1") }, card),
+        unnamed: isKeptHandoffOf(attempt, card),
+        withoutAttempt: isKeptHandoffOf(event, card),
+      }).toEqual({ named: isKept, unnamed: isKept, withoutAttempt: isOfEvent })
     },
   )
 
-  test("a handoff that an earlier release kept belongs to its own event alone", () => {
-    for (const eventId of ["evt-1", undefined]) {
-      const kept = { content: "Ship it.", ...(eventId === undefined ? {} : { eventId }) }
-      expect(isKeptHandoffOf(kept, { eventId })).toBe(true)
-      expect(isKeptHandoffOf(kept, { eventId: "evt-2" })).toBe(false)
-    }
+  test("a kept handoff that names neither its event nor its attempt takes no card for its own", () => {
+    const kept = { content: "Ship it.", dispatchMessageId: "owned" }
+    expect(isKeptHandoffOf(kept, send(1, "evt-1"))).toBe(false)
   })
 
   test("a card of the same attempt under another event waits on the kept handoff", async () => {
     const directory = inbox()
-    const take = { sessionId: "session/1", messageId: "owned" }
-    const kept = { content: "Ship it.", eventId: "evt-1", identity: send(1, "evt-1"), take }
+    const kept = { content: "Ship it.", eventId: "evt-1", identity: send(1, "evt-1") }
     const queued: string[] = []
     const delivery = createCodexDelivery({
       inboxDirectory: () => directory,
       sessionId: () => "session/1",
-      resumeManagedHandoff: async (inbox, _messageId, eventId, cardIdentity) =>
-        isKeptHandoffOf(kept, { eventId, cardIdentity })
+      resumeManagedHandoff: async (inbox, card) =>
+        isKeptHandoffOf(kept, card)
           ? { inbox, entry: "original.json", item: kept, stage: false }
           : undefined,
       managedHandoffTaken: async () => true,
@@ -382,7 +394,6 @@ describe("createCodexDelivery", () => {
             content,
             eventId: "evt-2",
             dispatchMessageId: "owned",
-            take,
             identity: send(attempt, "evt-2"),
           },
           `relay-${attempt}`,
@@ -400,7 +411,6 @@ describe("createCodexDelivery", () => {
       content: "original accepted message",
       dispatchMessageId: "owned",
       eventId: "evt-first",
-      take: { sessionId: "session/1", messageId: "owned" },
     }
     const watching = Promise.withResolvers<void>()
     const consumed = Promise.withResolvers<void>()
@@ -408,8 +418,8 @@ describe("createCodexDelivery", () => {
     const delivery = createCodexDelivery({
       inboxDirectory: () => directory,
       sessionId: () => "session/1",
-      resumeManagedHandoff: async (inbox, messageId, eventId) =>
-        messageId === owned.dispatchMessageId && eventId === owned.eventId
+      resumeManagedHandoff: async (inbox, card) =>
+        isKeptHandoffOf(owned, card)
           ? { inbox, entry: "original.json", item: owned, stage: false }
           : undefined,
       async managedHandoffTaken(handoff) {
@@ -423,34 +433,19 @@ describe("createCodexDelivery", () => {
       },
       warn: () => undefined,
     })
+    const cards = codexCardNotifier((item, key) => delivery.deliver(item, key))
+    const show = (content: string, identity: HandledIdentity, key: string) =>
+      cards.notification({ content, identity }, key)
     try {
-      const replay = delivery.deliver(
-        { content: "fallback rendering", eventId: owned.eventId, take: owned.take },
-        "replay",
-      )
+      const replay = show("fallback rendering", send(1, "evt-first"), "replay")
       await settledBeforeDeadline("the replay to wait on its original handoff", watching.promise)
       expect(queued).toEqual([])
       consumed.resolve()
       await settledBeforeDeadline("the replay to settle after the original consumption", replay)
-      await delivery.deliver(
-        {
-          content: "unowned card",
-          cardDispatchMessageId: "unowned",
-          take: { sessionId: "session/1", messageId: "unowned" },
-        },
-        "genuine",
-      )
-      await delivery.deliver(
-        {
-          content: "a Retry's card",
-          cardDispatchMessageId: "owned",
-          eventId: "evt-retry",
-          take: owned.take,
-        },
-        "retry",
-      )
+      await show("another session's card", { ...send(1, "evt-first"), sessionId: "other" }, "other")
+      await show("a Retry's card", send(2, "evt-retry"), "retry")
       expect(queued).toEqual([
-        { content: "unowned card", key: "genuine" },
+        { content: "another session's card", key: "other" },
         { content: "a Retry's card", key: "retry" },
       ])
     } finally {

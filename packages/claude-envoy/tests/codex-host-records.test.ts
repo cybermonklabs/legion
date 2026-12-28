@@ -226,16 +226,6 @@ test("a kept attempt decides which accepted one a handoff is of, and a mention's
   expect(await records.acceptedIdentity("message-1", undefined)).toEqual(posts[1])
 })
 
-test("an attempt that an earlier release left as a message and as a comment is taken for a message", async () => {
-  const records = homes().open(THREAD)
-  const imported = [attemptOf(1), attemptOf(1, undefined, POST)] as const
-  await accept(records, [
-    [imported[0], 0],
-    [imported[1], 0],
-  ])
-  expect(await records.acceptedIdentity("message-1", "evt-first", 1)).toEqual(imported[0])
-})
-
 test.each(
   (["is lost", "names no identity, as an earlier release's"] as const).flatMap((context) =>
     (
@@ -407,6 +397,32 @@ test("a queue run whose message a later card showed does not take the next messa
   )
   const row = found(await records.findRow(PERSON, second))
   expect(row.person?.runId).toBe("run-2")
+})
+
+test("a run that an earlier release queued in either mode hides a Retry in both, for 72 hours from its row", async () => {
+  const { home, open } = homes(Date.now)
+  const records = open(THREAD)
+  const inMode = (mode: "aside" | "steer", attempt: number): HandledIdentity => ({
+    sessionId: THREAD,
+    source: "dispatch",
+    dedupeKey: `agent.${THREAD}.message-1:${mode}`,
+    person: { resource: "message", id: "message-1", target: `session:${THREAD}`, mode, attempt },
+  })
+  const at = Date.now() - 5_000
+  const digest = createHash("sha256").update("Ship it.").digest("hex")
+  const identities = [inMode("aside", 1), inMode("steer", 1)]
+  await records.importRuns([{ identities, runId: "legacy", at, digest, outcome: "not-known" }])
+  writeRollout(home, { thread: THREAD, made: 1 }).append(
+    ...inputRows("Ship it.", Bun.randomUUIDv7("hex", at + 50), at + 100),
+  )
+  for (const mode of ["aside", "steer"] as const) {
+    const retry = { ...inMode(mode, 2), eventId: `evt-retry-${mode}` }
+    const answers = [71, 73].map(async (hours) => {
+      const row = await records.findRepeat(PERSON, retry, at + hours * 3_600_000)
+      return row.kind
+    })
+    expect(await Promise.all(answers)).toEqual(["found", "absent"])
+  }
 })
 
 test("a deleted record file is unavailable, and the rollouts still list its marked card", async () => {

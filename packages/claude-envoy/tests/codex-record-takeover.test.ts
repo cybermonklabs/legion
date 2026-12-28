@@ -8,6 +8,7 @@ import {
   inboxContext,
   recordQueued,
 } from "../src/codex/codex-inbox"
+import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
 import { replayStateFile, writeReplayState } from "../src/replay-state"
 import { recordTakenMessage, type TakenMessage } from "../src/taken-messages"
 import { userTurnStateFile } from "../src/user-turn-state"
@@ -128,6 +129,20 @@ test("Codex takes over a direct post that an earlier release queued, and one tha
   )
 
   await run.start(journal)
+  const aside = { post: true, attempt: 2, mode: "aside" } as const
+  const steer = { post: true, attempt: 3, mode: "steer" } as const
+  const retries = {
+    queuedAside: run.person(ATTRIBUTED, "Sent again.", aside),
+    queuedSteer: run.person(ATTRIBUTED, "Sent again.", steer),
+    hookedAside: run.person(TAKEN, "Sent again.", aside),
+    hookedSteer: run.person(TAKEN, "Sent again.", steer),
+  }
+  expect(await run.fates(retries)).toEqual({
+    queuedAside: "done",
+    queuedSteer: "done",
+    hookedAside: "done",
+    hookedSteer: "done",
+  })
   expect(await run.fates(frames)).toEqual({
     queued: "done",
     hooked: "done",
@@ -158,6 +173,26 @@ test("Codex takes over a message that today's release queued for a managed sessi
 
   await run.start(journal)
   expect(await run.fates(frames)).toEqual({ managed: "done" })
+})
+
+test("Codex knows the plain message that it showed, and its Retry, after the record file was deleted", async () => {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
+  const words = "The words of a run whose record is gone."
+  const shown = run.person(ATTRIBUTED, words)
+  await run.start(journal)
+  const sent = run.send(shown)
+  const queued = await run.nextRun()
+  queued.end()
+  journal.append(...inputRows(queued.message, queued.clientId))
+  await run.until("the shown message's answer", () => sent.answers().includes("done"))
+  await run.kill()
+  rmSync(codexHostRecordsFile(run.state, THREAD))
+
+  await run.start(journal)
+  expect(await run.relay(run.person(ATTRIBUTED, words, { attempt: 2 }))).toBe("done")
+  expect(await run.relay(shown)).toBe("done")
+  expect(await run.relay(run.person(ACCEPTED, words))).toBe("queued")
 })
 
 test.each([

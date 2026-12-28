@@ -3,11 +3,7 @@ import { constants } from "node:fs"
 import { open, readdir, stat } from "node:fs/promises"
 import { join } from "node:path"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
-import {
-  decideDelivery,
-  type HandledIdentity,
-  type PersonIdentity,
-} from "@legion/envoy-client/host/identity"
+import { decideDelivery, type HandledIdentity } from "@legion/envoy-client/host/identity"
 import {
   computeLegacyTakeover,
   needsLegacyTakeover,
@@ -76,20 +72,13 @@ export function personIdentity(
   id: string,
   attempt: number,
   mode: "aside" | "steer",
-  resource: PersonIdentity["resource"] = "message",
 ): HandledIdentity {
+  const { sessionId } = binding
   return {
-    sessionId: binding.sessionId,
+    sessionId,
     source: "dispatch",
-    dedupeKey: `agent.${binding.sessionId}.${id}:${mode}`,
-    person: {
-      resource,
-      id,
-      attempt,
-      mode,
-      target: `session:${binding.sessionId}`,
-      ...(resource === "comment" ? { direct: true } : {}),
-    },
+    dedupeKey: `agent.${sessionId}.${id}:${mode}`,
+    person: { resource: "message", id, attempt, mode, target: `session:${sessionId}` },
   }
 }
 
@@ -254,21 +243,19 @@ export async function takeOverClaudeRecords(options: {
               : { ...evidence, state },
           )
         }
-        for (const resource of ["message", "comment"] as const) {
-          people.push({
-            identity: personIdentity(binding, id, attempt, mode, resource),
-            ...(taken.has(id) && !waiting.has(key)
-              ? {
-                  evidence: {
-                    kind: "take",
-                    source: turnsPath,
-                    fingerprint: turnsSource?.fingerprint ?? "retained-take",
-                    ...(at === undefined ? {} : { takenAt: at }),
-                  } as const,
-                }
-              : {}),
-          })
-        }
+        people.push({
+          identity,
+          ...(taken.has(id) && !waiting.has(key)
+            ? {
+                evidence: {
+                  kind: "take",
+                  source: turnsPath,
+                  fingerprint: turnsSource?.fingerprint ?? "retained-take",
+                  ...(at === undefined ? {} : { takenAt: at }),
+                } as const,
+              }
+            : {}),
+        })
       }
     }
     if (missing)

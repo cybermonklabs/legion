@@ -1,5 +1,10 @@
 import { messageFor } from "@legion/envoy-client/errors"
-import { type HandledIdentity, joins } from "@legion/envoy-client/host/identity"
+import {
+  type HandledIdentity,
+  heldAs,
+  repeats,
+  STILL_HELD,
+} from "@legion/envoy-client/host/identity"
 import {
   type CodexInboxItem,
   fitStatusLine,
@@ -21,16 +26,26 @@ interface ManagedHandoff extends CodexInboxHandoff {
   readonly stage: boolean
 }
 
-export function isKeptHandoffOf(
-  kept: CodexInboxItem,
-  card: {
-    readonly eventId: string | undefined
-    readonly cardIdentity?: HandledIdentity | undefined
-  },
-): boolean {
-  return kept.identity !== undefined && card.cardIdentity !== undefined
-    ? joins(kept.identity, card.cardIdentity)
-    : kept.eventId === card.eventId
+/**
+ * Whether the card is another copy of the message that a handoff keeps, so that the handoff alone
+ * shows it. The handoff names its event and its attempt itself, since the records of the session can
+ * hold no identity for one that an earlier release kept.
+ */
+export function isKeptHandoffOf(kept: CodexInboxItem, card: HandledIdentity): boolean {
+  const { eventId, dispatchMessageId: id, dispatchAttempt: attempt } = kept
+  const person =
+    card.person === undefined || id === undefined || attempt === undefined
+      ? undefined
+      : { ...card.person, id, attempt, edited_at: undefined }
+  const named: HandledIdentity = {
+    sessionId: card.sessionId,
+    source: "dispatch",
+    ...(eventId === undefined ? {} : { eventId }),
+    ...(person === undefined ? {} : { person }),
+  }
+  return [named, kept.identity ?? named].some((identity) =>
+    repeats(heldAs(identity, STILL_HELD), card, Infinity),
+  )
 }
 
 export interface CodexDeliveryOptions {
@@ -45,13 +60,9 @@ export interface CodexDeliveryOptions {
         item: CodexInboxItem & { readonly dispatchMessageId: string },
       ) => Promise<ManagedHandoff | undefined>)
     | undefined
+  /** The handoff that already keeps the message of this card. */
   readonly resumeManagedHandoff?:
-    | ((
-        inbox: string,
-        messageId: string,
-        eventId: string | undefined,
-        cardIdentity: HandledIdentity | undefined,
-      ) => Promise<ManagedHandoff | undefined>)
+    | ((inbox: string, card: HandledIdentity) => Promise<ManagedHandoff | undefined>)
     | undefined
   readonly keepManagedHandoff?: ((handoff: CodexInboxHandoff) => Promise<boolean>) | undefined
   readonly managedHandoffTaken?: ((handoff: CodexInboxHandoff) => Promise<boolean>) | undefined
@@ -208,23 +219,18 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
       return
     }
     const dispatchMessageId = item.dispatchMessageId
-    const take = item.take?.sessionId === sessionId ? item.take : undefined
-    const plain = dispatchMessageId !== undefined && take?.messageId === dispatchMessageId
-    // Text rendering can omit the card's transcript ID while retaining the verified take.
-    const cardMessageId =
-      item.cardDispatchMessageId ?? (dispatchMessageId === undefined ? take?.messageId : undefined)
+    const plain =
+      dispatchMessageId !== undefined &&
+      item.take?.sessionId === sessionId &&
+      item.take.messageId === dispatchMessageId
+    const card = item.cardIdentity?.sessionId === sessionId ? item.cardIdentity : undefined
     const proposed = { inbox: directory, entry: inboxItemName() }
     const managed =
       plain && deliveryKey === undefined
         ? await options.prepareManagedHandoff?.(proposed, { ...item, dispatchMessageId })
-        : cardMessageId !== undefined && take?.messageId === cardMessageId
-          ? await options.resumeManagedHandoff?.(
-              directory,
-              cardMessageId,
-              item.eventId,
-              item.cardIdentity,
-            )
-          : undefined
+        : card === undefined
+          ? undefined
+          : await options.resumeManagedHandoff?.(directory, card)
     if (managed === undefined && (!running || deliveryKey !== undefined)) {
       await options.queue(item, deliveryKey)
       return

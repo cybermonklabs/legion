@@ -1,9 +1,10 @@
-import { createHash, randomBytes } from "node:crypto"
+import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
-import type { HandledIdentity } from "@legion/envoy-client/host/identity"
+import { type HandledIdentity, HandledIdentitySchema } from "@legion/envoy-client/host/identity"
+import { z } from "zod"
 import { writeAtomicStateFile } from "../session-state"
 import type { TakenMessage } from "../taken-messages"
 
@@ -265,8 +266,9 @@ export interface CodexQueuedDelivery {
 interface SentRecord extends CodexQueuedDelivery {
   readonly at: number
   readonly clientId?: string
-  /** Set where the host's records hold the run too, so that no takeover imports it. */
-  readonly recorded?: true
+  /** Set for a person's message, so that a takeover can rebuild the run once its record is lost. */
+  readonly runId?: string
+  readonly identity?: HandledIdentity
 }
 
 export interface CodexDeliveries {
@@ -298,17 +300,20 @@ async function recordContext(directory: string, items: readonly CodexInboxItem[]
   )
 }
 
+/** Notes what `codex queue` is about to get, and returns the run's id where a person's message goes in. */
 export function recordQueued(
   directory: string,
   text: string,
   item: CodexInboxItem,
   at: number = Date.now(),
   clientId?: string,
-): void {
+): string | undefined {
   const sentDirectory = join(directory, "sent")
   mkdirSync(sentDirectory, { recursive: true, mode: 0o700 })
   const file = join(sentDirectory, `${digestOf(text)}.json`)
   const kept = record(readRecord(file))?.["sent"]
+  const { identity } = item
+  const own = identity?.person === undefined ? undefined : { runId: randomUUID(), identity }
   const sent: SentRecord[] = [
     ...(Array.isArray(kept) ? (kept as SentRecord[]) : []),
     {
@@ -322,31 +327,46 @@ export function recordQueued(
       ...(item.cardDispatchMessageId === undefined
         ? {}
         : { cardDispatchMessageId: item.cardDispatchMessageId }),
-      ...(item.identity?.person === undefined ? {} : { recorded: true as const }),
+      ...own,
     },
   ]
   const temporary = join(sentDirectory, `.${randomBytes(4).toString("hex")}.tmp`)
   writeFileSync(temporary, JSON.stringify({ sent }), { mode: 0o600 })
   renameSync(temporary, file)
+  return own?.runId
 }
 
-export interface LegacyQueueRun {
+interface SentRun {
   readonly runId: string
   readonly at: number
   readonly digest: string
-  readonly messageId: string
-  /** The session that took the message. A run of a managed session names none. */
-  readonly sessionId?: string
   readonly clientId?: string
 }
 
-export async function legacyQueueRuns(directory: string): Promise<readonly LegacyQueueRun[]> {
+/** A run that this build queued, which the host's records hold too unless their file was lost. */
+interface OwnRun extends SentRun {
+  readonly sessionId: string
+  readonly identity: HandledIdentity
+}
+
+/** A run of an earlier release. */
+interface LegacyRun extends SentRun {
+  readonly messageId: string
+  readonly identity?: never
+  /** The session that took the message. A run of a managed session names none. */
+  readonly sessionId?: string
+}
+
+const OwnRunSchema = z.object({ runId: z.string().min(1), identity: HandledIdentitySchema })
+
+/** Every queue run of a person's message that the inbox still names. */
+export async function sentRuns(directory: string): Promise<readonly (OwnRun | LegacyRun)[]> {
   const sentDirectory = join(directory, "sent")
   const names = await readdir(sentDirectory).catch((error: unknown) => {
     if (hasErrnoCode(error, "ENOENT")) return []
     throw error
   })
-  const runs: LegacyQueueRun[] = []
+  const runs: (OwnRun | LegacyRun)[] = []
   for (const name of names) {
     const digest = /^([0-9a-f]{64})\.json$/.exec(name)?.[1]
     if (digest === undefined) continue
@@ -358,16 +378,18 @@ export async function legacyQueueRuns(directory: string): Promise<readonly Legac
       const take = takenMessage(fields?.["take"])
       const messageId = take?.messageId ?? fields?.["dispatchMessageId"]
       const clientId = fields?.["clientId"]
-      const isRecorded = fields?.["recorded"] === true
-      if (isRecorded || typeof at !== "number") continue
-      if (typeof messageId === "string" && messageId !== "") {
+      if (typeof at !== "number") continue
+      const run = { at, digest, ...(typeof clientId === "string" ? { clientId } : {}) }
+      const own = OwnRunSchema.safeParse(entry)
+      if (own.success) {
+        const { runId, identity } = own.data
+        runs.push({ ...run, runId, identity, sessionId: identity.sessionId })
+      } else if (typeof messageId === "string" && messageId !== "") {
         runs.push({
+          ...run,
           runId: `legacy:${digest}:${index}`,
-          at,
-          digest,
           messageId,
           ...(take === undefined ? {} : { sessionId: take.sessionId }),
-          ...(typeof clientId === "string" ? { clientId } : {}),
         })
       }
     }

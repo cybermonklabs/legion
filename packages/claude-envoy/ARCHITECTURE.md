@@ -87,7 +87,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - One place holds a person's message at each moment, and a Stop asks each place that can: the plugin's own queues, the mod or the bridge, and never Envoy.
   Its answer passes through the records last, so no place can name a message as withdrawn that the records do not hold as withdrawn.
-  In a pod, the first copy of a message has an input UUID on record before it is sent, also as a card, and each later copy names it.
+  In a pod, the first copy of a message has an input UUID on record before it is sent, also as a card, and each later copy of the same words names it.
+  Corrected words are a message of their own, with an input UUID of their own.
   So the bridge knows the copies as one message: a later one takes the place of one that still waits there or that Claude Code has not confirmed yet, and is refused once Claude Code confirmed one.
   A Stop calls no message withdrawn that Claude Code may have.
 
@@ -146,11 +147,12 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   After restart, the same authenticated session can use Dispatch's retained response, after checking the accepted message, attempt, and session.
   If Dispatch answers that request only with "already accepted", the message comes as a card, once.
   Nobody was shown it, and more tries would end in a notice with its summary.
-  A kept handoff serves only the attempt that it was made for, under whichever event that attempt comes back.
+  A kept handoff serves only the attempt and the words that it was made for, under whichever event or mode that attempt comes back.
   One without an attempt, which an earlier release stored, serves only its own event.
   So a Retry of a taken message, which Dispatch refuses, comes as a card of its own.
-  A message that comes back as a card finds its kept handoff only by the take that comes with the card.
+  A message that comes back as a card finds its kept handoff by the card's own identity, also where the card shows its payload as text.
   A restarted server submits a kept handoff only once its host records are open, because the run that they record is what later says whose words the conversation shows.
+  The inbox's `sent/` names each such run with the message's identity too, so a start that lost the record file rebuilds the runs from there.
   Before inbox staging, Envoy transfers the accepted body, its attempt and its wait target to one native client ID, which a server take keeps across fallback and restart.
   A handoff that an earlier release stored has no attempt, so its label then has none either.
   Receipt setup finishes before the queue attempt becomes durable.

@@ -271,7 +271,7 @@ export interface RelayedFrame {
 export interface PersonOptions {
   readonly attempt?: number
   readonly post?: boolean
-  readonly mode?: "steer" | "btw"
+  readonly mode?: "steer" | "aside" | "btw"
 }
 
 export interface RecordedAttempt {

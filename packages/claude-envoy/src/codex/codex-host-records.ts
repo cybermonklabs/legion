@@ -8,10 +8,11 @@ import {
   readCardMarks,
 } from "@legion/envoy-client/host/card-correlation"
 import {
-  attemptKey,
+  exactName,
   findRepeat,
   type HandledIdentity,
   heldAs,
+  namesOf,
   repeats,
 } from "@legion/envoy-client/host/identity"
 import { identityFromCard } from "@legion/envoy-client/host/legacy-takeover"
@@ -20,6 +21,7 @@ import type {
   CompletionPayload,
   HostRead,
   HostRecord,
+  HostRecordPayloads,
   HostWrite,
   PersonRowAttribution,
   RecordView,
@@ -74,6 +76,7 @@ export interface CodexHostRecords extends HostFileRecords {
     identity: HandledIdentity,
     input: string,
     clientId?: string,
+    runId?: string,
   ): Promise<HostRead<CodexQueueRun>>
   recordRunOutcome(run: CodexQueueRun, outcome: CodexRunOutcome): Promise<HostWrite>
   importRuns(runs: readonly CodexQueueRun[]): Promise<HostWrite>
@@ -83,8 +86,8 @@ export interface CodexHostRecords extends HostFileRecords {
     attempt?: number,
   ): Promise<HandledIdentity | undefined>
   /**
-   * The rows that show a message. `olderRuns` are the queue runs of an earlier release that no
-   * record holds yet.
+   * The rows that show a message. `olderRuns` are the queue runs that the inbox names. A run of an
+   * earlier release, and one whose record file was lost, stand in no record yet.
    */
   listLegacyRows(olderRuns?: readonly CodexQueueRun[]): Promise<HostRead<readonly CodexLegacyRow[]>>
   close(): Promise<void>
@@ -138,6 +141,8 @@ function runRecords(binding: Binding, run: CodexQueueRun, now: number): readonly
   )
 }
 
+const namesKey = (identity: HandledIdentity): string => namesOf(identity).map(exactName).join("\n")
+
 function recordedRuns(view: RecordView): readonly CodexQueueRun[] {
   const runs = new Map<string, CodexQueueRun>()
   for (const { record } of view.records) {
@@ -146,7 +151,7 @@ function recordedRuns(view: RecordView): readonly CodexQueueRun[] {
     const { runId, contentDigest, queueAt, queueOutcome, clientId } = attribution
     if (runId === undefined || contentDigest === undefined || typeof queueAt !== "number") continue
     const others = (runs.get(runId)?.identities ?? []).filter(
-      (other) => attemptKey(other) !== attemptKey(identity),
+      (other) => namesKey(other) !== namesKey(identity),
     )
     runs.set(runId, {
       identities: [...others, identity],
@@ -158,6 +163,25 @@ function recordedRuns(view: RecordView): readonly CodexQueueRun[] {
     })
   }
   return [...runs.values()].sort((left, right) => left.at - right.at)
+}
+
+function unrecordedRuns(
+  view: RecordView | undefined,
+  runs: readonly CodexQueueRun[],
+): readonly CodexQueueRun[] {
+  const held = new Set(view === undefined ? [] : recordedRuns(view).map(({ runId }) => runId))
+  return runs.filter(({ runId }) => !held.has(runId))
+}
+
+/** Each accepted copy, not only the last of an attempt: one of an earlier release stands in both modes. */
+function acceptedPosts(
+  view: RecordView | undefined,
+): readonly HostRecordPayloads["acceptance-attempt"][] {
+  return (view?.records ?? []).flatMap(({ record }) =>
+    record?.kind === "acceptance-attempt" && isTargetedPost(record.payload.identity.person)
+      ? [record.payload]
+      : [],
+  )
 }
 
 function conversationRow(outcome: CompletionPayload["outcome"]): RowReference | undefined {
@@ -249,16 +273,15 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
   }
 
   function hookIdentities(
-    view: RecordView | undefined,
+    accepted: readonly HostRecordPayloads["acceptance-attempt"][],
     row: CodexRecordRow,
   ): readonly HandledIdentity[] {
     const labelled = ({ messageId, attempt }: DispatchItemLabel): readonly HandledIdentity[] => {
-      const known = [...(view?.attempts.values() ?? [])].flatMap(({ payload }) => {
-        const { identity, acceptedAt } = payload
-        return isTargetedPost(identity.person) && identity.person.id === messageId
+      const known = accepted.flatMap(({ identity, acceptedAt }) =>
+        identity.person?.id === messageId
           ? [{ identity, acceptedAt, attempt: identity.person.attempt }]
-          : []
-      })
+          : [],
+      )
       const shown =
         attempt ?? (known.findLast(({ acceptedAt }) => acceptedAt <= row.at) ?? known[0])?.attempt
       return known.flatMap((each) => (each.attempt === shown ? [each.identity] : []))
@@ -326,10 +349,17 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
     const shown = new Map(rows.map((row) => [row.key, row.reference]))
     const given = new Set(recorded.map(({ row }) => rolloutRowKey(row)))
     const consumed = new Set(recorded.map(({ row }) => row.person?.runId))
+    const identitiesOf = new Map(runs.map((run) => [run.runId, run.identities]))
+    const paired = new Set<string>()
     for (const { identity, row } of recorded) {
-      const reference = shown.get(rolloutRowKey(row))
-      if (reference !== undefined) {
-        found.push({ identity, row: { ...reference, person: row.person } })
+      const key = rolloutRowKey(row)
+      const reference = shown.get(key)
+      if (reference === undefined) continue
+      for (const each of [identity, ...(identitiesOf.get(row.person?.runId ?? "") ?? [])]) {
+        const pair = `${key} ${namesKey(each)}`
+        if (paired.has(pair)) continue
+        paired.add(pair)
+        found.push({ identity: each, row: { ...reference, person: row.person } })
       }
     }
     const give = (row: CodexRecordRow, identity: HandledIdentity, run?: CodexQueueRun): void => {
@@ -342,9 +372,10 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
       }
       found.push({ identity, row: { ...row.reference, person } })
     }
+    const accepted = acceptedPosts(view)
     for (const row of rows) {
       if (row.kind !== "hook") continue
-      for (const identity of hookIdentities(view, row)) give(row, identity)
+      for (const identity of hookIdentities(accepted, row)) give(row, identity)
     }
     const unclaimed = runs.filter((run) => run.outcome !== "refused" && !consumed.has(run.runId))
     if (unclaimed.length === 0) return found
@@ -481,8 +512,7 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
         return unavailable(error)
       }
     },
-    async recordRun(identity, input, clientId) {
-      const runId = randomUUID()
+    async recordRun(identity, input, clientId, runId = randomUUID()) {
       for (;;) {
         const run: CodexQueueRun = {
           identities: [identity],
@@ -502,10 +532,7 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
     async importRuns(runs) {
       const read = await records.read(binding)
       if (read.kind === "unavailable") return read
-      const held = new Set(
-        read.kind === "found" ? recordedRuns(read.value).map(({ runId }) => runId) : [],
-      )
-      const missing = runs.filter(({ runId }) => !held.has(runId))
+      const missing = unrecordedRuns(read.kind === "found" ? read.value : undefined, runs)
       return records.append(
         binding,
         missing.flatMap((run) => runRecords(binding, run, now())),
@@ -515,19 +542,13 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
       const read = await records.read(binding)
       if (read.kind === "unavailable") throw new Error(read.reason)
       if (read.kind === "absent") return undefined
-      const accepted = [...read.value.attempts.values()]
-        .map(({ payload }) => payload.identity)
+      const accepted = acceptedPosts(read.value)
+        .map(({ identity }) => identity)
         .filter(
           ({ person }) =>
-            isTargetedPost(person) &&
-            person.id === messageId &&
-            (attempt === undefined || person.attempt === attempt),
+            person?.id === messageId && (attempt === undefined || person.attempt === attempt),
         )
-      return (
-        accepted.findLast((identity) => identity.eventId === eventId) ??
-        accepted.findLast(({ person }) => person?.resource === "message") ??
-        accepted.at(-1)
-      )
+      return accepted.findLast((identity) => identity.eventId === eventId) ?? accepted.at(-1)
     },
     async listLegacyRows(olderRuns = []) {
       const read = await records.read(binding)
@@ -536,12 +557,13 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
       if (rows.kind !== "found") return rows
       try {
         const people = personRows(view, rows.value)
+        const missing = unrecordedRuns(view, olderRuns)
         const posts =
-          olderRuns.length === 0
+          missing.length === 0
             ? people
             : personRows(view, rows.value, [
                 ...(view === undefined ? [] : recordedRuns(view)),
-                ...olderRuns,
+                ...missing,
               ])
         const cards = shownCards(rows.value, posts).flatMap(
           ({ row, content }): CodexLegacyRow[] => {

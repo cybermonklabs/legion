@@ -8,7 +8,7 @@ export function personSendFrame(send: {
   readonly messageId: string
   readonly body: string
   readonly isCut?: boolean
-  readonly mode?: "steer" | "btw"
+  readonly mode?: "steer" | "aside" | "btw"
   readonly attempt?: number
   readonly issuedAt?: number
 }): string {
@@ -62,6 +62,8 @@ export function personPostFrame(post: {
   readonly target?: string
   readonly owner?: CommentOwner
   readonly broadcastId?: string
+  readonly editedAt?: string
+  readonly dedupeKey?: string
 }): string {
   const mode = post.mode ?? "steer"
   const target = post.target ?? `session:${post.session}`
@@ -77,7 +79,7 @@ export function personPostFrame(post: {
     source: "dispatch",
     source_event_id: `src-${post.eventId}`,
     topic: legacyAgentSubject(post.session),
-    dedupe_key: `agent.${post.session}.${post.postId}:${mode}`,
+    dedupe_key: post.dedupeKey ?? `agent.${post.session}.${post.postId}:${mode}`,
     issued_at: 1_760_000_000_000,
     payload_summary: post.body.split("\n")[0],
     payload: JSON.stringify({
@@ -103,7 +105,7 @@ export function personPostFrame(post: {
           answers: null,
           ask_id: null,
           created_at: createdAt,
-          edited_at: null,
+          edited_at: post.editedAt ?? null,
           deleted_at: null,
           deleted_by: null,
           mentions: [{ target, delivery: mode, session_id: post.session }],
