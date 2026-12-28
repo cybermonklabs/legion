@@ -74,36 +74,11 @@ func NewPgVersioned(database *store.Store) *PgVersioned {
 }
 
 func (p *PgVersioned) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
-	loaded, _, err := p.loadReadBack(ctx, room, nil)
-	return loaded, err
-}
-
-type readBackDoc struct {
-	maxPending int
-	options    []crdt.DocOption
-}
-
-func loadDecoded(ctx context.Context, store VersionedStore, room string, maxPending int, options ...crdt.DocOption) (persistence.LoadResult, *crdt.Doc, error) {
-	direct, ok := store.(*PgVersioned)
-	if !ok {
-		loaded, err := store.Load(ctx, room)
-		return loaded, nil, err
-	}
-	return direct.loadReadBack(ctx, room, &readBackDoc{maxPending: maxPending, options: options})
-}
-
-func (p *PgVersioned) loadReadBack(ctx context.Context, room string, want *readBackDoc) (persistence.LoadResult, *crdt.Doc, error) {
-	if want != nil && !readBackFits(p.maxPendingItems, want.maxPending) {
-		want = nil
-	}
-	var options []crdt.DocOption
-	if want != nil {
-		options = want.options
-	}
+	decoded := decodedLoadAt(ctx, p.maxPendingItems)
 	var update []byte
-	var readBack *crdt.Doc
 	stamp, err := p.loadStored(ctx, room, func(head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
-		update, readBack, err = stateThrough(p.logger, room, head, updates, p.maxPendingItems, options...)
+		var readBack *crdt.Doc
+		update, readBack, err = stateThrough(p.logger, room, head, updates, p.maxPendingItems, decoded.readBackOptions()...)
 		if err != nil {
 			return err
 		}
@@ -113,27 +88,71 @@ func (p *PgVersioned) loadReadBack(ctx context.Context, room string, want *readB
 		}
 		if sink, deferred := ctx.Value(guardedLoadKey{}).(*[]byte); deferred {
 			*sink = guarded
-			return nil
+		} else if len(guarded) > 0 {
+			update, err = stateWithGuarded(update, guarded, p.maxPendingItems)
+			return err
 		}
-		if len(guarded) > 0 {
-			readBack = nil
-		}
-		update, err = stateWithGuarded(update, guarded, p.maxPendingItems)
-		return err
+		decoded.keep(update, readBack)
+		return nil
 	})
 	if err != nil {
-		return persistence.LoadResult{}, nil, err
+		return persistence.LoadResult{}, err
 	}
-	loaded := persistence.LoadResult{Update: update, Version: persistence.Version(stamp.Version)}
-	if want == nil || readBack == nil {
-		return loaded, nil, nil
-	}
-	readBack.SetMaxPendingItems(want.maxPending)
-	return loaded, readBack, nil
+	return persistence.LoadResult{Update: update, Version: persistence.Version(stamp.Version)}, nil
 }
 
-func readBackFits(storeCap, callerCap int) bool {
-	return storeCap > 0 && storeCap <= callerCap
+type decodedLoadKey struct{}
+
+// decodedLoad asks Load for the document it decodes its answer into to read the stored updates back
+// (readsBackOtherwise), so that its caller does not decode the same state again. Load makes that
+// document with options and, once it reads back, raises its pending cap to maxPending: the document
+// documentCopyOptions(maxPending, options...) and a decode of the update make. Load keeps it only
+// beside the update it decoded, and loadDecoded serves it only where the store answers that update.
+type decodedLoad struct {
+	maxPending int
+	options    []crdt.DocOption
+	update     []byte
+	doc        *crdt.Doc
+}
+
+// decodedLoadAt answers ctx's decodedLoad where a read-back at maxPending's cap is the decode it asks
+// for: nil for none, or for one whose own cap is lower, at which a decode could refuse what the
+// read-back parks.
+func decodedLoadAt(ctx context.Context, maxPending int) *decodedLoad {
+	decoded, _ := ctx.Value(decodedLoadKey{}).(*decodedLoad)
+	if decoded == nil || decoded.maxPending < maxPending {
+		return nil
+	}
+	return decoded
+}
+
+func (d *decodedLoad) readBackOptions() []crdt.DocOption {
+	if d == nil {
+		return nil
+	}
+	return d.options
+}
+
+func (d *decodedLoad) keep(update []byte, doc *crdt.Doc) {
+	if d == nil || doc == nil {
+		return
+	}
+	doc.SetMaxPendingItems(d.maxPending)
+	d.update, d.doc = update, doc
+}
+
+// loadDecoded loads room's stored document as store's Load answers it, beside the document Load
+// decoded that update into (decodedLoad), or nil where the caller must decode the update itself: one
+// stored update, which the fold applies to nothing, a history served merged, guarded ranges restored
+// into the update, a read-back cap above maxPending, or a store that answers another slice than the
+// update Load decoded (sameUpdate), as a wrapper of Load that substitutes or shortens it does.
+func loadDecoded(ctx context.Context, store VersionedStore, room string, maxPending int, options ...crdt.DocOption) (persistence.LoadResult, *crdt.Doc, error) {
+	decoded := &decodedLoad{maxPending: maxPending, options: options}
+	loaded, err := store.Load(context.WithValue(ctx, decodedLoadKey{}, decoded), room)
+	if err != nil || decoded.doc == nil || !sameUpdate(decoded.update, loaded.Update) {
+		return loaded, nil, err
+	}
+	return loaded, decoded.doc, nil
 }
 
 func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(head persistence.Version, updates updateSource, cuts *guardedCuts) error) (DocumentStamp, error) {
