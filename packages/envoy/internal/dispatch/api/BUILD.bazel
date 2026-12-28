@@ -396,6 +396,7 @@ go_test(
         "//packages/envoy/internal/dispatch/embed/embedtest",
         "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/envoy",
+        "//packages/envoy/internal/dispatch/eventidtest",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/files/filestest",

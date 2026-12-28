@@ -845,9 +845,8 @@ Pulumi input, which a deployment takes from the outputs of the program that runs
 name it adds to the Secret `<hostname>-dispatch`; with the read login, it also sets
 `DISPATCH_CLICKHOUSE_READ_USER` to `readUser`, and `DISPATCH_CLICKHOUSE_READ_PASSWORD` from a key
 of that name in the same Secret.
-With `roles`, entries that run `api` or `worker` get the URL and the read login, when configured.
-Only entries that run `worker` get the schema login, since only the `worker` role applies the schema.
-An entry that runs only `rooms` gets none of the event store's settings.
+With `roles`, an entry that runs `worker` gets the URL and the schema login, and the read login when configured, since only the `worker` role applies the schema.
+An entry that runs `api` without `worker` gets the URL and the read login when that login is configured, and nothing otherwise.
 Dispatch applies the schema in the background once its Postgres
 migrations have run, and runs it again every 5 minutes until every migration has applied, so the
 app starts and serves while the store is down or not yet made. With the read login, the Legion
@@ -886,7 +885,8 @@ Before a release serves, Dispatch [repairs existing trees](../../../../docs/site
 List a project only after it requires proven sessions and each Legion daemon that writes to it can read the rule's refusals and accepts an architect's `todo` for an unstarted child.
 Use a Dispatch image that reads the setting.
 During an update that adds a project, a pod of the earlier list can close a newly listed issue over an open one until it stops; the next pod's start repairs it, and with `migrateStep` the next migrate Job or the next start of a pod that runs `worker`.
-With `roles` and `migrateStep`, the `api` pods roll after the `worker` pods, so a tree that an old `api` pod breaks after the new `worker` pods repaired waits for that next Job or start.
+With `roles` and `migrateStep`, where the entry that runs `api` does not run `worker` too, its Deployment is updated after the `worker` one, so a tree that an old `api` pod breaks after the new `worker` pods repaired waits for that next Job or start.
+Under a writer hold Pulumi does not wait until the `worker` pods are ready before it updates the `api` Deployment.
 Pulumi preview rejects a malformed project key, including an entry with surrounding whitespace or a comma.
 Dispatch checks at startup, and the migrate Job before its passes, that each listed project exists.
 An empty list renders no variable, and changing the list replaces the app's pods.
