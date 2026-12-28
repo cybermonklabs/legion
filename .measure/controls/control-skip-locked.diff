@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/delivery/changes.go
++++ b/packages/envoy/internal/dispatch/delivery/changes.go
+@@ -160,7 +160,7 @@
+ 	with aged as materialized (
+ 		select ctid as place, at from delivery_changes
+ 		where at >= $1 and at < now() - $2::interval
+-		order by at limit $3 for update nowait
++		order by at limit $3 for update skip locked
+ 	), pruned as (
+ 		delete from delivery_changes using aged where delivery_changes.ctid = aged.place returning aged.at
+ 	)

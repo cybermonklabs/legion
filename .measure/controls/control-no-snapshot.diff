@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/cievents/record.go
++++ b/packages/envoy/internal/dispatch/cievents/record.go
+@@ -330,7 +330,7 @@
+ 		return readHeads(ctx, q, refs)
+ 	}
+ 	var heads []Head
+-	err := pgx.BeginTxFunc(ctx, db, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) (err error) {
++	err := pgx.BeginTxFunc(ctx, db, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) (err error) {
+ 		heads, err = readHeads(ctx, tx, refs)
+ 		return err
+ 	})

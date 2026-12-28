@@ -1,0 +1,4 @@
+all	all.tsv	-
+control-no-snapshot	snapshot.tsv	control-no-snapshot.diff
+control-skip-locked	prune.tsv	control-skip-locked.diff
+control-old-pattern	pattern.tsv	control-old-pattern.diff
