@@ -753,6 +753,103 @@ func TestADispatchDequeueOfAMergerWhoseLaunchDispatchNoLongerHoldsEligibleEndsWi
 	f.requireNothingSent(t, "after Dispatch refused the merger's launch")
 }
 
+// The listener refuses a native merger's removal as a message (413, 400): the row ends at its run
+// with the one refusal line, as the positional path's role publish does
+// (TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal). A 503 of a bus that did not answer
+// and a 404 for a session the listener does not know keep the row for its retry.
+func TestANativeMergersRemovalTheListenerRefusesAsAMessageEndsWithItsRefusalLine(t *testing.T) {
+	t.Parallel()
+	for _, answer := range []struct {
+		name    string
+		status  int
+		body    string
+		refusal string
+	}{
+		{"the listener's 413 for a message past the max payload", http.StatusRequestEntityTooLarge, listenerTooLarge, listenerTooLargeError},
+		{"the listener's 400 for a field it requires", http.StatusBadRequest, listenerFieldRequired, listenerFieldRequiredError},
+		{"control: the listener's 503 of a bus that did not answer", http.StatusServiceUnavailable, listenerBusDown, ""},
+		{"control: the listener's 404 for a session it does not know", http.StatusNotFound, `{"error":"no such session"}`, ""},
+	} {
+		t.Run(answer.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			f := newMergeWake(t, true)
+			sent := make(chan listenerwire.SendRequest, 4)
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var msg listenerwire.SendRequest
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" || json.NewDecoder(r.Body).Decode(&msg) != nil {
+					t.Errorf("unexpected Envoy request %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				sent <- msg
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(answer.status)
+				_, _ = w.Write([]byte(answer.body))
+			}))
+			t.Cleanup(listener.Close)
+			booted := f.bootedOutbox()
+			booted.reportSender = notify.New(listener.URL, "").Send
+			logs := &syncBuffer{}
+			booted.log = jsonLogger(logs)
+			if err := store.Transact(ctx, booted.pool, func(ctx context.Context, tx pgx.Tx) error {
+				return booted.records.Enqueue(ctx, tx, mustOutboxRow(t, f.key, f.removal, time.Now().Add(-time.Minute)))
+			}); err != nil {
+				t.Fatalf("queue the removal: %v", err)
+			}
+			removals := f.queuedRemovals(t)
+			if len(removals) != 1 {
+				t.Fatalf("UNKNOWN: the outbox holds %d removals of %s, want the one queued", len(removals), f.key)
+			}
+			id, key := removals[0].row.ID, record.OutboxPublishKey(removals[0].row.ID, removals[0].row.CreatedAt)
+			queued, ok := outboxRowOf(t, booted.pool, id)
+			if !ok || queued.Kind != record.OutboxKindMergeQueueRemoval {
+				t.Fatalf("UNKNOWN: row %d is %+v (held: %t), want the removal", id, queued, ok)
+			}
+
+			if err := booted.runRow(ctx, queued); err != nil {
+				t.Fatalf("run row %d: %v", id, err)
+			}
+
+			if len(sent) != 1 {
+				t.Fatalf("the listener took %d sends, want the row's one send to the merger's session:\n%s", len(sent), logs.String())
+			}
+			if msg := <-sent; msg.TargetSession != f.session || msg.IdempotencyKey != key {
+				t.Fatalf("the send went to %q under %q, want the merger's session %q under the row's key %q", msg.TargetSession, msg.IdempotencyKey, f.session, key)
+			}
+			refusedLines := loggedLines(t, logs.String(), messageRefusedLine)
+			if answer.refusal == "" {
+				retried, kept := outboxRowOf(t, booted.pool, id)
+				if !kept || retried.Attempts != queued.Attempts+1 || len(refusedLines) != 0 {
+					t.Fatalf("after the %d the row is kept: %t with %d attempts, and the refusal lines are %v; want the row kept for its retry, %d attempts, and no refusal line:\n%s",
+						answer.status, kept, retried.Attempts, refusedLines, queued.Attempts+1, logs.String())
+				}
+				return
+			}
+			if _, kept := outboxRowOf(t, booted.pool, id); kept {
+				t.Fatalf("the row is kept after the listener's %d, want it finished at its run:\n%s", answer.status, logs.String())
+			}
+			errorLines := loggedLines(t, logs.String(), `"level":"ERROR"`)
+			if len(errorLines) != 1 || errorLines[0]["msg"] != messageRefusedLine {
+				t.Fatalf("the lines at Error are %v, want the one line %q:\n%s", errorLines, messageRefusedLine, logs.String())
+			}
+			line := errorLines[0]
+			for field, want := range map[string]any{"row": float64(id), "kind": string(record.OutboxKindMergeQueueRemoval), "issue": f.key, "attempts": float64(queued.Attempts)} {
+				if line[field] != want {
+					t.Errorf("the refusal line's %s = %v, want %v", field, line[field], want)
+				}
+			}
+			said, _ := line["error"].(string)
+			if want := fmt.Sprintf("the listener refused the message itself (%d: %s)", answer.status, answer.refusal); !strings.Contains(said, f.session) || !strings.Contains(said, want) {
+				t.Errorf("the refusal line's error = %q, want it to name the session %s and %q", said, f.session, want)
+			}
+			if failed := loggedLines(t, logs.String(), `"msg":"outbox row failed"`); len(failed) != 0 {
+				t.Errorf("logged %v, want no failed row: the refusal line is the row's one line", failed)
+			}
+		})
+	}
+}
+
 // taskMergeRemovalTargetOf chooses the merger from Dispatch's view alone. Each row is one branch:
 // the removal reaches a merger, is owed to nobody (left), waits, or fails with closedBy's error.
 func TestTheMergerATaskWorkflowsDequeueReachesIsChosenFromDispatchsView(t *testing.T) {

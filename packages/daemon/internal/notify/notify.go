@@ -417,6 +417,9 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 		refusal, cut, _ := redact.ReadBounded(response.Body, refusalBodyLimit)
 		err := fmt.Errorf("send the message to %s: listener returned %s: %s", m.Target, response.Status, excerpt(refusal, cut))
 		if failure.Class == fault.Permanent {
+			if refused, ok := messageRefusal(response.StatusCode, refusal, err); ok {
+				return fmt.Errorf("%w: %w: %w", err, ErrRefused, refused)
+			}
 			return fmt.Errorf("%w: %w", err, ErrRefused)
 		}
 		return err
@@ -426,3 +429,18 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 }
 
 var ErrRefused = errors.New("the listener refused the message")
+
+// messageRefusal reads a send's 400 or 413 answer the way a publish reads it
+// (fault.EnvoyPublishFailure): with the listener's reason in its body, the listener refused the
+// message itself, and the same message is refused however often it is sent. Any other answer, and a
+// 400 or 413 with no reason, is no such refusal.
+func messageRefusal(status int, body []byte, cause error) (ErrMessageRefused, bool) {
+	if status != http.StatusBadRequest && status != http.StatusRequestEntityTooLarge {
+		return ErrMessageRefused{}, false
+	}
+	failure := fault.EnvoyPublishFailure(fault.EnvoyPublish, status, body, cause)
+	if failure.Class != fault.Permanent || failure.Code != fault.EnvoyMessageRefusedCode {
+		return ErrMessageRefused{}, false
+	}
+	return ErrMessageRefused{Status: status, Message: failure.Message}, true
+}
