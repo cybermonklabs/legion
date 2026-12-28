@@ -91,7 +91,6 @@ import {
   type StoredEditRow,
   seedRows,
   storedRows,
-  typedOffline,
   typeRows,
 } from "./kept-edits";
 import {
@@ -2002,7 +2001,12 @@ async function openReadonlyLegacy(
   await transport.release();
   const framesBefore = transport.serverFrames().length;
   const opened = (await socketsProxied()).length;
-  await measuredLoad(page, "b", "a", () => page.goto(document.path));
+  await page.route("**/assets/**", (route) => route.continue());
+  try {
+    await measuredLoad(page, "b", "a", () => page.goto(document.path));
+  } finally {
+    await page.unroute("**/assets/**");
+  }
   await expect(documentEditor(page)).toContainText(document.shows);
   await expectReadonlyOnA(
     page,
