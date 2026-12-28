@@ -16,6 +16,7 @@ const (
 	readerGrantFile                      = "20261224052013_dispatch_reader_columns.up.sql"
 	readerTaskRunStartsGrantVersion      = 20261226015608
 	readerRunReportsGrantVersion         = 20261227104800
+	readerIssueListGrantVersion          = 20261228150000
 	readerNewestOnMainAtTheCutoversMerge = 20261226082000
 )
 
@@ -75,6 +76,26 @@ var readerRunReportColumns = []string{
 	"workflow_run_reports.state",
 	"workflow_run_reports.summary",
 	"workflow_run_reports.verdict",
+}
+
+var issueListVersions = []int{20261204160000, 20261218234549, issueListTimesVersion}
+
+var readerIssueListColumns = []string{
+	"issue_continuation_keys.chunk",
+	"issue_continuation_keys.continuation_id",
+	"issue_continuation_keys.keys",
+	"issue_continuations.created_at",
+	"issue_continuations.expires_at",
+	"issue_continuations.filters",
+	"issue_continuations.id",
+	"issue_continuations.owner",
+	"issue_continuations.path",
+	"issue_continuations.projects",
+	"issue_continuations.route",
+	"issue_continuations.total",
+	"issue_list_times.closed_at",
+	"issue_list_times.key",
+	"issue_list_times.updated_at",
 }
 
 const readerColumnCensus = `
@@ -187,8 +208,8 @@ func TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration(t *testing.T) {
 	}
 	tx := readerTx(t, st)
 	columns := readColumnCensus(t, tx)
-	if unread := unreadColumns(columns); !slices.Equal(unread, []string{readerColumnBeforeTheCutover}) {
-		t.Errorf("reader cannot read %v at the cutover, want %s alone; name non-secret columns in the grant migration", unread, readerColumnBeforeTheCutover)
+	if unread, want := unreadColumns(columns), append(slices.Clone(readerIssueListColumns), readerColumnBeforeTheCutover); !slices.Equal(unread, want) {
+		t.Errorf("reader cannot read %v at the cutover, want %v alone; name non-secret columns in the grant migration", unread, want)
 	}
 	if !columns["schema_migrations.version"] {
 		t.Error("reader cannot read schema_migrations.version after the runner's migrate")
@@ -230,7 +251,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				t.Fatal(err)
 			}
 			tx := readerTx(t, st)
-			wantUnread := append(slices.Clone(readerRunReportColumns),
+			wantUnread := append(slices.Concat(readerRunReportColumns, readerIssueListColumns),
 				"artifact_version_forms.task_run_starts",
 				"issue_folds.key",
 				"issue_folds.key_folded",
@@ -281,6 +302,28 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			}
 			if err := readAs(t, tx, role, headRead); err != nil {
 				t.Errorf("after the late cutover, %s as a member of dispatch_reader: %v", headRead, err)
+			}
+			if err := tx.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.Migrate(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			return st
+		}},
+		{name: "deployed cutover before the issue-list tables", open: func(t *testing.T) *Store {
+			st := openMigratedTestStore(t, migrationBefore(t, issueListVersions[0]))
+			if err := migrateSubset(t, t.Context(), st, migrationFiles, func(version int) bool {
+				return version < readerIssueListGrantVersion && !slices.Contains(issueListVersions, version)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.MigrateThrough(t.Context(), migrationBefore(t, readerIssueListGrantVersion)); err != nil {
+				t.Fatal(err)
+			}
+			tx := readerTx(t, st)
+			if unread := unreadColumns(readColumnCensus(t, tx)); !slices.Equal(unread, readerIssueListColumns) {
+				t.Errorf("before the issue-list grant the census finds %v unread, want %v", unread, readerIssueListColumns)
 			}
 			if err := tx.Rollback(t.Context()); err != nil {
 				t.Fatal(err)
