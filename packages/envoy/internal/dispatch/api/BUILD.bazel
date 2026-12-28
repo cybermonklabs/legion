@@ -1,7 +1,4 @@
-load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-load("//bazel/go:module_seed.bzl", "go_module_seed")  # keep
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
 workspace_sources(name = "tree")
@@ -191,7 +188,6 @@ _TEST_MEMBERSHIP = {
         "issue_list_stream",
         "issue_list_totals",
         "norace",
-        "norace_counted",
         "pg_stat",
         "reads_rest_on",
         "references_access",
@@ -200,16 +196,10 @@ _TEST_MEMBERSHIP = {
         "references_access_reserved",
         "snapshot_grants",
         "source_guards",
+        "term_list_walks",
         "unreadable_rows",
     ]
 }
-
-COUNTED_WALK_PACKAGES = [
-    "github.com/sjawhar/envoy/internal/dispatch/api",
-    "slices",
-    "sort",
-    "maps",
-]
 
 _API_ENV = {
     "GIT_CONFIG_NOSYSTEM": "1",
@@ -246,6 +236,7 @@ go_test(
             _TEST_MEMBERSHIP["references_access_backlinks"] +
             _TEST_MEMBERSHIP["references_access_hidden_nodes"] +
             _TEST_MEMBERSHIP["references_access_reserved"] +
+            _TEST_MEMBERSHIP["term_list_walks"] +
             _TEST_MEMBERSHIP["unreadable_rows"],
         ),
     ],  # keep
@@ -514,7 +505,6 @@ go_test(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/poolguard",
         "//packages/envoy/testcheckout",
-        "//packages/envoy/testgo",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/testwait",
         "@com_github_google_uuid//:uuid",
@@ -980,57 +970,19 @@ go_test_part(
 
 # keep
 go_test_part(
-    name = "api_norace_counted_test",
+    name = "api_term_list_walks_test",
     size = "small",
-    timeout = "moderate",
+    timeout = "short",
     of = "api_issue_list_filters_test",
     args = [
         "-test.run",
-        anchored(_TEST_MEMBERSHIP["norace_counted"]),
+        anchored(_TEST_MEMBERSHIP["term_list_walks"]),
     ],
-    data = [":api_counted_walk_binary"],
     deadline = 60,
-    env = _API_ENV | {
-        "DISPATCH_COUNTED_WALK_BINARY": "$(rlocationpath :api_counted_walk_binary)",
-    },
+    env = _API_ENV,
+    services = [],
     shared = True,
-    tags = ["resources:memory:1200"],
-)
-
-# keep
-go_srcs(
-    name = "counted_go_srcs",
-    testonly = True,
-    deps = [
-        ":api",
-        "//packages/envoy/internal/testcleanup",
-    ],
-)
-
-go_module_seed(
-    name = "counted_walk_seed",
-    testonly = True,
-    flags = [
-        "-trimpath",
-        "-vet=off",
-        "-covermode=atomic",
-        "-coverpkg=" + ",".join([package for package in COUNTED_WALK_PACKAGES if "." not in package]),
-    ],
-    module = "packages/envoy",
-    deps = [":api"],
-)
-
-go_coverage_test_binary(
-    name = "api_counted_walk_binary",
-    testonly = True,
-    srcs = [
-        "spec_form_counted_walk_test.go",
-        ":counted_go_srcs",
-        "//:go_work",
-    ],
-    coverpkg = COUNTED_WALK_PACKAGES,
-    memory = 3000,
-    seed = ":counted_walk_seed",
+    tags = ["resources:memory:1500"],
 )
 
 # keep

@@ -210,8 +210,6 @@ class DeclaredSkipTests(unittest.TestCase):
         timing = rows[("TestPrioritiesReadTimeOnTheClock", "github.com/sjawhar/envoy/internal/dispatch/api")]
         self.assertEqual(timing["configuration"], ["DISPATCH_BENCH_TIMING"])
         self.assertEqual(timing["line"], 12)
-        counted = rows[("TestCountedWorkOfOneWalkOfTheList", "github.com/sjawhar/envoy/internal/dispatch/api")]
-        self.assertEqual(counted["configuration"], ["DISPATCH_COUNTED_WALK"])
 
     def test_missing_assignment_is_unknown(self):
         with TemporaryDirectory() as temp:

@@ -2316,7 +2316,6 @@
 ["TestControllerP0RecheckedInTheWritePhase"]	300
 ["TestConversationUploadLogsOnlyACommittedFilePickerUpload"]	300
 ["TestConvertPremortemWritesTheLensItsRisksAndTheirChecksOnce"]	300
-["TestCountedWorkOfOneWalkOfTheList"]	300
 ["TestCoverageCountsADescendantsCheckAndFlagsAgainWhenItIsDeleted"]	300
 ["TestCoverageCountsNoCheckOfAHiddenChild"]	300
 ["TestCoverageFlagsAMissingPlanTaskOnlyOnceTheIssueHasAPlan"]	300
@@ -4073,7 +4072,6 @@
 ["TestTheListCountsOnlyApprovedVersions"]	300
 ["TestTheListHoldsTheDefinitionThatJoinedFirst"]	300
 ["TestTheListIsTheSameWhicheverBuildMadeTheMoves"]	300
-["TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms"]	300
 ["TestTheListedClosedIssueHoldsAnOpenAsk"]	300
 ["TestTheListingAnswersTheFaultLists"]	300
 ["TestTheListingAtACutAnswersWhatMainsGroupedJoinAnswered"]	300
@@ -4418,7 +4416,6 @@
 ["TestTheV2SearchNamesWhoWroteACommentAMessageAndAnAsk"]	300
 ["TestTheV2SearchNarrowsToTheProjectsAndTheWindowItNames"]	300
 ["TestTheVisualShotReadsWriteOnlyTheirCaches"]	300
-["TestTheWalksOfTheListGrowInProportionToWhatTheyRead"]	300
 ["TestTheWayOutOfTwoUnreadableDocumentsIsAVersionWithNoDefinition"]	300
 ["TestTheWholeChainReadSendsAFixedNumberOfStatements"]	300
 ["TestTheWideReadAnswersAKindWhoseOwnIndexIsMissing"]	300
