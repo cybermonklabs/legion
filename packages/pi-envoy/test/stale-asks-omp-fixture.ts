@@ -146,7 +146,7 @@ function standIn(
   let letGo = Promise.withResolvers<void>();
   cleanup.push(async () => letGo.resolve());
   let answered = 0;
-  const { requests, base } = serveStandin(cleanup, async (url, body, request) => {
+  const answer: Parameters<typeof serveStandin>[1] = async (url, body, request) => {
     const index = requests.length - 1;
     if (url.pathname === "/anthropic/v1/messages") {
       answered += 1;
@@ -223,7 +223,8 @@ function standIn(
       topics: [],
       ...deliveryFor(url.pathname, body, id),
     });
-  });
+  };
+  const { requests, base } = serveStandin(cleanup, answer, { idleTimeout: 0 });
   return {
     base,
     state,
