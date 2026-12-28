@@ -270,10 +270,10 @@ The Job applies the table to every Envoy package, even where its Bazel targets d
 For a whole package, the selections from the two database servers together are the inventory of that build.
 A whole-package step checks for stale allowance rows in both plain and race builds.
 It leaves out opt-in tests and tests that another CI build declares but this Job build does not.
-The Job queries Bazel in the tested checkout and uses the CI Go target resolver to identify tests selected only by targets tagged `ci-excluded`.
+The Job queries Bazel in the tested checkout and uses the CI Go target resolver to identify tests selected only by by-hand entry points or by targets tagged `ci-excluded`.
 The client prints `NOT RUN BY CI` with the opt-in target for those tests.
 An opt-in skip does not change a whole-package verdict.
-An explicitly named opt-in test that skips still makes the verdict skip.
+An explicitly named opt-in test that skips makes the verdict fail, even when it is the only selected test.
 The client prints each checked skip and its reason.
 An allowed skip does not change a passing verdict.
 An unexpected test or subtest skip makes the verdict skip, even when Go reported its parent test as passing.
@@ -335,7 +335,6 @@ The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid 
 `--step 'script:scripts/e2e/<name>.sh'` runs an e2e script of the tested tree (`--ref` with any `--patch`) as one step: `bash scripts/e2e/<name>.sh` from the tree's root.
 Script steps and Go steps mix, and the Job runs them in the order given.
 The guards of Dispatch's results reads run this way: `script:scripts/e2e/verification-results.sh` and `script:scripts/e2e/results-many-heads.sh`.
-`lib/daemon-go-job-script-client-guards.test.sh` checks that the client reads the tools and the cases of each script this doc names in that form.
 The client refuses a path that is not `scripts/e2e/<name>.sh`, a script the tested tree lacks, and a script whose doc, `scripts/e2e/docs/<name>.md` in the tested tree, is missing or has no `Tools:` or no `Cases:` field.
 Each field is one line, outside a code block, that starts with its name and lists backticked names of letters, digits, `_`, `.`, `+` and `-`, separated by commas.
 `Tools:` names the commands the script needs, such as `` Tools: `go`, `bun`, `psql`. ``, and `Cases:` names every case the script reports, such as `` Cases: `c1`, `c2`. ``

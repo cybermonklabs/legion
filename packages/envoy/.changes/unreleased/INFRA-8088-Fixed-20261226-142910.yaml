@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  The sign-in renewer tests run in their own test part and check a stopped
-  enrollment against its recorded lease end. TLS curl fixtures
-  use distinct lookup-source markers, cover both XDG curlrc filenames, and end
-  the malformed quote input at EOF without a final newline.
-time: 2026-12-26T14:29:10Z
-custom:
-  Issue: INFRA-8088

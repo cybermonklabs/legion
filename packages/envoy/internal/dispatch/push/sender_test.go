@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -46,7 +47,7 @@ const (
 
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
-	storetest.Main(m)
+	os.Exit(storetest.Main(m))
 }
 
 type senderTest struct {
@@ -810,7 +811,7 @@ func (f *senderTest) logout(sessions *peoplestore.PgSessionStore, generation int
 		cancel()
 		f.t.Fatal(err)
 	}
-	handler, background := routes.New(app, roles.All)
+	handler, background := routes.New(app, api.Register, roles.All)
 	f.t.Cleanup(func() { cancel(); testwait.Returns(f.t, "router background stopped", background.Wait) })
 	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(subscriberLogin, generation, signing, true))
 	checkTest(f.t, err)

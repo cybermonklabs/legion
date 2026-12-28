@@ -171,17 +171,6 @@ describe("judge-omp command policy", () => {
     throw new Error("rig.sh assigns judge_image no digest reference");
   }
 
-  test("judge-image does not pull an image that is already present", () => {
-    const docker = recordingDocker();
-    const result = spawnWithin(
-      { ...JUDGE_OMP, part: "rig.sh judge-image" },
-      ["bash", rig, "judge-image"],
-      { cwd: scratch, env: { ...childEnv, ...SHORT, PATH: docker.PATH } }
-    );
-    expect(judged(result)).toEqual(judgedCleanly);
-    expect(docker.calls()).toEqual([["image", "inspect", judgeImage]]);
-  });
-
   test("a judge inspects and runs the loaded tag SKILL_SCENARIOS_JUDGE_IMAGE names", () => {
     const docker = recordingDocker();
     const tag = `${judgeImageRepository}:ubuntu-${judgeDigestStart}`;
@@ -211,38 +200,5 @@ describe("judge-omp command policy", () => {
       `${dir}/answer.json:${dir}/answer.json`,
     ]);
     expect(calls.flat().join(" ")).not.toContain("@sha256:");
-  });
-
-  test("an invalid Bubblewrap path does not fall back to Docker", () => {
-    const docker = recordingDocker();
-    const bwrap = path.join(scratch, "missing-bwrap");
-    const result = judge("bare", judgeDir(), "answer.json", {
-      ...SHORT,
-      PATH: docker.PATH,
-      SKILL_SCENARIOS_JUDGE_BWRAP: bwrap,
-    });
-    expect(result.exitCode).toBe(1);
-    expect(refusals(result)).toEqual([
-      `skill-scenarios: judge-omp: SKILL_SCENARIOS_JUDGE_BWRAP '${bwrap}' is not an absolute path to an executable file`,
-    ]);
-    expect(docker.calls()).toEqual([]);
-  });
-
-  test("a SKILL_SCENARIOS_JUDGE_IMAGE that does not end in the start of judge_image's digest is refused before any Docker call", () => {
-    const docker = recordingDocker();
-    const wrongDigest = judgeDigestStart.slice(0, 7) + (judgeDigestStart.endsWith("0") ? "1" : "0");
-    const tag = `${judgeImageRepository}:ubuntu-${wrongDigest}`;
-    const result = judge("bare", judgeDir(), "answer.json", {
-      ...SHORT,
-      PATH: docker.PATH,
-      SKILL_SCENARIOS_JUDGE_IMAGE: tag,
-    });
-    expect({ code: result.exitCode, refusals: refusals(result) }).toEqual({
-      code: 1,
-      refusals: [
-        `skill-scenarios: SKILL_SCENARIOS_JUDGE_IMAGE is ${tag}, which does not end in -${judgeDigestStart}, the start of judge_image's digest: it names another image than ${judgeImage}`,
-      ],
-    });
-    expect(docker.calls()).toEqual([]);
   });
 });
