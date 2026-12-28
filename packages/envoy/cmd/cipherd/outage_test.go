@@ -363,10 +363,10 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 
 	t.Log("--- (5) the second broker's first committed beat gave back the time no broker was serving")
 	var beat servingBeat
-	testwait.Until(t, fmt.Sprintf("the second broker to commit a beat past the first broker's last record that it served (%s), reading the second broker's log", lastServed), func() (string, bool) {
+	testwait.Until(t, fmt.Sprintf("the second broker to commit a beat past the first broker's last record that it served (%s), reading what the second broker logged above INFO", lastServed), func() ([]string, bool) {
 		var committed bool
 		beat, committed = firstBeatAfter(t, db, mismatch.enrollmentID, lastServed)
-		return restarted.Log(), committed
+		return loggedAboveInfo(restarted.Log()), committed
 	})
 	givenBack := beat.at.Sub(lastServed)
 	if beat.expires == nil {
@@ -395,6 +395,16 @@ func readContext(t *testing.T) (context.Context, context.CancelFunc) {
 		return context.WithDeadline(t.Context(), end)
 	}
 	return t.Context(), func() {}
+}
+
+func loggedAboveInfo(log string) []string {
+	var lines []string
+	for line := range strings.Lines(log) {
+		if !strings.Contains(line, `"severity":"INFO"`) {
+			lines = append(lines, strings.TrimSpace(line))
+		}
+	}
+	return lines
 }
 
 func recordLeaseWrites(t *testing.T, db *pgx.Conn) {
