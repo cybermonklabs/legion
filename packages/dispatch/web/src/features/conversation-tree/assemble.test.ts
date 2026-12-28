@@ -134,6 +134,22 @@ test("the map lists each root, the rows that hold requirements, and marks what w
   expect(treeMap(tree, false).some((entry) => entry.waiting)).toBe(false);
 });
 
+test("the map marks a row as waiting while a proposal anywhere under it waits, also under a rejected requirement", () => {
+  const kept = keptGone(assembleTree(sampleNodes()), R1);
+  const read = sampleNodes()
+    .filter((node) => node.id !== IDS.r1)
+    .map((node) => {
+      if (node.id === IDS.c1) {
+        return { ...node, parent: { first_line: "", id: IDS.q1, kind: "ask", supertag: "ask" } };
+      }
+      return node.id === IDS.r2 ? { ...node, state: "settled" as const } : node;
+    });
+  const after = assembleTree(read, kept);
+  expect(after.rows.get(C1)).toMatchObject({ parent: R1, state: "proposed" });
+  const answer = treeMap(after, true).find((entry) => entry.id === ANSWER);
+  expect(answer).toMatchObject({ requirements: 1, waiting: true });
+});
+
 test("nothing is folded unless the reader folds it, and a folded row hides its whole branch", () => {
   const tree = assembleTree(sampleNodes());
   expect(visibleRows(tree, new Set())).toEqual(tree.order);

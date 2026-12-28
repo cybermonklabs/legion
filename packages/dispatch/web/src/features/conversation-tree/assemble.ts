@@ -316,10 +316,7 @@ export function treeMap(tree: AssembledTree, maySettle: boolean): readonly MapEn
         person: row.person,
         requirements,
         sub: true,
-        waiting: row.children.some((child) => {
-          const each = tree.rows.get(child);
-          return each !== undefined && rowWaits(each, maySettle);
-        }),
+        waiting: subtree(tree, row.id).some((each) => each !== row && rowWaits(each, maySettle)),
         words: firstLine(row.text || row.chosen.join(", "), 60),
       });
     }
