@@ -16,7 +16,9 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 const privateProjectsTagLines = "# this hub is rendered with privateProjects: nats-server names this tag in each authorization request it sends the auth service\n" +
@@ -66,7 +68,7 @@ func TestTheServerTagReachesTheAuthorizationRequest(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			tags := authorizationRequestTags(t, row.private)
+			tags := authorizationRequestTags(t, row.private, natslayout.StepNone)
 			if row.private {
 				require.Equal(t, jwt.TagList{natsgrant.PrivateProjectsServerTag}, tags,
 					"the authorization request of a hub rendered private does not carry the server tag")
@@ -79,7 +81,7 @@ func TestTheServerTagReachesTheAuthorizationRequest(t *testing.T) {
 	}
 }
 
-func authorizationRequestTags(t *testing.T, private bool) jwt.TagList {
+func authorizationRequestTags(t *testing.T, private bool, step natslayout.Step) jwt.TagList {
 	t.Helper()
 	serviceSeed, serviceKey := testnats.User(t)
 	issuer, err := nkeys.CreateAccount()
@@ -100,6 +102,7 @@ func authorizationRequestTags(t *testing.T, private bool) jwt.TagList {
 		}},
 		Callout:         &core.AuthCallout{Issuer: issuerKey, XKey: curveKey, ServiceUser: "example-auth"},
 		PrivateProjects: private,
+		Layout:          step,
 	}
 	text, err := a.Render(header)
 	require.NoError(t, err)
@@ -120,20 +123,14 @@ func authorizationRequestTags(t *testing.T, private bool) jwt.TagList {
 	requests := make(chan *jwt.AuthorizationRequestClaims, 1)
 	_, err = service.Subscribe("$SYS.REQ.USER.AUTH", refuseEachClient(curve, issuer, requests, t.Errorf))
 	require.NoError(t, err)
-	require.NoError(t, service.Flush())
+	require.NoError(t, service.FlushWithContext(testnats.Context(t)))
 
 	client, err := natsgo.Connect(server.ClientURL(), natsgo.Token("example-client-token"), natsgo.NoReconnect(), natsgo.Timeout(5*time.Second))
 	if err == nil {
 		client.Close()
 	}
 	require.Error(t, err, "the stub refuses every client")
-	select {
-	case claims := <-requests:
-		return claims.Server.Tags
-	case <-time.After(10 * time.Second):
-		t.Fatal("the server sent the auth service no authorization request for the client")
-		return nil
-	}
+	return testwait.Receive(t, "the authorization request the server sends the auth service for the client", requests).Server.Tags
 }
 
 func refuseEachClient(curve, issuer nkeys.KeyPair, requests chan<- *jwt.AuthorizationRequestClaims, report func(format string, args ...any)) natsgo.MsgHandler {

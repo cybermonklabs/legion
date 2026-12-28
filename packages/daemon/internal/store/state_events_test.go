@@ -171,13 +171,13 @@ func TestAClaimWriteThatChangesItsStateQueuesOneStateEvent(t *testing.T) {
 		return func() error { _, err := s.AdmitClaim(ctx, c); return err }
 	}
 	put := func(s *Store, c supervise.Claim) func() error {
-		return func() error { return s.PutClaim(ctx, c) }
+		return func() error { return claimWritten(s.PutClaim(ctx, c)) }
 	}
 	confirm := func(s *Store, c supervise.Claim) func() error {
-		return func() error { return s.PutClaimAndDelivery(ctx, c, stateTask) }
+		return func() error { return claimWritten(s.PutClaimAndDelivery(ctx, c, stateTask)) }
 	}
 	retire := func(s *Store, c supervise.Claim) func() error {
-		return func() error { return s.RetireDelivery(ctx, c, stateTask.ID) }
+		return func() error { return claimWritten(s.RetireDelivery(ctx, c, stateTask.ID)) }
 	}
 
 	t.Run("a write that moves the claim's state queues one row from its old state to its new", func(t *testing.T) {
@@ -195,7 +195,7 @@ func TestAClaimWriteThatChangesItsStateQueuesOneStateEvent(t *testing.T) {
 			{"PutClaimAndDelivery", confirm(s, tester(t, supervise.StateWorking)), supervise.StateRegistered, supervise.StateWorking},
 			{"RetireDelivery", retire(s, tester(t, supervise.StateIdle)), supervise.StateWorking, supervise.StateIdle},
 			{"AdmitClaim over the row the store holds", admit(s, tester(t, supervise.StateLaunching)), supervise.StateIdle, supervise.StateLaunching},
-			{"PutClaim of a retirement", put(s, tester(t, supervise.StateRetired)), supervise.StateLaunching, supervise.StateRetired},
+			{"PutClaim of a retirement", put(s, tester(t, supervise.StateQueued)), supervise.StateLaunching, supervise.StateQueued},
 		} {
 			queues(t, s, wakes, step.name, step.write, issue, claimMoved(claim.RoleTester, step.from, step.to))
 		}
@@ -240,7 +240,7 @@ func TestAClaimWriteThatChangesItsStateQueuesOneStateEvent(t *testing.T) {
 			queues(t, traced, wakes, "the controller's "+step.name, step.write, "")
 		}
 		before := begun.begun.Load()
-		if err := traced.PutClaim(ctx, controllerClaim(supervise.StateSuspended)); err != nil {
+		if _, err := traced.PutClaim(ctx, controllerClaim(supervise.StateQueued)); err != nil {
 			t.Fatalf("the controller's suspension: %v", err)
 		}
 		if got := begun.begun.Load() - before; got != 1 {
@@ -315,9 +315,9 @@ func TestAClaimWriteThatChangesItsStateQueuesOneStateEvent(t *testing.T) {
 			}
 		}
 		queuesNothing("a failure written with a delivery the store refuses", func() error {
-			return s.PutClaimAndDelivery(ctx, tester(t, supervise.StateFailed), refused)
+			return claimWritten(s.PutClaimAndDelivery(ctx, tester(t, supervise.StateFailed), refused))
 		}, func(error) bool { return true })
-		queuesNothing("a retirement of a delivery the claim does not hold", retire(s, tester(t, supervise.StateRetired)),
+		queuesNothing("a retirement of a delivery the claim does not hold", retire(s, tester(t, supervise.StateQueued)),
 			func(err error) bool { return errors.Is(err, supervise.ErrNoSuchDelivery) })
 		if after := counter(); after != before {
 			t.Fatalf("the rolled-back writes stepped %s's sequence from %d to %d, want no step", stateProject, before, after)

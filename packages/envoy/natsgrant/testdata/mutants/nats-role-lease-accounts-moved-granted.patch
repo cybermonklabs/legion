@@ -1,0 +1,14 @@
+# nats-role-lease-accounts-moved-granted: ClickHouse's grant puts the accounts-moved key and skips the role-lease rule, so it admits that key with no deny.
+# package: ./natsgrant/
+# must fail: TestEveryBuiltGrantRefusesTheRoleLeaseKeys/census
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -802,7 +802,7 @@
+ 			jsAck+durable+".>",
+ 		)
+ 	}
+-	return built(Permissions{Publish: publish, Subscribe: []string{inboxes}})
++	return WithFlowControlDeny(Permissions{Publish: append(publish, bus.RoleLeaseAccountsMovedKey), Subscribe: []string{inboxes}})
+ }
+ 
+ const ConsumerAgeInbox = ReplyRoot + "._consumer_age"

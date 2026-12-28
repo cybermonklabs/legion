@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -105,6 +105,7 @@ func TestAnUploadThatDropsAnAskBlockStillRetractsItsAsk(t *testing.T) {
 type answerSurvivesFixture struct {
 	handler     http.Handler
 	database    *store.Store
+	documents   *clocktest.Fake
 	issueKey    string
 	artifactID  string
 	answeredAsk string
@@ -114,13 +115,23 @@ type answerSurvivesFixture struct {
 
 func seedAnswerSurvives(t *testing.T) answerSurvivesFixture {
 	t.Helper()
-	handler, database := blockAskHandler(t)
+	documents := clocktest.New(time.Now())
+	handler, database, _ := newTestServer(t, testServerOptions{documentClock: documents})
 	issue := createInteractionIssue(t, handler, "TEST", "A body the agent composed", answerSurvivesSpec)
-	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "transport", answerSurvivesQuestion)
-	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "rollout", answerSurvivesRemovedQuestion)
+	// The spec's settlement indexes both blocks as asks, which then show in alice's Inbox, each open
+	// and asking its block's question.
+	indexed := awaitSettledOn(t, "alice's Inbox to list the asks of the spec's blocks transport and rollout (the block ids it lists)", func() (blockAsks, bool) {
+		listed := inboxBlockAsks(t, handler)
+		_, transport := listed["transport"]
+		_, rollout := listed["rollout"]
+		return listed, transport && rollout
+	}, documents)
+	indexed.requireOpen(t, issue.PrimaryArtifactID, "transport", answerSurvivesQuestion)
+	indexed.requireOpen(t, issue.PrimaryArtifactID, "rollout", answerSurvivesRemovedQuestion)
 	fixture := answerSurvivesFixture{
 		handler:     handler,
 		database:    database,
+		documents:   documents,
 		issueKey:    issue.Key,
 		artifactID:  issue.PrimaryArtifactID,
 		answeredAsk: blockAskID(t, handler, issue.Key, "transport"),
@@ -161,11 +172,16 @@ func (f answerSurvivesFixture) upload(t *testing.T, content string) {
 
 func (f answerSurvivesFixture) await(t *testing.T, what string, holds func(answerSurvivesState) bool) answerSurvivesState {
 	t.Helper()
-	return testwait.UntilPolling(t, 20*time.Millisecond, "the server to show "+what+", with no settlement owed (what it read last)", func() (answerSurvivesState, bool) {
+	type reading struct {
+		Owed  bool
+		State answerSurvivesState
+	}
+	got := awaitSettledOn(t, "the server to show "+what+", with no settlement owed (owed, then the state)", func() (reading, bool) {
 		owed := documentOwesSettlement(t, f.database, f.artifactID)
 		state := f.measure(t)
-		return state, !owed && (holds == nil || holds(state))
-	})
+		return reading{Owed: owed, State: state}, !owed && (holds == nil || holds(state))
+	}, f.documents)
+	return got.State
 }
 
 func (f answerSurvivesFixture) measure(t *testing.T) answerSurvivesState {
