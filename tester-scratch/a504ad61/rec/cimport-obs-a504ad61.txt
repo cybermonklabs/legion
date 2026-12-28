@@ -1,0 +1,4 @@
+For the head a504ad61206ff6c8e1d67ac7d079a2bfba68e7d7 of cybermonklabs/legion#15475 (tree c2fe3eaf), against Verification v51 and spec v38, 2026-12-28. It is the first part of #12926: the bus with the stream's writer, the grant, the hold's take id and the rule on orbit.go. Dispatch's outbox and its start are not in it. The head is 80176d9f, the repair 9132ec5c of the key limits in bus/kv.go, and a merge of main 62f7df40, which changes no file of internal/bus, internal/store or cmd/listener.
+
+AT THIS HEAD: bazel test --config=ci of //packages/envoy/internal/textcheck:textcheck_orbit_imports_test in a full checkout, unedited: PASSED (TestOnlyTheBusImportsOrbit, uncached).
+gs://theorem-build-io/out/legion/20261228T193338Z-a504ad61206f-8fe1/artifacts.tar.gz, sha256 e1d514f249d091b8678d809a4b94ad4f6d5580f635399b0747db6076ec96992c.

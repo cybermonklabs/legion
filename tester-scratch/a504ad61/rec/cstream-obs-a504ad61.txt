@@ -1,0 +1,20 @@
+For the head a504ad61206ff6c8e1d67ac7d079a2bfba68e7d7 of cybermonklabs/legion#15475 (tree c2fe3eaf), against Verification v51 and spec v38, 2026-12-28. It is the first part of #12926: the bus with the stream's writer, the grant, the hold's take id and the rule on orbit.go. Dispatch's outbox and its start are not in it. The head is 80176d9f, the repair 9132ec5c of the key limits in bus/kv.go, and a merge of main 62f7df40, which changes no file of internal/bus, internal/store or cmd/listener.
+
+AT THIS HEAD:
+- go test by name in internal/bus, in the issue pod, on a real NATS (nats-server 2.15.4): 10 of 10 passed, none skipped.
+- bazel test --config=ci of //packages/envoy/internal/bus/legacycap:legacycap_test, with nats-server 2.10.29: PASSED, uncached. gs://theorem-build-io/out/legion/20261228T193338Z-a504ad61206f-8fe1/artifacts.tar.gz, sha256 e1d514f249d091b8678d809a4b94ad4f6d5580f635399b0747db6076ec96992c.
+Generations: this head's streamConfigGeneration is 10; main's is 9 at 62f7df40.
+
+CARRIED FROM 80176d9f: the same ten with -race, 10 of 10, no data race: gs://theorem-build-io/out/legion/20261228T191330Z-80176d9fd41d-0039/artifacts.tar.gz, sha256 8e623f30136124ea3c45a59c5df86dd8100a15cb98017ddecca25fd4ced82596. The stream's writer, its keeper and these tests are the same files; an independent reader (CarryA504) read the repair for what they call.
+
+CARRIED FROM 80176d9f, what a roll and a rollback do, with real programs in the issue pod: that commit's listener, and the listener and the Dispatch of main 8705a3ad, whose generation is 9 too, on one natsd. Main's Dispatch ran through all four steps.
+1. main's listener made ENVOY_NOTIFICATIONS: generation 9, limits retention. allow_batched was then set on by an update of the stream alone.
+2. 80176d9f's listener took over: generation 10, allow_batched still on.
+3. main's listener came back, as in a rollback: the stream stayed at generation 10 with allow_batched on.
+4. 80176d9f's listener again: the same.
+After each change of the listener its /readyz and Dispatch's /healthz and /readyz answered 200. After each step 20 messages were written on one issue: 80 of 80 are stored once and in order, and none stayed unpublished. The drive covers limits retention; interest retention is covered by the named tests, whose stream of the generation before is made from this head's settings.
+
+NAMES, each PASS at this head, read from its own output:
+- internal/bus, on nats-server 2.15.4 (10): TestAKeeperOfALowerGenerationLeavesTheStreamAlone, TestAReconnectsEnsureKeepsAllowBatched, TestAServerVersionBelow214LeavesTheStreamAsTheListenerFindsIt, TestAStreamOfTheGenerationBeforeKeepsAllowBatched, TestAnOwningStartsUpdateCarryingAllowBatchedUsesItsRequestWait, TestAnUpdateCarryingAllowBatchedTheServerLeavesUnansweredIsSentAgainUntilTheWaitEnds, TestAnUpdateOfTheStreamKeepsAllowBatched, TestTheKeeperKeepsAllowBatched, TestTheListenerSetsNoAllowBatchedOfItsOwn, TestTheSwitchOfRetentionKeepsAllowBatched
+- internal/bus/legacycap, on nats-server 2.10.29 (2): TestOwningStreamHandlesTheLegacyConsumerCap, TestTheListenerServesTheStreamOnA210ServerAsAtTheBase
+Outputs and scripts: scratch/INFRA-9586-tester, tester-scratch/80176d9f and tester-scratch/a504ad61.

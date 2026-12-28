@@ -1,0 +1,5 @@
+AT THIS HEAD: the same label, run once for each of three files that import github.com/synadia-io/orbit.go/jetstreamext, each removed afterwards. Each run failed (bazel exit 3), and TestOnlyTheBusImportsOrbit named the file:
+- the outbox package: orbit_imports_test.go:75: packages/envoy/internal/dispatch/outbox/zz_tester_import_control.go imports "github.com/synadia-io/orbit.go/jetstreamext" outside packages/envoy/internal/bus
+- a directory with no BUILD file: orbit_imports_test.go:75: packages/envoy/internal/dispatch/zz-tester/zz_tester_import_control.go imports "github.com/synadia-io/orbit.go/jetstreamext" outside packages/envoy/internal/bus
+- a package under the bus's directory: orbit_imports_test.go:75: packages/envoy/internal/bus/zzsub/zz_tester_import_control.go imports "github.com/synadia-io/orbit.go/jetstreamext" outside packages/envoy/internal/bus
+gs://theorem-build-io/out/legion/20261228T193338Z-a504ad61206f-8fe1/artifacts.tar.gz, sha256 e1d514f249d091b8678d809a4b94ad4f6d5580f635399b0747db6076ec96992c.
