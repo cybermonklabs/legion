@@ -71,6 +71,10 @@ jobs:
       needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.legion_state == 'reserved' &&
       needs.plan_and_reserve.outputs.planned == 'true' &&
       fromJSON(needs.plan_and_reserve.outputs.plan).legion_embed_ready
+    strategy:
+      fail-fast: true
+      matrix:
+        target: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion_targets }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -101,9 +105,11 @@ jobs:
           PI_LEGION_VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_legion.resolved_version }}
           PI_ENVOY_VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_envoy.resolved_version }}
           LEGION_CONTRACT_ORDER: ${{ steps.contract_order.outputs.stamp }}
-        run: .github/scripts/release-build-legion.sh
+          TARGET: ${{ matrix.target }}
+        run: .github/scripts/release-build-legion.sh build "$TARGET"
 
       - name: Smoke test
+        if: matrix.target == 'linux/amd64'
         env:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion.version }}
           PI_LEGION_VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_legion.resolved_version }}
@@ -112,7 +118,7 @@ jobs:
         run: .github/scripts/release-smoke-legion.sh
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: legion-assets
+          name: legion-assets-${{ strategy.job-index }}
           path: assets/
           if-no-files-found: error
       - name: Check this job holds no credential (tripwire)
@@ -332,6 +338,7 @@ jobs:
             /.github/ci-tools.yaml
             /.github/release-version-args.json
             /.github/scripts/ci-tools.sh
+            /.github/scripts/release-version-args.jq
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.RELEASE_SHA }}
@@ -351,15 +358,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          raw=$(jq -er --arg f legion '
-            (.[$f] | select(type == "object")) as $e
-            | $e.npm as $npm
-            | $e.patch_paths as $patch
-            | ($e.paths | select(type == "array" and length > 0)) as $paths
-            | select(($npm | type == "array") and ($patch | type == "array"))
-            | [($npm[] | "--npm", .), ($patch[] | "--patch-path", .), "--", $paths[]]
-            | select(all(type == "string" and length > 0 and (contains("\n") | not))) | .[]
-          ' "$GITHUB_WORKSPACE/.github/release-version-args.json")
+          raw=$(jq -er --arg family legion -f "$GITHUB_WORKSPACE/.github/scripts/release-version-args.jq" "$GITHUB_WORKSPACE/.github/release-version-args.json")
           mapfile -t args <<< "$raw"
           .github/scripts/release-plan.sh legion-v packages/daemon "$RUNNER_TEMP/release-notes.md" "${args[@]}" >> "$GITHUB_OUTPUT"
       - name: Plan the test image's plugin versions
@@ -371,15 +370,7 @@ jobs:
           resolved() {
             local family=$1 prefix=$2 package=$3 raw plan
             local -a args=()
-            raw=$(jq -er --arg f "$family" '
-              (.[$f] | select(type == "object")) as $e
-              | $e.npm as $npm
-              | $e.patch_paths as $patch
-              | ($e.paths | select(type == "array" and length > 0)) as $paths
-              | select(($npm | type == "array") and ($patch | type == "array"))
-              | [($npm[] | "--npm", .), ($patch[] | "--patch-path", .), "--", $paths[]]
-              | select(all(type == "string" and length > 0 and (contains("\n") | not))) | .[]
-            ' "$GITHUB_WORKSPACE/.github/release-version-args.json") || return 1
+            raw=$(jq -er --arg family "$family" -f "$GITHUB_WORKSPACE/.github/scripts/release-version-args.jq" "$GITHUB_WORKSPACE/.github/release-version-args.json") || return 1
             mapfile -t args <<< "$raw" || return 1
             plan=$(.github/scripts/release-plan.sh "$prefix" "$package" /dev/null "${args[@]}") || return 1
             awk -F= '$1=="version" {v=$2} $1=="previous" {p=$2} END {print v != "" ? v : p}' <<< "$plan"
@@ -924,6 +915,8 @@ jobs:
           ref: ${{ env.RELEASE_SHA }}
           persist-credentials: false
       - uses: ./.github/actions/setup-bazel
+        with:
+          restore-repository-cache: 'false'
       # The image's server announces the release the Go modules replace nats-server with, and the
       # image runs as the stock image runs (bazel/images/nats-hub/nats_hub_image_test.py).
       - name: Test the image

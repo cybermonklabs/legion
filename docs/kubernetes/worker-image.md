@@ -5,8 +5,10 @@ The image supports Oh My Pi, phase workers on Claude Code and the Codex implemen
 It carries:
 
 - the Oh My Pi fork build `.omp-pin` names
-  — the linux-x64 archive of the release the single pin source `.omp-pin` names, fetched at build time from that release's download address and checked against the Dockerfile's `ARG OMP_SHA256` (a bump of `.omp-pin` moves that digest in the same commit), and laid out as a tmux host's `mise x github:cybermonklabs/oh-my-pi@<version>` lays it out;
+  — the linux-x64 archive of the release `.omp-pin` names, fetched at build time from that release's download address and checked against the Dockerfile's `ARG OMP_SHA256`, and laid out as a tmux host's `mise x github:cybermonklabs/oh-my-pi@<version>` lays it out;
   installed at `/opt/omp/bin/omp` (`LEGION_OMP_PATH`).
+  Bazel verifies the same archive against the `omp` row in `.github/ci-tools.yaml`.
+  Update both digest values when bumping `.omp-pin`.
   A figure measured on that binary names its build: read the source at the fork tag `.omp-pin` names (`git ls-remote --tags https://github.com/cybermonklabs/oh-my-pi.git 'v<version>'`), and compare `sha256sum "$LEGION_OMP_PATH"` with the `bin/omp` of that release's linux-x64 archive, since a pod's binary can be another build and `--version` prints only the upstream version, the same for every fork release of that version.
 
 - `legion` (`packages/daemon`), compiled from the same commit at `go.work`'s Go version, static, at `/opt/legion/bin/legion` — the `legion` on `PATH` and the image's `ENTRYPOINT` — with the `agent-secrets` client beside it at `/opt/legion/bin/agent-secrets`.
@@ -257,8 +259,6 @@ It carries:
   The build fails unless the image's `tar` is that binary, by path and by SHA-256, the diversion holds, and the checks in `packages/daemon/docker/tar/` pass (the tar gate, which the Dockerfile's header describes).
   `tar-check.sh` runs the tar commands and link cases both where `openat2` answers and where it answers `ENOSYS`.
   `tar-options.sh` runs its fixed option-compatibility cases, the tar options this repository called when each case was written, where `openat2` answers `ENOSYS`.
-  Run `scripts/e2e/tar-pin.sh` when changing the tar pin.
-  It reports newer Ubuntu security fixes and checks whether a distribution's stock tar can replace the custom build.
 
 - `busybox` from Debian trixie's archive, `/usr/bin/busybox` alone:
   the `broker/` tests of example-org/deployment run their scripts under `busybox sh`, and without it they fail with "busybox is not on PATH".
@@ -434,7 +434,7 @@ the CodeGraph CLI, the CodeGraph plugin, TypeScript and the two npm language ser
 
 ## Distribution image
 
-To keep the operating-system and toolchain layers cached across Legion releases, copy Legion's files as the final filesystem layer:
+To keep the operating-system and toolchain layers cached across Legion releases, copy Legion's files after installing the base and toolchain:
 
 ```dockerfile
 FROM ghcr.io/cybermonklabs/legion-dist@sha256:<distribution-index-digest> AS legion-dist
@@ -462,11 +462,13 @@ The distribution image has no operating system or entry point and cannot run by 
 Use a Linux amd64 base with glibc 2.41 or newer, the supported baseline from Debian 13.
 The base provides the Legion user and writable home, the launcher mount points, CA certificates, shells, and any tools your worker needs.
 Install Git at `/usr/bin/git`, Jujutsu at `/usr/local/bin/jj`, GitHub CLI at `/usr/local/libexec/gh-real`, and kubectl at `/usr/local/bin/kubectl` for the copied wrappers.
+Install any deployment-specific wrappers for the copied executables after this copy.
 Put `/opt/legion/bin` and `/opt/omp/bin` first on `PATH`.
 Legion's bundled plugins run on Oh My Pi or Bun, both included.
 The distribution includes the checksum-pinned Codex runtime and its notices, the Codex Envoy plugin and the Codex role server.
 Supply Node.js and npm in the base if it installs or uses Claude Code or runs CodeGraph.
-Set the final image's `LEGION_LEAK_CHECK_TAG` to the value in the distribution image's configuration.
+Set the final image's `LEGION_LEAK_CHECK_TAG` and its `org.opencontainers.image.source`, `org.opencontainers.image.version` and `org.opencontainers.image.revision` labels from the distribution image's configuration.
+Set the final image's worker user and `ENTRYPOINT ["legion"]`.
 Install the matching Gitleaks tool separately and set `PUBLIC_LEAK_CHECK_GITLEAKS` to its path.
 
 The `legion-dist-inventory` artifact on the release run lists every packaged file and link in `dist-files.txt`.

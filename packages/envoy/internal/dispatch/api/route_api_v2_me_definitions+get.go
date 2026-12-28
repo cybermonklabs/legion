@@ -6,7 +6,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/me/definitions", Auth: authAny,
+		Method: http.MethodGet, Pattern: "/me/definitions", Caller: callerRule{Kind: callerPerson},
 		Sight: sightOwn,
 		Read:  readNoHistory,
 		Description: "The caller's own definitions (POST /definitions), one page of them, the newest first: {items, total, " +
@@ -14,9 +14,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"no other person's. It needs the person scope.",
 		Handler:  s.listMyDefinitions,
 		Resource: "definitions", Kind: kindCollection,
-		Query:       myDefinitionsQuery{},
-		Shape:       routeShape{Status: http.StatusOK, Response: page[definitionRead]{}},
-		OAuthScopes: v2PersonScope,
-		Refusals:    listRefusals(actingSessionMismatchRefusal),
+		Query:    myDefinitionsQuery{},
+		Shape:    routeShape{Status: http.StatusOK, Response: page[definitionRead]{}},
+		Refusals: listRefusals(actingSessionMismatchRefusal),
 	}
 })

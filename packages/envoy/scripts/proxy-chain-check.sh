@@ -98,7 +98,7 @@ cleanup() {
 		echo "proxy-chain-check: stop it with kill $STACK_PID, which drops its databases" >&2
 		return
 	fi
-	stack_stop
+	stack_stop "$STACK_PID" "$STACK_LOG"
 	if [ "$KEEP_STACK" = true ]; then
 		echo "proxy-chain-check: work directory kept at $WORK_DIR" >&2
 	else
