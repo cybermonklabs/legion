@@ -1034,6 +1034,7 @@ for a new test's.
 `GO_TEST_SKIP='^(TestA|TestB)$/^memory$'` makes both lines read `memory=0` and the run exit 1.
 `GO_TEST_TIMEOUT` replaces the 5-minute `-timeout` for a run of its own.
 The store-form test targets, `cipher_backend_count_test` and `api_backend_count_test`, run `backend-count-check.sh` as their `check` after their tests pass: it converts the target's own `test.log` with the Go SDK's `test2json` (`//bazel/go:test2json`, in the check target's data) and passes the stream to `backend-count.sh --report`.
+The check puts the pinned jq (`:pinned_jq`, a copy of `//bazel/tools:jq` in its data) first on `PATH`, so `backend-count.sh` runs that jq and not the runner's.
 Where `RUNNER_TEMP` is set, a standalone test run also keeps its report in `$RUNNER_TEMP/go-test-events/backend-count-*.jsonl`, one file per run.
 Elsewhere it deletes the temporary report on exit; `--report` writes no events file.
 
@@ -1048,8 +1049,8 @@ packages/envoy/scripts/database-skips.sh --report REPORT.json [-run=PATTERN] [-s
 ```
 
 `--report` names the report, and `--package` names its package by the import path the report gives it (`github.com/sjawhar/envoy/<dir>`); both are required, and events of any other package are not read.
-`database-skips-check.sh` converts a Bazel test's own log with `//bazel/go:test2json` and checks the report in the sandbox.
-`required-cases-check.sh`, the check of the API's issue-list targets, first refuses a run whose case record does not hold each test that `-test.run` names exactly once, and no other, then runs `database-skips-check.sh`.
+`database-skips-check.sh` converts a Bazel test's own log with `//bazel/go:test2json` and checks the report in the sandbox, with the pinned jq (`:pinned_jq`, in the check's data) first on `PATH`, as `backend-count-check.sh` does.
+`required-cases-check.sh`, the check of the API's issue-list targets, puts the same pinned jq first on `PATH`, refuses a run whose case record does not hold each test that `-test.run` names exactly once, and no other, then runs `database-skips-check.sh`.
 To read a local run, write its report with `go test $(scripts/nats-server-stamp.sh) -json ./internal/dispatch/api/ >REPORT.json` and name the package with `--package`.
 Such a run of the API package names its scale tests as skips unless `DISPATCH_ISSUE_LIST_SCALE_TESTS=1` is set.
 `-run=PATTERN` and `-skip=PATTERN` say which tests the run that wrote the report took, as a Bazel target's `-test.run` and `-test.skip` do, each in one shape only, `^(Name|Name|…)$`, each alternative a whole test name: `Test`, `Fuzz` or `Example`, then no whitespace and no regex metacharacter, the rule the test groups list tests by.
