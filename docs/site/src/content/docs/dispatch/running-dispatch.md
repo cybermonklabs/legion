@@ -1728,6 +1728,12 @@ rules out for what the database holds. The floor carries `b1c42d1d7d`, the first
 (cybermonklabs/legion#4350). The database refuses the dashboard publish and the registration of a
 build before `dca0357eb`, which has no owner lock protocol. A build from `dca0357eb` up to the floor
 is admitted, and only the floor keeps it out; fix forward instead.
+
+The first release that runs both search fills in `worker` alone needs an order of its own when you roll back past it with `roles`: take the Deployments that run `api` back first, by hand.
+An earlier release runs those fills in `api`, and `gcp:Dispatch` updates the Deployments that run `api` last.
+In that order no process runs the fills until the earlier `api` processes serve, and a search at a past time that the keyword fill has not reached answers `409 AS_OF_SEARCH_NOT_FILLED` meanwhile.
+Where every process runs every role, there is no such gap.
+
 Once a later release has dropped the broadcast send's old key table (migration `0141`),
 rolling back past this version also stops broadcasts: the earlier version's broadcast send reads and
 writes that table, so every broadcast send fails while the rest of that version keeps working. A tab opened

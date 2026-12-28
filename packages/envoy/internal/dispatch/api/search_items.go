@@ -121,6 +121,13 @@ func drainSearchItemsQueue(ctx context.Context, database *store.Store) searchIte
 // under the same name, so the two builds of a roll take one lease.
 const BM25CountsFillLease = "search-items-fill"
 
+// SearchWordCountsFillLease is the lease of the search word counts' walk.
+const SearchWordCountsFillLease = "search-word-counts-fill"
+
+const searchWordCountsFillInterval = time.Minute
+
+const searchWordCountsListEmptyLine = "dispatch: no project is on the search word counts' list, so the triggers keep every project's counts"
+
 // RunSearchCounts makes the BM25 counts fill's pass and then walks for the search word counts until
 // ctx ends. Every process whose roles include worker runs it, in one job on one lease caller
 // (cmd/dispatch/roles.go), so in one process only one of the two takes the search items lock at a
@@ -172,30 +179,16 @@ func runSearchCountsOn(ctx context.Context, c clock.Clock, database *store.Store
 			slog.Error("dispatch: reopening the BM25 count fill for counts of another fingerprint failed", "error", err)
 		}
 	}
-	runSearchWordCountsFillOn(ctx, c, database, leases, interval, func(ctx context.Context) {
-		if gone {
-			return
-		}
-		var owed bool
-		if owed, gone = fill.owed(ctx); owed {
-			_, gone = tryLeasedFill(ctx, leases, BM25CountsFillLease, fill)
-		}
-	})
-}
-
-// SearchWordCountsFillLease is the lease of the search word counts' walk.
-const SearchWordCountsFillLease = "search-word-counts-fill"
-
-const searchWordCountsFillInterval = time.Minute
-
-const searchWordCountsListEmptyLine = "dispatch: no project is on the search word counts' list, so the triggers keep every project's counts"
-
-func runSearchWordCountsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, interval time.Duration, beforeLook func(context.Context)) {
 	interval = cmp.Or(interval, searchWordCountsFillInterval)
 	sayEmpty := true
 	warned := map[string]int{}
 	for {
-		beforeLook(ctx)
+		if !gone {
+			var owed bool
+			if owed, gone = fill.owed(ctx); owed {
+				_, gone = tryLeasedFill(ctx, leases, BM25CountsFillLease, fill)
+			}
+		}
 		listed, relists, err := database.SearchWordCountsOwed(ctx)
 		switch {
 		case ctx.Err() != nil:

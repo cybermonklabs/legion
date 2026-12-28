@@ -466,7 +466,7 @@ func TestTheSearchWordCountsLoopWaitsOnAnEmptyListAndFillsALaterRelist(t *testin
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		runSearchWordCountsFillOn(walkCtx, fake, database, leases, 0, func(context.Context) {})
+		runSearchCountsOn(walkCtx, fake, database, leases, nil, 0)
 	}()
 	defer func() {
 		stopWalk()
@@ -549,7 +549,7 @@ func TestASearchWordCountsWalkASiblingHoldsGoesOnFromItsCursorOnceTheLeaseIsFree
 	const interval = 2 * time.Second
 	go func() {
 		defer close(returned)
-		runSearchWordCountsFillOn(walkCtx, fake, database, leases, interval, func(context.Context) {})
+		runSearchCountsOn(walkCtx, fake, database, leases, nil, interval)
 	}()
 	defer func() {
 		stopWalk()

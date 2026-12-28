@@ -320,9 +320,9 @@ type bm25CountsFillBatchResult struct {
 // migration 20261218160046. The batch's scan and write also call search_items_bm25_min_bytes and
 // search_items_bm25_terms_of, and the fingerprint again, and their errors do not pass through it: a
 // missing search_items_bm25_min_bytes or search_items_bm25_terms_of, or a function dropped after
-// the reopen, fails the batch, which the fill logs and tries again after its retry, five minutes
-// (api's bm25CountsFillRetry). A fingerprint already missing at the reopen fails the reopen, which
-// stops the fill.
+// the reopen, fails the batch, which the fill logs and tries again at its next look, about a
+// minute later (api.RunSearchCounts). A fingerprint already missing at the reopen fails the reopen,
+// which stops the fill.
 var ErrBM25CountsFillGone = errors.New("the BM25 counts fill cannot read its progress row, or a table or function it uses is missing")
 
 const (

@@ -7625,7 +7625,12 @@ func TestTheKeywordFillContinuesFromItsCursorInANewProcess(t *testing.T) {
 		return fmt.Sprintf("the cursor at event %d", cursor), cursor == last
 	})
 
-	requireKeywordFillContinuedFrom(t, database, writes(), firstHolder, secondHolder, left, kept)
+	recorded := writes()
+	requireKeywordFillContinuedFrom(t, database, recorded, firstHolder, secondHolder, left, kept)
+	if i := slices.IndexFunc(recorded, func(write keywordFillWrite) bool { return write.holder == secondHolder }); i >= 0 && recorded[i].eventID <= left {
+		t.Errorf("the new process's first batch left the cursor at %d, want it past %d, since every event stood before the process started: %+v",
+			recorded[i].eventID, left, recorded)
+	}
 	textversionstest.RequireOnlyRowsOf(t, database, textversionstest.OneEach(ids...))
 }
 
