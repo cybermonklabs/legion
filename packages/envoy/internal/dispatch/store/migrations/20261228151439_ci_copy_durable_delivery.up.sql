@@ -19,3 +19,17 @@ alter table ci_loss_recovery add column durable_proved boolean not null default 
 -- A gap row the durable's deliveries proved names an exact range, and is never
 -- widened: the copies between two proved ranges were delivered.
 alter table ci_event_gaps add column durable_proved boolean not null default false;
+-- The read role dispatch_reader reads the columns above, as it reads the rest of the CI lane
+-- (20261224052013); none holds a credential, a key or a token. A grant takes no lock that a read or
+-- a write of the table waits on.
+do $$
+begin
+    if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+        return;
+    end if;
+    grant select (delivered_at, delivered_consumer_created, delivered_consumer_seq, delivered_epoch,
+        delivered_seq, held_jumps) on public.ci_event_positions to dispatch_reader;
+    grant select (durable_proved) on public.ci_loss_recovery to dispatch_reader;
+    grant select (durable_proved) on public.ci_event_gaps to dispatch_reader;
+end
+$$;

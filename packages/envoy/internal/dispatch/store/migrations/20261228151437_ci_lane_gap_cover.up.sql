@@ -1,4 +1,4 @@
--- 20261225054513_ci_lane_gap_cover.up.sql
+-- 20261228151437_ci_lane_gap_cover.up.sql
 --
 -- The listener now stores each CI receipt before its copy, so a loss range whose receipt coverage
 -- is proved holds a receipt for every copy it lost, and the lane gap it holds stops marking statuses
@@ -118,4 +118,23 @@ returns boolean language sql stable as $$
                 and coalesce(ci_status_known_at(s), '-infinity') < e.gap_to)),
         false)
     from ci_window_evidence_stamp(p_repo, p_head) e
+$$;
+
+-- The read role dispatch_reader reads the tables and columns above, as it reads the rest of the CI
+-- lane (20261224052013); none holds a credential, a key or a token. A grant takes no lock that a
+-- read or a write of the table waits on.
+do $$
+begin
+    if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+        return;
+    end if;
+    grant select (generation, migrated_at) on public.ci_lane_receipt_first to dispatch_reader;
+    grant select (published_at) on public.ci_lane_controls to dispatch_reader;
+    grant select (known_at, known_status_created_at, known_status_id) on public.ci_commit_statuses to dispatch_reader;
+    grant select (claim_versioned, read_attempts, status_created_at, status_id) on public.ci_receipt_debts to dispatch_reader;
+    grant select (seq, stream_epoch) on public.ci_receipt_commits to dispatch_reader;
+    grant select (ack_unproved_at, ledger_from) on public.ci_event_positions to dispatch_reader;
+    grant select (unapplied_from, unmeasured) on public.ci_event_gaps to dispatch_reader;
+    grant select (one, published_at) on public.ci_lane_copy_first to dispatch_reader;
+end
 $$;

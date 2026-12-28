@@ -1,9 +1,9 @@
 -- pgmigrate:non-transactional
--- 20261225054514_ci_receipt_debts_earlier_claims.up.sql
+-- 20261228151438_ci_receipt_debts_earlier_claims.up.sql
 --
 -- The claims the loss pass takes back at each pass: a claim on a receipt row that names a status
 -- version, written outside a transaction that follows the status-version rule, so by a Dispatch of
--- a release before 20261225054513, which can never settle the row it claimed
+-- a release before 20261228151437, which can never settle the row it claimed
 -- (cievents.RepairStep.recoverLoss). The index holds only such claims, which exist only while a
 -- roll or a rollback crosses that release, so each pass reads an empty index.
 --

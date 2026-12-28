@@ -661,9 +661,10 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 	var counted []ciGap
 	changed := false
 	for _, gap := range finding.gaps {
-		if ciGapProved(gap.reason) {
+		if ciGapProved(gap.reason) || gap.reason == ciGapRetentionTail {
 			// ci-purge records its loss as a closed operator row before it deletes the copies, so
-			// a proved range that row covers is that recorded loss: it writes no row and extends none.
+			// a proved range or an unproved tail that row covers is that recorded loss: it writes no
+			// row and extends none.
 			var covered bool
 			if err := tx.QueryRow(ctx, `select exists (select 1 from ci_event_gaps
 				where stream_epoch = $1 and operator_purge and first_seq <= $2 and last_seq >= $3)`,
