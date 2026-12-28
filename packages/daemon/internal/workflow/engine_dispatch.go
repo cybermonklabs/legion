@@ -143,7 +143,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 				return intake.Result{}, nil
 			}
 		}
-		return intake.Result{}, e.leaveHolding(ctx, tx, *issue, fact.Status, movedBy(fact), stopHolds(fact))
+		return intake.Result{}, e.leaveHolding(ctx, tx, *issue, fact.Status, movedBy(fact), stopHolds(fact), stopSeq(fact))
 	}
 	if fact.Status == "todo" && (issue.Phase == phase.Verifying || issue.Phase == phase.Done) {
 		if placed, err := e.requestDoor(ctx, tx, *issue, fact); err != nil || placed {
@@ -179,7 +179,7 @@ func (e *Engine) labelRemoved(ctx context.Context, tx pgx.Tx, issue record.Issue
 			return false, nil
 		}
 	}
-	return true, e.leaveHolding(ctx, tx, issue, labelRemovedLeave, movedBy(fact), true)
+	return true, e.leaveHolding(ctx, tx, issue, labelRemovedLeave, movedBy(fact), true, labelStopSeq(fact))
 }
 
 func (e *Engine) resumeStopped(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue, listedResume bool) (bool, error) {
@@ -272,6 +272,29 @@ func stopHolds(fact intake.DispatchIssue) bool {
 	return fact.PersonActor != "" || fact.ControllerMove()
 }
 
+// stopSeq is the Dispatch sequence of the issue's own status event that a person's or the
+// controller's stop applies: the by_seq Dispatch's notice of that stop carries to each open
+// descendant. A listing and the daemon's own write prove it as StatusMoveSeq; an event that shows
+// its own status change is that event. Zero where the fact proves neither.
+func stopSeq(fact intake.DispatchIssue) int64 {
+	if fact.StatusMoveSeq > 0 && fact.StatusMoveSeq <= fact.Seq {
+		return fact.StatusMoveSeq
+	}
+	if fact.StatusChanged && !fact.Observed {
+		return fact.Seq
+	}
+	return 0
+}
+
+// labelStopSeq is the sequence of the event that removed the issue's label: a delivered event that
+// first shows the label gone. A listing does not say which event removed it.
+func labelStopSeq(fact intake.DispatchIssue) int64 {
+	if fact.Observed {
+		return 0
+	}
+	return fact.Seq
+}
+
 func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
 	if issue.Phase != phase.Verifying {
 		return false, nil
@@ -288,7 +311,11 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 		if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
 			return false, err
 		}
-		return true, e.ApplyStop(ctx, tx, issue, record.StopInput{Issue: issue.Key, By: issue.Key, Cause: record.StopBacklog})
+		in := record.StopInput{Issue: issue.Key, By: issue.Key, Cause: record.StopBacklog, BySeq: stopSeq(fact)}
+		if won, err := e.fenceStop(ctx, tx, issue.Key, in); err != nil || !won {
+			return err == nil, err
+		}
+		return true, e.ApplyStop(ctx, tx, issue, in)
 	case resumesPark(issue, fact):
 		if fact.Status == "todo" {
 			issue.Status = PhaseStatus(phase.Verifying)

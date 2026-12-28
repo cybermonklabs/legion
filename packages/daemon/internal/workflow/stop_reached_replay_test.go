@@ -323,6 +323,21 @@ func (r *replayRig) holds(when, key, by string, before int, released bool) int {
 	return n
 }
 
+// noNewEnds checks that no session end of any kind was written for key since before. The executor
+// acts on an end_session row by its claim token alone, past the claim's last start, so a late stop
+// that writes one ends the resumed run's sessions even where it marks nothing.
+func (r *replayRig) noNewEnds(when, key string, before int) {
+	r.t.Helper()
+	if n := r.ends(key); n != before {
+		r.t.Fatalf("%s %s has %d session ends, %d before; want no new one", key, when, n, before)
+	}
+}
+
+func (r *replayRig) ends(key string) int {
+	r.t.Helper()
+	return len(superviseRowsOf(r.t, r.pool, key, "end_session"))
+}
+
 func TestAStopFromAnotherProjectWalksBeneathARecipientItDoesNotStop(t *testing.T) {
 	t.Parallel()
 	t.Run("a recipient this project does not record", func(t *testing.T) {
@@ -353,6 +368,18 @@ func TestAStopFromAnotherProjectWalksBeneathARecipientItDoesNotStop(t *testing.T
 		r.mustDeliverTo(beneathRecipient, replayOther, 4)
 		r.holds("after its own todo and the second stop's replay", beneathRoot, "", root, false)
 	})
+	t.Run("recipient becomes recorded before replay", func(t *testing.T) {
+		t.Parallel()
+		r := newBeneathRig(t, false)
+		r.mustDeliverTo(beneathRecipient, replaySource, 3)
+		released := r.holds("after the stop of the unrecorded issue above it", beneathRoot, replaySource, 0, true)
+		r.resumeRoot(beneathRoot, beneathClosed)
+		liveRootOf(t, r.pool, beneathRecipient, 0)
+		ends := r.ends(beneathRoot)
+		r.mustDeliverTo(beneathRecipient, replaySource, 3)
+		r.holds("after its own todo, the record of the issue the stop names, and the stop's replay", beneathRoot, "", released, false)
+		r.noNewEnds("after its own todo, the record of the issue the stop names, and the stop's replay", beneathRoot, ends)
+	})
 	t.Run("a stop with no source sequence that names an unrecorded issue", func(t *testing.T) {
 		t.Parallel()
 		r := newBeneathRig(t, false)
@@ -362,4 +389,43 @@ func TestAStopFromAnotherProjectWalksBeneathARecipientItDoesNotStop(t *testing.T
 		r.holds("after a stop with no source sequence", beneathRoot, "", 0, false)
 		r.fenceAnswered()
 	})
+}
+
+const (
+	unrecordedTop    = "LEGION-310"
+	unrecordedMiddle = "LEGION-311"
+	behindUnrecorded = "LEGION-312"
+)
+
+// Dispatch sends its own notice of a stop to every open descendant of the stopped issue, in every
+// project. A recorded root whose parent this project does not record is out of reach of a walk from
+// an issue above that parent, so its own notice is what stops it, and the receive path reads
+// nothing from Dispatch to find it.
+func TestARootBeneathAnUnrecordedParentIsStoppedByItsOwnNoticeOnce(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	middle := unrecordedMiddle
+	seedAt(t, pool, record.Issue{Key: behindUnrecorded, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: behindUnrecorded, Parent: &middle, Project: "LEGION", Title: behindUnrecorded, Phase: phase.Implementing, Generation: 1,
+		Status: "in_progress", DispatchStatus: "in_progress", Rank: "W", LastDispatchSeq: 1}, phase.Implementing)
+	seedSlot(t, pool, record.Slot{Issue: behindUnrecorded, Index: 0})
+	seedWorkingClaim(t, pool, behindUnrecorded, behindUnrecorded)
+	r := fencedStopRig(t, pool)
+
+	r.mustDeliverTo(unrecordedTop, replaySource, 3)
+	r.holds("after the stop of the unrecorded issue two levels above it", behindUnrecorded, "", 0, false)
+	r.noNewEnds("after the stop of the unrecorded issue two levels above it", behindUnrecorded, 0)
+	r.fenceAnswered()
+
+	r.mustDeliverTo(behindUnrecorded, replaySource, 3)
+	released := r.holds("after its own notice of the same stop", behindUnrecorded, replaySource, 0, true)
+	r.fenceAnswered(stopAnswer{seq: 3, claimed: true})
+
+	r.resumeRoot(behindUnrecorded, unrecordedMiddle)
+	ends := r.ends(behindUnrecorded)
+	r.mustDeliverTo(unrecordedTop, replaySource, 3)
+	r.mustDeliverTo(behindUnrecorded, replaySource, 3)
+	r.holds("after its own todo and a replay of each notice", behindUnrecorded, "", released, false)
+	r.noNewEnds("after its own todo and a replay of each notice", behindUnrecorded, ends)
+	r.fenceAnswered(stopAnswer{seq: 3, claimed: true}, stopAnswer{seq: 3, claimed: false})
 }

@@ -21,6 +21,12 @@ type StopInput struct {
 	By    string
 	Cause StopCause
 
+	// BySeq is the Dispatch sequence of By's own event that made the stop, in By's own project: the
+	// by_seq Dispatch's notice of the stop carries to each open descendant of By. A stop that knows
+	// it claims (issue, By, BySeq) on each issue it marks or releases, so the same stop reaching an
+	// issue again by another route applies nothing there. Zero where the entry does not know it.
+	BySeq int64
+
 	// LeaveStatus is set when the caller owns the named issue's leave.
 	LeaveStatus string
 }

@@ -26,8 +26,9 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 // what the leave reaches. R36 gives those writers: only a person or the project's controller can
 // remove the label, and Dispatch refuses the rest with 403. A leave from any other mover is an
 // internal park, which keeps the runs beneath the issue for its return, as a release for want of a
-// slot does.
-func (e *Engine) leaveHolding(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, holds bool) error {
+// slot does. seq is the Dispatch sequence of the issue's own event that made the stop, zero where
+// the caller does not know it (see record.StopInput.BySeq).
+func (e *Engine) leaveHolding(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, holds bool, seq int64) error {
 	if !holds || !stopsWork(status) {
 		return e.leave(ctx, tx, issue, status, by)
 	}
@@ -35,7 +36,11 @@ func (e *Engine) leaveHolding(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if status == labelRemovedLeave {
 		cause = record.StopLabelRemoved
 	}
-	return e.stopLeaving(ctx, tx, issue, status, by, record.StopInput{Issue: issue.Key, By: issue.Key, Cause: cause})
+	in := record.StopInput{Issue: issue.Key, By: issue.Key, Cause: cause, BySeq: seq}
+	if won, err := e.fenceStop(ctx, tx, issue.Key, in); err != nil || !won {
+		return err
+	}
+	return e.stopLeaving(ctx, tx, issue, status, by, in)
 }
 
 func (e *Engine) stopLeaving(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, in record.StopInput) error {
@@ -993,6 +998,8 @@ func (e *Engine) stopMembers(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	return nil
 }
 
+// openStopMembers answers the tree root of issue and the members beneath issue a stop reaches, those
+// Dispatch shows open, each also when another stop already holds it.
 func (e *Engine) openStopMembers(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.Issue, []record.Issue, error) {
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		if held, err := record.OperatorHoldsTree(ctx, e.store, tx, issue); err != nil || held {
@@ -1012,8 +1019,43 @@ func (e *Engine) openStopMembers(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return record.Issue{}, nil, err
 	}
-	open := slices.DeleteFunc(beneath, func(member record.Issue) bool { return member.StoppedBy != "" || !reaches[member.Key] })
-	return root, open, nil
+	return root, slices.DeleteFunc(beneath, func(member record.Issue) bool { return !reaches[member.Key] }), nil
+}
+
+// fenceStop claims a stop that knows By's own sequence on one issue it reaches. The pair (By,
+// BySeq) is the one Dispatch's notice of the stop carries to each open descendant of By, so of the
+// local walk, that notice and a replay of either, whichever comes after the first finds the claim
+// and leaves the issue as it stands, also after the issue's own todo resumed it. It answers false
+// where the claim already stands. A stop with no sequence claims nothing and reaches each issue:
+// ClaimStopSeen refuses a sequence of zero or less.
+func (e *Engine) fenceStop(ctx context.Context, tx pgx.Tx, key string, in record.StopInput) (bool, error) {
+	if in.BySeq <= 0 {
+		return true, nil
+	}
+	claimed, err := e.store.ClaimStopSeen(ctx, tx, key, in.By, in.BySeq, e.now())
+	if err != nil || claimed {
+		return claimed, err
+	}
+	e.logOnCommit(ctx, "workflow: this stop already reached the issue, so it leaves the issue as it stands",
+		"issue", key, "named", in.Issue, "by", in.By, "bySeq", in.BySeq, "cause", string(in.Cause))
+	return false, nil
+}
+
+// fenceStops claims the stop on each reached issue, and answers the ones whose claim it won, those
+// not held by another stop first: the open ones it marks and releases. A held issue is claimed too,
+// so a replay of this stop after the issue's own todo does not take it again.
+func (e *Engine) fenceStops(ctx context.Context, tx pgx.Tx, in record.StopInput, reached []record.Issue) ([]record.Issue, error) {
+	open := make([]record.Issue, 0, len(reached))
+	for _, issue := range reached {
+		won, err := e.fenceStop(ctx, tx, issue.Key, in)
+		if err != nil {
+			return nil, err
+		}
+		if won && issue.StoppedBy == "" {
+			open = append(open, issue)
+		}
+	}
+	return open, nil
 }
 
 // unfinishedHandOvers answers which members a root's linger end hands over as roots of their own.
@@ -1074,7 +1116,9 @@ type treeStop struct {
 }
 
 // ApplyStop marks the entire reached set with the original issue key. The caller owns the
-// status and phase of the named issue: a verification park releases it without leaving.
+// status and phase of the named issue: a verification park releases it without leaving. Where the
+// stop knows its source's sequence, the caller has claimed it on the named issue, and ApplyStop
+// claims it on each issue beneath that it marks or releases, skipping each whose claim stands.
 func (e *Engine) ApplyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, in record.StopInput) error {
 	marked, err := e.applyStop(ctx, tx, issue, in)
 	if err != nil {
@@ -1096,7 +1140,11 @@ func (e *Engine) applyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 			}
 		}
 	}
-	root, members, err := e.openStopMembers(ctx, tx, issue)
+	root, reached, err := e.openStopMembers(ctx, tx, issue)
+	if err != nil {
+		return 0, err
+	}
+	members, err := e.fenceStops(ctx, tx, in, reached)
 	if err != nil {
 		return 0, err
 	}
@@ -1105,7 +1153,7 @@ func (e *Engine) applyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 		return 0, err
 	}
 	roots = slices.DeleteFunc(roots, func(below record.Issue) bool { return below.Tree == issue.Tree })
-	trees, below, err := e.treeStops(ctx, tx, roots)
+	trees, below, err := e.treeStops(ctx, tx, roots, in)
 	if err != nil {
 		return 0, err
 	}
@@ -1129,7 +1177,10 @@ func (e *Engine) applyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	return marked, e.stopTrees(ctx, tx, trees, status, in.By)
 }
 
-func (e *Engine) treeStops(ctx context.Context, tx pgx.Tx, roots []record.Issue) ([]treeStop, []string, error) {
+// treeStops answers the separate trees beneath a stop's issue that it reaches and the keys it marks
+// there. A root the stop reaches, held by another stop or not, takes the claim, and the stop goes
+// into its tree only on a won claim: a lost one means this stop already reached that tree.
+func (e *Engine) treeStops(ctx context.Context, tx pgx.Tx, roots []record.Issue, in record.StopInput) ([]treeStop, []string, error) {
 	reaches, err := e.stopReaches(ctx, tx, roots...)
 	if err != nil {
 		return nil, nil, err
@@ -1137,7 +1188,20 @@ func (e *Engine) treeStops(ctx context.Context, tx pgx.Tx, roots []record.Issue)
 	trees := make([]treeStop, 0, len(roots))
 	var keys []string
 	for _, below := range roots {
-		_, open, err := e.openStopMembers(ctx, tx, below)
+		if reaches[below.Key] {
+			won, err := e.fenceStop(ctx, tx, below.Key, in)
+			if err != nil {
+				return nil, nil, err
+			}
+			if !won {
+				continue
+			}
+		}
+		_, reachedMembers, err := e.openStopMembers(ctx, tx, below)
+		if err != nil {
+			return nil, nil, err
+		}
+		open, err := e.fenceStops(ctx, tx, in, reachedMembers)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1195,7 +1259,7 @@ func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopRea
 	if err != nil || !claimed {
 		return intake.Result{}, err
 	}
-	in := record.StopInput{Issue: fact.Issue, By: fact.By, Cause: fact.Cause}
+	in := record.StopInput{Issue: fact.Issue, By: fact.By, Cause: fact.Cause, BySeq: fact.BySeq}
 	if held {
 		in.LeaveStatus = receivedLeave(fact.Cause)
 		marked, err := e.applyStop(ctx, tx, *issue, in)
@@ -1225,17 +1289,8 @@ func (e *Engine) stopBeneathUnrecorded(ctx context.Context, tx pgx.Tx, fact inta
 	if fact.BySeq <= 0 {
 		return unsequencedStop(fact)
 	}
-	claimed := make([]record.Issue, 0, len(roots))
-	for _, below := range roots {
-		ok, err := e.claimStop(ctx, tx, fact, below.Key)
-		if err != nil {
-			return err
-		}
-		if ok {
-			claimed = append(claimed, below)
-		}
-	}
-	trees, keys, err := e.treeStops(ctx, tx, claimed)
+	in := record.StopInput{Issue: fact.Issue, By: fact.By, Cause: fact.Cause, BySeq: fact.BySeq}
+	trees, keys, err := e.treeStops(ctx, tx, roots, in)
 	if err != nil {
 		return err
 	}
@@ -1247,7 +1302,7 @@ func (e *Engine) stopBeneathUnrecorded(ctx context.Context, tx pgx.Tx, fact inta
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a stop that names an issue this project does not record reached the trees beneath it",
-		"issue", fact.Issue, "by", fact.By, "bySeq", fact.BySeq, "cause", string(fact.Cause), "roots", len(claimed), "stopped", marked)
+		"issue", fact.Issue, "by", fact.By, "bySeq", fact.BySeq, "cause", string(fact.Cause), "roots", len(trees), "stopped", marked)
 	return nil
 }
 
