@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -100,6 +101,7 @@ type eventReader struct {
 	pullRequests           map[stepPullRequestKey]bool
 	posts                  map[string]bool
 	hides                  func(contracts.DispatchWorkflowActor) bool
+	askCounts              map[string]int
 }
 
 func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count int, eventAt func(int) model.Event) (eventReader, error) {
@@ -336,6 +338,16 @@ func projectEventRelationships(event *model.Event, reader eventReader) (bool, er
 	if shown, blanked := blankPosts(payload, namedPosts(payload), reader.posts); blanked {
 		payload, changed = shown, true
 	}
+	if reader.askCounts != nil && askEventKinds[event.Type] {
+		id, err := askOfEvent(*event)
+		if err != nil {
+			return false, err
+		}
+		if start, end, counted := topLevelMember(payload, model.ReferencedByCountKey); counted {
+			payload = json.RawMessage(string(payload[:start]) + strconv.Itoa(reader.askCounts[id]) + string(payload[end:]))
+			changed = true
+		}
+	}
 	agents, err := contracts.FindDispatchAgents(payload)
 	if err != nil {
 		return false, fmt.Errorf("project event %d: %w", event.ID, err)
@@ -343,6 +355,17 @@ func projectEventRelationships(event *model.Event, reader eventReader) (bool, er
 	redacted, hidden := agents.Hide(reader.hides)
 	event.Payload = json.RawMessage(redacted)
 	return changed || hidden, nil
+}
+
+func askOfEvent(event model.Event) (string, error) {
+	raw, _ := event.Payload.(json.RawMessage)
+	var ask struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(raw, &ask); err != nil {
+		return "", fmt.Errorf("decode the ask of event %d: %w", event.ID, err)
+	}
+	return ask.ID, nil
 }
 
 func projectEventFields(event *model.Event, payload json.RawMessage, reader eventReader) (json.RawMessage, error) {
