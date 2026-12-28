@@ -445,6 +445,7 @@ The four share one module, which pins their dependency versions, and one image; 
 >>>>>>> refs/up/13427now
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
 
+<<<<<<< fc6605045cdd14af1591bd50e57b9f9c64c1daef
 - `internal/rolemailruns` plays the shared fault runs for role mail (`packages/contracts/fixtures/envoy-native/role-mail-runs.json`) on any client that implements its `Client`, against a model of the role service and of the host, on a virtual clock.
   Its own tests play them on a sample client.
   They also give the sample one defect at a time, and the judge has to find each by the check that is for it, so a judge that sees nothing fails too.
@@ -458,6 +459,10 @@ The four share one module, which pins their dependency versions, and one image; 
   The first publisher on a connection owns its error handler, because the server refuses a subject outside the grant only through that handler, and the error names a subject, not a publish.
   So calls on one subject go one at a time, each behind a flush unless it takes over from an open call whose answer was certain, and every publish to such a subject goes through the package.
   A call ends at its wait even while the NATS client is stuck in a write or a dial, and the send that it leaves behind keeps the subject's turn until it ends.
+=======
+- `rolecaller` holds what a service that calls the role service needs and the listener does not: the subject and the header of its question who holds a role, and the summary of a message that it sends.
+  Nearly every package imports `listenerwire` and few call the role service, so it stands apart: a change of it builds and tests its callers alone.
+>>>>>>> 507e440f3fa
 
 - `attributiontext` owns the public pull-request attribution inputs that Dispatch reads.
   The webhook normalizer and that package use one parser, `internal/prtext`, which imports the standard library alone so intake links no Dispatch implementation.
