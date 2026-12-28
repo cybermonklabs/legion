@@ -264,3 +264,83 @@ func TestAnExitIsKeptPastAnOlderSnapshotThatArrivesAfterIt(t *testing.T) {
 		t.Fatalf("the route's close handed on %+v, want generation 7's exit with code 1", exit)
 	}
 }
+
+// A launcher's snapshot can reach the daemon after frames taken later: it releases its lock between
+// taking a snapshot and writing it, and publishes an exit after it lets the next start go. Whatever
+// order the frames arrive in, the session keeps the newest exit and the newest child, and a child is
+// gone only once an exit of its generation or a later one is known.
+func TestALateLauncherSnapshotLeavesTheNewestChildAndExit(t *testing.T) {
+	t.Parallel()
+	exit := func(generation uint64) *shimwire.LauncherExit {
+		return &shimwire.LauncherExit{Generation: generation, Code: 1}
+	}
+	child := func(generation uint64) *shimwire.LauncherChild {
+		return &shimwire.LauncherChild{Generation: generation, PID: 40 + int(generation)}
+	}
+	for _, tc := range []struct {
+		what      string
+		frames    []shimwire.LauncherState
+		wantChild uint64
+		wantExit  uint64
+	}{
+		{what: "8 runs after 7 exited, then a snapshot of 7's exit with no child",
+			frames: []shimwire.LauncherState{{LastExit: exit(7), Child: child(8)}, {LastExit: exit(7)}}, wantChild: 8, wantExit: 7},
+		{what: "8 runs after 7 exited, then a snapshot of 7 running after 6 exited",
+			frames: []shimwire.LauncherState{{LastExit: exit(7), Child: child(8)}, {LastExit: exit(6), Child: child(7)}}, wantChild: 8, wantExit: 7},
+		{what: "7 exited, then a snapshot of 7 running",
+			frames: []shimwire.LauncherState{{LastExit: exit(7)}, {Child: child(7)}}, wantExit: 7},
+		{what: "8 runs after 7 exited, then 8 exits",
+			frames: []shimwire.LauncherState{{LastExit: exit(7), Child: child(8)}, {LastExit: exit(8)}}, wantExit: 8},
+	} {
+		t.Run(tc.what, func(t *testing.T) {
+			t.Parallel()
+			launchers := testLaunchers()
+			reports := make(chan struct{}, len(tc.frames))
+			launchers.reported = func(claim.Token) { reports <- struct{}{} }
+			session := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
+			server, peer := net.Pipe()
+			t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
+			go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+			writer := shimwire.NewWriter(peer)
+			for _, frame := range tc.frames {
+				if err := writer.WriteFrame(frame); err != nil {
+					t.Fatal(err)
+				}
+				testwait.Receive(t, "the daemon's reading of the state frame", reports)
+			}
+			state, connected := launchers.state(workerToken, "pod")
+			var gotChild, gotExit uint64
+			if state.Child != nil {
+				gotChild = state.Child.Generation
+			}
+			if state.LastExit != nil {
+				gotExit = state.LastExit.Generation
+			}
+			if !connected || gotChild != tc.wantChild || gotExit != tc.wantExit {
+				t.Fatalf("the launcher reads connected=%t, child generation %d, exit generation %d; want child %d (0 for none) and exit %d",
+					connected, gotChild, gotExit, tc.wantChild, tc.wantExit)
+			}
+		})
+	}
+}
+
+// A frame the old connection had already read can be taken in after a later hello closed that
+// session, and after the close handed on what the session held then. An exit it carries is handed
+// on all the same.
+func TestAnExitReadBeforeAHelloClosedItsSessionIsHandedOn(t *testing.T) {
+	t.Parallel()
+	launchers := testLaunchers()
+	lost := make(chan shimwire.LauncherExit, 2)
+	launchers.lost = func(_ claim.Token, _ string, exit shimwire.LauncherExit) { lost <- exit }
+	old := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
+	launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
+	old.report(shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 7, Code: 1}})
+	select {
+	case exit := <-lost:
+		if exit.Generation != 7 || exit.Code != 1 {
+			t.Fatalf("the closed session handed on %+v, want generation 7's exit with code 1", exit)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the exit read on a session a later hello closed was not handed on, want generation 7's exit handed on")
+	}
+}

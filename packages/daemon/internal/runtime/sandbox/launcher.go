@@ -114,17 +114,7 @@ func (s *launcherSession) ServeLauncher(conn net.Conn, reader *bufio.Reader, wri
 		}
 		switch value := frame.(type) {
 		case shimwire.LauncherState:
-			s.mu.Lock()
-			s.state = s.merged(value)
-			select {
-			case <-s.ready:
-			default:
-				close(s.ready)
-			}
-			s.mu.Unlock()
-			if s.owner.reported != nil {
-				s.owner.reported(s.token)
-			}
+			s.report(value)
 		case shimwire.LauncherStartResult:
 			s.mu.Lock()
 			if value.OK && (s.state.LastExit == nil || s.state.LastExit.Generation < value.RunningGeneration) &&
@@ -178,6 +168,21 @@ func (s *launcherSession) deliver(id string, frame shimwire.Frame) {
 	if waiter != nil {
 		waiter <- frame
 		close(waiter)
+	}
+}
+
+// report takes a launcher's state frame into the session.
+func (s *launcherSession) report(value shimwire.LauncherState) {
+	s.mu.Lock()
+	s.state = s.merged(value)
+	select {
+	case <-s.ready:
+	default:
+		close(s.ready)
+	}
+	s.mu.Unlock()
+	if s.owner.reported != nil {
+		s.owner.reported(s.token)
 	}
 }
 
