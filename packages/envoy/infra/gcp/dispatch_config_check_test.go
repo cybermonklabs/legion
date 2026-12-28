@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -88,6 +90,7 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 				budget.MaxConnections = 3 + 6*perPod + 3
 				return connectionBudgetArgs(2, false, budget)
 			}, []string{"DISPATCH_CONNECTION_BUDGET", "DISPATCH_CONNECTION_PROCESSES"}},
+			{"role entries with every pool size", dispatchRoleArgsWithEveryPoolSize, append([]string{"DISPATCH_ROLES"}, dispatchPoolSettingNames()...)},
 			{"Azure answerer of the legacy chat branch", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 				setAzureSignIn(a)
 				a.AzureChatEndpoint = pulumi.String("https://example.services.ai.azure.com/models")
@@ -110,7 +113,7 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 					t.Parallel()
 					args := row.args()
 					args.MigrateStep = step
-					m, err := runDispatch(t, args, true)
+					m, err := runDispatchNamed(t, args.Hostname, args, true)
 					require.NoError(t, err)
 					names := renderedDispatchVariables(m)
 					for _, name := range row.renders {
@@ -135,6 +138,35 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 			t.Errorf("envoy-dispatch config check classes %s %s, which the component renders in %s", name, class, rendered[name])
 		}
 	}
+}
+
+func dispatchRoleArgsWithEveryPoolSize() *gcp.DispatchArgs {
+	args := dispatchRoleArgs()
+	worker := roles.Of(roles.Worker)
+	defaults := map[string]int{}
+	for _, row := range store.PoolTable() {
+		if row.Configurable {
+			defaults[row.Setting] = row.DefaultFor(worker)
+		}
+	}
+	sizes := &gcp.DispatchPoolSizesArgs{}
+	for _, setting := range gcp.DispatchPoolSettings() {
+		size := defaults[setting.Setting] + 1
+		if setting.Setting == "DISPATCH_POOL_SIZE_SHARED" {
+			size = 16
+		}
+		setting.Set(sizes, &size)
+	}
+	args.Roles[1].PoolSizes = sizes
+	return args
+}
+
+func dispatchPoolSettingNames() []string {
+	var names []string
+	for _, setting := range gcp.DispatchPoolSettings() {
+		names = append(names, setting.Setting)
+	}
+	return names
 }
 
 func renderedDispatchVariables(m *pulumitest.Mocks) map[string]string {

@@ -39,7 +39,7 @@ func readReadyz(t *testing.T, baseURL string, bound time.Duration) readyzObserva
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/readyz", nil)
 	if err != nil {
-		t.Fatal(err)
+		return readyzObservation{Err: err}
 	}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -72,19 +72,16 @@ func waitReadyz(t *testing.T, p *dispatchProcess, missing ...string) {
 	t.Helper()
 	listening := p.listeningLine()
 	testwait.Eventually(t, "Dispatch to log "+listening, func() bool {
-		if strings.Contains(p.Output.String(), listening) {
-			return true
-		}
 		select {
 		case <-p.Exited:
-			if !strings.Contains(p.Output.String(), listening) {
-				t.Fatalf("Dispatch exited before it logged %q:\n%s", listening, p.Output)
-			}
 			return true
 		default:
-			return false
+			return strings.Contains(p.Output.String(), listening)
 		}
 	})
+	if !strings.Contains(p.Output.String(), listening) {
+		t.Fatalf("Dispatch exited before it logged %q:\n%s", listening, p.Output)
+	}
 	var last readyzObservation
 	defer func() {
 		if !last.matches(missing) {
@@ -94,12 +91,15 @@ func waitReadyz(t *testing.T, p *dispatchProcess, missing ...string) {
 	testwait.Eventually(t, "readyz to report the expected prerequisites", func() bool {
 		select {
 		case <-p.Exited:
-			t.Fatalf("Dispatch exited while waiting for /readyz to report %v", missing)
+			return true
 		default:
 		}
 		last = readReadyz(t, p.url(""), 2*time.Second)
 		return last.matches(missing)
 	})
+	if !last.matches(missing) {
+		t.Fatalf("Dispatch exited while waiting for /readyz to report %v", missing)
+	}
 }
 
 const releaseAssetPath = "/assets/main.js"

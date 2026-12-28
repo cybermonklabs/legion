@@ -50,16 +50,21 @@ func newUnreadableTakeover(t *testing.T, name string) *unreadableTakeover {
 	t.Helper()
 	reads, harness := unreadableHarness(t)
 	r := &unreadableTakeover{reads: reads, harness: harness, role: name + "-role", previous: "ses_" + name + "_previous"}
+	r.storeRoleMessage(t, r.agent(), name)
+	return r
+}
+
+func (r *unreadableTakeover) storeRoleMessage(t *testing.T, subject, name string) {
+	t.Helper()
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+r.role, name+"."+id.New())
-	ack, err := harness.client.JS().Publish(r.agent(), marshalListenerEnvelope(t, item), natsgo.Context(testwait.Context(t)))
+	ack, err := r.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item), natsgo.Context(testwait.Context(t)))
 	if err != nil {
-		t.Fatalf("store a role message of %s on %s: %v", r.role, r.agent(), err)
+		t.Fatalf("store a role message of %s on %s: %v", r.role, subject, err)
 	}
 	r.eventID, r.first = item.EventID, ack.Sequence
-	if _, _, err := harness.registry.SetRole("ses_"+name+"_taker", "test-machine", r.role, false); err != nil {
+	if _, _, err := r.harness.registry.SetRole("ses_"+name+"_taker", "test-machine", r.role, false); err != nil {
 		t.Fatalf("claim %s: %v", r.role, err)
 	}
-	return r
 }
 
 func (r *unreadableTakeover) agent() string { return contracts.LegacyAgentSubject(r.previous) }
@@ -67,7 +72,9 @@ func (r *unreadableTakeover) agent() string { return contracts.LegacyAgentSubjec
 func (r *unreadableTakeover) write(t *testing.T, record bus.TakeoverRecord) bus.StoredTakeoverRecord {
 	t.Helper()
 	record.Role, record.Previous = r.role, r.previous
-	record.ClaimedAt = time.Now().Add(-takeoverRecordLife - 10*time.Minute).UnixMilli()
+	if record.ClaimedAt == 0 {
+		record.ClaimedAt = time.Now().Add(-takeoverRecordLife - 10*time.Minute).UnixMilli()
+	}
 	if err := r.harness.client.WriteTakeoverRecord(testwait.Context(t), bus.TakeoverSubject(r.role, r.previous, id.New()), record); err != nil {
 		t.Fatalf("write the takeover record of %s: %v", r.role, err)
 	}
@@ -93,6 +100,9 @@ func (r *unreadableTakeover) requireNotFinishedOnTheMiss(t *testing.T, stored bu
 	if !errors.Is(err, bus.ErrUnreadableSubject) {
 		t.Fatalf("the pass answered %v; want bus.ErrUnreadableSubject", err)
 	}
+	if next := r.record(t).Record.Next; next != stored.Record.Next {
+		t.Fatalf("the takeover record of %s goes on from %d after the miss; want %d, before the message", r.role, next, stored.Record.Next)
+	}
 	r.reads.Heal()
 	if _, err := runTakeoverPasses(testwait.Context(t), r.harness.config, []bus.StoredTakeoverRecord{r.record(t)}); err != nil {
 		t.Fatalf("run the record's passes once the leader reads %s again: %v", r.agent(), err)
@@ -100,8 +110,9 @@ func (r *unreadableTakeover) requireNotFinishedOnTheMiss(t *testing.T, stored bu
 	if copies := copiesOf(storedEnvelopes(t, r.harness.client, bus.KeptRoleSubject(r.role)), r.eventID); copies != 1 {
 		t.Fatalf("role %s's kept lane holds %d copies of message %s once the leader reads %s again; want 1:\n%s", r.role, copies, r.eventID, r.agent(), r.harness.logs.String())
 	}
-	if !r.record(t).Record.Finished {
-		t.Fatalf("the takeover record of %s is unfinished after the pass that copied its last message", r.role)
+	past := time.Since(time.UnixMilli(stored.Record.ClaimedAt)) > takeoverRecordLife
+	if finished := r.record(t).Record.Finished; finished != past {
+		t.Fatalf("the takeover record of %s is finished=%t after the pass that copied its last message; want %t, whether its life is over", r.role, finished, past)
 	}
 }
 
@@ -129,12 +140,84 @@ func TestAFloorMissedTakeoverRecordDoesNotFinishOnAFirstMessageItCannotRead(t *t
 	r.requireNotFinishedOnTheMiss(t, stored)
 }
 
+// TestATakeoverPassDoesNotFinishOnAFormsMessageItCannotRead holds a pass to the rule of the agent
+// subject on a per-session form of the former holder, which it reads by a filter that names no one
+// session's subject: the record stays unfinished, the ERROR names the former holder, and the pass
+// after the leader reads the message again copies it.
+func TestATakeoverPassDoesNotFinishOnAFormsMessageItCannotRead(t *testing.T) {
+	t.Parallel()
+	for _, form := range []struct{ name, stored, filter string }{
+		{"Dispatch's form", "notifications.dispatch.agent.INFRA.%s", "notifications.dispatch.agent.*.%s"},
+		{"the merge-state form", "notifications.github._._.merge_state.%s.acme.widgets.7", "notifications.github._._.merge_state.%s.>"},
+	} {
+		for _, miss := range []struct {
+			name   string
+			kind   bustest.ReadKind
+			read   string
+			listed bool
+			record func(first uint64) bus.TakeoverRecord
+		}{
+			{"the next message", bustest.NextRead, "next", false, func(first uint64) bus.TakeoverRecord { return bus.TakeoverRecord{Next: first} }},
+			{"the next message of a listed form", bustest.NextRead, "next", true, func(first uint64) bus.TakeoverRecord {
+				return bus.TakeoverRecord{Next: first, ClaimedAt: time.Now().UnixMilli()}
+			}},
+			{"the end", bustest.LastRead, "end", false, func(first uint64) bus.TakeoverRecord { return bus.TakeoverRecord{Next: first} }},
+			{"the first message since the claim", bustest.SinceRead, "since", false, func(uint64) bus.TakeoverRecord { return bus.TakeoverRecord{FloorMissed: true} }},
+		} {
+			t.Run(form.name+"/"+miss.name, func(t *testing.T) {
+				t.Parallel()
+				reads, harness, met, logs := unreadableOwnerHarness(t)
+				r := &unreadableTakeover{reads: reads, harness: harness, role: "unread-form-role", previous: "ses_unread_form_previous"}
+				stored, filter := fmt.Sprintf(form.stored, r.previous), fmt.Sprintf(form.filter, r.previous)
+				r.storeRoleMessage(t, stored, "unread-form")
+				record := r.write(t, miss.record(r.first))
+				reads.Fail(miss.kind, filter, -1)
+				if miss.listed {
+					mail, err := listFormMail(testwait.Context(t), harness.client)
+					if err != nil || mail.leavesOut(r.previous, filter) {
+						t.Fatalf("UNKNOWN: the list of the forms that hold a message = %+v, %v; want it to name %s", mail, err, stored)
+					}
+					r.harness.config.formMail = &formMail{last: mail.last}
+					if _, err := runTakeoverPass(testwait.Context(t), r.harness.config, record); err != nil {
+						t.Fatalf("UNKNOWN: a pass whose list leaves %s out answered %v; want nil, since it reads no form that its list leaves out", stored, err)
+					}
+					r.harness.config.formMail = mail
+				}
+				r.requireNotFinishedOnTheMiss(t, record)
+				lines := linesIn(logs.String(), "envoy nats the stream's leader lists a message on the subject but cannot read it", nil)
+				if len(lines) != 1 {
+					t.Fatalf("the pass logged %d persistent-miss lines, want one:\n%s", len(lines), logs.String())
+				}
+				for key, want := range map[string]any{"level": "ERROR", "subject": filter, "kind": "agent", "session_id": r.previous, "read": miss.read, "writer": "listener_session"} {
+					if lines[0][key] != want {
+						t.Errorf("the persistent-miss ERROR has %s=%v, want %v:\n%s", key, lines[0][key], want, logs.String())
+					}
+				}
+				requireUnreadableOwnerMetrics(t, met, 1, 0)
+			})
+		}
+	}
+}
+
 func TestAHeldHandoverRaisesItsAlertWhenItsMailCheckCannotReadTheReplacedSubject(t *testing.T) {
 	t.Parallel()
+	const previous = "ses_unread_mail_previous"
+	for _, row := range []struct{ name, stored, filter string }{
+		{"the agent subject", "notifications.agent." + previous, "notifications.agent." + previous},
+		{"Dispatch's form", "notifications.dispatch.agent.INFRA." + previous, "notifications.dispatch.agent.*." + previous},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			requireHeldHandoverAlertOnTheMiss(t, previous, row.stored, row.filter)
+		})
+	}
+}
+
+func requireHeldHandoverAlertOnTheMiss(t *testing.T, previous, agent, filter string) {
+	t.Helper()
 	reads, harness := unreadableHarness(t)
 	countHandoversPending(&harness.config, harness.metrics)
-	const role, previous, successor = "unread-mail-role", "ses_unread_mail_previous", "ses_unread_mail_successor"
-	agent := contracts.LegacyAgentSubject(previous)
+	const role, successor = "unread-mail-role", "ses_unread_mail_successor"
 	ctx := testwait.Context(t)
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "unread-mail."+id.New())
 	if _, err := harness.client.JS().Publish(agent, marshalListenerEnvelope(t, item), natsgo.Context(ctx)); err != nil {
@@ -142,7 +225,7 @@ func TestAHeldHandoverRaisesItsAlertWhenItsMailCheckCannotReadTheReplacedSubject
 	}
 	now := time.Now()
 	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: now.UnixMilli()}
-	reads.Fail(bustest.NextRead, agent, -1)
+	reads.Fail(bustest.NextRead, filter, -1)
 	if err := handoverPending(ctx, harness.config, record, successor, now, now.Add(time.Hour)); err != nil {
 		t.Fatalf("hold the handover: %v", err)
 	}
@@ -218,7 +301,7 @@ func (d *unreadableDrain) requireForwardedOnceReadable(t *testing.T) {
 func TestAKeptRoleDrainDoesNotEndDrainedOnACopyItCannotRead(t *testing.T) {
 	t.Parallel()
 	d := newUnreadableDrain(t, "unread-copy")
-	d.reads.Fail(bustest.NextRead, bus.KeptRoleSubject(d.role), -1)
+	d.reads.Fail(bustest.NextRead, bus.KeptTopicPrefix+">", -1)
 	d.requireForwardedOnceReadable(t)
 }
 
@@ -231,10 +314,10 @@ func TestAKeptLaneWhoseHeadCannotBeReadIsNotSkipped(t *testing.T) {
 		t.Fatalf("readKeptLaneHead of a lane whose last copy the leader cannot read = %+v, %v; want bus.ErrUnreadableSubject, not an empty lane", head, err)
 	}
 	var hold keptSweepHold
-	walked := []walkedKeptCopy{{seq: d.kept, stored: time.Now(), window: roleKeepWindow}}
+	walked := []walkedKeptCopy{{KeptPosition: bus.KeptPosition{Sequence: d.kept, Stored: time.Now()}, window: roleKeepWindow}}
 	laneHasCopiesLeft(testwait.Context(t), d.cfg, lane, walked, &hold)
-	if hold.kept.seq != d.kept || hold.reason != keptSweepHoldUnread {
-		t.Fatalf("the sweep holds its walk at %d for %q; want it held at the lane's copy %d for %q", hold.kept.seq, hold.reason, d.kept, keptSweepHoldUnread)
+	if hold.kept.Sequence != d.kept || hold.reason != keptSweepHoldUnread {
+		t.Fatalf("the sweep holds its walk at %d for %q; want it held at the lane's copy %d for %q", hold.kept.Sequence, hold.reason, d.kept, keptSweepHoldUnread)
 	}
 	d.requireForwardedOnceReadable(t)
 }
@@ -248,13 +331,13 @@ func TestTheWakeScanOfAKeptLaneAnswersAnErrorForACopyItCannotRead(t *testing.T) 
 		t.Fatalf("keep a copy on role %s's lane: %v", role, err)
 	}
 	lane := keptLane{role: role}
-	reads.Fail(bustest.NextRead, lane.subject(), -1)
-	wakes, err := keptLaneWakesItsRole(testwait.Context(t), harness.client, lane, kept.sequence, time.Now(), roleKeepScanMax)
+	reads.Fail(bustest.NextRead, bus.KeptTopicPrefix+">", -1)
+	wakes, err := keptLaneWakesItsRole(testwait.Context(t), harness.config, lane, kept.sequence, time.Now(), roleKeepScanMax)
 	if !errors.Is(err, bus.ErrUnreadableSubject) {
 		t.Fatalf("the wake scan of a lane whose copy the leader cannot read = %t, %v; want bus.ErrUnreadableSubject", wakes, err)
 	}
 	reads.Heal()
-	if wakes, err := keptLaneWakesItsRole(testwait.Context(t), harness.client, lane, kept.sequence, time.Now(), roleKeepScanMax); err != nil || !wakes {
+	if wakes, err := keptLaneWakesItsRole(testwait.Context(t), harness.config, lane, kept.sequence, time.Now(), roleKeepScanMax); err != nil || !wakes {
 		t.Fatalf("the wake scan once the leader reads the lane again = %t, %v; want the copy to wake role %s", wakes, err, role)
 	}
 }
@@ -373,8 +456,12 @@ func TestUnreadableSweepStateDoesNotSilenceAnotherRolesPendingHandover(t *testin
 				if err != nil {
 					t.Fatalf("read the walk mark's stream identity: %v", err)
 				}
+				sweep.leader, err = harness.client.StreamLeader(ctx)
+				if err != nil {
+					t.Fatalf("read the leader the walk mark was read from: %v", err)
+				}
 				sweep.from = stored.Sequence + 1
-				sweep.mark = walkedKeptCopy{seq: stored.Sequence, stored: stored.Time, window: keptCopyWindow(bus.StoredMessage{Time: stored.Time})}
+				sweep.mark = bus.KeptPosition{Sequence: stored.Sequence, Stored: stored.Time}
 				kind, subject = bustest.NextRead, bus.KeptTopicPrefix+">"
 			}
 			from, mark, stream := sweep.from, sweep.mark, sweep.stream
@@ -386,7 +473,7 @@ func TestUnreadableSweepStateDoesNotSilenceAnotherRolesPendingHandover(t *testin
 				sweepAgain(t, harness.config, sweep)
 				witnessed := false
 				for _, read := range reads.Reads()[before:] {
-					if read.Kind == kind && read.Subject == subject && read.Unread == row.fail && (!row.mark || read.Seq == mark.seq) {
+					if read.Kind == kind && read.Subject == subject && read.Unread == row.fail && (!row.mark || read.Seq == mark.Sequence) {
 						witnessed = true
 					}
 				}
@@ -494,7 +581,7 @@ func TestTheProductionRelaySocketCountsAndLogsAnUnreadableStoredNotice(t *testin
 			t.Fatalf("subscribe the frame's receipt: %v", err)
 		}
 		t.Cleanup(func() { _ = answers.Unsubscribe() })
-		if err := publisher.Conn.FlushWithContext(testwait.Context(t)); err != nil {
+		if err := publisher.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the frame's receipt subscription: %v", err)
 		}
 		frame := &natsgo.Msg{Subject: bus.DeliverSubject(sessionID), Reply: reply, Data: data,

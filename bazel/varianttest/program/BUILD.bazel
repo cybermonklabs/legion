@@ -1,0 +1,35 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
+
+# gazelle:prefix github.com/sjawhar/legion/bazel/varianttest/program
+
+go_library(
+    name = "program_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/legion/bazel/varianttest/program",
+    visibility = ["//bazel/varianttest:__pkg__"],
+    deps = ["//bazel/varianttest/program/greeting"],
+)
+
+go_binary(
+    name = "program",
+    embed = [":program_lib"],
+    visibility = ["//bazel/varianttest:__pkg__"],
+)
+
+# keep
+go_binary(
+    name = "program_with_linkopts",
+    embed = [":program_lib"],
+    gc_linkopts = ["-w"],
+    tags = ["manual"],
+    visibility = ["//bazel/varianttest:__pkg__"],
+)
+
+# keep
+go_binary(
+    name = "program_static",
+    embed = [":program_lib"],
+    static = "on",
+    tags = ["manual"],
+    visibility = ["//bazel/varianttest:__pkg__"],
+)
