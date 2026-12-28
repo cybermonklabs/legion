@@ -1443,7 +1443,7 @@ func (a *Admission) unrecordedSummaryStale(ctx context.Context, tx pgx.Tx, summa
 }
 
 func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored record.Issue, observation intake.DispatchIssue) error {
-	if stored.Outdates(record.EventSeq, observation.Seq) {
+	if stored.Outdates(record.EventSeq, observation.Seq) && !workflow.DispatchResumeAtListedSeq(ctx, stored.Key, observation.Seq) {
 		return nil
 	}
 	if a.engine.TaskRootStatusWaitsForHistory(stored, observation) {

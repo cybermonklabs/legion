@@ -41,6 +41,10 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		e.NeedsTaskRootReopen(*issue) && fact.Status != record.DoneStatus && !intake.TaskRootReopened(ctx, fact.Key, fact.Seq) {
 		return intake.Result{}, nil
 	}
+	listedMove := fact
+	listedMove.StatusChanged = fact.StatusChanged || fact.StatusMoveSeq == fact.Seq
+	listedResume := !e.taskSynchronize && fact.Seq == issue.LastDispatchSeq && issue.DispatchStatus == fact.Status &&
+		authorizedStoppedTodo(*issue, listedMove) && record.FirstDispatchEventAt(ctx, fact.Key, fact.Seq)
 	if !issue.Outdates(record.EventSeq, fact.Seq) {
 		previousParent := ""
 		if issue.Parent != nil {
@@ -63,7 +67,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if consumed, err := e.rejectStaleHandover(ctx, tx, *issue, fact); err != nil || consumed {
 		return intake.Result{}, err
 	}
-	if issue.Outdates(record.EventSeq, fact.Seq) {
+	if issue.Outdates(record.EventSeq, fact.Seq) && !listedResume {
 		return intake.Result{}, nil
 	}
 	if !fact.DaemonActor && !fact.ResolvedOnly {
@@ -126,7 +130,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	}
 	resumed := false
 	if issue.StoppedBy != "" {
-		if !e.taskSynchronize && authorizedStoppedTodo(*issue, fact) {
+		if listedResume || !e.taskSynchronize && authorizedStoppedTodo(*issue, fact) {
 			if _, err := e.store.ResumeStopped(ctx, tx, issue.Key); err != nil {
 				return intake.Result{}, err
 			}
@@ -213,6 +217,13 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	}
 	if fact.Status == "todo" && !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return intake.Result{}, e.ReenterChild(ctx, tx, *issue, fact)
+	}
+	if listedResume && resumed {
+		runs, err := factRunsOf(ctx)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		runs.listedResumeIssue, runs.listedResumeSeq = issue.Key, fact.Seq
 	}
 	return intake.Result{}, nil
 }
