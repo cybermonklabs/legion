@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
 func TestDockerCancellationRemovesOnlyItsOwnedContainer(t *testing.T) {
@@ -57,13 +59,13 @@ func startDockerContainer(t *testing.T, parent context.Context, root, image stri
 		c.wait(t)
 		cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
 		defer stop()
-		out, err := command(cleanup, root, nil, "docker", "rm", "-f", "-v", c.name)
+		out, err := command(cleanup, run.Work{Step: "test"}, root, nil, "docker", "rm", "-f", "-v", c.name)
 		if err != nil || out.Exit != 0 {
 			t.Errorf("fixture removal of %s: %+v, %v", c.name, out, err)
 		}
 	})
 	go func() {
-		_, c.err = dockerRunNamed(ctx, root, c.name, dockerCleanupWait, "--pull=never", "--network=none", "--cpus", "0.25", "--memory", "64m", "--entrypoint", "sh", image,
+		_, c.err = dockerRunNamed(ctx, run.Work{Step: "test"}, root, c.name, dockerCleanupWait, "--pull=never", "--network=none", "--cpus", "0.25", "--memory", "64m", "--entrypoint", "sh", image,
 			"-c", "echo quality-container-ready; exec sleep 300")
 		close(c.done)
 	}()
@@ -88,12 +90,12 @@ func waitDockerContainer(t *testing.T, parent context.Context, root, name string
 	defer cancel()
 	var last output
 	for ctx.Err() == nil {
-		out, err := command(ctx, root, nil, "docker", "inspect", "--format", "{{.Id}} {{.State.Running}}", name)
+		out, err := command(ctx, run.Work{Step: "test"}, root, nil, "docker", "inspect", "--format", "{{.Id}} {{.State.Running}}", name)
 		last = out
 		if err == nil && out.Exit == 0 {
 			fields := strings.Fields(string(out.Stdout))
 			if len(fields) == 2 && len(fields[0]) == 64 && fields[1] == "true" {
-				logs, err := command(ctx, root, nil, "docker", "logs", fields[0])
+				logs, err := command(ctx, run.Work{Step: "test"}, root, nil, "docker", "logs", fields[0])
 				if err == nil && logs.Exit == 0 && strings.Contains(string(logs.Stdout), "quality-container-ready") {
 					return fields[0]
 				}
@@ -117,7 +119,7 @@ func requireDockerContainerRemoved(t *testing.T, parent context.Context, root, i
 		lastErr error
 	)
 	for ctx.Err() == nil {
-		out, err := command(ctx, root, nil, "docker", "inspect", id)
+		out, err := command(ctx, run.Work{Step: "test"}, root, nil, "docker", "inspect", id)
 		if dockerInspectReportsContainerAbsent(out, err, id) {
 			return
 		}
@@ -129,7 +131,7 @@ func requireDockerContainerRemoved(t *testing.T, parent context.Context, root, i
 		case <-time.After(25 * time.Millisecond):
 		}
 	}
-	state, stateErr := command(parent, root, nil, "docker", "inspect", "--format", "{{.State.Status}}", id)
+	state, stateErr := command(parent, run.Work{Step: "test"}, root, nil, "docker", "inspect", "--format", "{{.State.Status}}", id)
 	t.Fatalf("owned container %s was not removed within 30 s: at the bound Docker read its state as %q (stderr %q, %v); the last inspect that finished before it: %+v, %v",
 		id, strings.TrimSpace(string(state.Stdout)), strings.TrimSpace(string(state.Stderr)), stateErr, last, lastErr)
 }
