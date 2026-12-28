@@ -364,10 +364,10 @@ func appliedVersions(ctx context.Context, q UpgradePrecheckReader) (map[int64]bo
 }
 
 var precheckRelations = []string{
-	"claims", "daemon_boot", "issue_release_worker_sessions", "issue_releases", "issues", "leader", "listener_reports",
-	"outbox", "pending_task_deliveries", "plan_tasks", "pod_holds", "pod_release_give_ups", "pod_releases",
-	"pod_replacements", "pod_resumes", "pod_wake_backstops", "project_pause_pod_holds", "project_pause_stops",
-	"project_pauses", "run_retros",
+	"claims", "daemon_boot", "issue_plans", "issue_release_worker_sessions", "issue_releases", "issues", "leader",
+	"listener_reports", "outbox", "pending_task_deliveries", "plan_tasks", "pod_holds", "pod_release_give_ups",
+	"pod_releases", "pod_replacements", "pod_resumes", "pod_wake_backstops", "project_pause_pod_holds",
+	"project_pause_stops", "project_pauses", "run_retros", "step_starts",
 }
 
 type relationColumns map[string]map[string]bool
@@ -821,17 +821,27 @@ func suspensionCheck(ctx context.Context, q UpgradePrecheckReader, applied map[i
 				Condition: class.name,
 				Rows:      counted.inWorkflow,
 				Issues:    counted.issues,
+				Claims:    counted.refusedClaims,
 			})
 		}
 		if !report {
 			continue
 		}
-		if !class.refuses {
+		switch {
+		case !class.refuses:
 			notes = append(notes, UpgradeNote{
 				Migration: class.version,
 				Condition: class.name,
 				Rows:      counted.inWorkflow,
 				Issues:    counted.issues,
+			})
+		case counted.reported > 0:
+			notes = append(notes, UpgradeNote{
+				Migration: class.version,
+				Condition: class.name,
+				Rows:      counted.reported,
+				Issues:    counted.reportedIssues,
+				Claims:    counted.keptClaims,
 			})
 		}
 		notes = append(notes, UpgradeNote{
@@ -840,6 +850,7 @@ func suspensionCheck(ctx context.Context, q UpgradePrecheckReader, applied map[i
 			Rows:          counted.outOfWorkflow,
 			Issues:        counted.leftWorkflow,
 			OutOfWorkflow: true,
+			Claims:        counted.outClaims,
 		})
 	}
 	pending := slices.ContainsFunc(suspensionCheckVersions(), func(version int64) bool { return !applied[version] })

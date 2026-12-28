@@ -65,24 +65,35 @@ func (c UpgradeCheck) Code() string { return c.code }
 
 // UpgradeFinding is one condition that refuses the upgrade: the migration it stops or loses data
 // in (0 for the writer census), how many rows meet it, and their issues in key order. Projects
-// names the other projects a writer census finding found.
+// names the other projects a writer census finding found. Claims names each row of a class that
+// gives each of its rows a reason (claim.retired.stop_marked), with that reason.
 type UpgradeFinding struct {
-	Migration int64    `json:"migration"`
-	Condition string   `json:"condition"`
-	Rows      int64    `json:"rows"`
-	Issues    []string `json:"issues"`
-	Projects  []string `json:"projects,omitempty"`
+	Migration int64                `json:"migration"`
+	Condition string               `json:"condition"`
+	Rows      int64                `json:"rows"`
+	Issues    []string             `json:"issues"`
+	Projects  []string             `json:"projects,omitempty"`
+	Claims    []UpgradeClaimReason `json:"claims,omitempty"`
 }
 
 // UpgradeNote is a class of rows the upgrade rewrites or deletes without losing stored work, or
 // the out-of-workflow rows of a class that does. It never refuses; it shows what the boot will
-// restart or drop.
+// restart or drop. Claims is as UpgradeFinding's.
 type UpgradeNote struct {
-	Migration     int64    `json:"migration"`
-	Condition     string   `json:"condition"`
-	Rows          int64    `json:"rows"`
-	Issues        []string `json:"issues"`
-	OutOfWorkflow bool     `json:"out_of_workflow"`
+	Migration     int64                `json:"migration"`
+	Condition     string               `json:"condition"`
+	Rows          int64                `json:"rows"`
+	Issues        []string             `json:"issues"`
+	OutOfWorkflow bool                 `json:"out_of_workflow"`
+	Claims        []UpgradeClaimReason `json:"claims,omitempty"`
+}
+
+// UpgradeClaimReason is one claim a class counts and the reason the class gives it.
+type UpgradeClaimReason struct {
+	Token  string `json:"token"`
+	Issue  string `json:"issue"`
+	Role   string `json:"role"`
+	Reason string `json:"reason"`
 }
 
 // SuspensionVersion is one lossy suspension migration: whether the store records it, and the

@@ -2,9 +2,18 @@ package store
 
 import (
 	"context"
+	_ "embed"
 	"fmt"
+	"slices"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
+// A class whose classified query is set reads that query instead of rows: one row per claim it
+// counts, with the reason the target build would or would not start the claim again. Only a reason
+// in refusing refuses; outOfWorkflow is the reason of a claim whose issue the workflow has left,
+// and every other reason is reported in the workflow. rows stays the set the class reads.
 type upgradeClass struct {
 	version         int64
 	name            string
@@ -14,7 +23,16 @@ type upgradeClass struct {
 	needs           []string
 	guarded         []string
 	rows            string
+	classified      string
+	refusing        []string
+	outOfWorkflow   string
 }
+
+// stopMarkedQuery is the one query that classifies each stop-marked retired claim. The rig
+// (scripts/e2e/store-precheck.sh) reads this same file.
+//
+//go:embed upgrade_precheck_stop_marked.sql
+var stopMarkedQuery string
 
 const upgradeClassCount = `with counted(issue) as (
 %s
@@ -310,10 +328,16 @@ var upgradeClasses = []upgradeClass{{
 		where p.ended_at is null and (s.ended_at is null or s.launch_owed)`,
 }, {
 	version: versionStopRuleMarksRemoved, name: "claim.retired.stop_marked", refuses: true,
-	reads:   []string{"claims"},
-	needs:   []string{"claims.state", "claims.issue"},
-	guarded: []string{"claims.retired_at_write_mark"},
-	rows:    `select c.issue from claims c where c.state = 'retired' and c.retired_at_write_mark > 0`,
+	reads: []string{"claims", "issues", "issue_plans", "plan_tasks", "step_starts"},
+	needs: []string{"claims.state", "claims.issue", "claims.token", "claims.role", "claims.project", "claims.session",
+		"claims.tree", "issues.key", "issues.status", "issues.generation", "issues.tree", "issues.linger_until",
+		"issues.phase", "issues.held_from", "issues.handed_over", "issue_plans.issue", "issue_plans.generation",
+		"plan_tasks.issue", "plan_tasks.generation", "plan_tasks.state", "plan_tasks.step_wait", "step_starts.issue",
+		"step_starts.run", "step_starts.claim", "step_starts.generation", "step_starts.entry"},
+	guarded:    []string{"claims.retired_at_write_mark"},
+	rows:       `select c.issue from claims c where c.state = 'retired' and c.retired_at_write_mark > 0`,
+	classified: stopMarkedQuery,
+	refusing:   []string{"R1", "R2", "R3"}, outOfWorkflow: "S1",
 }, {
 	version: versionStopRuleMarksRemoved, name: "claim.retired.start_outlived", refuses: true,
 	reads: []string{"outbox", "claims"},
@@ -384,12 +408,20 @@ var upgradeClasses = []upgradeClass{{
 		where not (` + uncommittedIdleRelease + `)`,
 }}
 
+// upgradeClassRows is what one class counts. inWorkflow and issues are the rows that refuse (every
+// in-workflow row of a refusing class without a classified query); reported and reportedIssues are
+// the in-workflow rows a classified class reports. The claims lists carry each classified row with
+// its reason, by where it goes.
 type upgradeClassRows struct {
-	inWorkflow, outOfWorkflow int64
-	issues, leftWorkflow      []string
+	inWorkflow, outOfWorkflow, reported  int64
+	issues, leftWorkflow, reportedIssues []string
+	refusedClaims, outClaims, keptClaims []UpgradeClaimReason
 }
 
 func countUpgradeClass(ctx context.Context, q UpgradePrecheckReader, class upgradeClass) (upgradeClassRows, error) {
+	if class.classified != "" {
+		return countClassifiedClass(ctx, q, class)
+	}
 	var counted upgradeClassRows
 	if err := q.QueryRow(ctx, fmt.Sprintf(upgradeClassCount, class.rows)).
 		Scan(&counted.inWorkflow, &counted.issues, &counted.outOfWorkflow, &counted.leftWorkflow); err != nil {
@@ -402,4 +434,49 @@ func countUpgradeClass(ctx context.Context, q UpgradePrecheckReader, class upgra
 		counted.leftWorkflow = []string{}
 	}
 	return counted, nil
+}
+
+func countClassifiedClass(ctx context.Context, q UpgradePrecheckReader, class upgradeClass) (upgradeClassRows, error) {
+	rows, err := q.Query(ctx, class.classified)
+	if err != nil {
+		return upgradeClassRows{}, err
+	}
+	var counted upgradeClassRows
+	var row UpgradeClaimReason
+	var stoppedAt *time.Time
+	if _, err := pgx.ForEachRow(rows, []any{&row.Token, &row.Issue, &row.Role, &row.Reason, &stoppedAt}, func() error {
+		switch {
+		case slices.Contains(class.refusing, row.Reason):
+			counted.inWorkflow++
+			counted.issues = append(counted.issues, row.Issue)
+			counted.refusedClaims = append(counted.refusedClaims, row)
+		case row.Reason == class.outOfWorkflow:
+			counted.outOfWorkflow++
+			counted.leftWorkflow = append(counted.leftWorkflow, row.Issue)
+			counted.outClaims = append(counted.outClaims, row)
+		default:
+			counted.reported++
+			counted.reportedIssues = append(counted.reportedIssues, row.Issue)
+			counted.keptClaims = append(counted.keptClaims, row)
+		}
+		return nil
+	}); err != nil {
+		return upgradeClassRows{}, err
+	}
+	counted.issues = classIssueKeys(counted.issues)
+	counted.leftWorkflow = classIssueKeys(counted.leftWorkflow)
+	counted.reportedIssues = classIssueKeys(counted.reportedIssues)
+	return counted, nil
+}
+
+// classIssueKeys is each issue of a class's rows once, in key order, without the empty key, as
+// upgradeClassCount's array_agg(distinct issue order by issue) names them.
+func classIssueKeys(issues []string) []string {
+	keys := slices.DeleteFunc(slices.Clone(issues), func(issue string) bool { return issue == "" })
+	slices.Sort(keys)
+	keys = slices.Compact(keys)
+	if keys == nil {
+		return []string{}
+	}
+	return keys
 }
