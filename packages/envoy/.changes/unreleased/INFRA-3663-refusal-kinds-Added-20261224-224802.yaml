@@ -1,14 +1,17 @@
 kind: Added
 body: |-
   GitHub's rate-limit refusals are counted and logged by one rule in Dispatch, the broker and the
-  airlock. A 429 is a refusal. A 403 is one unless its body is one of GitHub's non-rate messages
-  ("Resource not accessible by integration" or "by personal access token", "Must have admin
+  airlock. GitHub's non-rate messages come first: a 403 or a 422 whose top-level message is one of
+  them ("Resource not accessible by integration" or "by personal access token", "Must have admin
   rights", "Resource protected by organization SAML enforcement", an IP allow list's "Although you
-  appear to have the correct authorization credentials", "This installation has been suspended"),
-  whatever its headers say. A 422 is one only on rate evidence: `X-RateLimit-Remaining: 0`, a
-  `Retry-After`, or a documented rate message in its body; a 422 with none, such as a validation
-  failure, is no refusal and writes no line.
-  A GraphQL 200 is one when its errors name a rate limit. The class is `primary` for
+  appear to have the correct authorization credentials", "This installation has been suspended")
+  is no rate refusal, whatever limit its errors array or its headers name. Else a 429 is a
+  refusal, and a 403 is one unless an error of its body carries a non-rate message and no message
+  names a limit, whatever its headers say. A 422 is one only on rate evidence:
+  `X-RateLimit-Remaining: 0`, a `Retry-After`, or a documented rate message in its body; a 422
+  with none, such as a validation failure, is no refusal and writes no line.
+  A GraphQL 200 is one when its errors name a rate limit, whatever other error is beside it. The
+  class is `primary` for
   `X-RateLimit-Remaining: 0`, else `secondary` for any `Retry-After`, else the limit the body's
   documented message names ("API rate limit exceeded" or "API rate limit already exceeded" is
   primary; "secondary rate limit" or "abuse detection mechanism" is secondary), else `unclassified`.
@@ -47,9 +50,10 @@ body: |-
   a 422 as it does after a 403 of the same headers and body. The airlock's call line
   `airlock proxy: a call to a bound host` names `class` by the same rule for a call to GitHub's
   API, to `uploads.github.com` and to `github.com`, and `inspection_gap` where the body was not
-  read whole; a 403's or a 429's body of git's smart HTTP on github.com is read as text, where a
-  line that starts with a documented message names its limit or a non-rate 403 and text that names
-  none is a gap; a call its grant cuts after GitHub answered names GitHub's status, class and gap
+  read whole; a 403's or a 429's body of git's smart HTTP on github.com is read as text, each line
+  a top-level message, where a line that starts with a documented message names its limit or makes
+  the 403 non-rate whatever limit another line names, and text that names none is a gap; a call
+  its grant cuts after GitHub answered names GitHub's status, class and gap
   on its one refusal line; every body reaches the command unchanged. A call GitHub refuses for no
   rate names `non_rate_refusal` with its kind, as `github_quota_non_rate_refusal` does, and no
   class or gap. An owner lookup's line (`owner_lookup`) names the same `class`, `inspection_gap`
