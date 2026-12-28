@@ -1391,7 +1391,7 @@ func TestACreateThatFailedAfterItsAnswerIsMadeAgainAtTheAnsweredStartAndShowsThe
 	}
 	held.let()
 	testwait.Until(t, "the failed create's WARN", func() (string, bool) {
-		lines := linesIn(rig.harness.logs.String(), "session consumer create failed after its registration was answered; the session's next registration creates it at the start it was answered", map[string]any{"session_id": sessionID})
+		lines := linesIn(rig.harness.logs.String(), "session consumer create failed after its registration was answered; the session's next registration creates it at the start it was answered, or lower", map[string]any{"session_id": sessionID})
 		return fmt.Sprintf("%d lines", len(lines)), len(lines) == 1
 	})
 	again := rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
@@ -1464,7 +1464,7 @@ func TestACreateThatDidNotLandStartsWhereALaterEndOfTheSessionLeftIt(t *testing.
 			}
 			held.let()
 			testwait.Until(t, "the failed create's WARN", func() (string, bool) {
-				lines := linesIn(rig.harness.logs.String(), "session consumer create failed after its registration was answered; the session's next registration creates it at the start it was answered", map[string]any{"session_id": sessionID})
+				lines := linesIn(rig.harness.logs.String(), "session consumer create failed after its registration was answered; the session's next registration creates it at the start it was answered, or lower", map[string]any{"session_id": sessionID})
 				return fmt.Sprintf("%d lines", len(lines)), len(lines) == 1
 			})
 			record, want := map[string]any{"floor": safe, "stream_id": rig.streamID(t), "ends": "another listener's position", "ends_at": last}, safe+1
@@ -1499,6 +1499,9 @@ func TestACreateThatDidNotLandStartsWhereALaterEndOfTheSessionLeftIt(t *testing.
 			again := rig.subscribe(t, registration("epoch-3"))
 			if again.Delivery == nil || again.Delivery.ConsumerStart != want {
 				t.Fatalf("the next registration answered %s; want consumer_start %d", again.raw, want)
+			}
+			if told := fmt.Sprintf("this registration creates it again from stream sequence %d", want); !slices.ContainsFunc(again.Warnings, func(warning string) bool { return strings.HasSuffix(warning, told) }) {
+				t.Errorf("the next registration warned %q; want its own start in the warning: %q", again.Warnings, told)
 			}
 		})
 	}

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -744,12 +746,14 @@ func TestARepeatedCreateLeavesItsRegistrationTheTimeOfItsLaterCalls(t *testing.T
 		slowLimit = 3500*time.Millisecond - 3*slow
 	)
 	for _, tc := range []struct {
-		name   string
-		how    pacedCall
-		within time.Duration
+		name        string
+		how         pacedCall
+		past, reads bool
+		within      time.Duration
 	}{
 		{name: "too little time for the read of the last record", how: pacedCall{limit: slowLimit, each: slow}, within: slowLimit - 6*slow},
-		{name: "no answer to the read of the last record", how: pacedCall{limit: 3500 * time.Millisecond, silent: onSubject(storedMessageAPI)}, within: 400 * time.Millisecond},
+		{name: "no answer to the read of the last record", how: pacedCall{limit: 3500 * time.Millisecond, silent: onSubject(storedMessageAPI)}, reads: true, within: 400 * time.Millisecond},
+		{name: "a start past the stream's end", how: pacedCall{limit: 3500 * time.Millisecond, each: 180 * time.Millisecond}, past: true, within: (3500 - 9*180) * time.Millisecond},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -758,14 +762,142 @@ func TestARepeatedCreateLeavesItsRegistrationTheTimeOfItsLaterCalls(t *testing.T
 			owner, consumers := streamOwner(t, uri), pacedListener(t, hub, nil)
 			agent := contracts.LegacyAgentSubject(session)
 			unseen := publishStored(t, owner, agent, "unseen")
+			finished := publishStored(t, owner, agent, "finished")
+			fixed := unseen
+			if tc.past {
+				fixed = finished + 100
+			}
 			create := onPacedHub(t, hub, consumers, tc.how, func(ctx context.Context) (SessionConsumerStart, error) {
-				return registeredCreate(consumers.Prepare, unseen)(ctx, session, []string{agent}, unseen)
+				return registeredCreate(consumers.Prepare, fixed)(ctx, session, []string{agent}, finished+1)
 			})
 			if create.err != nil || !create.value.Created || create.value.StartSeq != unseen {
-				t.Fatalf("the repeated create = %+v, %v after %s and the requests %q; want it at the start that it was fixed at, %d", create.value, create.err, create.took, create.asked, unseen)
+				t.Fatalf("the repeated create = %+v, %v after %s and the requests %q; want it at %d", create.value, create.err, create.took, create.asked, unseen)
+			}
+			if read := slices.ContainsFunc(create.asked, onSubject(storedMessageAPI)); recordsRestarts() && read != tc.reads {
+				t.Errorf("the repeated create sent the requests %q, want the read of the last record among them: %t", create.asked, tc.reads)
 			}
 			if create.took > tc.within {
 				t.Errorf("the repeated create took %s of its registration's %s with the requests %q, want at most %s", create.took, tc.how.limit, create.asked, tc.within)
+			}
+		})
+	}
+}
+
+func TestAStartInMemoryPastTheEndIsNotLoweredToARecordInsideTheStream(t *testing.T) {
+	t.Parallel()
+	const session = "ses_delete_judged_first"
+	for name, again := range map[string]func(t *testing.T, s pastEndSession, consumers *SessionConsumers){
+		"its listener creates again": func(*testing.T, pastEndSession, *SessionConsumers) {},
+		"its listener signs the session off": func(t *testing.T, s pastEndSession, consumers *SessionConsumers) {
+			if deleted, err := consumers.Delete(testwait.Context(t), s.id, nil); err != nil || deleted.Floor != s.safe {
+				t.Errorf("the sign-off = %+v, %v; want the floor %d", deleted, err, s.safe)
+			}
+			_, record := lastRecordAt(t, s.owner, s.id)
+			requireMark(t, record, true)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			uri := testnats.URL(t)
+			owner, consumers := streamOwner(t, uri), sessionListener(t, uri, nil)
+			served := servedSession{id: session, agent: contracts.LegacyAgentSubject(session)}
+			s := pastEndSession{id: session, agent: served.agent, filters: []string{served.agent}, owner: owner}
+			s.unseen = publishStored(t, owner, s.agent, "stored after the loss, and never seen")
+			s.safe = s.unseen - 1
+			var end uint64
+			for range 3 {
+				end = publishStored(t, owner, contracts.LegacyAgentSubject("ses_delete_judged_first_other"), "another session's")
+			}
+			s.resume = end + 100
+			holdStartInMemory(consumers, fixedName(t, session), s.resume, end)
+			served.storeRecord(t, owner, map[string]any{"floor": end - 1, "stream_id": streamIDOf(t, consumers), "ends": "another listener's older start", "ends_at": end})
+			again(t, s, consumers)
+			s.requireDelivers(t, consumers)
+		})
+	}
+}
+
+func TestTheWalkOfASessionsRecordsDoesNotStartWhereTheLastRecordIsDistant(t *testing.T) {
+	t.Parallel()
+	const session, far = "ses_delete_walk_far", 10_000
+	for _, tc := range []struct {
+		name            string
+		distance        int
+		marked          bool
+		searches, warns bool
+		starts          func(first, low, high uint64) uint64
+	}{
+		{name: "it lies at the bound", distance: far, searches: true, starts: func(_, low, _ uint64) uint64 { return low + 1 }},
+		{name: "it lies beyond the bound", distance: far + 1, warns: true, starts: func(_, _, high uint64) uint64 { return high + 1 }},
+		{name: "it lies beyond the bound and carries the mark", distance: far + 1, marked: true, starts: func(first, _, _ uint64) uint64 { return first }},
+		{name: "it lies before the end that it names", distance: -5, searches: true, starts: func(_, _, high uint64) uint64 { return high + 1 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			uri, logs := testnats.URL(t), captureLogs()
+			owner, consumers := streamOwner(t, uri), sessionListener(t, uri, logs.logger)
+			s := servedSession{id: session, agent: contracts.LegacyAgentSubject(session)}
+			s.filters = []string{s.agent}
+			dropMessagesBelow(t, owner, "", 2*far)
+			first := publishStored(t, owner, s.agent, "never seen")
+			low := publishStored(t, owner, s.agent, "finished")
+			high := publishStored(t, owner, s.agent, "finished after it")
+			record := func(ends string, floor uint64) map[string]any {
+				return map[string]any{"floor": floor, "stream_id": streamIDOf(t, consumers), "ends": ends, "ends_at": int(high) + 2 - tc.distance}
+			}
+			s.storeRecord(t, owner, record("earlier", low))
+			last := record("last", high)
+			if tc.marked {
+				last["from_first"] = true
+			}
+			if stored := s.storeRecord(t, owner, last); int(stored) != int(high)+2 {
+				t.Fatalf("control: the last record is message %d, want %d", stored, high+2)
+			}
+			conn := testnats.Connect(t, uri)
+			t.Cleanup(conn.Close)
+			requests, err := conn.SubscribeSync(storedMessageAPI)
+			if err != nil {
+				t.Fatalf("subscribe to the server's reads of stored messages: %v", err)
+			}
+			flush := func() {
+				t.Helper()
+				if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+					t.Fatalf("flush the connection that sees the server's reads: %v", err)
+				}
+			}
+			flush()
+			start, err := consumers.Ensure(testwait.Context(t), session, s.filters, high+3)
+			if err != nil {
+				t.Fatalf("the registration: %v", err)
+			}
+			flush()
+			queued, _, err := requests.Pending()
+			if err != nil {
+				t.Fatalf("count the server's reads: %v", err)
+			}
+			var asked []string
+			for range queued {
+				request, err := requests.NextMsgWithContext(testwait.Context(t))
+				if err != nil {
+					t.Fatalf("take a read that the server got: %v", err)
+				}
+				asked = append(asked, string(request.Data))
+			}
+			searches := slices.ContainsFunc(asked, func(request string) bool { return strings.Contains(request, `"next_by_subj"`) })
+			if len(asked) == 0 || searches != tc.searches {
+				t.Errorf("the server got the reads %q, want a search by subject among them: %t", asked, tc.searches)
+			}
+			if want := tc.starts(first, low, high); start.StartSeq != want {
+				t.Errorf("the registration starts at %d, want %d", start.StartSeq, want)
+			}
+			lines := logs.recordsWithMsg(t, recordWalkEndedTestLog)
+			if len(lines) > 0 != tc.warns {
+				t.Fatalf("the walk logged %v, want a line: %t", lines, tc.warns)
+			}
+			if tc.warns {
+				if reason, _ := lines[0]["reason"].(string); lines[0]["session_id"] != session || lines[0]["records_read"] != float64(0) || !strings.Contains(reason, strconv.Itoa(tc.distance)) {
+					t.Errorf("the walk logged %v, want the session, no record read, and the distance %d", lines[0], tc.distance)
+				}
 			}
 		})
 	}

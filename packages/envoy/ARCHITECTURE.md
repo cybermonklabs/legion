@@ -305,8 +305,10 @@ The three share one module, which pins their dependency versions, and one image;
 
   - An older record at or below the restart's floor, which stood at the restart, no longer helps at the next registration, because it reached the stream's age in between or another listener stored a too high one over it.
 
+  After a sign-off as after a restart, a start or a floor that was lowered before the stream lost messages can hide that loss: where the refilled stream ends between it and the higher number that it replaced, the loss goes unnoticed, and the session skips a message.
   A sign-off has gaps of its own, and the likeliest is a create whose walk ends at its bound, 16 records or one second, before it reaches the lower record.
-  The others need a read without an answer, two listeners at once, an older listener that stores last, or messages of others that move the stream's end before the position is judged.
+  Another is a create whose walk does not start, because the last record lies more than 10,000 messages after the stream's end that it names.
+  The others need a read without an answer, two listeners at once, the record of another position between two tries of one delete, an older listener that stores last, or messages of others that move the stream's end before the position is judged.
 
 - The notification stream's four end readers (`NextStoredMessage`, `FirstStoredMessageSince`, `LastStoredMessage` and `LastStoredSequence`) answer `nats.ErrMsgNotFound` or zero only when the leader lists no message the read requested, and a listed message they cannot read twice is `bus.ErrUnreadableSubject`, which callers in the listener, Dispatch's outbox and the session reaper treat as an unfinished read.
   `StoredSubjects`, which lists the subjects a lane holds, follows the same rule: an answer that is not the leader's, or that lists fewer subjects than it counts, is an error, so a subject missing from its list held nothing at or below the stream sequence that the answer names.

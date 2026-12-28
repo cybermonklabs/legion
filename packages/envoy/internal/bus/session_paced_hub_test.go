@@ -172,6 +172,7 @@ func (h *pacedHub) step() {
 			wait = longestBound
 		}
 		if at, ok := within(wait); ok {
+			h.unheard = h.unheard && at.Sub(now) <= longestPause
 			h.fake.Set(at)
 		}
 		return

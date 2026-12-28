@@ -1458,14 +1458,23 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 	} else if state, err = s.streamState(ctx); err != nil {
 		return nil, err
 	}
-	stateRead := clk.Now()
-	last, err := s.recordFor(ctx, sessionID, state.id, start, time.Duration(callsAfter)*stateRead.Sub(began))
-	if err != nil {
-		return nil, err
-	}
-	pace := clk.Now().Sub(stateRead)
-	recorded := last.sequence > 0 && last.endedAfter(start.held)
+	answerTook := clk.Now().Sub(began)
 	startSeq := start.seq
+	bound, clamped := state, false
+	if start.held != nil {
+		if bound, clamped, err = s.pastStreamEnd(ctx, sessionID, state, startSeq); err != nil {
+			return nil, err
+		}
+	}
+	var last storedResumeRecord
+	reading := clk.Now()
+	if !clamped {
+		if last, err = s.recordFor(ctx, sessionID, state.id, start, time.Duration(callsAfter)*answerTook); err != nil {
+			return nil, err
+		}
+	}
+	pace := clk.Now().Sub(reading)
+	recorded := last.sequence > 0 && last.endedAfter(start.held)
 	switch {
 	case startSeq > 0:
 		if recorded {
@@ -1481,8 +1490,9 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 		}
 	}
 	asked, unclamped := start.seq, startSeq
-	bound, clamped := state, true
-	if start.judged == nil || start.judged.seq != startSeq {
+	if start.judged != nil && start.judged.seq == startSeq {
+		clamped = true
+	} else if start.held == nil {
 		if bound, clamped, err = s.pastStreamEnd(ctx, sessionID, state, startSeq); err != nil {
 			return nil, err
 		}
