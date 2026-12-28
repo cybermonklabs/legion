@@ -434,6 +434,7 @@ var checkKinds = map[string]checkClass{
 	"search_term_queue.search_term_queue_kind_check":                                  onlySQL("search term triggers write the queue; Go reads and drains it"),
 	"search_text_versions_fill.search_text_versions_fill_id_check":                    singleton,
 	"search_text_versions_spec.search_text_versions_spec_spec_vector_check":           onlySQL("the keyword fill's statement (textversions/specvectors.go) decides row or version in SQL; no Go value is stored"),
+	"search_upkeep_state.search_upkeep_state_id_check":                                singleton,
 	"search_word_counts.search_word_counts_items_check":                               numericInvariant,
 	"search_word_projects.search_word_projects_items_check":                           numericInvariant,
 	"session_owners.session_owners_login_check":                                       canonicalText,
