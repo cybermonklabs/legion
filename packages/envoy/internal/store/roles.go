@@ -18,6 +18,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
@@ -663,6 +664,16 @@ func (r *Registry) RolesHeldBy(sessionID string) ([]string, error) {
 	return roles, nil
 }
 
+// RolesHeld is how many roles the role claim watcher's copy of the bucket names a holder of: the
+// claims that stand, which leaves out a deleted claim, whose delete marker the bucket's own count
+// of its messages holds. It makes no bucket call, and answers whatever the copy holds, ready or
+// not. The listener's event Log marks it (eventline.RegisterRolesHeld).
+func (r *Registry) RolesHeld() int {
+	r.holdersMu.RLock()
+	defer r.holdersMu.RUnlock()
+	return r.roleHolders.Len()
+}
+
 func (r *Registry) RolesBySession() (map[string][]string, error) {
 	return r.rolesBySession(nil)
 }
@@ -737,6 +748,7 @@ func (e *ErrRoleClaimRevisionMismatch) Error() string {
 func (r *Registry) RoleClaim(ctx context.Context, role string) (RoleClaim, error) {
 	roles := r.roles()
 	entry, answered, err := bus.BoundedOn(ctx, roles, func() (nats.KeyValueEntry, error) { return roles.Get(role) })
+	eventline.APIError("Registry.RoleClaim", "DIRECT.GET", err)
 	if !answered {
 		return RoleClaim{}, fmt.Errorf("read role %s's claim: %w", role, err)
 	}
