@@ -109,6 +109,10 @@ func windowSpent(ctx context.Context) error {
 }
 
 func (c *Client) confirmFlushed(ctx context.Context, conn *nats.Conn, subject string, before connState, deadline time.Time) error {
+	if lost, _ := ctx.Value(controlTry{}).(bool); lost {
+		println("CONTROL a try lost", subject)
+		time.Sleep(2200 * time.Millisecond)
+	}
 	remaining := time.Until(deadline)
 	if remaining <= 0 {
 		return errWindowElapsed(subject)
