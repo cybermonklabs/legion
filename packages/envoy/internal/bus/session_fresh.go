@@ -188,7 +188,7 @@ func freshTarget(sessionID string, subjects []string) ([]string, error) {
 		}
 		return nil, err
 	}
-	filters := SessionConsumerFilters(subjects)
+	filters := SessionConsumerFilters(SessionOwnSubjects(sessionID), subjects)
 	if len(filters) == 0 {
 		return nil, fmt.Errorf("bus: no filter subject for the consumer of session %q", sessionID)
 	}
@@ -215,15 +215,7 @@ func (s *SessionConsumers) freshCreate(sessionID string, filters []string, resul
 			startSeq = bound.firstStart()
 		}
 		config := s.freshConfig(name, sessionID, startSeq, filters)
-		s.pendingMu.Lock()
-		fault := s.createFault
-		s.pendingMu.Unlock()
-		if fault != nil {
-			if err := fault(name); err != nil {
-				return nil, err
-			}
-		}
-		info, err := s.upsert(ctx, name, config, "create")
+		info, err := s.createUnlessFaulted(ctx, name, config)
 		if errors.Is(err, ErrConsumerLimitReached) {
 			return nil, fmt.Errorf("%w: %w", consumernames.ErrConsumerLimit, err)
 		}
@@ -248,7 +240,7 @@ func (s *SessionConsumers) freshCreate(sessionID string, filters []string, resul
 				slog.Uint64("consumer_start", startSeq))
 		}
 		*result = SessionConsumerStart{Created: true, Name: name, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, Clamped: clamped, StreamID: bound.id, AckFloor: startSeq - 1,
-			LastSeq: bound.lastSeq, CreatedAt: info.Created}
+			FirstSeq: bound.firstSeq, LastSeq: bound.lastSeq, CreatedAt: info.Created}
 		return info, nil
 	}
 }
@@ -483,7 +475,7 @@ func (s *SessionConsumers) freshKeepListed(ctx context.Context, sessionID string
 	if startSeq > state.lastSeq+1 {
 		return SessionConsumerStart{}, false, nil
 	}
-	return SessionConsumerStart{Name: info.Name, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, LastSeq: state.lastSeq, CreatedAt: info.Created}.withPrior(info), true, nil
+	return SessionConsumerStart{Name: info.Name, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, FirstSeq: state.firstSeq, LastSeq: state.lastSeq, CreatedAt: info.Created}.withPrior(info), true, nil
 }
 
 func (s *SessionConsumers) freshDelete(ctx context.Context, sessionID string, listed *jetstream.ConsumerInfo) (SessionConsumerDelete, error) {

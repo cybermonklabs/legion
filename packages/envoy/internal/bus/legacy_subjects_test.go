@@ -25,8 +25,12 @@ func TestASessionConsumerFiltersOnBothFormsOfEachTopic(t *testing.T) {
 	want := []string{
 		"notifications.agent.*.ses_forms",
 		"notifications.agent.ses_forms",
+		"notifications.dispatch.agent.*.ses_forms",
 		"notifications.dispatch.issue.INFRA-12.>",
 		"notifications.dispatch.issue.INFRA.INFRA-12.>",
+		"notifications.envoy.brokerwake.ses_forms",
+		"notifications.envoy.notice.*.ses_forms",
+		"notifications.github._._.merge_state.ses_forms.>",
 	}
 	if !slices.Equal(info.Config.FilterSubjects, want) {
 		t.Fatalf("filters = %q, want %q", info.Config.FilterSubjects, want)
@@ -95,12 +99,12 @@ func TestAConsumerStartsAtTheFirstMessageOfItsOwnAgentSubjectInEitherForm(t *tes
 func TestAWildcardProjectIssueTopicKeepsItsOneFilter(t *testing.T) {
 	t.Parallel()
 	const wildcard = "notifications.dispatch.issue.*.INFRA-12.>"
-	if filters := SessionConsumerFilters([]string{wildcard}); !slices.Equal(filters, []string{wildcard}) {
+	if filters := SessionConsumerFilters(nil, []string{wildcard}); !slices.Equal(filters, []string{wildcard}) {
 		t.Fatalf("filters of %s = %q, want the topic alone", wildcard, filters)
 	}
 	both := []string{"notifications.dispatch.issue.INFRA-12.>", "notifications.dispatch.issue.INFRA.INFRA-12.>"}
 	for _, topic := range both {
-		if filters := SessionConsumerFilters([]string{topic}); !slices.Equal(filters, ReduceFilterSubjects(both)) {
+		if filters := SessionConsumerFilters(nil, []string{topic}); !slices.Equal(filters, ReduceFilterSubjects(both)) {
 			t.Fatalf("filters of %s = %q, want both forms %q", topic, filters, ReduceFilterSubjects(both))
 		}
 	}

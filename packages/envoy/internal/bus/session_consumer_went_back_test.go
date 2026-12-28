@@ -71,7 +71,7 @@ func restartAfterAWholeLossLeftItUnreconciled(t *testing.T, session string, path
 
 	waitForStoredState(t, owner, session)
 	restarted := path(t, consumers, session, filters)
-	want := SessionConsumerStart{Name: fixedName(t, session), Created: true, StartSeq: 1, Clamped: true, StreamID: id, AckFloor: 0, LastSeq: held[1],
+	want := SessionConsumerStart{Name: fixedName(t, session), Created: true, StartSeq: 1, Clamped: true, StreamID: id, AckFloor: 0, FirstSeq: held[0], LastSeq: held[1],
 		PriorDelivered: info.Delivered.Stream, PriorCreated: info.Created, PriorSent: info.Delivered.Consumer,
 		CreatedAt: consumerInfo(t, consumers, session).Created}
 	if restarted != want {

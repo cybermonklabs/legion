@@ -52,6 +52,8 @@ type privateRigOptions struct {
 	unread   bool
 	noBucket bool
 	nakDelay time.Duration
+	url      string
+	relay    *relayRig
 }
 
 func newPrivateRig(t *testing.T) *privateRig {
@@ -67,7 +69,7 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 		private.now = options.now
 	}
 	met := metrics.New()
-	rig := newEdgeRigServing(t, nil, func(relays *sessionRelays) {
+	configure := func(relays *sessionRelays) {
 		relays.private, relays.privateWithheld = private, newPrivateWithheldCounter(met)
 		outcomes := newDeliveryOutcomes(met)
 		relays.delivery.outcomes = outcomes
@@ -75,7 +77,16 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 		if options.nakDelay > 0 {
 			relays.nakDelay = options.nakDelay
 		}
-	})
+	}
+	var rig *edgeRig
+	switch {
+	case options.relay != nil:
+		rig = newEdgeRigServingOn(t, nil, options.relay, configure)
+	case options.url == "":
+		rig = newEdgeRigServing(t, nil, configure)
+	default:
+		rig = newEdgeRigServingOn(t, nil, newRelayRigUnownedOnAs(t, relayRigClient(t, options.url), options.url, relayPauseFirst, relayPauseMax, nil), configure)
+	}
 	conn = rig.harness.client.Connection
 	onStillClock(rig.deps, rig.harness.sessionClock)
 	rig.deps.privateProjects = private
