@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func init() {
@@ -99,11 +102,35 @@ func (k *keptServers) asWorker(statement string, args ...any) {
 
 func (k *keptServers) read(handler http.Handler, target, login string) []byte {
 	k.t.Helper()
-	response := dispatchRequest(k.t, handler, http.MethodGet, target, nil, login)
-	if response.Code != http.StatusOK {
-		k.t.Fatalf("GET %s as %s: status=%d body=%s", target, login, response.Code, response.Body.String())
+	return k.readEach([]keptRead{{handler, target}}, login)[0]
+}
+
+type keptRead struct {
+	handler http.Handler
+	target  string
+}
+
+// readEach sends every read at once and answers their bodies in the order of reads. The one row
+// these GETs write is their caller's people row (peoplestore), each before its answer and none of
+// them read by it, so the order the server takes them in changes no answer.
+func (k *keptServers) readEach(reads []keptRead, login string) [][]byte {
+	k.t.Helper()
+	responses := make([]*httptest.ResponseRecorder, len(reads))
+	var group sync.WaitGroup
+	for index, read := range reads {
+		group.Go(func() {
+			responses[index] = dispatchRequest(k.t, read.handler, http.MethodGet, read.target, nil, login)
+		})
 	}
-	return response.Body.Bytes()
+	testwait.Returns(k.t, "the reads as "+login, group.Wait)
+	bodies := make([][]byte, len(reads))
+	for index, response := range responses {
+		if response.Code != http.StatusOK {
+			k.t.Fatalf("GET %s as %s: status=%d body=%s", reads[index].target, login, response.Code, response.Body.String())
+		}
+		bodies[index] = response.Body.Bytes()
+	}
+	return bodies
 }
 
 func (k *keptServers) expand() {
@@ -143,17 +170,23 @@ func (k *keptServers) requireAsLive(asks, lists []string, when string) {
 		if err := k.database.Pool.QueryRow(k.t.Context(), `insert into backlink_pending (kind, key) values ('everything', '') returning id`).Scan(&probe); err != nil {
 			k.t.Fatal(err)
 		}
-		live := make([][]byte, len(targets))
+		live := make([]keptRead, len(targets))
 		for index, target := range targets {
-			live[index] = k.read(started, target, login)
+			live[index] = keptRead{started, target}
 		}
+		answered := k.readEach(live, login)
 		k.asWorker(`delete from backlink_pending where id = $1`, probe)
+		var kept []keptRead
+		for _, handler := range servers {
+			for _, target := range targets {
+				kept = append(kept, keptRead{handler, target})
+			}
+		}
 		var differs []string
-		for server, handler := range servers {
-			for index, target := range targets {
-				if kept := k.read(handler, target, login); !bytes.Equal(kept, live[index]) {
-					differs = append(differs, fmt.Sprintf("server %d's GET %s answers\n\t%s\nwhere the live read answers\n\t%s", server+1, target, kept, live[index]))
-				}
+		for index, body := range k.readEach(kept, login) {
+			server, target := index/len(targets), index%len(targets)
+			if !bytes.Equal(body, answered[target]) {
+				differs = append(differs, fmt.Sprintf("server %d's GET %s answers\n\t%s\nwhere the live read answers\n\t%s", server+1, targets[target], body, answered[target]))
 			}
 		}
 		if len(differs) > 0 {
@@ -164,7 +197,7 @@ func (k *keptServers) requireAsLive(asks, lists []string, when string) {
 			k.t.Fatal(err)
 		}
 		for index, ask := range asks {
-			if count := askReadCount(k.t, live[index]); count == nil || *count != counted[ask] {
+			if count := askReadCount(k.t, answered[index]); count == nil || *count != counted[ask] {
 				k.t.Fatalf("%s, GET /api/v1/asks/%s as %s counts %v, want the live statement's %d", when, ask, login, count, counted[ask])
 			}
 		}
