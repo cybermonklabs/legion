@@ -62,6 +62,7 @@ export interface ModSession extends ModStopSession {
     readonly eventId?: string
     readonly dispatchMessageId?: string
   }): Promise<void>
+  note(text: string): Promise<void>
   deliver(input: {
     readonly text: string
     readonly messageId: string
@@ -339,6 +340,15 @@ export function modSession(options: ModSessionOptions): ModSession {
         eventId,
       )
       if (answer.deny !== undefined) throw new Error(`the session refused the card: ${answer.deny}`)
+    },
+    async note(text) {
+      const answer = await written(
+        { kind: "card", text, quiet: true },
+        [{ type: "text", text }],
+        undefined,
+      )
+      if (answer.deny !== undefined)
+        throw new Error(`the session refused the notice: ${answer.deny}`)
     },
     async deliver({ text, messageId, attempt, content, eventId, failed, recordRecovered }) {
       let answer: ModCallResults["session.message"]

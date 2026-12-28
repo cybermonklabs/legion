@@ -246,7 +246,8 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       message.kind === "card" && message.dispatchMessageId !== undefined
         ? { wrote: "message", dispatchMessageId: message.dispatchMessageId }
         : { wrote: "message" }
-    if (turn === undefined && !prompting) {
+    const quiet = message.kind === "card" && message.quiet === true
+    if (!quiet && turn === undefined && !prompting) {
       const sent = await submitPrompt(
         engine,
         args.message.text,
@@ -270,6 +271,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       message: answer.message,
       ...stamp,
     })
+    if (quiet) return { uuid: answer.uuid, as: "row" }
     watched.set(answer.uuid, {
       message: args.message,
       at: Date.now(),

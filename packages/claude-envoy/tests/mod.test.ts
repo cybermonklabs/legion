@@ -712,6 +712,29 @@ test("an idle session takes the message as its prompt, answered as a prompt and 
   await turn("turn-after-person", 1)
 })
 
+test("a quiet card is a row that starts no turn, in an idle session and at the end of a turn that did not read it", async () => {
+  const { server } = started()
+  const sent = submits.length
+  const stored = appends.length
+  const quiet = (text: string) =>
+    server.request("session.message", {
+      content: [{ text, type: "text" }],
+      message: { kind: "card", quiet: true, text },
+    })
+
+  expect((await quiet("told while idle")).as).toBe("row")
+  await turn("turn-around-quiet", 1, async () => {
+    expect((await quiet("told in a turn")).as).toBe("row")
+  })
+
+  expect(appends.slice(stored).map(({ text }) => text)).toEqual([
+    "told while idle",
+    "told in a turn",
+  ])
+  expect(submits).toHaveLength(sent)
+  expect((await server.request("session.state", undefined)).idle).toBe(true)
+})
+
 test("a subagent's turn inside the main turn is none of the main turn's", async () => {
   const { appended, engine, turnStart, turnComplete } = started()
   const sent = submits.length

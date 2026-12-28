@@ -177,6 +177,10 @@ session that subscribed to an issue's topic subscribed for exactly that activity
 `quiet` was published before Dispatch stated it and is judged by `notify`, so a frame from the 72
 hours the stream still holds shows no receipts.
 
+`lostAnswerNotice` (`@legion/envoy-client/lost-answer`) writes what a host tells its session when no
+try of an answer to a direct post is stored: the post, the answer's text and the command on the
+post's card. After a write that may have landed, it says to read the conversation first.
+
 ## Consumer delivery
 
 `createConsumerDelivery` (`@legion/envoy-client/consumer-delivery`) is a session's side of the
