@@ -2385,6 +2385,7 @@ func TestWhichStartsRaiseARelaysBoundary(t *testing.T) {
 		start                bus.SessionConsumerStart
 		received, handedOver float64
 		raised, landed       uint64
+		landedPrior          uint64
 	}{
 		{name: "kept, with messages put back", start: bus.SessionConsumerStart{Redeliver: true, Requeued: 1, LastSeq: 10, PriorDelivered: 20},
 			received: 1, handedOver: 2, raised: 20},
@@ -2399,6 +2400,8 @@ func TestWhichStartsRaiseARelaysBoundary(t *testing.T) {
 			received: 1, handedOver: 2},
 		{name: "kept, with messages put back, once this relay's own create landed", landed: 12, start: bus.SessionConsumerStart{Redeliver: true, Requeued: 1, LastSeq: 20, PriorDelivered: 3},
 			received: 1, handedOver: 2, raised: 20},
+		{name: "kept, with a message put back, once this relay's own create replaced a consumer that had delivered further", landed: 12, landedPrior: 9,
+			start: bus.SessionConsumerStart{Redeliver: true, Requeued: 1, LastSeq: 20, PriorDelivered: 3}, received: 1, handedOver: 2, raised: 20},
 		{name: "kept, with nothing unconfirmed, once this relay's own create landed", landed: 12, start: bus.SessionConsumerStart{LastSeq: 15},
 			received: 2, handedOver: 1, raised: 12},
 		{name: "made again after the stream lost messages", start: bus.SessionConsumerStart{Created: true, Redeliver: true, LastSeq: 2, PriorDelivered: 20}, received: 3},
@@ -2420,9 +2423,18 @@ func TestWhichStartsRaiseARelaysBoundary(t *testing.T) {
 			var recreated []uint64
 			if row.landed != 0 {
 				row.start.CreatedAt, recreated = created.Add(time.Minute), []uint64{row.landed, row.raised}
+				rig.relays.looks.look(rig.run.sessionID, consumerLook{by: lookRestart, relay: rig.run.relay.looks, runID: rig.run.id, steps: []bus.SessionConsumerStep{
+					{Kind: bus.ConsumerReplaced, Prior: bus.SessionConsumerStart{Created: true, PriorDelivered: row.landedPrior}},
+				}})
 				createsOwn(rig.relays, rig.run, bus.SessionConsumerStart{CreatedAt: row.start.CreatedAt, StreamID: floorStream, LastSeq: row.landed})
 			}
-			rig.relays.relayStarted(rig.run, row.start)
+			started := rig.relays.relayStarted(rig.run, row.start)
+			if started.PriorDelivered != row.start.PriorDelivered {
+				t.Errorf("the pull after the start awaits messages up to %d, want up to %d, what the consumer had delivered when the start read it", started.PriorDelivered, row.start.PriorDelivered)
+			}
+			if position := rig.run.relay.positions[floorStream]; position.priorDelivered < max(row.landedPrior, row.start.PriorDelivered) {
+				t.Errorf("the relay takes messages up to %d for ones sent before, want up to %d", position.priorDelivered, max(row.landedPrior, row.start.PriorDelivered))
+			}
 			rig.complete(floorStream, 3, 20, 21)
 			requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): row.received, handoverReceiptsMetric: row.handedOver})
 			var raised []uint64

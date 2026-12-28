@@ -582,7 +582,7 @@ func (w *walk) passEvents(add func(string, func(*walk) []string), creates bool) 
 			calls("replaces the consumer, and its create is "+string(end), walkRestart{replaces: true, awaiting: true, end: end})
 			calls("finds a consumer that "+string(updateGone)+", and its create is "+string(end), walkRestart{updates: updateGone, end: end})
 		}
-		failures, goneFailures := []walkDelete{deleteFails, deleteUnanswered, deleteAdrift}, []walkDelete{deleteFails, deleteUnread}
+		failures, goneFailures := []walkDelete{deleteFails, deleteUnanswered, deleteAdrift}, []walkDelete{deleteFails}
 		if w.mode == walkFresh {
 			failures = []walkDelete{deleteOutraced, deleteUnreserved}
 			goneFailures = failures

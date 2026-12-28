@@ -145,6 +145,57 @@ func (r *restartRig) startsWhile(t *testing.T, second bool, does func()) {
 	}
 }
 
+func (r *restartRig) goneThenCut(t *testing.T) *jetstream.ConsumerInfo {
+	t.Helper()
+	r.leavesMessage(t)
+	gone, consumers := r.info(t), r.deps.consumers.consumers
+	consumers.SetRequeueFault(func() bool { r.vanishes(t); return false })
+	consumers.SetRequeueHold(func(context.Context) error { r.hold.Cut(); return nil })
+	failed := r.restart(t)
+	consumers.SetRequeueFault(nil)
+	consumers.SetRequeueHold(nil)
+	r.hold.Restore()
+	if failed.pull != nil || failed.outcome != relayReconnected || !bus.Reconnected(testwait.Context(t), r.run.connLost) {
+		t.Fatalf("the plant did not take: the restart that lost its connection between its two updates = %+v, %v", failed, r.run.connLost)
+	}
+	return gone
+}
+
+func (r *restartRig) goneThenUnread(t *testing.T) *jetstream.ConsumerInfo {
+	t.Helper()
+	r.follows(t, heldAdded)
+	r.starts(t)
+	gone, consumers := r.info(t), r.deps.consumers.consumers
+	if _, err := r.harness.registry.Remove(testwait.Context(t), landedCreateSession, []string{heldAdded}, store.RoleReleaseAuthority{}, nil); err != nil {
+		t.Fatalf("drop the added topic: %v", err)
+	}
+	consumers.SetUpdateFault(func(string) error {
+		consumers.SetUpdateFault(nil)
+		r.vanishes(t)
+		consumers.SetCreateFault(func(string) error { return bus.ErrRequestLostWithConnection })
+		return nil
+	})
+	if failed := r.restart(t); failed.pull != nil || !failed.start.CreatedAt.IsZero() {
+		t.Fatalf("the plant did not take: the restart that lost its connection = %+v", failed)
+	}
+	consumers.SetCreateFault(nil)
+	return gone
+}
+
+func (r *restartRig) createsAfterFloor(t *testing.T, gone *jetstream.ConsumerInfo) {
+	t.Helper()
+	next := gone.AckFloor.Stream + 1
+	r.reads(t, byStart)
+	again := r.restart(t)
+	if again.pull == nil || !again.start.Created || again.start.StartSeq != next {
+		t.Fatalf("the retry of the restart that found the consumer gone = %+v, want the consumer created at once at %d, after the floor of the one that is gone", again, next)
+	}
+	if msg, err := again.pull.Next(testwait.Context(t)); err != nil || msg.StreamSeq != next || msg.Ack() != nil {
+		t.Fatalf("the created consumer first handed over message %d, %v; want %d, the first that the session had not acknowledged", msg.StreamSeq, err, next)
+	}
+	r.takes(t, again.pull)
+}
+
 func (r *restartRig) follows(t *testing.T, topic string) {
 	t.Helper()
 	if _, err := r.harness.registry.Upsert(store.Interest{SessionID: landedCreateSession}, []string{topic}); err != nil {
@@ -1043,24 +1094,18 @@ func restartUpdateRows() []restartRow {
 			requireNow(t, r, other)
 		}},
 		{name: "the consumer is gone at an update of the relay's restart, which then loses its connection, and another process makes the consumer", only: consumernames.ModeFixed, want: []countedRestart{{reason: lost}}, play: func(t *testing.T, r *restartRig) {
-			r.follows(t, heldAdded)
+			r.makesElsewhere(t, r.goneThenUnread(t), 0)
 			r.starts(t)
-			gone, consumers := r.info(t), r.deps.consumers.consumers
-			if _, err := r.harness.registry.Remove(testwait.Context(t), landedCreateSession, []string{heldAdded}, store.RoleReleaseAuthority{}, nil); err != nil {
-				t.Fatalf("drop the added topic: %v", err)
-			}
-			consumers.SetUpdateFault(func(string) error {
-				consumers.SetUpdateFault(nil)
-				r.vanishes(t)
-				consumers.SetCreateFault(func(string) error { return bus.ErrRequestLostWithConnection })
-				return nil
-			})
-			if failed := r.restart(t); failed.pull != nil || !failed.start.CreatedAt.IsZero() {
-				t.Fatalf("the plant did not take: the restart that lost its connection = %+v", failed)
-			}
-			consumers.SetCreateFault(nil)
-			r.makesElsewhere(t, gone, 0)
-			r.starts(t)
+			requireNow(t, r, lost)
+		}},
+		{name: "the consumer is gone at an update of the relay's restart, which then loses its connection, and nobody makes it", only: consumernames.ModeFixed, want: []countedRestart{{reason: lost, raises: true}}, play: func(t *testing.T, r *restartRig) {
+			gone := r.goneThenUnread(t)
+			storeAs(t, r.relayRig, landedCreateSession, "missed-")
+			r.createsAfterFloor(t, gone)
+			requireNow(t, r, lost)
+		}},
+		{name: "the consumer is gone at the first of the two updates of the relay's restart, which then loses its connection, and nobody makes it", only: consumernames.ModeFixed, want: []countedRestart{{reason: lost, raises: true}}, play: func(t *testing.T, r *restartRig) {
+			r.createsAfterFloor(t, r.goneThenCut(t))
 			requireNow(t, r, lost)
 		}},
 		{name: "another process replaces the consumer between the two updates of the relay's restart", only: consumernames.ModeFresh, want: []countedRestart{{reason: other}}, play: func(t *testing.T, r *restartRig) {
@@ -1069,17 +1114,7 @@ func restartUpdateRows() []restartRow {
 		}},
 	}
 	rows = append(rows, restartRow{name: "the consumer is gone at the first of the two updates of the relay's restart, which then loses its connection, and another process makes one before the retry", only: consumernames.ModeFresh, window: windowMadeBetweenReads, want: []countedRestart{{reason: other}}, play: func(t *testing.T, r *restartRig) {
-		r.leavesMessage(t)
-		gone, consumers := r.info(t), r.deps.consumers.consumers
-		consumers.SetRequeueFault(func() bool { r.vanishes(t); return false })
-		consumers.SetRequeueHold(func(context.Context) error { r.hold.Cut(); return nil })
-		failed := r.restart(t)
-		consumers.SetRequeueFault(nil)
-		consumers.SetRequeueHold(nil)
-		r.hold.Restore()
-		if failed.pull != nil || failed.outcome != relayReconnected || !bus.Reconnected(testwait.Context(t), r.run.connLost) {
-			t.Fatalf("the plant did not take: the restart that lost its connection between its two updates = %+v, %v", failed, r.run.connLost)
-		}
+		gone := r.goneThenCut(t)
 		if start, err := r.otherProcess(t, r.mode).Ensure(testwait.Context(t), landedCreateSession, gone.Config.FilterSubjects, 0); err != nil || !start.Created {
 			t.Fatalf("the plant did not take: the other process's create = %+v, %v", start, err)
 		}

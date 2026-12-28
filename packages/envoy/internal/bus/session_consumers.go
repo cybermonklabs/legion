@@ -438,6 +438,10 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 // shortens AckWait is not compared: a single server that started again answers the first update of a
 // consumer with the time of its own start (nats-server's consumer.initialInfo), and the messages
 // would then not be put back. After the filter's update that answer costs one more read.
+//
+// With fixed names, a restart that finds the consumer gone saves the start after its floor before
+// it does anything that can fail: the next restart finds no consumer to read a floor from, and
+// without a saved start it creates none.
 func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
 	return s.steppedRestart(ctx, sessionID, subjects, false)
 }
@@ -501,7 +505,7 @@ func keepFailed(err error) (SessionConsumerStart, recreateCause, *judgedEnd, err
 	return SessionConsumerStart{}, "", nil, err
 }
 
-func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, created time.Time, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, error) {
+func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, read *jetstream.ConsumerInfo, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, error) {
 	s.pendingMu.Lock()
 	fault, hold := s.requeueFault, s.requeueHold
 	s.pendingMu.Unlock()
@@ -522,12 +526,13 @@ func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, crea
 	defer cancel()
 	restored, restoreErr := s.upsert(restore, name, config, "update")
 	if gone && !errors.Is(restoreErr, jetstream.ErrConsumerDoesNotExist) {
-		if s.fresh == nil && (restoreErr != nil || !restored.Created.Equal(created)) {
+		if s.fresh == nil && (restoreErr != nil || !restored.Created.Equal(read.Created)) {
 			s.stepMissing(ctx, name)
+			s.setPendingStart(name, ackFloor(read)+1)
 		}
 		return nil, cmp.Or(restoreErr, errConsumerMadeAgain)
 	}
-	if err == nil && restoreErr == nil && !restored.Created.Equal(created) {
+	if err == nil && restoreErr == nil && !restored.Created.Equal(read.Created) {
 		return nil, errConsumerMadeAgain
 	}
 	if err := errors.Join(namedOn(ctx, s.client.Connection(), err), restoreErr); err != nil {
@@ -579,6 +584,7 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 		prior = info
 		if cause == recreateConsumerGone {
 			s.stepRecreates(ctx, prior, cause)
+			s.setPendingStart(name, startSeq)
 		}
 		passedOver, err = s.passedOverBy(ctx, name, info, filters, startSeq)
 		if err != nil {
@@ -674,7 +680,7 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 	redeliver := info.NumAckPending > 0
 	if redeliver {
 		config, _ := s.updated(info.Config, filters)
-		requeued, err := s.requeueUnacked(ctx, name, info.Created, config)
+		requeued, err := s.requeueUnacked(ctx, name, info, config)
 		if err != nil {
 			return keepFailed(err)
 		}

@@ -228,7 +228,7 @@ func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerSta
 		switch {
 		case create.StreamID == start.StreamID:
 			position.boundary = max(position.boundary, create.LastSeq)
-			start.PriorDelivered = max(start.PriorDelivered, create.PriorDelivered)
+			position.priorDelivered = max(position.priorDelivered, create.PriorDelivered)
 			start.Gap = start.Gap || create.Gap
 		case kept:
 			position.boundary = max(position.boundary, start.LastSeq)

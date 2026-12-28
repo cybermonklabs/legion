@@ -391,7 +391,7 @@ func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 				of := func(start bus.SessionConsumerStart) facts {
 					return facts{priorCreated: start.PriorCreated.UTC().String(), priorSent: start.PriorSent, priorDelivered: start.PriorDelivered, gap: start.Gap}
 				}
-				want := facts{priorCreated: replaced.Created.UTC().String(), priorSent: replaced.Delivered.Consumer, priorDelivered: replaced.Delivered.Stream}
+				want := facts{priorCreated: replaced.Created.UTC().String(), priorSent: replaced.Delivered.Consumer, priorDelivered: created.Delivered.Stream}
 				switch row {
 				case anotherStream, nameless:
 					want.priorDelivered = next.start.AckFloor
@@ -402,6 +402,9 @@ func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 				}
 				if got := of(next.start); got != want {
 					t.Errorf("the next start says %+v, want %+v", got, want)
+				}
+				if view, _ := r.relayOf(landedCreateSession); row != anotherStream && view.priorDelivered < replaced.Delivered.Stream {
+					t.Errorf("the relay takes messages up to %d for ones sent before, want up to %d, what the replaced consumer had delivered", view.priorDelivered, replaced.Delivered.Stream)
 				}
 				wrote := r.requireRestarts(t, "after the next start", map[string]float64{consumerRestartRedeliver: redelivering}, records)
 				r.requireReadings(t, wrote, r.run.id, last, readings...)

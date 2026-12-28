@@ -405,10 +405,6 @@ func (w *walkWorld) recreatesGone(a *walkAnswer, call walkCall, deletes walkDele
 		return
 	}
 	a.none(w.pending)
-	if deletes == deleteUnread {
-		w.current = nil
-		return
-	}
 	if w.mode == walkFixed {
 		w.pending, w.current = true, nil
 	}
@@ -510,7 +506,6 @@ const (
 	deleteUnanswered walkDelete = "lands and gets no answer"
 	deleteAdrift     walkDelete = "gets no answer and has not landed"
 	deleteFails      walkDelete = "is not made"
-	deleteUnread     walkDelete = "is not reached, since a request before it fails"
 	deleteUnreserved walkDelete = "never comes, since the reservation got no answer"
 	deleteOutraced   walkDelete = "never comes, since another process reserved the name first"
 )
