@@ -91,8 +91,6 @@ func rootDoneCloseReleasesDoneMembers(t *testing.T, taskSync bool) {
 	if taskSync && after.ClosedOnChecksAt == nil {
 		t.Fatalf("after Dispatch's verified close the root records no verified close")
 	}
-	// The fold's claimTargets names one target per role of an issue, so each request below is one
-	// row per role: the tester's is the seeded claim, the rest are the issue's other role tokens.
 	roles := func(rows []record.SuperviseRequest) map[claim.Role]int {
 		got := map[claim.Role]int{}
 		for _, row := range rows {
