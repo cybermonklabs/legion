@@ -289,6 +289,11 @@ While the server still loads the library, run `DROP EXTENSION pg_textsearch CASC
 Only then attach the default parameter group and perform the required restart and upgrade.
 After the upgrade, repeat the loading procedure above with the new PostgreSQL family's parameter group to return to BM25, including `pg_textsearch.compress_segments=off` below version 1.6.0 and creation of the extension.
 
+### Backup and restore
+
+A backup made with Dispatch's backup command restores with Dispatch's restore command.
+The restore removes everything that Dispatch's login owns in the target database first, so a backup must hold all it needs.
+
 ### Moving an existing deployment onto it
 
 With `adopt: true` each child takes over the root-level resource of its own name and type. Name the

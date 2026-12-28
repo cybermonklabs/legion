@@ -59,6 +59,7 @@ That command exits 1 for a recorded version that its image has no file of, as af
 ## Migration guardrails
 
 A reviewed statement-local exception to a Squawk finding uses Squawk's `-- squawk-ignore <rule>` comment on the line of the finding or the line before it.
+The exception for a removal, a rename or a change of type also names a release ([Rolling releases](#rolling-releases)).
 
 The migration-lock test's held list (`heldRelations`) names tables that long reads hold: add one that a long read comes to hold, if a migration in `testdata/older_migrations.txt` creates it.
 
@@ -179,6 +180,32 @@ In the release of that code, do not drop or rename a table or column, change a c
 Split a change that cannot be made this way across releases that can; do not add stop-the-world exceptions.
 See the headers of migrations [`0113`](migrations/0113_repo_projects_default_and_issue_repo.up.sql), [`0117`](migrations/0117_architecture_sources_per_repo.up.sql) and [`20261111210103`](migrations/20261111210103_projects_default_assignee_not_null.up.sql) for the stop-the-world upgrade requirements when crossing them.
 With the migrate step on, `Recreate` stops nothing before the migrate Job: scale the app to zero first.
+
+**A migration that removes or renames a table or a column, or changes a column's type, names the release that stopped using it.**
+Write that release in a comment line directly above the Squawk waiver, and the waiver directly above the clause that it covers.
+For example:
+
+```sql
+alter table issues
+  -- legion-envoy-v45.0.0 stopped using issues.old_rank.
+  -- squawk-ignore ban-drop-column
+  drop column old_rank;
+```
+
+Write the release on a line of its own: Squawk reads plain text after `squawk-ignore` on its line as names of rules.
+Squawk does not read a `do` block or the body of a function, so write each removal as a statement of its own.
+The reviewer checks that the named release has already shipped.
+In CI, `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test` starts the previous release on the new schema, and that release writes a project and an issue there and reads its main pages.
+The previous release is the pinned one (`PREVIOUS_RELEASE_COMMIT`), and it can be older than the newest release.
+A removal needs that pin at the release that its waiver names, or at a newer one.
+If the pin is older, move it in the same pull request.
+For a table that no release ever used, the waiver names a release that has already shipped.
+The author of the removal also runs `dispatch_twobuild_previous_test` [against the newest release](../../../cmd/dispatch/compatibility-testing.md), and names the result on the pull request.
+Neither test uses every table and column, so a pass does not prove that no use is left.
+
+Before the merge, search the migrations that open pull requests add, drafts included, for the name of the removed object.
+The runner also applies a file that merges later with a lower version than the removal.
+On an empty database that file runs before the removal and passes, but in production it runs after the removal and fails.
 
 The lint and the runner's bounds do not check whether the previous build's queries still answer against the new schema, so the author must; the `twobuild` tests in `cmd/dispatch` boot and exercise the previous release on the migrated schema where `DISPATCH_PREVIOUS_BUILD` is set, and skip without it.
 During a roll the old build's connections may still hold locks that the new build needs, so `pgmigrate.LockTimeout` can fail a step-off boot that would succeed against an idle database after `Recreate` stopped the old pods; a migrate run meets those locks under either strategy, since its Job runs before the Deployment changes.
