@@ -298,6 +298,7 @@ export class TurnDelivery {
   private currentRequestId: string | undefined;
   private notified = false;
   private backoffResolve: (() => void) | undefined;
+  private readonly abortHandler: (() => void) | undefined;
 
   constructor(options: TurnDeliveryOptions) {
     this.options = options;
@@ -307,7 +308,10 @@ export class TurnDelivery {
       options.onAborted?.();
       return;
     }
-    options.signal?.addEventListener("abort", () => this.teardown());
+    if (options.signal !== undefined) {
+      this.abortHandler = () => this.teardown();
+      options.signal.addEventListener("abort", this.abortHandler);
+    }
   }
 
   get state(): DeliveryState {
@@ -362,9 +366,11 @@ export class TurnDelivery {
       }
       this.handleAnswer(answer);
       this.notified = true;
+      this.removeAbortListener();
       return;
     }
     this.cancelPendingQuietly();
+    this.removeAbortListener();
     this.notifyAborted();
   }
 
@@ -410,9 +416,16 @@ export class TurnDelivery {
     }
   }
 
+  private removeAbortListener(): void {
+    if (this.abortHandler !== undefined && this.options.signal !== undefined) {
+      this.options.signal.removeEventListener("abort", this.abortHandler);
+    }
+  }
+
   private teardown(): void {
     if (this.aborted) return;
     this.aborted = true;
+    this.removeAbortListener();
     this.clearSilence();
     if (this.backoffResolve !== undefined) {
       const wake = this.backoffResolve;
@@ -463,6 +476,7 @@ export class ConversationWatcher {
   private stopped = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly options: ConversationWatcherOptions;
+  private readonly abortHandler: (() => void) | undefined;
 
   constructor(options: ConversationWatcherOptions) {
     this.options = options;
@@ -471,7 +485,10 @@ export class ConversationWatcher {
       this.stopped = true;
       return;
     }
-    options.signal?.addEventListener("abort", () => this.stop());
+    if (options.signal !== undefined) {
+      this.abortHandler = () => this.stop();
+      options.signal.addEventListener("abort", this.abortHandler);
+    }
     this.subscribe();
   }
 
@@ -545,6 +562,9 @@ export class ConversationWatcher {
     this.clearReconnect();
     this.unsubscribe?.();
     this.unsubscribe = undefined;
+    if (this.abortHandler !== undefined && this.options.signal !== undefined) {
+      this.options.signal.removeEventListener("abort", this.abortHandler);
+    }
   }
 
   get lastTurn(): string | undefined {
@@ -716,10 +736,11 @@ export function createLauncherClient(options: LauncherClientOptions): LauncherCl
     onDisconnected: options.onDisconnected,
   });
   socket.connect();
+  let abortHandler: (() => void) | undefined;
   if (options.signal !== undefined) {
-    options.signal.addEventListener("abort", () => socket.destroy());
+    abortHandler = () => socket.destroy();
+    options.signal.addEventListener("abort", abortHandler);
   }
-
   return {
     socket,
 
@@ -789,6 +810,9 @@ export function createLauncherClient(options: LauncherClientOptions): LauncherCl
     },
 
     destroy(): void {
+      if (abortHandler !== undefined && options.signal !== undefined) {
+        options.signal.removeEventListener("abort", abortHandler);
+      }
       socket.destroy();
     },
   };
