@@ -201,6 +201,16 @@ function joinedPieces(
   if (!$to.parent.isTextblock || !$right.parent.isTextblock) return decided;
   const joinedLeft = $from.parent.isTextblock && $left.parent.isTextblock;
   if (joinedLeft && $left.before() === $right.before()) return decided;
+  const $end = before.resolve(step.to);
+  const $joined = after.resolve(step.getMap().map(step.to, 1));
+  const restOf = (up: number): { at: number; depth: number; node: ProseMirrorNode } | null => {
+    const depth = $to.depth - up;
+    if (up > 0 && depth <= $end.depth) {
+      return { at: $joined.before(depth), depth, node: $joined.node(depth) };
+    }
+    const at = $right.depth - up;
+    return at > 0 ? { at: $right.before(at), depth: at, node: $right.node(at) } : null;
+  };
   const pastedAtStart = (up: number): string | null => {
     const depth = $from.depth - up;
     const id = blockIdOf($from.node(depth));
@@ -212,13 +222,14 @@ function joinedPieces(
   };
   if (!joinedLeft || $from.before() !== $to.before()) {
     const shared = $from.sharedDepth(end);
-    for (let up = 0; $to.depth - up > shared && up < $right.depth; up += 1) {
+    for (let up = 0; $to.depth - up > shared; up += 1) {
       const depth = $to.depth - up;
-      const at = $right.depth - up;
-      if (at <= $left.depth && $left.before(at) === $right.before(at)) break;
-      if (up > 0 && $right.node(at).type !== $to.node(depth).type) break;
+      const rest = restOf(up);
+      if (rest === null) continue;
+      if (rest.depth <= $left.depth && $left.before(rest.depth) === rest.at) break;
+      if (up > 0 && rest.node.type !== $to.node(depth).type) continue;
       const id = blockIdOf($to.node(depth));
-      if (id !== null && $to.end(depth) > $to.pos + up) decide($right.before(at), id);
+      if (id !== null && $to.end(depth) > $to.pos + up) decide(rest.at, id);
     }
     if (!joinedLeft) return decided;
     for (let up = 0; $from.depth - up > shared && up < $left.depth; up += 1) {
@@ -228,22 +239,23 @@ function joinedPieces(
     }
     return decided;
   }
-  for (let up = 0; up < Math.min($from.depth, $left.depth, $right.depth); up += 1) {
+  for (let up = 0; up < Math.min($from.depth, $left.depth); up += 1) {
     const depth = $from.depth - up;
     const around = $from.node(depth);
     const id = pastedAtStart(up);
     const split = $left.before($left.depth - up);
-    const kept = $right.before($right.depth - up);
+    const rest = restOf(up);
     if (
       id === null ||
-      split === kept ||
-      (up > 0 && $right.node($right.depth - up).type !== around.type)
+      rest === null ||
+      split === rest.at ||
+      (up > 0 && rest.node.type !== around.type)
     ) {
       break;
     }
     const own = ownAt(up, around);
     if ($to.end(depth) === $to.pos + up && own === null) break;
-    decide(kept, id);
+    decide(rest.at, id);
     decide(split, own);
   }
   return decided;
@@ -329,7 +341,8 @@ export function createBlockIdTransfers(): BlockIdTransfers {
       if (!cuttingIn(view)) return slice;
       const cut = view.state.tr.deleteSelection();
       const moved = idsNoBlockHolds(slice.content, cut.doc);
-      const content = withKeptIds(slice.content, (id) => moved.has(id));
+      const undrawn = undrawnBlockIds(view);
+      const content = withKeptIds(slice.content, (id) => moved.has(id) && !undrawn.has(id));
       return content === slice.content ? slice : new Slice(content, slice.openStart, slice.openEnd);
     },
     transformPasted(slice, view, plain, keeps) {
