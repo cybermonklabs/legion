@@ -80,7 +80,7 @@ Failed sends add no observation, and `_count` counts successful destination send
 
 [`envoy_dispatch_webhook_projection_seconds`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/projections.go) starts at the webhook's stream-store timestamp, read from the [intake message's metadata](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/intake.go), and ends at the commit of a write made of it.
 `projection` is `head`, a pull request's head row (`event` is the webhook's kind), or `check_states_owed`, the mark that its issues' check states are owed (`event` is `checks` for a settlement and `ci` for a batch of the CI intake, timed from its oldest webhook that changed a commit's checks).
-A `ci` sample counts even where no open pull request holds that commit, and nothing is marked.
+A `check_states_owed` sample counts even where that write marks no issue, such as for a commit that no open pull request holds.
 Other writes that a webhook leads to are not timed.
 It includes time waiting in the stream and the intake's work before that commit, not time before the listener stored the webhook.
 A write that rolls back, a head older than the stored one, a repair's answer and a replayed message add no sample, and neither does a message with no stream timestamp.

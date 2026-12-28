@@ -30,7 +30,7 @@ type ProjectionTimer struct {
 // NewProjectionTimer registers WebhookProjectionMetric on registry, with metrics.LimitBuckets.
 func NewProjectionTimer(registry *metrics.Registry) *ProjectionTimer {
 	return &ProjectionTimer{histogram: registry.NewHistogram(WebhookProjectionMetric,
-		"The time from a GitHub webhook's store in the stream to the commit of a write made of it, by the webhook's kind (event; ci is every kind of the CI intake) and the write (projection): head, a pull request's head row, or check_states_owed, the mark that its issues' check states are owed",
+		"The time from a GitHub webhook's store in the stream to the commit of a write made of it, by the webhook's kind (event; ci is every kind of the CI intake) and the write (projection): head, a pull request's head row, or check_states_owed, the mark that its issues' check states are owed, counted even where it marks none",
 		metrics.LimitBuckets)}
 }
 
