@@ -15,7 +15,7 @@ export interface RunningShellCommand {
   stop: () => void;
 }
 
-export type ShellRefusalReason = "busy" | "shutdown" | "moved" | "stale" | "unauthorized";
+export type ShellRefusalReason = "busy" | "shutdown" | "moved" | "stale";
 
 export interface ShellSessionState {
   readonly sessionId: string;
@@ -25,21 +25,17 @@ export interface ShellSessionState {
   getWorkingDirectory(): string;
 }
 
-export interface ShellViewerState {
-  isAuthorizedViewer(senderId: string, sessionId: string): boolean;
-}
-
 export interface ShellHostAdapter {
   readonly session: ShellSessionState;
-  readonly viewer: ShellViewerState;
   readonly shellConfig: () => ShellConfig;
   onCommandStarted?(sessionId: string, command: RunningShellCommand): void;
   onCommandFinished?(sessionId: string, command: string): void;
   /**
    * Called after the command finishes when the session is still open (the
    * result was not withheld).  Hosts use this to inject the report into the
-   * model's context for the next turn — Claude Code calls `session.show()`,
-   * Pi calls `pi.sendMessage` with `deliverAs: "nextTurn"`.
+   * model's context for the next turn without triggering a new model turn.
+   * Pi calls `pi.sendMessage` with `deliverAs: "nextTurn", triggerTurn: false`.
+   * Claude Code's mechanism is host-determined and must not trigger a turn.
    */
   onContextInject?(sessionId: string, report: string, messageId: string): Promise<void>;
   /**
@@ -85,14 +81,6 @@ export function checkShellRefusal(
   return undefined;
 }
 
-export function checkViewerAuthorization(
-  adapter: ShellHostAdapter,
-  senderId: string,
-  sessionId: string,
-): boolean {
-  return adapter.viewer.isAuthorizedViewer(senderId, sessionId);
-}
-
 export const SHELL_COMMAND_LIMIT_MS = 120_000;
 
 export async function executeShellCommand(
@@ -103,21 +91,8 @@ export async function executeShellCommand(
   options?: {
     readonly limitMs?: number;
     readonly messageId?: string;
-    /** Sender session id — checked against the viewer authorization. */
-    readonly senderId?: string;
   },
 ): Promise<ShellCommandOutcome> {
-  // Authorization: check the sender through the existing viewer path.
-  if (
-    options?.senderId !== undefined &&
-    !adapter.viewer.isAuthorizedViewer(options.senderId, sessionId)
-  ) {
-    return {
-      report: `The shell command was not sent: the sender is not an authorized viewer of this session.`,
-      refusal: "unauthorized",
-    };
-  }
-
   const refusal = checkShellRefusal(adapter, sessionId, line);
   if (refusal !== undefined) {
     return { report: refusal.refusal, refusal: refusal.reason };

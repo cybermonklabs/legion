@@ -35,7 +35,6 @@ export interface CodexUserTurnOptions {
     command: string,
     line: string,
     messageId: string,
-    senderId: string | undefined,
   ) => Promise<ShellCommandOutcome>
   readonly managedAcceptance?:
     | ((sessionId: string) =>
@@ -110,13 +109,11 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       const { delivery, turn } = accepted
       const shellCmd = options.shellCommand !== undefined ? shellCommandFrom(turn.body) : undefined
       if (shellCmd !== undefined) {
-        const actor = rendered.dispatchActor
-        const senderId = actor?.kind === "session" ? actor.id : actor?.act?.session
         return {
           acceptedKind: "command",
           handoff: () => {
             void (async () => {
-              const outcome = await options.shellCommand!(shellCmd, turn.body, delivery.id, senderId)
+              const outcome = await options.shellCommand!(shellCmd, turn.body, delivery.id)
               const commandOutcome = outcome.refusal !== undefined ? "refused" : "ran"
               await postThenRecordTake(
                 () =>

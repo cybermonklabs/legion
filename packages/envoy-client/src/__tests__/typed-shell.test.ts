@@ -21,12 +21,10 @@ import {
 } from "../typed-shell";
 import {
   checkShellRefusal,
-  checkViewerAuthorization,
   executeShellCommand,
   getRunningCommand,
   type ShellHostAdapter,
   type ShellSessionState,
-  type ShellViewerState,
   stopAllCommands,
   stopSessionCommands,
 } from "../shell-host";
@@ -60,17 +58,10 @@ function makeSessionState(overrides?: Partial<ShellSessionState>): ShellSessionS
   };
 }
 
-function makeViewerState(overrides?: Partial<ShellViewerState>): ShellViewerState {
-  return {
-    isAuthorizedViewer: () => true,
-    ...overrides,
-  };
-}
 
 function makeAdapter(
   overrides?: {
     session?: Partial<ShellSessionState>;
-    viewer?: Partial<ShellViewerState>;
     shellConfig?: () => ShellConfig;
     onCommandStarted?: ShellHostAdapter["onCommandStarted"];
     onReport?: ShellHostAdapter["onReport"];
@@ -78,7 +69,6 @@ function makeAdapter(
 ): ShellHostAdapter {
   return {
     session: makeSessionState(overrides?.session),
-    viewer: makeViewerState(overrides?.viewer),
     shellConfig: overrides?.shellConfig ?? (() => testShellConfig),
     onCommandStarted: overrides?.onCommandStarted,
     onReport: overrides?.onReport,
@@ -385,26 +375,6 @@ describe("session lifecycle checks", () => {
   });
 });
 
-describe("viewer authorization checks", () => {
-  test("allows authorized viewer", () => {
-    const adapter = makeAdapter({
-      viewer: {
-        isAuthorizedViewer: (senderId, sessionId) =>
-          senderId === "user_owner" && sessionId === "ses_target",
-      },
-    });
-    expect(checkViewerAuthorization(adapter, "user_owner", "ses_target")).toBe(true);
-  });
-
-  test("rejects unauthorized sender", () => {
-    const adapter = makeAdapter({
-      viewer: {
-        isAuthorizedViewer: (senderId) => senderId === "user_owner",
-      },
-    });
-    expect(checkViewerAuthorization(adapter, "user_stranger", "ses_target")).toBe(false);
-  });
-});
 
 describe("active vs idle session scenarios", () => {
   let directory: string;

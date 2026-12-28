@@ -3,9 +3,7 @@ import {
   type ShellCommandOutcome,
   type ShellHostAdapter,
   type ShellSessionState,
-  type ShellViewerState,
   checkShellRefusal,
-  checkViewerAuthorization,
   executeShellCommand,
   getRunningCommand,
   stopAllCommands,
@@ -29,8 +27,9 @@ export interface CodexShellState {
 
 export interface CodexShellCallbacks {
   /**
-   * Inject the report into the model's next-turn context.  Called when the
-   * command finishes and the session is still open.
+   * Inject the report into the model's next-turn context without triggering
+   * a new model turn.  Called when the command finishes and the session is
+   * still open.
    */
   onContextInject?(threadId: string, report: string, messageId: string): Promise<void>
   /**
@@ -52,13 +51,8 @@ export function createCodexShellAdapter(
     isSessionCurrent: (tid) => state.isThreadCurrent(tid),
     getWorkingDirectory: () => state.workingDirectory(),
   }
-  const viewer: ShellViewerState = {
-    isAuthorizedViewer: (senderId, threadId) =>
-      state.threadId() === threadId && senderId === threadId,
-  }
   return {
     session,
-    viewer,
     shellConfig: () => defaultCodexShellConfig(),
     onCommandStarted: (threadId, claim) => {
       callbacks?.onCommandStarted?.(threadId, claim.command)
@@ -83,7 +77,6 @@ export async function runCodexShellCommand(
   body: string,
   options?: {
     readonly messageId?: string
-    readonly senderId?: string
     readonly limitMs?: number
   },
 ): Promise<ShellCommandOutcome | undefined> {
@@ -92,7 +85,6 @@ export async function runCodexShellCommand(
   return executeShellCommand(adapter, threadId, command, body, {
     limitMs: options?.limitMs ?? SHELL_COMMAND_LIMIT_MS,
     messageId: options?.messageId,
-    senderId: options?.senderId,
   })
 }
 
@@ -107,7 +99,6 @@ export function refuseCodexShellOnClose(
 
 export {
   checkShellRefusal,
-  checkViewerAuthorization,
   getRunningCommand,
   stopAllCommands,
   stopSessionCommands,

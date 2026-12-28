@@ -3,9 +3,7 @@ import {
   type ShellCommandOutcome,
   type ShellHostAdapter,
   type ShellSessionState,
-  type ShellViewerState,
   checkShellRefusal,
-  checkViewerAuthorization,
   executeShellCommand,
   getRunningCommand,
   stopAllCommands,
@@ -29,9 +27,9 @@ export interface ClaudeShellState {
 
 export interface ClaudeShellCallbacks {
   /**
-   * Inject the report into the model's next-turn context.  Called when the
-   * command finishes and the session is still open (the result was not
-   * withheld).  Claude Code implements this via `session.show()`.
+   * Inject the report into the model's next-turn context without triggering
+   * a new model turn.  Called when the command finishes and the session is
+   * still open (the result was not withheld).
    */
   onContextInject?(sessionId: string, report: string, messageId: string): Promise<void>
   /**
@@ -56,13 +54,8 @@ export function createClaudeShellAdapter(
     isSessionCurrent: (sid) => state.isCurrent() && state.sessionId() === sid,
     getWorkingDirectory: () => state.workingDirectory(),
   }
-  const viewer: ShellViewerState = {
-    isAuthorizedViewer: (senderId, sessionId) =>
-      state.sessionId() === sessionId && senderId === sessionId,
-  }
   return {
     session,
-    viewer,
     shellConfig: () => defaultClaudeShellConfig(),
     onCommandStarted: (sessionId, claim) => {
       callbacks?.onCommandStarted?.(sessionId, claim.command)
@@ -96,7 +89,6 @@ export async function runClaudeShellCommand(
   body: string,
   options?: {
     readonly messageId?: string
-    readonly senderId?: string
     readonly limitMs?: number
   },
 ): Promise<ShellCommandOutcome | undefined> {
@@ -105,7 +97,6 @@ export async function runClaudeShellCommand(
   return executeShellCommand(adapter, sessionId, command, body, {
     limitMs: options?.limitMs ?? SHELL_COMMAND_LIMIT_MS,
     messageId: options?.messageId,
-    senderId: options?.senderId,
   })
 }
 
@@ -120,7 +111,6 @@ export function refuseShellOnClose(
 
 export {
   checkShellRefusal,
-  checkViewerAuthorization,
   executeShellCommand,
   getRunningCommand,
   stopAllCommands,

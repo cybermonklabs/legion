@@ -76,9 +76,7 @@ import {
   stopAllCommands as stopAllShellCommands,
   type ShellHostAdapter,
   type ShellSessionState,
-  type ShellViewerState,
 } from "@legion/envoy-client/shell-host"
-import { shellCommandMessage } from "@legion/envoy-client/typed-shell"
 import {
   namedShortRegistryRemovals,
   registrationTopics,
@@ -3626,24 +3624,15 @@ export async function runEnvoyChannelServer(): Promise<void> {
       isSessionCurrent: (sid) => !vars.shuttingDown && identity.id === sid,
       getWorkingDirectory: () => claudeProjectDirectory() ?? process.cwd(),
     }
-    const viewer: ShellViewerState = {
-      isAuthorizedViewer: (senderId, sessionId) =>
-        identity.id === sessionId && senderId === sessionId,
-    }
     return {
       session,
-      viewer,
       shellConfig: () => ({
         shell: process.env.SHELL ?? "/bin/bash",
         env: { ...process.env } as Record<string, string | undefined>,
       }),
-      async onContextInject(_sessionId, report, messageId) {
-        await claude.show({
-          content: [{ type: "text", text: shellCommandMessage(report) }],
-          text: shellCommandMessage(report),
-          dispatchMessageId: messageId,
-        })
-      },
+      // onContextInject is not wired here: session.show() uses kind "card"
+      // which may cause the host to trigger a model turn.  The right
+      // mechanism is host-determined and coordinated with ClaudeRuntime.
     }
   }
 
@@ -3662,8 +3651,8 @@ export async function runEnvoyChannelServer(): Promise<void> {
       reply,
       session: claude,
       sessionId: () => identity.id,
-      shellCommand: (command, line, messageId, senderId) =>
-        executeShellCommand(adapter, identity.id, command, line, { messageId, senderId }),
+      shellCommand: (command, line, messageId) =>
+        executeShellCommand(adapter, identity.id, command, line, { messageId }),
       state,
       taken,
       tell,
