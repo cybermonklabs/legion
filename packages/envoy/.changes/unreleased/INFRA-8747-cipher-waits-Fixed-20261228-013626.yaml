@@ -6,9 +6,11 @@ body: |-
   from `/proc`. The sign-in renewer tests run each command whose renewer a test stops under a test
   reaper, a child subreaper that reports the command's start, and each stop and the end of the
   command and of the renewer it adopts; the rig takes a renewer's stop from that report and a
-  direct child's stop from `waitid` on the child's pidfd. When the reaper reports a command started
-  under a process number it reported ended before, or the rig finds a renewer under such a number in
-  the sign-in's renewers directory, the rig forgets what the reaper reported of that number before.
+  direct child's stop from `waitid` on the child's pidfd. When the reaper reports a command started,
+  the rig starts that process number's record again, with no stop and no end. When the rig finds the
+  sign-in's one renewer in its renewers directory, it forgets everything the reaper reported of that
+  renewer's number, so no stop or end of an earlier process under the same number counts as the
+  renewer's.
   The rig signals a process only through a pidfd it opened before checking that the process is the
   one it means (a renewer by its command line and `HOME`, a reaped command by its `HOME`), so no
   signal reaches a process that reused the number, and it takes a killed renewer's end from that

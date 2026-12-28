@@ -257,8 +257,6 @@ func (r *renewalRig) holdChild(process *os.Process) (release func()) {
 
 const cldStopped = 5
 
-const cldContinued = 6
-
 func (r *renewalRig) childPIDFD(process *os.Process) int {
 	r.t.Helper()
 	fd := -1

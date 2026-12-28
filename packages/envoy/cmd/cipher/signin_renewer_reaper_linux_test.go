@@ -7,13 +7,11 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"os/signal"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
-	"testing"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -23,17 +21,9 @@ import (
 
 const renewalReaperVar = "AGENT_SECRETS_RENEWAL_REAPER"
 
-const standInVar = "AGENT_SECRETS_STAND_IN"
-
 func init() {
 	if os.Getenv(renewalReaperVar) != "" {
 		os.Exit(runRenewalReaper())
-	}
-	if os.Getenv(standInVar) != "" {
-		signal.Ignore(syscall.SIGTERM)
-		fmt.Fprintln(os.Stdout, "ignoring SIGTERM")
-		_, _ = io.Copy(io.Discard, os.Stdin)
-		os.Exit(0)
 	}
 }
 
@@ -86,42 +76,6 @@ func runRenewalReaper() int {
 			fmt.Fprintf(reports, "exited %d -1\n", pid)
 		}
 	}
-}
-
-func startStandIn(t *testing.T, home string, args ...string) (standIn *exec.Cmd, exited <-chan struct{}) {
-	t.Helper()
-	ready, readyWrite, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ready.Close()
-	standIn = &exec.Cmd{Path: os.Args[0], Args: args, Env: []string{"HOME=" + home, standInVar + "=1"}, Stdout: readyWrite}
-	hold, err := standIn.StdinPipe()
-	if err != nil {
-		readyWrite.Close()
-		t.Fatal(err)
-	}
-	err = standIn.Start()
-	readyWrite.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	waited := make(chan struct{})
-	go func() { defer close(waited); _ = standIn.Wait() }()
-	t.Cleanup(func() {
-		_ = standIn.Process.Kill()
-		_ = hold.Close()
-		testwait.ReceiveInCleanup(t, "the stand-in to exit", waited)
-	})
-	if end, bounded := testwait.GiveUpAt(t); bounded {
-		if err := ready.SetReadDeadline(end); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if line, err := bufio.NewReader(ready).ReadString('\n'); err != nil || line != "ignoring SIGTERM\n" {
-		t.Fatalf("the stand-in wrote %q (%v); want it to say that it ignores SIGTERM", line, err)
-	}
-	return standIn, waited
 }
 
 type reapedChild struct {
