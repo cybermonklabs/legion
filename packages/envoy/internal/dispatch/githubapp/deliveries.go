@@ -224,7 +224,7 @@ func rateLimitAt(status int, header http.Header, body []byte, now time.Time) *Ra
 // ends at the answer's reset (a primary limit). whole is whether body is the whole body GitHub
 // answered.
 func classifyLimitAt(status int, header http.Header, body []byte, whole bool, now time.Time) (*RateLimitError, githubrate.LimitKind) {
-	kind, wait := githubrate.HoldOf(status, header, body, whole, now)
+	kind, wait := githubrate.ClassifyLimit(status, header, body, now)
 	if kind == githubrate.NoLimit {
 		return nil, kind
 	}
@@ -285,7 +285,7 @@ func graphQLRateLimitAt(status int, header http.Header, body []byte, now time.Ti
 
 func (e graphQLLimitEvidence) pacingLimit(status int, header http.Header, body []byte, now time.Time) (limited *RateLimitError, secondary bool) {
 	spent, worded := e.kind == githubrate.PrimaryLimit, e.kind == githubrate.SecondaryLimit
-	if kind, wait := githubrate.HoldOf(status, header, body, true, now); kind != githubrate.NoLimit {
+	if kind, wait := githubrate.ClassifyLimit(status, header, body, now); kind != githubrate.NoLimit {
 		return &RateLimitError{Status: status, Wait: wait, Body: string(body)}, worded || (kind == githubrate.SecondaryLimit && !spent)
 	}
 	exhausted := header.Get("X-Ratelimit-Remaining") == "0"
