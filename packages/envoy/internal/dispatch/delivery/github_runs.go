@@ -514,18 +514,6 @@ func decodeArtifactsPage(body []byte) ([]FetchedArtifact, int, error) {
 	return artifacts, payload.TotalCount, nil
 }
 
-// SpecReportLimit is the bound a reader of a job's spec report gives ReadArtifactFile: the
-// artifact's zip and the report inside it are each held to 8 MiB. The client's own limits do not
-// fit a report. Its 1 MiB bounds one JSON page of an API answer and its 2 MiB the base64 of a
-// repository file at notes.MaxFileSize; a report is neither, but the whole `go test -json` stream
-// of the tests that a job's checks name, which specgraph.ReadGoTestJSON cuts to 64 KiB of output
-// per test once it has read it. 8 MiB is 128 times that cut, so it holds tens of tests whose
-// output reaches the cut, with the JSON of each line around it, and thousands of tests whose
-// output is a few lines. A report past it is refused (ErrArtifactTooLarge), never cut, since a cut
-// report would read as tests that did not run. A read holds at most twice the bound, the zip and
-// the file.
-const SpecReportLimit = 8 << 20
-
 // ReadArtifactFile reads name, the one file of artifact's zip, of a run of owner/repo. The zip is
 // GitHub's download of the artifact (githubapp.Client.ArtifactZip, which carries the installation
 // token to GitHub and none to the storage GitHub redirects to), read within limit, and its sha256
