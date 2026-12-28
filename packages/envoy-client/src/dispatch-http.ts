@@ -218,6 +218,20 @@ export interface AcceptedCommentDelivery {
   readonly accepted_at?: string;
 }
 
+export interface DirectReplyInput {
+  readonly actor: Actor;
+  readonly attempt: number;
+  readonly body: string;
+}
+
+export interface DirectReplyRead {
+  readonly id: string;
+  readonly body: string;
+  readonly reply_to: string | null;
+  readonly answers?: string | null;
+  readonly duplicate?: boolean;
+}
+
 export type RouteAnswer =
   | { readonly status: number; readonly payload: unknown }
   | { readonly status: number; readonly body: Uint8Array; readonly type: string | undefined };
@@ -900,6 +914,9 @@ const WAIT_OUT_RETRIES = 2;
 const WAIT_OUT_DEFAULT_MS = 1_000;
 
 const WAIT_OUT_JITTER_MS = 250;
+
+export const NO_ROUTE_RETRY_LONGEST_MS =
+  NO_ROUTE_RETRY_DELAYS_MS.reduce((total, delay) => total + delay, 0) * 1.25;
 
 const WAIT_OUT_SEND_RESERVE_MS = 1_000;
 
@@ -2151,6 +2168,20 @@ export class DispatchClient {
       ["api", "v1", "agents", sessionId, "messages"],
       WRITE_ROWS.agentMessage,
       input
+    );
+  }
+
+  async directReply(
+    id: string,
+    input: DirectReplyInput,
+    options: { readonly followUp?: boolean } = {}
+  ): Promise<WithWriteRecipients<DirectReplyRead>> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "comments", id, "direct-replies"],
+      WRITE_ROWS.directReply,
+      input,
+      { query: options.followUp === true ? { follow_up: "true" } : undefined }
     );
   }
 
