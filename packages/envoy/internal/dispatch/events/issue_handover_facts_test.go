@@ -49,6 +49,9 @@ type issueWrite struct {
 	status  string
 	labels  []string
 	changed []string
+	// labelsMember is how the payload carries the labels: "" the row's labels, as every writer of
+	// production's build does; "absent" no labels member; "null" a JSON null.
+	labelsMember string
 }
 
 func (w issueWrite) apply(t *testing.T, ctx context.Context, tx pgx.Tx, broker *Broker) model.Event {
@@ -61,6 +64,12 @@ func (w issueWrite) apply(t *testing.T, ctx context.Context, tx pgx.Tx, broker *
 	payload := map[string]any{"key": "PP-1", "status": w.status, "labels": w.labels}
 	if w.changed != nil {
 		payload["changed"] = w.changed
+	}
+	switch w.labelsMember {
+	case "absent":
+		delete(payload, "labels")
+	case "null":
+		payload["labels"] = nil
 	}
 	if w.typ == "comment.created" {
 		payload = map[string]any{"id": "comment-1", "body": "Read the export again."}
@@ -172,5 +181,35 @@ func TestTheHandoverFactsChangeWithTheStatusOrLabelChangeAndItsEventAlone(t *tes
 	}
 	if got, want := handoverFactsOf(t, ctx, database.Pool, "PP-2"), (handoverFacts{}); got != want {
 		t.Fatalf("PP-2, which no event touched, holds the facts %+v, want none", got)
+	}
+}
+
+// A label change after an issue event that does not say which labels the issue had, as an older
+// writer may have left it, is no person's addition of the legion label: the label facts stay
+// unknown, which the daemon gives to the controller. A previous event whose labels are a JSON null
+// held no label, so a person's legion label after it is the person's.
+func TestALabelChangeAfterAnEventThatDoesNotSayTheLabelsLeavesTheLabelFactsUnknown(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedEventOwners(t, database)
+	broker := NewBroker()
+
+	created := committedWrite(t, database, broker, issueWrite{typ: "issue.created", by: "user", status: "triage", labels: []string{}, changed: []string{"status"}})
+	unknown := handoverFacts{statusSeq: created.Seq}
+	committedWrite(t, database, broker, issueWrite{typ: "issue.updated", by: "session", status: "triage", labels: []string{"legion"}, changed: []string{"labels"}, labelsMember: "absent"})
+	if got := handoverFactsOf(t, ctx, database.Pool, "PP-1"); got != unknown {
+		t.Fatalf("after a session's label in an event with no labels member, PP-1's facts = %+v, want %+v", got, unknown)
+	}
+	edited := committedWrite(t, database, broker, issueWrite{typ: "issue.updated", by: "user", status: "triage", labels: []string{"docs", "legion"}, changed: []string{"labels"}})
+	if got := handoverFactsOf(t, ctx, database.Pool, "PP-1"); got != unknown {
+		t.Fatalf("after a person's label edit at %d that kept the legion label, after an event that does not say the labels, PP-1's facts = %+v, want %+v: unknown, never the person's",
+			edited.Seq, got, unknown)
+	}
+
+	committedWrite(t, database, broker, issueWrite{typ: "issue.updated", by: "user", status: "triage", labels: []string{}, changed: []string{"labels"}, labelsMember: "null"})
+	added := committedWrite(t, database, broker, issueWrite{typ: "issue.updated", by: "user", status: "triage", labels: []string{"legion"}, changed: []string{"labels"}})
+	if got, want := handoverFactsOf(t, ctx, database.Pool, "PP-1"), (handoverFacts{statusSeq: created.Seq, labelSeq: added.Seq, labelBy: "user"}); got != want {
+		t.Fatalf("after a person's legion label after an event whose labels are a JSON null, PP-1's facts = %+v, want %+v", got, want)
 	}
 }

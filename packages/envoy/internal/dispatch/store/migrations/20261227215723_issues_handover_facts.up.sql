@@ -25,9 +25,13 @@
 --   - an event whose `changed` names status sets status_seq to its seq;
 --   - an event whose `changed` names labels and whose labels lack legion clears both label facts;
 --     one whose labels carry legion sets them to its seq and actor kind only where the issue's
---     previous issue.created, issue.updated or issue.closed event carried no legion (an added
---     label), leaves them where it carried legion (a reorder or another label), and leaves them
---     where no previous such event exists, which only a seeded issue lacks;
+--     previous issue.created, issue.updated or issue.closed event carried no legion (its labels an
+--     array without legion, or a JSON null: an added label), leaves them where it carried legion
+--     (a reorder or another label), and clears them where that event does not say which labels the
+--     issue had (no labels member, or one that is neither an array nor null, which an older writer
+--     may have left; every writer of d8e9c87e and later writes the whole array) or where no previous such
+--     event exists, which only a seeded issue lacks: no event then says the label was added, so the
+--     facts are unknown and the daemon gives the issue to the controller;
 --   - any other event leaves all three alone.
 -- The label is matched as Dispatch matches it elsewhere (legion.LabelSQL):
 -- lower(label collate "C") = 'legion'.
@@ -76,8 +80,9 @@ create function issue_handover_facts() returns trigger language plpgsql as $$
 declare
     moved jsonb := coalesce(new.payload -> 'changed', '[]'::jsonb);
     carries boolean := issue_payload_carries_legion(new.payload -> 'labels');
-    carried boolean;
+    previous_labels jsonb;
     label_added boolean := false;
+    label_unknown boolean := false;
 begin
     if new.type = 'issue.created' then
         update issues set status_seq = new.seq,
@@ -90,24 +95,30 @@ begin
         return null;
     end if;
     if moved ? 'labels' and carries then
-        select issue_payload_carries_legion(previous.payload -> 'labels') into carried
+        select previous.payload -> 'labels' into previous_labels
         from events previous
         where previous.issue_key = new.issue_key and previous.seq < new.seq
           and previous.type in ('issue.created', 'issue.updated', 'issue.closed')
         order by previous.seq desc
         limit 1;
-        label_added := carried is false;
+        if previous_labels is null or jsonb_typeof(previous_labels) not in ('array', 'null') then
+            label_unknown := true;
+        else
+            label_added := not issue_payload_carries_legion(previous_labels);
+        end if;
     end if;
     update issues set
         status_seq = case when moved ? 'status' then new.seq else status_seq end,
         legion_label_seq = case
             when not moved ? 'labels' then legion_label_seq
             when not carries then null
+            when label_unknown then null
             when label_added then new.seq
             else legion_label_seq end,
         legion_label_by = case
             when not moved ? 'labels' then legion_label_by
             when not carries then null
+            when label_unknown then null
             when label_added then new.actor ->> 'kind'
             else legion_label_by end
     where key = new.issue_key;
