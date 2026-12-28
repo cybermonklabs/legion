@@ -303,12 +303,11 @@ type Reconciler struct {
 	servedAt     time.Time
 	servingSince time.Time
 	// givenUp is the heads a pass gave up for good (giveUp) whose stamp and mark did not commit,
-	// each as that pass listed it and with when: the next pass that takes such a head up gives it up
-	// again with no read of GitHub, whose refusal no read mends. A head is forgotten once its give-up
-	// commits, once its row is found changed since that listing, and verifyForget after that time
-	// where no pass has taken it up since (forgetGivenUp). It is in memory alone, and only Pass
-	// touches it.
-	givenUp map[headKey]givenUpHead
+	// each with when: the next pass that takes such a head up gives it up again with no read of
+	// GitHub, whose refusal no read mends. A head is forgotten once its give-up commits, and
+	// verifyForget after that time where no pass has taken it up since (forgetGivenUp). It is in
+	// memory alone, and only Pass touches it.
+	givenUp map[headKey]time.Time
 	// githubNames is the name GitHub gives each row's repository, as a head's read answered it
 	// (learnGitHubName), keyed by the row's name. appCheckedAt is when a pass last compared the
 	// repositories projects default to with the App's installations (checkApp). startRead says
