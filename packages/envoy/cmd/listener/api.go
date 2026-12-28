@@ -1920,8 +1920,8 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 // session's last registration name one principal, none equal to none (handoverRefusal): any other
 // claim stands, writes no record, is answered 200 with a warning that no message of that session
 // is handed over, and is logged at INFO naming the role and both sessions. Where the private rule
-// hides the named session from the caller, or cannot judge it, that warning says that the handover is
-// pending, and the claim sends the claimant the notice of a pending one, as for a session that no store
+// hides the named session from the caller, or cannot judge it, a claim that is refused for what that
+// session's record says is told that the handover is pending, and the claim sends the claimant the notice of a pending one, as for a session that no store
 // knows (claimHandover). A notice that did not store is answered as a record that did not, and so is a
 // role too long for the record's subject, also where such a claim writes none. A rule the listener
 // could not read is answered the same 503 (errHandoverUnjudged), the claim standing. So a session

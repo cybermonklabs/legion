@@ -253,9 +253,10 @@ func TestAClaimantIsToldOfASessionForEachRole(t *testing.T) {
 	}
 }
 
-// TestAClaimWaitsForANoticeThatIsInProcess: a pass can send the notice of a claim's record at the moment that
-// the claim does. The stream then refuses the claim's as in process, and the claim sends it again.
-func TestAClaimWaitsForANoticeThatIsInProcess(t *testing.T) {
+// TestAClaimWaitsForANoticeThatIsInProcessAndAPassDoesNot: a pass can send the notice of a claim's record at the
+// moment that the claim does. The stream then refuses the later one as in process. The claim sends its own again,
+// and a pass, which has more records to go through, tries once and goes on.
+func TestAClaimWaitsForANoticeThatIsInProcessAndAPassDoesNot(t *testing.T) {
 	t.Parallel()
 	const missing = "ses_in_process_missing"
 	rig := newHiddenHandoverRig(t)
@@ -271,6 +272,15 @@ func TestAClaimWaitsForANoticeThatIsInProcess(t *testing.T) {
 	rig.requireOneNoticeOf(t, claimantOf(missing), missing)
 	if sent != 2 {
 		t.Errorf("the claim sent its notice %d times, want twice", sent)
+	}
+	sent = 0
+	rig.deps.delivery.publishDeadLetter = func(context.Context, string, contracts.Envelope, string) error {
+		sent++
+		return fmt.Errorf("the notice of %s: %w", missing, bus.ErrDuplicateInProcess)
+	}
+	rig.sweepPass()
+	if sent != 1 {
+		t.Errorf("a pass sent the notice %d times, want once", sent)
 	}
 }
 

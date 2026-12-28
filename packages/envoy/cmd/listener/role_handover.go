@@ -82,9 +82,7 @@ func tellHandoverPending(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 		return nil
 	}
 	notice, msgID := handoverPendingNotice(role, previous, successor, at, endsAt)
-	if _, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
-		return bus.StoredAck{}, cfg.publishDeadLetter(ctx, notice.Topic, notice, msgID)
-	}); err != nil {
+	if err := cfg.publishDeadLetter(ctx, notice.Topic, notice, msgID); err != nil {
 		return fmt.Errorf("tell %s that the handover of %s's messages is pending: %w", successor, previous, err)
 	}
 	return nil
@@ -276,7 +274,9 @@ func claimHandover(ctx context.Context, r *http.Request, d *listenerDeps, logger
 	}
 	if unseen {
 		at := d.delivery.now()
-		if err := tellHandoverPending(writeCtx, *d.delivery, role, replaced, claimant, at, at.Add(handoverRecordLife)); err != nil {
+		if _, err := publishPastInProcess(writeCtx, d.delivery.clk(), func() (bus.StoredAck, error) {
+			return bus.StoredAck{}, tellHandoverPending(writeCtx, *d.delivery, role, replaced, claimant, at, at.Add(handoverRecordLife))
+		}); err != nil {
 			return "", fmt.Errorf("%w: %w", errHandoverUnrecorded, err)
 		}
 	}

@@ -535,7 +535,7 @@ A token sees no private project unless it names it, whatever its project scope.
   A read of any other role whose holder the rule hides (see **Reads**), live or lapsed, answers as the read of a role no claim holds, and a claim's `409` names no such holder and no revision of its claim;
   a lapsed holder whose session entry is gone is judged by its known-session record.
   A claim's `503` for a takeover record that did not store names no such holder either, nor the record's failure.
-  A claim whose `previous_session_id` names a session the rule hides or cannot judge is told what one is told that names a session no store knows, that the handover is pending, and the claim itself sends the claimant that notice;
+  A claim whose `previous_session_id` names a session the rule hides or cannot judge is told what one is told that names a session no store knows, that the handover is pending, and the claim itself sends the claimant that notice, unless the claim is refused for its own credential or registration, or because the known-session bucket is not open;
   one that names a session of its own principal hands over as any other claim does, with no warning.
   Whether a handover record is written and messages are handed over does not depend on this rule.
   A claim's `503` for a handover record or a notice that did not store has one text for both, which names the record; the listener logs which of the two it was, and why.
