@@ -90,8 +90,6 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 				config = "accounts: {CLIENTS: {jetstream: enabled, users: [" + clients + "," + admin + "]}}"
 			}
 			if layout == "serving-without-JetStream" {
-				// The import is deliberately wider than the serving layout's literal imports.
-				// Refusals here must come from the grant, not from an absent import.
 				config = "accounts: {STORE: {jetstream: enabled, users: [" + admin + `], exports: [
 					{service: '$JS.API.>', response_type: stream}, {service: '$JS.ACK.>'}, {service: 'notifications.envoy.github_rate.>'}]},
 					DAEMON: {jetstream: disabled, users: [` + clients + `], imports: [
@@ -204,7 +202,6 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 			ownJS, err := jetstream.New(conn)
 			require.NoError(t, err)
 			const own = "private.ACME.notifications.legion.acme.wake"
-			// A permitted create's body must not change the filter authorized by its subject.
 			for _, filter := range []string{
 				`"filter_subject":"` + foreign + `"`,
 				`"filter_subject":"` + own + `","filter_subjects":["` + foreign + `"]`,

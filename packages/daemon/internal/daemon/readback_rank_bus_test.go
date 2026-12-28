@@ -161,8 +161,6 @@ func TestAForgedRankCueLeavesTheRealCueItsInvalidation(t *testing.T) {
 				}
 				return
 			}
-			// The other rank lane must still read a later bus event. A
-			// stopped daemon cannot make this control report success.
 			barrierSubject := "notifications.dispatch.project.ELSE.project.updated"
 			barrier := r.publishEnvelope(barrierSubject, dispatchEnvelope(barrierSubject, id+1, raw))
 			testwait.Eventually(t, "the public rank durable to acknowledge the unrelated project event", func() bool {

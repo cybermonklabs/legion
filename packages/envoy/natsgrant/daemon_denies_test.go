@@ -13,14 +13,11 @@ import (
 )
 
 const (
-	scopedAccount = "system:serviceaccount:example:daemon-acme"
-	// Each reaches a row the scoped grant keeps: the delete of the project's earlier consumer,
-	// and the account's own reply inbox.
+	scopedAccount         = "system:serviceaccount:example:daemon-acme"
 	reachingPublishDeny   = "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.>"
 	reachingSubscribeDeny = "_INBOX.>"
-	// Each lies outside every row the scoped grant keeps.
-	apartPublishDeny   = "notifications.dispatch.>"
-	apartSubscribeDeny = "notifications.ci.>"
+	apartPublishDeny      = "notifications.dispatch.>"
+	apartSubscribeDeny    = "notifications.ci.>"
 )
 
 var scopedProjects = []string{"ACME"}
@@ -35,9 +32,6 @@ func withDenies(grant natsgrant.Permissions, publish, subscribe []string) natsgr
 	return grant
 }
 
-// scopedFixture is the scoped grant of a source with no deny, after checking that each reaching
-// deny reaches one of its rows and each apart deny none, by the server's own matcher, so the
-// refusals and acceptances below are judged on the subjects they name.
 func scopedFixture(t *testing.T) natsgrant.Permissions {
 	t.Helper()
 	scoped, err := natsgrant.WithinProjects(natsgrant.Daemon(), scopedProjects, scopedAccount)

@@ -28,11 +28,11 @@ var daemonGeneration = regexp.MustCompile(fmt.Sprintf(`^[a-zA-Z0-9]{%d}$`, consu
 // the subject against the consumer request's filter; a bare create cannot do that.
 type DaemonConsumer struct {
 	Name, Filter string
-	Intake       bool   // Opened by the daemon's shared intake loop.
-	Dispatch     bool   // Its progress counts toward Dispatch admission.
-	Probe        bool   // Intake reads waiting metadata on <Name>-probe.
-	StartsAfter  string // The old durable whose ack floor seeds this new row.
-	MoveFailures bool   // This filter matched the predecessor; carry its open retry records.
+	Intake       bool
+	Dispatch     bool
+	Probe        bool
+	StartsAfter  string
+	MoveFailures bool
 }
 
 func DaemonConsumers(project string) ([]DaemonConsumer, error) {
@@ -96,7 +96,6 @@ func DaemonGenerationGrant(projects []string, account, connection string) (Permi
 				continue
 			}
 			physical := logical + "~" + generation
-			// The public and private forms of wake-project use the same durable name.
 			grant := Permissions{
 				Publish: []string{
 					daemonConsumerCall("INFO", physical),
@@ -178,7 +177,6 @@ func WithinProjects(grant Permissions, projects []string, account string) (Permi
 		case daemonStreamInfo, githubRateLane:
 			pub(entry)
 		case daemonStreamGet:
-			// This call returns any stored message by sequence, regardless of filters.
 		case daemonConsumerAPI + "CREATE." + bus.Stream + ".>":
 			for _, c := range consumers {
 				pub(calls("CREATE", c.Name) + "." + c.Filter)
@@ -191,7 +189,6 @@ func WithinProjects(grant Permissions, projects []string, account string) (Permi
 			for _, c := range consumers {
 				pub(calls("INFO", c.Name))
 			}
-			// The rate publisher checks that ClickHouse will keep its message before sending it.
 			pub(calls("INFO", bus.ClickHouseDurable))
 		case daemonConsumerAPI + "MSG.NEXT." + bus.Stream + ".>":
 			for _, c := range consumers {
@@ -234,8 +231,6 @@ func WithinProjects(grant Permissions, projects []string, account string) (Permi
 	return out, nil
 }
 
-// keepsSourceDenies names every deny of source that an allow of scoped overlaps and scoped lacks,
-// so no deny is lost in silence. A deny no allow overlaps refuses nothing there, so it may go.
 func keepsSourceDenies(source, scoped Permissions) error {
 	var lost []string
 	for _, side := range []struct {

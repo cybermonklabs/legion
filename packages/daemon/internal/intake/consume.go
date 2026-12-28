@@ -217,8 +217,6 @@ func (c *Consumers) openScoped(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// Seed every new intake lane before narrowing Dispatch. A restart keeps
-	// existing cursors instead of applying a later reading of the old floor.
 	for _, split := range []bool{true, false} {
 		for _, row := range rows {
 			if !row.Intake || (row.StartsAfter != "") != split {
@@ -248,8 +246,6 @@ func (c *Consumers) seedScopedLane(ctx context.Context, config *jetstream.Consum
 	_, err := c.consumerInfo(ctx, config.Durable)
 	switch {
 	case err == nil, errors.Is(err, errSelectedConsumerMissing):
-		// An existing row keeps its cursor. For a missing selected generation,
-		// fresh naming has its own start in the selection record.
 		return nil
 	case errors.Is(err, errNoConsumerSelection), errors.Is(err, jetstream.ErrConsumerNotFound):
 	default:
@@ -260,16 +256,12 @@ func (c *Consumers) seedScopedLane(ctx context.Context, config *jetstream.Consum
 	case err == nil:
 		start := before.AckFloor.Stream + 1
 		if before.Config.FilterSubject == "notifications.dispatch.issue.>" {
-			// The predecessor was already narrowed. Its floor says nothing
-			// about other subjects. Replay retained events if the new lane
-			// has no checkpoint; the fact store drops repeats.
 			start = 1
 		}
 		config.DeliverPolicy, config.OptStartSeq = jetstream.DeliverByStartSequencePolicy, start
 	case errors.Is(err, errSelectedConsumerMissing):
 		config.DeliverPolicy, config.OptStartSeq = jetstream.DeliverByStartSequencePolicy, 1
 	case errors.Is(err, errNoConsumerSelection), errors.Is(err, jetstream.ErrConsumerNotFound):
-		// With no previous consumer, a new daemon starts at the next message.
 	default:
 		return fmt.Errorf("read %s before opening %s: %w", predecessor, config.Durable, err)
 	}
@@ -277,8 +269,6 @@ func (c *Consumers) seedScopedLane(ctx context.Context, config *jetstream.Consum
 }
 
 func (c *Consumers) moveRankFailures(ctx context.Context, row natsgrant.DaemonConsumer) error {
-	// The split rank filter has one wildcard token. Use the same filter for
-	// the stored open failures, not all failures of the Dispatch durable.
 	pattern := "^" + strings.ReplaceAll(regexp.QuoteMeta(row.Filter), `\*`, `[^.]+`) + "$"
 	if err := store.Transact(ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().MoveOpenIntakeFailures(ctx, tx, c.spec.Project, row.StartsAfter, row.Name, pattern, c.created)
@@ -288,7 +278,6 @@ func (c *Consumers) moveRankFailures(ctx context.Context, row natsgrant.DaemonCo
 	return readRemadeFailures(ctx, c.pool, c.spec.Project, row.Name, c.remade)
 }
 
-// replaceLane changes the handle for a legacy filter update. The caller holds mu.
 func (c *Consumers) replaceLane(name string, consumer jetstream.Consumer) {
 	for i := range c.lanes {
 		if c.lanes[i].progress.name == name {
@@ -329,7 +318,6 @@ func openConsumerNaming(ctx context.Context, js jetstream.JetStream, pool store.
 	return stream, names, nil
 }
 
-// Keep this lookup unfiltered: the daemon needs stream metadata, not a subject survey.
 func readNotificationStream(ctx context.Context, js jetstream.JetStream) (jetstream.Stream, error) {
 	return js.Stream(ctx, notificationStream)
 }
@@ -912,8 +900,6 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 		}
 		lag.observe(message, metadata)
 		subject := message.Subject()
-		// JetStream can redeliver an outstanding message even after a filter
-		// update drops its subject. The split rank consumer now owns that work.
 		inFilter := !c.spec.Scoped || metadata == nil || metadata.NumDelivered < 2 || filterMatches(filter, subject)
 		repositories, wanted := c.deliveryScope(subject)
 		if !inFilter || !wanted {
@@ -946,8 +932,6 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 	}
 }
 
-// The broker can authorize one filter per create. Apply the old, finer interests
-// before decode on that one filter, including watched workflows outside served repositories.
 func (c *Consumers) deliveryScope(subject string) ([]ghrepo.Repository, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -967,8 +951,6 @@ func (c *Consumers) deliveryScope(subject string) ([]ghrepo.Repository, bool) {
 	return c.repos, slices.ContainsFunc(topics, func(filter string) bool { return filterMatches(filter, subject) })
 }
 
-// The table authorizes the private copy; decoders use the same subject shape
-// and fact identity as for a public copy.
 func intakeSubject(project, subject string) string {
 	if private, found := strings.CutPrefix(subject, "private."); found {
 		if key, plain, _ := strings.Cut(private, "."); key == project {

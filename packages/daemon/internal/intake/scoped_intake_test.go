@@ -68,8 +68,6 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 		t.Fatal(err)
 	}
 	legacy.Close()
-	// Leave a delivered rank event outstanding on the old combined consumer.
-	// JetStream can send it back on that durable even after the filter changes.
 	projectSent := publish(t, adminJS, projectSubject, projectData)
 	oldDispatch, err := stream.Consumer(ctx, dispatchConsumerName(spec.Project))
 	if err != nil {
@@ -94,15 +92,12 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 		t.Fatal(err)
 	}
 	publish(t, adminJS, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
-	// Public Dispatch issues stay readable across projects: the scoped daemon reads ACME's issue too.
 	issueSent := publish(t, adminJS, "notifications.dispatch.issue.ACME-5768.issue.updated",
 		readTestdata(t, "testdata/dispatch/issue-updated-link-own-repository.json"))
 	publish(t, adminJS, "notifications.github.sjawhar.legion.pr.42", capturedGitHubEnvelope(t, "pr-opened.json"))
 	checkSent := publish(t, adminJS, "notifications.github.sjawhar.legion.pr.42.checks", capturedGitHubEnvelope(t, "checks.json"))
-	// A liveness report decodes to no fact, so each wake names a session for the handler to count.
 	wakeSent := publish(t, adminJS, legionWakeSubject, envelopeJSON(t, "scope-wake", "envoy",
 		fmt.Sprintf(`{"kind":%q,"session":"ses_scope_wake","at":%d}`, ListenerWakeAgent, time.Now().UnixMilli())))
-	// Another project's private Dispatch issue is on none of this daemon's filters.
 	foreignSent := publish(t, adminJS, "private.ACME.notifications.dispatch.issue.ACME-5768.issue.updated",
 		readTestdata(t, "testdata/dispatch/issue-updated-link-own-repository.json"))
 
@@ -140,7 +135,6 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 
 	file := daemonGrantTokenFile(t)
 	spec.Scoped = true
-	// A foreign issue becomes a fact only for a watched cross-project blocker.
 	spec.RankWatch = func(key string, _ []string) bool { return key == "ACME-5768" }
 	connect := func() *Consumers {
 		t.Helper()
@@ -235,7 +229,7 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 	if got := testwait.Receive(t, "the recovered GitHub durable to apply its missed event", applied); got != "intake.PullRequestOpened" {
 		t.Fatalf("recovery applied %s, want PullRequestOpened", got)
 	}
-	for range 4 { // scoped boot, stream point, recovery boot, and the missing durable's position read; the target reads no stream info.
+	for range 4 {
 		if infoHasFilter() {
 			t.Fatal("the scoped daemon put subjects_filter in its stream-info request")
 		}

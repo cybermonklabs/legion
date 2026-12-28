@@ -131,11 +131,9 @@ func (s Selection) with(record Record, revision uint64) Selection {
 }
 
 type CreateRequest struct {
-	Create CreateFunc
-	First  func(ctx context.Context) (Start, error)
-	Lower  uint64
-	// ExactFirst keeps a split consumer's starting sequence instead of lowering
-	// it to the enrollment boundary.
+	Create     CreateFunc
+	First      func(ctx context.Context) (Start, error)
+	Lower      uint64
 	ExactFirst bool
 }
 

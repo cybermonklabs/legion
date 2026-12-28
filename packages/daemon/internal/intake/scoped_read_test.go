@@ -31,7 +31,6 @@ func TestScopedReadFindsFirstStoredMessageAfterBoundary(t *testing.T) {
 	const probe = "ENVOY_NOTIFICATIONS.legion-go-ACME-wake-project-probe"
 	probeSeed, probeKey := testnkeys.User(t)
 	adminSeed, adminKey := testnkeys.User(t)
-	// The probe can create and pull only its own consumer.
 	_, url := testnats.StartNkeyAuthorizedUsersInProcess(t,
 		testnats.NkeyUser{Public: probeKey, Permissions: `{publish: {allow: [
 			"$JS.API.CONSUMER.CREATE.` + probe + `.` + filter + `",
@@ -251,8 +250,6 @@ func streamReadSites(t *testing.T, dir string, overlay map[string][]byte) stream
 	return sites
 }
 
-// readsStreamInfo is a nats.go call that answers with a stream's info: a JetStream stream
-// lookup or listing, or a stream handle's Info.
 func readsStreamInfo(method *types.Func) bool {
 	if method.Pkg() == nil || !strings.HasPrefix(method.Pkg().Path(), "github.com/nats-io/nats.go") {
 		return false

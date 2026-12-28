@@ -14,17 +14,10 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 )
 
-// Let JetStream expire the probe. The legacy daemon grant allows creation
-// and pull, but not deletion, so it can serve the scoped client during rollout.
 const scopedProbeIdle = 200 * time.Millisecond
 
-// The NATS pull timer adds up to a second of jitter to the configured idle time.
-// A second read may wait for the previous probe before it can create and pull.
 const scopedProbeReadBound = 2 * time.Second
 
-// scopedReads gives each logical durable one probe name, shared by its physical generations.
-// A caller holds that name through one read; probes of other names can read in parallel.
-// The zero value is ready to use.
 type scopedReads struct {
 	mu    sync.Mutex
 	slots map[string]chan struct{}
@@ -44,9 +37,6 @@ func (p *scopedReads) slot(name string) chan struct{} {
 	return slot
 }
 
-// firstStoredAfter uses a named consumer instead of a whole-stream
-// get. The probe starts at after+1 on the real durable's single filter. It reads only metadata
-// and does not advance or acknowledge the real durable.
 func (p *scopedReads) firstStoredAfter(ctx context.Context, js jetstream.JetStream, info *jetstream.ConsumerInfo, after uint64) (*jetstream.RawStreamMsg, error) {
 	if info == nil || info.Name == "" || info.Stream == "" || info.Config.FilterSubject == "" || len(info.Config.FilterSubjects) != 0 {
 		return nil, errors.New("a scoped stored-message read needs a named consumer with one FilterSubject")
@@ -70,8 +60,6 @@ func (p *scopedReads) firstStoredAfter(ctx context.Context, js jetstream.JetStre
 
 	conn := js.Conn()
 	inbox := conn.NewInbox()
-	// A create of the same configuration can return an earlier probe. Give every create a
-	// distinct description so another daemon's probe cannot be mistaken for this call's own.
 	cfg := jetstream.ConsumerConfig{
 		Name:              name,
 		Description:       "scoped read " + inbox,
@@ -106,8 +94,6 @@ func (p *scopedReads) firstStoredAfter(ctx context.Context, js jetstream.JetStre
 		return nil, fmt.Errorf("create of read probe %s did not confirm its own consumer", name)
 	}
 
-	// The synchronous NATS API interprets a stored Status: 503 header as a no-responder
-	// error. Inspect the reply subject on the raw message before interpreting its status.
 	replies := make(chan *nats.Msg, 1)
 	sub, err := conn.ChanSubscribe(inbox, replies)
 	if err != nil {
@@ -124,8 +110,6 @@ func (p *scopedReads) firstStoredAfter(ctx context.Context, js jetstream.JetStre
 	case <-ctx.Done():
 		return nil, fmt.Errorf("read pull reply for probe %s: %w", name, ctx.Err())
 	}
-	// A stored message has a reply subject carrying its metadata (even with AckNone).
-	// Only a reply without that subject can carry a broker status instead of a user header.
 	if msg.Reply == "" {
 		if msg.Header.Get("Status") == "404" {
 			if conn.ConnectedClusterName() != "" {
@@ -145,12 +129,6 @@ func (p *scopedReads) firstStoredAfter(ctx context.Context, js jetstream.JetStre
 	return &jetstream.RawStreamMsg{Sequence: meta.Sequence.Stream, Time: meta.Timestamp}, nil
 }
 
-// lastStored reads the last message stored on the consumer's one filter, 0 where the filter
-// stores none. It creates a probe at deliver policy last on the stream leader: nats-server starts
-// that consumer at the filter's last stored sequence L, so before it delivers its info counts L and
-// every later message pending and names L-1 as delivered, and on a filter with nothing stored it
-// counts nothing pending. It reads no stream state and no stored message. The probe shares the
-// -probe slot with firstStoredAfter, whose empty check uses the same leader name.
 func (p *scopedReads) lastStored(ctx context.Context, js jetstream.JetStream, info *jetstream.ConsumerInfo) (uint64, error) {
 	if info == nil || info.Name == "" || info.Stream == "" || info.Config.FilterSubject == "" || len(info.Config.FilterSubjects) != 0 {
 		return 0, errors.New("a scoped last-message read needs a named consumer with one FilterSubject")
@@ -175,9 +153,6 @@ func (p *scopedReads) lastStored(ctx context.Context, js jetstream.JetStream, in
 	return answer.Delivered.Stream + 1, nil
 }
 
-// A pull consumer can be assigned to a replica behind the stream leader.
-// Only the leader answers this direct create, so its initial count confirms a
-// pull's empty result.
 func confirmScopedEmpty(ctx context.Context, js jetstream.JetStream, info *jetstream.ConsumerInfo, name string, after uint64) error {
 	answer, err := leaderProbe(ctx, js, info, name, jetstream.DeliverByStartSequencePolicy, after+1)
 	if err != nil {
@@ -189,9 +164,6 @@ func confirmScopedEmpty(ctx context.Context, js jetstream.JetStream, info *jetst
 	return nil
 }
 
-// leaderProbe creates a direct consumer on info's filter and returns the stream leader's answer
-// once it is this call's own consumer, before it delivered anything. There is no subscriber on
-// the delivery inbox.
 func leaderProbe(ctx context.Context, js jetstream.JetStream, info *jetstream.ConsumerInfo, name string, policy jetstream.DeliverPolicy, start uint64) (*jetstream.ConsumerInfo, error) {
 	type directConfig struct {
 		jetstream.ConsumerConfig
@@ -230,7 +202,6 @@ func leaderProbe(ctx context.Context, js jetstream.JetStream, info *jetstream.Co
 			if answer.Error.ErrorCode != jetstream.JSErrCodeConsumerExists {
 				return nil, answer.Error
 			}
-			// A previous check's direct consumer can still be expiring on the leader.
 			select {
 			case <-ctx.Done():
 				return nil, fmt.Errorf("wait for leader probe %s to expire: %w", name, ctx.Err())
