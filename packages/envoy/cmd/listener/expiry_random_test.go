@@ -241,7 +241,7 @@ func (s *randomSchedule) cycle(listener *randomListener, early bool) session.Exp
 	if early {
 		listener.probe.set(func() {
 			listener.probe.after = func(write observedBucketWrite) {
-				if !isWalkPlace(write.key) {
+				if !isWalkPlace(write.key) && !listener.rig.searching() {
 					listener.clock.Advance(expiryWalkBudget / 4)
 				}
 			}

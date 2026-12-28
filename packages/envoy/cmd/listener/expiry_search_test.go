@@ -52,8 +52,15 @@ func TestASearchThatRunsOutOfTimeGoesOnInEachCycle(t *testing.T) {
 			} else {
 				rig.answered(t, alone)
 			}
+			// Both sessions share the clock that a try moves past its limit, so no try runs while the other one answers.
+			rig.awaitSearches(t)
 			rig.sessionID = beside
 			rig.answered(t, besideFirst)
+			rig.awaitSearches(t)
+			if len(rig.readExpiry(t, expirySession).Open) == 0 {
+				t.Fatal("UNKNOWN: the long search ended in its first try, so the other session answers beside none")
+			}
+			rig.requireOwed(t, "beside the long search", besideNext)
 			cycles := 0
 			for place := uint64(0); len(rig.readExpiry(t, expirySession).Open) > 0; cycles++ {
 				if next := rig.readExpiry(t, expirySession).Open[0].Sequence; cycles > 0 && next <= place {
@@ -66,7 +73,6 @@ func TestASearchThatRunsOutOfTimeGoesOnInEachCycle(t *testing.T) {
 			if cycles < 2 {
 				t.Fatalf("UNKNOWN: the search ended after %d cycles, so no try of it ran out of time", cycles)
 			}
-			rig.requireOwed(t, "beside the long search", besideNext)
 			rig.sessionID = expirySession
 			rig.requireOwed(t, "once the search has read all of its session's mail", others[0])
 			rig.requireNoLoss(t, "with everything still stored", expiryReturn{})

@@ -118,12 +118,14 @@ func (r *expiryRig) pass(t *testing.T, ahead time.Duration) {
 
 func (r *expiryRig) awaitSearches(t testing.TB) {
 	t.Helper()
+	testwait.Eventually(t, "the listener's searches to end", func() bool { return !r.searching() })
+}
+
+func (r *expiryRig) searching() bool {
 	searches := &r.relays.expiry.searches
-	testwait.Eventually(t, "the listener's searches to end", func() bool {
-		searches.mu.Lock()
-		defer searches.mu.Unlock()
-		return len(searches.running) == 0 && !searches.round
-	})
+	searches.mu.Lock()
+	defer searches.mu.Unlock()
+	return len(searches.running) > 0 || searches.round
 }
 
 func (r *expiryRig) inbox() string { return contracts.LegacyAgentSubject(r.sessionID) }
