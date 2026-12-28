@@ -664,6 +664,10 @@ begin
             raise exception using errcode='23514', message='a marked specification requires spec-query-heads';
         end if;
     end loop;
+    -- A snapshot can see the mark but predate the member whose id it received.
+    if not found then
+        raise exception using errcode='23514', message='spec-query-heads: no owner visible for the native write';
+    end if;
     return null;
 end $$;
 create constraint trigger spec_guard_graph_tuples_insert after insert on public.graph_tuples
@@ -774,5 +778,46 @@ func TestGuardRetainsRollbackAndMeasuresWriterCost(t *testing.T) {
 		if e.Type == "artifact.digest" {
 			t.Fatal("rolled back edit published a digest")
 		}
+	}
+}
+
+func TestOldSnapshotCannotAppendToANodeCreatedAfterThatSnapshot(t *testing.T) {
+	t.Parallel()
+	r := markedSpecRig(t)
+	ctx := t.Context()
+	conn, err := r.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	old, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Rollback(ctx)
+	if _, err := old.Exec(ctx, `set transaction isolation level repeatable read`); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := old.QueryRow(ctx, `select count(*) from graph_tuples where from_kind='issue' and from_id=$1
+		and kind='requirements_as_nodes' and asserted`, r.issue.Key).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("the old snapshot must include the mark: %d %v", count, err)
+	}
+	node := createConversationNode(t, r, r.asAlice, requirementFrom(conversationSource(t, r, true))).Nodes[0]
+	id := strings.TrimPrefix(node.Address, "dispatch://requirement/")
+	before := takeSpecSnapshot(t, r)
+	if err := old.QueryRow(ctx, `select count(*) from graph_tuples where from_kind='requirement' and from_id=$1
+		and kind='of_issue'`, id).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("the old snapshot must predate the new requirement: %d %v", count, err)
+	}
+	if _, err := old.Exec(ctx, oldSpecAppend, id, "Owner invisible to this transaction"); err != nil {
+		t.Fatal(err)
+	}
+	var refused *pgconn.PgError
+	if err := old.Commit(ctx); !errors.As(err, &refused) || refused.Code != "23514" || !strings.Contains(refused.Message, "spec-query-heads") {
+		t.Errorf("writer bypassed the mark through an invisible owner: %v", err)
+	}
+	if after := currentSpecification(t, r); after.Digest != before.Digest || after.Revision != before.Revision || len(after.Requirements) != 1 || after.Requirements[0].Text != "Retain ten rows after reload" {
+		t.Fatalf("invisible owner let the reviewed answer move: %d -> %d, %+v", before.Revision, after.Revision, after.Requirements)
 	}
 }
