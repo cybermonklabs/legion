@@ -624,6 +624,7 @@ go_test(
         "confirmed_keep_unconfirmed_test.go",
         "confirmed_miss_test.go",
         "confirmed_test.go",
+        "confirm_from_plan_test.go",
         "consumer_hold_receipt_test.go",
         "consumer_hold_test.go",
         "consumer_naming_test.go",
