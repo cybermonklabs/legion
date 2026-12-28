@@ -90,7 +90,7 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 			Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "To no role."},
 		})
 		for _, form := range legionForms {
-			var published, fallback int64
+			var published, fallback, edited int64
 			comment := uuid.NewString()
 			if err := database.Pool.QueryRow(ctx, `
 				insert into events (type, actor, payload, notify, published_destinations, seq)
@@ -109,6 +109,12 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 			`, comment, form, fallback, namedSession); err != nil {
 				t.Fatalf("plant the fallback row of %s: %v", form, err)
 			}
+			if err := database.Pool.QueryRow(ctx, `
+				insert into events (type, actor, payload, notify, published_destinations, seq)
+				values ('comment.edited', '{"kind":"user","id":"alice"}', jsonb_build_object('id', $1::text), true, '{}', 0) returning id
+			`, comment).Scan(&edited); err != nil {
+				t.Fatalf("plant the edit of the comment of the fallback row of %s: %v", form, err)
+			}
 			for _, id := range []int64{published, fallback} {
 				routed, err := routedIn(ctx, database, id, namedLegion)
 				if err != nil {
@@ -117,6 +123,9 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 				if !routed {
 					t.Errorf("event %d, recorded routed to %s, reads as not routed to the role %s", id, form, namedLegion)
 				}
+			}
+			if routed, err := routedIn(ctx, database, edited, namedLegion); err != nil || routed {
+				t.Errorf("the edit %d of a comment whose event %d alone was routed to %s reads as routed to %s (%v)", edited, fallback, form, namedLegion, err)
 			}
 		}
 		if routed, err := routedIn(ctx, database, unrouted.ID, namedLegion); err != nil || routed {
