@@ -16,14 +16,15 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -73,7 +74,7 @@ func (s *server) patchIssue(w http.ResponseWriter, r *http.Request) {
 func (s *server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call issueWriteCall) {
 	writer, err := s.requestWriter(r, call.fields.Actor)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if call.fields.Labels != nil {
@@ -194,7 +195,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 	}
 	if input.Title != nil {
-		*input.Title = strings.TrimSpace(pmdoc.LineFeeds(*input.Title))
+		*input.Title = strings.TrimSpace(lineending.ToLF(*input.Title))
 		if *input.Title == "" {
 			return issueWriteResult{}, errorf(apicode.InvalidIssue, "title must not be blank")
 		}
@@ -272,7 +273,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if input.ExternalLinks != nil {
 		for i := range *input.ExternalLinks {
 			link := &(*input.ExternalLinks)[i]
-			link.Kind = pmdoc.LineFeeds(link.Kind)
+			link.Kind = lineending.ToLF(link.Kind)
 		}
 	}
 
@@ -313,7 +314,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			if err != nil {
 				return issueWriteResult{}, err
 			}
-			read, err := s.readCloseChecks(ctx, key, edit)
+			read, err := s.readCloseChecks(ctx, key, edit, false)
 			if err != nil {
 				return issueWriteResult{}, err
 			}
@@ -349,12 +350,34 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 
 	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
 	ruleStatus := input.Status != nil && s.deps.ParentStatusRule.On()
-	var checkStatusRights bool
+	var checkStatusRights, provenSessions, authorityChain bool
 	var project string
-	if dependencyWrite || ruleStatus || input.Rank != nil || restoreRank {
+	readsProject := dependencyWrite || input.Status != nil || input.Rank != nil || restoreRank
+	if readsProject {
 		if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
 			return issueWriteResult{}, err
 		}
+		if input.Status != nil || parentProvided {
+			var err error
+			if provenSessions, err = readProvenSessionsShared(ctx, tx, project); err != nil {
+				return issueWriteResult{}, err
+			}
+		}
+	}
+	// The GitHub link reservations follow the proven-sessions setting, so that no write holds a
+	// reservation while it waits on the setting's writer.
+	if input.ExternalLinks != nil {
+		var lockKeys []string
+		for _, link := range *input.ExternalLinks {
+			if github, ok := githubLinkForms(link.URL); ok {
+				lockKeys = append(lockKeys, github.lockKey)
+			}
+		}
+		if err := lockGitHubIssueLinks(ctx, tx, lockKeys); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
+	if readsProject {
 		checkStatusRights = ruleStatus && s.deps.ParentStatusRule.holds(project)
 		dependencyWrite = dependencyWrite || (closes && checkStatusRights)
 		if dependencyWrite {
@@ -362,6 +385,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 				return issueWriteResult{}, err
 			}
 		}
+		authorityChain = checkStatusRights || provenSessions
 		if restoreRank || (input.Rank != nil && !rankPlan.Equal) {
 			if err := boardrank.Lock(ctx, tx, project); err != nil {
 				return issueWriteResult{}, err
@@ -382,10 +406,18 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 	}
 
+	parentAbsent, err := readPatchIssues(ctx, tx, key, parentKey)
+	if err != nil {
+		return issueWriteResult{}, err
+	}
+	moveWrite := p0
+	if parentAbsent {
+		moveWrite.parent = nil
+	}
 	var move priorityMove
 	var inheriting []refs.IssueDescendant
 	if priorityProvided || parentProvided {
-		if move, err = readPriorityMove(ctx, tx, key, p0); err != nil {
+		if move, err = readPriorityMove(ctx, tx, key, moveWrite); err != nil {
 			return issueWriteResult{}, err
 		}
 		if len(move.changed) > 0 {
@@ -396,9 +428,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 
 	named := make([]string, 0, 3+len(inheriting))
-	if parent != nil {
+	if parent != nil && !parentAbsent {
 		named = append(named, *parent)
-		if checkStatusRights {
+		if authorityChain {
 			var ancestors []string
 			if err := tx.QueryRow(ctx, `select `+sameProjectAncestorsTerm("$1", "$2"), *parent, project).Scan(&ancestors); err != nil {
 				return issueWriteResult{}, err
@@ -424,7 +456,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	var chain []string
 	if input.Status != nil || parentProvided {
-		chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, checkStatusRights, named...)
+		chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, authorityChain, named...)
 	} else {
 		err = lockPatchOwners(ctx, tx, key, named...)
 	}
@@ -493,6 +525,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		moved = &move
 	}
 	if parentProvided && parent != nil {
+		if parentAbsent {
+			return issueWriteResult{}, parentNotFound(*parent)
+		}
 		if err := validateIssueParent(ctx, tx, key, callerProject, *parent); err != nil {
 			return issueWriteResult{}, err
 		}
@@ -556,7 +591,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		statusAfter = &status
 	}
 	plan := issueWritePlanOfPatch(before, statusAfter, parentProvided, parent)
-	statusAuthority, err := s.authorizeChildStatus(ctx, tx, call.writer, plan.steps[0], labelsAfter, true)
+	statusAuthority, err := s.authorizeManagementWrite(ctx, tx, call.writer, plan.steps[0], provenSessions, labelsAfter, true)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
@@ -703,7 +738,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		opened:   scopedAskIDs(restore.restored),
 	})
 	if input.ExternalLinks != nil {
-		if err := refuseTakenExternalLinks(ctx, tx, key, *input.ExternalLinks); err != nil {
+		if err := refuseTakenExternalLinks(ctx, tx, key, before.ExternalLinks, *input.ExternalLinks); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -857,7 +892,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	payload.P0Role = p0Role
 	payload.StatusRights = statusAuthority.marked
-	if statusAuthority.controller {
+	if statusAuthority.controller && statusChanged {
 		payload.StatusRole = "controller"
 	}
 	payload.WriteID = call.writeID
@@ -1220,41 +1255,115 @@ func isExternalLinksSubset(requested, existing []model.ExternalLink) bool {
 	return true
 }
 
-// refuseTakenExternalLinks refuses links at the first of them, in the request's order, that the
-func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []model.ExternalLink) error {
+// githubIssueLinkPattern captures the GitHub repository, repository name, number and trailing slash.
+var githubIssueLinkPattern = regexp.MustCompile(`^(?i:https?://github\.com/)((?:` + refs.GitHubOwnerPattern + `)/(` + refs.GitHubNamePattern + `))/(?i:issues|pull)/([1-9][0-9]*)(/?)$`)
+
+type githubExternalLink struct {
+	lockKey    string
+	comparison string
+	issuesURL  string
+	pullURL    string
+}
+
+// githubLinkForms identifies the GitHub number and both URL forms. The comparison retains the
+// scheme, trailing slash and exact suffix, and the stored link keeps its original spelling.
+func githubLinkForms(linkURL string) (githubExternalLink, bool) {
+	end := strings.IndexAny(linkURL, "?#")
+	if end < 0 {
+		end = len(linkURL)
+	}
+	address, suffix := linkURL[:end], linkURL[end:]
+	match := githubIssueLinkPattern.FindStringSubmatch(address)
+	if match == nil || match[2] == "." || match[2] == ".." {
+		return githubExternalLink{}, false
+	}
+	scheme, _, _ := strings.Cut(address, "://")
+	base, path := scheme+"://github.com/"+match[1]+"/", match[3]+match[4]
+	issuesURL := base + "issues/" + path
+	return githubExternalLink{
+		lockKey:    githubIssueLockKey(match[1], match[3]),
+		comparison: strings.ToLower(issuesURL) + suffix,
+		issuesURL:  issuesURL + suffix,
+		pullURL:    base + "pull/" + path + suffix,
+	}, true
+}
+
+// githubIssueLockKey names the reservation shared by imports and patches of one GitHub number.
+func githubIssueLockKey(repo, number string) string {
+	return strings.ToLower(repo) + "#" + number
+}
+
+// lockGitHubIssueLinks takes reservations before the caller reads ownership in a new snapshot.
+// Sorting gives patches that write several links the same lock order.
+func lockGitHubIssueLinks(ctx context.Context, tx pgx.Tx, keys []string) error {
+	slices.Sort(keys)
+	for _, key := range slices.Compact(keys) {
+		if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('external-link:' || $1, 0))`, key); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// refuseTakenExternalLinks checks committed owners in request order. The caller holds the GitHub
+// link reservations, and an issue may retain any exact spelling it already holds.
+func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, existing, links []model.ExternalLink) error {
 	if len(links) == 0 {
 		return nil
 	}
-	urls := make([]string, len(links))
-	for index, link := range links {
-		urls[index] = link.URL
+	var exactURLs, foldedURLs []string
+	for _, link := range links {
+		if github, ok := githubLinkForms(link.URL); ok {
+			foldedURLs = append(foldedURLs, github.issuesURL, github.pullURL)
+		} else {
+			exactURLs = append(exactURLs, link.URL)
+		}
 	}
 	rows, err := tx.Query(ctx, `select l.url, l.issue_key, i.project_key from issue_external_links l join issues i on i.key = l.issue_key
-		where l.url = any($1) and l.issue_key <> $2`, urls, key)
+		where (l.url = any($1) or lower(l.url) = any(array(select lower(url) from unnest($2::text[]) as input(url))))
+			and l.issue_key <> $3
+		order by l.issue_key`, exactURLs, foldedURLs, key)
 	if err != nil {
 		return err
 	}
 	viewer, held := viewerFrom(ctx)
-	hides := held && !viewerSeesEveryRow(viewer)
-	owners := make(map[string]string, len(links))
+	hides := held && !access.SeesEveryRow(viewer)
+	const hiddenOwner = "an issue of another project"
+	exactOwners := make(map[string]string, len(links))
+	foldedOwners := make(map[string]string, len(foldedURLs))
 	var url, owner, project string
 	if _, err := pgx.ForEachRow(rows, []any{&url, &owner, &project}, func() error {
 		if hides && !slices.Contains(viewer.Sees, project) {
-			owner = "an issue of another project"
+			owner = hiddenOwner
 		}
-		owners[url] = owner
+		exactOwners[url] = owner
+		if github, ok := githubLinkForms(url); ok {
+			if prior := foldedOwners[github.comparison]; prior == "" || prior == hiddenOwner {
+				foldedOwners[github.comparison] = owner
+			}
+		}
 		return nil
 	}); err != nil {
 		return err
+	}
+	retained := make(map[string]bool, len(existing))
+	for _, link := range existing {
+		retained[link.URL] = true
 	}
 	for _, link := range links {
 		if err := validateExternalURL(link.URL); err != nil {
 			return err
 		}
-		if owner, taken := owners[link.URL]; taken {
+		owner := exactOwners[link.URL]
+		if (owner == "" || owner == hiddenOwner) && !retained[link.URL] {
+			if github, ok := githubLinkForms(link.URL); ok {
+				owner = cmp.Or(foldedOwners[github.comparison], owner)
+			}
+		}
+		if owner != "" {
 			return errorf(apicode.ExternalLinkTaken, "%s is already linked from %s", link.URL, owner)
 		}
-		owners[link.URL] = key
+		exactOwners[link.URL] = key
 	}
 	return nil
 }

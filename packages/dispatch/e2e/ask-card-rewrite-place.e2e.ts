@@ -40,6 +40,7 @@ const REWRITTEN_PARAGRAPHS = [
 ] as const;
 
 const VIEWPORT = { height: 900, width: 1440 };
+const BLOCK_VIEWPORT = { ...VIEWPORT, height: 840 };
 const STEP_PX = 16;
 const STILL_PX = 1;
 const AFTER_END_MS = 5_000;
@@ -88,13 +89,13 @@ async function longerDescription(askId: string): Promise<string> {
   return rewriteText(rewritten(await recordedBody(askId)), options, ask.multiple);
 }
 
-async function relabelled(askId: string): Promise<string> {
+async function relabelled(askId: string, change = rewritten): Promise<string> {
   const ask = await askNow(askId);
   const [first, second] = ask.options ?? [];
   if (first === undefined || second === undefined)
     throw new Error("the ask has fewer than two options");
   const options: AskOption[] = [first, { ...second, label: `${second.label} now` }];
-  return rewriteText(rewritten(await recordedBody(askId)), options, ask.multiple);
+  return rewriteText(change(await recordedBody(askId)), options, ask.multiple);
 }
 
 async function recordedBody(askId: string): Promise<string> {
@@ -131,6 +132,7 @@ async function openPlace(page: Page, place: Place, seeded: Seeded): Promise<Open
   const frameSelector =
     place === "reading pane" ? `[data-testid="inbox-pane"] ${blockFrame}` : blockFrame;
   await openSurface(page, place === "reading pane" ? "reading pane" : "decision block", seeded);
+  await page.setViewportSize(BLOCK_VIEWPORT);
   const frame = page.locator(frameSelector);
   await expect(frame, `the ${place} draws the decision block`).toHaveCount(1);
   return {
@@ -160,7 +162,8 @@ async function placeBeforePress(page: Page, opened: Opened, place: Place): Promi
     ),
   }));
   expect(placed.options.top, "the options are in view").toBeGreaterThanOrEqual(0);
-  expect(placed.options.bottom, "the options are in view").toBeLessThanOrEqual(VIEWPORT.height);
+  const height = place === "ask in no document" ? VIEWPORT.height : BLOCK_VIEWPORT.height;
+  expect(placed.options.bottom, "the options are in view").toBeLessThanOrEqual(height);
   if (place !== "ask in no document") {
     expect(placed.question, "the question's top is above the window").toBeLessThan(0);
   }
@@ -178,6 +181,7 @@ interface Sample {
   readonly content: number | null;
   readonly holder: number | null;
   readonly asked: string;
+  readonly visible: string;
   readonly original: boolean;
   readonly badge: string | null;
   readonly live: string | null;
@@ -190,19 +194,25 @@ interface Sample {
 declare global {
   interface Window {
     __placeSamples?: Sample[];
+    __reducedAt?: { readonly nextFrame: number; readonly sample: Sample };
   }
 }
 
-function startSampler(page: Page, opened: Opened, askId: string): Promise<void> {
+function startSampler(
+  page: Page,
+  opened: Opened,
+  askId: string,
+  watchPreference = false
+): Promise<void> {
   return page.evaluate(
-    ({ askId, cardSelector, frameSelector, marker }) => {
+    ({ askId, cardSelector, frameSelector, marker, watchPreference }) => {
       const samples: Sample[] = [];
       window.__placeSamples = samples;
       const focused = document.activeElement;
       const tenths = (value: number) => Math.round(value * 10) / 10;
       const topOf = (element: Element | null | undefined) =>
         element == null ? null : tenths(element.getBoundingClientRect().top);
-      const sample = (t: number) => {
+      const read = (t: number): Sample => {
         const frame = document.querySelector(frameSelector);
         const card = document.querySelector(cardSelector);
         const options = [...(card?.querySelectorAll("fieldset") ?? [])].find(
@@ -223,7 +233,7 @@ function startSampler(page: Page, opened: Opened, askId: string): Promise<void> 
         const copies = [...document.querySelectorAll(`[data-ask-card="${askId}"]`)].filter(
           (copy) => copy !== card && !(frame?.contains(copy) ?? false)
         );
-        samples.push({
+        return {
           answer: topOf(card?.querySelector("[data-ask-answer]")),
           asked:
             (inBlock && !original ? "" : (slot?.textContent?.trim() ?? "")) ||
@@ -241,11 +251,26 @@ function startSampler(page: Page, opened: Opened, askId: string): Promise<void> 
           pane: pane === null ? null : pane.scrollTop,
           question: box === undefined ? null : tenths(box.top + scrolled),
           wording: slot?.getAttribute("data-ask-wording") ?? null,
+          visible: shown?.textContent?.trim() ?? "",
           scrollY: window.scrollY,
           t,
-        });
+        };
+      };
+      const sample = (t: number) => {
+        samples.push(read(t));
         requestAnimationFrame(sample);
       };
+      if (watchPreference) {
+        matchMedia("(prefers-reduced-motion: reduce)").addEventListener(
+          "change",
+          (event) => {
+            if (event.matches) {
+              window.__reducedAt = { nextFrame: samples.length, sample: read(performance.now()) };
+            }
+          },
+          { once: true }
+        );
+      }
       return new Promise<void>((resolve) =>
         requestAnimationFrame((t) => {
           sample(t);
@@ -258,6 +283,7 @@ function startSampler(page: Page, opened: Opened, askId: string): Promise<void> 
       cardSelector: opened.cardSelector,
       frameSelector: opened.frameSelector,
       marker: MARKER,
+      watchPreference,
     }
   );
 }
@@ -391,6 +417,55 @@ function easesOut(steps: readonly number[]): boolean {
   );
 }
 
+function expectRefusalHandBack(
+  samples: readonly Sample[],
+  ended: number,
+  replaced: number,
+  last: number
+): void {
+  const initial = samples[0];
+  const draft = samples[replaced - 1];
+  const saved = samples[replaced];
+  const final = samples[last];
+  if (initial?.height == null || draft?.height == null || saved?.height == null || !final) {
+    throw new Error("The sampler missed the original, draft or saved question area");
+  }
+  expect(draft.visible, "the taller draft was drawn until hand-back").toContain(MARKER);
+  expect(saved.visible, "hand-back draws the original wording").toBe(initial.visible);
+  expect(final.visible, "the saved wording stays visible").toBe(initial.visible);
+  expect(
+    Math.abs(saved.height - initial.height),
+    "the saved area returns to its original height"
+  ).toBeLessThanOrEqual(STILL_PX);
+  const delta = saved.height - draft.height;
+  expect(delta, "the draft area was taller than the saved question").toBeLessThan(-STILL_PX);
+
+  for (const control of ["options", "answer"] as const) {
+    const offset = (row: Sample | undefined): number => {
+      if (row?.[control] == null || row.question == null) {
+        throw new Error(`The sampler missed the question or ${control}`);
+      }
+      return row[control] - row.question + row.scrollY + (row.pane ?? 0);
+    };
+    const moves = samples.slice(ended, last + 1).flatMap((row, index) => {
+      const at = ended + index;
+      const px = offset(row) - offset(samples[at - 1]);
+      return Math.abs(px) > STILL_PX ? [{ at, px }] : [];
+    });
+    expect(moves.map(({ at }) => at), `${control} moved exactly once at hand-back`).toStrictEqual([
+      replaced,
+    ]);
+    expect(
+      Math.abs((moves[0]?.px ?? 0) - delta),
+      `${control} followed the measured height change`
+    ).toBeLessThanOrEqual(STILL_PX);
+    expect(
+      Math.abs(offset(final) - offset(initial)),
+      `${control} returned to its original place`
+    ).toBeLessThanOrEqual(STILL_PX);
+  }
+}
+
 test("the ease check refuses a change whose steps grow", () => {
   expect(easesOut([8, 1, 16, 2])).toBe(false);
   expect(easesOut([1, 16, 12, 8, 4])).toBe(false);
@@ -503,12 +578,7 @@ function expectNoJump(samples: readonly Sample[], last: number, expected: Expect
       moved.filter((index) => index !== replaced),
       `from the end, what is below the question moves in the frames ${moved.join(", ")}, and the saved wording is drawn in frame ${replaced}`
     ).toStrictEqual([]);
-    if (expected.movesOnce) {
-      expect(
-        moved,
-        `a saved wording shorter than the draft moves what is below once, in frame ${replaced}`
-      ).toStrictEqual([replaced]);
-    }
+    if (expected.movesOnce) expectRefusalHandBack(samples, ended, replaced, last);
   } else {
     const replace = noted(
       "move in the frame of the saved wording",
@@ -584,6 +654,7 @@ function drawnSamples(move: number): Sample[] {
       question: 200,
       scrollY: 0,
       t: index * 16.7,
+      visible: after ? "the saved question" : "the rewritten question",
       wording: after ? "saved" : "shown",
     };
   });
@@ -682,17 +753,21 @@ for (const { place, reduced } of ROWS) {
   });
 }
 
-for (const reduced of [false, true]) {
+for (const { reduced, sameQuestion } of [
+  { reduced: false, sameQuestion: false },
+  { reduced: true, sameQuestion: false },
+  { reduced: true, sameQuestion: true },
+]) {
+  const suffix = sameQuestion ? ", only an option changed" : reduced ? ", reduced motion" : "";
   // SLOW(>=2s): a rewrite in 50 ms pieces that Dispatch refuses, and every frame to 1 s after.
-  test(`a decision block's question keeps its place when a streamed Rewrite is refused${reduced ? ", reduced motion" : ""}`, async ({
+  test(`a decision block's question keeps its place when a streamed Rewrite is refused${suffix}`, async ({
     browser,
   }) => {
     await seedProject();
     const seeded = await seedBlock();
     const before = await getArtifactText(seeded.artifactId);
-    await setModelRules([
-      rewriteRule(await relabelled(seeded.askId), { chunkMs: 50, delayMs: 1_000 }),
-    ]);
+    const reply = await relabelled(seeded.askId, sameQuestion ? (question) => question : rewritten);
+    await setModelRules([rewriteRule(reply, { chunkMs: 50, delayMs: 1_000 })]);
     const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
     try {
       const page = await alice.newPage();
@@ -707,13 +782,34 @@ for (const reduced of [false, true]) {
       const samples = await samplesOf(page);
       const failed = samples.findIndex((sample) => sample.badge === "Rewrite failed");
       const last = lastIndexBy(samples, (samples[failed]?.t ?? 0) + AFTER_END_MS);
+      if (reduced && !sameQuestion) {
+        await test.info().attach("reduced-motion-refusal-frames", {
+          body: JSON.stringify(samples),
+          contentType: "application/json",
+        });
+        const handBack = handBackAt(samples, firstWordsAt(samples));
+        const wrongAnswerDelta = samples.map((sample, index) => ({
+          ...sample,
+          answer: sample.answer === null || index < handBack ? sample.answer : sample.answer - 10,
+        }));
+        expect(() => expectRefusalHandBack(wrongAnswerDelta, failed, handBack, last)).toThrow(
+          /answer followed the measured height change/
+        );
+      }
       expectNoJump(samples, last, {
         end: "Rewrite failed",
         inBlock: true,
         margin: false,
-        movesOnce: reduced,
+        movesOnce: reduced && !sameQuestion,
         reduced,
       });
+      if (sameQuestion) {
+        const move = noted(
+          "largest step when only the refused option changed",
+          largestMove(samples, 1, last, ALL)
+        );
+        expect(Math.abs(move.px)).toBeLessThanOrEqual(STILL_PX);
+      }
 
       for (const paragraph of PARAGRAPHS) await expect(opened.question).toContainText(paragraph);
       await expect(opened.frame).not.toHaveAttribute("data-ask-original", "");
@@ -723,6 +819,110 @@ for (const reduced of [false, true]) {
     }
   });
 }
+
+// SLOW(>=2s): switch preferences only after recording actual draft growth.
+test("turning reduced motion on stops an active decision height change", async ({ browser }) => {
+  await seedProject();
+  const seeded = await seedBlock();
+  await setModelRules([rewriteRule(await relabelled(seeded.askId), { chunkMs: 50, delayMs: 1_000 })]);
+  const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
+  try {
+    const page = await alice.newPage();
+    const opened = await openPlace(page, "document page", seeded);
+    await placeBeforePress(page, opened, "document page");
+    await startSampler(page, opened, seeded.askId, true);
+    await pressRewrite(page, seeded.askId);
+    await page.waitForFunction(() => {
+      const rows = window.__placeSamples;
+      const before = rows?.at(-2);
+      const current = rows?.at(-1);
+      return (
+        before?.height != null &&
+        current?.height != null &&
+        current.content != null &&
+        current.original &&
+        current.badge === "Rewriting…" &&
+        current.height - before.height > 0.5 &&
+        current.content - current.height > 2
+      );
+    });
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await expect(badgeOf(opened.frame)).toHaveText("Rewrite failed", { timeout: 30_000 });
+    await expect(opened.question).toBeVisible();
+    await page.waitForTimeout(AFTER_END_MS + 200);
+    const samples = await samplesOf(page);
+    const changed = await page.evaluate(() => window.__reducedAt);
+    if (changed === undefined || changed.nextFrame < 3 || changed.nextFrame >= samples.length) {
+      throw new Error("The sampler missed the preference change");
+    }
+    const { nextFrame, sample: atChange } = changed;
+    expect(atChange.original, "the preference changed while the draft was still drawn").toBe(true);
+    const before = samples[nextFrame - 1];
+    expect(
+      (before?.content ?? 0) - (before?.height ?? 0),
+      "the ease had more height to cover"
+    ).toBeGreaterThan(1);
+    expect(largestMove(samples, nextFrame - 3, nextFrame - 1, ["height"]).px).toBeGreaterThan(0.5);
+    expectMeasured(samples, samples.length - 1);
+    const after = [atChange, ...samples.slice(nextFrame)];
+    await test.info().attach("reduced-motion-change-frames", {
+      body: JSON.stringify({ changed, samples }),
+      contentType: "application/json",
+    });
+    expect(
+      after.every(
+        (row) =>
+          row.height !== null && row.question !== null && row.options !== null && row.answer !== null
+      )
+    ).toBe(true);
+    expect(
+      Math.abs(largestMove(after, 1, after.length - 1, ALL).px),
+      "the preference change held the question and both controls in place"
+    ).toBeLessThanOrEqual(STILL_PX);
+    expect(samples.at(-1)?.visible).toBe(samples[0]?.visible);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): interrupt the hand-back as soon as the completed badge appears.
+test("the original wording toggle interrupts a decision block hand-back", async ({ browser }) => {
+  await seedProject();
+  const seeded = await seedBlock();
+  await setModelRules([rewriteRule(await longerDescription(seeded.askId), { chunkMs: 50 })]);
+  const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
+  try {
+    const page = await alice.newPage();
+    const opened = await openPlace(page, "document page", seeded);
+    await placeBeforePress(page, opened, "document page");
+    await opened.frame.evaluate((frame) => {
+      const watch = new MutationObserver(() => {
+        if (
+          !frame.hasAttribute("data-ask-original") ||
+          !frame.querySelector('[data-ask-rewrite="rewritten"]')
+        ) return;
+        watch.disconnect();
+        document.activeElement?.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "w", bubbles: true })
+        );
+      });
+      watch.observe(frame, { attributes: true, childList: true, subtree: true });
+    });
+    await pressRewrite(page, seeded.askId);
+    await expect(badgeOf(opened.frame)).toHaveText("Original");
+    const slot = opened.frame.locator("[data-dispatch-ask-question] [data-ask-question]");
+    for (const paragraph of PARAGRAPHS) await expect(slot).toContainText(paragraph);
+    await expect
+      .poll(() => slot.evaluate((node) => node.scrollHeight - node.clientHeight))
+      .toBeLessThanOrEqual(STILL_PX);
+    await page.keyboard.press("w");
+    await expect(opened.question).toBeVisible();
+    await expect(opened.question).toContainText(MARKER);
+    await expect(opened.frame).not.toHaveAttribute("data-ask-original", "");
+  } finally {
+    await alice.close();
+  }
+});
 
 // SLOW(>=2s): a card is opened and nothing is pressed, and every frame is read for 9 s.
 test("a card with no Rewrite draws its question once and never moves", async ({ browser }) => {

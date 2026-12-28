@@ -67,13 +67,6 @@ func podReleaseRun(c *operatorCall, request func(issue string) (method, path str
 			print = writeAnswer
 		}
 		method, path, body := request(args[0])
-		if method == http.MethodPost && path == podReleaseConfirmationRoute {
-			op.OnSuccess = func(headers http.Header) {
-				if warning := headers.Get(api.PodReleaseWarningHeader); warning != "" {
-					fmt.Fprintf(c.stderr, "%s: warning: %s\n", c.name(), terminalText(warning))
-				}
-			}
-		}
 		return c.send(ctx, op, method, path, body, print)
 	})
 }
@@ -100,7 +93,9 @@ func podReleaseRecordsPrinter(issue string) func(io.Writer, []byte) error {
 				}
 			}
 			fmt.Fprintf(&lines, "  architect's notice %s\n", noticeWords(o.ArchitectNotice))
-			fmt.Fprintf(&lines, "  controller's notice %s\n", noticeWords(o.ControllerNotice))
+			if o.ControllerNotice.OutboxID != 0 {
+				fmt.Fprintf(&lines, "  controller's notice %s\n", noticeWords(o.ControllerNotice))
+			}
 		}
 		for _, c := range records.Confirmations {
 			fmt.Fprintf(&lines, "confirmation %d of pod %s: %s confirmed at %s, recorded by %s", c.ID, terminalText(c.PodUID),

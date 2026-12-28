@@ -266,26 +266,35 @@ func (r *idleWakeRig) deleteEverySandboxByHand(cluster *issueSandboxAPI) []strin
 	return deleted
 }
 
-func (a *issueSandboxAPI) onAnotherAccount(name, account string) bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	held, ok := a.objects["pods"][name]
-	if !ok {
-		return false
-	}
-	pod := kubeClone(held)
-	spec, _ := pod["spec"].(map[string]any)
-	if spec == nil {
-		return false
-	}
-	spec["serviceAccountName"] = account
-	a.putLocked("pods", name, pod)
-	return true
-}
-
 type idleRigOutboxRow struct {
 	attempts  int
 	lastError string
+}
+
+func (r *idleWakeRig) superviseRows(issue string) []idleRigStart {
+	r.t.Helper()
+	listed, err := r.pool.Query(context.Background(),
+		`select id, payload::text from outbox where issue = $1 and kind = $2 order by id`, issue, string(record.OutboxKindSupervise))
+	if err != nil {
+		r.t.Fatalf("read the supervise rows of %s: %v", issue, err)
+	}
+	defer listed.Close()
+	var rows []idleRigStart
+	for listed.Next() {
+		row := idleRigStart{issue: issue}
+		var payload string
+		if err := listed.Scan(&row.id, &payload); err != nil {
+			r.t.Fatalf("read a supervise row of %s: %v", issue, err)
+		}
+		if err := json.Unmarshal([]byte(payload), &row.request); err != nil {
+			r.t.Fatalf("decode the supervise row %d of %s: %v", row.id, issue, err)
+		}
+		rows = append(rows, row)
+	}
+	if err := listed.Err(); err != nil {
+		r.t.Fatalf("read the supervise rows of %s: %v", issue, err)
+	}
+	return rows
 }
 
 func (r *idleWakeRig) outboxRowsOf(issue string, kind record.OutboxKind) []idleRigOutboxRow {
