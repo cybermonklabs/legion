@@ -57,12 +57,14 @@ func TestTheReadServicesStorageGrantPublishesOnNoReplyAddress(t *testing.T) {
 	for _, answers := range []string{"_INBOX.>", "_INBOX_envoy.>", "_R_.>", "envoy.>"} {
 		require.False(t, slices.ContainsFunc(grant.Publish, func(entry string) bool { return natsgrant.SubjectsOverlap(entry, answers) }), "CatchupStore() publishes under %s", answers)
 	}
-	for name, other := range grantTable(t) {
-		if name == "CatchupStore()" {
-			continue
-		}
-		require.False(t, slices.ContainsFunc(other.Publish, func(entry string) bool {
-			return natsgrant.SubjectsOverlap(entry, "$KV."+native.PresenceBucket+".>")
-		}), "%s writes a presence", name)
+}
+
+func TestTheReadServicesStorageGrantAloneWritesItsRecord(t *testing.T) {
+	t.Parallel()
+	for name, grant := range grantTable(t) {
+		writes := slices.ContainsFunc(grant.Publish, func(entry string) bool {
+			return natsgrant.SubjectsOverlap(entry, "$KV."+native.PresenceBucket+"._read_service")
+		})
+		require.Equal(t, name == "CatchupStore()", writes, "%s writes the read service's record of itself", name)
 	}
 }
