@@ -1,6 +1,7 @@
 package roleservice
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -18,12 +19,15 @@ var errContended = errors.New("another write of the lease came first each time")
 
 // Options are what an engine has beside its stores. The engines of one process share their Signals, since a
 // registry would write a second set beside the first, and their Charge, which takes one send off the limit of
-// a session or says how long the session has to wait. A nil Charge is no limit.
+// a session or says how long the session has to wait. A nil Charge is no limit. PassEvery is the time from one
+// pass of Run to the next, a minute if it is zero.
 type Options struct {
 	Now     func() time.Time
 	Logger  *slog.Logger
 	Signals *Signals
 	Charge  func(session string) (wait time.Duration)
+
+	PassEvery time.Duration
 }
 
 // Engine answers calls from the stores of one connection. Any number of engines can work on the same
@@ -38,6 +42,8 @@ type Engine struct {
 	mail    *rolemailbox.Box
 	tidied  time.Time
 	wake    wakeSecret
+
+	passEvery time.Duration
 }
 
 // New is an engine on these stores.
@@ -46,6 +52,8 @@ func New(stores Stores, options Options) *Engine {
 		stores: stores, now: options.Now, logger: options.Logger, signals: options.Signals, charge: options.Charge,
 		groups: newGroups(stores.Groups, options.Now),
 		mail:   newMail(stores, options),
+
+		passEvery: cmp.Or(options.PassEvery, passEvery),
 	}
 }
 

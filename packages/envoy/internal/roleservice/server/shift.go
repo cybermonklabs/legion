@@ -19,12 +19,17 @@ const (
 	shiftRetry = 2 * time.Second
 	shiftOpen  = time.Minute
 	shiftRest  = 35 * time.Second
+	firstPass  = 3 * time.Minute
 )
 
 // Shifts serves role sends and calls on one connection after another. The hub ends every login, and no
 // connection is made again in place: an answer goes out only where it was judged, and what was read before a
 // loss of a store is not used after it. So a shift has its own connections, stores and engine, and the next
 // one takes the requests before the hub ends the last one.
+//
+// The next shift does a pass before it takes over, since its engine has read no message yet. The last one goes
+// on with its calls and passes until then. The pass is cut in time for the change, and at once if the last shift
+// loses a connection: what it has read stays read, and the passes that follow read the rest.
 //
 // Calls and Stores dial connections that never connect again. Left says how long the hub leaves one, and is an
 // error for a connection on which no role may be served.
@@ -45,6 +50,7 @@ type shift struct {
 	endpoint *Endpoint
 	stores   atomic.Pointer[shiftStores]
 	next     time.Time
+	ends     time.Time
 	refused  bool
 }
 
@@ -94,8 +100,6 @@ func (s *Shifts) Run(ctx context.Context) {
 }
 
 func (s *Shifts) open(ctx context.Context, last *shift) (*shift, error) {
-	ctx, done := context.WithTimeout(ctx, shiftOpen)
-	defer done()
 	calls, err := s.Calls()
 	if err != nil {
 		return nil, err
@@ -103,19 +107,21 @@ func (s *Shifts) open(ctx context.Context, last *shift) (*shift, error) {
 	next := &shift{calls: calls}
 	err = s.openStores(ctx, next)
 	switch {
-	case last.engine() == nil && err != nil:
-		s.report(ctx, err)
-	case err != nil:
+	case err != nil && last.serves():
 		calls.Close()
 		return nil, err
-	case last.engine() != nil:
-		if err := next.engine().Pass(ctx); err != nil {
+	case err != nil:
+		s.report(ctx, err)
+	case last != nil:
+		if err := next.firstPass(ctx, last); err != nil {
 			s.Options.Logger.WarnContext(ctx, "the first pass on a new connection was not whole", "error", err)
 		}
 	}
 	own := Own{Engine: next.engine, Next: NewPass(calls, s.Options.Logger, s.Sends), Sends: s.Sends, Logger: s.Options.Logger}
 	if next.endpoint, err = Serve(calls, own, s.Trusted, s.Sends, s.Options.Logger); err == nil {
-		err = errors.Join(next.endpoint.AnswerCalls(next.engine), calls.FlushWithContext(ctx))
+		flush, done := context.WithTimeout(ctx, shiftOpen)
+		err = errors.Join(next.endpoint.AnswerCalls(next.engine), calls.FlushWithContext(flush))
+		done()
 	}
 	if err != nil {
 		next.end(shiftRest, s.Options.Logger)
@@ -161,8 +167,8 @@ func (s *Shifts) follow(ctx context.Context, on *shift, conn *nats.Conn) error {
 	if err != nil {
 		return err
 	}
-	if next := time.Now().Add(left / 2); on.next.IsZero() || next.Before(on.next) {
-		on.next = next
+	if now := time.Now(); on.ends.IsZero() || now.Add(left).Before(on.ends) {
+		on.next, on.ends = now.Add(left/2), now.Add(left)
 	}
 	return nil
 }
@@ -214,6 +220,27 @@ func (on *shift) engine() *roleservice.Engine {
 		return stores.engine
 	}
 	return nil
+}
+
+func (on *shift) serves() bool { return on.engine() != nil && !on.calls.IsClosed() }
+
+func (on *shift) firstPass(ctx context.Context, last *shift) error {
+	ctx, done := context.WithTimeout(ctx, min(firstPass, time.Until(last.ends)/2))
+	defer done()
+	closed := last.calls.StatusChanged(nats.CLOSED)
+	defer last.calls.RemoveStatusListener(closed)
+	if !last.serves() {
+		return nil
+	}
+	go func() {
+		select {
+		case <-ctx.Done():
+		case <-closed:
+		case <-last.stores.Load().closed:
+		}
+		done()
+	}()
+	return on.engine().Pass(ctx)
 }
 
 func (on *shift) pass() {
