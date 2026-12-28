@@ -13,14 +13,13 @@ import { decodeAnswer } from "./calls";
 import type { Letter, Rights } from "./data";
 import type { Answer, Client, Env, Outside, Told } from "./world";
 
-const WORDS: Record<Answer, RoleWord> = {
-  handled: "handled",
-  "handled before": "handled-before",
-  "not now": "not-now",
-  never: { never: { kind: "host_refused" } },
-};
-
 export function startRoleMail(outside: Outside, env: Env): Client {
+  const words: Record<Answer, RoleWord> = {
+    handled: "handled",
+    "handled before": "handled-before",
+    "not now": "not-now",
+    never: { never: { kind: env.refusal } },
+  };
   const { names } = outside;
   const letterOf = ({ project }: RoleName): Letter => (names.a.project === project ? "a" : "b");
   let rights: Rights = env.rights;
@@ -54,7 +53,7 @@ export function startRoleMail(outside: Outside, env: Env): Client {
       const answer = item.answer as (word: RoleWord) => void;
       const say = (word: Answer) => {
         if (word === "not now") putOffs[l] += 1;
-        answer(WORDS[word]);
+        answer(words[word]);
         return putOffs[l];
       };
       const given =

@@ -55,6 +55,7 @@ export interface Runs {
     readonly live_for: number;
     readonly restart_after: number;
     readonly reconnect_after: number;
+    readonly refusal: string;
   };
   readonly scripts: readonly Script[];
   readonly faults: readonly Fault[];

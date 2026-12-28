@@ -31,6 +31,7 @@ export interface Call {
   readonly copy: string;
   readonly seq: bigint;
   readonly after: bigint;
+  readonly reason?: string;
   readonly claims?: RoleClaimMode;
   readonly releases?: RoleReleaseMode;
   readonly ifEpoch?: bigint;
@@ -85,11 +86,18 @@ export function readCall(names: Runs["world"]["roles"], verb: Verb, body: string
       const request = decodeRoleReleaseRequest(body);
       return of(request, { epoch: request.holder_epoch, releases: request.mode });
     }
-    case "receipt":
-    case "refuse": {
-      const request =
-        verb === "receipt" ? decodeRoleReceiptRequest(body) : decodeRoleRefuseRequest(body);
+    case "receipt": {
+      const request = decodeRoleReceiptRequest(body);
       return of(request, { epoch: request.holder_epoch, copy: request.copy, seq: request.seq });
+    }
+    case "refuse": {
+      const request = decodeRoleRefuseRequest(body);
+      return of(request, {
+        epoch: request.holder_epoch,
+        copy: request.copy,
+        seq: request.seq,
+        reason: request.reason.kind,
+      });
     }
   }
 }

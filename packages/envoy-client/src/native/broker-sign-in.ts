@@ -30,20 +30,64 @@ export function brokerSignIn(options: BrokerSignInOptions): () => Promise<Signed
   return async () => {
     const broker = options.credential();
     await broker.ready({ waitForReady: true });
-    const credential = { kind: "broker", broker } as const;
-    const connection = await connectNats(
-      dial,
-      natsConnectionOptions({ servers, name: connectionName, credential }),
-      NATS_DIAL_PLAN,
-      { credential, clock }
-    );
-    const rights = rightsOf(broker);
-    return {
-      connection,
-      rights: rights?.scope,
-      follow: (changed) =>
-        keepNatsCredential(connection, watched(broker, rights?.text, changed), warn),
-    };
+    for (;;) {
+      const presented = presenting(broker);
+      const credential = { kind: "broker", broker: presented.credential } as const;
+      const connection = await connectNats(
+        dial,
+        natsConnectionOptions({ servers, name: connectionName, credential }),
+        NATS_DIAL_PLAN,
+        { credential, clock }
+      );
+      const rights = presented.dialled();
+      if (rightsOf(broker)?.text === rights?.text) {
+        return {
+          connection,
+          rights: rights?.scope,
+          follow: (changed) =>
+            keepNatsCredential(connection, watched(broker, rights, presented.on(changed)), warn),
+        };
+      }
+      connection
+        .close()
+        .catch((error: unknown) => warn(`a connection did not close: ${String(error)}`));
+    }
+  };
+}
+
+/** `broker` for one connection, whose rights are those of the token that opened it. The connection
+ * presents the newest token each time it comes back, and that one can have other rights. */
+function presenting(broker: SessionNatsCredential) {
+  let rights = rightsOf(broker);
+  let isOpen = false;
+  let tell = () => {};
+  const credential: SessionNatsCredential = broker.file
+    ? broker
+    : {
+        ...broker,
+        authenticator: (nonce) => {
+          const auth = broker.authenticator(nonce);
+          if (auth === undefined) return auth;
+          const now = rightsOf(broker);
+          if (!isOpen) rights = now;
+          else if (now?.text !== rights?.text) tell();
+          return auth;
+        },
+      };
+  return {
+    credential,
+    dialled: () => {
+      isOpen = true;
+      return rights;
+    },
+    on: (changed: () => void) => {
+      let isTold = false;
+      tell = () => {
+        if (!isTold) changed();
+        isTold = true;
+      };
+      return tell;
+    },
   };
 }
 
@@ -55,9 +99,12 @@ function dialClock(clock: NativeClock): NatsDialClock {
   };
 }
 
-function rightsOf(
-  broker: SessionNatsCredential
-): { readonly scope: CanonicalScope; readonly text: string } | undefined {
+interface Rights {
+  readonly scope: CanonicalScope;
+  readonly text: string;
+}
+
+function rightsOf(broker: SessionNatsCredential): Rights | undefined {
   const authority: TokenAnswer | undefined = broker.file ? undefined : broker.authority?.();
   if (authority === undefined) return undefined;
   const scope = authority as CanonicalScope;
@@ -70,11 +117,11 @@ function rightsOf(
 
 function watched(
   broker: SessionNatsCredential,
-  text: string | undefined,
+  rights: Rights | undefined,
   changed: () => void
 ): SessionNatsCredential {
   if (broker.file) return broker;
-  const isOther = () => rightsOf(broker)?.text !== text;
+  const isOther = () => rightsOf(broker)?.text !== rights?.text;
   return {
     ...broker,
     needsReconnect: () => !isOther() && broker.needsReconnect(),

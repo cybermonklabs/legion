@@ -90,10 +90,14 @@ export interface Asked {
   readonly verb: Verb;
   readonly role: string;
   readonly text: string;
+  /** The context that its subject names, which stands for the rights it went out under. */
+  readonly context: string;
 }
 
 export class StandInRoleService {
   readonly asked: Asked[] = [];
+  /** Names the fault of a call as it comes, before the ones that `plan` has set. */
+  faultAt: ((verb: Verb) => Fault | undefined) | undefined;
   readonly faults: string[] = [];
   readonly refused: string[] = [];
   pageSize = 100;
@@ -234,9 +238,10 @@ export class StandInRoleService {
 
   #answer(message: Msg, named: Verb): void {
     const { verb, text, role } = this.#read(message, named);
-    this.asked.push({ at: this.#clock.now(), verb, role, text });
+    const { ctx: context } = callerOf(message);
+    this.asked.push({ at: this.#clock.now(), verb, role, text, context });
     if (this.isSilentTo(text)) return;
-    const fault = this.#planned.get(verb)?.shift();
+    const fault = this.faultAt?.(verb) ?? this.#planned.get(verb)?.shift();
     if (fault?.request === "lost") return;
     const respond = this.#answersAt(message, named);
     const serve = () => {

@@ -34,6 +34,7 @@ export interface Program {
   readonly crash: () => void;
   readonly break: () => void;
   readonly comeBack: () => void;
+  readonly loseConnection: () => void;
   readonly signInAgain: (rights: CanonicalScope | undefined) => void;
 }
 
@@ -127,6 +128,7 @@ export class Bench {
       },
       break: () => connection?.break(),
       comeBack: () => connection?.comeBack(),
+      loseConnection: () => void connection?.close(),
       signInAgain: (next) => {
         rights = next;
         changed();

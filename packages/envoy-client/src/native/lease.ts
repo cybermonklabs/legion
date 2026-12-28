@@ -12,6 +12,7 @@ import { claimPause } from "./wait";
 const CLAIM_CAN_ARRIVE_MS = 12 * 60_000;
 const QUIET_MS = 60_000;
 const HOLDER_BY_MS = 5_000;
+const NEVER = Number.NEGATIVE_INFINITY;
 
 export type Definite<T> = Exclude<T, RoleCallUnavailable>;
 
@@ -49,7 +50,10 @@ export interface Lease {
   readonly holderBy: number | undefined;
   readonly open: LeaseCall | undefined;
   readonly denied: boolean;
+  /** When the last claim went out that can still arrive, and make the session a holder. */
   readonly claimedAt: number;
+  readonly lookedAt: number;
+  /** When the rights changed, while a claim of the older ones can still arrive. */
   readonly rightsAt: number;
   readonly said: HoldNotice | undefined;
 }
@@ -73,13 +77,14 @@ export function newLease(me: Lease["me"]): Lease {
     force: undefined,
     previous: undefined,
     claim: undefined,
-    row: { length: 0, at: Number.NEGATIVE_INFINITY },
+    row: { length: 0, at: NEVER },
     check: false,
     holderBy: undefined,
     open: undefined,
     denied: false,
-    claimedAt: Number.NEGATIVE_INFINITY,
-    rightsAt: Number.NEGATIVE_INFINITY,
+    claimedAt: NEVER,
+    lookedAt: NEVER,
+    rightsAt: NEVER,
     said: undefined,
   };
 }
@@ -90,6 +95,7 @@ export function want(lease: Lease, now: number, previous?: string): Lease {
     wanted: true,
     asked: "due",
     leaving: lease.epoch === undefined ? undefined : lease.leaving,
+    force: undefined,
     previous: previous ?? lease.previous,
     claim: renewal(lease, now),
     denied: false,
@@ -152,7 +158,7 @@ export function nextCall(
 }
 
 export function sent(lease: Lease, call: LeaseCall, now: number): Lease {
-  if (call.verb === "read") return { ...lease, open: call, check: false };
+  if (call.verb === "read") return { ...lease, open: call, check: false, lookedAt: now };
   if (call.verb === "release") return { ...lease, open: call };
   return {
     ...lease,
@@ -165,13 +171,15 @@ export function sent(lease: Lease, call: LeaseCall, now: number): Lease {
   };
 }
 
-export function again(lease: Lease): { readonly lease: Lease; readonly call: LeaseCall } {
-  const { open } = lease;
-  if (open === undefined) throw new Error("no call about the role is open");
-  if (open.verb !== "claim") return { lease, call: open };
+/** What goes out in place of `open`, a call that got no answer. */
+export function again(open: LeaseCall, lease: Lease, now: number, settled: boolean): LeaseCall {
+  if (open.verb === "release") return open;
+  const { call } = nextCall(lease, now, settled);
+  if (call?.verb === "release") return call;
+  if (open.verb === "read") return open;
+  if (lease.asked === "due") return call ?? { verb: "read" };
   const blind = open.mode === "hard" && open.seen === undefined;
-  if (lease.wanted && !lease.denied && !blind) return { lease, call: open };
-  return { lease, call: { verb: "read" } };
+  return lease.wanted && !lease.denied && !blind ? open : { verb: "read" };
 }
 
 export function claimAnswered(
@@ -180,7 +188,12 @@ export function claimAnswered(
   now: number,
   random: () => number
 ): LeaseChange {
-  const lease: Lease = { ...before, open: undefined };
+  const isLast = before.claimedAt - before.rightsAt >= CLAIM_CAN_ARRIVE_MS;
+  const lease: Lease = {
+    ...before,
+    open: undefined,
+    rightsAt: isLast ? NEVER : before.rightsAt,
+  };
   if (answer.result === "held") {
     const { holder_epoch: epoch } = answer;
     const held: Lease = {
@@ -211,7 +224,12 @@ export function readAnswered(
   now: number,
   random: () => number
 ): LeaseChange {
-  const lease: Lease = { ...before, open: undefined };
+  const isLast = before.lookedAt - before.claimedAt >= CLAIM_CAN_ARRIVE_MS;
+  const lease: Lease = {
+    ...before,
+    open: undefined,
+    claimedAt: isLast ? NEVER : before.claimedAt,
+  };
   const isAfterLoss = before.holderBy !== undefined && lease.asked === "no";
   if (answer.result === "not_allowed") return lease.wanted ? deny(lease, false) : change(lease);
   if (answer.result === "no_lease") {
@@ -275,12 +293,14 @@ export function holderBy(lease: Lease, now: number): LeaseChange {
 }
 
 export function heartbeat(lease: Lease, now: number): Lease {
-  if (lease.leaving !== undefined || lease.stale || lease.open?.verb === "read") return lease;
+  if (lease.stale || lease.open?.verb === "read") return lease;
   if (lease.epoch === undefined) {
-    return now - lease.claimedAt < CLAIM_CAN_ARRIVE_MS ? { ...lease, check: true } : lease;
+    return lease.claimedAt === NEVER ? lease : { ...lease, check: true };
   }
-  const claims = now - lease.rightsAt < CLAIM_CAN_ARRIVE_MS;
-  return claims ? { ...lease, claim: renewal(lease, now) } : { ...lease, check: true };
+  if (lease.leaving !== undefined) return lease;
+  return lease.rightsAt === NEVER
+    ? { ...lease, check: true }
+    : { ...lease, claim: renewal(lease, now) };
 }
 
 export function connected(lease: Lease, now: number): Lease {
@@ -294,7 +314,8 @@ export function claimsOnceConnected(lease: Lease, now: number): boolean {
 
 export function rightsChanged(before: Lease, now: number): Lease {
   const { open } = before;
-  const hard = open?.verb === "claim" && open.mode === "hard" ? open : undefined;
+  const isHard = before.wanted && open?.verb === "claim" && open.mode === "hard";
+  const hard = isHard ? open : undefined;
   const blind = hard !== undefined && hard.seen === undefined;
   const lease: Lease = {
     ...before,

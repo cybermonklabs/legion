@@ -23,6 +23,8 @@ export interface Heartbeat {
   readonly ending: "no" | "yes" | "done";
   readonly beats: number;
   readonly open: { readonly beat: number; readonly at: number } | undefined;
+  /** The presence that had no answer when the end began. The service can write it after an `end`. */
+  readonly last: { readonly beat: number; readonly at: number } | undefined;
   readonly nextAt: number;
   readonly againAt: number | undefined;
   readonly notBefore: number;
@@ -47,6 +49,7 @@ export function newHeartbeat(): Heartbeat {
     ending: "no",
     beats: 0,
     open: undefined,
+    last: undefined,
     nextAt: 0,
     againAt: undefined,
     notBefore: 0,
@@ -66,6 +69,8 @@ export function heartbeatStep(
 ): HeartbeatStep {
   const tell: SessionNotice[] = [];
   let state = taken(before, event, now, random, tell);
+  const lastBy = state.last === undefined ? undefined : state.last.at + ANSWER_MAX_MS;
+  if (lastBy !== undefined && now >= lastBy) state = endAgain(state, now);
   const isEnd = state.ending !== "no";
   const regularAt = Math.max(state.nextAt, state.notBefore);
   const isRegular = !isEnd && now >= regularAt;
@@ -94,6 +99,7 @@ export function heartbeatStep(
     ...(state.up && !isEnd ? [Math.max(state.nextAt, state.notBefore)] : []),
     ...(state.up && state.ending !== "done" && state.againAt !== undefined ? [state.againAt] : []),
     ...(silentAt !== undefined && !state.silent ? [silentAt] : []),
+    ...(state.last === undefined ? [] : [state.last.at + ANSWER_MAX_MS]),
   ];
   return {
     heartbeat: state,
@@ -122,10 +128,11 @@ function taken(
       return { ...state, up: false, open: undefined, since: undefined };
     case "end":
       return state.ending === "no"
-        ? { ...state, ending: "yes", open: undefined, againAt: now }
+        ? { ...state, ending: "yes", open: undefined, last: state.open, againAt: now }
         : state;
     case "answer": {
-      const { open } = state;
+      const { open, last } = state;
+      if (event.beat === last?.beat) return endAgain(state, now);
       if (event.beat !== open?.beat) return state;
       const { answer } = event;
       if (answer.result === "unavailable") {
@@ -142,7 +149,11 @@ function taken(
         since: undefined,
         unfit: undefined,
       };
-      if (state.ending !== "no") return { ...quiet, ending: "done" };
+      if (state.ending !== "no") {
+        return answer.result === "ended" && last !== undefined
+          ? quiet
+          : { ...quiet, ending: "done", last: undefined };
+      }
       if (answer.result === "unfit") {
         const { field } = answer;
         if (field !== state.unfit) tell.push({ kind: "presence-unfit", field });
@@ -156,6 +167,10 @@ function taken(
       return { ...quiet, silent: false, refused: false };
     }
   }
+}
+
+function endAgain(state: Heartbeat, now: number): Heartbeat {
+  return { ...state, open: undefined, last: undefined, againAt: now };
 }
 
 function wait(tries: number, random: () => number): number {

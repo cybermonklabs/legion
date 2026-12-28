@@ -133,8 +133,9 @@ A lint rule in `biome.json` holds that.
 `src/__tests__/native-role-links.test.ts` runs all of it on a NATS server, against a stand-in of the services (`test/native/role-service.ts`).
 `src/__tests__/native-roles-hub.test.ts` does so on three servers with the rights of `packages/contracts/fixtures/role-grants.json`, which `packages/envoy/natsgrant` writes and holds true.
 `src/__tests__/native-role-mail-runs.test.ts` plays the scripts and faults of `packages/contracts/fixtures/envoy-native/role-mail-runs.json`, which the Go library plays too, on a model of the role service (`test/native/role-mail-runs/`).
-`LEGION_TEST_EVERY_CALL=1` has it play each fault at every call that goes out, and not only at those that the file names.
 It judges a run by what the host is called with, what goes out and what is left in the mailbox.
+`src/__tests__/native-host-words.test.ts` plays short sequences of what a host can say about one role, with a lost connection or new rights among them, and wants its last word to decide.
+`LEGION_TEST_EVERY_CALL=1` has the runs play each fault at every call that goes out, and not only at those that the file names, and has the host say up to four words.
 
 ## Decisions
 

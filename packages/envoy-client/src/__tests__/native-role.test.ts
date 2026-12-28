@@ -548,7 +548,10 @@ describe("answers that end a hold", () => {
 
   test("a claim that waits for a named pause does not go once a page said not_allowed", () => {
     const rig = new Rig().holds().on({ kind: "rights" }).answer("claim", NO_ANSWER);
-    rig.answer("catchup", { result: "not_allowed" }).since();
+    rig.since();
+    rig.answer("catchup", { result: "not_allowed" });
+    expect(rig.since()).toEqual(["told not-allowed", "release 7"]);
+    rig.answer("release", DONE);
     expect(rig.wait(MINUTE).since()).toEqual(["read"]);
   });
 

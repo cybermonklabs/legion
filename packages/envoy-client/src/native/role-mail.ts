@@ -50,7 +50,7 @@ export class RoleMail {
   #hasRights = true;
   #asked = 0;
   #heartbeat = newHeartbeat();
-  #dropBeat: (() => void) | undefined;
+  readonly #beats = new Map<number, () => void>();
   #cancelBeat: (() => void) | undefined;
   #closing: Promise<void> | undefined;
   #ended = false;
@@ -165,9 +165,15 @@ export class RoleMail {
     for (const answer of this.#questions.values()) answer("not-known");
     this.#questions.clear();
     this.#cancelBeat?.();
-    this.#dropBeat?.();
     this.#up = false;
-    this.#heartbeat = { ...this.#heartbeat, up: false, ending: "done" };
+    this.#heartbeat = {
+      ...this.#heartbeat,
+      up: false,
+      ending: "done",
+      open: undefined,
+      last: undefined,
+    };
+    this.#dropBeats();
     this.#options.wire.close();
   }
 
@@ -251,19 +257,24 @@ export class RoleMail {
     for (const actor of this.#actors.values()) actor.on({ kind: "beat" });
   }
 
+  #dropBeats(): void {
+    const { open, last } = this.#heartbeat;
+    for (const [beat, drop] of this.#beats) {
+      if (beat === open?.beat || beat === last?.beat) continue;
+      this.#beats.delete(beat);
+      drop();
+    }
+  }
+
   #beat(event: HeartbeatEvent): boolean {
-    const before = this.#heartbeat;
     const { heartbeat, send, regular, tell, at } = heartbeatStep(
-      before,
+      this.#heartbeat,
       event,
       this.#clock.now(),
       this.#random
     );
     this.#heartbeat = heartbeat;
-    if (heartbeat.open !== before.open) {
-      this.#dropBeat?.();
-      this.#dropBeat = undefined;
-    }
+    this.#dropBeats();
     this.#cancelBeat?.();
     this.#cancelBeat =
       at === undefined
@@ -272,10 +283,11 @@ export class RoleMail {
     if (send !== undefined) {
       const { beat } = send;
       try {
-        this.#dropBeat = this.#options.wire.beat(send.end, (answer) => {
+        const drop = this.#options.wire.beat(send.end, (answer) => {
           if (send.end && answer.result === "refused") this.#endRefused(answer.code);
           this.#beatRoles({ kind: "answer", beat, answer });
         });
+        this.#beats.set(beat, drop);
       } catch (error) {
         this.#options.log("error", `the session's heartbeat failed: ${String(error)}`);
       }

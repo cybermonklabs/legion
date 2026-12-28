@@ -71,9 +71,9 @@ class Desk {
   }
 
   repeat(): this {
-    const next = again(this.lease);
-    this.lease = next.lease;
-    this.#send(next.call);
+    const { open } = this.lease;
+    if (open === undefined) throw new Error("no call about the role is open");
+    this.#send(again(open, this.lease, this.now, true));
     return this.run();
   }
 
@@ -279,16 +279,15 @@ describe("a claim", () => {
     expect(desk.told).toEqual(["lost s2", "held"]);
   });
 
-  test("rule 11: 12 minutes after the last claim no heartbeat asks for a role that is not held", () => {
+  test("rule 11: the looks end once one that went out after the 12 minutes is answered", () => {
     const desk = new Desk().someone("s2").start();
     desk.since();
-    expect(
-      desk
-        .wait(12 * MINUTE - 1)
-        .beat()
-        .since()
-    ).toEqual(["read"]);
-    expect(desk.wait(1).beat().since()).toEqual([]);
+    desk.wait(12 * MINUTE - 1).beat();
+    expect(desk.since()).toEqual(["read"]);
+    desk.silent("read").wait(1).beat();
+    expect(desk.since()).toEqual(["read"]);
+    expect(desk.silent().repeat().since()).toEqual(["read"]);
+    expect(desk.beat().since()).toEqual([]);
   });
 
   test("K10: leases that are lost again and again are claimed at once, then after 5 to 60 seconds, and at once after a quiet minute", () => {
@@ -549,17 +548,16 @@ describe("rights", () => {
     expect(desk.run().told).toEqual(["not-allowed", "held"]);
   });
 
-  test("A7: for 12 minutes after new rights each heartbeat claims a held role, and then it reads", () => {
+  test("A7: each heartbeat claims a held role until a claim from after the 12 minutes is answered, and then it reads", () => {
     const desk = new Desk().start();
     desk.lease = rightsChanged(desk.lease, desk.now);
     desk.run().since();
-    expect(
-      desk
-        .wait(12 * MINUTE - 1)
-        .beat()
-        .since()
-    ).toEqual(["claim soft"]);
-    expect(desk.wait(1).beat().since()).toEqual(["read"]);
+    desk.wait(12 * MINUTE - 1).beat();
+    expect(desk.since()).toEqual(["claim soft"]);
+    desk.silent("claim").wait(1).beat();
+    expect(desk.since()).toEqual(["claim soft"]);
+    expect(desk.silent().repeat().since()).toEqual(["claim soft"]);
+    expect(desk.beat().since()).toEqual(["read"]);
   });
 
   test("A7: a role that was handed back is read and not claimed", () => {
