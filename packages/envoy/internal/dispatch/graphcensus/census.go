@@ -296,9 +296,10 @@ func (r *StoreReport) Refused() bool {
 // and projection rows rather than tuples.
 //
 // sizing adds the growth pass (SizingReport), which reads the same snapshot. The growth pass
-// reads no table of the store but its type nodes, and those only where the store holds them, so
-// it runs on a database this build's migrations have not reached, where the census reads no kind
-// and says the store is absent (storeAbsence).
+// reads no table of the store but its type nodes, and those only where the store holds them. So
+// where a migration later than document_block_history's is not applied, the census reads no kind
+// and says the store is absent (storeAbsence), and the growth pass runs. Where the database holds
+// no such view, the growth pass ends in errNoBlockHistory.
 //
 // declined is the restore's test of which returns it declines (ReturnDeclined), which the
 // dangling-citation counter reads its returning set through: nil where the caller has none, and

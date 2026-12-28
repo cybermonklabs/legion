@@ -1046,7 +1046,7 @@ func requireTheSizingBeforeTheMigration(t *testing.T, databaseURL string) {
 		return
 	}
 	if code != 0 {
-		t.Fatalf("census --store --sizing exited %d over the database before this build's migrations, want 0: the growth pass reads only what exists before them", code)
+		t.Fatalf("census --store --sizing exited %d over an older build's database that holds document_block_history, want 0", code)
 	}
 	printed := out + "\n"
 	graphNodes := "census: sizing table name=graph_nodes held=false\n"

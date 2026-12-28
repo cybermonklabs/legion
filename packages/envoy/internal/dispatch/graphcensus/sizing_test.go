@@ -1305,8 +1305,7 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 	}
 }
 
-// The sizing needs nothing of the store: R4 takes its readings before the branch's first
-// migration, on a database that holds no graph_nodes, no graph_tuples and no node column on any
+// The sizing needs nothing of the store: no graph_nodes, no graph_tuples and no node column on any
 // projection. The test takes the sizing of a seeded history, then takes every object of the store
 // out of the same database and takes it again: the census says the store is absent and reads no
 // kind, the sizing passes, and every term reads what it read with the store there.

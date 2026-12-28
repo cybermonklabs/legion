@@ -43,8 +43,8 @@ var blockTextsUses = map[string][]tableUse{
 		{"document_block_texts", "the table their plans must read by its key"},
 	},
 	"packages/envoy/cmd/dispatch-seed/report.go": {
-		{"document_block_texts", "the tables whose size the seed reports"},
 		{"document_block_texts", "the tables whose rows the seed counts"},
+		{"document_block_texts", "the row count that the seed compares with its estimate"},
 	},
 	"packages/envoy/scripts/corpus-copy-tables.txt": {
 		{"\ndocument_block_texts\n", "the corpus copy, which takes the whole table"},

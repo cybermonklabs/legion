@@ -144,9 +144,9 @@ Where a write adds facts beyond its node, the report counts those facts separate
   The report assumes 10 background runs per day separately from short answers, because `going_runs` does not retain a full sizing window.
   It does not count the background run's frames as graph tuples; they live in the run event table.
 
-The growth report can run before the graph store exists because the inputs to its counts are older tables, but for the view `document_block_history`, which it reads a block's history through.
-On that database, `--store --sizing` prints `census: store absent` and passes if it can complete the growth report.
-Where the database's migrations have not made that view yet, the report ends with an error that says to migrate the database, or to take the report with the release that made it.
+The inputs to the growth report's counts are tables older than the graph store, and the view `document_block_history`, which it reads a block's history through.
+Where a migration later than that view's is not applied, `--store --sizing` prints `census: store absent` and passes if it can complete the growth report.
+Where the database's migrations have not made the view yet, the report ends with an error that says to migrate the database, or to take the report with the release that made it.
 No such table holds a block's parent, so the moved parents are counted by parsing each version the block index indexed in the window beside the one it indexed before, placing the blocks as `refs.PlaceBlocks` places them, and matching the two versions' blocks by their text, since a version's markdown names no paragraph's id; blocks of one document with equal text are matched in document order, so that term is exact except there, and its share line carries `versions_read=` and `versions_unreadable=`.
 Each version is parsed against the block schema the store's type nodes declare, read in the census's own transaction, and against the schema this binary embeds only where the store holds no type node, so a type the store holds and the file lacks does not read as unreadable.
 A kind production writes no row of before its child ships (a criterion, a decision, a reading, and every kind of `lenses-child`) has no history to read, so its term carries an assumed rate instead of reading zero, its `driver=` states that rate and the reason for it, and its share line ends `rate=assumed`.

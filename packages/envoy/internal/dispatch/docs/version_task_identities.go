@@ -52,10 +52,10 @@ func AddVersionTaskIdentities(ctx context.Context, q store.Queryer, artifactID, 
 // so those rows say which versions the id named a plan task. The read settles nothing unless the
 // index holds every version up to the one read: a version no pass indexed records no change of its
 // own, and a run that crossed it would read as unbroken. It also settles nothing where a recorded
-// text opens as no plan task of that id, which the id naming a block of another type, a directive
-// line longer than the history's opening and a text another writer cut each make. The walk over the stored
-// versions answers each of them, so this read moves nothing into starts until it has settled
-// every run.
+// text opens as no plan task of that id, which the id naming a block of another type, a fence
+// so long that the history's opening cuts the id off and a text another writer cut each make. The
+// walk over the stored versions answers each of them, so this read moves nothing into starts until
+// it has settled every run.
 func extendTaskRunsFromBlockIndex(ctx context.Context, q store.Queryer, artifactID string, selected int, starts map[string]int) (bool, error) {
 	var indexed int
 	if err := q.QueryRow(ctx, `
