@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `markstore.Owner` is the side of a runtime that marks the sessions of its suspended agents. It may read
+  its own keys alone: `Look` gets one key, `Changes` waits for what the owner's reader brings, `Restart`
+  sets that reader back to the first mark, and `Store` names the store. `Set`, `End` and `SetComplete` write
+  on what a look found. It remembers no key, so two processes of an owner can run side by side.
+  `marks.Agent` says from the owner's record and one such value what the owner does: nothing, look again,
+  keep the answer, write the mark again, end it, or start the agent.
+time: 2026-12-28T05:15:00Z
+custom:
+  Issue: INFRA-9512

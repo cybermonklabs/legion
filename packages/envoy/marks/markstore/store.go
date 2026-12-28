@@ -79,10 +79,7 @@ func (r Reading) Judge(owners marks.Owners) (marks.Standing, native.Mark) {
 }
 
 // IsComplete reports whether the owner has put its marks right in the store that was read.
-func (r Reading) IsComplete() bool {
-	complete, err := native.DecodeComplete(r.Complete.Data)
-	return err == nil && complete.Store == r.Store
-}
+func (r Reading) IsComplete() bool { return marks.IsCompleteIn(r.Store, r.Complete.Data) }
 
 // Read reads complete.<owner> and then the mark of session, or complete.<owner> alone where session is
 // empty. A key counts as missing only where the leader's index does not list it.
