@@ -36,7 +36,7 @@ const asProgram = {
   "Content-Type": "application/json",
 } as const;
 
-async function openUnsubscribeRequests(
+export async function openUnsubscribeRequests(
   sessionId: string
 ): Promise<NonNullable<OpenRequests["items"]>> {
   const path = routeUrl("/api/v2/agents/{session_id}/unsubscribe-requests", {
