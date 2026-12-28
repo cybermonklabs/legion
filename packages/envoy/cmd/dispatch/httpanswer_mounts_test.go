@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -123,6 +125,52 @@ func TestHTTPAnswerCutsRegisteredRoutesAndDashboard(t *testing.T) {
 	checkMountStall(t, router, "/large.bin", bound, logged, false)
 }
 
+func fillSendQueue(t *testing.T, conn *net.TCPConn) {
+	t.Helper()
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunk := make([]byte, 64<<10)
+	for {
+		if err := conn.SetWriteDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
+		called, written := false, 0
+		var refused error
+		err := raw.Write(func(fd uintptr) bool {
+			called = true
+			for {
+				n, err := syscall.Write(int(fd), chunk)
+				written += max(n, 0)
+				switch {
+				case errors.Is(err, syscall.EAGAIN):
+					return false
+				case err != nil && !errors.Is(err, syscall.EINTR):
+					refused = err
+					return true
+				}
+			}
+		})
+		if refused != nil {
+			t.Fatalf("fill the connection's send queue: %v", refused)
+		}
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("fill the connection's send queue: %v", err)
+		}
+		if called && written == 0 {
+			break
+		}
+	}
+	if err := conn.SetWriteDeadline(time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestHTTPAnswerBoundsSmallFinalFlush answers a small final response on a connection whose send
+// queue the test filled while the handler waited: it wrote until a whole round of writes, of 50 ms,
+// took no byte (fillSendQueue). So the answer's own write or flush is what blocks, and the
+// connection closes within the answer's bound.
 func TestHTTPAnswerBoundsSmallFinalFlush(t *testing.T) {
 	t.Parallel()
 	const bound = 150 * time.Millisecond
@@ -168,35 +216,9 @@ func TestHTTPAnswerBoundsSmallFinalFlush(t *testing.T) {
 			served := <-listener.accepted
 			_, _ = fmt.Fprint(client, "GET /small HTTP/1.1\r\nHost: localhost\r\n\r\n")
 			<-entered
-			filled := make(chan error, 1)
-			filling := make(chan struct{})
-			go func() {
-				close(filling)
-				_, err := served.Write(bytes.Repeat([]byte("x"), 8<<20))
-				filled <- err
-			}()
-			<-filling
-			pending := <-served.writes
-			if pending.size != 8<<20 {
-				t.Fatalf("socket-fill write = %d bytes", pending.size)
-			}
-			select {
-			case <-pending.finished:
-				t.Fatal("socket-fill write completed before final response")
-			default:
-			}
+			fillSendQueue(t, served.TCPConn)
 			close(release)
 			awaitAnswerCut(t, served, bound)
-			expired := time.NewTimer(time.Second)
-			defer expired.Stop()
-			select {
-			case err := <-filled:
-				if err == nil {
-					t.Fatal("socket-filling write completed despite the nonreading client")
-				}
-			case <-expired.C:
-				t.Fatal("socket-filling write did not end when the final flush cut the connection")
-			}
 			_ = client.SetReadDeadline(time.Now().Add(time.Second))
 			_, _ = bufio.NewReader(client).ReadByte()
 			requireAnswerRow(t, logged, http.StatusOK, row.cut)
