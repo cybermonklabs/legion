@@ -1,17 +1,23 @@
 package api
 
 import (
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"text/tabwriter"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -178,48 +184,99 @@ func phraseBoundText(random *rand.Rand, chars int, holds phraseBoundHolds) strin
 
 const cutReadsBound = 1.5
 
+// phraseBoundWriters is how many of the corpus's writes are sent at once: the test store's pool
+// holds four connections (storetest), and each write holds one for its transaction. A write holds
+// its issue's owner lock until it commits (owner_lock), so the posts are spread over as many
+// issues of the project, each post on the issue of its index, so that writes sent together seldom
+// wait for one another.
+const phraseBoundWriters = 4
+
 // If this test fails because it is brittle, delete it.
 func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	statements := &statementCounter{}
 	w := newSearchAtCutWorldWith(t, testServerOptions{tracer: statements}, "PHRASEB", "Survey the canal locks", "The lock keeper's log.")
+	// Every text is drawn before the first write, in the order the writes were once sent one by
+	// one, so the corpus holds the same texts in every run; the writes of one phase then go at
+	// once, each post's in its order.
 	random := rand.New(rand.NewPCG(phraseBoundSeed, 1))
-	for range phraseBoundFiller {
-		w.comment(t, phraseBoundText(random, phraseBoundFillerChars, phraseBoundNone))
+	drawn, texts := sha256.New(), 0
+	draw := func(chars int, holds phraseBoundHolds) string {
+		text := phraseBoundText(random, chars, holds)
+		_, _ = drawn.Write([]byte(text))
+		texts++
+		return text
 	}
-	posts := make([]string, 0, phraseBoundChaff+phraseBoundNeedles)
-	holds := map[string]phraseBoundHolds{}
-	needles := map[string]bool{}
-	edits := map[string]string{}
-	for index := range phraseBoundChaff + phraseBoundNeedles {
-		holding := phraseBoundApart
+	filler := make([]string, phraseBoundFiller)
+	for index := range filler {
+		filler[index] = draw(phraseBoundFillerChars, phraseBoundNone)
+	}
+	holdings := make([]phraseBoundHolds, phraseBoundChaff+phraseBoundNeedles)
+	before := make([][]string, len(holdings))
+	for index := range holdings {
+		holdings[index] = phraseBoundApart
 		if index >= phraseBoundChaff {
-			holding = phraseBoundTogether
+			holdings[index] = phraseBoundTogether
 		}
-		// The cut's comment leg is the only leg that reads a moved post, so every other post of
-		// the corpus is one: a message the base wrote, edited through the message route.
-		var id string
-		if index%2 == 1 {
-			id = w.movedPost(t, phraseBoundText(random, phraseBoundChars, holding))
-			edits[id] = "/api/v1/messages/" + id
-		} else {
-			id = w.comment(t, phraseBoundText(random, phraseBoundChars, holding))
-			edits[id] = "/api/v1/comments/" + id
-		}
+		before[index] = []string{draw(phraseBoundChars, holdings[index])}
 		if (index/2)%phraseBoundReplacedEvery == 0 {
-			w.edit(t, edits[id], phraseBoundText(random, phraseBoundChars, holding))
+			before[index] = append(before[index], draw(phraseBoundChars, holdings[index]))
 		}
-		posts, holds[id], needles[id] = append(posts, id), holding, holding == phraseBoundTogether
+	}
+	after := make([][]string, len(holdings))
+	for range phraseBoundEditsAfter {
+		for index := range holdings {
+			after[index] = append(after[index], draw(phraseBoundChars, holdings[index]))
+		}
+	}
+	t.Logf("the corpus's %d drawn texts hash to %x", texts, drawn.Sum(nil))
+	owners := phraseBoundOwners(t, w)
+	phraseBoundAtOnce(t, len(filler), func(index int) error {
+		_, err := phraseBoundComment(t, w, owners[index%len(owners)], filler[index])
+		return err
+	})
+	// The cut's comment leg is the only leg that reads a moved post, so every other post of
+	// the corpus is one: a message the base wrote, edited through the message route. The base's
+	// writes are SQL on the test's goroutine (baseIssueMessage), one at a time, each on the issue
+	// of its index; the comments and every post's edits then go at once.
+	posts := make([]string, len(holdings))
+	edits := make([]string, len(holdings))
+	for index := 1; index < len(holdings); index += 2 {
+		posts[index] = baseIssueMessage(t, w.database, owners[index%len(owners)], "alice", before[index][0])
+		edits[index] = "/api/v1/messages/" + posts[index]
+	}
+	phraseBoundAtOnce(t, len(posts), func(index int) error {
+		var err error
+		if index%2 == 0 {
+			posts[index], err = phraseBoundComment(t, w, owners[index%len(owners)], before[index][0])
+			edits[index] = "/api/v1/comments/" + posts[index]
+		}
+		for _, body := range before[index][1:] {
+			if err == nil {
+				err = phraseBoundEdit(t, w, edits[index], body)
+			}
+		}
+		return err
+	})
+	needles := map[string]bool{}
+	for index, id := range posts {
+		needles[id] = holdings[index] == phraseBoundTogether
 	}
 	cut := w.cut(t)
 	awaitDatabasePast(t, w.database, cut.Time())
-	for range phraseBoundEditsAfter {
-		for _, id := range posts {
-			w.edit(t, edits[id], phraseBoundText(random, phraseBoundChars, holds[id]))
+	phraseBoundAtOnce(t, len(posts), func(index int) error {
+		for _, body := range after[index] {
+			if err := phraseBoundEdit(t, w, edits[index], body); err != nil {
+				return err
+			}
 		}
-	}
-	w.fill(t, cut)
+		return nil
+	})
+	// No request reads the database while its keyword table fills, so the rest the serving fill
+	// takes after each batch would protect no reader (textversions.FillToHorizonUnpaced).
+	w.settle(t)
+	fillOfflineTextVersionsPast(t, w.database, cut)
 	if err := testdb.ExecSetupMaintenance(ctx, w.database.Pool, "vacuum analyze"); err != nil {
 		t.Fatalf("vacuum the database: %v", err)
 	}
@@ -301,6 +358,80 @@ func phraseBoundCorpus(t *testing.T, database *store.Store, cut asof.Cut) {
 	if 4*moved < all {
 		t.Fatalf("%d of the %d versions that hold the words are moved posts', want about half: the comment leg's bound is about moved posts too", moved, all)
 	}
+}
+
+// phraseBoundAtOnce runs write for each index below count, phraseBoundWriters at a time, and fails
+// the test with every error the writes answered. Each write runs whole on one goroutine, so the
+// requests one write sends keep their order.
+func phraseBoundAtOnce(t *testing.T, count int, write func(index int) error) {
+	t.Helper()
+	indexes := make(chan int, count)
+	for index := range count {
+		indexes <- index
+	}
+	close(indexes)
+	failed := make([]error, count)
+	var writers sync.WaitGroup
+	for range min(phraseBoundWriters, count) {
+		writers.Go(func() {
+			for index := range indexes {
+				failed[index] = write(index)
+			}
+		})
+	}
+	writers.Wait()
+	if err := errors.Join(failed...); err != nil {
+		t.Fatalf("write the corpus: %v", err)
+	}
+}
+
+// phraseBoundOwners answers w's issue and phraseBoundWriters-1 more issues of its project, made
+// as alice, the issues the corpus's posts are spread over. No issue's title or spec holds a
+// word of the phrase, and each differs from the others, so the near-copy gate refuses none.
+func phraseBoundOwners(t *testing.T, w *searchAtCutWorld) []string {
+	t.Helper()
+	owners := []string{w.issue}
+	for _, issue := range [phraseBoundWriters - 1][2]string{
+		{"Repaint the north footbridge", "The bridge warden's notes."},
+		{"Dredge the mill pond", "The miller's tally of silt."},
+		{"Rehang the sluice gates", "The gatekeeper's ledger."},
+	} {
+		response := asOfWrite(t, w.handler, http.MethodPost, "/api/v1/issues", map[string]string{
+			"project": "PHRASEB", "title": issue[0], "spec": issue[1],
+		}, "alice")
+		owners = append(owners, decodeBody[model.Issue](t, response).Key)
+	}
+	return owners
+}
+
+// phraseBoundComment writes a comment on the issue owner as alice and answers its id. Unlike
+// searchAtCutWorld.comment it answers a refusal rather than ending the test, so a writer's
+// goroutine may call it.
+func phraseBoundComment(t *testing.T, w *searchAtCutWorld, owner, body string) (string, error) {
+	response, err := phraseBoundWrite(t, w, http.MethodPost, "/api/v1/issues/"+owner+"/comments", body)
+	if err != nil {
+		return "", err
+	}
+	var comment model.Comment
+	if err := json.Unmarshal(response.Body.Bytes(), &comment); err != nil {
+		return "", fmt.Errorf("decode the comment written: %w", err)
+	}
+	return comment.ID, nil
+}
+
+// phraseBoundEdit replaces the body of the post at path as alice, as searchAtCutWorld.edit does,
+// and answers a refusal rather than ending the test.
+func phraseBoundEdit(t *testing.T, w *searchAtCutWorld, path, body string) error {
+	_, err := phraseBoundWrite(t, w, http.MethodPatch, path, body)
+	return err
+}
+
+func phraseBoundWrite(t *testing.T, w *searchAtCutWorld, method, target, body string) (*httptest.ResponseRecorder, error) {
+	response := dispatchRequest(t, w.handler, method, target, map[string]any{"body": body}, "alice")
+	if response.Code/100 != 2 {
+		return nil, fmt.Errorf("%s %s as alice: status=%d body=%s", method, target, response.Code, response.Body.String())
+	}
+	return response, nil
 }
 
 func phraseKeywordStatement(t *testing.T, statements *statementCounter, handler http.Handler, target, cut, want string, needles map[string]bool) explaintest.Statement {
