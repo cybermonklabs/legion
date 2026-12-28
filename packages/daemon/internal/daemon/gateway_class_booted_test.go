@@ -404,6 +404,7 @@ func TestTheGatewayClassLaneRunsWhileTheBootsListingIsHeld(t *testing.T) {
 func TestTheGatewayClassFollowsEachPriorityChangeBooted(t *testing.T) {
 	t.Parallel()
 	r := newMarkBoot(t)
+	r.board.rootWorkflows = true
 	r.rt.ScriptGatewayClassDifferences([]runtime.GatewayClassTarget{{Controller: true, SandboxUID: "uid-controller"}}, nil)
 	r.boot()
 	project := r.cfg.Project
