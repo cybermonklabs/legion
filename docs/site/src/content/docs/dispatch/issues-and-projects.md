@@ -369,7 +369,8 @@ changes it. It stays open or closed as you left it, on every issue, in this brow
   that says what the route is for.
 - **Subscribers** lists the agent sessions subscribed to the issue. **Unsubscribe** stops delivery
   to one and tells it so.
-- **Referenced by** lists every issue, document, ask, comment, and message that links here.
+- **Referenced by** lists every issue, document, ask, comment, and message that links here. Its
+  button opens the list, and then shows how many there are.
 - **Parent** shows the parent issue or **None**. You can edit it to move the issue under another.
 - **Repository**: the repository the issue's work lands in.
 - **Due date**: the day the issue is due, or none. Pick a day in the box, or clear it, and the
