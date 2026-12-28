@@ -2,6 +2,7 @@ package telemetry_test
 
 import (
 	"fmt"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -190,7 +191,7 @@ func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 		}
 		return read
 	}
-	line537Timeline(t, store)
+	line537Load(t, store)
 	readWindow("issues_finished")
 	stored := readWindow("stage_stats")
 	readWindow("issue_type_summaries")
@@ -514,51 +515,38 @@ SELECT concat('github.', toString(number)), toString(number), '', concat('theore
     '', '', now64(3)
 FROM numbers(%d, %d)`
 
-func line537Timeline(t *testing.T, store *telemetrytest.Store) {
+func line537Load(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	defer line537Log(t, store)
-	const swap = ", query_plan_join_swap_table = 0"
-	for _, view := range []string{"issue_timeline", "issue_lives", "issue_state_spans", "issue_pull_requests", "person_waits", "stage_visits", "issue_intervals", "issue_events",
-		"issue_timeline_public", "issue_events_public", "stage_visits_public", "issue_intervals_public"} {
-		times := 5
-		if view == "stage_visits" || view == "issue_intervals" {
-			times = 9
+	reads := []struct{ name, view, issue string }{
+		{"stage_visits-TL-1", "stage_visits", "TL-1"}, {"stage_visits-TL-9000", "stage_visits", "TL-9000"}, {"issue_intervals-TL-9000", "issue_intervals", "TL-9000"},
+	}
+	for _, loops := range []int{0, 8, 16, 32, 0} {
+		var busy []*exec.Cmd
+		for range loops {
+			loop := exec.Command("sh", "-c", "while :; do :; done")
+			if err := loop.Start(); err != nil {
+				t.Fatalf("L537 busy loop: %v", err)
+			}
+			busy = append(busy, loop)
 		}
-		for _, issue := range []string{"TL-1", "TL-9000"} {
-			line537Pair(t, store, view+"-"+issue, "SELECT * FROM events."+view+" WHERE project = 'TL' AND issue_key = '"+issue+"'", swap, times)
+		for _, r := range reads {
+			query := "SELECT * FROM events." + r.view + " WHERE project = 'TL' AND issue_key = '" + r.issue + "'"
+			line537Reads(t, store, fmt.Sprintf("%s-loops%d", r.name, loops), query, ", query_plan_join_swap_table = 0", 5)
+			stopped := 0
+			for range 3 {
+				if _, err := store.Client(telemetrytest.DispatchReader).Query(t.Context(), query+" FORMAT Null"); err != nil {
+					stopped++
+					if stopped == 1 {
+						t.Logf("L537 stopped %s loops=%d: %.160s", r.name, loops, err.Error())
+					}
+				}
+			}
+			t.Logf("L537 reader %s loops=%d stopped %d of 3", r.name, loops, stopped)
 		}
-	}
-	for _, view := range []string{"issues_finished", "stage_stats", "issue_type_summaries", "stage_visits", "issue_intervals"} {
-		line537Pair(t, store, view+"-project", "SELECT * FROM events."+view+" WHERE project = 'TL'", swap, 2)
-	}
-	keys := make([]string, 0, 250)
-	for n := 1; n <= 250; n++ {
-		keys = append(keys, fmt.Sprintf("('TL', 'TL-%d')", n))
-	}
-	for _, view := range []string{"stage_visits", "issue_intervals"} {
-		line537Pair(t, store, view+"-batch", "SELECT * FROM events."+view+" WHERE (project, issue_key) IN ("+strings.Join(keys, ", ")+")", swap, 3)
-	}
-	for _, view := range []string{"stage_visits", "issue_intervals"} {
-		line537Profile(t, store, view, "SELECT * FROM events."+view+" WHERE project = 'TL' AND issue_key = 'TL-1'")
-	}
-}
-
-var line537Sides = []struct{ name, settings string }{{"on", ""}, {"off", ", optimize_and_compare_chain = 0"}}
-
-func line537Pair(t *testing.T, store *telemetrytest.Store, name, query, settings string, times int) {
-	t.Helper()
-	var answers []string
-	for _, side := range append(line537Sides, line537Sides[0]) {
-		got, err := store.Client(telemetrytest.Admin).Query(t.Context(), "SELECT count(), groupBitXor(cityHash64(formatRow('JSONEachRow', *))) FROM ("+query+") SETTINGS max_threads = 2"+settings+side.settings)
-		if err != nil {
-			got = err.Error()
-		}
-		answers = append(answers, strings.TrimSpace(got))
-	}
-	t.Logf("L537 answer %s: on %q, off the same %t, on again the same %t", name, answers[0], answers[1] == answers[0], answers[2] == answers[0])
-	for range times {
-		for _, side := range line537Sides {
-			line537Reads(t, store, name+"-"+side.name, query, settings+side.settings, 1)
+		for _, loop := range busy {
+			_ = loop.Process.Kill()
+			_ = loop.Wait()
 		}
 	}
 }
@@ -590,7 +578,7 @@ func line537Plan(t *testing.T, store *telemetrytest.Store, comment, query string
 
 func line537Profile(t *testing.T, store *telemetrytest.Store, comment, query string) {
 	t.Helper()
-	line537Reads(t, store, "profile-"+comment, query, line537Sides[1].settings, 12)
+	line537Reads(t, store, "profile-"+comment, query, "", 12)
 	admin := store.Client(telemetrytest.Admin)
 	if err := admin.Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
 		t.Logf("L537 flush: %v", err)
