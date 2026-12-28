@@ -199,6 +199,7 @@ func newHiddenTableWorld(t *testing.T) hiddenTableWorld {
 		seedHiddenTableWords(t, tour, f)
 	})
 	awaitBackgroundWrites(t, f.rig.served)
+	seedExec(t, tour.database, "control", `alter table public.asks disable row level security`)
 	words := []string{hiddenTableWords.document, hiddenTableWords.question, hiddenTableWords.comment, hiddenTableWords.message, hiddenTableWords.answer,
 		hiddenTableWords.run, hiddenTableWords.reason, hiddenTableWords.note}
 	return hiddenTableWorld{f: f, database: tour.database, words: words, texts: slices.Concat(words, []string{sightHidden}, hiddenItemTexts(t, f)), kinds: hiddenTableKinds()}
