@@ -23,7 +23,7 @@ envoy-dispatch-newer, with a block schema manifest a version ahead, newer-blocks
 step of the merge bot (the merge bot runtime proof's inactive cases)."""
 
 load("@rules_go//go:def.bzl", "GoArchive", "GoInfo")
-load("//bazel/go:variant.bzl", "WITHOUT_GO_SETTINGS", "go_variant_rule", "link_variant", "variant_path")
+load("//bazel/go:variant.bzl", "WITHOUT_GO_SETTINGS", "go_variant_rule", "link_variant", "program_attr", "variant_path")
 
 _SERVER = "envoy-dispatch"
 
@@ -52,7 +52,11 @@ fi
 
 def _migrations(ctx, name, edits = None, set = "", planted = "", sql = ""):
     """The store's migrations directory with a set's edits, or with a migration planted."""
-    files = [file for file in ctx.attr.store[GoInfo].embedsrcs if file.dirname.endswith("/migrations")]
+    directory = ctx.attr.store.label.package + "/migrations/"
+    files = [file for file in ctx.attr.store[GoInfo].embedsrcs if file.short_path.startswith(directory)]
+    nested = [file.short_path for file in files if "/" in file.short_path.removeprefix(directory)]
+    if nested:
+        fail("%s: a variant's migrations are the files of one directory, and %s has %s below it" % (ctx.label, directory, ", ".join(nested)))
     out = ctx.actions.declare_directory(variant_path(ctx, name, "migrations"))
     args = ctx.actions.args()
     args.add_all([out], expand_directories = False)
@@ -147,7 +151,7 @@ def _dispatch_next_release_build_impl(ctx):
             files["%s/%s" % (set, migration)] = (edits, "/%s/%s" % (set, migration))
     return _lay_out(ctx, files)
 
-_SERVER_ATTR = attr.label(mandatory = True, providers = [GoArchive], doc = "The go_binary of the server each build changes.")
+_SERVER_ATTR = program_attr(doc = "The go_binary of the server each build changes.")
 
 _STORE_ATTR = attr.label(default = "//packages/envoy/internal/dispatch/store", providers = [GoInfo], doc = "The package that embeds the migrations.")
 
@@ -231,7 +235,7 @@ dispatch_checkout_builds = go_variant_rule(
         "pmdoc": attr.label(default = "//packages/envoy/internal/dispatch/pmdoc", providers = [GoInfo], doc = "The package that embeds the block schema manifest."),
         "server": _SERVER_ATTR,
         "stamp": attr.string(mandatory = True, doc = "The commit stamped is stamped with."),
-        "stamped": attr.label(mandatory = True, executable = True, cfg = "target", providers = [GoArchive], doc = "The go_binary of the server stamped with stamp."),
+        "stamped": program_attr(doc = "The go_binary of the server stamped with stamp.", executable = True, cfg = "target"),
         "_jq": attr.label(default = "//bazel/tools:jq", executable = True, allow_single_file = True, cfg = "exec"),
     },
     doc = "envoy-dispatch-observations, COMMIT, envoy-dispatch-newer with newer-blocks.json, and envoy-dispatch-runtime-inactive.",
