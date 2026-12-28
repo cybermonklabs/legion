@@ -840,7 +840,9 @@ its first reading, and after GitHub no longer has the repository it read before.
   the reset.
 - For the REST core counter and the GraphQL counter: `core_used`, `core_limit` and `core_reset`,
   and `graphql_used`, `graphql_limit` and `graphql_reset`, with each reset in RFC 3339 UTC. The
-  used count is the largest observed in the established window, not necessarily the latest answer.
+  used count is the largest that the server's answers named for the line's own exact reset, not
+  necessarily the latest answer, and never a count of another reset, however near: GitHub can name
+  one counter's reset a second apart across answers, and each such reset keeps its own count.
 - `core_own` and `graphql_own`: the calls this server made on that counter since its last reset,
   by the part of Dispatch that made them. Those are `architecture_import` and `delivery_reconcile`
   (the import a push of a source's branch starts counts as `architecture_import` too),
@@ -986,11 +988,13 @@ which is the envelope's `source_event_id` and `dedupe_key`, so a message stored 
 ClickHouse. Each message carries the scope, the server's deployment (its pod name less the
 ReplicaSet's suffixes), process (`<host>/<pid>`) and start, a `seq` from 1 for each scope since the
 start, `read_at` and `previous_read_at` (null on `seq` 1), the installation's live rate windows
-(limit, remaining, used and reset of core and GraphQL), the calls since the scope's last message by
-caller kind, rate resource and status class (`2xx`, `304`, `3xx`, `4xx`, `5xx`, `error` for a call
-GitHub did not answer, or `refused` for a call the server refused before sending because a hold of
-its own was in force, under the resource it would have spent), every caller kind of the server
-listed with no calls where it made none, and the holds the server set or extended since then with
+(one for each reset of core and of GraphQL that the server's answers named, with its limit,
+remaining, reset and the largest used count those answers gave for that reset), the calls since
+the scope's last message by caller kind, rate resource and status class (`2xx`, `304`, `3xx`,
+`4xx`, `5xx`, `error` for a call GitHub did not answer, or `refused` for a call the server refused
+before sending because a hold of its own was in force, under the resource it would have spent),
+every caller kind of the server listed with no calls where it made none, and the holds the server
+set or extended since then with
 their cause. A refused call is counted in the messages alone, not on `/metrics`. A hold's id is
 `<scope>@<start in Unix milliseconds>` for a hold that stops every call of its scope or one
 caller's calls, and `<scope>/<resource>@<start in Unix milliseconds>` for a hold that stops one
