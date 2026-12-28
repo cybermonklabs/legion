@@ -1,0 +1,738 @@
+diff --git a/bazel/casecap/fragments/packages/envoy/internal/dispatch/api/api_test.tsv b/bazel/casecap/fragments/packages/envoy/internal/dispatch/api/api_test.tsv
+index 86825ee22c2c..7b5d847c618e 100644
+--- a/bazel/casecap/fragments/packages/envoy/internal/dispatch/api/api_test.tsv
++++ b/bazel/casecap/fragments/packages/envoy/internal/dispatch/api/api_test.tsv
+@@ -1137,7 +1137,6 @@
+ ["TestAReviewThePreviousReleaseWritesDuringARolloutReadsAsTheNewest"]	300
+ ["TestAReviewUnderAnOpenRequestMustNameTheVersionTheRequestNames"]	300
+ ["TestAReviewsAnswerOfAnApprovalRequestRecordsNoParty"]	300
+-["TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest"]	300
+ ["TestARevokedBearerClosesItsSocketWithPolicyViolation"]	300
+ ["TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds"]	300
+ ["TestARewordOfABlockAskInARetiredDocumentIsRefusedAsAnEditOfItIs"]	300
+@@ -1452,7 +1451,6 @@
+ ["TestATokenThatProvesNoIDOfItsOwnSettlesWhatItWrote"]	300
+ ["TestATokenlessSlashSendIsListedAsACommand"]	300
+ ["TestATokensDocumentSocketTakesNoEdit"]	300
+-["TestATokensUseIsWrittenAtMostOnceAMinuteAcrossRefills"]	300
+ ["TestATopLevelHeadingLiftedAboveASectionNamesEachRunWhereItStands"]	300
+ ["TestATreesRequestAndOneWithoutNeverShareAListETag"]	300
+ ["TestATriggerPointsOnlyAtALensInvokedBefore"]	300
+@@ -1574,8 +1572,6 @@
+ ["TestAcceptRefusesEveryAttemptThatIsNotAPersonsFreshLatestDeliveryToThisSession"]	300
+ ["TestAcceptTakesTheAuthorsOwnRetryHoweverTheirLoginIsCased"]	300
+ ["TestAcceptanceForPRKeepsAFormerAssigneesAcceptanceAfterAReassignment"]	300
+-["TestAcceptedCommandReceiptsDoNotReachTheInbox"]	300
+-["TestAcceptedDirectRepliesReachTheirAuthorsInbox"]	300
+ ["TestAcceptedSendAnswerIsAnInboxRow"]	300
+ ["TestAcceptingASuggestionAroundATypedBlock"]	300
+ ["TestAcceptingASuggestionIsJudgedByTheDocumentItStores"]	300
+@@ -2281,7 +2277,6 @@
+ ["TestConcurrentBlockAskEditsAndSettlementsDoNotDeadlock"]	300
+ ["TestConcurrentBroadcastsWithOneKeyMakeOneBroadcast"]	300
+ ["TestConcurrentConditionalAndUnconditionalEditsDoNotWedge"]	300
+-["TestConcurrentFirstRequestsOnOneCredentialShareOneRead"]	300
+ ["TestConcurrentHandoffWritesTakeDistinctVersions"]	300
+ ["TestConcurrentPartialUserStateUpdatesPreserveFields"]	300
+ ["TestConcurrentReadsOnAColdCacheMakeOneListenerCall"]	300
+@@ -2948,7 +2943,6 @@
+ ["TestIssueMapWalksThroughTheParentIndex"]	300
+ ["TestIssueMessageListCarriesEachRootWithItsThreadAndDeliveries"]	300
+ ["TestIssueMessageListWithoutMessagesIsAnEmptyArray"]	300
+-["TestIssueMessageReplyStillReachesAuthorsInbox"]	300
+ ["TestIssueParentRefusalPastTheCapSaysMoreThan32Links"]	300
+ ["TestIssuePatchExternalLinkTakenByAnotherIssue"]	300
+ ["TestIssuePatchExternalLinkTakenIsRefusedBeforeAnUnknownComponent"]	300
+@@ -3378,7 +3372,6 @@
+ ["TestReadAndP0NeverShareAToken"]	300
+ ["TestReadOnlyBranchApplicationStoresNoAnswer"]	300
+ ["TestReadOwnerCommentsAmongEmptyIDsReadsNoCommentList"]	300
+-["TestReadRowsDoNotCarryWriteRecipients"]	300
+ ["TestRealWritesAreMarkedCommittedAndNeverRunTwice"]	300
+ ["TestRebuildArtifactRouteNeedsThePersonScopeAndRefusesADocumentThatLoads"]	300
+ ["TestRebuildArtifactVersionsSuppliedMarkdownButNotTheLatestVersionSource"]	300
+@@ -3495,7 +3488,6 @@
+ ["TestReparentToGrandparentDoesNotDeadlockWithAStatusWriteOnTheOldParent"]	300
+ ["TestReparentUnderSiblingDoesNotDeadlockWithItsStatusWrite"]	300
+ ["TestRepeatedInsertsCannotGrowADocumentPastWhatOneUploadMayHold"]	300
+-["TestRepeatedRequestsOnOneCredentialRunNoIdentityStatement"]	300
+ ["TestRepeatedUploadUnderOneKeyIsAnsweredByItsFirstCall"]	300
+ ["TestRepeatingABlockAskEditSucceeds"]	300
+ ["TestRepliesReadByIDAgainRecordNoEvent"]	300
+@@ -4576,22 +4568,7 @@
+ ["TestWriteAdviceReportsTypedBlockOpeningsStoredAsText"]	300
+ ["TestWriteAdviceStaysBoundedOnLongIssueHistory"]	300
+ ["TestWriteAnswerMergesVaryWithoutLeakingMetadata"]	300
+-["TestWriteAnswersNameEventDestinations"]	300
+ ["TestWriteRecipientsCanonical204Negotiation"]	300
+-["TestWriteRecipientsCrossPreferenceReplayKeepsOld204"]	300
+ ["TestWriteRecipientsDeliverAnArrayPastTheKeptLimit"]	300
+-["TestWriteRecipientsIncludeProjectOnlySubscribers"]	300
+-["TestWriteRecipientsIncludeRecordedRoleAndSessionMentions"]	300
+-["TestWriteRecipientsKeepInboxPeopleAfterANewerReply"]	300
+-["TestWriteRecipientsMatchActualEventSubscriptionsAndDeduplicateClaimant"]	300
+-["TestWriteRecipientsNameOnlyPeopleWhoCanReadTheAsk"]	300
+-["TestWriteRecipientsNobodyAndUnknownListener"]	300
+-["TestWriteRecipientsObserveDocumentCreatedAsks"]	300
+-["TestWriteRecipientsOmitParticipantsWhoLostProjectAccess"]	300
+-["TestWriteRecipientsPreserveBroadcastRecipientArrays"]	300
+-["TestWriteRecipientsReplayUsesStoredEventAndCurrentRoute"]	300
+-["TestWriteRecipientsRouteSnapshotIsNotAPublicationReceipt"]	300
+-["TestWriteRecipientsUnicodeAndLargeAudienceUseTheBody"]	300
+-["TestWriteRecipientsUnresolvedRoleMentionsRemainUnknown"]	300
+ ["TestWritesMomentsApartAreJudgedTogetherAsActedOn"]	300
+ ["TestWrittenTextReachesTheDocumentWithLineFeeds"]	300
+diff --git a/bazel/casecap/fragments/packages/envoy/internal/dispatch/api/outside/outside_test.tsv b/bazel/casecap/fragments/packages/envoy/internal/dispatch/api/outside/outside_test.tsv
+new file mode 100644
+index 000000000000..50730fa08805
+--- /dev/null
++++ b/bazel/casecap/fragments/packages/envoy/internal/dispatch/api/outside/outside_test.tsv
+@@ -0,0 +1,23 @@
++["TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest"]	300
++["TestATokensUseIsWrittenAtMostOnceAMinuteAcrossRefills"]	300
++["TestAcceptedCommandReceiptsDoNotReachTheInbox"]	300
++["TestAcceptedDirectRepliesReachTheirAuthorsInbox"]	300
++["TestConcurrentFirstRequestsOnOneCredentialShareOneRead"]	300
++["TestIssueMessageReplyStillReachesAuthorsInbox"]	300
++["TestReadRowsDoNotCarryWriteRecipients"]	300
++["TestRepeatedRequestsOnOneCredentialRunNoIdentityStatement"]	300
++["TestWriteAnswersNameEventDestinations"]	300
++["TestWriteRecipientsCrossPreferenceReplayKeepsOld204"]	300
++["TestWriteRecipientsIncludeProjectOnlySubscribers"]	300
++["TestWriteRecipientsIncludeRecordedRoleAndSessionMentions"]	300
++["TestWriteRecipientsKeepInboxPeopleAfterANewerReply"]	300
++["TestWriteRecipientsMatchActualEventSubscriptionsAndDeduplicateClaimant"]	300
++["TestWriteRecipientsNameOnlyPeopleWhoCanReadTheAsk"]	300
++["TestWriteRecipientsNobodyAndUnknownListener"]	300
++["TestWriteRecipientsObserveDocumentCreatedAsks"]	300
++["TestWriteRecipientsOmitParticipantsWhoLostProjectAccess"]	300
++["TestWriteRecipientsPreserveBroadcastRecipientArrays"]	300
++["TestWriteRecipientsReplayUsesStoredEventAndCurrentRoute"]	300
++["TestWriteRecipientsRouteSnapshotIsNotAPublicationReceipt"]	300
++["TestWriteRecipientsUnicodeAndLargeAudienceUseTheBody"]	300
++["TestWriteRecipientsUnresolvedRoleMentionsRemainUnknown"]	300
+diff --git a/bazel/go/vet_internal.bzl b/bazel/go/vet_internal.bzl
+new file mode 100644
+index 000000000000..fef20a8c1777
+--- /dev/null
++++ b/bazel/go/vet_internal.bzl
+@@ -0,0 +1,100 @@
++"""The vet findings of a package whose tests are dear to compile, read without compiling them.
++
++A test's vet twin (vet.bzl) lints its internal and its external test files. The lint of the external files
++reads the package compiled with its internal test files, and rules_go asks for that compile even where the
++test has no external file. vet_findings asks the twin for the findings of the internal files alone, which need
++no compile of the tests, and fails on an external test file, which it would leave unread.
++
++The vet then no longer reports what only the compiler finds in a test file, such as a wrong //go:embed. A
++test target that builds the file does. Use it where some test target builds each test file.
++"""
++
++# A file without the package's own clause on a line by itself is refused too: Go allows comments around a clause.
++_CHECK = """set -eu
++out=$1 label=$2 package=$3
++shift 3
++external=$(grep -lE '^(.*[*]/)?[[:space:]]*package[[:space:]]+[A-Za-z0-9_]+_test([^A-Za-z0-9_]|$)' -- "$@") || [ $? -eq 1 ]
++other=$(grep -LxF "package $package" -- "$@") || [ $? -eq 1 ]
++for file in $(printf '%s\\n' $external $other | sort -u); do
++  echo "$file: $label does not vet a test file of another package than $package. Move an external test to a package of its own." >&2
++done
++[ -z "$external$other" ]
++: > "$out"
++"""
++
++def _vet_findings_impl(ctx):
++    findings = ctx.attr.twin[OutputGroupInfo].nogo_fix.to_list()
++    internal = [directory for directory in findings if directory.basename.endswith(".internal_nogo")]
++    if len(internal) != 1:
++        fail("%s: wanted one directory of internal findings from %s, found %s" % (ctx.label, ctx.attr.twin.label, findings))
++
++    checked = ctx.actions.declare_file(ctx.label.name + ".checked")
++    ctx.actions.run_shell(
++        inputs = ctx.files.srcs,
++        outputs = [checked],
++        arguments = [
++            checked.path,
++            "//%s:%s" % (ctx.label.package, ctx.label.name),
++            ctx.label.package.rpartition("/")[2],
++            ctx.actions.args().add_all(ctx.files.srcs),
++        ],
++        command = _CHECK,
++        mnemonic = "VetExternalTests",
++        use_default_shell_env = True,
++    )
++    return [OutputGroupInfo(nogo_fix = depset(
++        internal + [checked],
++        transitive = [target[OutputGroupInfo].nogo_fix for target in ctx.attr.others],
++    ))]
++
++_vet_findings = rule(
++    implementation = _vet_findings_impl,
++    attrs = {
++        "others": attr.label_list(providers = [OutputGroupInfo]),
++        "srcs": attr.label_list(allow_files = [".go"], mandatory = True),
++        "twin": attr.label(mandatory = True, providers = [OutputGroupInfo]),
++    },
++)
++
++def _vet_findings_targets_impl(name, visibility, srcs, twin):
++    _vet_findings(
++        name = name,
++        testonly = True,
++        srcs = srcs,
++        # The kinds that vet_targets (vet.bzl) gathers.
++        others = sorted([
++            ":" + target["name"]
++            for target in native.existing_rules().values()
++            if target["kind"] in ["go_library", "nogo_test_findings"] and target["name"] != twin.name
++        ]),
++        tags = ["manual"],
++        twin = twin,
++        visibility = visibility,
++    )
++
++_vet_findings_targets = macro(
++    implementation = _vet_findings_targets_impl,
++    attrs = {
++        "srcs": attr.label_list(allow_files = [".go"], mandatory = True, configurable = False),
++        "twin": attr.label(mandatory = True, configurable = False),
++    },
++    finalizer = True,
++)
++
++def vet_findings(name, test, visibility = None):
++    """The findings of every Go library and test of this package, for go_vet's data in place of :vet_inputs.
++
++    Args:
++      name: the target's name.
++      test: the go_test whose tests no vet compiles. It is declared above and has no external test file.
++      visibility: who may read the findings.
++    """
++    twin = native.existing_rule(test + "_vet")
++    if not twin:
++        fail("//%s:%s: %s has no vet twin above" % (native.package_name(), name, test))
++    _vet_findings_targets(
++        name = name,
++        srcs = list(twin["srcs"]),
++        twin = ":" + test + "_vet",
++        visibility = visibility,
++    )
+diff --git a/bazel/test-case-exceptions.tsv b/bazel/test-case-exceptions.tsv
+index 98a70664e12c..223e2812eb6d 100644
+--- a/bazel/test-case-exceptions.tsv
++++ b/bazel/test-case-exceptions.tsv
+@@ -14412,6 +14412,29 @@ public_target	runner	case_id	cap_seconds	from
+ //packages/envoy/internal/dispatch/agentstream:agentstream_test	go	["TestAReplayIsAnsweredUnderTheSessionsOwnGrant"]	300	-
+ //packages/envoy/internal/dispatch/agentstream:agentstream_test	go	["TestAnInterruptNobodyAnswersIsNoResponderOrNoAnswer"]	300	-
+ //packages/envoy/internal/dispatch/agentstream:agentstream_test	go	["TestTheStopShapesAreTheContractsFixtures"]	300	-
++//packages/envoy/internal/dispatch/api/outside:outside_test	go	["TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest"]]
++//packages/envoy/internal/dispatch/api/outside:outside_test	go	["TestATokensUseIsWrittenAtMostOnceAMinuteAcrossRefills"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestATokensUseIsWrittenAtMostOnceAMinuteAcrossRefills"]]
++//packages/envoy/internal/dispatch/api/outside:outside_test	go	["TestAcceptedCommandReceiptsDoNotReachTheInbox"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAcceptedCommandReceiptsDoNotReachTheInbox"]]
++//packages/envoy/internal/dispatch/api/outside:outside_test	go	["TestAcceptedDirectRepliesReachTheirAuthorsInbox"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAcceptedDirectRepliesReachTheirAuthorsInbox"]]
++//packages/envoy/internal/dispatch/api/outside:outside_test	go	["TestConcurrentFirstRequestsOnOneCredentialShareOneRead"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestConcurrentFirstRequestsOnOneCredentialShareOneRead"]]
++//packages/envoy/internal/dispatch/api/outside:outside_test	go	["TestIssueMessageReplyStillReachesAuthorsInbox"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestIssueMessageReplyStillReachesAuthorsInbox"]]
++//packages/envoy/internal/dispatch/api/outside:outside_test	go	["TestReadRowsDoNotCarryWriteRecipients"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestReadRowsDoNotCarryWriteRecipients"]]
++//packages/envoy/internal/dispatch/api/outside:outside_test	go	["TestRepeatedRequestsOnOneCredentialRunNoIdentityStatement"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestRepeatedRequestsOnOneCredentialRunNoIdentityStatement"]]
++//packages/envoy/internal/dispatch/api/outside:outside_test	go	["TestWriteAnswersNameEventDestinations"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestWriteAnswersNameEventDestinations"]]
++//packages/envoy/internal/dispatch/api/outside:outside_test	go	["TestWriteRecipientsCrossPreferenceReplayKeepsOld204"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestWriteRecipientsCrossPreferenceReplayKeepsOld204"]]
++//packages/envoy/internal/dispatch/api/outside:outside_test	go	["TestWriteRecipientsIncludeProjectOnlySubscribers"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestWriteRecipientsIncludeProjectOnlySubscribers"]]
++//packages/envoy/internal/dispatch/api/outside:outside_test	go	["TestWriteRecipientsIncludeRecordedRoleAndSessionMentions"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestWriteRecipientsIncludeRecordedRoleAndSessionMentions"]]
++//packages/envoy/internal/dispatch/api/outside:outside_test	go	["TestWriteRecipientsKeepInboxPeopleAfterANewerReply"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestWriteRecipientsKeepInboxPeopleAfterANewerReply"]]
++//packages/envoy/internal/dispatch/api/outside:outside_test	go	["TestWriteRecipientsMatchActualEventSubscriptionsAndDeduplicateClaimant"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestWriteRecipientsMatchActualEventSubscriptionsAndDeduplicateClaimant"]]
++//packages/envoy/internal/dispatch/api/outside:outside_test	go	["TestWriteRecipientsNameOnlyPeopleWhoCanReadTheAsk"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestWriteRecipientsNameOnlyPeopleWhoCanReadTheAsk"]]
++//packages/envoy/internal/dispatch/api/outside:outside_test	go	["TestWriteRecipientsNobodyAndUnknownListener"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestWriteRecipientsNobodyAndUnknownListener"]]
++//packages/envoy/internal/dispatch/api/outside:outside_test	go	["TestWriteRecipientsObserveDocumentCreatedAsks"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestWriteRecipientsObserveDocumentCreatedAsks"]]
++//packages/envoy/internal/dispatch/api/outside:outside_test	go	["TestWriteRecipientsOmitParticipantsWhoLostProjectAccess"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestWriteRecipientsOmitParticipantsWhoLostProjectAccess"]]
++//packages/envoy/internal/dispatch/api/outside:outside_test	go	["TestWriteRecipientsPreserveBroadcastRecipientArrays"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestWriteRecipientsPreserveBroadcastRecipientArrays"]]
++//packages/envoy/internal/dispatch/api/outside:outside_test	go	["TestWriteRecipientsReplayUsesStoredEventAndCurrentRoute"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestWriteRecipientsReplayUsesStoredEventAndCurrentRoute"]]
++//packages/envoy/internal/dispatch/api/outside:outside_test	go	["TestWriteRecipientsRouteSnapshotIsNotAPublicationReceipt"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestWriteRecipientsRouteSnapshotIsNotAPublicationReceipt"]]
++//packages/envoy/internal/dispatch/api/outside:outside_test	go	["TestWriteRecipientsUnicodeAndLargeAudienceUseTheBody"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestWriteRecipientsUnicodeAndLargeAudienceUseTheBody"]]
++//packages/envoy/internal/dispatch/api/outside:outside_test	go	["TestWriteRecipientsUnresolvedRoleMentionsRemainUnknown"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestWriteRecipientsUnresolvedRoleMentionsRemainUnknown"]]
+ //packages/envoy/internal/dispatch/api:api_access_plan_test	go	["TestTheProjectAccessTestsKeepEachStatementsPlan"]	300	-
+ //packages/envoy/internal/dispatch/api:api_alone_test	go	["TestAPriorityListAnswersWhileAWriterHoldsItsTables"]	300	-
+ //packages/envoy/internal/dispatch/api:api_alone_test	go	["TestAPriorityListAnswersWithinItsBoundOnEveryPlan"]	300	-
+@@ -15789,7 +15812,6 @@ public_target	runner	case_id	cap_seconds	from
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestAReviewThePreviousReleaseWritesDuringARolloutReadsAsTheNewest"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_3","go",["TestAReviewThePreviousReleaseWritesDuringARolloutReadsAsTheNewest"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestAReviewUnderAnOpenRequestMustNameTheVersionTheRequestNames"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_17","go",["TestAReviewUnderAnOpenRequestMustNameTheVersionTheRequestNames"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestAReviewsAnswerOfAnApprovalRequestRecordsNoParty"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_11","go",["TestAReviewsAnswerOfAnApprovalRequestRecordsNoParty"]]
+-//packages/envoy/internal/dispatch/api:api_test	go	["TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_13","go",["TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestARevokedBearerClosesItsSocketWithPolicyViolation"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_38","go",["TestARevokedBearerClosesItsSocketWithPolicyViolation"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_37","go",["TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestARewordOfABlockAskInARetiredDocumentIsRefusedAsAnEditOfItIs"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_38","go",["TestARewordOfABlockAskInARetiredDocumentIsRefusedAsAnEditOfItIs"]]
+@@ -16104,7 +16126,6 @@ public_target	runner	case_id	cap_seconds	from
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestATokenThatProvesNoIDOfItsOwnSettlesWhatItWrote"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_46","go",["TestATokenThatProvesNoIDOfItsOwnSettlesWhatItWrote"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestATokenlessSlashSendIsListedAsACommand"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_33","go",["TestATokenlessSlashSendIsListedAsACommand"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestATokensDocumentSocketTakesNoEdit"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_29","go",["TestATokensDocumentSocketTakesNoEdit"]]
+-//packages/envoy/internal/dispatch/api:api_test	go	["TestATokensUseIsWrittenAtMostOnceAMinuteAcrossRefills"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_12","go",["TestATokensUseIsWrittenAtMostOnceAMinuteAcrossRefills"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestATopLevelHeadingLiftedAboveASectionNamesEachRunWhereItStands"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_43","go",["TestATopLevelHeadingLiftedAboveASectionNamesEachRunWhereItStands"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestATreesRequestAndOneWithoutNeverShareAListETag"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_8","go",["TestATreesRequestAndOneWithoutNeverShareAListETag"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestATriggerPointsOnlyAtALensInvokedBefore"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_33","go",["TestATriggerPointsOnlyAtALensInvokedBefore"]]
+@@ -16226,8 +16247,6 @@ public_target	runner	case_id	cap_seconds	from
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestAcceptRefusesEveryAttemptThatIsNotAPersonsFreshLatestDeliveryToThisSession"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_17","go",["TestAcceptRefusesEveryAttemptThatIsNotAPersonsFreshLatestDeliveryToThisSession"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestAcceptTakesTheAuthorsOwnRetryHoweverTheirLoginIsCased"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_18","go",["TestAcceptTakesTheAuthorsOwnRetryHoweverTheirLoginIsCased"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestAcceptanceForPRKeepsAFormerAssigneesAcceptanceAfterAReassignment"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_4","go",["TestAcceptanceForPRKeepsAFormerAssigneesAcceptanceAfterAReassignment"]]
+-//packages/envoy/internal/dispatch/api:api_test	go	["TestAcceptedCommandReceiptsDoNotReachTheInbox"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_19","go",["TestAcceptedCommandReceiptsDoNotReachTheInbox"]]
+-//packages/envoy/internal/dispatch/api:api_test	go	["TestAcceptedDirectRepliesReachTheirAuthorsInbox"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_18","go",["TestAcceptedDirectRepliesReachTheirAuthorsInbox"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestAcceptedSendAnswerIsAnInboxRow"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_20","go",["TestAcceptedSendAnswerIsAnInboxRow"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestAcceptingASuggestionAroundATypedBlock"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_38","go",["TestAcceptingASuggestionAroundATypedBlock"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestAcceptingASuggestionIsJudgedByTheDocumentItStores"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_35","go",["TestAcceptingASuggestionIsJudgedByTheDocumentItStores"]]
+@@ -16933,7 +16952,6 @@ public_target	runner	case_id	cap_seconds	from
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestConcurrentBlockAskEditsAndSettlementsDoNotDeadlock"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_30","go",["TestConcurrentBlockAskEditsAndSettlementsDoNotDeadlock"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestConcurrentBroadcastsWithOneKeyMakeOneBroadcast"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_3","go",["TestConcurrentBroadcastsWithOneKeyMakeOneBroadcast"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestConcurrentConditionalAndUnconditionalEditsDoNotWedge"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_44","go",["TestConcurrentConditionalAndUnconditionalEditsDoNotWedge"]]
+-//packages/envoy/internal/dispatch/api:api_test	go	["TestConcurrentFirstRequestsOnOneCredentialShareOneRead"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_11","go",["TestConcurrentFirstRequestsOnOneCredentialShareOneRead"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestConcurrentHandoffWritesTakeDistinctVersions"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_18","go",["TestConcurrentHandoffWritesTakeDistinctVersions"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestConcurrentPartialUserStateUpdatesPreserveFields"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_42","go",["TestConcurrentPartialUserStateUpdatesPreserveFields"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestConcurrentReadsOnAColdCacheMakeOneListenerCall"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_41","go",["TestConcurrentReadsOnAColdCacheMakeOneListenerCall"]]
+@@ -17600,7 +17618,6 @@ public_target	runner	case_id	cap_seconds	from
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestIssueMapWalksThroughTheParentIndex"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_7","go",["TestIssueMapWalksThroughTheParentIndex"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestIssueMessageListCarriesEachRootWithItsThreadAndDeliveries"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_30","go",["TestIssueMessageListCarriesEachRootWithItsThreadAndDeliveries"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestIssueMessageListWithoutMessagesIsAnEmptyArray"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_31","go",["TestIssueMessageListWithoutMessagesIsAnEmptyArray"]]
+-//packages/envoy/internal/dispatch/api:api_test	go	["TestIssueMessageReplyStillReachesAuthorsInbox"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_20","go",["TestIssueMessageReplyStillReachesAuthorsInbox"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestIssueParentRefusalPastTheCapSaysMoreThan32Links"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_33","go",["TestIssueParentRefusalPastTheCapSaysMoreThan32Links"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestIssuePatchExternalLinkTakenByAnotherIssue"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_23","go",["TestIssuePatchExternalLinkTakenByAnotherIssue"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestIssuePatchExternalLinkTakenIsRefusedBeforeAnUnknownComponent"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_26","go",["TestIssuePatchExternalLinkTakenIsRefusedBeforeAnUnknownComponent"]]
+@@ -18030,7 +18047,6 @@ public_target	runner	case_id	cap_seconds	from
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestReadAndP0NeverShareAToken"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_12","go",["TestReadAndP0NeverShareAToken"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestReadOnlyBranchApplicationStoresNoAnswer"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_31","go",["TestReadOnlyBranchApplicationStoresNoAnswer"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestReadOwnerCommentsAmongEmptyIDsReadsNoCommentList"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_34","go",["TestReadOwnerCommentsAmongEmptyIDsReadsNoCommentList"]]
+-//packages/envoy/internal/dispatch/api:api_test	go	["TestReadRowsDoNotCarryWriteRecipients"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_33","go",["TestReadRowsDoNotCarryWriteRecipients"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestRealWritesAreMarkedCommittedAndNeverRunTwice"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_5","go",["TestRealWritesAreMarkedCommittedAndNeverRunTwice"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestRebuildArtifactRouteNeedsThePersonScopeAndRefusesADocumentThatLoads"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_26","go",["TestRebuildArtifactRouteNeedsThePersonScopeAndRefusesADocumentThatLoads"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestRebuildArtifactVersionsSuppliedMarkdownButNotTheLatestVersionSource"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_28","go",["TestRebuildArtifactVersionsSuppliedMarkdownButNotTheLatestVersionSource"]]
+@@ -18147,7 +18163,6 @@ public_target	runner	case_id	cap_seconds	from
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestReparentToGrandparentDoesNotDeadlockWithAStatusWriteOnTheOldParent"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_43","go",["TestReparentToGrandparentDoesNotDeadlockWithAStatusWriteOnTheOldParent"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestReparentUnderSiblingDoesNotDeadlockWithItsStatusWrite"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_39","go",["TestReparentUnderSiblingDoesNotDeadlockWithItsStatusWrite"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestRepeatedInsertsCannotGrowADocumentPastWhatOneUploadMayHold"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_48","go",["TestRepeatedInsertsCannotGrowADocumentPastWhatOneUploadMayHold"]]
+-//packages/envoy/internal/dispatch/api:api_test	go	["TestRepeatedRequestsOnOneCredentialRunNoIdentityStatement"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_10","go",["TestRepeatedRequestsOnOneCredentialRunNoIdentityStatement"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestRepeatedUploadUnderOneKeyIsAnsweredByItsFirstCall"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_20","go",["TestRepeatedUploadUnderOneKeyIsAnsweredByItsFirstCall"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestRepeatingABlockAskEditSucceeds"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_36","go",["TestRepeatingABlockAskEditSucceeds"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestRepliesReadByIDAgainRecordNoEvent"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_4","go",["TestRepliesReadByIDAgainRecordNoEvent"]]
+@@ -19228,23 +19243,8 @@ public_target	runner	case_id	cap_seconds	from
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestWriteAdviceReportsTypedBlockOpeningsStoredAsText"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_36","go",["TestWriteAdviceReportsTypedBlockOpeningsStoredAsText"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestWriteAdviceStaysBoundedOnLongIssueHistory"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_48","go",["TestWriteAdviceStaysBoundedOnLongIssueHistory"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestWriteAnswerMergesVaryWithoutLeakingMetadata"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_15","go",["TestWriteAnswerMergesVaryWithoutLeakingMetadata"]]
+-//packages/envoy/internal/dispatch/api:api_test	go	["TestWriteAnswersNameEventDestinations"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_21","go",["TestWriteAnswersNameEventDestinations"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestWriteRecipientsCanonical204Negotiation"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_14","go",["TestWriteRecipientsCanonical204Negotiation"]]
+-//packages/envoy/internal/dispatch/api:api_test	go	["TestWriteRecipientsCrossPreferenceReplayKeepsOld204"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_29","go",["TestWriteRecipientsCrossPreferenceReplayKeepsOld204"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestWriteRecipientsDeliverAnArrayPastTheKeptLimit"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_17","go",["TestWriteRecipientsDeliverAnArrayPastTheKeptLimit"]]
+-//packages/envoy/internal/dispatch/api:api_test	go	["TestWriteRecipientsIncludeProjectOnlySubscribers"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_24","go",["TestWriteRecipientsIncludeProjectOnlySubscribers"]]
+-//packages/envoy/internal/dispatch/api:api_test	go	["TestWriteRecipientsIncludeRecordedRoleAndSessionMentions"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_27","go",["TestWriteRecipientsIncludeRecordedRoleAndSessionMentions"]]
+-//packages/envoy/internal/dispatch/api:api_test	go	["TestWriteRecipientsKeepInboxPeopleAfterANewerReply"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_34","go",["TestWriteRecipientsKeepInboxPeopleAfterANewerReply"]]
+-//packages/envoy/internal/dispatch/api:api_test	go	["TestWriteRecipientsMatchActualEventSubscriptionsAndDeduplicateClaimant"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_23","go",["TestWriteRecipientsMatchActualEventSubscriptionsAndDeduplicateClaimant"]]
+-//packages/envoy/internal/dispatch/api:api_test	go	["TestWriteRecipientsNameOnlyPeopleWhoCanReadTheAsk"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_31","go",["TestWriteRecipientsNameOnlyPeopleWhoCanReadTheAsk"]]
+-//packages/envoy/internal/dispatch/api:api_test	go	["TestWriteRecipientsNobodyAndUnknownListener"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_22","go",["TestWriteRecipientsNobodyAndUnknownListener"]]
+-//packages/envoy/internal/dispatch/api:api_test	go	["TestWriteRecipientsObserveDocumentCreatedAsks"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_30","go",["TestWriteRecipientsObserveDocumentCreatedAsks"]]
+-//packages/envoy/internal/dispatch/api:api_test	go	["TestWriteRecipientsOmitParticipantsWhoLostProjectAccess"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_32","go",["TestWriteRecipientsOmitParticipantsWhoLostProjectAccess"]]
+-//packages/envoy/internal/dispatch/api:api_test	go	["TestWriteRecipientsPreserveBroadcastRecipientArrays"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_37","go",["TestWriteRecipientsPreserveBroadcastRecipientArrays"]]
+-//packages/envoy/internal/dispatch/api:api_test	go	["TestWriteRecipientsReplayUsesStoredEventAndCurrentRoute"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_25","go",["TestWriteRecipientsReplayUsesStoredEventAndCurrentRoute"]]
+-//packages/envoy/internal/dispatch/api:api_test	go	["TestWriteRecipientsRouteSnapshotIsNotAPublicationReceipt"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_26","go",["TestWriteRecipientsRouteSnapshotIsNotAPublicationReceipt"]]
+-//packages/envoy/internal/dispatch/api:api_test	go	["TestWriteRecipientsUnicodeAndLargeAudienceUseTheBody"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_28","go",["TestWriteRecipientsUnicodeAndLargeAudienceUseTheBody"]]
+-//packages/envoy/internal/dispatch/api:api_test	go	["TestWriteRecipientsUnresolvedRoleMentionsRemainUnknown"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_36","go",["TestWriteRecipientsUnresolvedRoleMentionsRemainUnknown"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestWritesMomentsApartAreJudgedTogetherAsActedOn"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_26","go",["TestWritesMomentsApartAreJudgedTogetherAsActedOn"]]
+ //packages/envoy/internal/dispatch/api:api_test	go	["TestWrittenTextReachesTheDocumentWithLineFeeds"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_47","go",["TestWrittenTextReachesTheDocumentWithLineFeeds"]]
+ //packages/envoy/internal/dispatch/architecture/notes:notes_test	go	["TestCheckSet"]	600	-
+diff --git a/bazel/test-size-exceptions.tsv b/bazel/test-size-exceptions.tsv
+index 917cb950c679..07e9172b42c6 100644
+--- a/bazel/test-size-exceptions.tsv
++++ b/bazel/test-size-exceptions.tsv
+@@ -666,6 +666,7 @@
+ //packages/envoy/internal/dispatch/access:access_test	medium	long	-
+ //packages/envoy/internal/dispatch/accesslog:accesslog_test	medium	moderate	-
+ //packages/envoy/internal/dispatch/agentstream:agentstream_test	medium	moderate	-
++//packages/envoy/internal/dispatch/api/outside:outside_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_47
+ //packages/envoy/internal/dispatch/api:api_access_cases_test	medium	long	900
+ //packages/envoy/internal/dispatch/api:api_access_plan_test	medium	moderate	300
+ //packages/envoy/internal/dispatch/api:api_alone_test	medium	moderate	300
+@@ -717,7 +718,6 @@
+ //packages/envoy/internal/dispatch/api:api_test_shard_44	medium	moderate	300
+ //packages/envoy/internal/dispatch/api:api_test_shard_45	medium	moderate	300
+ //packages/envoy/internal/dispatch/api:api_test_shard_46	medium	moderate	300
+-//packages/envoy/internal/dispatch/api:api_test_shard_47	medium	moderate	300
+ //packages/envoy/internal/dispatch/api:api_test_shard_5	medium	moderate	300
+ //packages/envoy/internal/dispatch/api:api_test_shard_6	medium	moderate	300
+ //packages/envoy/internal/dispatch/api:api_test_shard_7	medium	moderate	300
+diff --git a/docs/testing/gos-package-deadline.md b/docs/testing/gos-package-deadline.md
+index 2ecedcbbaaee..8d78bc6a4965 100644
+--- a/docs/testing/gos-package-deadline.md
++++ b/docs/testing/gos-package-deadline.md
+@@ -10,8 +10,8 @@ go test -timeout 20m ./internal/dispatch/api
+ 
+ A Legion issue pod does not run that whole package: the shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) says what the pod runs and where the rest goes.
+ 
+-CI runs the package under `-race` as one binary in 47 shards in the `test-arm64` legs.
+-`api_test` runs the first shard and `api_test_shard_2` through `api_test_shard_47` run the rest.
++CI runs the package under `-race` as one binary in 46 shards in the `test-arm64` legs.
++`api_test` runs the first shard and `api_test_shard_2` through `api_test_shard_46` run the rest.
+ Each shard has a 300-second deadline in `packages/envoy/internal/dispatch/api/BUILD.bazel`;
+ its source-guard tests, and the two tests that grow a database to show that a read at a cut stays bounded (`api_cut_bounds_test`), run by name as targets of their own in the same legs.
+ `docs` runs under `-race` in the same legs as `docs_test` and its numbered shards, each with the deadline set in `packages/envoy/internal/dispatch/docs/BUILD.bazel`.
+diff --git a/packages/envoy/BUILD.bazel b/packages/envoy/BUILD.bazel
+index 7643c71f138a..4dde260efd26 100644
+--- a/packages/envoy/BUILD.bazel
++++ b/packages/envoy/BUILD.bazel
+@@ -9,7 +9,7 @@ load("//bazel/go:defs.bzl", "all_files", "go_test")  # keep
+ load("//bazel/go:module_seed.bzl", "go_module_seed")  # keep
+ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+ load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
+-load("//bazel/go:vet.bzl", "go_vet", "vet_subpackages", "vet_tag_sources")  # keep
++load("//bazel/go:vet.bzl", "go_vet", "vet_module", "vet_subpackages", "vet_tag_sources")  # keep
+ load("//bazel/go:vet_tag_sets.bzl", "vet_tag_sets")  # keep
+ load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+ load("//bazel/images:defs.bzl", "built_image_loader")  # keep
+@@ -258,6 +258,15 @@ _VET_TAG_SOURCES = vet_tag_sources(PACKAGES)
+ 
+ _VET_TAG_SETS = vet_tag_sets()
+ 
++_API = "packages/envoy/internal/dispatch/api"
++
++# What :vet_inputs_tree holds, but for the package whose tests no vet compiles.
++_VETTED = [
++    "//%s:vet_inputs" % package
++    for package, _ in PACKAGES
++    if vet_module(package) == "packages/envoy" and package != _API
++] + ["//%s:vet_findings" % _API]
++
+ # keep
+ go_vet(
+     name = "go_vet_moto_cipher",
+@@ -289,6 +298,7 @@ go_vet(
+ # keep
+ go_vet(
+     name = "go_vet_darwin",
++    data = _VETTED,
+     tag_set_test_tags = ["cpu:2"],
+     tag_sources = _VET_TAG_SOURCES,
+     tags = ["x86_64"],
+@@ -298,12 +308,14 @@ go_vet(
+ # keep
+ go_vet(
+     name = "go_vet_linux",
++    data = _VETTED,
+     variants = {"host": [""]},
+ )
+ 
+ # keep
+ go_vet(
+     name = "code_rules_vet",
++    data = _VETTED,
+     derived_host = True,
+     tag_sources = _VET_TAG_SOURCES,
+     variants = {"host": _VET_TAG_SETS},
+diff --git a/packages/envoy/README.md b/packages/envoy/README.md
+index 38dc44359654..c3ea8ba7ca52 100644
+--- a/packages/envoy/README.md
++++ b/packages/envoy/README.md
+@@ -111,6 +111,7 @@ Bazel's Bun dependency install also keeps the caller's `BUN_INSTALL_CACHE_DIR` w
+ Bazel runs the same analyzers beside each non-race compile of a package in this module (`//bazel/go:nogo`).
+ The package's result includes its declared files even if the build leaves them out.
+ `//packages/envoy:code_rules_vet` fails on findings under the Linux tag sets, and `//packages/envoy:code_rules_vet_tag_sets` checks those sets against the source build constraints.
++The vet tests do not compile the tests of `internal/dispatch/api` (`vet_findings` in `bazel/go/vet_internal.bzl`), so that package takes no external test file (`package api_test`): a test that uses the API as another package does goes into `internal/dispatch/api/outside`.
+ 
+ The sleep rule of the tests, `internal/lint/testsleep`, is no analyzer: it reads every test file of the repository, whatever Go module holds it, by its syntax.
+ A Bazel package whose Go tests keep a real-clock sleep lists it in its own `go_sleeps.txt` beside its BUILD file, one line for each file and category, `<path> <count> <category> <reason>`, with the path relative to that directory.
+diff --git a/packages/envoy/internal/dispatch/api/BUILD.bazel b/packages/envoy/internal/dispatch/api/BUILD.bazel
+index 6c8213296f46..7dafda521d32 100644
+--- a/packages/envoy/internal/dispatch/api/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/BUILD.bazel
+@@ -1,4 +1,5 @@
+ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
++load("//bazel/go:vet_internal.bzl", "vet_findings")  # keep
+ load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+ 
+ workspace_sources(name = "tree")
+@@ -323,7 +324,7 @@ go_test(
+     env = _API_ENV,  # keep
+     race = "on",  # keep
+     services = ["postgres"],  # keep
+-    shards = 47,  # keep
++    shards = 46,  # keep
+     tags = ["resources:memory:9600"],  # keep
+     tools = [
+         "git",
+@@ -467,7 +468,6 @@ go_test(
+         "//packages/envoy/internal/dispatch/refs/refstest",
+         "//packages/envoy/internal/dispatch/reviewer",
+         "//packages/envoy/internal/dispatch/roles",
+-        "//packages/envoy/internal/dispatch/routes",
+         "//packages/envoy/internal/dispatch/safedeletehooks",
+         "//packages/envoy/internal/dispatch/searchorigin",
+         "//packages/envoy/internal/dispatch/sessionanswers",
+@@ -544,6 +544,13 @@ go_test(
+     ],
+ )
+ 
++# keep
++vet_findings(
++    name = "vet_findings",
++    test = "api_test",
++    visibility = ["//packages/envoy:__pkg__"],
++)
++
+ _API_PART_TAGS = ["resources:memory:2500"]
+ 
+ # keep
+diff --git a/packages/envoy/internal/dispatch/api/apitest/BUILD.bazel b/packages/envoy/internal/dispatch/api/apitest/BUILD.bazel
+index a0135e2e5710..206f601e36d4 100644
+--- a/packages/envoy/internal/dispatch/api/apitest/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/apitest/BUILD.bazel
+@@ -3,10 +3,12 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
+ go_library(
+     name = "apitest",
+     srcs = [
++        "default_log.go",
+         "multipart.go",
+         "references_access_inventory.go",
+         "references_access_scalars.go",
+         "references_access_world.go",
++        "refusal_at_cut.go",
+         "role_file.go",
+     ],
+     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apitest",
+@@ -16,6 +18,7 @@ go_library(
+         "//packages/envoy/internal/dispatch/graphstore",
+         "//packages/envoy/internal/dispatch/model",
+         "//packages/envoy/internal/dispatch/refs",
++        "//packages/envoy/internal/dispatch/store",
+         "@com_github_jackc_pgx_v5//:pgx",
+         "@com_github_jackc_pgx_v5//pgconn",
+     ],
+diff --git a/packages/envoy/internal/dispatch/api/apitest/default_log.go b/packages/envoy/internal/dispatch/api/apitest/default_log.go
+new file mode 100644
+index 000000000000..f348291e66f2
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/api/apitest/default_log.go
+@@ -0,0 +1,20 @@
++package apitest
++
++import (
++	"fmt"
++	"log"
++	"os"
++)
++
++// SendDefaultLoggerToFile sends the default logger's lines to a file among the test's outputs. On
++// stderr such a line can land inside a line of package testing, which test2json then reads as another
++// test's. A TestMain calls it before the tests run.
++func SendDefaultLoggerToFile() error {
++	file, err := os.CreateTemp(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), "dispatch-api-default-logger-*.log")
++	if err != nil {
++		return fmt.Errorf("make the default logger's file: %w", err)
++	}
++	log.SetOutput(file)
++	fmt.Fprintf(os.Stderr, "dispatch api tests: the default logger writes to %s\n", file.Name())
++	return nil
++}
+diff --git a/packages/envoy/internal/dispatch/api/apitest/refusal_at_cut.go b/packages/envoy/internal/dispatch/api/apitest/refusal_at_cut.go
+new file mode 100644
+index 000000000000..4731d815a6d6
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/api/apitest/refusal_at_cut.go
+@@ -0,0 +1,20 @@
++package apitest
++
++import (
++	"context"
++
++	"github.com/sjawhar/envoy/internal/dispatch/store"
++)
++
++type refusalPanics struct{ store.Conn }
++
++func (c refusalPanics) CheckContext(ctx context.Context, method string) error {
++	if err := c.Conn.CheckContext(ctx, method); err != nil {
++		panic(err)
++	}
++	return nil
++}
++
++// PanicOnRefusalAtCut is a store decorator that panics where the store refuses a call at a cut, so
++// a test whose request makes one fails even where the server would answer the refusal.
++func PanicOnRefusalAtCut(inner store.Conn) store.Conn { return refusalPanics{Conn: inner} }
+diff --git a/packages/envoy/internal/dispatch/api/outside/BUILD.bazel b/packages/envoy/internal/dispatch/api/outside/BUILD.bazel
+new file mode 100644
+index 000000000000..bf94224d47e8
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/api/outside/BUILD.bazel
+@@ -0,0 +1,47 @@
++load("//bazel/go:defs.bzl", "go_test")
++
++go_test(
++    name = "outside_test",
++    size = "medium",
++    srcs = [
++        "identity_cache_test.go",
++        "main_test.go",
++        "write_recipients_test.go",
++    ],
++    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/outside/outside_test.tsv",
++    check = "//packages/envoy/scripts:database_skips_check",
++    deadline = 300,
++    race = "on",
++    services = ["postgres"],
++    tags = ["resources:memory:2500"],
++    deps = [
++        "//packages/envoy/clock",
++        "//packages/envoy/clock/clocktest",
++        "//packages/envoy/internal/bus",
++        "//packages/envoy/internal/contracts",
++        "//packages/envoy/internal/dispatch/api",
++        "//packages/envoy/internal/dispatch/api/apitest",
++        "//packages/envoy/internal/dispatch/asof",
++        "//packages/envoy/internal/dispatch/auth",
++        "//packages/envoy/internal/dispatch/displaymodel",
++        "//packages/envoy/internal/dispatch/docs",
++        "//packages/envoy/internal/dispatch/docs/docstest",
++        "//packages/envoy/internal/dispatch/events",
++        "//packages/envoy/internal/dispatch/identity",
++        "//packages/envoy/internal/dispatch/model",
++        "//packages/envoy/internal/dispatch/outbox",
++        "//packages/envoy/internal/dispatch/roles",
++        "//packages/envoy/internal/dispatch/routes",
++        "//packages/envoy/internal/dispatch/store",
++        "//packages/envoy/internal/dispatch/store/peoplestore",
++        "//packages/envoy/internal/dispatch/store/storetest",
++        "//packages/envoy/internal/dispatch/text",
++        "//packages/envoy/internal/oidc",
++        "//packages/envoy/internal/oidc/oidctest",
++        "//packages/envoy/internal/routing",
++        "//packages/envoy/internal/testcleanup",
++        "//packages/envoy/internal/testwait",
++        "@com_github_google_uuid//:uuid",
++        "@com_github_jackc_pgx_v5//pgxpool",
++    ],
++)
+diff --git a/packages/envoy/internal/dispatch/api/identity_cache_test.go b/packages/envoy/internal/dispatch/api/outside/identity_cache_test.go
+similarity index 99%
+rename from packages/envoy/internal/dispatch/api/identity_cache_test.go
+rename to packages/envoy/internal/dispatch/api/outside/identity_cache_test.go
+index 5144b315cce0..bdc9c3ff8549 100644
+--- a/packages/envoy/internal/dispatch/api/identity_cache_test.go
++++ b/packages/envoy/internal/dispatch/api/outside/identity_cache_test.go
+@@ -1,4 +1,4 @@
+-package api_test
++package outside
+ 
+ import (
+ 	"context"
+diff --git a/packages/envoy/internal/dispatch/api/outside/main_test.go b/packages/envoy/internal/dispatch/api/outside/main_test.go
+new file mode 100644
+index 000000000000..84f3ffd63ca2
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/api/outside/main_test.go
+@@ -0,0 +1,29 @@
++// Package outside holds the tests that use the Dispatch API as another package does: through what
++// package api exports, with the routes that import it. They are a package of their own because an
++// external test package of api (package api_test) makes each build that reads it compile api again
++// with all of api's own test files, and routes with it.
++package outside
++
++import (
++	"fmt"
++	"os"
++	"testing"
++
++	"github.com/sjawhar/envoy/internal/dispatch/api"
++	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
++	"github.com/sjawhar/envoy/internal/dispatch/asof"
++	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
++)
++
++// TestMain holds these tests to the checks that api's own TestMain sets for every database and
++// every answer of a run.
++func TestMain(m *testing.M) {
++	api.PanicOnMisnamedAbsentForTest()
++	storetest.SetDefaultParallel()
++	storetest.SetDefaultDecorators(asof.Decorate, apitest.PanicOnRefusalAtCut)
++	if err := apitest.SendDefaultLoggerToFile(); err != nil {
++		fmt.Fprintf(os.Stderr, "dispatch api outside tests: %v\n", err)
++		os.Exit(1)
++	}
++	os.Exit(storetest.Main(m))
++}
+diff --git a/packages/envoy/internal/dispatch/api/write_recipients_test.go b/packages/envoy/internal/dispatch/api/outside/write_recipients_test.go
+similarity index 99%
+rename from packages/envoy/internal/dispatch/api/write_recipients_test.go
+rename to packages/envoy/internal/dispatch/api/outside/write_recipients_test.go
+index b81ac8cb23ce..5e5c74f8778c 100644
+--- a/packages/envoy/internal/dispatch/api/write_recipients_test.go
++++ b/packages/envoy/internal/dispatch/api/outside/write_recipients_test.go
+@@ -1,4 +1,4 @@
+-package api_test
++package outside
+ 
+ import (
+ 	"bytes"
+diff --git a/packages/envoy/internal/dispatch/api/server_test.go b/packages/envoy/internal/dispatch/api/server_test.go
+index a4e0866584b0..7a0930b20dee 100644
+--- a/packages/envoy/internal/dispatch/api/server_test.go
++++ b/packages/envoy/internal/dispatch/api/server_test.go
+@@ -10,7 +10,6 @@ import (
+ 	"errors"
+ 	"flag"
+ 	"fmt"
+-	"log"
+ 	"log/slog"
+ 	"maps"
+ 	"net/http"
+@@ -76,19 +75,8 @@ import (
+ 
+ const apiTestParallelism = 8
+ 
+-type refusalPanics struct{ store.Conn }
+-
+-func (c refusalPanics) CheckContext(ctx context.Context, method string) error {
+-	if err := c.Conn.CheckContext(ctx, method); err != nil {
+-		panic(err)
+-	}
+-	return nil
+-}
+-
+-func panicOnARefusalAtACut(inner store.Conn) store.Conn { return refusalPanics{Conn: inner} }
+-
+ // TestMain sets the package's default -parallel (apiTestParallelism), sends the default log to
+-// a file (sendDefaultLoggerToFile), and runs the tests through the Dispatch harness's Main, which
++// a file (apitest.SendDefaultLoggerToFile), and runs the tests through the Dispatch harness's Main, which
+ // waits for their databases to drop and drops the templates the binary made for itself (Open's,
+ // the server's, stays on the server), and through testnats.Main, which removes the shared NATS
+ // server used by the CI verification route tests. Each merge-window harness's origin is a copy of
+@@ -101,8 +89,8 @@ func TestMain(m *testing.M) {
+ 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
+ 		panic("set this package's default -parallel: " + err.Error())
+ 	}
+-	storetest.SetDefaultDecorators(asof.Decorate, panicOnARefusalAtACut)
+-	if err := sendDefaultLoggerToFile(); err != nil {
++	storetest.SetDefaultDecorators(asof.Decorate, apitest.PanicOnRefusalAtCut)
++	if err := apitest.SendDefaultLoggerToFile(); err != nil {
+ 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
+ 		os.Exit(1)
+ 	}
+@@ -149,16 +137,6 @@ func TestMain(m *testing.M) {
+ 	os.Exit(code)
+ }
+ 
+-func sendDefaultLoggerToFile() error {
+-	file, err := os.CreateTemp(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), "dispatch-api-default-logger-*.log")
+-	if err != nil {
+-		return fmt.Errorf("make the default logger's file: %w", err)
+-	}
+-	log.SetOutput(file)
+-	fmt.Fprintf(os.Stderr, "dispatch api tests: the default logger writes to %s\n", file.Name())
+-	return nil
+-}
+-
+ func sharedAgentTokens(t testing.TB, setting string) *auth.SharedAgentTokens {
+ 	t.Helper()
+ 	tokens, err := auth.ParseSharedAgentTokens(setting)
+diff --git a/packages/envoy/scripts/BUILD.bazel b/packages/envoy/scripts/BUILD.bazel
+index 63788ea130bf..e57726ae0394 100644
+--- a/packages/envoy/scripts/BUILD.bazel
++++ b/packages/envoy/scripts/BUILD.bazel
+@@ -902,6 +902,7 @@ sh_binary(
+         "//packages/envoy/infra/census/integration:__pkg__",
+         "//packages/envoy/internal/cipher:__subpackages__",
+         "//packages/envoy/internal/dispatch/api:__pkg__",
++        "//packages/envoy/internal/dispatch/api/outside:__pkg__",
+         "//packages/envoy/internal/dispatch/githubapi:__pkg__",
+         "//packages/envoy/internal/dispatch/inbox:__pkg__",
+         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:__pkg__",
