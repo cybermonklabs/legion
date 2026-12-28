@@ -203,8 +203,8 @@ func TestKeptClaimAllowsLateCompletionInsideTheScheduleLimitAndRefusesPastIt(t *
 	}
 	scheduled := sched.resolved.profile.keeps[0]
 	const late, stretch = 2100 * time.Millisecond, 60
-	window := stretch * (scheduled.completedBy - scheduled.exchangeAt)
-	claimOffset := stretch * (scheduled.claimAt - scheduled.exchangeAt)
+	limit, claimOffset := scheduled.completedBy-scheduled.exchangeAt, scheduled.claimAt-scheduled.exchangeAt
+	window := stretch * limit
 
 	run := newWorkloadTestRun(ctx, t, nil)
 	program := run.effective.Run.Programs[0]
@@ -240,7 +240,7 @@ func TestKeptClaimAllowsLateCompletionInsideTheScheduleLimitAndRefusesPastIt(t *
 		t.Fatal(err)
 	}
 	inTimeKeep := peakKeep{
-		role: 910, holder: 1, sender: 0, exchangeAt: 0, claimAt: claimOffset, completedBy: window,
+		role: 910, holder: 1, sender: 0, exchangeAt: 0, claimAt: stretch * claimOffset, completedBy: window,
 		beforeTopics: []string{contracts.LegacyAgentSubject(scheduleSessionID(1)), "notifications.load.unused"},
 		afterTopics:  []string{contracts.LegacyAgentSubject(scheduleSessionID(1)), contracts.RoleTopicPrefix + inTimeRole},
 	}
@@ -291,17 +291,17 @@ func TestKeptClaimAllowsLateCompletionInsideTheScheduleLimitAndRefusesPastIt(t *
 		t.Fatal(err)
 	}
 	lateKeep := peakKeep{
-		role: 911, holder: 2, sender: 0, exchangeAt: 0, claimAt: claimOffset, completedBy: window,
+		role: 911, holder: 2, sender: 0, exchangeAt: 0, claimAt: claimOffset, completedBy: limit,
 		beforeTopics: []string{contracts.LegacyAgentSubject(scheduleSessionID(2)), "notifications.load.unused"},
 		afterTopics:  []string{contracts.LegacyAgentSubject(scheduleSessionID(2)), contracts.RoleTopicPrefix + lateRole},
 	}
-	pastLimit := time.Now().UTC().Add(-(window + 50*time.Millisecond))
+	pastLimit := time.Now().UTC().Add(-(limit + 50*time.Millisecond))
 	err = p.claimKept(context.WithValue(ctx, scheduledAtKey{}, pastLimit), sessions, lateKeep)
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("completion past limit = %v, want context.DeadlineExceeded", err)
+	if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+		t.Fatalf("completion past limit = %v, want context.DeadlineExceeded from the claim's own limit (the test's: %v)", err, ctx.Err())
 	}
 	var missed *deadlineError
-	if deadline := pastLimit.Add(window); !errors.As(err, &missed) || !missed.deadline.Equal(deadline) {
+	if deadline := pastLimit.Add(limit); !errors.As(err, &missed) || !missed.deadline.Equal(deadline) {
 		t.Fatalf("completion past limit = %#v, want it to carry the deadline it missed, %v", err, deadline)
 	}
 }
