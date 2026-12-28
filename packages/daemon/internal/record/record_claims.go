@@ -130,7 +130,8 @@ func (c RoleClaim) GivenEntryOf(role claim.Role) int64 {
 }
 
 // StopFencedTx reads the start rows of the claim that holds token and answers whether its stop fences it
-// (supervise.Claim.StopFenced). A token no claim holds is not fenced.
+// (supervise.Claim.StopFenced). The supervise.Claim it returns sets only LastStartRow and StoppedStartRow;
+// every other field is zero. A token no claim holds is not fenced, and its Claim is the zero Claim.
 func StopFencedTx(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.Claim, bool, error) {
 	var held supervise.Claim
 	err := tx.QueryRow(ctx, `select last_start_row, stopped_start_row from claims where token = $1`, string(token)).
