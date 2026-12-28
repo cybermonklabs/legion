@@ -111,6 +111,7 @@ type sessionDelivery struct {
 	beforeConsumerDelete   func(sessionID string)
 	beforeDeleteRepair     func(sessionID string)
 	afterDeleteRepairFence func(sessionID string)
+	beforeOrphanDelete     func()
 	afterLand              func(sessionID string)
 	registrationCallBudget time.Duration
 	interestRowHeld        *metrics.Counter
@@ -360,6 +361,9 @@ func (m *sessionDelivery) confirmRegisteredFromPlan(
 			// (session_consumer_delete.go) without its lock, which this caller already
 			// holds through the registration.
 			if repair.gone && planCreated {
+				if m.beforeOrphanDelete != nil {
+					m.beforeOrphanDelete()
+				}
 				switch _, err := d.sessions.RefreshFromLeader(ctx, sessionID); {
 				case errors.Is(err, nats.ErrKeyNotFound):
 					if _, _, deleteErr := m.consumers.DeleteAnswered(ctx, sessionID, nil); deleteErr != nil {

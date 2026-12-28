@@ -119,10 +119,15 @@ func TestConfirmFromPlanHandlesSessionDeletionWithRemainingInterestRow(t *testin
 	rig.deps.consumers.beforeRepairPlan = func() {
 		if hookRan.Add(1) == 1 {
 			// Simulate a complete writer delete: remove the session entry and its consumer.
+			// Use DeleteAnswered on the bus-level consumers (not deleteConsumer on the
+			// sessionDelivery) because deleteConsumer takes the session lock, and the
+			// registration that called confirmRegisteredFromPlan already holds it.
 			if err := rig.harness.sessions.Delete(ctx, sessionID); err != nil {
 				t.Errorf("delete the session entry of %s under the confirmation: %v", sessionID, err)
 			}
-			rig.deps.consumers.deleteConsumer(ctx, rig.deps, sessionID, nil)
+			if _, _, err := rig.consumers.DeleteAnswered(ctx, sessionID, nil); err != nil {
+				t.Errorf("delete the consumer of %s under the confirmation: %v", sessionID, err)
+			}
 		}
 	}
 
@@ -149,12 +154,15 @@ func TestConfirmFromPlanHandlesSessionDeletionWithRemainingInterestRow(t *testin
 
 // TestConfirmFromPlanKeepsReplacementConsumerWhenEntryRecreated exercises the leader guard in
 // confirmRegisteredFromPlan. Listener A registers a session, then registers it again. The
-// beforeRepairPlan hook deletes the entry and consumer (simulating a reaper), and then listener B
-// re-registers the same session (which recreates the entry and consumer). A's confirmation
-// discovers Created=true, falls through to the full path, finds the entry gone (the full path
-// reads before B's registration is applied to its own cache, so it sees gone), and reaches the
-// leader guard. The leader guard's RefreshFromLeader sees B's new entry and must NOT delete the
-// consumer. After A's registration returns, the consumer must exist (B owns it).
+// beforeRepairPlan hook (first call, plan-based closure) deletes the entry and consumer so
+// Ensure creates a new consumer (Created=true, planCreated=true). The plan-based pass falls
+// through to the full path. The full path's registeredTarget reads the entry from the bucket
+// (Refresh), finds it gone (nats.ErrKeyNotFound), and returns registeredRecordGone
+// (repair.gone=true). After repair.gone and before the leader read, the beforeOrphanDelete hook
+// fires: B re-registers the same session, writing a new entry and creating a new consumer. The
+// leader guard's RefreshFromLeader sees B's entry and must NOT delete the consumer. After A's
+// registration returns, both the consumer and the entry must exist. A mutation removing the
+// leader guard would delete B's consumer, which the final assertion detects.
 func TestConfirmFromPlanKeepsReplacementConsumerWhenEntryRecreated(t *testing.T) {
 	t.Parallel()
 	a := newSessionConsumerRig(t)
@@ -165,34 +173,53 @@ func TestConfirmFromPlanKeepsReplacementConsumerWhenEntryRecreated(t *testing.T)
 	freezeRegistrationBudgets(a.deps, b.deps)
 
 	ctx := testwait.Context(t)
-	var hookRan atomic.Int32
+
+	// Hook 1: beforeRepairPlan fires in both closures. On the first call (plan-based closure),
+	// delete the entry and consumer so Ensure creates a new one (Created=true). Later calls
+	// (full path's closure) are no-ops.
+	var deleteHookRan atomic.Int32
 	a.deps.consumers.beforeRepairPlan = func() {
-		if hookRan.Add(1) == 1 {
-			// Step 1: delete both objects (reaper-style).
+		if deleteHookRan.Add(1) == 1 {
 			if err := a.harness.sessions.Delete(ctx, sessionID); err != nil {
 				t.Errorf("delete the session entry of %s under A's confirmation: %v", sessionID, err)
 			}
-			a.deps.consumers.deleteConsumer(ctx, a.deps, sessionID, nil)
-			// Step 2: B re-registers the session, which writes a new entry and creates a
-			// new consumer. The leader guard in confirmRegisteredFromPlan must see this
-			// entry and keep the consumer.
+			// Use DeleteAnswered on the bus-level consumers (not deleteConsumer on the
+			// sessionDelivery) because deleteConsumer takes the session lock, and the
+			// registration that called confirmRegisteredFromPlan already holds it.
+			if _, _, err := a.consumers.DeleteAnswered(ctx, sessionID, nil); err != nil {
+				t.Errorf("delete the consumer of %s under A's confirmation: %v", sessionID, err)
+			}
+		}
+	}
+
+	// Hook 2: beforeOrphanDelete fires after repair.gone && planCreated, before the leader
+	// read. This is the exact coordination point where the replacement registration must land
+	// for the leader guard to see B's entry.
+	var guardReached atomic.Int32
+	a.deps.consumers.beforeOrphanDelete = func() {
+		if guardReached.Add(1) == 1 {
 			b.subscribe(t, consumerRegistration(sessionID, "epoch-1", topic))
 		}
 	}
 
 	a.subscribe(t, consumerRegistration(sessionID, "epoch-1", topic))
 	a.deps.consumers.beforeRepairPlan = nil
+	a.deps.consumers.beforeOrphanDelete = nil
 
-	if n := hookRan.Load(); n == 0 {
-		t.Fatalf("the beforeRepairPlan hook was never called; the replacement race was not exercised")
+	// Both hooks must have fired.
+	if n := deleteHookRan.Load(); n == 0 {
+		t.Fatalf("the beforeRepairPlan hook was never called; the entry/consumer deletion was not exercised")
+	}
+	if n := guardReached.Load(); n == 0 {
+		t.Fatalf("the beforeOrphanDelete hook was never called; the leader guard was not reached (planCreated or repair.gone was false)")
 	}
 
 	// B's registration recreated the entry. The leader guard must have seen it and kept the
-	// consumer. The consumer must exist: a transport error or missing consumer fail here.
+	// consumer. A transport error or missing consumer both fail here.
 	if _, err := a.consumers.Info(ctx, sessionID); err != nil {
-		t.Fatalf("consumer of %s after the replacement race: %v; want the consumer B created", sessionID, err)
+		t.Fatalf("consumer of %s after the replacement race: %v; want the consumer B created to survive the leader guard", sessionID, err)
 	}
-	// B's entry must be present. Refresh reads the authoritative store.
+	// B's entry must be present from the authoritative store.
 	if _, err := a.harness.sessions.Refresh(ctx, sessionID); err != nil {
 		t.Fatalf("session entry of %s after the replacement race: %v; want the entry B wrote", sessionID, err)
 	}
