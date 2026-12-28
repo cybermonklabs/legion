@@ -379,6 +379,7 @@ _MEDIUM_BUDGET = ("medium", 300)
 
 _RUNS_ALONE = [
     "telemetry_containers_10_test",
+    "telemetry_containers_ci_receipts_test",
     "telemetry_containers_ci_wait_volume_test",
     "telemetry_containers_timeline_volume_test",
 ]
