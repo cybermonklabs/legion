@@ -18,7 +18,7 @@
  * Mutation: removing findDurable exposes duplicate writes on replay.
  */
 import { expect, test } from "bun:test"
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import type { ModSession } from "../src/mod-session"
@@ -26,6 +26,7 @@ import {
   claudeDeliveryReceipt,
   claudeFindDurableEvent,
   type FindDurableEvent,
+  ReceiptTimeoutError,
   terminalNotifier,
   type TakenWithReceipt,
 } from "../src/envoy-channel-server"
@@ -729,5 +730,94 @@ test("CONTROL: receipt rejects with ReceiptTimeoutError, not silent return", asy
     }
     expect(resolved).toBe(false)
     expect(rejected).toBe(true)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Replacement: file rotated between durable scan and receipt —
+// ID appears before the skip offset in the new file
+// ---------------------------------------------------------------------------
+
+test("receipt finds row in rotated file when ID is before the durable scan's skip offset", async () => {
+  await withTranscript(async (configDir, transcript) => {
+    // Write an initial file long enough that the durable scan produces
+    // a large scannedBytes value.
+    const filler = attachmentRow("filler-uuid", EVENT_B, "filler") + "\n"
+    const target = attachmentRow(UUID_DURABLE, EVENT_A, "hello") + "\n"
+    await writeFile(transcript, filler.repeat(10) + target)
+    const fileStat = await stat(transcript)
+    // Build a skip position pointing past the target row
+    // as if the durable scan had read the entire original file.
+    const skipPosition = {
+      dev: fileStat.dev,
+      ino: fileStat.ino,
+      scannedBytes: Buffer.byteLength(filler.repeat(10) + target),
+    }
+
+    // Now "rotate" the file: replace it with a shorter file that has
+    // the target row at the BEGINNING (before the old skip offset).
+    await writeFile(transcript, target)
+
+    const ctrl = new AbortController()
+    const receipt = claudeDeliveryReceipt(configDir, SESSION, ctrl.signal)
+    // The receipt should find the row even though the skip offset
+    // pointed past it — because the inode changed or the file is
+    // smaller, the offset is ignored and scanning restarts from zero.
+    await receipt(
+      { as: "row", uuid: UUID_DURABLE },
+      "hello",
+      skipPosition,
+    )
+    // If we reach here without timeout, the receipt found the row.
+    ctrl.abort()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Timer-only rejection: receipt's own timer fires ReceiptTimeoutError
+// without any external abort
+// ---------------------------------------------------------------------------
+
+test("CONTROL: receipt's own timer rejects with ReceiptTimeoutError (no external abort)", async () => {
+  await withTranscript(async (configDir, transcript) => {
+    // Empty transcript — row will never appear.
+    await writeFile(transcript, "")
+    // Use a signal that is NEVER aborted — the receipt's internal
+    // timer (200ms) must be the one that fires.
+    const neverAbort = new AbortController()
+    const receipt = claudeDeliveryReceipt(configDir, SESSION, neverAbort.signal, 200)
+    let caughtError: unknown
+    try {
+      await receipt({ as: "row", uuid: "missing" }, "content")
+    } catch (err) {
+      caughtError = err
+    } finally {
+      neverAbort.abort() // cleanup
+    }
+    // The receipt must have rejected — not resolved silently.
+    expect(caughtError).toBeDefined()
+    expect(caughtError).toBeInstanceOf(ReceiptTimeoutError)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Multi-byte UTF-8 continuation: a character spanning a chunk boundary
+// does not corrupt line parsing
+// ---------------------------------------------------------------------------
+
+test("multi-byte UTF-8 character in content does not break line parsing", async () => {
+  await withTranscript(async (configDir, transcript) => {
+    // Create a row with a multi-byte character (2-byte UTF-8: \u00e9 = é)
+    const bodyWithMultibyte = "caf\u00e9 delivery"
+    const content = attachmentRow(UUID_DURABLE, EVENT_A, bodyWithMultibyte) + "\n"
+    await writeFile(transcript, content)
+    const find = claudeFindDurableEvent(configDir, SESSION)
+    const result = await find(EVENT_A)
+    expect(result.answer).toEqual({ as: "row", uuid: UUID_DURABLE })
+    expect(result.definitive).toBe(true)
+    expect(result.position).toBeDefined()
+    expect(result.position!.scannedBytes).toBeGreaterThan(0)
+    // Verify the scannedBytes matches actual file size
+    expect(result.position!.scannedBytes).toBe(Buffer.byteLength(content))
   })
 })

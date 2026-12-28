@@ -460,12 +460,23 @@ async function scanTranscript(
   answer: DeliveryReceiptAnswer,
   content: string,
   signal: AbortSignal,
-  startOffset = 0,
+  skipPosition?: DurableScanPosition,
 ): Promise<ScanResult> {
   const handle = await open(path, "r")
   try {
     const baseline = await handle.stat()
-    let offset = startOffset <= baseline.size ? startOffset : 0
+    // Verify inode identity on the already-opened handle.
+    // If the file changed between the durable scan and this open,
+    // the skip offset belongs to a different file — start from zero.
+    let offset = 0
+    if (
+      skipPosition !== undefined &&
+      baseline.dev === skipPosition.dev &&
+      baseline.ino === skipPosition.ino &&
+      skipPosition.scannedBytes <= baseline.size
+    ) {
+      offset = skipPosition.scannedBytes
+    }
     const decoder = new TextDecoder("utf-8", { fatal: false, ignoreBOM: true })
     let partial = ""
 
@@ -501,17 +512,9 @@ async function scanTranscript(
 
     for (;;) {
       signal.throwIfAborted()
-      // Use fstat on the already-open handle to compare identity.
-      // A path-based stat() has a TOCTOU window during rotation:
-      // the path may already point to a new file while we still
-      // hold the old fd.
       const current = await handle.stat().catch(() => undefined)
       if (current === undefined) return "replaced"
-      // If the inode changed under us (shouldn't happen with an open fd
-      // but covers edge cases), treat as replaced.
       if (current.dev !== baseline.dev || current.ino !== baseline.ino) return "replaced"
-      // Also check whether the path itself now points to a different inode,
-      // which means a rotation happened and our handle is stale.
       const pathStat = await stat(path).catch(() => undefined)
       if (
         pathStat === undefined ||
@@ -520,7 +523,6 @@ async function scanTranscript(
       ) {
         return "replaced"
       }
-      // File truncated (e.g. log rotation in place) — restart.
       if (current.size < offset) {
         return "truncated"
       }
@@ -553,71 +555,44 @@ export function claudeDeliveryReceipt(
   configDir: string,
   sessionId: string,
   signal: AbortSignal,
+  timeoutMs = RECEIPT_TIMEOUT_MS,
 ): DeliveryReceipt {
   let cachedPath: string | undefined
   return async (answer, content, skipHint) => {
-    // Derive a child signal that aborts on either the parent signal
-    // or our receipt-specific deadline.
     const timeoutCtrl = new AbortController()
-    const timer = setTimeout(() => timeoutCtrl.abort(), RECEIPT_TIMEOUT_MS)
+    const timer = setTimeout(() => timeoutCtrl.abort(), timeoutMs)
     const onParentAbort = (): void => timeoutCtrl.abort()
     signal.addEventListener("abort", onParentAbort, { once: true })
     const receiptSignal = timeoutCtrl.signal
 
     try {
-      let skipTo: number | undefined
-      if (skipHint !== undefined) {
-        skipTo = skipHint.scannedBytes
-      }
+      // Pass the position only on the first attempt.
+      let firstPosition = skipHint
       for (;;) {
-        // Check parent signal for clean abort messages.
         signal.throwIfAborted()
-        // Check receipt deadline — reject observably.
         if (receiptSignal.aborted) throw new ReceiptTimeoutError()
 
         const path = cachedPath ?? (await findClaudeTranscript(configDir, sessionId))
         if (path !== undefined) {
           cachedPath = path
-          // Verify inode identity before applying skip offset by opening
-          // the file and using fstat, avoiding a TOCTOU window.
-          let startOffset = 0
-          if (skipTo !== undefined && skipHint !== undefined) {
-            let verifyHandle: FileHandle | undefined
-            try {
-              verifyHandle = await open(path, "r")
-              const fileStat = await verifyHandle.stat()
-              if (
-                fileStat.dev === skipHint.dev &&
-                fileStat.ino === skipHint.ino &&
-                skipTo <= fileStat.size
-              ) {
-                startOffset = skipTo
-              }
-            } catch {
-              // Cannot verify — start from zero
-            } finally {
-              await verifyHandle?.close()
-            }
-            // Only try skip on first attempt with this path
-            skipTo = undefined
-          }
           const result = await scanTranscript(
-            path, sessionId, answer, content, receiptSignal, startOffset,
+            path, sessionId, answer, content, receiptSignal, firstPosition,
           )
+          // Clear position after first use — only valid for the first attempt.
+          firstPosition = undefined
           if (result === "found") return
-          // After rotation/replacement/truncation, reset path and restart
         }
         cachedPath = undefined
         await delay(RECEIPT_POLL_MS, undefined, { signal: receiptSignal })
       }
     } catch (err) {
-      // Convert AbortError from the timeout controller into
-      // ReceiptTimeoutError so the caller can distinguish it from
-      // an external abort.
+      // Convert abort errors from the internal timeout controller into
+      // ReceiptTimeoutError.  Node's timers/promises throws its own
+      // AbortError class (not DOMException), so check by name.
       if (
         !signal.aborted &&
         receiptSignal.aborted &&
-        err instanceof DOMException &&
+        err instanceof Error &&
         err.name === "AbortError"
       ) {
         throw new ReceiptTimeoutError()
