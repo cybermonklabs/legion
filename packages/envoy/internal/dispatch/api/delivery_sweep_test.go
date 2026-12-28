@@ -668,11 +668,11 @@ func (rig sweepRig) defineRun(id string) string {
 // lockedCommentAllowingClosed), so the attempts a dead process left on a closed issue - a
 // message's and a comment mention's - are sent like any other, each under its own attempt number.
 // What nothing can send is a mention attempt whose comment no longer holds its mention, settled
-// failed with that cause and the receipt its row owes instead of being picked again on every
-// pass, and one whose document is no longer a project's, which the pass reads with its own cause
-// (undeliverableDocumentGone) and keeps out of what it settles. However many of either there are,
-// they never crowd what can be sent: a batch's worth and one more of each cause. A second pass
-// changes nothing.
+// failed with that cause (an older build may have sent it) and the receipt its row owes instead of
+// being picked again on every pass, and one whose document is no longer a project's, which the pass
+// reads with its own cause (undeliverableDocumentGone) and keeps out of what it settles. However
+// many of either there are, they never crowd what can be sent: a batch's worth and one more of each
+// cause. A second pass changes nothing.
 //
 // The sweep itself sends nothing in this build: what a dead process owed is adopted by the
 // outbox's intent pass and sent by the relay beside the server (dispatch://INFRA-7343), so every
@@ -745,11 +745,11 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 			"mention-gone attempts failed": rig.count(`
 				select count(*) from comment_deliveries
 				where comment_id = any($1::uuid[]) and state = 'failed' and error = $2`,
-				goneMentions, undeliverableMentionGone),
+				goneMentions, mentionGoneTried),
 			"mention-gone receipts": rig.count(`
 				select count(*) from events where type = 'comment.delivery'
 				  and payload ->> 'comment_id' = any($1::text[]) and payload ->> 'error' = $2`,
-				goneMentions, undeliverableMentionGone),
+				goneMentions, mentionGoneTried),
 			"document-gone attempts settled": rig.count(`
 				select count(*) from comment_deliveries where comment_id = any($1::uuid[]) and state <> 'pending'`,
 				documentMentions),
@@ -871,9 +871,9 @@ func TestTheSweepSettlesAnUndeliverableMentionBehindItsOwnersLockHoldingNoTransa
 // superseded by the delivery sweep: the attempt that overtook it delivered the comment, so the
 // rule that decides what stands (model.MentionAttemptStandsSQL) leaves nothing to send, and
 // without the sweep's settle pass the attempt would stay pending for good. The sweep settles it
-// failed with mentionSupersededError, gives its claim back and sends nothing. That pass
-// (settleSupersededMentions) is one of the two this issue keeps running in production
-// (server.go, SettleDeliveries).
+// failed with overtakenTried, since the older build may have sent it, gives its claim back and sends
+// nothing. That pass (settleSupersededMentions) is one of the two this issue keeps running in
+// production (server.go, SettleDeliveries).
 //
 // The overtaken attempt is left as the build before the delivery intents left it
 // (asAnOlderBuildsAttempt): pending, claim-free and with no intent of its own, which is what the
@@ -909,7 +909,7 @@ func TestTheSweepSettlesAnOvertakenAttemptNoSenderSettled(t *testing.T) {
 		func(attempts []model.CommentDelivery) bool {
 			return len(attempts) == 2 && attempts[0].State != "pending" && attempts[1].State != "pending"
 		})
-	if settled[0].State != "failed" || settled[0].Error == nil || *settled[0].Error != mentionSupersededError {
+	if settled[0].State != "failed" || settled[0].Error == nil || *settled[0].Error != overtakenTried {
 		t.Fatalf("the attempt the Retry overtook = %#v, want the sweep to have settled it superseded: "+
 			"the attempt that overtook it delivered the comment", settled[0])
 	}
