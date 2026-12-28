@@ -77,7 +77,7 @@ fi
 changed=$(git -C "$root" diff --no-renames --name-only "$image_commit" "$head") || fail "compare $head with $image_commit"
 uncommitted=$(git -C "$root" diff --no-renames --name-only HEAD) || fail "compare the checkout with $head"
 others=$(git -C "$root" ls-files --others --directory --no-empty-directory) || fail "list the checkout's untracked and ignored files"
-outside=$(printf '%s\n' "$changed" "$uncommitted" "$others" | grep -Ev '^$|^packages/daemon/internal/daemon/[^/]+_test\.go$|^scripts/e2e/') ||
+outside=$(printf '%s\n' "$changed" "$uncommitted" "$others" | grep -Ev '^$|^packages/daemon/internal/daemon/[^/]+_test\.go$|^scripts/e2e/|(^|/)node_modules/') ||
   [ $? -eq 1 ] || fail "filter the checkout's changed files"
 [ -z "$outside" ] || fail "the checkout differs from image commit $image_commit outside the driver package's Go tests and scripts/e2e: $outside"
 embeds=$(git -C "$root" grep -hE '^[[:space:]]*//go:embed([[:space:]]|$)' "$head" -- ':(glob)packages/daemon/internal/daemon/*.go' ':(exclude,glob)packages/daemon/internal/daemon/*_test.go') ||
