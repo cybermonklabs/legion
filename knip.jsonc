@@ -31,7 +31,6 @@
         "e2e/codegraph-text.ts",
         "e2e/completion-head.ts",
         "e2e/dispatch-broker-clients.ts",
-        "e2e/dispatch-claimant-delivery.ts",
         "e2e/owner-steps-client.ts",
         "e2e/plan-pointer-drive.ts",
         "e2e/verification-results.ts",
@@ -152,8 +151,7 @@
         "scripts/skill-scenarios/daemon-standin.ts",
         "scripts/skill-scenarios/dispatch-proxy.ts",
         "scripts/skill-scenarios/served-parsers.ts",
-        "test/host-stop-pane.ts",
-        "test/register-gate-basis-driver.ts"
+        "test/host-stop-pane.ts"
       ]
     },
     "packages/envoy-client": {

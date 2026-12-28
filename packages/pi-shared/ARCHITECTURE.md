@@ -78,10 +78,12 @@ This file owns the interface between those two plugins and the rules both follow
   No task is read while a declared wait stands.
 
 - Shared real-host test caches publish under locks bounded by the test or proof's deadline.
-  Plugin-test preparation and workers use the same writable cache root inside the existing target deadline; cold extraction, plugin parsing, acquisition and normal cleanup share that boundary.
+  Which of the two forms a plugin's tests take follows from how its targets are cut:
+  pi-legion's plugin tests are one long target (`bun_test_plugin`), so its `before` hook prepares the cache, and preparation and workers use the same writable cache root inside that target's deadline; cold extraction, plugin parsing, acquisition and normal cleanup share that boundary.
+  pi-envoy's `*_omp` targets are many of 60 s each, and in each of them the preparation would come out of the tests' own time, so Bazel builds one cache for them all (`//packages/pi-envoy:omp_test_cache`), outside every test's deadline.
   Ordinary OMP preparation observes direct-child completion and process-group absence before native validation or parse-database access, with finite file capture rather than an inherited pipe's EOF.
   Group absence does not cover descendants that left the group, establish the adopting reaper's promptness or guarantee disposal by a blocked or dead preparer.
-  Exclusively owned private-build population, snapshot and metadata APIs remain test-exercised without a deadline or shared-cache lock; no plugin target consumes a private cache action.
+  Exclusively owned private-build population, snapshot and metadata APIs run without a test's deadline or shared-cache lock, and pi-envoy's cache build is their one caller outside tests; each Oh My Pi that they or the build start is killed after 300 s, which only a hang reaches.
   Built-cache consumers leave their input immutable and serialize updates to their writable shared cache.
   Refusing optional cache retention must not keep a fixture's server, process or scratch directory alive; its cleanup owner still releases the remaining resources and preserves the failure.
 

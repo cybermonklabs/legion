@@ -312,6 +312,8 @@ func headerIdentity(database *store.Store) identity.HeaderIdentity {
 	return identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)}
 }
 
+var testServerPeople = []string{"alice", "bob"}
+
 func seedPeople(t testing.TB, database *store.Store, emails ...string) {
 	t.Helper()
 	people := peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)
@@ -337,6 +339,15 @@ func newTestHandlerWithTestHooks(t *testing.T) (http.Handler, *store.Store) {
 	t.Helper()
 	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
 	return handler, database
+}
+
+func countRows(t *testing.T, database *store.Store, statement string, args ...any) int64 {
+	t.Helper()
+	var count int64
+	if err := database.Pool.QueryRow(context.Background(), statement, args...).Scan(&count); err != nil {
+		t.Fatalf("%s: %v", statement, err)
+	}
+	return count
 }
 
 func withAdmittedCaller(t testing.TB, served *server, request *http.Request) *http.Request {
@@ -405,6 +416,13 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if options.documentClock == nil && settle == 0 {
 		settle = 20 * time.Millisecond
 	}
+	serverClock := options.clock
+	switch {
+	case serverClock == clock.Real():
+		serverClock = nil
+	case options.relay && serverClock == nil:
+		serverClock = clocktest.Held()
+	}
 	lifetime := options.lifetime
 	if lifetime == nil {
 		lifetime = t.Context()
@@ -446,7 +464,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	atEnd(func() {
 		finishTestServerCleanup(t, "shutdown document service", documentService.Shutdown)
 	})
-	seedPeople(t, database, "alice", "bob")
+	seedPeople(t, database, testServerPeople...)
 	var people identity.Identity = headerIdentity(database)
 	if options.identity != nil {
 		people = options.identity
@@ -535,7 +553,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		ParentStatusRule:         ParentStatusRule{projects: slices.Sorted(slices.Values(options.parentStatusRuleProjects))},
 		ListenerRosterUncached:   options.listenerRosterUncached,
 		MergeWindowQueueCaps:     options.mergeWindowQueueCaps,
-		Clock:                    options.clock,
+		Clock:                    serverClock,
 		Logger:                   cmp.Or(options.logger, logs),
 		CIEvidence:               options.ciEvidence,
 		DispatchChecks:           options.dispatchChecks,
@@ -851,7 +869,7 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	rows, err := database.Pool.Query(ctx, `
 		select tablename from pg_tables
 		where schemaname = 'public'
-		  and tablename <> 'duty_holds'
+		  and tablename not in ('duty_holds', 'duty_lease_generations')
 	`)
 	if err != nil {
 		t.Fatalf("list tables: %v", err)
@@ -1447,7 +1465,7 @@ func TestExternalIssueRejectsAMissingProject(t *testing.T) {
 }
 
 // An external ref already linked to an issue of one project is not imported into another: the
-// refusal names the issue it is linked to.
+// refusal names the issue it is linked to, that issue's project and the project asked for.
 func TestExternalIssueLinkedInAnotherProjectIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -1469,6 +1487,12 @@ func TestExternalIssueLinkedInAnotherProjectIsRefused(t *testing.T) {
 	if refused.Code != http.StatusBadRequest || responseCode(t, refused) != "EXTERNAL_PROJECT_MISMATCH" ||
 		!strings.Contains(refused.Body.String(), key) {
 		t.Fatalf("import owner/repo#1 into OTHER: status=%d body=%s, want 400 EXTERNAL_PROJECT_MISMATCH naming %s", refused.Code, refused.Body.String(), key)
+	}
+	besideTheKey := strings.ReplaceAll(refused.Body.String(), key, "")
+	for _, project := range []string{"CORE", "OTHER"} {
+		if !strings.Contains(besideTheKey, project) {
+			t.Errorf("import owner/repo#1 into OTHER: body=%s, want project %s named beside the issue %s", refused.Body.String(), project, key)
+		}
 	}
 	var issues int
 	if err := database.Pool.QueryRow(context.Background(), `select count(*) from issues`).Scan(&issues); err != nil {
