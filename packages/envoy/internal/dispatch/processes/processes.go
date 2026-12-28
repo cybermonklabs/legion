@@ -45,6 +45,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -424,6 +425,8 @@ type Registration struct {
 	stop     context.CancelFunc
 	stopped  chan struct{}
 	lost     chan error
+	// beatErr is the last heartbeat's failure (HeartbeatErr), nil once one succeeds.
+	beatErr atomic.Pointer[error]
 }
 
 // Precondition reads whether admission may proceed in the transaction holding the registry lock.
@@ -669,6 +672,12 @@ func (r *Registration) Lost() <-chan error { return r.lost }
 // that must not act while the registry may not see this process live, the CI repair meter, reads
 // it before each admission. A nil Registration answers nil.
 func (r *Registration) HeartbeatErr() error {
+	if r == nil {
+		return nil
+	}
+	if err := r.beatErr.Load(); err != nil {
+		return *err
+	}
 	return nil
 }
 
@@ -688,8 +697,14 @@ func (r *Registration) beat(ctx context.Context) error {
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
 			slog.Error("dispatch: server process heartbeat", "instance", r.ID, "error", err)
+			r.beatErr.Store(&err)
 		}
 		return nil
+	}
+	if refusal != nil {
+		r.beatErr.Store(&refusal)
+	} else {
+		r.beatErr.Store(nil)
 	}
 	return refusal
 }
