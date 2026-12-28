@@ -165,12 +165,18 @@ func (s *server) createAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) requireAgentTokenV2(w http.ResponseWriter, r *http.Request, owner, id string) bool {
-	return s.requireHeldV2(w, r, id, "agent token", `select exists (
+	stop := authTimeOf(r.Context()).span()
+	refusal := s.readHeldV2(r.Context(), id, "agent token", `select exists (
 		select 1 from agent_tokens where id = $1 and owner = $2
 		union all
 		select 1 from agent_read_tokens where id = $1 and owner = $2
 	)`,
 		errorf(apicode.AgentTokenNotFound, "you hold no agent token %s", id), owner)
+	stop()
+	if refusal != nil {
+		s.writeHandlerError(w, r, refusal)
+	}
+	return refusal == nil
 }
 
 func (s *server) revokeAgentTokenV2(w http.ResponseWriter, r *http.Request) {

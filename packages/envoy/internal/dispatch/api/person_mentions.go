@@ -48,6 +48,7 @@ func visiblePersonMentions(ctx context.Context, q queryer, write inbox.MentionWr
 	if !restricted || len(people) == 0 {
 		return people, nil
 	}
+	defer authTimeOf(ctx).span()()
 	project, _, err := graphstore.ScopeOf(ctx, q, write.IssueKey, write.ArtifactID)
 	if err != nil {
 		return nil, err
