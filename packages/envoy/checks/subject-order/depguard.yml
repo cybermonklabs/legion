@@ -626,6 +626,7 @@ linters:
             - "**/internal/dispatch/pmdoc/pmdoctest/crafted/*.go"
             - "**/internal/dispatch/prompttags/*.go"
             - "**/internal/dispatch/rank/*.go"
+            - "**/internal/dispatch/recipients/*.go"
             - "**/internal/dispatch/rerank/*.go"
             - "**/internal/dispatch/retry/*.go"
             - "**/internal/dispatch/roles/*.go"
