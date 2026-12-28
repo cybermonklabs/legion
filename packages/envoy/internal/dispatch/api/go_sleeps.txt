@@ -5,7 +5,6 @@ ask_blocks_test.go 2 pending
 deleted_document_reads_test.go 1 pending
 delivery_live_outbox_test.go 1 pending
 issue_closed_at_test.go 1 pending
-priority_members_append_cost_test.go 1 pending
 projection_store_test.go 1 pending
 reading_approval_test.go 1 pending
 search_embed_beside_read_test.go 1 pending

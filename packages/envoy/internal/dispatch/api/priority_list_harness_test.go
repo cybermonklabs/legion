@@ -43,18 +43,14 @@ func plainV2CountTexts() []string {
 
 func (texts listingTexts) statements() []string {
 	var all []string
-	for _, shapes := range []listingShapes{texts.walk, texts.stored, texts.resolved} {
+	for _, shapes := range []listingShapes{texts.walk, texts.resolved} {
 		all = append(all, shapes.unpaged, shapes.pinned, shapes.paged, shapes.pinnedPaged)
 	}
 	return all
 }
 
-func (sources priorityPageSources) statements() []string {
-	var all []string
-	for _, shapes := range []priorityPageShapes{sources.stored, sources.resolved} {
-		all = append(all, shapes.unpaged, shapes.atOffset, shapes.after)
-	}
-	return all
+func (shapes priorityPageShapes) statements() []string {
+	return []string{shapes.unpaged, shapes.atOffset, shapes.after}
 }
 
 func isPriorityListingText(statement string) bool {
@@ -62,12 +58,7 @@ func isPriorityListingText(statement string) bool {
 }
 
 func isPriorityPageText(statement string) bool {
-	for _, shapes := range []priorityPageShapes{priorityPageTexts.stored, priorityPageTexts.resolved} {
-		if statement == shapes.atOffset || statement == shapes.after {
-			return true
-		}
-	}
-	return false
+	return statement == priorityPageTexts.atOffset || statement == priorityPageTexts.after
 }
 
 func listingRequest(t *testing.T, handler http.Handler, trace *speedTrace, target string) (*httptest.ResponseRecorder, speedStatement) {
