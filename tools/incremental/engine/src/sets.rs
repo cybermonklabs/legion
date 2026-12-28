@@ -5,18 +5,23 @@
 //! that run that this is all, and the engine looked at it in that run; with any other answer of the plug-in no set is left,
 //! and the run says which answer of which unit that is. A later run without the plug-in keeps every unit where each of
 //! those facts has the same answer, the settings are the same, and nothing was withdrawn since. An output that is not in
-//! its place, or has other bytes there, is put back from the store, only with the bytes of its record. Since that is a
-//! write, every fact is then looked at anew.
+//! its place is put back from the store, only with the bytes of its record: where nothing lies at its path, or where the
+//! output of another set lies there. Other bytes there are a change, and nothing is put over them. Since a put-back is a
+//! write, every fact is then looked at anew; where the set does not hold then, all is again as it was.
 
-use crate::Result;
 use crate::decide::holds;
 use crate::drive::End;
 use crate::facts::{Map, NoteNo, QuestionNo};
 use crate::message::{Answer, Kept, Observer, Question, Why};
 use crate::place::{Below, ROOT};
 use crate::store::{Maker, Store, Withdrawn};
-use crate::world::World;
-use std::collections::BTreeMap;
+use crate::world::{self, World};
+use crate::{On, Result};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 
 /// How many sets the store keeps for one version of one plug-in: those of the last runs, the newest first. An edit that is
 /// undone finds the set from before it.
@@ -114,10 +119,11 @@ pub fn unchanged(
     world.remember(store.stamps()?);
     let withdrawn = store.withdrawn()?;
     let mut looks = Looks::default();
+    let known = known(&sets);
     let mut first = None;
     let mut done = None;
     for set in &sets {
-        match holds_now(world, store, set, settings, &withdrawn, &mut looks)? {
+        match holds_now(world, store, set, settings, &withdrawn, &known, &mut looks)? {
             Ok(held) => {
                 set.units.iter().for_each(|unit| store.uses_id(&unit.record));
                 done = Some(held);
@@ -150,21 +156,46 @@ impl Looks {
     }
 }
 
-/// An output of a set that is not in its place.
+/// The path of each output of the sets, with its content.
+type Known<'s> = BTreeSet<(&'s str, &'s str)>;
+
+fn known(sets: &[FactSet]) -> Known<'_> {
+    let outputs = sets.iter().flat_map(|set| &set.units).flat_map(|unit| unit.outputs.values());
+    outputs.filter_map(path_of).collect()
+}
+
+fn path_of(kept: &Kept) -> Option<(&str, &str)> {
+    match kept {
+        Kept::Path(below, content) if below.place == ROOT => Some((below.path.as_str(), content.as_str())),
+        _ => None,
+    }
+}
+
+/// An output of a set that is not in its place, and whether the output of another set lies there.
 struct Missing<'s> {
     unit: &'s str,
     name: &'s str,
     below: &'s Below,
     content: &'s str,
+    lies: bool,
 }
 
-/// Whether this set holds now, and if so, its units kept, with what was missing of their outputs put back.
+/// What lay at the path of an output before it was put back: nothing, so that this path is what the put-back made, the
+/// directories above it too; or what now lies beside it.
+enum Was {
+    Nothing(PathBuf),
+    Aside(PathBuf, PathBuf),
+}
+
+/// Whether this set holds now, and if so, its units kept, with what was missing of their outputs put back. Bytes at the path
+/// of an output that no set has are a change, and nothing is put over them.
 fn holds_now(
     world: &World,
     store: &Store,
     set: &FactSet,
     settings: &Settings,
     withdrawn: &Withdrawn,
+    known: &Known,
     looks: &mut Looks,
 ) -> Result<std::result::Result<Done, Why>> {
     let excluded = |why: String| Ok(Err(Why::Excluded(why)));
@@ -192,9 +223,20 @@ fn holds_now(
                     unit.unit
                 ));
             }
-            if !world.has(below, content) {
-                missing.push(Missing { unit: &unit.unit, name, below, content });
+            if world.has(below, content) {
+                continue;
             }
+            let at = world.place(&below.path);
+            let lies = !is_absent(&at);
+            if lies {
+                let question = world.question(below, content);
+                let now = world.answer(&question).unwrap_or(Answer::Unknown);
+                if !matches!(&now, Answer::Found(there) if known.contains(&(below.path.as_str(), there.as_str()))) {
+                    let then = Answer::Found(content.clone());
+                    return Ok(Err(Why::Changed { question, then, now, then_text: None, now_text: None }));
+                }
+            }
+            missing.push(Missing { unit: &unit.unit, name, below, content, lies });
         }
     }
     // A fact at a path that is put back is looked at once that is done.
@@ -205,19 +247,40 @@ fn holds_now(
     if missing.is_empty() {
         return Ok(Ok(done(set, &[])));
     }
-    for one in &missing {
+    // Where the set does not hold once they are back, all is again as it was.
+    let made: Vec<Option<PathBuf>> = missing
+        .iter()
+        .map(|one| (!one.lies).then(|| first_absent(world.root(), &world.place(&one.below.path))))
+        .collect();
+    let mut was = Vec::with_capacity(missing.len());
+    for (one, made) in missing.iter().zip(made) {
         let at = world.place(&one.below.path);
+        was.push(match made {
+            Some(made) => Was::Nothing(made),
+            None => Was::Aside(at.clone(), set_aside(store, &at)?),
+        });
         if !store.restore(one.content, &at)? {
+            take_back(store, &was)?;
             return Ok(Err(Why::OutputLost(format!("{} of {}", one.name, one.unit))));
         }
     }
     // What was written is looked at anew, and so is all else.
     *looks = Looks::default();
-    if let Some(changed) = first_change(world, store, set, looks, &[]) {
-        return Ok(Err(changed));
+    let lost = || missing.iter().find(|one| !world.has(one.below, one.content));
+    let failed = match first_change(world, store, set, looks, &[]) {
+        Some(changed) => Some(changed),
+        None => lost().map(|one| Why::OutputLost(format!("{} of {}", one.name, one.unit))),
+    };
+    if let Some(why) = failed {
+        take_back(store, &was)?;
+        *looks = Looks::default();
+        return Ok(Err(why));
     }
-    if let Some(one) = missing.iter().find(|one| !world.has(one.below, one.content)) {
-        return Ok(Err(Why::OutputLost(format!("{} of {}", one.name, one.unit))));
+    for one in &was {
+        if let Was::Aside(_, aside) = one {
+            remove_path(aside)?;
+            remove_path(&note_of(store, aside))?;
+        }
     }
     let restored: Vec<&str> = missing.iter().map(|one| one.unit).collect();
     Ok(Ok(done(set, &restored)))
@@ -257,6 +320,65 @@ fn is_near(question: &Question, paths: &[&str]) -> bool {
         above.is_empty() || path.strip_prefix(above).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
     };
     paths.iter().any(|path| is_below(path, at) || is_below(at, path))
+}
+
+/// Whether nothing lies at this path, not even a link.
+fn is_absent(path: &Path) -> bool {
+    matches!(fs::symlink_metadata(path), Err(error) if error.kind() == io::ErrorKind::NotFound)
+}
+
+/// The highest path at or above this one, below the root, at which nothing lies: putting something here makes it.
+fn first_absent(root: &Path, path: &Path) -> PathBuf {
+    let mut first = path.to_path_buf();
+    for above in path.ancestors().skip(1) {
+        if above == root || !above.starts_with(root) || !is_absent(above) {
+            break;
+        }
+        first = above.to_path_buf();
+    }
+    first
+}
+
+/// Removes what lies at this path.
+fn remove_path(path: &Path) -> Result<()> {
+    let removed = match fs::symlink_metadata(path) {
+        Ok(there) if there.is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    };
+    removed.on(path.display())
+}
+
+/// Where the store notes what lies beside an output, so that [`Store::clean`] removes it where the engine was killed.
+fn note_of(store: &Store, aside: &Path) -> PathBuf {
+    store.halves().join(world::digest(aside.as_os_str().as_bytes()))
+}
+
+/// Moves what lies at the path of an output beside it, and gives where.
+fn set_aside(store: &Store, at: &Path) -> Result<PathBuf> {
+    let name = at.file_name().unwrap_or_default().to_string_lossy();
+    let aside = at.with_file_name(format!(".{name}.incremental-aside-{}", std::process::id()));
+    remove_path(&aside)?;
+    let note = note_of(store, &aside);
+    fs::write(&note, aside.as_os_str().as_bytes()).on(note.display())?;
+    fs::rename(at, &aside).on(at.display())?;
+    Ok(aside)
+}
+
+/// Makes all as it was before the outputs were put back, the last first.
+fn take_back(store: &Store, was: &[Was]) -> Result<()> {
+    for one in was.iter().rev() {
+        match one {
+            Was::Nothing(made) => remove_path(made)?,
+            Was::Aside(at, aside) => {
+                remove_path(at)?;
+                fs::rename(aside, at).on(at.display())?;
+                remove_path(&note_of(store, aside))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn done(set: &FactSet, restored: &[&str]) -> Done {

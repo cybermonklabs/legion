@@ -349,7 +349,8 @@ An answer of your program counts through what it says that it rests on, where it
 Where one answer does not, the run says on standard error which answer of which unit that is, and keeps nothing for this.
 
 `incremental-engine run --if-unchanged --maker <name>=<version> --store … --root …` starts no program.
-Where each of these facts has the same answer as in one of the last 5 runs of all units with that version of your program, and so are the options, it keeps each unit, puts back an output that is missing or has other bytes, and prints the lines of that run.
+Where each of these facts has the same answer as in one of the last 5 runs of all units with that version of your program, and so are the options, it keeps each unit, puts back an output that is missing or that has the bytes of another of those runs, and prints the lines of that run.
+Other bytes at the path of an output are a change, and nothing is put over them; where a fact has another answer once the outputs are back, all is again as it was.
 An option that changes what the work does, and that the engine does not know, goes in as `--fact <name>=<text>`.
 Where nothing holds, it prints nothing, says why on standard error, and ends with 3: then run your program as always.
 A withdrawal since then holds nothing.

@@ -242,7 +242,7 @@ fn a_record_that_may_miss_something_leaves_no_set() {
 }
 
 #[test]
-fn a_missing_output_or_one_with_other_bytes_is_put_back_and_its_unit_is_restored() {
+fn a_missing_output_is_put_back_and_one_with_other_bytes_is_a_change() {
     let scratch = Scratch::new();
     let way = Cell::new(Way::All);
     let mut plugin = project(&scratch, &way);
@@ -251,11 +251,61 @@ fn a_missing_output_or_one_with_other_bytes_is_put_back_and_its_unit_is_restored
     let done = ends(unchanged(&scratch, &Settings::new()));
     assert_eq!(done, BTreeMap::from([("a".into(), KEPT), ("b".into(), RESTORED)]));
     assert_eq!(scratch.read("b.out"), "b of X");
-    // `b` reads `a.out`: once it is put back, `b` holds again.
+    // Nothing is put over what lies there: the run that comes next decides about it.
     scratch.write("a.out", "edited by hand");
-    let done = ends(unchanged(&scratch, &Settings::new()));
-    assert_eq!(done, BTreeMap::from([("a".into(), RESTORED), ("b".into(), KEPT)]));
-    assert_eq!(scratch.read("a.out"), "X");
+    let done = unchanged(&scratch, &Settings::new());
+    assert!(is_changed(&done, &file("a.out")), "{done:?}");
+    assert_eq!(scratch.read("a.out"), "edited by hand");
+}
+
+/// A unit that adds a line to what it wrote last, which it reads by its path. The output of an older set is put over that
+/// of a newer one only where the older set then holds, and nothing is put over bytes that no set has.
+#[test]
+fn an_output_is_put_over_another_only_where_the_set_holds_and_never_over_bytes_that_no_set_has() {
+    let scratch = Scratch::new();
+    scratch.write("s.code", "1");
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Units(None) => full_of(json!([unit("s")]), &[]),
+        Question::MayKeep(_) => layer("yes", &[]),
+        Question::Asks(unit) => full_of(json!({"asks": [own("code", unit)]}), &[]),
+        Question::Own(kind, _) if kind == "code" => layer(&scratch.read("s.code"), &[file("s.code")]),
+        _ => Given::Answer(Answer::Unknown),
+    };
+    let run = |name: &str| {
+        let code = scratch.read("s.code");
+        let before = fs::read(scratch.path("log.txt")).ok();
+        let seen = before.as_ref().map_or(Answer::Absent, |bytes| Answer::Found(digest(bytes)));
+        let mut after = before.unwrap_or_default();
+        after.extend_from_slice(format!("{code}\n").as_bytes());
+        fs::write(scratch.path("log.txt"), &after).unwrap();
+        let asked = vec![got(own("code", name), &code), Asked::Got(file("log.txt"), seen)];
+        with_path(done(name, asked), "out", "log.txt")
+    };
+    let mut plugin = Closures::new(vec![unit("s")], answer, run);
+    for code in ["1", "2"] {
+        scratch.write("s.code", code);
+        let (ends, left) = run_whole(&scratch, &mut plugin);
+        assert!(ends.values().all(End::is_good) && is_set(&left), "{ends:?} {:?}", reasons(&left));
+    }
+    assert_eq!(scratch.read("log.txt"), "1\n2\n");
+    // The code of the first run again: the newer set has another code. The older set's log is put over the newer one, and then
+    // the log that the unit read is another one, so all is again as it was.
+    scratch.write("s.code", "1");
+    let done = unchanged(&scratch, &Settings::new());
+    assert!(done.is_err(), "{done:?}");
+    assert_eq!(scratch.read("log.txt"), "1\n2\n", "it is as it was");
+    assert_eq!(asides(&scratch), Vec::<String>::new());
+    // Bytes that no set has: nothing is put over them.
+    scratch.write("s.code", "2");
+    scratch.write("log.txt", "1\n2\n3\n");
+    let done = unchanged(&scratch, &Settings::new());
+    assert!(is_changed(&done, &file("log.txt")), "{done:?}");
+    assert_eq!(scratch.read("log.txt"), "1\n2\n3\n");
+}
+
+/// What the engine left beside an output in the project.
+fn asides(scratch: &Scratch) -> Vec<String> {
+    names(&scratch.path("")).into_iter().filter(|name| name.contains(".incremental-")).collect()
 }
 
 #[test]
@@ -324,8 +374,8 @@ fn what_an_output_that_is_put_back_changes_is_looked_at_anew() {
     };
     let run = |name: &str| {
         if name == "a" {
-            scratch.write("out/a.txt", &scratch.read("a.in"));
-            return with_path(done(name, vec![Asked::Alone(file("a.in"))]), "out", "out/a.txt");
+            scratch.write("out/a/a.txt", &scratch.read("a.in"));
+            return with_path(done(name, vec![Asked::Alone(file("a.in"))]), "out", "out/a/a.txt");
         }
         // It lists what is in the directory of `a`'s output.
         scratch.write("b.txt", "b");
@@ -334,14 +384,16 @@ fn what_an_output_that_is_put_back_changes_is_looked_at_anew() {
     let mut plugin = Closures::new(vec![unit("a"), needs("b", &["a"])], answer, run);
     let (ends, left) = run_whole(&scratch, &mut plugin);
     assert!(ends.values().all(End::is_good) && is_set(&left), "{ends:?} {:?}", reasons(&left));
-    fs::remove_file(scratch.path("out/a.txt")).unwrap();
+    fs::remove_file(scratch.path("out/a/a.txt")).unwrap();
     let done = ends_of(unchanged(&scratch, &Settings::new()));
     assert_eq!(done, BTreeMap::from([("a".into(), RESTORED), ("b".into(), KEPT)]));
-    // The same, and someone put another file there: once `a.txt` is back, what `b` listed is still another one.
-    fs::remove_file(scratch.path("out/a.txt")).unwrap();
+    // The same, and someone put another file there: once `a.txt` is back, what `b` listed is still another one. What was put
+    // back where nothing lay goes again, with the directory that it made.
+    fs::remove_dir_all(scratch.path("out/a")).unwrap();
     scratch.write("out/other.txt", "");
     let done = unchanged(&scratch, &Settings::new());
     assert!(is_changed(&done, &Question::Tree("out".to_owned())), "{done:?}");
+    assert!(!scratch.path("out/a").exists(), "what was put back goes again");
 }
 
 fn run_whole(scratch: &Scratch, plugin: &mut Closures) -> (BTreeMap<String, End>, Left) {
@@ -376,6 +428,7 @@ fn an_edit_undone_finds_the_set_from_before_it_among_the_last_five() {
     let done = ends(unchanged(&scratch, &Settings::new()));
     assert_eq!(done, BTreeMap::from([("a".into(), RESTORED), ("b".into(), RESTORED)]));
     assert_eq!((scratch.read("a.out"), scratch.read("b.out")), ("X".to_owned(), "b of X".to_owned()));
+    assert_eq!(asides(&scratch), Vec::<String>::new(), "what lay there goes");
     for text in ["0", "1", "2", "3", "4"] {
         scratch.write("a.in", text);
         first_run(&scratch, &mut plugin);
