@@ -135,7 +135,8 @@ func (h *hub) SetComplete(_ context.Context, store string, at markstore.Look) (u
 	return h.put(at, data, "complete in "+store)
 }
 
-// record is the program's record in memory, and its Records.
+// record is the program's record in memory, and its Records. busy is how many saves the program's own next writes
+// of a row precede.
 type record struct {
 	h       *hub
 	mu      sync.Mutex
@@ -145,6 +146,7 @@ type record struct {
 	version map[string]int
 	whys    []string
 	loadErr error
+	busy    int
 }
 
 func (r *record) Sessions(context.Context) (sessions []string, _ error) {
@@ -213,6 +215,10 @@ func (w *row) Label() (string, string) { return "a machine", w.r.title }
 func (w *row) Save(_ context.Context, agent marks.Agent, why string) error {
 	w.r.mu.Lock()
 	defer w.r.mu.Unlock()
+	if w.r.busy > 0 {
+		w.r.busy--
+		w.r.version[w.session]++
+	}
 	if w.r.version[w.session] != w.version {
 		return fmt.Errorf("save: %w", markowner.ErrChanged)
 	}
@@ -427,6 +433,27 @@ func TestInAnotherStoreEachMarkIsWrittenAnewBeforeComplete(t *testing.T) {
 			require.Equal(r, before.At, r.mark().At, "the time of the suspend")
 			require.Equal(r, marks.AgentStarting, r.record.get().State)
 			require.Equal(r, []string{"mark: lost, and written again"}, r.record.whys)
+		})
+	}
+}
+
+func TestInAnotherStoreCompleteWaitsForAMarkWhoseRowIsBusy(t *testing.T) {
+	inOrder := []string{"mark of a1 in two", "complete in two", "record names two"}
+	for busy, passes := range map[int]time.Duration{1: 1, 5: 2} {
+		begins(t, nil, func(r *rig) {
+			r.suspends()
+			r.hub.mu.Lock()
+			r.store, r.isDeaf, r.writes = "two", true, nil
+			delete(r.values, keyOf(native.MarkKindMark, session))
+			delete(r.values, keyOf(native.MarkKindComplete, ""))
+			r.hub.mu.Unlock()
+			r.record.mu.Lock()
+			r.record.busy = busy
+			r.record.mu.Unlock()
+			r.after(passes * markowner.PassEvery)
+			require.Equal(r, inOrder, r.writes)
+			require.Equal(r, marks.AgentSuspending, r.record.get().State)
+			require.Empty(r, r.failures)
 		})
 	}
 }

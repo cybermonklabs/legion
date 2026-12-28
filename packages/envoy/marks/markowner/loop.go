@@ -155,7 +155,7 @@ func (l *Loop) pass(ctx context.Context) error {
 }
 
 // putsRight puts every mark of the record right in store, where the record names another one, then complete, and
-// the record last.
+// the record last. Without one of the marks it writes no complete: the next pass begins again.
 func (l *Loop) putsRight(ctx context.Context, store string) error {
 	before, err := l.records.RightIn(ctx)
 	if err != nil {
@@ -168,10 +168,10 @@ func (l *Loop) putsRight(ctx context.Context, store string) error {
 		}
 		for _, session := range sessions {
 			err := l.marksAnew(ctx, session)
-			if isStoreRefusal(err) {
+			for again := 0; again < 2 && (isStoreRefusal(err) || errors.Is(err, ErrChanged)); again++ {
 				err = l.marksAnew(ctx, session)
 			}
-			if err != nil && !errors.Is(err, ErrChanged) {
+			if err != nil {
 				return err
 			}
 		}
@@ -191,7 +191,7 @@ func (l *Loop) putsRight(ctx context.Context, store string) error {
 	return l.records.SetRightIn(ctx, before, store)
 }
 
-// marksAnew writes the mark of session under a new id. The second call after a refusal starts an agent whose mark
+// marksAnew writes the mark of session under a new id. The next call after a refusal starts an agent whose mark
 // nobody can read, so that one such mark does not keep complete from the owner's other agents.
 func (l *Loop) marksAnew(ctx context.Context, session string) error {
 	look, err := l.keys.Look(ctx, native.MarkKindMark, session)
