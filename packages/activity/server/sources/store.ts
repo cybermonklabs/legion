@@ -1,15 +1,19 @@
 import { HttpError, remainingRequestSeconds } from "../http";
+import { checkReplicaResponse, proveReplica, ReplicaCutError } from "./replica";
 
 export type Param = string | number | readonly Param[];
 export type Params = Readonly<Record<string, Param>>;
-export type StoreReader = <T>(
-  sql: string,
-  params: Params,
-  decode: (raw: unknown) => T,
-  signal: AbortSignal,
-  executionSeconds?: number,
-  queryId?: string
-) => AsyncIterable<T>;
+export type StoreReader = {
+  <T>(
+    sql: string,
+    params: Params,
+    decode: (raw: unknown) => T,
+    signal: AbortSignal,
+    executionSeconds?: number,
+    queryId?: string
+  ): AsyncIterable<T>;
+  proveReplica?(signal: AbortSignal): Promise<void>;
+};
 
 /** A read the store answered with an error. `storeText` keeps the start of the store's own text. */
 export class StoreResponseError extends Error {
@@ -214,6 +218,7 @@ export function isRecoveryReadFailure(error: unknown) {
  * HTTP or SQLite code. Never the query text, an answer, or a connection's address.
  */
 export function operatorCause(error: unknown): string {
+  if (error instanceof ReplicaCutError) return `ReplicaCutError (${error.reason})`;
   if (error instanceof UnreadSessionsError) {
     const sessions = error.sessions.length;
     return `UnreadSessionsError (ClickHouse ${error.clickHouseCode}, ${sessions} session${sessions === 1 ? "" : "s"})`;
@@ -376,7 +381,7 @@ export function createReader(
 
   const { retry } = options;
   // A failure after the first row would repeat rows the caller has already taken.
-  return async function* read<T>(
+  const read: StoreReader = async function* read<T>(
     sql: string,
     params: Params,
     decode: (raw: unknown) => T,
@@ -404,6 +409,8 @@ export function createReader(
       }
     }
   };
+  read.proveReplica = (signal) => proveReplica(read, signal);
+  return read;
 
   async function* readOnce<T>(
     sql: string,
@@ -457,6 +464,12 @@ export function createReader(
           code && /^\d+$/.test(code) ? Number(code) : undefined,
           await errorText(response)
         );
+      }
+      try {
+        checkReplicaResponse(response);
+      } catch (cause) {
+        await response.body.cancel().catch(() => undefined);
+        throw cause;
       }
       // The server's own count of the answer's rows, when the door passes it on (it does).
       const expected = resultRows(response.headers.get("X-ClickHouse-Summary"));

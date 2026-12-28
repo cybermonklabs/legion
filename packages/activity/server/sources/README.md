@@ -134,6 +134,22 @@ The caller signal cancels the HTTP read and row iteration.
 The reader caps each live query at the whole seconds left in its request deadline.
 The store may continue an aborted query until its execution limit if the deployed profile does not cancel on disconnect.
 
+### Replica lag
+
+The endpoint can direct separate HTTP statements to different ClickHouse replicas.
+`transcripts.loads` records the commit, and its row can reach a replica before rows in `transcripts.sessions` or `events.session_batches` because the tables replicate separately.
+Before reading the cut, the refresh checks those three tables in `system.replicas`.
+First it checks that each replica log pointer has passed its log end, then it checks that no inserts remain queued.
+Missing or unreadable replication status, a read-only replica or an expired Keeper session also fails the check.
+The reader requires the same ClickHouse backend identity on both checks and every successful store response of the refresh, including a response with zero rows.
+On refusal the last good generation remains available at its recorded time, and the next refresh starts from that generation's window.
+Without a saved generation, the data is unavailable and the receipt gives the reason.
+
+The checks detect replication lag and keep the reads on one replica.
+Each statement still takes its own snapshot, and the session-row states above account for rows that the store has since merged away.
+
+### Cut guard
+
 The cut guard (`cut-guard.ts`) checks each logical read that uses it at the read's observation.
 Before the first statement on a host and after the last statement, it compares the host's loads committed before the cut.
 A host with no such load, an open load or different committed loads between checks makes the whole read unproven.

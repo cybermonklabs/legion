@@ -205,6 +205,80 @@ test("replaces changed session rows, retains unchanged pairs, and prunes expired
   }
 });
 
+test("refreshes the first partial activity minute for an unchanged member", async () => {
+  const incremental = openModel(":memory:");
+  const full = openModel(":memory:");
+  const key = { host: "fixture-host", sessionId: "fixture-session" };
+  const minute = Date.UTC(2026, 0, 1);
+  const window = 48 * 60 * 60_000;
+  const before = { from: minute + 20_000, to: minute + window + 20_000 };
+  const after = { from: minute + 40_000, to: minute + window + 40_000 };
+  let changeReads = 0;
+  const input: Sources = {
+    ...source(),
+    async *memberships() {
+      yield {
+        ...key,
+        issueKey: "DEMO-1",
+        title: null,
+        role: null,
+        startedAt: minute + 25_000,
+        endedAt: minute + 55_000,
+        evidence: ["title"],
+      };
+    },
+    async *transcriptSpans() {
+      yield { ...key, from: minute + 25_000, to: minute + 55_000 };
+    },
+    async *activity(cut) {
+      if (
+        (cut.observedAt ?? cut.to) <= minute + 55_000 ||
+        (cut.sessions &&
+          !cut.sessions.some(
+            (session) => session.host === key.host && session.sessionId === key.sessionId
+          ))
+      )
+        return;
+      const events = [25_000, 45_000, 50_000].filter(
+        (at) => cut.from <= minute + at && minute + at < cut.to
+      );
+      const first = events[0];
+      const last = events.at(-1);
+      if (first === undefined || last === undefined) return;
+      yield { ...key, at: minute + first, count: Math.max(1, events.length - 1) };
+      if (first !== last) yield { ...key, at: minute + last, count: 1 };
+    },
+    async *intervalRevisions() {
+      yield { ...key, revision: "1", certified: true };
+    },
+    async *changedSessions() {
+      changeReads++;
+      yield* [];
+    },
+  };
+  const points = "SELECT at, count FROM activity ORDER BY at";
+  const index = "SELECT origin, last_at, points FROM activity_index";
+  try {
+    await incremental.refresh(input, { ...before, observedAt: before.to }, signal());
+    expect(incremental.db.query(points).all()).toEqual([
+      { at: minute + 25_000, count: 2 },
+      { at: minute + 50_000, count: 1 },
+    ]);
+    await full.refresh(input, { ...after, observedAt: after.to }, signal());
+    expect(full.db.query(points).all()).toEqual([
+      { at: minute + 45_000, count: 1 },
+      { at: minute + 50_000, count: 1 },
+    ]);
+    await incremental.refresh(input, { ...after, observedAt: after.to }, signal());
+    expect(changeReads).toBe(1);
+    expect(incremental.db.query(points).all()).toEqual(full.db.query(points).all());
+    expect(incremental.db.query(index).all()).toEqual(full.db.query(index).all());
+  } finally {
+    incremental.close();
+    full.close();
+  }
+});
+
 test.each(["Foundation", "Timeline"] as const)(
   "keeps experiment activity and coverage correct after a %s publish",
   async (writer) => {

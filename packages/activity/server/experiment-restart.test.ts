@@ -7,7 +7,7 @@ import { settled, until } from "@legion/test-fixtures/wait";
 import { processRow } from "./process-row";
 import { createSources } from "./sources";
 import { createReader } from "./sources/store";
-import { storeAnswer } from "./sources/store.fixture";
+import { storeAnswer, withReplicaFixture } from "./sources/store.fixture";
 import { registerSurfaces } from "./surface-registry";
 import * as timeline from "./surfaces/timeline";
 
@@ -48,7 +48,11 @@ async function firstRefreshAt(stream: ReadableStream<Uint8Array>) {
 processRow(
   "a writer that restarts with another legacy trial root refreshes at once, and one with the same root waits",
   async () => {
-    const store = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => storeAnswer("") });
+    const store = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: withReplicaFixture(() => storeAnswer("")),
+    });
     const legacy = (root: string) => ({
       ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href,
       ACTIVITY_LEGACY_EXPERIMENT_HOST: "legacy-host",

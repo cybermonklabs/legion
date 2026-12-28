@@ -381,6 +381,11 @@ const sessionCutNotes: Migration = {
   ) WITHOUT ROWID, STRICT;`,
 };
 
+const replicaProof: Migration = {
+  id: "core.031",
+  sql: "ALTER TABLE generation ADD COLUMN replica_proof_generation_id TEXT",
+};
+
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
   const registered = [
     core,
@@ -413,6 +418,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     visibleProjects,
     cutHeldSessions,
     sessionCutNotes,
+    replicaProof,
     ...migrations,
   ];
   const ids = new Set<string>();

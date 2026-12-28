@@ -56,6 +56,9 @@ When the last connection closes, SQLite removes the WAL index, and the next conn
 A failed refresh leaves the last complete generation available and records the refresh error separately.
 That rule holds for the core's own reads.
 The observation cut includes loads committed before it.
+Each refresh checks for replication lag before reading transcript data and accepts store answers only from the replica that answered those checks.
+A failure to check the replica, or an answer from a different replica, leaves the saved generation and its change window in place.
+A writer that finds a generation saved without a replica check reads the whole window before using its incremental reads.
 A present session row from one of those batches proves the session existed at the cut.
 The session batch index records touches, including resets and writes to messages and calls, so it can help identify a replaced row but cannot establish existence or membership.
 When the store cannot prove the membership of a previous member, the writer keeps that member's preceding data, including when a partial merge leaves only an older committed row that cannot prove whether the member still belongs.
@@ -85,11 +88,13 @@ It also names a session whose newest batch is loading, so such a member is read,
 The activity read goes through the cut guard (`server/sources/cut-guard.ts`), which proves for each host and session of the read that the store's answer is the one it had at the cut.
 When the only problem is an open host load, the guard checks again at the same cut until that load commits, the cut is 30 minutes old, or the read ends.
 It checks again at most three times for successive open loads and reports waits in the refresh log.
-When the guard refuses a host, the refresh fails as any failed read does, and its recorded failure names each refused host and why ("The transcript store did not prove <host> at the cut (a load has not committed), so the activity data refresh failed."); the receipt shows those words, and fixed words for any other recorded failure.
+When the guard refuses a host, the refresh fails and its receipt names the refused hosts and their reasons.
 When it refuses sessions, the refresh discards their points of this read and keeps their points of the last generation in the window, with the time of that data: an earlier refusal's, or the last generation's observation (`cut_held_sessions`); a first refresh has none of them to keep.
 The coverage says for each host how many sessions changed in the store after the cut, and of when the activity the page shows of them is, or that it is unknown when the writer has none of it.
 The next refresh reads such a session again, whatever the change read names.
-A surface's refresh step never stops the generation: when its preparation or its write fails, or both together take longer than the budget (`surfaceStepBudgetMs`, 60 s, counted from the start of the surface phase), the generation publishes without that surface's write, the surface's tables keep their last good preparation, and the next refresh tries again.
+A failed surface preparation or write leaves that surface's last good preparation in place and the next refresh tries again.
+The same applies when the surface spends more than its budget (`surfaceStepBudgetMs`, 60 s from the start of the surface phase).
+A changed or unidentified store replica fails the refresh even when the surface handled that failure.
 Foreground steps prepare at the same time and read staged core data through `context.generation`.
 Each write runs in a savepoint of its own, so a write that fails half way leaves its tables as they were.
 The steps of one surface are kept or dropped together: when one fails, the others are stopped.
@@ -188,6 +193,7 @@ Experiment and Timeline show the labels beside affected sessions and report the 
 Lack of an issue link does not exclude a session from an experiment.
 A bucket counts sessions with recorded activity, not agents simultaneously at work.
 The source preserves counts per minute and the first and last event times in each minute.
+An incremental refresh rereads a session when its stored points straddle the new start within one minute, because filtering the previous first and last points can hide the new first point or change its count.
 Windows shorter than a minute do not show activity density because the source can omit interior events.
 State totals retain the classifier's labels.
 The read model keeps no raw intervals.

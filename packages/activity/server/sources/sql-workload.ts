@@ -14,7 +14,7 @@ import { registerSurfaces } from "../surface-registry";
 import * as timeline from "../surfaces/timeline";
 import { createSources, TranscriptObservationError } from "./index";
 import { createReader } from "./store";
-import { storeAnswer } from "./store.fixture";
+import { storeAnswer, withReplicaFixture } from "./store.fixture";
 import type { SessionRowNote } from "./types";
 
 export const at = 1_900_000_020_000;
@@ -92,7 +92,7 @@ export async function runSqlWorkload(read: ReadSql) {
   const store = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    async fetch(request) {
+    fetch: withReplicaFixture(async (request) => {
       requests++;
       try {
         const form = await request.formData();
@@ -116,7 +116,7 @@ export async function runSqlWorkload(read: ReadSql) {
         storeFailure ??= error;
         return new Response(null, { status: 422 });
       }
-    },
+    }),
   });
   const env = { ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href };
   const reader = createReader(env);

@@ -5,9 +5,10 @@ import { errorSchema } from "../shared/contract";
 import { start } from "./index";
 import { refreshOperations } from "./model";
 import { serviceEntry, serviceSettings } from "./service.fixture";
+import { withReplicaFixture } from "./sources/store.fixture";
 
 // One real service, with its read workers and writer, on an empty read model. Its store holds the
-// writer's first query until `failFirst`, then refuses it, so the first refresh fails; the next
+// writer's first data query until `failFirst`, then refuses it, so the first refresh fails; the next
 // try's queries wait for `answerRest`, then get no rows, so the first generation publishes. The
 // rows below follow that one read model in order.
 const caller = { "Tailscale-User-Login": "operator@example.com" };
@@ -17,7 +18,7 @@ let queries = 0;
 const store = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
-  async fetch() {
+  fetch: withReplicaFixture(async () => {
     queries++;
     if (queries === 1) {
       await failFirst.promise;
@@ -26,7 +27,7 @@ const store = Bun.serve({
     }
     await answerRest.promise;
     return new Response("");
-  },
+  }),
 });
 let service: { url: URL; stop(): Promise<void> } | undefined;
 

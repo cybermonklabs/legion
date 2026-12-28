@@ -9,6 +9,7 @@ import { processRow } from "./process-row";
 import { startReadPool } from "./read-pool";
 import { createSources } from "./sources";
 import { createReader } from "./sources/store";
+import { withReplicaFixture } from "./sources/store.fixture";
 import { registerSurfaces } from "./surface-registry";
 import * as timeline from "./surfaces/timeline";
 
@@ -25,12 +26,13 @@ const {
 // every query with no rows.
 function restartingStore() {
   let requests = 0;
+  const healthy = withReplicaFixture(() => new Response(""));
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch() {
+    fetch(request) {
       requests++;
-      return requests === 1 ? new Response("", { status: 503 }) : new Response("");
+      return requests === 1 ? new Response("", { status: 503 }) : healthy(request);
     },
   });
   return { server, requests: () => requests };
@@ -60,7 +62,9 @@ test("a refresh retries a store read the door refused at its start, and the gene
           () => undefined,
           (error: Error) => error
         );
-        expect(failure?.message).toBe("Activity refresh failed while reading project visibility.");
+        expect(failure?.message).toBe(
+          "The transcript store did not prove a replica at the cut, so the activity data refresh failed."
+        );
         expect(store.requests()).toBe(1);
         expect(writer.current()).toBeNull();
       }

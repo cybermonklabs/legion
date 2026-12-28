@@ -58,6 +58,7 @@ test("a refresh names each stage it starts, in the order of the published list",
   // stages and the recovery ones. Without recovery proofs it reads coverage after the stage marks, so that one stage sits
   // later than in the published list, which follows a refresh with recovery proofs.
   const skipped = [
+    "checking the store replica",
     "reading project visibility",
     "reading experiment memberships",
     "reading which sessions the store shows",
@@ -302,7 +303,7 @@ test("a failed first refresh shows as failed, with its reason and when the next 
   )(new Request("http://127.0.0.1/healthz"));
   expect(await retry.json()).toEqual({
     state: "unavailable",
-    detail: `Activity could not prepare its first data set. Activity refresh failed while reading issues. A new try is running: step 2 of ${total}: preparing the read model.`,
+    detail: `Activity could not prepare its first data set. Activity refresh failed while reading issues. A new try is running: step ${stepOf("preparing the read model")} of ${total}: preparing the read model.`,
   });
 });
 

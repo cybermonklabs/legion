@@ -228,6 +228,8 @@ export interface TranscriptRecord extends TranscriptCursor {
 }
 
 export interface Sources {
+  /** Checks the replica that will supply a refresh's store reads. */
+  proveReplica?(signal: AbortSignal): Promise<void>;
   /**
    * The sessions whose rows a store write at or after `cut.previous` and before `cut.observedAt`
    * may have moved: a batch loaded or still loading, a reset, an invalidation, a link in any

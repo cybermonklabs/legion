@@ -3,6 +3,12 @@ import { sessionsBeingAddedSource } from "../../shared/contract";
 import { experimentKeyedSessions } from "../sources/experiments";
 import { dispatchMarkerId, memberKeyedSessions } from "../sources/queries";
 import {
+  ReplicaCutError,
+  replicaRefreshFailure,
+  requireReplicaScope,
+  withReplicaScope,
+} from "../sources/replica";
+import {
   HostCoverageError,
   type HostCoverageStatus,
   isRecoveryReadFailure,
@@ -222,6 +228,7 @@ type ObservedCut = ReadCut & { observedAt: number };
 /** The stages of a refresh, in the order a refresh with recovery proofs starts them. */
 export const refreshOperations: readonly string[] = [
   "validating the refresh cut",
+  "checking the store replica",
   "preparing the read model",
   "reading project visibility",
   "reading issues",
@@ -254,6 +261,7 @@ const refreshFailure = "The activity data refresh failed.";
 const hostRefusal = "The transcript store did not prove ";
 const receiptError = `CASE WHEN refresh_error IS NULL THEN NULL
   WHEN substr(refresh_error, 1, ${hostRefusal.length}) = '${hostRefusal}' THEN refresh_error
+  WHEN refresh_error = '${replicaRefreshFailure}' THEN refresh_error
   ELSE '${refreshFailure}' END AS refreshError`;
 
 const hostRefusalWords: Record<HostCoverageStatus, string> = {
@@ -717,6 +725,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     `SELECT id IS NOT NULL AND waiting_rows_generation_id = id AND experiment_definition IS ?1 AS same
       FROM generation`
   );
+  const replicaProofReady = db.query<{ ready: number }, []>(
+    "SELECT id IS NOT NULL AND replica_proof_generation_id = id AS ready FROM generation"
+  );
   const checkpoint =
     db.query(`UPDATE generation SET id = ?, start_at = ?, end_at = ?, observed_at = ?,
     published_at = ?, refresh_error = NULL, transcript_coverage_ready = 1,
@@ -725,8 +736,15 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     revision_answers_generation_id = ?1, issue_claims_generation_id = ?1,
     experiment_keys_generation_id = ?1, waiting_rows_generation_id = ?1,
     link_rows_generation_id = ?1,
+    replica_proof_generation_id = CASE WHEN ?7 THEN ?1 END,
     experiment_definition = ?6, certified_generation_id = NULL`);
   const changed = db.query("INSERT OR IGNORE INTO changed_sessions VALUES (?, ?)");
+  const refreshActivityBoundary = db.query(`INSERT OR IGNORE INTO changed_sessions
+    SELECT a.host, a.session_id FROM activity a
+    WHERE a.at >= ?1 AND a.at < ?2 AND EXISTS (
+      SELECT 1 FROM activity b WHERE b.host = a.host AND b.session_id = a.session_id
+        AND b.at >= ?2 AND b.at < ?3
+    )`);
   const readChanges = db.query<{ host: string; sessionId: string }, []>(
     `SELECT c.host, c.session_id AS sessionId FROM changed_sessions c
     WHERE EXISTS (SELECT 1 FROM stage_memberships m WHERE (m.host, m.session_id) = (c.host, c.session_id))
@@ -1338,7 +1356,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     apply: WriteGeneration[],
     surfaces: Awaited<ReturnType<typeof prepareSurfaces>>,
     surfaceBudgetMs: number,
-    experimentDefinition: string | null
+    experimentDefinition: string | null,
+    provenReplica: boolean
   ): Generation {
     if ((reader.current()?.id ?? null) !== (previous?.id ?? null))
       throw new Error("The published generation changed during refresh.");
@@ -1425,7 +1444,15 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     prepareTimelineIndexes(id, rebuildIndexes);
     // Surface steps use the same generation checks as readers. The stamps become visible
     // outside the writer only when this transaction commits.
-    checkpoint.run(id, cut.from, cut.to, cut.observedAt, Date.now(), experimentDefinition);
+    checkpoint.run(
+      id,
+      cut.from,
+      cut.to,
+      cut.observedAt,
+      Date.now(),
+      experimentDefinition,
+      Number(provenReplica)
+    );
     if (compare) stageProjectWorkDays(db, fromDay, toDay, 1, id);
     publishProjectWorkFalls(db, id);
     for (const write of apply) {
@@ -1446,12 +1473,13 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     };
   });
 
-  return {
+  const model: Model = {
     ...reader,
     lastPublishMs: () => publishMs,
     ensureTimelineIndexes: () => ensureTimelineIndexes.immediate(),
     hasCertifiedGeneration,
     sameExperimentSource: (sources) =>
+      (sources.proveReplica === undefined || replicaProofReady.get()?.ready === 1) &&
       savedExperimentSource.get(experimentDefinitionOf(sources))?.same === 1,
     async refresh(
       sources,
@@ -1490,6 +1518,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         if (previous && observedAt < previous.observedAt)
           throw new Error("The observation cut cannot move backwards.");
         const cut: ObservedCut = { from, to, observedAt, previous: previous?.observedAt ?? null };
+        if (sources.proveReplica) {
+          operation = stage("checking the store replica");
+          await sources.proveReplica(signal);
+        }
         operation = "reading the surface settings";
         const surfaceSteps = typeof steps === "function" ? steps() : steps;
         operation = stage("preparing the read model");
@@ -1513,6 +1545,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         const delta =
           previous &&
           hasCertifiedGeneration() &&
+          (sources.proveReplica === undefined || replicaProofReady.get()?.ready === 1) &&
           sources.changedSessions &&
           (!sources.experiments || experimentCoverage.get() !== null) &&
           from >= previous.from &&
@@ -2075,6 +2108,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           db.run(
             "INSERT OR IGNORE INTO changed_sessions SELECT host, session_id FROM cut_held_sessions"
           );
+          const boundaryMinute = Math.floor(from / 60_000) * 60_000;
+          if (boundaryMinute < from)
+            refreshActivityBoundary.run(boundaryMinute, from, boundaryMinute + 60_000);
           releaseHeldChanges();
           sessionCut = { ...delta, sessions: readChanges.all() };
         }
@@ -2675,6 +2711,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           surfaceBudgetMs
         );
         signal.throwIfAborted();
+        requireReplicaScope();
         operation = stage("publishing the generation");
         const started = performance.now();
         let published: Generation;
@@ -2687,7 +2724,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               apply,
               surfaces,
               surfaceBudgetMs,
-              experimentDefinitionOf(sources)
+              experimentDefinitionOf(sources),
+              sources.proveReplica !== undefined
             )
           );
         } finally {
@@ -2717,7 +2755,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         const reason =
           error instanceof HostCoverageError
             ? hostRefusalReason(error)
-            : `Activity refresh failed while ${operation}${code}.`;
+            : error instanceof ReplicaCutError
+              ? replicaRefreshFailure
+              : `Activity refresh failed while ${operation}${code}.`;
         // Receipts show fixed words for any recorded failure; the service shows this reason until
         // the first generation, also before the writer's own report reaches it.
         writeFailure.run(reason, previous?.id ?? null);
@@ -2731,4 +2771,6 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       }
     },
   };
+  model.refresh = withReplicaScope(model.refresh);
+  return model;
 }

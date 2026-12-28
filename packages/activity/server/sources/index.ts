@@ -559,6 +559,7 @@ export function createSources(
   }
 
   return {
+    ...(read.proveReplica === undefined ? {} : { proveReplica: read.proveReplica }),
     experimentHosts: { modern: "linux-experiments", legacy: legacy?.host ?? null },
     experimentDefinition: experimentSourceDefinition(legacy),
     visibleProjects(kept, signal) {
