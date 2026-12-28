@@ -423,7 +423,7 @@ func ciRecordedHeadOf(reads []ciRecordRead) ciRecordedHead {
 	return head
 }
 func verifiedCIRecord(state *cistore.State) bool {
-	return !state.Overflowed && state.RunsWhole && state.SettledHash != "" && state.SettledHash == state.Hash()
+	return !state.Overflowed && state.RunsWhole && state.VerifiedSettlementStands()
 }
 func listenerAbsenceVerified(reads []ciRecordRead) bool {
 	if len(reads) == 0 {

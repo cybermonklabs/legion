@@ -45,7 +45,7 @@ var listedRecordReads = []listedRecordRead{
 		return heldAs(carriage.Carried), err
 	}},
 	{"Writer.recordOtherSpellings", "", func(ctx context.Context, _ *Reader, writer *Writer, h head) (string, error) {
-		return "", writer.recordOtherSpellings(ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head(), nil)
+		return "", writer.recordOtherSpellings(ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head(), HeadListing{})
 	}},
 	{"Store.recordsOnLeader", "held", func(ctx context.Context, _ *Reader, writer *Writer, h head) (string, error) {
 		heads, err := writer.store.recordsOnLeader(ctx, h.owner, h.repo, h.sha)
