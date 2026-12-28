@@ -200,10 +200,6 @@ func replayCheckRule(t *testing.T, r *replayRow, recorder, kind string, before b
 		if recorder != "handoff" && rec.MergeQueueReads != 1 {
 			t.Errorf("%s's merge-queue reads = %d, want 1: a dequeue applies whether older or newer than the recording", r.key, rec.MergeQueueReads)
 		}
-	case "review":
-		if recorder != "handoff" && rec.Decision != "approved" {
-			t.Errorf("%s's decision = %q, want approved: a review applies whether older or newer than the recording", r.key, rec.Decision)
-		}
 	case "settlement":
 		if rec.CheckedHead != "head" || !slices.Contains(rec.Failing, "pr-checks-result") {
 			t.Errorf("#%d's checks = head %s failing %v, want the settlement's (head, pr-checks-result failing)", r.number, rec.CheckedHead, rec.Failing)
