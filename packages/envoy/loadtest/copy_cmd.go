@@ -48,6 +48,7 @@ type copyOptions struct {
 	Probe            copyTargetProbe
 	StopAfterSteps   int
 	TitleCheckAccept []string
+	EndBy            time.Time
 }
 
 func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*copyRecord, error) {
@@ -487,6 +488,7 @@ type copyCLIConfig struct {
 	tokenFile         string
 	serviceUser       string
 	titleCheckAccept  string
+	endBy             string
 }
 
 func copyTargetFlags(fs *flag.FlagSet, cfg *copyCLIConfig, target string) {
@@ -518,7 +520,9 @@ func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
                    census-<recovery point>.md under -out. Before the time shift, sample the
                    source's session titles and origin directories; after it, count them in every
                    column, and stop before the first replica at a column holding one, unless
-                   -title-check-accept names it.
+                   -title-check-accept names it. Log each replica's time; with -end-by, stop
+                   before the next replica once the replicas left, each as long as the last,
+                   would end the multiply after that time.
   -probe-projects  Create the probe projects through Dispatch and record expected counts in copy.json.
   -rank            Rank the largest issues through Dispatch and update copy.json. The copy's
                    ranking (-rank-side copy) ends the copy's build: it records the time the copy
@@ -566,6 +570,7 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 	fs.StringVar(&cfg.tokenFile, "token-file", "", "optional file holding the service bearer token for -server")
 	fs.StringVar(&cfg.serviceUser, "service-user", copyDefaultServiceUser, "the person -server is read and written as when -token-file is empty: the X-Dispatch-User header's value, or the person signed in with "+signin.IssuerEnv+" set")
 	fs.StringVar(&cfg.titleCheckAccept, "title-check-accept", "", "comma-separated table.column or schema.table.column entries, each a column the title check named, holding a person's own public text, that the copy then goes on past; no pattern is taken")
+	fs.StringVar(&cfg.endBy, "end-by", "", "RFC3339 UTC time the multiply must end by: after each replica, the copy stops before the next one when the replicas left, each as long as that one, would end it later (default: no bound)")
 	return fs
 }
 
@@ -699,6 +704,13 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 			return nil, copyOptions{}, fmt.Errorf("-build-start %q: %w", cfg.buildStart, err)
 		}
 		opts.BuildStart = bs.UTC()
+	}
+	if strings.TrimSpace(cfg.endBy) != "" {
+		eb, err := time.Parse(time.RFC3339, strings.TrimSpace(cfg.endBy))
+		if err != nil {
+			return nil, copyOptions{}, fmt.Errorf("-end-by %q: %w", cfg.endBy, err)
+		}
+		opts.EndBy = eb.UTC()
 	}
 
 	wtFrom, wtTo, err := parseWriteTargetsWindow(cfg.writeTargetsDay, cfg.writeTargetsFrom, cfg.writeTargetsTo)

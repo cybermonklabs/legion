@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"regexp"
 	"slices"
@@ -646,6 +647,18 @@ func (s *copyStopper) step() error {
 	return nil
 }
 
+// copyReplicaEndCheck logs the time replica r took and, when endBy is set, stops the multiply
+// once left more replicas of that time would end it after endBy, before the next one starts.
+func copyReplicaEndCheck(logger *log.Logger, r int, took time.Duration, left int, now, endBy time.Time) error {
+	end := now.Add(time.Duration(left) * took)
+	logger.Printf("replica %d took %s; %d replicas left, so the multiply ends at about %s", r, took.Round(time.Second), left, end.UTC().Format(time.RFC3339))
+	if endBy.IsZero() || !end.After(endBy) {
+		return nil
+	}
+	return fmt.Errorf("replica %d took %s, so the %d replicas left need about %s and the multiply would end at about %s, after -end-by %s: the copy stops before the next replica",
+		r, took.Round(time.Second), left, (time.Duration(left) * took).Round(time.Second), end.UTC().Format(time.RFC3339), endBy.UTC().Format(time.RFC3339))
+}
+
 func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, opts copyOptions, progress copyProgress) error {
 	meta, err := loadCopyTableMeta(ctx, database.Pool)
 	if err != nil {
@@ -679,6 +692,7 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 		return err
 	}
 	for r := 1; r < mp.rec.Multiple; r++ {
+		began := time.Now()
 		for _, table := range tables {
 			if err := mp.replicate(ctx, table, r); err != nil {
 				return fmt.Errorf("replicate %s replica %d: %w", table, r, err)
@@ -691,6 +705,9 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 		}
 		if err := mp.rooms(ctx, r); err != nil {
 			return fmt.Errorf("seed rooms of replica %d: %w", r, err)
+		}
+		if err := copyReplicaEndCheck(logger, r, time.Since(began), mp.rec.Multiple-1-r, time.Now(), opts.EndBy); err != nil {
+			return err
 		}
 	}
 	if err := mp.buildEmbeddingsIndexes(ctx); err != nil {
