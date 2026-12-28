@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -13,11 +14,11 @@ import (
 
 func TestMergeBotStageAcceptanceRefusalStaysAReadinessReason(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	handler, database, _ := newTestServer(t, testServerOptions{clock: clocktest.New(day)})
 	seedPeople(t, database, "alice", "bob")
 	createTestProject(t, handler, "PRIV")
 	seedExec(t, database, "private project", `update projects set owner='alice',visibility='private' where key='PRIV'`)
-	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 	rank := mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", BoardRank: "a0"}
 	previous := stagingDayRow(t, database, "acme/widgets", day, []mergebot.Member{{Number: 7, Head: "head-seven", Rank: rank}})
 	passAt := day.Add(2 * time.Hour)
@@ -29,7 +30,7 @@ func TestMergeBotStageAcceptanceRefusalStaysAReadinessReason(t *testing.T) {
 	if recorded, err := mergebotstore.New(database.Pool).RecordGroup(t.Context(), group); err != nil || !recorded {
 		t.Fatalf("record stage refusal: %t %v", recorded, err)
 	}
-	const query = "repo=acme/widgets&day=2026-12-07"
+	query := "repo=acme/widgets&day=" + day.Format(time.DateOnly)
 	for _, login := range []string{"alice", "bob"} {
 		groups := botDayJSON(t, handler, "groups", login, query)["groups"].([]any)
 		if len(groups) != 1 {
