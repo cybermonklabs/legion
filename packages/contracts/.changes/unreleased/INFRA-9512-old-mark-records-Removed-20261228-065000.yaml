@@ -1,9 +1,0 @@
-kind: Removed
-body: |-
-  The first form of a session's mark leaves `@legion/contracts/envoy-native`: the closed list
-  `MARK_WIRE_TYPES` with each record's codec, the subjects under `ENVOY_MARK_OWNER_PREFIX` and
-  `ENVOY_OWNER_WAKE_PREFIX`, `laneMsgId` and `parseLaneMsgId`, and the keys of fan-out's copy, of the
-  ends and of the wakes. No stack stored any of them.
-time: 2026-12-28T06:50:00Z
-custom:
-  Issue: INFRA-9512
