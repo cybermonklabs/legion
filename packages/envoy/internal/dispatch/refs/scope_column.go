@@ -34,49 +34,46 @@ func (visible scopeVisibility) and(kind, address string) string {
 	return ` and ` + visible(kind, address)
 }
 
-func askScopeFrom(id string, visible scopeVisibility, relations scopeRelations) string {
-	return `from asks k ` + relations.specJoin("left join", "ks", "k") + `
-			` + relations.documentJoin("left join", "s", askScope) + `
+func askScopeFrom(id string, visible scopeVisibility) string {
+	return `from asks k ` + askScopeJoin + `
+			left join artifacts s on s.id = ` + askScope + `
 			where k.id = ` + id + visible.and("ask", `k.id::text`) + visible.and("artifact", `s.ref_key`)
 }
 
-func messageScopeFrom(id string, visible scopeVisibility, relations scopeRelations) string {
-	return `from messages m ` + relations.specJoin("join", "s", "m") + `
+func messageScopeFrom(id string, visible scopeVisibility) string {
+	return `from messages m ` + messageScopeJoin + `
 			where m.id = ` + id + visible.and("message", `m.id::text`) + visible.and("artifact", `s.ref_key`)
 }
 
-func commentStepJoins(relations scopeRelations) string {
-	return relations.commentOwnJoin() + ` ` + relations.specJoin("left join", "cs", "c") + `
-		` + relations.documentJoin("left join", "own", commentOwnScope)
-}
+var commentStepJoins = commentOwnScopeJoin + ` ` + commentSpecJoin + `
+		left join artifacts own on own.id = ` + commentOwnScope
 
 func commentStepTests(visible scopeVisibility) (own, spec, comment string) {
 	return visible.of("artifact", `own.ref_key`), visible.of("artifact", `cs.ref_key`), visible.and("comment", `c.id::text`)
 }
 
-func commentScopeWalk(start string, visible scopeVisibility, relations scopeRelations) string {
+func commentScopeWalk(start string, visible scopeVisibility) string {
 	ownVisible, specVisible, commentVisible := commentStepTests(visible)
-	joins := commentStepJoins(relations)
 	step := commentOwnScope + `, ` + ownVisible + `, c.reply_to, cs.id, case when c.reply_to is null and own.id is null then ` + specVisible + ` end`
-	return `walk (root_id, depth, id, own_doc, own_visible, reply_to, spec_doc, spec_visible, path) as (
-			select c.id, 1, c.id, ` + step + `, array[c.id]
-			from comments c ` + joins + `
+	return `walk (depth, id, own_doc, own_visible, reply_to, spec_doc, spec_visible, path) as (
+			select 1, c.id, ` + step + `, array[c.id]
+			from comments c ` + commentStepJoins + `
 			where c.id = ` + start + commentVisible + `
 			union all
-			select w.root_id, w.depth + 1, c.id, ` + step + `, w.path || c.id
+			select w.depth + 1, c.id, ` + step + `, w.path || c.id
 			from walk w
-			join comments c on c.id = w.reply_to ` + joins + `
+			join comments c on c.id = w.reply_to ` + commentStepJoins + `
 			where w.own_doc is null
 			  and w.reply_to is not null
 			  and not (w.reply_to = any(w.path))` + commentVisible + `
 		),
 		ending as (
-			select distinct on (root_id) root_id, own_doc, own_visible, reply_to, spec_doc, spec_visible
+			select own_doc, own_visible, reply_to, spec_doc, spec_visible
 			from walk
-			order by root_id, depth desc
+			where depth = (select max(depth) from walk)
 		),
 		resolved as (
-			select e.root_id as source_id, case
+			select case
 			         when e.own_doc is not null then case when e.own_visible then e.own_doc end
 			         when e.reply_to is not null then null::uuid
 			         when e.spec_doc is not null then case when e.spec_visible then e.spec_doc end
@@ -96,27 +93,18 @@ func sourceByKind(kind, id, name string, arm func(scoped string) string) string 
 }
 
 func sourceScope(kind string, visible scopeVisibility) string {
-	if kind == "artifact" {
-		return `scope_source.id::text`
-	}
-	rows := sourceScopeRows(kind, `scope_source.id`, visible, scopeRelations{})
-	if rows == "" {
-		return `null::text`
-	}
-	return `(select scope_result.doc_id::text from (` + rows + `) scope_result)`
-}
-
-func sourceScopeRows(kind, start string, visible scopeVisibility, relations scopeRelations) string {
 	switch kind {
+	case "artifact":
+		return `scope_source.id::text`
 	case "ask":
-		return `select k.id as source_id, s.id as doc_id ` + askScopeFrom(start, visible, relations)
+		return `(select ` + askScope + `::text ` + askScopeFrom(`scope_source.id`, visible) + `)`
 	case "comment":
-		return `with recursive ` + commentScopeWalk(start, visible, relations) + `
-			select source_id, doc_id from resolved`
+		return `(with recursive ` + commentScopeWalk(`scope_source.id`, visible) + `
+		select doc_id::text from resolved)`
 	case "message":
-		return `select m.id as source_id, s.id as doc_id ` + messageScopeFrom(start, visible, relations)
+		return `(select s.id::text ` + messageScopeFrom(`scope_source.id`, visible) + `)`
 	}
-	return ""
+	return `null::text`
 }
 
 // ScopeColumn is ScopeOf as a column of a read's own statement: an SQL expression of type text

@@ -82,13 +82,13 @@ func routeAToB(t *testing.T, sender, r *clusteredHubRender, binary, natsConf str
 	require.NoError(t, err)
 	_, err = sub.Subscribe("load.probe", func(*natsgo.Msg) { probed.Store(true) })
 	require.NoError(t, err)
-	require.NoError(t, sub.FlushWithContext(testwait.Context(t)))
+	require.NoError(t, sub.FlushWithContext(testnats.Context(t)))
 	pub, err := testnats.ConnectSeed(t, a.url(), r.keys.operatorSeed)
 	require.NoError(t, err)
 	t.Cleanup(pub.Close)
 	within(t, "B's subscription reaches A", func() error {
 		require.NoError(t, pub.Publish("load.probe", nil))
-		require.NoError(t, pub.FlushWithContext(testwait.Context(t)))
+		require.NoError(t, pub.FlushWithContext(testnats.Context(t)))
 		if !probed.Load() {
 			return errors.New("no probe through yet")
 		}
@@ -104,7 +104,7 @@ func (p *routedPair) publish(t *testing.T, subject string, burst int) {
 	for range burst / len(payload) {
 		require.NoError(t, p.pub.Publish(subject, payload))
 	}
-	require.NoError(t, p.pub.FlushWithContext(testwait.Context(t)))
+	require.NoError(t, p.pub.FlushWithContext(testnats.Context(t)))
 }
 
 func (p *routedPair) drained(t *testing.T, burst int64) bool {

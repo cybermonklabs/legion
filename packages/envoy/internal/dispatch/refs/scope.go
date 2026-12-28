@@ -19,7 +19,7 @@ var (
 
 var (
 	commentOwnScope     = commentOwnScopeOf(askScope)
-	commentOwnScopeJoin = (scopeRelations{}).commentOwnJoin()
+	commentOwnScopeJoin = `left join asks k on k.id = c.ask_id ` + askScopeJoin
 )
 
 func commentOwnScopeOf(askDocument string) string {
@@ -28,9 +28,9 @@ func commentOwnScopeOf(askDocument string) string {
 
 var commentScopeSelect = `select ` + commentOwnScope + `::text, c.reply_to::text, cs.id::text`
 
-var commentSpecJoin = (scopeRelations{}).specJoin("left join", "cs", "c")
+var commentSpecJoin = issueSpecJoin("left join", "cs", "c")
 
-var messageScopeJoin = (scopeRelations{}).specJoin("join", "s", "m")
+var messageScopeJoin = issueSpecJoin("join", "s", "m")
 
 func ScopeOf(ctx context.Context, q store.Queryer, who model.Actor, kind, id string) (ScopeMeta, error) {
 	return scopeOf(ctx, q, &who, kind, id)
@@ -53,11 +53,19 @@ func AskScopeColumn(ask, spec string) string {
 }
 
 func AskScopeJoin(ask, spec string) string {
-	return (scopeRelations{}).specJoin("left join", spec, ask)
+	return issueSpecJoin("left join", spec, ask)
+}
+
+func issueSpecJoin(join, spec, holder string) string {
+	return join + ` artifacts ` + spec + ` on ` + spec + `.id = ` + issueSpecID(holder+`.issue_key`)
+}
+
+func issueSpecID(issueKey string) string {
+	return `(select issue_spec.id from artifacts issue_spec where issue_spec.issue_key = ` + issueKey + ` and issue_spec.is_primary)`
 }
 
 func IssueSpec(issueKey string) string {
-	return (scopeRelations{}).specID(issueKey) + `::text`
+	return issueSpecID(issueKey) + `::text`
 }
 
 func AskScopeOf(ask model.Ask, spec string) string {
@@ -87,7 +95,7 @@ func scopeOf(ctx context.Context, q store.Queryer, who *model.Actor, kind, id st
 	case "artifact":
 		return ScopeMeta{Document: id}, nil
 	case "ask":
-		askFrom := askScopeFrom(key, scopeVisibleTo(&args, who), scopeRelations{})
+		askFrom := askScopeFrom(key, scopeVisibleTo(&args, who))
 		row = q.QueryRow(ctx, `
 			select (`+askScope+`)::text,
 			       k.issue_key,
@@ -97,7 +105,7 @@ func scopeOf(ctx context.Context, q store.Queryer, who *model.Actor, kind, id st
 	case "comment":
 		return commentScope(ctx, q, who, id)
 	case "message":
-		messageFrom := messageScopeFrom(key, scopeVisibleTo(&args, who), scopeRelations{})
+		messageFrom := messageScopeFrom(key, scopeVisibleTo(&args, who))
 		row = q.QueryRow(ctx, `
 			select s.id::text,
 			       m.issue_key,
@@ -139,7 +147,6 @@ func commentScope(ctx context.Context, q store.Queryer, who *model.Actor, id str
 	var args queryArgs
 	key := args.param(id)
 	ownVisible, specVisible, commentVisible := commentStepTests(scopeVisibleTo(&args, who))
-	joins := commentStepJoins(scopeRelations{})
 	var (
 		doc, ownerIssue, ownerArtifact *string
 		ownerRev                       int64
@@ -152,13 +159,13 @@ func commentScope(ctx context.Context, q store.Queryer, who *model.Actor, id str
 		) as (
 			select 1, c.id, `+commentOwnScope+`, `+ownVisible+`, c.reply_to, cs.id, `+specVisible+`,
 			       c.issue_key, c.artifact_id, k.id is not null, k.issue_key, k.artifact_id, array[c.id]
-			from comments c `+joins+`
+			from comments c `+commentStepJoins+`
 			where c.id = `+key+commentVisible+`
 			union all
 			select w.depth + 1, c.id, `+commentOwnScope+`, `+ownVisible+`, c.reply_to, cs.id, `+specVisible+`,
 			       c.issue_key, c.artifact_id, k.id is not null, k.issue_key, k.artifact_id, w.path || c.id
 			from walk w
-			join comments c on c.id = w.reply_to `+joins+`
+			join comments c on c.id = w.reply_to `+commentStepJoins+`
 			where w.own_doc is null
 			  and w.reply_to is not null
 			  and not (w.reply_to = any(w.path))`+commentVisible+`

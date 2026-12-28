@@ -28,7 +28,7 @@ func (s *server) inClosureRead(ctx context.Context, who model.Actor, issueKey st
 	ctx, cancel := s.clock().WithTimeout(ctx, bound+time.Second)
 	defer cancel()
 	var references refs.References
-	err := s.inSettingsRead(ctx, pgx.TxOptions{}, closureSettings, func(tx pgx.Tx) error {
+	err := s.inSettingsRead(ctx, closureSettings, func(tx pgx.Tx) error {
 		var err error
 		references, err = refs.Closure(ctx, closureBudget{tx: tx, clock: s.clock(), started: started, bound: bound}, who, issueKey, s.deps.Origins)
 		return err
@@ -40,7 +40,15 @@ const closureSettings = refs.ClosureTag + "select set_config('jit', 'off', true)
 
 const jitOff = "set local jit = off"
 
-func (s *server) inSettingsRead(ctx context.Context, options pgx.TxOptions, settings string, read func(tx pgx.Tx) error) error {
+func (s *server) inJITOffRead(ctx context.Context, tag string, read func(tx pgx.Tx) error) error {
+	return s.inSettingsRead(ctx, tag+jitOff, read)
+}
+
+func (s *server) inSettingsRead(ctx context.Context, settings string, read func(tx pgx.Tx) error) error {
+	return s.inSettingsReadWith(ctx, pgx.TxOptions{}, settings, read)
+}
+
+func (s *server) inSettingsReadWith(ctx context.Context, options pgx.TxOptions, settings string, read func(tx pgx.Tx) error) error {
 	tx, err := s.beginWith(ctx, options)
 	if err != nil {
 		return err

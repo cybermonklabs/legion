@@ -110,7 +110,7 @@ var referenceSnapshot = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: 
 
 func (s *server) inReferenceSnapshot(ctx context.Context, listing *refs.ReferencedByQuery, read func(context.Context, pgx.Tx) error) (context.Context, error) {
 	held := ctx
-	err := s.inSettingsRead(ctx, referenceSnapshot, jitOff, func(tx pgx.Tx) error {
+	err := s.inSettingsReadWith(ctx, referenceSnapshot, jitOff, func(tx pgx.Tx) error {
 		viewing, viewer, err := snapshotViewerOf(ctx, tx)
 		if err != nil {
 			return err
