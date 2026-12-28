@@ -16,11 +16,14 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/roleservice"
+	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -55,6 +58,11 @@ type service struct {
 
 func startService(t *testing.T, trusted TrustedScopes, left func(context.Context, *nats.Conn) (time.Duration, error)) *service {
 	t.Helper()
+	return startChangedService(t, trusted, left, func(*service, *Shifts) {})
+}
+
+func startChangedService(t *testing.T, trusted TrustedScopes, left func(context.Context, *nats.Conn) (time.Duration, error), change func(*service, *Shifts)) *service {
+	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
 	s := &service{url: cluster.Servers[0].URL(), logs: &logtest.Buffer{}, dials: make(chan *nats.Conn, 64)}
 	s.admin = testnats.Connect(t, s.url)
@@ -77,6 +85,7 @@ func startService(t *testing.T, trusted TrustedScopes, left func(context.Context
 			return conn, err
 		},
 	}
+	change(s, shifts)
 	go func() {
 		ended <- runOn(ctx, address, shifts, slog.New(slog.NewJSONHandler(s.logs, nil)))
 	}()
@@ -321,6 +330,189 @@ func TestNoCallIsLostWhileOneShiftFollowsAnother(t *testing.T) {
 	over.Store(true)
 	callers.Wait()
 	require.NotContains(t, calls, 0, "a caller made no call")
+}
+
+func fill(t *testing.T, s *service, role string, messages int) {
+	t.Helper()
+	logger := slog.New(slog.DiscardHandler)
+	signals := roleservice.NewSignals(metrics.New())
+	stores, end, err := rolestore.Open(testwait.Context(t), s.admin, signals, logger)
+	require.NoError(t, err)
+	defer end()
+	engine := roleservice.New(stores, roleservice.Options{Now: time.Now, Logger: logger, Signals: signals})
+	by := rolelease.Caller{Kind: rolelease.CallerSession, Session: sender, Projects: []string{"ACME"}}
+	var sends errgroup.Group
+	sends.SetLimit(32)
+	for i := range messages {
+		id, topic := fmt.Sprintf("waits.%d", i), "notifications.role.ACME."+role
+		body := envelope(t, id, map[string]any{"topic": topic})
+		sends.Go(func() error {
+			answer, err := engine.Send(testwait.Context(t), by, roleservice.SendRequest{
+				Role: role, Project: "ACME", ID: id, Origin: topic, Mode: native.RoleDeliveryOrdinary, Envelope: body,
+			})
+			if err == nil && answer.Result != native.RoleSendOutcomeStored {
+				err = fmt.Errorf("the send of %s hears %+v", id, answer)
+			}
+			return err
+		})
+	}
+	require.NoError(t, sends.Wait())
+}
+
+type slowPass struct {
+	*service
+	epoch uint64
+	first *nats.Conn
+	calls *nats.Conn
+	begun chan struct{}
+	reads atomic.Int64
+	fast  chan struct{}
+
+	mu   sync.Mutex
+	seen map[string]int
+}
+
+const (
+	slowMessages = 1400
+	slowly       = 50 * time.Millisecond
+)
+
+// startSlowPass is a service whose second shift reads one message of slowMessages in each time of every, until
+// fast is closed. At slowly, its first pass would take 70 seconds.
+func startSlowPass(t *testing.T, life, every time.Duration) *slowPass {
+	t.Helper()
+	p := &slowPass{begun: make(chan struct{}, slowMessages), fast: make(chan struct{}), seen: map[string]int{}}
+	rate := time.NewTicker(every)
+	t.Cleanup(rate.Stop)
+	p.service = startChangedService(t, nil, leaves(life), func(s *service, shifts *Shifts) {
+		fill(t, s, "tester", slowMessages)
+		slow := testnats.StartPublishRewriteRelayOn(t, s.url, "$JS.API.STREAM.MSG.GET."+native.RoleMailboxStream, func(request []byte) ([]byte, error) {
+			if p.reads.Add(1) <= slowMessages {
+				p.begun <- struct{}{}
+				select {
+				case <-rate.C:
+				case <-p.fast:
+				}
+			}
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			p.seen[string(request)]++
+			return request, nil
+		})
+		shifts.Options.PassEvery = time.Second
+		calls := shifts.Calls
+		shifts.Calls = func() (*nats.Conn, error) {
+			conn, err := calls()
+			if p.calls == nil {
+				p.calls = conn
+			}
+			return conn, err
+		}
+		direct, dials := shifts.Stores, 0
+		shifts.Stores = func() (*nats.Conn, error) {
+			if dials++; dials == 1 {
+				return direct()
+			}
+			return nats.Connect(slow.URL(), nats.NoReconnect())
+		}
+	})
+	p.epoch = p.holds(t, "ses_holder")
+	p.first = testwait.Receive(t, "the first connection to the stores", p.dials)
+	return p
+}
+
+func (p *slowPass) runs() bool { return p.reads.Load() < slowMessages }
+
+func (p *slowPass) readTwice() (twice int, whole bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, reads := range p.seen {
+		if reads > 1 {
+			twice++
+		}
+	}
+	return twice, len(p.seen) >= slowMessages
+}
+
+func TestAShiftFollowsAlsoWhenItsFirstPassIsLong(t *testing.T) {
+	t.Parallel()
+	p, acme := startSlowPass(t, 12*time.Second, slowly), named("ACME")
+	send := sendOf(t, "publish.one", acme, map[string]any{"topic": "notifications.role.ACME.reviewer"})
+	send.Project, send.Projects = "ACME", []string{"ACME"}
+	require.Equal(t, native.RoleSendOutcomeDelivered, newSession(t, p.url, sender, acme).send(t, send).Outcome, p.logs.String())
+
+	testwait.Receive(t, "the first pass of the next shift", p.begun)
+	live, err := native.SessionLiveSubject("ses_holder", sessionContext(t, "ses_holder", acme))
+	require.NoError(t, err)
+	pushes := make(chan *nats.Msg, 100)
+	_, err = p.admin.ChanSubscribe(live, pushes)
+	require.NoError(t, err)
+	testwait.Receive(t, "a push for the message whose first push nobody heard", pushes)
+	require.True(t, p.runs(), "the push came only after the pass of the next shift")
+
+	testwait.Eventually(t, "the end of the first shift", p.first.IsClosed)
+	require.True(t, p.runs(), "the next shift followed only after a whole pass")
+	close(p.fast)
+	require.Equal(t, p.epoch, p.claim(t, "ses_holder", acme, &acme).HolderEpoch, p.logs.String())
+}
+
+func TestAFirstPassEndsWithTheConnectionsThatServedBeside(t *testing.T) {
+	t.Parallel()
+	for name, lose := range map[string]func(p *slowPass){
+		"the calls":  func(p *slowPass) { p.calls.Close() },
+		"the stores": func(p *slowPass) { p.first.Close() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := startSlowPass(t, 16*time.Second, 10*time.Millisecond)
+			for range 100 {
+				testwait.Receive(t, "a read of the first pass of the next shift", p.begun)
+			}
+			lose(p)
+			testwait.Eventually(t, "the end of the pass", func() bool {
+				return strings.Contains(p.logs.String(), "the first pass on a new connection was not whole")
+			})
+			require.Contains(t, p.logs.String(), context.Canceled.Error())
+			require.NotContains(t, p.logs.String(), context.DeadlineExceeded.Error())
+			close(p.fast)
+			awaitReady(t, p.base, http.StatusOK)
+			require.Equal(t, p.epoch, p.holds(t, "ses_holder"), p.logs.String())
+			twice := testwait.Until(t, "a read of every message", p.readTwice)
+			require.Less(t, twice, 50, "what the pass had read before it was cut was read again")
+		})
+	}
+}
+
+func TestNobodyWaitsForAPassAfterTheCallsWereLost(t *testing.T) {
+	t.Parallel()
+	p := startSlowPass(t, time.Hour, slowly)
+	p.calls.Close()
+	awaitReady(t, p.base, http.StatusOK)
+	require.True(t, p.runs(), "the next shift served only after a whole pass")
+	close(p.fast)
+	require.Equal(t, p.epoch, p.holds(t, "ses_holder"), p.logs.String())
+}
+
+func TestCallsAreAnsweredWhereTheNextShiftHasNoStores(t *testing.T) {
+	t.Parallel()
+	var first *nats.Conn
+	s := startChangedService(t, nil, leaves(time.Hour), func(_ *service, shifts *Shifts) {
+		calls := shifts.Calls
+		shifts.Calls = func() (*nats.Conn, error) {
+			conn, err := calls()
+			if first == nil {
+				first = conn
+				return conn, err
+			}
+			shifts.Stores = func() (*nats.Conn, error) { return nil, errors.New("no stores any more") }
+			return conn, err
+		}
+	})
+	s.holds(t, "ses_holder")
+	first.Close()
+	awaitReady(t, s.base, http.StatusOK)
+	acme := named("ACME")
+	require.Equal(t, native.RoleClaimResultUnavailable, s.claim(t, "ses_holder", acme, &acme).Result, s.logs.String())
 }
 
 type storesAll struct{}
