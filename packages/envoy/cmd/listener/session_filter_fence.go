@@ -433,5 +433,5 @@ func consumerCallAnswered(err error) bool {
 }
 
 func unanswered(err error) bool {
-	return errors.Is(err, bus.ErrReconnecting) || errors.Is(err, bus.ErrRequestLostWithConnection)
+	return errors.Is(err, bus.ErrReconnecting) || errors.Is(err, bus.ErrRequestLostWithConnection) || errors.Is(err, bus.ErrPublishDenied)
 }
