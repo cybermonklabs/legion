@@ -144,7 +144,9 @@ func waitForMerges(t *testing.T, store *telemetrytest.Store, what string) {
 	t.Logf("waiting for %s took %s", what, time.Since(started))
 }
 
-// age moves every change, and every snapshot of a table with a TTL, -age-changes further back.
+// age moves every change, and every snapshot of a table with a TTL, -age-changes further back. It
+// stops the TTL merges of each table first: an INSERT keeps rows past their TTL, but a TTL merge on
+// the fill server would drop them before the backup (seen at 21:05Z: 0 of 3,262 rows were left).
 func age(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	admin := store.Client(telemetrytest.Admin)
@@ -159,8 +161,10 @@ func age(t *testing.T, store *telemetrytest.Store) {
 		before := timelinefixture.Count(t, store, rows)
 		first := store.Query(t, telemetrytest.Admin, "SELECT toString(min("+table.column+")) FROM events."+table.name)
 		for _, statement := range []string{
+			"SYSTEM STOP TTL MERGES events." + table.name,
 			"INSERT INTO events." + table.name + " SELECT * REPLACE (" + table.column + " - INTERVAL " + hours + " HOUR AS " + table.column + ") FROM events." + table.name,
-			"DELETE FROM events." + table.name + " WHERE " + table.column + " >= '" + first + "'",
+			// An ALTER DELETE, as a lightweight DELETE refuses a table with projections (tree_fact_rows).
+			"ALTER TABLE events." + table.name + " DELETE WHERE " + table.column + " >= '" + first + "' SETTINGS mutations_sync = 2",
 		} {
 			if err := admin.Exec(t.Context(), statement); err != nil {
 				t.Fatalf("control: %s: %v", statement, err)
