@@ -239,6 +239,39 @@ func TestANamedFaultRunsItsDeclaredExecutable(t *testing.T) {
 	}
 }
 
+func TestALeanModelsFaultRunsItsDeclaredExecutableUnlessItPatchesTheLeanModel(t *testing.T) {
+	for _, tc := range []struct {
+		name, target    string
+		declared, built int
+	}{
+		{"a patch of the Go code", "source/logic.go", 2, 0},
+		{"a patch of the Lean model", "model/Fault.lean", 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m, _ := declaredFaultFixture(t, goTestDeclaration(map[string]string{"break-agreement": "_main/fault.test"}))
+			m.Kind, m.Lean = "lean", manifest.Lean{Exe: "airlock-model", Proofs: "Proofs.lean", ExeEnv: "MODEL_EXE"}
+			file(t, s.Root, "model/lean-toolchain", "leanprover/lean4:test\n")
+			s.PrepareLean = func(context.Context, checker.Env, string) error { return nil }
+			f := faultPatch(t, s, "break-agreement", tc.target, "baseline", "planted")
+			f.Violates = "agrees"
+			m.Faults = []manifest.Fault{f}
+			runs := answerSourceBuilds(t, s)
+			s.model(t.Context(), selected(m, "go-tests"), nil)
+			if len(runs.declared) != tc.declared || len(runs.built) != tc.built {
+				t.Fatalf("declared %+v, built %+v, want %d and %d: %+v", runs.declared, runs.built, tc.declared, tc.built, s.results.Rows)
+			}
+			for _, c := range slices.Concat(runs.declared, runs.built) {
+				if filepath.Base(c.Env["MODEL_EXE"]) != "airlock-model" {
+					t.Fatalf("%v ran with MODEL_EXE=%q, want the built Lean program", c.Args, c.Env["MODEL_EXE"])
+				}
+			}
+			if tc.built == 1 && runs.built[0].Env["MODEL_EXE"] == runs.declared[0].Env["MODEL_EXE"] {
+				t.Fatalf("the fault of the Lean model ran against the unpatched program %s", runs.declared[0].Env["MODEL_EXE"])
+			}
+		})
+	}
+}
+
 func TestDeclaredFaultsRefuseAnUnknownFaultAndAPathOutsideTheRunfiles(t *testing.T) {
 	outside := `MODELS_GO_TEST_BINARY must name the test executable of the fault "break-agreement" relative to the absolute TEST_SRCDIR`
 	for _, tc := range []struct {

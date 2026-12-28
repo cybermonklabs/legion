@@ -255,19 +255,19 @@ func (s *session) goFault(ctx context.Context, m manifest.Model, f manifest.Faul
 	if err != nil {
 		return faultError(row, err.Error())
 	}
-	if declared != nil && declared.Faults[f.Name] != "" {
-		ran, err := s.runDeclaredGoTest(ctx, m, test, depth, row, declared, declared.Faults[f.Name])
+	patched, err := manifest.PatchPaths(filepath.Join(s.Root, f.Patch))
+	if err != nil {
+		return faultError(row, err.Error())
+	}
+	rebuild := exe != "" && m.RebuildsLean(s.options.Depth, patched)
+	if declared != nil && declared.Faults[f.Name] != "" && !rebuild {
+		ran, err := s.runDeclaredGoTest(ctx, m, test, exe, depth, row, declared, declared.Faults[f.Name])
 		if err != nil {
 			return faultError(row, err.Error())
 		}
 		ran.Verdict = verdict.Fault(ran.Verdict)
 		return []report.Row{ran}
 	}
-	patched, err := manifest.PatchPaths(filepath.Join(s.Root, f.Patch))
-	if err != nil {
-		return faultError(row, err.Error())
-	}
-	rebuild := exe != "" && m.RebuildsLean(s.options.Depth, patched)
 	tree, err := s.faultTree(ctx, m, f, treeOptions{test: &test, patched: patched})
 	if err != nil {
 		return faultTreeError(ctx, row, err)
