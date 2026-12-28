@@ -124,12 +124,31 @@ type orderRow struct {
 	previous, current []orderAnswer
 }
 
+type orderPlace struct {
+	name    string
+	request int
+}
+
+// earlierOrders holds each request whose checks run in another order on a previous build that looks the row up before it
+// judges the caller, with that build's answer. Here the router judges the caller first. A previous build that answers
+// otherwise is compared whole.
+var earlierOrders = map[orderPlace]orderFacts{
+	{"PUT of a follower of a missing row, /api/v2/asks/", 1}:    {status: http.StatusNotFound, code: "ASK_NOT_FOUND"},
+	{"DELETE of a follower of a missing row, /api/v2/asks/", 1}: {status: http.StatusNotFound, code: "ASK_NOT_FOUND"},
+}
+
 func (row orderRow) faults() []string {
 	var faults []string
 	for index, sent := range row.stated.Requests {
 		request := fmt.Sprintf("%s: request %d, %s %s", row.stated.Name, index+1, sent.Method, sent.Path)
 		stated := orderFacts{status: sent.Status, code: sent.Code, namesKey: sent.NamesKey, replayed: sent.Replayed, repeats: sent.Replayed}
 		previous, current := row.previous[index], row.current[index]
+		if earlier, held := earlierOrders[orderPlace{row.stated.Name, index + 1}]; held && previous.orderFacts == earlier {
+			if current.orderFacts != stated {
+				faults = append(faults, fmt.Sprintf("%s: the table states %+v, and the current build answers %+v:\n%s", request, stated, current.orderFacts, current.text))
+			}
+			continue
+		}
 		if previous.orderFacts != stated {
 			faults = append(faults, fmt.Sprintf("%s: the table states %+v, and the previous build answers %+v:\n%s", request, stated, previous.orderFacts, previous.text))
 		}
@@ -142,9 +161,9 @@ func (row orderRow) faults() []string {
 }
 
 // Each request of apitest.CheckOrderCases breaks two rules or repeats an earlier one, so its answer tells which check
-// ran first. The previous build says what the right answer is: a row that states another one fails by name, and so does
-// a row that the current build answers with another status, header or byte. Each build serves a database of its own, which
-// the same requests filled.
+// ran first. The previous build says what the right answer is, except where earlierOrders holds another order for it: a
+// row that states another one fails by name, and so does a row that the current build answers with another status, header
+// or byte. Each build serves a database of its own, which the same requests filled.
 func TestTheChecksOfAWriteRunInThePreviousBuildsOrder(t *testing.T) {
 	t.Parallel()
 	earlier, later := newTwoBuildsOnThePreviousSchema(t), newTwoBuildsOnThePreviousSchema(t)
@@ -173,6 +192,13 @@ func TestTheChecksOfAWriteRunInThePreviousBuildsOrder(t *testing.T) {
 	if len(rows) == 0 {
 		t.Fatal("no row of the table was compared")
 	}
+	for place := range earlierOrders {
+		if !slices.ContainsFunc(rows, func(row orderRow) bool {
+			return row.stated.Name == place.name && place.request <= len(row.stated.Requests)
+		}) {
+			t.Errorf("earlierOrders holds request %d of %q, which was not compared", place.request, place.name)
+		}
+	}
 	for _, row := range rows {
 		for _, fault := range row.faults() {
 			t.Error(fault)
@@ -188,6 +214,26 @@ func TestTheChecksOfAWriteRunInThePreviousBuildsOrder(t *testing.T) {
 		for what, row := range map[string]orderRow{"the changed row": restated, "the changed answer": changed} {
 			if faults := row.faults(); len(faults) == 0 || !strings.HasPrefix(faults[0], rows[0].stated.Name+": request 1, ") {
 				t.Errorf("%s fails with %q, want a fault that names %s", what, faults, rows[0].stated.Name)
+			}
+		}
+	})
+
+	t.Run("control: a request of earlierOrders is compared whole once the previous build judges the caller first", func(t *testing.T) {
+		for place := range earlierOrders {
+			index := slices.IndexFunc(rows, func(row orderRow) bool { return row.stated.Name == place.name })
+			if index < 0 {
+				continue
+			}
+			same := rows[index]
+			same.previous = same.current
+			changed := same
+			changed.current = slices.Clone(changed.current)
+			changed.current[place.request-1].text += "."
+			if faults := same.faults(); len(faults) != 0 {
+				t.Errorf("%s: two builds that answer alike fail with %q", place.name, faults)
+			}
+			if faults := changed.faults(); len(faults) != 1 || !strings.HasPrefix(faults[0], place.name) {
+				t.Errorf("%s: an answer with one more byte fails with %q, want one fault that names it", place.name, faults)
 			}
 		}
 	})

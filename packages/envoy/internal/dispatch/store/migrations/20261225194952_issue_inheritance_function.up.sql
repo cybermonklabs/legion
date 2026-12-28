@@ -30,7 +30,7 @@ begin
       where i.key = any(subjects)
         and (
           not (select public.dispatch_request_role())
-          or i.project_key = any((select public.dispatch_viewer_projects())::text[])
+          or i.project_key in (select unnest((select public.dispatch_viewer_projects())))
         )
       union all
       select
@@ -78,7 +78,7 @@ begin
       where i.key = any(subjects)
         and (
           not (select public.dispatch_request_role())
-          or i.project_key = any((select public.dispatch_viewer_projects())::text[])
+          or i.project_key in (select unnest((select public.dispatch_viewer_projects())))
         )
       union all
       select

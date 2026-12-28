@@ -6,9 +6,13 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -708,5 +712,64 @@ func TestProjectControllerClearIsTheDaemonsOrAPersons(t *testing.T) {
 				t.Errorf("the clear by %s appended %d controller change events, want 1", cleared.name, after-before)
 			}
 		})
+	}
+}
+
+// TestAControllerWriteNamesNoHiddenSession: a daemon publishes a revision that Dispatch has passed, and the answer holds the
+// stored controller. Once that session's project is private, neither the answer nor the kept answer of an earlier request
+// names it, as in the read of the controller. A session that the request itself sends stays in its answer.
+func TestAControllerWriteNamesNoHiddenSession(t *testing.T) {
+	t.Parallel()
+	const project, stored = brokerTestProject, "controller-of-the-private-project"
+	rig := newControllerAPIRig(t, testServerOptions{})
+	requireTaken(t, "create project "+privateTestProject, rig.asPerson(t, http.MethodPost, "/api/v1/projects",
+		map[string]any{"key": privateTestProject, "name": privateTestProject}), http.StatusCreated)
+	seedExec(t, rig.database, "a session of "+privateTestProject, `insert into agent_sessions (id, project_key, placed_by_broker, person)
+		values ($1, $2, true, $3)`, stored, privateTestProject, brokerTestPerson)
+	endSessionFill(t, rig.database)
+	written := rig.publishRevision(t, project, new(stored), 2)
+	requireControllerRecord(t, written, new(stored), written.WrittenAt, new(int64(2)))
+	late := func(key string) *httptest.ResponseRecorder {
+		t.Helper()
+		// A PUT keeps its answer under a key only at its v2 address.
+		request := rig.caller.presenting(t, http.MethodPut, "/api/v2/projects/"+project+"/controller", "daemon-"+project,
+			map[string]any{"session": "an-earlier-controller", "revision": 1})
+		request.Header.Set("Idempotency-Key", key)
+		response := rig.serve(request)
+		requireTaken(t, "publish an earlier revision", response, http.StatusOK)
+		return response
+	}
+	const kept = "a-kept-late-publication"
+	requireControllerRecord(t, decodeBody[controllerAPIRecord](t, late(kept)), new(stored), written.WrittenAt, new(int64(2)))
+
+	accessWrite(t, rig.database, "make "+privateTestProject+" private", func(tx pgx.Tx) error {
+		by := model.BrowserActor(brokerTestPerson)
+		if _, _, err := access.SetOwner(t.Context(), tx, rig.deps.Events, privateTestProject, brokerTestPerson, by); err != nil {
+			return err
+		}
+		_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, privateTestProject, model.ProjectPrivate, by)
+		return err
+	})
+	repeat := late(kept)
+	if !replayed(repeat) {
+		t.Fatalf("the repeat ran again: %s", repeat.Body)
+	}
+	for what, answer := range map[string]*httptest.ResponseRecorder{
+		"the read":                              rig.send(t, "daemon-"+project, http.MethodGet, controllerAPIPath(project), nil),
+		"a late publication":                    late("another-late-publication"),
+		"the repeat of a kept late publication": repeat,
+	} {
+		requireTaken(t, what, answer, http.StatusOK)
+		record := decodeBody[controllerAPIRecord](t, answer)
+		if record.StatusSession != nil || strings.Contains(answer.Body.String(), stored) {
+			t.Errorf("%s names the hidden session: %s", what, answer.Body)
+		}
+		requireControllerRecord(t, record, nil, written.WrittenAt, new(int64(2)))
+	}
+	if own := rig.publishRevision(t, project, new(stored), 3); deref(own.Session) != stored || deref(own.StatusSession) != stored {
+		t.Errorf("the daemon sent %s, and its answer holds %+v", stored, own)
+	}
+	if member := rig.readController(t, project); deref(member.Session) != stored {
+		t.Errorf("a member of %s reads the controller %+v, want %s", privateTestProject, member, stored)
 	}
 }

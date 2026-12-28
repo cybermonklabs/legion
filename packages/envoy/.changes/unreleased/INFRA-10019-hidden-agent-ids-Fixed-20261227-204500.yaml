@@ -4,6 +4,7 @@ body: |-
   An issue's `route_status`, `route_holder` and the filter `route_status=` take a role that only such an agent holds as a role that nobody holds.
   A question's `claimant` is null where the issue shows its claim holder as Dispatch. That holder's `last_seen` is null and its `holder_state` is `unknown`; `takeable_at` is set once the claim can be taken.
   The `session` of a check result or of a step is empty, a handoff has no `step_session`, a project's controller has no session, and the event of a new comment has no `suppressed_route_session_id`.
+  A near-copy check that such an agent caused has `actor_kind` `system` and `actor_id` `dispatch`.
   A message's `broadcast_id` is null for a reader who cannot see the broadcast.
   `GET /settings/new-issue` shows the configured session only to a reader who can see it, and a save by anybody else keeps it.
   The command bar gives its model no claim holder that the person who asks cannot see. An answer that names an agent is hidden from that person once they can no longer see the agent.

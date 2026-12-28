@@ -34,6 +34,7 @@ func TestIssuePolicyEnforcesUnfilteredReadsAndWrites(t *testing.T) {
 	ctx := context.Background()
 	system := openTestStore(t)
 	seedIssuePolicy(t, system)
+	turnRowSecurityOnForTest(t, system)
 	request, err := openRequestPool(ctx, system.Pool, asRequestRole, 1)
 	if err != nil {
 		t.Fatal(err)
@@ -170,6 +171,7 @@ func TestIssueInheritanceFunctionWalksHiddenAncestorsOnlyForVisibleSubjects(t *t
 	ctx := context.Background()
 	system := openTestStore(t)
 	seedHiddenInheritance(t, system)
+	turnRowSecurityOnForTest(t, system)
 	request, err := OpenRequestPool(ctx, system.Pool)
 	if err != nil {
 		t.Fatal(err)
@@ -323,6 +325,7 @@ func TestAnOpenViewerSeesEveryProjectOnlyWhileNoneIsPrivate(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	system := openTestStore(t)
+	turnRowSecurityOnForTest(t, system)
 	request, err := OpenRequestPool(ctx, system.Pool)
 	if err != nil {
 		t.Fatal(err)
@@ -337,6 +340,7 @@ func TestAnOpenViewerSeesEveryProjectOnlyWhileNoneIsPrivate(t *testing.T) {
 	open := WithViewer(ctx, Viewer{Person: "member@example.com", Sees: []string{"OLD"}, Open: true})
 	unknown := WithViewer(ctx, Viewer{Person: "unknown@example.com", Open: true})
 	limited := WithViewer(ctx, Viewer{Person: "limited@example.com", Sees: []string{"OLD"}})
+	none := WithViewer(ctx, Viewer{})
 	snapshot, err := request.BeginTx(open, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		t.Fatal(err)
@@ -348,6 +352,7 @@ func TestAnOpenViewerSeesEveryProjectOnlyWhileNoneIsPrivate(t *testing.T) {
 	policyIssueKeys(t, open, request, []string{"NEWER-1", "OLD-1"})
 	policyIssueKeys(t, unknown, request, []string{"NEWER-1", "OLD-1"})
 	policyIssueKeys(t, limited, request, []string{"OLD-1"})
+	policyIssueKeys(t, none, request, nil)
 	policyIssueKeys(t, open, snapshot, []string{"OLD-1"})
 	if tag, err := request.Exec(open, `update issues set title = 'Written' where key = 'NEWER-1'`); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("an open viewer's write in the newer project = %d rows: %v", tag.RowsAffected(), err)
@@ -401,7 +406,20 @@ func TestAnOpenViewerSeesEveryProjectOnlyWhileNoneIsPrivate(t *testing.T) {
 		policyIssueKeys(t, limited, request, []string{"OLD-1"})
 	}
 
+	var condition string
+	if err := system.Pool.QueryRow(ctx, `select pg_get_functiondef('dispatch_privacy_active()'::regprocedure)`).Scan(&condition); err != nil {
+		t.Fatal(err)
+	}
+	execFixture(t, ctx, system, "leave the privacy condition with no answer", `
+		create or replace function public.dispatch_privacy_active() returns boolean language sql stable security definer as $$ select null::boolean $$`)
+	policyIssueKeys(t, open, request, []string{"OLD-1"})
+	policyIssueKeys(t, unknown, request, nil)
+	policyIssueKeys(t, none, request, nil)
+	execFixture(t, ctx, system, "answer the privacy condition again", condition)
+	policyIssueKeys(t, open, request, []string{"NEWER-1", "OLD-1"})
+
 	seed("SECRET", "private")
+	policyIssueKeys(t, none, request, nil)
 	policyIssueKeys(t, open, request, []string{"OLD-1"})
 	policyIssueKeys(t, unknown, request, nil)
 	policyIssueKeys(t, limited, request, []string{"OLD-1"})
@@ -421,6 +439,7 @@ func TestIssueSearchKeysReadTheTextIndexAndAnswerReadableIssuesAlone(t *testing.
 		insert into issues (key, project_key, number, title, created_by, rank)
 			select 'PUB-' || n, 'PUB', n, case n when 2 then 'Astrolabe' else 'Sextant' end, '{"kind":"user","id":"alice"}', lpad(n::text, 8, '0') from generate_series(2, 400) n;
 		analyze issues`)
+	turnRowSecurityOnForTest(t, system)
 	request, err := OpenRequestPool(ctx, system.Pool)
 	if err != nil {
 		t.Fatal(err)
@@ -541,7 +560,7 @@ func TestIssueSearchKeysReadTheTextIndexAndAnswerReadableIssuesAlone(t *testing.
 	if err := system.Pool.QueryRow(ctx, `select pg_get_functiondef('dispatch_issue_search_keys(tsquery,text,bigint)'::regprocedure)`).Scan(&definition); err != nil {
 		t.Fatal(err)
 	}
-	const rule = `or i.project_key = any((select public.dispatch_viewer_projects())::text[])`
+	const rule = `or i.project_key in (select unnest((select public.dispatch_viewer_projects())))`
 	if strings.Count(definition, rule) != 1 || strings.Count(definition, match) != 1 {
 		t.Fatalf("the function does not hold its rule and its match once:\n%s", definition)
 	}
@@ -560,6 +579,7 @@ func TestInheritedValuesReadTheSameInAParallelWorker(t *testing.T) {
 	ctx := context.Background()
 	system := openTestStore(t)
 	seedHiddenInheritance(t, system)
+	turnRowSecurityOnForTest(t, system)
 	request, err := OpenRequestPool(ctx, system.Pool)
 	if err != nil {
 		t.Fatal(err)
@@ -629,6 +649,7 @@ func TestThePrivacyConditionSeesAPrivateProjectAPolicyHides(t *testing.T) {
 	execFixture(t, ctx, system, "hide private projects from requests", `
 		alter table projects enable row level security;
 		create policy public_projects on projects for select to dispatch_app using (visibility = 'public')`)
+	turnRowSecurityOnForTest(t, system)
 	request, err := OpenRequestPool(ctx, system.Pool)
 	if err != nil {
 		t.Fatal(err)
@@ -655,23 +676,23 @@ func TestTheIssuePolicyReadsTheViewersProjectsOnceAStatement(t *testing.T) {
 	ctx := context.Background()
 	system := openTestStore(t)
 	execFixture(t, ctx, system, "seed many issues", `
-		insert into projects (key, name, default_assignee) values ('MANY', 'Many', 'alice@example.com');
+		insert into projects (key, name, default_assignee) values ('MANY', 'Many', 'alice@example.com'), ('OTHER', 'Other', 'alice@example.com');
 		insert into issues (key, project_key, number, title, created_by, rank)
 			select 'MANY-' || n, 'MANY', n, 'An issue', '{"kind":"user","id":"alice"}', lpad(n::text, 8, '0') from generate_series(1, 40) n`)
-	read := func(projects string) (rows, calls int) {
+	read := func(other string, changes ...string) (rows, calls int) {
 		t.Helper()
 		tx, err := system.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
-		for _, statement := range []string{
-			`alter policy issue_viewer on issues using (project_key = any(` + projects + `))`,
+		for _, statement := range slices.Concat(changes, []string{
+			`update projects set visibility = '` + other + `' where key = 'OTHER'`,
 			`set local track_functions = 'all'`,
 			`set local enable_indexscan = off`, `set local enable_indexonlyscan = off`, `set local enable_bitmapscan = off`,
 			`select set_config('dispatch.viewer_sees', 'MANY', true), set_config('dispatch.viewer_open', 'true', true)`,
 			`set local role ` + RequestRole,
-		} {
+		}) {
 			if _, err := tx.Exec(ctx, statement); err != nil {
 				t.Fatalf("%s: %v", statement, err)
 			}
@@ -682,15 +703,18 @@ func TestTheIssuePolicyReadsTheViewersProjectsOnceAStatement(t *testing.T) {
 		if _, err := tx.Exec(ctx, `reset role`); err != nil {
 			t.Fatal(err)
 		}
-		if err := tx.QueryRow(ctx, `select calls from pg_stat_xact_user_functions where funcname = 'dispatch_viewer_projects'`).Scan(&calls); err != nil {
+		if err := tx.QueryRow(ctx, `select coalesce(sum(calls), 0) from pg_stat_xact_user_functions where funcname = 'dispatch_viewer_projects'`).Scan(&calls); err != nil {
 			t.Fatal(err)
 		}
 		return rows, calls
 	}
-	if rows, calls := read(`(select dispatch_viewer_projects())::text[]`); rows != 40 || calls != 1 {
-		t.Fatalf("the policy admitted %d rows over %d reads of the viewer's projects, want 40 over 1", rows, calls)
+	if rows, calls := read("public"); rows != 40 || calls != 0 {
+		t.Errorf("with every project public the policy admitted %d rows over %d reads of the viewer's projects, want 40 over none", rows, calls)
 	}
-	if rows, calls := read(`dispatch_viewer_projects()`); rows != 40 || calls < 40 {
-		t.Fatalf("a policy with no scalar subquery admitted %d rows over %d reads, want 40 over at least 40: the count does not see a read for each row", rows, calls)
+	if rows, calls := read("private"); rows != 40 || calls != 1 {
+		t.Errorf("with a private project the policy admitted %d rows over %d reads of the viewer's projects, want 40 over 1", rows, calls)
+	}
+	if rows, calls := read("private", `alter policy issue_viewer on issues using (project_key = any(dispatch_viewer_projects()))`); rows != 40 || calls < 40 {
+		t.Fatalf("a policy with no subquery admitted %d rows over %d reads, want 40 over at least 40: the count does not see a read for each row", rows, calls)
 	}
 }

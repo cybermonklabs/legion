@@ -28,6 +28,12 @@ func newAllPublicPair(t *testing.T, world *driveWorld) allPublicPair {
 
 func newAllPublicPairOn(t *testing.T, shared Deps, system *store.Store) allPublicPair {
 	t.Helper()
+	storetest.TurnRowSecurityOn(t, system)
+	return newPublicPairAsItStands(t, shared, system)
+}
+
+func newPublicPairAsItStands(t *testing.T, shared Deps, system *store.Store) allPublicPair {
+	t.Helper()
 	build := func(request *store.Store) *rlsServer {
 		deps := shared
 		deps.Store, deps.System = request, system
@@ -43,49 +49,76 @@ func newAllPublicPairOn(t *testing.T, shared Deps, system *store.Store) allPubli
 	}
 	return allPublicPair{
 		owner:   build(storetest.RequestAsOwner(t, system)),
-		request: build(storetest.Request(t, system)),
+		request: build(storetest.RequestAsReleased(t, system)),
 	}
 }
 
+// publicState is a state of a release while every project is public, with the role that a request works as in it.
+type publicState struct {
+	name  string
+	enter func(testing.TB, *store.Store)
+	role  string
+}
+
+// publicStates are in the order in which production goes through them.
+var publicStates = []publicState{
+	{"as released", storetest.AsReleased, store.OpenRole},
+	{"as the key fill begins", storetest.AsTheKeyFillBegins, store.RequestRole},
+	{"once every key is filled", storetest.AsFilled, store.RequestRole},
+}
+
+// TestAllPublicDeploymentUnchanged takes one world through the states of a release. In each one two new servers, which
+// keep no answer of the state before, answer every read: one works as the tables' owner, whom no policy holds, and the
+// other as the state has it.
 func TestAllPublicDeploymentUnchanged(t *testing.T) {
 	t.Parallel()
 	world := newDriveWorld(t)
 	writer := world.brokerSend("the drive's writing token", world.writer)
-	pair := newAllPublicPair(t, world)
+	login := storetest.Login(t, world.raw)
 	drives := maps.Clone(readRowDrives)
 	maps.Copy(drives, getWriteDrives)
-	var names []string
-	for _, route := range pair.request.served.routes() {
-		if route.Method != http.MethodGet {
-			continue
-		}
-		name := route.Method + " " + route.Pattern
-		if _, driven := drives[name]; !driven {
-			t.Errorf("%s has no drive in readRowDrives or getWriteDrives", name)
-			continue
-		}
-		names = append(names, name)
-	}
-	if len(names) == 0 {
-		t.Fatal("the server mounts no GET row with a drive")
-	}
-	for _, name := range names {
-		t.Run(name, func(t *testing.T) {
-			drive := drives[name]
-			target := world.fill(t, drive.target)
-			baseline := pair.owner.serve(t, writer.request(t, target))
-			pair.owner.awaitWork(t)
-			request := pair.request.serve(t, writer.request(t, target))
-			pair.request.awaitWork(t)
-			if want := max(drive.status, http.StatusOK); baseline.Code != want {
-				t.Fatalf("%s: current-source owner arm answered %d %s, want %d", target, baseline.Code, cutBody(baseline.Body.String()), want)
+	for _, state := range publicStates {
+		t.Run(state.name, func(t *testing.T) {
+			state.enter(t, world.raw)
+			pair := newPublicPairAsItStands(t, world.rig.deps, world.raw)
+			var asOwner, asRequest storetest.RequestRoles
+			compared := 0
+			for _, route := range pair.request.served.routes() {
+				if route.Method != http.MethodGet {
+					continue
+				}
+				name := route.Method + " " + route.Pattern
+				drive, driven := drives[name]
+				if !driven {
+					t.Errorf("%s has no drive in readRowDrives or getWriteDrives", name)
+					continue
+				}
+				compared++
+				t.Run(name, func(t *testing.T) {
+					target := world.fill(t, drive.target)
+					answer := func(server *rlsServer, roles *storetest.RequestRoles) *httptest.ResponseRecorder {
+						request := writer.request(t, target)
+						response := server.serve(t, request.WithContext(roles.Watch(request.Context(), name)))
+						server.awaitWork(t)
+						return response
+					}
+					baseline, request := answer(pair.owner, &asOwner), answer(pair.request, &asRequest)
+					if want := max(drive.status, http.StatusOK); baseline.Code != want {
+						t.Fatalf("%s: current-source owner arm answered %d %s, want %d", target, baseline.Code, cutBody(baseline.Body.String()), want)
+					}
+					if difference := allPublicDifference(request, baseline, drive.volatile); difference != "" {
+						t.Error(difference)
+					}
+				})
 			}
-			if difference := allPublicDifference(request, baseline, drive.volatile); difference != "" {
-				t.Error(difference)
+			if compared == 0 {
+				t.Fatal("the server mounts no GET row with a drive")
 			}
+			asOwner.Require(t, state.name+", on the owner's server", login)
+			asRequest.Require(t, state.name, state.role)
+			t.Logf("%s, compared all %d GET rows for current-source owner/request RLS parity; this is not an earlier-source compatibility oracle", state.name, compared)
 		})
 	}
-	t.Logf("compared all %d GET rows for current-source owner/request RLS parity; this is not an earlier-source compatibility oracle", len(names))
 }
 
 func allPublicDifference(got, want *httptest.ResponseRecorder, volatile []volatileMember) string {

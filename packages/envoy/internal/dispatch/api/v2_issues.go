@@ -404,7 +404,7 @@ func loadReferenceRowsV2(ctx context.Context, q queryer, ids []string) (map[stri
 		if err != nil {
 			return nil, err
 		}
-		documents[artifact.ID] = newArtifactV2(ctx, artifact, head)
+		documents[artifact.ID] = newArtifactV2(artifact, head)
 	}
 	return documents, rows.Err()
 }
@@ -689,8 +689,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	index := (!board || boardIndex) && !filters.Pinned && !open && parent == "" && len(labels) == 0 && !namesPriority && !namesAdvances &&
 		filters.UpdatedFrom == nil && filters.UpdatedTo == nil && filters.ClosedFrom == nil && filters.ClosedTo == nil
 	plainPage := !filters.Pinned && routeStatus == ""
-	stored := plainPage && (namesAdvances || namesPriority) &&
-		(!namesAdvances || s.priorityMembersFilled(r.Context())) && (!namesPriority || s.issueResolvedFilled(r.Context()))
+	stored := plainPage && (namesAdvances || namesPriority)
 	drops := stored && namesPriority && s.prioritySideDrops(r.Context(), priorities, unsetPriority)
 	walkCounted := index && (q != "" || filters.Roots)
 	counted := plainPage && parent == "" && (walkCounted || !index && q == "") && (stored || !namesPriority && !namesAdvances) && order == v2OrderStatus
@@ -796,7 +795,11 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	if wants("reach") {
 		reach := issueReachV2{}
 		if parts.issue.Route != nil || issueClaimSession(parts.issue.Claim) != "" {
-			roster := s.shownRosterOrUnknown(r.Context())
+			roster, err := s.shownRosterOrUnknown(r.Context()).judging(r.Context(), s.deps.Store.Pool, parts.issue.Claim)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
 			reach.IssueRouteReach = roster.reach(parts.issue.Route)
 			reach.IssueClaimLiveness = roster.claimLiveness(parts.issue.Claim, time.Now())
 		}
@@ -1068,7 +1071,7 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if answerNotModified(w, r, etag) {
+	if answerNotModified(w, r, sightedTag(r.Context(), etag)) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, answer)

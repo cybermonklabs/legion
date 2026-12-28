@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -150,21 +151,33 @@ func TestEachFullCallerOpensAHitOfItsOwnSearch(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	rig.issue(t, brokerTestProject, "Lanternwick harbour wall", nil)
-	const jobToken = "a-job-token-held-to-one-project"
+	const jobToken, accountToken = "a-job-token-held-to-one-project", "an-account-token-without-a-project"
 	rig.broker.Says(jobToken, liveJobNamedToken(rig.caller.jkt))
+	rig.broker.Says(accountToken, personlessAccountToken(rig.caller.jkt))
+	under := func(token string) func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
+		return func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
+			return rig.send(t, token, method, path, body)
+		}
+	}
 	callers := []struct {
-		name string
-		send func(t *testing.T, method, path string, body any) *httptest.ResponseRecorder
+		name, maker string
+		send        func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder
 	}{
-		{"alice", func(t *testing.T, method, path string, body any) *httptest.ResponseRecorder {
+		{"alice", "alice", func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
 			return dispatchRequest(t, rig.handler, method, path, body, "alice")
 		}},
-		{"the shared token", func(t *testing.T, method, path string, body any) *httptest.ResponseRecorder {
+		{"the shared token", "the shared token", func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
 			return bearerRequest(t, rig.handler, method, path, body)
 		}},
-		{"a job's token held to one project", func(t *testing.T, method, path string, body any) *httptest.ResponseRecorder {
-			return rig.send(t, jobToken, method, path, body)
+		{"the shared token naming a session", "the shared token", func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
+			named := maps.Clone(body)
+			if named != nil {
+				named["actor"] = map[string]any{"kind": "session", "id": "session-that-a-shared-token-names"}
+			}
+			return bearerRequest(t, rig.handler, method, path, named)
 		}},
+		{"a job's token held to one project", "the job", under(jobToken)},
+		{"the token of a service's account", "the account", under(accountToken)},
 	}
 	for _, caller := range callers {
 		for _, version := range []string{"/api/v1", "/api/v2"} {
@@ -182,7 +195,7 @@ func TestEachFullCallerOpensAHitOfItsOwnSearch(t *testing.T) {
 					}
 					path, body := version+"/search-records/"+search+"/opened-hits", openedHitOf(hits[0], 1)
 					for _, other := range callers {
-						if other.name != caller.name {
+						if other.maker != caller.maker {
 							requireOpenedHitRefused(t, other.name+" opens a hit of "+caller.name, other.send(t, http.MethodPost, path, body), apicode.SearchRecordNotYours)
 						}
 					}

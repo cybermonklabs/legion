@@ -216,10 +216,6 @@ func contentPolicySeedWhere(name string, side int) string {
 		return "t.filter_project_keys = array[" + QuoteLiteral(project) + "]::text[] and t.maker_key = " + QuoteLiteral("person:"+person)
 	case "user_agent_pin", "user_agent_read", "user_agent_reply_read", "user_agent_state":
 		return "t.project_key is null and t.owner = " + QuoteLiteral("person:"+person)
-	case "search_term_queue":
-		issue := QuoteLiteral([]string{"KEYCASE-1", "KEYCASE-2"}[side])
-		return "t.kind = 'message' and t.issue_key = " + issue + " and t.project_key = " + QuoteLiteral(project) +
-			" and t.item_id in (select m.id from public.messages m where m.issue_key = " + issue + ")"
 	}
 	if entry.Keyed() && !entry.Unkeyed && entry.Class != RowSecurityServer {
 		return "t." + pgx.Identifier{entry.KeyColumn()}.Sanitize() + " = " + QuoteLiteral(project)
@@ -235,16 +231,6 @@ func seedContentPolicyTable(t *testing.T, ctx context.Context, conn *pgx.Conn, t
 		t.Fatalf("read %s policy fixture: %v", table.name, err)
 	}
 	if held {
-		return
-	}
-	if table.name == "search_term_queue" {
-		issue := []string{"KEYCASE-1", "KEYCASE-2"}[side]
-		tag, err := conn.Exec(ctx, `insert into search_term_queue (kind, issue_key, item_id, old_search)
-			select 'message', m.issue_key, m.id, coalesce(m.search, ''::tsvector)
-			from public.messages m where m.id = (select id from public.messages where issue_key = $1 order by id limit 1)`, issue)
-		if err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("seed search_term_queue policy marker %d from its actual message: rows=%d (%v)", side, tag.RowsAffected(), err)
-		}
 		return
 	}
 	rows, _ := seedEntryRows(table.name)
@@ -309,7 +295,7 @@ func seedContentPolicyTable(t *testing.T, ctx context.Context, conn *pgx.Conn, t
 		row["settled_at"] = "'2026-01-02'"
 	case "document_edit_notices":
 		row["editors"], row["last_editor"], row["due_at"] = "'[]'", "null", "null"
-	case "embeddings", "meaning_vectors", "meaning_vectors_default":
+	case "embeddings":
 		row["owner_id"] = QuoteLiteral(issue)
 	case "session_titles":
 		row["session_id"] = QuoteLiteral(session)
@@ -325,7 +311,7 @@ func seedContentPolicyTable(t *testing.T, ctx context.Context, conn *pgx.Conn, t
 	case "user_issue_state", "user_ask_snooze", "user_document_reads", "user_threads", "user_agent_thread_dismissed":
 		row["login"] = QuoteLiteral(person)
 	case "search_text_versions":
-		row["id"], row["issue_key"], row["artifact_id"] = QuoteLiteral(issue), QuoteLiteral(issue), "null"
+		row["id"], row["issue_key"] = QuoteLiteral(issue), QuoteLiteral(issue)
 	case "search_records":
 		row["caller_kind"], row["caller_id"] = "'user'", QuoteLiteral(person)
 		row["filters"] = QuoteLiteral(`{"projects":["` + project + `"]}`)

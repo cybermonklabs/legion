@@ -14,7 +14,7 @@ end $$;
 revoke all on public.question_document_removals from public, dispatch_app;
 alter table public.question_document_removals enable row level security;
 create policy dispatch_row_security on public.question_document_removals to dispatch_app using (false) with check (false);
-create policy dispatch_other_roles on public.question_document_removals using (not (select public.dispatch_request_role()));
+create policy dispatch_other_roles on public.question_document_removals using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
 
 create function public.question_document_removal_proof() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
@@ -31,19 +31,6 @@ begin
   return null;
 end $$;
 revoke all on function public.question_document_removal_proof() from public;
-create trigger artifacts_question_document_removal_begin before delete on public.artifacts
-  for each statement execute function public.question_document_removal_proof();
-create constraint trigger artifacts_question_document_removal_proof after delete on public.artifacts
-  deferrable initially immediate for each row execute function public.question_document_removal_proof();
-create trigger artifacts_question_document_removal_finish after delete on public.artifacts
-  for each statement execute function public.question_document_removal_proof();
--- A document that was removed before this table existed has left its event alone.
-insert into public.question_document_removals (artifact_id)
-  select distinct removed.id
-    from (select (case when (payload -> 'artifact' ->> 'id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (payload -> 'artifact' ->> 'id')::uuid end) as id from public.events where type = 'artifact.removed') removed
-   where removed.id is not null
-  on conflict (artifact_id) do nothing;
-
 create or replace function public.question_document_revisions_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
@@ -82,8 +69,6 @@ return new;
 end
 $$;
 revoke all on function public.question_document_revisions_row_security_stamp() from public;
-create or replace trigger zz_row_security_stamp before insert or update of "artifact_id", "owner", "parties", "project_key" on public.question_document_revisions for each row execute function public.question_document_revisions_row_security_stamp();
-create or replace trigger zz_row_security_stamp_unfilled before update on public.question_document_revisions for each row when ((old.project_key is null and old.owner is null) and (new.project_key is null and new.owner is null)) execute function public.question_document_revisions_row_security_stamp();
 create or replace function public.question_version_revisions_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
@@ -122,8 +107,6 @@ return new;
 end
 $$;
 revoke all on function public.question_version_revisions_row_security_stamp() from public;
-create or replace trigger zz_row_security_stamp before insert or update of "artifact_id", "owner", "parties", "project_key" on public.question_version_revisions for each row execute function public.question_version_revisions_row_security_stamp();
-create or replace trigger zz_row_security_stamp_unfilled before update on public.question_version_revisions for each row when ((old.project_key is null and old.owner is null) and (new.project_key is null and new.owner is null)) execute function public.question_version_revisions_row_security_stamp();
 create or replace function public.question_owner_revisions_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
@@ -175,8 +158,6 @@ return new;
 end
 $$;
 revoke all on function public.question_owner_revisions_row_security_stamp() from public;
-create or replace trigger zz_row_security_stamp before insert or update of "artifact_id", "issue_key", "owner", "parties", "project_key" on public.question_owner_revisions for each row execute function public.question_owner_revisions_row_security_stamp();
-create or replace trigger zz_row_security_stamp_unfilled before update on public.question_owner_revisions for each row when ((old.project_key is null and old.owner is null) and (new.project_key is null and new.owner is null)) execute function public.question_owner_revisions_row_security_stamp();
 create or replace function question_document_bump(bump_artifact_id uuid) returns void language plpgsql
   set enable_seqscan = off set enable_bitmapscan = off as $$
 begin
@@ -337,3 +318,26 @@ revoke all on function public.messages_question_revisions() from public;
 $function$;
   end if;
 end $legacy$;
+lock table "public"."artifacts",
+  "public"."question_document_revisions",
+  "public"."question_owner_revisions",
+  "public"."question_version_revisions"
+  in share row exclusive mode nowait;
+create trigger artifacts_question_document_removal_begin before delete on public.artifacts
+  for each statement execute function public.question_document_removal_proof();
+create constraint trigger artifacts_question_document_removal_proof after delete on public.artifacts
+  deferrable initially immediate for each row execute function public.question_document_removal_proof();
+create trigger artifacts_question_document_removal_finish after delete on public.artifacts
+  for each statement execute function public.question_document_removal_proof();
+create or replace trigger zz_row_security_stamp before insert or update of "artifact_id", "owner", "parties", "project_key" on public.question_document_revisions for each row execute function public.question_document_revisions_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.question_document_revisions for each row when ((old.project_key is null and old.owner is null) and (new.project_key is null and new.owner is null)) execute function public.question_document_revisions_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "artifact_id", "owner", "parties", "project_key" on public.question_version_revisions for each row execute function public.question_version_revisions_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.question_version_revisions for each row when ((old.project_key is null and old.owner is null) and (new.project_key is null and new.owner is null)) execute function public.question_version_revisions_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "artifact_id", "issue_key", "owner", "parties", "project_key" on public.question_owner_revisions for each row execute function public.question_owner_revisions_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.question_owner_revisions for each row when ((old.project_key is null and old.owner is null) and (new.project_key is null and new.owner is null)) execute function public.question_owner_revisions_row_security_stamp();
+-- A document that was removed before this table existed has left its event alone.
+insert into public.question_document_removals (artifact_id)
+  select distinct removed.id
+    from (select (case when (payload -> 'artifact' ->> 'id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (payload -> 'artifact' ->> 'id')::uuid end) as id from public.events where type = 'artifact.removed') removed
+   where removed.id is not null
+  on conflict (artifact_id) do nothing;

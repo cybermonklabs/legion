@@ -58,8 +58,8 @@ func rankListingTextsOf(arm, order string, limited bool) rankListingTexts {
 		return listingShapesOf(func(pinned, paged bool) string { return build(pinned, paged, routed, source) })
 	}
 	return rankListingTexts{
-		present: listingTexts{walk: shapes(listingWalk, false), stored: shapes(listingStored, false), resolved: shapes(listingResolved, false)},
-		routed:  listingTexts{walk: shapes(listingWalk, true), stored: shapes(listingStored, true), resolved: shapes(listingResolved, true)},
+		present: listingTexts{walk: shapes(listingWalk, false), resolved: shapes(listingResolved, false)},
+		routed:  listingTexts{walk: shapes(listingWalk, true), resolved: shapes(listingResolved, true)},
 		atCut:   build(false, false, false, listingAtCut), pagedAtCut: build(false, true, false, listingAtCut),
 	}
 }

@@ -544,13 +544,14 @@ func agentPodDemandReader(t *testing.T, world *driveWorld) *podview.Reader {
 
 type podMetricsRuleControl struct {
 	PodReader
+	t       *testing.T
 	metrics *podview.Reader
 	denied  bool
 }
 
 func (r *podMetricsRuleControl) Read(ctx context.Context, sessions []podview.Session) ([]podview.Reading, error) {
 	if r.denied {
-		ctx = store.WithOwnerRules(ctx, "GET /pods without its owner declaration", nil)
+		ctx = store.WithOwnerRules(expectRuleRefusal(r.t, ctx, store.OwnerReadsPodMetrics), "GET /pods without its owner declaration", nil)
 	}
 	return r.metrics.Read(ctx, sessions)
 }
@@ -585,7 +586,7 @@ func TestAgentPodsReadsServerMetricsOnlyForVisibleSessions(t *testing.T) {
 			('spend', $2, now() - interval '1 day', 'example-project.spend.why', now(), 9000)`, visible, sightHiddenSession)
 	seedExec(t, f.rig.database, "hold metric refreshes",
 		`update podview_metric_refreshes set attempted_at = now(), held_until = now() + interval '1 hour'`)
-	reader := &podMetricsRuleControl{PodReader: bindings}
+	reader := &podMetricsRuleControl{PodReader: bindings, t: t}
 	f.rig.served.deps.PodView = reader
 	read := func(prefix, login, query string) []agentPodRow {
 		t.Helper()

@@ -411,3 +411,21 @@ func TestCanonicalSessionMutationAnnouncesOnlyAfterCommit(t *testing.T) {
 		t.Fatalf("old writer metadata change announced %q, want empty payload", got)
 	}
 }
+
+// TestASessionOfAPersonOfAnUnknownKindIsHeldToItsOneProject, as a limited person's is. The control is a full member.
+func TestASessionOfAPersonOfAnUnknownKindIsHeldToItsOneProject(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
+	changeRow(t, database, `alter table people drop constraint people_member_kind_check`)
+	for kind, want := range map[string]string{"guest": "ALPHA", "restricted": "ALPHA", "full": ""} {
+		changeRow(t, database, `insert into people (email, member_kind) values ($1, $2)`, kind+"@example.com", kind)
+		if _, err := RecordSessionUse(t.Context(), database.Pool, SessionUse{Session: "of-" + kind, Person: kind + "@example.com", Projects: []string{"ALPHA"}}); err != nil {
+			t.Fatal(err)
+		}
+		var project string
+		if err := database.Pool.QueryRow(t.Context(), `select coalesce(project_key, '') from agent_sessions where id = $1`, "of-"+kind).Scan(&project); err != nil || project != want {
+			t.Errorf("the session of a member of the kind %s is held to %q (%v), want %q", kind, project, err, want)
+		}
+	}
+}

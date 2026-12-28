@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -149,6 +150,7 @@ type legionBoardPopulation struct {
 	cards     map[string][]legionBoardCard
 	telemetry legionBoardTelemetry
 	ranked    []string
+	p0Holders *int
 	times     legionBoardReadTimes
 }
 
@@ -201,6 +203,9 @@ func (s *server) readLegionBoard(ctx context.Context, project string, visible []
 	}
 	describing := time.Now()
 	if err := population.describe(ctx, pool); err != nil {
+		return nil, err
+	}
+	if err := population.countP0Holders(ctx, pool); err != nil {
 		return nil, err
 	}
 	population.times.priority = time.Since(describing)
@@ -509,6 +514,61 @@ func (p *legionBoardPopulation) describe(ctx context.Context, pool *store.Pool) 
 	return rows.Err()
 }
 
+func (p *legionBoardPopulation) countP0Holders(ctx context.Context, pool *store.Pool) error {
+	if p.admission == nil || p.admission.P0Holders == nil {
+		return nil
+	}
+	misses, err := callerMissesProject(ctx, pool)
+	if err != nil {
+		return err
+	}
+	if !misses {
+		p.p0Holders = p.admission.P0Holders
+		return nil
+	}
+	held, err := p0Among(ctx, pool, p.slotHolders())
+	if err != nil {
+		return err
+	}
+	p.p0Holders = new(len(held))
+	return nil
+}
+
+func p0Among(ctx context.Context, q queryer, keys []string) (map[string]bool, error) {
+	rows, err := q.Query(ctx, priorityStatement(ctx, `
+		with recursive subjects as (select unnest($1::text[]) as key), `+refs.IssuePriorityTerms+`
+		select i.key
+		from issues i
+		`+refs.IssuePriorityJoin+`
+		where i.key = any($1) and `+refs.IssuePriorityResolved+` = 0
+	`), keys)
+	if err != nil {
+		return nil, fmt.Errorf("read which slot holders are P0: %w", err)
+	}
+	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which slot holders are P0: %w", err)
+	}
+	p0 := make(map[string]bool, len(found))
+	for _, key := range found {
+		p0[key] = true
+	}
+	return p0, nil
+}
+
+func (p *legionBoardPopulation) slotHolders() []string {
+	if p.admission != nil && len(p.admission.Active) > 0 {
+		return p.admission.Active
+	}
+	holders := []string{}
+	for key, issue := range p.issues {
+		if issue.state.Slot != nil {
+			holders = append(holders, key)
+		}
+	}
+	return holders
+}
+
 func (p *legionBoardPopulation) readPhaseWork(ctx context.Context, pool *store.Pool) error {
 	var climbed []string
 	taken := map[string]bool{}
@@ -640,19 +700,9 @@ func legionBoardCompute(p *legionBoardPopulation, now time.Time) legionBoardResp
 		columns = append(columns, legionBoardColumn{ID: column.ID, Label: legionBoardColumnLabels[column.ID], Cards: made})
 	}
 
-	header := legionBoardHeader{QueueLength: len(cards[legion.ColumnQueue])}
-	if p.admission != nil && len(p.admission.Active) > 0 {
-		header.SlotsInUse = len(p.admission.Active)
-	} else {
-		for _, issue := range p.issues {
-			if issue.state.Slot != nil {
-				header.SlotsInUse++
-			}
-		}
-	}
+	header := legionBoardHeader{QueueLength: len(cards[legion.ColumnQueue]), SlotsInUse: len(p.slotHolders()), P0Holders: p.p0Holders}
 	if p.admission != nil {
 		header.SlotCap = p.admission.Cap
-		header.P0Holders = p.admission.P0Holders
 		header.Trees = len(p.admission.Trees)
 	}
 	if read := p.read; read != nil {
