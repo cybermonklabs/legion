@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A file that a person sent to an agent they may not see stays out of that agent's conversation for every reader. Before, a reader who may not see the file's first version could find the file in the lists of the conversation once it had a later version, and an upload of the same name became a new version of it.
+time: 2026-12-28T15:00:00Z
+custom:
+  Issue: INFRA-10019
