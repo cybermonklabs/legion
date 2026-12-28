@@ -2,8 +2,9 @@ package eventidtest
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/binary"
-	"encoding/json"
+	"encoding/gob"
 	"errors"
 	"fmt"
 	"io"
@@ -26,11 +27,8 @@ type pgParser interface {
 	scan(input string) (*pganalyze.ScanResult, error)
 }
 
-// parserHelperRunfile is the race-off helper that this library's data puts in the runfiles of every Bazel test
-// that links it.
 const parserHelperRunfile = "_main/packages/envoy/internal/dispatch/eventidtest/pgqueryhelper/pgqueryhelper_/pgqueryhelper"
 
-// theParser is the helper process under Bazel, and this process in a plain go test, which has no runfiles.
 var theParser = sync.OnceValue(func() pgParser {
 	path := parserHelperPath()
 	if path == "" {
@@ -67,10 +65,14 @@ func (inProcessParser) plpgsql(input string) (string, error) {
 func (inProcessParser) scan(input string) (*pganalyze.ScanResult, error) { return pgquery.Scan(input) }
 
 type parserHelper struct {
-	mu        sync.Mutex
+	command   *exec.Cmd
+	stdin     io.Closer
+	writing   sync.Mutex
 	questions *bufio.Writer
+	mu        sync.Mutex
 	asked     uint64
 	waiting   map[uint64]chan helperAnswer
+	stopping  bool
 }
 
 type helperAnswer struct {
@@ -78,8 +80,11 @@ type helperAnswer struct {
 	body []byte
 }
 
-func startParserHelper(path string) (*parserHelper, error) {
+func startParserHelper(path string, env ...string) (*parserHelper, error) {
 	command := exec.Command(path)
+	if len(env) > 0 {
+		command.Env = append(os.Environ(), env...)
+	}
 	command.Stderr = os.Stderr
 	stdin, err := command.StdinPipe()
 	if err != nil {
@@ -92,12 +97,24 @@ func startParserHelper(path string) (*parserHelper, error) {
 	if err := command.Start(); err != nil {
 		return nil, err
 	}
-	helper := &parserHelper{questions: bufio.NewWriterSize(stdin, 1<<20), waiting: map[uint64]chan helperAnswer{}}
-	go helper.readAnswers(command, bufio.NewReaderSize(stdout, 1<<20))
+	helper := &parserHelper{command: command, stdin: stdin, questions: bufio.NewWriterSize(stdin, 1<<20), waiting: map[uint64]chan helperAnswer{}}
+	go helper.readAnswers(bufio.NewReaderSize(stdout, 1<<20))
 	return helper, nil
 }
 
-func (h *parserHelper) readAnswers(command *exec.Cmd, answers io.Reader) {
+func (h *parserHelper) stop() error {
+	h.mu.Lock()
+	h.stopping = true
+	h.mu.Unlock()
+	h.writing.Lock()
+	defer h.writing.Unlock()
+	if err := h.stdin.Close(); err != nil {
+		return err
+	}
+	return h.command.Wait()
+}
+
+func (h *parserHelper) readAnswers(answers io.Reader) {
 	for {
 		var header [13]byte
 		_, err := io.ReadFull(answers, header[:])
@@ -105,15 +122,18 @@ func (h *parserHelper) readAnswers(command *exec.Cmd, answers io.Reader) {
 		if err == nil {
 			_, err = io.ReadFull(answers, answer.body)
 		}
-		if err != nil {
-			log.Fatalf("eventidtest: PostgreSQL's parser helper stopped answering: %v (the helper: %v)", err, command.Wait())
-		}
 		id := binary.BigEndian.Uint64(header[:8])
 		h.mu.Lock()
+		stopping := h.stopping
 		reply, asked := h.waiting[id]
 		delete(h.waiting, id)
 		h.mu.Unlock()
-		if !asked {
+		switch {
+		case err != nil && stopping:
+			return
+		case err != nil:
+			log.Fatalf("eventidtest: PostgreSQL's parser helper stopped answering: %v", err)
+		case !asked:
 			log.Fatalf("eventidtest: PostgreSQL's parser helper answered question %d, which was not asked", id)
 		}
 		reply <- answer
@@ -126,10 +146,12 @@ func (h *parserHelper) ask(op byte, input string) helperAnswer {
 	h.asked++
 	id := h.asked
 	h.waiting[id] = reply
+	h.mu.Unlock()
 	var header [13]byte
 	binary.BigEndian.PutUint64(header[:8], id)
 	header[8] = op
 	binary.BigEndian.PutUint32(header[9:], uint32(len(input)))
+	h.writing.Lock()
 	_, err := h.questions.Write(header[:])
 	if err == nil {
 		_, err = h.questions.WriteString(input)
@@ -137,54 +159,50 @@ func (h *parserHelper) ask(op byte, input string) helperAnswer {
 	if err == nil {
 		err = h.questions.Flush()
 	}
-	h.mu.Unlock()
+	h.writing.Unlock()
 	if err != nil {
 		log.Fatalf("eventidtest: ask PostgreSQL's parser helper: %v", err)
 	}
-	answer := <-reply
-	if answer.kind == 'p' {
-		panic(string(answer.body))
-	}
-	return answer
+	return <-reply
 }
 
-func (a helperAnswer) err() error {
-	switch a.kind {
+func (h *parserHelper) answer(op, want byte, input string) ([]byte, error) {
+	answer := h.ask(op, input)
+	switch answer.kind {
+	case want:
+		return answer.body, nil
 	case 'e':
 		parseError := &pgparser.Error{}
-		if err := json.Unmarshal(a.body, parseError); err != nil {
-			log.Fatalf("eventidtest: PostgreSQL's parser helper sent an unreadable parse error %q: %v", a.body, err)
+		if err := gob.NewDecoder(bytes.NewReader(answer.body)).Decode(parseError); err != nil {
+			log.Fatalf("eventidtest: PostgreSQL's parser helper sent an unreadable parse error %q: %v", answer.body, err)
 		}
-		return parseError
+		return nil, parseError
 	case 'f':
-		return errors.New(string(a.body))
+		return nil, errors.New(string(answer.body))
+	case 'p':
+		panic(string(answer.body))
 	}
-	return nil
+	log.Fatalf("eventidtest: PostgreSQL's parser helper answered operation %q with kind %q, not %q", op, answer.kind, want)
+	return nil, nil
 }
 
 func (h *parserHelper) sql(input string) (string, error) {
-	answer := h.ask('s', input)
-	if err := answer.err(); err != nil {
-		return "", err
-	}
-	return string(answer.body), nil
+	tree, err := h.answer('s', 't', input)
+	return string(tree), err
 }
 
 func (h *parserHelper) plpgsql(input string) (string, error) {
-	answer := h.ask('p', input)
-	if err := answer.err(); err != nil {
-		return "", err
-	}
-	return string(answer.body), nil
+	tree, err := h.answer('p', 't', input)
+	return string(tree), err
 }
 
 func (h *parserHelper) scan(input string) (*pganalyze.ScanResult, error) {
-	answer := h.ask('c', input)
-	if err := answer.err(); err != nil {
+	encoded, err := h.answer('c', 'c', input)
+	if err != nil {
 		return nil, err
 	}
 	result := &pganalyze.ScanResult{}
-	return result, proto.Unmarshal(answer.body, result)
+	return result, proto.Unmarshal(encoded, result)
 }
 
 type differentialParser struct {

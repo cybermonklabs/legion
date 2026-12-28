@@ -5,8 +5,9 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/binary"
-	"encoding/json"
+	"encoding/gob"
 	"errors"
 	"fmt"
 	"io"
@@ -30,13 +31,13 @@ const (
 )
 
 func main() {
-	if err := serve(os.Stdin, os.Stdout); err != nil {
+	if err := serve(os.Stdin, os.Stdout, answerOf); err != nil {
 		fmt.Fprintf(os.Stderr, "pgqueryhelper: %v\n", err)
 		os.Exit(1)
 	}
 }
 
-func serve(in io.Reader, out io.Writer) error {
+func serve(in io.Reader, out io.Writer, answer func(op byte, input string) (kind byte, body []byte)) error {
 	questions := bufio.NewReaderSize(in, 1<<20)
 	answers := bufio.NewWriterSize(out, 1<<20)
 	var mu sync.Mutex
@@ -59,7 +60,7 @@ func serve(in io.Reader, out io.Writer) error {
 		slots <- struct{}{}
 		running.Go(func() {
 			defer func() { <-slots }()
-			kind, body := answerOf(header[8], string(input))
+			kind, body := answerSafely(answer, header[8], string(input))
 			mu.Lock()
 			defer mu.Unlock()
 			var frame [13]byte
@@ -80,12 +81,16 @@ func serve(in io.Reader, out io.Writer) error {
 	}
 }
 
-func answerOf(op byte, input string) (kind byte, body []byte) {
+func answerSafely(answer func(op byte, input string) (kind byte, body []byte), op byte, input string) (kind byte, body []byte) {
 	defer func() {
 		if value := recover(); value != nil {
 			kind, body = kindPanic, []byte(fmt.Sprint(value))
 		}
 	}()
+	return answer(op, input)
+}
+
+func answerOf(op byte, input string) (kind byte, body []byte) {
 	var err error
 	switch op {
 	case opSQL:
@@ -103,11 +108,11 @@ func answerOf(op byte, input string) (kind byte, body []byte) {
 		err = fmt.Errorf("no operation %q", op)
 	}
 	if parseError, ok := err.(*pgparser.Error); ok {
-		encoded, encodeErr := json.Marshal(parseError)
-		if encodeErr != nil {
+		var encoded bytes.Buffer
+		if encodeErr := gob.NewEncoder(&encoded).Encode(parseError); encodeErr != nil {
 			return kindFailure, []byte(encodeErr.Error())
 		}
-		return kindError, encoded
+		return kindError, encoded.Bytes()
 	}
 	if err != nil {
 		return kindFailure, []byte(err.Error())
