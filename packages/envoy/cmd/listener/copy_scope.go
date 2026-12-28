@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/frameprojects"
+	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
 type copyScope struct {
@@ -27,9 +28,13 @@ type copyScope struct {
 func copyScopeOf(reader, subject, origin string, data []byte) copyScope {
 	scope := copyScope{reader: reader, session: sessionNamedBy(subject), subject: subject, origin: origin, text: frameprojects.Read(data)}
 	scope.form, scope.isForm = contracts.PerSessionFormOf(subject)
-	if scope.text.Delivery != nil && errors.Is(scope.text.EventErr, frameprojects.ErrDispatchProjectUnread) {
+	if errors.Is(scope.text.EventErr, frameprojects.ErrDispatchProjectUnread) {
+		own := scope.ownDirectMessage
+		if scope.text.Delivery == nil {
+			own = scope.ownConversationFileAnswer
+		}
 		var err error
-		if scope.direct, err = scope.ownDirectMessage(); err != nil {
+		if scope.direct, err = own(); err != nil {
 			scope.text.EventErr = err
 		}
 	}
@@ -51,6 +56,44 @@ func (s copyScope) ownDirectMessage() (bool, error) {
 		return false, err
 	}
 	return named == s.reader || s.subject == contracts.LegacyAgentSubject(s.reader) && named == sessionNamedBy(s.origin), nil
+}
+
+// ownConversationFileAnswer reports whether the copy answers an ask the reader wrote on a file an
+// agent's conversation holds, compared as ownDirectMessage compares its session. Such a file is in
+// no project, so no project places the answer; the reader wrote the question and the answer is for
+// it, so the copy may reach it on its own subject, as a direct message does.
+func (s copyScope) ownConversationFileAnswer() (bool, error) {
+	asker, err := askerOfConversationFileAnswer(s.text.Event)
+	if err != nil || asker == "" {
+		return false, err
+	}
+	return asker == s.reader || s.subject == contracts.LegacyAgentSubject(s.reader) && asker == sessionNamedBy(s.origin), nil
+}
+
+var conversationFileAnswerEventKeys = append(slices.Clone(directMessageEventKeys), "quiet")
+
+// askerOfConversationFileAnswer is the session that wrote the ask event answers, when event is an
+// ask.answered on a file whose event and ask name no project and no issue, and the ask's author is
+// a session; otherwise it is empty.
+func askerOfConversationFileAnswer(event map[string]json.RawMessage) (string, error) {
+	file := roleframe.JSONText(event["artifact_id"])
+	if file == "" || roleframe.JSONText(event["project"]) != "" || roleframe.JSONText(event["issue_key"]) != "" ||
+		!jsonKeysAmong(event, conversationFileAnswerEventKeys...) || roleframe.JSONText(event["type"]) != "ask.answered" {
+		return "", nil
+	}
+	ask, err := roleframe.JSONObject(event["payload"])
+	if err != nil || ask == nil {
+		return "", err
+	}
+	author, err := roleframe.JSONObject(ask["author"])
+	if err != nil || author == nil {
+		return "", err
+	}
+	if roleframe.JSONText(ask["issue_key"]) != "" || roleframe.JSONText(ask["artifact_id"]) != file ||
+		roleframe.JSONText(author["kind"]) != "session" {
+		return "", nil
+	}
+	return roleframe.JSONText(author["id"]), nil
 }
 
 func sessionNamedBy(subject string) string {

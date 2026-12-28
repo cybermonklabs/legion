@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  The listener delivers an answer on an ask of a file an agent's conversation holds to the session
+  that asked, on that session's own subject or Dispatch's form of it, as it delivers a direct
+  message. Such an `ask.answered` names no project and no issue, so a listener that serves only named
+  projects withheld every copy, and so did any listener, for a session registered with a broker
+  token, while a private project exists that the token does not name, both under
+  `dispatch_project_unread`. The exception covers only an `ask.answered` whose event and ask name no
+  project and no issue, on a file, whose ask a session wrote that is the reading session. Copies to
+  the ask's followers and to the parties the answer names stay withheld there, as does every other
+  Dispatch event that names no project.
+time: 2026-12-28T03:13:46Z
+custom:
+  Issue: INFRA-9398
