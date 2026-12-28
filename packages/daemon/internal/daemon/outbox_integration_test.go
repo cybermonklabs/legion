@@ -618,8 +618,10 @@ func TestAPersonsHandoverIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing.T
 		{name: "the label taken off between the queue and the retry", key: "LEGION-754", observed: "triage", logged: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// R53: each read decides from the facts Dispatch keeps on the row: the person's label at 3,
+			// after the last status move at 2, and the refused write's interleaved change moves neither.
 			shown := dispatch.Issue{Key: tc.key, Status: tc.observed, Title: tc.key, Rank: "A", Labels: []string{dispatch.LegionLabel},
-				HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: 4}
+				HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: 4, StatusSeq: 2, LegionLabelSeq: 3, LegionLabelBy: "user"}
 			reread := shown
 			reread.LastSeq, reread.HandedOver = shown.LastSeq+1, tc.labelled
 			if !tc.labelled {
@@ -899,6 +901,11 @@ func TestAMigratedStatusRowRunsUnderItsOwnRule(t *testing.T) {
 			t.Fatalf("%s carries kind %q after the migration, want %q", row.name, write.Kind, row.want)
 		}
 		read := dispatch.Issue{Key: row.issue, Status: write.ObservedStatus, HandedOver: true}
+		if write.Kind == record.PersonHandoverStatusRow {
+			// R53: the rule decides from the facts Dispatch keeps on the row: the person's label, set
+			// with the issue's last status move, still stands.
+			read.Labels, read.StatusSeq, read.LegionLabelSeq, read.LegionLabelBy = []string{dispatch.LegionLabel}, 1, 1, "user"
+		}
 		rule, err := ruleFor(write.Kind)
 		if err != nil {
 			t.Fatalf("%s has no rule after the migration: %v", row.name, err)
