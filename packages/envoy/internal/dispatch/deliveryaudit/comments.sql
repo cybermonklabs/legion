@@ -141,25 +141,30 @@ owed as (
     where m.target ~ '^(session|role):.+$'
 ),
 destinations as (
-    select b.id as comment_id, d.subject, regexp_replace(d.subject, '^notifications\.role\.', '') as name
+    select b.id as comment_id, d.subject,
+           case when starts_with(d.subject, 'notifications.agent.') then substr(d.subject, 21)
+                when starts_with(d.subject, 'notifications.role.') then substr(d.subject, 20) end as name
     from base b
     cross join lateral unnest(b.destinations) as d(subject)
 ),
 readings as (
     select d.comment_id,
            case
-               when d.subject ~ '^notifications\.agent\.(([A-Z][A-Z0-9]{1,9}|_|\*)\.)?[^.]+$'
-                    and split_part(d.subject, '.', -1) not in ('*', '>')
-                   then 'session:' || split_part(d.subject, '.', -1)
-               when d.subject ~ '^notifications\.role\.' and d.name <> '' and d.name !~ '[*>]'
-                   then 'role:' || case
-                       when d.name ~ '^(_|[A-Z][A-Z0-9]{1,9})\.[^.]+$'
-                            and (split_part(d.name, '.', 1) = '_'
-                                 or split_part(d.name, '.', 2) ~ '^legion-[a-z][a-z0-9]{1,9}-.')
-                           then split_part(d.name, '.', 2)
-                       else d.name
-                   end
-               else 'session:' || (case when octet_length(substring(d.subject from '^notifications\.dispatch\.agent\.(?:_|[A-Z][A-Z0-9]{1,9})\.([-/_=A-Za-z0-9]+)$')) <= 1905 then substring(d.subject from '^notifications\.dispatch\.agent\.(?:_|[A-Z][A-Z0-9]{1,9})\.([-/_=A-Za-z0-9]+)$') end)
+               when starts_with(d.subject, 'notifications.agent.') then 'session:' || case
+                   when split_part(d.name, '.', -1) in ('', '*', '>') then null
+                   when strpos(d.name, '.') = 0 then d.name
+                   when d.name ~ '^([A-Z][A-Z0-9]{1,9}|_|\*)\.[^.]+$' then split_part(d.name, '.', -1)
+               end
+               when starts_with(d.subject, 'notifications.role.') then 'role:' || case
+                   when d.name = '' or strpos(d.name, '*') > 0 or strpos(d.name, '>') > 0 then null
+                   when strpos(d.name, '.') = 0 then d.name
+                   when d.name ~ '^(_|[A-Z][A-Z0-9]{1,9})\.[^.]+$'
+                        and (split_part(d.name, '.', 1) = '_'
+                             or split_part(d.name, '.', 2) ~ '^legion-[a-z][a-z0-9]{1,9}-.')
+                       then split_part(d.name, '.', 2)
+                   else d.name
+               end
+               when starts_with(d.subject, 'notifications.dispatch.agent.') then 'session:' || (case when octet_length(substring(d.subject from '^notifications\.dispatch\.agent\.(?:_|[A-Z][A-Z0-9]{1,9})\.([-/_=A-Za-z0-9]+)$')) <= 1905 then substring(d.subject from '^notifications\.dispatch\.agent\.(?:_|[A-Z][A-Z0-9]{1,9})\.([-/_=A-Za-z0-9]+)$') end)
            end as target
     from destinations d
 ),
