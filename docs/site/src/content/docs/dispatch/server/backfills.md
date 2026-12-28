@@ -44,11 +44,13 @@ At its end it logs `dispatch: the key fill leaves sessions without a project`: `
 The third, `agent_sessions_keys`, fills the keys of the rows themselves.
 
 `key_fills` holds a row for each table, and for each further step over a table a row under the step's name: `next_block`, where the next batch starts; `stale`, the rows filled in this walk; `filled`, the rows filled so far; `unsourced`, the rows whose source is not there; `started_at`, when a fill first began to write the table; and `done_at`, when the table was done.
-A row can name a row that was deleted or is not saved yet.
-The fill marks it as closed: everybody reads it as before while nothing is hidden, and nobody reads it once something is.
+A row can name a row that was deleted or is not saved yet, and the fill then marks it.
+While nothing is hidden, everybody reads a marked row as before.
+Once something is, only a person who sees every project reads it if it is a link, and nobody reads it if it holds words.
 If the missing row comes later, the mark goes and the row gets its keys.
-A row whose source is there but has no key yet never gets the mark.
-`unsourced` counts the whole table once `done_at` is set, and until then the blocks that this walk has passed; it is empty for a table whose rows take no key from another row.
+A row whose source is there but has no key yet never gets a mark.
+`unsourced` counts the marked rows, without those that took the mark over from their source.
+It counts the whole table once `done_at` is set, and until then the blocks that this walk has passed; it is empty for a table whose fill counts none.
 Where it is not 0 at the end, the job also logs it, as `rows` in `dispatch: the key fill leaves rows without their source`.
 The number stops nothing.
 Before the first block of a table, the job commits `started_at` and waits until each transaction of this database that had begun to write by then has ended.

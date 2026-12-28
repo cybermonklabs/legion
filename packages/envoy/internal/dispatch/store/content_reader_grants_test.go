@@ -33,6 +33,7 @@ func TestContentSchemaProducersGrantOnlyNamedReaderColumns(t *testing.T) {
 		"20261225211412_session_title_writer_provenance.up.sql",
 		"20261226000502_retained_document_revisions.up.sql",
 		"20261227022148_key_fill_control.up.sql",
+		"20261228093000_key_fills_unsourced.up.sql",
 	}
 	split, err := RowSecurityContentMigrations()
 	if err != nil {

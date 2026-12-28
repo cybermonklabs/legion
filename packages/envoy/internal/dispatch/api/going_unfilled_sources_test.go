@@ -335,6 +335,25 @@ func TestARunKeepsTheProjectThatAnOldWriterNotedElsewhere(t *testing.T) {
 	requireRunsOncePrivate(t, rig, []keptRun{{"a message of an old writer", run, false}})
 }
 
+// TestARunKeepsTheMarkOfAMessageWhoseQuestionIsNotThere: while everything is public a run copies what a message says of a
+// question that is not stored, and the copy has to stay closed like the message once something is hidden.
+func TestARunKeepsTheMarkOfAMessageWhoseQuestionIsNotThere(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	run := newSourceRunner(t, rig).start(t)
+	issue := rig.issue(t, brokerTestProject, "The launch", nil)
+	const message, question = "9e000000-0000-4000-8000-000000000021", "9e000000-0000-4000-8000-000000000022"
+	seedExec(t, rig.database, "a message about a question that is not there", `insert into messages (id, issue_key, author, body)
+		values ($1, $2, '{"kind":"system","id":"dispatch-reviewer"}', 'Write question ' || $3 || ' again, so that a reader understands it.')`, message, issue, question)
+	if err := run.reply(t, "It is all described [plainly here](dispatch://"+issue+"/message/"+message+")."); err != nil {
+		t.Fatalf("reply with a link to the message: %v", err)
+	}
+	copied := run.copied(t)
+	if slices.Sort(copied); !slices.Equal(copied, []string{store.NobodyTarget, brokerTestProject}) {
+		t.Errorf("the run that copied the message names the projects %v, want the message's own and %s", copied, store.NobodyTarget)
+	}
+}
+
 // TestARunKeepsNoCopyOfASourceThatCannotBeFilled: a transaction that holds the source ends the step with an error, and
 // the same step succeeds once it has ended.
 func TestARunKeepsNoCopyOfASourceThatCannotBeFilled(t *testing.T) {
