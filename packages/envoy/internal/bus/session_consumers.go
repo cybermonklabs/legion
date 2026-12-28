@@ -1475,11 +1475,7 @@ type consumerRead struct {
 
 func (c *Client) consumerInfo(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
 	ctx, cancel := context.WithCancel(ctx)
-	var asked sync.WaitGroup
-	defer func() {
-		cancel()
-		asked.Wait()
-	}()
+	defer cancel()
 	reads := make(chan consumerRead, 1+len(consumerReadRepeatsAfter))
 	ask := func() {
 		var read consumerRead
@@ -1500,7 +1496,7 @@ func (c *Client) consumerInfo(ctx context.Context, name string) (*jetstream.Cons
 			timer.Stop()
 		}
 	}
-	asked.Go(ask)
+	go ask()
 	for requests := 1; ; {
 		select {
 		case read := <-reads:
@@ -1527,10 +1523,10 @@ func (c *Client) consumerInfo(ctx context.Context, name string) (*jetstream.Cons
 			timer.ResetAt(began.Add(repeats[0] + consumerReadRepeatWait))
 		case places <- struct{}{}:
 			requests++
-			asked.Go(func() {
+			go func() {
 				defer func() { <-openConsumerReadRepeats }()
 				ask()
-			})
+			}()
 			endRepeat()
 		}
 	}
