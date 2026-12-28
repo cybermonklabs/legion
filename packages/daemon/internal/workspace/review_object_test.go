@@ -112,7 +112,7 @@ func TestReviewObjectReadAllowsCatFileResponseAtItsObjectBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := openReviewObjectStore(t.Context(), run, f.ws.Dir)
+	store, err := openReviewObjectStore(t.Context(), run, f.ws.Dir, reviewSHA1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ func TestReviewObjectVerifierRequiresTheRequestedIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := newReviewStore(t.Context(), run, t.TempDir())
+	store, err := newReviewStore(t.Context(), run, t.TempDir(), reviewSHA1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +155,7 @@ func TestReviewFileUsesTheRecordedCommitNotTheWorkingCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := newReviewStore(t.Context(), run, t.TempDir())
+	store, err := newReviewStore(t.Context(), run, t.TempDir(), reviewSHA1)
 	if err != nil {
 		t.Fatal(err)
 	}

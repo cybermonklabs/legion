@@ -1,0 +1,33 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "fanoutcmd",
+    srcs = [
+        "check_read.go",
+        "check_read_report.go",
+        "command.go",
+        "kubeapi.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/infra/fanoutcmd",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@org_golang_google_api//container/v1:container",
+        "@org_golang_google_api//googleapi",
+        "@org_golang_google_api//option",
+        "@org_golang_x_oauth2//:oauth2",
+        "@org_golang_x_oauth2//google",
+    ],
+)
+
+go_test(
+    name = "fanoutcmd_test",
+    size = "small",  # keep
+    srcs = [
+        "check_read_report_test.go",
+        "check_read_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    deadline = 60,  # keep
+    embed = [":fanoutcmd"],
+    deps = ["@org_golang_x_oauth2//:oauth2"],
+)
