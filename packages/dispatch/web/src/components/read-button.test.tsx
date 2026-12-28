@@ -443,6 +443,31 @@ test("errors beside a page, whose reads are plain queries, hand the focus on fro
   expect(await focusAmongErrors(3, 2, answerUpwards, true)).toBe("Row");
 });
 
+test.each([
+  ["a draw above pushes it out of the window and the browser moves the scroll by itself", 600, 1_400, 1_673, "Row"],
+  ["a draw above pushes it out of the window and the scroll stays", 600, 1_400, 891, "Row"],
+  ["the reader scrolls it out of the window", 600, -182, 1_673, "the body"],
+])("a Retry whose neighbour above goes first, when %s", async (_when, top, next, scroll, name) => {
+  const drawnAt = (retry: HTMLElement | undefined, y: number) => {
+    if (retry !== undefined) retry.getBoundingClientRect = () => new DOMRect(0, y, 60, 20);
+  };
+  try {
+    const end = await focusAmongErrors(2, 1, async ({ answer, retries }) => {
+      window.scrollTo(0, 891);
+      drawnAt(retries[1], top);
+      await tick(50, 10);
+      await answer(0);
+      drawnAt(retries[1], next);
+      window.scrollTo(0, scroll);
+      await tick(32, 16);
+      await answer(1);
+    });
+    expect(end).toBe(name);
+  } finally {
+    window.scrollTo(0, 0);
+  }
+});
+
 test("Enter on the busy Retry between two hops does not stop the chain", async () => {
   const presses = async ({ answer, user }: Errors) => {
     await answer(2);

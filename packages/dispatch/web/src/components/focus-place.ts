@@ -703,7 +703,28 @@ interface Sight {
   readonly element: HTMLElement;
   scrolls: number[] | null;
   pageScrolls: number;
+  /** Where the control stood in the window when the scrolls were saved. */
+  stood: { readonly left: number; readonly top: number };
   seen: boolean;
+}
+
+/**
+ * Whether what scrolled since `scrolls` carried the control: a reader's scroll moves it the other way
+ * on the screen. A browser that scrolls by itself, to keep its place in a page that a draw made longer
+ * or shorter, does not.
+ */
+function carriedByScroll(scrolls: readonly number[], { boxes, element, stood }: Sight): boolean {
+  let across = window.scrollX - (scrolls[0] ?? 0);
+  // Not the reader's place: the offsets `saveScrolls` kept, compared to tell which way a scroll moved.
+  let down = window.scrollY - (scrolls[1] ?? 0);
+  let at = 2;
+  for (const box of boxes) {
+    across += box.scrollLeft - (scrolls[at] ?? 0);
+    down += box.scrollTop - (scrolls[at + 1] ?? 0);
+    at += 2;
+  }
+  const { left, top } = element.getBoundingClientRect();
+  return across * (left - stood.left) < 0 || down * (top - stood.top) < 0;
 }
 
 function saveScrolls(watched: Sight): void {
@@ -717,7 +738,9 @@ function saveScrolls(watched: Sight): void {
     scrolls[at + 1] = box.scrollTop;
     at += 2;
   }
+  const { left, top } = watched.element.getBoundingClientRect();
   watched.scrolls = scrolls;
+  watched.stood = { left, top };
   watched.pageScrolls = thePagesOwnScrollCount();
 }
 
@@ -760,7 +783,11 @@ function readSight(watched: Sight): void {
     watched.seen = true;
     return;
   }
-  if (watched.seen && movedByThePage(scrolls, watched)) {
+  const pageScrolled = thePagesOwnScrollCount() !== watched.pageScrolls;
+  if (
+    watched.seen &&
+    (pageScrolled ? movedByThePage(scrolls, watched) : !carriedByScroll(scrolls, watched))
+  ) {
     saveScrolls(watched);
     return;
   }
@@ -1151,6 +1178,7 @@ function sightOfFocused(element: HTMLElement): Sight {
     pageScrolls: 0,
     scrolls: null,
     seen: true,
+    stood: { left: 0, top: 0 },
   };
   readSight(sight);
   return sight;

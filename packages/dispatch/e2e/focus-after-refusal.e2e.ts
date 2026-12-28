@@ -332,3 +332,99 @@ for (const [name, pressRetry] of [
     expect(reads, "a Retry that is held sends no read").toBe(1);
   });
 }
+
+const SETTINGS_FRAME = /^\/api\/v1\/(projects|me\/state|me\/preferences|config)$/;
+
+/** Opens Settings with each read that `fails` names unanswered. The next ones answer once `down` is
+ *  false, those that `waits` names only after `answer`. */
+async function openBrokenSettings(
+  page: Page,
+  fails: (path: string) => boolean,
+  waits: (path: string) => boolean
+) {
+  const answer = Promise.withResolvers<void>();
+  const reads = { answer: () => answer.resolve(), down: true };
+  await createProject({ key: "CORE", name: "Core" });
+  await page.route(
+    ({ pathname }) => pathname.startsWith("/api/v1/") && fails(pathname),
+    async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      if (reads.down) {
+        return route.fulfill({ json: { code: "UNAVAILABLE", error: "busy" }, status: 503 });
+      }
+      if (waits(new URL(route.request().url()).pathname)) await answer.promise;
+      return route.fallback();
+    }
+  );
+  await page.goto("/settings");
+  return reads;
+}
+
+// SLOW(>=2s): Every read of Settings fails with its retries, then the network goes and comes back.
+test("the last Retry of Settings hands its focus on when the sections above it fill first and the browser moves the scroll", async ({
+  page,
+}) => {
+  const daemon = (path: string) => path.endsWith("/legion/daemon");
+  const reads = await openBrokenSettings(page, (path) => !SETTINGS_FRAME.test(path), daemon);
+  const errors = page.getByRole("alert");
+  const last = errors.filter({ hasText: "Couldn't load the Legion daemons." });
+  const retry = last.getByRole("button", { name: /^Retry/ });
+  await expect(retry).toBeVisible({ timeout: 20_000 });
+  await retry.focus();
+  reads.down = false;
+  await page.context().setOffline(true);
+  await page.keyboard.press("Enter");
+  await expect(retry).toHaveText("Retrying…");
+  await page.context().setOffline(false);
+  await expect(errors).toHaveCount(1);
+  reads.answer();
+  await expect(retry).toHaveCount(0);
+  await expect
+    .poll(() => page.evaluate(() => document.activeElement === document.body), {
+      message: "the focus is on a control, not on BODY",
+    })
+    .toBe(false);
+});
+
+for (const [how, scroll] of [
+  ["the wheel", (page: Page) => page.mouse.wheel(0, 700)],
+  ["Page Down", (page: Page) => page.keyboard.press("PageDown")],
+] as const) {
+  // SLOW(>=2s): One read of Settings fails with its retries, and the page is scrolled a window at a time.
+  test(`a pressed Retry that the reader scrolled out of the window with ${how} moves no focus and no scroll as it goes`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 500, width: READING_PANE_WIDTH });
+    const sources = (path: string) => path.endsWith("/settings/architecture-sources");
+    const reads = await openBrokenSettings(page, sources, sources);
+    const retry = page
+      .getByRole("region", { name: "Architecture sources" })
+      .getByRole("button", { name: /^Retry/ });
+    await expect(retry).toBeVisible({ timeout: 20_000 });
+    await retry.focus();
+    reads.down = false;
+    await page.keyboard.press("Enter");
+    await expect(retry).toHaveText("Retrying…");
+    await page.mouse.move(READING_PANE_WIDTH / 2, 250);
+    await expect
+      .poll(
+        async () => {
+          await scroll(page);
+          return retry.evaluate((node) => node.getBoundingClientRect().bottom < 0);
+        },
+        { message: "the reader scrolled Retry out of the window" }
+      )
+      .toBe(true);
+    await expectFocus(retry, { message: "Retry still has the focus", timeout: 1000 });
+    const before = await page.evaluate(() => window.scrollY);
+    reads.answer();
+    await expect(retry).toHaveCount(0);
+    await page.evaluate(() => new Promise((drawn) => setTimeout(drawn, 300)));
+    expect(
+      await page.evaluate(() => ({
+        onBody: document.activeElement === document.body,
+        scrollY: window.scrollY,
+      }))
+    ).toEqual({ onBody: true, scrollY: before });
+  });
+}

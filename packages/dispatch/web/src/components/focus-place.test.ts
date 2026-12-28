@@ -2146,14 +2146,19 @@ function takenAwayAfterBoxTurns(
   });
 }
 
+/** Draws the control `down` its box's content, so that a scroll moves it on the screen as a browser does. */
+function drawDownTheBox(box: HTMLElement, control: HTMLElement, down: number): void {
+  control.getBoundingClientRect = () => new DOMRect(0, down - box.scrollTop, 200, 40);
+}
+
 const keeperScrollsTwoAway: BoxTurn = (box, two) => {
+  drawDownTheBox(box, two, 1_900);
   moveTheBox(box, 900);
-  placeAt(two, 1_000);
 };
 
 const readerScrollsTwoAway: BoxTurn = (box, two) => {
+  drawDownTheBox(box, two, 100);
   box.scrollTop = 900;
-  placeAt(two, 1_000);
 };
 
 function twoOffTheLeftEdge(two: HTMLElement): void {

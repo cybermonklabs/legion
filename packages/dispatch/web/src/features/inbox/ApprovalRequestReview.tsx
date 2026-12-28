@@ -274,9 +274,7 @@ export function ApprovalRequestReview({
   const drawnVersion = lastDrawn.current;
   const old = lead?.read.kind === "old";
   const undrawn =
-    lead !== undefined &&
-    ((drawnVersion !== undefined && lead.document.version > drawnVersion) ||
-      (old && lead.document.version !== drawnVersion));
+    lead !== undefined && drawnVersion !== undefined && lead.document.version > drawnVersion;
   const readRefusal =
     lead?.read.kind === "refused"
       ? APPROVAL_REQUEST_WORDS.unreadable

@@ -233,6 +233,11 @@ test.each([
     unanswered: "artifact-v",
   },
   { drawn: 5, name: "an older version than the one that the pane shows", unanswered: undefined },
+  {
+    drawn: 5,
+    name: "an older version than the one that the pane shows, while that text may be old",
+    unanswered: "artifact-1",
+  },
   { drawn: 4, name: "a second document newer than its last read", unanswered: undefined },
 ])("the Inbox's Approve still sends for $name", async ({ drawn, unanswered }) => {
   const user = userEvent.setup();
@@ -264,6 +269,7 @@ test.each([
     }
     const approve = screen.getByRole("button", { name: "Approve" });
     expect(approve).not.toHaveAttribute("aria-disabled");
+    expect(screen.queryByText(/^This request is for a newer version/)).toBeNull();
     act(() => approve.focus());
     await user.keyboard("{Enter}");
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
