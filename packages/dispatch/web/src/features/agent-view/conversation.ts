@@ -31,7 +31,7 @@ import {
   trimmedLines,
 } from "@legion/contracts/dispatch-text-rules";
 import { dispatchMetadata, type KeyedMessage } from "./dispatch-marks";
-import { readRenderableFrame } from "./renderable-frame";
+import { isRenderableFrame, readRenderableFrame } from "./renderable-frame";
 
 export type AgentStreamContextFrame = Extract<AgentStreamFrame, { kind: "context" }>;
 
@@ -104,8 +104,8 @@ export function liveFrame(
   value: unknown,
   afterSeq = 0
 ): Exclude<AgentStreamFrame, { kind: "conversation" }> | undefined {
-  const frame = readRenderableFrame(value);
-  if (frame === undefined) return undefined;
+  if (!isRenderableFrame(value)) return undefined;
+  const frame = value;
   if ((frame.kind === "message" || frame.kind === "tool-result") && frame.seq <= afterSeq) {
     return undefined;
   }
