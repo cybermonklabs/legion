@@ -66,6 +66,7 @@ type Store interface {
 	MarkStopped(ctx context.Context, tx pgx.Tx, keys []string, by string) ([]string, error)
 	ClaimStopSeen(ctx context.Context, tx pgx.Tx, issue, by string, seq int64, at time.Time) (bool, error)
 	ResumeStopped(ctx context.Context, tx pgx.Tx, key string) ([]string, error)
+	HoldStopSeq(ctx context.Context, tx pgx.Tx, key, by string, seq int64) (bool, error)
 
 	MarkHoldBegan(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
 
