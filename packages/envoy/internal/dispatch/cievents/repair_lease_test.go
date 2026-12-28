@@ -98,6 +98,261 @@ func TestALateClaimOfThePreviousReleaseFindsItsStoredAnswer(t *testing.T) {
 	}
 }
 
+// A lapsed claim one of whose receipts has no known answer_after searches for its read's answer
+// from the subject's first message, whatever time its other receipts give, and whether or not that
+// receipt's lease has lapsed. The release before the claim lease reads acme's one object: its claim
+// writes claimed_through alone, the broker stores GitHub's answer, and no CI intake applies it. The
+// receipt is then given a lease a minute old and an answer_after a second past the stored answer
+// and the answer clock skew, a time from another boundary; the claim lease and the skew are 1 s. That
+// release then adds a second receipt of the object, which carries claimed_through alone, so the pass
+// gives it a lease of its own that has not lapsed and no answer_after (timeOlderClaims). The pass
+// reads nothing and ends the claim's lease on the stored answer: both receipts keep the claim with
+// the time 'infinity'. The controls: a search start taken over the lapsed receipts alone, or the
+// earliest answer_after alone, which skips the receipt with none, starts after the answer and finds
+// nothing, so the claim's lease does not end: the claim is released and its object read again, or
+// left for the next pass where the release finds the claim's start earlier than the search's.
+func TestAClaimWithOneReceiptOfUnknownTimeSearchesFromTheOldestMessage(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig, _ := newLeaseRig(t, 1)
+	rig.step.ClaimLease, rig.step.AnswerClockSkew = time.Second, time.Second
+	stored := rig.readAsThePreviousRelease()
+	through := rig.claimOf("budget-1")
+	rig.lapsedLease("budget-1", stored.Add(rig.step.AnswerClockSkew+time.Second))
+	rig.receiveAsThePreviousRelease("lease-second", 1)
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if reads, ended, all := rig.github.reads()["70000"], rig.endedReceipts(through), rig.claimedReceipts(through); reads != 1 ||
+		all != 2 || ended != 2 {
+		t.Errorf("with one receipt of the claim through %d of unknown answer time the pass read the object %d times in all"+
+			" and left %d receipts holding the claim, %d of them ended, want the previous release's one read and both"+
+			" receipts ended: the answer was stored before the other receipt's answer_after", through, reads, all, ended)
+	}
+}
+
+// A search for a lapsed claim's answer that has not reached its end starts again from the claim's
+// start once that start is earlier than the one the search began from. The release before the
+// claim lease reads acme's one object: its claim writes claimed_through alone, the broker stores
+// GitHub's answer, and no CI intake applies it; 1,001 other messages are then stored on acme/app's
+// repair subject. The receipt is given a lease a minute old and an answer_after the answer clock
+// skew past the first of the other messages, a time from another boundary; the claim lease and the
+// skew are 1 s. The first pass reads 1,000 messages from that start, the answer not among them, and
+// keeps the claim with its search left there. That release then adds a second receipt of the
+// object, which carries claimed_through alone. The second pass gives it a lease and no answer_after
+// (timeOlderClaims), so the claim's start is unknown, and the search starts again at the subject's
+// first message: it finds the stored answer and ends the claim's lease, both receipts keep the claim
+// with the time 'infinity', and the object is not read again. The control: a search that keeps its
+// place when the start moves earlier reads the last message, finds nothing, and the claim is
+// released and its object read again, or, where the release sees the start move, is left unended.
+func TestASearchStartedLateRestartsWhenTheClaimsStartMovesEarlier(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const others, searchReads = 1001, 1000
+	rig, _ := newLeaseRig(t, 1)
+	rig.step.ClaimLease, rig.step.AnswerClockSkew = time.Second, time.Second
+	stored := rig.readAsThePreviousRelease()
+	through := rig.claimOf("budget-1")
+	first := rig.storeOthers(others)
+	if !stored.Before(first.Truncate(time.Microsecond)) {
+		t.Fatalf("UNKNOWN: the answer was stored at %s and the first other message at %s, in one microsecond, which the"+
+			" database's time cannot tell apart", stored.Format(time.RFC3339Nano), first.Format(time.RFC3339Nano))
+	}
+	rig.lapsedLease("budget-1", first.Add(rig.step.AnswerClockSkew))
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if reads, claim, ended := rig.github.reads()["70000"], rig.claimOf("budget-1"), rig.endedReceipts(through); reads != 1 ||
+		claim != through || ended != 0 {
+		t.Fatalf("the first pass read the object %d times in all and left the claim %s, %d receipts ended, want no more"+
+			" reads and the claim kept unended: its search reads %d of the %d messages after its start, the answer not"+
+			" among them", reads, claimState(claim), ended, searchReads, others)
+	}
+	rig.receiveAsThePreviousRelease("lease-second", 1)
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if reads, ended, all := rig.github.reads()["70000"], rig.endedReceipts(through), rig.claimedReceipts(through); reads != 1 ||
+		all != 2 || ended != 2 {
+		t.Errorf("after a receipt of unknown answer time joined the claim through %d the pass read the object %d times in"+
+			" all and left %d receipts holding the claim, %d of them ended, want the previous release's one read and both"+
+			" receipts ended: the search starts again at the subject's first message, the answer", through, reads, all, ended)
+	}
+}
+
+// A claim the repair releases leaves its receipts no answer_after, whichever way it is released.
+// In each case acme's one object is read once under a claim, which gives the receipt an
+// answer_after, the claim is released, and the receipt is read right after the release, before any
+// later pass gives a claim with no lease its time (timeOlderClaims), which clears answer_after too.
+// Where GitHub refuses the read with a rate limit, the read releases its claim at once, and the
+// installation stops for the pass. Where GitHub cuts off the read's answer, the claim keeps its
+// lease; with the claim 31 minutes old and acme's window 10 short of its limit, the pass releases
+// the lapsed claim and claims nothing again. After each release the receipt holds no claim and no
+// answer_after. The controls: a release at once, or a release of a lapsed claim, that leaves
+// answer_after leaves the read's claim time on the released receipt.
+func TestAReleasedClaimKeepsNoTimeOfItsOwn(t *testing.T) {
+	t.Parallel()
+	t.Run("a read GitHub refuses with a rate limit", func(t *testing.T) {
+		t.Parallel()
+		rig, acme := newLeaseRig(t, 1)
+		rig.github.mu.Lock()
+		rig.github.limited["70000"] = true
+		rig.github.mu.Unlock()
+		rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+		if limits := rig.github.taken()[acme.name].limits; limits != 1 {
+			t.Fatalf("the pass sent %d reads GitHub refused with a rate limit, want the object's one, sent under its claim", limits)
+		}
+		if claim, after := rig.claimOf("budget-1"), rig.answerAfterOf("budget-1"); claim != 0 || after != nil {
+			t.Errorf("after GitHub refused the read with a rate limit the receipt's claim is %s with answer_after %v, want"+
+				" it released with none", claimState(claim), after)
+		}
+	})
+	t.Run("a lapsed claim", func(t *testing.T) {
+		t.Parallel()
+		rig, acme := newLeaseRig(t, 1)
+		rig.drop("70000", true)
+		rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+		if drops, after := rig.github.taken()[acme.name].drops, rig.answerAfterOf("budget-1"); drops != 1 || after == nil {
+			t.Fatalf("the first pass sent %d reads whose answer GitHub cut off and left the receipt answer_after %v, want one"+
+				" read and its claim's time", drops, after)
+		}
+		rig.drop("70000", false)
+		rig.github.mu.Lock()
+		acme.used = gitHubLimit - 10
+		rig.github.mu.Unlock()
+		rig.window(acme)
+		rig.ageClaims(CIRepairClaimLease + time.Minute)
+		rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+		if claim, after := rig.claimOf("budget-1"), rig.answerAfterOf("budget-1"); claim != 0 || after != nil {
+			t.Errorf("after the pass released the lapsed claim the receipt's claim is %s with answer_after %v, want it"+
+				" released with none", claimState(claim), after)
+		}
+	})
+}
+
+// The search for the answer of a claim whose answer time is unknown reads the subject from its
+// first message, 1,000 messages a pass, until it reaches the answer, however far past the first
+// 1,000 the answer was stored. 1,499 other messages are stored on acme/app's repair subject; the
+// release before the claim lease then reads acme's one object: its claim writes claimed_through
+// alone, the broker stores GitHub's answer, message 1,500 of the subject, and no CI intake applies
+// it. A pass gives the claim its time and no answer_after (timeOlderClaims); the claim lease and the
+// answer clock skew are 1 s. Once the lease has lapsed, the first pass of the search reads the
+// subject's first 1,000 messages and keeps the claim, and the second reads on, finds the answer and
+// ends the claim's lease; the object is not read again. The control: a search from the first
+// message that stops for good at 1,000 messages releases the claim and reads the object again.
+func TestAnUnknownTimeClaimFindsItsAnswerPastTheFirstThousandMessages(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const others = 1499
+	rig, _ := newLeaseRig(t, 1)
+	rig.step.ClaimLease, rig.step.AnswerClockSkew = time.Second, time.Second
+	rig.storeOthers(others)
+	rig.readAsThePreviousRelease()
+	through := rig.claimOf("budget-1")
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if reads, claim := rig.github.reads()["70000"], rig.claimOf("budget-1"); reads != 1 || claim != through ||
+		rig.answerAfterOf("budget-1") != nil {
+		t.Fatalf("the pass that timed the older release's claim read the object %d times in all and left the claim %s,"+
+			" answer_after %v, want no more reads and the claim kept with no answer_after", reads, claimState(claim),
+			rig.answerAfterOf("budget-1"))
+	}
+	rig.databaseAt("the database's clock past the claim's lease", rig.claimTimeOf("budget-1").Add(rig.step.ClaimLease))
+	for pass, want := range []int{0, 1} {
+		rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+		if reads, claim, ended := rig.github.reads()["70000"], rig.claimOf("budget-1"), rig.endedReceipts(through); reads != 1 ||
+			claim != through || ended != want {
+			t.Fatalf("after pass %d of the search for an answer stored after %d other messages the object was read %d times"+
+				" in all and the claim is %s, %d receipts ended, want the previous release's one read, the claim kept and"+
+				" %d ended: the search reads 1,000 messages a pass from the subject's first", pass+1, others, reads,
+				claimState(claim), ended, want)
+		}
+	}
+}
+
+// lapsedLease gives the claim the receipt of delivery guid holds a lease of its own a minute old,
+// past the rig's claim lease, and answerAfter as its answer_after, as a time from another boundary.
+func (rig *budgetRig) lapsedLease(guid string, answerAfter time.Time) {
+	rig.t.Helper()
+	tag, err := rig.pool.Exec(rig.t.Context(), `update ci_receipt_debts
+		set claimed_at = clock_timestamp() - interval '1 minute', lease_through = claimed_through, answer_after = $2
+		where delivery_guid = $1 and claimed_through > 0`, guid, answerAfter)
+	if err != nil || tag.RowsAffected() != 1 {
+		rig.t.Fatalf("give the claim of %s a lapsed lease: %v", guid, err)
+	}
+}
+
+// receiveAsThePreviousRelease applies a receipt of acme/app's check run 70000, delivery guid, of the
+// copy at raw, as the release before the claim lease does: it inherits the object's claim and
+// writes claimed_through alone.
+func (rig *budgetRig) receiveAsThePreviousRelease(guid string, raw int64) {
+	rig.t.Helper()
+	rig.receive(contracts.GithubCheckRun, guid, raw)
+	tag, err := rig.pool.Exec(rig.t.Context(), `update ci_receipt_debts set claimed_at = null, lease_through = null,
+		answer_after = null where delivery_guid = $1 and claimed_through > 0`, guid)
+	if err != nil || tag.RowsAffected() != 1 {
+		rig.t.Fatalf("leave the receipt %s claimed_through alone: %v", guid, err)
+	}
+}
+
+// storeOthers stores n messages on acme/app's repair subject, none an answer of a receipt's read,
+// and answers when the broker stored the first.
+func (rig *budgetRig) storeOthers(n int) time.Time {
+	t, ctx := rig.t, rig.t.Context()
+	t.Helper()
+	js := rig.jetStream()
+	subject := contracts.GithubCIRepairSubject("acme", "app")
+	ack, err := js.Publish(subject, []byte(`{"source":"another repair"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for sent := 1; sent < n; {
+		for range min(1000, n-sent) {
+			if _, err := js.PublishAsync(subject, []byte(`{"source":"another repair"}`)); err != nil {
+				t.Fatal(err)
+			}
+			sent++
+		}
+		select {
+		case <-js.PublishAsyncComplete():
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	first, err := rig.step.Publisher.Bus.NextStoredMessage(ctx, subject, ack.Sequence)
+	if err != nil || first.Sequence != ack.Sequence {
+		t.Fatalf("read the first other message, stored at %d: sequence %d, %v", ack.Sequence, first.Sequence, err)
+	}
+	return first.Time
+}
+
+// answerAfterOf is the answer_after of the receipt of delivery guid, nil for none.
+func (rig *budgetRig) answerAfterOf(guid string) *time.Time {
+	rig.t.Helper()
+	var at *time.Time
+	if err := rig.pool.QueryRow(rig.t.Context(), `select answer_after from ci_receipt_debts where delivery_guid = $1`,
+		guid).Scan(&at); err != nil {
+		rig.t.Fatalf("read the answer_after of %s: %v", guid, err)
+	}
+	return at
+}
+
+// claimedReceipts is how many receipts hold the claim through boundary through.
+func (rig *budgetRig) claimedReceipts(through int64) int {
+	rig.t.Helper()
+	var n int
+	if err := rig.pool.QueryRow(rig.t.Context(), `select count(*) from ci_receipt_debts where claimed_through = $1 and $1 > 0`,
+		through).Scan(&n); err != nil {
+		rig.t.Fatal(err)
+	}
+	return n
+}
+
+// endedReceipts is how many receipts hold the claim through boundary through with its lease ended,
+// the time 'infinity'.
+func (rig *budgetRig) endedReceipts(through int64) int {
+	rig.t.Helper()
+	var n int
+	if err := rig.pool.QueryRow(rig.t.Context(), `select count(*) from ci_receipt_debts
+		where claimed_through = $1 and $1 > 0 and claimed_at = 'infinity'`, through).Scan(&n); err != nil {
+		rig.t.Fatal(err)
+	}
+	return n
+}
+
 // readAsThePreviousRelease reads the rig's one object as the release before the claim lease does:
 // its claim writes claimed_through alone, and the broker stores the read's answer, which no CI intake
 // applies. It answers when the broker stored the answer.
@@ -158,15 +413,16 @@ func claimState(through int64) string {
 }
 
 // A receipt that inherits its object's claim takes the claim's own lease, never another claim's: a
-// claim's boundary and its time come from one receipt. acme's object is read and its answer stored
+// claim's boundary and its times come from one receipt. acme's object is read and its answer stored
 // and applied, so its receipt holds the ended claim through 2, whose lease is 'infinity'. A second
 // receipt of the object, of a copy lost after that, is read under a claim through 6, and GitHub cuts
 // off the answer, as a process that stops before the broker stores the answer leaves the claim. A
-// third receipt of the object, delayed, of a copy before 6, then inherits the claim. Once the claim
-// is 31 minutes old, the pass releases both receipts and reads the object again. The control: a
-// receipt that took the greatest boundary and the greatest time of the object's receipts apart holds
-// the claim through 6 with the ended lease's 'infinity', which no lapse reaches, and that receipt
-// keeps the object from being read again.
+// third receipt of the object, delayed, of a copy before 6, then inherits the claim and the second
+// receipt's answer_after. Once the claim is 31 minutes old, the pass releases both receipts and reads
+// the object again. The controls: a receipt that took the greatest boundary and the greatest time of
+// the object's receipts apart holds the claim through 6 with the ended lease's 'infinity', which no
+// lapse reaches, and that receipt keeps the object from being read again; one that takes no
+// answer_after, or the earliest of the object's receipts, carries none or the first claim's.
 func TestADelayedReceiptInheritsTheLeaseOfItsOwnClaim(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -187,6 +443,10 @@ func TestADelayedReceiptInheritsTheLeaseOfItsOwnClaim(t *testing.T) {
 			" want one read and the claim through %d", rig.github.taken()[acme.name].drops, claim, last+1)
 	}
 	rig.receive(contracts.GithubCheckRun, "lease-third", first+1)
+	if claim, third := rig.answerAfterOf("lease-second"), rig.answerAfterOf("lease-third"); claim == nil || third == nil ||
+		!third.Equal(*claim) {
+		t.Fatalf("the delayed receipt inherited answer_after %v, want %v, its claim's own", third, claim)
+	}
 	rig.drop("70000", false)
 	rig.ageClaims(CIRepairClaimLease + time.Minute)
 	rig.step.Run(ctx, time.Now().Add(reconcileInterval))

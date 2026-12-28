@@ -53,23 +53,23 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 		rawStream = bus.Stream // Decode accepts the legacy receipt only on this transport.
 	}
 	// A receipt inherits its object's claim whole, from one receipt of the object: the one with the
-	// greatest claimed_through, and of those the earliest claimed_at, no time first. claimed_at and
-	// lease_through belong to that claimed_through, so a claim's boundary never meets another claim's
-	// time. The aggregate over that one row turns no row into no claim.
+	// greatest claimed_through, and of those the earliest claimed_at, no time first. claimed_at,
+	// lease_through and answer_after belong to that claimed_through, so a claim's boundary never meets
+	// another claim's times. The aggregate over that one row turns no row into no claim.
 	var claimed int64
 	err := tx.QueryRow(ctx, `insert into ci_receipt_debts
 		(repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq,
-			received_at, claimed_through, answered_through, receipt_seq, raw_stream, claimed_at, lease_through)
+			received_at, claimed_through, answered_through, receipt_seq, raw_stream, claimed_at, lease_through, answer_after)
 		select $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, held.claimed, held.answered, $12, $13, held.claimed_at,
-			held.lease_through
+			held.lease_through, held.answer_after
 		from (
 			select coalesce(max(c.claimed_through), 0) as claimed, max(c.claimed_at) as claimed_at,
-				max(c.lease_through) as lease_through,
+				max(c.lease_through) as lease_through, max(c.answer_after) as answer_after,
 				coalesce((select max(answered_through) from ci_receipt_debts where repo = $1 and head_sha = $3
 					and kind = $4 and object_id = $5 and context = $6 and attempt = $7 and stream_epoch = $9
 					and raw_stream = $13), 0) as answered
 			from (
-				select claimed_through, claimed_at, lease_through
+				select claimed_through, claimed_at, lease_through, answer_after
 				from ci_receipt_debts where repo = $1 and head_sha = $3 and kind = $4 and object_id = $5
 					and context = $6 and attempt = $7 and stream_epoch = $9 and raw_stream = $13
 				order by claimed_through desc, claimed_at asc nulls first
@@ -98,9 +98,9 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 	if err := lockReceiptObject(ctx, tx, receiptLockKey(rawStream, r.RawEpoch, object)); err != nil {
 		return applied, err
 	}
-	_, err = tx.Exec(ctx, `update ci_receipt_debts n set (claimed_through, claimed_at, lease_through) = (
-			select coalesce(max(c.claimed_through), 0), max(c.claimed_at), max(c.lease_through) from (
-				select o.claimed_through, o.claimed_at, o.lease_through
+	_, err = tx.Exec(ctx, `update ci_receipt_debts n set (claimed_through, claimed_at, lease_through, answer_after) = (
+			select coalesce(max(c.claimed_through), 0), max(c.claimed_at), max(c.lease_through), max(c.answer_after) from (
+				select o.claimed_through, o.claimed_at, o.lease_through, o.answer_after
 				from ci_receipt_debts o where o.repo = n.repo and o.head_sha = n.head_sha and o.kind = n.kind
 					and o.object_id = n.object_id and o.context = n.context and o.attempt = n.attempt
 					and o.stream_epoch = n.stream_epoch and o.raw_stream = n.raw_stream
@@ -212,7 +212,7 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 			if err := lockReceiptObject(release, tx, receiptLockKey(s.Publisher.CopyStream(), d.epoch, o)); err != nil {
 				return err
 			}
-			_, err := tx.Exec(release, `update ci_receipt_debts set claimed_through = 0, claimed_at = null, lease_through = null
+			_, err := tx.Exec(release, `update ci_receipt_debts set claimed_through = 0, claimed_at = null, lease_through = null, answer_after = null
 				where repo = $1 and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
 					and stream_epoch = $7 and claimed_through = $8 and raw_stream = $9`,
 				o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, d.epoch, claimedTo, s.Publisher.CopyStream())
@@ -279,23 +279,40 @@ func (s *RepairStep) endClaimLease(ctx context.Context, o lanerepair.Object, epo
 // timeOlderClaims gives each unanswered claim that holds no lease of its own the time of this pass,
 // so it lapses CIRepairClaimLease later: a claim with no time, or whose time belongs to another
 // claim (lease_through is not its claimed_through), as an older release leaves the claims it takes,
-// since it writes claimed_through alone.
-const timeOlderClaims = `update ci_receipt_debts set claimed_at = clock_timestamp(), lease_through = claimed_through
+// since it writes claimed_through alone. It gives the claim no answer_after, which the row may hold
+// from another boundary: the claim's read may have stored its answer before this pass timed it.
+const timeOlderClaims = `update ci_receipt_debts set claimed_at = clock_timestamp(), lease_through = claimed_through, answer_after = null
 	where raw_stream = $1 and claimed_through > 0 and claimed_through > answered_through
 		and (claimed_at is null or lease_through is distinct from claimed_through)`
 
-// lapsedClaims are the claims whose lease lapsed, each with the earliest time of its receipts, the
-// longest lapsed first.
-const lapsedClaims = `select repo, head_sha, kind, object_id, context, attempt, stream_epoch, claimed_through, min(claimed_at)
+// answerStart is the start of the search for a claim's read answer, over the claim's unanswered
+// receipts: the earliest of their answer_after, the earliest time the answer can have been stored,
+// or NULL, unknown, where any of them has none or holds no lease of the claim (lease_through is not
+// its claimed_through), since what that receipt holds may belong to another boundary.
+const answerStart = `case when bool_or(answer_after is null or lease_through is distinct from claimed_through) then null
+		else min(answer_after) end`
+
+// lapsedClaims are the claims whose lease lapsed, the longest lapsed first, each with the start of
+// the search for its read's answer (answerStart) over every unanswered receipt of the claim, those
+// whose lease has not lapsed and those that hold none included.
+const lapsedClaims = `select repo, head_sha, kind, object_id, context, attempt, stream_epoch, claimed_through, ` + answerStart + `
 	from ci_receipt_debts
-	where raw_stream = $1 and claimed_through > 0 and claimed_through > answered_through and lease_through = claimed_through
-		and claimed_at < clock_timestamp() - $2::bigint * interval '1 microsecond'
+	where raw_stream = $1 and claimed_through > 0 and claimed_through > answered_through
 	group by repo, head_sha, kind, object_id, context, attempt, stream_epoch, claimed_through
-	order by min(claimed_at), repo, head_sha, kind, object_id, context, attempt, stream_epoch, claimed_through`
+	having bool_or(lease_through = claimed_through and claimed_at < clock_timestamp() - $2::bigint * interval '1 microsecond')
+	order by min(claimed_at) filter (where lease_through = claimed_through), repo, head_sha, kind, object_id, context, attempt,
+		stream_epoch, claimed_through`
+
+// claimAnswerStart is answerStart for one claim: the claim through $9 of the object's receipts in
+// epoch $7 on raw stream $8.
+const claimAnswerStart = `select ` + answerStart + ` from ci_receipt_debts
+	where repo = $1 and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
+		and stream_epoch = $7 and raw_stream = $8 and claimed_through = $9 and claimed_through > answered_through`
 
 // releaseLapsedClaim releases a lapsed claim's receipts: each of them but those that hold a lease of
-// the claim that has not lapsed, as when the claim's read ended its lease after the search.
-const releaseLapsedClaim = `update ci_receipt_debts set claimed_through = 0, claimed_at = null, lease_through = null
+// the claim that has not lapsed, as when the claim's read ended its lease after the search. A
+// released receipt keeps no time of the claim.
+const releaseLapsedClaim = `update ci_receipt_debts set claimed_through = 0, claimed_at = null, lease_through = null, answer_after = null
 	where repo = $1 and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
 		and stream_epoch = $7 and raw_stream = $8 and claimed_through = $9 and claimed_through > answered_through
 		and (lease_through is distinct from claimed_through or claimed_at is null
@@ -334,10 +351,12 @@ func (s *RepairStep) answerClockSkew() time.Duration {
 }
 
 // answerSearch is where the search for a lapsed claim's answer goes on: next is the stream sequence
-// it reads from, 0 until it has read the claim's first message, and end the last sequence the
-// repository's repair subject held when the search began. A message stored after end is not read.
+// it reads from, 0 until it has read the claim's first message, end the last sequence the
+// repository's repair subject held when the search began, and start the time it starts from
+// (answerStart), zero where that is unknown. A message stored after end is not read.
 type answerSearch struct {
 	next, end uint64
+	start     time.Time
 }
 
 type answerSearchKey struct {
@@ -348,11 +367,14 @@ type answerSearchKey struct {
 
 // releaseLapsedClaims first times the claims that hold no lease of their own (timeOlderClaims), then,
 // for each claim whose lease lapsed, the longest lapsed first, looks for its read's answer on the
-// notification stream (searchStoredAnswer): where the broker holds it, the claim's lease ends and
-// the claim stays, so the object is not read again and the answer settles the receipt once applied;
-// where it does not, the claim is released, so its receipts are owed again, and each range cursor
-// past a released receipt moves back to it (rewindLossCursors), so the pass reads it. A claim whose
-// search is not over, or whose search or write fails, or whose lock is not taken within
+// notification stream (searchStoredAnswer) from the claim's answerStart: where the broker holds it,
+// the claim's lease ends and the claim stays, so the object is not read again and the answer settles
+// the receipt once applied; where it does not, the claim is released, so its receipts are owed
+// again, and each range cursor past a released receipt moves back to it (rewindLossCursors), so the
+// pass reads it. The release first reads the claim's answerStart again under the object's lock, and
+// where it is now earlier than the one the search started from, as when an older release added a
+// receipt of the claim with no time, it releases nothing, and the next pass searches again. A claim
+// whose search is not over, or whose search or write fails, or whose lock is not taken within
 // receiptReleaseTimeout, is left for the next pass. The searches start only in the first
 // 1/receiptAnswerSearchShare of the time to ctx's deadline, each for at most receiptAnswerSearchWait.
 func (s *RepairStep) releaseLapsedClaims(ctx context.Context) error {
@@ -364,11 +386,11 @@ func (s *RepairStep) releaseLapsedClaims(ctx context.Context) error {
 		object  lanerepair.Object
 		epoch   int64
 		through int64
-		at      time.Time
+		start   *time.Time
 	}
 	claims, err := collect(ctx, s.Pool, lapsedClaims, func(c *lapsed) []any {
 		return []any{&c.object.Repo, &c.object.HeadSHA, &c.object.Kind, &c.object.ID, &c.object.Name, &c.object.Attempt,
-			&c.epoch, &c.through, &c.at}
+			&c.epoch, &c.through, &c.start}
 	}, stream, lease)
 	if err != nil {
 		return err
@@ -386,7 +408,7 @@ func (s *RepairStep) releaseLapsedClaims(ctx context.Context) error {
 		until = now.Add(deadline.Sub(now) / receiptAnswerSearchShare)
 	}
 	for i, c := range claims {
-		o := c.object
+		o, start := c.object, answerStartOf(c.start)
 		bound := time.Now().Add(receiptAnswerSearchWait)
 		if !until.IsZero() {
 			if !time.Now().Before(until) {
@@ -396,7 +418,7 @@ func (s *RepairStep) releaseLapsedClaims(ctx context.Context) error {
 			bound = earliest(bound, until)
 		}
 		search, cancel := context.WithDeadline(ctx, bound)
-		stored, over, err := s.searchStoredAnswer(search, o, c.epoch, c.through, c.at)
+		stored, over, err := s.searchStoredAnswer(search, o, c.epoch, c.through, start)
 		bounded := search.Err() != nil
 		cancel()
 		switch {
@@ -410,12 +432,21 @@ func (s *RepairStep) releaseLapsedClaims(ctx context.Context) error {
 			continue
 		}
 		write, cancel := context.WithTimeout(ctx, receiptReleaseTimeout)
+		var moved bool
 		if stored {
 			err = s.endClaimLease(write, o, c.epoch, c.through)
 		} else {
 			err = pgx.BeginFunc(write, s.Pool, func(tx pgx.Tx) error {
 				if err := lockReceiptObject(write, tx, receiptLockKey(stream, c.epoch, o)); err != nil {
 					return err
+				}
+				var now *time.Time
+				if err := tx.QueryRow(write, claimAnswerStart, o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, c.epoch,
+					stream, c.through).Scan(&now); err != nil {
+					return err
+				}
+				if moved = earlierStart(answerStartOf(now), start); moved {
+					return nil
 				}
 				released, err := collect(write, tx, releaseLapsedClaim, func(p *lossPosition) []any {
 					return []any{&p.raw, &p.receipt, &p.guid}
@@ -427,18 +458,20 @@ func (s *RepairStep) releaseLapsedClaims(ctx context.Context) error {
 			})
 		}
 		cancel()
-		if err != nil {
+		switch {
+		case err != nil:
 			s.log().Warn("dispatch ci loss recovery: a lapsed claim stays for the next pass", "kind", o.Kind,
 				"repo", o.Repo, "object_id", o.ID, "error", err)
-			continue
-		}
-		if stored {
+		case stored:
 			s.log().Info("dispatch ci loss recovery: a lapsed claim's answer is stored, so the claim stays", "kind", o.Kind,
 				"repo", o.Repo, "sha", o.HeadSHA, "object_id", o.ID, "attempt", o.Attempt, "context", o.Name)
-			continue
+		case moved:
+			s.log().Info("dispatch ci loss recovery: a lapsed claim's answer is looked for again in the next pass, from an earlier start",
+				"kind", o.Kind, "repo", o.Repo, "object_id", o.ID)
+		default:
+			s.log().Info("dispatch ci loss recovery: released a lapsed claim", "kind", o.Kind, "repo", o.Repo,
+				"sha", o.HeadSHA, "object_id", o.ID, "attempt", o.Attempt, "context", o.Name)
 		}
-		s.log().Info("dispatch ci loss recovery: released a lapsed claim", "kind", o.Kind, "repo", o.Repo,
-			"sha", o.HeadSHA, "object_id", o.ID, "attempt", o.Attempt, "context", o.Name)
 	}
 	return nil
 }
@@ -450,27 +483,50 @@ func earliest(a, b time.Time) time.Time {
 	return a
 }
 
+// answerStartOf is the search start an answerStart answer names: zero, unknown, for NULL.
+func answerStartOf(at *time.Time) time.Time {
+	if at == nil {
+		return time.Time{}
+	}
+	return *at
+}
+
+// earlierStart reports whether search start a is earlier than b, an unknown (zero) start being
+// earlier than any known one.
+func earlierStart(a, b time.Time) bool {
+	if a.IsZero() || b.IsZero() {
+		return a.IsZero() && !b.IsZero()
+	}
+	return a.Before(b)
+}
+
 // searchStoredAnswer goes on with the search for the answer of the receipt repair's read of o that
-// claimed through boundary in epoch at claimedAt, on o's repository's repair subject. It starts at
-// the first message stored receiptAnswerClockSkew before claimedAt, since the read's answer is stored
-// after its claim, and ends at the last message the subject held when it started. It reads at most
-// receiptAnswerSearchReads messages a call: found tells whether it found the answer, over whether
-// the search is over, by finding it or by reaching the end. A search not over, an error's included,
-// goes on from where it stopped at the next call for the same claim.
+// claimed through boundary in epoch, on o's repository's repair subject. A search starts from start,
+// the claim's answerStart, at the first message stored s.answerClockSkew() before it, the most the
+// database's clock, which gives start, may run ahead of the broker's, which times the stored answer;
+// where start is unknown (zero), at the subject's first message. It ends at the last message the
+// subject held when it began. A search that goes on from an earlier call keeps its place where start
+// is no earlier than the one it started from, and starts again from start, to the same end, where
+// start is earlier. It reads at most receiptAnswerSearchReads messages a call: found tells whether it
+// found the answer, over whether the search is over, by finding it or by reaching the end. A search
+// not over, an error's included, goes on at the next call for the same claim.
 func (s *RepairStep) searchStoredAnswer(ctx context.Context, o lanerepair.Object, epoch, boundary int64,
-	claimedAt time.Time) (found, over bool, err error) {
+	start time.Time) (found, over bool, err error) {
 	owner, repo, _ := strings.Cut(o.Repo, "/")
 	subject := contracts.GithubCIRepairSubject(owner, repo)
 	key := answerSearchKey{o, epoch, boundary}
 	s.mu.Lock()
 	search, started := s.searches[key]
 	s.mu.Unlock()
+	if started && earlierStart(start, search.start) {
+		search.next, search.start = 0, start
+	}
 	if !started {
 		end, err := s.Publisher.Bus.LastStoredSequence(ctx, subject)
 		if err != nil || end == 0 {
 			return false, err == nil, err
 		}
-		search = answerSearch{end: end}
+		search = answerSearch{end: end, start: start}
 	}
 	defer func() {
 		s.mu.Lock()
@@ -489,10 +545,13 @@ func (s *RepairStep) searchStoredAnswer(ctx context.Context, o lanerepair.Object
 			return false, false, nil
 		}
 		var m bus.StoredMessage
-		if search.next == 0 {
-			m, err = s.Publisher.Bus.FirstStoredMessageSince(ctx, subject, claimedAt.Add(-s.answerClockSkew()))
-		} else {
+		switch {
+		case search.next != 0:
 			m, err = s.Publisher.Bus.NextStoredMessage(ctx, subject, search.next)
+		case search.start.IsZero():
+			m, err = s.Publisher.Bus.NextStoredMessage(ctx, subject, 1)
+		default:
+			m, err = s.Publisher.Bus.FirstStoredMessageSince(ctx, subject, search.start.Add(-s.answerClockSkew()))
 		}
 		if errors.Is(err, nats.ErrMsgNotFound) || err == nil && m.Sequence > search.end {
 			return false, true, nil
@@ -547,7 +606,12 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 	if err := lockReceiptObject(ctx, tx, receiptLockKey(s.Publisher.CopyStream(), d.epoch, o)); err != nil {
 		return false, err
 	}
-	tag, err := tx.Exec(ctx, `update ci_receipt_debts d set claimed_through = $9, claimed_at = clock_timestamp(), lease_through = $9
+	// One reading of the clock, taken once the object's lock is held, is both the start of the claim's
+	// lease and the earliest time its read's answer can be stored, as the request goes out after it.
+	tag, err := tx.Exec(ctx, `with claim_time as materialized (select clock_timestamp() as stamp)
+		update ci_receipt_debts d set claimed_through = $9, claimed_at = claim_time.stamp, lease_through = $9,
+			answer_after = claim_time.stamp
+		from claim_time
 		where d.repo = $1 and d.head_sha = $2 and d.kind = $3 and d.object_id = $4
 			and d.context = $5 and d.attempt = $6 and d.stream_epoch = $7 and d.claimed_through < d.raw_seq and d.raw_seq <= $9
 			and d.raw_stream = $14
