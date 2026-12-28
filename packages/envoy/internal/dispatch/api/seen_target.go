@@ -92,7 +92,7 @@ func scanSeen(row pgx.Row, what string) (bool, bool, error) {
 // withinSeenTarget holds it to, and what the route answers a request for one its caller does not
 func (s *server) seenTargetOf(route apiRoute, handler http.HandlerFunc) (seenResolver, http.HandlerFunc) {
 	switch {
-	case route.Method == http.MethodPost && strings.HasSuffix(route.Pattern, "/issues/{key}/comments"):
+	case route.Method == http.MethodPost && (strings.HasSuffix(route.Pattern, "/issues/{key}/comments") || strings.HasSuffix(route.Pattern, "/issues/{key}/notice-comments")):
 		return seenIssue, func(w http.ResponseWriter, r *http.Request) { handler(w, markPathKeyHidden(r)) }
 	case route.IDs != nil && route.IDs.Kind == "ask", holdsSegments(route.Pattern, "/me/threads/{id}"):
 		return seenAsk, markedByID(handler, missingAskAnswer(route))
