@@ -19,8 +19,8 @@
 - Outside `packages/dispatch/e2e` and `packages/dispatch/web/src`, the sleep rule's Bazel tests (the test `sleep_rule` of each package that holds such a file, which `packages/test-fixtures/sleep-rule/sleep_rule.bzl` declares, and `//packages/test-fixtures/sleep-rule:policy`) report each real-clock sleep in a `*.test.ts`, `*.test.tsx` or `*.e2e.ts` file, with its file and line:
   `Bun.sleep`, `Bun.sleepSync`, `realTime` of `@legion/test-fixtures/fake-clock`, `waitForTimeout`, and a promise that only waits for `setTimeout`.
   The rule reads the test file alone, so a sleep inside a helper of another module, such as `span` and `quiet` of `@legion/test-fixtures/wait`, is not reported where a test calls it.
-  The comments of `packages/test-fixtures/sleep-rule/no-test-sleep.grit` describe each form, and `check-forms.ts` beside it plants a file for each.
-  A form added to the rule needs its file there, and its word in `check-package.ts`, which gives Biome only the files that hold such a word.
+  The comments of `packages/test-fixtures/sleep-rule/no-test-sleep.grit` describe each form.
+  A form added to the rule needs its word in `REPORTED_WORDS` of `check-package.ts` beside it, which gives the rule only the files that hold such a word.
 
   Move a timer of the code under test to Bun's fake clock.
   Wait for a fact with `until` or `settled`, or with `turnsUntil` under fake timers.

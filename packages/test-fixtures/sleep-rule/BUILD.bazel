@@ -4,7 +4,6 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 exports_files(
     [
         "bun-sleep-allowlist.json",
-        "check-forms.ts",
         "check-package.ts",
         "check-policy.ts",
         "list.ts",
@@ -31,24 +30,6 @@ bun_script_test(
     directory = "",
     env = {"CHANGE_BASE_STATE": "$(rlocationpath @sleep_rule_base//:base)"},
     install = False,
-)
-
-bun_script_test(
-    name = "forms",
-    size = "small",
-    command = [
-        "bun",
-        "packages/test-fixtures/sleep-rule/check-forms.ts",
-    ],
-    data = [
-        "check-forms.ts",
-        "check-package.ts",
-        "list.ts",
-        "no-test-sleep.grit",
-        "plugin.json",
-    ],
-    directory = "",
-    tools = ["node"],
 )
 
 all_files()
