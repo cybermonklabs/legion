@@ -607,9 +607,9 @@ func (r *FactReads) Resolve(ctx context.Context, fact MissingFact) error {
 func refusalOf(err error) string {
 	switch {
 	case pairFailure(err):
-		return model.ReasonCommitNotFound
+		return model.ReasonRepositoryUnreadable
 	case errors.Is(err, ErrPullRequestNotFound), errors.Is(err, githubapp.ErrNoBranch):
-		return model.ReasonPullRequestOrBranchNotFound
+		return model.ReasonRepositoryUnreadable
 	}
 	return model.ReasonRepositoryUnreadable
 }
