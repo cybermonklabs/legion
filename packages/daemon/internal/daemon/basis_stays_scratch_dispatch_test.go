@@ -380,7 +380,7 @@ func (r *personHandoverRig) openRun(held *outboxHold, names []string, opt stayin
 func TestBasisGateStaysOnTheRootDocument(t *testing.T) {
 	t.Parallel()
 	held := &outboxHold{}
-	r := newPersonHandoverRig(t, 16)
+	r := newPersonHandoverRig(t, 80)
 	r.tune = func(o *overrides) { o.holdOutbox = held.holds }
 	r.boot()
 
