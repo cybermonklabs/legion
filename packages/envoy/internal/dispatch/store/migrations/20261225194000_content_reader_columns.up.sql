@@ -42,7 +42,7 @@ begin
     grant select ("project") on "public"."core_outage_effects" to dispatch_reader;
     grant select ("project") on "public"."core_outage_items" to dispatch_reader;
     grant select ("project_key", "owner", "parties", "writer_project", "writer_person", "writer_recorded", "writer_decides", "writer_project_known", "writer_origin", "recipient_project") on "public"."decision_keeps" to dispatch_reader;
-    grant select ("project", "owner", "parties", "writer_project", "writer_person", "writer_recorded", "writer_decides", "writer_project_known", "writer_origin", "recipient_project") on "public"."definitions" to dispatch_reader;
+    grant select ("subject_project", "owner", "parties", "writer_project", "writer_person", "writer_recorded", "writer_decides", "writer_project_known", "writer_origin", "recipient_project") on "public"."definitions" to dispatch_reader;
     grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "copied_project_keys", "copied_owner_required", "copied_parties") on "public"."delivery_intents" to dispatch_reader;
     grant select ("project_key") on "public"."design_gate_changes" to dispatch_reader;
     grant select ("project_key") on "public"."design_gate_publications" to dispatch_reader;
@@ -65,7 +65,7 @@ begin
     grant select ("project_key", "owner", "parties") on "public"."document_search" to dispatch_reader;
     grant select ("project_key") on "public"."embedding_issue_sources" to dispatch_reader;
     grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "copied_project_keys", "copied_owner_required", "copied_parties") on "public"."embedding_window_states" to dispatch_reader;
-    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "copied_project_keys", "copied_owner_required", "copied_parties") on "public"."embeddings" to dispatch_reader;
+    grant select ("subject_project", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "copied_project_keys", "copied_owner_required", "copied_parties") on "public"."embeddings" to dispatch_reader;
     grant select ("project_key") on "public"."event_write_ids" to dispatch_reader;
     grant select ("subject_project", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "copied_project_keys", "copied_owner_required", "copied_parties", "writer_project", "writer_person", "writer_recorded", "writer_decides", "writer_project_known", "writer_origin", "recipient_project") on "public"."events" to dispatch_reader;
     grant select ("project_key", "owner", "parties") on "public"."file_text" to dispatch_reader;
@@ -143,7 +143,7 @@ begin
     grant select ("project_key", "owner", "parties", "writer_project", "writer_person", "writer_recorded", "writer_decides", "writer_project_known", "writer_origin", "recipient_project") on "public"."user_document_reads" to dispatch_reader;
     grant select ("project_key") on "public"."user_issue_state" to dispatch_reader;
     grant select ("subject_project", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "copied_project_keys", "copied_owner_required", "copied_parties") on "public"."user_threads" to dispatch_reader;
-    grant select ("project", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "copied_project_keys", "copied_owner_required", "copied_parties") on "public"."word_questions" to dispatch_reader;
+    grant select ("subject_project", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "copied_project_keys", "copied_owner_required", "copied_parties") on "public"."word_questions" to dispatch_reader;
     grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "copied_project_keys", "copied_owner_required", "copied_parties") on "public"."write_suggestions" to dispatch_reader;
   end if;
 end
