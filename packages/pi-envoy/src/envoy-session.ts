@@ -136,6 +136,7 @@ function isAnswer(data: unknown): data is Answer {
 
 export interface WorkerDirectReplyLink {
   address(): Promise<string>;
+  /** Waits for each write under way, so its caller settles them first. */
   close(): Promise<void>;
 }
 
@@ -424,6 +425,7 @@ export function createWorkerDirectReplyLink(
   const pending: DirectWaiters = new Map();
   let nextRequest = 0;
   let latestDelivery = 0;
+  const answering = new Set<Promise<void>>();
   let closing: Promise<void> | undefined;
   const receive = async (data: unknown): Promise<void> => {
     if (typeof data !== "object" || data === null || !("kind" in data)) return;
@@ -451,12 +453,12 @@ export function createWorkerDirectReplyLink(
     } catch (error) {
       result = directError(error);
     }
-    if (closing === undefined) {
-      channel.postMessage({ kind: "direct-written", requestID, ...result });
-    }
+    channel.postMessage({ kind: "direct-written", requestID, ...result });
   };
   channel.addEventListener("message", (event) => {
-    void receive(event.data);
+    const answered = receive(event.data);
+    answering.add(answered);
+    void answered.finally(() => answering.delete(answered));
   });
   const request = (kind: WorkerDirectRequest["kind"]): WorkerDirectRequest => {
     return { kind, linkID, childID, sessionFile: sessionFile ?? null, requestID: ++nextRequest };
@@ -486,6 +488,8 @@ export function createWorkerDirectReplyLink(
     close: () =>
       (closing ??= (async () => {
         rejectDirectWaiters(pending);
+        // The parent stops listening at the close, so each answer goes out before it.
+        await Promise.allSettled(answering);
         try {
           await ask("direct-close", WORKER_CLOSE_MS);
         } finally {

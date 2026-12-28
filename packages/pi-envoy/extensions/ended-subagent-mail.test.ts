@@ -440,7 +440,13 @@ async function startParent(
         },
       };
     },
-    startChild: async (options: { readonly write?: () => Promise<void> } = {}) => {
+    startChild: async (
+      options: {
+        readonly write?: () => Promise<void>;
+        /** The entries of its session file, which takes each message though no event reports it. */
+        readonly session?: unknown[];
+      } = {}
+    ) => {
       const scout = enlistScout();
       const child = createPi();
       const got: string[] = [];
@@ -448,6 +454,11 @@ async function startParent(
         ...child.pi,
         sendMessage: (message: SentMessage) => {
           got.push(message.content);
+          if (options.session !== undefined) {
+            const { content, customType, display, details } = message;
+            options.session.push({ type: "custom_message", customType, content, display, details });
+            return Promise.resolve();
+          }
           return options.write?.().then(() =>
             child.handlers.get("message_end")?.(
               {
@@ -468,6 +479,7 @@ async function startParent(
           ...topLevelSession,
           getSessionId: () => "ses_child",
           getSessionFile: () => files.child,
+          getEntries: () => options.session ?? [],
         },
       };
       const stopChild = rowSessionShutdown(child, childContext);
@@ -546,6 +558,11 @@ const otherSession = (files: Files): SessionContext => ({
 
 const settledSeqs = (listener: MailListener): number[] =>
   listener.stored.filter(({ state }) => state === "done").map(({ seq }) => seq);
+
+const reply = (stopReason: string) => ({
+  type: "message",
+  message: { role: "assistant", stopReason },
+});
 
 describe("mail for a task subagent that has ended", () => {
   test(
@@ -725,6 +742,106 @@ describe("mail for a task subagent that has ended", () => {
         await clock.hold(`message ${count}`, () => child.got.length === count);
       }
       expect(parent.wakes).toEqual([]);
+    })
+  );
+
+  for (const how of ["parked", "finished"] as const) {
+    test(
+      `messages that a subagent answered count as taken when it has ${how} before the host reported their entries`,
+      row(async (clock, files) => {
+        const listener = mailListener(LISTENER_WINDOW);
+        const parent = await startParent(clock, listener, files);
+        const session: unknown[] = [];
+        const child = await parent.startChild({ session });
+        expect(await child.address()).toBe(ADDRESS);
+        for (const text of ["one", "two", "three"]) listener.send("ses_peer", text);
+        await clock.steps(1_000, 500);
+        expect(child.got).toHaveLength(3);
+        expect(settledSeqs(listener)).toEqual([]);
+        session.push(reply("stop"));
+
+        await child.end(how);
+        await clock.steps(180_000, 1_000);
+        expect(parent.cards).toEqual([]);
+        expect(parent.wakes).toEqual([]);
+        expect(settledSeqs(listener)).toEqual([1, 2, 3]);
+        expect(listener.registered()).toBe(how === "parked");
+      })
+    );
+  }
+
+  test(
+    "mail behind the messages that a finished subagent answered reaches its parent",
+    row(async (clock, files) => {
+      const listener = mailListener(EDGE_WINDOW);
+      const parent = await startParent(clock, listener, files);
+      const session: unknown[] = [];
+      const child = await parent.startChild({ session });
+      expect(await child.address()).toBe(ADDRESS);
+      const texts = Array.from({ length: EDGE_WINDOW + 4 }, (_, index) => `question ${index + 1}`);
+      for (const text of texts) listener.send("ses_peer", text);
+      await clock.steps(1_000, 500);
+      expect(child.got).toHaveLength(EDGE_WINDOW);
+      session.push(reply("stop"));
+
+      await child.end("finished");
+      await clock.steps(180_000, 1_000);
+      expect(parent.texts()).toEqual(texts.slice(EDGE_WINDOW));
+      expect(settledSeqs(listener)).toHaveLength(texts.length);
+      expect(listener.registered()).toBe(false);
+    })
+  );
+
+  for (const [left, stopReason, copies] of [
+    ["answered", "stop", 0],
+    ["did not answer", "aborted", 1],
+  ] as const) {
+    test(
+      `a message that stands in the session of a subagent that ${left} it is written ${copies} more times after a restart`,
+      row(async (clock, files) => {
+        const listener = mailListener(LISTENER_WINDOW);
+        const first = await startParent(clock, listener, files);
+        const session: unknown[] = [];
+        const child = await first.startChild({ session });
+        expect(await child.address()).toBe(ADDRESS);
+        listener.send("ses_peer", "are you there?");
+        await clock.steps(1_000, 500);
+        expect(child.got).toHaveLength(1);
+        session.push(reply(stopReason));
+
+        const before = await first.end("killed");
+        testAgentRoster().splice(0);
+        const second = await startParent(clock, listener, files, before);
+        const back = await second.startChild({ session });
+        await clock.steps(10_000, 500);
+        expect(back.got).toHaveLength(copies);
+        session.push(reply("stop"));
+        await back.end("parked");
+        await clock.steps(180_000, 1_000);
+        expect(back.got).toHaveLength(copies);
+        expect(settledSeqs(listener)).toEqual([1]);
+        expect(second.cards).toEqual([]);
+      })
+    );
+  }
+
+  test(
+    "a message that a subagent never answered before it finished is told to the parent",
+    row(async (clock, files) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const parent = await startParent(clock, listener, files);
+      const session: unknown[] = [];
+      const child = await parent.startChild({ session });
+      expect(await child.address()).toBe(ADDRESS);
+      listener.send("ses_peer", "one last thing");
+      await clock.steps(1_000, 500);
+      expect(child.got).toHaveLength(1);
+      session.push(reply("aborted"));
+
+      await child.end("finished");
+      await clock.steps(180_000, 1_000);
+      expect(parent.texts()).toEqual(["one last thing"]);
+      expect(settledSeqs(listener)).toEqual([1]);
     })
   );
 

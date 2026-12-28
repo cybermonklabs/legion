@@ -416,6 +416,8 @@ The reply hint names the subagent, and direct replies do not appear in the paren
 The parent can revive a parked subagent to deliver a reply.
 The parent records each direct message a subagent took in its own session file (`envoy-replay-delivered`), so a redelivered copy of that message is dropped without reviving the subagent.
 That includes a message that a subagent on a worker thread wrote after the parent had stopped waiting for it.
+A direct message that a subagent's model has answered is not written to that subagent again, also when it closed before it could confirm the message.
+One that its model never answered is written again when the subagent comes back, because only a new message starts a turn.
 The tools use the parent's address only after a successful registration with a listener that has never advertised direct subagent support.
 Once the listener advertises that support, failed registration or a missing capability returns an error instead of using the parent's address.
 
