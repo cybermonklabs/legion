@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -18,11 +19,13 @@ import (
 )
 
 // nativeRecoveryBoard adds to the board the native issue worker reads the issue's event log, page by
-// page from its first event, and its row as Dispatch shows it now (the snapshot the test sets).
+// page from its first event, and its row as Dispatch shows it now (the snapshot the test sets). A set
+// pageErr fails each read of the log, as an unreachable Dispatch does.
 type nativeRecoveryBoard struct {
 	*nativeStopBoard
 	log      map[string][]json.RawMessage
 	snapshot *dispatch.WorkflowSnapshot
+	pageErr  error
 }
 
 func (b *nativeRecoveryBoard) IssueRow(context.Context, string) (dispatch.Issue, error) {
@@ -31,6 +34,9 @@ func (b *nativeRecoveryBoard) IssueRow(context.Context, string) (dispatch.Issue,
 }
 
 func (b *nativeRecoveryBoard) EventsPage(_ context.Context, issue string, after int64) (dispatch.EventPage, error) {
+	if b.pageErr != nil {
+		return dispatch.EventPage{}, b.pageErr
+	}
 	events := b.log[issue]
 	if after >= int64(len(events)) {
 		return dispatch.EventPage{Last: after}, nil
@@ -301,5 +307,61 @@ func TestANativeStopNoticeTheWorkerMissedIsAppliedAtItsOwnSequence(t *testing.T)
 				t.Fatalf("a second read of %s changed its end rows from %d to %d (receipt %d); want the notice applied once", root, stopped, again, receipt())
 			}
 		})
+	}
+}
+
+// TestANativeRecoveryReadThatFailsIsRetriedNotTakenAsEmpty fails the native issue worker's read of
+// the issue's log after the record's cursor, while that log holds the controller's backlog of the
+// running root that the worker missed. The read must answer its error, so the reconcile is tried
+// again, and change nothing: a failed read is no proof that the log holds no stop. Once Dispatch
+// answers, the next reconcile takes the stop at its own event.
+func TestANativeRecoveryReadThatFailsIsRetriedNotTakenAsEmpty(t *testing.T) {
+	t.Parallel()
+	const root = "LEGION-370"
+	ctx := t.Context()
+	person, controller := dispatch.Actor{Kind: "user", ID: "smoke"}, dispatch.Actor{Kind: "session", ID: "ses-controller"}
+	labelled := []string{dispatch.LegionLabel}
+	event := func(seq int64, actor dispatch.Actor, status string, changed string, fields map[string]any) json.RawMessage {
+		payload := map[string]any{"key": root, "title": root, "status": status, "rank": "U", "labels": labelled,
+			"resolved_repo": "acme/widgets", "changed": []string{changed}}
+		for name, value := range fields {
+			payload[name] = value
+		}
+		return issueEvent(root, seq, "issue.updated", actor, payload)
+	}
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	putOutboxIssue(t, pool, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: "LEGION", Tree: root, Title: root, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
+		DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1, HandedOver: true})
+	backlog := event(2, controller, "backlog", "status", map[string]any{"status_role": string(claim.RoleController)})
+	edit := event(3, person, "backlog", "title", nil)
+	snapshot := dispatch.WorkflowSnapshot{Issue: root, Project: "LEGION", Open: true, Labeled: true, Status: "backlog", Revision: 3}
+	unreachable := errors.New("Dispatch answered 503 to the read of the events page")
+	board := &nativeRecoveryBoard{
+		nativeStopBoard: &nativeStopBoard{events: map[int64]json.RawMessage{1002: backlog, 1003: edit}},
+		log:             map[string][]json.RawMessage{root: {event(1, person, "in_progress", "title", nil), backlog, edit}},
+		snapshot:        &snapshot,
+		pageErr:         unreachable,
+	}
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+	engine.UseTaskSynchronize()
+	queue := nativeStopQueue(t, pool, records, board, engine)
+	queue.client = nativeRecoverySnapshots{snapshot: &snapshot}
+	read := intake.IssueHint{Issue: root, Kind: "issue.updated", Event: 1003, Revision: 3}
+
+	if err := queue.reconcile(ctx, read); !errors.Is(err, unreachable) {
+		t.Fatalf("the worker's read of the title edit at 3 while the events page fails answered %v; want the page's error, so the read is tried again", err)
+	}
+	if got := readIssue(t, pool, root); got.StoppedBy != "" || !record.InWorkflow(*got) || got.LastDispatchSeq != 1 {
+		t.Fatalf("%s after the failed read stands at %s/%s, stopped by %q, at %d; want it as before, running at 1", root, got.Phase, got.Status,
+			got.StoppedBy, got.LastDispatchSeq)
+	}
+	board.pageErr = nil
+	if err := queue.reconcile(ctx, read); err != nil {
+		t.Fatalf("the worker's read of the title edit at 3 once Dispatch answers: %v", err)
+	}
+	if got := readIssue(t, pool, root); got.StoppedBy != root || record.InWorkflow(*got) {
+		t.Fatalf("%s after the read that Dispatch answered stands at %s/%s, stopped by %q; want it out of the workflow, stopped by itself",
+			root, got.Phase, got.Status, got.StoppedBy)
 	}
 }
