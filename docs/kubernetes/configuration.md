@@ -623,7 +623,7 @@ The daemon/pane split limits what a leaked pane seed can do, not what such a pan
 the process boundary holds when the daemon runs apart from its agents: in a pod of its own (the Kubernetes runtime), or under a pane user, whose boot refuses to start while that user can read the daemon's seed file, its database password file, its operator token or its `/proc/<pid>/environ` (`docs/deployment.md`, "Running panes as their own user").
 Every command the daemon itself starts (git and jj in a managed repository's checkout, `mise where`, a key command) runs without `NATS_NKEY_SEED` and `NATS_DAEMON_NKEY_SEED`, so a seed passed by value never reaches a repository's tooling;
 still, prefer the file forms (`nats_nkey_seed_file`, `nats_daemon_nkey_seed_file`, or the `_FILE` variables), since a value stays in the daemon's own process environment.
-At boot the daemon logs, once, `legion daemon connects to NATS` with `user=U…` (the public key, never the seed), `paneUser=true|false`, and `seed=daemon|pane|none`.
+At boot the daemon logs, once, `legion daemon connects to NATS` with `user=U…` (the public key, never the seed), `paneUser=true|false`, `seed=daemon|pane|none`, and `scopedIntake=true|false` (`scoped_nats_intake`).
 `legion config check` reads it as boot does and adds `nats-daemon-nkey-user=U…` to its OK line.
 Every permission the server refuses the daemon's connection, a subscription or a publish (its JetStream consumers' API requests included), is logged at error as `NATS refused the daemon a permission: its NATS user lacks that grant` with its `operation` and `subject`;
 the server reports a refusal asynchronously, and nats.go's default handler would only write it to stderr, outside the daemon's log.
@@ -714,7 +714,7 @@ After the connect, a refused reconnect is tried again at nats.go's reconnect wai
 each refusal reaches the log at warn as `NATS reported an asynchronous error` naming the authorization violation, the first of an outage and then at most one a minute until a reconnect ends that outage, and `NATS has not reconnected` covers the outage as it covers any other.
 The connection moves to a later token 10 minutes before the one it presented lapses (`natscred.ServiceRenewBefore`):
 once the kubelet has written a later token, the daemon dials a throwaway connection with it, and only once the auth service admits that dial does it reconnect its own connection, which logs one `NATS connection restored` line and no `NATS connection lost` line, since nats.go reports a reconnect the client forced with no cause.
-At boot the daemon logs `legion daemon connects to NATS user=<account> paneUser=false seed=service-token`, where `<account>` is the account the token names (`system:serviceaccount:<namespace>:<name>`, read without verifying the token, which the auth service verifies for itself), never the token;
+At boot the daemon logs `legion daemon connects to NATS user=<account> paneUser=false seed=service-token scopedIntake=true|false`, where `<account>` is the account the token names (`system:serviceaccount:<namespace>:<name>`, read without verifying the token, which the auth service verifies for itself), never the token;
 `legion config check` reads the token as boot does and adds ` nats-daemon-service-account=<account>` to its OK line, where a daemon seed would add `nats-daemon-nkey-user=`.
 No launch carries the token or its variable, and a tmux pane's environment drops `NATS_DAEMON_SERVICE_TOKEN_FILE` with every other credential-shaped name.
 

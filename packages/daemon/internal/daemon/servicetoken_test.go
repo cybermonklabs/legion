@@ -20,6 +20,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatscallout"
 
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
@@ -106,9 +107,11 @@ func tokenHub(t *testing.T, verify testnatscallout.Verifier) (*testnatscallout.H
 }
 
 type hubConnection struct {
-	CID            uint64 `json:"cid"`
-	Name           string `json:"name"`
-	AuthorizedUser string `json:"authorized_user"`
+	CID            uint64    `json:"cid"`
+	Name           string    `json:"name"`
+	AuthorizedUser string    `json:"authorized_user"`
+	Start          time.Time `json:"start"`
+	Subscriptions  []string  `json:"subscriptions_list"`
 }
 
 func hubConnections(t *testing.T, hub *testnatscallout.Hub, query string) []hubConnection {
@@ -303,7 +306,7 @@ func TestABootedDaemonPresentsItsServiceTokenOnEveryConnectionThroughTheAuthServ
 	}
 	requirePresentedTheFilesToken(t, given, token)
 	logged := out.String()
-	want := `level=INFO msg="legion daemon connects to NATS" user=` + tokenAccount + ` paneUser=false seed=service-token`
+	want := `level=INFO msg="legion daemon connects to NATS" user=` + tokenAccount + ` paneUser=false seed=service-token scopedIntake=false`
 	if strings.Count(logged, "legion daemon connects to NATS") != 1 || !strings.Contains(logged, want) {
 		t.Errorf("log =\n%s\nwant exactly one line containing %s", logged, want)
 	}
@@ -322,6 +325,95 @@ func TestABootedDaemonPresentsItsServiceTokenOnEveryConnectionThroughTheAuthServ
 			t.Errorf("the hub lists connection %d %q authorized as %q; every connection but the hub's two static users' should be the daemon's, authorized as %s",
 				each.CID, each.Name, each.AuthorizedUser, tokenUser)
 		}
+	}
+}
+
+func newScopedBusRig(t *testing.T, scope string) (*busRig, *testnatscallout.Hub) {
+	t.Helper()
+	cfg := workflowConfig(t, "")
+	hub := testnatscallout.Start(t, "daemon/-/"+scope+"="+tokenAccount, readServiceToken,
+		testnatscallout.DaemonProjects(tokenAccount, cfg.Project))
+	cfg.NatsURLs = []string{hub.URL()}
+	cfg.NatsDaemonServiceTokenFile = tokenFile(t, testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour)))
+	cfg.ScopedNATSIntake = true
+	js, err := jetstream.New(hub.Admin(t))
+	if err != nil {
+		t.Fatalf("open JetStream as the hub's admin: %v", err)
+	}
+	if _, err := js.CreateStream(t.Context(), jetstream.StreamConfig{
+		Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>", "private.*.notifications.>"},
+	}); err != nil {
+		t.Fatalf("create the notification stream: %v", err)
+	}
+	return newBusRigOn(newLiveProofThrough(t, cfg, js, true)), hub
+}
+
+func requireScopedIntake(r *busRig, hub *testnatscallout.Hub, after time.Time, issue int) {
+	r.t.Helper()
+	connections := func() []hubConnection {
+		return slices.DeleteFunc(hubConnections(r.t, hub, "auth=true&subs=true"), func(c hubConnection) bool {
+			return c.AuthorizedUser != tokenUser || !c.Start.After(after)
+		})
+	}
+	testwait.Eventually(r.t, "the daemon to connect to the hub after "+after.Format(time.RFC3339Nano), func() bool {
+		return len(connections()) > 0
+	})
+	event := r.issueUpdated(r.key(issue), "backlog", 2)
+	r.store(event)
+	r.applied(event)
+
+	rows, err := natsgrant.DaemonConsumers(r.cfg.Project)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	for _, row := range rows {
+		if !row.Intake {
+			continue
+		}
+		if _, err := r.js.Consumer(r.t.Context(), "ENVOY_NOTIFICATIONS", row.Name); err != nil {
+			r.t.Errorf("the scoped daemon's consumer %s: %v", row.Name, err)
+		}
+	}
+	own, replies := natsgrant.InboxPrefix(tokenAccount)+".", 0
+	for _, connection := range connections() {
+		for _, subject := range connection.Subscriptions {
+			if !strings.HasPrefix(subject, nats.InboxPrefix) {
+				continue
+			}
+			replies++
+			if !strings.HasPrefix(subject, own) {
+				r.t.Errorf("the daemon's connection %q takes replies on %s, want every reply under %s", connection.Name, subject, own)
+			}
+		}
+	}
+	if replies == 0 {
+		r.t.Error("the hub lists no reply subscription of the daemon")
+	}
+}
+
+func TestABootedDaemonTakesTheScopedIntakeAcrossAReconnect(t *testing.T) {
+	t.Parallel()
+	for _, scope := range []string{"*", "-"} {
+		t.Run("broker scope "+scope, func(t *testing.T) {
+			t.Parallel()
+			r, hub := newScopedBusRig(t, scope)
+			r.boot()
+			requireScopedIntake(r, hub, time.Time{}, 1)
+
+			hub.StopServer(t)
+			cut := time.Now()
+			hub.StartServer(t)
+			requireScopedIntake(r, hub, cut, 2)
+
+			refused := linesNaming(tokenPermissionRefusals(r.logs, hub), "violation")
+			if scope == "*" {
+				earlier := "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS." + natsgrant.DaemonEarlierConsumers(r.cfg.Project)[0]
+				refused = slices.DeleteFunc(refused, func(line string) bool { return strings.Contains(line, earlier) })
+			}
+			if len(refused) != 0 {
+				t.Errorf("the hub refused the daemon:\n%s", strings.Join(refused, "\n"))
+			}
+		})
 	}
 }
 
