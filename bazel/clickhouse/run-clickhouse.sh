@@ -5,7 +5,7 @@ runfiles=${RUNFILES_DIR:-${TEST_SRCDIR:?}}
 dir="${TEST_TMPDIR:?}/clickhouse-${CLICKHOUSE_HTTP_PORT:?}"
 runtime=${CLICKHOUSE_RUNTIME_DIR:-$dir}
 if [[ -n $LEGION_REPLICA ]]; then
-  runtime="$(readlink -e -- "$TEST_TMPDIR/clickhouse-replicas-${CLICKHOUSE_KEEPER_PORT:?}")/$LEGION_REPLICA"
+  runtime="$(readlink -ev -- "$TEST_TMPDIR/clickhouse-replicas-${CLICKHOUSE_KEEPER_PORT:?}")/$LEGION_REPLICA"
   mkdir -p -- "$runtime"
 fi
 restored="$runtime/.restored"
@@ -90,25 +90,19 @@ cd "$dir"
 if [[ -z $restore && -z ${CLICKHOUSE_SHM_MIB:-} ]]; then
   exec "$runfiles/$CLICKHOUSE" server --config-file=config.xml
 fi
-"$runfiles/$CLICKHOUSE" server --config-file=config.xml &
-server=$!
-restorer=
 stop() {
-  if [[ -n $restorer ]]; then
-    kill "$restorer" 2>/dev/null || true
-    wait "$restorer" || true
-  fi
-  kill -KILL "$server" 2>/dev/null || true
-  wait "$server" || true
+  # shellcheck disable=SC2046
+  kill -KILL $(jobs -p) 2>/dev/null || true
+  wait
 }
 trap 'stop; exit 143' TERM
 trap 'stop; exit 130' INT
+"$runfiles/$CLICKHOUSE" server --config-file=config.xml &
+server=$!
 if [[ -n $restore ]]; then
   "$runfiles/$CLICKHOUSE_STATE_TOOL" -restore "$CLICKHOUSE_BACKUP_ROOT" -url "http://127.0.0.1:$CLICKHOUSE_HTTP_PORT" &
-  restorer=$!
   status=0
-  wait "$restorer" || status=$?
-  restorer=
+  wait "$!" || status=$?
   if ((status != 0)) || ! touch "$restored"; then
     stop
     exit 1

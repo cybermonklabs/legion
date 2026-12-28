@@ -29,12 +29,12 @@ cat > "$dir/conf.d/zz-service.xml" <<'XML'
 </clickhouse>
 XML
 cd "$dir"
-"$runfiles/$CLICKHOUSE" keeper --config-file=keeper.xml &
-keeper=$!
 stop() {
-  kill -KILL "$keeper" 2>/dev/null || true
-  wait "$keeper" || true
+  # shellcheck disable=SC2046
+  kill -KILL $(jobs -p) 2>/dev/null || true
+  wait
 }
 trap 'stop; exit 143' TERM
 trap 'stop; exit 130' INT
-wait "$keeper"
+"$runfiles/$CLICKHOUSE" keeper --config-file=keeper.xml &
+wait "$!"

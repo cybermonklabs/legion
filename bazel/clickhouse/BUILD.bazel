@@ -212,7 +212,7 @@ clickhouse_state(
             "keeper",
             "raft",
         ]),
-        shutdown_signal = "SIGKILL" if replica else "SIGTERM",
+        shutdown_signal = "SIGTERM" if state or shm_mib else "SIGKILL",
         shutdown_timeout = "90s" if replica else "30s",
         so_reuseport_aware = False,
         visibility = ["//visibility:public"],
@@ -221,7 +221,7 @@ clickhouse_state(
     for name, memory, replica, state, shm_mib in [
         ("server", "858993459", "", "", "32"),
         ("server_volume", "1717986918", "", "", "48"),
-        ("server_claims", "3435973836", "", "", "32"),
+        ("server_claims", "3435973836", "", "", "48"),
         ("server_migrated", "858993459", "", ":state_migrated", "24"),
         ("server_migrated_in_memory", "858993459", "", ":state_migrated", "24"),
         ("server_volume_migrated", "1717986918", "", ":state_migrated", "48"),
