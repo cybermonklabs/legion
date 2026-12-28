@@ -8,7 +8,6 @@ import { until } from "@legion/test-fixtures/wait";
 
 const makeDirectory = temporaryDirectories("go-command");
 
-// A stand-in `go`, first on PATH, that runs `script`.
 function standInGo(script: string) {
   const cwd = makeDirectory();
   const bin = join(cwd, "bin");
@@ -31,7 +30,6 @@ function expectGoOutputSyncEnding(script: string, ending: string) {
   );
 }
 
-// Bun 1.4.4 reports a real-time signal by its number, and node:child_process reports one as exit 0.
 describe.if(process.platform === "linux")("a real-time signal", () => {
   const numbered = [
     ["kill -36 $$", "was killed by signal 36"],
@@ -97,7 +95,6 @@ test(
 test(
   "goOutput interrupts a go it is told to stop with SIGINT, as go build expects",
   async () => {
-    // The stand-in polls with a real 0.1 s sleep, so it runs its SIGINT trap within one poll.
     const command = standInGo(
       "trap 'echo > interrupted; exit 7' INT\necho > started\nwhile :; do sleep 0.1; done"
     );

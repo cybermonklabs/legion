@@ -13,9 +13,6 @@ export async function goOutput(
     readonly signal?: AbortSignal;
   }
 ): Promise<string> {
-  // Bun.spawn, not node:child_process: Bun 1.4.4's node:child_process reports a signal it names by
-  // number, such as a real-time signal, as exit 0. Bun.spawn's own default environment is the one
-  // the process started with, so the environment is copied as it is now.
   const child = Bun.spawn(["go", ...args], {
     cwd: command.cwd,
     stdin: "ignore",

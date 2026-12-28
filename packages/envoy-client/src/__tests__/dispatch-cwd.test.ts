@@ -356,7 +356,6 @@ describe("defaultExec", () => {
     expect(await settled("the child's death, which closes alive", died)).toBe("");
   });
 
-  // Bun 1.4.4's node:child_process reports a real-time signal, which Bun names by its number, as exit 0.
   it.if(process.platform === "linux").each([
     ["kill -36 $$", "sh was killed by signal 36"],
     ["kill -64 $$", "sh was killed by signal 64"],

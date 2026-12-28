@@ -153,12 +153,10 @@ test("a failing stack interrupts and reaps the waiting browser command", async (
   }
 });
 
-// Bun 1.4.4 reports a signal above 31 by its number, and node:child_process reports one as exit 0.
 const signalingClient = `
   const { receivePrivateStack } = await import(process.argv[1]);
   await receivePrivateStack([]);
   process.kill(process.pid, Number(process.argv[2]));
-  // Holds the process open until the signal ends it, so it never exits 0 on its own.
   setInterval(() => {}, 1_000);
 `;
 
@@ -222,7 +220,6 @@ test.each([
   30_000
 );
 
-// The driver sets PWTEST_CACHE_DIR in its own environment before it starts Playwright.
 test(
   "the browser command sees the driver's environment as it is when the command starts",
   async () => {

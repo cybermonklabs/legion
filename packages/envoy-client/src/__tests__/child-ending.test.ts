@@ -7,7 +7,6 @@ async function endingOf(script: string): Promise<string | undefined> {
   return endedAs(child);
 }
 
-// Bun 1.4.4 reports a real-time signal by its number, which alone would read as an exit status.
 describe.if(process.platform === "linux")("a real-time signal", () => {
   test.each([
     ["kill -36 $$", "signal 36"],

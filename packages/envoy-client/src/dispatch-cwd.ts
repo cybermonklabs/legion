@@ -8,10 +8,6 @@ export type ExecFn = (
   options: { readonly cwd: string; readonly signal: AbortSignal }
 ) => Promise<{ readonly stdout: string }>;
 
-// Bun.spawn, not node:child_process: Bun 1.4.4's node:child_process reports a signal it names by
-// number, such as a real-time signal, as exit 0, so a killed child would read as an answer.
-// Bun.spawn's own default environment is the one the process started with, so the environment is
-// copied as it is now, as node:child_process reads it.
 export const defaultExec: ExecFn = async (file, args, { cwd, signal }) => {
   const child = Bun.spawn([file, ...args], {
     cwd,

@@ -1097,7 +1097,6 @@ describe("a ! command in envoy.json", () => {
     }
   });
 
-  // Bun 1.4.4 names a real-time signal by its number, which must not read as an exit status.
   test.each([
     ...(process.platform === "linux" ? [["kill -36 $$", "was killed by signal 36"]] : []),
     ["kill -TERM $$", "was killed by signal SIGTERM"],
