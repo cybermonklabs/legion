@@ -20,6 +20,8 @@ type change struct {
 	New   map[string]any `json:"new,omitempty"`
 	// Xact is the transaction that wrote the row.
 	Xact string `json:"xact,omitempty"`
+	// steps are the changes this one stands for (ends).
+	steps []change
 }
 
 // tableShape is what the catalog says of a table: its primary key, and each column that holds a
@@ -46,8 +48,12 @@ var opWords = map[string]string{"INSERT": "inserted", "UPDATE": "updated", "DELE
 // own random ids. Rows still unsettled then pair where they fit best. A row that pairs with none is
 // named by its table and key, an event by its type, number and owner.
 func (c *comparer) rows(at int, shapes map[string]tableShape, left, right []change) []difference {
+	return c.unlike(c.pairUp(at, shapes, c.opened(left), c.opened(right)))
+}
+
+func (c *comparer) pairUp(at int, shapes map[string]tableShape, left, right []change) []*pairing {
 	c.request = at
-	lefts, rights := byTable(c.opened(left)), byTable(c.opened(right))
+	lefts, rights := byTable(left), byTable(right)
 	tables := map[string]bool{}
 	for table := range lefts {
 		tables[table] = true
@@ -71,9 +77,23 @@ func (c *comparer) rows(at int, shapes map[string]tableShape, left, right []chan
 			settled = p.certain(c) || settled
 		}
 	}
-	var found []difference
 	for _, p := range pairings {
 		p.rest(c)
+	}
+	return pairings
+}
+
+// unlike answers how the paired rows differ, and the rows that pair with none. Two rows that differed as
+// they paired are compared again, since a later pair can tell that they do not: an event that holds the size
+// of a document's version pairs by its number, before the version whose text has that size.
+func (c *comparer) unlike(pairings []*pairing) []difference {
+	var found []difference
+	for _, p := range pairings {
+		for l, r := range p.pair {
+			if len(p.found[l]) > 0 {
+				p.found[l] = c.columns(p.at, p.table, p.shape, p.left[l], p.right[r])
+			}
+		}
 		found = append(found, p.differences(c)...)
 	}
 	return found

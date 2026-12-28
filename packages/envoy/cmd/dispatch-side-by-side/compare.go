@@ -370,6 +370,23 @@ type segment struct {
 	kind string
 }
 
+var writtenSize = regexp.MustCompile(`"size": ?(\d+)`)
+
+// withoutSizes answers two texts that hold JSON, such as an envelope's payload, without the sizes in them
+// where each two are of texts that say the same (textSizes), and otherwise as they are.
+func (c *comparer) withoutSizes(left, right string) (string, string) {
+	l, r := writtenSize.FindAllStringSubmatch(left, -1), writtenSize.FindAllStringSubmatch(right, -1)
+	if len(l) == 0 || len(l) != len(r) {
+		return left, right
+	}
+	for k := range l {
+		if l[k][1] != r[k][1] && !c.textSizes[[2]string{l[k][1], r[k][1]}] {
+			return left, right
+		}
+	}
+	return writtenSize.ReplaceAllString(left, `"size":`), writtenSize.ReplaceAllString(right, `"size":`)
+}
+
 func segments(text string) []segment {
 	var parts []segment
 	at := 0
@@ -405,6 +422,9 @@ func formOf(id string) string {
 // sameString holds two strings to be the same once the ids and times they name are matched. An id
 // both strings name alike pairs with itself, so that neither side can later name it for another.
 func (c *comparer) sameString(left, right string) bool {
+	if left != right {
+		left, right = c.withoutSizes(left, right)
+	}
 	if lb, ok := decodedBytes(left); ok && left != right {
 		if rb, ok := decodedBytes(right); ok {
 			lv, lerr := decodeJSON(lb)

@@ -85,14 +85,21 @@ func TestADocumentsSizeIsHeldToItsTextOnceTheTimesInItAreMatched(t *testing.T) {
 		"artifact_versions": {Name: "artifact_versions", Key: []string{"id"}},
 		"events":            {Name: "events", Key: []string{"id"}},
 	}
-	wrote := func(answeredAt, said string, size string) []change {
+	wrote := func(id, answeredAt, said string, size string) []change {
 		return []change{
-			{Table: "artifact_versions", Op: "INSERT", New: row("id", "v1", "markdown", "An answer at "+answeredAt+": "+said+".")},
+			{Table: "artifact_versions", Op: "INSERT", New: row("id", id, "markdown", "An answer at "+answeredAt+": "+said+".")},
 			{Table: "events", Op: "INSERT", New: map[string]any{"id": "e1", "issue_key": "A-1", "seq": 5, "type": "artifact.version", "payload": map[string]any{"version": map[string]any{"size": json.Number(size)}}}},
 		}
 	}
 	const was, long, short = "2026-12-27T10:00:00.123456Z", "2026-12-27T10:00:02.123456Z", "2026-12-27T10:00:02.12345Z"
-	namedOnly(t, onePlainRequest().rows(0, shapes, wrote(was, "Left", "47"), wrote(short, "Left", "46")))
-	namedOnly(t, onePlainRequest().rows(0, shapes, wrote(was, "Left", "47"), wrote(short, "Left", "45")), "event artifact.version #5 of issue A-1 column payload")
-	namedOnly(t, onePlainRequest().rows(0, shapes, wrote(was, "Left", "47"), wrote(long, "Left", "46")), "event artifact.version #5 of issue A-1 column payload")
+	const left, right = "5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01", "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+	envelope := func(size string) sidebyside.Published {
+		return sidebyside.Published{Outbox: []json.RawMessage{json.RawMessage(`{"payload":"{\"version\":{\"size\":` + size + `}}"}`)}}
+	}
+	run := onePlainRequest()
+	namedOnly(t, run.rows(0, shapes, wrote(left, was, "Left", "47"), wrote(right, short, "Left", "46")))
+	namedOnly(t, run.published(0, envelope("47"), envelope("46")))
+	namedOnly(t, run.published(0, envelope("47"), envelope("45")), "published outbox /0/payload")
+	namedOnly(t, onePlainRequest().rows(0, shapes, wrote(left, was, "Left", "47"), wrote(right, short, "Left", "45")), "event artifact.version #5 of issue A-1 column payload")
+	namedOnly(t, onePlainRequest().rows(0, shapes, wrote(left, was, "Left", "47"), wrote(right, long, "Left", "46")), "event artifact.version #5 of issue A-1 column payload")
 }

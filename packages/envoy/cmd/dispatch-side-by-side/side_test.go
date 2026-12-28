@@ -31,6 +31,8 @@ type stub struct {
 	mux         *http.ServeMux
 	mu          sync.Mutex
 	told, lines []string
+	// settling is what the side does while it settles, until the run gives it up.
+	settling func(context.Context)
 }
 
 func newStub(t *testing.T, schema string) *stub {
@@ -69,6 +71,9 @@ func newStub(t *testing.T, schema string) *stub {
 			s.lines = append(s.lines, string(body))
 			s.mu.Unlock()
 		} else if r.Method == http.MethodPost {
+			if s.settling != nil && r.URL.Path == "/settle" {
+				s.settling(r.Context())
+			}
 			s.mu.Lock()
 			s.told = append(s.told, strings.TrimSpace(r.URL.Path+" "+string(body)))
 			s.mu.Unlock()

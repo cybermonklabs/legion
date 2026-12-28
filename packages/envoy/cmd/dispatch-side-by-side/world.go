@@ -129,6 +129,11 @@ func runWorld(ctx context.Context, opts worldOptions, progress io.Writer) (world
 	if err := r.sendAll(ctx, log.Requests); err != nil {
 		return worldRun{}, err
 	}
+	ran := worldRun{log: log, tables: b.tables, windows: b.cmp.spans()}
+	if log.Stopped != nil {
+		say(progress, "%s: stopped at request %d, after which the %s never settled", opts.name, log.Stopped.Request, strings.Join(log.Stopped.Never, " and the "))
+		return ran, nil
+	}
 	if err := b.compareLater(ctx, len(log.Requests), log); err != nil {
 		return worldRun{}, err
 	}
@@ -136,7 +141,7 @@ func runWorld(ctx context.Context, opts worldOptions, progress io.Writer) (world
 		return worldRun{}, fmt.Errorf("a side failed as it stopped, after the last request: %w", err)
 	}
 	say(progress, "%s: ended; %d differences", opts.name, len(log.Differences))
-	return worldRun{log: log, tables: b.tables, windows: b.cmp.spans()}, nil
+	return ran, nil
 }
 
 // joined is the worlds' runs as one: its requests are the worlds' in turn, numbered through.
@@ -179,6 +184,10 @@ func joinRuns(runs []worldRun) joined {
 			list.Request = number(list.Request)
 			whole.log.Emptied = append(whole.log.Emptied, list)
 		}
+		for _, row := range run.log.Rewritten {
+			row.Request = number(row.Request)
+			whole.log.Rewritten = append(whole.log.Rewritten, row)
+		}
 		whole.log.Moved += run.log.Moved
 		for k, count := range run.log.Accepted {
 			for len(whole.log.Accepted) <= k {
@@ -186,7 +195,14 @@ func joinRuns(runs []worldRun) joined {
 			}
 			whole.log.Accepted[k] += count
 		}
-		whole.log.Worlds = append(whole.log.Worlds, worldCount{World: run.name, Recorded: len(run.log.Requests), Base: run.log.Sent[base], Head: run.log.Sent[head]})
+		count := worldCount{World: run.name, Recorded: len(run.log.Requests), Base: run.log.Sent[base], Head: run.log.Sent[head]}
+		if run.log.Stopped != nil {
+			stopped := *run.log.Stopped
+			count.Recorded += stopped.Unsent
+			stopped.Request = number(stopped.Request)
+			count.Stopped = &stopped
+		}
+		whole.log.Worlds = append(whole.log.Worlds, count)
 		whole.log.Requests = append(whole.log.Requests, run.log.Requests...)
 		maps.Copy(whole.log.Changed, run.log.Changed)
 		whole.log.Unbuilt = append(whole.log.Unbuilt, run.log.Unbuilt...)

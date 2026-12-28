@@ -1,0 +1,101 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+)
+
+// restlessFor is how long the run watches what a side that has not settled still writes.
+const restlessFor = 10 * time.Second
+
+// stoppedWorld is a world whose run ended at a request, since a side never settled after it: later requests
+// would start from two states.
+type stoppedWorld struct {
+	Request int `json:"request"`
+	// Never names the sides that did not settle.
+	Never []string `json:"never"`
+	// Unsent counts the lines after the request, which neither side was sent, and unsent holds their routes.
+	Unsent int `json:"unsent"`
+	unsent map[string]bool
+}
+
+// settle settles a side. Where the side has not settled within the bound, it answers what the side still does.
+func (r *runner) settle(ctx context.Context, s *sideServers, done *served) (string, error) {
+	bound, watched := cmp.Or(r.settleBound, settleBound), cmp.Or(r.restlessFor, restlessFor)
+	bounded, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	err := s.settle(bounded, r.client)
+	if err == nil || ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) {
+		return "", err
+	}
+	before, err := readChanges(ctx, s.pool, &s.logged)
+	if err != nil {
+		return "", err
+	}
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-time.After(watched):
+	}
+	later, err := readChanges(ctx, s.pool, &s.logged)
+	if err != nil {
+		return "", err
+	}
+	done.changes = append(append(done.changes, before...), later...)
+	owed, err := stillOwed(ctx, s.pool, done.changes)
+	if err != nil {
+		return "", err
+	}
+	rows := map[string]int{}
+	for _, written := range later {
+		rows[written.Table]++
+	}
+	writes := "nothing"
+	if len(rows) > 0 {
+		var tables []string
+		for _, table := range slices.Sorted(maps.Keys(rows)) {
+			tables = append(tables, fmt.Sprintf("%d rows of %s", rows[table], table))
+		}
+		writes = strings.Join(tables, ", ")
+	}
+	does := fmt.Sprintf("had not settled after %s; in the next %s it wrote %s", bound, watched, writes)
+	if len(owed) > 0 {
+		does += "; still owed: " + strings.Join(owed, ", ")
+	}
+	return does, nil
+}
+
+// stop ends the world at a request that a side did not settle after. The answers are compared; the rows
+// and the events are not, since no side's are complete until it settles.
+func (r *runner) stop(at int, requests []sidebyside.Request, sides [2]served) {
+	stopped := &stoppedWorld{Request: at, Unsent: len(requests) - at - 1, unsent: map[string]bool{}}
+	found := difference{Request: at, Where: "settle", Base: "settled", Head: "settled"}
+	for which, does := range map[side]*string{base: &found.Base, head: &found.Head} {
+		if sides[which].unsettled != "" {
+			*does = sides[which].unsettled
+		}
+	}
+	for which := range sides {
+		if sides[which].unsettled != "" {
+			stopped.Never = append(stopped.Never, side(which).String())
+		}
+	}
+	for _, request := range requests[at+1:] {
+		stopped.unsent[request.Mount] = true
+	}
+	if requests[at].Sent() {
+		r.cmp.route, r.cmp.here = requests[at].Mount, nil
+		r.cmp.pairTokens(sides[base].answer, sides[head].answer)
+		r.log.Differences = append(r.log.Differences, r.cmp.answers(at, sides[base].answer, sides[head].answer)...)
+	}
+	r.log.Differences = append(r.log.Differences, found)
+	r.log.Requests, r.log.Stopped = requests[:at+1], stopped
+}
