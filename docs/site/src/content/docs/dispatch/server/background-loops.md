@@ -125,7 +125,7 @@ It hands a pull request's event back, or saves it for the reconcile, for a datab
 Some writes are exceptions, whose failure the intake only logs, such as a push's check for heads that a lost `closed` event left open, the record of a workflow run for the merge-group cancel, or `last_event_at`.
 The worker decides on GitHub's own answers, so a missing record of an older run costs at most the cancel of that run; a missing record of the new group's own run delays the cancel of every older run, and loses it where GitHub does not list that run within `askingBound`.
 After `headWriteMaxDeliveries` deliveries the intake acknowledges most such events, because each event that goes back keeps one of the few in-flight slots (`intakeMaxAckPending`), and a few events that cannot be written would stop the intake.
-An event whose envelope it must keep for the reconcile, and cannot save, goes back for up to twice that many deliveries, unless PostgreSQL refuses its values (SQLSTATE class 22 or 23) or the repository is in the merge window and that window's write failed too.
+An event whose envelope it must keep for the reconcile, and cannot save, goes back for up to twice that many deliveries, unless PostgreSQL refuses its values (SQLSTATE class 22 or 23).
 It hands back, without a limit on the deliveries, a GitHub authority event whose change it could not store, because acknowledging it would leave an outdated visibility decision in force.
 After each take-over, the intake marks the check states of every issue with an open pull request, because an earlier holder can have acknowledged a settlement that it could not mark.
 It takes events meanwhile, and a marking that fails runs again until it commits, the intake stops or the hold ends.
