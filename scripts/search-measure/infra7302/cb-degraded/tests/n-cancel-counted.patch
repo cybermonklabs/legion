@@ -1,0 +1,21 @@
+--- a/packages/envoy/internal/dispatch/api/search_record.go
++++ b/packages/envoy/internal/dispatch/api/search_record.go
+@@ -406,6 +406,9 @@
+ 		return
+ 	}
+ 	t.status = searchOutcome(ctx, err)
++	if t.fallback == searchFallbackEmbedCancelled {
++		t.degraded, t.degradedCause = contracts.SearchDegradedEmbedderUnavailable, t.fallback
++	}
+ 	if err == nil {
+ 		total := response.Total
+ 		t.total, t.broadened = &total, response.Query.Broadened
+@@ -482,7 +485,7 @@
+ 	if !trace.origin.Valid() {
+ 		return
+ 	}
+-	if trace.degraded != "" && trace.status == searchOutcomeOK {
++	if trace.degraded != "" {
+ 		s.searchDegraded.Inc(searchDegradedLabels(trace.degraded, trace.degradedCause)...)
+ 	}
+ 	storing := poolguard.ForConcurrentWorker(detachedFrom(asof.WithoutCut(ctx)))
