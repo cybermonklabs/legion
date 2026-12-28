@@ -9,13 +9,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// A cancelled close is the one stop cause whose own project's daemon walks nothing beneath the
-// stopped issue: the daemon ends the cancelled child's own work (leaveCancelledChild) and leaves
-// its open descendants' records in the workflow. So for cause=cancelled the fan-out counts no row
-// as covered, and every open descendant of the cancelled child, its own project's included, gets a
-// stop notification of its own. A backlog and a label removal keep the stopped issue's own project
-// path covered: that project's daemon walks the tree beneath the stopped issue itself
-// (TestTheCrossProjectWalkReachesWhatTheLocalStopReaches is the control for those causes).
+// A cancelled close walks nothing beneath the stopped issue: the daemon ends the cancelled child's
+// own work (leaveCancelledChild) and leaves its open descendants' records in the workflow. Every
+// open descendant of the cancelled child, its own project's included, gets a stop notification of
+// its own, as it does for every other cause (TestTheWalkPassesAClosedIntermediateInEveryProject).
 
 // sameProjectTree is the cancelled child's descendants in its own project, beside the fold rig's
 // two cross-project ones:
@@ -111,7 +108,7 @@ func TestARefusedCancellationNotifiesNoIssueOfItsOwnProject(t *testing.T) {
 	tree := f.seedSameProjectTree(t)
 	stranger := f.rig.provenSession(t, "ses-not-the-parents-architect")
 	requireChildStatusRefusal(t, stranger.send(t, http.MethodPatch, "/api/v2/issues/"+f.child, f.fold), "STATUS_WRITE_NOT_PERMITTED", "")
-	if refused := f.reasonedClose(t); refused.Code == http.StatusOK || !strings.Contains(refused.Body.String(), "CLOSE_CHILD_OPEN") {
+	if refused := f.reasonedClose(t); refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), "CLOSE_CHILD_OPEN") {
 		t.Fatalf("the reasoned close of %s with %s open beneath it answered %d %s; want 409 CLOSE_CHILD_OPEN",
 			f.child, tree.open, refused.Code, refused.Body.String())
 	}

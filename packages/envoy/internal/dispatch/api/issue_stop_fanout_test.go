@@ -169,7 +169,7 @@ func seedStopFanoutChain(t *testing.T, rig *legionStatusRig) stopFanoutChain {
 	return chain
 }
 
-func TestAStopFansOutToEveryDescendantItsOwnProjectsDaemonCannotReach(t *testing.T) {
+func TestAStopNotifiesEveryOpenDescendantInEveryProject(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t)
 	chain := seedStopFanoutChain(t, rig)
@@ -191,7 +191,7 @@ func TestAStopFansOutToEveryDescendantItsOwnProjectsDaemonCannotReach(t *testing
 		stopNoticeCase{name: "foreign_grandchild", want: map[string]int{chain.grandchild: 1}},
 		stopNoticeCase{name: "second_foreign_grandchild", want: map[string]int{chain.second: 1}},
 		stopNoticeCase{name: "local_issue_beneath_foreign_grandchild", want: map[string]int{chain.under: 1}},
-		stopNoticeCase{name: "local_child", want: map[string]int{chain.child: 0}},
+		stopNoticeCase{name: "local_child", want: map[string]int{chain.child: 1}},
 		stopNoticeCase{name: "done_descendant", want: map[string]int{chain.closed: 0}},
 		stopNoticeCase{name: "unrelated_root", want: map[string]int{chain.outsider: 0}},
 	)
@@ -233,12 +233,12 @@ func TestABacklogStopReachesAnIceboxGrandchildBeneathAnOpenForeignChild(t *testi
 	)
 }
 
-// TestEveryOpenRowOffTheStoppedIssuesOwnPathGetsOneNotice is F1 of the review of 783c2d3b. A notified
-// issue starts no coverage: its daemon walks beneath it only when it records the issue and the issue
-// is in the workflow, so an icebox recipient, or an open one whose daemon never recorded it, would
-// leave every row beneath it unstopped. Each shape stops a P1 root; every open row in it is off the
-// root's own unbroken P1 path, so each gets exactly one notice, and a done row gets none.
-func TestEveryOpenRowOffTheStoppedIssuesOwnPathGetsOneNotice(t *testing.T) {
+// TestEveryOpenDescendantGetsOneNoticeWhateverItsProject: Dispatch infers no reach from a shared
+// project. A notified issue's daemon walks beneath it only when it records the issue and the issue is
+// in the workflow, and the stopped issue's own daemon walks only through rows it records, so an
+// icebox row, or one a daemon never recorded, would hide every row beneath it from a daemon walk.
+// Each shape stops a P1 root; each open row in it gets exactly one notice, and a done row gets none.
+func TestEveryOpenDescendantGetsOneNoticeWhateverItsProject(t *testing.T) {
 	t.Parallel()
 	const thirdProject = "THR"
 	type row struct {
@@ -268,6 +268,14 @@ func TestEveryOpenRowOffTheStoppedIssuesOwnPathGetsOneNotice(t *testing.T) {
 			{"open_p2", legionOtherProject, "in_progress", 1},
 			{"open_p2_grandchild", legionOtherProject, "in_progress", 1},
 		}},
+		{name: "open_p1_open_p1", chain: []row{
+			{"open_p1", brokerTestProject, "in_progress", 1},
+			{"open_p1_grandchild", brokerTestProject, "in_progress", 1},
+		}},
+		{name: "icebox_p1_open_p1", chain: []row{
+			{"icebox_p1", brokerTestProject, "icebox", 1},
+			{"open_p1", brokerTestProject, "in_progress", 1},
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -293,15 +301,26 @@ func TestEveryOpenRowOffTheStoppedIssuesOwnPathGetsOneNotice(t *testing.T) {
 					t.Fatalf("premise: %s (%s) stands %s, want %s", keys[i], at.name, got, at.status)
 				}
 			}
-			if notices := stopNotices(t, rig); len(notices) != 0 {
-				t.Fatalf("premise: the shape already holds stop notifications %+v, want none before the stop", notices)
+			// Moving a row of the shape to icebox or backlog is itself a stop of that row, and it
+			// notifies the open rows beneath it. Those notices name the row, not the root; only the
+			// root's are counted below, and none may exist before its stop.
+			for _, notice := range stopNotices(t, rig) {
+				if notice.by == root {
+					t.Fatalf("premise: the shape already holds a stop notification by %s %+v, want none before the stop", root, notice)
+				}
 			}
 			rig.moveAsPerson(t, root, "backlog")
 			cases := make([]stopNoticeCase, len(tc.chain))
 			for i, at := range tc.chain {
 				cases[i] = stopNoticeCase{name: at.name, want: map[string]int{keys[i]: at.notices}}
 			}
-			checkBacklogNotices(t, root, stopNotices(t, rig), cases...)
+			var byRoot []stoppedEvent
+			for _, notice := range stopNotices(t, rig) {
+				if notice.by == root {
+					byRoot = append(byRoot, notice)
+				}
+			}
+			checkBacklogNotices(t, root, byRoot, cases...)
 		})
 	}
 }
@@ -352,8 +371,8 @@ func TestTheFanOutFollowsTheParentEdgesAsTheyStandWhenTheStopIsWritten(t *testin
 	// team's root, which the stop does not reach.
 	reparent(chain.second, chain.outsider)
 	// In: an open row of another team's tree is moved under the stopped root's same-project child.
-	// Before the move the stop could not reach it; after it, it is an open row off the root's own
-	// project path, so a walk over the edges as they stand at the stop notifies it.
+	// Before the move the stop could not reach it; after it, it is an open descendant, so a walk over
+	// the edges as they stand at the stop notifies it.
 	movedIn := rig.issueIn(t, legionOtherProject, chain.outsider, "in_progress", "legion")
 	reparent(movedIn, chain.child)
 
@@ -363,7 +382,7 @@ func TestTheFanOutFollowsTheParentEdgesAsTheyStandWhenTheStopIsWritten(t *testin
 	}
 	rig.moveAsPerson(t, chain.root, "backlog")
 
-	want := []string{chain.grandchild, chain.iceboxed, chain.under, movedIn}
+	want := []string{chain.child, chain.grandchild, chain.iceboxed, chain.under, movedIn}
 	slices.Sort(want)
 	if got := reachedBy(stopNotices(t, rig)); !slices.Equal(got, want) {
 		t.Fatalf("after the reparenting the backlog of %s notified %v, want exactly %v: %s was moved out from under it "+

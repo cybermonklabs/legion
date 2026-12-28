@@ -11,10 +11,9 @@ import (
 
 // TestTheLocalStopPassesAClosedIntermediate measures what the LOCAL traversal reaches when an open
 // issue sits beneath a CLOSED intermediate in the same project: root X stopped by a person's backlog
-// move, its child Y closed, and Y's child Z open and running as a tree of its own. Dispatch's
-// fan-out counts Z as covered by X's own daemon and sends it no notice
-// (TestTheCrossProjectWalkReachesWhatTheLocalStopReaches), so this local reach is the only stop Z
-// gets; the two halves must agree about one tree.
+// move, its child Y closed, and Y's child Z open and running as a tree of its own. Dispatch also
+// sends Z a notice of its own (TestTheWalkPassesAClosedIntermediateInEveryProject), so the daemon
+// can reach Z twice; this test measures the local reach alone.
 //
 // RootsBeneath (record/store.go rootsBeneathSQL) recurses through every issue of the project by its
 // parent link and filters nothing on status, phase or closure, and stopTreesBeneath then skips only
