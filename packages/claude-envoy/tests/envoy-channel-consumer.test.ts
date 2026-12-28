@@ -625,7 +625,7 @@ async function openWaiting(input: {
     claude.observe(event)
     session.observe(event)
   }
-  const enter = (id: string) =>
+  const enter = (id: string) => {
     observe({
       kind: "append",
       uuid: `row-of-${id}`,
@@ -639,6 +639,8 @@ async function openWaiting(input: {
       wrote: "message",
       dispatchMessageId: id,
     })
+    observe({ kind: "rows-read", uuids: [`row-of-${id}`] })
+  }
   return { enter, observe, nats, notifier, session, written }
 }
 

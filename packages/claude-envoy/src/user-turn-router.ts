@@ -227,6 +227,7 @@ export interface UserTurnMod<Effort> {
     readonly recordRecovered: (uuid: string) => Promise<void>
   }) => Promise<DeliveredMessage>
   readonly waitingEnd: (messageId: string) => Promise<MessageEnd> | undefined
+  readonly holdsRow: (sessionId: string, rows: readonly string[]) => Promise<boolean>
   readonly turnRefused: (error: unknown) => error is Error
   readonly fork: (question: string) => Promise<string>
   readonly pickModel: (value: string, inPane: boolean) => Promise<string>
@@ -676,6 +677,7 @@ export function createModUserTurnRouter<Effort>(
           },
         }
       }
+      const comesAgain = waitingPost(rendered) !== undefined
       const accept = await accepted(rendered, acceptingSessionId, checkRecipient, frame)
       if (accept === undefined) return undefined
       if (accept === "withdrawn") return withdrawnTurn(startHandoff)
@@ -692,15 +694,22 @@ export function createModUserTurnRouter<Effort>(
       }
       return {
         acceptedKind: "plain",
-        handoff: () =>
-          inject(
+        handoff: async () => {
+          if (comesAgain && (await mod.holdsRow(acceptingSessionId, state.rowsOf(turn.messageId)))) {
+            startHandoff()
+            endWait(turn.messageId)
+            void writes.take({ sessionId: acceptingSessionId, messageId: turn.messageId })
+            return "taken"
+          }
+          return await inject(
             delivery,
             turn,
             rendered.envelope?.event_id,
             startHandoff,
             acceptingSessionId,
             guardWrite,
-          ),
+          )
+        },
       }
     },
     idle: writes.idle,
@@ -761,6 +770,8 @@ async function pickClaudeModel(
 
 export interface ClaudeUserTurnRouterOptions extends UserTurnRouterOptions {
   readonly session: ModSession
+  /** Whether the conversation of the session on disk holds one of `rows`. */
+  readonly holdsRow?: (sessionId: string, rows: readonly string[]) => Promise<boolean>
   readonly effortPicked: (effort: ModEffort) => void
 }
 
@@ -770,6 +781,7 @@ function claudeUserTurnMod(options: ClaudeUserTurnRouterOptions): UserTurnMod<Mo
     connected: () => session.connected(),
     deliver: (turn) => session.deliver(turn),
     waitingEnd: (messageId) => session.waitingEnd(messageId),
+    holdsRow: async (sessionId, rows) => (await options.holdsRow?.(sessionId, rows)) ?? false,
     turnRefused: (error): error is ComposerSendRefused => error instanceof ComposerSendRefused,
     fork: (question) => session.fork(question),
     pickModel: (value, inPane) => pickClaudeModel(session, inPane, value),

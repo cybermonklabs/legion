@@ -414,6 +414,7 @@ export interface ModCallArguments {
     readonly eventId?: string
     readonly content: readonly ModContentBlock[]
     readonly message: ModUnreadMessage | ModStatusMessage
+    readonly serverVerifiedAbsent?: true
   }
   "session.state": undefined
   "session.withdraw": {

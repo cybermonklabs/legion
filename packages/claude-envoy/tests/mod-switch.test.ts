@@ -93,7 +93,7 @@ test("a message that waits when the session is switched never shows its words in
     expect(answer).toEqual({ as: "prompt", waits: true })
     expect(submits.at(-1)).toMatchObject({ text: WORDS, wait: false })
   }
-  const shown = async (door: SessionAppendInput["door"]): Promise<string> => {
+  const shown = async (door: SessionAppendInput["door"], deny?: string): Promise<string> => {
     const entered: SessionAppendInput[] = []
     const row: SessionAppendInput = {
       door,
@@ -103,7 +103,7 @@ test("a message that waits when the session is switched never shows its words in
     }
     await (hooks.get("session.append") as SessionAppendHook)(engine, row, async (e) => {
       entered.push(e)
-      return { message: e.message, uuid: e.uuid }
+      return deny === undefined ? { message: e.message, uuid: e.uuid } : { deny }
     })
     return JSON.stringify(entered)
   }
@@ -114,8 +114,14 @@ test("a message that waits when the session is switched never shows its words in
   await run("turn.start", { text: "go", turnId: "old" })
   await waits()
   await waits()
+  await waits()
   await ends("old")
   await run("session.end", { reason: "clear" })
+
+  await shown("prompt", "another plugin refused the row")
+  await run("turn.start", { text: "typed at once", turnId: "typed" })
+  await ends("typed")
+  expect(aborted).toEqual([])
 
   expect(await shown("prompt")).not.toContain(WORDS)
   await run("turn.start", { text: WORDS, turnId: "of-the-message" })

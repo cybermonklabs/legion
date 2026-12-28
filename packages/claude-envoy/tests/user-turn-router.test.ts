@@ -199,6 +199,7 @@ async function harness(input: {
   readonly recordTakes?: boolean
   readonly taken?: UserTurnRouterOptions["taken"]
   readonly servesPicture?: boolean
+  readonly holdsRow?: (sessionId: string, rows: readonly string[]) => Promise<boolean>
 }): Promise<Harness> {
   const directory = input.directory ?? turnDirectory()
   const stateFile = userTurnStateFile(directory, SESSION)
@@ -276,6 +277,7 @@ async function harness(input: {
     },
     ...(input.commandWaitingMs === undefined ? {} : { commandWaitingMs: input.commandWaitingMs }),
     ...(input.inbox === undefined ? {} : { inbox: input.inbox }),
+    ...(input.holdsRow === undefined ? {} : { holdsRow: input.holdsRow }),
   })
   return {
     accepts,
@@ -1865,6 +1867,7 @@ test.each(["read", "withdrawn"] as const)(
               stop: { token: "stop", withdrawn: [MESSAGE] },
             },
       )
+      if (end === "read") session.observe({ kind: "rows-read", uuids: ["entered"] })
       await session.close()
       const as = end === "read" ? "taken" : "withdrawn"
       expect(ends).toEqual([
@@ -2789,3 +2792,57 @@ for (const posted of ["success", "landed", "failed"] as const) {
     }
   })
 }
+
+for (const { holds, writes } of [
+  { holds: true, writes: 0 },
+  { holds: false, writes: 1 },
+]) {
+  test(`a waiting Send that comes again to a conversation that ${holds ? "holds" : "does not hold"} its row is written ${writes} times, and its kept text ends`, async () => {
+    const directory = turnDirectory()
+    const first = fakeMod({
+      "session.message": () => ({ as: "row", uuid: "row-1", waits: true }),
+    })
+    const before = await harness({ directory, link: first.link, accept: () => accepted("continue") })
+    expect(await before.router.route(frame(personSends("continue")))).toBe("waits")
+    await before.close()
+
+    const asked: unknown[] = []
+    const again = fakeMod({ "session.message": () => ({ as: "prompt" }) })
+    const after = await harness({
+      directory,
+      link: again.link,
+      holdsRow: async (session, rows) => {
+        asked.push({ session, rows })
+        return holds
+      },
+    })
+    expect(await after.router.route(frame(personSends("continue")))).toBe(true)
+    await after.close()
+
+    expect(asked).toEqual([{ session: SESSION, rows: ["row-1"] }])
+    expect(again.madeOf("session.message")).toHaveLength(writes)
+    expect(after.accepts).toEqual([])
+    expect((await readUserTurnState(after.stateFile)).waiting ?? []).toEqual([])
+  })
+}
+
+test("a Retry that joined a message fails with it, so that its own frame comes again", async () => {
+  const refusal = Promise.withResolvers<ModCallResults["session.message"]>()
+  const mod = fakeMod({ "session.message": () => refusal.promise })
+  const session = await harness({ link: mod.link, accept: () => accepted("continue") })
+  const prepared = async (attempt: number) =>
+    await session.router.prepare(
+      frame(personSends("continue", { attempt })),
+      () => undefined,
+      () => undefined,
+    )
+  const first = Promise.resolve((await prepared(1))?.handoff()).catch(() => undefined)
+  await until("the first write", () => mod.madeOf("session.message").length === 1)
+  const joined = await (await prepared(2))?.handoff()
+  if (typeof joined !== "object" || !("settlement" in joined)) throw new Error("no wait")
+  refusal.reject(new Error("the mod went away"))
+
+  await expect(joined.settlement).rejects.toThrow("the mod went away")
+  await first
+  await session.close()
+})

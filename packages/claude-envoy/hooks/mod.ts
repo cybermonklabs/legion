@@ -119,6 +119,7 @@ interface SessionLink {
   readonly followSessionId: () => Promise<void>
   readonly sessionEnded: (reason: ModSessionEndReason) => void
   readonly neutralRow: (row: SessionAppendInput) => SessionAppendInput["message"] | undefined
+  readonly neutralRowStored: () => void
   readonly endsForeignTurn: () => boolean
   readonly effortNow: () => ModEffort | null
 }
@@ -649,9 +650,10 @@ function createLink(): SessionLink {
       claudeVersion = version.version
       const sessionId = await engine.sessionId()
       currentSessionId = sessionId
+      const configDir = await engine.configDirectory()
       const resolved = resolveModSocketPath(sessionId, {
         XDG_RUNTIME_DIR: await engine.runtimeDirectory(),
-        CLAUDE_CONFIG_DIR: await engine.configDirectory(),
+        CLAUDE_CONFIG_DIR: configDir,
         HOME: await engine.homeDirectory(),
       })
       if (resolved.path === undefined) {
@@ -730,6 +732,7 @@ function createLink(): SessionLink {
     const stamp = isOwnPrompt(arrived.door, arrived.origin)
       ? writer.claimRow(arrived.message.content)
       : undefined
+    if (stamp?.dispatchMessageId !== undefined) writer.promptStored(arrived.uuid)
     send({
       kind: "append",
       at: Date.now(),
@@ -756,8 +759,10 @@ function createLink(): SessionLink {
     },
     neutralRow({ door, message, origin }) {
       if (!isOwnPrompt(door, origin) || !writer.claimForeignRow(message.content)) return undefined
-      startsForeignTurn = writer.turn() === undefined
       return { ...message, content: [{ type: "text", text: FOREIGN_ROW }] }
+    },
+    neutralRowStored() {
+      startsForeignTurn = writer.turn() === undefined
     },
     endsForeignTurn() {
       const ends = startsForeignTurn
@@ -814,16 +819,16 @@ function ofSubagent(e: { readonly agentId?: string }): boolean {
 
 const appended: SessionAppendHook = async (_, e, next) => {
   if (!ofSubagent(e) && isWatchedDoor(e.door)) {
-    if (e.door === "prompt" && e.origin.kind === "composer") {
-      const stored = await next(e)
+    const message = link.neutralRow(e)
+    if (e.door === "prompt" || message !== undefined) {
+      const stored = await next(message === undefined ? e : { ...e, message })
       if (stored.deny === undefined) {
         link.row({ uuid: stored.uuid, door: e.door, origin: e.origin, message: stored.message })
+        if (message !== undefined) link.neutralRowStored()
       }
       return stored
     }
-    const message = link.neutralRow(e)
-    link.row({ uuid: e.uuid, door: e.door, origin: e.origin, message: message ?? e.message })
-    if (message !== undefined) return await next({ ...e, message })
+    link.row({ uuid: e.uuid, door: e.door, origin: e.origin, message: e.message })
   }
   return await next(e)
 }

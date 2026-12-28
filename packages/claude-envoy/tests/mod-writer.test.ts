@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, setSystemTime, test } from "bun:test"
 import type {
   PromptSubmitArgs,
   PromptSubmitResult,
@@ -559,5 +559,86 @@ test("a row stored after its turn started is not in the turn's first request, an
   writer.pointAtTurnEnd("one request")
   expect(submits.map(({ args }) => args.text)).toEqual([
     expect.stringContaining("nobody has read this"),
+  ])
+})
+
+test("a prompt for unread cards that another plugin refuses leaves them unread", async () => {
+  const { card, events, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  writer.turnStarted("turn")
+  writer.stepRequested()
+  await card("a peer's words")
+  await writer.turnEnded("turn", "answer")
+  writer.pointAtTurnEnd("turn")
+  submits[0]?.answer({ drop: "a hook of another plugin refused it" })
+  await settled()
+  expect(events.filter(({ kind }) => kind === "rows-read")).toEqual([])
+
+  writer.turnStarted("next")
+  writer.stepRequested()
+  expect(events.filter(({ kind }) => kind === "rows-read")).toEqual([
+    { kind: "rows-read", uuids: ["row-1"] },
+  ])
+})
+
+test.each(["before it is written", "while Claude Code holds it"] as const)(
+  "a message for a session that ends %s waits for that session",
+  async (when) => {
+    const { frame, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+    const written = frame("evt-1", "m1", "Not that file.")
+    if (when === "while Claude Code holds it") await settled()
+    writer.sessionEnded()
+    await settled()
+    submits[0]?.answer({ text: "Not that file." })
+
+    expect(await written).toEqual({ as: "prompt", waits: true })
+    expect(submits).toHaveLength(when === "before it is written" ? 0 : 1)
+  },
+)
+
+test("a new message that holds the words of one for an ended session keeps its own", async () => {
+  const { person, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  const words = (text: string) => [{ type: "text", text }] as const
+  writer.turnStarted("turn")
+  await person("old", "yes")
+  writer.sessionEnded()
+  await person("new", "yesterday")
+
+  expect(writer.claimForeignRow(words("yesterday"))).toBe(false)
+  expect(writer.claimRow(words("yesterday"))?.dispatchMessageId).toBe("new")
+  expect(writer.claimForeignRow(words("yes"))).toBe(true)
+})
+
+test("a prompt is read by the first request after it, or ends with a turn that sent none", async () => {
+  const { events, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  const read = () => events.flatMap((event) => (event.kind === "rows-read" ? event.uuids : []))
+  writer.promptStored("p1")
+  writer.turnStarted("one")
+  expect(read()).toEqual([])
+  writer.stepRequested()
+  expect(read()).toEqual(["p1"])
+  await writer.turnEnded("one", "answer")
+
+  writer.promptStored("p2")
+  writer.turnStarted("two")
+  await writer.turnEnded("two", "aborted")
+  expect(read()).toEqual(["p1", "p2"])
+})
+
+test("messages held since an Escape are written in the order they came, whichever way each waited", async () => {
+  const { appends, card, person, stop, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  setSystemTime(1_000)
+  writer.turnStarted("turn")
+  await person("m1", "first, a person's")
+  setSystemTime(2_000)
+  await card("then a peer's")
+  stop()
+  await writer.turnEnded("turn", "aborted")
+  await settled()
+  await writer.promptEnters()
+  setSystemTime()
+
+  expect(appends.slice(1).map((text) => text.split("\n").at(-1))).toEqual([
+    "first, a person's",
+    "then a peer's",
   ])
 })

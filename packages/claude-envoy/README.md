@@ -446,7 +446,7 @@ and does not register.
   start), it deletes every other version's directory in its plugin cache, also while plugin
   servers it started from one still run (`remove_old_plugin_versions` in Codex 0.179.0's
   `codex-rs/plugin-materialization/src/store.rs`). So a server Codex started there copies the
-  build's `dist/` and `package.json` once into the plugin's state directory,
+  installed version once into the plugin's state directory,
   `runtime/<version>-<digest>/` (`src/codex/codex-runtime.ts`), and works in that copy: the
   `dispatch` tool's command and the owner's standby run from it, and the children that take the
   server's directory, such as `codex queue`, start in it. Each server and standby that runs from
@@ -455,10 +455,18 @@ and does not register.
   next server to start deletes a copy only when it was last touched three days ago or more and
   none of the processes it records still runs. A server that cannot make the copy runs where
   Codex installed it and says so on stderr.
-  Codex checks a plugin's hooks against the version's directory before each run
-  (`codex-rs/hooks/src/engine/plugin_trust.rs`), so the hooks of a session started from a deleted
-  version fail until the session restarts, and each new version's hooks wait for a person's
-  approval; no path in `hooks/hooks.json` changes either.
+  Codex runs a turn's hooks from the version the turn started on, and checks them against that
+  version's files before each run (`codex-rs/hooks/src/engine/plugin_trust.rs`). So a server that
+  runs from a copy looks once a second whether its version is still installed, and puts it back from
+  the copy when Codex deleted it for a newer one (`putBackInstall`): a hook that runs in that second
+  fails, and the next one runs. A failure to put it back is retried after 1 second, then after twice
+  as long each time, up to a minute. New sessions start on the newer version, since Codex starts the
+  greatest one installed, and Codex's next install deletes a version put back whose sessions have
+  ended. The server puts nothing back when the plugin was removed or an older version was installed
+  in place of its own: that session's hooks fail until it restarts. Each new version's hooks wait
+  for a person's approval, and no path in `hooks/hooks.json` changes that: a session in an app
+  server, as a terminal's is, starts its next turn on the newer version, and Codex refuses that
+  turn's hooks until a person approves them in that session or it restarts.
 - At the first prompt, the trusted `SessionStart` hook records the thread id. One plugin server
   in the process registers the threads and serves Envoy tool calls from their MCP servers.
   Outside a registered pod each shared thread shows on the Agents page with its directory name and short id.
@@ -1105,9 +1113,15 @@ starts the next turn, or at the first request of a turn that no such prompt star
 once, such a row would stand on disk at a close, beside the frame that Envoy sends again, or on a
 branch that the resumed conversation leaves out. At a `/clear` or a `/resume` the frames of the
 messages that wait go back to Envoy, which hands them to their own session when it is resumed.
-Claude Code offers a plugin no call that takes a queued prompt back, so where such a prompt then
-starts a turn in the next session, the mod replaces its words with a line that says so and aborts
-that turn. Where it enters a turn that already runs, the line alone stands there.
+Claude Code can still write such a row down: 2.1.311 does as it exits in order, 2.1.358 at a
+`/clear`. So before the server writes a message that comes again, it looks for it in the transcript:
+for a card by its event id, for a person's message by the rows that `turns/<session>.json` records
+for it. It counts only a row on the chain of parents that leads to the newest row
+(`src/claude-conversation.ts`), since a turn that was taken back can leave its rows in the file. A
+person's prompt ends with the first request after it, or with a turn that sent none. Claude Code
+offers a plugin no call that takes a queued prompt back, so where such a prompt then starts a turn
+in the next session, the mod replaces its words with a line that says so and aborts that turn. Where
+it enters a turn that already runs, the line alone stands there.
 
 A person's own message from Dispatch's Agents page becomes the session's own user turn
 (`src/user-turn-router.ts`): the frame is only a candidate, and what makes a turn is Dispatch
