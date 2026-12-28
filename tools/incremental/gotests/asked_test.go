@@ -293,12 +293,15 @@ func TestWithAGoThatIsNotKnownNoTestIsKept(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = env ]; then '%s' \"$@\" | sed 's/^go1\\.[0-9.]*$/go1.99.1/'; else exec '%s' \"$@\"; fi\n", goes, goes)
+	script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = env ]; then '%s' \"$@\" | sed 's/\"GOVERSION\": \"go1\\.[0-9.]*\"/\"GOVERSION\": \"go1.99.1\"/'; else exec '%s' \"$@\"; fi\n", goes, goes)
 	if err := os.WriteFile(filepath.Join(dir, "go"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	real := h.env
 	h.env = append(slices.Clone(real), "PATH="+dir+":"+os.Getenv("PATH"))
+	if said, err := exec.Command(filepath.Join(dir, "go"), "env", "-json").Output(); err != nil || !strings.Contains(string(said), `"GOVERSION": "go1.99.1"`) {
+		t.Fatalf("this go command does not say that it is another one: %v", err)
+	}
 	for range 3 {
 		if ran := h.settle(); ran["TestP"] != "done" {
 			t.Fatalf("with a Go that is not known %v ran", ran)
