@@ -771,7 +771,7 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 			fail(t, g, func(p *corev1.Pod) {
 				status(corev1.PodPending, initFailed)(p)
 				if !live {
-					p.Status.Reason, p.Status.Message = "Evicted", "the node was low on ephemeral storage"
+					p.Status.Phase, p.Status.Reason = corev1.PodFailed, "Error"
 				}
 			})
 			if mode := g.sandbox(name).mode(); mode == modeSuspended {
