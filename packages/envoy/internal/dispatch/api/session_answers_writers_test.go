@@ -1165,7 +1165,7 @@ func attemptChangeRows() []answersWriterRow {
 		rig.check(t, "the Retry while the post's own attempt is pending")
 		rig.runOutbox(t, "the relay to settle both attempts", rig.settled(t, post.id))
 		rig.requireAttempts(t, post.id, model.DeliveryStateFailed+": "+map[string]string{
-			model.SessionAnswerKindComment: mentionSupersededError, model.SessionAnswerKindMessage: model.MessageSupersededByModeChange,
+			model.SessionAnswerKindComment: mentionSupersededError, model.SessionAnswerKindMessage: sessionanswers.MessageReplacedUntried,
 		}[kind], model.DeliveryStateSent)
 		rig.checkListing(t, "the relay's refusal of the superseded attempt and its sent settlement of the Retry's", post, true)
 	})...)
@@ -1303,7 +1303,7 @@ func otherWriterRows() []answersWriterRow {
 			rig.checkListing(t, "the message's own write", post, true)
 			rig.retry(t, post, "aside")
 			rig.checkListing(t, "the Retry while the first attempt is claimed", post, true)
-			superseded := []string{model.DeliveryStateFailed + ": " + model.MessageSupersededByModeChange, model.DeliveryStatePending}
+			superseded := []string{model.DeliveryStateFailed + ": " + sessionanswers.MessageReplacedUntried, model.DeliveryStatePending}
 			rig.runOutbox(t, "the relay to supersede the first attempt", func() (string, bool) {
 				attempts := rig.attempts(t, post.id)
 				return fmt.Sprintf("attempts %q", attempts), slices.Equal(attempts, superseded)

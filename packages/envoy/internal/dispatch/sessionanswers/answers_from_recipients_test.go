@@ -259,7 +259,7 @@ func TestASessionItemIsReadableInItsAnswersBeforeItsHintIsPublished(t *testing.T
 }
 
 // A message stays in the list through a Retry in another mode: its own intent lists it while its
-// attempt has no receipt, and still once that receipt is the superseded one, until a later attempt
+// attempt has no receipt, and still once that receipt is a superseded one, until a later attempt
 // has a receipt that is not. A command's outcome follows the mode of its newest attempt. Each case
 // is a /cost sent as a steer and then, a second apart, its attempts' receipts, read at a cut after
 // each, as of the position of each, and now. The read as of a position gives the outcome the
@@ -299,7 +299,11 @@ func TestAMessageStaysListedThroughARetryInAnotherMode(t *testing.T) {
 		}},
 		{name: "retried twice in another mode", receipts: []receipt{
 			{attempt: 1, state: "failed", error: superseded, retriedAs: "btw", want: state{listed: true}},
-			{attempt: 2, state: "failed", error: superseded, retriedAs: "aside", want: state{true, notKnown}},
+			{attempt: 2, state: "failed", error: "not sent: replaced by a retry in another mode", retriedAs: "aside", want: state{true, notKnown}},
+		}},
+		{name: "retried before the relay tried it", receipts: []receipt{
+			{attempt: 1, state: "failed", error: "not sent: replaced by a retry in another mode", retriedAs: "btw", want: state{listed: true}},
+			{attempt: 2, state: "sent", want: state{listed: true}},
 		}},
 		{name: "retried after a failure of its own", receipts: []receipt{
 			{attempt: 1, state: "failed", error: "the session's host refused the frame", retriedAs: "aside", want: state{}},
