@@ -51,13 +51,13 @@ export function startRoleMail(outside: Outside, env: Env): Client {
     },
   };
   const host: RoleHost = {
-    give: ({ role, item, number, answer }) => {
+    give: ({ role, item, putOffs, answer }) => {
       const say = (word: Answer) => answer(WORDS[word]);
       const l = letterOf(role);
       const given =
         item.kind === "gap"
-          ? outside.gap(l, item.at, number, say)
-          : outside.handle(l, item.mail, number, say);
+          ? outside.gap(l, item.at, putOffs, say)
+          : outside.handle(l, item.mail, putOffs, say);
       if (!given) throw new Error("the host has nothing");
     },
     tell: (role, notice) => {

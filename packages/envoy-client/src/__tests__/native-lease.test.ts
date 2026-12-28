@@ -36,13 +36,11 @@ interface Held {
   readonly handedBack: boolean;
 }
 
-/** One role: the service's lease of it, and the session's side, on a clock that the test moves. */
 class Desk {
   lease: Lease = newLease(ME);
   now = 0;
   held: Held | undefined;
   allowed = true;
-  /** Another process of the session still counts as live. */
   otherProcessLives = false;
   readonly calls: string[] = [];
   readonly told: string[] = [];
@@ -50,7 +48,6 @@ class Desk {
   #epoch = 0n;
   readonly #silent = new Set<string>();
 
-  /** The service does nothing with these calls, or acts and its answer is lost. */
   silent(...verbs: readonly string[]): this {
     this.#silent.clear();
     for (const verb of verbs) this.#silent.add(verb);
@@ -63,7 +60,6 @@ class Desk {
     return this;
   }
 
-  /** Sends what is due until a call has no answer or nothing is due. */
   run(): this {
     for (let step = 0; ; step += 1) {
       if (step > 50) throw new Error("the lease goes round without a pause");
@@ -74,7 +70,6 @@ class Desk {
     }
   }
 
-  /** The open call goes again. */
   repeat(): this {
     const next = again(this.lease);
     this.lease = next.lease;
@@ -97,7 +92,6 @@ class Desk {
     return this.take(released(this.lease, this.now));
   }
 
-  /** What the service does with a claim, also with one that arrives late. */
   claim(
     call: Extract<LeaseCall, { verb: "claim" }>,
     process = ME.process

@@ -17,22 +17,13 @@ export type RoleLine = Extract<RoleAct, { kind: "line" }>;
 export interface RoleActorOptions extends RoleInputs {
   readonly clock: NativeClock;
   readonly host: RoleHost;
-  /** Sends a request once, and hands on each answer to it that can be read. The returned function ends
-   *  the wait for one. */
   readonly send: (request: RoleRequest, answer: (answer: RoleAnswer) => void) => () => void;
   readonly holder: (ask: number, answer: Extract<RoleAct, { kind: "holder" }>["answer"]) => void;
-  /** After each event, with the state that it led to. */
   readonly moved: (role: Role) => void;
   readonly line: (line: RoleLine, role: Role) => void;
-  /** A host or a connection threw. */
   readonly failed: (what: string, error: unknown) => void;
 }
 
-/**
- * Carries out what the step of one role says. It takes one event at a time, also one that comes while
- * it carries out an act: the state is new before the first act, and the acts of the later event come
- * after those of the earlier one.
- */
 export class RoleActor {
   readonly #options: RoleActorOptions;
   #role: Role;
@@ -67,7 +58,6 @@ export class RoleActor {
     if (!this.#ended) this.#setTimer();
   }
 
-  /** From now on nothing goes out and nothing is given, whatever still comes. */
   end(): void {
     this.#ended = true;
     this.#acts.length = 0;
@@ -116,12 +106,12 @@ export class RoleActor {
         });
         break;
       case "give": {
-        const { call, item, number } = act;
+        const { call, item, putOffs } = act;
         const answer = (word: Parameters<Parameters<RoleHost["give"]>[0]["answer"]>[0]) => {
           this.on({ kind: "word", call, word });
           return this.#role.mail.putOffs;
         };
-        const given = this.#attempt("give", () => host.give({ role: name, item, number, answer }));
+        const given = this.#attempt("give", () => host.give({ role: name, item, putOffs, answer }));
         if (!given) this.on({ kind: "word", call, word: "not-now" });
         break;
       }
@@ -137,7 +127,6 @@ export class RoleActor {
     }
   }
 
-  /** What throws here is the caller's, and must not stop the role. */
   #attempt(what: string, run: () => void): boolean {
     try {
       run();

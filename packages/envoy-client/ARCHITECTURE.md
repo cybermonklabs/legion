@@ -11,6 +11,10 @@ pi-envoy, pi-legion, pi-shared and claude-envoy (the Claude Code and Codex hosts
 - Inbound delivery: the envelope renderer, divided into named steps (the envelope read, the Dispatch frame, the event card, its record and the bounded encoding), the session end of the listener's consumer relay ("Session consumers" in `packages/envoy/docs/architecture.md`), the delivery ledger, and the topic policy the hosts share.
   A host keeps only how it shows a card, warns and persists.
 
+- Role mail (`src/native/`): the session's side of the role service, by which a session holds a role, reads its mailbox and confirms what its host has handled.
+  "Role mail" below says how it is divided.
+  No host uses it yet.
+
 - Dispatch access: the HTTP client, the `dispatch` command, and what a host adds to a session's context.
 
 - Credentials: `@legion/cipher-client` exchanges a machine's identity or presents a token written by the session runtime.
@@ -33,7 +37,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The episode ends at the placement rather than at a later `done` because a host that writes a frame long after it placed it was able to take frames all that while.
   The client measures the episode because only it knows why the host refused, and only it sees past that give-up, which ends what the listener can time of one frame.
 
-- `roleHeldBy` and `mayActOnRoleRecord` are the one role rule of every client: a lookup confirms a hold only for this session and for this process, or for a claim that names no process, and a record another process wrote is acted on only while this process holds no role.
+- `roleHeldBy` and `mayActOnRoleRecord` are the one role rule of every client on the listener's path: a lookup confirms a hold only for this session and for this process, or for a claim that names no process, and a record another process wrote is acted on only while this process holds no role.
   The listener frees on a release only the claims of the process that sent it, so a second client on a live session's id can neither renew nor release the first one's claim.
 
 - A session process registers only through its one `registrationLane` (`src/registration-lane.ts`): one registration at a time, in the order asked for, and a session's DELETE after that session's registration in flight.
@@ -45,6 +49,49 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A heartbeat's settlement drops only the extra-tick debt it began with, not a debt created later by a send already in flight.
   A host that waits before sending checks the lane's visit, DELETE fence and remaining send demand again after that wait.
   Revoking a retry stops a retry-only send, not an independent caller or state rider that still needs it.
+
+## Role mail
+
+`RoleMail` holds one `RoleActor` for each role of the session, and the session's heartbeat.
+An actor carries out what `step` (`role.ts`) says, and `step` joins three parts: the lease (who holds the role), the hand-over (what the host has of its mail) and the wait (one open call or pause).
+Each part knows only the ones after it.
+`step` and what it joins get the time and the random numbers as arguments and reach nothing outside, so a test can play any order of events.
+`RoleWire` is the one way out to the services.
+
+- What is still to be asked about a role stays in its lease until a definite answer ends it.
+  So no lost answer, new connection or change of rights can drop it.
+
+- A wait cannot be made without the time that ends it.
+  A pause that the service named is never shortened, since it speaks of the service and not of the connection, the rights or the hold.
+
+- The host's calls outlive a hold of the role, since a host can take minutes for one.
+  They count among the 16 of the next hold, and a receipt for one names the epoch that is held when it goes.
+
+- After a lost connection, a change of rights or a new hold, nothing is given from memory: another session can have handled it meanwhile, so only a new read says what is unread.
+  A copy that the host had put off leaves its place in the row, so that nothing stored after it is given before the read has reached it.
+
+- Each call of the host carries the number of "not now"s that were taken in when it started, and each "not now" gives the new number back.
+  By it the host knows a call that started before its answer was known.
+  The number never starts again while the object lives: a host that compares two counts would put everything off for ever.
+
+- One step gives the host one item at most, and the actor takes in every event that has come before it asks for the next.
+  Else an item could start behind one that the host has just put off, with a number that is too high to tell.
+
+- A claim can reach the service up to 11 minutes after it was sent, since a connection of the service lives 10 minutes at most.
+  So for that long the session looks at each heartbeat for a lease that it does not know of, and keeps or releases it.
+  After a change of rights it claims again at each heartbeat for that long, since a late claim of the old rights would send the pushes to a name on which nobody listens.
+
+- A due claim says why it goes.
+  One that the host asked for outlasts what an older call still answers, and one that follows a lost lease keeps a growing distance to the last one, so that nothing goes round without a pause.
+
+- No role call waits for the heartbeat, and a heartbeat that fails ends no role.
+  It goes again within 30 seconds whatever longer time the service names, since a session that waits looks gone.
+
+- The end of a program releases no role, so that mail that waits wakes the next start.
+  The end of its presence goes last, and after it nothing.
+
+`src/__tests__/native-role-mail-runs.test.ts` plays the scripts and faults of `packages/contracts/fixtures/envoy-native/role-mail-runs.json`, which the Go library plays too, on a model of the role service (`test/native/role-mail-runs/`).
+It judges a run by what the host is called with, what goes out and what is left in the mailbox.
 
 ## Decisions
 

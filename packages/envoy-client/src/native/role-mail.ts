@@ -12,23 +12,17 @@ import { type Definite, isGone } from "./lease";
 import { isSettled, type Role } from "./role";
 import { RoleActor, type RoleActorOptions, type RoleLine } from "./role-actor";
 
-/** The end of a program: how long the open calls of the host have, then their receipts, then the end
- *  of the session's presence. */
 const HOST_END_MS = 4_000;
 const RECEIPTS_END_MS = 4_400;
-/** The bound of a release and of the end of a program. */
 export const END_MS = 5_000;
 
-/** The way to the services, over whatever connection stands. */
 export interface RoleWire {
   readonly send: RoleActorOptions["send"];
-  /** Says once that the session is present, or that this process of it ends. */
   readonly beat: (end: boolean, answer: (answer: HeartbeatAnswer) => void) => () => void;
 }
 
 export interface RoleMailOptions {
   readonly session: string;
-  /** Names this process of the session, and no other one ever. */
   readonly process: string;
   readonly wire: RoleWire;
   readonly host: RoleHost;
@@ -38,10 +32,8 @@ export interface RoleMailOptions {
   readonly random?: () => number;
 }
 
-/** Who holds a role, as the service says it, or "not-known" where it did not say it in 5 seconds. */
 export type RoleHolder = Definite<RoleLeaseRead> | "not-known";
 
-/** The roles of one session in one process. */
 export class RoleMail {
   readonly #options: RoleMailOptions;
   readonly #clock: NativeClock;
@@ -63,19 +55,14 @@ export class RoleMail {
     this.#random = options.random ?? Math.random;
   }
 
-  /** Takes the role if nobody live has it. `previous` is the session that this one goes on from. */
   want(role: RoleName, previous?: string): void {
     this.#actor(role).on({ kind: "want", ...(previous === undefined ? {} : { previous }) });
   }
 
-  /** Takes the role from the holder that `holder` named with the epoch `seen`, and from nobody who
-   *  came after it. Without an epoch the claim is not repeated by itself. */
   take(role: RoleName, seen?: bigint): void {
     this.#actor(role).on({ kind: "take", ...(seen === undefined ? {} : { seen }) });
   }
 
-  /** Lets the role go, once the host has answered its open calls. It says whether the service has
-   *  taken that within the bound of an ending. If not, the library goes on with it. */
   release(role: RoleName, mode: RoleReleaseMode): Promise<"taken" | "going-on"> {
     const actor = this.#actor(role);
     actor.on({ kind: "let-go", mode });
@@ -94,7 +81,6 @@ export class RoleMail {
     return promise;
   }
 
-  /** A connection stands under the rights that the last one had. */
   up(): void {
     this.#up = true;
     this.#beat({ kind: "up" });
@@ -107,21 +93,18 @@ export class RoleMail {
     for (const actor of this.#actors.values()) actor.on({ kind: "down" });
   }
 
-  /** A connection stands under other rights. */
   rights(): void {
     this.#up = true;
     this.#beat({ kind: "up" });
     for (const actor of this.#actors.values()) actor.on({ kind: "rights" });
   }
 
-  /** Mail waits for the role of that name which the session holds with `epoch`. */
   push(role: string, epoch: bigint): void {
     for (const actor of this.#actors.values()) {
       if (actor.role.inputs.name.role === role) actor.on({ kind: "push", epoch });
     }
   }
 
-  /** The program ends. The session's roles stay its own, so that waiting mail wakes the next start. */
   close(): Promise<void> {
     this.#closing ??= this.#close();
     return this.#closing;
@@ -145,7 +128,6 @@ export class RoleMail {
     this.crash();
   }
 
-  /** Ends at once, with no word to the service, as the end of the process does. */
   crash(): void {
     this.#ended = true;
     for (const actor of this.#actors.values()) actor.end();
@@ -199,7 +181,6 @@ export class RoleMail {
     for (const watcher of this.#watchers) watcher();
   }
 
-  /** Whether `is` came true within `ms`. */
   #until(is: () => boolean, ms: number): Promise<boolean> {
     if (is()) return Promise.resolve(true);
     const { promise, resolve } = Promise.withResolvers<boolean>();

@@ -56,7 +56,6 @@ import {
 } from "./lease";
 import { ask, isDue, pause, recall, type Wait } from "./wait";
 
-/** How long a role that the host lets go waits for the host's open calls and their receipts. */
 export const LET_GO_MS = 4_000;
 const HOLDER_MS = 5_000;
 const SILENT_MS = 2 * 60_000;
@@ -71,24 +70,17 @@ export type RoleRequest =
 
 export type RoleAnswer = RoleClaimAnswer | RoleLeaseRead | RoleCatchupAnswer | RoleEndAnswer;
 
-/** What comes to a role from outside. */
 export type RoleEvent =
   | { readonly kind: "want"; readonly previous?: string }
-  /** By force, from the holder that the host saw with the epoch `seen`. */
   | { readonly kind: "take"; readonly seen?: bigint }
   | { readonly kind: "let-go"; readonly mode: RoleReleaseMode }
-  /** The host asks who holds the role, under a number of its own. */
   | { readonly kind: "who"; readonly ask: number }
-  /** The answer to a call of the host, or "not-now" where the call failed. */
   | { readonly kind: "word"; readonly call: number; readonly word: RoleWord }
   | { readonly kind: "answer"; readonly call: number; readonly answer: RoleAnswer }
   | { readonly kind: "push"; readonly epoch: bigint }
-  /** The session's heartbeat goes out. */
   | { readonly kind: "beat" }
   | { readonly kind: "down" | "up" }
-  /** The session goes on under other rights, on a connection that stands. */
   | { readonly kind: "rights" }
-  /** The program ends: what is open is brought to its end, and the role stays the session's. */
   | { readonly kind: "end" }
   | { readonly kind: "time" };
 
@@ -98,7 +90,7 @@ export type RoleAct =
       readonly kind: "give";
       readonly call: number;
       readonly item: RoleItem;
-      readonly number: number;
+      readonly putOffs: number;
     }
   | { readonly kind: "tell"; readonly notice: RoleNotice }
   | {
@@ -106,7 +98,6 @@ export type RoleAct =
       readonly ask: number;
       readonly answer: Definite<RoleLeaseRead> | "not-known";
     }
-  /** For the log: the role stands still, or moves again. */
   | {
       readonly kind: "line";
       readonly what: Standstill["what"];
@@ -115,12 +106,10 @@ export type RoleAct =
     };
 
 interface Standstill {
-  /** What the role waits for: its host, an answer, or the end of a pause that the service named. */
   readonly what: "host" | "answer" | "pause";
   readonly since: number;
 }
 
-/** What stays the same for as long as a role's object lives. */
 export interface RoleInputs {
   readonly name: { readonly role: string; readonly project: string };
   readonly me: Lease["me"];
@@ -131,12 +120,9 @@ export interface RoleInputs {
 interface Question {
   readonly ask: number;
   readonly by: number;
-  /** A read went out after the question. */
   readonly asked: boolean;
 }
 
-/** All that the library knows of one role. Three kinds of calls wait each for itself: the one about
- *  who holds the role, the read of its mail, and one for each copy whose end has no answer. */
 export interface Role {
   readonly inputs: RoleInputs;
   readonly up: boolean;
@@ -146,13 +132,10 @@ export interface Role {
   readonly calls: number;
   readonly leaseWait: Wait | undefined;
   readonly readWait: Wait | undefined;
-  /** The `after` of the open read. */
   readonly after: bigint;
   readonly endWaits: ReadonlyMap<string, Wait>;
-  /** By then the release of a role that the host lets go waits for nothing more. */
   readonly letGoBy: number;
   readonly questions: readonly Question[];
-  /** When the service last gave a definite answer. */
   readonly answeredAt: number;
   readonly silent: Standstill | undefined;
   readonly stuckHost: Standstill | undefined;
@@ -161,8 +144,6 @@ export interface Role {
 export interface RoleStep {
   readonly role: Role;
   readonly acts: readonly RoleAct[];
-  /** When the next step is due if nothing comes before. It can be the present moment, so that the
-   *  caller takes in every event that has come before one more item is given. */
   readonly at?: number;
 }
 
@@ -186,18 +167,15 @@ export function newRole(inputs: RoleInputs): Role {
   };
 }
 
-/** Nothing waits for the host or for the answer to a receipt or a refusal. */
 export function isSettled({ mail }: Role): boolean {
   return hostIsDone(mail) && mail.endings.length === 0;
 }
 
-/** The calls whose answer still counts. */
 export function openCalls({ leaseWait, readWait, endWaits }: Role): ReadonlySet<number> {
   const calls = [leaseWait, readWait, ...endWaits.values()].map((wait) => wait?.call);
   return new Set(calls.filter((call) => call !== undefined));
 }
 
-/** Takes one event in, and says what is to be done now. It alone makes the decisions of a role. */
 export function step(role: Role, event: RoleEvent, now: number): RoleStep {
   const next = new Step(role, now);
   next.take(event);
@@ -276,7 +254,6 @@ class Step {
     }
   }
 
-  /** Only a new read says what is unread, and the open one counts no more. */
   #stopReading(): void {
     const { mail, readWait } = this.#role;
     this.#set({ mail: cut(mail), readWait: readWait && recall(readWait, this.#now) });
@@ -413,7 +390,6 @@ class Step {
     this.#epochEnded(answer.result);
   }
 
-  /** The answer to a call that named the present epoch, since no other call's answer gets here. */
   #epochEnded(result: "claim_again" | "superseded"): void {
     const { lease, inputs } = this.#role;
     if (lease.epoch === undefined) return;
@@ -439,7 +415,6 @@ class Step {
     return { role: this.#role, acts: this.#acts, ...at };
   }
 
-  /** Whether a call can go now. If not, the time at which it can is noted. */
   #canGo(wait: Wait | undefined): boolean {
     if (wait === undefined || isDue(wait, this.#now)) return true;
     this.#due.push(wait.until);
@@ -502,13 +477,11 @@ class Step {
     }
   }
 
-  /** The epoch that a call about mail names, while one can go. */
   #epoch(): bigint | undefined {
     const { up, lease } = this.#role;
     return up && !lease.stale ? lease.epoch : undefined;
   }
 
-  /** The role's mail goes on: its host does not let it go, and the program does not end. */
   #goesOn(): boolean {
     const { ending, lease } = this.#role;
     return !ending && !lease.stale && lease.leaving === undefined;
@@ -561,7 +534,6 @@ class Step {
     this.#due.push(this.#now);
   }
 
-  /** A role that stands still is never silent, and says once that it moves again. */
   #watch(): void {
     const { silent, stuckHost, mail, lease } = this.#role;
     const nowSilent = this.#standstill(this.#serviceWait(), silent);
@@ -588,7 +560,6 @@ class Step {
     this.#acts.push({ kind: "line", ...still, moves: starts === undefined });
   }
 
-  /** `told` stays as it was told until the role moves. */
   #standstill(wait: Standstill | undefined, told: Standstill | undefined): Standstill | undefined {
     if (wait === undefined) return undefined;
     const by = wait.since + SILENT_MS;
@@ -597,7 +568,6 @@ class Step {
     return undefined;
   }
 
-  /** The oldest call that waits for a definite answer, since the last one that the role had. */
   #serviceWait(): Standstill | undefined {
     const { leaseWait, readWait, endWaits, answeredAt, mail } = this.#role;
     let oldest: Wait | undefined;

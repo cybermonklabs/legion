@@ -30,7 +30,6 @@ interface Stored {
 
 interface Open {
   readonly key: string;
-  /** The place in the mailbox, or undefined for a gap. */
   readonly seq: bigint | undefined;
 }
 
@@ -42,8 +41,6 @@ function source(seed: number): () => number {
   };
 }
 
-/** A mailbox, a service that answers late and a host that puts things off, around one hand-over. What
- *  they do is drawn from the seed. `faults` names each promise that the hand-over breaks. */
 class World {
   readonly faults: string[] = [];
   readonly #draw: () => number;
@@ -84,7 +81,6 @@ class World {
     return this;
   }
 
-  /** `rough` steps store, cut, lose, put off and fail; the others only bring things to their end. */
   #step(rough: boolean): void {
     const drawn = this.#draw();
     if (drawn < 0.33) this.#answer(rough);

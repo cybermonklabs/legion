@@ -5,7 +5,6 @@ const SECOND = 1_000;
 const least = () => 0;
 const most = () => 1;
 
-/** The waits of a call that nobody answers, in seconds. */
 function silence(count: number, random: () => number): number[] {
   const waits: number[] = [];
   let now = 0;

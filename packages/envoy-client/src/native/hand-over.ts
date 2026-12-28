@@ -1,25 +1,18 @@
 import type { RoleCatchupAnswer, RoleMailCopy } from "@legion/contracts/envoy-native";
 import type { RefusalReason, RoleItem, RoleWord } from "./host";
 
-/** The most calls of the host that are open for one role, also across two holds of it. */
 export const HOST_CALLS_MAX = 16;
-/** How long after the host's last answer an item that it put off is given again. */
 export const PUT_OFF_MS = 5_000;
 
 type RoleMailPage = Extract<RoleCatchupAnswer, { readonly result: "page" }>;
 
-/** What a message's text is to this release: one that it knows, one of a newer format, which stays
- *  in the mailbox, or one that no host can ever take. */
 export type CopyReading = "known" | "newer" | { readonly never: RefusalReason };
 
-/** A copy whose receipt or refusal has no answer yet. */
 export type Ending = { readonly copy: string; readonly seq: bigint } & (
   | { readonly kind: "receipt" }
   | { readonly kind: "refuse"; readonly reason: RefusalReason }
 );
 
-/** `old` is a call from before the last cut. A `gone` copy was put off and comes again only if a new
- *  read brings it. No other copy waits behind it, or that one would be given first. */
 type Place =
   | { readonly kind: "waiting" | "put-off" | "gone" }
   | { readonly kind: "open"; readonly call: number; readonly old: boolean };
@@ -27,37 +20,23 @@ type Place =
 interface Entry {
   readonly item: RoleItem;
   readonly place: Place;
-  /** When the host was first given it. */
   readonly since?: number;
 }
 
-/**
- * One role's items between its mailbox and its host: the page that is held, the row that the host
- * has, and the copies whose end has no answer. It decides what is given next and what is read next.
- * The row outlives a hold of the role, since a call of the host can.
- */
 export interface HandOver {
   readonly held: boolean;
   readonly row: readonly Entry[];
   readonly endings: readonly Ending[];
-  /** Ended while a read was open, which can still bring them. */
   readonly endedInRead: ReadonlySet<string>;
   readonly toldNewer: ReadonlySet<string>;
   readonly savedGap: number;
   readonly calls: number;
-  /** The "not-now"s that were taken in, also those of an earlier hold. A call carries this number as
-   *  it stood when the call started, so the host can tell a call that started before its "not-now"
-   *  was known. Only a new object starts it again. */
   readonly putOffs: number;
   readonly answeredAt: number;
-  /** The host has put something off, and nothing has been given since. */
   readonly paused: boolean;
   readonly reading: boolean;
-  /** Where the next page starts, while the last one said that there is more. */
   readonly next: bigint | undefined;
-  /** Only a read from the start says what is unread. */
   readonly owed: boolean;
-  /** A push has come since the last read began. */
   readonly asked: boolean;
 }
 
@@ -85,8 +64,6 @@ export function newHandOver(): HandOver {
   };
 }
 
-/** The connection was lost, or the rights changed: only a new read says what is unread. An open read
- *  is given up, and its answer must not reach `takePage`. */
 export function cut(state: HandOver): HandOver {
   return {
     ...state,
@@ -104,12 +81,10 @@ export function cut(state: HandOver): HandOver {
   };
 }
 
-/** The role is held, for the first time or again. */
 export function hold(state: HandOver): HandOver {
   return { ...cut(state), held: true };
 }
 
-/** The role is no longer held, so nothing of it is owed to the service. */
 export function lose(state: HandOver): HandOver {
   return { ...cut(state), held: false, endings: [], toldNewer: NONE };
 }
@@ -118,7 +93,6 @@ export function pushed(state: HandOver): HandOver {
   return { ...state, asked: true };
 }
 
-/** The `after` of the read that is due now, if one is. */
 export function readWanted(state: HandOver): bigint | undefined {
   if (!state.held || state.reading) return undefined;
   if (state.owed) return 0n;
@@ -140,12 +114,10 @@ export function startRead(state: HandOver): { readonly state: HandOver; readonly
   };
 }
 
-/** The open read goes again. The request that goes now covers what came before it. */
 export function repeatRead(state: HandOver): HandOver {
   return { ...state, endedInRead: NONE, asked: false };
 }
 
-/** Takes the answer of the open read. `refusals` go out now, and `newer` are told to the host. */
 export function takePage(
   state: HandOver,
   after: bigint,
@@ -196,7 +168,6 @@ export function takePage(
   };
 }
 
-/** A copy stands before the first one that was stored after it. */
 function put(row: Entry[], mail: RoleMailCopy, paused: boolean): void {
   const item: RoleItem = { kind: "copy", mail };
   const at = row.findIndex(
@@ -207,7 +178,6 @@ function put(row: Entry[], mail: RoleMailCopy, paused: boolean): void {
   else row.splice(at, 0, { item, place: WAITING });
 }
 
-/** A gap belongs to a page and to no place among its copies, so it takes the next free one. */
 function putGap(row: Entry[], at: number | null, saved: number): void {
   if (at === null || at <= saved) return;
   if (row.some(({ item }) => item.kind === "gap" && item.at === at)) return;
@@ -218,17 +188,12 @@ function putGap(row: Entry[], at: number | null, saved: number): void {
   });
 }
 
-/**
- * Starts at most one call of the host. The caller takes in every answer that has come before it asks
- * for the next one, so nothing starts behind an item that the host has just put off. `at` is the
- * time from which more can be given without a further event.
- */
 export function giveNext(
   state: HandOver,
   now: number
 ): {
   readonly state: HandOver;
-  readonly give?: { readonly call: number; readonly item: RoleItem; readonly number: number };
+  readonly give?: { readonly call: number; readonly item: RoleItem; readonly putOffs: number };
   readonly at?: number;
 } {
   if (!state.held) return { state };
@@ -259,11 +224,10 @@ export function giveNext(
       calls: call,
       paused: false,
     },
-    give: { call, item: entry.item, number: state.putOffs },
+    give: { call, item: entry.item, putOffs: state.putOffs },
   };
 }
 
-/** The copy at `index` comes again only by a new read, and so does each one behind it. */
 function reread(state: HandOver, row: readonly Entry[], index: number): HandOver {
   return {
     ...state,
@@ -273,14 +237,11 @@ function reread(state: HandOver, row: readonly Entry[], index: number): HandOver
   };
 }
 
-/** What is left in the row of an item that must not come again from memory. */
 function forgotten(entry: Entry): Entry[] {
   if (entry.item.kind === "gap" || entry.place.kind === "open") return [entry];
   return entry.place.kind === "waiting" ? [] : [{ ...entry, place: GONE }];
 }
 
-/** Takes the host's answer to a call, or its failure as a "not-now". `end` goes out now. A second
- *  answer to one call changes nothing. */
 export function takeAnswer(
   state: HandOver,
   call: number,
@@ -313,7 +274,6 @@ export function takeAnswer(
   return { state: { ...answered, row, endings: [...state.endings, end] }, end };
 }
 
-/** The service has ended the copy, or it was gone already. */
 export function ended(state: HandOver, copy: string): HandOver {
   return {
     ...state,
@@ -322,14 +282,11 @@ export function ended(state: HandOver, copy: string): HandOver {
   };
 }
 
-/** Since when the host has the item that it has had for the longest time, also one that it puts off
- *  again and again. */
 export function hostSince(state: HandOver): number | undefined {
   const times = state.row.flatMap(({ since }) => (since === undefined ? [] : [since]));
   return times.length === 0 ? undefined : Math.min(...times);
 }
 
-/** Whether the host has answered every call. */
 export function hostIsDone(state: HandOver): boolean {
   return !state.row.some(({ place }) => place.kind === "open");
 }

@@ -3,35 +3,26 @@ import type { SessionNotice } from "./host";
 
 const AGAIN_FIRST_MS = 2_000;
 const AGAIN_MAX_MS = 30_000;
-/** Shorter, since the end of a program has a bound. */
 const END_AGAIN_MS = 250;
 const SILENT_MS = 2 * 60_000;
 
 export type HeartbeatEvent =
   | { readonly kind: "up" | "down" | "time" }
-  /** The process ends: from now on only its end is said. */
   | { readonly kind: "end" }
   | { readonly kind: "answer"; readonly beat: number; readonly answer: HeartbeatAnswer };
 
-/** `stands` and `ended` confirm. `unavailable` confirms nothing, and a longer time that it names is
- *  not kept: a session that waits looks gone. Every other refusal says that the request is wrong. */
 export type HeartbeatAnswer =
   | { readonly result: "stands" | "ended" | "unavailable" }
   | { readonly result: "refused"; readonly code: string };
 
-/** Whether the session counts as present. No role call waits for it, and it ends no role. */
 export interface Heartbeat {
   readonly up: boolean;
   readonly ending: "no" | "yes" | "done";
   readonly beats: number;
-  /** The beat that has no answer yet. */
   readonly open: number | undefined;
-  /** When the next regular one goes. */
   readonly nextAt: number;
-  /** When the one without a confirmation goes again. */
   readonly againAt: number | undefined;
   readonly tries: number;
-  /** Since when none is confirmed. */
   readonly since: number | undefined;
   readonly silent: boolean;
   readonly refused: boolean;
@@ -40,7 +31,6 @@ export interface Heartbeat {
 export interface HeartbeatStep {
   readonly heartbeat: Heartbeat;
   readonly send?: { readonly beat: number; readonly end: boolean };
-  /** A regular one went out, at which each role looks for its lease. */
   readonly regular: boolean;
   readonly tell: readonly SessionNotice[];
   readonly at?: number;
@@ -142,8 +132,6 @@ function taken(
   }
 }
 
-/** From 1 to 30 seconds, growing, and drawn so that sessions which failed together do not come back
- *  together. */
 function wait(tries: number, random: () => number): number {
   const most = Math.min(AGAIN_FIRST_MS * 2 ** (tries - 1), AGAIN_MAX_MS);
   return Math.floor((most / 2) * (1 + random()));

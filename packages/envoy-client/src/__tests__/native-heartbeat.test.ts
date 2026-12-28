@@ -12,7 +12,6 @@ const MINUTE = 60 * SECOND;
 class Rig {
   now = 0;
   state = newHeartbeat();
-  /** Without one, no beat has an answer. */
   answers: HeartbeatAnswer | undefined;
   readonly #random: () => number;
   #at: number | undefined;

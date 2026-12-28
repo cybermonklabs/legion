@@ -27,8 +27,6 @@ interface Stored {
   hidden: boolean;
 }
 
-/** A role's hand-over with its mailbox, on a clock that the test moves. The service answers each read
- *  at once; a receipt or a refusal stays without its answer until `settle`. */
 class Row {
   state: HandOver = hold(newHandOver());
   now = 0;
@@ -62,13 +60,11 @@ class Row {
     return this;
   }
 
-  /** Another holder has handled it, or it has expired. */
   goes(name: string): this {
     this.#stored(name).ended = true;
     return this;
   }
 
-  /** Reads and gives until neither can go on at this moment. */
   run(): this {
     for (let steps = 0; ; steps += 1) {
       if (steps > 1_000) throw new Error("the row goes round without a pause");
@@ -86,7 +82,6 @@ class Row {
     }
   }
 
-  /** Starts a read, and gives back what the service answers to it. */
   read(): {
     readonly after: bigint;
     readonly copies: readonly RoleMailCopy[];
@@ -136,7 +131,6 @@ class Row {
     return this;
   }
 
-  /** The service answers the receipt or the refusal of each of these with `done`. */
   settle(...names: readonly string[]): this {
     for (const name of names) {
       this.#stored(name).ended = true;
@@ -145,7 +139,6 @@ class Row {
     return this;
   }
 
-  /** Moves the clock, with everything that comes due on the way. */
   wait(ms: number): this {
     const until = this.now + ms;
     for (;;) {
@@ -158,7 +151,6 @@ class Row {
     return this.run();
   }
 
-  /** What the host was given since the last call of this. */
   since(): string[] {
     return this.given.splice(0);
   }

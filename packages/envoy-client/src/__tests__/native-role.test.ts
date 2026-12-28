@@ -19,7 +19,6 @@ interface Sent {
   readonly text: string;
 }
 
-/** One role on a clock that the test moves. The test gives each answer itself. */
 class Rig {
   now = 0;
   role;
@@ -56,7 +55,7 @@ class Rig {
         } else if (act.kind === "give") {
           const name = act.item.kind === "gap" ? `gap ${act.item.at}` : act.item.mail.copy;
           this.#given.set(name, act.call);
-          this.#seen.push(`give ${name} with ${act.number}`);
+          this.#seen.push(`give ${name} with ${act.putOffs}`);
         } else if (act.kind === "tell") {
           this.#seen.push(`told ${act.notice.kind}`);
         } else if (act.kind === "line") {
@@ -71,7 +70,6 @@ class Rig {
     }
   }
 
-  /** Moves the clock, and stops at each time that the role asks for. */
   wait(ms: number): this {
     const until = this.now + ms;
     while (this.#at !== undefined && this.#at <= until) {
@@ -82,7 +80,6 @@ class Rig {
     return this;
   }
 
-  /** The service answers the newest call of the verb, or the one that is `back` before it. */
   answer<V extends Verb>(verb: V, answer: Answer, back = 0): this {
     const sent = this.#sent.get(verb)?.at(-1 - back);
     if (sent === undefined) throw new Error(`no ${verb} went out`);
@@ -99,7 +96,6 @@ class Rig {
     return this.on({ kind: "up" }).on({ kind: "want" });
   }
 
-  /** The role is held with epoch 7, and its mailbox has these copies. */
   holds(...seqs: readonly number[]): this {
     this.start().answer("claim", HELD).answer("catchup", page(seqs));
     this.since();

@@ -9,70 +9,47 @@ import type {
 import type { HoldNotice } from "./host";
 import { claimPause } from "./wait";
 
-/** A claim can reach the service this long after it was sent, since each of the service's connections
- *  ends after 10 minutes at the latest. */
 const CLAIM_CAN_ARRIVE_MS = 11 * 60_000;
 const QUIET_MS = 60_000;
 const HOLDER_BY_MS = 5_000;
 
-/** An answer that decides something. The other one only names a pause. */
 export type Definite<T> = Exclude<T, RoleCallUnavailable>;
 
-/** One of the calls about who holds the role, of which one at a time is open. */
 export type LeaseCall =
   | {
       readonly verb: "claim";
       readonly mode: RoleClaimMode;
-      /** A hard claim's alone: the epoch of the holder that the host saw. */
       readonly seen?: bigint;
-      /** The session that this one goes on from. */
       readonly previous?: string;
     }
   | { readonly verb: "read" }
   | { readonly verb: "release"; readonly epoch: bigint; readonly mode: RoleReleaseMode };
 
-/** A soft claim that is due. One that was `asked` goes for the host's word, whatever an older call still
- *  says. One that is `renewed` goes for a new connection, new rights or a heartbeat. One that `follows` a
- *  lost lease or stands beside another live process keeps a growing distance to the one before it. */
 interface DueClaim {
   readonly at: number;
   readonly why: "asked" | "renewed" | "follows";
 }
 
-/**
- * Whether the session holds one role, and with which epoch. Nothing else changes that. What is still
- * to be asked stays here until a definite answer ends it, so no lost answer, new connection or change
- * of rights can drop it.
- */
 export interface Lease {
   readonly me: { readonly session: string; readonly process: string };
-  /** The host's word alone. The session claims no role that it does not want. */
   readonly wanted: boolean;
-  /** The epoch of the hold, if there is one. */
   readonly epoch: bigint | undefined;
-  /** The service has no lease for that epoch any more, so no call may name it before a new claim. */
   readonly stale: boolean;
-  /** The host has let the role go. Its release goes once the receipts have. */
   readonly leaving: RoleReleaseMode | undefined;
-  /** An epoch that the session has at the service and must not have. */
   readonly drop: bigint | undefined;
   readonly force: { readonly seen: bigint | undefined } | undefined;
   readonly previous: string | undefined;
   readonly claim: DueClaim | undefined;
-  /** How many of those went in a row, and when the last one did. */
   readonly row: { readonly length: number; readonly at: number };
   readonly check: boolean;
-  /** By then the host is told that the role is gone, with its holder or without. */
   readonly holderBy: number | undefined;
   readonly open: LeaseCall | undefined;
-  /** The present rights do not allow the role. */
   readonly denied: boolean;
   readonly claimedAt: number;
   readonly rightsAt: number;
   readonly said: HoldNotice | undefined;
 }
 
-/** `mail` says that the role's mail is held anew or no longer. */
 export interface LeaseChange {
   readonly lease: Lease;
   readonly tell: readonly HoldNotice[];
@@ -101,7 +78,6 @@ export function newLease(me: Lease["me"]): Lease {
   };
 }
 
-/** The host wants the role, and takes it only if nobody live has it. */
 export function want(lease: Lease, now: number, previous?: string): Lease {
   return {
     ...lease,
@@ -114,7 +90,6 @@ export function want(lease: Lease, now: number, previous?: string): Lease {
   };
 }
 
-/** The host takes the role from whoever has it with the epoch `seen`. */
 export function take(lease: Lease, seen: bigint | undefined): Lease {
   return {
     ...lease,
@@ -127,7 +102,6 @@ export function take(lease: Lease, seen: bigint | undefined): Lease {
   };
 }
 
-/** The host lets the role go. */
 export function giveUp(lease: Lease, mode: RoleReleaseMode): Lease {
   const canBeHeld = lease.epoch !== undefined || lease.open?.verb === "claim";
   return {
@@ -141,12 +115,10 @@ export function giveUp(lease: Lease, mode: RoleReleaseMode): Lease {
   };
 }
 
-/** Whether nothing of a role that the host let go is left at the service, as far as the session knows. */
 export function isGone(lease: Lease): boolean {
   return lease.epoch === undefined && lease.drop === undefined && lease.open?.verb !== "claim";
 }
 
-/** `settled` says that no receipt of the role waits for its answer. `at` is when a claim is due. */
 export function nextCall(
   lease: Lease,
   now: number,
@@ -184,7 +156,6 @@ export function sent(lease: Lease, call: LeaseCall, now: number): Lease {
   };
 }
 
-/** What goes out in place of the open call when its answer does not come. */
 export function again(lease: Lease): { readonly lease: Lease; readonly call: LeaseCall } {
   const { open } = lease;
   if (open === undefined) throw new Error("no call about the role is open");
@@ -253,7 +224,6 @@ export function readAnswered(
   );
 }
 
-/** A release has its answer: done, or nothing was left to release. */
 export function released(lease: Lease, now: number): LeaseChange {
   const { open } = lease;
   const dropped: Lease = { ...lease, open: undefined, drop: undefined };
@@ -261,7 +231,6 @@ export function released(lease: Lease, now: number): LeaseChange {
   return left(dropped, now);
 }
 
-/** A call that named `epoch` was answered that the role has no lease. */
 export function claimAgain(
   lease: Lease,
   epoch: bigint,
@@ -272,7 +241,6 @@ export function claimAgain(
   return lease.leaving === undefined ? change(leaseLost(lease, now, random)) : left(lease, now);
 }
 
-/** A call that named `epoch` was answered that another one holds the role, or nobody. */
 export function superseded(lease: Lease, epoch: bigint, now: number): LeaseChange {
   if (lease.epoch !== epoch) return change(lease);
   if (lease.leaving !== undefined) return left(lease, now);
@@ -283,18 +251,15 @@ export function superseded(lease: Lease, epoch: bigint, now: number): LeaseChang
   };
 }
 
-/** A call that named `epoch` was answered that the rights do not allow the role. */
 export function notAllowed(lease: Lease, epoch: bigint): LeaseChange {
   return lease.epoch === epoch ? deny(lease, true) : change(lease);
 }
 
-/** The time that `holderBy` names has come. */
 export function holderBy(lease: Lease, now: number): LeaseChange {
   if (lease.holderBy === undefined || now < lease.holderBy) return change(lease);
   return gone({ ...lease, holderBy: undefined });
 }
 
-/** The session's heartbeat, at which a role is looked for that a late claim can have brought. */
 export function heartbeat(lease: Lease, now: number): Lease {
   if (lease.leaving !== undefined || lease.stale || lease.open?.verb === "read") return lease;
   if (lease.epoch === undefined) {
@@ -304,7 +269,6 @@ export function heartbeat(lease: Lease, now: number): Lease {
   return claims ? { ...lease, claim: { at: now, why: "renewed" } } : { ...lease, check: true };
 }
 
-/** A new connection under the same rights. */
 export function connected(lease: Lease, now: number): Lease {
   const held = lease.epoch !== undefined && lease.leaving === undefined && !lease.stale;
   return held && lease.open?.verb !== "claim"
@@ -312,7 +276,6 @@ export function connected(lease: Lease, now: number): Lease {
     : lease;
 }
 
-/** The session goes on under other rights, so the open call's answer counts no more. */
 export function rightsChanged(before: Lease, now: number): Lease {
   const { open } = before;
   const blind = open?.verb === "claim" && open.mode === "hard" && open.seen === undefined;
@@ -389,7 +352,6 @@ function deny(lease: Lease, check: boolean): LeaseChange {
   );
 }
 
-/** The host has let the role go, and the service has it no more. */
 function left(lease: Lease, now: number): LeaseChange {
   const free = unheld(lease);
   return change(
@@ -403,7 +365,6 @@ function leaseLost(lease: Lease, now: number, random: () => number): Lease {
   return claimSoon({ ...lease, stale: true }, now, random);
 }
 
-/** A claim that follows a lost lease goes at once if the last such claim is a minute old. */
 function claimSoon(lease: Lease, now: number, random: () => number): Lease {
   if (lease.claim !== undefined) return lease;
   if (now - lease.row.at >= QUIET_MS) {

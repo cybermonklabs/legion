@@ -312,6 +312,51 @@ function reads a warning as the uncaptured-topic warning only when it is the exa
 `uncapturedTopicWarning` builds for its topic and the answer's `session_id`. A host registers on
 every subscribe call, so a caller that names a followed topic again is shown its warning again.
 
+## Role mail
+
+`RoleMail` (`src/native/role-mail.ts`) holds the roles of one session in one process.
+No host uses it yet.
+
+The host names a role with its project.
+`want` takes a role that nobody live has, and `take` takes one by force from the holder whose epoch `holder` gave.
+`release` lets a role go once the host has answered its open calls, or after 4 seconds.
+`close` ends the program's part in at most 5 seconds and releases nothing.
+
+The library calls `RoleHost.give` with one item of a role: a message (`copy`), or the word that messages of the role expired or can have been lost, and when (`gap`).
+The calls of a role start in stored order, and at most 16 of them are open.
+The host answers each one through `answer`, once:
+
+| Answer | When the host gives it | What the library does |
+| --- | --- | --- |
+| `handled` | Its own record is durable | Confirms the message |
+| `handled-before` | Its record already says so | Confirms the message |
+| `{ never: reason }` | No session can ever take the message, and its record says so | Refuses it, so that its sender hears of it |
+| `not-now` | It has not shown the item and will not | Gives it again after 5 seconds, and each later one after it |
+
+A `give` that throws counts as `not-now`.
+
+Three rules are the host's:
+
+- It never shows an item before an earlier one of the role that is open or that it put off.
+  So it answers `not-now` for every later one that is open too, and takes items back from its queue from the end.
+
+- `answer` returns the number of `not-now`s that the library has taken in for the role, and each call carries that number as `putOffs`.
+  The host puts off a call that carries a lower number than the last one it was given back: the library started it before it knew.
+  It compares nothing else and counts nothing itself.
+
+- It drops what it has not shown of a role once `tell` says that the role is lost, pending or not allowed, and answers `not-now` for it.
+
+`tell` gives each word at the moment at which the library knows it, also beside open calls:
+
+| Word | Meaning |
+| --- | --- |
+| `held`, `pending`, `lost`, `not-allowed` | Whether the session has the role. `pending` means that another process of the session still counts as live. `lost` names the holder where the service says it |
+| `newer` | A message waits that only a newer release can read. It stays in the mailbox |
+| `silent`, `answers` | The role has had no definite answer for two minutes, and has one again |
+
+`tellSession` does the same for the heartbeat: `presence-silent`, `presence-answers`, and `presence-refused` with the service's code.
+None of these ends a role.
+
 ## NATS connection
 
 `natsConnectionOptions({ servers, name, credential })` (`@legion/envoy-client/nats-connection`) is
