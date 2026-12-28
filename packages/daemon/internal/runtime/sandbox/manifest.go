@@ -83,7 +83,7 @@ var runtimeOwned = func() map[string]bool {
 		"XDG_CONFIG_HOME": true, "XDG_CACHE_HOME": true, "XDG_DATA_HOME": true, "XDG_STATE_HOME": true,
 		"TMPDIR": true, "GOCACHE": true, "GOMODCACHE": true, "BUN_INSTALL_CACHE_DIR": true,
 		"POD_UID": true, bootTokenKey + "_FILE": true, dispatchTokenKey + "_FILE": true,
-		"AGENT_SECRETS_URL": true, "AGENT_SECRETS_KEY_DIR": true, slackChannelsVariable: true,
+		"AGENT_SECRETS_URL": true, "AGENT_SECRETS_KEY_DIR": true,
 		"UV_PYTHON_INSTALL_DIR": true, "UV_CACHE_DIR": true, "UV_LINK_MODE": true,
 		"CLAUDE_CONFIG_DIR": true, "CLAUDE_CODE_DISABLE_CRON": true,
 		claudelaunch.SessionVariable: true, ompsessions.StorageVariable: true, ompsessions.DSNFileVariable: true,
@@ -147,8 +147,6 @@ func (r *Runtime) specOwned() map[string]bool {
 	}
 	return runtimeOwnedOrComposed
 }
-
-const slackChannelsVariable = "LEGION_SLACK_CHANNELS"
 
 const (
 	machineIdentityVariable  = "AGENT_SECRETS_MACHINE_IDENTITY"
@@ -238,10 +236,12 @@ type launch struct {
 	gitHubCredential *shimwire.LauncherGitHubCredential
 	gh               string
 	claude           claudeInputs
+	codex            codexInputs
 	omp              ompInputs
 	kept             *keptPod
 	gatewayMark      gatewayMark
 	pool             bool
+	workDiskNonce    string
 }
 
 type gatewayMark struct {
@@ -466,8 +466,10 @@ func sessionIDFault(id string) string {
 
 func (l launch) runsClaude() bool { return runtime.Of(l.spec.Backend) == runtime.BackendClaude }
 
+func (l launch) runsOMP() bool { return runtime.Of(l.spec.Backend) == runtime.BackendOmp }
+
 func (l launch) resumesOMP() bool {
-	return !l.runsClaude() && (l.spec.ResumeSessionFile != "" || l.spec.ResumeSession != "")
+	return l.runsOMP() && (l.spec.ResumeSessionFile != "" || l.spec.ResumeSession != "")
 }
 
 func (l launch) slot() claim.Agent {
@@ -501,6 +503,13 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	if where == SandboxMicroVM {
 		l.microVM = r.sandboxConfig.MicroVM
 	}
+	if l.runsCodex() {
+		codex, err := r.codexInputs(l)
+		if err != nil {
+			return launch{}, refuse("%v", err)
+		}
+		l.codex = codex
+	}
 	if l.runsClaude() {
 		if spec.ResumeSession != "" {
 			return launch{}, refuse("a Claude Code claim resumes its session from its recorded transcript, never by the session id %s alone", spec.ResumeSession)
@@ -518,14 +527,14 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 			l.claude.session, l.claude.resume = session, true
 		}
 	}
-	if !l.runsClaude() && l.trades(r) {
+	if l.runsOMP() && l.trades(r) {
 		omp, err := ompSessionOf(spec)
 		if err != nil {
 			return launch{}, refuse("%v", err)
 		}
 		l.omp = omp
 	}
-	if r.captureSessionEvidence && !l.runsClaude() && l.omp.session == "" {
+	if r.captureSessionEvidence && l.runsOMP() && l.omp.session == "" {
 		return launch{}, refuse("session evidence requires a named Oh My Pi session")
 	}
 	if err := l.kind.prepare(&l); err != nil {
@@ -590,6 +599,9 @@ func SessionFromVolume(file, root string) (string, error) {
 func (l launch) agentArgv(agent []string) []string {
 	if l.runsClaude() {
 		return l.claudeArgv()
+	}
+	if l.runsCodex() {
+		return codexInstall.Argv(l.codex.legion, l.codex.base, l.codex.model, systemPromptPath(l.spec.Generation), runtime.CodexPodTokenFile, l.codex.writableRoots...)
 	}
 	envoy, legion := envoyPlugin, legionPlugin
 	if l.spec.Plugins != nil {
@@ -699,6 +711,9 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 	if l.virtual != nil {
 		spec.SecurityContext.SeccompProfile = &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}
 	}
+	if work := l.blockWork(); work != nil {
+		r.withIssueBlockWork(l, work, &spec)
+	}
 	for i := range spec.InitContainers {
 		kubeletLiteral(&spec.InitContainers[i])
 	}
@@ -710,6 +725,9 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 		podShapeAnnotation:        r.podShapes[l.shapeKey()],
 		contractAnnotation:        strconv.Itoa(r.contracts.Daemon),
 		gatewayClassSeqAnnotation: strconv.FormatInt(l.gatewayMark.seq, 10),
+	}
+	if l.blockWork() != nil && l.workDiskNonce != "" {
+		annotations[workDiskFormat] = l.workDiskNonce
 	}
 	if l.kind.asksExtendedRunTime(r) {
 		annotations[safeToEvictAnnotation] = "false"
@@ -724,7 +742,7 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 	}
 	if l.virtual != nil {
 		labels[labelWorkspace] = workspaceVirtual
-		labels["theorem.dev/metadata"] = "denied"
+		labels[l.virtual.MetadataDenialLabel] = metadataDenied
 	}
 	if r.leakCheck.Configured() {
 		annotations[leakCheckerAnnotation] = r.leakCheck.ManifestSHA256
@@ -1223,9 +1241,6 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	if _, issue := l.kind.(issuePod); issue && r.testPostgres {
 		add(launcher.TestPGVariable, testPGStartDSN)
 	}
-	if spec.Role == claim.RoleController {
-		add(slackChannelsVariable, r.slackChannelsValue())
-	}
 	if l.runsClaude() {
 		for _, pair := range claudelaunch.Environment(claudeConfigDir(slot)) {
 			name, value, _ := strings.Cut(pair, "=")
@@ -1245,9 +1260,17 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 		add(name+"_FILE", generationDir(l.spec.Generation)+"/"+name)
 	}
 	env = append(env, r.providersPointers()...)
-	if r.sessionStore.Kind.InDatabase() {
+	if r.sessionStore.Kind.InDatabase() && !l.runsCodex() {
 		add(ompsessions.StorageVariable, ompsessions.SQLStorage)
 		add(ompsessions.DSNFileVariable, r.sessionDSNFile(l))
+	}
+	if l.runsCodex() {
+		env = slices.DeleteFunc(env, func(v corev1.EnvVar) bool { return runtime.ReplacedByCodex(v.Name) })
+		for _, pair := range codexInstall.Environment(l.codex.home, systemPromptPath(spec.Generation), spec) {
+			name, value, _ := strings.Cut(pair, "=")
+			add(name, value)
+		}
+		add(runtime.CodexWorkDirectoryVariable, l.codex.work)
 	}
 	if l.resumesOMP() {
 		add(runtime.SessionExclusiveVariable, runtime.SessionExclusiveValue)
