@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -24,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -195,7 +195,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 	}
 	if input.Title != nil {
-		*input.Title = strings.TrimSpace(pmdoc.LineFeeds(*input.Title))
+		*input.Title = strings.TrimSpace(lineending.ToLF(*input.Title))
 		if *input.Title == "" {
 			return issueWriteResult{}, errorf(apicode.InvalidIssue, "title must not be blank")
 		}
@@ -273,7 +273,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if input.ExternalLinks != nil {
 		for i := range *input.ExternalLinks {
 			link := &(*input.ExternalLinks)[i]
-			link.Kind = pmdoc.LineFeeds(link.Kind)
+			link.Kind = lineending.ToLF(link.Kind)
 		}
 	}
 
@@ -394,10 +394,18 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 	}
 
+	parentAbsent, err := readPatchIssues(ctx, tx, key, parentKey)
+	if err != nil {
+		return issueWriteResult{}, err
+	}
+	moveWrite := p0
+	if parentAbsent {
+		moveWrite.parent = nil
+	}
 	var move priorityMove
 	var inheriting []refs.IssueDescendant
 	if priorityProvided || parentProvided {
-		if move, err = readPriorityMove(ctx, tx, key, p0); err != nil {
+		if move, err = readPriorityMove(ctx, tx, key, moveWrite); err != nil {
 			return issueWriteResult{}, err
 		}
 		if len(move.changed) > 0 {
@@ -408,7 +416,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 
 	named := make([]string, 0, 3+len(inheriting))
-	if parent != nil {
+	if parent != nil && !parentAbsent {
 		named = append(named, *parent)
 		if checkStatusRights {
 			var ancestors []string
@@ -505,6 +513,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		moved = &move
 	}
 	if parentProvided && parent != nil {
+		if parentAbsent {
+			return issueWriteResult{}, parentNotFound(*parent)
+		}
 		if err := validateIssueParent(ctx, tx, key, callerProject, *parent); err != nil {
 			return issueWriteResult{}, err
 		}

@@ -175,9 +175,12 @@ func (s *takenSubjectScan) read(ctx context.Context, head *takenSubjectHead, fro
 	if head.read && (!head.holdsMessage() || head.message.Sequence >= from) {
 		return nil
 	}
-	message, err := nextStoredThrough(ctx, s.client, head.subject, from, s.last)
+	message, err := s.client.NextStoredMessage(ctx, head.subject, from)
 	if err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
 		return fmt.Errorf("read %s after %d: %w", head.subject, from, err)
+	}
+	if s.last != 0 && message.Sequence > s.last {
+		message = bus.StoredMessage{}
 	}
 	head.message, head.read = message, true
 	return nil
