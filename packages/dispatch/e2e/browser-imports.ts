@@ -709,6 +709,7 @@ export interface ClosuresRequest {
   readonly specs: Readonly<Record<string, string>>;
   readonly reads: Readonly<Record<string, readonly string[]>>;
   readonly groups: Readonly<Record<string, ClosureGroup>>;
+  readonly read_files?: readonly string[];
 }
 
 interface SharedImports {
@@ -750,24 +751,19 @@ function stem(path: string): string {
   return path.replace(/(?:\.d)?\.[cm]?[jt]sx?$/, "");
 }
 
-function writeClosures(request: ClosuresRequest, root: string): void {
-  const packageDir = join(root, request.directory);
-  const e2e = join(packageDir, "e2e");
-  const sources = new Map<string, string>();
-  const reader =
-    (fileOf: (name: string) => string | undefined): Read =>
-    (path) => {
-      const file = fileOf(relative(root, path));
-      if (file === undefined) return undefined;
-      let source = sources.get(file);
-      if (source === undefined) {
-        source = readFileSync(join(root, file), "utf8");
-        sources.set(file, source);
-      }
-      return source;
-    };
-  const everyFile = (name: string) => request.files[name] ?? request.specs[name];
-  const every = reader(everyFile);
+interface BrowserPrograms {
+  readonly optionsOf: OptionsOf;
+  readonly scan: Scan;
+  readonly shadowing: readonly string[];
+}
+
+function browserPrograms(
+  request: ClosuresRequest,
+  root: string,
+  e2e: string,
+  every: Read,
+  everyFile: (name: string) => string | undefined
+): BrowserPrograms {
   const listings = new Map<string, readonly string[]>();
   const scan: Scan = (directory, extensions, excludes, includes, depth) => {
     const key = JSON.stringify([directory, extensions, excludes, includes, depth]);
@@ -792,19 +788,44 @@ function writeClosures(request: ClosuresRequest, root: string): void {
   const shadowing = Object.keys(request.specs).filter(
     (name) => request.files[name] !== request.specs[name] && (stems.get(stem(name))?.size ?? 0) > 1
   );
+  return { optionsOf, scan, shadowing };
+}
+
+function writeClosures(request: ClosuresRequest, root: string): void {
+  const packageDir = join(root, request.directory);
+  const e2e = join(packageDir, "e2e");
+  const sources = new Map<string, string>();
+  const reader =
+    (fileOf: (name: string) => string | undefined): Read =>
+    (path) => {
+      const file = fileOf(relative(root, path));
+      if (file === undefined) return undefined;
+      let source = sources.get(file);
+      if (source === undefined) {
+        source = readFileSync(join(root, file), "utf8");
+        sources.set(file, source);
+      }
+      return source;
+    };
+  const everyFile = (name: string) => request.files[name] ?? request.specs[name];
+  const every = reader(everyFile);
+  const readFiles = new Set(request.read_files);
+  let browser: BrowserPrograms | undefined;
   const shared = new Map<string, SharedImports | undefined>();
   for (const [name, group] of Object.entries(request.groups)) {
     const own = new Set(group.specs.map((spec) => join(request.directory, spec)));
-    const fileOf = (path: string) => (own.has(path) ? request.specs[path] : request.files[path]);
+    const fileOf = (path: string) =>
+      own.has(path) && !readFiles.has(path) ? request.specs[path] : request.files[path];
     const read = reader(fileOf);
     const same = (path: string) => {
       const file = fileOf(relative(root, path));
       return file !== undefined && file === everyFile(relative(root, path));
     };
-    const alone = shadowing.some((spec) => !own.has(spec));
     let closure: string[];
     try {
-      const options = alone ? programOptions(e2e, read, scan) : optionsOf;
+      browser ??= browserPrograms(request, root, e2e, every, everyFile);
+      const alone = browser.shadowing.some((spec) => !own.has(spec));
+      const options = alone ? programOptions(e2e, read, browser.scan) : browser.optionsOf;
       const directOf = (path: string, externals: string[]) =>
         directImports(path, every, options, undefined, false, externals);
       closure = groupClosure(

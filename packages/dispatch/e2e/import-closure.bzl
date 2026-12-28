@@ -154,8 +154,9 @@ e2e_import_closure = rule(
 def _e2e_import_closures_impl(ctx):
     directory = ctx.label.package
     prefix = directory + "/"
-    files = {file.short_path: file for file in ctx.files.srcs}
-    reads = _reads(ctx, files)
+    read_files = {}
+    reads = _reads(ctx, read_files)
+    files = {file.short_path: file for file in ctx.files.srcs} | read_files
     specs = {}
     for file in ctx.files.specs:
         if not file.short_path.startswith(prefix):
@@ -185,6 +186,7 @@ def _e2e_import_closures_impl(ctx):
         "directory": directory,
         "files": {path: file.path for path, file in files.items()},
         "groups": groups,
+        "read_files": sorted(read_files),
         "reads": reads,
         "specs": {path: file.path for path, file in specs.items()},
     }))
