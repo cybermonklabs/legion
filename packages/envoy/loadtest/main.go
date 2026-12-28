@@ -55,8 +55,9 @@ commands:
   plan-docs        print, without a stack, the documents a step's in-window edits and uploads write
                    the most versions to (the run's own plan of the same flags, seed.json)
   tables           render TABLES.md and pprof tops from step directories
-  seed-finish      after seed: wait for the outbox, the block-index backfill and, with -url, for
-                   meaning search to embed the seed; vacuum, install the commit-time trigger
+  seed-finish      after seed: wait for the outbox, the block-index backfill, the boot fills that
+                   -boot-fills names and, with -url, for meaning search to embed the seed; vacuum,
+                   install the commit-time trigger
   stub-embed       serve Azure's embeddings route over https with a certificate it generates
                    (-cert-out, for Dispatch's SSL_CERT_FILE): deterministic 1536-float vectors,
                    so a deployment with no Azure still embeds what the seed writes

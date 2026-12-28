@@ -24,8 +24,11 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 
 # keep
 exports_files(
-    ["testdata/authorization-callout.golden"],
-    visibility = ["//packages/envoy/scripts:__pkg__"],
+    glob(["testdata/authorization-*.golden"]),
+    visibility = [
+        "//packages/envoy/natslayout:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
+    ],
 )
 
 go_library(
@@ -33,6 +36,7 @@ go_library(
     srcs = [
         "accounts.go",
         "chart_domain.go",
+        "closed_clients.go",
         "consumer_names.go",
         "deny_render.go",
         "input_error.go",
@@ -72,6 +76,8 @@ go_test(
         "chart_domain_test.go",
         "ci_lane_grants_test.go",
         "clickhouse_permissions_test.go",
+        "closed_clients_render_test.go",
+        "closed_clients_test.go",
         "consumer_names_test.go",
         "default_render_test.go",
         "deny_render_test.go",
@@ -102,8 +108,10 @@ go_test(
         "nats_ping_test.go",
         "nats_release_live_test.go",
         "nats_server_tags_test.go",
+        "nats_timeout_test.go",
         "nkey_test.go",
         "permissions_live_test.go",
+        "permissions_protected_test.go",
         "permissions_test.go",
         "protected_test.go",
         "pyfmt_test.go",
@@ -164,6 +172,7 @@ go_tagged_test(
         "//bazel/tools:nats_server_2_15_4",
         "//packages/envoy/cmd/dispatch",
         "//packages/envoy/cmd/listener",
+        "//packages/envoy/cmd/listener:listener_test_paced_relay",
         "@ci_nats_2_15_4_alpine",
     ],
     deadline = 60,
@@ -178,10 +187,19 @@ go_tagged_test(
                 "command": "envoy-dispatch",
             },
             {
-                "binaries": [{
-                    "flags": [],
-                    "path": "$(rlocationpath //packages/envoy/cmd/listener)",
-                }],
+                "binaries": [
+                    {
+                        "flags": [],
+                        "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+                    },
+                    {
+                        "flags": [
+                            "-ldflags",
+                            "-X main.relayPauseFirstBuild=250ms -X main.relayReceiptWaitBuild=500ms",
+                        ],
+                        "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_paced_relay)",
+                    },
+                ],
                 "command": "envoy-listener",
             },
         ]),
