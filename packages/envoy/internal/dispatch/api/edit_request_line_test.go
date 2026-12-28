@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type timedLoadStore struct {
@@ -218,4 +220,80 @@ func TestAnEditsRequestLineCountsItsWaitForASilentServer(t *testing.T) {
 		"edit_lock_wait_ms": "0", "edit_lock_held_ms": "700", "edit_load_ms": "0", "edit_servers_wait_ms": "700",
 		"edit_document_open": "false", "edit_history_bytes": historyBytes,
 	})
+}
+
+func TestAConditionalEditsRequestLineShowsItsWaitForTheOneBeforeIt(t *testing.T) {
+	t.Parallel()
+	const otherEdit = 2 * time.Second
+	requests := clocktest.New(time.Now())
+	logged, logger := serverLog()
+	handler, database, deps := newTestServer(t, testServerOptions{
+		clock: requests, documentClock: clocktest.New(time.Now()), logger: logger, noCompactionQueue: true,
+	})
+
+	for _, test := range []struct {
+		name       string
+		project    string
+		clientLeft bool
+		status     int
+		want       map[string]string
+	}{
+		{
+			name: "it goes on once the other edit is done", project: "NEXT", status: http.StatusOK,
+			want: map[string]string{
+				"edit_queue_wait_ms": "2000", "edit_lock_wait_ms": "0", "edit_lock_held_ms": "0", "edit_load_ms": "0", "edit_document_open": "false",
+			},
+		},
+		{
+			name: "its client leaves while it waits", project: "LEFT", clientLeft: true, status: http.StatusInternalServerError,
+			want: map[string]string{"edit_queue_wait_ms": "2000"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			issue := createInteractionIssue(t, handler, test.project, "Edit behind another", "First.\n\nSecond.\n")
+			body := map[string]any{
+				"ops":          []map[string]any{{"op": "replace", "find": "Second.", "with": "Changed."}},
+				"precondition": uploadBase(t, handler, issue.PrimaryArtifactID),
+			}
+			if !test.clientLeft {
+				test.want["edit_history_bytes"] = storedHistoryBytesOf(t, database, issue.PrimaryArtifactID)
+			}
+			before := len(accessLines(t, logged))
+
+			release, err := deps.Docs.AcquireConditionalEdit(t.Context(), issue.PrimaryArtifactID)
+			if err != nil {
+				t.Fatalf("take the document's turn for the other edit: %v", err)
+			}
+			otherEditDone := sync.OnceFunc(release)
+			defer otherEditDone()
+			ctx, closeRequest := context.WithCancel(t.Context())
+			defer closeRequest()
+			request := newDispatchRequest(t, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", body, "alice").WithContext(ctx)
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, request)
+				answered <- response
+			}()
+			testwait.UntilBeforeAnswer(t, "the edit to queue behind the other one (the document's queued edits)", "the edit", answered, func() (int, bool) {
+				var queued int
+				if err := database.Pool.QueryRow(t.Context(), `
+					select coalesce(sum(queued), 0)::int from doc_conditional_edit_queue where artifact_id = $1
+				`, issue.PrimaryArtifactID).Scan(&queued); err != nil {
+					t.Fatalf("read the document's queued edits: %v", err)
+				}
+				return queued, queued == 2
+			})
+			requests.Advance(otherEdit)
+			if test.clientLeft {
+				closeRequest()
+			} else {
+				otherEditDone()
+			}
+			if response := awaitResponse(t, answered); response.Code != test.status {
+				t.Fatalf("edit = %d, want %d: %s", response.Code, test.status, response.Body.String())
+			}
+			requireEditLineFields(t, oneAccessLogLine(t, logged, before), test.want)
+		})
+	}
 }
