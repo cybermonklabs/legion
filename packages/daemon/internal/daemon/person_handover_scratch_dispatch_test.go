@@ -950,6 +950,42 @@ func (r *personHandoverRig) onTheBus(key string, event scratchEvent) {
 	}
 }
 
+func (r *personHandoverRig) consumed(key string, events ...scratchEvent) {
+	t := r.t
+	t.Helper()
+	js, err := jetstream.New(testnats.Connect(t, r.cfg.NatsURLs[0]))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	ctx := testwait.Context(t)
+	stream, err := js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatalf("open the notification stream: %v", err)
+	}
+	var last uint64
+	for _, event := range events {
+		for _, subject := range []string{dispatchSubject(key, event.Type), dispatchSubject(r.cfg.Project+"."+key, event.Type)} {
+			testwait.Eventually(t, fmt.Sprintf("Dispatch event %s (%s, seq %d) to be on %s", event.factID(), event.Type, event.Seq, subject), func() bool {
+				for next := uint64(1); ; {
+					message, err := stream.GetMsg(ctx, next, jetstream.WithGetMsgSubject(subject))
+					if err != nil {
+						return false
+					}
+					var envelope struct {
+						EventID string `json:"event_id"`
+					}
+					if json.Unmarshal(message.Data, &envelope) == nil && envelope.EventID == event.factID() {
+						last = max(last, message.Sequence)
+						return true
+					}
+					next = message.Sequence + 1
+				}
+			})
+		}
+	}
+	dispatchHandled(t, js, r.cfg.Project, last)
+}
+
 func (r *personHandoverRig) mirrored(key string, seq int64) string {
 	r.t.Helper()
 	var status string
@@ -1204,9 +1240,7 @@ func TestAPersonsLabelOnATriageRootIsQueuedByTheDaemonAgainstScratchDispatch(t *
 		return !slices.Contains(s.Admission.Waiting, handed.Key)
 	})
 	retitled := r.patch(handed.Key, asPerson, map[string]any{"title": "Rollout handed over by hand, renamed"})
-	if status := r.mirrored(handed.Key, retitled.LastSeq); status != "triage" {
-		t.Fatalf("the daemon mirrors %s %s at the retitle's sequence %d; want triage", handed.Key, status, retitled.LastSeq)
-	}
+	r.consumed(handed.Key, r.newestEvent(handed.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == retitled.LastSeq }))
 	r.notQueued(handed.Key, "triage", 1)
 	state, body := settled(t, r.d, "answer its own state", func(api.State) bool { return true })
 	if slices.Contains(state.Admission.Waiting, handed.Key) || slices.Contains(state.Admission.Active, handed.Key) {
@@ -1274,13 +1308,13 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 	unlabelled := r.create(asPerson, "Nobody delegated this chore", nil)
 	r.setStatus(unlabelled.Key, "backlog")
 	review := r.approve(unlabelled.PrimaryArtifactID)
-	r.applied(r.newestEvent(unlabelled.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == review.Version }))
+	r.consumed(unlabelled.Key, r.newestEvent(unlabelled.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == review.Version }))
 	r.notQueued(unlabelled.Key, "backlog", 0)
 
 	child := r.create(asPerson, "Subtask beneath undelegated work", map[string]any{"labels": []string{"legion"}, "parent": unlabelled.Key})
 	r.setStatus(child.Key, "backlog")
 	review = r.approve(child.PrimaryArtifactID)
-	r.applied(r.newestEvent(child.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == review.Version }))
+	r.consumed(child.Key, r.newestEvent(child.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == review.Version }))
 	r.notQueued(child.Key, "backlog", 0)
 	t.Logf("the person's approvals of %s, which nobody handed over, and of its labelled child %s queued nothing", unlabelled.Key, child.Key)
 
@@ -1306,14 +1340,14 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 	}
 	r.queuedByThePerson(carried.Key, "approval", 1)
 	reparked := r.setStatus(carried.Key, "backlog")
-	r.applied(r.newestEvent(carried.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == reparked.LastSeq }))
+	r.consumed(carried.Key, r.newestEvent(carried.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == reparked.LastSeq }))
 	r.answerBlock(askID, personHandoverAnswer)
 	answerCarry := r.carriedReview(carried.PrimaryArtifactID, approved.Version)
 	if latest := r.approvedLatest(carried.PrimaryArtifactID); answerCarry.Version != approved.Version+1 || latest != answerCarry.Version {
 		t.Fatalf("after the person's answer, Dispatch carried the approval of %s's spec to version %d and reads it approved at its latest version %d (0: not approved); want both %d, the one version the answer wrote",
 			carried.Key, answerCarry.Version, latest, approved.Version+1)
 	}
-	r.applied(r.newestEvent(carried.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == answerCarry.Version }))
+	r.consumed(carried.Key, r.newestEvent(carried.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == answerCarry.Version }))
 	readingVersion := r.addReading(carried.Key, carried.PrimaryArtifactID, "wave", personHandoverReading)
 	if readingVersion != answerCarry.Version+1 {
 		t.Fatalf("the reading wrote version %d of %s's spec; want %d, the version after the one the answer wrote",
@@ -1324,7 +1358,7 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 		t.Fatalf("Dispatch carried the person's approval of %s's spec to version %d and reads it approved at its latest version %d (0: not approved); want both %d, the version the reading wrote",
 			carried.Key, carry.Version, latest, readingVersion)
 	}
-	r.applied(r.newestEvent(carried.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == carry.Version }))
+	r.consumed(carried.Key, r.newestEvent(carried.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == carry.Version }))
 	r.notQueued(carried.Key, "backlog", 1)
 	t.Logf("the person's answer to the ask block of %s wrote version %d, which carried their approval of version %d (carries_version %d), and the reading inside it carried it on to version %d (carries_version %d); the daemon queued nothing for either",
 		carried.Key, answerCarry.Version, approved.Version, *answerCarry.CarriesVersion, carry.Version, *carry.CarriesVersion)
@@ -1343,7 +1377,7 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 	t.Logf("the person's approval of the recorded parked root %s at version %d queued it again with no design-approved notice", recorded.Key, review.Version)
 
 	again := r.setStatus(parked.Key, "backlog")
-	r.applied(r.newestEvent(parked.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == again.LastSeq }))
+	r.consumed(parked.Key, r.newestEvent(parked.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == again.LastSeq }))
 	revised = r.revise(parked.PrimaryArtifactID, "behind a flag", "behind a flag, gradually")
 	review = r.approve(parked.PrimaryArtifactID)
 	if review.Version != revised || review.Version <= first.Version {
@@ -1354,7 +1388,7 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 
 	forged := r.create(asSession, "A root whose approval is forged first", labelled)
 	parkedForged := r.setStatus(forged.Key, "backlog")
-	r.applied(r.newestEvent(forged.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == parkedForged.LastSeq }))
+	r.consumed(forged.Key, r.newestEvent(forged.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == parkedForged.LastSeq }))
 	const forgedID = "9223372036854775807"
 	person := map[string]any{"kind": "user", "id": "smoke"}
 	event, err := json.Marshal(map[string]any{"id": json.Number(forgedID), "issue_key": forged.Key, "artifact_id": nil, "project": r.cfg.Project,
@@ -1615,9 +1649,7 @@ func (r *personHandoverRig) takenBackUnheard(title string) unheardHandover {
 func (r *personHandoverRig) hearLate(handed unheardHandover) {
 	r.t.Helper()
 	handed.send()
-	for _, event := range handed.events {
-		r.applied(event)
-	}
+	r.consumed(handed.key, handed.events...)
 }
 
 const secondTodoWindow = 5 * time.Second
