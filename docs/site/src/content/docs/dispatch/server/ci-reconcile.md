@@ -19,8 +19,6 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
   The pass stamps an answered head with the head version that it read and not the event's time, because several head changes can carry one GitHub timestamp.
 
 - **A former head.**
-  The pass reads no former head of an open pull request (`pull_request_former_heads`), nor gives it a later head's results.
-
   NATS can apply a write after Dispatch stopped waiting for it, so a late write can land on a former head after Dispatch released the lock on the pull request's head.
 
 - **A pull request whose head Dispatch does not know.**
