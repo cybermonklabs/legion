@@ -1,8 +1,6 @@
 drop trigger ci_receipt_debts_settle on ci_receipt_debts;
 drop function ci_receipt_debts_settle();
 
-alter table ci_event_gaps drop column unapplied_from;
-
 drop view ci_receipt_uncovered;
 
 create view ci_receipt_uncovered as

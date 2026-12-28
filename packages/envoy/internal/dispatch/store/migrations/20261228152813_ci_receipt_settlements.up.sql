@@ -9,7 +9,7 @@
 -- rather than a statement in the prune, so the record is kept whichever build deletes the row,
 -- the release before this one included while it still prunes during the roll.
 --
--- ci_event_gaps.unapplied_from holds, for a gap of a copy left unworked past the stream's maximum
+-- ci_event_gaps.unapplied_from (20261228151437) holds, for a gap of a copy left unworked past the stream's maximum
 -- age, the first sequence the copy durable had not acknowledged: a lost prefix measured later that
 -- holds that sequence gives the gap its extent. A build before this one recorded such a gap
 -- measured at a guessed sequence, which a loss range that holds that one sequence clears without
@@ -20,7 +20,7 @@
 -- one-sequence gap at that anchor unmeasured, so the rows that build writes during the roll are
 -- covered too. A row no prefix locates clears by an operator purge (ci-purge).
 --
--- Rollback: 20261225155831_ci_receipt_settlements.down.sql, which restores the view of
+-- Rollback: 20261228152813_ci_receipt_settlements.down.sql, which restores the view of
 -- 20261224000932 and drops what this adds. It does not measure those gaps again: a gap of unknown
 -- extent reads unmeasured under both builds.
 create table ci_receipt_settlements (
@@ -90,8 +90,6 @@ where d.raw_seq > d.answered_through
             and o.stream_epoch <> d.stream_epoch and o.raw_seq <= o.answered_through
             and (d.status_created_at is null or (o.status_created_at is not null
                 and (o.status_created_at, coalesce(o.status_id, 0)) >= (d.status_created_at, coalesce(d.status_id, 0)))));
-
-alter table ci_event_gaps add column unapplied_from bigint;
 
 update ci_event_gaps set unmeasured = true
 where not unmeasured and not operator_purge and closed_at is null and first_seq = last_seq;
