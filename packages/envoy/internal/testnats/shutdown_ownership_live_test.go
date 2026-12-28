@@ -196,48 +196,44 @@ func TestAnUnfinishedShutdownPreventsStoreAndConfigMutation(t *testing.T) {
 				}{path, data})
 			}
 			owner.deadline = time.Now().Add(time.Second)
-			called := false
+			keepCalled := false
 			var before, after int64
-			cut := &fatalRecorder{TB: owner}
-			testwait.Returns(t, "CutStream to refuse mutation before shutdown completion", func() {
-				before, after = server.CutStream(cut, "UNCUT", func(int64) int64 {
-					called = true
-					return 0
-				})
-			})
-			if called || before != 0 || after != 0 {
-				t.Errorf("CutStream proceeded before shutdown completion: keep called %t, sizes %d and %d", called, before, after)
+			refusals := []struct {
+				name string
+				call func(testing.TB)
+			}{
+				{"CutStream", func(tb testing.TB) {
+					before, after = server.CutStream(tb, "UNCUT", func(int64) int64 {
+						keepCalled = true
+						return 0
+					})
+				}},
+				{"Restart", func(tb testing.TB) { server.Restart(tb, "jetstream {}\nserver_name: changed-on-restart\n") }},
+				{"FlipStored", func(tb testing.TB) { server.FlipStored(tb, "UNCUT", []byte("must remain whole")) }},
 			}
-			wantShutdownFailure(t, owner.recorded(), server)
-			restart := &fatalRecorder{TB: owner}
-			testwait.Returns(t, "Restart to refuse config replacement before shutdown completion", func() {
-				server.Restart(restart, "jetstream {}\nserver_name: changed-on-restart\n")
-			})
-			failures := owner.recorded()
-			if len(failures) != 2 {
-				t.Fatalf("Restart recorded %d failures, want 2 including CutStream: %q", len(failures), failures)
+			for i, refusal := range refusals {
+				recorder := &fatalRecorder{TB: owner}
+				testwait.Returns(t, refusal.name+" to refuse a change before shutdown completion", func() { refusal.call(recorder) })
+				failures := owner.recorded()
+				if len(failures) != i+1 {
+					t.Fatalf("%s left %d failures, want %d, one for each refusal so far: %q", refusal.name, len(failures), i+1, failures)
+				}
+				wantShutdownFailure(t, failures[i:], server)
+				if recorder.message != "" {
+					t.Fatalf("%s reached a later fatal: %q", refusal.name, recorder.message)
+				}
+				if server.running() {
+					t.Fatalf("%s launched before shutdown completion", refusal.name)
+				}
 			}
-			wantShutdownFailure(t, failures[1:], server)
-			flip := &fatalRecorder{TB: owner}
-			testwait.Returns(t, "FlipStored to refuse store mutation before shutdown completion", func() {
-				server.FlipStored(flip, "UNCUT", []byte("must remain whole"))
-			})
-			failures = owner.recorded()
-			if len(failures) != 3 {
-				t.Fatalf("FlipStored recorded %d failures, want 3 including CutStream and Restart: %q", len(failures), failures)
+			if keepCalled || before != 0 || after != 0 {
+				t.Errorf("CutStream proceeded before shutdown completion: keep called %t, sizes %d and %d", keepCalled, before, after)
 			}
-			wantShutdownFailure(t, failures[2:], server)
 			for _, file := range files {
 				data, err := os.ReadFile(file.path)
 				if err != nil || string(data) != string(file.data) {
 					t.Errorf("unfinished shutdown allowed mutation of %s: error %v, contents unchanged %t", file.path, err, string(data) == string(file.data))
 				}
-			}
-			if cut.message != "" || restart.message != "" || flip.message != "" {
-				t.Fatalf("the refused mutations reached a later fatal: CutStream %q, Restart %q, FlipStored %q", cut.message, restart.message, flip.message)
-			}
-			if server.running() {
-				t.Fatal("Restart launched before shutdown completion")
 			}
 
 			hold.release()
@@ -261,13 +257,14 @@ func TestAnUnfinishedShutdownPreventsStoreAndConfigMutation(t *testing.T) {
 			reader.Close()
 			server.Stop(t)
 			owner.run()
-			if failures := owner.recorded(); len(failures) != 3 {
+			if failures := owner.recorded(); len(failures) != len(refusals) {
 				t.Fatalf("cleanup after completion added a failure: %q", failures)
 			}
 		})
 	}
 }
 
+//nolint:paralleltest // goroutinetest.Running searches every goroutine for (*serverStop).join, which another test's stop would match.
 func TestRegisteredCleanupJoinsRealShutdownAfterStopCutoff(t *testing.T) {
 	owner := &lifecycleOwner{errorRecorder: &errorRecorder{TB: t}}
 	server, _ := Start(owner)

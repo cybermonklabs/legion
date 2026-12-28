@@ -348,9 +348,9 @@ func stopInCleanup(t testing.TB, servers []*Server) bool {
 	return stopCleanup(t, servers, false)
 }
 
-func stopClusterInCleanup(t testing.TB, servers []*Server) {
+func stopClusterInCleanup(t testing.TB, servers []*Server) bool {
 	t.Helper()
-	stopCleanup(t, servers, true)
+	return stopCleanup(t, servers, true)
 }
 
 func stopCleanup(t testing.TB, servers []*Server, live bool) bool {
@@ -971,12 +971,21 @@ func awaitServed(t testing.TB, srv *natsserver.Server, end waitEnd) error {
 // shutdown fails t without replacing config or launching another instance.
 func (s *Server) Restart(t testing.TB, config string) {
 	t.Helper()
+	s.whileStopped(t, func() {
+		if err := os.WriteFile(s.configPath, []byte(config), 0o600); err != nil {
+			t.Fatalf("write the new configuration: %v", err)
+		}
+	})
+}
+
+// whileStopped stops s, runs change on its stopped files and launches s again. An unfinished
+// shutdown fails t without running change or launching another instance.
+func (s *Server) whileStopped(t testing.TB, change func()) {
+	t.Helper()
 	if !s.stop(t) {
 		return
 	}
-	if err := os.WriteFile(s.configPath, []byte(config), 0o600); err != nil {
-		t.Fatalf("write the new configuration: %v", err)
-	}
+	change()
 	s.launch(t)
 }
 
@@ -988,26 +997,24 @@ func (s *Server) Log() string { return s.log.String() }
 func (s *Server) CutStream(t testing.TB, stream string, keep func(size int64) int64) (before, after int64) {
 	t.Helper()
 	s.awaitConsumersStored(t, stream)
-	if !s.stop(t) {
-		return 0, 0
-	}
-	messages := filepath.Join(s.store, "jetstream", "$G", "streams", stream, "msgs")
-	block, index := filepath.Join(messages, "1.blk"), filepath.Join(messages, "index.db")
-	stat, err := os.Stat(block)
-	if err != nil {
-		t.Fatalf("the stream's first message block: %v", err)
-	}
-	if _, err := os.Stat(index); err != nil {
-		t.Fatalf("the stream's index: %v", err)
-	}
-	before, after = stat.Size(), keep(stat.Size())
-	if err := os.Truncate(block, after); err != nil {
-		t.Fatalf("cut the stream's first message block: %v", err)
-	}
-	if err := os.Remove(index); err != nil {
-		t.Fatalf("remove the stream's index: %v", err)
-	}
-	s.Start(t)
+	s.whileStopped(t, func() {
+		messages := filepath.Join(s.store, "jetstream", "$G", "streams", stream, "msgs")
+		block, index := filepath.Join(messages, "1.blk"), filepath.Join(messages, "index.db")
+		stat, err := os.Stat(block)
+		if err != nil {
+			t.Fatalf("the stream's first message block: %v", err)
+		}
+		if _, err := os.Stat(index); err != nil {
+			t.Fatalf("the stream's index: %v", err)
+		}
+		before, after = stat.Size(), keep(stat.Size())
+		if err := os.Truncate(block, after); err != nil {
+			t.Fatalf("cut the stream's first message block: %v", err)
+		}
+		if err := os.Remove(index); err != nil {
+			t.Fatalf("remove the stream's index: %v", err)
+		}
+	})
 	return before, after
 }
 
@@ -1016,25 +1023,23 @@ func (s *Server) CutStream(t testing.TB, stream string, keep func(size int64) in
 // unfinished shutdown fails t without changing files.
 func (s *Server) FlipStored(t testing.TB, stream string, bodies ...[]byte) {
 	t.Helper()
-	if !s.stop(t) {
-		return
-	}
-	path := filepath.Join(s.store, "jetstream", "$G", "streams", stream, "msgs", "1.blk")
-	block, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read the stream's first message block: %v", err)
-	}
-	for _, body := range bodies {
-		at := bytes.Index(block, body[1:])
-		if at < 1 {
-			t.Fatalf("the stream's first message block holds no %s", body)
+	s.whileStopped(t, func() {
+		path := filepath.Join(s.store, "jetstream", "$G", "streams", stream, "msgs", "1.blk")
+		block, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read the stream's first message block: %v", err)
 		}
-		block[at-1] ^= 0xff
-	}
-	if err := os.WriteFile(path, block, 0o640); err != nil {
-		t.Fatalf("write the stream's first message block: %v", err)
-	}
-	s.Start(t)
+		for _, body := range bodies {
+			at := bytes.Index(block, body[1:])
+			if at < 1 {
+				t.Fatalf("the stream's first message block holds no %s", body)
+			}
+			block[at-1] ^= 0xff
+		}
+		if err := os.WriteFile(path, block, 0o640); err != nil {
+			t.Fatalf("write the stream's first message block: %v", err)
+		}
+	})
 }
 
 func (s *Server) address() (string, error) {
