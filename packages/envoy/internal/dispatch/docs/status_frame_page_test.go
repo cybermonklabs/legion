@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net"
 	"net/url"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
-
-var fullCommitID = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 const (
 	hocuspocusSyncType       = 0

@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-func proseFixture100KiB(t *testing.T) string { return proseMarkdown(t, 100<<10) }
-
 func proseMarkdown(t testing.TB, size int) string {
 	t.Helper()
 	padding := " " + strings.Repeat("word ", 279) + "word"
