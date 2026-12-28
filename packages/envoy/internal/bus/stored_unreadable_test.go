@@ -453,6 +453,158 @@ func TestAStoredReadAsksAgainWhenItsRequestGoesUnanswered(t *testing.T) {
 	}
 }
 
+type answeredByTest struct {
+	client *bus.Client
+	relay  *testnats.UnansweredRelay
+	server *natsgo.Conn
+	clock  *clocktest.Fake
+	asked  chan *natsgo.Msg
+}
+
+func startAnsweredByTest(t *testing.T, options ...bus.ConnectOption) answeredByTest {
+	t.Helper()
+	url := testnats.URL(t)
+	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.MSG.GET."+bus.Stream)
+	a := answeredByTest{relay: relay, clock: clocktest.New(time.Now()), asked: make(chan *natsgo.Msg, 8)}
+	client, err := bus.ConnectOwningStream([]string{relay.URL()}, append(options, bus.WithKeepInterval(time.Hour), bus.WithClock(a.clock))...)
+	if err != nil {
+		t.Fatalf("connect through the relay: %v", err)
+	}
+	t.Cleanup(client.Close)
+	a.client = client
+	server := testnats.Connect(t, url)
+	t.Cleanup(server.Close)
+	a.server = server
+	answered := "test.stored-read." + id.New()
+	if _, err := server.ChanSubscribe(answered, a.asked); err != nil {
+		t.Fatalf("subscribe in the server's place: %v", err)
+	}
+	if err := server.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the subscription in the server's place: %v", err)
+	}
+	relay.Misdirect(0, 1<<10, answered)
+	return a
+}
+
+type storedAnswer struct {
+	stored bus.StoredMessage
+	err    error
+}
+
+func (a answeredByTest) start(t *testing.T, read func(ctx context.Context, subject string) (bus.StoredMessage, error)) <-chan storedAnswer {
+	t.Helper()
+	ctx, answers := testwait.Context(t), make(chan storedAnswer, 1)
+	go func() {
+		stored, err := read(ctx, unreadableSubject())
+		answers <- storedAnswer{stored: stored, err: err}
+	}()
+	return answers
+}
+
+func answerStoredRead(t *testing.T, request *natsgo.Msg, subject string, seq uint64) {
+	t.Helper()
+	answer, err := json.Marshal(map[string]any{
+		"type":    "io.nats.jetstream.api.v1.stream_msg_get_response",
+		"message": map[string]any{"subject": subject, "seq": seq, "time": time.Unix(int64(seq), 0).UTC()},
+	})
+	if err != nil {
+		t.Fatalf("encode the answer: %v", err)
+	}
+	if err := request.Respond(answer); err != nil {
+		t.Fatalf("answer the read: %v", err)
+	}
+}
+
+func TestAStoredReadTakesTheFirstAnswerToAnyOfItsRequests(t *testing.T) {
+	t.Parallel()
+	a := startAnsweredByTest(t)
+	asked := a.clock.Now()
+	answers := a.start(t, a.client.LastStoredMessage)
+	first := testwait.Receive(t, "the read's first request", a.asked)
+	a.clock.AwaitArmedAt(t, "the read's wait before it asks again", asked.Add(time.Second))
+	a.clock.Advance(time.Second)
+	testwait.Receive(t, "the read's second request, which is never answered", a.asked)
+	answerStoredRead(t, first, "test.answered", 7)
+	if got := testwait.Receive(t, "the read to take the late answer to its first request", answers); got.err != nil || got.stored.Sequence != 7 {
+		t.Fatalf("the read whose first request was answered after its second went out answered sequence %d (%v), want the answer to the first, 7", got.stored.Sequence, got.err)
+	}
+}
+
+func TestAStoredReadMadeDuringAnOutageIsSentOnceAfterTheReconnect(t *testing.T) {
+	t.Parallel()
+	waits := make(chan struct{}, 64)
+	a := startAnsweredByTest(t, bus.WithReconnectWaitTick(func() {
+		select {
+		case waits <- struct{}{}:
+		default:
+		}
+	}))
+	a.relay.Cut()
+	testwait.Until(t, "the client to read its connection down", func() (bool, bool) {
+		connected := a.client.Connected()
+		return connected, !connected
+	})
+	answers := a.start(t, a.client.LastStoredMessage)
+	testwait.Receive(t, "the read's wait for the reconnect", waits)
+	for range 7 {
+		for len(waits) > 0 {
+			<-waits
+		}
+		a.clock.Advance(time.Second)
+		testwait.Receive(t, "the read's wait for the reconnect a second later", waits)
+	}
+	a.relay.Restore()
+	answerStoredRead(t, testwait.Receive(t, "the read's request after the reconnect", a.asked), "test.answered", 7)
+	if got := testwait.Receive(t, "the read to take its answer", answers); got.err != nil || got.stored.Sequence != 7 {
+		t.Fatalf("the read answered sequence %d (%v), want 7", got.stored.Sequence, got.err)
+	}
+	if err := a.server.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the connection in the server's place: %v", err)
+	}
+	if again := len(a.asked); again != 0 {
+		t.Fatalf("the read reached the leader %d more times after the reconnect, want once in all", again)
+	}
+}
+
+func TestASearchIsNotSentAgainInTheSecondsItCanTake(t *testing.T) {
+	t.Parallel()
+	const slow = 5 * time.Second
+	lane := bus.KeptRoleSubject("slow-search")
+	for _, row := range []struct {
+		name   string
+		newest bool
+		read   func(ctx context.Context, client *bus.Client) (bus.StoredMessage, error)
+	}{
+		{name: "a search of a subject", read: func(ctx context.Context, client *bus.Client) (bus.StoredMessage, error) {
+			return client.NextStoredMessage(ctx, lane, 1)
+		}},
+		{name: "a step from one kept message to the next", newest: true, read: func(ctx context.Context, client *bus.Client) (bus.StoredMessage, error) {
+			stored, _, err := client.NextKeptMessage(ctx, lane, 0, bus.KeptSearch{})
+			return stored, err
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			a := startAnsweredByTest(t)
+			asked := a.clock.Now()
+			answers := a.start(t, func(ctx context.Context, _ string) (bus.StoredMessage, error) { return row.read(ctx, a.client) })
+			if row.newest {
+				answerStoredRead(t, testwait.Receive(t, "the read of the lane's newest message", a.asked), lane, 7)
+			}
+			first := testwait.Receive(t, "the search's first request", a.asked)
+			a.clock.AwaitArmedAt(t, "the search's wait before it asks again", asked.Add(slow))
+			a.clock.Advance(slow - time.Millisecond)
+			answerStoredRead(t, first, lane, 7)
+			if got := testwait.Receive(t, "the search to take its answer", answers); got.err != nil || got.stored.Sequence != 7 {
+				t.Fatalf("the slow search answered sequence %d (%v), want 7", got.stored.Sequence, got.err)
+			}
+			if again := len(a.asked); again != 0 {
+				t.Fatalf("the search was sent %d more times while its first request was still to be answered, want none", again)
+			}
+		})
+	}
+}
+
 func TestAStoredReadNeedsTheLeadersAuthorityBeforeAcceptingAnEnd(t *testing.T) {
 	t.Parallel()
 	for _, row := range append(slices.Clone(storedReads), storedSubjectsRead) {

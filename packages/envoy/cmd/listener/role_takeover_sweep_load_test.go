@@ -26,11 +26,11 @@ type takeoverWire struct {
 }
 
 type takeoverReads struct {
-	previous, records, walks, walkBounds, readBacks int
-	consumers, consumerLists, claims, all           int
-	formLists, formReads                            int
-	heads                                           map[string]int
-	nexts                                           []nextRead
+	previous, records, walks, walkBounds  int
+	consumers, consumerLists, claims, all int
+	formLists, formReads                  int
+	heads                                 map[string]int
+	nexts                                 []nextRead
 }
 
 type nextRead struct {
@@ -124,8 +124,6 @@ func (w *takeoverWire) countAfter(publishMark func() error) takeoverReads {
 			reads.records++
 		case read.Last == bus.KeptTopicPrefix+">":
 			reads.walkBounds++
-		case read.Next == bus.KeptTopicPrefix+">" && reads.walkBounds == 0:
-			reads.readBacks++
 		case read.Next == bus.KeptTopicPrefix+">":
 			reads.walks++
 		default:
