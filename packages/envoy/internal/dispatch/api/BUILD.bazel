@@ -28,6 +28,7 @@ go_library(
         "//packages/envoy/cievidence",
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
+        "//packages/envoy/dispatchbody",
         "//packages/envoy/dispatchwire/live",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/fileerr",

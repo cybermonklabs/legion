@@ -81,6 +81,9 @@ func asOfProbe(route apiRoute, query, reader string) *http.Request {
 		request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, coveredRepositoriesReader))
 	case callerExclusionRosterReader:
 		request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, exclusionRosterReader))
+	case callerNoticeDaemon:
+		request.Header.Set("Authorization", "DPoP presented")
+		request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, noticeDaemon))
 	default:
 		request.Header.Set(asTheRuleAdmits(route))
 	}
@@ -89,6 +92,9 @@ func asOfProbe(route apiRoute, query, reader string) *http.Request {
 }
 
 var coveredRepositoriesReader = resolvedCaller{actor: model.Actor{Service: new("system:serviceaccount:intake:intake"), Credential: serviceAccountCredential}}
+
+var noticeDaemon = resolvedCaller{actor: model.Actor{Kind: "session", ID: legionDaemonSessionPrefix + "TEST", Owner: new("alice"), Project: new("TEST"), Proven: true,
+	Credential: &model.Credential{Session: legionDaemonSessionPrefix + "TEST", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"TEST"}}}}
 
 const exclusionRosterService = "roster-reader"
 

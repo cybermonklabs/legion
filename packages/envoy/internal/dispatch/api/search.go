@@ -382,7 +382,7 @@ func searchSnippetLaterals(texts string, seen int) string {
         end as text
       ) block
      where %[2]s
-     order by ts_rank_cd(to_tsvector('english', search_text(coalesce(block.text, ''))), q.tsq) desc, covered.ord
+     order by ts_rank_cd(to_tsvector('english', search_text(left(coalesce(block.text, ''), 65536))), q.tsq) desc, covered.ord
      limit 1
   ) hit on true
 `, texts, visibleBlock, searchOriginLateral(seen), searchSentinelLateralSQL, pmdoc.SearchWindowChars)
