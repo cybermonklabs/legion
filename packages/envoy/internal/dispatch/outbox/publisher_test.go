@@ -121,8 +121,15 @@ func (unfenced) Deadline() time.Time { return openDeadline }
 
 func (unfenced) TakeID() uuid.UUID { return uuid.Nil }
 
+type resumedPastTheDeadline struct{ unfenced }
+
+func (resumedPastTheDeadline) Deadline() time.Time { return passedDeadline }
+
 var errMentionPending = errors.New("a mention's delivery is still undecided")
 
+// publish sends one event's copies as a batch of it alone would, deciding each copy of a comment
+// with delivery intents by its mentions (decideIntentCopy), and leaves the intents' own sends, the
+// relay's to make, out.
 func publish(ctx context.Context, deps Deps, event model.Event, slug string, routing routing, delivered recordedSet) error {
 	if event.IssueKey == nil && event.ArtifactID == nil && event.Project == "" {
 		return nil
@@ -137,28 +144,36 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 		delivered:    delivered,
 	}
 	want := newWanted()
-	_, _ = eventDestinations(ctx, deps, single, want)
+	_, _ = eventDestinations(single, want)
 	found, err := loadLookups(ctx, deps.Store.Pool, want)
 	if err != nil {
 		return err
 	}
-	resolvedRoles := resolveUnpinnedRoleMentions(ctx, deps, found.readings()...)
-	to, resolveErr := eventDestinations(ctx, deps, single, found)
-	single.destinationsOf, single.mentionPending = to.list, to.mentionPending
-	resolveRoleHolders(ctx, deps, []*batchEvent{single}, resolvedRoles)
+	to, resolveErr := eventDestinations(single, found)
+	single.destinationsOf = to.list
+	resolveRoleHolders(ctx, deps, []*batchEvent{single})
 	sender := deps.Publisher.WindowUntil(nil)
 	var failures []error
+	waits := false
 	for _, dest := range single.destinationsOf {
-		if delivered.has(dest.subject) {
+		if delivered.has(dest.subject) || dest.intent != nil {
 			continue
 		}
-		if dest.waiting {
-			continue
+		send := &chainSend{dest: dest}
+		if dest.postIntentComment != "" {
+			decided, err := decideIntentCopy(ctx, deps, send)
+			if err != nil {
+				return err
+			}
+			waits = waits || decided == waiting
+			if decided != unsent {
+				continue
+			}
 		}
 		routed := item
 		routed.Topic = dest.subject
-		if dest.dedupeKey != "" {
-			routed.DedupeKey = dest.dedupeKey
+		if send.intentKey != "" {
+			routed.DedupeKey = send.intentKey
 		}
 		var answer <-chan error
 		switch {
@@ -182,7 +197,7 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 	if err := errors.Join(append(failures, resolveErr)...); err != nil {
 		return err
 	}
-	if single.mentionPending {
+	if waits {
 		return errMentionPending
 	}
 	return nil
@@ -246,7 +261,9 @@ func (p *recordingPublisher) PublishAsync(item contracts.Envelope) <-chan error 
 }
 
 func (p *recordingPublisher) Request(subject string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
-	if subject != contracts.LegacyAgentSubject(roleHolder) || !strings.HasPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix) {
+	keyed := strings.HasPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix) ||
+		strings.HasPrefix(item.DedupeKey, contracts.AgentSendDedupeKey(roleHolder, ""))
+	if subject != contracts.LegacyAgentSubject(roleHolder) || !keyed {
 		return answered(fmt.Errorf("a Request to %q with dedupe key %q is no role forward to %s", subject, item.DedupeKey, roleHolder))
 	}
 	return answered(p.Publish(item))

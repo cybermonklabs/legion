@@ -435,8 +435,6 @@ func watchOutboxCommits(t *testing.T, database *store.Store) *pgx.Conn {
 		$$;
 		create or replace trigger census_outbox_commit after update of published_at on events
 			for each statement execute function census_outbox_commit();
-		create or replace trigger census_outbox_commit after update of published, settled_at on comment_fallback_copies
-			for each statement execute function census_outbox_commit();
 	`); err != nil {
 		t.Fatalf("watch the outbox's database writes: %v", err)
 	}

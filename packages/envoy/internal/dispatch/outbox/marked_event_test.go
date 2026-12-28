@@ -42,7 +42,7 @@ func TestTheOutboxRunsNoRecipientLookupForAMarkedEvent(t *testing.T) {
 	moveTheRouting(t, database, w)
 
 	deps := withHeldRoles(Deps{Store: database})
-	pending, _, _, err := readBatch(ctx, deps, holding(t, deps).instance)
+	pending, _, _, err := readBatch(ctx, deps)
 	if err != nil {
 		t.Fatalf("read the batch: %v", err)
 	}
@@ -54,7 +54,7 @@ func TestTheOutboxRunsNoRecipientLookupForAMarkedEvent(t *testing.T) {
 		if item.item, err = envelope(read.event, read.slug, read.record); err != nil {
 			t.Fatalf("the envelope of event %d: %v", read.event.ID, err)
 		}
-		selected, err := eventDestinations(ctx, deps, item, markedEventLookups{t: t, event: read.event})
+		selected, err := eventDestinations(item, markedEventLookups{t: t, event: read.event})
 		if err != nil {
 			t.Errorf("the destinations of marked %s event %d: %v", read.event.Type, read.event.ID, err)
 			continue
@@ -149,7 +149,7 @@ func moveTheRouting(t *testing.T, database *store.Store, w worldIssue) {
 	}
 }
 
-// Mention and intent reads are not recipient lookups.
+// A read of the event's intents is no recipient lookup.
 type markedEventLookups struct {
 	t     *testing.T
 	event model.Event
@@ -184,16 +184,12 @@ func (l markedEventLookups) primaryDocumentAuthors(issueKey string) ([]string, e
 	return nil, l.asked("primaryDocumentAuthors", issueKey)
 }
 
-func (l markedEventLookups) mentionFallbackKeys(commentID string) (map[string]string, error) {
-	return nil, l.asked("mentionFallbackKeys", commentID)
+func (l markedEventLookups) failedMentionSessions(commentID string) ([]string, error) {
+	return nil, l.asked("failedMentionSessions", commentID)
 }
 
 func (l markedEventLookups) threadLeaves(commentID string) ([]string, error) {
 	return nil, l.asked("threadLeaves", commentID)
-}
-
-func (markedEventLookups) mentionDeliveries(string) (mentionDeliveries, error) {
-	return newMentionDeliveries(), nil
 }
 
 func (markedEventLookups) intentsOfEvent(int64) []eventIntent { return nil }

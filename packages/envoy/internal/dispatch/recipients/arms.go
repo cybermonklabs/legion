@@ -149,7 +149,7 @@ type Arm struct {
 // admit, in the table's order, each value an arm reads bound through bind, which answers the
 // statement's placeholder for it. A controller feed takes arm 8 alone, its project's controller
 // role, whether it notifies or not. Of every other event, arms 1 to 4f apply only to one that
-// notifies and is not a targeted message, and arms 5 to 7 to any, as selectEventDestinations
+// notifies and is not a targeted message, and arms 5 to 7 to any, as eventDestinations
 // (internal/dispatch/outbox) applies them. The route, claimant and unrouted gates are SQL over
 // owner, so they read the routing at the commit, as arm 8 reads the event's project there, and
 // the leave, claim and mention rules are SQL inside each Select. A payload id that an arm reads as
