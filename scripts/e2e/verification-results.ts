@@ -275,11 +275,14 @@ async function awaitAttributionMoves(key: string, want: number): Promise<string[
   return seen;
 }
 
+const quotedCase = "k-quoted-evidence-moves-nothing";
+const quotedShapes = [`${quotedCase}/first`, `${quotedCase}/second`];
+
 const caseNames = [
   "k-compared-commit-the-bases-each-check-names",
   "k-attribution-what-decides-a-pull-request-issue",
   "k-explicit-trailer-ownership",
-  "k-quoted-evidence-moves-nothing",
+  quotedCase,
 ] as const;
 
 const selectedCases: readonly string[] = (process.env.VERIFICATION_RESULTS_E2E_CASES ?? "")
@@ -290,27 +293,32 @@ const results: { name: string; ok: boolean }[] = [];
 
 async function runCase(
   name: (typeof caseNames)[number],
-  body: () => Promise<string | undefined>
+  body: (selectedParts: readonly string[]) => Promise<string | undefined>
 ): Promise<void> {
-  if (selectedCases.length > 0 && !selectedCases.includes(name)) {
+  const parts = name === quotedCase ? quotedShapes : [name];
+  const selectedParts =
+    selectedCases.length === 0 || selectedCases.includes(name)
+      ? parts
+      : parts.filter((part) => selectedCases.includes(part));
+  if (selectedParts.length === 0) {
     console.log(`not selected ${name}`);
     return;
   }
   console.log(`== ${name}`);
   let failure: string | undefined;
   try {
-    failure = await body();
+    failure = await body(selectedParts);
   } catch (error) {
     failure = error instanceof Error ? error.message : String(error);
   }
   results.push({ name, ok: failure === undefined });
-  reportCase(name);
+  if (selectedParts.length === parts.length) reportCase(name);
   console.log(failure === undefined ? `ok ${name}` : `FAIL ${name}: ${failure}`);
 }
 
 function summarise(): never {
   const failed = results.filter((result) => !result.ok).map((result) => result.name);
-  const declared: readonly string[] = caseNames;
+  const declared: readonly string[] = [...caseNames, ...quotedShapes];
   const unknown = selectedCases.filter((name) => !declared.includes(name));
   if (unknown.length > 0) {
     console.log(
@@ -1602,7 +1610,7 @@ await runCase("k-explicit-trailer-ownership", async () => {
   return failures.length === 0 ? undefined : failures.join("; ");
 });
 
-await runCase("k-quoted-evidence-moves-nothing", async () => {
+await runCase(quotedCase, async (selectedShapes) => {
   const sweep = await seedIssue(
     "VRS",
     "The sweep issue in another repository",
@@ -1782,6 +1790,8 @@ await runCase("k-quoted-evidence-moves-nothing", async () => {
   };
   for (const [index, shape] of shapes.entries()) {
     const number = 501 + index;
+    const everyPath = selectedShapes.includes(`${quotedCase}/${raw[index]?.id}`);
+    if (!everyPath && index === shapes.length - 1) break;
     active.add(index);
     await observe(`shape ${index + 1} live normalized envelope`, async () => {
       await withoutDeliveryReconcile(async () => {
@@ -1794,12 +1804,16 @@ await runCase("k-quoted-evidence-moves-nothing", async () => {
         );
       });
     });
-    await observe(`shape ${index + 1} complete refresh`, async () => {
-      await refreshProof(number, shape);
-    });
+    if (everyPath) {
+      await observe(`shape ${index + 1} complete refresh`, async () => {
+        await refreshProof(number, shape);
+      });
+    }
     try {
       await deliveryProof(number, shape, quoted[index] as string, null, async (path, body) => {
-        await observe(`shape ${index + 1} ${path}`, body);
+        if (everyPath || path === MERGED_ENVELOPE_PATH) {
+          await observe(`shape ${index + 1} ${path}`, body);
+        }
       });
     } catch (error) {
       failures.push(

@@ -7,7 +7,7 @@ It checks where a result stands when live pull-request events change its compari
 bazel test //scripts:verification_results_test
 ```
 
-The target suite runs three independent tests, each with its own PostgreSQL database and declaration of every binary it runs.
+The target suite runs four independent tests, each with its own PostgreSQL database and declaration of every binary it runs.
 
 | Case | What it checks |
 | --- | --- |
@@ -19,6 +19,12 @@ The target suite runs three independent tests, each with its own PostgreSQL data
 The attribution fixture updates the fake GitHub head and timestamp before publishing its synchronize event.
 If merged-envelope delivery fails, the proof prints that first error and snapshots its stored effects, pull-request state, the fake GitHub's recorded requests and the intake consumer before ending the case.
 Dependent delivery-row checks run only after that prerequisite succeeds.
+
+`k-quoted-evidence-moves-nothing` runs two shapes of quoted evidence, which `testdata/quoted-metadata-neutral.json` names `first` and `second`.
+Each shape takes six paths: the live envelope, the complete refresh, the merged envelope, the partial completion, the single input backfill and the bulk stored inputs.
+While the second shape's paths run, the case also checks that the first shape's pull request still has no owner.
+`//scripts:verification_results_quoted_evidence_first_test` runs the first shape's six paths.
+`//scripts:verification_results_quoted_evidence_second_test` stores the first shape through its live and merged envelopes, then runs the second shape's six paths with that check.
 
 For a direct run, install the repository's Bun dependencies and use a fresh loopback PostgreSQL database with pgvector.
 The script resets this database, so do not point it at a database with data you need.
@@ -33,6 +39,8 @@ DATABASE_URL='postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable' \
 Set `VERIFICATION_RESULTS_E2E_CASES` to a comma-separated list to run only named cases.
 It is for a direct run.
 A build Job holds a run to the `Cases:` field above, and the client takes that name through `--env`, since no step owns it: such a Job renders, runs, and then ends with no verdict and exit 3, naming each case the run left out ([Script steps](daemon-go-job.md#script-steps)).
+`k-quoted-evidence-moves-nothing/first` and `k-quoted-evidence-moves-nothing/second` select one shape of that case, and the case's own name selects both.
+A run fails when the list names a case or a shape that the driver does not declare.
 `DISPATCH_BIN` and `VERIFICATION_RESULTS_E2E_DISPATCH_CLI` can select a prebuilt server or another checkout's command for a control.
 A server that gives a body trailer precedence over an eligible title key must fail the first attribution case.
 The script prints the retained log directory on failure.

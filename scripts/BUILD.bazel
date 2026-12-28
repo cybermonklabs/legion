@@ -265,7 +265,8 @@ _VERIFICATION_RESULTS_CASES = {
         "k-attribution-what-decides-a-pull-request-issue",
         "k-explicit-trailer-ownership",
     ],
-    "quoted_evidence": ["k-quoted-evidence-moves-nothing"],
+    "quoted_evidence_first": ["k-quoted-evidence-moves-nothing/first"],
+    "quoted_evidence_second": ["k-quoted-evidence-moves-nothing/second"],
 }
 
 # keep
