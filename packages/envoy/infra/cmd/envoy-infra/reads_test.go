@@ -123,7 +123,10 @@ func passingReleases() fakeReleases {
 
 func readsAuthorization(t *testing.T, step natslayout.Step, users ...core.User) string {
 	t.Helper()
-	listener := core.ListenerPermissions("example-listener")
+	listener, ok := core.KindGrant(core.KindListener, "example-listener", false)
+	if !ok {
+		t.Fatal("a hub builds no listener")
+	}
 	a := core.Authorization{
 		Users: append([]core.User{
 			{Name: "example-listener", NKey: "UCVLUXHFBITELHZUNIQG35K5PGQJIP6RX4LUG32L5I22JL7VGXKJQ4BV", Publish: &listener.Publish, Subscribe: &listener.Subscribe, HasSeed: true},
