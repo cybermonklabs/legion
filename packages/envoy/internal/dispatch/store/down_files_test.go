@@ -19,9 +19,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Migration, ladder *templateLadder, start, end int) (ran []string, failures []error) {
+func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Migration, ladder *templateLadder, start, end int, modeOf func(name, text string) (downRunMode, error)) (ran []string, failures []error) {
 	t.Helper()
 	if _, err := exec.LookPath("pg_dump"); err != nil {
 		testdb.SkipOutsideCI(t, "pg_dump is not on PATH: install PostgreSQL 18's client (postgresql-client-18)")
@@ -63,7 +64,7 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 		if err != nil {
 			t.Fatalf("connect to apply %s: %v", migration.DownName, err)
 		}
-		applied := runDownFile(ctx, conn, migration.DownName, migration.Down)
+		applied := runDownFileWith(ctx, conn, migration.DownName, migration.Down, modeOf)
 		_ = conn.Close(ctx)
 		ran = append(ran, migration.DownName)
 		if applied != nil {
@@ -101,6 +102,10 @@ func downRunModeOf(name, text string) (downRunMode, error) {
 	if err != nil {
 		return "", fmt.Errorf("parse %s: %w", name, err)
 	}
+	return downRunModeOfStatements(name, statements)
+}
+
+func downRunModeOfStatements(name string, statements []*pg_query.RawStmt) (downRunMode, error) {
 	own := false
 	for i, raw := range statements {
 		node := raw.GetStmt()
@@ -137,7 +142,11 @@ func downRunModeOf(name, text string) (downRunMode, error) {
 }
 
 func runDownFile(ctx context.Context, conn *pgx.Conn, name, text string) error {
-	mode, err := downRunModeOf(name, text)
+	return runDownFileWith(ctx, conn, name, text, downRunModeOf)
+}
+
+func runDownFileWith(ctx context.Context, conn *pgx.Conn, name, text string, modeOf func(name, text string) (downRunMode, error)) error {
+	mode, err := modeOf(name, text)
 	if err != nil {
 		return err
 	}
@@ -213,6 +222,63 @@ func applyForTemplate(store *Store, ctx context.Context, migrations []pgmigrate.
 	return pgmigrate.ResetSession(ctx, conn.Conn())
 }
 
+type downModes struct {
+	done   chan struct{}
+	byName map[string]downRunMode
+	counts downModeCounts
+	err    error
+}
+
+type downModeCounts struct {
+	modes         map[downRunMode]int
+	topLevelLocks int
+}
+
+func readDownModes(migrations []pgmigrate.Migration) *downModes {
+	pass := &downModes{done: make(chan struct{}), byName: map[string]downRunMode{}, counts: downModeCounts{modes: map[downRunMode]int{}}}
+	go func() {
+		defer close(pass.done)
+		for _, migration := range migrations {
+			if migration.DownName == "" {
+				continue
+			}
+			statements, err := parsedStatements(migration.Down)
+			if err != nil {
+				pass.err = fmt.Errorf("parse %s: %w", migration.DownName, err)
+				return
+			}
+			mode, err := downRunModeOfStatements(migration.DownName, statements)
+			if err != nil {
+				pass.err = err
+				return
+			}
+			pass.byName[migration.DownName] = mode
+			pass.counts.modes[mode]++
+			for _, statement := range statements {
+				if statement.GetStmt().GetLockStmt() != nil {
+					pass.counts.topLevelLocks++
+					break
+				}
+			}
+		}
+	}()
+	return pass
+}
+
+func (pass *downModes) wait(t *testing.T) (downModeCounts, error) {
+	t.Helper()
+	testwait.Receive(t, "the parse of every down file", pass.done)
+	return pass.counts, pass.err
+}
+
+func (pass *downModes) modeOf(name, _ string) (downRunMode, error) {
+	mode, ok := pass.byName[name]
+	if !ok {
+		return "", fmt.Errorf("the parse of every down file did not read %s", name)
+	}
+	return mode, nil
+}
+
 func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("pg_dump"); err != nil {
@@ -222,30 +288,16 @@ func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load the set the down files belong to: %v", err)
 	}
-	modes := map[downRunMode]int{}
-	topLevelLocks := 0
-	for _, migration := range migrations {
-		if migration.DownName == "" {
-			continue
+	parse := readDownModes(migrations)
+	joined := false
+	t.Cleanup(func() {
+		if joined {
+			return
 		}
-		mode, err := downRunModeOf(migration.DownName, migration.Down)
-		if err != nil {
-			t.Fatal(err)
+		if _, err := parse.wait(t); err != nil {
+			t.Error(err)
 		}
-		modes[mode]++
-		statements, err := parsedStatements(migration.Down)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, statement := range statements {
-			if statement.GetStmt().GetLockStmt() != nil {
-				topLevelLocks++
-				break
-			}
-		}
-	}
-	t.Logf("parsed down-file modes: ordinary=%d concurrent-drop=%d file-owned=%d; files with top-level LOCK TABLE=%d",
-		modes[downInOneTransaction], modes[downOutsideATransaction], modes[downOwnTransaction], topLevelLocks)
+	})
 	ranges := downRanges(migrations, 8)
 	if len(ranges) == 0 {
 		t.Fatal("the loaded migration set contains no down files")
@@ -259,12 +311,19 @@ func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 		}
 		ladder.template(t, admin, predecessor)
 	}
+	joined = true
+	counts, err := parse.wait(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("parsed down-file modes: ordinary=%d concurrent-drop=%d file-owned=%d; files with top-level LOCK TABLE=%d",
+		counts.modes[downInOneTransaction], counts.modes[downOutsideATransaction], counts.modes[downOwnTransaction], counts.topLevelLocks)
 	results := make([][]string, len(ranges))
 	t.Run("migration ranges", func(t *testing.T) {
 		for part, r := range ranges {
 			t.Run(fmt.Sprintf("%d–%d", migrations[r.start].Version, migrations[r.last].Version), func(t *testing.T) {
 				t.Parallel()
-				ran, failures := checkDownFiles(t, t.Context(), migrations, ladder, r.start, r.end)
+				ran, failures := checkDownFiles(t, t.Context(), migrations, ladder, r.start, r.end, parse.modeOf)
 				results[part] = ran
 				for _, failure := range failures {
 					t.Error(failure)
@@ -396,7 +455,7 @@ func checkCraftedDownFiles(t *testing.T, ctx context.Context, fsys fs.FS, parts 
 	}
 	ladder := newDownFileLadder(t, migrations)
 	for _, part := range downRanges(migrations, parts) {
-		partRan, partFailures := checkDownFiles(t, ctx, migrations, ladder, part.start, part.end)
+		partRan, partFailures := checkDownFiles(t, ctx, migrations, ladder, part.start, part.end, downRunModeOf)
 		ran = append(ran, partRan...)
 		failures = append(failures, partFailures...)
 	}
