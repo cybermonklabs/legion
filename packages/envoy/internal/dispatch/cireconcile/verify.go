@@ -640,14 +640,14 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 	// on the record's revision before the GitHub read would lose to every write of a waiting head,
 	// its own claim's refresh included, and a busy head could wait for ever.
 	landed := false
-	write := func() {
+	write := func(ctx context.Context) {
 		if _, landed = r.record(ctx, writer, pull, answer); landed && answered != nil {
 			answered(answer)
 		}
 	}
 	number, err := strconv.Atoi(head.Number)
 	if r.Pool == nil || err != nil {
-		write()
+		write(ctx)
 	} else {
 		var standing headStanding
 		wrote, err := r.writeUnderHeadLock(ctx, head.Owner+"/"+head.Repo, number, head.SHA, func(tx pgx.Tx) (bool, error) {
@@ -1094,7 +1094,7 @@ func retirementFields(request contracts.CIVerifyRequest) []any {
 func (r *Reconciler) retireUnderHeadLock(ctx context.Context, writer Writer, request contracts.CIVerifyRequest, number int, check func(pgx.Tx) (bool, error)) (outcome retirementOutcome, revision uint64, ran bool, err error) {
 	head := request.Head
 	var writeErr error
-	ran, err = r.writeUnderHeadLock(ctx, head.Owner+"/"+head.Repo, number, head.SHA, check, func() {
+	ran, err = r.writeUnderHeadLock(ctx, head.Owner+"/"+head.Repo, number, head.SHA, check, func(ctx context.Context) {
 		outcome, revision, writeErr = writer.RetireVerify(ctx, request)
 	})
 	if err == nil {
