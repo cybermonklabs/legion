@@ -13,6 +13,15 @@
         "version": ">=1.0.0"
       },
       "description": "Delivers Envoy NATS notifications into Claude Code."
+    },
+    {
+      "name": "cipher",
+      "source": {
+        "source": "npm",
+        "package": "@sjawhar/claude-code-cipher",
+        "version": "*"
+      },
+      "description": "The agent-secrets skill for Claude Code. Version '*' resolves after the first npm publish."
     }
   ]
 }
