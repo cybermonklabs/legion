@@ -56,6 +56,7 @@ Neither does elapsed time: a lane that was behind longer than the copies' age li
 When the durable has nothing left to deliver and the stream reports its first sequence past copies after the last one the lane holds, no later delivery proves those copies lost yet.
 The intake records that tail once, as a gap row of that exact extent and a loss range that the durable did not prove (reason `retention_tail_unproved`), and judges the next tail from its end.
 A copy that this lane handed back for a retry does not hide the tail once the durable holds nothing for any reader: the tail starts at that copy.
+Such a copy keeps its fetch row, so the intake also proves it lost once the floor passes it, and a tail of that exact extent becomes that proof, so the span counts once.
 A jump in the durable's deliveries that the intake cannot attribute is held while another reader may still deliver its copies, for at most the copies' age limit after the delivery that jumped, and the held span is kept with the position, so a holder that takes over the lane records it.
 A leader that reports the first sequence too high gives a tail over copies the stream still holds; while the copy stream retains such a copy, the repair's claim finds it and reads nothing, and the copies that the durable later delivers apply.
 A later delivery that proves the span lost makes that tail's gap row and loss range the durable's proof, so the span counts once.
