@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -174,6 +175,7 @@ func (r *builderRig) complete(id string, fact intake.HandoffComplete) {
 
 func (r *builderRig) run() {
 	r.t.Helper()
+	r.landAdmissionWrites()
 	rows, err := r.pool.Query(r.ctx, `select id, kind, issue, payload from outbox
 		where kind = 'supervise' and payload->>'op' = 'start' and id > $1 order by id`, r.ran)
 	if err != nil {
@@ -202,6 +204,25 @@ func (r *builderRig) run() {
 		r.ran = row.ID
 	}
 	r.settle()
+}
+
+func (r *builderRig) landAdmissionWrites() {
+	r.t.Helper()
+	rows, err := r.pool.Query(r.ctx, `select distinct issue from outbox where kind = $1 and payload->>'kind' = $2`,
+		string(record.OutboxKindDispatchStatus), string(record.AdmissionStatusRow))
+	if err != nil {
+		r.t.Fatalf("read the queued admission writes: %v", err)
+	}
+	roots, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		r.t.Fatalf("scan the queued admission writes: %v", err)
+	}
+	defer func() { r.runner.dispatch = nil }()
+	for _, root := range roots {
+		r.runner.dispatch = &outboxDispatch{statusApplied: true, issue: dispatch.Issue{Key: root, Project: builderProject, Status: "todo",
+			Labels: []string{dispatch.LegionLabel}, HandedOver: true, Eligible: new(true)}}
+		landAdmissionWrites(r.t, r.pool, r.records, r.runner, root)
+	}
 }
 
 func (r *builderRig) settle() {
