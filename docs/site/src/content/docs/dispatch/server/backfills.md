@@ -188,18 +188,53 @@ It migrates the database first, as the other backfills do, and exits 1 when it s
 
 ### The version pass
 
-Each process with the `worker` role runs the version pass (`versions.Pass`; [Background loops](/legion/dispatch/server/background-loops/#the-version-pass) says how it runs and what it logs), which stores each older version of a document as a delta, `artifact_version_forms.text_form` 2, and repacks the versions stored before it.
+Each process with the `worker` role runs the version pass (`versions.Pass`, the job `version pass`, started by `startVersionPass` in `cmd/dispatch/startup_version_pass.go`), which stores each older version of a document as a delta, `artifact_version_forms.text_form` 2, and repacks the versions stored before it.
 The newest version of each document stays whole in `markdown`.
 A run of versions with equal text keeps one body, held by the run's highest version, and each other version of the run stores one copy of that text that names the highest version as its base.
 Every other older version is a delta against the version after it, but for a whole text kept so that a read of any version reaches one within 15 steps.
 A version write still stores a whole row, and each version keeps its stored search vector; the pass changes only how the text is stored, and every version reads back as it did.
-Each call first reads the live processes, and a call that finds one with no row in `server_process_version_forms` writes nothing ([Running more than one process](/legion/dispatch/server/processes/), "Stored versions").
+Each call first reads the live processes, and a call that finds one with no row in `server_process_version_forms`, a process of a build before `legion-envoy-v42.0.0`, writes nothing.
+It logs `dispatch: version pass waits for every live process to read delta rows`, whose `waiting` names each such process, once each time the set of them changes.
 
 The pass works from owed marks, one row of `artifact_version_pass_owed` for each document it owes: each insert of a document version stamps its document's mark, and the sweep marks each stored document once.
 A call claims up to 16 owed documents, the oldest mark first, for 5 minutes, and plans at most 64 changes and reads at most 32 MiB of version text to compute deltas.
 A change is one version turned into a delta, or the repoint of one run, which counts as one change and updates every member of the run; each document the call reaches gets its first change even where that change passes what is left of either budget.
 It writes each document in one transaction under the document's room lock, reads the changed versions back in that transaction, and deletes the mark once the document has no change left; a document whose room another transaction holds, or that a save reached after the call read it, keeps its mark for a later call.
 A document whose work an error rolls back is logged by its id and keeps its mark, and its claim lapses after its 5 minutes.
+
+The pass takes no lease and no connection of the lease pool: the claims keep two processes off the same document, so each such process makes its own calls and two of them share the work.
+Its first call runs 30 seconds after the boot.
+It waits 2 seconds after a call that changed rows or left owed documents that no live claim holds, and 30 seconds after any other call, so that a document whose work failed does not keep every such process polling.
+
+Two settings drive it, each read once at boot:
+
+- `DISPATCH_VERSION_PASS=off` starts no pass, and a process with the `worker` role logs `dispatch: version pass deferred` once; unset or `on` starts it.
+
+- `DISPATCH_TEST_VERSION_PASS_INTERVAL`, a positive Go duration taken only with `DISPATCH_TEST_HOOKS=1`, replaces all three waits, the first call's included.
+
+**The first delta row sets how far back a rollback can go.**
+From it on, also in the middle of a roll, the lowest build is `legion-envoy-v42.0.0`, the first release that reads delta rows ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)).
+A roll from a build before it writes that row once every process of that build is replaced.
+A roll from `legion-envoy-v42.0.0` or later writes it while both builds serve, about 30 seconds after the first `worker` process starts, and both builds read it.
+A deployment that must keep a rollback past `legion-envoy-v42.0.0` open starts every process with `DISPATCH_VERSION_PASS=off` until it no longer needs it.
+Remove that setting before a rollback to a release before `legion-envoy-v51.8.5`: its `migrate` can refuse a `DISPATCH_` setting that it does not know.
+
+**Some releases after that one are no rollback target either.**
+A release from `legion-envoy-v46.0.0` up to `legion-envoy-v51.8.4` fills task run starts in its start-up or `migrate` step: if any version with text lacks its `task_run_starts`, that step reads every version over deltas and can pass the 30-second statement timeout.
+Immediately before a rollback to one of them, this query must answer `false`:
+
+```sql
+select exists (
+  select 1 from artifact_versions v
+  left join public.artifact_version_forms f on f.version_id = v.id
+  where f.task_run_starts is null
+    and coalesce(octet_length(v.markdown), f.text_length, 0) > 0);
+```
+
+If it answers `true`, do not roll back to one of these releases: neither a start nor `migrate` of this release writes the missing records.
+With `DISPATCH_MIGRATE_STEP` off, a process of one of these releases that starts again during a roll to this one runs the same fill, and a save on this release can turn the query's answer to `true`: run this release with `DISPATCH_VERSION_PASS=off` until every process of the old release is gone.
+A release after them, or one from `legion-envoy-v42.0.0` up to `legion-envoy-v45.3.3`, reads delta rows and runs no such fill.
+Never write another text into a stored version by hand: older versions can be deltas on it, and they would no longer read.
 
 The sweep is the row of `artifact_version_pass_sweep`, of which there is one.
 While its `finished_at` is null, each call of the pass first makes one call of the sweep: one short transaction, under a lock timeout of 100 ms, that takes the row unless another process holds it, marks owed the next 500 documents after `after_artifact` in id order, moves `after_artifact` to the last of them and adds them to `marked`.
@@ -218,6 +253,8 @@ To read where it stands:
 - The line `dispatch: version pass sweep finished`, once, on the call whose sweep finished, with the documents the sweep marked (`marked`) and the rows the pass still owed then (`left`), counted over every document that holds a whole version below its newest (`versions.Left`).
 
 - The line `dispatch: version pass left` (`rows`), the count that at most one process an hour takes while documents are owed (`versions.CountLeft`), which also writes `left_rows` and `left_at`: before the sweep finishes it counts over every document holding a whole version below its newest, and once the sweep has finished it counts only documents in `artifact_version_pass_owed`.
+
+- `dispatch: version pass could not repack a document`, with `artifact` and the error, for each document whose work an error rolled back; `dispatch: version pass failed`, with the error, for a call that an error stopped outside the work of one document; and `dispatch: version pass could not count the rows it owes` for an hourly count that failed.
 
 `owed_left` counts documents and `left` counts rows: each version the pass would still make a delta, and each member of a run whose base it would still move to the run's highest version.
 
