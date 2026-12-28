@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
@@ -87,6 +88,9 @@ const (
 	// keptCountsWalkSampleEvery is how often the walk's sampler reads every backend of the server:
 	// several times within a batch of keptCountsSlowHold.
 	keptCountsWalkSampleEvery = 50 * time.Millisecond
+	// keptCountsCostRows is the fewest rows of a batch that logKeptCountsHoldCosts reads: the walk
+	// starts each kind at one row and doubles, and those first holds are the batch's fixed cost.
+	keptCountsCostRows = 16
 	// keptCountsSyncs is how many commits logKeptCountsMachine times.
 	keptCountsSyncs = 200
 	// keptCountsLockText is the search items lock's statement (store's lockSearchItemsQuery), which
@@ -3067,8 +3071,43 @@ func readKeptCountsRows(t *testing.T, ctx context.Context, pool *store.Pool, hol
 	return read
 }
 
+// logKeptCountsHoldCosts prints what the time of a batch follows, its rows, by which the walk sizes
+// it, or their words: over the batches of keptCountsCostRows rows or more, the hold for each row and
+// for each 1,000 words, with its spread and its standard deviation as a share of its mean. The one
+// that varies less is the one the hold follows.
+func logKeptCountsHoldCosts(t *testing.T, holds []keptCountsHold, reads []keptCountsRows) {
+	t.Helper()
+	perRow, perWords := []float64{}, []float64{}
+	for at, read := range reads {
+		if read.rows < keptCountsCostRows || read.words == 0 {
+			continue
+		}
+		ms := 1000 * holds[at].took.Seconds()
+		perRow, perWords = append(perRow, ms/float64(read.rows)), append(perWords, 1000*ms/float64(read.words))
+	}
+	if len(perRow) == 0 {
+		t.Errorf("no batch of the walk read %d rows, so what its time follows is not known", keptCountsCostRows)
+		return
+	}
+	spread := func(costs []float64) string {
+		slices.Sort(costs)
+		count, sum, squares := float64(len(costs)), 0.0, 0.0
+		for _, cost := range costs {
+			sum += cost
+			squares += cost * cost
+		}
+		mean := sum / count
+		at := func(share float64) float64 { return costs[int(share*(count-1))] }
+		return fmt.Sprintf("p50 %.2f ms, p95 %.2f ms, max %.2f ms, deviation %.0f%% of the mean", at(0.5), at(0.95), at(1),
+			100*math.Sqrt(max(squares/count-mean*mean, 0))/mean)
+	}
+	t.Logf("what the walk's holds follow, over its %d batches of %d rows or more: for each row %s; for each 1,000 words %s",
+		len(perRow), keptCountsCostRows, spread(perRow), spread(perWords))
+}
+
 // logKeptCountsSlowHolds prints which batches of the walk held the search items lock for longer than
-// keptCountsSlowHold, so that one run can say why. First, how many, and the share of their time each
+// keptCountsSlowHold, so that one run can say why. First, what every batch's hold follows
+// (logKeptCountsHoldCosts). Then how many were slow, and the share of their time each
 // statement took, beside the other batches' shares. Then what every backend was doing in the samples
 // that fall in a slow batch, each with the share of those samples it is in, beside its share of the
 // samples in the other batches: what runs as often beside a fast batch explains no slow one. Then
@@ -3080,6 +3119,11 @@ func logKeptCountsSlowHolds(t *testing.T, ctx context.Context, pool *store.Pool,
 	if !slices.ContainsFunc(holds, func(hold keptCountsHold) bool { return hold.asked > 0 }) {
 		t.Error("no batch of the walk ran the statement that reads its end, so its rows are not known: the walk's statements are not the ones keptCountsWalkStatement names")
 	}
+	reads := make([]keptCountsRows, len(holds))
+	for at, hold := range holds {
+		reads[at] = readKeptCountsRows(t, ctx, pool, hold)
+	}
+	logKeptCountsHoldCosts(t, holds, reads)
 	slow := func(hold keptCountsHold) bool { return hold.took > keptCountsSlowHold }
 	slowest, spent, took := []int{}, map[bool]map[string]time.Duration{true: {}, false: {}}, map[bool]time.Duration{}
 	beside, ticks := map[bool]map[keptCountsBeside]int{true: {}, false: {}}, map[bool]int{}
@@ -3143,7 +3187,7 @@ func logKeptCountsSlowHolds(t *testing.T, ctx context.Context, pool *store.Pool,
 
 	slices.SortFunc(slowest, func(a, b int) int { return cmp.Compare(holds[b].took, holds[a].took) })
 	batch := func(at int) string {
-		read := readKeptCountsRows(t, ctx, pool, holds[at])
+		read := reads[at]
 		return fmt.Sprintf("%v for %d %s rows of %d asked, %d words, %d in one row", relatedTimingRound(holds[at].took), read.rows, cmp.Or(holds[at].kind, "no"),
 			holds[at].asked, read.words, read.most)
 	}
@@ -3177,6 +3221,21 @@ func logKeptCountsSlowHolds(t *testing.T, ctx context.Context, pool *store.Pool,
 // keptCountsPartition is the name of a partition of an NVMe disk or of a SCSI one, with its disk's.
 var keptCountsPartition = regexp.MustCompile(`^(?:(nvme[0-9]+n[0-9]+)p[0-9]+|((?:s|v|xv)d[a-z]+)[0-9]+)$`)
 
+// keptCountsLocalSSD is the model of a Google Cloud local SSD on NVMe.
+var keptCountsLocalSSD = regexp.MustCompile(`^nvme_card[0-9]*$`)
+
+// keptCountsDiskKind names what kind of disk a model is, by the names Google Cloud's own rules go by
+// (guest-configs, 65-gce-disk-naming.rules), since a commit's flush takes as long as its disk needs.
+func keptCountsDiskKind(model string) string {
+	switch {
+	case model == "nvme_card-pd" || model == "PersistentDisk":
+		return "a network disk, as production's"
+	case model == "EphemeralDisk" || keptCountsLocalSSD.MatchString(model):
+		return "a LOCAL SSD, which flushes faster than production's network disk"
+	}
+	return "a disk of unknown kind"
+}
+
 // logKeptCountsMachine prints, once, the machine the database server runs on and the disk its data
 // directory lies on, as the server itself reads them (pg_read_file, so the role must be a
 // superuser), the settings a commit and the background work go by, and the spread of
@@ -3207,7 +3266,7 @@ func logKeptCountsMachine(t *testing.T, ctx context.Context, pool *store.Pool) {
 		select current_setting('data_directory'),
 		       string_agg(name || '=' || current_setting(name), ', ' order by name)
 		  from pg_settings
-		 where name in ('fsync', 'synchronous_commit', 'full_page_writes', 'shared_buffers', 'max_wal_size', 'checkpoint_timeout',
+		 where name in ('fsync', 'wal_sync_method', 'synchronous_commit', 'full_page_writes', 'shared_buffers', 'max_wal_size', 'checkpoint_timeout',
 		                'checkpoint_completion_target', 'autovacuum_naptime', 'autovacuum_vacuum_cost_delay', 'io_method')`).Scan(&directory, &settings); err != nil {
 		t.Fatalf("read the server's settings: %v", err)
 	}
@@ -3225,7 +3284,8 @@ func logKeptCountsMachine(t *testing.T, ctx context.Context, pool *store.Pool) {
 	if name, ok := strings.CutPrefix(source, "/dev/"); ok {
 		// A partition has no queue or model of its own: its disk does.
 		about := "/sys/block/" + keptCountsPartition.ReplaceAllString(name, "$1$2")
-		disk += fmt.Sprintf(", rotational %s, model %s, scheduler %s", read(about+"/queue/rotational"), read(about+"/device/model"), read(about+"/queue/scheduler"))
+		model := read(about + "/device/model")
+		disk += fmt.Sprintf(", %s (model %s, rotational %s, scheduler %s)", keptCountsDiskKind(model), model, read(about+"/queue/rotational"), read(about+"/queue/scheduler"))
 	}
 	t.Logf("the measurement's server: %d CPUs of %s, its share %s, its memory limit %s bytes, the machine's %s; %s holds the data: %s; %s",
 		strings.Count(cpuinfo, "processor\t"), model, read("/sys/fs/cgroup/cpu.max"), read("/sys/fs/cgroup/memory.max"), strings.Join(strings.Fields(memory), " "),

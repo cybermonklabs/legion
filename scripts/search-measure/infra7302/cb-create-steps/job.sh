@@ -18,7 +18,8 @@
 # Both read the commit stamps of migration 20261224201702, so a head without it is refused before
 # anything is built or restored. Both embed after production's query embedding times, which the Job's
 # command carries as INFRA7302_SPEED_DELAYS and INFRA7302_SPEED_DELAYS_SHA256
-# (../cb-word-index/speed_delays.py); without them only a smoke runs. Exit: the first failing step's status, else 0.
+# (../cb-word-index/speed_delays.py); without them only a smoke runs. Both judge commit and lag times,
+# so both stop after the restore unless the server flushes each commit to its disk. Exit: the first failing step's status, else 0.
 set -uo pipefail
 here=$(dirname "$(realpath "${BASH_SOURCE[0]}")")
 part=${1:?walk-timing or backlog}
@@ -47,6 +48,18 @@ query_delays() {
 		echo "the command carries no query embedding times, which the check's embedder answers after"
 		return 64
 	fi
+}
+
+# flushes_commits prints the three settings that make a commit wait for the disk, as a session of the
+# measurements meets them, and fails unless each is on, as in production. The runner starts its server
+# with CI's settings, which turn all three off, and the Job's own --postgres-setting after them.
+flushes_commits() {
+	local off names="('fsync', 'synchronous_commit', 'full_page_writes')"
+	psql "$DISPATCH_BENCH_DATABASE_URL" -X -At -v ON_ERROR_STOP=1 \
+		-c "select name || ' ' || setting || ', set by: ' || source from pg_settings where name in $names order by name" || return 1
+	off=$(psql "$DISPATCH_BENCH_DATABASE_URL" -X -At -v ON_ERROR_STOP=1 \
+		-c "select string_agg(name, ', ' order by name) from pg_settings where name in $names and setting <> 'on'") || return 1
+	[[ -z $off ]] || { echo "a commit does not wait for the disk as production's does; not on: $off"; return 1; }
 }
 
 # run_test runs test $1 with the head's API test binary, for at most $2.
@@ -86,6 +99,7 @@ step build-head build_test "$head_root" api /work/tmp/bin/api-head.test || exit 
 step restore restore_seed || exit "$first"
 DISPATCH_BENCH_DATABASE_URL=$(admin_url "$seed_database")
 export DISPATCH_BENCH_DATABASE_URL DISPATCH_BENCH_TIMING=1
+step settings flushes_commits || exit "$first"
 # The swap goes first: the walk's own first step builds the head's indexes with no write beside them.
 [[ $part != walk-timing ]] || step index-swap run_test TestSearchIndexSwapUnderWritesOnTheSeededDatabase 3h
 step walk run_test TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase 3h || { collect_default_logs; exit "$first"; }
@@ -104,7 +118,8 @@ backlog)
 esac
 collect_default_logs
 echo 'the readings that the checks ask to post:'
-grep -aHE "measure_test.go:[0-9]+: (a boot's builds|the replacement of|the worker's lag|the final pg_get_indexdef|the walk counted|each batch's hold|[0-9]+ of the walk's [0-9]+ batches|slow batch [0-9]+|the measurement's server|the lag from|a create's gate and check|control: with|the gate's whole read|[0-9]+ creates of the listed|.*: commits after the gate)|timing_test.go:[0-9]+: (a create's gate and check|control: with|the embedder|the delays the embedder drew|production's query embedding times)" "$out"/*.log | sed "s|^$out/||" | cut -c1-1500
+sed 's/^/settings.log: /' "$out/settings.log"
+grep -aHE "measure_test.go:[0-9]+: (a boot's builds|the replacement of|the worker's lag|the final pg_get_indexdef|the walk counted|each batch's hold|[0-9]+ of the walk's [0-9]+ batches|slow batch [0-9]+|what the walk's holds follow|the measurement's server|the lag from|a create's gate and check|control: with|the gate's whole read|[0-9]+ creates of the listed|.*: commits after the gate)|timing_test.go:[0-9]+: (a create's gate and check|control: with|the embedder|the delays the embedder drew|production's query embedding times)" "$out"/*.log | sed "s|^$out/||" | cut -c1-1500
 for log in "$out"/*.log; do
 	if grep -q -- '--- SKIP' "$log"; then
 		printf '%s: a skip measures nothing\n' "$(basename "$log")"
