@@ -53,7 +53,6 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
   That write must move neither the settlement nor the quiet period (`recordSuite`), or it would void that listener's claim and start a read loop.
 
 - Dispatch stops a verify episode with the hash that the listener's claim holds and does not hash the record again, because another listener build can hash the same record differently.
-  A listener keeps its waits for a verify answer in memory alone, so after a restart it asks again about each head that it has not settled.
 
 - The `ci-verify` lease can move between processes, so a process can compare a suite's runs with an older set of run ids than another process holds.
   That is safe because the run listing keeps every attempt (`filter=all`): an older set of a suite's runs can only make the process hold its answer more often.
