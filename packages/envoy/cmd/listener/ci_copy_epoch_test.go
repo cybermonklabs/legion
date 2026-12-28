@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -30,7 +31,7 @@ func TestCICopyEpochFollowsStreamRecreation(t *testing.T) {
 		return info.Created.UnixMicro()
 	}
 	first := create()
-	identity := &ciCopyEpoch{logger: logging.New("test")}
+	identity := &ciCopyEpoch{logger: logging.New("test"), clock: clock.Real()}
 	if err := identity.bind(testnats.Context(t), listener); err != nil {
 		t.Fatal(err)
 	}

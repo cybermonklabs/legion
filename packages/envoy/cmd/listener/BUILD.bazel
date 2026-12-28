@@ -1095,6 +1095,7 @@ go_test(
         "spent_proof_given_up_test.go",
         "start_credential_wait_test.go",
         "start_later_connects_test.go",
+        "start_leaderless_test.go",
         "start_time_gauge_test.go",
         "starting_health_test.go",
         "startup_test.go",
@@ -1143,6 +1144,7 @@ go_test(
     tags = ["resources:memory:5000"],  # keep
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
+        "//packages/envoy/cievidence",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",

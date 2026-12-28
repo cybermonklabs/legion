@@ -1139,27 +1139,16 @@ func (m *sessionDelivery) awaitCreate(ctx context.Context, sessionID string) {
 	}
 }
 
-const jsClusterNotAvailable = 10008
-
 const (
 	leaderlessRetryFirst = 100 * time.Millisecond
 	leaderlessRetryMax   = time.Second
 )
 
-func clusterUnavailable(err error) bool {
-	var answer *jetstream.APIError
-	if errors.As(err, &answer) && answer.ErrorCode == jsClusterNotAvailable {
-		return true
-	}
-	var stored *nats.APIError
-	return errors.As(err, &stored) && stored.ErrorCode == jsClusterNotAvailable
-}
-
 func (m *sessionDelivery) retryLeaderless(ctx context.Context, sessionID string, call func() error) error {
 	pause := leaderlessRetryFirst
 	for {
 		err := call()
-		if !clusterUnavailable(err) || ctx.Err() != nil {
+		if !bus.NoLeader(err) || ctx.Err() != nil {
 			return err
 		}
 		m.logger.Warn("session consumer call answered that JetStream is temporarily unavailable; the registration sends it again",

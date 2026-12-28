@@ -11,6 +11,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 )
@@ -20,9 +21,12 @@ const (
 	ciCopyStreamDeleted = "$JS.EVENT.ADVISORY.STREAM.DELETED." + cievidence.CopiesStream
 )
 
+const ciCopyEpochRead = 3 * time.Second
+
 type ciCopyEpoch struct {
 	epoch  atomic.Int64
 	logger *logging.Logger
+	clock  clock.Timeouts
 
 	mu   sync.Mutex // Serialize reads, and ignore callbacks from a replaced connection.
 	conn *nats.Conn
@@ -77,9 +81,12 @@ func (c *ciCopyEpoch) Refresh(ctx context.Context) {
 }
 
 func (c *ciCopyEpoch) read(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, storeRequestWaitOr(3*time.Second))
+	ctx, cancel := clock.WithShownTimeout(c.clock, ctx, storeRequestWaitOr(ciCopyEpochRead))
 	defer cancel()
-	info, err := c.js.StreamInfo(cievidence.CopiesStream, nats.Context(ctx))
+	js := c.js
+	info, err := bus.AgainWhileNoLeader(ctx, c.conn, cievidence.CopiesStream+" STREAM.INFO", func() (*nats.StreamInfo, error) {
+		return js.StreamInfo(cievidence.CopiesStream, nats.Context(ctx))
+	})
 	if errors.Is(err, nats.ErrStreamNotFound) {
 		c.epoch.Store(0)
 		return nil
