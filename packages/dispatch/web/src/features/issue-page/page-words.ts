@@ -216,7 +216,7 @@ export const PLAN_WORDS = joinWords("PLAN_WORDS", {
   legion_run: "Legion's run",
   needs: "needs",
   /** A row that holds no estimate: a task with no size, in its track and its facts, and under
-   *  Steps. */
+   *  Tasks. */
   no_estimate: "No estimate",
   /** Before the instant the issue closed, in the track of a task that never ran: neither it nor
    *  the default that carries it has a record. */
@@ -238,6 +238,7 @@ export const PLAN_WORDS = joinWords("PLAN_WORDS", {
    *  started: what the arrow between them in the warning colour shows. */
   started_before_end_of: "Started before the end of",
   steps: "Steps",
+  tasks: "Tasks",
   /** Before the row a row waits on, whose end is not known, so its own end is not known either. */
   waits_on: "Waits on",
 } as const);
@@ -333,9 +334,8 @@ export const STATE_LINES = joinWords("STATE_LINES", {
   spec_unreadable: "Could not load the spec.",
   plan_unreadable: "Could not load the plan.",
   verification_unreadable: "Could not load the verification document.",
-  /** What the Plan view says over its chart of the issue's steps read refused before it first
-   *  answered, beside that read's Retry (`PlanFilterBody`): the runs Legion recorded, which the
-   *  chart's actual bars are drawn from. */
+  /** What the Plan view says beside Retry when the steps read fails. The chart's actual bars
+   *  draw from that read. */
   steps_unreadable: "Could not load Legion's runs.",
 } as const);
 

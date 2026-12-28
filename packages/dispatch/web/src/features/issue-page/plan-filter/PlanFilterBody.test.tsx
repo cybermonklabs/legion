@@ -387,7 +387,7 @@ function focusedRow(): string | null {
 }
 
 async function showSteps(view: RenderResult): Promise<void> {
-  await userEvent.click(view.getByRole("button", { name: PLAN_WORDS.steps }));
+  await userEvent.click(view.getByRole("button", { name: PLAN_WORDS.tasks }));
 }
 
 const MINUTE = 60_000;
@@ -443,7 +443,7 @@ test("the plan opens on the chart: one bar per step, each after every step it ne
     expect(view.getByRole("button", { name: PLAN_WORDS.chart }).getAttribute("aria-pressed")).toBe(
       "true"
     );
-    expect(view.getByRole("button", { name: PLAN_WORDS.steps }).getAttribute("aria-pressed")).toBe(
+    expect(view.getByRole("button", { name: PLAN_WORDS.tasks }).getAttribute("aria-pressed")).toBe(
       "false"
     );
     expect(rowIds(view.container)).toEqual([D("t1"), D("t3"), D("t2")]);
@@ -867,9 +867,9 @@ test("the control switches to the ordered steps, which are the outline's own row
   try {
     await waitFor(() => expect(focusedRow()).toBe(D("t1")));
     await showSteps(view);
-    expect(document.activeElement).toBe(view.getByRole("button", { name: PLAN_WORDS.steps }));
+    expect(document.activeElement).toBe(view.getByRole("button", { name: PLAN_WORDS.tasks }));
     expect(view.container.querySelectorAll("[data-plan-chart]")).toHaveLength(0);
-    expect(view.getByRole("button", { name: PLAN_WORDS.steps }).getAttribute("aria-pressed")).toBe(
+    expect(view.getByRole("button", { name: PLAN_WORDS.tasks }).getAttribute("aria-pressed")).toBe(
       "true"
     );
     expect(rowIds(view.container)).toEqual([D("t1"), D("t3"), D("t2")]);
@@ -1123,7 +1123,7 @@ test("the body drawn again over the same tasks keeps Steps pressed and the focus
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   const view = renderSlot(slotClient(), issueRead());
   try {
-    const steps = () => view.getByRole("button", { name: PLAN_WORDS.steps });
+    const steps = () => view.getByRole("button", { name: PLAN_WORDS.tasks });
     const card = () => rowOf(view, "t2").querySelector("[data-node-card]")?.className;
     await showSteps(view);
     act(() => rowOf(view, "t2").focus());
@@ -2522,6 +2522,31 @@ function runningSteps(): IssueSteps {
     ],
   };
 }
+
+test("a Plan words filter with no matches hides its run cards", () => {
+  setViewport(1440);
+  const route = { key: KEY, kind: "plan" } as const;
+  const unfiltered = renderSlot(slotClient({ steps: runningSteps() }), issueRead(), {
+    path: `/issues/${KEY}/plan`,
+    route,
+  });
+  try {
+    expect(unfiltered.container.querySelectorAll("[data-plan-task]")).toHaveLength(2);
+  } finally {
+    unfiltered.unmount();
+  }
+  const filtered = renderSlot(slotClient({ steps: runningSteps() }), issueRead(), {
+    path: `/issues/${KEY}/plan?q=words-that-match-no-task`,
+    route,
+  });
+  try {
+    expect(filtered.getByText("Nothing here holds these words.")).toBeDefined();
+    expect(filtered.container.querySelectorAll("[data-plan-task]")).toHaveLength(0);
+    expect(filtered.queryByText("Other task runs", { exact: true })).toBeNull();
+  } finally {
+    filtered.unmount();
+  }
+});
 
 // Check v-reads, R6: the steps read refused before it first answered draws a failed line of its
 // own, "Could not load Legion's runs.", with a Retry, over the chart; both documents' blocks have

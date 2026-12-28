@@ -6,6 +6,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
+import { issueStepsQuery } from "../../api/queries";
 import type {
   Artifact,
   ArtifactApproval,
@@ -55,7 +56,15 @@ function plan(approval?: ArtifactApproval): Artifact {
     ref_key: "CORE-1/plan-md",
     session_id: null,
     slug: "plan-md",
-    versions: [],
+    versions: [
+      {
+        authors: [{ id: "alice", kind: "user" }],
+        created_at: "2026-10-01T00:00:00Z",
+        named: false,
+        number: 3,
+        summary: null,
+      },
+    ],
     ...(approval === undefined ? {} : { approval }),
   };
 }
@@ -86,7 +95,8 @@ const blocks: ArtifactBlock[] = [
 function renderTab(
   artifact: Artifact | undefined,
   artifactBlocks: readonly ArtifactBlock[] | ApiError = blocks,
-  path = "/"
+  path = "/",
+  cached?: IssueSteps
 ) {
   const getArtifactBlocks = spyOn(api, "getArtifactBlocks");
   if (artifactBlocks instanceof ApiError) getArtifactBlocks.mockRejectedValue(artifactBlocks);
@@ -105,6 +115,7 @@ function renderTab(
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
+  if (cached) client.setQueryData(issueStepsQuery("CORE-1").queryKey, cached);
   const view = render(
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={client}>
@@ -343,8 +354,9 @@ test("a Plan with 300 distinct pointers reads two bounded batches", async () => 
   expect(getReferences).not.toHaveBeenCalled();
 });
 
+const current = { artifact_id: plan().id, version: 3 };
 const defaultFlow = {
-  document: null,
+  document: current,
   needs: null,
   planned: [{ name: "implementer", state: "passed", step: 1 }],
 } satisfies Pick<NonNullable<IssueSteps["tasks"]>[number], "document" | "needs" | "planned">;
@@ -362,7 +374,7 @@ test.each([
           ...defaultFlow,
           needs: needs === null ? null : [...needs],
           task: "t1",
-          steps: [stepRecord({ id: "run", task: "t1" })],
+          steps: [stepRecord({ id: "run", plan_document: current, task: "t1" })],
         },
       ],
     });
@@ -475,7 +487,13 @@ test("the Other task runs empty state is scoped when Plan cards have run history
   const user = userEvent.setup();
   const listSteps = spyOn(api, "listSteps").mockResolvedValue({
     issue: "CORE-1",
-    tasks: [{ ...defaultFlow, task: "t1", steps: [stepRecord({ id: "run", task: "t1" })] }],
+    tasks: [
+      {
+        ...defaultFlow,
+        task: "t1",
+        steps: [stepRecord({ id: "run", plan_document: current, task: "t1" })],
+      },
+    ],
   });
   try {
     renderTab(plan(), blocks, "/issues/CORE-1/plan");
@@ -487,6 +505,135 @@ test("the Other task runs empty state is scoped when Plan cards have run history
       "No runs for tasks without a Plan card."
     );
     expect(history.isConnected).toBe(true);
+  } finally {
+    listSteps.mockRestore();
+  }
+});
+
+test("a bare Steps link waits for the new read before choosing a cached task", async () => {
+  const older = {
+    ...defaultFlow,
+    task: "old-task",
+    steps: [stepRecord({ id: "earlier", task: "old-task" })],
+  };
+  const fresh = Promise.withResolvers<IssueSteps>();
+  const listSteps = spyOn(api, "listSteps").mockReturnValue(fresh.promise);
+  try {
+    renderTab(plan(), blocks, "/issues/CORE-1/steps", { issue: "CORE-1", tasks: [older] });
+    await waitFor(() => expect(listSteps).toHaveBeenCalledWith("CORE-1"));
+    fresh.resolve({
+      issue: "CORE-1",
+      tasks: [
+        older,
+        {
+          ...defaultFlow,
+          task: "t1",
+          steps: [stepRecord({ id: "later", generation: 2, plan_document: current, task: "t1" })],
+        },
+      ],
+    });
+    expect(await screen.findByRole("table", { name: "Steps of task t1" })).toBeDefined();
+    expect(screen.queryByRole("table", { name: "Steps of task old-task" })).toBeNull();
+  } finally {
+    listSteps.mockRestore();
+  }
+});
+
+test("reused task IDs keep other documents and unbound turns out of the card", async () => {
+  const record = (agent: string, document: typeof current | null) =>
+    stepRecord({ agent, id: agent, plan_document: document, task: "t1" });
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue({
+    issue: "CORE-1",
+    tasks: [
+      {
+        ...defaultFlow,
+        task: "t1",
+        steps: [
+          record("other-agent", { artifact_id: "artifact-9", version: 3 }),
+          record("unbound-agent", null),
+          record("earlier-agent", { ...current, version: 2 }),
+          record("current-agent", current),
+        ],
+      },
+    ],
+  });
+  try {
+    renderTab(plan(), blocks, "/issues/CORE-1/plan?task=t1");
+    const card = await screen.findByTestId("plan-task");
+    const table = await within(card).findByRole("table", { name: "Steps of task t1" });
+    expect(table.querySelectorAll("tbody tr")).toHaveLength(2);
+    expect(within(table).getByText("earlier-agent").closest("tr")?.textContent).toContain(
+      "Plan v2"
+    );
+    expect(within(table).getByText("current-agent").closest("tr")?.textContent).not.toContain(
+      "Plan v3"
+    );
+    const summary = screen.getByText("Other task runs", { exact: true });
+    await userEvent.setup().click(summary);
+    const other = summary.closest("details");
+    expect(other?.querySelectorAll("tbody tr")).toHaveLength(2);
+    expect(other?.textContent).toContain("other-agent");
+    expect(other?.textContent).toContain("unbound-agent");
+  } finally {
+    listSteps.mockRestore();
+  }
+});
+
+test("a later edit to the document does not relabel a turn of the registered plan", async () => {
+  const artifact = plan();
+  const versions = artifact.versions ?? [];
+  const latest = versions.at(-1);
+  if (!latest) throw new Error("The fixture must have an existing version");
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue({
+    issue: "CORE-1",
+    tasks: [
+      {
+        ...defaultFlow,
+        task: "t1",
+        steps: [stepRecord({ id: "registered", plan_document: current, task: "t1" })],
+      },
+    ],
+  });
+  try {
+    renderTab(
+      { ...artifact, versions: [...versions, { ...latest, number: 4 }] },
+      blocks,
+      "/issues/CORE-1/plan?task=t1"
+    );
+    const table = await screen.findByRole("table", { name: "Steps of task t1" });
+    const row = table.querySelector('[data-step-run="registered"]');
+    expect(row).not.toBeNull();
+    expect(row?.textContent).not.toContain("Plan v3");
+  } finally {
+    listSteps.mockRestore();
+  }
+});
+
+test("default roles stay on their task while unbound runs remain separate", async () => {
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue({
+    issue: "CORE-1",
+    tasks: [
+      {
+        ...defaultFlow,
+        document: null,
+        needs: ["docs"],
+        task: "t1",
+        steps: [stepRecord({ id: "unbound", plan_document: null, task: "t1" })],
+      },
+    ],
+  });
+  try {
+    renderTab(plan(), blocks, "/issues/CORE-1/steps?task=t1");
+    const history = await screen.findByRole("table", { name: "Steps of task t1" });
+    expect(history.querySelector('[data-step-run="unbound"]')).not.toBeNull();
+    expect(history.closest("[data-plan-task]")).toBeNull();
+    const card = await screen.findByTestId("plan-task");
+    const details = card.querySelector("details");
+    if (!details?.open) await userEvent.setup().click(within(card).getByText("Steps and runs"));
+    expect(within(card).getByText("Needs docs")).toBeDefined();
+    const roles = within(card).getByRole("list", { name: "Planned steps of task t1" });
+    expect(roles.textContent).toContain("implementer");
+    expect(card.textContent).not.toContain("No step of task t1 has run yet");
   } finally {
     listSteps.mockRestore();
   }

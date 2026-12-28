@@ -85,6 +85,7 @@ export function PlanFilterBody({
   published,
   reads,
   root,
+  runs,
   stepsRead,
   ...tree
 }: ComponentProps<typeof IssueTree> & {
@@ -101,6 +102,7 @@ export function PlanFilterBody({
   plan: readonly TreeNode[];
   published: PublishedReferences;
   reads: PlanReads;
+  runs?: ReactNode;
   /** The issue's steps read, where it holds an answer. */
   stepsRead: IssueSteps | undefined;
 }): ReactNode {
@@ -235,7 +237,7 @@ export function PlanFilterBody({
   // The chart's handlers, the issue page's, as the outline's are. The focus on a task's row puts
   // its task in Details by the outline's own facts of it (`focusedNodeOf`: who wrote it, the item
   // it is, its address, its state, its first line as its title, its kind), so a step's facts in
-  // Details are the same in the chart and under "Steps"; a row that no task stands behind puts the
+  // Details are the same in the chart and under "Tasks"; a row that no task stands behind puts the
   // issue's own facts back. Enter on a task's row goes to it in the conversation, where it is
   // edited, and on any other row nowhere.
   const navigate = useNavigate();
@@ -311,7 +313,7 @@ export function PlanFilterBody({
             onClick={() => show(true)}
             variant={steps ? "primary" : "secondary"}
           >
-            {PLAN_WORDS.steps}
+            {PLAN_WORDS.tasks}
           </Button>
         </div>
       )}
@@ -384,6 +386,7 @@ export function PlanFilterBody({
           timeZone={timeZone}
         />
       )}
+      {runs}
     </div>
   );
   return <PublishedReferenceNames published={published}>{drawnBody}</PublishedReferenceNames>;
@@ -393,7 +396,7 @@ export function PlanFilterBody({
  * The Plan view's chart (`GanttChart`) of `entries` at now, taken each minute (`useMinute`), in
  * the reader's zone, with as many ticks as its axis column allows: `axisTicks`, and 12 until the
  * chart says and where it draws no axis column. The body draws it only where it draws the chart,
- * so the minute's timer and its render reach the chart alone, and not the body under Steps,
+ * so the minute's timer and its render reach the chart alone, and not the body under Tasks,
  * while its reads are out, or on an empty view.
  *
  * An address that names a task puts the focus on its row, a cycle's included, and holds the row
@@ -463,7 +466,7 @@ function EstimateWords({ minutes }: { minutes: number | undefined }): ReactNode 
   );
 }
 
-/** The estimate a step's row draws in its body under Steps, which the chart draws in the row's
+/** The estimate a step's row draws in its body under Tasks, which the chart draws in the row's
  *  facts: its size in words (`estimateWords`), or "No estimate" where it holds none. */
 function estimateFact(minutes: number | undefined): NodeFact {
   return minutes === undefined
