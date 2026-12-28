@@ -432,8 +432,8 @@ func TestARefreshOvertakenByAWatchAnswersTheBucketsEntry(t *testing.T) {
 		t.Fatalf("Rewatch: %v", err)
 	}
 	testwait.Receive(t, "the new bucket's read to deliver ses_a", apply.reached)
-	if _, err := r.Get("ses_a"); !errors.Is(err, natsgo.ErrKeyNotFound) || r.watcher.Epoch() != 1 {
-		t.Fatalf("before the refresh answers: Get(ses_a) = %v in epoch %d, want not found yet in epoch 1", err, r.watcher.Epoch())
+	if _, err := r.Get("ses_a"); !errors.Is(err, natsgo.ErrKeyNotFound) || r.watcher.Epoch() != 1 || r.watcher.Following() {
+		t.Fatalf("while the new bucket's read is held: Get(ses_a) = %v in epoch %d, following %t; want not found yet in epoch 1, and not following", err, r.watcher.Epoch(), r.watcher.Following())
 	}
 
 	get.open()
