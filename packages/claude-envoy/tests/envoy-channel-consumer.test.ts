@@ -1273,7 +1273,7 @@ test("GitHub topics withheld before or after a deeper outage are told as followe
   }
 })
 
-test("retention_gap status at tell time; gapDisplayed on ack; restart after ack does not retell", async () => {
+test("retention_gap status at tell time; gapDisplayed at turn-start; restart after turn-start does not retell", async () => {
   const directory = scratchState()
   await writeReplayState(replayStateFile(directory, SESSION), {
     ledger: [],
@@ -1304,20 +1304,25 @@ test("retention_gap status at tell time; gapDisplayed on ack; restart after ack 
     const afterTell = await readReplayState(replayStateFile(directory, SESSION))
     expect(afterTell.consumer?.gap_pending).toBe(true)
 
-    // Resolve the notification → gap_floor set, gap_pending cleared by onAccepted
+    // Resolve the notification → gap_floor set, gap_pending still true (deferred to turn-start)
     held.pending[0]?.resolve()
     await waitFor(async () => {
       const s = await readReplayState(replayStateFile(directory, SESSION))
-      return s.consumer?.gap_floor === 150 && s.consumer?.gap_pending === undefined
-    }, "gap_floor set and gap_pending cleared after notification ack")
+      return s.consumer?.gap_floor === 150
+    }, "gap_floor set after notification ack")
 
     const afterAck = await readReplayState(replayStateFile(directory, SESSION))
     expect(afterAck.consumer?.gap_floor).toBe(150)
-    expect(afterAck.consumer?.gap_pending).toBeUndefined()
+    expect(afterAck.consumer?.gap_pending).toBe(true)
+
+    // Turn-start: displayPendingGap → gapDisplayed → gap_pending cleared
+    session.observe({ kind: "turn-start", turnId: "turn-1" })
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_pending === undefined
+    }, "gap_pending cleared at turn-start")
 
     // No additional notifications on subsequent turns
-    session.observe({ kind: "turn-start", turnId: "turn-1" })
-    await settled()
     session.observe({ kind: "turn-start", turnId: "turn-2" })
     await settled()
     expect(held.written).toHaveLength(1)
@@ -1326,7 +1331,7 @@ test("retention_gap status at tell time; gapDisplayed on ack; restart after ack 
     await session.shutdown()
   }
 
-  // Restart after receipt: no retell, no showStatus
+  // Restart after turn-start cleared gap_pending: no retell, no showStatus
   const nats2 = new FakeNats()
   const held2 = heldNotifier()
   const { client: client2 } = listener(() => ({
@@ -1353,7 +1358,7 @@ test("retention_gap status at tell time; gapDisplayed on ack; restart after ack 
   }
 })
 
-test("higher floor before turn-start: later epoch status acked and confirmed on ack", async () => {
+test("higher floor before turn-start: later epoch status acked and confirmed at turn-start", async () => {
   const directory = scratchState()
   await writeReplayState(replayStateFile(directory, SESSION), {
     ledger: [],
@@ -1390,25 +1395,36 @@ test("higher floor before turn-start: later epoch status acked and confirmed on 
     session.capabilitiesChanged()
     await waitFor(async () => held.written.length >= 2, "second gap status written")
 
-    // Resolve second notification → gap_floor updated, gap_pending cleared by onAccepted
+    // Resolve second notification → gap_floor updated, gap_pending still true
     held.pending[1]?.resolve()
     await waitFor(async () => {
       const s = await readReplayState(replayStateFile(directory, SESSION))
-      return s.consumer?.gap_floor === 200 && s.consumer?.gap_pending === undefined
-    }, "gap_floor updated to 200 and gap_pending cleared")
+      return s.consumer?.gap_floor === 200
+    }, "gap_floor updated to 200")
 
-    const afterAck = await readReplayState(replayStateFile(directory, SESSION))
-    expect(afterAck.consumer?.gap_floor).toBe(200)
-    expect(afterAck.consumer?.gap_pending).toBeUndefined()
+    const beforeTurn = await readReplayState(replayStateFile(directory, SESSION))
+    expect(beforeTurn.consumer?.gap_floor).toBe(200)
+    expect(beforeTurn.consumer?.gap_pending).toBe(true)
+
+    // Turn-start: displayPendingGap for current epoch → gap_pending cleared
+    session.observe({ kind: "turn-start", turnId: "turn-1" })
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_pending === undefined
+    }, "gap_pending cleared at turn-start")
+
+    const afterTurn = await readReplayState(replayStateFile(directory, SESSION))
+    expect(afterTurn.consumer?.gap_floor).toBe(200)
+    expect(afterTurn.consumer?.gap_pending).toBeUndefined()
   } finally {
     for (const write of held.pending) write.resolve()
     await session.shutdown()
   }
 })
 
-test("acknowledged status clears gap_pending; crash before turn-start does not retell", async () => {
-  // showStatus succeeds → onAccepted clears gap_pending immediately.
-  // After restart, gap_pending is false → no retell.
+test("acknowledged status keeps gap_pending until turn-start; crash before turn-start retells on restart", async () => {
+  // showStatus succeeds → gapAckPending set, but gap_pending stays true.
+  // Crash before turn-start → gap_pending=true on disk → retell on restart.
   const directory = scratchState()
   await writeReplayState(replayStateFile(directory, SESSION), {
     ledger: [],
@@ -1433,22 +1449,22 @@ test("acknowledged status clears gap_pending; crash before turn-start does not r
     // ShowStatus written at tell time
     await waitFor(async () => held.written.length >= 1, "gap status written at tell time")
 
-    // Resolve the notification → gap_floor set, gap_pending cleared by onAccepted
+    // Resolve the notification → gap_floor set, gap_pending stays true (no turn-start yet)
     held.pending[0]?.resolve()
     await waitFor(async () => {
       const s = await readReplayState(replayStateFile(directory, SESSION))
-      return s.consumer?.gap_floor === 150 && s.consumer?.gap_pending === undefined
-    }, "gap_floor set and gap_pending cleared after ack")
+      return s.consumer?.gap_floor === 150
+    }, "gap_floor set after ack")
 
     const afterAck = await readReplayState(replayStateFile(directory, SESSION))
-    expect(afterAck.consumer?.gap_pending).toBeUndefined()
+    expect(afterAck.consumer?.gap_pending).toBe(true)
     expect(afterAck.consumer?.gap_floor).toBe(150)
   } finally {
     for (const write of held.pending) write.resolve()
     await session.shutdown()
   }
 
-  // Restart: gap_pending=false → no retell → no showStatus
+  // Restart: gap_pending=true → retell fires → showStatus written
   const nats2 = new FakeNats()
   const held2 = heldNotifier()
   const { client: client2 } = listener(() => ({
@@ -1463,17 +1479,32 @@ test("acknowledged status clears gap_pending; crash before turn-start does not r
     }),
   )
   try {
+    // Retell fires → showStatus written
+    await waitFor(async () => held2.written.length >= 1, "retold gap status after restart")
+    expect(held2.written[0]?.content).toContain("72 hours")
+    expect(held2.written[0]?.status).toBe(true)
+
+    // Exactly 1 notification (no duplicate)
+    expect(held2.written).toHaveLength(1)
+
+    // Resolve the retell notification
+    held2.pending[0]?.resolve()
     await settled()
-    // gap_pending was cleared → no retell → no showStatus
-    expect(held2.written).toHaveLength(0)
+
+    // Turn-start clears gap_pending
+    session2.observe({ kind: "turn-start", turnId: "turn-after-restart" })
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_pending === undefined
+    }, "gap_pending cleared after turn-start on restart")
   } finally {
     for (const write of held2.pending) write.resolve()
     await session2.shutdown()
   }
 })
 
-test("failed status preserves gap_pending; restart retells and clears on ack", async () => {
-  // showStatus fails → onRejected preserves gap_pending.
+test("failed status preserves gap_pending; restart retells and clears at turn-start", async () => {
+  // showStatus fails → gap_pending stays true.
   // After restart, gap_pending=true from disk triggers a retell.
   const directory = scratchState()
   await writeReplayState(replayStateFile(directory, SESSION), {
@@ -1499,7 +1530,7 @@ test("failed status preserves gap_pending; restart retells and clears on ack", a
     // ShowStatus written at tell time
     await waitFor(async () => held.written.length >= 1, "gap status written at tell time")
 
-    // Reject the notification → onRejected fires → gap_pending stays true
+    // Reject the notification → gap_pending stays true
     held.pending[0]?.reject(new Error("host failed"))
     await settled()
 
@@ -1536,12 +1567,16 @@ test("failed status preserves gap_pending; restart retells and clears on ack", a
     // Exactly 1 notification (no duplicate)
     expect(held2.written).toHaveLength(1)
 
-    // Resolve the notification → gap_pending cleared by onAccepted
+    // Resolve the notification
     held2.pending[0]?.resolve()
+    await settled()
+
+    // Turn-start clears gap_pending
+    session2.observe({ kind: "turn-start", turnId: "turn-after-restart" })
     await waitFor(async () => {
       const s = await readReplayState(replayStateFile(directory, SESSION))
       return s.consumer?.gap_pending === undefined
-    }, "gap_pending cleared after retell ack")
+    }, "gap_pending cleared after turn-start on restart")
   } finally {
     for (const write of held2.pending) write.resolve()
     await session2.shutdown()

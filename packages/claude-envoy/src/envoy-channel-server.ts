@@ -394,7 +394,7 @@ export interface ChannelDeliveryPath extends ChannelDelivery {
   markWaitingPersonMessages(): ChannelWaitingMark
   notice(content: string, addressed?: string): Promise<void>
   /** Shows a notice that asks nothing of the model and wakes no idle session. */
-  status(content: string, eventId?: string): Promise<void>
+  status(content: string, eventId?: string, gap?: boolean): Promise<void>
 }
 
 export interface FollowResult {
@@ -1286,7 +1286,7 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
     ...deliveryQueuePart,
     ...personRepliesPart,
   }
-  let deferredGapStatus: { readonly content: string; readonly eventId: string } | undefined
+  let deferredGapStatus: { readonly content: string } | undefined
   return {
     enqueue({ subject, raw, late, frame, deliveryKey }, lifetime) {
       const recipient = input.identity.id
@@ -1330,7 +1330,6 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
               await input.notifier.notification({
                 content: deferred.content,
                 status: true,
-                eventId: deferred.eventId,
               })
             }
           } catch {
@@ -1388,7 +1387,7 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
         }
       })
     },
-    status(content, eventId) {
+    status(content, eventId, gap) {
       return queued(async () => {
         if (input.stopping?.() === true) return
         try {
@@ -1397,10 +1396,9 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
           } else {
             await input.notifier.notification({ content, status: true, eventId })
           }
-          deferredGapStatus = undefined
         } catch (error) {
-          if (eventId !== undefined) {
-            deferredGapStatus = { content, eventId }
+          if (gap === true) {
+            deferredGapStatus = { content }
           }
           throw error
         }
@@ -1723,8 +1721,8 @@ function installChannelSetup<Host extends object, Mod>(
   }) ?? { turnStopLifetime: undefined, turnStop: undefined }
   const showNotice = (content: string, addressed?: string): Promise<void> =>
     vars.shuttingDown ? Promise.resolve() : delivery.notice(content, addressed)
-  const showStatus = (content: string, eventId?: string): Promise<void> =>
-    vars.shuttingDown ? Promise.resolve() : delivery.status(content, eventId)
+  const showStatus = (content: string, eventId?: string, gap?: boolean): Promise<void> =>
+    vars.shuttingDown ? Promise.resolve() : delivery.status(content, eventId, gap)
   const handoffFile = handoffFileOf({ options })
 
   const serialized = <T>(write: () => Promise<T>): Promise<T> => {
@@ -1758,14 +1756,27 @@ function installChannelSetup<Host extends object, Mod>(
   let ledgerBound: string | undefined
 
   let gapEpoch = 0
+  let gapAckPending: { readonly epoch: number; readonly relay: typeof vars.relay } | undefined
+
+  const displayPendingGap = (): void => {
+    if (
+      gapAckPending !== undefined &&
+      gapAckPending.epoch === gapEpoch &&
+      gapAckPending.relay === vars.relay &&
+      gapAckPending.relay !== undefined
+    ) {
+      gapAckPending.relay.delivery.gapDisplayed()
+    }
+    gapAckPending = undefined
+  }
 
   const tellGapNotice = (notice: ConsumerGapNotice): Promise<void> => {
     if (notice.kind === "retention_gap") {
       const epoch = ++gapEpoch
       const relay = vars.relay
-      return showStatus(gapNoticeText(notice), notice.eventId).then(() => {
+      return showStatus(gapNoticeText(notice), undefined, true).then(() => {
         if (gapEpoch === epoch && vars.relay === relay && relay !== undefined) {
-          relay.delivery.gapDisplayed()
+          gapAckPending = { epoch, relay }
         }
       })
     }
@@ -1835,6 +1846,7 @@ function installChannelSetup<Host extends object, Mod>(
     deregister,
     dedupe,
     tellGapNotice,
+    displayPendingGap,
     ledger,
     restoreDelivery,
   }
@@ -2825,6 +2837,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     shutdownSettleMs,
     deregister,
     showNotice,
+    displayPendingGap,
     ledger,
     restoreDelivery,
     restoreTurns,
@@ -3164,6 +3177,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     },
     observe(event) {
       observeTurnEvent({ vars, event })
+      if (event.kind === "turn-start") displayPendingGap()
     },
     gapDisplayed() {
       vars.relay?.delivery.gapDisplayed()

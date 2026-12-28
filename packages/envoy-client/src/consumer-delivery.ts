@@ -82,7 +82,6 @@ export interface ConsumerEpoch {
 export interface ConsumerGapNotice {
   readonly kind: "retention_gap" | "stream_recreated";
   readonly message: string;
-  readonly eventId?: string;
 }
 
 const GAP_MESSAGES: Record<ConsumerGapNotice["kind"], string> = {
@@ -258,11 +257,10 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     kind: ConsumerGapNotice["kind"],
     onAccepted?: () => void,
     onRejected?: () => void,
-    eventId?: string,
   ): GapAcceptance => {
     if (kind === "stream_recreated") replacedTold = true;
     try {
-      const result = host.gap({ kind, message: GAP_MESSAGES[kind], eventId });
+      const result = host.gap({ kind, message: GAP_MESSAGES[kind] });
       if (result instanceof Promise) {
         result.then(
           () => onAccepted?.(),
@@ -676,9 +674,6 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
           const epoch = ++gapGeneration;
           if (canSetFloor) pendingFloor = floor;
           gapRestored = false;
-          const gapEventId = sameStream && streamID !== undefined
-            ? `retention-gap:${streamID}:${floor}`
-            : undefined;
           const acceptance = tellGap(
             "retention_gap",
             () => {
@@ -687,7 +682,6 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
                   gapFloor = floor;
                   pendingFloor = undefined;
                 }
-                gapPending = false;
                 persist();
               }
             },
@@ -697,7 +691,6 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
                 persist();
               }
             },
-            gapEventId,
           );
           if (acceptance === "accepted") {
             if (canSetFloor) {
@@ -713,20 +706,15 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
           }
         } else if (!replacedTold && repeated && gapRestored) {
           const epoch = ++gapGeneration;
-          const retellEventId = streamID !== undefined
-            ? `retention-gap:${streamID}:${floor}`
-            : undefined;
           const retell = tellGap(
             "retention_gap",
             () => {
               if (gapGeneration === epoch) {
-                gapPending = false;
                 gapRestored = false;
                 persist();
               }
             },
             undefined,
-            retellEventId,
           );
           if (retell === "accepted") {
             gapPending = false;
