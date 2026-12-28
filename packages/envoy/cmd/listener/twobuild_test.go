@@ -39,6 +39,9 @@ func tbTargets() []mpTarget {
 	subjects := bus.StreamSubjects()
 	var targets []mpTarget
 	for _, subject := range subjects {
+		if bus.StreamFilterLaneOf(subject) != "" {
+			continue
+		}
 		prefix := strings.TrimSuffix(subject, ">")
 		name := strings.ReplaceAll(strings.TrimSuffix(strings.TrimPrefix(prefix, bus.NotificationTopicPrefix), "."), ".", "_")
 		sessionID := "ses_tb_" + name
@@ -877,13 +880,13 @@ func tbReleasedLinkDrop(t *testing.T, old, plain string) {
 	if before.Config.FilterSubject != "" {
 		oldFilter = append(oldFilter, before.Config.FilterSubject)
 	}
-	current := bus.StreamSubjects()
 	slices.Sort(oldFilter)
-	slices.Sort(current)
+	current := bus.StreamSubjects()
 	t.Logf("released listener's durable filters %v; this build's stream subjects %v; deployed stream subjects %v",
 		oldFilter, current, tbStreamSubjects(t, publisher.client))
-	if !slices.Equal(oldFilter, current) || before.Config.AckWait != time.Minute {
-		t.Fatalf("released listener has filters %v and ack wait %s; want every current subject %v and its unmodified 60s ack wait",
+	foreign := slices.ContainsFunc(oldFilter, func(subject string) bool { return !slices.Contains(current, subject) })
+	if len(oldFilter) == 0 || foreign || before.Config.AckWait != time.Minute {
+		t.Fatalf("released listener has filters %v and ack wait %s; want some of this build's subjects %v and no other, and its unmodified 60s ack wait",
 			oldFilter, before.Config.AckWait, current)
 	}
 	read := tbWatchReleased(t, publisher)

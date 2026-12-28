@@ -569,7 +569,7 @@ func startConnectionStep(logger *logging.Logger, start *natsStart, failedLine, e
 			return hookPass
 		}
 		backoff.sleep(logger, classReleaseRefused, slog.LevelError, natsReleaseRefusedLine, err,
-			slog.String("release", refused.Release), slog.String("floor", natsversion.FixedReleases))
+			slog.String("release", refused.Release), slog.String("floor", refused.Floor))
 		return hookWaited
 	}
 	failed := startLine{msg: failedLine}

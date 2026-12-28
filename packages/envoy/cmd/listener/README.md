@@ -183,6 +183,7 @@ it fails with messages missing on v2.10.29.
   A retry uses the same hand-back delay (`handBackCancel`).
   A message for a session with no record still reaches its decision: it either returns to the next pod or stores its wake report before acknowledgement.
   The server's last delivery stores the report because the server will not deliver it again after a NAK.
+  A message on the broker's lane or the notice lane whose read fails on that delivery ends with no report.
   So no message is due again while the subscription goes:
   the server pushes a message due at once at the deliver subject, and one that lands after the drain's unsubscribe and before the standby subscribes reaches no subscriber, so the server leaves it to its ack wait.
   Right after its own release it drains its subscription, for 2 s at most (`handBackDrainWait`).
@@ -273,6 +274,7 @@ On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
    Its handler has a second more (`inflightCancelWait`) to return.
    A retry NAKs with the 2 s hand-back delay, while a delivery call already under way runs to its own time limit.
    A no-record delivery still decides whether to return the message or store its wake report, including on the last delivery.
+   A message on the broker's lane or the notice lane is read again first: if that read fails on the handler's last try, the listener ends the message with no wake report.
    Every message not handled (queued, or held by a settle hold) is NAKed with the 2 s hand-back delay in stream order, the lease is marked released and `unsettled` (2 s at most), and the subscription drains (2 s at most):
    the stop budget bounds the release, the post-drain durable read (250 ms at most) and the post-drain lease clear (250 ms at most), while the flush and drain use their own bounds.
    The session relays are not in `handBackMax`: the term's end only cancels them.

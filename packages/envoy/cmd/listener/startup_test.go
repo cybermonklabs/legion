@@ -421,7 +421,7 @@ func TestAListenerWhoseLaterConnectionsCannotDialWaitsForThemThenServes(t *testi
 // nothing meanwhile. A relay (startGate) reports the server as nats-server 2.10.29, a release
 // that can skip a message on a session consumer's filters: the listener logs
 // natsReleaseRefusedLine at ERROR at each try, naming the release and the floor
-// (natsversion.FixedReleases), after a wait of 1 s and then 2 s (refusedBackoff), while /livez
+// (natsversion.ListenerReleases), after a wait of 1 s and then 2 s (refusedBackoff), while /livez
 // answers 204, /healthz 503 "starting" and /v1 503 "service starting"; no connection of it
 // subscribes the role lane or a relay's replies, and the stream holds no consumer, its durable's
 // or a session's, so nothing is delivered. Once the relay reports the server's own release, a later
@@ -437,7 +437,7 @@ func TestAListenerWhoseNATSReleaseIsBelowItsFloorServesNothingUntilTheServerIsOn
 	const while = "its NATS server reported a release below the floor"
 	refusals := func() []map[string]any {
 		return linesIn(listener.Output.String(), natsReleaseRefusedLine,
-			map[string]any{"level": "ERROR", "release": release, "floor": natsversion.FixedReleases})
+			map[string]any{"level": "ERROR", "release": release, "floor": natsversion.ListenerReleases})
 	}
 	if !testwait.Holds(30*time.Second, 200*time.Millisecond, func() bool {
 		requireLiveAndStarting(t, listener, while)
