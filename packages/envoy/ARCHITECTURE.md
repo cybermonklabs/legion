@@ -306,7 +306,7 @@ The three share one module, which pins their dependency versions, and one image;
   A few such columns stay, because the operators or the login's own rules need them; there the whole row goes where it names a hidden one, so a public issue under a private parent is missing.
   So does a comment or a message that Dispatch itself wrote and that names one, with every copy of its words; what a person or an agent typed stays.
   A pull request whose claims have just changed is missing, with every row about it, until the server has settled its keys: a request gets a guard for that moment in its route, and the login has only its rule.
-  A follower of a question is missing where the agent wrote there with the credential of a private project, because a follow begins at the moment of the writing.
+  A follower of a question is missing where the agent asked it, commented on it or followed it with the credential of a private project, because the follow begins at the moment of that entry.
   The view `events_reader` is the one place where the login reads who wrote: it judges the agent of each event by the project that is stored for the agent and by the project on the event's actor, and names no agent of which neither is known.
   The login's user can set the settings that carry a request's viewer, so no rule and no view of the login asks for them.
 

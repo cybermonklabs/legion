@@ -6,9 +6,9 @@ import (
 )
 
 // readerFollowersSQL renders dispatch_follower_shown, which says whether the read login may know that an agent follows a
-// question. An agent that writes a question, or a comment on it, follows the question from that moment. So the follow
-// tells who wrote it, also where events_reader leaves the writer empty: where the agent wrote with the credential of a
-// project that is not public. The login may read no writer, so the function runs as its owner. The login can call it for
+// question. An agent that writes a question, or a comment on it, follows the question from that moment, and an agent can
+// make itself a follower. So the follow tells who wrote the entry, also where events_reader leaves the writer empty:
+// where the agent wrote with the credential of a project that is not public. The login may read no writer, so the function runs as its owner. The login can call it for
 // any agent and question too, so it says no for an agent that never followed, and for a question outside every public
 // project: a no then tells nothing about a writer, and a yes nothing about a hidden question.
 func readerFollowersSQL() string {
@@ -26,6 +26,8 @@ begin
 		and not exists (select from (
 				select ask.author, ask.writer_project from public.asks ask where ask.id = asked
 				union all select comment.author, comment.writer_project from public.comments comment where comment.ask_id = asked
+				union all select follow.who, null from public.graph_tuples follow where follow.from_kind = 'ask' and follow.from_id = p_ask
+					and follow.kind = 'followed_by' and follow.to_kind = 'session' and follow.to_id = p_agent
 			) written join public.projects home on home.key in (written.author ->> 'project', written.writer_project)
 			where written.author ->> 'id' = p_agent and home.visibility <> 'public');
 end $$;
