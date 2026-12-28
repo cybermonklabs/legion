@@ -24,14 +24,14 @@ func TestALeakCheckRefusedClaimCarriesItsCause(t *testing.T) {
 		want.FailureCause = supervise.CauseLaunchRefused
 		want.FailedAt = at(11)
 		want.LeakCheckCause = sentence
-		if err := store.PutClaim(ctx, want); err != nil {
+		if _, err := store.PutClaim(ctx, want); err != nil {
 			t.Fatalf("put the refused claim: %v", err)
 		}
 		sameClaim(t, onlyClaim(t, store), want)
 
 		want.State = supervise.StateLaunching
 		want.Failure, want.FailureCause, want.FailedAt, want.LeakCheckCause = "", "", time.Time{}, ""
-		if err := store.PutClaim(ctx, want); err != nil {
+		if _, err := store.PutClaim(ctx, want); err != nil {
 			t.Fatalf("put the relaunching claim: %v", err)
 		}
 		sameClaim(t, onlyClaim(t, store), want)
