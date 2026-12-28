@@ -1,13 +1,22 @@
 package envoyload
 
 import (
+	"bufio"
 	"context"
+	"fmt"
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -118,5 +127,81 @@ func TestTwoFailedRequestsRefusesABuildWithAnotherStoreWait(t *testing.T) {
 		if _, _, err := w.driveBuild(programListener, failedRequestsDrive); err == nil {
 			t.Errorf("the drive accepts another store wait: %+v", build)
 		}
+	}
+}
+
+// startsBehindAStranger is binary, which starts once an outgoing connection of the test has asked
+// for the port that the program is told to serve on. A run opens thousands of such connections from
+// 127.0.0.1, and the kernel picks a port for each.
+func startsBehindAStranger(t *testing.T, binary string) (program *exec.Cmd, asked <-chan error) {
+	t.Helper()
+	told, tell, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, letGo, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	program = exec.Command("/bin/sh", "-c", `echo "${DISPATCH_PORT:-$PORT}" >&3; read -r go <&4; exec "$0" 3>&- 4<&-`, binary)
+	program.ExtraFiles = []*os.File{tell, held}
+	peer, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := make(chan error, 1)
+	var stranger net.Conn
+	var asking sync.WaitGroup
+	asking.Go(func() {
+		defer letGo.Close()
+		port, err := bufio.NewReader(told).ReadString('\n')
+		var from *net.TCPAddr
+		if err == nil {
+			from, err = net.ResolveTCPAddr("tcp", net.JoinHostPort("127.0.0.1", strings.TrimSpace(port)))
+		}
+		if err != nil {
+			answer <- fmt.Errorf("the program did not say which port it serves on: %w", err)
+			return
+		}
+		stranger, err = (&net.Dialer{LocalAddr: from}).Dial("tcp", peer.Addr().String())
+		answer <- err
+	})
+	t.Cleanup(func() {
+		_, _, _, _ = tell.Close(), told.Close(), held.Close(), peer.Close()
+		asking.Wait()
+		if stranger != nil {
+			_ = stranger.Close()
+		}
+	})
+	return program, answer
+}
+
+// A drive's program binds its port at the end of its start, seconds after the drive chose it, and
+// nothing else gets the port in between.
+func TestNothingTakesThePortOfADrivesProgramBeforeItServes(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	run := newWorkloadTestRun(ctx, t, nil)
+	w, _ := startWorkloadTestListeners(ctx, t, run, "load-drive-port")
+	w.opts.DirectReadWait = 2 * time.Second
+	binary := listenertest.Binary(t, run.listener)
+	var asked <-chan error
+	w.opts.Command = func(context.Context, string, ...string) (program *exec.Cmd) {
+		program, asked = startsBehindAStranger(t, binary)
+		return program
+	}
+	e := &EventContext{}
+	sessions := &workloadSessions{work: w, specs: map[string]SessionSpec{}, roles: map[string]string{}}
+	record, err := RunEvent(WithDriveHooks(ctx, w.driveHooks(e, sessions)), e, ScheduledEvent{Name: failedRequestsDrive, Phase: "steady"})
+	if err != nil {
+		var log []byte
+		for _, child := range w.children {
+			log, _ = child.Snapshot(ctx, run.store)
+		}
+		t.Errorf("the drive was %s: %v\n%s", record.Outcome, err, log)
+	}
+	if refused := testwait.Receive(t, "a connection to ask for the program's port", asked); !testport.AddressInUse(refused) {
+		t.Errorf("a connection asked for the port before the program served on it and got the answer %v, want the port refused as in use", refused)
 	}
 }

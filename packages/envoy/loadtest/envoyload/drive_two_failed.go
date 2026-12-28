@@ -280,11 +280,8 @@ func (w *loadWorkload) twoFailedRequests(ctx context.Context, e *EventContext) (
 	}
 	defer func() { err = errors.Join(err, relay.Close()) }()
 	relay.Arm(math.MaxInt)
-	if r.address, err = freeLoopbackAddress(); err != nil {
-		return reads, err
-	}
-	r.listener, err = w.startDriveProgram(ctx, failedRequestsDrive, programListener,
-		RunGeneration{InstanceID: name, Address: r.address, InboxPrefix: defaultInboxPrefix, NATSUser: user.Name},
+	r.listener, r.address, err = w.startDriveProgram(ctx, failedRequestsDrive, programListener,
+		RunGeneration{InstanceID: name, InboxPrefix: defaultInboxPrefix, NATSUser: user.Name},
 		map[string]string{"NATS_URLS": relay.URL(), "ENVOY_NATS_URLS": relay.URL()})
 	if r.listener != nil {
 		defer func() {

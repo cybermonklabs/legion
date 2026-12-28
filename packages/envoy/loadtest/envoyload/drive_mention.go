@@ -189,13 +189,10 @@ func (w *loadWorkload) startMentionPair(ctx context.Context, e *EventContext, ta
 	})
 
 	start := func(program string, user AuthUserSpec, resources map[string]string) (address string, named DriveProgram, err error) {
-		if address, err = freeLoopbackAddress(); err != nil {
-			return "", named, err
-		}
 		settings := maps.Clone(resources)
 		maps.Copy(settings, w.identity[program])
-		child, err := w.startDriveProgram(ctx, mentionDrive, program, RunGeneration{
-			InstanceID: user.InstanceID, Address: address, InboxPrefix: defaultInboxPrefix, NATSUser: user.Name,
+		child, address, err := w.startDriveProgram(ctx, mentionDrive, program, RunGeneration{
+			InstanceID: user.InstanceID, InboxPrefix: defaultInboxPrefix, NATSUser: user.Name,
 		}, settings)
 		if child != nil {
 			stops = append(stops, func(ctx context.Context) error { return w.stopDriveProgram(ctx, child) })

@@ -214,12 +214,8 @@ func (i *handbackIntakes) openDatabase(ctx context.Context) (err error) {
 }
 
 func (i *handbackIntakes) start(ctx context.Context, name, natsURLs string) error {
-	address, err := freeLoopbackAddress()
-	if err != nil {
-		return err
-	}
-	child, err := i.w.startDriveProgram(ctx, handbackDrive, programDispatch, RunGeneration{
-		InstanceID: i.run + "-" + name, Address: address, InboxPrefix: defaultInboxPrefix, NATSUser: name,
+	child, _, err := i.w.startDriveProgram(ctx, handbackDrive, programDispatch, RunGeneration{
+		InstanceID: i.run + "-" + name, InboxPrefix: defaultInboxPrefix, NATSUser: name,
 	}, map[string]string{
 		"NATS_URLS": natsURLs, "ENVOY_NATS_URLS": natsURLs, "DATABASE_URL": i.dsn,
 		"DISPATCH_APP_CLIENT_ID": "envoyload-handback", "DISPATCH_APP_PEM_B64": i.appKey, "DISPATCH_GITHUB_API_BASE": i.githubURL,

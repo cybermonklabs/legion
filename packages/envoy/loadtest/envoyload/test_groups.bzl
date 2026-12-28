@@ -133,6 +133,7 @@ GROUPS = [
         "TestTheStopOfTheListenersIsInsideTheEndsBound",
     ],
     [
+        "TestNothingTakesThePortOfADrivesProgramBeforeItServes",
         "TestTwoFailedRequestsAreMadeByAListenerOfTheDrivesBuild",
     ],
     [
