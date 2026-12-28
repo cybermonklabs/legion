@@ -733,12 +733,10 @@ counts.
 It serves counters and gauges in the Prometheus text format.
 `envoy_dispatch_outbox_publish_failures_total` counts each destination of an event publish that
 was not reached, labelled `reason`. `denied` is a publish NATS refused under the server's own
-grant, `refused` one NATS refuses however often it is retried, `holder` a copy the outbox holds
-for a mention whose send did not settle, unsent because of the state of its role's holder,
+grant, `refused` one NATS refuses however often it is retried,
 `unanswered` a forward NATS took whose stored copy the stream did not acknowledge - which is the
 whole of a forward's answer, for every holder alike - and `failed` any other failure. A denied
-publish also logs at ERROR, naming the subject: `dispatch outbox: publish event` for an event,
-`dispatch outbox: publish fallback copy` for a mention's fallback copy, and
+publish also logs at ERROR, naming the subject: `dispatch outbox: publish event` for an event, and
 `dispatch outbox: publish expired copy` for an expired copy.
 
 `envoy_dispatch_outbox_role_forwards_held_total` counts a role-routed event the outbox held
@@ -750,23 +748,28 @@ and the event is retried - so it is counted
 here rather than with the failures above. An event whose every failure is such a hold logs its
 back-off at INFO (`dispatch outbox: event waits for its role's holder`). An expired copy held in these states is
 counted here too, and logged at INFO (`dispatch outbox: an expired copy waits for its role's
-holder`); a mention's fallback copy held in them counts with the failures above, as `holder`. An
-event that reaches the dead-letter threshold logs at ERROR however it was held.
+holder`). An event that reaches the dead-letter threshold logs at ERROR however it was held.
 
-A copy of a comment's mention waits until every earlier event of its issue that its recipient may
-take first has been published, so the recipient takes them in order. The recipient is the
-mentioned session, or, for a mention Dispatch publishes for a role no live session holds, that
-role: such a copy waits behind an earlier event the outbox still owes the issue's topics, any
-session, or the role itself, and, where the listener keeps the copy, the first session that holds
-the role live takes the role's kept copies in the order they were kept. The wait has no limit, so
-it shows. When NATS is configured, `envoy_dispatch_outbox_fallback_copies_held` counts the copies
-the outbox holds for a mention whose send did not settle, and
-`envoy_dispatch_outbox_fallback_copy_held_oldest_seconds` is how long the oldest has waited.
-These gauges carry no label: an issue key is private,
-and anyone who reaches the port reads this endpoint. A copy that waits a minute logs one WARN
-that names the owner, the earlier event and that event's last publish error. The cause is the
-earlier event's failed publish, which logs `dispatch outbox: publish event` at ERROR at each
-attempt and counts in `envoy_dispatch_outbox_publish_failures_total`.
+A comment's mention waits until every earlier event of its issue that its recipient may take first
+has been published, so the recipient takes them in order. The recipient is the mentioned session,
+or, for a mention of a role, that role: such a mention waits behind an earlier event the outbox
+still owes the issue's topics, any session, or the role itself, and, where the listener keeps the
+mention for a role no live session holds, the first session that holds the role live takes the
+role's kept copies in the order they were kept. The wait ends a day after the mention was written
+at the latest: the mention then ends `failed`. The cause of a long wait is the earlier event's
+failed publish, which logs `dispatch outbox: publish event` at ERROR at each attempt and counts in
+`envoy_dispatch_outbox_publish_failures_total`.
+
+A server process with the role `worker` looks at its start for copies of comments that a build
+without delivery intents still owes. Where it finds any, it logs one ERROR with two counts and goes
+on. `fallback_copies` counts the copies of a mention that such a build held back, which are never
+sent. `comment_events` counts the unpublished events of new comments that go out as ordinary copies,
+so a session that already has the mention can see the comment twice. Nothing settles a held copy any
+more, so each such start logs the ERROR again until this statement gives those copies up:
+
+```sql
+update comment_fallback_copies set settled_at = now() where settled_at is null;
+```
 
 Four more counters count events worth watching.
 `envoy_dispatch_document_replacements_unguarded_total` counts the whole-document uploads that
@@ -860,7 +863,9 @@ its first reading, and after GitHub no longer has the repository it read before.
   installation and writes another line.
 - For the REST core counter and the GraphQL counter: `core_used`, `core_limit` and `core_reset`,
   and `graphql_used`, `graphql_limit` and `graphql_reset`, with each reset in RFC 3339 UTC. The
-  used count is the largest observed in the established window, not necessarily the latest answer.
+  used count is the largest that the server's answers named for the line's own exact reset, not
+  necessarily the latest answer, and never a count of another reset, however near: GitHub can name
+  one counter's reset a second apart across answers, and each such reset keeps its own count.
 - `core_own` and `graphql_own`: the calls this server made on that counter since its last reset,
   by the part of Dispatch that made them. Those are `architecture_import` and `delivery_reconcile`
   (the import a push of a source's branch starts counts as `architecture_import` too),
@@ -1007,11 +1012,13 @@ which is the envelope's `source_event_id` and `dedupe_key`, so a message stored 
 ClickHouse. Each message carries the scope, the server's deployment (its pod name less the
 ReplicaSet's suffixes), process (`<host>/<pid>`) and start, a `seq` from 1 for each scope since the
 start, `read_at` and `previous_read_at` (null on `seq` 1), the installation's live rate windows
-(limit, remaining, used and reset of core and GraphQL), the calls since the scope's last message by
-caller kind, rate resource and status class (`2xx`, `304`, `3xx`, `4xx`, `5xx`, `error` for a call
-GitHub did not answer, or `refused` for a call the server refused before sending because a hold of
-its own was in force, under the resource it would have spent), every caller kind of the server
-listed with no calls where it made none, and the holds the server set or extended since then with
+(one for each reset of core and of GraphQL that the server's answers named, with its limit,
+remaining, reset and the largest used count those answers gave for that reset), the calls since
+the scope's last message by caller kind, rate resource and status class (`2xx`, `304`, `3xx`,
+`4xx`, `5xx`, `error` for a call GitHub did not answer, or `refused` for a call the server refused
+before sending because a hold of its own was in force, under the resource it would have spent),
+every caller kind of the server listed with no calls where it made none, and the holds the server
+set or extended since then with
 their cause. A refused call is counted in the messages alone, not on `/metrics`. A hold's id is
 `<scope>@<start in Unix milliseconds>` for a hold that stops every call of its scope or one
 caller's calls, and `<scope>/<resource>@<start in Unix milliseconds>` for a hold that stops one

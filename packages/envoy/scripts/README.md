@@ -94,34 +94,43 @@ pinned Bun install. Bazel reuses its result until a declared input changes.
 ## e2e-merge-state.sh
 
 Proves on the real listener and the real `envoy-dispatch` that a session subscribed to a pull
-request's topics gets one conflict event when a push makes the pull request's head conflict with
-its base, none while GitHub reads it mergeable, and none twice for one head
-(`internal/mergestate`). It starts the stack `e2e-local.sh` starts (natsd of this checkout's
-build, fixturebuckets and the listener with the GitHub webhook route), Dispatch with its
-merge-state reader on a database of the run's own, a GitHub stand-in (`e2e-merge-state.ts
-github`) and a session that takes its messages from its own durable consumer
+request's topics gets one conflict event when a push makes the pull request's head conflict with its
+base, none while GitHub reads it mergeable, and none twice for one head, and that one query reads
+the pull requests of two repositories (`internal/mergestate`). It starts the stack `e2e-local.sh`
+starts (natsd of this checkout's build, fixturebuckets and the listener with the GitHub webhook
+route), Dispatch with its merge-state reader on a database of the run's own, a GitHub stand-in
+(`e2e-merge-state.ts github`) and a session that takes its messages from its own durable consumer
 (`e2e-merge-state.ts session`).
 
 ```bash
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-  packages/envoy/scripts/e2e-merge-state.sh [--out <dir>] [--listener-bin <path>] [--dispatch-bin <path>]
+  packages/envoy/scripts/e2e-merge-state.sh [--out <dir>] [--listener-bin <path>] [--dispatch-bin <path>] [--until <step>]
 ```
 
 `packages/envoy/scripts/e2e-local.sh --merge-state` runs the same script.
 `LEGION_TEST_PG_DSN` names a loopback PostgreSQL with pgvector, where the run creates a database of
 its own and drops it at the end, and the checkout's Bun dependencies must be installed.
+The helper resolves NATS from `scripts/package.json`, its dependency's workspace, so an isolated
+install needs no root-level NATS link.
 Dispatch reaches the stand-in through `DISPATCH_GITHUB_API_BASE` with a throwaway App key the run
 generates, under `DISPATCH_DEV_SIGNIN=1`, whose boot refuses a GitHub base that is not loopback.
 The stand-in verifies each App JWT against the key's public half and each installation token
 against the tokens it minted, serves the installation catalog the reader resolves a subscribed
 topic through, and answers the GraphQL merge-state query with the head, base and `mergeable` the
 run sets.
+It also serves a second repository of the same installation, whose one pull request is always
+`MERGEABLE`, and records which repositories each query names.
+It answers a query of one unnamed `repository` field and one of several aliased fields alike, so
+`--dispatch-bin` can run a build of either shape.
 The webhooks are signed with the run's secret.
 
 Each step prints `== <step>` and `ok <step>`, or `FAIL <step>: <why>` and ends the run:
 
-- `first-read`: the session subscribes to `notifications.github.<owner>.<repo>.pr.<n>.>` and the
-  listener's scan owes the pull request its first read.
+- `first-read`: the session subscribes to `notifications.github.<owner>.<repo>.pr.<n>.>` in both
+  repositories and the listener's scan owes each pull request its first read.
+- `two-repositories`: a push to the base of each repository, one right after the other, is read in
+  one query that names both. A listing of the records can fall between the two pushes, so the step
+  tries the pair up to three times.
 - `mergeable-true`: a push to the base answered `MERGEABLE` is read, and no conflict event reaches
   the session in a whole confirmation window.
 - `base-conflict`: a push to the base answered `CONFLICTING` gives exactly one conflict event of the
@@ -133,9 +142,14 @@ Each step prints `== <step>` and `ok <step>`, or `FAIL <step>: <why>` and ends t
 - `durable-consumer`: the session's consumer is the durable `s-<session id>`, it acked both events,
   and the stream stores each on the session's own subject.
 - `stand-in-auth`: the stand-in refused no App JWT and no installation token of Dispatch's.
+- `shutdown`: `envoy-dispatch` exits by itself within 10 seconds of SIGTERM, and it released the hold
+  of the merge-state reader first, so another process reads at once and not after the hold runs out.
+- `query-pace`: no two merge-state queries of the run reached the stand-in less than 3 seconds apart.
 
 No setting shortens the confirmation, so the run waits at the code's own timers: its fixed waits
 alone are two 90-second quiet windows and two confirmations of at least 60 seconds each.
+`--until <step>` ends the run with success after that step, `shutdown` and `query-pace`:
+`--until two-repositories` needs none of those waits.
 `--listener-bin` and `--dispatch-bin` run other builds, for a control against another commit.
 The evidence stays in `--out` (default a new directory under `$TMPDIR`): each process's log, the
 stand-in's requests, the session's frames and offers, each webhook's body and answer,
