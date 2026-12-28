@@ -93,7 +93,7 @@ func ruleKind(status int, header http.Header, body ruleBody) LimitKind {
 	if body.read && (body.said == PrimaryLimit || body.said == SecondaryLimit) {
 		return body.said
 	}
-	return UnclassifiedLimit
+	return NoLimit
 }
 
 func parseRuleBody(body []byte) ruleBody {
