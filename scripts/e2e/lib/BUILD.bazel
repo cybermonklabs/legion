@@ -18,7 +18,10 @@ tool_harness_test(
         "loopback_dsn_test.py",
         ":credential_guard",
     ],
-    tools = ["postgresql"],
+    tools = [
+        "loopback_libpq",
+        "postgresql",
+    ],
 )
 
 bun_test(
