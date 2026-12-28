@@ -241,6 +241,11 @@ func (i Issue) VerifiedClosedRoot() bool {
 	return claim.IsTreeRoot(i.Key, i.Tree) && i.Parent == nil && i.ClosedOnChecksAt != nil && i.Status == DoneStatus
 }
 
+// StrandedTodo says the issue is a child left at done with status todo while its tree was not live.
+func (i Issue) StrandedTodo() bool {
+	return !claim.IsTreeRoot(i.Key, i.Tree) && i.Status == "todo" && i.Phase == phase.Done && i.StoppedBy == ""
+}
+
 func (i Issue) Readmittable() bool {
 	return claim.IsTreeRoot(i.Key, i.Tree) && (i.Lingers() || i.Phase == phase.Done)
 }

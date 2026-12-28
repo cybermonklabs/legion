@@ -138,7 +138,7 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 	started.NextChanges++
 	started.NextChangeFollows, started.NextChangeFollowsRepo = issue.Merge.Number, issue.Merge.Repo
 	started.NextChangeStart = record.Merge{}
-	started.ReadmittedGeneration, started.ReadmittedSeq = next, issue.LastDispatchSeq
+	started.ReadmittedGeneration, started.ReadmittedSeq = next, issue.TodoMoveSeq
 	started.SetChildrenWait(nil)
 	started.OwnState, started.Awaiting = record.IssueAdmitted, nil
 	started.Status = "todo"

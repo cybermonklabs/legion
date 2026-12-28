@@ -62,24 +62,39 @@ func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue
 // that a re-admission on the listing records (intake.DispatchIssue.TodoMoveSeq), or zero where the
 // event log up to the listing shows no such move.
 func (w *workflowRuntime) listingWrite(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, int64, error) {
+	change, todo, err := w.listingProof(ctx, recorded, listed)
+	return change, todo.move, err
+}
+
+type todoProof struct {
+	move    int64
+	refused bool
+	replay  []intake.IssueHint
+}
+
+func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, todoProof, error) {
+	if unprovenTodoChild(*recorded, listed) {
+		todo, err := w.unprovenTodoMove(ctx, *recorded, listed)
+		return nil, todo, err
+	}
 	if !recorded.Behind(listed.Seq) {
-		return nil, 0, nil
+		return nil, todoProof{}, nil
 	}
 	var events []json.RawMessage
 	read := false
 	if recorded.StoppedBy != "" {
 		after, err := w.unappliedTodoFrom(ctx, *recorded)
 		if err != nil {
-			return nil, 0, err
+			return nil, todoProof{}, err
 		}
 		if events, err = w.listedEvents(ctx, *recorded, after); err != nil {
-			return nil, 0, err
+			return nil, todoProof{}, err
 		}
 		if err := w.applyStoppedTodo(ctx, recorded, events, listed.Seq); err != nil {
-			return nil, 0, err
+			return nil, todoProof{}, err
 		}
 		if !recorded.Behind(listed.Seq) {
-			return nil, 0, nil
+			return nil, todoProof{}, nil
 		}
 		events = slices.DeleteFunc(events, func(raw json.RawMessage) bool {
 			change, err := intake.StatusChangeOf(raw)
@@ -89,7 +104,7 @@ func (w *workflowRuntime) listingWrite(ctx context.Context, recorded *record.Iss
 	}
 	change, events, read, err := w.listedChange(ctx, *recorded, listed, events, read)
 	if err != nil || !listingReadmits(*recorded, listed) {
-		return change, 0, err
+		return change, todoProof{}, err
 	}
 	if change == nil && (!read || recorded.DispatchStatus == "todo") {
 		after := recorded.LastDispatchSeq
@@ -97,22 +112,63 @@ func (w *workflowRuntime) listingWrite(ctx context.Context, recorded *record.Iss
 			after = 0
 		}
 		if events, err = w.listedEvents(ctx, *recorded, after); err != nil {
-			return nil, 0, err
+			return nil, todoProof{}, err
 		}
 	}
-	moved, err := intake.NewestStatusChangeUpTo(events, listed.Seq)
+	todo, err := w.authorizedTodoMove(*recorded, events, listed.Seq)
+	return change, todo, err
+}
+
+func (w *workflowRuntime) authorizedTodoMove(recorded record.Issue, events []json.RawMessage, upTo int64) (todoProof, error) {
+	moved, err := intake.NewestStatusChangeUpTo(events, upTo)
 	if err != nil || moved == nil || moved.Status != "todo" {
-		return change, 0, err
+		return todoProof{}, err
 	}
-	outdates, err := w.todoOutdatesStops(*recorded, events, moved.Seq)
-	if err != nil || !outdates {
-		if err == nil {
-			w.log.Info("workflow: a listing re-admits no issue on a todo that cannot resume it past a stop sent before that todo; the stop applies on its own notice",
-				"issue", recorded.Key, "todo", moved.Seq, "listed", listed.Seq, "recorded", recorded.LastDispatchSeq)
+	outdates, err := w.todoOutdatesStops(recorded, events, moved.Seq)
+	if err != nil {
+		return todoProof{}, err
+	}
+	if !outdates {
+		w.log.Info("workflow: a listing re-admits no issue on a todo that cannot resume it past a stop sent before that todo; the stop applies on its own notice",
+			"issue", recorded.Key, "todo", moved.Seq, "listed", upTo, "recorded", recorded.LastDispatchSeq)
+		return todoProof{refused: true}, nil
+	}
+	replay, err := stopsAfterTodo(recorded, events, moved.Seq, upTo)
+	return todoProof{move: moved.Seq, replay: replay}, err
+}
+
+func stopsAfterTodo(recorded record.Issue, events []json.RawMessage, move, upTo int64) ([]intake.IssueHint, error) {
+	var todo *intake.IssueHint
+	var replay []intake.IssueHint
+	for i, raw := range events {
+		var head struct {
+			ID   int64  `json:"id"`
+			Seq  int64  `json:"seq"`
+			Type string `json:"type"`
 		}
-		return change, 0, err
+		if err := json.Unmarshal(raw, &head); err != nil {
+			return nil, fmt.Errorf("read event %d of %d of %s for the stops after its todo at %d: %w", i+1, len(events), recorded.Key, move, err)
+		}
+		if head.Seq > upTo {
+			break
+		}
+		switch {
+		case head.Seq == move && move > recorded.LastDispatchSeq:
+			todo = &intake.IssueHint{Issue: recorded.Key, Kind: head.Type, Event: head.ID, Revision: head.Seq, Lifecycle: true}
+		case head.Type == intake.StopReachedEventType && head.Seq > max(move, recorded.LastDispatchSeq):
+			replay = append(replay, intake.IssueHint{Issue: recorded.Key, Kind: head.Type, Event: head.ID, Revision: head.Seq})
+		}
 	}
-	return change, moved.Seq, nil
+	if len(replay) == 0 {
+		return nil, nil
+	}
+	if move > recorded.LastDispatchSeq {
+		if todo == nil {
+			return nil, fmt.Errorf("the event log of %s up to %d holds stops after its todo at %d but not that todo", recorded.Key, upTo, move)
+		}
+		replay = append([]intake.IssueHint{*todo}, replay...)
+	}
+	return replay, nil
 }
 
 // todoOutdatesStops answers whether a re-admission at the issue's move back to todo at seq may
@@ -166,6 +222,121 @@ func (w *workflowRuntime) todoOutdatesStops(recorded record.Issue, events []json
 	stopped := recorded
 	stopped.StoppedBy = stoppedBy
 	return workflow.StoppedTodoEvent(stopped, *move), nil
+}
+
+// unprovenTodoChild says a listing at todo shows a child the record holds at todo with no proven move
+// (record.Issue.TodoMoveSeq 0), which a proven move would re-admit: a child left at done while its
+// tree was not live, or one the listing newly shows handed to Legion.
+func unprovenTodoChild(recorded record.Issue, listed intake.DispatchIssue) bool {
+	return recorded.TodoMoveSeq == 0 && todoChildMayReadmit(recorded, listed)
+}
+
+func staleTodoChild(recorded record.Issue, listed intake.DispatchIssue) bool {
+	return recorded.TodoMoveSeq > 0 && recorded.Behind(listed.Seq) && todoChildMayReadmit(recorded, listed)
+}
+
+func todoChildMayReadmit(recorded record.Issue, listed intake.DispatchIssue) bool {
+	if listed.Status != "todo" || recorded.DispatchStatus != "todo" || recorded.Status != "todo" ||
+		recorded.StoppedBy != "" || claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+		return false
+	}
+	return recorded.Phase == phase.Done || listed.HandedOver && !recorded.HandedOver
+}
+
+func (w *workflowRuntime) unprovenTodoMove(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue) (todoProof, error) {
+	if recorded.StrandedTodo() && !(listed.HandedOver && !recorded.HandedOver) {
+		root, err := w.recordOf(ctx, recorded.Tree)
+		if err != nil || root == nil || root.Readmittable() {
+			return todoProof{}, err
+		}
+	}
+	if recorded.TodoMoveSeq > 0 {
+		return w.storedTodoMove(ctx, recorded, listed)
+	}
+	events, err := w.listedEvents(ctx, recorded, 0)
+	if err != nil {
+		return todoProof{}, err
+	}
+	return w.authorizedTodoMove(recorded, events, listed.Seq)
+}
+
+func (w *workflowRuntime) storedTodoMove(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue) (todoProof, error) {
+	events, err := w.listedEvents(ctx, recorded, recorded.LastDispatchSeq)
+	if err != nil {
+		return todoProof{}, err
+	}
+	changed, err := intake.NewestStatusChange(events, listed.Seq)
+	if err != nil {
+		return todoProof{}, err
+	}
+	if changed == nil || changed.Seq <= recorded.LastDispatchSeq {
+		replay, err := stopsAfterTodo(recorded, events, recorded.TodoMoveSeq, listed.Seq)
+		return todoProof{move: recorded.TodoMoveSeq, replay: replay}, err
+	}
+	todo, err := w.authorizedTodoMove(recorded, events, listed.Seq)
+	todo.refused = todo.refused || todo.move == 0
+	return todo, err
+}
+
+func (w *workflowRuntime) heldStopNotices(ctx context.Context, recorded record.Issue, upTo int64) ([]intake.IssueHint, error) {
+	if recorded.StoppedBy == "" || claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+		return nil, nil
+	}
+	events, err := w.listedEvents(ctx, recorded, recorded.LastDispatchSeq)
+	if err != nil {
+		return nil, err
+	}
+	notices, err := stopsAfterTodo(recorded, events, 0, upTo)
+	if err != nil || len(notices) == 0 {
+		return nil, err
+	}
+	ids := make([]string, len(notices))
+	for i, notice := range notices {
+		ids[i] = intake.DispatchEventID(notice.Event)
+	}
+	taken, err := store.ReadOnly(ctx, w.pool, "read the stop notices of a held child the issue worker took", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+		rows, err := tx.Query(ctx, `select event_id from processed_events where source = 'dispatch' and event_id = any($1)`, ids)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, pgx.RowTo[string])
+	})
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(notices, func(notice intake.IssueHint) bool {
+		return slices.Contains(taken, intake.DispatchEventID(notice.Event))
+	}), nil
+}
+
+func (w *workflowRuntime) replayListedStops(ctx context.Context, events []intake.IssueHint, listed intake.IssueHint) {
+	queue := w.taskIssues
+	if queue == nil {
+		return
+	}
+	var offer func(int)
+	offer = func(i int) {
+		applied := func(err error) {
+			switch {
+			case err != nil:
+				if w.life == nil || w.life.Err() == nil {
+					w.log.Warn("could not replay an event a listing left to the issue worker; the listing reads the issue again",
+						"issue", events[i].Issue, "event", events[i].Event, "seq", events[i].Revision, "error", err)
+					queue.deferRead(listed)
+				}
+			case i+1 < len(events):
+				offer(i + 1)
+			}
+		}
+		if !queue.offer(ctx, events[i], applied) && ctx.Err() == nil {
+			w.log.Warn("could not schedule the replay of an event a listing left to the issue worker; the listing reads the issue again",
+				"issue", events[i].Issue, "event", events[i].Event, "seq", events[i].Revision)
+			queue.deferRead(listed)
+		}
+	}
+	w.log.Info("workflow: a listing takes no issue whose event log holds a stop notice after its record that the listing would pass; the issue worker applies each event at its own sequence",
+		"issue", listed.Issue, "listed", listed.Revision, "events", len(events))
+	offer(0)
 }
 
 func listingReadmits(recorded record.Issue, listed intake.DispatchIssue) bool {
