@@ -234,9 +234,6 @@ func problemOf(name, title string, status int, members []Member) ([]byte, error)
 	if slices.ContainsFunc(members, func(member Member) bool { return slices.Contains(header[:], member.Name) }) {
 		return nil, errProblemMember
 	}
-	if _, _, err := refusalMembers(members); err != nil {
-		return nil, err
-	}
 	typeURI, _ := json.Marshal(dispatchwire.ProblemType(name))
 	titleText, _ := json.Marshal(title)
 	values := [len(header)]json.RawMessage{typeURI, titleText, []byte(strconv.Itoa(status))}
@@ -374,11 +371,9 @@ func refusalMembers(members []Member) (code, message json.RawMessage, err error)
 
 func problemBytes(members []Member) ([]byte, error) {
 	header := ProblemHeaderMembers()
-	var message json.RawMessage
-	for _, member := range members[len(header):] {
-		if member.Name == "error" {
-			message = member.Value
-		}
+	_, message, err := refusalMembers(members[len(header):])
+	if err != nil {
+		return nil, err
 	}
 	if len(message) == 0 || message[0] != '"' {
 		return nil, errNoMessage

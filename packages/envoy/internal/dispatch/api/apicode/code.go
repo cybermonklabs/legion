@@ -58,10 +58,10 @@ func (c Code) InV2() bool { return c.name != "" }
 // StatusFromCall reports whether the code takes its status from the call that writes it.
 func (c Code) StatusFromCall() bool { return c.fromCall }
 
-// Title is the title of an RFC 9457 problem for the code: the title its
-// constructor gives the code whose status is the call's (statusFromCall), since a title read from
-// that status would change from call to call, and the text of its /api/v2 status for every other
-// code; "" for a code /api/v2 does not answer.
+// Title is the title of an RFC 9457 problem for the code: the title its constructor gives the code
+// whose status is the call's (statusFromCall), since a title read from that status would change
+// from call to call, and the text of its /api/v2 status for every other code; "" for a code /api/v2
+// does not answer.
 func (c Code) Title() string {
 	if c.title != "" || !c.InV2() {
 		return c.title
