@@ -21,7 +21,7 @@ func TestAWorkerDoesTheSearchUpkeepOfAnAPIProcess(t *testing.T) {
 	settings := startAzureEmbeddingsFake(t).settings("embed-x")
 	start := func(role string) *dispatchProcess {
 		env := maps.Clone(settings)
-		env["DISPATCH_ROLES"] = role
+		env["DISPATCH_ROLES"], env[blockIndexWakeSetting] = role, "1"
 		p := startDispatchProcessWith(t, storetest.CoverageClockDSN(t, database), dispatchOptions{SigningKey: multiprocessSigningKey, Env: env})
 		t.Cleanup(func() {
 			if t.Failed() {
@@ -47,7 +47,7 @@ func TestAWorkerDoesTheSearchUpkeepOfAnAPIProcess(t *testing.T) {
 	assertUpkeepRoutes(t, database, upkeepCoverageSource(t), api)
 
 	worker = start("worker")
-	upkeepWaitFor(t, database, "the new worker to embed the issue and the comment", `select `+vectors+` = 2`, key, "comment/"+comment)
+	waitForBlockIndex(t, database, "the new worker to index the comment and embed it with the issue", `select `+vectors+` = 2`, key, "comment/"+comment)
 	upkeepWaitFor(t, database, "the new worker to apply every mark", `select `+marks+` = 0`, upkeep.OwnSources)
 	assertUpkeepRoutes(t, database, upkeepCoverageSource(t), api)
 	for _, line := range []string{embeddingQueueLaunchLine, queueHoldLine} {

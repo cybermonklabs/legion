@@ -1069,17 +1069,6 @@ func upkeepBlockIndexWake() map[string]string {
 	return map[string]string{blockIndexWakeSetting: "1"}
 }
 
-func waitForBlockIndex(t *testing.T, db *store.Store, what, sql string, args ...any) {
-	t.Helper()
-	testwait.Eventually(t, what, func() bool {
-		if upkeepSQLBool(t, db, sql, args...) {
-			return true
-		}
-		wakeTwoBuildBlockIndex(t, db)
-		return false
-	})
-}
-
 func waitForUpkeepDeath(t *testing.T, db *store.Store, table, key string) {
 	t.Helper()
 	testwait.Eventually(t, "the embedder to mark "+key+" dead", func() bool {

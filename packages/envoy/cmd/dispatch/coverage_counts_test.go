@@ -653,3 +653,14 @@ func assertUpkeepRoutes(t *testing.T, db *store.Store, source string, ps ...*dis
 		}
 	})
 }
+
+func waitForBlockIndex(t *testing.T, db *store.Store, what, sql string, args ...any) {
+	t.Helper()
+	testwait.Eventually(t, what, func() bool {
+		if upkeepSQLBool(t, db, sql, args...) {
+			return true
+		}
+		upkeepExec(t, db, `select pg_notify($1, '')`, blockIndexTestWakeChannel)
+		return false
+	})
+}
