@@ -280,18 +280,25 @@ The two differ where Dispatch would act for good on the route's answer: the endp
 | `envoy.sessions.v1.successors.dispatch.<identity>` | a `session_id` | `successors`: the answer of `GET /v1/sessions/{session_id}/successors` |
 | `envoy.sessions.v1.roles.dispatch.<identity>` | nothing more | `roles`: each session that holds a role, with its roles |
 
-Every request carries a `request_id`, and its answer echoes it.
-A request that does not decode, or that the endpoint never takes, is a `bad_request`.
+Every request carries a `request_id`, 1 to 128 printable ASCII characters with no space, so that it is one word of the log line, and its answer echoes it.
+A request that does not decode, or that the endpoint never takes, is a `bad_request`, with an empty `request_id` where the request holds none that reads.
+A missing or an unknown field refuses a request too, so one that leaves out an item's `project` or its `read_only` mark is never acted on.
+Dispatch ignores an unknown field of an answer and takes any word as a `reason`, so the listener can add either first.
 Every other failure is `unavailable` with `retry_after_ms` and a `reason`: `refilling` while a copy that the answer needs, the list of private projects among them, cannot be served, `too_large` for an answer past the NATS payload limit, `busy` while 64 requests are in flight, and `failed` for a store or a bus that did not answer, for a message whose subject the deployed stream does not take, or for a request whose handling panicked.
 The listener never answers a list that is short of a row.
-A removal is also `unavailable` where the topics are off the interest row and the write of the session's known-session record failed, since a publish counts its recipients by that record.
+A removal is also `unavailable` where the topics are off the interest row and the session's known-session record was not written, as while its store has not opened, since a publish counts its recipients by that record.
 A repeat of the removal writes the record, and answers the topics asked for.
+The endpoint takes the record's topics from the interest row on the bucket's leader, since a replica that is one write behind still names the removed ones.
+For a session that has no registration, a removal writes no known-session record, so a publish can still count the session as a recipient until that record ends.
+So where a session stops after its removal failed, a repeat answers `removed` and the record keeps the topic, as after `POST /v1/interests/unsubscribe`.
 
 The resolve does the send route's part of a stored send, before Dispatch stores the message.
 It answers `connected`, `no_receiver` or `stopped` for a message that Dispatch may store; `handed_off` for one that a Legion daemon now has; `unknown` for a session that no store knows; and `refused` for a delivery mode that the session does not take.
 It hands off and reports the wake under the message's dedupe key, so a repeat of the request, or the listener's later decision about the stored copy, makes no second one.
-A message whose `project` is named is an item of a private project, and the listener reads the session's entry for it from the bucket's leader.
+One look at the known-session records answers both what they hold and whether they could be read, so a refill that ends meanwhile makes no session `unknown`.
+A message whose `project` is named is an item of a private project, and the listener reads the session's entry for it from the bucket's leader, since its own copy can still name a project that the session's token has lost.
 Where that entry does not name the project, the answer is `outside_projects`, and nothing is probed, handed off or woken.
+The projects of the known-session record do not count, since they are an earlier token's.
 For a session with no entry the answer is `stopped`, `unknown` or `refused`, and its agent gets the wake alone, with nothing of the message.
 A message with no `project` named is handed off only where the rule for a stored message that no session took lets its daemon have it ("Role delivery and exceptions" below).
 One that holds anything of a private project, such as a private parent or a quoted private comment, is answered and its agent woken as for an item of a private project.
@@ -299,14 +306,18 @@ While the list of private projects cannot be read, a message that this rule need
 A session with an entry has no hand-off, and neither has a message that Dispatch sends with `handoff` false or `connected_only` true, so the list has no say in those answers.
 A read names no message, so its `handoff` says that a daemon could take a message for the session, and not that it will take a given one.
 For a direct Send to a live session that can prove first handling, the answer also carries the receiver's epoch and the stream's id, which Dispatch stores with the message.
+It carries neither where the bucket's leader holds another epoch than the entry that was read, since a session that has registered again has another receiver.
 
 The five subscriptions share the queue group `envoy-dispatch-endpoints`, so one listener of an identity takes each request.
 A request is answered only on a reply subject under `_INBOX_envoy.dispatch.<identity>.endpoints.`; one with any other reply subject is dropped and changes nothing.
 A subscription that NATS refuses is tried again every 5 seconds, and after the client replaces its connection.
+Nothing else would bring it back, since the connection of a static NATS user may never reconnect.
+The NATS client answers no error for a refused subscription, so the listener takes any error that its connection reports beside a new one as the refusal.
 `/healthz` answers `dispatch_endpoints` `true` only while all five subscriptions stand and the interest copy can be served; `false` changes no status, since the routes still answer.
 
 Each request writes one INFO line, `listener answered a request to an endpoint for Dispatch`, with its endpoint, request id, outcome and time, and with its session, asker and failure where it has them.
 A request whose handling panics also writes one ERROR line, `listener panicked on a request to an endpoint for Dispatch`, with the stack and nothing of the request but its names, and the listener serves on.
+The line holds the panic's type and not its text, which can hold words of the request.
 Two series are served from the start, whatever the setting: the counter `envoy_dispatch_endpoint_requests_total`, by `endpoint` and `outcome` (the answer's own, or `dropped`), and the histogram `envoy_dispatch_endpoint_duration_seconds`, by `endpoint`.
 
 ## Session state
@@ -2636,7 +2647,8 @@ it and the role still resumes for it. Otherwise the listener judges the message 
 of a private project goes to no daemon: it gets the wake report alone, which holds none of its
 text. So does a message of a public project that the relay would cut for a session with no private
 project, such as one that names a private parent or quotes a private comment, and a message whose
-project cannot be read, while any project is private. While the list
+project cannot be read, while any project is private. Such a message is not handed off cut, since
+its agent, once woken, reads the stored copy under a token of its own. While the list
 of private projects cannot be read, a message that names a project, or whose project cannot be
 read, is sent back for the same wait, and at its last delivery it gets the wake report alone. A
 message that names no project, and any message on a listener that keeps no such list, passes. The

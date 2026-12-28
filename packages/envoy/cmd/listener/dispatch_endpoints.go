@@ -31,8 +31,6 @@ const (
 
 const dispatchEndpointsInFlight = 64
 
-// dispatchEndpointsRenewInterval is how long a subscription that the server refused stays away: a
-// static user's connection may never reconnect, so nothing else would bring it back.
 const dispatchEndpointsRenewInterval = 5 * time.Second
 
 const dispatchEndpointDropped = "dropped"
@@ -72,8 +70,6 @@ func endpointLabels(endpoint, outcome string) [][2]string {
 	return [][2]string{{"endpoint", endpoint}, {"outcome", outcome}}
 }
 
-// dispatchEndpoints checks no caller: the queue rows and the reply prefix of Dispatch's grant are what
-// keeps every other client away.
 type dispatchEndpoints struct {
 	d             *listenerDeps
 	logger        *logging.Logger
@@ -167,7 +163,6 @@ func (e *dispatchEndpoints) stop(ctx context.Context) {
 	}
 }
 
-// take runs on the subscription's own goroutine, which nats.go gives one request at a time.
 func (e *dispatchEndpoints) take(msg *nats.Msg) {
 	received, endpoint := time.Now(), e.subjects[msg.Subject]
 	if !strings.HasPrefix(msg.Reply, e.replies) {
@@ -189,7 +184,6 @@ func (e *dispatchEndpoints) serve(msg *nats.Msg, received time.Time, endpoint st
 	call := newEndpointCall(endpoint, msg.Data)
 	defer func() {
 		if panicked := recover(); panicked != nil {
-			// The panic's own text can hold words of the request.
 			e.logger.Error("listener panicked on a request to an endpoint for Dispatch",
 				append(call.named(), slog.String("panic", fmt.Sprintf("%T", panicked)), slog.String("stack", string(debug.Stack())))...)
 			e.answer(msg, received, call.unavailable(listenerwire.DispatchUnavailableFailed, errEndpointPanicked))

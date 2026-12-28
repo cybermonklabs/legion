@@ -131,7 +131,7 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 		}
 	}
 	if !filterHeld {
-		err = writeFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"), true)
+		err = writeFollowedTopics(ctx, d, sessionID, storedTopics, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"), true)
 		if err == nil {
 			return refusedNarrowing{}, nil
 		}

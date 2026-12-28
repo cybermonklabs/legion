@@ -1,14 +1,8 @@
-/**
- * A request is read strictly: an unknown or a missing field refuses it, so a caller that leaves out
- * the item's private project, or the `read_only` mark, is refused instead of acted for. An answer's
- * unknown fields are ignored, so the listener can add one before Dispatch reads it.
- */
 import { z } from "zod";
 import { EnvelopeSchema } from "./envelope";
 import type { DispatchEndpoint } from "./envoy-native-subjects";
 import { lazySchema } from "./lazy-schema";
 
-/** Printable ASCII, so the id is one word of the listener's log line in any encoding. */
 export const DISPATCH_ENDPOINT_REQUEST_ID_PATTERN = /^[!-~]{1,128}$/;
 
 export const DISPATCH_ENDPOINT_UNAVAILABLE_REASONS = [
@@ -115,12 +109,10 @@ export const SessionsRolesRequestSchema = /* @__PURE__ */ lazySchema(
   () => z.strictObject({ request_id: requestId() })
 );
 
-/** The request that it answers may hold no id that reads, and `request_id` is then empty. */
 export const DispatchBadRequestSchema = /* @__PURE__ */ lazySchema("DispatchBadRequestSchema", () =>
   z.object({ request_id: z.string(), outcome: z.literal("bad_request"), error: text() })
 );
 
-/** `reason` is any word: one that a later listener adds is still `unavailable` to its reader. */
 export const DispatchUnavailableSchema = /* @__PURE__ */ lazySchema(
   "DispatchUnavailableSchema",
   () =>
@@ -174,11 +166,6 @@ export const DirectSendReceiverSchema = /* @__PURE__ */ lazySchema("DirectSendRe
   z.object({ epoch: text(), stream_id: text() })
 );
 
-/**
- * `handoff` says whether a Legion daemon could take a message for a session of state `gone` or
- * `unknown`, and not that it will take a given one: a read names no message, and one that holds
- * anything of a private project goes to no daemon.
- */
 export const ResolvedSessionSchema = /* @__PURE__ */ lazySchema("ResolvedSessionSchema", () =>
   z.object({
     session_id: text(),

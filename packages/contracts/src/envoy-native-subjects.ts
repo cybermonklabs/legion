@@ -55,10 +55,6 @@ export const ENVOY_DISPATCH_ENDPOINTS = [
   "sessions_roles",
 ] as const;
 export type DispatchEndpoint = (typeof ENVOY_DISPATCH_ENDPOINTS)[number];
-/**
- * The longest name JetStream gives a consumer. The identity of a Dispatch is its machine id as its
- * listener's durable spells it, so no identity that serves is longer.
- */
 export const ENVOY_DISPATCH_IDENTITY_MAX_BYTES = 255;
 export const ENVOY_INBOX_ROOT = "_INBOX_envoy." as const;
 export const ENVOY_SESSION_INBOX_PREFIX = `${ENVOY_INBOX_ROOT}session.` as const;

@@ -28,31 +28,29 @@ type sendTarget struct {
 
 func readSendTarget(ctx context.Context, d *listenerDeps, sessionID string, bound time.Duration, accept func(session.State) bool) (sendTarget, error) {
 	entry, state, err := liveSessionEntry(ctx, d.clk(), d.sessions, sessionID, bound, accept, d.sessions.Refresh)
-	return sendTargetOf(d, sessionID, entry, state, err)
+	target, _ := sendTargetOf(d, sessionID, entry, state, err)
+	return target, err
 }
 
-// readDispatchTarget reads more than readSendTarget, since Dispatch ends an item for good on its answer:
-// the cached entry can name a project that the session's token has lost, and while the known-session
-// records cannot be read, a session with no entry is not one that nobody knows.
 func readDispatchTarget(ctx context.Context, d *listenerDeps, sessionID string, bound time.Duration, project *string) (sendTarget, error) {
 	readEntry, read := liveSessionEntry, d.sessions.Refresh
 	if project != nil {
 		readEntry, read = readSessionEntry, d.sessions.RefreshFromLeader
 	}
 	entry, state, err := readEntry(ctx, d.clk(), d.sessions, sessionID, bound, notGone, read)
-	target, err := sendTargetOf(d, sessionID, entry, state, err)
-	if errors.Is(err, nats.ErrKeyNotFound) && !errors.Is(err, bus.ErrRefused) && !target.recorded && !d.known.Opened() && !d.known.BucketMissing() {
-		return target, fmt.Errorf("read the known-session record of session %s: %w", sessionID, session.ErrKnownSessionsUnavailable)
+	target, recordErr := sendTargetOf(d, sessionID, entry, state, err)
+	if recordErr != nil && !errors.Is(err, bus.ErrRefused) {
+		return target, fmt.Errorf("read the known-session record of session %s: %w", sessionID, recordErr)
 	}
 	return target, err
 }
 
-func sendTargetOf(d *listenerDeps, sessionID string, entry session.SessionEntry, state session.State, err error) (sendTarget, error) {
-	target := sendTarget{sessionID: sessionID, entry: entry, state: state, hasEntry: err == nil}
-	if errors.Is(err, nats.ErrKeyNotFound) {
-		target.known, target.recorded = d.known.Get(sessionID)
+func sendTargetOf(d *listenerDeps, sessionID string, entry session.SessionEntry, state session.State, entryErr error) (target sendTarget, recordErr error) {
+	target = sendTarget{sessionID: sessionID, entry: entry, state: state, hasEntry: entryErr == nil}
+	if errors.Is(entryErr, nats.ErrKeyNotFound) {
+		target.known, target.recorded, recordErr = d.known.Lookup(sessionID)
 	}
-	return target, err
+	return target, recordErr
 }
 
 func (t sendTarget) verdict(address, payload string) forwardVerdict {
@@ -117,8 +115,6 @@ func decideSend(ctx context.Context, d *listenerDeps, target sendTarget, duty se
 	return decision, nil
 }
 
-// directSendReceiver answers an epoch only where the entry and the bucket's leader agree on it: a target
-// that registered again since the entry was read has another receiver.
 func directSendReceiver(ctx context.Context, d *listenerDeps, target sendTarget, item contracts.Envelope, send *listenerwire.DirectSend, connectedOnly bool) (epoch, streamID string) {
 	if send == nil || item.Source != "dispatch" || item.Role != "" || connectedOnly ||
 		!target.hasEntry || !sessionIsLive(target.state) || !receivesFirstHandling(target.entry) ||

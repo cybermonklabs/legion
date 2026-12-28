@@ -81,8 +81,6 @@ func (q *QueueSubscriptions) Renew() error {
 	return errors.Join(failed...)
 }
 
-// subscribe takes any error that the connection reports beside the subscription as its refusal:
-// QueueSubscribe answers none, and a later error hides an earlier one (nats.Conn.LastError).
 func (q *QueueSubscriptions) subscribe(conn *nats.Conn, subject string) (*nats.Subscription, error) {
 	sub, taken, err := q.client.sendCore(recoverableSubscription{
 		transport: coreSubscription, subject: subject, queue: q.queue, handler: q.handler,

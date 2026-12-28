@@ -184,8 +184,6 @@ func (h *stagedHub) awaitStarted(t *testing.T, s *stagedServer) error {
 	if err := awaitReady(t, s.name, s.proc, listeningForRoutes(s.route)); err != nil {
 		return fmt.Errorf("%s did not start: %w\n%s", s.name, err, s.proc.Output.String())
 	}
-	// Not the launch: a loaded machine can take longer from there to the server's first line than the
-	// check allows a container.
 	s.startedAt = s.stamps.first().Truncate(time.Second)
 	out := s.proc.Output.String()
 	s.client = natsListenPort(t, out, "Listening for client connections on "+s.host+":")

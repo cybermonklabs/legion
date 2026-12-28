@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -85,6 +87,17 @@ func (rig *endpointsRig) putEntry(t *testing.T, sessionID string, change func(*s
 		t.Fatalf("store the entry of %s: %v", sessionID, err)
 	}
 	return entry
+}
+
+func (rig *endpointsRig) holdDirectEntryRead(t *testing.T, sessionID string) {
+	t.Helper()
+	swapSessionHandle(t, rig.deps.consumers, rig.harness.sessions, func(old bus.KeyValue) bus.KeyValue {
+		stale, err := old.Get(sessionID)
+		if err != nil {
+			t.Fatalf("read the entry of %s to hold its direct read at: %v", sessionID, err)
+		}
+		return bus.NewKeyValue(staleInterestKV{KeyValue: old.Legacy(), stale: stale}, old.WatchHandle(), old.Streams())
+	})
 }
 
 func (rig *endpointsRig) requireOneWake(t *testing.T, sessionID, without string) {
@@ -225,7 +238,6 @@ func TestAPrivateItemNeedsATokenOfItsProject(t *testing.T) {
 		})
 	}
 
-	// Each form of the request has sessions of its own, since a read of the leader renews the copy.
 	private := map[string]any{"project": project}
 	forms := map[string]struct {
 		request        func(sessionID string) map[string]any
@@ -249,12 +261,17 @@ func TestAPrivateItemNeedsATokenOfItsProject(t *testing.T) {
 	}
 	rig.harness.sessions.StopWatch()
 	for form, ask := range forms {
-		t.Run("a copy behind the session's next token, "+form, func(t *testing.T) {
+		t.Run("a copy and a replica behind the session's next token, "+form, func(t *testing.T) {
 			lost, gained := "ses_scope_lost_"+form, "ses_scope_gained_"+form
+			rig.holdDirectEntryRead(t, lost)
+			rig.holdDirectEntryRead(t, gained)
 			rig.putEntry(t, lost, func(entry *session.SessionEntry) { entry.Projects = []string{} })
 			rig.putEntry(t, gained, func(entry *session.SessionEntry) { entry.Projects = []string{project} })
 			if held := rig.entry(t, lost).Projects; !slices.Contains(held, project) {
 				t.Fatalf("the listener's copy already holds the projects %v of %s: the test would prove nothing", held, lost)
+			}
+			if direct, err := rig.harness.sessions.Refresh(testwait.Context(t), lost); err != nil || !slices.Contains(direct.Projects, project) {
+				t.Fatalf("a direct read already answers the projects %v of %s (%v): the test would prove nothing", direct.Projects, lost, err)
 			}
 			rig.requireOutcome(t, "an item of a project that the token has lost", ask.request(lost), ask.refused)
 			rig.requireOutcome(t, "an item of a project that the token has gained", ask.request(gained), ask.shown)
@@ -279,28 +296,60 @@ func TestTheResolveNamesNoSessionUnknownWhileItsRecordsRefill(t *testing.T) {
 	rig.standIn(t, live)
 	rig.register(t, stopped, nil)
 	rig.stop(t, stopped)
+	const pastBound = time.Second
+	copyClock := &listenerClock{now: time.Now()}
+	var servedFromTheSecondLook, looked atomic.Bool
+	replaceWatcher(t, rig.known, "watcher", "known session store", unwrappedKV, kvwatch.WithRequestWait(untilGiveUp(t)), kvwatch.WithNow(func() time.Time {
+		now := copyClock.Now()
+		if servedFromTheSecondLook.Load() && looked.Swap(true) {
+			return now.Add(-pastBound)
+		}
+		return now
+	}))
+	testwait.Eventually(t, "the known-session copy's first read", rig.known.Opened)
 	rig.serve(t)
 	read := func(sessionID string, project any) map[string]any {
 		return map[string]any{"read_only": listenerwire.ResolveReadSend, "session_id": sessionID, "project": project}
 	}
 
-	rig.deps.known = &session.KnownSessions{}
-	for _, project := range []any{nil, "PRIV"} {
-		for _, sessionID := range []string{stopped, unknown, agent} {
-			for form, request := range map[string]map[string]any{
-				"a send": resolveRequest(dispatchItem(sessionID), sessionID, map[string]any{"project": project}),
-				"a read": read(sessionID, project),
-			} {
-				requireRefusal(t, fmt.Sprintf("%s for %s of the project %v", form, sessionID, project), rig.resolve(t, request),
-					listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableRefilling)
+	rig.known.Disconnected()
+	copyClock.Advance(staleBound + pastBound)
+	if rig.known.Opened() {
+		t.Fatal("control: the known-session copy is served past its stale bound, so nothing refills")
+	}
+	for _, store := range []struct {
+		name          string
+		known         *session.KnownSessions
+		endsAfterLook bool
+	}{
+		{"a store that never opened", &session.KnownSessions{}, false},
+		{"an open store that refills", rig.known, false},
+		{"an open store that refills until just after the first look at it", rig.known, true},
+	} {
+		rig.deps.known = store.known
+		servedFromTheSecondLook.Store(store.endsAfterLook)
+		for _, project := range []any{nil, "PRIV"} {
+			for _, sessionID := range []string{stopped, unknown, agent} {
+				for form, request := range map[string]map[string]any{
+					"a send": resolveRequest(dispatchItem(sessionID), sessionID, map[string]any{"project": project}),
+					"a read": read(sessionID, project),
+				} {
+					looked.Store(false)
+					requireRefusal(t, fmt.Sprintf("%s: %s for %s of the project %v", store.name, form, sessionID, project), rig.resolve(t, request),
+						listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableRefilling)
+				}
+				requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, sessionID)
+				rig.requireHandoffs(t, sessionID, 0)
 			}
-			requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, sessionID)
-			rig.requireHandoffs(t, sessionID, 0)
 		}
 	}
+	servedFromTheSecondLook.Store(false)
 	rig.requireOutcome(t, "a send to a session with an entry", resolveRequest(dispatchItem(live), live), listenerwire.DispatchOutcomeConnected)
 
-	rig.deps.known = rig.known
+	if err := rig.known.Rewatch(testwait.Context(t), rig.harness.client.Conn); err != nil {
+		t.Fatalf("read the known-session bucket again: %v", err)
+	}
+	testwait.Eventually(t, "the refill to end", rig.known.Opened)
 	private := map[string]any{"project": "PRIV"}
 	for sessionID, outcome := range map[string]string{stopped: listenerwire.DispatchOutcomeStopped, unknown: listenerwire.DispatchOutcomeUnknown} {
 		rig.requireOutcome(t, "control: a send to "+sessionID+" once the records are read", resolveRequest(dispatchItem(sessionID), sessionID, private), outcome)
@@ -546,7 +595,6 @@ func TestAPrivateItemToAStoppedSessionReportsOnlyTheWake(t *testing.T) {
 		sent.Payload = payload
 		return resolveRequest(sent, sessionID, changes...)
 	}
-	// The listener's list of private projects can be older than Dispatch's.
 	named := map[string]any{"project": "LATER"}
 	const stopped, unknown, refused = listenerwire.DispatchOutcomeStopped, listenerwire.DispatchOutcomeUnknown, listenerwire.DispatchOutcomeRefused
 	rows := []struct {

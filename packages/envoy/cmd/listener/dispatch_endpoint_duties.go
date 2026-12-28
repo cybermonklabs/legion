@@ -103,20 +103,15 @@ func unfollow(ctx context.Context, d *listenerDeps, request listenerwire.Interes
 	return outcome, listenerwire.InterestsUnfollowAnswer{RequestID: request.RequestID, Outcome: outcome, Removed: removal.Removed}, err
 }
 
-// recordRemoval fails where the known-session record can still name the removed topics: a publish
-// counts its recipients by the record, and only a caller that hears of the failure asks again.
 func recordRemoval(ctx context.Context, d *listenerDeps, sessionID string) error {
-	// A store that has not opened its bucket writes nothing and answers no error.
 	unopened := d.known.Unreadable()
-	err := writeFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "unsubscribe"), false)
+	err := writeFollowedTopics(ctx, d, sessionID, leaderTopics, sentSeries(d.checkCounters.RecordWrites, "term", "unsubscribe"), false)
 	if err == nil && unopened {
 		return fmt.Errorf("write the known-session record of session %s: %w", sessionID, session.ErrKnownSessionsUnavailable)
 	}
 	return err
 }
 
-// holdsProject reads the entry alone. The known-session record's projects are those of an earlier
-// token, which the session may hold no longer.
 func (t sendTarget) holdsProject(project *string) bool {
 	return project == nil || slices.Contains(t.entry.Projects, *project)
 }

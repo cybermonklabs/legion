@@ -55,8 +55,6 @@ func (hub *dispatchHub) listen(t *testing.T, env ...string) *listenerProcess {
 	return startHubListener(t, hub.URL(), endpointsMachine, append(env, bus.NkeySeedEnvVar+"="+hub.seed)...)
 }
 
-// listenUnrestricted starts a listener that takes registrations: Dispatch's grant holds no call for
-// a session's consumer, so the listener beside Dispatch refuses each one.
 func (hub *dispatchHub) listenUnrestricted(t *testing.T, machineID string, env ...string) *listenerProcess {
 	t.Helper()
 	return startHubListener(t, hub.AdminURL, machineID, env...)

@@ -108,8 +108,6 @@ func privateFrameVerdict(held sessionScope, current func() (private []string, re
 	return verdict
 }
 
-// handOffVerdict drops an item that the rule would cut, and does not have it handed off cut: its agent,
-// once woken, reads the stored copy under a token of its own.
 func (p *privateProjects) handOffVerdict(scope copyScope) frameVerdict {
 	if p == nil {
 		return framePasses()

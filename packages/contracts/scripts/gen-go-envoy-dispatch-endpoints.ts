@@ -18,9 +18,7 @@ const bodies: readonly (readonly [name: string, schema: z.ZodType])[] = Object.e
   name.endsWith("Schema") ? [[name.slice(0, -"Schema".length), value as z.ZodType] as const] : []
 );
 
-// A lazy schema and the schema it builds are two objects that share their internals, and a wrapper
-// such as `.nullable()` holds the second.
-const names = new Map(
+const nameOfInternals = new Map(
   [["Envelope", StoredEnvelopeSchema] as const, ...bodies].map(([name, schema]) => [
     schema._zod,
     name,
@@ -28,7 +26,7 @@ const names = new Map(
 );
 
 function goName(schema: z.ZodType): string | undefined {
-  return names.get(schema._zod);
+  return nameOfInternals.get(schema._zod);
 }
 
 interface Field {

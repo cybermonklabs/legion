@@ -365,6 +365,32 @@ func TestTheInterestsEndpointsAnswerAsTheRoutes(t *testing.T) {
 			t.Fatalf("the record of %s holds the topics %v after the removal, want %s without %s", follower, topics, kept, topic)
 		}
 	})
+
+	t.Run("a removal whose row a replica still answers as it was", func(t *testing.T) {
+		t.Parallel()
+		const follower, topic, kept = "ses_replica_behind_removal", "notifications.team.behind", "notifications.team.ahead"
+		rig := newEndpointsRig(t)
+		rig.register(t, follower, map[string]any{"topics": []string{topic, kept}})
+		rows, err := rig.harness.client.JS().KeyValue(bus.InterestBucket)
+		if err != nil {
+			t.Fatalf("open the interest bucket: %v", err)
+		}
+		before, err := rows.Get(follower)
+		if err != nil {
+			t.Fatalf("read the row of %s before the removal: %v", follower, err)
+		}
+		holdInterestCopyAt(t, rig.harness.registry, before)
+		rig.serve(t)
+		requireSameJSON(t, "the removal", rig.ask(t, unfollow, map[string]any{"session_id": follower, "topics": []string{topic}, "asker": person}),
+			map[string]any{"outcome": listenerwire.DispatchOutcomeRemoved, "removed": []string{topic}})
+		record, _ := rig.known.Get(follower)
+		if direct, _, err := rig.harness.registry.RefreshAt(testwait.Context(t), follower); err != nil || !slices.Contains(direct.Topics, topic) {
+			t.Fatalf("control: a direct read of the row of %s answers the topics %v (%v), so no replica is behind", follower, direct.Topics, err)
+		}
+		if slices.Contains(record.Topics, topic) || !slices.Contains(record.Topics, kept) {
+			t.Fatalf("the record of %s holds the topics %v after the removal, want %s without %s, which the leader's row no longer holds", follower, record.Topics, kept, topic)
+		}
+	})
 }
 
 func TestTheSessionsEndpointsAnswerAsTheRoutes(t *testing.T) {
