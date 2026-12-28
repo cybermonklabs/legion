@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -173,10 +175,11 @@ func TestALabelOnlyListingLeavesAHeldChildOfALingeringTreeAsItStood(t *testing.T
 		walked bool
 		third  json.RawMessage
 		notice bool
+		heldAt int64
 	}{
 		{name: "its notice at 3 delivered before the listing", third: listedProofNotice(3, 9), notice: true},
 		{name: "the walk's mark, its notice at 3 only in Dispatch's log", walked: true, third: listedProofNotice(3, 9), notice: true},
-		{name: "the walk's mark, a title edit at 3", walked: true, third: listedProofMove(3, listedProofPerson, "todo", false, "title")},
+		{name: "the walk's mark, a title edit at 3", walked: true, third: listedProofMove(3, listedProofPerson, "todo", false, "title"), heldAt: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -196,6 +199,12 @@ func TestALabelOnlyListingLeavesAHeldChildOfALingeringTreeAsItStood(t *testing.T
 			r := newListedProofRig(t, log, child, lingeringProofRoot())
 			if tc.walked {
 				r.mark(writeChild)
+				if tc.heldAt > 0 {
+					seedCatchUp(t, r.w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+						_, err := records.HoldStopSeq(ctx, tx, writeChild, listedProofSource, tc.heldAt)
+						return err
+					})
+				}
 			} else {
 				r.notice(3)
 			}
