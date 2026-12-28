@@ -123,6 +123,7 @@ func stop(t *testing.T, processes ...*dispatchProcess) {
 	}
 	for _, p := range processes {
 		p.WaitExit(t, "SIGTERM")
+		probeShutdownLog(t, p)
 	}
 }
 
