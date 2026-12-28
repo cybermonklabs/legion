@@ -879,7 +879,7 @@ func TestAProcessAtEveryFloorDoesItsWork(t *testing.T) {
 			t.Fatalf("subscribe to %s: %v", subject, err)
 		}
 	}
-	if err := nc.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := nc.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the NATS subscriptions: %v", err)
 	}
 	issue, artifact := p.createIssueIn(t, project, title, "Before both edits")
@@ -996,7 +996,7 @@ func TestTheAPIServesWithNoFailedRequestWhileAWorkerDies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := nc.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := nc.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1220,6 +1220,7 @@ var workerTakeovers = []workerTakeover{
 	{name: "suggestion-outcomes", doneSQL: `select not exists (select from request_keys where idempotency_key = 'takeover-expired') and not exists (select from dpop_proofs where jti = 'takeover-expired')`},
 	{name: api.DeliveryResumeLease, doneSQL: `select exists (select from comment_deliveries d join comments c on c.id = d.comment_id where c.body = 'Owed at takeover' and d.state = 'failed')`},
 	{name: "server-processes", doneSQL: `select not exists (select from server_processes where commit = 'takeover-stale')`},
+	{name: "search-items-worker", otherTest: "TestTheSearchQueueDrainsWithinItsBoundAfterTheProcessHoldingItsBatchStops"},
 	{name: "parent-status-repair-once-ready", otherTest: bootRepairTakeoverTest},
 	{name: "retire-plain-refresh-tokens", otherTest: bootRepairTakeoverTest},
 	{name: "restore-decided-wordings", otherTest: bootRepairTakeoverTest},

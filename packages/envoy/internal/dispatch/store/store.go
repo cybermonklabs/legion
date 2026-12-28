@@ -43,6 +43,7 @@ type Store struct {
 
 type storeSettings struct {
 	TextVersionsReachMargin        time.Duration
+	SearchItemsWorkerIdle          time.Duration
 	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
 	beforeBaseline                 func(ctx context.Context) error
 	inBaseline                     func(ctx context.Context) error
@@ -96,6 +97,7 @@ type openOptions struct {
 	indexBuildBudget    time.Duration
 	hasIndexBuildBudget bool
 	retired             []string
+	decorators          []Decorator
 }
 
 func WithRoles(set roles.Set) OpenOption {
@@ -122,6 +124,11 @@ func WithMaxConnIdleTime(idle time.Duration) OpenOption {
 		options.maxConnIdleTime = idle
 		options.hasMaxConnIdleTime = true
 	}
+}
+
+// WithDecorator opens the pool under decorators, as NewPool does.
+func WithDecorator(decorators ...Decorator) OpenOption {
+	return func(o *openOptions) { o.decorators = decorators }
 }
 
 func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, error) {
@@ -210,12 +217,12 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 		pool.Close()
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
-	wrapped := &Pool{
+	wrapped := (&Pool{
 		pool:        pool,
 		roles:       options.roles,
 		poolSizes:   sizes,
 		baseAppName: config.ConnConfig.RuntimeParams["application_name"],
-	}
+	}).under(options.decorators)
 	if options.leaseCallers != nil {
 		if err := wrapped.UseLeaseCallers(options.leaseCallers); err != nil {
 			wrapped.Close()

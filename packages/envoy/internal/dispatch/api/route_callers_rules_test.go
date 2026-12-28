@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -18,7 +19,7 @@ import (
 func (w *callerWorld) hidesTarget(t *testing.T, mount callerMount, presented *http.Request, call callerCall) bool {
 	t.Helper()
 	seen, _ := w.served.seenTargetOf(mount.route, nil)
-	if mount.socket || seen == nil || viewerSeesEveryRow(call.viewer) {
+	if mount.socket || seen == nil || access.SeesEveryRow(call.viewer) {
 		return false
 	}
 	asked := presented.Clone(presented.Context())

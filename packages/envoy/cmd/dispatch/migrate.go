@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -47,6 +48,13 @@ func migrateCommand(ctx context.Context, args []string, env settingValues, stdou
 		return migrateWait(ctx, env, timeout, stderr)
 	}
 	boot, cfg, problems := collectConfig(env, processEnvironNames())
+	problems = slices.DeleteFunc(problems, func(problem settingProblem) bool {
+		if problem.Class != "unknown" {
+			return false
+		}
+		slog.Warn("dispatch: migrate goes on past a setting this build does not know", "setting", problem.Name)
+		return true
+	})
 	if !printConfigCheck(problems, stdout, stderr) {
 		return 1
 	}
