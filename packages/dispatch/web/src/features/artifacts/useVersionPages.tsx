@@ -1,3 +1,4 @@
+import { LoadingText } from "@legion/design/ui/compact";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
@@ -36,9 +37,7 @@ export function useVersionPages(
     else if (query.isError && pages === undefined) void query.refetch();
   };
   const afterOptions = !paged ? null : query.isFetching ? (
-    <p className="px-3 py-2 text-sm" role="status">
-      Loading versions…
-    </p>
+    <LoadingText className="px-3 py-2 text-sm" tone="inherit">Loading versions…</LoadingText>
   ) : query.isError || query.hasNextPage ? (
     <button className="min-h-11 w-full px-3 py-2 text-left text-sm" onClick={more} type="button">
       {query.isError ? "Retry loading versions" : "Load older versions"}

@@ -1,4 +1,4 @@
-import { Button, Collapsible } from "@legion/design/ui/compact";
+import { Button, Collapsible, LoadingText } from "@legion/design/ui/compact";
 import type { ReactNode } from "react";
 import { useUserPreference } from "../shell/userPreference";
 
@@ -27,7 +27,9 @@ export function NavSection({
         triggerLabel={`${closed ? "Show" : "Hide"} ${label.toLowerCase()}`}
       >
         {pending ? (
-          <p className="text-sm text-text-muted" id={controls}>Loading {label.toLowerCase()}…</p>
+          <LoadingText className="text-sm text-text-muted" id={controls} tone="inherit">
+            {`Loading ${label.toLowerCase()}…`}
+          </LoadingText>
         ) : failed ? (
           <div id={controls}>
             <p className="text-sm text-danger" role="alert">Could not load {label.toLowerCase()}.</p>

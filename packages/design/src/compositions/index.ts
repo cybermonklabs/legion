@@ -17,6 +17,7 @@ export {
   type CardHeaderWriteFailure,
 } from "./CardHeader";
 export { EmptyState, type EmptyStateProps, type EmptyValue } from "./EmptyState";
+export { InlineRow, type InlineRowProps } from "./InlineRow";
 export type {
   ActionValue,
   ButtonActionValue,

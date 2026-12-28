@@ -16,6 +16,7 @@ export interface ComponentPickerProps {
   readonly loading?: boolean;
   readonly onOpenChange?: (open: boolean) => void;
   readonly onSave: (ids: string[]) => void;
+  readonly reserveLabel?: boolean;
   readonly saving: boolean;
   readonly selected: readonly string[];
   readonly triggerAriaLabel: string;
@@ -29,6 +30,7 @@ export function ComponentPicker({
   loading = false,
   onOpenChange,
   onSave,
+  reserveLabel = false,
   saving,
   selected,
   triggerAriaLabel,
@@ -74,6 +76,11 @@ export function ComponentPicker({
       onSave(draft);
     }
   };
+  const savingLabel = page === null ? (
+    "Saving…"
+  ) : (
+    <span {...page.pageChrome}>{page.ANSWER_LINES.saving_components}</span>
+  );
   return (
     <MultiSelect
       ariaDisabled={saving}
@@ -91,13 +98,15 @@ export function ComponentPicker({
       triggerAriaLabel={triggerAriaLabel}
       triggerClassName={page === null ? secondaryButtonCompact : PAGE_TRIGGER}
     >
-      {}
-      {saving ? (
-        page === null ? (
-          "Saving…"
-        ) : (
-          <span {...page.pageChrome}>{page.ANSWER_LINES.saving_components}</span>
-        )
+      {reserveLabel && saving ? (
+        <span className="inline-grid text-start">
+          <span aria-hidden="true" className="invisible col-start-1 row-start-1">
+            {children}
+          </span>
+          <span className="col-start-1 row-start-1">{savingLabel}</span>
+        </span>
+      ) : saving ? (
+        savingLabel
       ) : (
         (children ?? "Components")
       )}

@@ -11,7 +11,7 @@ import type {
   BroadcastRecipient,
   MessageDeliveryMode,
 } from "../../api/types";
-import { EmptyState } from "../../components/EmptyState";
+import { EmptyState } from "@legion/design/compositions/empty-state";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "@legion/design/ui/compact";

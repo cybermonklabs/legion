@@ -1401,14 +1401,20 @@ test("the live view retries a read mark that failed to save", async () => {
     putAgentState,
   });
 
-  await waitFor(() => expect(agentsLink()).toHaveTextContent("New replies 2"));
+  await waitFor(() => {
+    expect(agentsLink()).toHaveAccessibleName("Agents New replies 2");
+    expect(agentsLink()).toHaveTextContent(/^Agents\s*2$/);
+  });
   await waitFor(() => expect(putAgentState).toHaveBeenCalledTimes(1));
   await onFakeClock(async () => {
     await act(async () => {
       refused.reject(new ApiError(503, { code: "UNAVAILABLE", error: "restarting" }));
     });
     await jump(FIRST_BACKOFF_MS);
-    await waitFor(() => expect(agentsLink().textContent).toBe("Agents"));
+    await waitFor(() => {
+      expect(agentsLink()).toHaveAccessibleName("Agents");
+      expect(agentsLink().textContent).toBe("Agents");
+    });
   });
 });
 

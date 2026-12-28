@@ -1,5 +1,6 @@
 import { PROJECT_NAME_MAX } from "@legion/contracts/dispatch-api-constants";
 import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
+import { LoadingText } from "@legion/design/ui/compact";
 import type { Mutation, QueryKey, QueryStatus } from "@tanstack/react-query";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
@@ -33,7 +34,7 @@ import {
   TableShell,
 } from "../../components/TableShell";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { dangerHoverText, textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
+import { dangerHoverText, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
   dangerText,
@@ -104,7 +105,7 @@ export function ProjectsSection(): ReactNode {
         Native issues are grouped under a project key, such as CORE-1.
       </p>
 
-      {projects.isPending ? <p className={`mt-6 ${textMutedOnCanvas}`}>Loading projects…</p> : null}
+      {projects.isPending ? <LoadingText className="mt-6">Loading projects…</LoadingText> : null}
       {projects.isError ? (
         <div className="mt-6">
           <QueryError

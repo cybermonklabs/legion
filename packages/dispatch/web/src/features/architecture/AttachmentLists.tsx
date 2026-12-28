@@ -1,6 +1,8 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { InlineRow } from "@legion/design/compositions/inline-row";
+import { Button } from "@legion/design/ui/compact";
 import { type FormEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useHref, useLinkClickHandler } from "react-router-dom";
 import type {
   ArchitectureTree,
   ArchitectureTreeIssueRef,
@@ -8,7 +10,7 @@ import type {
   ArchitectureTreeRetired,
 } from "../../api/types";
 import { returnFromPlaceOf } from "../../components/focus-place";
-import { heldOrDisabled, heldPress } from "../../components/held-press";
+import { armHeldClick, heldPress } from "../../components/held-press";
 import { StatusPill } from "../../components/list/status";
 import { TruncatedText } from "../../components/TruncatedText";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
@@ -264,6 +266,10 @@ function UnassignedRow({
   tree: ArchitectureTree;
 }): ReactNode {
   const write = useListWrite(issue, project, registry);
+  const route = { key: issue.key, kind: "issue" } as const;
+  const path = buildIssuePath(route);
+  const href = useHref(path);
+  const followIssue = useLinkClickHandler<HTMLAnchorElement>(path);
   const [reasonOpen, setReasonOpen] = useState(false);
   const [reason, setReason] = useState("");
   const declareNone = (event: FormEvent<HTMLFormElement>) => {
@@ -276,26 +282,36 @@ function UnassignedRow({
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <RowHead issue={issue} />
+        <InlineRow
+          href={href}
+          issueKey={issue.key}
+          layout="inline"
+          linkData={referenceTriggerProps(route)}
+          onTitleClick={followIssue}
+          title={issue.title}
+        >
+          <StatusPill status={issue.status}>{statusText(issue.status)}</StatusPill>
+        </InlineRow>
         <ComponentPicker
           components={tree.components ?? []}
           onSave={(ids) => void write.submit({ ids, mode: "explicit" })}
+          reserveLabel
           saving={write.pending}
           selected={[]}
           triggerAriaLabel={`Attach ${issue.key} to components`}
         >
           Attach to…
         </ComponentPicker>
-        <button
+        <Button
           aria-expanded={reasonOpen}
-          className={secondaryButton}
+          variant="secondary-compact"
           {...heldPress(write.pending, () => setReasonOpen((open) => !open))}
           type="button"
         >
           Not architectural…
-        </button>
-        {write.pending ? <SavingNote /> : null}
+        </Button>
       </div>
+      {write.pending ? <SavingNote /> : null}
       {reasonOpen ? (
         <form className="flex flex-wrap items-end gap-2" onSubmit={declareNone}>
           {}
@@ -312,13 +328,14 @@ function UnassignedRow({
             rows={2}
             writing={dispatchWritingBox("architecture-reason", "architecture-reason")}
           />
-          <button
-            className={secondaryButton}
-            {...heldOrDisabled(write.pending, false)}
+          <Button
+            onClickCapture={write.pending ? undefined : armHeldClick}
+            pending={write.pending}
             type="submit"
+            variant="secondary-compact"
           >
             Save reason
-          </button>
+          </Button>
         </form>
       ) : null}
       <RowError error={write.error} />

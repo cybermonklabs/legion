@@ -1,6 +1,7 @@
+import { Button } from "@legion/design/ui/compact";
 import type { ReactNode } from "react";
 import { apiErrorMessage } from "../../api/client";
-import { RefusableButton } from "../../components/RefusableButton";
+import { heldPress } from "../../components/held-press";
 import { ROW_MARKER } from "../../components/row-marker";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -67,20 +68,12 @@ export function PendingSendStatus({
               ? held.refusal.message
               : `Could not send: ${apiErrorMessage(held.refusal, "could not reach the session")}`}
           </p>
-          <RefusableButton
-            look="secondary-compact"
-            onPress={() => sends.retry(held)}
-            refusal={null}
-          >
+          <Button variant="secondary-compact" {...heldPress(false, () => sends.retry(held))}>
             Retry
-          </RefusableButton>
-          <RefusableButton
-            look="secondary-compact"
-            onPress={() => sends.discard(held)}
-            refusal={null}
-          >
+          </Button>
+          <Button variant="secondary-compact" {...heldPress(false, () => sends.discard(held))}>
             Discard
-          </RefusableButton>
+          </Button>
         </>
       ) : held.signingOutElsewhere ? (
         <>
@@ -88,13 +81,9 @@ export function PendingSendStatus({
             Waiting for a sign-out in another tab
           </p>
           {held.status === "waiting" ? (
-            <RefusableButton
-              look="secondary-compact"
-              onPress={() => sends.discard(held)}
-              refusal={null}
-            >
+            <Button variant="secondary-compact" {...heldPress(false, () => sends.discard(held))}>
               Discard
-            </RefusableButton>
+            </Button>
           ) : null}
         </>
       ) : held.status === "waiting" ? (
@@ -102,13 +91,9 @@ export function PendingSendStatus({
           <p className={`text-xs ${textMutedOnCanvas}`} role="status">
             Waiting to send
           </p>
-          <RefusableButton
-            look="secondary-compact"
-            onPress={() => sends.discard(held)}
-            refusal={null}
-          >
+          <Button variant="secondary-compact" {...heldPress(false, () => sends.discard(held))}>
             Discard
-          </RefusableButton>
+          </Button>
         </>
       ) : (
         <>

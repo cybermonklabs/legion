@@ -1,4 +1,4 @@
-import { Button, IconButton } from "@legion/design/ui/compact";
+import { Button, IconButton, LoadingText } from "@legion/design/ui/compact";
 import { DeferredTooltip as Tooltip } from "@legion/design/ui/deferred-tooltip";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useSyncExternalStore } from "react";
@@ -107,7 +107,9 @@ export function Sidebar({
           </Tooltip>
         </div>
       ) : null}
-      {pinned.isPending || projects.isPending ? <p className="sr-only">Loading navigation…</p> : null}
+      {pinned.isPending || projects.isPending ? (
+        <LoadingText className="sr-only" tone="inherit">Loading navigation…</LoadingText>
+      ) : null}
       <div className={LINE}>
         <NavRow active={routeIsInbox(pathname)} attention count={count} label="Inbox" onNavigate={onNavigate} pending={pending} shortcut="g i" to="/" />
         {onOpenInboxDrawer && !routeIsInbox(pathname) ? (

@@ -166,8 +166,12 @@ test.each([
   { login: "guest@example.com", seesSwitch: false },
 ])("Access visibility control for $login", async ({ login, seesSwitch }) => {
   let memberReads = 0;
+  const access = Promise.withResolvers<void>();
   answerRequests(
-    http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
+    http.get("/api/v2/projects/CORE/access", async () => {
+      await access.promise;
+      return Response.json(coreAccess);
+    }),
     http.get("/api/v2/members", () => {
       memberReads += 1;
       return Response.json(
@@ -181,7 +185,12 @@ test.each([
     const user = userEvent.setup();
     await user.click(await screen.findByRole("tab", { name: "Access" }));
     expect(screen.getByTestId("location").textContent).toBe("/projects/CORE/access");
+    const loading = await screen.findByText("Loading project access…");
+    expect(screen.getByRole("status", { name: "Loading project access…" })).toBe(loading);
+    access.resolve();
     await screen.findByText("guest@example.com");
+    expect(loading.isConnected).toBe(false);
+    expect(screen.queryByText("Loading project access…")).toBeNull();
     if (seesSwitch) {
       expect(await screen.findByRole("switch", { name: "Private project" })).not.toBeChecked();
     } else {
@@ -190,6 +199,7 @@ test.each([
     await waitFor(() => expect(page.queryClient.isFetching()).toBe(0));
     expect(memberReads).toBe(0);
   } finally {
+    access.resolve();
     page.restore();
   }
 });

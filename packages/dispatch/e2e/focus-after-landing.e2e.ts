@@ -549,7 +549,6 @@ for (const width of [READING_PANE_WIDTH, 1024]) {
       await search.pressSequentially("bob");
       const bob = people.getByRole("option", { name: /^bob(?: · assignee)?$/ });
       await expect(bob).toHaveCount(1);
-      await search.press("ArrowDown");
       await expect(search).toBeFocused();
       await expect(bob).toHaveAttribute("data-highlighted", "");
       await expect(search).toHaveAttribute("aria-activedescendant", (await bob.getAttribute("id")) ?? "missing");

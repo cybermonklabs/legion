@@ -17,6 +17,7 @@ import {
   useAuiState,
 } from "@assistant-ui/react";
 import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
+import { Button } from "@legion/design/ui/compact";
 import { armsListTabExit, cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { TextRange } from "@legion/proof-editor/textarea-history";
 import {
@@ -37,6 +38,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
+import { armHeldClick } from "../../components/held-press";
 import { RefusableButton } from "../../components/RefusableButton";
 import { ROW_MARKER } from "../../components/row-marker";
 import { ScrollingText } from "../../components/ScrollingText";
@@ -352,15 +354,17 @@ function WithdrawnMark({ body, turn }: { body: string; turn: string }): ReactNod
     <div className={`mt-1 flex items-center gap-2 text-xs ${textSecondaryOnCanvas}`}>
       <span>Not run</span>
       {sendAgain === null || body === "" ? null : (
-        <RefusableButton
+        <Button
+          aria-disabled={sendAgain.held}
           busy={sendAgain.pending.has(turn) ? "Send again" : undefined}
-          held={sendAgain.held}
-          look="secondary-compact"
-          onPress={(event) => sendAgain.press(body, turn, event.nativeEvent)}
-          refusal={null}
+          onClick={(event) => {
+            armHeldClick(event);
+            sendAgain.press(body, turn, event.nativeEvent);
+          }}
+          variant="secondary-compact"
         >
           Send again
-        </RefusableButton>
+        </Button>
       )}
     </div>
   );

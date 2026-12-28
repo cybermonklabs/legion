@@ -59,7 +59,8 @@ export function PeoplePicker({
       if (!pressIsArmedOwn(opener)) armHeldControl(opener);
     }
     onClose();
-    if (login !== waitingOn) onPick(login);
+    // Another reader can hand it back before the check mark refreshes.
+    onPick(login);
   }
 
   return (

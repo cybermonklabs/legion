@@ -1,3 +1,4 @@
+import { LoadingText } from "@legion/design/ui/compact";
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
@@ -18,7 +19,7 @@ import {
   TableShell,
 } from "../../components/TableShell";
 import { useIsHuman } from "../../hooks/useIsHuman";
-import { dangerHoverText, textMutedOnCanvas } from "../../theme/classes";
+import { dangerHoverText } from "../../theme/classes";
 import {
   borderDefault,
   dangerText,
@@ -198,7 +199,7 @@ export function LegionDaemonsSection(): ReactNode {
       </p>
 
       {legion.isPending ? (
-        <p className={`mt-6 ${textMutedOnCanvas}`}>Loading Legion daemons…</p>
+        <LoadingText className="mt-6">Loading Legion daemons…</LoadingText>
       ) : null}
       {legion.isError ? (
         <div className="mt-6">

@@ -1,4 +1,5 @@
 import { GITHUB_REPOSITORY_NAME_PATTERN } from "@legion/contracts/github-repository-names";
+import { LoadingText } from "@legion/design/ui/compact";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
@@ -20,7 +21,7 @@ import {
   TableShell,
 } from "../../components/TableShell";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { dangerHoverText, textMutedOnCanvas } from "../../theme/classes";
+import { dangerHoverText } from "../../theme/classes";
 import {
   borderDefault,
   dangerText,
@@ -133,7 +134,7 @@ export function ArchitectureSourcesSection(): ReactNode {
       </p>
 
       {sources.isPending || projects.isPending ? (
-        <p className={`mt-6 ${textMutedOnCanvas}`}>Loading architecture sources…</p>
+        <LoadingText className="mt-6">Loading architecture sources…</LoadingText>
       ) : null}
       {sources.isError ? (
         <div className="mt-6">

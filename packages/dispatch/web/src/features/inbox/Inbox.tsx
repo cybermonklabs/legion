@@ -27,7 +27,7 @@ import type { BarActionProps } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
 import { type ControlSize, controlPadding } from "../../components/control-names";
 import type { DisplayMenuProps, DisplayMenuSection } from "../../components/DisplayMenu";
-import { EmptyState } from "../../components/EmptyState";
+import { EmptyState } from "@legion/design/compositions/empty-state";
 import type { FilterChip } from "../../components/filter-chips";
 import {
   armAtRowMarks,

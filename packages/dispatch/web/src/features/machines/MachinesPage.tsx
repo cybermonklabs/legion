@@ -1,7 +1,7 @@
 import { type ReactNode, useMemo } from "react";
 import { Link } from "react-router-dom";
 
-import { EmptyState } from "../../components/EmptyState";
+import { EmptyState } from "@legion/design/compositions/empty-state";
 import { LoadingSkeleton } from "@legion/design/ui/compact";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {

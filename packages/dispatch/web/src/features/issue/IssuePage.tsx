@@ -1,3 +1,4 @@
+import { LoadingText } from "@legion/design/ui/compact";
 import { useQuery } from "@tanstack/react-query";
 import * as React from "react";
 import {
@@ -26,7 +27,6 @@ import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
 import { type FirstLoadTrigger, firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
 import { usePageAddress } from "../../lib/page-address";
-import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { ActivityTab } from "../activity/ActivityTab";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
@@ -478,7 +478,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     );
   }
   if (issue.isPending || state.isPending || landing?.kind === "pending") {
-    return <p className={textMutedOnCanvas}>Loading issue…</p>;
+    return <LoadingText>Loading issue…</LoadingText>;
   }
   if (issue.data === undefined) {
     return (

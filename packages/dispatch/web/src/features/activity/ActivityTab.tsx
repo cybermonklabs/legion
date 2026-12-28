@@ -1,3 +1,4 @@
+import { LoadingText } from "@legion/design/ui/compact";
 import { replaceEqualDeep, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 
@@ -66,7 +67,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
     }));
 
   if (log.isPending) {
-    return <p className={textMutedOnCanvas}>Loading activity…</p>;
+    return <LoadingText>Loading activity…</LoadingText>;
   }
   if (log.isError) {
     return <p className={dangerText}>Could not load the activity.</p>;

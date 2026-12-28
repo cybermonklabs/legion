@@ -1,4 +1,5 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { LoadingText } from "@legion/design/ui/compact";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import {
@@ -190,9 +191,9 @@ function ReviewsDialog({
             </button>
           </div>
           {reviews.isPending ? (
-            <p className={`text-sm ${page === null ? textMutedOnSurface : ON_PAGE.pending}`}>
+            <LoadingText className={`text-sm ${page === null ? textMutedOnSurface : ON_PAGE.pending}`} tone="inherit">
               Loading reviews…
-            </p>
+            </LoadingText>
           ) : reviews.isError ? (
             <p className={`text-sm ${page === null ? dangerText : ON_PAGE.failure}`}>
               Could not load reviews.

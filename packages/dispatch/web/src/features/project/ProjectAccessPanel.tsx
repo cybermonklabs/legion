@@ -1,3 +1,4 @@
+import { LoadingText } from "@legion/design/ui/compact";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useRef, useState } from "react";
 import { ApiError, api, apiErrorMessage } from "../../api/client";
@@ -146,7 +147,7 @@ export function ProjectAccessPanel({
     );
   }
   if (!access.isSuccess) {
-    return <p role="status">Loading project access…</p>;
+    return <LoadingText tone="inherit">Loading project access…</LoadingText>;
   }
   const record = access.data;
   const isPrivate = record.visibility === "private";

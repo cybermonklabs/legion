@@ -21,7 +21,7 @@ import { projectLabelsQuery, userStateQuery } from "../../api/queries";
 import type { UserState } from "../../api/types";
 import { useOpenedGroups } from "../../components/CappedGroup";
 import { Chip } from "../../components/Chip";
-import { EmptyState } from "../../components/EmptyState";
+import { EmptyState } from "@legion/design/compositions/empty-state";
 import { useFocusLossOwner } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "@legion/design/ui/compact";

@@ -1,9 +1,9 @@
+import { LoadingText } from "@legion/design/ui/compact";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { Artifact } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
-import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, linkHoverText, linkText } from "../../theme/shell-classes";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { KeptEditsNotFound } from "../kept-edits/KeptEdits";
@@ -57,9 +57,7 @@ export function ArtifactRoutePanel({
           <ArtifactsTab isClosed={isClosed} />
         ) : artifactRoute !== undefined && !isPrimaryArtifactRoute ? (
           artifactPending ? (
-            <p className={textMutedOnCanvas} role="status">
-              Loading artifact…
-            </p>
+            <LoadingText>Loading artifact…</LoadingText>
           ) : artifactFailure !== undefined ? (
             <div {...{ elementtiming: "issue-panel-empty" }}>
               <QueryError

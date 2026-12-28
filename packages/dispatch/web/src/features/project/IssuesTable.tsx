@@ -25,7 +25,7 @@ import {
   focusedOutOfSight,
   useFocusPlace,
 } from "../../components/focus-place";
-import { LoadingSkeleton } from "@legion/design/ui/compact";
+import { LoadingSkeleton, LoadingText } from "@legion/design/ui/compact";
 import { IssueRow } from "../../components/list/IssueRow";
 import { HAND_OFF_CONTAINER, HAND_OFF_CONTAINER_ATTRIBUTE } from "../../components/list/ListFrame";
 import { OpenedLabelsContext } from "../../components/list/labels";
@@ -40,7 +40,6 @@ import {
   useAddressNavigate,
   usePageAddress,
 } from "../../lib/page-address";
-import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   dangerText,
@@ -732,9 +731,7 @@ export function IssuesTable({
               </p>
             ) : null}
             {wantsDone && everyIssue.isPending ? (
-              <p aria-live="polite" className={textMutedOnCanvas}>
-                Loading closed issues…
-              </p>
+              <LoadingText>Loading closed issues…</LoadingText>
             ) : null}
             {/* Issues by status: a click shows only that status, a second click every status.
                 While the rest of the issues loads, and after a whole read that failed, the strip

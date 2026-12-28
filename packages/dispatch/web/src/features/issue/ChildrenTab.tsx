@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 
 import type { IssueDetails } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
-import { EmptyState } from "../../components/EmptyState";
+import { EmptyState } from "@legion/design/compositions/empty-state";
 import { Timestamp } from "../../components/list/age";
 import { StatusPill } from "../../components/list/status";
 import { card, linkHoverText, linkText, textSecondaryOnSurface } from "../../theme/shell-classes";

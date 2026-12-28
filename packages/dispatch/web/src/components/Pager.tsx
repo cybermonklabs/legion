@@ -1,10 +1,11 @@
+import { Button } from "@legion/design/ui/compact";
 import type { Table } from "@tanstack/react-table";
 import { type ReactNode, type RefObject, useState } from "react";
 import { textSecondaryOnCanvas } from "../theme/shell-classes";
 import { CONTROL, type ControlSize } from "./control-names";
 import type { RowNoun } from "./DataTable";
+import { heldPress } from "./held-press";
 import { MultiSelect } from "./MultiSelect";
-import { StepButton } from "./StepButton";
 
 export interface PagerOptions {
   readonly pageSizes: readonly number[];
@@ -62,24 +63,24 @@ export function Pager<TData>({
             ? `All ${rowsOnPages} ${rowsOnPages === 1 ? line.one : line.many}`
             : `${sentence(line.many)} ${rowsOnPages === 0 ? 0 : pageIndex * pageSize + 1}–${Math.min((pageIndex + 1) * pageSize, rowsOnPages)} of ${rowsOnPages}`}
       </span>
-      <StepButton
-        ariaDisabled={!table.getCanPreviousPage()}
-        onClick={() => table.previousPage()}
-        size={size}
+      <Button
+        stepSize={size}
+        variant="step"
+        {...heldPress(!table.getCanPreviousPage(), () => table.previousPage())}
       >
         ‹ Previous
-      </StepButton>
+      </Button>
       <span>
         Page {pageIndex + 1}
         {loading ? null : ` of ${Math.max(table.getPageCount(), 1)}`}
       </span>
-      <StepButton
-        ariaDisabled={!table.getCanNextPage()}
-        onClick={() => table.nextPage()}
-        size={size}
+      <Button
+        stepSize={size}
+        variant="step"
+        {...heldPress(!table.getCanNextPage(), () => table.nextPage())}
       >
         Next ›
-      </StepButton>
+      </Button>
       <MultiSelect
         emptyMessage="No page size matches."
         label={`${sentence(line.many)} per page`}

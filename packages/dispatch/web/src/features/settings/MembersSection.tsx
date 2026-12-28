@@ -1,11 +1,12 @@
+import { Button } from "@legion/design/ui/compact";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { ApiError, api, apiErrorMessage, isNotOfferedYet } from "../../api/client";
 import { membersQuery, meQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { Member } from "../../api/types";
+import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import { StepButton } from "../../components/StepButton";
 import {
   TableBody,
   TableCell,
@@ -111,19 +112,21 @@ export function MembersSection(): ReactNode {
             <div
               className={`mt-2 flex flex-wrap items-center gap-2 text-sm ${textSecondaryOnCanvas}`}
             >
-              <StepButton
-                ariaDisabled={offset === 0 || held}
-                onClick={() => setOffset(offset - pageSize)}
+              <Button
+                variant="step"
+                {...heldPress(offset === 0 || held, () => setOffset(offset - pageSize))}
               >
                 Previous members
-              </StepButton>
+              </Button>
               <span>Page {Math.floor(offset / pageSize) + 1}</span>
-              <StepButton
-                ariaDisabled={offset + page.limit >= page.total || held}
-                onClick={() => setOffset(offset + pageSize)}
+              <Button
+                variant="step"
+                {...heldPress(offset + page.limit >= page.total || held, () =>
+                  setOffset(offset + pageSize)
+                )}
               >
                 Next members
-              </StepButton>
+              </Button>
             </div>
           ) : null}
         </>

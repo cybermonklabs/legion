@@ -1,4 +1,4 @@
-import { Button } from "@legion/design/ui/compact";
+import { Button, LoadingText } from "@legion/design/ui/compact";
 import { type ReactNode, useEffect, useState } from "react";
 import { borderDefault, card, dangerText } from "../../theme/shell-classes";
 import { UNSAVED_HOLD_WORDS, usePersonReload } from "../shell/save-before-reload";
@@ -75,7 +75,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
           Could not load New Message. Check your connection, then reload the page and try again.
         </p>
       ) : (
-        <p role="status">Loading New Message…</p>
+        <LoadingText tone="inherit">Loading New Message…</LoadingText>
       )}
       {reload.held ? (
         <p className={`text-sm ${dangerText}`} role="status">

@@ -1,4 +1,5 @@
 import type { MessageDeliveryMode } from "@legion/contracts";
+import { LoadingText } from "@legion/design/ui/compact";
 import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -393,9 +394,9 @@ export function AgentConversationPage({
         {current ? null : refilling ? (
           <AgentListRefilling className={`text-xs ${textMutedOnCanvas}`} />
         ) : isPending ? (
-          <span className={`text-xs ${textMutedOnCanvas}`} data-testid="agent-list-loading">
+          <LoadingText as="span" className="text-xs" data-testid="agent-list-loading">
             Loading the live session list…
-          </span>
+          </LoadingText>
         ) : (
           <span className={`text-xs ${dangerText}`} data-testid="agent-list-unreachable">
             Could not check the live session list — Envoy listener unreachable.

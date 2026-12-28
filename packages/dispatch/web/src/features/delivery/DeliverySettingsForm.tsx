@@ -1,4 +1,5 @@
 import { GITHUB_REPOSITORY_NAME_PATTERN } from "@legion/contracts/github-repository-names";
+import { LoadingText } from "@legion/design/ui/compact";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useId, useState } from "react";
 
@@ -136,7 +137,7 @@ const DELIVERY_SETTINGS_NOT_LOADED = "Couldn't load the delivery settings.";
 export function DeliverySettingsForm(): ReactNode {
   const settings = useQuery(deliverySettingsQuery());
   if (settings.isPending) {
-    return <p className={`mt-6 ${textMutedOnCanvas}`}>Loading delivery settings…</p>;
+    return <LoadingText className="mt-6">Loading delivery settings…</LoadingText>;
   }
   if (settings.isError) {
     return (

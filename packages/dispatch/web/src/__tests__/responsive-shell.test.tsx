@@ -491,7 +491,8 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
     people: [],
   });
   try {
-    await screen.findByText("Loading issue…");
+    const loading = await screen.findByText("Loading issue…");
+    expect(screen.getByRole("status", { name: "Loading issue…" })).toBe(loading);
     await waitFor(() => expect(reads, "the issue read was not held").toBeGreaterThan(0));
     expect(screen.queryByTestId("issue-column")).toBeNull();
     const drawer = screen.getByTestId("desktop-margin-shell");
@@ -509,6 +510,8 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
     expect(reader).toHaveFocus();
     await act(async () => answer.resolve(issue));
     await screen.findByTestId("issue-column");
+    expect(loading.isConnected).toBe(false);
+    expect(screen.queryByText("Loading issue…")).toBeNull();
     await act(nextFrame);
     await act(nextFrame);
     expect(

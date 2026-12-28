@@ -1,3 +1,4 @@
+import { LoadingText } from "@legion/design/ui/compact";
 import { useQuery } from "@tanstack/react-query";
 import { lazy, type ReactNode, Suspense, useEffect, useState } from "react";
 
@@ -141,7 +142,7 @@ export function ProjectPage(): ReactNode {
     return <ProjectAccessPanel key={route.project} project={route.project} standalone />;
   }
   if (projects.isPending) {
-    return <p className={textMutedOnCanvas}>Loading project…</p>;
+    return <LoadingText>Loading project…</LoadingText>;
   }
   if (projects.isError) {
     return <p className={dangerText}>Could not load this project.</p>;
@@ -302,7 +303,7 @@ export function ProjectPage(): ReactNode {
       >
         {activeTab === "issues" ? (
           issueView === "list" ? (
-            <Suspense fallback={<p className={textMutedOnCanvas}>Loading issues…</p>}>
+            <Suspense fallback={<LoadingText>Loading issues…</LoadingText>}>
               <IssuesTable key={route.project} listing={{ project: route.project }} />
             </Suspense>
           ) : (

@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui/compact";
 import type { SortingState, Table } from "@tanstack/react-table";
 import {
   type ReactNode,
@@ -15,10 +16,10 @@ import {
   columnFilterPicks,
   type FilterChip,
 } from "../../components/filter-chips";
+import { heldPress } from "../../components/held-press";
 import { ControlRow } from "../../components/list/ControlRow";
 import { MultiSelect } from "../../components/MultiSelect";
 import { SelectionBar } from "../../components/SelectionBar";
-import { StepButton } from "../../components/StepButton";
 import { useAddressUpdate } from "../../lib/page-address";
 import { issueStatusScale } from "../../theme/classes";
 import {
@@ -169,7 +170,7 @@ export function IssueTableStatus({
           return (
             <button
               aria-label={namesOverflow ? `${statusLabel(status)} ${count}` : undefined}
-              className={`truncate text-left ${namesOverflow ? COUNT_SEGMENT : SEGMENT} ${issueStatusScale[status]} ${on ? "" : "opacity-30"}`}
+              className={`truncate text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus ${namesOverflow ? COUNT_SEGMENT : SEGMENT} ${issueStatusScale[status]} ${on ? "" : "opacity-30"}`}
               key={status}
               onClick={() =>
                 statusColumn?.setFilterValue(
@@ -420,13 +421,13 @@ export function IssueTableSelection({
       count={selectedKeys.length}
       countAction={
         allIn && selectedKeys.length < leafCount ? (
-          <StepButton
-            ariaDisabled={busy}
-            onClick={() => table.toggleAllRowsSelected(true)}
-            size="compact"
+          <Button
+            stepSize="compact"
+            variant="step"
+            {...heldPress(busy, () => table.toggleAllRowsSelected(true))}
           >
-            Select all {leafCount} matching
-          </StepButton>
+            {`Select all ${leafCount} matching`}
+          </Button>
         ) : undefined
       }
       label="Selected issues"
@@ -434,17 +435,15 @@ export function IssueTableSelection({
       returnFocus={returnFocus}
       size="compact"
     >
-      {}
-      <StepButton
-        ariaDisabled={busy || !allIn}
-        onClick={() =>
+      <Button
+        stepSize="compact"
+        variant="step"
+        {...heldPress(busy || !allIn, () =>
           startNext(selectedKeys, selectedKeys.length > table.getRowModel().rows.length)
-        }
-        size="compact"
+        )}
       >
-        Start next{allIn ? null : ` ${ISSUE_ROWS_WAIT}`}
-      </StepButton>
-      {}
+        {allIn ? "Start next" : `Start next ${ISSUE_ROWS_WAIT}`}
+      </Button>
       <span className="flex min-w-0 max-w-full items-center gap-2">
         <MultiSelect
           ariaDisabled={busy}
@@ -463,39 +462,39 @@ export function IssueTableSelection({
           triggerClassName={`min-w-0 max-w-60 rounded-lg border text-left refused:opacity-40 ${borderDefault} ${surfaceBg}`}
           value={epic === "" ? undefined : epic}
         />
-        <StepButton
-          ariaDisabled={busy || epic === ""}
-          onClick={() => {
+        <Button
+          stepSize="compact"
+          variant="step"
+          {...heldPress(busy || epic === "", () => {
             const into = epic;
             setEpic("");
             void moveTo(selectedKeys, into);
-          }}
-          size="compact"
+          })}
         >
           Move
-        </StepButton>
+        </Button>
       </span>
       <span className="flex flex-wrap items-center gap-2">
-        <StepButton
-          ariaDisabled={busy}
-          onClick={() => void moveTo(selectedKeys, null)}
-          size="compact"
+        <Button
+          stepSize="compact"
+          variant="step"
+          {...heldPress(busy, () => void moveTo(selectedKeys, null))}
         >
           Take out of epic
-        </StepButton>
+        </Button>
         {newEpic === undefined ? null : (
-          <StepButton
-            ariaDisabled={busy || unansweredEpic !== undefined}
-            onClick={() => void newEpic(selectedKeys)}
-            size="compact"
+          <Button
+            stepSize="compact"
+            variant="step"
+            {...heldPress(busy || unansweredEpic !== undefined, () => void newEpic(selectedKeys))}
           >
             New epic from these
-          </StepButton>
+          </Button>
         )}
       </span>
-      <StepButton ariaDisabled={busy} onClick={() => setSelection({})} size="compact">
+      <Button stepSize="compact" variant="step" {...heldPress(busy, () => setSelection({}))}>
         Clear selection
-      </StepButton>
+      </Button>
     </SelectionBar>
   );
 }

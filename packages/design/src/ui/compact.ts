@@ -2,7 +2,14 @@
 export { Badge } from "./Badge";
 export { Button } from "./Button";
 export { Collapsible } from "./Collapsible";
-export { CONTROL_FACE, CONTROL_TARGET } from "./control-size";
+export {
+  CONTROL_FACE,
+  CONTROL_TARGET,
+  controlPadding,
+  controlSidePadding,
+  type ControlSize,
+  toolbarHeight,
+} from "./control-size";
 export { Count } from "./Count";
 export { Icon } from "./Icon";
 export { IconButton } from "./IconButton";

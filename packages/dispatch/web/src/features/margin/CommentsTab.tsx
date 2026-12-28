@@ -1,7 +1,7 @@
 import { memo, type ReactNode, useCallback, useMemo } from "react";
 
 import type { Ask } from "../../api/types";
-import { EmptyState } from "../../components/EmptyState";
+import { EmptyState } from "@legion/design/compositions/empty-state";
 import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
 import { highlightRing, textPrimaryOnSurface } from "../../theme/classes";

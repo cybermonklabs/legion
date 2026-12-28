@@ -72,6 +72,7 @@ test("the priority Description and the next stop show focus without changing the
     focusRoots: [
       ".dispatch-description",
       'a[title="Open in CORE"]',
+      '[aria-label="Issues by status"] button',
       'input[aria-label="Search issues"]',
       'input[aria-label="Select every row on this page"]',
       "[data-issue-row]",
@@ -80,14 +81,26 @@ test("the priority Description and the next stop show focus without changing the
   expect(result.editor).toBeGreaterThan(0);
   expect(result.editorChecked, "Description was not audited").toBe(true);
   expect(result.nextAfterEditor).toBe("Open in CORE");
-  for (const stop of [
+  const sequence = [
+    editor,
+    page.getByRole("link", { name: "Open in CORE", exact: true }),
+    page.getByRole("button", { name: "In progress 1", exact: true }),
+    page.getByRole("searchbox", { name: "Search issues" }),
     page.getByRole("checkbox", { name: "Select every row on this page" }),
     row.getByRole("checkbox", { name: `Select ${scene.issue}` }),
     issue,
     title,
     parent,
-  ]) {
-    expect(await stop.evaluate(node => window.__walkSeen.has(node))).toBe(true);
+  ];
+  const indices = await Promise.all(sequence.map(stop =>
+    stop.evaluate(node => [...window.__walkSeen].indexOf(node))
+  ));
+  console.log("PRIORITY_TAB_ORDER", indices);
+  expect(indices[0]).toBeGreaterThanOrEqual(0);
+  expect(indices.slice(1, 4), "Tab after Description must reach the project, status, then search")
+    .toEqual([indices[0] + 1, indices[0] + 2, indices[0] + 3]);
+  for (let index = 4; index < indices.length; index++) {
+    expect(indices[index], `Tab order at ${sequence[index]}`).toBeGreaterThan(indices[index - 1]);
   }
   await expect(editor).not.toBeFocused();
   expect(await editor.innerText()).toBe(before);

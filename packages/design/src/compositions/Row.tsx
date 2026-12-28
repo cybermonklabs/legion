@@ -7,6 +7,7 @@ import { Status } from "../forms/Status";
 import { Time } from "../forms/Time";
 import type { KindValue, PersonValue, PriorityValue, StatusValue, TimeValue } from "../forms/types";
 import { Checkbox, type CheckboxProps } from "../ui/Checkbox";
+import { InlineRow, type InlineRowProps } from "./InlineRow";
 import {
   type ActionValue,
   PlaceActions,
@@ -141,7 +142,7 @@ export interface CompactRowProps extends RowFrameProps {
   readonly prefixWriter?: boolean;
 }
 
-export type RowProps = GeneralRowProps | CompactRowProps;
+export type RowProps = GeneralRowProps | CompactRowProps | InlineRowProps;
 
 function rowMessage(status: GeneralRowProps["status"]): StatusMessageValue | undefined {
   if (status === undefined) return undefined;
@@ -349,6 +350,7 @@ function CompactContent({
 
 export function Row(props: RowProps) {
   if (props.layout === "compact") return <CompactContent {...props} />;
+  if (props.layout === "inline") return <InlineRow {...props} />;
   const {
     layout = "general",
     title,

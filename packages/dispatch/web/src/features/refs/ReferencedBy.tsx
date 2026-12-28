@@ -1,3 +1,4 @@
+import { LoadingText } from "@legion/design/ui/compact";
 import { useQuery } from "@tanstack/react-query";
 import type { Ref, RefObject } from "react";
 import { type ReactNode, useId, useState } from "react";
@@ -420,7 +421,7 @@ export function ReferencedBy({
         </h3>
       ) : null}
       {query.isPending && !failed ? (
-        <p className={`text-sm ${tokens.line}`}>Loading references…</p>
+        <LoadingText className={`text-sm ${tokens.line}`} tone="inherit">Loading references…</LoadingText>
       ) : null}
       {failed ? (
         <p className={`flex flex-wrap items-center gap-2 text-sm ${tokens.line}`}>

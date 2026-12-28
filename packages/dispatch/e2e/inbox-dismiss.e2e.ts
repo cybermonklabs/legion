@@ -388,6 +388,83 @@ test("three thread rows picked with x go out together in one bulk Dismiss", asyn
   }
 });
 
+test("bulk Dismiss leaves the empty Inbox message visibly focused in forced colors", async ({
+  page,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Review the last two threads" });
+  await patchIssue(issue.key, { priority: 2 });
+  await seedBulkReplyThreads({ count: 2, issueKey: issue.key, prefix: "Review" });
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.emulateMedia({ forcedColors: "active" });
+  await holdReadMarks(page);
+  await page.goto("/");
+  const rows = page.locator("[data-inbox-row]");
+  await expect(rows).toHaveCount(2);
+  const drawn = await rows.evaluateAll((nodes) =>
+    nodes.map((node) => node.getAttribute("data-inbox-row"))
+  );
+  const posted = watchDismisses(page);
+  await rows.first().getByRole("checkbox").check();
+  await rows.last().getByRole("checkbox").check();
+  const bar = page.getByRole("toolbar", { name: "Selected rows" });
+  const dismiss = bar.getByRole("button", { name: "Dismiss selected threads" });
+  const empty = page.getByRole("region", { exact: true, name: "Inbox empty state" });
+  await expect(empty).toHaveCount(0);
+  await dismiss.focus();
+  await expect(dismiss).toBeFocused();
+  const release = Promise.withResolvers<void>();
+  await page.route(DISMISS_ROUTE, async (route) => {
+    await release.promise;
+    await route.continue();
+  });
+  const sent = nextDismiss(page);
+  const answer = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === DISMISS_PATH
+  );
+  const readFocus = async () => {
+    await expect(empty).toHaveText("Nothing needs you");
+    await expect(empty).toHaveAttribute("data-inbox-empty", "");
+    await expect(empty).toBeFocused();
+    return empty.evaluate((region) => {
+      const style = getComputedStyle(region);
+      return {
+        forced: matchMedia("(forced-colors: active)").matches,
+        outline: style.outlineStyle,
+        visible: region.matches(":focus-visible"),
+        width: parseFloat(style.outlineWidth),
+      };
+    });
+  };
+  try {
+    await page.keyboard.press("Enter");
+    expect(new Set((await sent).postDataJSON().threads)).toEqual(new Set(drawn));
+    await expect(bar).toHaveCount(0);
+    await expect(rows).toHaveCount(0);
+    const missingOutline = await page.addStyleTag({
+      content: "[data-inbox-empty]:focus { outline: none !important }",
+    });
+    try {
+      expect((await readFocus()).outline).toBe("none");
+    } finally {
+      await missingOutline.evaluate((node) => node.parentNode?.removeChild(node));
+    }
+    const pending = await readFocus();
+    expect(pending).toMatchObject({ forced: true, outline: "solid", visible: true });
+    expect(pending.width).toBeGreaterThanOrEqual(2);
+  } finally {
+    release.resolve();
+  }
+  expect((await answer).ok()).toBe(true);
+  await expect.poll(dismissedThreads).toBe(2);
+  expect(await inboxThreads()).toBe(0);
+  expect(distinctKeys(posted)).toEqual([expect.any(String)]);
+  const done = await readFocus();
+  expect(done).toMatchObject({ forced: true, outline: "solid", visible: true });
+  expect(done.width).toBeGreaterThanOrEqual(2);
+});
+
 test("Select all dismisses every row of the group in one request that names each of them, and Done pages them", async ({
   browser,
 }) => {

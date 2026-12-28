@@ -8,6 +8,7 @@
     "./checks": "./checks/index.ts",
     "./compositions": "./src/compositions/index.ts",
     "./compositions/empty-state": "./src/compositions/EmptyState.tsx",
+    "./compositions/inline-row": "./src/compositions/InlineRow.tsx",
     "./compositions/places": "./src/compositions/places.tsx",
     "./forms": "./src/forms/index.ts",
     "./inter-subset": "./src/fonts/inter/subset-script.ts",

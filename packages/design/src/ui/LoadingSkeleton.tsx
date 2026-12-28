@@ -33,25 +33,29 @@ export function LoadingSkeleton({
 }
 
 export function LoadingText({
+  as: Tag = "p",
   children,
+  className,
   tone = "muted",
   id,
   "data-testid": testId,
 }: {
+  readonly as?: "p" | "span";
   readonly children: string;
+  readonly className?: string;
   readonly tone?: "muted" | "inherit";
   readonly id?: string;
   readonly "data-testid"?: string;
 }) {
   return (
-    <p
+    <Tag
       aria-label={children}
-      className={tone === "muted" ? "text-ink-muted" : undefined}
+      className={[className, tone === "muted" && "text-ink-muted"].filter(Boolean).join(" ") || undefined}
       data-testid={testId}
       id={id}
       role="status"
     >
       {children}
-    </p>
+    </Tag>
   );
 }

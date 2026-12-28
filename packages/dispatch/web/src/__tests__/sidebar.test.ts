@@ -397,7 +397,8 @@ test("sidebar keeps its hide control available while navigation loads", async ()
   );
 
   try {
-    expect(screen.getByText("Loading navigation…")).toBeTruthy();
+    const loading = screen.getByText("Loading navigation…");
+    expect(screen.getByRole("status", { name: "Loading navigation…" })).toBe(loading);
     await user.click(screen.getByRole("button", { name: "Hide sidebar" }));
     expect(hideCount).toBe(1);
   } finally {

@@ -75,6 +75,30 @@ afterEach(() => {
   localStorage.clear();
 });
 
+test("the last page keeps focus on Next and ignores another press until the reader goes back", async () => {
+  const user = userEvent.setup();
+  const view = render(<PagedDeploys />);
+  try {
+    const next = screen.getByRole("button", { name: "Next ›" });
+    const previous = screen.getByRole("button", { name: "‹ Previous" });
+    expect(previous).toHaveAttribute("aria-disabled", "true");
+    await user.click(next);
+    expect(screen.getByText("Rows 6–10 of 12")).toBeInTheDocument();
+    await user.keyboard("{Enter}");
+    expect(next).toHaveFocus();
+    expect(next).toHaveAttribute("aria-disabled", "true");
+    await user.keyboard("{Enter}");
+    await user.click(next);
+    expect(screen.getByText("Rows 11–12 of 12")).toBeInTheDocument();
+    expect(next).toHaveFocus();
+    await user.click(previous);
+    expect(screen.getByText("Rows 6–10 of 12")).toBeInTheDocument();
+    expect(next).not.toHaveAttribute("aria-disabled");
+  } finally {
+    view.unmount();
+  }
+});
+
 test("Rows per page opens a list whose text box narrows the page sizes, and a pick sets how many rows a page holds", async () => {
   const user = userEvent.setup();
   const view = render(<PagedDeploys />);

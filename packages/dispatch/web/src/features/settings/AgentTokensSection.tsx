@@ -1,3 +1,4 @@
+import { LoadingText } from "@legion/design/ui/compact";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 
@@ -435,7 +436,7 @@ export function AgentTokensSection(): ReactNode {
       )}
 
       {tokens.isPending ? (
-        <p className={`mt-6 ${textMutedOnCanvas}`}>Loading agent tokens…</p>
+        <LoadingText className="mt-6">Loading agent tokens…</LoadingText>
       ) : null}
       {tokens.isError ? (
         <div className="mt-6">

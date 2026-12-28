@@ -1,12 +1,18 @@
 import { type ComponentPropsWithRef, type ReactNode, useId } from "react";
-import { CONTROL_FACE, CONTROL_SQUARE, CONTROL_TARGET } from "./control-size";
+import {
+  CONTROL_FACE,
+  CONTROL_SQUARE,
+  CONTROL_TARGET,
+  controlPadding,
+  type ControlSize,
+} from "./control-size";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
 import { Kbd } from "./Kbd";
 import { useTooltipsOn } from "./TooltipsOff";
 
 type StandardButtonVariant = "primary" | "secondary" | "ghost";
-export type ButtonVariant = StandardButtonVariant | "secondary-compact";
+export type ButtonVariant = StandardButtonVariant | "secondary-compact" | "step";
 
 const VARIANT: Readonly<Record<StandardButtonVariant, string>> = {
   primary: "border-transparent bg-primary text-on-primary",
@@ -36,6 +42,7 @@ export type PressProps = Omit<
 
 export function PressButton({
   variant = "secondary",
+  stepSize = "comfortable",
   refused,
   refusalShownBy,
   onRefusedPress,
@@ -53,8 +60,13 @@ export function PressButton({
   (
     | { readonly square: true; readonly variant?: StandardButtonVariant }
     | { readonly square: false; readonly variant?: ButtonVariant }
-  ) & { readonly children: ReactNode }) {
-  const compact = variant === "secondary-compact";
+  ) & { readonly children: ReactNode; readonly stepSize?: ControlSize }) {
+  const look =
+    variant === "step"
+      ? `rounded-lg border border-border text-sm hover:bg-surface-hover aria-disabled:opacity-40 ${controlPadding[stepSize]}`
+      : variant === "secondary-compact"
+        ? COMPACT_SECONDARY
+        : buttonLook(variant, square);
   const reasonId = useId();
   const tips = useTooltipsOn();
   const waiting = pending || busy !== undefined;
@@ -70,8 +82,8 @@ export function PressButton({
         aria-busy={waiting || undefined}
         aria-describedby={description === "" ? undefined : description}
         aria-disabled={held || undefined}
-        className={compact ? COMPACT_SECONDARY : buttonLook(variant, square)}
-        data-design-focus={compact ? undefined : ""}
+        className={look}
+        data-design-focus={variant === "secondary-compact" ? undefined : ""}
         onClick={(event) => {
           if (held) {
             event.preventDefault();
@@ -100,6 +112,7 @@ export type ButtonProps = Omit<PressProps, "variant"> & {
 } & (
     | { readonly variant?: StandardButtonVariant; readonly icon?: IconName }
     | { readonly variant: "secondary-compact"; readonly icon?: never }
+    | { readonly variant: "step"; readonly icon?: never; readonly stepSize?: ControlSize }
   );
 
 export function Button({ children, icon, shortcut, ...props }: ButtonProps) {

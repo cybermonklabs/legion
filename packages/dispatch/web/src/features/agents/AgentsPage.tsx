@@ -26,7 +26,7 @@ import type {
 import { CappedGroup, useOpenedGroups } from "../../components/CappedGroup";
 import { CopyButton } from "../../components/CopyButton";
 import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
-import { EmptyState } from "../../components/EmptyState";
+import { EmptyState } from "@legion/design/compositions/empty-state";
 import type { FilterChip } from "../../components/filter-chips";
 import {
   ARM_ON_PRESS,

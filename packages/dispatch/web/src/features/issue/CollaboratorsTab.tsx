@@ -1,4 +1,5 @@
 import type { LegionStepRole } from "@legion/contracts";
+import { LoadingText } from "@legion/design/ui/compact";
 import { isLegionRole, isStepRole, LEGION_ROLES } from "@legion/contracts/legion-roles";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -10,7 +11,7 @@ import type {
   IssueCollaboratorPerson,
   IssueCollaborators,
 } from "../../api/types";
-import { EmptyState } from "../../components/EmptyState";
+import { EmptyState } from "@legion/design/compositions/empty-state";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
@@ -94,7 +95,7 @@ function Worked({
 export function CollaboratorsTab({ issueKey }: { issueKey: string }): ReactNode {
   const query = useQuery(issueCollaboratorsQuery(issueKey));
   if (query.isPending) {
-    return <p className={textMutedOnCanvas}>Loading collaborators…</p>;
+    return <LoadingText>Loading collaborators…</LoadingText>;
   }
   if (query.isError) {
     return (

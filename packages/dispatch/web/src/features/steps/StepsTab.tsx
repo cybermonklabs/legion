@@ -4,7 +4,7 @@ import { Fragment, type ReactNode } from "react";
 
 import { issueStepsQuery } from "../../api/queries";
 import type { IssueSteps } from "../../api/types";
-import { EmptyState } from "../../components/EmptyState";
+import { EmptyState } from "@legion/design/compositions/empty-state";
 import { QueryError } from "../../components/QueryError";
 import {
   TableBody,

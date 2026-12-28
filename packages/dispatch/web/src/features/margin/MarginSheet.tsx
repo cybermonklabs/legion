@@ -1,3 +1,4 @@
+import { LoadingText } from "@legion/design/ui/compact";
 import { type ReactNode, type RefObject, useCallback, useLayoutEffect, useRef } from "react";
 
 import type { Artifact, Ask, DispatchEvent } from "../../api/types";
@@ -392,7 +393,7 @@ export function MarginSheet({
                 </p>
               ) : null}
               {owner?.kind === "issue" && visibleArtifact === undefined && issuePending ? (
-                <p className={`pt-3 text-sm ${textMutedOnSurface}`}>Loading margin…</p>
+                <LoadingText className="pt-3 text-sm">Loading margin…</LoadingText>
               ) : null}
               {owner?.kind === "issue" && visibleArtifact === undefined && issueError ? (
                 <div className="pt-3">

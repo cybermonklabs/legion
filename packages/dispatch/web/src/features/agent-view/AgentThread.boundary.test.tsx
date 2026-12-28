@@ -246,11 +246,15 @@ test("a long event folds behind the shared fold control, which names the body it
   expect(toggle).toBe(within(row).getByRole("button", { name: "Show full event" }));
   expect(toggle).toHaveAttribute("aria-expanded", "false");
   expect(toggle).toHaveAttribute("aria-controls", shown.id);
-  expect(toggle).toHaveClass("min-h-11");
   expect(shown.textContent).toBe("One\nTwo\nThree\nFour\nFive\nSix…");
   await user.click(toggle);
   expect(toggle).toHaveAttribute("aria-expanded", "true");
   expect(shown.textContent).toBe(body);
+  expect(toggle).toHaveFocus();
+  await user.keyboard("{Enter}");
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(toggle).toHaveFocus();
+  expect(shown.textContent).toBe("One\nTwo\nThree\nFour\nFive\nSix…");
 });
 
 function reasoningTurn(

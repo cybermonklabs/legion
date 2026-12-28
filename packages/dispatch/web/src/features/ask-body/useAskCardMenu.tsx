@@ -1,3 +1,4 @@
+import { LoadingText } from "@legion/design/ui/compact";
 import { lazy, type ReactNode, type RefObject, Suspense, useRef, useState } from "react";
 
 import { armHeldControl, pressOfWrite, type WritePress } from "../../components/focus-place";
@@ -290,7 +291,7 @@ export function useAskCardMenu({
         />
       ) : null}
       {handOnOpen ? (
-        <Suspense fallback={<span role="status">Loading people…</span>}>
+        <Suspense fallback={<LoadingText as="span" tone="inherit">Loading people…</LoadingText>}>
           <PeoplePicker
             anchorRef={actionsRef}
             assignee={assignee}

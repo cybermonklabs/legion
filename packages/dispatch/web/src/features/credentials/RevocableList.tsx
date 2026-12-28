@@ -1,3 +1,4 @@
+import { LoadingText } from "@legion/design/ui/compact";
 import { type UseQueryResult, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
@@ -17,7 +18,7 @@ import {
   TableShell,
 } from "../../components/TableShell";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { hoverToDangerText, textMutedOnCanvas } from "../../theme/classes";
+import { hoverToDangerText } from "../../theme/classes";
 import {
   dangerText,
   secondaryButtonBorder,
@@ -104,7 +105,7 @@ export function RevocableList<Row>({
       </h2>
       <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>{description}</p>
 
-      {query.isPending ? <p className={`mt-6 ${textMutedOnCanvas}`}>Loading {noun}…</p> : null}
+      {query.isPending ? <LoadingText className="mt-6">{`Loading ${noun}…`}</LoadingText> : null}
       {query.isError ? (
         <div className="mt-6">
           <QueryError

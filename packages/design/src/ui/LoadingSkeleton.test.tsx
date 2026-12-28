@@ -11,6 +11,15 @@ test("switching from the shell to a waiting section replaces rather than duplica
     expect(previous.isConnected).toBe(false);
     const message = screen.getByRole("status", { name: "Loading tasks…" });
     expect(message.textContent).toBe("Loading tasks…");
+    view.rerender(
+      <p>
+        Sessions <LoadingText as="span" data-testid="agent-list-loading">Loading sessions…</LoadingText>
+      </p>
+    );
+    const inline = screen.getByRole("status", { name: "Loading sessions…" });
+    expect(inline).toBe(screen.getByTestId("agent-list-loading"));
+    expect(inline.parentElement?.textContent).toBe("Sessions Loading sessions…");
+    expect(inline.tagName).toBe("SPAN");
     view.rerender(<p>Three matching tasks</p>);
     expect(screen.queryByRole("status")).toBeNull();
   } finally {

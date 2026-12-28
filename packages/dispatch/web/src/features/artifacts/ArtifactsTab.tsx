@@ -1,5 +1,5 @@
 import { graphNodeKey, issueReferenceSections } from "@legion/contracts/dispatch-api-graph";
-import { Button } from "@legion/design/ui/compact";
+import { Button, LoadingText } from "@legion/design/ui/compact";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -410,9 +410,7 @@ function PagedReferenceDisclosure({
               ))}
             </ul>
           ) : page.isPending ? (
-            <p className={textMutedOnSurface} role="status">
-              Loading references…
-            </p>
+            <LoadingText>Loading references…</LoadingText>
           ) : null}
           {page.isError ? (
             <QueryError
@@ -591,7 +589,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
     );
   }
   if (artifacts.isPending) {
-    return <p className={`pt-3 text-sm ${textMutedOnSurface}`}>Loading artifacts…</p>;
+    return <LoadingText className="pt-3 text-sm">Loading artifacts…</LoadingText>;
   }
   if (artifacts.isError) {
     return <p className={`pt-3 text-sm ${dangerText}`}>{ARTIFACTS_NOT_LOADED}</p>;
