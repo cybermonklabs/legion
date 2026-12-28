@@ -155,11 +155,8 @@ func TestEachCostShapeAlignsWithinTheBoundAndKeepsTheIDsOfItsUniqueBlocks(t *tes
 			blocks := len(blockPaths(live))
 			t.Logf("%d live blocks, %d paired: readings charged %d of %d, fell back %t, %v; the walks visited %d blocks for %d units charged to them",
 				blocks, len(alignment.pairs), alignment.charged, alignBudget, alignment.fellBack, took, visits.visited, visits.charged)
-			if visits.overdrawn > 0 {
-				t.Errorf("the walks visited %d blocks past the units charged to their walk, of %d visited for %d charged", visits.overdrawn, visits.visited, visits.charged)
-			}
-			if shape.walks && visits.visited == 0 {
-				t.Errorf("the walks visited no block, so no visit was held to a charge")
+			if failure := walkFailure(visits, shape.walks); failure != "" {
+				t.Error(failure)
 			}
 			if !shape.someUnpaired && len(alignment.pairs) != blocks {
 				t.Errorf("the alignment pairs %d of the %d live blocks, want each", len(alignment.pairs), blocks)

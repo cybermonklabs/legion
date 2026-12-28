@@ -303,6 +303,7 @@ go_test(
         "reading_meter_test.go",
         "reading_moves_order_test.go",
         "reading_preset_test.go",
+        "readings_harness_test.go",
         "readings_shortcut_test.go",
         "reanchor_test.go",
         "refusals_test.go",

@@ -9,48 +9,6 @@ import (
 	"testing"
 )
 
-func alignedComplete(got *alignedUpload) bool {
-	return got.prepared && !got.fellBack && got.degraded == 0
-}
-
-func readingSetsDiffer(got, want *readingSet) string {
-	switch {
-	case got == nil && want == nil:
-		return ""
-	case got == nil || want == nil:
-		return fmt.Sprintf("holds a reading %t, where the whole search holds one %t", got != nil, want != nil)
-	}
-	if got.found != want.found || got.unchanged != want.unchanged || got.edits != want.edits || got.moves != want.moves ||
-		got.carried != want.carried || got.adjacent != want.adjacent || !slices.Equal(got.agreed, want.agreed) ||
-		!slices.Equal(got.keptUnchanged, want.keptUnchanged) || !slices.Equal(got.inEveryRun, want.inEveryRun) ||
-		!slices.Equal(got.chosen, want.chosen) || !slices.Equal(got.fixed, want.fixed) {
-		return fmt.Sprintf("reads %+v, where the whole search reads %+v", *got, *want)
-	}
-	return ""
-}
-
-func alignedReadingsDiffer(got, whole *alignedUpload) string {
-	for _, part := range whole.parts {
-		at := slices.IndexFunc(got.parts, func(other alignedPart) bool { return other.id == part.id })
-		if at < 0 {
-			return fmt.Sprintf("part %d of the whole search is missing", part.id)
-		}
-		if failure := readingSetsDiffer(got.parts[at].strict, part.strict); failure != "" {
-			return fmt.Sprintf("part %d's strict search %s", part.id, failure)
-		}
-		for _, phase := range part.phases {
-			held := slices.IndexFunc(got.parts[at].phases, func(other alignedPhase) bool { return other.name == phase.name })
-			if held < 0 {
-				return fmt.Sprintf("part %d has no %s phase, where the whole search has one", part.id, phase.name)
-			}
-			if failure := readingSetsDiffer(got.parts[at].phases[held].reading, phase.reading); failure != "" {
-				return fmt.Sprintf("part %d's %s search %s", part.id, phase.name, failure)
-			}
-		}
-	}
-	return ""
-}
-
 func shortcutsDiffer(trees func() (live, next *Node), budget int) (failure string, compared, shortened bool) {
 	run := func(options alignOptions) *alignedUpload {
 		live, next := trees()
@@ -62,11 +20,11 @@ func shortcutsDiffer(trees func() (live, next *Node), budget int) (failure strin
 	}
 	walks := &readingWalks{}
 	got := run(alignOptions{walks: walks})
-	switch {
-	case !alignedComplete(got):
+	if !alignedComplete(got) {
 		return fmt.Sprintf("with headroom of %d units the shortened search did not complete, where the whole search completed in %d", budget, whole.charged), true, false
-	case walks.overdrawn > 0:
-		return fmt.Sprintf("the walks visited %d blocks past their charge, of %d visited for %d charged", walks.overdrawn, walks.visited, walks.charged), true, false
+	}
+	if failure = walkFailure(walks, false); failure != "" {
+		return failure, true, false
 	}
 	failure = alignedPairsDiffer(got, whole)
 	if failure == "" {
@@ -272,18 +230,35 @@ func TestWithHeadroomTheShortenedSearchCompletesAndReadsTheWholeSearchesReadings
 	}
 }
 
-func TestEveryRunLeavesTheSameShareAndStandInsAfterAPartRunsOutAmongThePoolsHosts(t *testing.T) {
+func TestEitherOrderOfThePooledRowsLeavesTheSameSharesAndStandInsWhereAPartRunsOutAmongThePoolsHosts(t *testing.T) {
 	t.Parallel()
 	s := alignSample{
 		"a changed paragraph and quote, then a changed list",
 		"Kept1\n\nOld root\n\n> Old inner\n>\n> Same\n\nKept2\n\n- P1\n- P2\n- P3\n- P4\n\nKept3\n",
 		"Kept1\n\nNew root\n\n> New inner\n>\n> Same\n\nKept2\n\n- Q1\n- Q2\n- Q3\n- Q4\n\nKept3\n",
 	}
-	run := func(budget int) *alignedUpload {
+	run := func(budget int, reversedPooled bool) *alignedUpload {
 		live, next := s.trees(t)
-		return alignProbedForTest(live, next, writtenBlockIDs(next), budget, alignOptions{})
+		return alignProbedForTest(live, next, writtenBlockIDs(next), budget, alignOptions{reversedPooled: reversedPooled})
 	}
-	lifted := run(4 * alignBudget)
+	firstEdited := func(got *alignedUpload) (alignedPhase, bool) {
+		if len(got.parts) == 0 {
+			return alignedPhase{}, false
+		}
+		at := slices.IndexFunc(got.parts[0].phases, func(phase alignedPhase) bool { return phase.name == readingPhaseEdited })
+		if at < 0 {
+			return alignedPhase{}, false
+		}
+		return got.parts[0].phases[at], true
+	}
+	outcome := func(got *alignedUpload) string {
+		shares := make([]int, len(got.parts))
+		for at, part := range got.parts {
+			shares[at] = part.share
+		}
+		return fmt.Sprintf("shares %v, stand-ins %v", shares, shortcutStands(got))
+	}
+	lifted := run(4*alignBudget, false)
 	if !alignedComplete(lifted) || len(lifted.parts) != 2 {
 		t.Fatalf("the lifted alignment completed %t in %d parts, want it complete in two", alignedComplete(lifted), len(lifted.parts))
 	}
@@ -299,32 +274,41 @@ func TestEveryRunLeavesTheSameShareAndStandInsAfterAPartRunsOutAmongThePoolsHost
 		t.Fatal("the first part runs no edited search, so no pool's hosts are walked")
 	}
 	from, to := lifted.preparationSpent+2*before, lifted.preparationSpent+2*(before+edited)+2
+	incomplete, bothOrders, eitherAlone := 0, 0, 0
 	for budget := from; budget <= to; budget++ {
-		var seen string
-		for range 16 {
-			got := run(budget)
-			shares := make([]int, len(got.parts))
-			for at, part := range got.parts {
-				shares[at] = part.share
-			}
-			reading := fmt.Sprintf("shares %v, stand-ins %v", shares, shortcutStands(got))
-			if seen != "" && reading != seen {
-				t.Fatalf("at a budget of %d units one run leaves %s and another %s", budget, seen, reading)
-			}
-			seen = reading
+		forward, backward := run(budget, false), run(budget, true)
+		if first, last := outcome(forward), outcome(backward); first != last {
+			t.Fatalf("at a budget of %d units the pool's rows met first to last leave %s, and met last to first %s", budget, first, last)
+		}
+		phase, ran := firstEdited(forward)
+		if !ran || phase.complete {
+			continue
+		}
+		incomplete++
+		if len(phase.poolHosts) != 2 {
+			continue
+		}
+		other, _ := firstEdited(backward)
+		reversed := slices.Clone(phase.poolHosts)
+		slices.Reverse(reversed)
+		if !slices.Equal(other.poolHosts, reversed) {
+			t.Fatalf("at a budget of %d units the pool met its hosts as %v with its rows first to last and as %v with them last to first, want the second the first reversed",
+				budget, phase.poolHosts, other.poolHosts)
+		}
+		bothOrders++
+		if remainder := phase.share - phase.spent; remainder >= slices.Max(phase.poolSiblings) && remainder < phase.poolSiblings[0]+phase.poolSiblings[1] {
+			eitherAlone++
 		}
 	}
-}
-
-func shortcutStands(got *alignedUpload) map[string]string {
-	livePaths, nextPaths := blockPaths(got.live), blockPaths(got.next)
-	stands := map[string]string{}
-	for held, pair := range got.pairs {
-		if pair.standsIn {
-			stands[livePaths[held]] = nextPaths[pair.next]
-		}
+	if incomplete == 0 {
+		t.Errorf("no budget from %d to %d units leaves the first part's edited search incomplete, so none runs out among the pool's hosts", from, to)
 	}
-	return stands
+	if bothOrders == 0 {
+		t.Errorf("no budget from %d to %d units runs the first part's edited search out after its pool met two hosts, so the hosts' order was never tried", from, to)
+	}
+	if eitherAlone == 0 {
+		t.Errorf("no budget from %d to %d units runs the first part's edited search out with a remainder that holds either host's siblings alone but not both", from, to)
+	}
 }
 
 func TestTheReadingsSearchShapesStandInWhereEveryReadingAgrees(t *testing.T) {
@@ -396,8 +380,8 @@ func TestEachReadingsSearchShapeIsReadWhollyWithinTheCodesBudget(t *testing.T) {
 			if !alignedComplete(got) || len(got.unread) > 0 {
 				t.Fatalf("the alignment completed %t and left %d blocks unread, having charged %d", alignedComplete(got), len(got.unread), got.charged)
 			}
-			if walks.visited == 0 || walks.overdrawn > 0 {
-				t.Errorf("the walks visited %d blocks past their charge, of %d visited for %d charged", walks.overdrawn, walks.visited, walks.charged)
+			if failure := walkFailure(walks, true); failure != "" {
+				t.Error(failure)
 			}
 			if stands := shortcutStands(got); !maps.Equal(stands, row.stands) {
 				t.Errorf("%d blocks stand in, want %d", len(stands), len(row.stands))

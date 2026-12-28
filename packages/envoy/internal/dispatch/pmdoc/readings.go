@@ -161,6 +161,7 @@ type readings struct {
 	noShortcuts            bool
 	unrestricted           bool
 	reverseParts           bool
+	reversePooled          bool
 	trace                  func(*readings, readingEvent)
 	walks                  *readingWalks
 }

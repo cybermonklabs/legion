@@ -135,10 +135,11 @@ type alignedUpload struct {
 }
 
 type alignedPhase struct {
-	name         readingPhase
-	complete     bool
-	share, spent int
-	reading      *readingSet
+	name                    readingPhase
+	complete                bool
+	share, spent            int
+	reading                 *readingSet
+	poolHosts, poolSiblings []int
 }
 
 type alignedPart struct {
@@ -152,9 +153,9 @@ type alignedPart struct {
 }
 
 type alignOptions struct {
-	unrestricted, reversed, owners, noShortcuts bool
-	preset                                      func(pairs int)
-	walks                                       *readingWalks
+	unrestricted, reversed, reversedPooled, owners, noShortcuts bool
+	preset                                                      func(pairs int)
+	walks                                                       *readingWalks
 }
 
 type alignedWrites struct {
@@ -214,7 +215,7 @@ func alignForTest(live, next *Node, written map[string]string, budget int) *alig
 func alignProbedForTest(live, next *Node, written map[string]string, budget int, options alignOptions) *alignedUpload {
 	a := newAligner(live, next, written, budget)
 	r := a.newReadings(live, next)
-	r.unrestricted, r.reverseParts, r.walks, r.noShortcuts = options.unrestricted, options.reversed, options.walks, options.noShortcuts
+	r.unrestricted, r.reverseParts, r.reversePooled, r.walks, r.noShortcuts = options.unrestricted, options.reversed, options.reversedPooled, options.walks, options.noShortcuts
 	got := &alignedUpload{live: live, next: next, undecided: map[*Node]bool{}}
 	phases := map[int][]alignedPhase{}
 	original := map[int]*alignedPart{}
@@ -262,7 +263,14 @@ func alignProbedForTest(live, next *Node, written map[string]string, budget int,
 				before = alignedWritesOf(r, event.part)
 			}
 		case readingEventPhase:
-			phases[event.part.id] = append(phases[event.part.id], alignedPhase{name: event.phase, complete: event.complete, share: event.share, spent: event.spent, reading: event.reading})
+			phase := alignedPhase{name: event.phase, complete: event.complete, share: event.share, spent: event.spent, reading: event.reading}
+			if event.phase == readingPhaseEdited {
+				for _, host := range r.searcher.pool.hosts {
+					phase.poolHosts = append(phase.poolHosts, host)
+					phase.poolSiblings = append(phase.poolSiblings, len(r.next.siblingsOf(host)))
+				}
+			}
+			phases[event.part.id] = append(phases[event.part.id], phase)
 		case readingEventPart:
 			part := event.part
 			if options.owners {
