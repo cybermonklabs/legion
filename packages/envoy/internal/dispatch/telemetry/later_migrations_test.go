@@ -48,14 +48,19 @@ func storedRows(t *testing.T, store *telemetrytest.Store) map[string]int {
 	return rows
 }
 
-func requireUnknownHoleOfTL2(t *testing.T, store *telemetrytest.Store, when string, views ...string) {
+func requireSegments(t *testing.T, store *telemetrytest.Store, when, project, want string, views ...string) {
 	t.Helper()
+	query := strings.ReplaceAll(unknownSegmentsQuery, "'TL", "'"+project)
 	for _, view := range views {
-		if got := store.Query(t, telemetrytest.Admin, strings.Replace(unknownSegmentsQuery, "%s", view, 1)); got != unknownHoleSegments {
-			t.Fatalf("%s, TL-2's segments in %s:\n got %s\nwant %s", when, view, got, unknownHoleSegments)
+		if got := store.Query(t, telemetrytest.Admin, strings.Replace(query, "%s", view, 1)); got != want {
+			t.Fatalf("%s, %s-2's segments in %s:\n got %s\nwant %s", when, project, view, got, want)
 		}
 	}
 }
+
+const oldRowsSegments = "10:30\t10:32\tstage\timplementer\tqueued\t1\n" +
+	"10:32\t11:20\tstage\timplementer\tworking\t1\n" +
+	"11:20\t11:30\tstage\timplementer\tidle\t1"
 
 func TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
@@ -84,7 +89,8 @@ func TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes(t *testing.T) {
 	}
 	refreshIssue(t, store, "TL", "TL-2")
 	exec("SYSTEM STOP VIEW events." + timelineRefresh)
-	requireUnknownHoleOfTL2(t, store, "before the later migrations", "events.issue_timeline")
+	requireSegments(t, store, "before the later migrations", "TL", unknownHoleSegments, "events.issue_timeline")
+	requireSegments(t, store, "before the later migrations", "OL", oldRowsSegments, "events.issue_timeline", "events.issue_intervals")
 	before := storedRows(t, store)
 	for _, table := range []string{"dispatch_events", "issue_facts", "legion_state_events", "state_unknown_intervals", "timeline_changes", "issue_timeline_rows", "github_deliveries", "ci_jobs"} {
 		if before[table] == 0 {
@@ -108,7 +114,8 @@ func TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes(t *testing.T) {
 				"where one removes rows on purpose, lower before[%[1]q] by them here, where one drops the table, delete it from before, and give the reason in the commit message", table, rows, kept, ok)
 		}
 	}
-	requireUnknownHoleOfTL2(t, store, "after the later migrations", "events.issue_timeline", "events.issue_intervals")
+	requireSegments(t, store, "after the later migrations", "TL", unknownHoleSegments, "events.issue_timeline", "events.issue_intervals")
+	requireSegments(t, store, "after the later migrations", "OL", oldRowsSegments, "events.issue_timeline", "events.issue_intervals")
 
 	insertBusIn(t, store, ciJobDelivery(t, 72, "completed"))
 	want := ciJobsBeforeLaterMigrations + "\n72" + completedCIJobFields
@@ -128,7 +135,7 @@ func TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes(t *testing.T) {
 
 // TestEachLaterMigrationRunsAgainOverWhatItMade: the runner records a version after the last
 // statement of its file, so after a statement that failed it sends the whole file again. The test
-// stores no event rows: a second send can repair what the first did wrong to rows, so
+// reads no rows: a second send can repair what the first did wrong to them, so
 // TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes, which reads them, sends each file once.
 func TestEachLaterMigrationRunsAgainOverWhatItMade(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())

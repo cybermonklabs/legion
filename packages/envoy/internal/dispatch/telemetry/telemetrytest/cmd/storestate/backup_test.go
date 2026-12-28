@@ -99,6 +99,21 @@ func TestStoredClockPredicate(t *testing.T) {
 			typ:  "Tuple(Date String, value Enum8('DateTime64' = 1))",
 		},
 		{
+			name: "aggregate state of one value",
+			typ:  "AggregateFunction(any, Nullable(DateTime64(3, 'UTC')))",
+			want: "ifNull(finalizeAggregation(col) >= fence, 0)",
+		},
+		{
+			name: "aggregate state of every value",
+			typ:  "AggregateFunction(groupUniqArray, Tuple(kind String, at DateTime64(3, 'UTC')))",
+			want: "arrayExists(v0 -> ifNull(tupleElement(v0, 2) >= fence, 0), finalizeAggregation(col))",
+		},
+		{
+			name:    "aggregate state ordered by a hidden timestamp",
+			typ:     "AggregateFunction(argMax, String, DateTime64(3, 'UTC'))",
+			refuses: true,
+		},
+		{
 			name:    "opaque timestamp state",
 			typ:     "Tuple(recorded_at DateTime, opaque AggregateFunction(argMax, DateTime, UInt64))",
 			refuses: true,

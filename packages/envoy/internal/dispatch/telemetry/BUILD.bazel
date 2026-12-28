@@ -8,7 +8,11 @@ exports_files(
 
 # keep
 exports_files(
-    ["testdata/ci-wait-volume/fill.sql"],
+    [
+        "testdata/ci-wait-volume/fill.sql",
+        "testdata/old-rows/check-results.sql",
+        "testdata/old-rows/timeline.sql",
+    ],
     visibility = ["//bazel/clickhouse:__pkg__"],
 )
 

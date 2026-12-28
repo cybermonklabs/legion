@@ -104,10 +104,14 @@ The migrated ClickHouse services in `//bazel/clickhouse` use a cached native bac
 They restore nothing else outside `events`, so a check of what a migration makes there, such as a settings profile, always finds none.
 `state_change_base` holds the migrations whose versions the change's base has (`@envoy_migrations_base`), or all but the newest where the change adds none or the run names no base.
 Its build fails where the base holds no schema file at all, as after a move of the directory.
+`old_rows` gives a state the rows that an old release stored: before the migration of the named version runs, the builder stores the file's rows, so that migration and every later one runs over them.
+`state_change_base` holds the timelines of six issues that way, stored before `20261224013000`, and `state_old_rows` a check's results, stored before `20261222150341`.
+The files in `telemetry/testdata/old-rows` hold what the release of that time wrote, with fixed times; a change of today's messages leaves them as they are.
+The builder waits until no mutation is open and no refresh runs, and it refuses a backup with rows in a table that has a TTL, because a store from the cache can be older than the TTL.
 The `state_before_*` targets apply only the migrations older than their cutoff, and `state_ci_wait_volume` also loads the historical CI rows before taking the backup.
 `clickhouse_migrated`, `clickhouse_volume_migrated` and `clickhouse_volume_timeline` use `//bazel/clickhouse:state_migrated`.
 `clickhouse_migrated_in_memory` uses `state_change_base`: despite its name, its store always lacks at least one migration.
-`clickhouse_before_starting_state`, `clickhouse_before_unknown_intervals` and `clickhouse_volume_before_check_attempts` each use the cutoff fixture of their name.
+`clickhouse_before_starting_state` and `clickhouse_before_unknown_intervals` each use the cutoff fixture of their name, and `clickhouse_volume_before_check_attempts` uses `state_old_rows`, which holds every migration.
 `clickhouse_claims` caps the server at 3.2 GiB of memory, the services with `volume` in their name at 1.6 GiB, and the others at 819 MiB.
 Each service that restores a state sets `TELEMETRY_CLICKHOUSE_STATE` so the first `telemetrytest.Start` keeps the restored store and `Migrate` skips migrations already applied.
 A later `Start` in the same binary, for example under `-test.count` or in a second top-level test, clears the store, and the test applies the migrations that it needs again, unless it sets `KeepStore`.
@@ -115,15 +119,16 @@ The two tests of the later migrations fail at a later `Start` instead, because t
 So a test saves that time only where it is the first of its target to start the store, or where the tests of the target share one store.
 The `clickhouse` service starts empty and each test applies its migrations.
 The test of one migration applies the migrations up to that one and no later one, with `migrateThrough` in `telemetry/store_test.go`, so that its time does not grow with each new migration.
-Two tests apply all of them on purpose, because each asks what the newest public views show of a row stored earlier: `TestLegionReaderReadsNoCICopyOfAPrivateRepository` and `TestAResultStoredBeforeCheckAttemptsReachesNoPublicView`.
+`TestLegionReaderReadsNoCICopyOfAPrivateRepository` applies all of them on purpose, because it asks what the newest public views show of a row stored earlier.
+`TestAResultStoredBeforeCheckAttemptsReachesNoPublicView` asks the same of `state_old_rows` and applies none, so its time does not grow; a later migration that shows the private result fails it.
 `TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes` guards what those tests do not see: it takes a store with rows through the newest migrations, counts every table's rows before and after them, and reads the fields of what arrives after them.
-`TestEachLaterMigrationRunsAgainOverWhatItMade` sends each of those files a second time, on a store without event rows.
+`TestEachLaterMigrationRunsAgainOverWhatItMade` sends each of those files a second time, and reads no rows after it.
 Both start from `state_change_base`, so they apply what a running store has yet to apply, and their time grows with the migrations of one change, not with the schema.
 `TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes` refreshes the timeline once before the migrations and, to save time, not after them.
 In `ci` the base is `main`'s side of the tested merge, so an old branch adds none of `main`'s files, and in a merge group it is the `main` commit under the group, so the new files of the whole group run together.
 A migration that merges with an older version than the newest stored one runs over stored rows too, after the newer ones, as a running store applies it.
 After its merge a migration runs over stored rows once more, in the run of the push to `main`, whose base is the last `main` commit that passed; after that only while it is the newest and no change adds one.
-The test stores its rows at the base's schema, so a change's migration does not meet rows that an older release stored, for example from before a column existed.
+The change's migrations run over the rows that the test stores at the base's schema and over the old rows of `state_change_base`, as from before a column existed; of these the test checks the counts, the parsed columns and one issue's timeline.
 An edit of an older file is neither tested over them nor sent a second time: a store that has recorded the version skips the file (`migrate` in `telemetry/migrate.go`), so the edit reaches only a store that has yet to apply it.
 Such a store can hold rows, as production does between the file's merge and its deploy, so write an edit of a file that is not deployed yet as a new migration if it changes what happens to rows.
 The log of both tests names the files that the run applied.

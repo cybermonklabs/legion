@@ -37,6 +37,13 @@ def _clickhouse_state_impl(ctx):
     if ctx.attr.base:
         args.add("-base-state", ctx.file.base)
         args.add_all(base, before_each = "-base-name", map_each = _basename)
+    old_rows = []
+    for target, version in ctx.attr.old_rows.items():
+        if not version.isdigit():
+            fail("%s: old_rows gives %s the version %r, which is not all digits" % (ctx.label, target.label, version))
+        file = target.files.to_list()[0]
+        old_rows.append(file)
+        args.add("-old-rows", "%s=%s" % (version, file.path))
     if ctx.file.fill:
         args.add("-fill", ctx.file.fill)
     args.add("-memory", ctx.attr.memory)
@@ -50,7 +57,7 @@ def _clickhouse_state_impl(ctx):
             ctx.file._users,
             ctx.file._fixture_config,
             ctx.file._fixture_users,
-        ] + ([ctx.file.base] if ctx.file.base else []) + ([ctx.file.fill] if ctx.file.fill else []),
+        ] + old_rows + ([ctx.file.base] if ctx.file.base else []) + ([ctx.file.fill] if ctx.file.fill else []),
         tools = [ctx.file._clickhouse],
         outputs = [out],
         env = {"PATH": "/usr/bin:/bin"},
@@ -67,6 +74,7 @@ clickhouse_state = rule(
         "base": attr.label(allow_single_file = True, doc = "A change_base: the state holds the migrations whose versions the base has, or all but the newest where the change adds none or the run has no base."),
         "before": attr.string(),
         "fill": attr.label(allow_single_file = True),
+        "old_rows": attr.label_keyed_string_dict(allow_files = True, doc = "Files of statements, each with a migration's version: the file's rows are stored before that migration runs, so it and the later ones meet them."),
         "memory": attr.string(mandatory = True, values = sorted(_SERVER_RESOURCES)),
         "_clickhouse": attr.label(default = "//bazel/clickhouse:clickhouse", allow_single_file = True, cfg = "exec"),
         "_config": attr.label(default = "//bazel/clickhouse:config.xml", allow_single_file = True),
