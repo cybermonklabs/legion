@@ -25,7 +25,7 @@ The three share one module, which pins their dependency versions, and one image;
   Workflow run ids never order execution, and missing workflow facts alone ask for no GitHub read.
   A settlement names the ids of the runs that these rules replaced (`superseded_run_ids`), since the projection alone holds the membership and starts that prove a replacement and no consumer can repeat it.
   Publication also needs the membership of a first attempt: GitHub's own run count of its completed suite, where an absent count is not known and holds the head, and a supplied zero is complete, at any attempt, where the record holds no job of that attempt; beside a job, it needs the attempt's end.
-  While nothing of the commit has failed, it needs the end of a workflow run that the record knows by its start alone, too.
+  While nothing of the commit has failed, it needs the completion of the suite of a workflow run that has no job yet, too.
   A head held for its suites' membership, with the webhook mark or without it, asks for a read through the held-head backoff below; nothing answers it once `ci-lane serve` stops the polling.
   These needs and the attempt's end belong to publication alone: the exported readiness rule, by which Dispatch decides whether a write marks issues, does not have them.
   Label-only facts, unchanged redelivery, and later news of a superseded run that the record already holds, in retained history alone, do not rearm settlement.

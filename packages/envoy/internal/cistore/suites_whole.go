@@ -36,8 +36,8 @@ type suiteGap struct {
 // The listener's own rule differs both ways: it also holds a head for a run of a repeated name, for
 // a finished suite whose run count GitHub never gave or whose completion is not known to be its
 // newest attempt's (completionOf), and, while no run or status of the commit failed and no run was
-// cancelled, for a workflow that has started and has neither a run nor an end on record; and where its verdict App is
-// GitHub Actions (WithVerdictApp) it settles some records this calls not ready.
+// cancelled, for a workflow that has started and has neither a run nor its suite's completion on record;
+// and where its verdict App is GitHub Actions (WithVerdictApp) it settles some records this calls not ready.
 func SettlementReady(st State) bool {
 	return namesReady(st) && suitesWhole(st)
 }
