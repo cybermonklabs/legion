@@ -10,8 +10,8 @@
 // build.
 //
 // A test of such a client that runs no listener writes and reads what a listener would through
-// Buckets, the session and role buckets, and DirectSends, the store of direct Sends: each goes
-// through the listener's own code, and its API names only listenerwire types and plain values.
+// Buckets, the session and role buckets, and DirectSends, the store of direct Sends. Their API
+// names only listenerwire types and plain values.
 package listenerservertest
 
 import (
@@ -169,13 +169,6 @@ func (s *Server) awaitHealthy(t *testing.T) {
 		return fmt.Sprintf("status %d %q; output:\n%s", status, health.Status, s.process.Output.String()), health.Status == "healthy"
 	})
 }
-
-// Output is everything the listener has written to its standard output and error so far.
-func (s *Server) Output() string { return s.process.Output.String() }
-
-// NATSURL is the NATS server the listener runs on, for a test that publishes on it as another
-// writer of the stream does.
-func (s *Server) NATSURL() string { return s.natsURL }
 
 // Publisher publishes to the stream of the NATS server the listener runs on, on a connection of
 // its own, as Dispatch's bus client does.

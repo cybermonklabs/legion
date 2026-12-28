@@ -17,7 +17,6 @@ go_library(
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/oidc/oidctest",
-        "//packages/envoy/internal/roles",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",

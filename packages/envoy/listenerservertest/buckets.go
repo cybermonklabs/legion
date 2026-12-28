@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/listenertest"
-	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -22,22 +21,21 @@ import (
 const (
 	// LiveWindow is how long after its last registration a session is live (session.LiveWindow).
 	LiveWindow = session.LiveWindow
-	// GoneHorizon is how long past LiveWindow a session that has not registered again is
-	// unresponsive, and gone after (session.GoneHorizon).
+	// GoneHorizon is how long after its last registration a session is gone; past LiveWindow and
+	// up to GoneHorizon it is unresponsive (session.GoneHorizon).
 	GoneHorizon = session.GoneHorizon
 )
 
-// Buckets writes the session and role buckets of a NATS server whose stream the test provisioned
-// as a session's plugin and a listener write them, and reads them as Dispatch reads them, for the
-// test of a reader that runs with no listener, such as Dispatch's outbox. Its writes go through
-// the listener's own registries, on a connection of its own, and are dated by the clock the test
-// gives.
+// Buckets writes the session and role buckets and a role's drain cursor on a NATS server whose
+// stream the test provisioned, and reads what the stream stored, for the test of a reader that
+// runs with no listener, such as Dispatch's outbox. Register and Claim write through the
+// listener's own registries, dated by the clock the test gives; RegisteredAt and DrainFirstKept
+// write their records directly, in the form the listener stores.
 type Buckets struct {
 	conn     *natsgo.Conn
 	client   *bus.Client
 	roles    *store.Registry
 	sessions *session.SessionRegistry
-	now      func() time.Time
 }
 
 // OpenBuckets opens the session and role registries of the NATS server at natsURL, creating
@@ -50,7 +48,6 @@ func OpenBuckets(t *testing.T, natsURL string, now func() time.Time) *Buckets {
 		client:   bustest.Client(t, natsURL),
 		roles:    listenertest.OpenRoleRegistry(t, conn),
 		sessions: listenertest.OpenSessionRegistry(t, conn, session.WithSessionClock(now)),
-		now:      now,
 	}
 }
 
@@ -87,18 +84,6 @@ func (b *Buckets) RegisteredAt(t testing.TB, sessionID string, at time.Time) {
 	if _, err := sessions.Put(sessionID, record); err != nil {
 		t.Fatalf("register %s as last seen at %s: %v", sessionID, at, err)
 	}
-}
-
-// HolderState is the state of the session role's claim names, as Dispatch resolves a role's
-// holder (roles.ResolveHolder) on the clock OpenBuckets was given.
-func (b *Buckets) HolderState(t testing.TB, role string) listenerwire.SessionState {
-	t.Helper()
-	read := roles.NewBuckets(b.client, roles.Windows{Now: b.now})
-	resolution, err := roles.ResolveHolder(testwait.Context(t), read, read, role)
-	if err != nil {
-		t.Fatalf("resolve the holder of %s: %v", role, err)
-	}
-	return resolution.HolderState
 }
 
 // LastStored is the last envelope the stream holds on subject.
