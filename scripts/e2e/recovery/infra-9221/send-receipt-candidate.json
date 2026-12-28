@@ -1,0 +1,4626 @@
+{
+  "base": "fa855bddcfaa3d2868b0f6045f0bfb3006a4cb44",
+  "head": "7ee0342e02fabb0e044799cbe7aff5ebe27b4968",
+  "patch_sha256": "97b845ebd150b2126b087d19bc027428e9d03ecb3b0da085167592c28125a7c9",
+  "unmerged_index_paths": [
+    "packages/claude-envoy/ARCHITECTURE.md",
+    "packages/claude-envoy/BUILD.bazel",
+    "packages/claude-envoy/README.md",
+    "packages/claude-envoy/codex/README.md",
+    "packages/claude-envoy/hooks/codex-tool-hook.ts",
+    "packages/claude-envoy/hooks/mod-protocol.ts",
+    "packages/claude-envoy/hooks/mod-writer.ts",
+    "packages/claude-envoy/src/claude-transcript.test.ts",
+    "packages/claude-envoy/src/codex/codex-cli.ts",
+    "packages/claude-envoy/src/codex/codex-delivery.ts",
+    "packages/claude-envoy/src/codex/codex-inbox.ts",
+    "packages/claude-envoy/src/codex/codex-server.ts",
+    "packages/claude-envoy/src/codex/codex-user-turns.ts",
+    "packages/claude-envoy/src/envoy-channel-server.ts",
+    "packages/claude-envoy/src/mod-session.ts",
+    "packages/claude-envoy/src/session-state.ts",
+    "packages/claude-envoy/src/user-turn-router.ts",
+    "packages/claude-envoy/src/user-turn-state.ts",
+    "packages/claude-envoy/tests/agent-stream-history.test.ts",
+    "packages/claude-envoy/tests/channel-session-harness.ts",
+    "packages/claude-envoy/tests/claude-stop.test.ts",
+    "packages/claude-envoy/tests/codex-delivery.test.ts",
+    "packages/claude-envoy/tests/codex-plugin.test.ts",
+    "packages/claude-envoy/tests/codex-session.test.ts",
+    "packages/claude-envoy/tests/codex-takes.test.ts",
+    "packages/claude-envoy/tests/envoy-channel-consumer.test.ts",
+    "packages/claude-envoy/tests/envoy-channel-server.test.ts",
+    "packages/claude-envoy/tests/hooks-timeout.test.ts",
+    "packages/claude-envoy/tests/legion-inbox.test.ts",
+    "packages/claude-envoy/tests/legion-phase-hook.test.ts",
+    "packages/claude-envoy/tests/mod-protocol.test.ts",
+    "packages/claude-envoy/tests/mod.test.ts",
+    "packages/claude-envoy/tests/user-turn-router.test.ts"
+  ],
+  "paths": [
+    {
+      "path": ".gitattributes",
+      "mode": "100644",
+      "sha256": "d14ea7d66dd2c1706242dc95078eb127e2ac7564c21e6bda7ffdf00afb556da7"
+    },
+    {
+      "path": ".github/scripts/capture-coverage-run.sh",
+      "mode": "100755",
+      "sha256": "6160570d59000214050f4bc80aff63eabf444973c0756e8c41a2df138f754de7"
+    },
+    {
+      "path": ".github/scripts/capture-coverage-run.test.sh",
+      "mode": "100755",
+      "sha256": "8e52a3683cd556017acdef0a9f5a326a01a9e57b61de7713246352490c2a63a5"
+    },
+    {
+      "path": ".github/scripts/check-ci-workflow-steps.sh",
+      "mode": "100755",
+      "sha256": "36502dd426c5007a85f7fb6a27dcfbcd937a0d5fe168acd35294ade2c2f8450d"
+    },
+    {
+      "path": ".github/scripts/check-claude-code-pin.sh",
+      "mode": "100755",
+      "sha256": "ba38beb7b699e79b1a7211bd80e4cacd9af6b6bcc400f2aa41c8816ee609fcb7"
+    },
+    {
+      "path": ".github/scripts/check-claude-code-pin.test.sh",
+      "mode": "100755",
+      "sha256": "1089a6305b3c3e15b019f48256eb68f9c1a21fff7ff37c04c2dc84f2960e98cd"
+    },
+    {
+      "path": ".github/workflows/ci.yaml",
+      "mode": "100644",
+      "sha256": "efe10be8e5f4f9888941dffcabd4ce91a7bfee5c56397b2918f9d92a7ed7a42e"
+    },
+    {
+      "path": "BUILD.bazel",
+      "mode": "100644",
+      "sha256": "09338531fd6ac742991d61a7f02e362bbc9bb1956d05aa5127bef4577fe397c5"
+    },
+    {
+      "path": "bazel/casecap/fragments/packages/daemon/internal/claudebridge/claudebridge_test.tsv",
+      "state": "deleted"
+    },
+    {
+      "path": "bazel/casecap/fragments/packages/daemon/internal/launcher/launcher_test.tsv",
+      "mode": "100644",
+      "sha256": "7f78205c0f464c444afe77ec492e204f6e67461b48bda8f795921f3a49f42321"
+    },
+    {
+      "path": "bazel/test-case-exceptions.tsv",
+      "mode": "100644",
+      "sha256": "9e39af08e578175f8915dea4e41b451931d642c1b7922c03ce87b33ef10ce1dc"
+    },
+    {
+      "path": "bazel/test-size-exceptions.tsv",
+      "mode": "100644",
+      "sha256": "43a4267f0ba9771dae394288cb3a57b362668b98826b2dd9a7a5d225902af805"
+    },
+    {
+      "path": "docs/deployment.md",
+      "mode": "100644",
+      "sha256": "53977ae911132987ffbe26e0fc1ba6dcec56411b65b97bf39da29f5c2303ca09"
+    },
+    {
+      "path": "docs/kubernetes/anatomy-of-a-sandbox-pod.md",
+      "mode": "100644",
+      "sha256": "b8ee7f8bb888cd9e5e949c690f4228ab7e2bb940b9a9ae7e722f2bcbf3adfacf"
+    },
+    {
+      "path": "docs/kubernetes/selecting-the-store.md",
+      "mode": "100644",
+      "sha256": "a61dd6164c37034e27dd8cc0824e6b77d012d4c5c5888e428e48dfb09f6c0705"
+    },
+    {
+      "path": "docs/kubernetes/what-cloudsql-iam-puts-in-a-pod.md",
+      "mode": "100644",
+      "sha256": "23f917ed99730cfaa66e4f98b655ac04a1c693c5524f50434c0081da2e9ac1c3"
+    },
+    {
+      "path": "docs/rollbacks/sections/rolling-out-and-rolling-back-the-release-that-keeps-an-undecided-send-held.md",
+      "mode": "100644",
+      "sha256": "370135fcd778b79a069d134d533eaa7882cc001336fc870a8f8c72c352835ceb"
+    },
+    {
+      "path": "docs/site/src/content/docs/dispatch/agents.md",
+      "mode": "100644",
+      "sha256": "2030128000d34771b3bce52ea085c2dc0aa3352e7beb8920c786418e16273995"
+    },
+    {
+      "path": "docs/site/src/content/docs/dispatch/running-dispatch.md",
+      "mode": "100644",
+      "sha256": "b030911979e622f74562654b8893ac642a2418710bc395debeadffabdf8c94df"
+    },
+    {
+      "path": "docs/site/src/content/docs/dispatch/server/credentials-and-scopes.md",
+      "mode": "100644",
+      "sha256": "6e5832ebeedc5dd302587b7e0ef57c9d1a516c13935bf0393667dfaf7953e6a3"
+    },
+    {
+      "path": "docs/site/src/content/docs/dispatch/server/processes.md",
+      "mode": "100644",
+      "sha256": "009d4c00c11f601fbc229087fe26fc133ae2c8e4416cfb753f430ccd51e89378"
+    },
+    {
+      "path": "knip.jsonc",
+      "mode": "100644",
+      "sha256": "b7512e199ffb7e11b4f679a76da231f3c5020e4ba93ea8b69878dd7263e29730"
+    },
+    {
+      "path": "packages/cipher-client/bunfig.toml",
+      "mode": "100644",
+      "sha256": "236818faa825dd5e2dc88e20736361bb8e248bb98e21e888aaf6bd0c6ac6ba13"
+    },
+    {
+      "path": "packages/claude-envoy/.changes/unreleased/pr7226-Added-20261205-074303.yaml",
+      "mode": "100644",
+      "sha256": "938ed593869be30274d3299cfa2b02d197265f2e52803a572d2fa690f3b8fb88"
+    },
+    {
+      "path": "packages/claude-envoy/.changes/unreleased/pr7226-Added-20261213-235900.yaml",
+      "mode": "100644",
+      "sha256": "834921c9808cdafb332d61b2260db6d6c7ed8202e903d0b75214912497f37fd0"
+    },
+    {
+      "path": "packages/claude-envoy/.changes/unreleased/pr7226-Added-20261216-230000.yaml",
+      "mode": "100644",
+      "sha256": "396661538905e6c29df0880ac563347dd91cdc9dea33ddcc8a402f0bab29e9b5"
+    },
+    {
+      "path": "packages/claude-envoy/.changes/unreleased/pr7226-Added-20261217-170000.yaml",
+      "mode": "100644",
+      "sha256": "cf9da26c1505b883fbdc8551e786401c5b097ce6b5957b5061b3c3d18394ade4"
+    },
+    {
+      "path": "packages/claude-envoy/.changes/unreleased/pr7226-Added-20261217030000.yaml",
+      "mode": "100644",
+      "sha256": "4c38e2d3f30bae7b182a328027f645240af30d54391c09a3a318ca65a93e0cd4"
+    },
+    {
+      "path": "packages/claude-envoy/.changes/unreleased/pr7226-Added-20261219-043402.yaml",
+      "mode": "100644",
+      "sha256": "d6a1a042d54fd41502259fdcd2dc44c2d4bb865809c56092a947d7f21bbed37c"
+    },
+    {
+      "path": "packages/claude-envoy/.changes/unreleased/pr7226-Added-20261223-035551.yaml",
+      "mode": "100644",
+      "sha256": "3a4dc4e16d25566ed2b799f577ebd876fdb67f641f310846ec6e572601b43fe9"
+    },
+    {
+      "path": "packages/claude-envoy/.changes/unreleased/pr7226-Changed-20261215073000.yaml",
+      "mode": "100644",
+      "sha256": "184c17612def8b9618fa488a88a341abe276c6c4cbcd842975cb7fc71f446bd8"
+    },
+    {
+      "path": "packages/claude-envoy/.changes/unreleased/pr7226-Fixed-20261213-213652.yaml",
+      "mode": "100644",
+      "sha256": "ca528a1919b9283db0f355731de3dd848efb2e27bc8f6d0190c653c8a0729dd3"
+    },
+    {
+      "path": "packages/claude-envoy/.changes/unreleased/pr7226-Fixed-20261215094500.yaml",
+      "mode": "100644",
+      "sha256": "92fb5caacd2ff063fcff5efcc0fbc7208dd2ffa547130c2ca65088a4b010b064"
+    },
+    {
+      "path": "packages/claude-envoy/.changes/unreleased/pr7226-Fixed-20261216-140000.yaml",
+      "mode": "100644",
+      "sha256": "88cb0475ac48a3f213ae1703760d40e90216187c2a66f4ec61a8d76384910ab5"
+    },
+    {
+      "path": "packages/claude-envoy/.changes/unreleased/pr7226-Fixed-20261216-163000.yaml",
+      "mode": "100644",
+      "sha256": "bfb1ab5ac8b0fb067e2f846cf0521567dcb337acfabe7bd55b215706d1ad387f"
+    },
+    {
+      "path": "packages/claude-envoy/.changes/unreleased/pr7226-Fixed-20261216112604.yaml",
+      "mode": "100644",
+      "sha256": "f86574c9971fa9b90832eb160871c24d4946fa95b9b45a37aba372df7e50d7a6"
+    },
+    {
+      "path": "packages/claude-envoy/.changes/unreleased/pr7226-Fixed-20261217-170000.yaml",
+      "mode": "100644",
+      "sha256": "112ceaa324f46cfa5d5d16881e247318d6324f6a51a38ab3742710aef1483bd7"
+    },
+    {
+      "path": "packages/claude-envoy/.changes/unreleased/pr7226-Fixed-20261217100000.yaml",
+      "mode": "100644",
+      "sha256": "01f86b33374fcbb9db59554cb85bea2714e405b70ce2a9e18ed28d41745e6a0e"
+    },
+    {
+      "path": "packages/claude-envoy/.changes/unreleased/pr7226-Fixed-20261218-153000.yaml",
+      "mode": "100644",
+      "sha256": "6fff04397dd03e97eebae6ef9fff7b103eaebde13eb790f79da1972bc489cbd3"
+    },
+    {
+      "path": "packages/claude-envoy/.changes/unreleased/pr7226-Fixed-20261218-164500.yaml",
+      "mode": "100644",
+      "sha256": "ec0074b289dd4307500dffb2c717f1538bf94ca2aad6d62c879f2e510754d431"
+    },
+    {
+      "path": "packages/claude-envoy/.changes/unreleased/pr7226-Fixed-20261218100000.yaml",
+      "mode": "100644",
+      "sha256": "d0012bb3494ca4c1086b800f184bd0fe40456cc49d839f5ce2d826e09ede25bb"
+    },
+    {
+      "path": "packages/claude-envoy/.changes/unreleased/pr7226-Fixed-20261219-074533.yaml",
+      "mode": "100644",
+      "sha256": "bace38fc27a2456c6251e7c6e4a34853ae4985e1fa99daa22145476cf629dc7f"
+    },
+    {
+      "path": "packages/claude-envoy/.changes/unreleased/pr7226-Fixed-20261219-200000.yaml",
+      "mode": "100644",
+      "sha256": "2903546f92f4d04815e70bdb34d6921138c9ac15166922b8682aa84e586c8aa4"
+    },
+    {
+      "path": "packages/claude-envoy/.changes/unreleased/pr7226-Fixed-20261220-071247.yaml",
+      "mode": "100644",
+      "sha256": "a1ee7c8743fd94e0a6a90a931cab7796147dc428fb3f3bc9edf5137302be06ac"
+    },
+    {
+      "path": "packages/claude-envoy/.changes/unreleased/pr7226-Fixed-20261223-035550.yaml",
+      "mode": "100644",
+      "sha256": "42ac4bb19324fb4b52f63bf166a73c9b7b9803b0a06c02501dc0517703e1c8d3"
+    },
+    {
+      "path": "packages/claude-envoy/.changes/unreleased/pr7226-Fixed-20261223-194319.yaml",
+      "mode": "100644",
+      "sha256": "8f6cbd91220e9c6215fe73ba570237cc2234f5369b2cc177f7d8beea69555f2f"
+    },
+    {
+      "path": "packages/claude-envoy/ARCHITECTURE.md",
+      "mode": "100644",
+      "sha256": "56b906427fa1a8e443ee626c933ffebcdbb9575b7eeabf60cec9b743cbcbc7b1"
+    },
+    {
+      "path": "packages/claude-envoy/BUILD.bazel",
+      "mode": "100644",
+      "sha256": "d3fdbb46ce4ecb6b7d369ba1f99ce07e9d2473ae74e1ab3c1302243ce26e6bb3"
+    },
+    {
+      "path": "packages/claude-envoy/README.md",
+      "mode": "100644",
+      "sha256": "ec33eb6caab72d0eba36b6c5eabdc7d2abfa4f6874a2e9a93d5e6e2f53da852a"
+    },
+    {
+      "path": "packages/claude-envoy/bunfig.toml",
+      "mode": "100644",
+      "sha256": "c3a9cf101c5a3bd2a491be8875fe0240068e661627fbea0b7489090c1e197537"
+    },
+    {
+      "path": "packages/claude-envoy/codex/README.md",
+      "mode": "100644",
+      "sha256": "dc70f28dd5553e34b77323c050563afbb99696ceb49a7ed6898bf7f7cc3a8e6d"
+    },
+    {
+      "path": "packages/claude-envoy/codex/hooks/hooks.json",
+      "mode": "100644",
+      "sha256": "99b3ffa4270184fda657a1334bf33649f7e7c17291706004be69152afbc08e31"
+    },
+    {
+      "path": "packages/claude-envoy/hooks/codex-admission-hook.ts",
+      "mode": "100644",
+      "sha256": "b11038a591818b5025452f4928974c602ea836350fdde08df647260df318ee3b"
+    },
+    {
+      "path": "packages/claude-envoy/hooks/codex-tool-hook.ts",
+      "mode": "100644",
+      "sha256": "1082b9b2e6b4f442dcd4ef24045642164ae781d675a04ddb622173c9fae7a684"
+    },
+    {
+      "path": "packages/claude-envoy/hooks/mod-protocol.ts",
+      "mode": "100644",
+      "sha256": "b14a97fb5a8780fed37b8ffcfb3129d1cb7c2ec662bdaa205efbe63828ee83bd"
+    },
+    {
+      "path": "packages/claude-envoy/hooks/mod-writer.ts",
+      "mode": "100644",
+      "sha256": "65badbb5765bb43fc341a568d3a909f1f5b49b568fc6b96317ca04016a6f5239"
+    },
+    {
+      "path": "packages/claude-envoy/hooks/mod.ts",
+      "mode": "100644",
+      "sha256": "d427750829070cf9bb3bb283c47af1d6ed87cf74c9e2c2e73697f2daf4f74e55"
+    },
+    {
+      "path": "packages/claude-envoy/package.json",
+      "mode": "100644",
+      "sha256": "68bf9223b595314886e63e93122f0b7a26774bbded1db30ff5743a33ef0eb4ad"
+    },
+    {
+      "path": "packages/claude-envoy/scripts/build.ts",
+      "mode": "100644",
+      "sha256": "7b09b7785299cee4901317acbe6a7e9856c42b5a8ff33bb9299eafceb72d073b"
+    },
+    {
+      "path": "packages/claude-envoy/src/agent-stream-claude.ts",
+      "mode": "100644",
+      "sha256": "caad023edc1d5f8b8e44ca14fcd5a4ee6716175db42b571a5a23448ac6924648"
+    },
+    {
+      "path": "packages/claude-envoy/src/agent-stream-runner.ts",
+      "mode": "100644",
+      "sha256": "772e68361fab1663f9914a0e58b034bc2413f7f390ee5b44cd74e7f747cd929f"
+    },
+    {
+      "path": "packages/claude-envoy/src/attempt-record.test.ts",
+      "mode": "100644",
+      "sha256": "d00ed768126e3a2653a998ba7c85fdbdf4f126bfb77875bbb5f38967adffefd9"
+    },
+    {
+      "path": "packages/claude-envoy/src/attempt-record.ts",
+      "mode": "100644",
+      "sha256": "5f0ff5030d765546940c06db6124d582f9cf0579d09572fa39f22daf9bd74b44"
+    },
+    {
+      "path": "packages/claude-envoy/src/bounded-set.ts",
+      "mode": "100644",
+      "sha256": "05f37a893adeb7cbae1b2ff1c64f61eeb3aa841df75d2735e66d830943e7fc62"
+    },
+    {
+      "path": "packages/claude-envoy/src/claude-placement.ts",
+      "mode": "100644",
+      "sha256": "76efa956c980667723cbe483f8970ddfe719049d22f1bc6b4fbc54e03ed414ec"
+    },
+    {
+      "path": "packages/claude-envoy/src/claude-stop.ts",
+      "mode": "100644",
+      "sha256": "c389f1dbc1b7870d44b5c1bdc159895dbc554c4a40084965eb4022896f576f0c"
+    },
+    {
+      "path": "packages/claude-envoy/src/claude-transcript-events.ts",
+      "mode": "100644",
+      "sha256": "4bc38e832d5684501f737c755948de17b70279ca14ddaf2147f73ea7f09b66fc"
+    },
+    {
+      "path": "packages/claude-envoy/src/claude-transcript.test.ts",
+      "mode": "100644",
+      "sha256": "456e0ac00361538e2d0ebf697481df2e2c8b76c5c244133cf85716013bd700c9"
+    },
+    {
+      "path": "packages/claude-envoy/src/claude-transcript.ts",
+      "mode": "100644",
+      "sha256": "5cd81901c10322ef18cfca21cc659ab1764f7f3a2f18f072a322d15241f88dde"
+    },
+    {
+      "path": "packages/claude-envoy/src/codex/codex-admission.ts",
+      "mode": "100644",
+      "sha256": "2b20fd85b5fc148ee79167a5785e79dae3d04119006a685a4080b609e85b301b"
+    },
+    {
+      "path": "packages/claude-envoy/src/codex/codex-agent-stream.ts",
+      "mode": "100644",
+      "sha256": "c72d1479960122fe70bb98f3e29f640e71e3dc0c7d8695b86fb8c8c7360584b6"
+    },
+    {
+      "path": "packages/claude-envoy/src/codex/codex-cli.ts",
+      "mode": "100644",
+      "sha256": "f65ee7a4655182b2d34a36c4bc6c30c393472addf092653e930ef284e53b4706"
+    },
+    {
+      "path": "packages/claude-envoy/src/codex/codex-delivery.ts",
+      "mode": "100644",
+      "sha256": "afed16b53a586d4474615dcf051f8958d66da97d1030eaebcc43910686f7b225"
+    },
+    {
+      "path": "packages/claude-envoy/src/codex/codex-history.ts",
+      "mode": "100644",
+      "sha256": "6354ad0015715e133cd7999f5d2d4461691d1e9090cf386e2044de32e3af76d8"
+    },
+    {
+      "path": "packages/claude-envoy/src/codex/codex-inbox.ts",
+      "mode": "100644",
+      "sha256": "8ef6658a24e56bb8e145e7fbc3f3f27f4f91b8157828d4c816c0cb91b9deae3f"
+    },
+    {
+      "path": "packages/claude-envoy/src/codex/codex-message-id.ts",
+      "mode": "100644",
+      "sha256": "3ae2192d068c9013a36b1c710c5b91e5b51754a28c42ae5207aa5e735300507f"
+    },
+    {
+      "path": "packages/claude-envoy/src/codex/codex-server.ts",
+      "mode": "100644",
+      "sha256": "8c7982c8388dd4435ef19fcd21bc182e7e3b17fc5a80832d9126f2b8748de56c"
+    },
+    {
+      "path": "packages/claude-envoy/src/codex/codex-session-record.ts",
+      "mode": "100644",
+      "sha256": "bc92c9485c581ed56e2848fb671d7778d454af82437090f7be3718fff4d443eb"
+    },
+    {
+      "path": "packages/claude-envoy/src/codex/codex-transcript.ts",
+      "mode": "100644",
+      "sha256": "7dea427330bd18d2063a5b9fa35393ca54beb496ee62a5d7239ea7db9a8eb1aa"
+    },
+    {
+      "path": "packages/claude-envoy/src/codex/codex-user-turns.ts",
+      "mode": "100644",
+      "sha256": "55b022198c186adc7a7f5b889b2d2e257165dfece3401d8e5cf7edb5a92372bb"
+    },
+    {
+      "path": "packages/claude-envoy/src/control-subscription.ts",
+      "mode": "100644",
+      "sha256": "5489a37aeb1b6818ba21c31e66a41ff85441b094f9b11ec30137a640a6ea4246"
+    },
+    {
+      "path": "packages/claude-envoy/src/envoy-channel-server.ts",
+      "mode": "100644",
+      "sha256": "a35c110f0607c98af52a7b420d940a9291f7affb8bd0d0dbf5a7c6b31b3891ca"
+    },
+    {
+      "path": "packages/claude-envoy/src/inbox-taken-report.ts",
+      "mode": "100644",
+      "sha256": "0737ddd507c27043f79d91041512b2aa6bab0985802ac3e512707cae8f25f42d"
+    },
+    {
+      "path": "packages/claude-envoy/src/inbox-uuid.ts",
+      "mode": "100644",
+      "sha256": "25fce96f648f2ce3c6d6d522c68468939737fe5c58213966526f8be4cb30b845"
+    },
+    {
+      "path": "packages/claude-envoy/src/legion-inbox.ts",
+      "mode": "100644",
+      "sha256": "2dbfe5b31b0ddb8c9e554d12b60698ef211d5b5b5488c494bfcba40c355d39f0"
+    },
+    {
+      "path": "packages/claude-envoy/src/legion-phase-hook.ts",
+      "mode": "100644",
+      "sha256": "53674552863bd714e89ffdd11b3f344a2a521e48b1faa94245d2f05df8cdb812"
+    },
+    {
+      "path": "packages/claude-envoy/src/legion/codex-phase-news.ts",
+      "mode": "100644",
+      "sha256": "233d4e6470038e32b320d60d240faf4f6bdf758152b7872e2e4563a6ad44a62a"
+    },
+    {
+      "path": "packages/claude-envoy/src/mod-link.ts",
+      "mode": "100644",
+      "sha256": "43e5f9c879d7a3d40367d697af5a01626acf9d964ba50474f2485a88e784714c"
+    },
+    {
+      "path": "packages/claude-envoy/src/mod-session.ts",
+      "mode": "100644",
+      "sha256": "a2f0142aed9703adf1196d82c75e0daef3b90444736f1f211acd04eb8abc02c8"
+    },
+    {
+      "path": "packages/claude-envoy/src/session-state.ts",
+      "mode": "100644",
+      "sha256": "e82e4cc0c7ba255d00f246186dc778330290d90e1e77aacfed21d8b00329026c"
+    },
+    {
+      "path": "packages/claude-envoy/src/user-turn-router.ts",
+      "mode": "100644",
+      "sha256": "fe9444266e885237ab277354733255e71ccbe8edc285766a965facaf33c36422"
+    },
+    {
+      "path": "packages/claude-envoy/src/user-turn-state.ts",
+      "mode": "100644",
+      "sha256": "4704977867bfc0b42c3ea2b4bd375ad7a29a51b91c95cae497f43c0890d636f4"
+    },
+    {
+      "path": "packages/claude-envoy/tests/agent-stream-control.test.ts",
+      "mode": "100644",
+      "sha256": "a622f48a8f17c5dd4754e39d3f1858dd59cf86bb3b1b8ee99a3d4f4677334771"
+    },
+    {
+      "path": "packages/claude-envoy/tests/agent-stream-harness.ts",
+      "mode": "100644",
+      "sha256": "1414414ed4c771c9a4dc0ba92bd7ac7a24d373ba5b983be0a1cfec25ef5ab4b8"
+    },
+    {
+      "path": "packages/claude-envoy/tests/agent-stream-held-rows.test.ts",
+      "mode": "100644",
+      "sha256": "3581c01fb02dc3bdc20c638924f8626267a3078582283505427c7d0d5115305f"
+    },
+    {
+      "path": "packages/claude-envoy/tests/agent-stream-history.test.ts",
+      "mode": "100644",
+      "sha256": "569cbfe034d1e171b18590d8106001a242ccf1b2d7ef0f22d26ac35fcc48f969"
+    },
+    {
+      "path": "packages/claude-envoy/tests/answers-claude.test.ts",
+      "mode": "100644",
+      "sha256": "d522d425136789ba11bfdd8bcdfc93c0a6e665c68a5c2d4feb355d37e819d5fb"
+    },
+    {
+      "path": "packages/claude-envoy/tests/attempt-orders-claude-driver.ts",
+      "mode": "100644",
+      "sha256": "072981dd5f9d61f3ad1646f7c85b03635d10bdc31f8a521aad3f16d6deb1a743"
+    },
+    {
+      "path": "packages/claude-envoy/tests/attempt-orders-claude-transitions.ts",
+      "mode": "100644",
+      "sha256": "25b2a52c6e8fd4c01f0ee0317218483bd9a08bbb74a6b6387730fca680867fcf"
+    },
+    {
+      "path": "packages/claude-envoy/tests/attempt-orders-claude.test.ts",
+      "mode": "100644",
+      "sha256": "356ccc3a84b40a291f6dec67f290d5f55739a09ac8e2a20d87183c030df3b6d0"
+    },
+    {
+      "path": "packages/claude-envoy/tests/attempt-orders-codex-driver.ts",
+      "mode": "100644",
+      "sha256": "734a29265d7cb251642bed4f3cd477ecd8581e86627e6853f7ec37cb255ac627"
+    },
+    {
+      "path": "packages/claude-envoy/tests/attempt-orders-codex-transitions.ts",
+      "mode": "100644",
+      "sha256": "336ab2046ad0a1100d55e7211d4619dc20f7573f2e61d12f88b5fb5194051f2c"
+    },
+    {
+      "path": "packages/claude-envoy/tests/attempt-orders-codex.test.ts",
+      "mode": "100644",
+      "sha256": "a229e653a81899827a3ec365044fe47d7fec405f28298f8263eaa4dd804fba86"
+    },
+    {
+      "path": "packages/claude-envoy/tests/attempt-orders-receipts-bridge.ts",
+      "mode": "100644",
+      "sha256": "bdcedf50d5fefd65b9b6fafbe33fb80cc3a12ea7df9dc99d7fbdd6ed659051ef"
+    },
+    {
+      "path": "packages/claude-envoy/tests/channel-session-harness.ts",
+      "mode": "100644",
+      "sha256": "e568ee095b56ffb389435d8d15dcbcdb07c57f1965d0c20357ca77077e9793a5"
+    },
+    {
+      "path": "packages/claude-envoy/tests/claude-rows.test.ts",
+      "mode": "100644",
+      "sha256": "1c2a788395c7a4273dab0025e0097c126f720ea9d2c0869ec07bce818b7994fb"
+    },
+    {
+      "path": "packages/claude-envoy/tests/claude-stop.test.ts",
+      "mode": "100644",
+      "sha256": "88ceacc4d15cd43b5a1a2eebeffc9b15f14cfffa885da34a8bd1a9879e5a0d05"
+    },
+    {
+      "path": "packages/claude-envoy/tests/codex-admission.test.ts",
+      "mode": "100644",
+      "sha256": "5cbd76a36db56b10238879deed7534661c55fb3d578c24562f1c4ad532784ce8"
+    },
+    {
+      "path": "packages/claude-envoy/tests/codex-cli.test.ts",
+      "mode": "100644",
+      "sha256": "9e77aca7037f179c275074d4c734818b5e5c06bcfb986b41cddaa25edba1aa6c"
+    },
+    {
+      "path": "packages/claude-envoy/tests/codex-delivery.test.ts",
+      "mode": "100644",
+      "sha256": "0be56024dd77d93687b05be3b212f148b3849257547e24be38994f2532d0d762"
+    },
+    {
+      "path": "packages/claude-envoy/tests/codex-handoff-record.test.ts",
+      "mode": "100644",
+      "sha256": "676c4875974e197cf1db22eea9266f93ebf4d047cf2c48c0c0167fda90ea6fe3"
+    },
+    {
+      "path": "packages/claude-envoy/tests/codex-native-admission.ts",
+      "mode": "100644",
+      "sha256": "09ed7895a5730bfda8a28bf2623cddf2c5aa0d539a4a62dc0da4ceb069049c01"
+    },
+    {
+      "path": "packages/claude-envoy/tests/codex-native-relay-fixture.ts",
+      "mode": "100644",
+      "sha256": "e133126dff9ad9cb48c154471ced407f98d9053886ef7ec4a898a769910b6282"
+    },
+    {
+      "path": "packages/claude-envoy/tests/codex-phase-lock.test.ts",
+      "mode": "100644",
+      "sha256": "5c2683f2c3541c273f9520655d712f3059c5b6fe45773aa26f5ad33be9edfa2c"
+    },
+    {
+      "path": "packages/claude-envoy/tests/codex-plugin.test.ts",
+      "mode": "100644",
+      "sha256": "5e37b3cd599d0e67024ccfa719be8dd253d38b553153fb337d9c47504e6211b2"
+    },
+    {
+      "path": "packages/claude-envoy/tests/codex-real-suite.ts",
+      "mode": "100644",
+      "sha256": "9f74c23852848aa739ff153e1fc75d727c6bed70faad77f7d3f590ee72a25ca3"
+    },
+    {
+      "path": "packages/claude-envoy/tests/codex-rollout-rows.test.ts",
+      "mode": "100644",
+      "sha256": "70091d317f2bef409e90710c566a63da703892956a7e1094571b5a100442736a"
+    },
+    {
+      "path": "packages/claude-envoy/tests/codex-rollout-rows.ts",
+      "mode": "100644",
+      "sha256": "a83b012017c7dac7e6aae5e0bb4371502c9b3544618c57de83db4e7ce114fb29"
+    },
+    {
+      "path": "packages/claude-envoy/tests/codex-served-recovery.ts",
+      "mode": "100644",
+      "sha256": "bf45643589a63a5ce80de250f7edfe06777a2d1ee5e6ee01c91806d26d8fefba"
+    },
+    {
+      "path": "packages/claude-envoy/tests/codex-server-process.ts",
+      "mode": "100644",
+      "sha256": "19003a0e590412d95d820888b345da6694ceb66ccc312dc1a9b1f5e88bf94497"
+    },
+    {
+      "path": "packages/claude-envoy/tests/codex-server.test.ts",
+      "mode": "100644",
+      "sha256": "fd0da533b0cb338b3552ad9828719e0065e00fbb0df999a3e9c23814b685b38d"
+    },
+    {
+      "path": "packages/claude-envoy/tests/codex-session.test.ts",
+      "mode": "100644",
+      "sha256": "a5f7d4a836af108b12e3e3e8b7fa17af3ed89a752765b9de04c181d0a334306b"
+    },
+    {
+      "path": "packages/claude-envoy/tests/codex-shared-admission.ts",
+      "mode": "100644",
+      "sha256": "9a211063291b349c38d1114d33697a8b7fdb66908b32bef8b30a5cd4f3b9361f"
+    },
+    {
+      "path": "packages/claude-envoy/tests/codex-shared-server.test.ts",
+      "mode": "100644",
+      "sha256": "d6409bf8c6fb3f26bc9e3f0cd54d4f19b3aed16aea7c935e2137df78e0b4feea"
+    },
+    {
+      "path": "packages/claude-envoy/tests/codex-takes.test.ts",
+      "mode": "100644",
+      "sha256": "c0d67b1af18a5acb81109eed79b40e22644d26ec27ce277081cd2acc00a68f76"
+    },
+    {
+      "path": "packages/claude-envoy/tests/codex-transcript.test.ts",
+      "mode": "100644",
+      "sha256": "93f822b3e4043d33f28741adc68c08e4fef0ae96c7766e058e410bd49e4bd6f9"
+    },
+    {
+      "path": "packages/claude-envoy/tests/dispatch-handoffs.ts",
+      "mode": "100644",
+      "sha256": "ebe53f4b0e10ab573623f595c6a5e3ab0bdf74ef8a12976d14afaef8fbde0ac8"
+    },
+    {
+      "path": "packages/claude-envoy/tests/envelope-role-field.test.ts",
+      "mode": "100644",
+      "sha256": "7f57cbad6b22a215fe5013b6075f3bc213751cac81ed16a7a4dfc0ac8cc3fa10"
+    },
+    {
+      "path": "packages/claude-envoy/tests/envoy-channel-consumer.test.ts",
+      "mode": "100644",
+      "sha256": "994c6b49506f3c7d8dcfd346e18d4ec01eec14629e562c4282fdc0fc7e56ab20"
+    },
+    {
+      "path": "packages/claude-envoy/tests/envoy-channel-server.test.ts",
+      "mode": "100644",
+      "sha256": "0532b93e01dd8fc2994f6f0ceadbed47f3ae0cf72bb047bb122ae11ba082ea60"
+    },
+    {
+      "path": "packages/claude-envoy/tests/fake-mod.ts",
+      "mode": "100644",
+      "sha256": "ee2b940f27972b0061e0e98a2a9e22ccfed019414d0ef83ae33379e10c4859fb"
+    },
+    {
+      "path": "packages/claude-envoy/tests/fixtures/codex/rollout-kinds.jsonl",
+      "mode": "100644",
+      "sha256": "8b5993bc042ad0e557b061fd25b8949697a29a46a30fc323969023f7cbaef306"
+    },
+    {
+      "path": "packages/claude-envoy/tests/handled-send-recovery.test.ts",
+      "mode": "100644",
+      "sha256": "acb0400a9066ba1c86251ec925de2c936675d9c3bc6f7433578d4afab6ecce26"
+    },
+    {
+      "path": "packages/claude-envoy/tests/handled-send-replies.test.ts",
+      "mode": "100644",
+      "sha256": "789157849006d7e8401331ffb87148342b4240130e73f2b152bf2022c20c7550"
+    },
+    {
+      "path": "packages/claude-envoy/tests/held-answers.test.ts",
+      "mode": "100644",
+      "sha256": "efb42800e4daba211ab82d23995b01568b713189e57054bd386dfe693b7740de"
+    },
+    {
+      "path": "packages/claude-envoy/tests/hook-timed-waits.ts",
+      "mode": "100644",
+      "sha256": "3eda72ccc42de14c6719742ea4984ece171e87f875e049cb014dfe00c7392c04"
+    },
+    {
+      "path": "packages/claude-envoy/tests/hooks-timeout.test.ts",
+      "mode": "100644",
+      "sha256": "72cd719804b8c4b141ed814d364e052c5066f4f873a354607a73d27dc9bb12fe"
+    },
+    {
+      "path": "packages/claude-envoy/tests/inbox-holds-state.test.ts",
+      "mode": "100644",
+      "sha256": "31a7f23f092603102110c284f033381abb26f8def0932d7038e0b9343cbfeb18"
+    },
+    {
+      "path": "packages/claude-envoy/tests/inbox-pipeline.test.ts",
+      "mode": "100644",
+      "sha256": "46c56ff895cef22765347e31237e85589b33e1a44e64ddf2870bd3698cade210"
+    },
+    {
+      "path": "packages/claude-envoy/tests/inbox-receipts-channel.test.ts",
+      "mode": "100644",
+      "sha256": "3385d2f86dfc6c5bcf69eaf83809a9506dad5139166be19d49a18959811110a8"
+    },
+    {
+      "path": "packages/claude-envoy/tests/inbox-receipts-send.test.ts",
+      "mode": "100644",
+      "sha256": "a834dcca8496dc225346e355c920ebe7faa7122a47ec705bb09d41c79b882761"
+    },
+    {
+      "path": "packages/claude-envoy/tests/inbox-rehand-announce.test.ts",
+      "mode": "100644",
+      "sha256": "a3dca4950099f27cf3131c852f9739e3ff877182a36f70ad132ada3e14c4bddc"
+    },
+    {
+      "path": "packages/claude-envoy/tests/inbox-rehand-uuid.test.ts",
+      "mode": "100644",
+      "sha256": "c9f7d2a30119824000013471309d34c6241e6878dd766918f0ff79ef94cc6356"
+    },
+    {
+      "path": "packages/claude-envoy/tests/inbox-row-ids.test.ts",
+      "mode": "100644",
+      "sha256": "aa5a80fc0057d6f2f1f7c74fb16b6605e5745e40a4c34cf93c1d8541b3fa88e6"
+    },
+    {
+      "path": "packages/claude-envoy/tests/legion-inbox-protocol.test.ts",
+      "mode": "100644",
+      "sha256": "ae3952022b5c38384dd35889dd2999eea90728889b5f57c7f7df43e17c87597d"
+    },
+    {
+      "path": "packages/claude-envoy/tests/legion-inbox-receipts.test.ts",
+      "mode": "100644",
+      "sha256": "92142eacebdee7ee7077ee4229f0810f4fee34733c170adbcf379074c31ede98"
+    },
+    {
+      "path": "packages/claude-envoy/tests/legion-inbox.test.ts",
+      "mode": "100644",
+      "sha256": "fd81f415ce639cd35f1effcd3035511073b7d422cee56b8bc8f103e0b40da6ae"
+    },
+    {
+      "path": "packages/claude-envoy/tests/legion-phase-hook.test.ts",
+      "mode": "100644",
+      "sha256": "c35029ce3dce7260a806c43eb288969e90065aebd8534f752e3ea048d5d9e94c"
+    },
+    {
+      "path": "packages/claude-envoy/tests/mod-link.test.ts",
+      "mode": "100644",
+      "sha256": "b7365b11ea76e900166d6dbdd377a8e2577339ecb19a236cce66aa213920ce4b"
+    },
+    {
+      "path": "packages/claude-envoy/tests/mod-protocol.test.ts",
+      "mode": "100644",
+      "sha256": "613c8cbbd01a3ea6c06c84c6220604083dd7be2044dfa845dfdbc172b2c391d6"
+    },
+    {
+      "path": "packages/claude-envoy/tests/mod.test.ts",
+      "mode": "100644",
+      "sha256": "8911d537609ace857373d6c784a8fa5b83acdd04629c1d2dd124ce2023a198b1"
+    },
+    {
+      "path": "packages/claude-envoy/tests/native-row-sync.test.ts",
+      "mode": "100644",
+      "sha256": "4f6eb4afd9b69f61a8c0eb075f15478f85ed26758abe6efeba8cebd40e566518"
+    },
+    {
+      "path": "packages/claude-envoy/tests/open-asks-hook.test.ts",
+      "mode": "100644",
+      "sha256": "685586b75f01036275e40ad8cb3b58f36a46aedefa18f13c4896250f7392029a"
+    },
+    {
+      "path": "packages/claude-envoy/tests/restored-attempt-rows.test.ts",
+      "mode": "100644",
+      "sha256": "2be9fc030840d4fccfdd5964fd8a1f85bf1b4734582e2f909995e1e2609cceee"
+    },
+    {
+      "path": "packages/claude-envoy/tests/restored-native-writes.test.ts",
+      "mode": "100644",
+      "sha256": "20bd33591506daf650188c010aa1ca136dfa408d0ef307714315c7fc2bd9785a"
+    },
+    {
+      "path": "packages/claude-envoy/tests/taken-messages.test.ts",
+      "mode": "100644",
+      "sha256": "ab41d329be90ef676170c54d1639a4f37399f6596c912bdc55e8939ff3ba4550"
+    },
+    {
+      "path": "packages/claude-envoy/tests/user-turn-router.test.ts",
+      "mode": "100644",
+      "sha256": "28e3538a73bd6e6baf7daeae6156ff312dc6b898aae2ec047a558978fedfb1eb"
+    },
+    {
+      "path": "packages/claude-envoy/tests/user-turn-state.test.ts",
+      "mode": "100644",
+      "sha256": "9c282e0dae92a8a44a85128fd94331eb1c13c148e323ad06ba82791d71fed7ae"
+    },
+    {
+      "path": "packages/claude-envoy/tests/written-save-order.test.ts",
+      "mode": "100644",
+      "sha256": "4e0c7c30f246912539bb56425fc1845ca2123e0f9b68f7a63b898547b497fffa"
+    },
+    {
+      "path": "packages/contracts/.changes/unreleased/pr7226-Added-20261213-220536.yaml",
+      "mode": "100644",
+      "sha256": "6ab560de9a256d30b4e691e283435ec3c29459cec2008e5d463ca4a9cd317876"
+    },
+    {
+      "path": "packages/contracts/.changes/unreleased/pr7226-Added-20261214204341.yaml",
+      "mode": "100644",
+      "sha256": "43f319764b657794623cb730a5da4baace76dfb39f7aed3b50564fa17d6683a4"
+    },
+    {
+      "path": "packages/contracts/.changes/unreleased/pr7226-Added-20261214211042.yaml",
+      "mode": "100644",
+      "sha256": "557b81ecdb3a72be12c80295525ecc4eafe32e19032194dc1dcf9ce1c2d9e4a8"
+    },
+    {
+      "path": "packages/contracts/.changes/unreleased/pr7226-Added-20261217-174000.yaml",
+      "mode": "100644",
+      "sha256": "a722425b6ea67b16d5b5c844cf59367ae200d425721419d1b5d745e73acb7a98"
+    },
+    {
+      "path": "packages/contracts/.changes/unreleased/pr7226-Added-20261217010000.yaml",
+      "mode": "100644",
+      "sha256": "1a0395fd3066492cc7717160da26e6fdd64d8c2543ea87d6a0d7b94c961e21f5"
+    },
+    {
+      "path": "packages/contracts/.changes/unreleased/pr7226-Added-20261222215159.yaml",
+      "mode": "100644",
+      "sha256": "5323436d1dfa455f2c3cfccaaa4ecc7bf09b27ecad10a601344caaeb4c4d0dd0"
+    },
+    {
+      "path": "packages/contracts/.changes/unreleased/pr7226-native-write-receipts.yaml",
+      "mode": "100644",
+      "sha256": "e4ea5f9b66821e839d5adbbbe61217a29315d04ed12ea05834803a0b84de636f"
+    },
+    {
+      "path": "packages/contracts/ARCHITECTURE.md",
+      "mode": "100644",
+      "sha256": "cbdb607ca4e2904eccd59815e0994dde86d2c8f66ed0fd220a4a5555026d3c9e"
+    },
+    {
+      "path": "packages/contracts/BUILD.bazel",
+      "mode": "100644",
+      "sha256": "8d1182459c51585873690ed4996cdabd35ac44b886bc4eea4b9677fa35830855"
+    },
+    {
+      "path": "packages/contracts/README.md",
+      "mode": "100644",
+      "sha256": "aa24c41812ed781546f9da8c5ee1f1ae597b3c05c9c0460502fec5073d9d95ee"
+    },
+    {
+      "path": "packages/contracts/fixtures/agent-stream-stop.json",
+      "mode": "100644",
+      "sha256": "7cc7acef74f8ce632693c2f55d78a8c9e3411ce322e030caed5900ec153ec36b"
+    },
+    {
+      "path": "packages/contracts/fixtures/claude-mid-turn-message.json",
+      "mode": "100644",
+      "sha256": "0103cb45b3b0f0f3320e882b35c4d96df9295744e10f6a865eff21a6db83c775"
+    },
+    {
+      "path": "packages/contracts/fixtures/claude-resume-leaf.json",
+      "mode": "100644",
+      "sha256": "f09ffdccfd926aa379860d89ba6fd7a034a2bd2b80ff8cd23d4f4bb087262214"
+    },
+    {
+      "path": "packages/contracts/fixtures/comparable-lines.json",
+      "mode": "100644",
+      "sha256": "b6e5d8482fd64b0fa700a69bba718b8a267b8fc8b02cc58ce8e43adb6c9947ab"
+    },
+    {
+      "path": "packages/contracts/fixtures/daemon-api/contracts/20261223032208_save-gate.json",
+      "mode": "100644",
+      "sha256": "20182dd237c84e9aa171a19531d86e87a85b4a2dbd3a40309df1fbffae140d8d"
+    },
+    {
+      "path": "packages/contracts/fixtures/daemon-api/contracts/20261223032209_claude-bridge-peer.json",
+      "mode": "100644",
+      "sha256": "20182dd237c84e9aa171a19531d86e87a85b4a2dbd3a40309df1fbffae140d8d"
+    },
+    {
+      "path": "packages/contracts/fixtures/envoy-failure-notices.json",
+      "mode": "100644",
+      "sha256": "ee65124ba734d0f435101dcd8facc30ede178a37e0cb09545608f8331ddd6837"
+    },
+    {
+      "path": "packages/contracts/fixtures/handled-send-replies.json",
+      "mode": "100644",
+      "sha256": "df84192358b943f9c3d356ae02ae0c6e4fb5116a35dfaa1ecaaf36f19ee9eda4"
+    },
+    {
+      "path": "packages/contracts/fixtures/inbox-row-ids.json",
+      "mode": "100644",
+      "sha256": "4fffd4c5e66264f878e75bfdc2e3115619c36fea48adbe7bc15a0b44cf112f9a"
+    },
+    {
+      "path": "packages/contracts/fixtures/legion-inbox-protocol.json",
+      "mode": "100644",
+      "sha256": "862d64b01660a8e373d3638e360e3afcf56b7d97e2e46acde468f3d0e96ec84c"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi-v2/components/schemas/AcceptedMessageDelivery.json",
+      "mode": "100644",
+      "sha256": "500ef06a2a6409a620760f0b59a9bcdb1a705ece708aa6d5e7d9b4334c4ed8ee"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi-v2/components/schemas/Agent.json",
+      "mode": "100644",
+      "sha256": "1bb866f6291a84e77e4de986ce36a0af197b7f17845aa3b40cdd970fdacba218"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi-v2/components/schemas/AgentStateRow.json",
+      "mode": "100644",
+      "sha256": "6381a9f9b06a95e9fc0538d5bc578e6cb5b81990e5b5caa7fb08bdf797ad7925"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi-v2/components/schemas/DeliveryHeldInput.json",
+      "mode": "100644",
+      "sha256": "400391e0b83686dd641d2804e2098e2df378a4d085a96aba76fe84f883c99f72"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi-v2/components/schemas/DeliveryTake.json",
+      "mode": "100644",
+      "sha256": "8e0401919bcda1b9c6d9b060d6c7d94b63cef621c3cf58714e9c2963f5c05f19"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi-v2/components/schemas/MessageDelivery.json",
+      "mode": "100644",
+      "sha256": "91b34c5a6ef975ddb5bd4142e1078cb667b213ff8aaea94bc4bac1f3c32c5d11"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi-v2/components/schemas/MessageReplyInput.json",
+      "mode": "100644",
+      "sha256": "e6ca2e5639df42204886af4595f244ad66cd360a867b2cd90c80a3496565535c"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi-v2/components/schemas/SessionHeldInput.json",
+      "mode": "100644",
+      "sha256": "0892ef179559cd93af1b0b15169deb8548978797ff3b15ed30bf4094a945a053"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi-v2/components/schemas/SessionHeldResponse.json",
+      "mode": "100644",
+      "sha256": "83fb9d99858c499fe70c6532deac159f13b9a477e6ef456d4c8da9727df33a96"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi-v2/components/schemas/WrittenInput.json",
+      "mode": "100644",
+      "sha256": "52df1304e1a1aff9e8995077c23fad11e275c6e377cffc3d604d07b5a6b346a8"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/HELD_FORBIDDEN.json",
+      "mode": "100644",
+      "sha256": "97a58cc66d1cd6b51466af8ed52d6a38053b5572fee09a0ae8859c26b82bdf67"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/HELD_INPUT.json",
+      "mode": "100644",
+      "sha256": "e4df891c484d7abb985dadf539fa1883a646dab6337af5cae4159c587b7050cc"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/HELD_NOT_PROVEN.json",
+      "mode": "100644",
+      "sha256": "97a58cc66d1cd6b51466af8ed52d6a38053b5572fee09a0ae8859c26b82bdf67"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/RECOVER_NO_ACCEPTANCE.json",
+      "mode": "100644",
+      "sha256": "4e82b8d46948a1768cd8b1d5ccd617d1912a5065c4c545b3476b75906974d959"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fagents%2F%7Bsession_id%7D%2Fheld-reports.json",
+      "mode": "100644",
+      "sha256": "6ef5bd9f9e510cc28e17b57fe2436a6c96b2c504a296a67e3912814e558e5af8"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fagents%2F%7Bsession_id%7D%2Finterrupts.json",
+      "mode": "100644",
+      "sha256": "ed190cfc2ed51f01740b3abea5533557348f5fa4d0182c5ac85dcbc1783d0268"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fmarks%2F%7Bkind%7D%2F%7Bid%7D.json",
+      "mode": "100644",
+      "sha256": "ab255042a28f582e47b2cb0a3cc781b6a1aee5bd7244de39194b12c4ce4810aa"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fmarks.json",
+      "mode": "100644",
+      "sha256": "86437bc826d622fb905ce93e00535c0187b86b01fe7745560d3dd385f41149eb"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmessages%2F%7Bid%7D%2Fdeliveries%2F%7Battempt%7D%2Fhandoff-clears.json",
+      "mode": "100644",
+      "sha256": "b9d0d360726fc7b46255c2775f24a3e4a9bcffae2783a2e1e73badd72ebbb09b"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmessages%2F%7Bid%7D%2Fdeliveries%2F%7Battempt%7D%2Fhandoffs.json",
+      "mode": "100644",
+      "sha256": "6d0e813c9082575fc471b75ad21ac7ab2c49656f371b8839b28140cf1bf6b496"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmessages%2F%7Bid%7D%2Fdeliveries%2F%7Battempt%7D%2Fheld-reports.json",
+      "mode": "100644",
+      "sha256": "3d49a2d6ae1635e0e9118761b7e12eb55b6bfc887b3d576436fc45c0c975566a"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmessages%2F%7Bid%7D%2Fdeliveries%2F%7Battempt%7D%2Frecover.json",
+      "mode": "100644",
+      "sha256": "b16d0be40f275bbd9e1e732e49dc18fe9edd472a8377ec759429b23bd7e6c316"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmessages%2F%7Bid%7D%2Fdeliveries%2F%7Battempt%7D%2Fwrite-receipts.json",
+      "mode": "100644",
+      "sha256": "6a56d61faff245bb641e90dff011b347cb3c8523e3959631bbb12418da1a6647"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmessages%2F%7Bid%7D%2Freplies.json",
+      "mode": "100644",
+      "sha256": "1886fee74eda267bb6ffcb4415aec60ab5cd344ed48709fbdc4f8ab868822651"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi/components/schemas/AcceptedMessageDelivery.json",
+      "mode": "100644",
+      "sha256": "d3209bab1d1cc99d4d491b8ef3248f6b4ef3c8ddd4dd556e6d085d68579b2f68"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi/components/schemas/Agent.json",
+      "mode": "100644",
+      "sha256": "287fe01f4069d6d137337dfcf2997110d6e33468c1373465345ac331c15bfc1e"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi/components/schemas/AgentStateRow.json",
+      "mode": "100644",
+      "sha256": "edca6b1e7dc3b7c1f78cd5e86b10422976c78132d9687c00016efb14ce275202"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi/components/schemas/DeliveryHeldInput.json",
+      "mode": "100644",
+      "sha256": "400391e0b83686dd641d2804e2098e2df378a4d085a96aba76fe84f883c99f72"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi/components/schemas/DeliveryTake.json",
+      "mode": "100644",
+      "sha256": "c955fbdfe038bcdf911c8607c28464627f95eaaf188ef8007628b944d33caa09"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi/components/schemas/MessageDelivery.json",
+      "mode": "100644",
+      "sha256": "9d7f2dcfa38f6accea919d786e57d750176fc77ebe1b245fb877acdc16f1e480"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi/components/schemas/MessageReplyInput.json",
+      "mode": "100644",
+      "sha256": "e6ca2e5639df42204886af4595f244ad66cd360a867b2cd90c80a3496565535c"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi/components/schemas/SessionHeldInput.json",
+      "mode": "100644",
+      "sha256": "0892ef179559cd93af1b0b15169deb8548978797ff3b15ed30bf4094a945a053"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi/components/schemas/SessionHeldResponse.json",
+      "mode": "100644",
+      "sha256": "050393953a7a6b8b9e9b55e2c777bc165a73b037e6ebaa751cc259b2c249829a"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fagents%2F%7Bsession_id%7D%2Fheld-reports.json",
+      "mode": "100644",
+      "sha256": "23377ea323cc584d28f8412581047ea2c8d0c4c02c6923533d15c51e8c164750"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fagents%2F%7Bsession_id%7D%2Finterrupts.json",
+      "mode": "100644",
+      "sha256": "285257b85ea0373781776f7c8a60310eac72975bd3e0aca876ef9413e0e3e009"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fme%2Fagents%2Fstate.json",
+      "mode": "100644",
+      "sha256": "1730e215bbb623f7d3c163ca4d8814fc236d9b84140831c376b9e9156bea2dfa"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fmessages%2F%7Bid%7D%2Fdeliveries%2F%7Battempt%7D%2Faccept.json",
+      "mode": "100644",
+      "sha256": "f86a8471ffe2faf93dc44374eb41b45f8ec949bc87bc1017d68916edf53ee52c"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fmessages%2F%7Bid%7D%2Fdeliveries%2F%7Battempt%7D%2Fheld-reports.json",
+      "mode": "100644",
+      "sha256": "e0782ea8b444a45324906c717a079b00df31ab946a87f44140c14cb444a0b424"
+    },
+    {
+      "path": "packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fmessages%2F%7Bid%7D%2Freply.json",
+      "mode": "100644",
+      "sha256": "14371efa34e8ac343e44c2fd2d6849863708d50a5e17cedc6901677a346b240a"
+    },
+    {
+      "path": "packages/contracts/scripts/gen-go.ts",
+      "mode": "100644",
+      "sha256": "8a4741e3b459b7b1483c8dbb3babfbc32bc18ba3b297a6c6f08de1a42d88f7d9"
+    },
+    {
+      "path": "packages/contracts/src/agent-stream.ts",
+      "mode": "100644",
+      "sha256": "3bde9cd0bebf0c18612580f6264ef64a7d3dbef1a1d9d9b27d9233ff1cf90b7a"
+    },
+    {
+      "path": "packages/contracts/src/dispatch-api-constants.ts",
+      "mode": "100644",
+      "sha256": "5c61f79ea4c6a4376a35f1c6afc852bab02d6a9f1780e6f51999969f5b75a762"
+    },
+    {
+      "path": "packages/contracts/src/dispatch-api-core.ts",
+      "mode": "100644",
+      "sha256": "1bd9ef1928df28bcd50cec70bfb4702aec0ddbeb45c287cc6bafde185552d139"
+    },
+    {
+      "path": "packages/contracts/src/dispatch-api-event-members.ts",
+      "mode": "100644",
+      "sha256": "c402224c60ca2cb662301792e29e692ec4991d47dd52b4548adb01e8c9006975"
+    },
+    {
+      "path": "packages/contracts/src/dispatch-api-events.ts",
+      "mode": "100644",
+      "sha256": "12b7c435639883397d7728c6ec7964ee445a19756c50a3cb588a428e3bbbf663"
+    },
+    {
+      "path": "packages/contracts/src/dispatch-api-limits.ts",
+      "mode": "100644",
+      "sha256": "aa6d93b52c7b7e28ce4441d49b45ef3e2560cdc23289319a87dac2a1575a758d"
+    },
+    {
+      "path": "packages/contracts/src/dispatch-api-messages.ts",
+      "mode": "100644",
+      "sha256": "bfa40bfd0867057ff086a6d36d2958ecb9b50ab44ed42c137c9defd1cf26537e"
+    },
+    {
+      "path": "packages/contracts/src/dispatch-api-sessions.ts",
+      "mode": "100644",
+      "sha256": "8cea52eddfce484c614847c04804f64c9836dd5ab2fb7ea3aeab7b0197e48d0c"
+    },
+    {
+      "path": "packages/contracts/src/dispatch-api.test.ts",
+      "mode": "100644",
+      "sha256": "8c373d84137e8302e765408a8f1f89cd98bef9d08fc567c846c65209633537e2"
+    },
+    {
+      "path": "packages/contracts/src/dispatch-text-rules.test.ts",
+      "mode": "100644",
+      "sha256": "395ecfdc16c3b81395c7be0ab016a989a585d1e1a4f149f700d10563b1088bd7"
+    },
+    {
+      "path": "packages/contracts/src/envoy-session.ts",
+      "mode": "100644",
+      "sha256": "b89433765df30e1464ae7180591fa798c71aa90064ee09e2943c80bde9b8717e"
+    },
+    {
+      "path": "packages/daemon/.changes/unreleased/pr7226-Added-20261213-225500.yaml",
+      "mode": "100644",
+      "sha256": "28508c1e0d1ab0bbab29dab231b1b94b596237c07f3da23c4a3c6bf30dcbeb48"
+    },
+    {
+      "path": "packages/daemon/.changes/unreleased/pr7226-Added-20261213-225501.yaml",
+      "mode": "100644",
+      "sha256": "19f8a4a3ef7d4a032a71f41db9cd0e4a065ac492992c7792aecfbf5874b3a1ec"
+    },
+    {
+      "path": "packages/daemon/.changes/unreleased/pr7226-Added-20261213-225502.yaml",
+      "mode": "100644",
+      "sha256": "54dc8e670d7fb0b22241f989174faaf20e189563c7771e8a4a67fc53a2b0325f"
+    },
+    {
+      "path": "packages/daemon/.changes/unreleased/pr7226-Added-20261213-225503.yaml",
+      "mode": "100644",
+      "sha256": "3d5c51d6615875c5e3001084772c4697c044a10dcb892502e05ebfea8ac589b4"
+    },
+    {
+      "path": "packages/daemon/.changes/unreleased/pr7226-Added-20261214195346.yaml",
+      "mode": "100644",
+      "sha256": "81c1573822be19cdb3997456b46380d285ed95d4d1ba162d48d4c96dcc7b5839"
+    },
+    {
+      "path": "packages/daemon/.changes/unreleased/pr7226-Added-20261214210000.yaml",
+      "mode": "100644",
+      "sha256": "9b4206bc827ce1764205c66e1a18981c89ecb751ae01a25ce86682aee7b6bb1a"
+    },
+    {
+      "path": "packages/daemon/.changes/unreleased/pr7226-Added-20261214211758.yaml",
+      "mode": "100644",
+      "sha256": "916c02cc42c33d6e8e286dee7be00287560d50577ca12de72d1b79a417edac3d"
+    },
+    {
+      "path": "packages/daemon/.changes/unreleased/pr7226-Added-20261214220000.yaml",
+      "mode": "100644",
+      "sha256": "2cb2df1c2ceda25e64d29a072d5a7f8e4a03609055b0b8ba5bf8222eb36ba3aa"
+    },
+    {
+      "path": "packages/daemon/.changes/unreleased/pr7226-Added-20261215060000.yaml",
+      "mode": "100644",
+      "sha256": "7560d6bffef969882353b54ea3b2d06cc2fb8d4eb4b667a7109b7cf565c6eec6"
+    },
+    {
+      "path": "packages/daemon/.changes/unreleased/pr7226-Added-20261216-170000.yaml",
+      "mode": "100644",
+      "sha256": "11e5953a44d8d37b7cc3777e46ae7f3b4c5a5ef28d6fdfbbbc7a2feac7ec8704"
+    },
+    {
+      "path": "packages/daemon/.changes/unreleased/pr7226-Added-20261217024000.yaml",
+      "mode": "100644",
+      "sha256": "eebcd145050da71d18cb922ee07ad16b957bc01550835ecbe42c27ff0cf5d934"
+    },
+    {
+      "path": "packages/daemon/.changes/unreleased/pr7226-Added-20261217040000.yaml",
+      "mode": "100644",
+      "sha256": "6ca3cfcb5a2bf39890a63b708e2e5b1609179816bb258d3d9a1962b1c28a3cc8"
+    },
+    {
+      "path": "packages/daemon/.changes/unreleased/pr7226-Added-20261217041000.yaml",
+      "mode": "100644",
+      "sha256": "851f99dddc59e077bb332699980bc904ba77c8b19326f2fcd12d49ec3c24f9bb"
+    },
+    {
+      "path": "packages/daemon/.changes/unreleased/pr7226-Added-20261222231326.yaml",
+      "mode": "100644",
+      "sha256": "e09cc392e91efe9e718ce6485bb63970b3167c4abb8e995bfd1f66d78c53afc1"
+    },
+    {
+      "path": "packages/daemon/.changes/unreleased/pr7226-Added-20261223-120000.yaml",
+      "mode": "100644",
+      "sha256": "eb0b063410042e0ed262c1b09cab17bb7038d953a8cc11791ffd7a8f66258eef"
+    },
+    {
+      "path": "packages/daemon/.changes/unreleased/pr7226-Changed-20261213-235500.yaml",
+      "mode": "100644",
+      "sha256": "fcada477b55ede6eebd08880cf9e6b892499cc272ece60a508bed19dafa388f1"
+    },
+    {
+      "path": "packages/daemon/.changes/unreleased/pr7226-Fixed-20261214195345.yaml",
+      "mode": "100644",
+      "sha256": "3067172a943c30b197617698f0d9023f2c5cb447e4983fc1e3bf47c6550fef22"
+    },
+    {
+      "path": "packages/daemon/.changes/unreleased/pr7226-Fixed-20261216-060000.yaml",
+      "mode": "100644",
+      "sha256": "b7975e7076e87b0709aeb5783336a3cc6f155700cdcdfbf4bcb377809205fd71"
+    },
+    {
+      "path": "packages/daemon/.changes/unreleased/pr7226-native-write-receipts.yaml",
+      "mode": "100644",
+      "sha256": "73c93fa0eb67e7fc6156b4c7cbd1738858221b65b6026a94e5fd57733c8c9aff"
+    },
+    {
+      "path": "packages/daemon/ARCHITECTURE.md",
+      "mode": "100644",
+      "sha256": "75982b3d4447b204aa332fb3d5e89a8a3a26d86e139a545686415e4fa93753b3"
+    },
+    {
+      "path": "packages/daemon/BUILD.bazel",
+      "mode": "100644",
+      "sha256": "b00aeef71c3769edac4acc051d398258dd58fc5f987427ce3a5b404a04b80db5"
+    },
+    {
+      "path": "packages/daemon/cmd/legion/BUILD.bazel",
+      "mode": "100644",
+      "sha256": "6f9c7d863611de644aab833d6e6d1fc14a990642235fe6435bcf7355ceb9de0a"
+    },
+    {
+      "path": "packages/daemon/cmd/legion/claude_bridge.go",
+      "mode": "100644",
+      "sha256": "47b608dec31c52a78093203e072d244e08e061246171a6671ab64a588c145f83"
+    },
+    {
+      "path": "packages/daemon/cmd/legion/claude_bridge_dumpable_linux.go",
+      "mode": "100644",
+      "sha256": "025b961a7fba3b504225b38106738a503a78349c4a57097d464d0f45b6144ebe"
+    },
+    {
+      "path": "packages/daemon/cmd/legion/claude_bridge_dumpable_other.go",
+      "mode": "100644",
+      "sha256": "a263bd76d945d82c1108314b3cbc3ed9d8f19bcd2148b2a372281a200a553b53"
+    },
+    {
+      "path": "packages/daemon/cmd/legion/claude_bridge_held.go",
+      "mode": "100644",
+      "sha256": "d854f46c46acb55172e56242ffa778123c689293e0bd578c78fdb1d909b00e2d"
+    },
+    {
+      "path": "packages/daemon/cmd/legion/claude_bridge_held_test.go",
+      "mode": "100644",
+      "sha256": "b0911b73b7e1d698ad9138ef82e0da5d9fe420b865933ee9bdaf458ef8a64af2"
+    },
+    {
+      "path": "packages/daemon/cmd/legion/claude_bridge_linux_test.go",
+      "mode": "100644",
+      "sha256": "9e0d69bf291d4b5f34310c5c04710d3454157acaf3f8a7bfab8f87c84ca8f020"
+    },
+    {
+      "path": "packages/daemon/cmd/legion/claude_bridge_test.go",
+      "mode": "100644",
+      "sha256": "fbaed94634d8f7e83a18f17bebed717685a992900d7acf1ca92711257e17f493"
+    },
+    {
+      "path": "packages/daemon/internal/api/contract_20261223032208_save-gate.go",
+      "mode": "100644",
+      "sha256": "6705993d5e315817f27ae1c72b70019d2dbc9a2ae964845872cef3d32848e901"
+    },
+    {
+      "path": "packages/daemon/internal/api/contract_20261223032209_claude-bridge-peer.go",
+      "mode": "100644",
+      "sha256": "3e877e48b485cd4d1ea254088d5fdc06fe4a59159b8d8799eca21d7dcc8e9adc"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/BUILD.bazel",
+      "mode": "100644",
+      "sha256": "8dc3f47978aa1d27f9c932f281121ae7f358cec7ac92887b13e3ba97ea887003"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/acked_settled_test.go",
+      "mode": "100644",
+      "sha256": "50cf0b9918b8894a91c576796bcca2f6bc8508d5dff398a4d7cadfe788ed44aa"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/bounds_test.go",
+      "mode": "100644",
+      "sha256": "23921a9fc73def2abcd9223fa1aba78c4804cceb9d884dcfb79e38c61efd5822"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/bridge.go",
+      "mode": "100644",
+      "sha256": "e4ec6055ff552f96baa9f15d7031c606f11f0829ffd195c4c4e78b8eb02b164c"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/bridge_stop_test.go",
+      "mode": "100644",
+      "sha256": "0b2f2ed061ef50984e8ab9f860760e082ed772c003506ec3b5f4eb8fe7084000"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/bridge_test.go",
+      "mode": "100644",
+      "sha256": "13765c97fd89fa71e1de7fa44ea2b1b38a37212dbb7badb7f1764aa4e20afb58"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/capture.go",
+      "mode": "100644",
+      "sha256": "b2f4633ec2aad48cff83bf1ca45ca4ca1a0359fa32389a86aff2fcf20305addb"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/capture_coverage_test.go",
+      "mode": "100644",
+      "sha256": "d339997e256f50ebb3e7abae97590c0312ff65a45ff58b8c9368dcebf7583cc2"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/capture_test.go",
+      "mode": "100644",
+      "sha256": "44925a295ad7b1069b782f930bfd605985e333869cc7ed934690c1d2cd5ada7c"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/capturewire.go",
+      "mode": "100644",
+      "sha256": "366a3d085f7e13cdd6a8776762649d30a6449c8ba2b325dfcc798d146a7ed978"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/capturewire_test.go",
+      "mode": "100644",
+      "sha256": "c2fdded7099aec35fd112fe09b3a66ce014a089353c94ff23a4fdb2c8cdf416e"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/claudeout.go",
+      "mode": "100644",
+      "sha256": "afe3ef65cc5b4804e8a0281bc60e107ec8713ceaaec396d3a52fbee2b4155d05"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/claudeout_test.go",
+      "mode": "100644",
+      "sha256": "1b48b0601e81b252a9691c0363436db968bb5df95ee8cc8431b5743d0eade996"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/config.go",
+      "mode": "100644",
+      "sha256": "1134d0f89565f51c902d59351dcbb6bd980d02befa780523f0052778f6d241a5"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/contracts_generated.go",
+      "mode": "100644",
+      "sha256": "717721e5d799654ec1d0fdcd25fddb32c73cbcd2c15fbb3b86b146249e50eae5"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/contracts_generated_test.go",
+      "mode": "100644",
+      "sha256": "94a78a208723304fcebc1751a968649a1bd4c2516a667b68ac070ba5543fc7e1"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/copied_rules_test.go",
+      "mode": "100644",
+      "sha256": "86b3f08854a1eae054156fa6bbe3f509ff2bdae8f09c568ceeb7980f24291571"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/coverage-versions.json",
+      "mode": "100644",
+      "sha256": "aa6157b5e2fc66fbe13fabf4a178abe7f08d2e4edf1c2b923535aec1029b6e55"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/coverage.go",
+      "mode": "100644",
+      "sha256": "16ea324d3cc6c275d9d1d042a90d46830d249f0cd85171f032bfbf9479676f47"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/coverage_test.go",
+      "mode": "100644",
+      "sha256": "ef5efee7f49fb26d3786ba47a46e9fc708542f2254affa96e38f1266f9444210"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/crashfixture_test.go",
+      "mode": "100644",
+      "sha256": "ef2cd9b74b97a398f63ea047aeea18b9ae71802960e82c67983568e7a6b670cf"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/duplicate_window_test.go",
+      "mode": "100644",
+      "sha256": "81c984f4740c808c0b295bee259ad48fc8f2d30edba6b09e5826bb8f5f335eff"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/evidence.go",
+      "mode": "100644",
+      "sha256": "2d088856515b8db80dbdaa373d647ec4302488a378b041a8055ebbde87ce7cf5"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/evidence_test.go",
+      "mode": "100644",
+      "sha256": "53eea76740c7c3e7257f61d018412c5884bc252fd473855734ca916f4bfa02d9"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/gaprow_test.go",
+      "mode": "100644",
+      "sha256": "916171b6488bbc606b2807ef6e9fc0681913f9694bffeed2ea874fc7da08f55e"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/givenup.go",
+      "mode": "100644",
+      "sha256": "63c3bd122d600d3244eda8f6e58d4fdc42091585f135c39c7b14f01a108e4729"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/givenup_test.go",
+      "mode": "100644",
+      "sha256": "80b1501f61948410b8626d5c2450fdeade7021ff029120bddd7401640c4b9aa8"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/guestpowerloss_test.go",
+      "mode": "100644",
+      "sha256": "cbcd7c88e217d5fdbd71fae126291a41dd511023e25a2200ba50c0b04c93fe60"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/handoffmark.go",
+      "mode": "100644",
+      "sha256": "1bb524a2fef910ed9820a033de5d3765fcd6340042f67b007ffa2ccbf7c32d5e"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/handoffmark_test.go",
+      "mode": "100644",
+      "sha256": "5a0f094b1bc9d86d0078498afa235c4d1e6a622a19a385e92f2ad313230b71a7"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/heldparity_test.go",
+      "mode": "100644",
+      "sha256": "6e458f5af94fdc2caeaa7006a00b7fbd293d9738d171d5b965d7f8a4ba44078f"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/heldreport.go",
+      "mode": "100644",
+      "sha256": "0a699491c967c00035069705e7a231227b4bd2a01bab283a6b835c7ed7c05d57"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/heldreport_test.go",
+      "mode": "100644",
+      "sha256": "8da94f2393c6f968be9676eb5313b8df69b6f6994729639db9f731ec66079bf3"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/heldwire.go",
+      "mode": "100644",
+      "sha256": "8beee427d96613854950626b1c43cd8ae98f979a38e9b0db40efcdc6dfcab010"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/heldwire_test.go",
+      "mode": "100644",
+      "sha256": "c29694db57988c9f9ad347ac1993abc5c28c7592afc94fd9471d40e27c3e5490"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/inbox.go",
+      "mode": "100644",
+      "sha256": "faaefb62066f143442274d146a9d9c7c878de47aa0a1929bca2cb0ab858983bc"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/journal.go",
+      "mode": "100644",
+      "sha256": "678db30593cd6e215b5eac9701c8506b0080ceff70d50d7d89016f313b522952"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/journal_test.go",
+      "mode": "100644",
+      "sha256": "8c5ab45b61eaf154bf11389f0eb6d7edb0501c2d25c8e7372f4484340f25812d"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/journalfail_test.go",
+      "mode": "100644",
+      "sha256": "3db3679d730befae4adb640ed644c7035e3f35ebe9abdfa31cb89717934ef099"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/journalwire.go",
+      "mode": "100644",
+      "sha256": "14772dea7ffbe99c70bd29164cd36773d3d9a8a3a3f4017fa64c002d7b89463b"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/journalwire_test.go",
+      "mode": "100644",
+      "sha256": "368bf2dbf2cbb75b07f4d8b40f34284051e22bbe43472a86843d97b0ba5b6cec"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/keptcard_test.go",
+      "mode": "100644",
+      "sha256": "ba5ffa0c8e2b565f968828d2b52800f8d902b5550a0a482f6030228114bbc1be"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/lostrows.go",
+      "mode": "100644",
+      "sha256": "2e4cbff2eba54fdfe6713d18dbe09d444532c1001b59e6241aa6ea62c7d38ec7"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/lostrows_test.go",
+      "mode": "100644",
+      "sha256": "64890a1e3ca6156ae17ca75e2f4a6b1978ef5a1c8aa38abe463a1afae15da984"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/native_attempts_test.go",
+      "mode": "100644",
+      "sha256": "e55f2710401ad9d1af736149132d93454dbaa55982f5e7d7dc3563f32724d2da"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/native_family_test.go",
+      "mode": "100644",
+      "sha256": "0feb9ac7b2479d42f72fd8c8f0cf2d479a2371b0f0700a2a6cd29a6ba1c5cfac"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/native_identity_test.go",
+      "mode": "100644",
+      "sha256": "825a23bcab1dc331ae0eb0a907e24d412207f5dba3c5a77e74e0125483c8d8f9"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/native_writes.go",
+      "mode": "100644",
+      "sha256": "876dad362c792c35abe4cdf9d289e22a34bbc1476babab0b4a35efd9cdeb8f73"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/native_writes_test.go",
+      "mode": "100644",
+      "sha256": "2de9e318c4eb3ff900cd935f5f43b7c322a98c747afff502ff974779ef95c1a8"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/nativejson.go",
+      "mode": "100644",
+      "sha256": "0ebe7b80d7235431b49b325b6eeaf59a5c79fc4855e34af4b5797e3c310071af"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/nativeline.go",
+      "mode": "100644",
+      "sha256": "517fd72596c4432ea28b6390097d53d787d0671b52aab034f239b43c852de8cd"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/output.go",
+      "mode": "100644",
+      "sha256": "e7747292245ebd4f51564042bbd946a228acefcb393f4df367313c7ecc9a90b1"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/outputheld.go",
+      "mode": "100644",
+      "sha256": "8cdc0584732a4539015f2995de0fb2dcde008860b1ed90bf9697168db7c0e2ea"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/outputheld_test.go",
+      "mode": "100644",
+      "sha256": "a60f49c757e6427d86cc874b2aa24c8a906aa8611156f4f46bec7999e3da024e"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/outputwire.go",
+      "mode": "100644",
+      "sha256": "4b8b646964816a5b640154b795af5f0633ae89efbb940e92d7634b2d81fd7146"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/outputwire_test.go",
+      "mode": "100644",
+      "sha256": "5f9224443b8df1678b8a376c4aea09cd964cd5d9f97f9e3a99d66e26651483f5"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/process_darwin.go",
+      "mode": "100644",
+      "sha256": "27909c7c87c018bfbf0bd70f0e38df32992b5d85d0d00633ae008985e3b3bd66"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/process_linux.go",
+      "mode": "100644",
+      "sha256": "9e760b3ab6a0389b34e5ff98e41a58eb43daf5ce4ef236c53abe0d676563f359"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/process_linux_test.go",
+      "mode": "100644",
+      "sha256": "46294897ce1be85762a7d78f01b4114d8bfb7ad7b96c09d381f791f7244ba937"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/receipts.go",
+      "mode": "100644",
+      "sha256": "7cd8d2e07180b77762e20e909f63d927a4d6063e74820e2558a23c5879f78886"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/receipts_test.go",
+      "mode": "100644",
+      "sha256": "2fd4913de3438281fb9fadc909a91aef626b6a58c79a61e7b99e943ed6302171"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/recovery.go",
+      "mode": "100644",
+      "sha256": "4e49d219fbc551290adbfa5c38184aaddde19f686308b65d7cd235ccb32665b4"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/recovery_test.go",
+      "mode": "100644",
+      "sha256": "f69c43c2c376bbd87f6142a64a1f66fb479042f13eb4da1b11eb2c54d0d10208"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/repair.go",
+      "mode": "100644",
+      "sha256": "6b234c5bca9c5fa65488d0531c22d1acd27132f9bfc2a4132f08469a9fd267ee"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/repair_test.go",
+      "mode": "100644",
+      "sha256": "7b80d92752626400d1ccde05a1e802b614879658b85a45faf297306a67ec3748"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/repairplan_test.go",
+      "mode": "100644",
+      "sha256": "79a3d51f0324e7443c9dcf8ea35c58953d71bef6c40be79d3ef3c79b9417c58e"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/resume_fixture_test.go",
+      "mode": "100644",
+      "sha256": "8e6bca9b19b742a6f7dd59be6a04d2f78917f696c0527378e6cecf866e0fa28e"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/savegate_test.go",
+      "mode": "100644",
+      "sha256": "5b9bd49480d534aeddd45bbb4a2bd4032e81848c033b9d1d26b975c76941efdd"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/seekrow_test.go",
+      "mode": "100644",
+      "sha256": "7d59660194536536c3b35e22aa143f2851ab989c6eacd9defbef5ec650cc345f"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/servedrowsload_test.go",
+      "mode": "100644",
+      "sha256": "768fe534908552cc01d6c8c58165ce3a6a17aa4cc14c29a5d12bc9ef265bdd1b"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/servedrowsseams_test.go",
+      "mode": "100644",
+      "sha256": "52ccea32255d13d42e0e444014364b51ebd8c97cc95445674929e866ae86001a"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/settlinghold_test.go",
+      "mode": "100644",
+      "sha256": "8c1fe606cac2e64ec8e34360bcc288e9793d583da34e0b6977524faaea7e4653"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/startedbound_test.go",
+      "mode": "100644",
+      "sha256": "a938817819b28334d9219e22316a64e73ccbd25dbb8d11e7a096404f7e91bd9b"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/stepstate.go",
+      "mode": "100644",
+      "sha256": "5c32a50fd5b8083dd1ee8d69a33a50d8f0601cf96a261fcd597db8abadbbd943"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/stop.go",
+      "mode": "100644",
+      "sha256": "130ce7e3a382097f9b1d9e4376cdefe242092b94dce097a7b20bd94b02262407"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/stop_cancel_test.go",
+      "mode": "100644",
+      "sha256": "e7954008a4f2a0b6e5b080538b75943055284a4829c93de782fc12f799fde110"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/takenreport.go",
+      "mode": "100644",
+      "sha256": "f64decf38ffbee9c887bb46086cbe75426caea591ecccb699c83ed63aa19958a"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/takenreport_test.go",
+      "mode": "100644",
+      "sha256": "da1cc229b0629e5e51af87b97b1716a9878a6cde05dc339506bd5e5c69fb34a8"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/test_parts.bzl",
+      "mode": "100644",
+      "sha256": "920c44ca57eb6480e55d16445efdba0b6c7b5318f8a95bf990257cf85a493809"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/testdata/README.md",
+      "mode": "100644",
+      "sha256": "bebb46cfb5e31294899b039078ffc705ba7e35107fbca3d90dd2f7e13ed838fd"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/testdata/e6-soak-310.jsonl",
+      "mode": "100644",
+      "sha256": "37260aedcc92099d8587071620c9345812a708fc482650b3e653f10f2f6b10e2"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/testdata/fold-attachment.jsonl",
+      "mode": "100644",
+      "sha256": "13c903b4f394ef9f14757e2f92d92d448b93baf90a89699c638c4745ec27d9a3"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/testdata/observed-rows-big-result.jsonl",
+      "mode": "100644",
+      "sha256": "fa14bd0cfb7a9b97c351680f217dce40a3bbaea13aefb90ad3bf7eed8668bfb3"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/testdata/observed-rows-turn.jsonl",
+      "mode": "100644",
+      "sha256": "19265498643ddfee0ff851be3e555f2049d6c89eb226e9e698989353f2b8762d"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/turnoutcome_test.go",
+      "mode": "100644",
+      "sha256": "56bfcf498f09a7d741ecaa8b16809d6660f4efd3e6d9c851ff623cd7c1346927"
+    },
+    {
+      "path": "packages/daemon/internal/claudebridge/undecidedpass_test.go",
+      "mode": "100644",
+      "sha256": "c98f160190b2b0aab4208da865a7baf8f872b2687b41c08481950357e3886ea6"
+    },
+    {
+      "path": "packages/daemon/internal/claudelaunch/claudelaunch.go",
+      "mode": "100644",
+      "sha256": "cd3432159266635a509cfa2a8c5db8a5cc4512f812562ad2d2c9c899dfdef22b"
+    },
+    {
+      "path": "packages/daemon/internal/daemon/dispatch_broker_controller_live_test.go",
+      "mode": "100644",
+      "sha256": "0f5c8f53e6bfeb1b20c163cb18b9bf5f39c7f8ee219130976190f45ed47ed383"
+    },
+    {
+      "path": "packages/daemon/internal/daemon/dispatch_broker_held_live_test.go",
+      "mode": "100644",
+      "sha256": "c65f2c053dfbfca57c12a3bb4f35ec742c7e6662460269e156795a5a6b7071d9"
+    },
+    {
+      "path": "packages/daemon/internal/daemon/dispatch_broker_held_rc2_live_test.go",
+      "mode": "100644",
+      "sha256": "696ed503f5822b8463ed3a4c5122384fb91a868eec373275939c4feaafd260c4"
+    },
+    {
+      "path": "packages/daemon/internal/daemon/dispatch_broker_live_test.go",
+      "mode": "100644",
+      "sha256": "46dc804de128fc62cadab21dcc2b77df17012c9bc684e3baf4ceead984bdf032"
+    },
+    {
+      "path": "packages/daemon/internal/daemon/role_profile_live_test.go",
+      "mode": "100644",
+      "sha256": "c03782b7f295defa377e94d24f6d8eefee001f24a480b2122bc47f778d39ab14"
+    },
+    {
+      "path": "packages/daemon/internal/daemon/upgrade_row_kind_config_test.go",
+      "mode": "100644",
+      "sha256": "c42910a58b4e33a607f4e4465c4e45803a050f86bf7095538b643125a6aa2849"
+    },
+    {
+      "path": "packages/daemon/internal/daemon/upgrade_row_kind_live_test.go",
+      "mode": "100644",
+      "sha256": "e262527cc53c7ce7b26da8ded43b6b4a3fa9660cd6424cd3e3753b4ce91d80a9"
+    },
+    {
+      "path": "packages/daemon/internal/daemon/upgrade_row_kind_world_live_test.go",
+      "mode": "100644",
+      "sha256": "d53f0b25c7a905d27f1fb658b86f3174230b7cf784a2c50fc100e1bd8e3d7f0b"
+    },
+    {
+      "path": "packages/daemon/internal/launcher/BUILD.bazel",
+      "mode": "100644",
+      "sha256": "b0024a13ded6873eaa0bdecbd4b4fa2b33af688521551e78805b003f0f5e1f5f"
+    },
+    {
+      "path": "packages/daemon/internal/launcher/claude.go",
+      "mode": "100644",
+      "sha256": "959083c2a97e9a4943afd63cb9d727d708dbbd5ed5411b96bce0bb0697d1f590"
+    },
+    {
+      "path": "packages/daemon/internal/launcher/claude_lostwrite_test.go",
+      "mode": "100644",
+      "sha256": "f0ccb66846098b40be6271375655d279da73474a58b34e0835ea73bec540f895"
+    },
+    {
+      "path": "packages/daemon/internal/launcher/claude_test.go",
+      "mode": "100644",
+      "sha256": "04fdc4189fc59f940a92680c7e13c0378ea473d40f18bddf63523574dcf453a8"
+    },
+    {
+      "path": "packages/daemon/internal/launcher/crashkeeper_test.go",
+      "mode": "100644",
+      "sha256": "b5394508184342153c4ccfeb7c0a731bc91e0dfba846d4b1f82e17be92e351e6"
+    },
+    {
+      "path": "packages/daemon/internal/launcher/sessionpeer.go",
+      "mode": "100644",
+      "sha256": "17d492954c782f53608f58110ea6749cb4922074ea9608b9f319a4a3a8fea49e"
+    },
+    {
+      "path": "packages/daemon/internal/launcher/sessionpeer_claude_live_test.go",
+      "mode": "100644",
+      "sha256": "657ec25dd051a2060cd8179c2746ffcea35a0393d01eab10a1c55c63a3ca78be"
+    },
+    {
+      "path": "packages/daemon/internal/launcher/sessionpeer_linux_test.go",
+      "mode": "100644",
+      "sha256": "2c1de42f54b162708ac0ac29f663d364d3c783f4f0234d3239ab1310585566b6"
+    },
+    {
+      "path": "packages/daemon/internal/launcher/sessionpeer_test.go",
+      "mode": "100644",
+      "sha256": "df859735a2ec23b103f067c417c18e2652811c478d107e82dd861a878e381eb6"
+    },
+    {
+      "path": "packages/daemon/internal/ompsessions/BUILD.bazel",
+      "mode": "100644",
+      "sha256": "cbfa4a5c2c58dc8ccdff5c882c357176f15cfc082a21cc82dcc1cdf5587dc008"
+    },
+    {
+      "path": "packages/daemon/internal/ompsessions/journal.go",
+      "mode": "100644",
+      "sha256": "4698221d72f6773ff0afd781623c29cde7aa23857825388c05f6dbbf70372d56"
+    },
+    {
+      "path": "packages/daemon/internal/ompsessions/journal_test.go",
+      "mode": "100644",
+      "sha256": "8d3f0c160b4a2dc87a252539310404b31414942db5fac36e98d5062444d7a6d9"
+    },
+    {
+      "path": "packages/daemon/internal/runtime/sandbox/BUILD.bazel",
+      "mode": "100644",
+      "sha256": "fdaf347819ba03ba337e2f536ca32f1fbf1b94e6c59d9fb456d240a0c57f0027"
+    },
+    {
+      "path": "packages/daemon/internal/runtime/sandbox/claude_plugins_test.go",
+      "mode": "100644",
+      "sha256": "47bc4afac98f6525e7a90e2d81977ecb4235b29284674ce9ea6be12a273ea2dc"
+    },
+    {
+      "path": "packages/daemon/internal/runtime/sandbox/launcher.go",
+      "mode": "100644",
+      "sha256": "023af724eb95e7d29e922d2985c74aed3b793b1888cea58cf0a593260c83475d"
+    },
+    {
+      "path": "packages/daemon/internal/runtime/sandbox/listed_launch_test.go",
+      "mode": "100644",
+      "sha256": "53765035057554dc72efd985a229720497b83ae8f620b40daba52baa9901306c"
+    },
+    {
+      "path": "packages/daemon/internal/runtime/sandbox/manifest.go",
+      "mode": "100644",
+      "sha256": "0c9db3de53c05b470d1677524039f3180a9e030cb2f407e500d432a5bf7927c9"
+    },
+    {
+      "path": "packages/daemon/internal/runtime/sandbox/operatorpod.go",
+      "mode": "100644",
+      "sha256": "092f424b881163423d1553d55361512fe55ddbbc82e9008e9f66ca4c2c6f9caa"
+    },
+    {
+      "path": "packages/daemon/internal/runtime/sandbox/servedrowslaunch_test.go",
+      "mode": "100644",
+      "sha256": "a5f8cdcb96716621284e6e4329be4b3221de07602b130583135802ed6b2fb605"
+    },
+    {
+      "path": "packages/daemon/internal/runtime/sandbox/session_store_test.go",
+      "mode": "100644",
+      "sha256": "0e6a4b2c5a4fcf658a98552f4ad1cdab2a42e320c828725c2fb0dec1edeed4ab"
+    },
+    {
+      "path": "packages/daemon/internal/runtime/sandbox/session_writer_test.go",
+      "mode": "100644",
+      "sha256": "8414477572ce0c3c9b426dbbfb892025f0473d22251b92a6259d0f4568677b2f"
+    },
+    {
+      "path": "packages/daemon/internal/runtime/tmux/BUILD.bazel",
+      "mode": "100644",
+      "sha256": "0f151cb59aec4fab43df92c298220925f7a3b4e33516c5789f804d11a3e44ab4"
+    },
+    {
+      "path": "packages/daemon/internal/runtime/tmux/listed_launch_test.go",
+      "mode": "100644",
+      "sha256": "a8478d8d30f0efef3888c77bfeaeb69583a80586dbc48f07cb8f39236a35b833"
+    },
+    {
+      "path": "packages/daemon/internal/runtime/tmux/tmux_real_test.go",
+      "mode": "100644",
+      "sha256": "2c14ea356337a0f13f0f9ca6ee48ff1b2efa09d51c1915480648b68f40ca2391"
+    },
+    {
+      "path": "packages/daemon/internal/supervise/claudebridge_consumer_test.go",
+      "mode": "100644",
+      "sha256": "f5e13d9a3bb4c6b7a4bd5243d58b3e2e9c51615e97f48ee978b1d1501788ed3a"
+    },
+    {
+      "path": "packages/dispatch/README.md",
+      "mode": "100644",
+      "sha256": "e160641a34eaf4e17ffab3e881a793f9b9e256117ac612d94c26083a390112bd"
+    },
+    {
+      "path": "packages/dispatch/e2e/__recordings__/stub-phone/agent-name/a-tap-on-a-board-card-s-agent-link-opens-the-agent-rather-than-dragging-the-card-phone-phone-only.har",
+      "mode": "100644",
+      "sha256": "a76da50b71472aac61134438f0e8fc3c8c9e556d2dd9e3afffc47322bd88a6e0"
+    },
+    {
+      "path": "packages/dispatch/e2e/__recordings__/stub-phone/agent-name/on-a-phone-the-ask-card-s-asker-still-opens-its-copy-handles-and-the-live-link-beside-it-opens-the-conversation-phone-ph.har",
+      "mode": "100644",
+      "sha256": "42f6e054d45405950793f6226cd2ee0d9c74cea3f62af22078de40c01148c208"
+    },
+    {
+      "path": "packages/dispatch/e2e/__recordings__/stub/agent-name/a-claimed-list-row-and-board-card-open-their-issue-by-keyboard-and-the-claim-s-agent-link-opens-the-agent.har",
+      "mode": "100644",
+      "sha256": "dfb39d04a7f1944fa908be523b95d99eecf752e50c4bd271cae520c10b6c03ac"
+    },
+    {
+      "path": "packages/dispatch/e2e/__recordings__/stub/agent-name/a-long-agent-name-with-no-space-never-widens-the-conversation-tab.har",
+      "mode": "100644",
+      "sha256": "426d88b1415ffc007975f6c07e9ca7269f7e239d79dd11adda55cbe13d548e5a"
+    },
+    {
+      "path": "packages/dispatch/e2e/__recordings__/stub/inbox-approval-layout/a-resize-of-an-opened-approval-raises-no-window-error-at-360-and-1440-px.har",
+      "mode": "100644",
+      "sha256": "0df6971d59251f07e2d7ceb547d236f316c1a3e1e9276cec27f48ee2aa39435c"
+    },
+    {
+      "path": "packages/dispatch/e2e/__recordings__/stub/inbox-threads/the-old-replies-address-opens-the-inbox-on-its-reply-rows-under-one-inbox-count.har",
+      "mode": "100644",
+      "sha256": "badffab8a3cb4a2a9bfbf88dab1958fdf061c5a07c3cf14f5bb7931ef586e46f"
+    },
+    {
+      "path": "packages/dispatch/e2e/__recordings__/stub/inbox-threads/the-type-filter-counts-and-narrows-the-one-list-of-asks-approvals-replies-and-agent-messages.har",
+      "mode": "100644",
+      "sha256": "a3f774cb882afbd2e65898b64de5c85023c227e3374b5ef078f05387c356d97f"
+    },
+    {
+      "path": "packages/dispatch/e2e/__recordings__/stub/inbox-view/a-band-folds-and-stays-folded-and-a-thread-the-reader-has-read-stays-in-the-list.har",
+      "mode": "100644",
+      "sha256": "8b9428caf711dc344b3abb458dfc15d1206a95ed739a712e9089e5dc09c68838"
+    },
+    {
+      "path": "packages/dispatch/e2e/__recordings__/stub/inbox-view/a-row-wears-its-marks-without-overlap-shows-its-issue-key-whole-and-the-bar-holds-the-switch-filter-view-and-more-with-n.har",
+      "mode": "100644",
+      "sha256": "0b6d871d0a6febe3f3978a7f65ee0b7febba816d0bd898de1fea10844350e1c6"
+    },
+    {
+      "path": "packages/dispatch/e2e/__recordings__/stub/inbox-view/each-of-the-five-fields-filters-bands-and-orders-the-list.har",
+      "mode": "100644",
+      "sha256": "cbf537d7475dc6cdff404f8c6d0688e530593b85029efc20d1bc01f074af252a"
+    },
+    {
+      "path": "packages/dispatch/e2e/__recordings__/stub/issue-header-layout/every-issue-tab-lies-inside-the-tab-list-and-the-viewport-and-opens-its-panel-at-360-and-1280-px.har",
+      "mode": "100644",
+      "sha256": "fe3f37b194f10fcd4c71dfb39e73ba1b0f68432e5a81aca02b4bbf67e0a2cf87"
+    },
+    {
+      "path": "packages/dispatch/e2e/__recordings__/stub/machines/machines-accounts-for-every-session-a-session-in-a-pane-the-drawn-layout-does-not-name-is-still-accounted-for.har",
+      "mode": "100644",
+      "sha256": "d4f613377c9251e454ddb4bcb29b2fa1ca14e928e8b66131e739edd194d91597"
+    },
+    {
+      "path": "packages/dispatch/e2e/__recordings__/stub/machines/machines-draw-the-machines-list-names-the-machine-with-its-session-count-and-how-many-of-those-are-in-a-pane.har",
+      "mode": "100644",
+      "sha256": "cae9fac0169a391b1ac0d82bdba0b7a1aa06bca7758f4cab70b8411baa53367d"
+    },
+    {
+      "path": "packages/dispatch/e2e/__recordings__/stub/machines/machines-honesty-a-machine-name-several-sessions-share-with-different-directories-is-marked-a-logical-name.har",
+      "mode": "100644",
+      "sha256": "2a02055f4b3200a20959b683a8d1c7055174c53216bc4af05c330663e6c8f2c6"
+    },
+    {
+      "path": "packages/dispatch/e2e/__recordings__/stub/machines/machines-honesty-a-machine-whose-sessions-are-all-outside-tmux-lists-each-by-its-title-and-draws-no-server.har",
+      "mode": "100644",
+      "sha256": "0545e8f7bd82044bd0324dded3e5297d7467dacb62a1f1834260c643d95879d4"
+    },
+    {
+      "path": "packages/dispatch/e2e/__recordings__/stub/machines/machines-readonly-every-control-on-a-drawn-machine-page-is-a-link-to-a-page-of-the-app-and-every-request-it-makes-is-a-r.har",
+      "mode": "100644",
+      "sha256": "764570a6020732fa3c45aa89df603dbba21bb9eb8416a02cca19598665c07839"
+    },
+    {
+      "path": "packages/dispatch/e2e/__recordings__/stub/machines/machines-two-servers-one-window-id-a-deep-link-to-one-server-s-window-draws-that-window-and-leaves-the-other-server-at-i.har",
+      "mode": "100644",
+      "sha256": "c7bcb81d3c7846c8dde0d2c54343c7d723884affec7fb1e3ab0d4b92ca654349"
+    },
+    {
+      "path": "packages/dispatch/e2e/__recordings__/stub/machines/machines-two-servers-one-window-id-picking-a-window-id-two-servers-share-draws-the-window-of-the-server-it-was-picked-on.har",
+      "mode": "100644",
+      "sha256": "4aa1ae22202720ca3d2a4448a2271fecc444148afbc7ac7921abad6d2c0b9162"
+    },
+    {
+      "path": "packages/dispatch/e2e/__recordings__/stub/machines/machines-width-at-1440-pixels-the-strip-is-one-row-the-drawing-fills-the-width-of-the-page-and-every-pane-keeps-its-prop.har",
+      "mode": "100644",
+      "sha256": "53942f4b6037073aa4e6557f234cd7764f45769ebd5b32deedeb4e8fa4dacf72"
+    },
+    {
+      "path": "packages/dispatch/e2e/__recordings__/stub/threads-order/an-ask-s-thread-folds-and-places-its-box-by-the-chosen-order.har",
+      "mode": "100644",
+      "sha256": "511c1a84df10a9efdba28b153e25f8908fe62f0f1b2a52b55826c6706b8aeb82"
+    },
+    {
+      "path": "packages/dispatch/e2e/__recordings__/stub/threads-order/an-ask-s-thread-leaves-every-unread-reply-on-screen-and-folds-only-the-read-ones.har",
+      "mode": "100644",
+      "sha256": "a3c0cdeaf296e9eca56b98f4e571e7e67a85671328bd129cb26f465b31876d73"
+    },
+    {
+      "path": "packages/dispatch/e2e/poll-cut-roster.e2e.ts",
+      "mode": "100644",
+      "sha256": "f6671f14cdac3dfbf37036b748b5e155080d318be856ececb5cdd8476235ff21"
+    },
+    {
+      "path": "packages/dispatch/e2e/reset.ts",
+      "mode": "100644",
+      "sha256": "878c16b862fd043f205a22d4f339e2ef3f827a07556d009b133b4657da94ddbe"
+    },
+    {
+      "path": "packages/dispatch/e2e/two-builds-routes.ts",
+      "mode": "100644",
+      "sha256": "4bd85680fa6bee71e445c73df4b44a7b710cddc129acc1a7f2df77199c1e11ca"
+    },
+    {
+      "path": "packages/dispatch/e2e/two-builds.multiprocess.e2e.ts",
+      "mode": "100644",
+      "sha256": "3c3ac66ded6bfdaaf1a88b79bb8f40a4cd101a1b6de2a34662c8e9bd523b2c50"
+    },
+    {
+      "path": "packages/dispatch/web/src/__tests__/client.test.ts",
+      "mode": "100644",
+      "sha256": "0dc23003a6a579866a6dfbc89c94914cefe152860c65048f874bc84be2215d3a"
+    },
+    {
+      "path": "packages/dispatch/web/src/__tests__/draft-matrix-fixture.tsx",
+      "mode": "100644",
+      "sha256": "2e3faee10651d2d88f7949d704066295bc609197e3b4a955bfeb8270a5796736"
+    },
+    {
+      "path": "packages/dispatch/web/src/__tests__/event-feed.test.ts",
+      "mode": "100644",
+      "sha256": "80b4b32c82f1dd908fa719025a6be3169f58e813ab43d95bcf5dbaca712f6637"
+    },
+    {
+      "path": "packages/dispatch/web/src/__tests__/owner-issue-focus.test.tsx",
+      "mode": "100644",
+      "sha256": "e29984645fca2919f65b7eab5d02afb2cca94d9f341ac1e7cbfa20cd62ae42a8"
+    },
+    {
+      "path": "packages/dispatch/web/src/__tests__/registry-page.tsx",
+      "mode": "100644",
+      "sha256": "fd31184a56fdafed91a20d75994639af6a6ba61a57592f2bcb5566d2a2eaf0cc"
+    },
+    {
+      "path": "packages/dispatch/web/src/__tests__/registry-states.ts",
+      "mode": "100644",
+      "sha256": "16a923c9176c8cff8b0aa8b71fc285867b4b48e8cc1f0169823e9391c33db27e"
+    },
+    {
+      "path": "packages/dispatch/web/src/__tests__/responsive-shell.test.tsx",
+      "mode": "100644",
+      "sha256": "68992aa96ba367dc538085dd23f25b276852d251adf7700f4d39e70bad5793c9"
+    },
+    {
+      "path": "packages/dispatch/web/src/__tests__/search-fixture.ts",
+      "mode": "100644",
+      "sha256": "1279adf5265ba9493c7633bf698d2a4abb9af18337b8208c426617eb1663d889"
+    },
+    {
+      "path": "packages/dispatch/web/src/__tests__/table-controls-claims.test.tsx",
+      "mode": "100644",
+      "sha256": "f8915b1f46e1c1fdf3892e3e364cd6a24a3a0518d87ce6114d81e5a075b6ddfa"
+    },
+    {
+      "path": "packages/dispatch/web/src/api/client.ts",
+      "mode": "100644",
+      "sha256": "9a9496f19b7450aa27d60e056cba8fca9c85d946399ec070d6f0641912de26a8"
+    },
+    {
+      "path": "packages/dispatch/web/src/api/event-refresh.ts",
+      "mode": "100644",
+      "sha256": "e8e454b6978c208896d29309c473d8c5c20e574f24d6cdd6cc450dd9775f4264"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/activity/activity-model.test.ts",
+      "mode": "100644",
+      "sha256": "663b86da0c8fb96f88ab1e4984946eacc6d345168182d12ea7137a1c08f0e838"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/activity/activity-model.ts",
+      "mode": "100644",
+      "sha256": "f1e9dc6b8d6444b26f11f781eb9e56631d84fe56290c1ef4c833c1f533aa1292"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/agent-view/AgentConversationPage.boundary.test.tsx",
+      "mode": "100644",
+      "sha256": "1da50c8c2346037636b482e4da7aa5308d3185440ebff869e399faf58e76e997"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/agent-view/AgentConversationPage.reply-first.test.tsx",
+      "mode": "100644",
+      "sha256": "02caf4973851db2c446013679fcf6e579b5bd9c6ae7ef6a937ca71aa3b09fb42"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/agent-view/AgentConversationPage.test.tsx",
+      "mode": "100644",
+      "sha256": "44c245648d6f93b7371ee249d175645f1a2c8cd1fa8c7b2ce3716f8ae512b736"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx",
+      "mode": "100644",
+      "sha256": "4507834dae9ca65bf10404c4e9d153d2a5fc8fe223628fccec2ede018883ecb8"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/agent-view/AgentRuntimeThread.tsx",
+      "mode": "100644",
+      "sha256": "833175730deaab40d136b07937b0c2ade887db57f4015332376c82e382a95cf4"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/agent-view/AgentThread.tsx",
+      "mode": "100644",
+      "sha256": "2242d081e7ebe33471e8f65b4f6d4682a2f43a875a74a7ee321b9e6381973e17"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/agent-view/MountedLiveViews.test.tsx",
+      "mode": "100644",
+      "sha256": "cee937ca2024fa7425bd7cdaae3bfc3a11307fe0c13e4f0a9b38d42a92f35ff3"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/agent-view/dispatch-marks.ts",
+      "mode": "100644",
+      "sha256": "7b050e2395a690c07dd5fd2c7c1c7a0c9678f885fe166a4e5781414bd1775bf0"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/agent-view/stored-messages.ts",
+      "mode": "100644",
+      "sha256": "073be26a6ad27b756125f9a8a1cf79d57a86a6dc4e8fbe735cac066d5f102241"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/agent-view/use-session-switch.test.ts",
+      "mode": "100644",
+      "sha256": "3c94e1f76573da1028935aaf814152154db9de6e980f81b3534f3153901a488c"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/agent-view/use-session-switch.ts",
+      "mode": "100644",
+      "sha256": "03b508cd2e732dbbd62cd0e6bb765d2dbcf170fd7e642cba45ca60141722f9ea"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/agents/AgentsPage.test.tsx",
+      "mode": "100644",
+      "sha256": "7f6b8396d105b5db706c52fb9926e52021c22990eb6e32490a3302a92378370b"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/agents/AgentsPage.tsx",
+      "mode": "100644",
+      "sha256": "2ad812b339963fe57d285d81a197d15dd935601c7194ef6a7806b947e513d336"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/agents/BroadcastPage.test.tsx",
+      "mode": "100644",
+      "sha256": "ad292b958f0fff84823fe71fb2ba81c6fc54b4a05bd565971afbbccc369f19b7"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/agents/BroadcastPage.tsx",
+      "mode": "100644",
+      "sha256": "1572327ae5dd113e74f3b6b36d3f8c21cd7fac309fbbf4b8d7db4055dd926cba"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/agents/BroadcastSends.tsx",
+      "mode": "100644",
+      "sha256": "7f9c2f85920af269a2855b82befd59babcd7647c10367eeb995ade6dea6e4811"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/agents/BroadcastsPage.test.tsx",
+      "mode": "100644",
+      "sha256": "cb9cf92567d7a81edc779f74a0e41c80ab627aaac186965472c364efc7933063"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/agents/agent-groups.test.ts",
+      "mode": "100644",
+      "sha256": "22c9f7910761a075ccbc444e313b986b72673c5d27721037765683af753b2982"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/agents/attempts.ts",
+      "mode": "100644",
+      "sha256": "82f45543e3cd9732ceefd08009c54cb93c2f97dddb1fade7678a3c059d8a4226"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/agents/broadcast-queue.test.ts",
+      "mode": "100644",
+      "sha256": "b949cee5616e1644c8c8dc1a1ffc765547ae3e0bbe23df99ba095eab3c187e59"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/agents/delivery-fixture.ts",
+      "mode": "100644",
+      "sha256": "583db22dfee994f9dc9ba4d99b17a778d807386094637b2314f69d930a117dd2"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/agents/logic/agent-order.test.ts",
+      "mode": "100644",
+      "sha256": "e58ca4ef4ee945f351a07bdb19601ed3df7f9458cdfaf9bd3570ccd29b40823c"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/agents/selection.test.ts",
+      "mode": "100644",
+      "sha256": "e46f5f7b7d3d22c6dbc7828b728b27609de7d194d38482a361f8a680798cb53b"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/artifacts/ArtifactsTab.test.tsx",
+      "mode": "100644",
+      "sha256": "32a0642f96084901a15d28f758ff331193517d69aeccc4a88b8325a979dc6ce9"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/conversation/ConversationCards.tsx",
+      "mode": "100644",
+      "sha256": "0f507fea0d6e7b33818a11daf7458e44981a59151a9aeca9d49215f14434377c"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/conversation/ConversationTab.test.tsx",
+      "mode": "100644",
+      "sha256": "5a93fc05b97e8b06161d6839ad58301556f981bfaff0fd672141b239a9787a90"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/conversation/DeliveryStatus.tsx",
+      "mode": "100644",
+      "sha256": "ac2a898ee203c51284a2244230137231736ac3d622d583ab83af426c65b7c361"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/conversation/MentionComposer.test.tsx",
+      "mode": "100644",
+      "sha256": "4e5e2a5214b78b9fa13eb039447cfbc7af98f38956095a65a48d1534200af0ab"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/conversation/ReplyTurn.tsx",
+      "mode": "100644",
+      "sha256": "d831ff3bab39ac90ba85138ac7a40389a2db5ebf91304413f721fcd69dd3a95b"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/conversation/TargetedMessageCard.reply-first.test.tsx",
+      "mode": "100644",
+      "sha256": "31f8f0b621f31fb78c552f28346ce0807db7b33f9d52ad41141e7846e6f84700"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/conversation/TargetedMessageCard.test.tsx",
+      "mode": "100644",
+      "sha256": "aa75588e3e2d91cdcd26d3d05f8eb34b95a795569e49ef271f8b030a17da3938"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/conversation/TargetedMessageCard.tsx",
+      "mode": "100644",
+      "sha256": "709d6c617eee9427f9d804ff848ada192f6ddce86aa0a151924309593ddc1c28"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/conversation/attempt-outcome.ts",
+      "mode": "100644",
+      "sha256": "075b6f9133ace1d7212b0e067c4615f79b24045529f71f1bce94eb8376b08ffe"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/conversation/delivery.reply-first.test.ts",
+      "mode": "100644",
+      "sha256": "363c9ddfe3ad700c6755206556ceec1f352638a5cb8fd54b2c70db0edd7e6d4f"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/conversation/delivery.test.ts",
+      "mode": "100644",
+      "sha256": "92eb72a6b83aa897965c4742853cd27288ae786f7b1057e46b3214d524cfcc3e"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/conversation/delivery.ts",
+      "mode": "100644",
+      "sha256": "10a15c8f54d9e9ed47181a84cf937d673446f12eb9b035573de751bceb6596e9"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/conversation/tab-values.ts",
+      "mode": "100644",
+      "sha256": "beb9cd3d326f7faf0c6b6c1d1e175f9ab7937df89323d363c1ac8c28a8cd2553"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/credentials/agent-fixture.ts",
+      "mode": "100644",
+      "sha256": "2a1a7b44496e2193a0f6abd39b45b4b6e2fb1259f4e912bb3322f833a4f38574"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/doc/document-references.test.tsx",
+      "mode": "100644",
+      "sha256": "56ddbbdc9fae4a6cec1a22050410bae5ef2c983f9ec02eda5df67e69d0a0f1ea"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/document/DocumentPage.test.tsx",
+      "mode": "100644",
+      "sha256": "e05215aa02868e183b07a0566e5905e36ba672c7abcc610527d8363c0ff45f65"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/inbox/AskAnswerArea.test.tsx",
+      "mode": "100644",
+      "sha256": "a8a310f61afc63d21e1a1bd60241e6bce5daf6cfafcdc66613e418482cb64ff9"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/inbox/AskRecipients.test.tsx",
+      "mode": "100644",
+      "sha256": "88fa30a835f557fb305c3dcc651a4289ee98bfe9da199b3fff97c1eb3f9d9dd6"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/inbox/ComposeDialog.test.tsx",
+      "mode": "100644",
+      "sha256": "8f234a3891c0ce1772071047621ec2ce8bbff439988b3866d90fe3febf5a41ac"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/inbox/Inbox.test.tsx",
+      "mode": "100644",
+      "sha256": "b236ab79083ed1318eac671a34d8961e53bcba3560a5dc17200a0c7b16a94c79"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/inbox/ReadingPane.test.tsx",
+      "mode": "100644",
+      "sha256": "f944d6d618dda480d3ac30dfb8e63830a45c16079255906416a6601827e912f4"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/inbox/ThreadBody.reply-first.test.tsx",
+      "mode": "100644",
+      "sha256": "9cf850a653e38dc05991c09f7cf76e839ae826282b37bba597cff34ada74f456"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/inbox/ThreadBody.test.tsx",
+      "mode": "100644",
+      "sha256": "456ef6d07b5f5d6ff8e355de0bc9758839ed397401361acc7559607294cdf109"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/inbox/ThreadBody.tsx",
+      "mode": "100644",
+      "sha256": "1e027766c5ad948eda75a5c1274652028a2087bcd0113447586e132954af6e30"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/inbox/agent-thread-turns.tsx",
+      "mode": "100644",
+      "sha256": "87da66c7eaedf910f0d367b03f9c762536bf0d31863923eca662d4940f1628d4"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/inbox/draft-matrix.thread-box.test.tsx",
+      "mode": "100644",
+      "sha256": "d4a3ab6ebc6b37bc1d9459f5c7bb33429e42d7638de93c2e6856e512f7781e2a"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/inbox/inbox-send-hold.test.tsx",
+      "mode": "100644",
+      "sha256": "074ab7c967c3285a416eb06b0b57dee3583143c9728ef18ac1525fc6f8e49f83"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/inbox/read-state.test.tsx",
+      "mode": "100644",
+      "sha256": "00437f6421ecc54624fea37a7cfa26285338e1717199cbe8da7500fefc49633d"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/issue-page/FocusedNodeFacts.tsx",
+      "mode": "100644",
+      "sha256": "cf3dca20926066fad2523d5e2a39ad5b46157db0558e7d47564a5f4edc5357a9"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/issue-page/IssueCollaboratorList.test.tsx",
+      "mode": "100644",
+      "sha256": "3668f356ee077d6dade9a7cbadda2088a1fd76e34e0dcbe29f801ff02af9f8d0"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/issue-page/NodeRow.drawn.test.tsx",
+      "mode": "100644",
+      "sha256": "cd723d40e8cc6fd64d6d0bd4ba59d4182d7822b37807c654ca0ab6409cbd8834"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/issue-page/details-more.test.tsx",
+      "mode": "100644",
+      "sha256": "404e5a79d168a1c7d020336692d59a2e88cee914dddd3b96c84020ace14d28a1"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/issue-page/one-line.test.ts",
+      "mode": "100644",
+      "sha256": "ddf9a805e3b4858ce352f8d4383a3b19494b05c2b90c1a37dba2db4f6d65a7c6"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/issue-page/shared-controls-fixture.tsx",
+      "mode": "100644",
+      "sha256": "bdc9099e5a83d5141d62ee2c1e1beabdcc6196d399df4e75d594a72b13f26787"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/issue/CollaboratorsTab.test.tsx",
+      "mode": "100644",
+      "sha256": "18f1b1b43c30464653c18fc8679af712d03e47a7a5e0278018d1075cbe69ff6d"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/issue/IssuePage.test.tsx",
+      "mode": "100644",
+      "sha256": "f102a1c6a94889e723e42dc85c6ecaea99220dbd2146687070b0e9f894d92ac0"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/issue/event-description.ts",
+      "mode": "100644",
+      "sha256": "e68423073088c39f42446e9a2466f588df73f6547ce3d716ca4c5d9c73969b1d"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/machines/MachinePage.test.tsx",
+      "mode": "100644",
+      "sha256": "f563159fba1fa65dd224a08011a46d9a9a583ebd173fcddba5ae34261da6183d"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/machines/MachinesPage.test.tsx",
+      "mode": "100644",
+      "sha256": "245bd6027d07f08755ac7eebec08735ec655f55775d15329e7ce1c5ebc4f3670"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/machines/WindowDrawing.test.tsx",
+      "mode": "100644",
+      "sha256": "318c522f9a414b5998510c8b11a2d3da55a9ce37a071cc67c07a14a4b92dac9d"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/machines/machine-model.test.ts",
+      "mode": "100644",
+      "sha256": "01a116cc6e46fff2fefc0756e46beaf2110a478e1d2741ecbe856fde26a473ff"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/refs/RefPreview.test.tsx",
+      "mode": "100644",
+      "sha256": "f456699ed1a7adc5557daee5d3707bd820c7771c3f8bcabdd46822372c352bcc"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/refs/agent-name-fixture.tsx",
+      "mode": "100644",
+      "sha256": "78c81e7088f294b2de285d8e4e02777f289184dedfa16c905d1de76cddc54680"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/refs/agent-registry-data.ts",
+      "mode": "100644",
+      "sha256": "d6d2d758438fd1597bda5a7f49961bcda4e1a16641360d8cf54a3a4bfc608c73"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/refs/agent-registry-store.ts",
+      "mode": "100644",
+      "sha256": "1d9e19a30b37e5526ff1fb320652d596808f4fc7551c9fc2960e337bf90d51e3"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/refs/reference-naming.test.tsx",
+      "mode": "100644",
+      "sha256": "8d2f499a0d7455c354002a55219a44de0fb52454f6e2d9d9e024057920b3c8df"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/refs/reference-target.test.ts",
+      "mode": "100644",
+      "sha256": "0ba2b535c83944b4fa0516538685079e3014f640c503a22e61225859560957c0"
+    },
+    {
+      "path": "packages/dispatch/web/src/features/sidebar/Sidebar.test.tsx",
+      "mode": "100644",
+      "sha256": "f09f50ea1695289d4071d5375a913504da1387fe55ec0f222587c2446949d726"
+    },
+    {
+      "path": "packages/envoy-client/.changes/unreleased/LINUX-2471-Added-20261218-020000.yaml",
+      "mode": "100644",
+      "sha256": "7d64a7d5872d228a7ba2957b2033b00878b14bd335d246abce770d67e792e1bd"
+    },
+    {
+      "path": "packages/envoy-client/.changes/unreleased/LINUX-2471-Fixed-20261221-112000.yaml",
+      "mode": "100644",
+      "sha256": "90f25c748150db5555cf4d209f134851ee2ac824ec8b8d58cde8ea23ab47f3a7"
+    },
+    {
+      "path": "packages/envoy-client/.changes/unreleased/pr7226-Added-20261213-220536.yaml",
+      "mode": "100644",
+      "sha256": "d391cab3ae47cc024b104a24768976d6792a35a127076b3a034eabb33bd385ed"
+    },
+    {
+      "path": "packages/envoy-client/.changes/unreleased/pr7226-Added-20261214204341.yaml",
+      "mode": "100644",
+      "sha256": "131a0a8bedcd045ae8bac00fe84937a98e64738daad0fcac8b30665b5d07da20"
+    },
+    {
+      "path": "packages/envoy-client/.changes/unreleased/pr7226-Added-20261216032443.yaml",
+      "mode": "100644",
+      "sha256": "c073eb3e2ec75a27007304871b0945e1031f3a8b21b51f1d03ed63ed1aab7173"
+    },
+    {
+      "path": "packages/envoy-client/.changes/unreleased/pr7226-Added-20261217010000.yaml",
+      "mode": "100644",
+      "sha256": "f03541a70f28a9e63ba6b52888788cb43be39535e8992469e03af64f90cb9afc"
+    },
+    {
+      "path": "packages/envoy-client/.changes/unreleased/pr7226-Added-20261222215159.yaml",
+      "mode": "100644",
+      "sha256": "0d0681691edd37ac636c6e9dcef391b27c2f6e0dac9a8fffa969f9f3bb3dac91"
+    },
+    {
+      "path": "packages/envoy-client/.changes/unreleased/pr7226-Changed-20261205-074303.yaml",
+      "mode": "100644",
+      "sha256": "6fe65e5273fea07906d74a682e2b9c06d34bf279f59527340dfb4ce108d0af89"
+    },
+    {
+      "path": "packages/envoy-client/.changes/unreleased/pr7226-Fixed-20261211-222640.yaml",
+      "mode": "100644",
+      "sha256": "15b46e092d868f9170edde92e0711ebd79964b2985bf81df57d3b03d32456a62"
+    },
+    {
+      "path": "packages/envoy-client/.changes/unreleased/pr7226-native-write-receipts.yaml",
+      "mode": "100644",
+      "sha256": "f8c2caacb4d0d49271142c732d99bd395fcffed1f21c33e1454d833efa89bf49"
+    },
+    {
+      "path": "packages/envoy-client/ARCHITECTURE.md",
+      "mode": "100644",
+      "sha256": "f347437e4bfb2c6c54faa034e74f90abac28f17354b781061334105e85cb2fe5"
+    },
+    {
+      "path": "packages/envoy-client/README.md",
+      "mode": "100644",
+      "sha256": "b1d4528ab339cb81aee1d5d75daf8c2641e1f619f8bf39e7a870aae7a74f8b13"
+    },
+    {
+      "path": "packages/envoy-client/bunfig.toml",
+      "mode": "100644",
+      "sha256": "da941ef4206387e04c24875b522d03482207848d14bc58e8f4653f80bb9ddb13"
+    },
+    {
+      "path": "packages/envoy-client/src/__tests__/as-of-stand-in.ts",
+      "mode": "100644",
+      "sha256": "080399b9b3ec31774366c5c7073a57c41fce334456f3b780a40a30dd741167c4"
+    },
+    {
+      "path": "packages/envoy-client/src/__tests__/delivery.test.ts",
+      "mode": "100644",
+      "sha256": "d96c3faa4dacf85863d5038e71f87bba3a0f4a824a545039d58a3b6bbfcca4ca"
+    },
+    {
+      "path": "packages/envoy-client/src/__tests__/dispatch-api-routes.test.ts",
+      "mode": "100644",
+      "sha256": "3fdf1881f1798796ea82594cf3e8931a6fe22b934114bae6ff4e1c919015a4f3"
+    },
+    {
+      "path": "packages/envoy-client/src/__tests__/dispatch-as-of-calls.test.ts",
+      "mode": "100644",
+      "sha256": "10bf3ec15e4fce596089516e88a121bcfd2265e31cc88936fd7663137e7b7c94"
+    },
+    {
+      "path": "packages/envoy-client/src/__tests__/dispatch-client-calls.ts",
+      "mode": "100644",
+      "sha256": "ebb572578292002afeec4336742e003e270f0d262dd398736c15bf170df4a943"
+    },
+    {
+      "path": "packages/envoy-client/src/__tests__/dispatch-execute.test.ts",
+      "mode": "100644",
+      "sha256": "b37812e906a35a0169819d0ca54436a3f48725d4cabe32ff4c1c69fb1138c1ec"
+    },
+    {
+      "path": "packages/envoy-client/src/__tests__/dispatch-http.test.ts",
+      "mode": "100644",
+      "sha256": "916cc2bee9e18ccf5489e7fa42c28ef736950c85aa5c7825ab35bad35d135c7e"
+    },
+    {
+      "path": "packages/envoy-client/src/__tests__/dispatch-proxy.test.ts",
+      "mode": "100644",
+      "sha256": "d07b978625ebbc815934287c5865ebbbf620c4a63b3ef49702064132465ef01d"
+    },
+    {
+      "path": "packages/envoy-client/src/__tests__/dispatch-write-rows.test.ts",
+      "mode": "100644",
+      "sha256": "7ab1d055351bb2c07b35c922c75654e4153cc1c52b1b4c650189e774ac9f2101"
+    },
+    {
+      "path": "packages/envoy-client/src/__tests__/errors.test.ts",
+      "mode": "100644",
+      "sha256": "bfb2fdd02023c747cae1e60e5901100efbca4f4c57b4d04e237b5048f4603e73"
+    },
+    {
+      "path": "packages/envoy-client/src/__tests__/failure-notices.test.ts",
+      "mode": "100644",
+      "sha256": "7246fd290b266422cf3966e18a7018a897ba33bd823ee5078f1d84cf260bde4d"
+    },
+    {
+      "path": "packages/envoy-client/src/__tests__/inbound-card.test.ts",
+      "mode": "100644",
+      "sha256": "7638c6eccca13ddfe60a15e05fc39ff07c7497e2bf7b1cf8a30e3191d7f90497"
+    },
+    {
+      "path": "packages/envoy-client/src/__tests__/nats-handshake.test.ts",
+      "mode": "100644",
+      "sha256": "64686e8606093149ae26608ca31045a5ecddf72af99399c30c779a49e2195373"
+    },
+    {
+      "path": "packages/envoy-client/src/consumer-delivery.ts",
+      "mode": "100644",
+      "sha256": "c1d8a37fb6883a7f84358868cbedbb4f1b6569dd80dd7d82ff2b33bbbbfaffe9"
+    },
+    {
+      "path": "packages/envoy-client/src/delivery-ledger.ts",
+      "mode": "100644",
+      "sha256": "45eed96f46f2be61d9998cd8529e3ec83b03d50407e2d713df44061e8ccbb4e8"
+    },
+    {
+      "path": "packages/envoy-client/src/delivery.ts",
+      "mode": "100644",
+      "sha256": "38751491345129e297e9d95e54c217e07c90cae3e4f3b480b2b8153845828ceb"
+    },
+    {
+      "path": "packages/envoy-client/src/dispatch-commands/conversation.ts",
+      "mode": "100644",
+      "sha256": "fc461aa67289231858e037be1b11cd91a386f112efcf4bb568726aef1d387293"
+    },
+    {
+      "path": "packages/envoy-client/src/dispatch-commands/failures.ts",
+      "mode": "100644",
+      "sha256": "62442f1b34408b69c315590cfccca6cab040c0fdeb5429d6b1feac21a972ac08"
+    },
+    {
+      "path": "packages/envoy-client/src/dispatch-file-text.ts",
+      "mode": "100644",
+      "sha256": "e014a7c6e777fb8465bc0caf0b6aa7ac6c03e12c6d7dc2c20d6dfbd9ce550471"
+    },
+    {
+      "path": "packages/envoy-client/src/dispatch-http.ts",
+      "mode": "100644",
+      "sha256": "4abe580f07ebe7d33553c6d99819dd139323f0986ae165d464cacc9217c0f301"
+    },
+    {
+      "path": "packages/envoy-client/src/dispatch-write-rows.ts",
+      "mode": "100644",
+      "sha256": "f5af4d2aa51f46d9512a50db9b452400b44d61e3bb8b5ff4b6dc7459f2965027"
+    },
+    {
+      "path": "packages/envoy-client/src/errors.ts",
+      "mode": "100644",
+      "sha256": "f95d32f6b95a30cc057f688e5c4b9523848c539a73da256303241c12872f4e05"
+    },
+    {
+      "path": "packages/envoy-client/src/frame-json.ts",
+      "mode": "100644",
+      "sha256": "2277337c94f2fdd73422e5002e8af5b7695f7b85f4e758832185fd04ead37dc5"
+    },
+    {
+      "path": "packages/envoy-client/src/inbound-card.ts",
+      "mode": "100644",
+      "sha256": "9ccc59385b96a848de01adb3cbe964914631a6643f94faca3da9f0565a83778a"
+    },
+    {
+      "path": "packages/envoy-client/src/nats-connection.ts",
+      "mode": "100644",
+      "sha256": "3b71e60448b341c30f28e700fefb6e73ed27652e74664944987d1c142f13d2bb"
+    },
+    {
+      "path": "packages/envoy-client/src/nats-credential.ts",
+      "mode": "100644",
+      "sha256": "c0dafac86431509b5ba4b20d18a63fe834f9b3ebb092eea96d30d55a17cf1e7c"
+    },
+    {
+      "path": "packages/envoy-client/src/relay-registration.ts",
+      "mode": "100644",
+      "sha256": "ca99550c955dc8a55f1f95fefaded739f6c58b2f43193c43060dec1f0637f5e7"
+    },
+    {
+      "path": "packages/envoy-client/src/tool-input-errors.ts",
+      "mode": "100644",
+      "sha256": "24bc75c9f0926de6c9b1567381b17db6a318168ed9653b8b626efe0bcde71bba"
+    },
+    {
+      "path": "packages/envoy-client/src/transport.ts",
+      "mode": "100644",
+      "sha256": "3325276ca12cec42acd95d471c216a1711cbf0c039e5f6eb5edf7a03a08891bd"
+    },
+    {
+      "path": "packages/envoy-client/test/route-answers.ts",
+      "mode": "100644",
+      "sha256": "a7773aebe851e3dd846d305c781ac9ebed8f1c97d03ce121fe181a3be089ece8"
+    },
+    {
+      "path": "packages/envoy/.changes/unreleased/pr7226-Added-20261205-074303.yaml",
+      "mode": "100644",
+      "sha256": "59373dbeac4151955d117cb93cc229db574aca8e1634a8f9d12bcbe63cb472e5"
+    },
+    {
+      "path": "packages/envoy/.changes/unreleased/pr7226-Added-20261213-220536.yaml",
+      "mode": "100644",
+      "sha256": "08a4a4980ae9da46045da84840c98ba9127d1a7ae7f2620f57659791dcb5d08d"
+    },
+    {
+      "path": "packages/envoy/.changes/unreleased/pr7226-Added-20261214204341.yaml",
+      "mode": "100644",
+      "sha256": "06e5f4cc8ac48e24ccb65bb6dd0fc2cada08ce6b948c3cd5f005c44df1b6924b"
+    },
+    {
+      "path": "packages/envoy/.changes/unreleased/pr7226-Added-20261214211042.yaml",
+      "mode": "100644",
+      "sha256": "45d6ca6eb5d97f161adeb33e43326cf3f2775f1e4353352b7c2585c92908b6fb"
+    },
+    {
+      "path": "packages/envoy/.changes/unreleased/pr7226-Added-20261217010000.yaml",
+      "mode": "100644",
+      "sha256": "6ec99a6f2434f751ddda1fcbad2958224da73264eb0432897f71f55c122dab84"
+    },
+    {
+      "path": "packages/envoy/.changes/unreleased/pr7226-Added-20261222215159.yaml",
+      "mode": "100644",
+      "sha256": "936ddf2eb388014abda5addae97c851d3b61de94185fc31076717a139d1ac82e"
+    },
+    {
+      "path": "packages/envoy/.changes/unreleased/pr7226-Fixed-20261205-125626.yaml",
+      "mode": "100644",
+      "sha256": "553920d43506e2b70fa8c3c4c41794900762ce14f71b5222cf1bf30d3e4d19a3"
+    },
+    {
+      "path": "packages/envoy/.changes/unreleased/pr7226-Fixed-20261208-171625.yaml",
+      "mode": "100644",
+      "sha256": "f4ff500a1d6795ab74dcca5a13fdec129a224a23a99caa4d896e462aedcf29e3"
+    },
+    {
+      "path": "packages/envoy/.changes/unreleased/pr7226-Fixed-20261208-224132.yaml",
+      "mode": "100644",
+      "sha256": "b26cae8a92407dc123cd581f382ebc89dd57dba16951e773b8db1d676c9c128b"
+    },
+    {
+      "path": "packages/envoy/ARCHITECTURE.md",
+      "mode": "100644",
+      "sha256": "3cb12704620e08c581458a72721d55b05dd110340e6925f810b7c4968ee53715"
+    },
+    {
+      "path": "packages/envoy/cmd/dispatch/roles.go",
+      "mode": "100644",
+      "sha256": "820d7f54fcbfa6cf243340a7a7b133a43383e8690ff0c2d6cb3f0d221886f114"
+    },
+    {
+      "path": "packages/envoy/cmd/dispatch/roles_multiprocess_test.go",
+      "mode": "100644",
+      "sha256": "6bcf61dbf4e98b6fd1441721109adc71e56c6b6e9c01ba0efef0a331c9e0c141"
+    },
+    {
+      "path": "packages/envoy/cmd/dispatch/roles_test.go",
+      "mode": "100644",
+      "sha256": "fcffc3bccc4e9f59d2c04b7572844037f9c3e6184dcc05f511e32ca065292324"
+    },
+    {
+      "path": "packages/envoy/cmd/dispatch/settings_envoy.go",
+      "mode": "100644",
+      "sha256": "249bb8dad2531499c799bffebe041384eafd10e9eff943798b6d99f63a81ad1f"
+    },
+    {
+      "path": "packages/envoy/cmd/dispatch/startup_late_background.go",
+      "mode": "100644",
+      "sha256": "ef9bd09be0c83a9003be665258a340c7d26cd47ed07ae530f935276a6fddabd2"
+    },
+    {
+      "path": "packages/envoy/cmd/dispatch/startup_services.go",
+      "mode": "100644",
+      "sha256": "6dc740efb6127424eb7c3bf5844037b7fd10f6695e81843afaf5822f2501c9a0"
+    },
+    {
+      "path": "packages/envoy/cmd/dispatch/startup_state.go",
+      "mode": "100644",
+      "sha256": "340d70ca6621f5a96410365858ea2147ee43e5f8771385d0a68054795b02ec11"
+    },
+    {
+      "path": "packages/envoy/cmd/dispatch/startup_wakes.go",
+      "mode": "100644",
+      "sha256": "ea033253f5534fac033ccc78f83a11d65770aff225540e7d482876e2268c557b"
+    },
+    {
+      "path": "packages/envoy/internal/bus/kept_expiry.go",
+      "mode": "100644",
+      "sha256": "7c4d6fd95ee56e36cff0e35114eca1c8c906710414c69d4e50e689585f27c568"
+    },
+    {
+      "path": "packages/envoy/internal/contracts/BUILD.bazel",
+      "mode": "100644",
+      "sha256": "1d6f309a5b99532613fc1d9a12ba5d3b2d3171939a240de5670846a00c75cb2c"
+    },
+    {
+      "path": "packages/envoy/internal/contracts/generated.go",
+      "mode": "100644",
+      "sha256": "4e5c034d263184fefce24d4bb2a1a28277b3525ef5d17c6a03b64f3cd2910103"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/agentstream/agentstream.go",
+      "mode": "100644",
+      "sha256": "bb19ecb20027eab94e4a85d9e6f257644689f0d6a2c3cac9663444ee996f2b3a"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/agentstream/agentstream_test.go",
+      "mode": "100644",
+      "sha256": "88b00088c7852b6b4f036a496b6b82c440254a1366b440d568fe45161067c7e7"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/agent_interrupts.go",
+      "mode": "100644",
+      "sha256": "af7cb827a8adebf302e1f5a03d2afa463caba66e4f2aa62e692bb395e4974aed"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/agent_interrupts_test.go",
+      "mode": "100644",
+      "sha256": "34beda722124db5202d6541e4868d9324f25615f56c2038a1700d29ccadb9b51"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/agent_states_test.go",
+      "mode": "100644",
+      "sha256": "30386a85c7640fa761ab26190bc300abebb66736466434394b3eeca7f5089e76"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/agents.go",
+      "mode": "100644",
+      "sha256": "ff319371ec59685006cb96a7517edf2f19bc3fe89fe746655043535567c63ff8"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/apicode/codes.go",
+      "mode": "100644",
+      "sha256": "0eb10cdd5d511afff8c9ed4475b9268b4c7a8dc1c040e80bb1dbb2f59cb66be8"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/apicode/conditions.go",
+      "mode": "100644",
+      "sha256": "828081bc95e9e599a8fcfe4cc69862a0dae5f3c7bb0c4f12080e748a92ea0fe4"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/delivery_held.go",
+      "mode": "100644",
+      "sha256": "2c877a927bfa2d1ea621c912262febffd270a6cafbd48a29f5bb5fe5234bf04f"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/delivery_held_awaiting_take_test.go",
+      "mode": "100644",
+      "sha256": "1b93d1ad2b01ea21e863944a2731f0c11097dd3502f4d09f383cb41ea5dd0463"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/delivery_held_credentials_test.go",
+      "mode": "100644",
+      "sha256": "cda485dd6acb86fe482db984ab570cc35187362569efafa8f329769c6e3e3045"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/delivery_held_decisions_test.go",
+      "mode": "100644",
+      "sha256": "9b75367f3a8051ff666eb61ebb73cf7e4f5967062bbfea533f7705be0489a8ab"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/delivery_held_event_test.go",
+      "mode": "100644",
+      "sha256": "12c64fc1b48cbb0312d274fd648bf86f53dec4a56116cef9e762816e4e74d741"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/delivery_held_policy_test.go",
+      "mode": "100644",
+      "sha256": "ef2a80318551b4618078a2a1e6161a18309b523c96045cf6f709e320348fcb40"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/delivery_held_store_diff_test.go",
+      "mode": "100644",
+      "sha256": "1f99dec5d13db2f31d7f94c58c2c51c6d0346c03d24795f87cc1fef49b865e69"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/delivery_held_test.go",
+      "mode": "100644",
+      "sha256": "d305541eaf1a4e4b7bcb8f6a3cec65dd8b4388175a6118056d0b12eab4c74341"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/delivery_reply_reason_test.go",
+      "mode": "100644",
+      "sha256": "ffacf94daa5b62d03e2242154aaa991a270603294e862252a31e0fbea7c0e54d"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/id_prefix_test.go",
+      "mode": "100644",
+      "sha256": "4bacc23b729835bbcea8581f60ed2dae49d1190ffbbc1a24aa36c518b275db73"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/message_accept_test.go",
+      "mode": "100644",
+      "sha256": "1398418a397840cc8f3a545255fd75d9b22c9eb6b92a5290fa54757043af9cdc"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/message_corrections.go",
+      "mode": "100644",
+      "sha256": "2d14bf907721ec0b59743cf5f6f816ec7efadba9817d0af4d0a5e85ca21e6f05"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/message_delivery.go",
+      "mode": "100644",
+      "sha256": "4092f4f590cd4419ab5188c2a7628614eb1ee9e92cc2ed2fd6115beb50d5a484"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/message_reply_stop_order_test.go",
+      "mode": "100644",
+      "sha256": "4cc3392fdd9eaf931894653c29263cc17e9697507de183489f321a7a4ebee8f0"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/message_write_receipt_recovery_failure_test.go",
+      "mode": "100644",
+      "sha256": "ce235f9599bb261e54063eff1cf6a5182da7d48149ccaee48c99c8925d117ebc"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/message_write_receipts.go",
+      "mode": "100644",
+      "sha256": "5cb7ca6b4487dba87817657e3ec3e895cdf9b3209ead7a429681806e14422033"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/message_write_receipts_test.go",
+      "mode": "100644",
+      "sha256": "0aae3d9bb8ba2cc05eb107360104c43f5c49d1bc353130cc5611f9b5d7d7b8bd"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/post_history.go",
+      "mode": "100644",
+      "sha256": "650db74de641044b720ed050aa449d6937069235d49d23f3c8de14b4735a544f"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/relay_message_intent.go",
+      "mode": "100644",
+      "sha256": "97d1fe4849e9085b578300bb7034b223f70827076621d23b4bfe31e105029132"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/route_api_v1_me_agents_state+get.go",
+      "mode": "100644",
+      "sha256": "2210426321b00f936e826574690082dd8813656cf07d148f13f1f75ecaa23a36"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/route_api_v1_messages_{id}_deliveries_{attempt}_accept+post.go",
+      "mode": "100644",
+      "sha256": "68837d8d55e76ffaeed1b023ee75e902ded0ce1916c6eca142136197d99f8695"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/route_api_v1_messages_{id}_reply+post.go",
+      "mode": "100644",
+      "sha256": "63615a1b82dd71dfb6575615cd92a66e76a41ce46bf91a0f434caa877f02bf43"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/route_api_v2_agents_{session_id}_held-reports+post.go",
+      "mode": "100644",
+      "sha256": "b8ecacc79a7fdb2fd0ab57d8410494ea6a0b110891021f9bb2fac219880b3cb3"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/route_api_v2_agents_{session_id}_interrupts+post.go",
+      "mode": "100644",
+      "sha256": "516208e7dfdb254ab6c249d95832b2c9afe5df184aa215417becb6d49e7364db"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/route_api_v2_messages_{id}_deliveries_{attempt}_handoff-clears+post.go",
+      "mode": "100644",
+      "sha256": "34988907c3957a61701fa6b3517949c0737105aa5d7edc33af34808b091a2d21"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/route_api_v2_messages_{id}_deliveries_{attempt}_handoffs+post.go",
+      "mode": "100644",
+      "sha256": "4b41dff988e819504af958d913eba234dc96a4b21701862ad6de16da6491d114"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/route_api_v2_messages_{id}_deliveries_{attempt}_held-reports+post.go",
+      "mode": "100644",
+      "sha256": "c859f449e614ca2e56ab9efcbc7c9e279c02358f9b13f24f044d4e78f4797dcd"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/route_api_v2_messages_{id}_deliveries_{attempt}_recover+post.go",
+      "mode": "100644",
+      "sha256": "a88b423515547306e867772c7660bd99878411652e6b7d0c8a4288ff04af31fb"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/route_api_v2_messages_{id}_deliveries_{attempt}_write-receipts+post.go",
+      "mode": "100644",
+      "sha256": "10842cc1db457cb93629080ed0ec9aa847bf5f7e0b71d63b3c22abd91948a75b"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/route_api_v2_messages_{id}_replies+post.go",
+      "mode": "100644",
+      "sha256": "30a367d77a29d282e6113c07af381239521d8adb4bdcbbfd0119492c074dd8cf"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/route_callers.go",
+      "mode": "100644",
+      "sha256": "b7ed5a65c1b51f8925d5aea92889aacb6d06ad998db38a34aade455ec8901ab3"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/routes_v2_tour_threads_test.go",
+      "mode": "100644",
+      "sha256": "d46993fcbd1dca53892657cc365ca7cfbfd8f1971f2d7d5fd4afbd9dd3687cd9"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/server.go",
+      "mode": "100644",
+      "sha256": "d1ce8a52cffe89a1d4ae9d3cca825d364f32a6fc89a5cb6a849fcec35e1a1d58"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/store_writer_lock_steps_test.go",
+      "mode": "100644",
+      "sha256": "1a759fcf691199c982d851f204f6484b77208725f67ae1c20bbe7fe1efa8dfd9"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/testdata/deliveries-read-as-before.json",
+      "mode": "100644",
+      "sha256": "463b3a5c7752c240a6b3cec8a8d678a62a0f9f1bb1b99590c1eb828453c2f600"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/testdata/expert_press_baseline.json",
+      "mode": "100644",
+      "sha256": "82b78fb37b8dadefce23f858ea6a36dec5c0327160c659608f0413673edc75a1"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/unread_replies.go",
+      "mode": "100644",
+      "sha256": "bec1d425f37e1430b1eed39cf004a0c7d432892db8715a249e2b16a87f563be9"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/v2_every_create_stores_its_node_test.go",
+      "mode": "100644",
+      "sha256": "154611bb48065f8ffd324ef6535d317546cb2956ce109af774bfac9c816604e8"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/v2_me.go",
+      "mode": "100644",
+      "sha256": "eb9e13a0e33c0e6865163e372815b584c2648658d31fb2690fea52bb2818217f"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/api/v2_threads.go",
+      "mode": "100644",
+      "sha256": "b3fced97348aec94ff4678573a84cfc1ce15af7ef4353681fb1c068e51b9dc20"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/asof/shadows_posts.go",
+      "mode": "100644",
+      "sha256": "bd0b024ca769e16d81c4a4971001c3b3dc98827b78f633bc5db51cd8a613cedc"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/events/broker.go",
+      "mode": "100644",
+      "sha256": "d2125d5af96b7270266b63930bdca4a86bb346f69590d338b280639ab71bfc99"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/graphcensus/census_authors.go",
+      "mode": "100644",
+      "sha256": "b8e33a42ed14f964a0d70bd0b23477a75029eaa6e524762b0229b321db5076a6"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/graphcensus/census_projections.go",
+      "mode": "100644",
+      "sha256": "e0a7bfbd81ff05711fb541d52798cdf60ac0b7213f3c8fa88434c71992a0cebb"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/graphcensus/imported_drives_test.go",
+      "mode": "100644",
+      "sha256": "add25f64b1ac50f4a67844588821062a4c9f6ae0ba60a9b6b1c17e0b356483f5"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/graphstore/graphstoretest/sites.go",
+      "mode": "100644",
+      "sha256": "0b1ad590aee64a4c59028537e3364c34b21642d8a3b0dd3792e70ffac1c5b21b"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/model/BUILD.bazel",
+      "mode": "100644",
+      "sha256": "57b170975343b93a93eef6706bece52d2a6ee0a73f55270a408c48b94466f516"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/model/held_metadata_test.go",
+      "mode": "100644",
+      "sha256": "d5598c0ca5fc3280aab13b22f9d27f4ad1cc2d5560302ea6c701e5927f3d3d0e"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/model/model.go",
+      "mode": "100644",
+      "sha256": "ef16d5e8451f5f70a8a1d8ed11eca57111768397bf5a97dd86f54dbc238bf2c6"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/model/posts_model.go",
+      "mode": "100644",
+      "sha256": "936fec8998d7030e30880442bfa96f342e379a876f3fe6d5a98c0c312c7cd9a6"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/outbox/BUILD.bazel",
+      "mode": "100644",
+      "sha256": "48079819b0967165cffaca66a3d038d0d72ba9da1430354b9bedaf437620ad4c"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/outbox/delivery_held_test.go",
+      "mode": "100644",
+      "sha256": "253738493574c4c1fcde7f561be3a68b35a391d209519e6457b5dcf8aa67d1ad"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/outbox/role_expiry_notices.go",
+      "mode": "100644",
+      "sha256": "a93a218037d5afe8412046b94d1668cec7b4326494eb03a639d991c70cef96f4"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/routes/router.go",
+      "mode": "100644",
+      "sha256": "76f0c26ac6e1f4f25bd17594ba428fb6afbfe4c2351816af5d8e955d6fe036ae"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/sessionanswers/BUILD.bazel",
+      "mode": "100644",
+      "sha256": "47c9a0d3ebb52f17f420b205466fb2b1cf3a0a4e7628c2b00d1478e91a705411"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/sessionanswers/sessionanswers.go",
+      "mode": "100644",
+      "sha256": "c015023bafdaaa2846a08033c41d577e372e0c502ed6704f0db32040e2fe871f"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/sessionanswers/stop_order_test.go",
+      "mode": "100644",
+      "sha256": "3582ad9ecf89ae73df313d22166e788d08c3a6bc70874221701eb54df80ea7a4"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/store/README.md",
+      "mode": "100644",
+      "sha256": "3cc634d5737c29442a65c6bbfcdadd6899363916fe4c0377a3e20afd3a5caecc"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/store/apply_order_test.go",
+      "mode": "100644",
+      "sha256": "3550421ae512ab294c10e77b68baa27fb4f5d8b3bf76fff1f46591a871d87b67"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/store/delivery_handoff_migration_test.go",
+      "mode": "100644",
+      "sha256": "e3a1f10ea4c9bf98225d7b9c04882b0722d79ace2384f2194084ff108ab2f274"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/store/delivery_reply_reason_migration_test.go",
+      "mode": "100644",
+      "sha256": "6006529306e93f45ca2888245124d8a50d48bb69ea882566c39d06fd71d708b8"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/store/held_awaiting_take_migration_test.go",
+      "mode": "100644",
+      "sha256": "71bd532f0af700f5af387ca27afb5330b61a8e37a8f94e4f049cb9474837bcd3"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/store/held_undecided_input_migration_test.go",
+      "mode": "100644",
+      "sha256": "18aca6e5917b02917e16d0b6f9f948ddc4897809bb06550ee80e10f1eb28d147"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/store/integration/check_constraints_test.go",
+      "mode": "100644",
+      "sha256": "27c8cb83d5c94eba5984c4ad65a477b0cafe167cefff74942998832d9e91f8c9"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/store/migration_locks_test.go",
+      "mode": "100644",
+      "sha256": "317f7e1614afaec99251fd1aaa20fe8c6788f4fbbddb18b8f5b15863f3b1c283"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/store/migrations/20261205035555_message_write_receipts.up.sql",
+      "mode": "100644",
+      "sha256": "4c89b3986ee2d5e5306038de0835663fd2f9426a1afcd3bb3e8e78691a2f0faf"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/store/migrations/20261205040649_message_write_receipts_due.up.sql",
+      "mode": "100644",
+      "sha256": "193aa7bdc78d9fd8236f9846778a92c9270f45767cd9ddddab14dd14986e078d"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/store/migrations/20261213220536_delivery_holds.up.sql",
+      "mode": "100644",
+      "sha256": "6193a6198b303d9d3086475b922e526b1f8bff3d6de2bd675e5ec6c20d11d525"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/store/migrations/20261214042049_session_output_holds.down.sql",
+      "mode": "100644",
+      "sha256": "11a7a38b13edd5f988d00a12485fa333ecdb051780cb1f90265633edf35e01dc"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/store/migrations/20261214042049_session_output_holds.up.sql",
+      "mode": "100644",
+      "sha256": "c3b4ef16ee06911962b26b9dec78dce88c25983111d8da3b4c9a64ab29539cb0"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/store/migrations/20261214193336_held_undecided_input.down.sql",
+      "mode": "100644",
+      "sha256": "f308b2cf6eb922a9e3041bd7c907b6c91c18486c49e63af95e22b9c4f0640cc4"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/store/migrations/20261214193336_held_undecided_input.up.sql",
+      "mode": "100644",
+      "sha256": "485909b8b881613dccefc5046d8b81523a8401a1995c3df7f5388dc4371d4452"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/store/migrations/20261214202512_delivery_reply_reason.up.sql",
+      "mode": "100644",
+      "sha256": "5187820a17231592d00dd6896d42571f146ea77936b0a5a037c03378ed7ccc68"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/store/migrations/20261214211525_held_awaiting_take.down.sql",
+      "mode": "100644",
+      "sha256": "b5c69a16d1391c17043595999a69bc82cdfcf18fa53220faf461726c4cf2e8b2"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/store/migrations/20261214211525_held_awaiting_take.up.sql",
+      "mode": "100644",
+      "sha256": "92dd0685715b3abb517a1bb3e4697aa6ccae2d5590f4ba09665cead9dc4b84d0"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/store/migrations/20261217003000_delivery_handoff.down.sql",
+      "mode": "100644",
+      "sha256": "a796f19c2d6f79aaff71a81289a00e03fe2b51e890ed49413dc9369eb8dcc856"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/store/migrations/20261217003000_delivery_handoff.up.sql",
+      "mode": "100644",
+      "sha256": "3faf679db0fe09e6a04f063494a88290f5c8c4ef23a0bfef8ba917ebeebf6f59"
+    },
+    {
+      "path": "packages/envoy/internal/dispatch/store/session_output_holds_migration_test.go",
+      "mode": "100644",
+      "sha256": "05962b91260729cabd04c913e0694e7c88064379f9d8c2ff1ccc325ef7bd7890"
+    },
+    {
+      "path": "packages/envoy/internal/lint/indexwriters/indexwriters.go",
+      "mode": "100644",
+      "sha256": "2c683dda45e841a6c36831935393be61cd556932a2dabbc2bb063bf1eb8e3a4f"
+    },
+    {
+      "path": "packages/envoy/internal/lint/lockwaits/lockwaits.go",
+      "mode": "100644",
+      "sha256": "226ce329ea3014fa5f5328359250d727da7ecb9d3cb4e82189aadc8ae36bc0f1"
+    },
+    {
+      "path": "packages/envoy/internal/session/state.go",
+      "mode": "100644",
+      "sha256": "cd1f54c5a8ee4360ef0dd5214bc04238d270bd298f8a2c3cad9bc9eb5524eb85"
+    },
+    {
+      "path": "packages/pi-envoy/.changes/unreleased/pr7226-Changed-20261205-074303.yaml",
+      "mode": "100644",
+      "sha256": "a628532c7e349ad1f5233be70b82e9cd5b34207dfc2150e2805ee8adb01d2610"
+    },
+    {
+      "path": "packages/pi-envoy/.changes/unreleased/pr7226-native-write-receipts.yaml",
+      "mode": "100644",
+      "sha256": "aa63b8ea9435c88ce58df6bae096e02346dfbf48b0b6db6fddc0b419f2a15b4f"
+    },
+    {
+      "path": "packages/pi-envoy/ARCHITECTURE.md",
+      "mode": "100644",
+      "sha256": "d0123893b36224e35d4b33a56cff126e20aeb3f79ab3a99742fcfef3455852dc"
+    },
+    {
+      "path": "packages/pi-envoy/BUILD.bazel",
+      "mode": "100644",
+      "sha256": "99644d20a378054d7334b28b4b3e2d224f1a9cdefd05fb881372cc0f1c5e2f8a"
+    },
+    {
+      "path": "packages/pi-envoy/README.md",
+      "mode": "100644",
+      "sha256": "d0705541a80db0eace15019109003c0a0370e71aaaf19ed21521236ac1f34914"
+    },
+    {
+      "path": "packages/pi-envoy/bunfig.toml",
+      "mode": "100644",
+      "sha256": "da941ef4206387e04c24875b522d03482207848d14bc58e8f4653f80bb9ddb13"
+    },
+    {
+      "path": "packages/pi-envoy/extensions/attempt-orders-pi.test.ts",
+      "mode": "100644",
+      "sha256": "bfc2300ca746a171cf55db10a978ed84f251d5cc2744b7ead1e3211beb16d8c6"
+    },
+    {
+      "path": "packages/pi-envoy/extensions/card-answer-lists-omp.test.ts",
+      "mode": "100644",
+      "sha256": "07d56be2123363f4619a3cc86150b18655f193f24a120ed548c743e538583d30"
+    },
+    {
+      "path": "packages/pi-envoy/extensions/carry-rules.test.ts",
+      "mode": "100644",
+      "sha256": "fc09e5db2b2a94a52dd1f79776791730381db948f7f9e7356992e3b4a6c59b26"
+    },
+    {
+      "path": "packages/pi-envoy/extensions/envoy.test.ts",
+      "mode": "100644",
+      "sha256": "7ce9d71a52af64bd9e86d7846d20a5d501a67efbe547310c20ec64e5082893fb"
+    },
+    {
+      "path": "packages/pi-envoy/extensions/envoy.ts",
+      "mode": "100644",
+      "sha256": "074be837545c4e71dfea1fb8f03d0c88c4e5659690a1deb22758bcb37cda06e2"
+    },
+    {
+      "path": "packages/pi-envoy/extensions/live-stop-omp.test.ts",
+      "mode": "100644",
+      "sha256": "033842575eb2dcc4974c2f78b11bce93b8c8b02547248562a132abff3b85b4e2"
+    },
+    {
+      "path": "packages/pi-envoy/extensions/session-surface-omp.test.ts",
+      "mode": "100644",
+      "sha256": "a3945ac9249f26f473a1c3e76357c54157530c7fdb34cf076f33bcdbb9517f15"
+    },
+    {
+      "path": "packages/pi-envoy/package.json",
+      "mode": "100644",
+      "sha256": "4adc52bf0f56c38275a5f332f946686eca125f2152ee08cdbbea98d9b009a1a2"
+    },
+    {
+      "path": "packages/pi-envoy/src/dispatch-command-receipts.test.ts",
+      "mode": "100644",
+      "sha256": "683ac015232162df9241f672c07e51c6f651a8cc80736c761f27dd8fbf7e8704"
+    },
+    {
+      "path": "packages/pi-envoy/src/dispatch-command-receipts.ts",
+      "mode": "100644",
+      "sha256": "e115e5dfd7116d0ba85912925459e7343938f1f71843a85a59000431f7413db7"
+    },
+    {
+      "path": "packages/pi-envoy/src/native-write-receipts.test.ts",
+      "mode": "100644",
+      "sha256": "50dd733b0fcc07dc2bcc20f6fc74d367ac12b47934feefcd2b9dbc1e4aa47275"
+    },
+    {
+      "path": "packages/pi-envoy/src/native-write-receipts.ts",
+      "mode": "100644",
+      "sha256": "a0c69c5556615e0ab70b22c029ba18f266c7a83d934bbcf53eef0ef41563316a"
+    },
+    {
+      "path": "packages/pi-envoy/src/stop-withdrawn.ts",
+      "mode": "100644",
+      "sha256": "5eea9a914c9b35adbdc95a5c6801b78853f18a83b69a48b853de5e3e87a3012b"
+    },
+    {
+      "path": "packages/pi-envoy/src/unwritten-frames.test.ts",
+      "mode": "100644",
+      "sha256": "26c0ff1aab7f4c5ee646c2087f6f5b4543bf10cb02837d7cc37a2540758bbfb8"
+    },
+    {
+      "path": "packages/pi-envoy/src/unwritten-frames.ts",
+      "mode": "100644",
+      "sha256": "e5d230275a0a032a864396f2933ae359d3460e13bbddb9f2694fcf0fc2f3f4e2"
+    },
+    {
+      "path": "packages/pi-envoy/test/attempt-orders-pi-driver.ts",
+      "mode": "100644",
+      "sha256": "4668c8d2e1b42b6238cb1a044e5d41f232cd2843ffc5299fd23c9ab5bf3b3ad2"
+    },
+    {
+      "path": "packages/pi-envoy/test/attempt-orders-pi-transitions.ts",
+      "mode": "100644",
+      "sha256": "4efecedff77bd17a35e485a90e589f35941607297595d570cefb99bdd2f689b0"
+    },
+    {
+      "path": "packages/pi-envoy/test/extension-harness.ts",
+      "mode": "100644",
+      "sha256": "c9a046385de2cc250982560e63e4cb88e712c644c6439c7ab5d7614a2e17b7c5"
+    },
+    {
+      "path": "packages/pi-envoy/test/listener-stand-in.ts",
+      "mode": "100644",
+      "sha256": "34dc6fb4e607371cb70abcd76b214c1fb9fa991a7c510c9f548fd1ec4c019d41"
+    },
+    {
+      "path": "packages/pi-envoy/test/live-stop-omp-fixture.ts",
+      "mode": "100644",
+      "sha256": "bfa67ecedd276e2d2dd0951604d45be93dc578d2952bccb9f26c2e308376ea60"
+    },
+    {
+      "path": "packages/pi-envoy/tsconfig.json",
+      "mode": "100644",
+      "sha256": "87dee77dd959b6cf2542e0dd003ec4cc785de4423ed01728c5aaafe30830487d"
+    },
+    {
+      "path": "packages/pi-legion/bunfig.toml",
+      "mode": "100644",
+      "sha256": "48a46c8543a1ee47806ca8552163d19e55d8d0026ba62e22eac765befa553318"
+    },
+    {
+      "path": "packages/pi-legion/scripts/skill-scenarios/controller-dispatch-fields.ts",
+      "mode": "100644",
+      "sha256": "9df3468802245c09ecd7ec2c144086f0db98cefb6c225694f09c1ac0c260df0d"
+    },
+    {
+      "path": "packages/pi-legion/test/controller-start-omp-dispatch-support.ts",
+      "mode": "100644",
+      "sha256": "2689e722406465fade890699512ae6cf10098b1272399bfe0fe1d45f5a7aca4e"
+    },
+    {
+      "path": "packages/pi-shared/ARCHITECTURE.md",
+      "mode": "100644",
+      "sha256": "7ceea505f261d668fdf9bc9734ed920449c6773d3bc7856ddc23ddf5cf6947da"
+    },
+    {
+      "path": "packages/pi-shared/BUILD.bazel",
+      "mode": "100644",
+      "sha256": "0aea56b708e82060ee2953b47b333a6bf1c1c4363b01a8ebfbac92373da2dba5"
+    },
+    {
+      "path": "packages/pi-shared/bunfig.toml",
+      "mode": "100644",
+      "sha256": "42ab24dce1eace1dff2742cc10cea0af4fc46c43364663878093ed8d052c8604"
+    },
+    {
+      "path": "packages/pi-shared/package.json",
+      "mode": "100644",
+      "sha256": "62cc370d42bd23ac225d54126200fece48384ebca10d5eb5b97d4ffdf63ca37c"
+    },
+    {
+      "path": "packages/pi-shared/src/accept-user-turn.test.ts",
+      "mode": "100644",
+      "sha256": "fd9a7196f4c02692fd57c8efa8bcd7bc715a15b883145b6bd721ead9b3c2193d"
+    },
+    {
+      "path": "packages/pi-shared/src/accept-user-turn.ts",
+      "mode": "100644",
+      "sha256": "4d49b8c8ebd5290c25c2227fbd201ff8d73336883697293a3814aac4c5f4b6dc"
+    },
+    {
+      "path": "packages/pi-shared/src/daemon-client.ts",
+      "mode": "100644",
+      "sha256": "d22aefe38172fb85d76f4532fef483421068d1ba860c8e94f2ee32935da20a91"
+    },
+    {
+      "path": "packages/pi-shared/src/dispatch-user-turn.test.ts",
+      "mode": "100644",
+      "sha256": "40f2a740b1cf15964e0428730c1c7f55db9cedef966df9e6e621734925d90895"
+    },
+    {
+      "path": "packages/pi-shared/src/dispatch-user-turn.ts",
+      "mode": "100644",
+      "sha256": "58910488278cfadf718623b9acc2f8600b8db5160734edda5fb2b9e062f34c4c"
+    },
+    {
+      "path": "packages/pi-shared/src/handoff-records.test.ts",
+      "mode": "100644",
+      "sha256": "c9716fc04d2668beea98702cd212a661f7f077bde5f8322796adbac2b4f56d81"
+    },
+    {
+      "path": "packages/pi-shared/src/handoff-records.ts",
+      "mode": "100644",
+      "sha256": "ca9910ed0f0a86f49d95a2cd490857b9128be260358a191593c201ce4dc85717"
+    },
+    {
+      "path": "packages/pi-shared/src/write-receipts.test.ts",
+      "mode": "100644",
+      "sha256": "0344e1c8ea0a36f6dd14e5507750a7810222714392f3b3f4a9b623e369984a79"
+    },
+    {
+      "path": "packages/pi-shared/test/attempt-order-shards.ts",
+      "mode": "100644",
+      "sha256": "3322351554c2c9dcc9d4fee282ff332bd9a528c608370e7810e21f7e233c86bc"
+    },
+    {
+      "path": "packages/pi-shared/test/attempt-orders-models.ts",
+      "mode": "100644",
+      "sha256": "ca9737f23ed0209d401e7a0232c40ca0085799c32048358b7d700b5d12dffa90"
+    },
+    {
+      "path": "packages/pi-shared/test/attempt-orders-reference.ts",
+      "mode": "100644",
+      "sha256": "d93912c14ed9c9295a3cee0769b87449c614461a21526da69386bb40d5b0c608"
+    },
+    {
+      "path": "packages/pi-shared/test/attempt-orders.test.ts",
+      "mode": "100644",
+      "sha256": "822a19ff5e797bb92a66622587c8f31e29b632ebabef1cb4c8da4d4511687842"
+    },
+    {
+      "path": "packages/pi-shared/test/attempt-orders.ts",
+      "mode": "100644",
+      "sha256": "646196b506ee3c8fc2efefb332db547354e054e9a62f13c23c67c0068d371c15"
+    },
+    {
+      "path": "packages/pi-shared/test/attempt-table.ts",
+      "mode": "100644",
+      "sha256": "b063ce40955ce3e3dde57a1ea26d0172f6ee7470e6d681493be4eb9c232c1ec6"
+    },
+    {
+      "path": "packages/test-fixtures/package.json",
+      "mode": "100644",
+      "sha256": "81bf598f3dfc8c041cb9b203ecb3ebd003f364302f1670e98e046bcaf0b8e6ec"
+    },
+    {
+      "path": "packages/test-fixtures/src/module-copy.ts",
+      "mode": "100644",
+      "sha256": "8ae48fe9b5ae64d2f40c0bc241098e2d22eae393dcdd8a98bbfaf2242c3eabc5"
+    },
+    {
+      "path": "packages/test-fixtures/src/no-pod-services.ts",
+      "mode": "100644",
+      "sha256": "a69fcfa27a198c04a4bad0a20a27b03aa371d59c60b01c557cc961759330931a"
+    },
+    {
+      "path": "scripts/e2e/claude-bridge-redelivery.sh",
+      "mode": "100755",
+      "sha256": "34e0a74a56bd1be57b36b74be8a18b4adb5b869624268a1eac90474912f679b6"
+    },
+    {
+      "path": "scripts/e2e/claude-bridge-redelivery.ts",
+      "mode": "100644",
+      "sha256": "ec002dffa2c2ccfff4e0d33b228a3ee2a4ad6e5b5dd4ea07b26468894c93bc0f"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery.sh",
+      "mode": "100755",
+      "sha256": "2986fa040209447046281bfedd9e9b2098b41e4b227ab077d711d3ebd6827ff8"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/controls/absence-not-taken.patch",
+      "mode": "100644",
+      "sha256": "0e755fceffe748bda49fef0702bfee494677d933e5fd0a9b82b59eb09cb77ebc"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/controls/answer-before-take.patch",
+      "mode": "100644",
+      "sha256": "d65bd0587174bcece9467a917a279c3c4458c7e65adc3a4ef3ca4bc7fe5e821c"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/controls/auxiliary-counted.patch",
+      "mode": "100644",
+      "sha256": "3e57854f13cc316e3745e234898ec676bedc0b6589276c746569a97bdaf7484a"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/controls/duplicate-on-retry.patch",
+      "mode": "100644",
+      "sha256": "262db0e42d0a52e91ead5f551d259e45311514b4f8313373294418160113018a"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/controls/every-subagent-row.patch",
+      "mode": "100644",
+      "sha256": "6cf9b5cddba95165279c70e75bde61e045f61bebaac9f0b3c6e6f79004bf4654"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/controls/failed-read-as-empty.patch",
+      "mode": "100644",
+      "sha256": "f7a6f2b7a00245c68e7b5e4032cea8ecc4409c1d32d5906c0d374fe57def4845"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/controls/failed-read-decides-take.patch",
+      "mode": "100644",
+      "sha256": "05099568ea078655e33d8ec3c017d587b91e22558ad016f1662e98ea9999ddee"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/controls/false-native-id.patch",
+      "mode": "100644",
+      "sha256": "16153d9f576d299e51c66b96455006b431e66e2843d7d1bd42f122fcc428f9a3"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/controls/false-take-absent-context.patch",
+      "mode": "100644",
+      "sha256": "b1eaaf8c3e446eec64c13ad290e2e25e2992478b48f42e1860f329b248b2ff19"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/controls/final-waits-for-result.patch",
+      "mode": "100644",
+      "sha256": "fd541267546a76bd434dfc977ce18c8db0176dd07466a430e5907b0149b1261b"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/controls/first-response-kept.patch",
+      "mode": "100644",
+      "sha256": "c2f428fe7c8a2049462e1dfe44be023efa23f48671bb2e63f836a8c465b0c99c"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/controls/fold-unread.patch",
+      "mode": "100644",
+      "sha256": "7ea933f02d31d20551620fecc553d147b1214ef6d653aaffaa37cb1b379d2aac"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/controls/foreign-result-ends-step.patch",
+      "mode": "100644",
+      "sha256": "7fa8781f5c3c0dfea973a4883466d7149ae5286980c85c3c3375c449672199fd"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/controls/frame-bounds-one-second.patch",
+      "mode": "100644",
+      "sha256": "d4c754b334e1bad3f0149c7c45a691122509d59306db2420fb7b817c08dc6616"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/controls/held-take-incomplete.patch",
+      "mode": "100644",
+      "sha256": "8134e9395150476819a29bd2aef6de819b0c9b375490e641c57ed9231f30a1a5"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/controls/hook-removal-decides-nothing.patch",
+      "mode": "100644",
+      "sha256": "51f72c0119e1ef22a546c3fa3b1c3721c24acf4210bb09a3300bd83b5f27da98"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/controls/hook-rerun-unrecorded.patch",
+      "mode": "100644",
+      "sha256": "780ca1595785a6b77bfd0313a691656377d280bd63aa504ffe1ea51b7a1261c6"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/controls/lost-replay-bars.patch",
+      "mode": "100644",
+      "sha256": "dc630a5ec6c019ca22fe0a3fda08b208e14c365647a1ef8344266355f89dee05"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/controls/main-file-only.patch",
+      "mode": "100644",
+      "sha256": "fe85178b16a7c8fdd97bd05ee4810968a1472e9e55c1971c88ffde349a95c0b1"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/controls/no-undecided-reread.patch",
+      "mode": "100644",
+      "sha256": "1e5e72a7b20a99ce31424b20acd2135ad2116d2d614728b538559a76d45fa9c2"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/controls/output-takes.patch",
+      "mode": "100644",
+      "sha256": "cb9e3e66ed5be184d8b7f6a20daf78af691eedf3387b11e353379a6bcd5b9e06"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/controls/own-row-only.patch",
+      "mode": "100644",
+      "sha256": "3bc6bc78d5a71ebf70eb33a253e723b16a94b78925d9b7cd4a605c8166ed01ef"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/controls/parents-from-order.patch",
+      "mode": "100644",
+      "sha256": "379729dde278398fdfbd2a9d293966e0b72b95c6671fcea3b85aad3a38bde354"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/controls/prompt-check-takes.patch",
+      "mode": "100644",
+      "sha256": "3253257c030802576dc5b03023168adde3bb167fd0668d7725d30098dbe26d65"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/controls/rehand-same-uuid.patch",
+      "mode": "100644",
+      "sha256": "f8dd6b529ebfb8a8c20ce7e16c6fb5a8bb277568bc05cd17f4b312b5c7ddfed7"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/controls/release-during-turn.patch",
+      "mode": "100644",
+      "sha256": "6cad7dad4f7467d29a2898f6c3bf8c186cabaa133e08b73792e8e8ea9b456037"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/controls/repair-as-new-leaf.patch",
+      "mode": "100644",
+      "sha256": "978fed08194d8ee7a0279319db6835c47246cbf45e554513c63585d29dd0ac37"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/controls/replay-without-capture.patch",
+      "mode": "100644",
+      "sha256": "414ad6f8aa1d1392b981b691811f5483a0e3f00d2ba09ca8b374315f9eb674f9"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/controls/result-never-takes.patch",
+      "mode": "100644",
+      "sha256": "35b6ec1a0b49bc3db3946534f7ded7d14bc7d8526005db07bcfa65c8c491245b"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/controls/take-bars-replay.patch",
+      "mode": "100644",
+      "sha256": "eb74d7c5ede36771f23ea4b349b03357610d0aa5e82caab96a0582e3fd66114c"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/controls/transcript-never-takes.patch",
+      "mode": "100644",
+      "sha256": "218959701a7f3f4ec9844c7d3e81ea2944048ed580dd17e104b8150a794f95e5"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/controls/turn-ended-always.patch",
+      "mode": "100644",
+      "sha256": "796f79582b6021c1119fdd9f6719c13bda9976824bf741b3d7360e3e673dac6a"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/controls/turn-ended-never.patch",
+      "mode": "100644",
+      "sha256": "f88f7c30f558fc2a8b358d65006b4e5c85309e35a43e0fde3e64c62062acef03"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/controls/untold-owed-no-reread.patch",
+      "mode": "100644",
+      "sha256": "a9aac3a78166e64c601c434203986e545d7048ed0264f57bde0f95df8868e07b"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/fetch-claude.ts",
+      "mode": "100755",
+      "sha256": "f7af3b78b9e9fd0be30dd39cf36bba0f639987b5a07af414f3dc7b1292c70740"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/fetch-strace.sh",
+      "mode": "100755",
+      "sha256": "758894444643c698e24a0817b8e09183a23454f794edf43985b9232b630feb4e"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/fixture.ts",
+      "mode": "100644",
+      "sha256": "66a8010c567cff7932536317c18ba814711b38054eeb6c78296373b1a9e84333"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/harness.ts",
+      "mode": "100644",
+      "sha256": "3ce5069928dd247b74ca749b07f91bcf45ba1c4986024a21d4d5fff1a1567724"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/rows-owned.ts",
+      "mode": "100644",
+      "sha256": "f8a41026364dbe406d59a1499c887e2d8a492a2b04e7294f60b2c589fb3d2849"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/rows-recovery.ts",
+      "mode": "100644",
+      "sha256": "99234cb516d780d9defe0ed290dc3a92698a28a1bc314801adbda05d15a6320d"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/rows-takes.ts",
+      "mode": "100644",
+      "sha256": "2b5976270012dbb5be086937334bf48933522083a2cf983db0561d878b4c5cd8"
+    },
+    {
+      "path": "scripts/e2e/claude-crash-recovery/summarize.ts",
+      "mode": "100755",
+      "sha256": "b7fc22b7eff1a9380934065b7c0216053c8034ef06a969bc891e529e9427e9f8"
+    },
+    {
+      "path": "scripts/e2e/claude-served-load.sh",
+      "mode": "100755",
+      "sha256": "10c75b5e307238611310595bccfb2ee6f7db018277c0f115b0f5385058f37cfc"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows.sh",
+      "mode": "100755",
+      "sha256": "ca5c116ac15a044f4a36e601a8f711995a94fa4c3c106145897b3cdc197abb15"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows.ts",
+      "mode": "100644",
+      "sha256": "1dc1d30673634ebbf69dd61b7d50d99ab172424ae839cf918d56b0619898021f"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/ack-before-save.patch",
+      "mode": "100644",
+      "sha256": "89298638a33bd5b6d6c0f74a5580b870fe3ef4da9628c2cf00a8286056aef4e7"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/behind-line-everywhere.patch",
+      "mode": "100644",
+      "sha256": "80c7d54bd203b2ed9599ff49b21cab12a2dacf954475a77b6a43c900bc09883e"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/behind-line-missing.patch",
+      "mode": "100644",
+      "sha256": "ced2342d76d2fffbf16497405dc321107dde99897e8ce4f4469fb54677bb6d4c"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/cancel-drop-no-withdrawal.patch",
+      "mode": "100644",
+      "sha256": "b7898c0da976b7346cb83be7ff50d5582cfbb68ff780e347d3672042843b2088"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/cancels-agent-message.patch",
+      "mode": "100644",
+      "sha256": "af5652f1c7edbefce55bd264eb26a63ab25e948b8fda9a6d772b3804ae7a3825"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/capture-delay.patch",
+      "mode": "100644",
+      "sha256": "e5c6ea4190ae09b4de2ae47e2cb5032be41611ad3abec2163cbff1efc842ed75"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/capture-holds-later.patch",
+      "mode": "100644",
+      "sha256": "3b48b9cec390af330215cefb9159c5f4d4d763de6379d94ef12c619388aa4ae8"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/capture-never-holds.patch",
+      "mode": "100644",
+      "sha256": "9ae892c24bf4cf6567a584f47e6ea087a5be4278eb14654ac58669abacd1dbcb"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/card-cannot-tell-posts-nothing.patch",
+      "mode": "100644",
+      "sha256": "55da1bf85e832da73a9ab4e29bacc8cfcd81d26a75d4609bff3f8b75dc0b062e"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/card-cannot-tell-waiting-line.patch",
+      "mode": "100644",
+      "sha256": "fdf3fa493b562ed9abb49e828e66cc4579b2408ee6ed978abfb356bcac378469"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/card-given-up-posts-nothing.patch",
+      "mode": "100644",
+      "sha256": "7184d06cde9e6c23f6e1b2abc03ad53d64e3e2ffa978d33bffc1dc2644b8dd5e"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/coded-reply-no-reason.patch",
+      "mode": "100644",
+      "sha256": "a945f1c1cfe0f4963652d234de3f311d3ccec6f476545f5ed8a54b77cf5552e1"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/coded-reply-settled.patch",
+      "mode": "100644",
+      "sha256": "8cb6b5aba3ceb2fb6fc69938e02af675120348bfdda7d7d75c60ab0513f99ef2"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/connect-error-settles.patch",
+      "mode": "100644",
+      "sha256": "848c9d8c1cc42d84ab04294e4571a985bad2eb1821bdc28a417ba9522cf53448"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/count-leaves-undecided.patch",
+      "mode": "100644",
+      "sha256": "b9346fa45bbd08118d3e181d647b29d482497f4a0c9d753ea31de58a9912b42f"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/decide-late-refuses-absent.patch",
+      "mode": "100644",
+      "sha256": "70ef744899d66e1297ec4782c8a04ef1a89291e96a9389a2ec30a169231a2479"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/deferred-stop-intent.patch",
+      "mode": "100644",
+      "sha256": "e4764b5af9da282127d89d9e1f6306a92eb1efbf72567691da7ec09d59368214"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/drain-clears-holds.patch",
+      "mode": "100644",
+      "sha256": "7e1a563de36bf748f3f8cbe12df30dfcbd9a211675da6a6f0cefed242d975651"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/ended-turn-press-stops.patch",
+      "mode": "100644",
+      "sha256": "2aae7199f0565c636879365f6fc53576fd15bdcf796308f144e4bb5851162f64"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/exit-keeps-count.patch",
+      "mode": "100644",
+      "sha256": "b696dbea2bd7f9f83c202d1f2d284bed1ff040b945d42358bc3d8553a5df1494"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/expiry-above-coded-reply.patch",
+      "mode": "100644",
+      "sha256": "0a3b84c87033f8ad7149bd7a86129a4bc1043cd0ee9ec7ab60a6f2b920b68231"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/given-up-first-drop.patch",
+      "mode": "100644",
+      "sha256": "350a972c4e44a6920b606affc7dd7296287faeb0d037e77832c2a0c1857bda83"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/given-up-owed-warns.patch",
+      "mode": "100644",
+      "sha256": "52d79b74ba5c798e3e89ddb96ee3a813ca9684e705aabea0f8018568126666d2"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/given-up-posts-nothing.patch",
+      "mode": "100644",
+      "sha256": "fef4175feb5c8c3497e003804055ba23db1cb2072879609db2f7f063a3743bf4"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/gone-ends-taken.patch",
+      "mode": "100644",
+      "sha256": "08e7b2637617affd94bd6b572290db9f60232c398ffff7a14d8ae01fdcb12a3e"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/gone-ends-unread.patch",
+      "mode": "100644",
+      "sha256": "0e39eec748389b905469b08f10eb789c31b573f31560ef164ad1e01d4401c9d5"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/gone-expires-recorded-handoff.patch",
+      "mode": "100644",
+      "sha256": "5462a71298883390a52c55c8eb42541eed03b745ab3eade1a026a2aaf7273b95"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/gone-unwritten-not-delivered.patch",
+      "mode": "100644",
+      "sha256": "b87c943c6d483762a64bf02a6972c0f3426dc5d1cd76940ef66f04722430b5d4"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/handoff-before-queue.patch",
+      "mode": "100644",
+      "sha256": "47d057df083e716ca335a9a60da3a846a1f06167c91d4d0469e88c34d3d1f588"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/handoff-delay.patch",
+      "mode": "100644",
+      "sha256": "67fafef72f2aa0e9b59b087300a47c8a489100398bfcd6b4582665632365972a"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/handoff-held-on-no-route.patch",
+      "mode": "100644",
+      "sha256": "687e59ade9174e1e59a05223ac43e1fb2b520d3d722759f13c89d69aba8552cd"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/hands-over-behind-queued.patch",
+      "mode": "100644",
+      "sha256": "ee450b6e7ca151cd1e5cf92e05284f2675d20c711e969ff49527c9418a6664d0"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/held-event-ignored.patch",
+      "mode": "100644",
+      "sha256": "79d51d0ea8a026833d12940f05ee6830b5f6b32e5a9049ad5ed43eb67d3c7a26"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/held-report-not-resent.patch",
+      "mode": "100644",
+      "sha256": "b040d46eb4051e3956211950f8568d7c9d01073bad6605c766cb5a03bb62dbac"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/idle-stop-offered.patch",
+      "mode": "100644",
+      "sha256": "b9f3ed7eb3b29b8efafbc8f6a2bdd77ca2d6af0491f83c3f00df6b3273151db6"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/idless-new-identity.patch",
+      "mode": "100644",
+      "sha256": "146c65c8e28bfb0f61a29925ddd5053caf1e2db4f75773727eed24878abaf334"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/idless-rejected.patch",
+      "mode": "100644",
+      "sha256": "ecae277140462e6547f05185df356b3b3e76f4c65a9607c13fe5bd9aeb34add0"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/ignores-cancelled-state.patch",
+      "mode": "100644",
+      "sha256": "45c7e153893cdc5484e013e9872fff46b4de9b0b86a1e236dc34aff9b81f7e4c"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/intent-is-withdrawal.patch",
+      "mode": "100644",
+      "sha256": "22f91c9cb48fc284d91f4a2074de2d99378d003e306b889284cc71d8ddb4b202"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/intent-learned-when-durable.patch",
+      "mode": "100644",
+      "sha256": "a46376f672ac04669b7e917e25d8c143ffd15dbb9bee7a983e66fa4c0f058cc3"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/journal-writes-past-unconfirmed.patch",
+      "mode": "100644",
+      "sha256": "2fe64e0d4a872216bab7ad5983530e7c2388821e40e91c696d18a6ab20792c19"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/layout-waiting-beside.patch",
+      "mode": "100644",
+      "sha256": "5692caa3f6d36d06e012db4c14e6ab1012bdd6a8147773baf2a1e96c64efa9af"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/merged-row-uuid-alone.patch",
+      "mode": "100644",
+      "sha256": "895ef98edf5b28eda254f04d7f9afb778b6a6a839eb16c3a334477d5cfe80c63"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/mod-posts-whole-step.patch",
+      "mode": "100644",
+      "sha256": "242c549e486d3fd317406cc30c8b0d29d39b8beb2987d57f727002eb26846b91"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/names-before-withdrawal-record.patch",
+      "mode": "100644",
+      "sha256": "b52d2971c288a6b94ffc8f4533d090828ee9c7d38e7f4ce1727212a6fa7c445d"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/names-on-cancel-false.patch",
+      "mode": "100644",
+      "sha256": "053eaff5465729f8d64000624fc5d6ae7104febecf961e8c4f2b4cd3c415cdb5"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/no-answer-never-ends.patch",
+      "mode": "100644",
+      "sha256": "29ca1a05d2e174df265382b80b23493df24eaeb10d45e75eab0f9a9cdff6db81"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/no-answer-told-stopped.patch",
+      "mode": "100644",
+      "sha256": "7460b239b9f2e05c5d3dbbb5417e9e0dcb4686d1f91b0064edfb47d5f2b85ca9"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/no-handoff-record.patch",
+      "mode": "100644",
+      "sha256": "aa4a5cf53fb1bbb868146295b374a354f8f258bd9571cda57a660c8703de896d"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/not-taken-withdraws-queue.patch",
+      "mode": "100644",
+      "sha256": "7c461cb119ec51e05f457e9dae5d0d07ea9acd98869fe7e85f48eb7e46939852"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/open-unbounded.patch",
+      "mode": "100644",
+      "sha256": "b7782e90e97686f2958658312ef179fa7a2ba067a3e4a0884a2168a3501732c8"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/output-line-drops-count.patch",
+      "mode": "100644",
+      "sha256": "fb684e20f4df4e5c66394bc335424ffedeb353fb1e139ac1297c64f1d24c93c7"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/owed-decided-at-restart-only.patch",
+      "mode": "100644",
+      "sha256": "add27a9add0b255471ce8d2edee6262adf56aeb7397e35acae309b322552bf8c"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/own-turn-result-ends-step.patch",
+      "mode": "100644",
+      "sha256": "9e63d350d04062bdd8afe1136c7cd2ef5e0bf5ec40ba85dd554140c30c079283"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/pending-shows-no-line.patch",
+      "mode": "100644",
+      "sha256": "71ac3ff93ec3c80458ca1c279814638ccd09c8d64588381a89f2fbacca4a04db"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/plugin-held-writer.patch",
+      "mode": "100644",
+      "sha256": "859da9bda9d7676e198f553277935cf5815362a925628c5fb8e0fd46153989b2"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/reads-skip-owed-send.patch",
+      "mode": "100644",
+      "sha256": "90a3b390dda2b311610d18f4f9e453d8275a772b368842789488d40fd047db97"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/record-line-missing.patch",
+      "mode": "100644",
+      "sha256": "5b83a2c06f15d87ee62286da26e6a30578164ced97c8d74433410c247304a1c1"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/recording-stop-no-intent.patch",
+      "mode": "100644",
+      "sha256": "ccc1f714c671859b77960347a8787f4b838df4e5b87bcc0b6b6e9da31a668144"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/records-handoff-unrecorded.patch",
+      "mode": "100644",
+      "sha256": "850dd22796ca4d13620f00c28be90d6b91c328c594b2be7e12f4637b6e0ed2f9"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/recovery-active-leaf.patch",
+      "mode": "100644",
+      "sha256": "83ab30a371f6af62eee6d91cc0c39981ad587c4fd5c2d6b36c34f5a293159680"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/recovery-reads-nothing.patch",
+      "mode": "100644",
+      "sha256": "708ead1480e452bfb2dddfcb6c1153b9ecff2d9e05bae0668a27d95b465a6598"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/refused-line-never-took.patch",
+      "mode": "100644",
+      "sha256": "f0ce29b5f7f2aeed1a93e8ae9ea81e70f2f8e546cf10f52a30daf8e92fb37a17"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/rehand-written-before-ack.patch",
+      "mode": "100644",
+      "sha256": "a8335655b9b1663964cbf90f2ad487a2f0ec1c24a790cf2c90652ff639794ffd"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/relay-counts-unrecorded.patch",
+      "mode": "100644",
+      "sha256": "d60bf56819e49a2e6048ce0cddfb87ecc56b49e021a189a0c85d6dc3d9620e0f"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/released-ignored-at-restart.patch",
+      "mode": "100644",
+      "sha256": "226f2828f6e8f4b968c5565500b1729192ee57ca71fc10c6adff5a10fec3858b"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/repair-frame-row-only.patch",
+      "mode": "100644",
+      "sha256": "18a195ff8ae30887afea6c4a75e85fcdeadd979027f8fe8a515ea78c2db8fcd9"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/repair-skipped.patch",
+      "mode": "100644",
+      "sha256": "bca0342d924f4cf5c58ccc661567b98c28755bfbba4fd55e593ceb4d6d17fb4a"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/restart-drops-stop-intent.patch",
+      "mode": "100644",
+      "sha256": "19a98d824188ebf7e6df5225ad5dc850b798efc8c485c4ac72a57f4696c0df56"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/restart-forgets-stop.patch",
+      "mode": "100644",
+      "sha256": "be85866ef794d80ea5e10b9b8c1e5f62a306f720ed9a4f79f407b1e546836131"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/restart-holds-rowless-take.patch",
+      "mode": "100644",
+      "sha256": "38128915039f8b10fa71629f08fd4bdd718d27058bf1805ba3dbe1e13a77853a"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/restart-withdraws-despite-response.patch",
+      "mode": "100644",
+      "sha256": "97ba3de61b05ff2f8962f7c446dff2d38f61bea53d3804656012e1a3a3c08b35"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/restored-behind-undecided.patch",
+      "mode": "100644",
+      "sha256": "78603460ad37bb356c20e978b2427141362868f18b161ef52ef0f08e4b45c544"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/restored-rows-hold.patch",
+      "mode": "100644",
+      "sha256": "0a4208ca911081e069932aae2b4202b032f592e16facabd98cbadd4afeb4bfed"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/rewrite-keeps-all.patch",
+      "mode": "100644",
+      "sha256": "18abc270e0a21673761f07c2c5173dfdbf5944d53b424bc36cebbc10198b7086"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/rewrite-not-started.patch",
+      "mode": "100644",
+      "sha256": "7ec0828c134c026b9070994c4adacb321ca9ff8e3060f05ebf4dde455818cba3"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/rows-hold-every-take.patch",
+      "mode": "100644",
+      "sha256": "04f64c7e228021f55ef4c44fb20a9053f4c95b6e07f10755e98413719afcf65f"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/stale-keeps-behind.patch",
+      "mode": "100644",
+      "sha256": "4e7b664c64f527147d8123b0eb5312ca155d5693ed149d2fed2364d0b8c40aa1"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/started-frame-bounded.patch",
+      "mode": "100644",
+      "sha256": "4b8eac1a9f8b9ddb6eef0e1cb8796b00a119f6be79372eae259df59568fa0860"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/stop-cancels-only-one.patch",
+      "mode": "100644",
+      "sha256": "4f8aacfc0e4fdc1e7fcd9abdc45b35bb18e6c669e4dc17471b2d17072e53ce1a"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/stop-check-not-taken.patch",
+      "mode": "100644",
+      "sha256": "7e782df5bc8407c39c07ace44ba01274a248494431548cca2285251fe74894ec"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/stop-intent-cancelled-only.patch",
+      "mode": "100644",
+      "sha256": "8c51d3f5a3f410260702d647027de2eebdc4e9aa49c577a889e67eac8589b6c1"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/stop-interrupt-before-records.patch",
+      "mode": "100644",
+      "sha256": "114ff2ad516da1485528406d221df493b3f986caef8c889d3fc72c14a4ca650d"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/stop-keeps-what-it-took.patch",
+      "mode": "100644",
+      "sha256": "8894d180c8c790a2a78a569b62de27bff051614568e73b00a30de5be1678852e"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/stop-names-before-durable.patch",
+      "mode": "100644",
+      "sha256": "3a4aa11450447e9587031228d82d724eb5de77f86e16c084b271b62770c3f707"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/stop-names-every-send.patch",
+      "mode": "100644",
+      "sha256": "5ef6dabdaebb788e3d129e1fe2fb47e021e00323c5593d27ef491d0fc50680bd"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/stop-no-owed-intent.patch",
+      "mode": "100644",
+      "sha256": "97f85ce806904f364e924cbde4bbaa6fc7454b02d6cf627eff371d5e151d16e5"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/stop-no-press-bound.patch",
+      "mode": "100644",
+      "sha256": "b40e05a3da1430c323dab67460c5c9ef2ca1012f2b1275446a8134b1b00d69f7"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/stop-plain-interrupt.patch",
+      "mode": "100644",
+      "sha256": "113fdb751c2888ddf9076f2054ec45ac0ac21334ffe33fa7c8adb795e144fb7c"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/stop-runs-started-again.patch",
+      "mode": "100644",
+      "sha256": "de5c25e3fbb199d8aa75b8a758abfef33750b6971b737729c934883f344e8a43"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/stop-skips-unrecorded.patch",
+      "mode": "100644",
+      "sha256": "d186d53d71fb250feeda0f4dc941a0ce26537fe471eaaa83b71e1b655a6ecfd5"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/stop-target-owed-forever.patch",
+      "mode": "100644",
+      "sha256": "625367be2ac9df644865752c7292e872301d6c71be355f966783908ab4ff72ed"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/stop-targets-nothing.patch",
+      "mode": "100644",
+      "sha256": "3f0bf9ccfa13dd0274be781d1a621e6e4511249ef9be6d0af9902a6ff7faf181"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/stop-withdraws-every-target.patch",
+      "mode": "100644",
+      "sha256": "ee4286fb756847faa76a34036e447f4cf3e21a4d60830d9491894b387f1f5c20"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/subagent-rows-all-count.patch",
+      "mode": "100644",
+      "sha256": "e96e6f86f1dad89d705a1453820d0bbe0a2574298f35a6b138170b98560869e1"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/sync-error-ignored.patch",
+      "mode": "100644",
+      "sha256": "fbb04940bc04ec1855d55c15ff1430bf5c20839ab96313ab0c2a85a93986d53d"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/taken-ended-reads-stopped.patch",
+      "mode": "100644",
+      "sha256": "7bd035e6a0f1a8f50e91b93f5124998a39cfb9bef6296aa700e32dc1816511e7"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/taken-incomplete-reads-unsaved.patch",
+      "mode": "100644",
+      "sha256": "18c56d8d44fa9a18eb707b1f6a9e3a24186177fd4921a256bd71db7899749dc9"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/taken-incomplete-unposted.patch",
+      "mode": "100644",
+      "sha256": "36bf22100c5aa095263c34d93656486588b12cbbc575f4dc8fca1bbe5a6c59aa"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/taken-stall-in-block.patch",
+      "mode": "100644",
+      "sha256": "e6aa4474f9a5692be1b77fea63845545f9be359f4ee3e13140728c705693dcdb"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/taken-stop-replayed.patch",
+      "mode": "100644",
+      "sha256": "e97a987b712d834bb6e17fc1b3228e491b7bcfade31328f2c83628e1ded09b14"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/taken-tool-replayed.patch",
+      "mode": "100644",
+      "sha256": "84d8167072f6fc3e4faa7960647143899f9b60449e12269aa76919084e69a337"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/thread-no-unknown-status.patch",
+      "mode": "100644",
+      "sha256": "cf8828004c93b282f17a1f0bcf8dbd91f0d4f2f054aa13051ea0bcce0ca71f42"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/thread-taken-no-status.patch",
+      "mode": "100644",
+      "sha256": "e2c7b70208bfac8a55fe03cf6d7a50bf363688f5e0e582286d73edaaa57a259c"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/undecided-unreasoned.patch",
+      "mode": "100644",
+      "sha256": "3fe8043bca2c0a3d5496cc21a4700a466bc1cf049588308400cb52a9f680c2c0"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/unlisted-not-delivered.patch",
+      "mode": "100644",
+      "sha256": "2a1a688cdb15f97ca959917b17848d5f50f47f4e72a37febda7d57c89799ab98"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/unread-no-settled-line.patch",
+      "mode": "100644",
+      "sha256": "b7eb3cac024a4737b6f12d87fbb924532a242734054ebdf70cb600a594e9d213"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/watch-cap-64.patch",
+      "mode": "100644",
+      "sha256": "a648fd571f38837eb235db13ed6bc60840c7a7534404e6b14c0789ac8367d786"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/watch-in-memory.patch",
+      "mode": "100644",
+      "sha256": "a626999dd5489d93c41a70bbeb467335bfeb98e3a74ed3de6b00d01e873f0977"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/withdraw-agent-frame.patch",
+      "mode": "100644",
+      "sha256": "f4181156660ad11935f78c2b8b360e6a7f4c1e63e9224c304deb365c8c1ab434"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/controls/withdraw-on-absence.patch",
+      "mode": "100644",
+      "sha256": "23baaf855abe308511875db5d5588e0aad56ce7181c9ef2cf7f401e6b7b2a251"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/fetch-postgres.ts",
+      "mode": "100755",
+      "sha256": "ce5c690d2f8430fade703ebf3cba3762351abc1c0b902bef50181b46a356cddc"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/load-turn.jsonl",
+      "mode": "100644",
+      "sha256": "581603b85a47f6cdde06675b98086e4950041750ad035f87b2342b6275a472bb"
+    },
+    {
+      "path": "scripts/e2e/claude-served-rows/stdin-sampler.ts",
+      "mode": "100755",
+      "sha256": "b9c1210980adb752fa52789e3fb66b1d02e55fc038573ce1ec719f84ef0e552e"
+    },
+    {
+      "path": "scripts/e2e/dispatch-broker.sh",
+      "mode": "100755",
+      "sha256": "b5b0048fcfc001366ea8f5280ef631da07b0b42fe76c9b2c56531fa0f7b16506"
+    },
+    {
+      "path": "scripts/e2e/docs/claude-bridge-redelivery.md",
+      "mode": "100644",
+      "sha256": "42d7d944514a97d827b21ace4b83704755e15d2c319290a4ccc9de4efabb506b"
+    },
+    {
+      "path": "scripts/e2e/docs/claude-crash-recovery.md",
+      "mode": "100644",
+      "sha256": "8df2a1ff748df5117eaec8cf7000aa4353635faee64a56e446d49dee801f4df0"
+    },
+    {
+      "path": "scripts/e2e/docs/claude-served-load.md",
+      "mode": "100644",
+      "sha256": "ee0af707c9749d6f8e1952f5bfa9ee1f63fa2efeaf4030a12fdd0d2b7a6b47ee"
+    },
+    {
+      "path": "scripts/e2e/docs/claude-served-rows.md",
+      "mode": "100644",
+      "sha256": "d1867bac3517eb9f27cc2bb34fbd2bef175d70c1f470ae222e312bee4978f600"
+    },
+    {
+      "path": "scripts/e2e/docs/dispatch-broker.md",
+      "mode": "100644",
+      "sha256": "9f70210de4fc68bb32c595f042ce61db5b819108d91de3f0ac1dd8478001447e"
+    },
+    {
+      "path": "scripts/e2e/docs/envoy-session-delivery.md",
+      "mode": "100644",
+      "sha256": "938d4e3bcd2ffbd36bb77ba4afa71efe829208377db2147d82f77f4869105f11"
+    },
+    {
+      "path": "scripts/e2e/docs/envoy-session-recovery.md",
+      "mode": "100644",
+      "sha256": "27574d9b88ade15320c7c373cd8b47147accd1c12e7a1e76463a9692cb4cd3b4"
+    },
+    {
+      "path": "scripts/e2e/docs/guest-power-loss.md",
+      "mode": "100644",
+      "sha256": "69960b4489c8d30edbdd4e9c1d454d4cbdd4b0ab7160494ff375af0590492067"
+    },
+    {
+      "path": "scripts/e2e/docs/held-in-flight-limit.md",
+      "mode": "100644",
+      "sha256": "4aca17927ad6d90b253279eaf0a8dd8a2fc96e29558a8c2128490a823066fb73"
+    },
+    {
+      "path": "scripts/e2e/docs/lib/kind-broker.md",
+      "mode": "100644",
+      "sha256": "1183a5556a37880396cbe16232f5775548b7120c5918b0c572075ecb8b79d467"
+    },
+    {
+      "path": "scripts/e2e/docs/lib/upgrade-row-case.md",
+      "mode": "100644",
+      "sha256": "843fb928a11d9d3f780675899f3a186824ede174a089ee0cfbab81fbdab8641d"
+    },
+    {
+      "path": "scripts/e2e/docs/upgrade-row-kind.md",
+      "mode": "100644",
+      "sha256": "666b93659157b124ca58474015adfb78866070a1eabc9486c4dda72b74fdcb51"
+    },
+    {
+      "path": "scripts/e2e/docs/upgrade-row-r2.md",
+      "mode": "100644",
+      "sha256": "e6fc284af6cb937def61c2448eb5ae6a2f9ebdc9de2bf0bdd4b6e1d49ec8e430"
+    },
+    {
+      "path": "scripts/e2e/docs/upgrade-row.md",
+      "mode": "100644",
+      "sha256": "8333ff317450d7468f6978e9a5efe32f0b19f5616f59a130ddda28ed9af90234"
+    },
+    {
+      "path": "scripts/e2e/envoy-session-delivery.sh",
+      "mode": "100755",
+      "sha256": "a59a56a237ae8fb289e255797f277bba3986a49ba30f9d4fd4652265317686b4"
+    },
+    {
+      "path": "scripts/e2e/envoy-session-recovery.ts",
+      "mode": "100644",
+      "sha256": "eac5b5de918d5bea0a1f1837a86f5ee5e47b20ac4262e260414d59160e087e7c"
+    },
+    {
+      "path": "scripts/e2e/guest-power-loss.pins",
+      "mode": "100644",
+      "sha256": "e66ed75878d241073e58fe44e0196c379e445709a31475ac0639f145687cc63d"
+    },
+    {
+      "path": "scripts/e2e/guest-power-loss.sh",
+      "mode": "100755",
+      "sha256": "7c595abd9918a3bfbc13c8eef41e7d55dc1a613b8d094e3cacee65fc1db407b8"
+    },
+    {
+      "path": "scripts/e2e/guest-power-loss/handed-save.ts",
+      "mode": "100644",
+      "sha256": "05aea80bb943d9bada1623a000a9d6c7648d601fb6044b2e42b1d05a5cce2040"
+    },
+    {
+      "path": "scripts/e2e/held-in-flight-limit.sh",
+      "mode": "100755",
+      "sha256": "83d886817b8868b503b17fdea0e2f0429d4a43302e1ffdc0627e18b5ee5200c1"
+    },
+    {
+      "path": "scripts/e2e/held-in-flight-limit.ts",
+      "mode": "100755",
+      "sha256": "1ed873b299e3244028f1270fff5ad5536d3492a64371db14f5c5c927efe54fc2"
+    },
+    {
+      "path": "scripts/e2e/lib/BUILD.bazel",
+      "mode": "100644",
+      "sha256": "42e938ed0321feaf046636c4fe6fa077b89c03879082edda64a5d09a7312b7c7"
+    },
+    {
+      "path": "scripts/e2e/lib/served-rows-answer.ts",
+      "mode": "100644",
+      "sha256": "fc4d41ee12bab604057cc3e632ae31294b85c9ec4fde54db2294287df7bbfac4"
+    },
+    {
+      "path": "scripts/e2e/lib/served-rows-dispatch-proxy.ts",
+      "mode": "100644",
+      "sha256": "ac1c7e065f67358a39b4d3c16b1b40de2b12d58609533b8e29fda10008995efa"
+    },
+    {
+      "path": "scripts/e2e/lib/served-rows-durability.ts",
+      "mode": "100644",
+      "sha256": "515c9d20bee63dc98be6c1d85b349f530bd87dcd3bc13968b400e9f90e13fcaa"
+    },
+    {
+      "path": "scripts/e2e/lib/served-rows-held-kit.ts",
+      "mode": "100644",
+      "sha256": "e755278757a26ded4fbb6044d0525ba7602373b4368ea4232b6fa31ae743c0ed"
+    },
+    {
+      "path": "scripts/e2e/lib/served-rows-held-reply.ts",
+      "mode": "100644",
+      "sha256": "e8c5857b61a214642e08f3b94a740f32a99da2a453d403529357f70244e52b91"
+    },
+    {
+      "path": "scripts/e2e/lib/served-rows-held-restart.ts",
+      "mode": "100644",
+      "sha256": "a3a5fcaff1dae191dfae9ee42da846dda0c609e5f4df69bad81bafe7ba768637"
+    },
+    {
+      "path": "scripts/e2e/lib/served-rows-held-stop.ts",
+      "mode": "100644",
+      "sha256": "73a04fd013500cd3bf83685a2741d5beec242964cc35e79304f8d45c46720d2e"
+    },
+    {
+      "path": "scripts/e2e/lib/served-rows-held.ts",
+      "mode": "100644",
+      "sha256": "a3d384bd35c0d360f9732462ef8e668f62b5161b57beceaea0335532b428891e"
+    },
+    {
+      "path": "scripts/e2e/lib/served-rows-load.ts",
+      "mode": "100644",
+      "sha256": "e03b7202d3f0e5f1eee808df62d1c313dd3ef878fea1f2ffc26de3ce93ab656e"
+    },
+    {
+      "path": "scripts/e2e/lib/served-rows-notlost-view.ts",
+      "mode": "100644",
+      "sha256": "a0a4d9f09589c499dbe48e592e63b8b062e54449110f503c3a0847c0daf9fa2f"
+    },
+    {
+      "path": "scripts/e2e/lib/served-rows-notlost.ts",
+      "mode": "100644",
+      "sha256": "a5c9c727859d01c15ce3534b9eef38964298cacb23b1e994901c742c3e3c2874"
+    },
+    {
+      "path": "scripts/e2e/lib/served-rows-provider.ts",
+      "mode": "100644",
+      "sha256": "589c872cd7bce3b8fdfe49ca3316e08f4f0120828d6cd559e23c986d9e01fc97"
+    },
+    {
+      "path": "scripts/e2e/lib/served-rows-receipts.test.ts",
+      "mode": "100644",
+      "sha256": "45d30fe4de70fb9da1be992b154af48340746b77a16b1d198a5658c4140cd977"
+    },
+    {
+      "path": "scripts/e2e/lib/served-rows-receipts.ts",
+      "mode": "100644",
+      "sha256": "5be264305a12756bc7b24bbee43b00bca6c6d75013a65d11255e100f5019ca14"
+    },
+    {
+      "path": "scripts/e2e/lib/served-rows-refusals.ts",
+      "mode": "100644",
+      "sha256": "ff5fd6e4ba665096c29f9b5c4925d475e9ef16ee0d9abce2ba69265531958d9d"
+    },
+    {
+      "path": "scripts/e2e/lib/served-rows-run.ts",
+      "mode": "100644",
+      "sha256": "f20e293db7b5996a177f66e666037544c5a9b99f9b0d988c7b0e7df2818c9e6a"
+    },
+    {
+      "path": "scripts/e2e/lib/served-rows-seams.ts",
+      "mode": "100644",
+      "sha256": "8aae4eac14209e64589f8ff4b2083285ccbf5d4ad98fc653e468a8fd1d997e2f"
+    },
+    {
+      "path": "scripts/e2e/lib/served-rows-session.ts",
+      "mode": "100644",
+      "sha256": "dc6fe1ce6a569037ee6bd7e17556e1e33f4c3a939d44a7cf274bdd4f059bb896"
+    },
+    {
+      "path": "scripts/e2e/lib/served-rows-stack.ts",
+      "mode": "100644",
+      "sha256": "6c490aff0ff30e3c7d81706459264c5e642e2da633c645e778cc807600f7638f"
+    },
+    {
+      "path": "scripts/e2e/lib/served-rows-stop.ts",
+      "mode": "100644",
+      "sha256": "02e1e0295674f1adc7f93aba677563a5cbd3ba8444e0a109f44c380dc4a3dfc3"
+    },
+    {
+      "path": "scripts/e2e/lib/served-rows-store.ts",
+      "mode": "100644",
+      "sha256": "80d6263620ad7b6dbf7471133657b6218b5244ba8e9696fc1f0dd3b5fa4127b9"
+    },
+    {
+      "path": "scripts/e2e/lib/served-rows-view.ts",
+      "mode": "100644",
+      "sha256": "288222c6466f9140674e76e09324b1f66d35d361b71dd1f4afa5fa8de8618abd"
+    },
+    {
+      "path": "scripts/e2e/lib/session-recovery-bus.ts",
+      "mode": "100644",
+      "sha256": "aa76a6c1b00f7773af6f7233c16843b39e8b19e8b145046bceced791b65c53ca"
+    },
+    {
+      "path": "scripts/e2e/lib/session-recovery-cc.ts",
+      "mode": "100644",
+      "sha256": "d294c701137f93d558ebc3ec5021f037ab15cf39794261d12f3aa2b4045f9317"
+    },
+    {
+      "path": "scripts/e2e/lib/session-recovery-codex-shared.ts",
+      "mode": "100644",
+      "sha256": "c7ce99667638a9cc8cb348ae83e84416ead3f3498631c86a71e09648844d264c"
+    },
+    {
+      "path": "scripts/e2e/lib/session-recovery-codex.ts",
+      "mode": "100644",
+      "sha256": "da5c3a1109dc5f1065d50477a02bd5ea8108b2740efcd4d0e7dc70cd3d0fb4cc"
+    },
+    {
+      "path": "scripts/e2e/lib/session-recovery-host.ts",
+      "mode": "100644",
+      "sha256": "d99a9e3ebf846aa45f8d484b5936ed0fcf69f8381e9bd2ce0d9b354ade1d8c99"
+    },
+    {
+      "path": "scripts/e2e/lib/session-recovery-pi.ts",
+      "mode": "100644",
+      "sha256": "b740fe74c4c23620be24d704a8159a31133ee364e22b73664c63f0025db9e2d6"
+    },
+    {
+      "path": "scripts/e2e/lib/session-recovery-stop.ts",
+      "mode": "100644",
+      "sha256": "23eb039445b82e25d9e337e340047b697ac4f5f76585c7b70ddabea99f581a26"
+    },
+    {
+      "path": "scripts/e2e/lib/tsconfig.json",
+      "mode": "100644",
+      "sha256": "a3fd26f6057006cfba63d27168fd4a639fb26d4bae1d68d9324ba1b2b9c0ac54"
+    },
+    {
+      "path": "scripts/e2e/lib/upgrade-row-case.sh",
+      "mode": "100644",
+      "sha256": "a0634cf58905b33ccd47bbea8c29d06698f5d61b66d6d91e15e22d4abd08240e"
+    },
+    {
+      "path": "scripts/e2e/lib/upgrade-row-case.ts",
+      "mode": "100644",
+      "sha256": "d3af3f20261fbfe12925d95afa3882334b64bbbcaf02ebe9b3f10c446c29e96f"
+    },
+    {
+      "path": "scripts/e2e/upgrade-row-kind.sh",
+      "mode": "100755",
+      "sha256": "8ed1b69c6d67360a916f6329d090b83cbd773803c2bdb0d9d2b367b1131cd4b2"
+    },
+    {
+      "path": "scripts/e2e/upgrade-row-r2.ts",
+      "mode": "100755",
+      "sha256": "2bd1f98670fde982e46e8ac7797d987a88a7a35fec22d20547a0a25ac0d485df"
+    },
+    {
+      "path": "scripts/e2e/upgrade-row.sh",
+      "mode": "100755",
+      "sha256": "04ba1efdb27be9d7cf233a81b4e5fe3a0988239ab7bbe9d5a2c37b285e40bea0"
+    },
+    {
+      "path": "scripts/e2e/upgrade-row.ts",
+      "mode": "100644",
+      "sha256": "0344b137a3b22166b70e60ce8433b1f2786049ab6423acdef801bd00670a427e"
+    }
+  ]
+}

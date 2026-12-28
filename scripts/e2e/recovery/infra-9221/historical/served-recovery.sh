@@ -1,0 +1,21 @@
+set -euo pipefail
+report=/work/receipt-evidence
+mkdir -p "$report"
+test "$(git rev-parse HEAD)" = d2a6a7151b2c583c934db90e5a3d865af07c2990
+printf 'Receipt base %s / patch %s
+' "$(git rev-parse HEAD)" "$(sha256sum /work/in/send.patch)"
+test -n "${DISPATCH_TEST_DATABASE_URL:?}"
+test -n "${LEGION_TEST_PG_DSN:?}"
+git apply /work/in/send.patch
+/work/bin/rt-npm-cache bun install --frozen-lockfile
+(cd packages/contracts && bun run gen:api && bun run build)
+which omp
+which chromium
+base_tmp=$(mktemp -d "$TMPDIR/synthetic.XXXXXXXX")
+status=0
+env TMPDIR="$base_tmp" LEGION_WORKSPACE="$PWD" GOMAXPROCS=3 GOFLAGS=-p=3 GOMEMLIMIT=3600MiB SESSION_RECOVERY_CHROMIUM="$(command -v chromium)" SESSION_DELIVERY_OMP="$(command -v omp)" /work/bin/rt-npm-cache bun scripts/e2e/envoy-session-recovery.ts receipt-never || status=$?
+for file in "$base_tmp"/sr-*/{proof.jsonl,stack*.log} "$base_tmp"/sr-*/stack/logs/{build-*,bun-install*,*setup*}.log; do
+  if [[ -f "$file" ]]; then cp "$file" "$report/"; fi
+done
+if [[ -f "$report/proof.jsonl" ]]; then jq -c 'select(.kind=="scenario-complete")|[.host,.scenario,.id]' "$report/proof.jsonl"; else echo 'UNKNOWN: no receipt proof'; exit 2; fi
+exit "$status"

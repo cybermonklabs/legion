@@ -1,0 +1,12 @@
+--- a/packages/claude-envoy/src/legion/codex-phase-news.ts
++++ b/packages/claude-envoy/src/legion/codex-phase-news.ts
+@@ -545,9 +545,6 @@
+           const request = RetainedAcceptRequest.parse(JSON.parse(retained.request))
+           if (request.eventId === undefined) {
+             throw new Error("The retained Codex acceptance has no authenticated relay event")
+-          }
+-          if (request.eventId !== eventId) {
+-            throw new Error("The retained Codex acceptance belongs to another relay event")
+           }
+           return request
+         }
