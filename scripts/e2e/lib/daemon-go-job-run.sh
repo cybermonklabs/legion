@@ -65,15 +65,18 @@ daemon_go_results() {
 # daemon_go_batch_program is the batcher. It writes each batch as one line, a JSON object with one key,
 # daemon_go_batch, whose value is the list of the batch's lines: an event as its JSON object, any other line as
 # a JSON string. The key marks a batch for every reader (scripts/e2e/docs/daemon-go-job.md); no other line that
-# reaches stdout has it.
+# reaches stdout has it. A batch line is at most LIMIT bytes long before its newline, and LIMIT is at most 16,383,
+# because the container runtime splits a log line of 16 KiB or more; a line that does not fit in a batch of its
+# own goes to stdout unchanged.
 daemon_go_batch_program='
 import json, os, select, signal, sys, time
 
 head, tail = b"{\"daemon_go_batch\":[", b"]}"
 line_max = 16383
-limit, window = min(int(sys.argv[1]), line_max + 1), float(sys.argv[2])
+limit, window = min(int(sys.argv[1]), line_max), float(sys.argv[2])
 source, out = sys.stdin.fileno(), sys.stdout.buffer
 frame = len(head) + len(tail)
+# size is the length, without its newline, of the line that flush would write now.
 batch, size, opened, pending, stopping = [], frame, None, b"", False
 wake, woken = os.pipe()
 os.set_blocking(wake, False)
@@ -100,17 +103,18 @@ def add(raw, newline=b"\n"):
     text = raw.decode("utf-8", "replace")
     try:
         event = isinstance(json.loads(text), dict)
-    except ValueError:
+    except Exception:
+        # A line that does not parse, as one nested deeper than Python recurses, is text.
         event = False
     item = text.encode() if event else json.dumps(text).encode()
-    if len(item) + frame > line_max:
+    if frame + len(item) > limit:
         flush()
         write(raw + newline)
         return
-    if batch and size + len(item) + 1 > limit:
+    if batch and size + 1 + len(item) > limit:
         flush()
+    size += len(item) + (1 if batch else 0)
     batch.append(item)
-    size += len(item) + 1
     if opened is None:
         opened = time.monotonic()
 

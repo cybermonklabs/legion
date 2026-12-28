@@ -262,11 +262,14 @@ The same run data, except the manifest, is copied to the run's bucket.
 The Job copies a step's `step-<n>.log` and `step-<n>.stderr.log` to the bucket once the step, and for an Envoy step the `database-skips.sh` checker below, have written them, before it reads the step's results.
 When the Job stops sooner, as when Go's output does not parse or Go cannot list a package's tests, it copies them as it exits, so each step it began leaves both logs there.
 `step-<n>.log` holds each `go test -json` event on a line of its own.
-The test container's standard output, which the cluster's log store keeps, holds the same events in batches: one JSON object per line, `{"daemon_go_batch":[...]}`, whose list holds the events of at most about one second or 15,000 bytes.
+The test container's standard output, which the cluster's log store keeps, holds the same events in batches: one JSON object per line, `{"daemon_go_batch":[...]}`, whose list holds the events of at most about one second.
+A batch line is at most 15,000 bytes long before its newline: `daemon_go_run_tests` gives the batcher that limit, and the batcher writes a batch before a line would take it past the limit.
 The key `daemon_go_batch` marks a batch, and no other line of standard output has it: `daemon_go_batch_program` in `scripts/e2e/lib/daemon-go-job-run.sh` is the one place that writes it.
 The cluster's log store keeps a batch as a `jsonPayload` whose one field is `daemon_go_batch`.
 A line that `go test` printed that is not a JSON object is a string in the list.
-A line that cannot fit in a batch of at most 16,383 bytes goes to standard output on its own and unchanged, as each line did before batching, because the container runtime splits a log line longer than 16 KiB.
+A line that does not fit in a batch of 15,000 bytes on its own goes to standard output on its own and unchanged, as each line did before batching.
+The batcher caps its limit at 16,383 bytes, so the container runtime, which splits a log line of 16 KiB or more, never splits a batch.
+A line that the batcher cannot parse, such as one nested deeper than Python's recursion limit, is a string in the list.
 When the batcher cannot start, the Job writes each line of `step-<n>.log` to standard output unchanged, as before batching, and prints one warning.
 When the pod is stopped, the Job sends SIGTERM to `go test`, and from then on writes each line to standard output as soon as it reads it, so a line that reaches `step-<n>.log` reaches standard output too unless the pod is killed in the same instant.
 The Job then waits until `go test` and every process that holds its output have ended, and exits on the signal.
