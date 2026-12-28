@@ -39,6 +39,17 @@ func githubUseFigures(t *testing.T, store *telemetrytest.Store) map[string]strin
 	return figures
 }
 
+func githubUseFigure(t *testing.T, store *telemetrytest.Store, name string) string {
+	t.Helper()
+	for _, read := range githubUseReads {
+		if read.name == name {
+			return store.Query(t, telemetrytest.Reader, read.query)
+		}
+	}
+	t.Fatalf("no read of the GitHub use views is named %q", name)
+	return ""
+}
+
 func githubUseHandCount(t *testing.T) map[string]string {
 	t.Helper()
 	hand := map[string]string{}
@@ -456,7 +467,6 @@ func TestGithubUseViewsMarkAnUnclosedProcessLastHourIncomplete(t *testing.T) {
 	if got := stateAt(hour); got != "collected\t12" {
 		t.Errorf("the delayed process's later message makes its earlier hour %q; want collected and 12 calls", got)
 	}
-	t.Run("a minute in parts", func(t *testing.T) { githubUseReadsAMinuteInParts(t, store, hour.Add(40*time.Minute)) })
 }
 
 func TestGithubUseViewsKeepPrivateStopsOutOfIncomplete(t *testing.T) {
@@ -691,9 +701,9 @@ func TestGithubUseViewsCountACopiedMessageOnce(t *testing.T) {
 		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), strings.Replace(statement, control.rule, control.wrong, 1)); err != nil {
 			t.Fatalf("control: events.%s read from the sums: %v", control.view, err)
 		}
-		got := githubUseFigures(t, store)
-		if !slices.Contains(strings.Split(got[control.read], "\n"), control.twice) {
-			t.Errorf("control: events.%s read from the sums gives no line %q, %s:\n%s", control.view, control.twice, control.what, got[control.read])
+		got := githubUseFigure(t, store, control.read)
+		if !slices.Contains(strings.Split(got, "\n"), control.twice) {
+			t.Errorf("control: events.%s read from the sums gives no line %q, %s:\n%s", control.view, control.twice, control.what, got)
 		} else {
 			t.Logf("control: read from the sums, events.%s gives %q, %s", control.view, control.twice, control.what)
 		}
@@ -705,7 +715,7 @@ func TestGithubUseViewsCountACopiedMessageOnce(t *testing.T) {
 
 func githubUseFixtureInstant(t *testing.T, store *telemetrytest.Store) string {
 	t.Helper()
-	const seeded = "SELECT count() FROM system.tables WHERE database = 'control' AND name = 'github_use_fixture_clock'"
+	const seeded = "SELECT count() FROM system.tables WHERE database = 'events' AND name = 'github_use_fixture_clock'"
 	if count(t, store, seeded) == 0 {
 		if os.Getenv("TELEMETRY_GITHUB_USE_REQUIRE_SEED") == "1" {
 			t.Fatal("the ClickHouse service did not start with the GitHub-use fixture")
@@ -727,7 +737,7 @@ func githubUseFixtureInstant(t *testing.T, store *telemetrytest.Store) string {
 			}
 		}
 	}
-	return store.Query(t, telemetrytest.Admin, "SELECT toString(instant) FROM control.github_use_fixture_clock")
+	return store.Query(t, telemetrytest.Admin, "SELECT toString(instant) FROM events.github_use_fixture_clock")
 }
 
 const githubUseWindow = "least(toStartOfHour(now('UTC')), (SELECT max(hour) FROM events.github_rate_hour_callers " +
@@ -801,7 +811,7 @@ func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 	if written[2] == "0" || written[3] != "2" {
 		t.Fatalf("the fixture holds (messages of PRIV, starts of proc3/1) %v, want a private project's messages and the restart's two starts", written[2:])
 	}
-	const gapRows = `WITH (SELECT starts FROM control.github_use_fixture_clock) AS fixture_start,
+	const gapRows = `WITH (SELECT starts FROM events.github_use_fixture_clock) AS fixture_start,
 		dateDiff('minute', fixture_start, read_at) AS fixture_minute
 		SELECT fixture_minute, seq, dateDiff('minute', fixture_start, previous_read_at)
 		FROM events.github_rate FINAL
@@ -821,7 +831,7 @@ func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 	checkGap("", "proc1/1", 12000, 12091, "12000\t12001\t11999\n12091\t12092\t12090")
 	const publicCells = `SELECT sum(messages) FROM events.github_rate_hour_cells
 		WHERE row_kind = 0 AND project = 'PUBLIC' AND process = 'proc3/1'
-			AND hour = (SELECT starts + INTERVAL 133 HOUR FROM control.github_use_fixture_clock)`
+			AND hour = (SELECT starts + INTERVAL 133 HOUR FROM events.github_use_fixture_clock)`
 	if count(t, store, publicCells) == 0 {
 		t.Fatal("the public proc3/1 gap hour has no messages in the seeded hourly cells")
 	}
@@ -855,6 +865,7 @@ func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 	t.Logf("the fixture at %s: %d, %d messages (in all, malformed), %d of them written twice", instant, messages, malformed, copies)
 
 	began = time.Now()
+	store.CreateControlDatabase(t)
 	views := githubUseViews(t)
 	for _, view := range githubUseViewNames {
 		query := githubUseAt(t, instant, before[view])

@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testnats/calloutinventory"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -86,6 +87,8 @@ func startRig(t *testing.T, services string, deps natscallout.Deps) *rig {
 	}
 	listed, err := config.ParseNATSServices(services, boot.Settings{})
 	require.NoError(t, err)
+	protected, err := calloutinventory.Of(listed)
+	require.NoError(t, err)
 	log := &logtest.Buffer{}
 	registry := metrics.New()
 	deps.Log = slog.New(slog.NewTextHandler(log, nil))
@@ -96,6 +99,7 @@ func startRig(t *testing.T, services string, deps natscallout.Deps) *rig {
 			URLs:     []string{url},
 			SeedFile: write("service.seed", keys.ServiceSeed), IssuerSeedFile: write("issuer.seed", keys.IssuerSeed),
 			XKeySeedFile: write("xkey.seed", keys.XKeySeed), Services: listed,
+			Protected: protected,
 		},
 		deps: deps,
 	}

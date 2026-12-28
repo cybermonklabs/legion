@@ -1,0 +1,21 @@
+# nats-digest-holds-account: the deny digest takes each user's account again, so a step's render, which moves the users into accounts, changes it and the barrier deny's read refuses a stack whose pods rolled through the callout annotation.
+# package: ./infra/core/
+# must fail: TestTheDenyDigestChangesExactlyWithADeny/account-moved
+# must fail: TestEachRenderStateRollsThroughItsOwnAnnotation
+--- a/packages/envoy/infra/core/deny_render.go
++++ b/packages/envoy/infra/core/deny_render.go
+@@ -228,12 +228,12 @@
+ 		return "", err
+ 	}
+ 	type deniedUser struct {
+-		Name                       string
++		Account, Name              string
+ 		PublishDeny, SubscribeDeny []string
+ 	}
+ 	var digest []deniedUser
+ 	for _, u := range users {
+-		denied := deniedUser{Name: u.Name}
++		denied := deniedUser{Account: u.Account, Name: u.Name}
+ 		if u.Publish != nil {
+ 			denied.PublishDeny = u.Publish.Deny
+ 		}
