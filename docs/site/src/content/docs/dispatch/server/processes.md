@@ -713,11 +713,12 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A roll from `legion-envoy-v42.0.0` or later writes delta rows while both builds serve, about 30 seconds after its first `worker` process starts, and both builds read them.
   From its first delta row on, the lowest build a rollback can go to, also in the middle of a roll, is `legion-envoy-v42.0.0`, the first release that carries migration `20261222010750_server_processes_version_forms`: a build before it reads a delta row as a file version, since a row with no `markdown` is a file version to it (`internal/dispatch/files/backfill.go`, `nextVersion`).
   A deployment that must keep a rollback past the delta-reading release open starts every process with `DISPATCH_VERSION_PASS=off`, which writes no delta row, until it no longer needs it.
+  Remove that setting before a rollback to a release before `legion-envoy-v51.8.5`: its `migrate` can refuse a `DISPATCH_` setting that it does not know.
   The two-build test reads every version the previous release wrote back through this release as the previous release answered it, and each build reads every version the other writes (`twobuild_versions_test.go`).
 
 - **A rollback to a build that fills task run starts by reading every version.**
-  A release from `legion-envoy-v46.0.0` up to the last one before this release does so in its start-up or `migrate` step: if any version with text lacks its `task_run_starts`, that step reads every version over deltas and can pass the 30-second statement timeout.
-  Before a rollback to one of them, this query must answer `false`:
+  A release from `legion-envoy-v46.0.0` up to `legion-envoy-v51.8.4` does so in its start-up or `migrate` step: if any version with text lacks its `task_run_starts`, that step reads every version over deltas and can pass the 30-second statement timeout.
+  Immediately before a rollback to one of them, this query must answer `false`:
 
   ```sql
   select exists (
@@ -727,9 +728,9 @@ So for each surface the two builds share, this is what build N+1 may change whil
       and coalesce(octet_length(v.markdown), f.text_length, 0) > 0);
   ```
 
-  If it answers `true`, run this release's `migrate`, or, with `DISPATCH_MIGRATE_STEP` off, start one process of it, so that its fill writes the missing records.
-  If it still answers `true` after that, the fill could not read a version: it logs `dispatch: defer task run starts for an unreadable version` with the document and the first unreadable version that it meets.
-  Then do not roll back to one of these releases.
+  If it answers `true`, do not roll back to one of these releases: neither a start nor `migrate` of this release writes the missing records.
+  With `DISPATCH_MIGRATE_STEP` off, a process of one of these releases that starts again during a roll to this one runs the same fill, and a save on this release can turn the query's answer to `true`: run this release with `DISPATCH_VERSION_PASS=off` until every process of the old release is gone.
+  A release after them, or one from `legion-envoy-v42.0.0` up to `legion-envoy-v45.3.3`, reads delta rows and runs no such fill.
   Never write another text into a stored version by hand: older versions can be deltas on it, and they would no longer read.
 
 - **NATS.**
