@@ -196,6 +196,14 @@ func VisibilityArgument(viewer model.Viewer) []byte {
 	return encoded
 }
 
+// SeesEveryRow reports whether a read for viewer withholds no row, so it binds none of this
+// file's clauses: the server's own viewer (model.ServerViewer), and an open viewer while no project
+// is private, which reads every row as every caller did before projects could be private, whatever
+// its Sees lists.
+func SeesEveryRow(viewer model.Viewer) bool {
+	return viewer.All || viewer.Open && !viewer.AnyPrivate
+}
+
 // ListsClause passes a row of the project projectExpr names when the credential of the viewer
 // bound at viewerParam lists that project (Viewer.Lists); a credential that lists none passes no
 // row.
@@ -574,7 +582,8 @@ func RoleClause(roleExpr, viewerParam string) string {
 // A conversation that names no party - null parties, a direct message whose node Dispatch does not
 // hold, or an empty list - says nothing of who may read it: it passes an open viewer while no
 // project is private, as every conversation did before one could be (R9), and no viewer but the
-// server's once one is, as a node naming neither a project nor parties does (refs' unscoped rule).
+// server's once one is. A node of the graph store that names neither a project nor parties is
+// every reader's instead (StoreNodeClause).
 // A switch to private does not wait for such a conversation: a deployment runs `envoy-dispatch
 // census --store` before its first project turns private, and backfills the graph store where the
 // census finds one.

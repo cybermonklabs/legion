@@ -1,4 +1,3 @@
-import base64
 import hashlib
 import io
 import json
@@ -51,10 +50,14 @@ class ProjectsManifestTest(unittest.TestCase):
             "dispatch/Pulumi.yaml": "name: example-dispatch\n",
             "dispatch/Pulumi.prod.yaml": f"config:\n  example-dispatch:listenerImage: {IMAGE}\n  example-dispatch:envoyImage: {IMAGE}\n",
         }
+        self.stacks = self.scratch / "stacks"
+        for name, data in stack_files.items():
+            (self.stacks / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.stacks / name).write_text(data, encoding="utf-8")
         stack_reads = "\n".join(
             f"    'api repos/{DEPLOYMENT}/contents/{name}'*' --jq .encoding, .content')"
-            f"\n        printf '%s\\n' base64 '{base64.b64encode(data.encode()).decode()}' ;;"
-            for name, data in stack_files.items()
+            f"\n        printf '%s\\n' base64; base64 <\"$(dirname \"$0\")/stacks/{name}\" ;;"
+            for name in stack_files
         )
         self.command("gh", f"""\
 printf '%s\\n' "$*" >>"$GATE_TEST_CALLS"
@@ -377,6 +380,7 @@ cat "$(dirname "$0")/trusted.json"
                 result = self.run_gate("--listeners")
                 self.verdict(result, 0, "GATE OPEN")
                 self.assertIn("PASS: dispatch-server", result.stdout)
+                self.assertIn("PASS: envoy-infra runs envoy-infra 3.0.0 ", result.stdout)
 
     def test_listeners_refuse_a_tree_that_names_its_objects_in_two_formats(self):
         for object_hash, tree_hash in (("sha1", "sha256"), ("sha256", "sha1")):
@@ -385,6 +389,16 @@ cat "$(dirname "$0")/trusted.json"
                 result = self.run_gate("--listeners")
                 self.verdict(result, 3, "UNKNOWN")
                 self.assertIn("names its objects in no one format of 40 or 64 hex digits", result.stdout)
+
+    def test_listeners_refuse_a_deployment_that_pins_no_envoy_infra(self):
+        self.listener_graph()
+        (self.stacks / "envoy-cluster/Pulumi.yaml").write_text("name: example-listeners\n", encoding="utf-8")
+        result = self.run_gate("--listeners")
+        self.verdict(result, 3, "UNKNOWN")
+        unknown = [line for line in result.stdout.splitlines() if line.startswith("UNKNOWN: ")]
+        self.assertEqual(len(unknown), 1, result.stdout)
+        self.assertTrue(unknown[0].startswith("UNKNOWN: envoy-infra: "), unknown[0])
+        self.assertNotIn("PASS: envoy-infra", result.stdout)
 
     def test_listener_alias_requires_a_matching_render(self):
         self.listener_graph()

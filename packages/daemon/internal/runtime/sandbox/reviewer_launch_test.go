@@ -120,10 +120,10 @@ func TestAPodKeepsPublishedGitEnvironmentNamesReserved(t *testing.T) {
 		if _, err := r.prepare(spec); err == nil || !strings.Contains(err.Error(), "Env sets "+name) {
 			t.Errorf("prepare with %s = %v, want the reserved-name refusal", name, err)
 		}
-		if err := CheckPod(Pod{Env: map[string]string{name: "x"}}, claim.Roles, nil, testOptions().Tools, nil, nil, postgresStore, NoExchange); err == nil || !strings.Contains(err.Error(), name) {
+		if err := CheckPod(Pod{Env: map[string]string{name: "x"}}, claim.Roles, nil, testOptions().Tools, nil, nil, postgresStore, NoExchange, false); err == nil || !strings.Contains(err.Error(), name) {
 			t.Errorf("CheckPod with %s = %v, want the reserved-name refusal", name, err)
 		}
-		if err := CheckPod(Pod{}, claim.Roles, map[string]string{name: "git-setting"}, testOptions().Tools, nil, nil, postgresStore, NoExchange); err == nil || !strings.Contains(err.Error(), name) {
+		if err := CheckPod(Pod{}, claim.Roles, map[string]string{name: "git-setting"}, testOptions().Tools, nil, nil, postgresStore, NoExchange, false); err == nil || !strings.Contains(err.Error(), name) {
 			t.Errorf("CheckPod with provider key %s = %v, want the reserved-name refusal", name, err)
 		}
 	}

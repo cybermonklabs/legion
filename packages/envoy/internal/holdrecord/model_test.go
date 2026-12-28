@@ -4,11 +4,8 @@ import (
 	"fmt"
 	"hash/maphash"
 	"os"
-	"runtime"
-	"runtime/debug"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 )
 
@@ -58,73 +55,20 @@ const (
 
 const releasedOverAChange = "the row is released as unchanged over a change outside the journal"
 
-type modelProfile struct {
-	modelRules
-	Want       []string
-	Fail       bool
-	OwnRunOnly bool
+type modelWalk struct {
+	want       string
+	wantIn     []string
+	fail       bool
+	ownRunOnly bool
 }
 
-func modelProfiles() []modelProfile {
-	var out []modelProfile
-	type ab struct {
-		name string
-		f    func(*modelRules)
-		want []string
+func currentModelBut(rule string, change func(*modelRules)) modelRules {
+	r := currentModel
+	r.Name = currentModel.Name + "-" + rule
+	if change != nil {
+		change(&r)
 	}
-	for _, a := range []ab{
-		{"Step1Recorded", func(r *modelRules) { r.Step1Recorded = false }, []string{classR27CReread}},
-		{"ProveEpochs", func(r *modelRules) { r.ProveEpochs = false }, []string{classR27E}},
-		{"AbortMoveBeforeDone", func(r *modelRules) { r.AbortMoveBeforeDone = false }, []string{classAbortDone}},
-		{"AfterCompleteStrict", func(r *modelRules) { r.AfterCompleteStrict = false }, []string{classR27A}},
-		{"SelRecFinalRepeatable", func(r *modelRules) { r.SelRecFinalRepeatable = false }, []string{classR27ASel}},
-		{"RestoreKeyInTable", func(r *modelRules) {
-			r.WayOut, r.RestoreKeyInTable = false, false
-		}, []string{classR27F}},
-		{"AtomicAdmit", func(r *modelRules) { r.AtomicAdmit = false }, []string{classTwoWrites}},
-		{"Serialize", func(r *modelRules) { r.Serialize = false }, []string{classTwoRun}},
-		{"StopEntries", func(r *modelRules) { r.StopEntries = false }, []string{classStop}},
-		{"SetCommand", func(r *modelRules) { r.SetCommand = false }, []string{classR28ASet}},
-		{"Step1Whole", func(r *modelRules) { r.Step1Whole = false }, []string{classR28H}},
-		{"ExpectedMap", func(r *modelRules) { r.ExpectedMap = false }, []string{classR28B}},
-		{"ConvertStoppable", func(r *modelRules) {
-			r.EveryCommandStoppable, r.ConvertStoppable = false, false
-		}, []string{classR28AConv}},
-		{"PrepareMarksUnresolved", func(r *modelRules) {
-			r.WayOut, r.EveryCommandStoppable, r.PrepareMarksUnresolved = false, false, false
-		}, []string{classR28APrep}},
-		{"CompletionSurvivesRowRestore", func(r *modelRules) { r.CompletionSurvivesRowRestore = false }, []string{classR28C}},
-	} {
-		r := currentModel
-		r.Name = currentModel.Name + "-" + a.name
-		a.f(&r)
-		out = append(out, modelProfile{modelRules: r, Want: a.want})
-	}
-	noWayOut := currentModel
-	noWayOut.Name, noWayOut.WayOut = currentModel.Name+"-WayOut", false
-	bucketsAlone := currentModel
-	bucketsAlone.Name, bucketsAlone.EveryCommandStoppable = currentModel.Name+"-EveryCommandStoppable", false
-	proveExcludes := currentModel
-	proveExcludes.Name, proveExcludes.HubAbortAfterStop = currentModel.Name+"-HubAbortAfterStop", false
-	noGone := currentModel
-	noGone.Name, noGone.DiskGoneRestore = currentModel.Name+"-DiskGoneRestore", false
-	noBack := currentModel
-	noBack.Name, noBack.RestoreBack = currentModel.Name+"-RestoreBack", false
-	ownRun := currentModel
-	ownRun.Name = currentModel.Name + "-OwnRunOnly"
-	noReleasedAbort := currentModel
-	noReleasedAbort.Name, noReleasedAbort.ReleasedPrepareAbort = currentModel.Name+"-ReleasedPrepareAbort", false
-	noJournalAbort := currentModel
-	noJournalAbort.Name, noJournalAbort.ReleasedNoJournalAbort = currentModel.Name+"-ReleasedNoJournalAbort", false
-	return append(out, modelProfile{modelRules: currentModel, Fail: true},
-		modelProfile{modelRules: noWayOut, Want: []string{classWayOut}, Fail: true},
-		modelProfile{modelRules: bucketsAlone, Want: []string{classWayOut}, Fail: true},
-		modelProfile{modelRules: proveExcludes, Want: []string{classWayOut}, Fail: true},
-		modelProfile{modelRules: noGone, Want: []string{classWayOut}, Fail: true},
-		modelProfile{modelRules: noBack, Want: []string{classWayOut}, Fail: true},
-		modelProfile{modelRules: noReleasedAbort, Want: []string{classOrphan}, Fail: true},
-		modelProfile{modelRules: noJournalAbort, Want: []string{classOrphan}, Fail: true},
-		modelProfile{modelRules: ownRun, Want: []string{classEveryRun}, Fail: true, OwnRunOnly: true})
+	return r
 }
 
 type modelTable struct {
@@ -448,96 +392,176 @@ func (m modelRun) found(want string) int {
 
 var failWalks = make(chan struct{}, 4)
 
+func walkModel(t *testing.T, r modelRules, w modelWalk) {
+	t.Helper()
+	if w.fail {
+		failWalks <- struct{}{}
+		defer func() { <-failWalks }()
+	}
+	checkWalk(t, r, w, runModel(r, 2, w.fail, w.ownRunOnly))
+}
+
+func checkWalk(t *testing.T, r modelRules, w modelWalk, got modelRun) {
+	t.Helper()
+	if got.states == 0 {
+		t.Fatalf("rules %s explored no states", r.Name)
+	}
+	for c, n := range got.byClass {
+		if strings.HasPrefix(c, "UNCLASSIFIED") {
+			t.Errorf("rules %s found %d counterexamples of no named class, the shortest %s", r.Name, n,
+				strings.Join(got.shortest[c].Trace, " -> "))
+		}
+	}
+	for _, why := range got.differ {
+		t.Errorf("rules %s: the package's reading differs from the model's: %s", r.Name, why)
+	}
+	if w.want == "" {
+		for c, v := range got.shortest {
+			t.Errorf("rules %s found %d counterexamples of %s, the shortest (%s, %s): %s",
+				r.Name, got.byClass[c], c, v.Workflow, v.Kind, strings.Join(v.Trace, " -> "))
+		}
+		return
+	}
+	if n := got.found(w.want); n == 0 {
+		t.Errorf("control %s found no counterexample of its class %s", r.Name, w.want)
+	} else {
+		t.Logf("control %s found %d counterexamples of its class %s, in %v, the shortest (%s): %s", r.Name, n, w.want,
+			got.classIn[w.want], got.shortest[w.want].Workflow, strings.Join(got.shortest[w.want].Trace, " -> "))
+	}
+	for _, workflow := range w.wantIn {
+		if got.classIn[w.want][workflow] == 0 {
+			t.Errorf("control %s found no %s in %s", r.Name, w.want, workflow)
+		}
+	}
+}
+
+// TestTheHoldJournalModelWithoutAtomicAdmit is the first of the tests that Bazel deals to the shards
+// of holdrecord_model_test by their order in this file, one to each shard in turn. The walks with
+// fail set are the long ones: keep them spread, since no check reports a shard that holds too many.
+func TestTheHoldJournalModelWithoutAtomicAdmit(t *testing.T) {
+	t.Parallel()
+	walkModel(t, currentModelBut("AtomicAdmit", func(r *modelRules) { r.AtomicAdmit = false }), modelWalk{want: classTwoWrites})
+}
+
 func TestTheHoldJournalModel(t *testing.T) {
-	if os.Getenv("HOLDRECORD_MODEL_BOUND3") != "1" {
-		prev := debug.SetMemoryLimit(4 << 30)
-		t.Cleanup(func() { debug.SetMemoryLimit(prev) })
-	}
-	t.Cleanup(func() {
-		if runtime.GOOS != "linux" {
-			return
-		}
-		var usage syscall.Rusage
-		if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
-			t.Logf("getrusage(RUSAGE_SELF): %v", err)
-			return
-		}
-		t.Logf("peak RSS of the test binary: %d kB", usage.Maxrss)
-	})
-	for _, p := range modelProfiles() {
-		p := p
-		t.Run(p.Name, func(t *testing.T) {
-			t.Parallel()
-			if p.Fail {
-				failWalks <- struct{}{}
-				defer func() { <-failWalks }()
-			}
-			got := runModel(p.modelRules, 2, p.Fail, p.OwnRunOnly)
-			if got.states == 0 {
-				t.Fatalf("rules %s explored no states", p.Name)
-			}
-			for c, n := range got.byClass {
-				if strings.HasPrefix(c, "UNCLASSIFIED") {
-					t.Errorf("rules %s found %d counterexamples of no named class, the shortest %s", p.Name, n,
-						strings.Join(got.shortest[c].Trace, " -> "))
-				}
-			}
-			for _, why := range got.differ {
-				t.Errorf("rules %s: the package's reading differs from the model's: %s", p.Name, why)
-			}
-			if len(p.Want) == 0 {
-				for c, v := range got.shortest {
-					t.Errorf("rules %s found %d counterexamples of %s, the shortest (%s, %s): %s",
-						p.Name, got.byClass[c], c, v.Workflow, v.Kind, strings.Join(v.Trace, " -> "))
-				}
-				return
-			}
-			for _, c := range p.Want {
-				n := got.found(c)
-				if n == 0 {
-					t.Errorf("control %s found no counterexample of its class %s", p.Name, c)
-					continue
-				}
-				t.Logf("control %s found %d counterexamples of its class %s, in %v, the shortest (%s): %s", p.Name, n, c,
-					got.classIn[c], got.shortest[c].Workflow, strings.Join(got.shortest[c].Trace, " -> "))
-			}
-			if p.Name == currentModel.Name+"-HubAbortAfterStop" && got.classIn[classWayOut]["hub-restore"] == 0 {
-				t.Errorf("control %s found no %s in hub-restore", p.Name, classWayOut)
-			}
-			if (p.Name == currentModel.Name+"-DiskGoneRestore" || p.Name == currentModel.Name+"-RestoreBack") && got.classIn[classWayOut]["hub-restore"] == 0 {
-				t.Errorf("control %s found no %s in hub-restore", p.Name, classWayOut)
-			}
-			if p.Name == currentModel.Name+"-EveryCommandStoppable" {
-				for _, w := range []string{"cutover", "rollback", "selection-recovery", "streams-update", "streams-census"} {
-					if got.classIn[classWayOut][w] == 0 {
-						t.Errorf("control %s found no %s in %s", p.Name, classWayOut, w)
-					}
-				}
-			}
-			if p.Name == currentModel.Name+"-WayOut" {
-				for _, w := range []string{"cutover", "rollback", "selection-recovery", "buckets-create", "buckets-recreate",
-					"buckets-restore", "streams-update", "streams-census"} {
-					if got.classIn[classWayOut][w] == 0 {
-						t.Errorf("control %s found no %s in %s", p.Name, classWayOut, w)
-					}
-				}
-			}
-		})
-	}
+	walk := modelWalk{fail: true}
 	if os.Getenv("HOLDRECORD_MODEL_BOUND3") == "1" {
-		t.Run("current at bound 3", func(t *testing.T) {
-			got := runModel(currentModel, 3, true, false)
-			if got.states == 0 || got.total != 0 {
-				t.Errorf("rules %s at bound 3: %d states and %d counterexamples, want states and no counterexamples",
-					currentModel.Name, got.states, got.total)
-			}
-			for c, v := range got.shortest {
-				t.Errorf("rules %s at bound 3 found %d counterexamples of %s, the shortest (%s, %s): %s",
-					currentModel.Name, got.byClass[c], c, v.Workflow, v.Kind, strings.Join(v.Trace, " -> "))
-			}
-			for _, why := range got.differ {
-				t.Errorf("the package's reading differs from the model's at bound 3: %s", why)
-			}
+		t.Run("at bound 3", func(t *testing.T) {
+			checkWalk(t, currentModel, walk, runModel(currentModel, 3, walk.fail, walk.ownRunOnly))
 		})
 	}
+	t.Parallel()
+	walkModel(t, currentModel, walk)
+}
+
+func TestTheHoldJournalModelWithoutReleasedPrepareAbort(t *testing.T) {
+	t.Parallel()
+	walkModel(t, currentModelBut("ReleasedPrepareAbort", func(r *modelRules) { r.ReleasedPrepareAbort = false }), modelWalk{want: classOrphan, fail: true})
+}
+
+func TestTheHoldJournalModelWithoutDiskGoneRestore(t *testing.T) {
+	t.Parallel()
+	walkModel(t, currentModelBut("DiskGoneRestore", func(r *modelRules) { r.DiskGoneRestore = false }), modelWalk{want: classWayOut, wantIn: []string{"hub-restore"}, fail: true})
+}
+
+func TestTheHoldJournalModelWithoutStopEntries(t *testing.T) {
+	t.Parallel()
+	walkModel(t, currentModelBut("StopEntries", func(r *modelRules) { r.StopEntries = false }), modelWalk{want: classStop})
+}
+
+func TestTheHoldJournalModelWithoutWayOut(t *testing.T) {
+	t.Parallel()
+	walkModel(t, currentModelBut("WayOut", func(r *modelRules) { r.WayOut = false }), modelWalk{want: classWayOut, fail: true, wantIn: []string{"cutover", "rollback", "selection-recovery",
+		"buckets-create", "buckets-recreate", "buckets-restore", "streams-update", "streams-census"}})
+}
+
+func TestTheHoldJournalModelOfARunsOwnChangesAlone(t *testing.T) {
+	t.Parallel()
+	walkModel(t, currentModelBut("OwnRunOnly", nil), modelWalk{want: classEveryRun, fail: true, ownRunOnly: true})
+}
+
+func TestTheHoldJournalModelWithoutStep1Whole(t *testing.T) {
+	t.Parallel()
+	walkModel(t, currentModelBut("Step1Whole", func(r *modelRules) { r.Step1Whole = false }), modelWalk{want: classR28H})
+}
+
+func TestTheHoldJournalModelWithoutStep1Recorded(t *testing.T) {
+	t.Parallel()
+	walkModel(t, currentModelBut("Step1Recorded", func(r *modelRules) { r.Step1Recorded = false }), modelWalk{want: classR27CReread})
+}
+
+func TestTheHoldJournalModelWithoutEveryCommandStoppable(t *testing.T) {
+	t.Parallel()
+	walkModel(t, currentModelBut("EveryCommandStoppable", func(r *modelRules) { r.EveryCommandStoppable = false }), modelWalk{want: classWayOut, fail: true, wantIn: []string{"cutover", "rollback", "selection-recovery",
+		"streams-update", "streams-census"}})
+}
+
+func TestTheHoldJournalModelWithoutReleasedNoJournalAbort(t *testing.T) {
+	t.Parallel()
+	walkModel(t, currentModelBut("ReleasedNoJournalAbort", func(r *modelRules) { r.ReleasedNoJournalAbort = false }), modelWalk{want: classOrphan, fail: true})
+}
+
+func TestTheHoldJournalModelWithoutRestoreBack(t *testing.T) {
+	t.Parallel()
+	walkModel(t, currentModelBut("RestoreBack", func(r *modelRules) { r.RestoreBack = false }), modelWalk{want: classWayOut, wantIn: []string{"hub-restore"}, fail: true})
+}
+
+func TestTheHoldJournalModelWithoutProveEpochs(t *testing.T) {
+	t.Parallel()
+	walkModel(t, currentModelBut("ProveEpochs", func(r *modelRules) { r.ProveEpochs = false }), modelWalk{want: classR27E})
+}
+
+func TestTheHoldJournalModelWithoutAfterCompleteStrict(t *testing.T) {
+	t.Parallel()
+	walkModel(t, currentModelBut("AfterCompleteStrict", func(r *modelRules) { r.AfterCompleteStrict = false }), modelWalk{want: classR27A})
+}
+
+func TestTheHoldJournalModelWithoutConvertStoppable(t *testing.T) {
+	t.Parallel()
+	walkModel(t, currentModelBut("ConvertStoppable", func(r *modelRules) { r.EveryCommandStoppable, r.ConvertStoppable = false, false }), modelWalk{want: classR28AConv})
+}
+
+func TestTheHoldJournalModelWithoutSerialize(t *testing.T) {
+	t.Parallel()
+	walkModel(t, currentModelBut("Serialize", func(r *modelRules) { r.Serialize = false }), modelWalk{want: classTwoRun})
+}
+
+func TestTheHoldJournalModelWithoutExpectedMap(t *testing.T) {
+	t.Parallel()
+	walkModel(t, currentModelBut("ExpectedMap", func(r *modelRules) { r.ExpectedMap = false }), modelWalk{want: classR28B})
+}
+
+func TestTheHoldJournalModelWithoutSelRecFinalRepeatable(t *testing.T) {
+	t.Parallel()
+	walkModel(t, currentModelBut("SelRecFinalRepeatable", func(r *modelRules) { r.SelRecFinalRepeatable = false }), modelWalk{want: classR27ASel})
+}
+
+func TestTheHoldJournalModelWithoutAbortMoveBeforeDone(t *testing.T) {
+	t.Parallel()
+	walkModel(t, currentModelBut("AbortMoveBeforeDone", func(r *modelRules) { r.AbortMoveBeforeDone = false }), modelWalk{want: classAbortDone})
+}
+
+func TestTheHoldJournalModelWithoutHubAbortAfterStop(t *testing.T) {
+	t.Parallel()
+	walkModel(t, currentModelBut("HubAbortAfterStop", func(r *modelRules) { r.HubAbortAfterStop = false }), modelWalk{want: classWayOut, wantIn: []string{"hub-restore"}, fail: true})
+}
+
+func TestTheHoldJournalModelWithoutCompletionSurvivesRowRestore(t *testing.T) {
+	t.Parallel()
+	walkModel(t, currentModelBut("CompletionSurvivesRowRestore", func(r *modelRules) { r.CompletionSurvivesRowRestore = false }), modelWalk{want: classR28C})
+}
+
+func TestTheHoldJournalModelWithoutRestoreKeyInTable(t *testing.T) {
+	t.Parallel()
+	walkModel(t, currentModelBut("RestoreKeyInTable", func(r *modelRules) { r.WayOut, r.RestoreKeyInTable = false, false }), modelWalk{want: classR27F})
+}
+
+func TestTheHoldJournalModelWithoutPrepareMarksUnresolved(t *testing.T) {
+	t.Parallel()
+	walkModel(t, currentModelBut("PrepareMarksUnresolved", func(r *modelRules) { r.WayOut, r.EveryCommandStoppable, r.PrepareMarksUnresolved = false, false, false }), modelWalk{want: classR28APrep})
+}
+
+func TestTheHoldJournalModelWithoutSetCommand(t *testing.T) {
+	t.Parallel()
+	walkModel(t, currentModelBut("SetCommand", func(r *modelRules) { r.SetCommand = false }), modelWalk{want: classR28ASet})
 }

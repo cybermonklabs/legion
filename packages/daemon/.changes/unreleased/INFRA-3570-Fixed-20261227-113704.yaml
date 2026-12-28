@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-    The write-fence test of the daemon's record again lists `daemon_task_writes_removed` and `task_branch_rows_removed` as tables that may stay open, with the reason it gives the other migration rollback records: only their migration's way back reads them. A merge had removed them from that list, so the test failed on `main`. This changes a test only; the daemon and its migrations are unchanged.
-time: 2026-12-27T11:37:04Z
-custom:
-    Issue: INFRA-3570

@@ -23,6 +23,11 @@ INT32_MAX = 2**31 - 1
 INT64_MAX = 2**63 - 1
 MAX_DURATION_SECONDS = 315_576_000_000
 GENERATED_LOG_MARKER = "Generated test.log (if the file is not UTF-8, then this may be unreadable):"
+TEST_STATUSES = {
+    "NO_STATUS", "PASSED", "FLAKY", "TIMEOUT", "FAILED", "INCOMPLETE", "REMOTE_FAILURE", "FAILED_TO_BUILD",
+    "TOOL_HALTED_BEFORE_TESTING",
+}
+STRATEGIES = {"linux-sandbox", "processwrapper-sandbox", "worker", "local", "remote"}
 
 
 def write_json(path, value):
@@ -723,6 +728,47 @@ def read_bep_event(line):
     return event
 
 
+def attempt_lines(label, summary, attempts, records):
+    """A line for each result the BEP holds of a label, and one for the results it lacks.
+
+    Each value is a number, a word of a fixed set or UNKNOWN; no text of a BEP or a report is printed.
+    A BEP message leaves out a flag that is false, so a flag is unknown only where its message is absent or empty.
+    The runner name of a cache hit is no known strategy: it does not say how the test was confined.
+    """
+    def number(value):
+        return value if type(value) is int and 1 <= value <= INT32_MAX else "UNKNOWN"
+
+    def known(value, words):
+        return value if value in words else "UNKNOWN"
+
+    def flag(message, name):
+        return "UNKNOWN" if not message else "yes" if message.get(name) else "no"
+
+    runs = number(summary.get("runCount", 1)) if summary else "UNKNOWN"
+    shards = max(1, summary.get("shardCount", 0)) if summary else "UNKNOWN"
+    cases = {(record["run"], record["shard"], record["attempt"]): record["cases"] for record in records}
+    lines = []
+    found = set()
+    for identity, result in attempts:
+        run, shard, attempt = (number(identity.get(key)) for key in ("run", "shard", "attempt"))
+        found.add((run, shard))
+        execution = result.get("executionInfo")
+        lines.append(
+            f"attempt {label} run={run}/{runs} shard={shard}/{shards} attempt={attempt} "
+            f"status={known(result.get('status'), TEST_STATUSES)} "
+            f"strategy={known((execution or {}).get('strategy'), STRATEGIES)} "
+            f"cached_locally={flag(result, 'cachedLocally')} cached_remotely={flag(execution, 'cachedRemotely')} "
+            f"cases={number(cases.get((run, shard, attempt)))}"
+        )
+    if "UNKNOWN" in (runs, shards):
+        lines.append(f"missing {label} results=UNKNOWN")
+    else:
+        present = sum("UNKNOWN" not in place and place[0] <= runs and place[1] <= shards for place in found)
+        if present < runs * shards:
+            lines.append(f"missing {label} results={runs * shards - present}/{runs * shards}")
+    return lines
+
+
 def collect(args):
     request = request_at(args.output)
     errors = []
@@ -960,6 +1006,12 @@ def collect(args):
         "cases": counts, "report_evidence": evidence, "unverified_reports": unverified, "errors": errors,
         "diagnostics": diagnostics, "diagnostic_errors": diagnostic_errors,
     })
+    lines = [
+        line for label in request["labels"]
+        for line in attempt_lines(label, summaries.get(label, (None, None))[1], results.get(label, []), evidence.get(label, []))
+    ]
+    for line in lines or ["missing NONE results=UNKNOWN"]:
+        print(f"{line} request={'refused' if errors else 'accepted'}")
     if errors:
         raise ValueError("\n".join(errors))
     wrappers = [label for label in request["labels"] if any(item["provenance"] == "bazel_generated_wrapper" for item in evidence.get(label, []))]
