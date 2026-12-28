@@ -545,9 +545,59 @@ var planSettings = []string{
 	"set local enable_mergejoin = off",
 }
 
+var backlinkProductionStatistics = slices.Concat(
+	atProductionScale("graph_nodes", 5_850_000),
+	atProductionScale("graph_tuples", 70_783_377),
+	atProductionScale("refs", 991_424),
+	atProductionScale("block_refs", 1_303_188),
+	atProductionScale("document_blocks", 4_460_000),
+	atProductionScale("artifacts", 110_090),
+	atProductionScale("asks", 11_804),
+	atProductionScale("comments", 210_709),
+	atProductionScale("messages", 34_551),
+	atProductionScale("issues", 16_371),
+	atProductionScale("comment_block_refs", 1_300_000),
+	atProductionScale("message_block_refs", 1_300_000),
+	atProductionScale("ask_block_refs", 1_300_000),
+	atProductionScale("comment_blocks", 1_300_000),
+	atProductionScale("message_blocks", 1_300_000),
+	atProductionScale("ask_blocks", 1_300_000),
+	atProductionScale("issue_links", 1_300_000),
+	atProductionScale("ask_followers", 1_300_000),
+	atProductionScale("components", 1_300_000),
+	atProductionScale("component_depends", 1_300_000),
+	atProductionScale("issue_component_members", 1_300_000),
+)
+
+func atProductionScale(table string, rows int) []string {
+	relations := `c.oid = 'public.` + table + `'::regclass
+		or c.oid in (select indexrelid from pg_index where indrelid = 'public.` + table + `'::regclass)`
+	return []string{
+		`alter table ` + table + ` set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`,
+		fmt.Sprintf(`select pg_restore_relation_stats('schemaname', 'public', 'relname', c.relname::text,
+			'relpages', greatest(pg_relation_size(c.oid) / current_setting('block_size')::bigint,
+				case c.relkind when 'i' then 2 else 1 end)::integer,
+			'reltuples', %d::real, 'relallvisible', 0::integer)
+		from pg_class c where %s`, rows, relations),
+		`select pg_clear_attribute_stats(s.schemaname, s.tablename, s.attname, s.inherited)
+		from pg_stats s
+		where s.schemaname = 'public' and s.tablename in (select c.relname from pg_class c where ` + relations + `)`,
+	}
+}
+
+func pinProductionStatistics(t *testing.T, database *store.Store) {
+	t.Helper()
+	for _, statement := range backlinkProductionStatistics {
+		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
+			t.Fatalf("state the statistics of production's tables (%s): %v", statement, err)
+		}
+	}
+}
+
 func TestBacklinkCountStatementReadsEveryArmThroughAnIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newBacklinkFixture(t)
+	pinProductionStatistics(t, fixture.database)
 	ctx := context.Background()
 
 	for _, toKind := range nodeKinds {
