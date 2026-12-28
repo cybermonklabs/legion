@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -16,7 +17,12 @@ import (
 // If this test fails because it is brittle, delete it.
 func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 	t.Parallel()
+	times := newPhaseTimes()
+	defer times.log(t, "perkind")
+	began := time.Now()
 	fixture := newSearchResultsFixture(t)
+	times.since("fixture", began)
+	probeExtensions(t, fixture.database.Pool)
 	ctx := context.Background()
 	if retiredGraphStands(t, fixture.database) {
 		t.Fatal("embeddings_cosine stands on the fixture; want it retired, so the walk uses its kind's own index")
@@ -30,8 +36,10 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 	requireWalk := func(t *testing.T, statement string, arguments []any, indexName string) {
 		t.Helper()
 		var raw []byte
+		began := time.Now()
 		runSearchStatement(t, ctx, fixture.database, "explain (analyze, verbose, format json) "+statement, arguments, walkSettings,
 			func(row pgx.CollectableRow) error { return row.Scan(&raw) })
+		times.since("walk explain", began)
 		nodes := explaintest.Nodes(t, explaintest.OnePlan(t, raw))
 		countMeaningDistanceReads(t, nodes)
 		for _, node := range nodes {
@@ -60,7 +68,9 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 					limit: searchDefaultLimit, kinds: searchNoKind &^ (1 << index), viewer: everyProjectViewer}
 				vector := fixture.embedder.vectors[kind.word]
 				meaningArguments := searchMeaningQueryArguments(ctx, parameters, vector, fixture.embedder.Identity())
+				began := time.Now()
 				arguments := presentSearchArguments(t, ctx, fixture.database, parameters, meaningArguments)
+				times.since("present args", began)
 				mainArguments := mainAt4975Arguments(meaningArguments, true)
 				selectText := func(s *searchStatements) string {
 					switch shape.field {
@@ -114,16 +124,24 @@ select count(*) from ` + source
 						func(row pgx.CollectableRow) error { return row.Scan(&n) })
 					return n
 				}
+				began = time.Now()
 				want := count(mainCount, mainCountArguments, exactSettings)
+				times.since("main count", began)
 				if want < contracts.SearchKindDepth {
 					t.Fatalf("exact control reaches only %d candidates", want)
 				}
+				began = time.Now()
 				got := count(liveCount, liveArguments, walkSettings)
+				times.since("live count", began)
 				if got != want {
 					t.Errorf("%s reaches %d candidates, want exact sort's %d", indexName, got, want)
 				}
+				began = time.Now()
 				wantAnswer := readStatementAnswer(t, ctx, fixture.database, main, mainArguments, exactSettings)
+				times.since("main answer", began)
+				began = time.Now()
 				gotAnswer := readStatementAnswer(t, ctx, fixture.database, live, arguments, walkSettings)
+				times.since("live answer", began)
 				if gotAnswer.reachable != wantAnswer.reachable {
 					t.Errorf("reachable = %d, want exact sort's %d", gotAnswer.reachable, wantAnswer.reachable)
 				}
@@ -182,14 +200,18 @@ select count(*) from ` + source
 		if planStatement == statement {
 			t.Fatal("the exact-scope EXPLAIN did not replace the status-comment rendering")
 		}
+		began := time.Now()
 		runSearchStatement(t, ctx, fixture.database, "explain (analyze, verbose, format json) "+planStatement, arguments, exactPlanSettings,
 			func(row pgx.CollectableRow) error { return row.Scan(&raw) })
+		times.since("short exact explain", began)
 		nodes := explaintest.Nodes(t, explaintest.OnePlan(t, raw))
 		computingReads := countMeaningDistanceReads(t, nodes)
 		if computingReads != 1 {
 			t.Errorf("naturally small exact scope executes %d vector-computing reads, want one", computingReads)
 		}
+		began = time.Now()
 		answer := readStatementAnswer(t, ctx, fixture.database, statement, arguments, exactPlanSettings)
+		times.since("short exact answer", began)
 		if answer.reachable != 100 {
 			t.Errorf("short exact scope reaches %d items, want 100", answer.reachable)
 		}

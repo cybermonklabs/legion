@@ -3,8 +3,10 @@ package api
 import (
 	"context"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -2370,9 +2372,15 @@ func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 
 func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *fakeEmbedder) {
 	t.Helper()
+	corpusTimes := newPhaseTimes()
+	defer corpusTimes.log(t, "corpus")
+	began := time.Now()
 	handler, _, _, stop := newStoppableTestServer(t, testServerOptions{store: database, embedder: embedder})
 	defer stop()
+	corpusTimes.since("server start", began)
+	began = time.Now()
 	createTestProject(t, handler, searchResultsProjects[:]...)
+	corpusTimes.since("projects", began)
 	ctx := context.Background()
 	items := []any{searchResultsProjects[0], searchResultsProjects[1], searchResultsBase, searchResultsItems}
 	type corpusStep struct {
@@ -2382,7 +2390,9 @@ func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *fak
 	}
 	write := func(steps []corpusStep, exec func(statement string, arguments ...any) (int64, error)) {
 		for _, step := range steps {
+			began := time.Now()
 			written, err := exec(step.statement, step.arguments...)
+			corpusTimes.since(step.what, began)
 			if err != nil {
 				t.Fatalf("write %s: %v", step.what, err)
 			}
@@ -2475,11 +2485,17 @@ func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *fak
 		written, err := tx.Exec(ctx, statement, arguments...)
 		return written.RowsAffected(), err
 	})
+	began = time.Now()
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the windows' write: %v", err)
 	}
+	corpusTimes.since("commit windows", began)
+	began = time.Now()
 	stop()
+	corpusTimes.since("stop", began)
+	began = time.Now()
 	fillMeaningVectors(t, ctx, database)
+	corpusTimes.since("fillMeaningVectors", began)
 	var copies int64
 	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors`).Scan(&copies); err != nil {
 		t.Fatalf("count the windows' copies: %v", err)
@@ -2487,7 +2503,12 @@ func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *fak
 	if copies != 5*searchResultsItems {
 		t.Fatalf("the fill copied %d windows into meaning_vectors, want %d", copies, 5*searchResultsItems)
 	}
+	began = time.Now()
+	drainSearchItems(t, ctx, database)
+	corpusTimes.since("drain", began)
+	began = time.Now()
 	drainThenAnalyze(t, ctx, database, "analyze")
+	corpusTimes.since("drainThenAnalyze", began)
 }
 
 type statementAnswer struct {
@@ -2688,8 +2709,15 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	for index, kind := range searchResultsKinds {
 		t.Run(kind.word, func(t *testing.T) {
 			t.Parallel()
+			times := newPhaseTimes()
+			defer times.log(t, kind.word)
+			began := time.Now()
 			fixture := newSearchResultsFixture(t)
+			times.since("fixture", began)
+			began = time.Now()
 			drainSearchItems(t, ctx, fixture.database)
+			times.since("drain", began)
+			probeExtensions(t, fixture.database.Pool)
 			vectors, err := fixture.embedder.Embed(ctx, []string{kind.word}, embed.InputQuery)
 			if err != nil {
 				t.Fatalf("embed %q: %v", kind.word, err)
@@ -2745,7 +2773,9 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				t.Helper()
 				answer, read := candidates[at]
 				if !read {
+					began := time.Now()
 					answer = searchKeywordCandidates(t, ctx, fixture.database, parametersOf(at.project, at.filter))
+					times.since("keyword candidates", began)
 					candidates[at] = answer
 				}
 				return answer
@@ -2791,6 +2821,8 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 						settings:  append(settingsOf(other.statement, other.project), "set local statement_timeout = 0"),
 					})
 				}
+				began := time.Now()
+				defer times.since("meaning references", began)
 				for at, answer := range readMeaningReferences(t, ctx, fixture.database, kept, reads) {
 					meaning[group[at]] = answer
 				}
@@ -2817,20 +2849,34 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 					t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
 						page := parameters
 						page.offset = offset
+						began := time.Now()
 						arguments := bm25ReadAnswered(t, ctx, fixture.database, page, bind(page))
+						times.since("args "+statement.name, began)
+						began = time.Now()
 						original := reference(t, key)
+						times.since("reference "+statement.name, began)
 						if !addedRead {
+							began = time.Now()
 							whole := parameters
 							whole.limit = 1 << 20
-							reachable := readStatementAnswer(t, ctx, fixture.database, live,
-								bm25ReadAnswered(t, ctx, fixture.database, whole, bind(whole)), settings)
+							wholeArguments := bm25ReadAnswered(t, ctx, fixture.database, whole, bind(whole))
+							times.since("whole args "+statement.name, began)
+							began = time.Now()
+							reachable := readStatementAnswer(t, ctx, fixture.database, live, wholeArguments, settings)
+							times.since("whole read "+statement.name, began)
+							began = time.Now()
 							requireWholeAnswer(t, reachable)
 							added = re9AddedIssues(t, ctx, fixture.database, reachable.items, original.items, parameters.text)
+							times.since("re9 added "+statement.name, began)
 							addedRead = true
 						}
 						want := original.page(offset, page.limit)
+						began = time.Now()
 						got := readStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
+						times.since("got "+statement.name, began)
+						began = time.Now()
 						requirePresentAnswer(t, ctx, fixture.database, page, got, want, added, !statement.meaning)
+						times.since("present "+statement.name, began)
 						switch filter.total {
 						case totalEvery:
 							matches := int64(searchResultsItems)
@@ -2861,7 +2907,12 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	t.Parallel()
 	const word, project, otherProject = "wombat", "ORACUT", "ORAOTH"
+	times := newPhaseTimes()
+	defer times.log(t, "cut")
+	phaseBegan := time.Now()
 	w := newSearchAtCutWorld(t, project, "Wombat census", "The wombat count for the season.")
+	times.since("new world", phaseBegan)
+	probeExtensions(t, w.database.Pool)
 	w.embedder.vectors[word] = queryVector()
 	agentEdit(t, w.handler, w.spec, 2, map[string]string{"op": "insert", "after": "end", "markdown": "The wombat burrows by the creek hold two litters.\n"})
 	kept := w.comment(t, "A wombat sighting at the creek.")
@@ -2887,6 +2938,7 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	agentEdit(t, w.handler, w.spec, 3, map[string]string{"op": "insert", "after": "end", "markdown": "A second count is planned for the spring.\n"})
 	processAllPending(t, w.database, w.embedder)
 	w.fill(t, cut)
+	times.since("world writes and fill", phaseBegan)
 
 	ctx := asof.WithCut(context.Background(), cut)
 	versions := store.TextVersions{Cut: cut.Time()}
@@ -3010,14 +3062,18 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				if statement.meaning {
 					base = mainAt8853AsOfMeaningWithoutDocumentAndCommentArms(text, statement.scoped, set)
 				}
+				readBegan := time.Now()
 				mainAnswer := read(t, mainAt8853AsOfStatement(base, statement.meaning, cut.Time(), set), arguments, settings)
+				times.since("main read", readBegan)
 				unfiltered := filter.narrow == nil && page.offset == 0
 				if statement.meaning && unfiltered && !slices.Contains(mainAnswer.items, "message/"+otherMessage) {
 					t.Fatalf("%s, unfiltered first page: main's statement answers no message %s of %s by meaning, so no row could find a scoped statement that reads another project's windows:\n%s",
 						statement.name, otherMessage, otherProject, strings.Join(mainAnswer.rows, "\n"))
 				}
 				if statement.meaning && unfiltered {
+					readBegan := time.Now()
 					both := read(t, mainAt8853AsOfStatement(text, true, cut.Time(), set), arguments, settings)
+					times.since("main both read", readBegan)
 					if slices.Equal(both.rows, mainAnswer.rows) {
 						t.Fatalf("%s, unfiltered first page: main's statement with its document and comment arms answers as the oracle without them, so the comparison could not find a head that still ranked a comment by meaning at a cut:\n%s",
 							statement.name, strings.Join(mainAnswer.rows, "\n"))
@@ -3035,6 +3091,7 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 		}
 	}
 	endReads()
+	times.since("through main reads", phaseBegan)
 
 	swept, err := textversions.SweepToEnd(context.Background(), w.database)
 	if err != nil {
@@ -3055,9 +3112,13 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	if atTheCut != "version" {
 		t.Fatalf("%s's version at the cut is marked %q after the sweep, want 'version': the second phase would read no narrowed row at the cut", w.issue, atTheCut)
 	}
+	times.since("through sweep", phaseBegan)
+	defer func() { times.since("through subtests", phaseBegan) }()
 	for _, c := range cases {
 		if passed := t.Run(c.name, func(t *testing.T) {
+			readBegan := time.Now()
 			got := read(t, c.live, c.arguments, c.settings)
+			times.since("live read", readBegan)
 			if !slices.Equal(got.rows, c.main.rows) {
 				t.Fatalf("this build's statement at the cut, on the table under the rule, answered\n%s\nwant main's on the table the fill wrote\n%s",
 					strings.Join(got.rows, "\n"), strings.Join(c.main.rows, "\n"))
@@ -3074,4 +3135,59 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 			endReads()
 		}
 	}
+}
+
+// probeExtensions times three reads of pg_available_extensions, which Store.SearchRead runs on
+// each call on a test Store (temporary profiling aid).
+func probeExtensions(t testing.TB, pool interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}) {
+	var spent []string
+	for range 3 {
+		began := time.Now()
+		var offered bool
+		if err := pool.QueryRow(context.Background(), `select exists (select from pg_available_extensions where name = 'pg_textsearch')`).Scan(&offered); err != nil {
+			t.Logf("PROBE pg_available_extensions: %v", err)
+			return
+		}
+		spent = append(spent, time.Since(began).String())
+	}
+	load, _ := os.ReadFile("/proc/loadavg")
+	t.Logf("PROBE pg_available_extensions took %s; loadavg %s", strings.Join(spent, ", "), strings.TrimSpace(string(load)))
+}
+
+// Temporary profiling aid (not for commit): sums wall time per named phase.
+type phaseTimes struct {
+	mu    sync.Mutex
+	spent map[string]time.Duration
+	count map[string]int
+}
+
+func newPhaseTimes() *phaseTimes {
+	return &phaseTimes{spent: map[string]time.Duration{}, count: map[string]int{}}
+}
+
+func (p *phaseTimes) since(name string, began time.Time) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.spent[name] += time.Since(began)
+	p.count[name]++
+}
+
+func (p *phaseTimes) log(t testing.TB, what string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	names := make([]string, 0, len(p.spent))
+	for name := range p.spent {
+		names = append(names, name)
+	}
+	slices.SortFunc(names, func(a, b string) int { return int(p.spent[b] - p.spent[a]) })
+	var lines []string
+	for _, name := range names {
+		lines = append(lines, fmt.Sprintf("  %-50s n=%5d total=%8.3fs", name, p.count[name], p.spent[name].Seconds()))
+	}
+	t.Logf("PHASES %s:\n%s", what, strings.Join(lines, "\n"))
 }
