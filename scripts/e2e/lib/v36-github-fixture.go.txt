@@ -19,9 +19,29 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
+
+type pullRequest struct {
+	number                  int
+	title, body, base, head string
+	state                   string
+	created, updated        time.Time
+	seenHead                string
+}
+
+type pullRequests struct {
+	mu    sync.Mutex
+	pulls []*pullRequest
+}
+
+var branchName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]*$`)
+
+var objectName = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 func main() {
 	gitRoot := flag.String("git-root", "", "the directory holding <owner>/<name> bare repositories")
@@ -48,14 +68,15 @@ func main() {
 	}
 	backend := &cgi.Handler{Path: git, Args: []string{"http-backend"},
 		Env: []string{"GIT_PROJECT_ROOT=" + *gitRoot, "GIT_HTTP_EXPORT_ALL=1"}}
+	pulls := &pullRequests{}
 	api := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(requests, "%s %s %s %s\n", time.Now().UTC().Format(time.RFC3339Nano), r.Host, r.Method, r.URL.Path)
+		fmt.Fprintf(requests, "%s %s %s %s\n", time.Now().UTC().Format(time.RFC3339Nano), r.Host, r.Method, r.URL.RequestURI())
 		if strings.HasPrefix(r.Host, "github.com") {
 			backend.ServeHTTP(w, r)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		serveAPI(w, r, git, *gitRoot, *repo, *head)
+		serveAPI(w, r, git, *gitRoot, *repo, *head, pulls)
 	})
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -82,8 +103,11 @@ func main() {
 	select {}
 }
 
-func serveAPI(w http.ResponseWriter, r *http.Request, git, gitRoot, repo, head string) {
+func serveAPI(w http.ResponseWriter, r *http.Request, git, gitRoot, repo, head string, pulls *pullRequests) {
 	owner, name, _ := strings.Cut(repo, "/")
+	dir := filepath.Join(gitRoot, owner, name)
+	number, onPull := strings.CutPrefix(r.URL.Path, "/repos/"+repo+"/pulls/")
+	onPull = onPull && !strings.Contains(number, "/")
 	switch path := r.URL.Path; {
 	case path == "/graphql":
 		role := "implement"
@@ -117,8 +141,24 @@ func serveAPI(w http.ResponseWriter, r *http.Request, git, gitRoot, repo, head s
 		}
 		w.WriteHeader(http.StatusCreated)
 		fmt.Fprintf(w, `{"ref":%q,"object":{"sha":%q}}`, ref.Ref, ref.SHA)
+	case strings.HasPrefix(path, "/repos/"+repo+"/git/ref/heads/") && r.Method == http.MethodGet:
+		branch := strings.TrimPrefix(path, "/repos/"+repo+"/git/ref/heads/")
+		at := branchHead(r, git, dir, branch)
+		if at == "" {
+			notFound(w)
+			return
+		}
+		fmt.Fprintf(w, `{"ref":%q,"object":{"sha":%q,"type":"commit"}}`, "refs/heads/"+branch, at)
+	case path == "/repos/"+repo+"/pulls" && r.Method == http.MethodPost:
+		pulls.open(w, r, git, dir, owner, repo)
+	case path == "/repos/"+repo+"/pulls" && r.Method == http.MethodGet:
+		pulls.list(w, r, git, dir, owner, repo)
+	case onPull && r.Method == http.MethodGet:
+		pulls.read(w, r, git, dir, owner, repo, number)
+	case strings.HasPrefix(path, "/repos/"+repo+"/compare/") && r.Method == http.MethodGet:
+		serveCompare(w, r, git, dir, strings.TrimPrefix(path, "/repos/"+repo+"/compare/"))
 	case strings.HasPrefix(path, "/repos/"+repo+"/git/trees/") && r.Method == http.MethodGet:
-		serveTree(w, r, git, filepath.Join(gitRoot, owner, name), strings.TrimPrefix(path, "/repos/"+repo+"/git/trees/"))
+		serveTree(w, r, git, dir, strings.TrimPrefix(path, "/repos/"+repo+"/git/trees/"))
 	case strings.HasPrefix(path, "/repos/"+repo+"/contents/") && r.Method == http.MethodGet:
 		notFound(w)
 	case path == "/rate_limit":
@@ -131,6 +171,196 @@ func serveAPI(w http.ResponseWriter, r *http.Request, git, gitRoot, repo, head s
 func notFound(w http.ResponseWriter) {
 	w.WriteHeader(http.StatusNotFound)
 	fmt.Fprint(w, `{"message":"Not Found"}`)
+}
+
+func gitOut(r *http.Request, git, dir string, args ...string) (string, error) {
+	cmd := exec.CommandContext(r.Context(), git, args...)
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	return strings.TrimSpace(string(out)), err
+}
+
+func branchHead(r *http.Request, git, dir, branch string) string {
+	if !branchName.MatchString(branch) || strings.Contains(branch, "..") {
+		return ""
+	}
+	at, err := gitOut(r, git, dir, "rev-parse", "--verify", "--quiet", "--end-of-options", "refs/heads/"+branch+"^{commit}")
+	if err != nil {
+		return ""
+	}
+	return at
+}
+
+func commitOf(r *http.Request, git, dir, name string) string {
+	if at := branchHead(r, git, dir, name); at != "" {
+		return at
+	}
+	if !objectName.MatchString(name) {
+		return ""
+	}
+	at, err := gitOut(r, git, dir, "rev-parse", "--verify", "--quiet", "--end-of-options", name+"^{commit}")
+	if err != nil {
+		return ""
+	}
+	return at
+}
+
+func count(r *http.Request, git, dir, since string) (int, error) {
+	out, err := gitOut(r, git, dir, "rev-list", "--count", "--end-of-options", since)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(out)
+}
+
+func answer(w http.ResponseWriter, status int, body any) {
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		http.Error(w, "encode the answer: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(status)
+	_, _ = w.Write(encoded)
+}
+
+func invalidPull(w http.ResponseWriter, field, message string) {
+	detail := map[string]string{"resource": "PullRequest", "field": field, "code": "invalid"}
+	if message != "" {
+		detail = map[string]string{"resource": "PullRequest", "code": "custom", "message": message}
+	}
+	answer(w, http.StatusUnprocessableEntity, map[string]any{"message": "Validation Failed", "errors": []map[string]string{detail}})
+}
+
+func (p *pullRequests) open(w http.ResponseWriter, r *http.Request, git, dir, owner, repo string) {
+	var asked struct{ Title, Head, Base, Body string }
+	if err := json.NewDecoder(r.Body).Decode(&asked); err != nil || asked.Head == "" || asked.Base == "" {
+		invalidPull(w, "head", "")
+		return
+	}
+	branch := asked.Head
+	if named, forked := strings.CutPrefix(asked.Head, owner+":"); forked {
+		branch = named
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	head, base := branchHead(r, git, dir, branch), branchHead(r, git, dir, asked.Base)
+	switch {
+	case head == "":
+		invalidPull(w, "head", "")
+		return
+	case base == "":
+		invalidPull(w, "base", "")
+		return
+	}
+	for _, pull := range p.pulls {
+		if pull.state == "open" && pull.head == branch {
+			invalidPull(w, "", fmt.Sprintf("A pull request already exists for %s:%s.", owner, branch))
+			return
+		}
+	}
+	if ahead, err := count(r, git, dir, base+".."+head); err != nil || ahead == 0 {
+		invalidPull(w, "", fmt.Sprintf("No commits between %s and %s", asked.Base, asked.Head))
+		return
+	}
+	now := time.Now().UTC()
+	pull := &pullRequest{number: len(p.pulls) + 1, title: asked.Title, body: asked.Body, base: asked.Base, head: branch,
+		state: "open", created: now, updated: now, seenHead: head}
+	p.pulls = append(p.pulls, pull)
+	answer(w, http.StatusCreated, pull.read(r, git, dir, owner, repo, false))
+}
+
+func (p *pullRequests) list(w http.ResponseWriter, r *http.Request, git, dir, owner, repo string) {
+	query := r.URL.Query()
+	state := query.Get("state")
+	if state == "" {
+		state = "open"
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	listed := []map[string]any{}
+	for i := len(p.pulls) - 1; i >= 0; i-- {
+		pull := p.pulls[i]
+		if head := query.Get("head"); head != "" && head != owner+":"+pull.head {
+			continue
+		}
+		if state != "all" && state != pull.state {
+			continue
+		}
+		listed = append(listed, pull.read(r, git, dir, owner, repo, true))
+	}
+	answer(w, http.StatusOK, listed)
+}
+
+func (p *pullRequests) read(w http.ResponseWriter, r *http.Request, git, dir, owner, repo, number string) {
+	n, err := strconv.Atoi(number)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err != nil || n < 1 || n > len(p.pulls) {
+		notFound(w)
+		return
+	}
+	answer(w, http.StatusOK, p.pulls[n-1].read(r, git, dir, owner, repo, false))
+}
+
+func (pull *pullRequest) read(r *http.Request, git, dir, owner, repo string, listed bool) map[string]any {
+	head, base := branchHead(r, git, dir, pull.head), branchHead(r, git, dir, pull.base)
+	if head != pull.seenHead {
+		pull.seenHead, pull.updated = head, time.Now().UTC()
+	}
+	side := func(ref, sha string) map[string]any {
+		return map[string]any{"label": owner + ":" + ref, "ref": ref, "sha": sha, "repo": map[string]string{"full_name": repo}}
+	}
+	read := map[string]any{
+		"number": pull.number, "state": pull.state, "title": pull.title, "body": pull.body, "draft": false,
+		"html_url": fmt.Sprintf("https://github.com/%s/pull/%d", repo, pull.number),
+		"user":     map[string]string{"login": "legion-implement[bot]"},
+		"base":     side(pull.base, base), "head": side(pull.head, head),
+		"created_at": pull.created.Format(time.RFC3339), "updated_at": pull.updated.Format(time.RFC3339Nano),
+		"closed_at": nil, "merged_at": nil, "merge_commit_sha": nil,
+	}
+	if !listed {
+		read["merged"] = false
+	}
+	return read
+}
+
+func serveCompare(w http.ResponseWriter, r *http.Request, git, dir, basehead string) {
+	baseName, headName, ok := strings.Cut(basehead, "...")
+	if !ok {
+		notFound(w)
+		return
+	}
+	base, head := commitOf(r, git, dir, baseName), commitOf(r, git, dir, headName)
+	if base == "" || head == "" {
+		notFound(w)
+		return
+	}
+	mergeBase, err := gitOut(r, git, dir, "merge-base", "--end-of-options", base, head)
+	if err != nil {
+		notFound(w)
+		return
+	}
+	ahead, err := count(r, git, dir, base+".."+head)
+	if err != nil {
+		http.Error(w, "count the commits of the compare: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	behind, err := count(r, git, dir, head+".."+base)
+	if err != nil {
+		http.Error(w, "count the commits of the compare: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	status := "diverged"
+	switch {
+	case ahead == 0 && behind == 0:
+		status = "identical"
+	case behind == 0:
+		status = "ahead"
+	case ahead == 0:
+		status = "behind"
+	}
+	answer(w, http.StatusOK, map[string]any{"status": status, "ahead_by": ahead, "behind_by": behind, "total_commits": ahead,
+		"base_commit": map[string]string{"sha": base}, "merge_base_commit": map[string]string{"sha": mergeBase}, "files": []any{}})
 }
 
 func serveTree(w http.ResponseWriter, r *http.Request, git, dir, sha string) {
