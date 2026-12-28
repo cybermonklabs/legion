@@ -276,6 +276,7 @@ async function openQuestion(owner: {
 interface ListPlace {
   readonly files: readonly string[];
   readonly from: string;
+  readonly keepsRefusals: boolean;
   readonly name: string;
   readonly open: () => Promise<OpenPlace>;
   readonly owner: Pick<DispatchEvent, "artifact_id" | "issue_key">;
@@ -301,6 +302,7 @@ const LISTS: ListPlace[] = [
   {
     ...ON_ISSUE,
     files: [...LIST, "features/issue/IssueHeader.tsx"],
+    keepsRefusals: false,
     name: "the issue page's header",
     open: openHeader,
   },
@@ -311,6 +313,7 @@ const LISTS: ListPlace[] = [
       "features/issue-page/details-more.tsx",
       "features/issue-page/useIssueSubscribers.ts",
     ],
+    keepsRefusals: false,
     name: "the issue page's Details",
     open: openDetails,
   },
@@ -318,6 +321,7 @@ const LISTS: ListPlace[] = [
     ...ON_DOCUMENT,
     files: [...LIST, "features/document/DocumentPage.tsx"],
     from: "CORE/design-notes",
+    keepsRefusals: true,
     name: "a project document",
     open: openDocument,
     saved: "Design notes",
@@ -325,6 +329,7 @@ const LISTS: ListPlace[] = [
   {
     ...ON_ISSUE,
     files: ["features/inbox/AskRecipients.tsx", "features/issue/UnsubscribeDialog.tsx"],
+    keepsRefusals: true,
     name: "a question on an issue",
     open: () => openQuestion(ON_ISSUE.owner),
   },
@@ -332,6 +337,7 @@ const LISTS: ListPlace[] = [
     ...ON_DOCUMENT,
     files: ["features/inbox/AskRecipients.tsx", "features/issue/UnsubscribeDialog.tsx"],
     from: "this document",
+    keepsRefusals: true,
     name: "a question on a document",
     open: () => openQuestion(ON_DOCUMENT.owner),
     saved: "this document",
@@ -566,41 +572,46 @@ test.each(LISTS)(
   }
 );
 
-test.each(LISTS)("$name says that it requests for the pressed agent alone, and takes no press on another until it says how that one ended", async (place) => {
-  listed = [PLANNER, TESTER];
-  const held = Promise.withResolvers<Response>();
-  answer = () => held.promise;
-  const page = await place.open();
-  const user = userEvent.setup();
-  const rowOf = (title: string) => {
-    const row = within(page.container).getByText(title).closest("li");
-    if (row === null) throw new Error(`${title} is in no list`);
-    return within(row);
-  };
-  try {
-    await user.click(rowOf("Planner").getByRole("button", { name: "Unsubscribe" }));
-    const dialog = within(page.container).getByRole("dialog", { name: "Unsubscribe" });
-    await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
-    expect(await rowOf("Planner").findByRole("button", { name: "Requesting…" })).toHaveAttribute(
-      "aria-disabled",
-      "true"
-    );
-    const other = () => rowOf("Tester").getByRole("button");
-    expect(other().textContent).toBe("Unsubscribe");
-    expect(other()).toHaveAttribute("aria-disabled", "true");
-    await user.click(other());
-    expect(within(page.container).queryByRole("dialog", { name: "Unsubscribe" })).toBeNull();
+test.each(LISTS)(
+  "$name says that it requests for the pressed agent alone, and takes no press on another until it says how that one ended",
+  async (place) => {
+    listed = [PLANNER, TESTER];
+    const held = Promise.withResolvers<Response>();
+    answer = () => held.promise;
+    const page = await place.open();
+    const user = userEvent.setup();
+    const rowOf = (title: string) => {
+      const row = within(page.container).getByText(title).closest("li");
+      if (row === null) throw new Error(`${title} is in no list`);
+      return within(row);
+    };
+    try {
+      await user.click(rowOf("Planner").getByRole("button", { name: "Unsubscribe" }));
+      const dialog = within(page.container).getByRole("dialog", { name: "Unsubscribe" });
+      await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
+      expect(await rowOf("Planner").findByRole("button", { name: "Requesting…" })).toHaveAttribute(
+        "aria-disabled",
+        "true"
+      );
+      const other = () => rowOf("Tester").getByRole("button");
+      expect(other().textContent).toBe("Unsubscribe");
+      expect(other()).toHaveAttribute("aria-disabled", "true");
+      for (const title of ["Tester", "Planner"]) {
+        await user.click(rowOf(title).getByRole("button"));
+        expect(within(page.container).queryByRole("dialog", { name: "Unsubscribe" })).toBeNull();
+      }
 
-    listed = [TESTER];
-    await act(async () => held.resolve(await refusedWith("SUBSCRIBER_NOT_FOUND", 404)()));
-    await waitFor(() => expect(alertText(page)).toBe(NOT_TAKEN));
-    await waitFor(() => expect(other()).not.toHaveAttribute("aria-disabled", "true"));
-    expect(sent).toHaveLength(1);
-  } finally {
-    await act(async () => held.resolve(await taken()));
-    page.close();
+      listed = [TESTER];
+      await act(async () => held.resolve(await refusedWith("SUBSCRIBER_NOT_FOUND", 404)()));
+      await waitFor(() => expect(alertText(page)).toBe(NOT_TAKEN));
+      await waitFor(() => expect(other()).not.toHaveAttribute("aria-disabled", "true"));
+      expect(sent).toHaveLength(1);
+    } finally {
+      await act(async () => held.resolve(await taken()));
+      page.close();
+    }
   }
-});
+);
 
 test.each(LISTS)(
   "$name takes the button from a second person once another person's request is stored",
@@ -637,6 +648,21 @@ test.each(LISTS)(
       await waitFor(() => expect(within(page.container).queryByText("Planner")).toBeNull());
       expect(alertText(page)).toBe(NOT_TAKEN);
       expect(sent).toHaveLength(1);
+      const pending = render(
+        <QueryClientProvider client={page.client}>
+          <PendingWritesIndicator />
+        </QueryClientProvider>
+      );
+      expect(
+        within(pending.container)
+          .queryAllByRole("listitem")
+          .map((row) => row.querySelector("span")?.textContent)
+      ).toEqual(
+        place.keepsRefusals
+          ? [`Not saved: Unsubscribe requested for Planner from ${place.saved} — ${NOT_TAKEN}`]
+          : []
+      );
+      pending.unmount();
     } finally {
       page.close();
     }

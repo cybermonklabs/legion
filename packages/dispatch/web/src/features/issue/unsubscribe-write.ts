@@ -2,7 +2,11 @@ import { isSubscriberNotFound } from "../../api/client";
 import { shape } from "../writes/tab-storage";
 import type { KeptWrite } from "../writes/write-storage";
 import { defineWriteKind } from "../writes/write-store";
-import { UNSUBSCRIBE_AGAIN_NOTE, unsubscribeNameOfEarlierWrite } from "./unsubscribe-words";
+import {
+  UNSUBSCRIBE_AGAIN_NOTE,
+  UNSUBSCRIBE_NOT_TAKEN,
+  unsubscribeNameOfEarlierWrite,
+} from "./unsubscribe-words";
 
 const EARLIER_PATH = /^\/api\/v1(\/(?:artifacts|issues)\/[^/]+\/subscribers\/[^/]+)$/u;
 
@@ -36,6 +40,7 @@ export const unsubscribeWrite = {
     mayBeSavedAlready: (press) => press !== null,
     mayHaveLanded: isSubscriberNotFound,
     name: "unsubscribe",
+    refusalNote: UNSUBSCRIBE_NOT_TAKEN,
     retryAnewNote: UNSUBSCRIBE_AGAIN_NOTE,
   }),
   target: () => undefined,

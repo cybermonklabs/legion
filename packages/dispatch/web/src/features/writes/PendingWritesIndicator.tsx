@@ -36,6 +36,7 @@ import { heldForSignOut, uploadedPercent, waitingToSend } from "./shown-writes";
 import { EVERY_WRITE } from "./write-groups";
 import {
   ofKind,
+  refusalNote,
   retryAnewNote,
   useWriteSelection,
   useWrites,
@@ -60,7 +61,8 @@ function refusedLine(row: Write, refusal: Error): string {
   if (refusal instanceof SendStoppedError) {
     return notConfirmedRowNote({ ...row, anew: retryAnewNote(row) }, refusal);
   }
-  return `Not saved: ${row.label} — ${apiErrorMessage(refusal, NETWORK_ERROR_MESSAGE)}`;
+  const why = refusalNote(row) ?? apiErrorMessage(refusal, NETWORK_ERROR_MESSAGE);
+  return `Not saved: ${row.label} — ${why}`;
 }
 
 function DraftToCopy({ text }: { text: string }): ReactNode {

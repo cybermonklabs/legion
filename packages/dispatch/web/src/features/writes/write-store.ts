@@ -160,6 +160,7 @@ export interface WriteKind<D, K = D> {
   readonly mayHaveLanded?: (refusal: Error) => boolean;
   readonly mayBeSavedAlready?: (detail: D) => boolean;
   readonly retryAnewNote?: string;
+  readonly refusalNote?: string;
 }
 
 // biome-ignore lint/suspicious/noExplicitAny: each write's record is read only by its own kind.
@@ -199,6 +200,10 @@ export function writeDraft(write: Write): string | undefined {
 
 export function retryAnewNote(write: Write): string | undefined {
   return kinds.get(write.kind)?.retryAnewNote;
+}
+
+export function refusalNote(write: Write): string | undefined {
+  return kinds.get(write.kind)?.refusalNote;
 }
 
 export const plainWrite = defineWriteKind<null>({

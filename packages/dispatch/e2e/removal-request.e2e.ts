@@ -74,6 +74,7 @@ interface View {
 
 interface Place {
   readonly from: string;
+  readonly keepsRefusals: boolean;
   readonly name: string;
   readonly open: (page: Page, seeded: Subscription) => Promise<View>;
   readonly saved: string;
@@ -162,6 +163,7 @@ async function openQuestion(page: Page, { askId, at }: Subscription): Promise<Vi
 
 const ISSUE_PAGE: Place = {
   from: "CORE-1",
+  keepsRefusals: false,
   name: "the issue page",
   open: openIssuePage,
   saved: "CORE-1",
@@ -173,6 +175,7 @@ const PLACES: readonly Place[] = [
   { ...ISSUE_PAGE, name: "the issue page's Details", open: openDetailsForm },
   {
     from: "CORE/design-notes",
+    keepsRefusals: true,
     name: "a project document",
     open: openDocument,
     saved: "Design notes",
@@ -180,6 +183,7 @@ const PLACES: readonly Place[] = [
   },
   {
     from: "CORE-1",
+    keepsRefusals: true,
     name: "a question",
     open: openQuestion,
     saved: "CORE-1",
@@ -353,6 +357,10 @@ for (const place of PLACES) {
         expect(sends, "the sends of the press").toBe(lost ? 2 : 1);
         await expect(workerIn(list)).toHaveCount(0);
         await expect(refusal(page)).toContainText(NOT_TAKEN);
+        const kept = `Not saved: ${REQUESTED_LINE} from ${place.saved} — ${NOT_TAKEN}`;
+        await expect(pendingWrites(page).getByText(kept, { exact: true })).toHaveCount(
+          place.keepsRefusals ? 1 : 0
+        );
         expect(await subscriptionEvents(seeded.owner)).toEqual([]);
       });
     });
