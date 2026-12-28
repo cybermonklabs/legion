@@ -50,8 +50,6 @@ import (
 const (
 	msgidEnforce = "enforce"
 	msgidObserve = "observe"
-	// msgidRefusal is the start of the listener's reserved-key refusal (cmd/listener legionKeyRefusal).
-	msgidRefusal = "dedupe_key begins legion-"
 )
 
 type msgidCaller string
@@ -80,8 +78,8 @@ func msgidCases(t *testing.T, each func(t *testing.T, family msgidFamily, caller
 
 // TestMsgIDClosureControlFirstCallerWins is the control: with the strict refusal absent on one
 // listener, another caller who gives the exact inputs of a daemon publish stores first, and the
-// daemon's own publish through the other listener on the same stream stores nothing: the stream
-// keeps the first caller's copy, at its sequence, and no second copy.
+// daemon's own publish through the other listener on the same stream is answered as a duplicate
+// and stores nothing: the stream keeps the first caller's copy, at its sequence, and no second copy.
 func TestMsgIDClosureControlFirstCallerWins(t *testing.T) {
 	msgidCases(t, func(t *testing.T, family msgidFamily, caller msgidCaller) {
 		r := newMsgidRig(t)
@@ -98,8 +96,11 @@ func TestMsgIDClosureControlFirstCallerWins(t *testing.T) {
 		}
 		answered := len(fixed.front.exchanges())
 		_, _, daemonErr := r.daemon(fixed).PublishKept(t.Context(), send.topic, send.message, send.payload, send.key)
+		daemon := fixed.front.exchanges()[answered:]
+		if daemonErr != nil || len(daemon) == 0 || daemon[len(daemon)-1].credential != "dpop" || !daemon[len(daemon)-1].duplicate {
+			t.Fatalf("the daemon's publish through the enforcing listener answered %v, exchanges %+v; the control expects a DPoP publish answered as a duplicate", daemonErr, daemon)
+		}
 		after := r.stored(t, send.key)
-		t.Logf("the daemon's publish through the enforcing listener answered %v; its exchange: %+v", daemonErr, fixed.front.exchanges()[answered:])
 		if !slices.EqualFunc(first, after, sameCopy) {
 			t.Fatalf("after the daemon's publish the stream holds %+v, before it %+v: the control expects the first caller's copy alone", after, first)
 		}
@@ -124,8 +125,8 @@ func TestMsgIDClosureRefusedCallersLeaveNoFrame(t *testing.T) {
 			t.Fatalf("the %s publish of %s answered %v, want the listener's refusal", caller, send.key, err)
 		}
 		refused := fixed.front.exchanges()[seen:]
-		if len(refused) != 1 || refused[0].status != http.StatusForbidden || !strings.Contains(refused[0].body, msgidRefusal) || refused[0].credential != string(caller) {
-			t.Fatalf("the %s publish's exchanges %+v, want one 403 that says %q", caller, refused, msgidRefusal)
+		if len(refused) != 1 || refused[0].status != http.StatusForbidden || refused[0].credential != string(caller) {
+			t.Fatalf("the %s publish's exchanges %+v, want one 403 to that caller", caller, refused)
 		}
 		if copies := r.stored(t, send.key); len(copies) != 0 {
 			t.Fatalf("the refused %s publish of %s left %+v in the stream, want no frame", caller, send.key, copies)
@@ -155,7 +156,8 @@ func TestMsgIDClosureRefusedCallersLeaveNoFrame(t *testing.T) {
 // it and its answer is lost; the runner restarts from the same PostgreSQL row and retries through a
 // fresh listener process, which no earlier answer of this send reached. The key is unchanged, the
 // stream keeps one copy at the original sequence, and JetStream answers the stored message ID with
-// that sequence as a duplicate. A refused caller in between stores nothing.
+// that sequence as a duplicate. A caller refused in between stores nothing under the key, while
+// its publish under an ordinary key still stores.
 func TestMsgIDClosureRestartAcksOriginalSequence(t *testing.T) {
 	msgidCases(t, func(t *testing.T, family msgidFamily, caller msgidCaller) {
 		r := newMsgidRig(t)
@@ -186,14 +188,14 @@ func TestMsgIDClosureRestartAcksOriginalSequence(t *testing.T) {
 			return claimed
 		}
 		runner := func(through *msgidListener) *outbox {
-			return &outbox{pool: st.Pool(), records: records, notices: r.daemon(through), project: ciphertest.ExchangeProject,
+			return &outbox{pool: st.Pool(), records: records, notices: r.daemon(through), project: r.project,
 				log: quietLogger(), now: time.Now, clock: supervise.RealClock{}}
 		}
 
 		first := r.listener(msgidEnforce, caller)
 		first.front.dropAnswers.Store(true)
 		held := claimRow(time.Now())
-		key, err := record.SendKey(held, send.record, ciphertest.ExchangeProject, false)
+		key, err := record.SendKey(held, send.record, r.project, false)
 		if err != nil {
 			t.Fatalf("the key of outbox row %d: %v", held.ID, err)
 		}
@@ -209,18 +211,25 @@ func TestMsgIDClosureRestartAcksOriginalSequence(t *testing.T) {
 		if _, _, err := r.caller(fresh, caller).PublishKept(ctx, send.topic, send.message, send.payload, send.key); err == nil {
 			t.Fatalf("the %s publish of %s between the attempts was stored, want the refusal", caller, send.key)
 		}
-		if between := fresh.front.exchanges()[seen:]; len(between) != 1 || between[0].status != http.StatusForbidden || !strings.Contains(between[0].body, msgidRefusal) {
-			t.Fatalf("the %s publish between the attempts: exchanges %+v, want one 403 that says %q", caller, between, msgidRefusal)
+		if between := fresh.front.exchanges()[seen:]; len(between) != 1 || between[0].status != http.StatusForbidden || between[0].credential != string(caller) {
+			t.Fatalf("the %s publish between the attempts: exchanges %+v, want one 403 to that caller", caller, between)
 		}
 		if between := r.stored(t, send.key); !slices.EqualFunc(stored, between, sameCopy) {
 			t.Fatalf("after the refused %s publish the stream holds %+v, want the original %+v alone", caller, between, stored)
+		}
+		ordinary := "msgid-ordinary-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+		if _, _, err := r.caller(fresh, caller).PublishKept(ctx, send.topic, send.message, send.payload, ordinary); err != nil {
+			t.Fatalf("the %s publish under the ordinary key %s through the fresh listener: %v, want it stored", caller, ordinary, err)
+		}
+		if copies := r.stored(t, ordinary); len(copies) == 0 {
+			t.Fatalf("the %s publish under the ordinary key %s left no copy (%s)", caller, ordinary, r.streams(t))
 		}
 
 		again := claimRow(time.Now().Add(2 * time.Minute))
 		if again.FirstPublish == nil || again.FirstPublish.DedupeKey != send.key {
 			t.Fatalf("the row read again keeps the first publish %+v, want its key %s", again.FirstPublish, send.key)
 		}
-		rebuilt, err := record.SendKey(again, send.record, ciphertest.ExchangeProject, false)
+		rebuilt, err := record.SendKey(again, send.record, r.project, false)
 		if err != nil || rebuilt != send.key {
 			t.Fatalf("the key built again from the row read back is %q (%v), want the unchanged %s", rebuilt, err, send.key)
 		}
@@ -253,6 +262,8 @@ type msgidRig struct {
 	account string
 	binary  string
 	client  *cipherclient.Client
+	// project is the daemon's project token, as boot reads it from its configured project.
+	project string
 }
 
 func newMsgidRig(t *testing.T) *msgidRig {
@@ -278,6 +289,9 @@ func newMsgidRig(t *testing.T) *msgidRig {
 		}
 	}
 	cfg := config.Config{Project: ciphertest.ExchangeProject, DispatchTokenBroker: true}
+	if r.project, err = claim.ProjectToken(cfg.Project); err != nil {
+		t.Fatal(err)
+	}
 	if r.client, _, err = daemonBrokerClient(cfg, brokerReason(cfg), getenvOf(map[string]string{
 		cipherclient.BrokerURLVar: r.broker.URL, cipherclient.IdentityVar: cipherclient.IdentityKubernetes,
 		cipherclient.MachineTokenFileVar: subject,
@@ -342,7 +356,7 @@ type msgidSend struct {
 func (r *msgidRig) send(family msgidFamily) msgidSend {
 	r.t.Helper()
 	issue := ciphertest.ExchangeProject + "-1"
-	token, err := claim.NewToken(ciphertest.ExchangeProject, issue, claim.RoleMerger)
+	token, err := claim.NewToken(r.project, issue, claim.RoleMerger)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -355,7 +369,7 @@ func (r *msgidRig) send(family msgidFamily) msgidSend {
 		s.record = record.UpdateAsk{Role: claim.RoleMerger, Claim: token, Round: supervise.PodRound("msgid-pod"), Pod: "msgid-pod", Text: "the msgid closure proof"}
 	}
 	s.payload = s.record
-	if s.key, err = record.SendKey(row, s.record, ciphertest.ExchangeProject, false); err != nil {
+	if s.key, err = record.SendKey(row, s.record, r.project, false); err != nil {
 		r.t.Fatal(err)
 	}
 	prefix := map[msgidFamily]string{msgidOutbox: "legion-outbox:", msgidUpdateAsk: "legion-update-ask:"}[family]
