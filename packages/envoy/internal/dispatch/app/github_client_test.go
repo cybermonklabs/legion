@@ -73,7 +73,7 @@ func TestGitHubsWritesAnswerTheirClientCall(t *testing.T) {
 	client := &http.Client{Transport: asPerson("alice")}
 
 	linked := githubtest.Link(t, deps.GitHubConnections, alice, githuboauth.User{ID: 10, Login: "alice"}, githuboauth.Tokens{AccessToken: "throwaway_access"})
-	disconnected, err := ops.DisconnectAccount.Call(t.Context(), client, server.URL, nil, nil, nil)
+	disconnected, err := apptest.Call(t.Context(), ops.DisconnectAccount, client, server.URL, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("disconnect the account: %v", err)
 	}
@@ -85,7 +85,7 @@ func TestGitHubsWritesAnswerTheirClientCall(t *testing.T) {
 	const repository = "acme/widgets"
 	githubtest.SeedPublic(t, database.Pool, repository, 3130, 0)
 	hour := time.Hour.Milliseconds()
-	aged, err := ops.AgeState.Call(t.Context(), client, server.URL, nil, nil, wire.GithubAgeInput{Kind: "visibility", Repository: repository, AgeMS: &hour})
+	aged, err := apptest.Call(t.Context(), ops.AgeState, client, server.URL, nil, nil, wire.GithubAgeInput{Kind: "visibility", Repository: repository, AgeMS: &hour})
 	if err != nil || aged.Status != http.StatusNoContent {
 		t.Fatalf("the age hook answered %d, %v; want 204", aged.Status, err)
 	}

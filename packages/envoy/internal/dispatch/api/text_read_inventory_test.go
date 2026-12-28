@@ -850,7 +850,9 @@ func requireScopedReadCoverage(t *testing.T, reads []scopedRead) {
 			t.Errorf("%s is both in the inventory and excluded from it", key)
 		}
 	}
+	visits := visitsOf(t, false, func(route apiRoute) bool { return route.Method == http.MethodGet })
 	for _, key := range slices.Sorted(maps.Keys(mounted)) {
+		visits.addNamed(key)
 		shape := mounted[key].shape()
 		answers := []any{shape.Response}
 		for _, also := range shape.Also {

@@ -141,7 +141,7 @@ func TestEveryWriteRouteChecksWhoPressedIt(t *testing.T) {
 	bob := "bob"
 	writes := 0
 	visits := visitsOf(t, false, func(route apiRoute) bool { return route.Method != http.MethodGet })
-	for _, route := range composedOf(served) {
+	for _, route := range served.routes() {
 		if route.Method == http.MethodGet {
 			continue
 		}

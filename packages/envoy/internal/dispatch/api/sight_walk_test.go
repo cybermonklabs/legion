@@ -438,7 +438,7 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	waiting.issue = f.seenWaiting
 	child := f.seen
 	child.issue = seenChild
-	for _, route := range composedOf(f.rig.served) {
+	for _, route := range f.rig.served.routes() {
 		name := route.Method + " " + route.Pattern
 		if strings.Contains(route.Pattern, "~test") || strings.Contains(route.Pattern, "/_test") {
 			hooks++

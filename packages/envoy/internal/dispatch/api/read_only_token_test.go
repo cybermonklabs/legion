@@ -223,6 +223,9 @@ func readOnlyAnswer(route apiRoute, token readOnlyWalkToken) string {
 }
 
 func declaredClass(route apiRoute) readEntry {
+	if route.ref.namesOperation() {
+		return route.Read
+	}
 	if route.columns {
 		return declaredRowReads()[route.Method+" "+strings.TrimPrefix(route.Pattern, versionPrefix(route.Version))]
 	}

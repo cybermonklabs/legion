@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -33,28 +34,56 @@ import (
 // node write skipped (docs/ask_blocks.go createAskBlock): either way the test fails, naming the
 // ask the create left without a node.
 func everyCreateStoresItsNode(t *testing.T, routes []apiRoute) {
-	rig := newStoreWriterRig(t)
-	ctx := context.Background()
-	fixture := seedEveryKind(t, rig)
+	writes := func(route apiRoute) bool { return route.Method == http.MethodPost && route.Scope != "" }
+	visits := visitsOf(t, true, writes)
+	// Each version has fixtures of its own, since a document takes a rebuild and a suggestion an
+	// accept only once.
+	for _, version := range []apiVersion{apiV1, apiV2} {
+		var names []string
+		for _, route := range routes {
+			if writes(route) && route.Version == version {
+				names = append(names, composedName(route))
+			}
+		}
+		slices.Sort(names)
+		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) { createsStoreTheirNodes(t, names, visits) })
+	}
+}
 
-	var posts []string
-	for _, route := range declarationsOf(routes) {
-		if route.Method == http.MethodPost && route.WriteClass != "" {
-			posts = append(posts, route.Method+" "+route.Pattern)
+// createCallOf is the request of the route name. A test hook takes the same request at both paths.
+func createCallOf(name string) (v2CreateCall, bool) {
+	if call, listed := v2CreateCalls[name]; listed {
+		return call, true
+	}
+	if call, listed := postCalls[name]; listed {
+		return v2CreateCall{postCall: call}, true
+	}
+	for v1, call := range postCalls {
+		if pattern := strings.TrimPrefix(v1, http.MethodPost+" "); strings.Contains(pattern, "/_test") && http.MethodPost+" "+routing.TestHookV2Path(pattern) == name {
+			return v2CreateCall{postCall: call}, true
 		}
 	}
-	slices.Sort(posts)
-	if len(posts) == 0 {
-		t.Fatal("no POST route declares a write class, so the test calls nothing")
-	}
+	return v2CreateCall{}, false
+}
+
+// createsStoreTheirNodes calls each route of names on a server that holds one row of every kind,
+// adding those it called to visits, and then asks graphcensus for a row with no node in its project.
+func createsStoreTheirNodes(t *testing.T, names []string, visits *visits) {
+	t.Helper()
+	rig := newStoreWriterRig(t)
+	fixture := seedEveryKind(t, rig)
 	var blocks []string
-	for _, name := range posts {
-		call, listed := postCalls[name]
+	for _, name := range names {
+		call, listed := createCallOf(name)
 		if !listed {
 			continue
 		}
-		pattern := strings.TrimPrefix(name, http.MethodPost+" ")
-		response := call.send(t, rig.handler, fixture.path(pattern))
+		method, pattern, _ := strings.Cut(name, " ")
+		if call.id != nil {
+			pattern = strings.Replace(pattern, "{id}", call.id(fixture), 1)
+		}
+		response := call.sendAs(t, rig, fixture, method, pattern)
+		visits.addNamed(name)
 		if call.succeeds && (response.Code < 200 || response.Code > 299) {
 			t.Errorf("%s answered %d %s, want a 2xx", name, response.Code, response.Body.String())
 			continue
@@ -65,14 +94,14 @@ func everyCreateStoresItsNode(t *testing.T, routes []apiRoute) {
 	}
 	asks := settledAskBlocks(t, rig, blocks)
 
-	incomplete, err := graphcensus.ProjectComplete(ctx, rig.database.Pool)
+	incomplete, err := graphcensus.ProjectComplete(context.Background(), rig.database.Pool)
 	if err != nil {
 		t.Fatalf("read the rows whose node names no project: %v", err)
 	}
 	if len(incomplete) != 0 {
-		t.Errorf("after every POST route, these rows have no node in their project: %v", incomplete)
+		t.Errorf("after these creates, these rows have no node in their project: %v", incomplete)
 	}
-	t.Logf("called %d POST routes that declare a write class; the settlements opened the asks %v", len(posts), asks)
+	t.Logf("called %d routes; the settlements opened the asks %v", len(names), asks)
 }
 
 type everyKindFixture struct {
@@ -356,6 +385,11 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/settings/new-issue/_test":                                noObject,
 	"POST /api/v1/writes/_test/slow":                                       noObject,
 	"POST /api/v1/github/_test/age":                                        noObject,
+	"POST /api/v1/agents/{session_id}/interrupts":                          noObject,
+	"POST /api/v1/artifacts/{id}/restores":                                 noObject,
+	"POST /api/v1/issues/{key}/status-writes":                              noObject,
+	"POST /api/v1/me/push-subscriptions":                                   noObject,
+	"POST /api/v1/search-records/{id}/opened-hits":                         noObject,
 	"POST /api/v1/markdown/round-trip":                                     noObject,
 	"POST /api/v1/markdown/file-round-trip":                                noObject,
 }

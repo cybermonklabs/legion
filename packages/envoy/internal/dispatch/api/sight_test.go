@@ -91,7 +91,7 @@ func refusesEveryBrowserLate(rule callerRule) bool {
 func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 	t.Parallel()
 	fixture := newSightFixture(t)
-	table := composedOf(fixture.rig.served)
+	table := fixture.rig.served.routes()
 	mounted := len(fixture.rig.served.routeIndex) + len(fixture.rig.served.routeIndexV2)
 	walk := func(t *testing.T, hiddenPrivate bool) {
 		t.Helper()
@@ -232,7 +232,7 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 	admitsABearerAlone := func(route apiRoute) bool { return callerRuleAuth(route.Caller) == "bearer" && route.Sight == sightPath }
 	visits := visitsOf(t, fixture.rig.served.deps.TestHooksEnabled, admitsABearerAlone)
 	bearerOnly := 0
-	for _, route := range composedOf(fixture.rig.served) {
+	for _, route := range fixture.rig.served.routes() {
 		if !admitsABearerAlone(route) {
 			continue
 		}

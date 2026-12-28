@@ -3,11 +3,31 @@ package api
 import (
 	"context"
 	"maps"
+	"net/http"
 	"slices"
 	"testing"
 
 	githubroutes "github.com/sjawhar/envoy/internal/dispatch/github/routes"
 )
+
+// SetComposition gives this package's tests the composition their servers mount, the routes it
+// composes and their published documents (composedByApp): of gives the first two, with a test's hooks
+// on the GitHub snippet cache or nil.
+func SetComposition(of func(*githubroutes.SnippetHooks) (func(RouteMux, context.Context, Deps) Background, func(Deps) []Route), documents func() ([]OpenAPIFile, error)) {
+	composedWithSnippets = func(hooks *githubroutes.SnippetHooks) composition {
+		mount, routes := of(hooks)
+		return composition{Mount: mount, Routes: routes, Documents: documents}
+	}
+	composedByApp = composedWithSnippets(nil)
+}
+
+// NewServerOver is a server of this package's request tests that mounts with mount, a composition
+// of the caller's own, in place of the module list.
+func NewServerOver(t *testing.T, mount func(RouteMux, context.Context, Deps) Background) http.Handler {
+	t.Helper()
+	handler, _, _ := newTestServer(t, testServerOptions{composition: &composition{Mount: mount}})
+	return handler
+}
 
 // WithFrozenHandlerKey is deps for a server whose registries declare the route named name, its
 // method and its pattern, with key in place of its handler.
@@ -21,16 +41,6 @@ func WithFrozenHandlerKey(t testing.TB, deps Deps, name string, key HandlerKey) 
 	declared[index].Handler, declared[index].HandlerKey = nil, key
 	deps.registries = withRouteRegistry(declared)
 	return deps
-}
-
-// SetComposition gives this package's tests the composition their servers mount and the routes it
-// composes (composedByApp): of gives both, with a test's hooks on the GitHub snippet cache or nil.
-func SetComposition(of func(*githubroutes.SnippetHooks) (func(RouteMux, context.Context, Deps) Background, func(Deps) []Route)) {
-	composedWithSnippets = func(hooks *githubroutes.SnippetHooks) composition {
-		mount, routes := of(hooks)
-		return composition{Mount: mount, Routes: routes}
-	}
-	composedByApp = composedWithSnippets(nil)
 }
 
 // GoingExempt is why the going catalogue leaves the route's write out, as its declaration states

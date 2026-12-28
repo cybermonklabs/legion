@@ -11,11 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// composition mounts the API a module list composes, and gives the routes it composes. A test of
-// this package cannot name package app, which imports it.
+// composition mounts the API a module list composes, and gives the routes it composes and their
+// published documents. A test of this package cannot name package app, which imports it.
 type composition struct {
-	Mount  func(mux RouteMux, lifetime context.Context, deps Deps) Background
-	Routes func(deps Deps) []Route
+	Mount     func(mux RouteMux, lifetime context.Context, deps Deps) Background
+	Routes    func(deps Deps) []Route
+	Documents func() ([]OpenAPIFile, error)
 }
 
 // composedByApp is app's own composition, which composed_app_test.go sets before any test runs.
@@ -30,21 +31,9 @@ func mountComposed(with composition, mux RouteMux, lifetime context.Context, dep
 }
 
 // composedTable is every route the module list composes, with the test hooks or without them, on
-// no server: a walk that runs a route's own handler takes composedOf in its place.
+// no server: a walk that runs a route's own handler takes its server's routes in its place.
 func composedTable(hooks bool) []apiRoute {
 	return composedRoutes(composedByApp.Routes(Deps{TestHooksEnabled: hooks}), nil)
-}
-
-// composedOf is every route served serves. The rows of this package come from the server itself,
-// since the composition binds them to a server with no state.
-func composedOf(served *server) []apiRoute {
-	routes := served.routes()
-	for _, route := range served.deps.Routes {
-		if route.module != moduleAPI && route.module != moduleV1Legacy {
-			routes = append(routes, route.route)
-		}
-	}
-	return routes
 }
 
 // visits is the routes one walk reached.
@@ -105,10 +94,12 @@ func visitsOf(t *testing.T, hooks bool, inClass func(apiRoute) bool) *visits {
 	return walk
 }
 
-func (v *visits) add(route apiRoute) {
+func (v *visits) add(route apiRoute) { v.addNamed(composedName(route)) }
+
+func (v *visits) addNamed(name string) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	v.reached[composedName(route)] = true
+	v.reached[name] = true
 }
 
 // everyRoute is the class of a walk that takes the whole composition.
