@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if [ -z "${LEGION_DEADLINE_END:-}" ] && [ -n "${TEST_TIMEOUT:-}" ]; then
-  [[ $TEST_TIMEOUT =~ ^(0|[1-9][0-9]*)$ ]] ||
+  [[ $TEST_TIMEOUT =~ ^-?(0|[1-9][0-9]*)$ ]] ||
     { printf 'runner.sh: TEST_TIMEOUT is %s, not whole seconds\n' "$TEST_TIMEOUT" >&2; exit 2; }
   now=$(date +%s)
   started=$now
@@ -50,7 +50,7 @@ if [ -z "${LEGION_DEADLINE_END:-}" ] && [ -n "${TEST_TIMEOUT:-}" ]; then
   fi
   ((TEST_TIMEOUT > 5)) || [ "$from" != wrapper ] || from=short
   LEGION_DEADLINE_END=$((started + (TEST_TIMEOUT > 5 ? TEST_TIMEOUT - 5 : 1)))
-  export LEGION_DEADLINE_END LEGION_DEADLINE_BUDGET=$TEST_TIMEOUT LEGION_DEADLINE_FROM=$from
+  export LEGION_DEADLINE_END LEGION_DEADLINE_BUDGET=$((TEST_TIMEOUT > 0 ? TEST_TIMEOUT : 0)) LEGION_DEADLINE_FROM=$from
 fi
 
 bun="$TEST_SRCDIR/$1"

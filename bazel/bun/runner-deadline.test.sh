@@ -35,6 +35,13 @@ if [ "$end" != unset ]; then
 fi
 echo "runner-deadline.test.sh: ok, TEST_TIMEOUT 0 runs the command"
 
+got=$(run negative env TEST_TIMEOUT=-3 bash "$runner" env-bun - pkg -- bun) ||
+  fail "the runner refused TEST_TIMEOUT -3, which rules_itest passes once service startup took more than the whole budget"
+read -r end budget _ <<<"$got"
+((end <= $(date +%s) + 1)) || fail "with TEST_TIMEOUT -3 the runner exported LEGION_DEADLINE_END $end, later than 1 s from now"
+[ "$budget" = 0 ] || fail "with TEST_TIMEOUT -3 the runner exported LEGION_DEADLINE_BUDGET $budget, not 0"
+echo "runner-deadline.test.sh: ok, a TEST_TIMEOUT below 0 runs the command with no time left"
+
 ln -s "$(command -v bash)" "$scratch/process-wrapper"
 
 t0=$(date +%s)
