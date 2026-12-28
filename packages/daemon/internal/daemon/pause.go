@@ -121,7 +121,18 @@ func (p *projectPause) launchOwedWithNoStartRow(ended store.Pause, owed []store.
 	}
 }
 
-func (p *projectPause) launchOwed(ctx context.Context, c supervise.Claim, pauseID int64) error {
+func (p *projectPause) pauseStands(ctx context.Context, pauseID int64) error {
+	held, err := p.store.PauseByID(ctx, pauseID)
+	if err != nil {
+		return err
+	}
+	if held.Ended() {
+		return fmt.Errorf("pause %d: %w", pauseID, supervise.ErrPauseEnded)
+	}
+	return nil
+}
+
+func (p *projectPause) launchOwed(ctx context.Context, c supervise.Claim, pauseID int64, write func(context.Context) error) error {
 	return store.Transact(ctx, p.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		held, err := store.LockPauseTx(ctx, tx, pauseID)
 		if err != nil {
@@ -130,7 +141,10 @@ func (p *projectPause) launchOwed(ctx context.Context, c supervise.Claim, pauseI
 		if held.Ended() {
 			return fmt.Errorf("pause %d of %s: %w", pauseID, c.Token, supervise.ErrPauseEnded)
 		}
-		return store.OwePauseLaunchTx(ctx, tx, held, pauseStopClaimOf(c), p.now().UTC())
+		if err := store.OwePauseLaunchTx(ctx, tx, held, pauseStopClaimOf(c), p.now().UTC()); err != nil {
+			return err
+		}
+		return write(ctx)
 	})
 }
 

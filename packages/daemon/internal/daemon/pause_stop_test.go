@@ -571,7 +571,7 @@ func TestAPauseStopsEndOfAStartItCutShortRunsTheResumesStartPassAgainWhenTheResu
 	t.Parallel()
 	r := newPauseRig(t)
 	sup, rt := r.supervisor()
-	sup.deps.PauseLaunchOwed = r.pauses.launchOwed
+	sup.deps.PauseStands, sup.deps.PauseLaunchOwed = r.pauses.pauseStands, r.pauses.launchOwed
 	queued := r.claim(claim.RoleImplementer, supervise.StateQueued)
 	if _, err := r.st.PutClaim(r.ctx, queued); err != nil {
 		t.Fatalf("seed the implementer's claim: %v", err)
