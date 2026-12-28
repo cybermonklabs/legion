@@ -133,6 +133,38 @@ func TestALateDeleteLeavesTheKeyOfTheNextMark(t *testing.T) {
 	}
 }
 
+// The first write of the key expects none, so it lands also after the role's next holder deleted the key.
+func TestAKeyThatALateWriteBringsBackGoesWithTheNextPass(t *testing.T) {
+	s := newPassScene(t)
+	suspendedAgent(s)
+	var late func() error
+	unanswered := s.on(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+		if call.Name != "Links.Write" || call.Key != suspendedKey {
+			return do()
+		}
+		late = do
+		return rolemailbox.ErrTryAgain
+	}))
+	if err := unanswered.Pass(t.Context()); err == nil || late == nil {
+		t.Fatalf("a pass whose write of the key has no answer = %v", err)
+	}
+	s.pass()
+	written := keyOf(s).Session
+	epoch := s.claims("reviewer", "ses_b", native.RoleClaimModeHard)
+	deleted := keyOf(s).Session
+	err := late()
+	if back := keyOf(s).Session; err != nil || written != "ses_a" || deleted != "" || back != "ses_a" {
+		t.Fatalf("the key names %q, %q after the claim of ses_b and %q after the late write (%v), want ses_a, nobody and ses_a", written, deleted, back, err)
+	}
+	s.pass()
+	if key := keyOf(s).Session; key != "" {
+		t.Errorf("after the next pass the key names %q, and ses_b holds the role", key)
+	}
+	if again := s.claims("reviewer", "ses_b", native.RoleClaimModeSoft); again != epoch {
+		t.Errorf("the repeated claim of ses_b hears epoch %d, want its own %d", again, epoch)
+	}
+}
+
 // The holder repeats its claim, and the pass looks at the role, both with the lease from before a suspended
 // session took it. The key that they find is newer than that lease.
 func TestAnActWithAnOlderLeaseLeavesTheKeyOfTheNextHolder(t *testing.T) {

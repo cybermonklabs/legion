@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -33,6 +34,7 @@ func TestRecordsOfOthers(t *testing.T) {
 	t.Run("changed while it is read", func(t *testing.T) { changedWhileRead(t, r) })
 	t.Run("a kept answer", func(t *testing.T) { answerIsKept(t, r) })
 	t.Run("notices", func(t *testing.T) { noticeWithoutItsStream(t, r, r.open(t, client).Notices) })
+	t.Run("a restored snapshot", func(t *testing.T) { restoredRecords(t, r, client) })
 	t.Run("open", func(t *testing.T) { openRefuses(t, r, client) })
 }
 
@@ -198,6 +200,58 @@ func noticeWithoutItsStream(t *testing.T, r *rig, notices roleservice.Notices) {
 	}
 	rolestoretest.Delete(t, r.conn, other.Name)
 	rolestoretest.Make(t, r.cluster, r.conn, rolestoretest.Configs()[bus.Stream])
+}
+
+func restoredRecords(t *testing.T, r *rig, client *nats.Conn) {
+	const deleted = "ACME.tester"
+	keys := map[string]string{
+		leasesStream: role, linksStream: rolelease.Link{Session: "ses_2", Replaced: "ses_1"}.Key(),
+		groupsStream: bus.RoleGroupSmall, outcomesStream: "one",
+	}
+	open := func() map[string]roleservice.Bucket {
+		stores := r.open(t, client)
+		return map[string]roleservice.Bucket{
+			leasesStream: stores.Leases, linksStream: stores.Links,
+			groupsStream: r.bucket(t, client, bus.RoleGroupsBucket), outcomesStream: stores.Outcomes,
+		}
+	}
+	write := func(bucket roleservice.Bucket, key, text string, over uint64) roleservice.Record {
+		t.Helper()
+		if landed, err := bucket.Write(t.Context(), key, storetest.Record(text), over); err != nil || !landed {
+			t.Fatalf("write %s under %s: %t (%v)", text, key, landed, err)
+		}
+		record, err := bucket.Read(t.Context(), key)
+		if err != nil || !record.Found {
+			t.Fatalf("%s is read as %+v (%v)", key, record, err)
+		}
+		return record
+	}
+	r.empty(t, leasesStream, linksStream, groupsStream, outcomesStream)
+	stores, before := open(), map[string]roleservice.Record{}
+	gone := write(stores[leasesStream], deleted, "deleted", 0)
+	for stream, bucket := range stores {
+		replaced := write(bucket, keys[stream], "replaced", 0)
+		before[stream] = write(bucket, keys[stream], "kept", replaced.Revision)
+	}
+	if landed, err := stores[leasesStream].Delete(t.Context(), deleted, gone.Revision); err != nil || !landed {
+		t.Fatalf("delete %s: %t (%v)", deleted, landed, err)
+	}
+	for stream := range keys {
+		snapshot, err := testnats.SnapshotStream(testwait.Context(t), r.conn, stream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rolestoretest.SetBack(t, r.cluster, r.conn, stream, snapshot)
+	}
+	for stream, bucket := range open() {
+		key, want := keys[stream], before[stream]
+		if got, err := bucket.Read(t.Context(), key); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("the restored %s has %q at revision %d under %s (%v), want %q at %d", stream, got.Value, got.Revision, key, err, want.Value, want.Revision)
+		}
+		if stored, err := bucket.Keys(t.Context(), ">"); err != nil || !slices.Equal(stored, []string{key}) {
+			t.Errorf("the restored %s lists %q (%v), want %s alone", stream, stored, err, key)
+		}
+	}
 }
 
 func openRefuses(t *testing.T, r *rig, client *nats.Conn) {

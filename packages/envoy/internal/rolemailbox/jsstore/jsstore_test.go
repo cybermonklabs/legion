@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -425,6 +426,76 @@ func TestAStreamWithoutAnAnswerStopsItsOwnRoles(t *testing.T) {
 		t.Errorf("four silent streams are listed after %v, want them asked side by side", took)
 	}
 	group.Wait()
+}
+
+func TestARestoredSnapshotHasEachCopy(t *testing.T) {
+	t.Parallel()
+	const header = "Envoy-Role-Copy"
+	_, url := testnats.Start(t)
+	conn := connect(t, url)
+	js := jetStream(t, conn)
+	for n := range topology.RoleMailStreams {
+		testnats.CreateStreamOn(t, conn, streamConfig(n, 1))
+	}
+	store := jsstore.New(conn)
+	stored := func(id string) rolemailbox.Copy {
+		t.Helper()
+		c, err := store.Read(t.Context(), mailboxAB+"."+id)
+		if err != nil {
+			t.Fatalf("read copy %s: %v", id, err)
+		}
+		return c
+	}
+	put := func(id string) rolemailbox.Copy {
+		t.Helper()
+		if err := store.Put(t.Context(), mailboxAB+"."+id, map[string]string{header: "record of " + id}, []byte("text of "+id)); err != nil {
+			t.Fatal(err)
+		}
+		return stored(id)
+	}
+	first := put("1")
+	if _, err := js.Publish(ofAB.HoldBarrier(), nil); err != nil {
+		t.Fatal(err)
+	}
+	second := put("2")
+
+	snapshot, err := testnats.SnapshotStream(testwait.Context(t), conn, ofAB.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := js.DeleteStream(ofAB.Name()); err != nil {
+		t.Fatal(err)
+	}
+	if err := testnats.RestoreStream(testwait.Context(t), conn, ofAB.Name(), snapshot); err != nil {
+		t.Fatal(err)
+	}
+	config := streamConfig(ofAB, 1)
+	config.Metadata[bus.StreamIDMetadataKey] = "restored"
+	testnats.UpdateStream(t, js, config)
+
+	box := &rolemailbox.Box{
+		Store: store, Now: time.Now, MaxAge: 72 * time.Hour,
+		Note: func(c rolemailbox.Copy) (string, error) {
+			if c.Meta[header] == "" {
+				return "", rolemailbox.ErrForeign
+			}
+			return c.Meta[header], nil
+		},
+	}
+	want := []rolemailbox.Mailbox{{Name: mailboxAB, Copies: []rolemailbox.Waits{
+		{Ref: first.Ref, First: first.First, Note: "record of 1"}, {Ref: second.Ref, First: second.First, Note: "record of 2"},
+	}}}
+	if boxes, err := box.Waiting(t.Context(), ""); err != nil || !reflect.DeepEqual(boxes, want) {
+		t.Errorf("the restored mailboxes are %+v (%v), want %+v", boxes, err, want)
+	}
+	if left := streamState(t, js, ofAB.Name()).Msgs; left != 3 {
+		t.Errorf("then the stream has %d messages, want both copies and the barrier", left)
+	}
+	for _, c := range []rolemailbox.Copy{first, second} {
+		if got := stored(string(c.ID)); !reflect.DeepEqual(got, c) {
+			t.Errorf("the restored copy is %+v, want %+v", got, c)
+		}
+	}
 }
 
 func roleIn(n topology.RoleMailStream) string {
