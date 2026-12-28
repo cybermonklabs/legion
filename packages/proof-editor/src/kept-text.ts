@@ -1,7 +1,3 @@
-/**
- *
- */
-
 import type * as Y from "yjs";
 
 import { diffDocuments, type RenderedDocument, renderDocument } from "./document-diff";
@@ -64,8 +60,6 @@ function afterRows(current: Y.Doc, rows: readonly KeptRow[]): Y.Doc | undefined 
 
 export const DOCUMENT_SETTLE_MS = 200;
 
-/**
- */
 export function watchDocument(doc: Y.Doc, onChange: () => void): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const changed = (): void => {
@@ -83,8 +77,6 @@ export function watchDocument(doc: Y.Doc, onChange: () => void): () => void {
   };
 }
 
-/**
- */
 export function keptEntries(rows: readonly KeptRow[], current?: Y.Doc): KeptEntry[] {
   let rendered: RenderedDocument | undefined;
   return entriesOf(rows).map((entry) => {

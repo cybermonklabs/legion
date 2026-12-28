@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  A historical result's omitted `not_counted` field is described as depending on
+  the current deploy or workflow, rather than only on the current deploy.
+time: 2026-12-26T01:40:00Z
+custom:
+  Issue: INFRA-7377

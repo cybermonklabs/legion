@@ -126,9 +126,8 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	input := v2Body[defineInput](r)
@@ -247,7 +246,7 @@ func (s *server) boundDefineStatements(ctx context.Context, tx pgx.Tx, deadline 
 	if left <= 0 {
 		return fmt.Errorf("bound a Define's statements: %w", context.DeadlineExceeded)
 	}
-	_, err := tx.Exec(ctx, fmt.Sprintf("set local statement_timeout = '%dms'", int64((left+time.Millisecond-1)/time.Millisecond)))
+	_, err := tx.Exec(ctx, fmt.Sprintf("set local statement_timeout = '%dms'", store.AtLeastMilliseconds(left)))
 	return err
 }
 
@@ -290,8 +289,6 @@ func sideQuestionFrame(id, writer, question string) systemFrame {
 	}
 }
 
-// The claim outlives its listener call. A stopped process leaves a claim that
-// the sweep can take again, using the same delivery key.
 const sideQuestionClaimBound = 2 * dispatchenvoy.CallWindow
 
 const sideQuestionClaimable = `(question_owed or
@@ -574,7 +571,7 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person st
 		if err != nil {
 			return defineSubject{}, err
 		}
-		if !viewerSeesEveryRow(viewer) {
+		if !access.SeesEveryRow(viewer) {
 			found, sees, err := readAskSeen(asof.WithoutCut(ctx), s.deps.Store.Pool, askID, viewer)
 			if err != nil {
 				return defineSubject{}, err
