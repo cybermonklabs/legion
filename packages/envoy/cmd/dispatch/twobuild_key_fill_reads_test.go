@@ -34,6 +34,9 @@ const (
 	aServiceAlone    = "a service account alone may read it, and this test signs in as a person"
 	ofTheProcesses   = "it lists the processes that serve the database, which this test starts and stops"
 	readByTheAsker   = "the test of the short answers reads it, as the person who asked"
+	readWithGitHub   = "the test of the reads that ask GitHub reads it, beside a stand-in"
+	readByAService   = "the test of a service account's reads reads it"
+	readByTheWorker  = "the test of a run's report reads it, as the worker who sent the report"
 )
 
 // unreadRoutes are the reads that the comparison leaves out, by their path below /api/v1 or /api/v2, each with why.
@@ -46,20 +49,26 @@ var unreadRoutes = func() map[string]string {
 			"/request-keys/{key}/received", "/settings/credential-broker", "/settings/text-model",
 		},
 		outsideTheServer: {
-			"/agents/pods", "/agents/{session_id}/stream/history", "/ci-verification", "/deploys",
+			"/agents/pods", "/agents/{session_id}/stream/history",
 			"/credential-grants", "/credential-requests", "/machine-logins", "/me/signins", "/signins",
-			"/github/app-installation/{owner}/{repo}", "/repositories/{owner}/{repo}/app-installation",
+		},
+		readWithGitHub: {
+			"/ci-verification", "/github/app-installation/{owner}/{repo}", "/repositories/{owner}/{repo}/app-installation",
 			"/repositories/{owner}/{repo}/forward-merge", "/repositories/{owner}/{repo}/snippet",
-			"/merge-bot/groups", "/merge-bot/journal", "/merge-bot/shadow", "/merge-bot/staging", "/merge-bot/tree-checks",
-			"/merge-window/decisions", "/merge-window/labels", "/merge-window/repos/{owner}/{name}/tail",
-			"/projects/{key}/architecture", "/projects/{key}/architecture-source",
+			"/merge-bot/shadow", "/merge-window/repos/{owner}/{name}/tail",
+		},
+		readByTheWorker: {
+			"/issues/{key}/runs/{run}/report", "/issues/{key}/runs/{run}/reports/{receipt}",
+		},
+		readByAService: {
+			"/access/projects/{key}/repositories", "/covered-repositories",
 		},
 		aModelsRun: {
 			"/asks/{id}/rewrites/stream", "/definitions/{id}", "/definitions/{id}/stream",
 			"/going-runs/{id}", "/going-runs/{id}/events", "/going-runs/{id}/plan",
 		},
 		aServiceAlone: {
-			"/access/person", "/access/projects/{key}/repositories", "/projects/{key}/exclusion-roster",
+			"/access/person", "/projects/{key}/exclusion-roster",
 			"/projects/{key}/membership", "/projects/{key}/privacy-state",
 		},
 		ofTheProcesses: {
@@ -87,7 +96,25 @@ var pastRoutes = []string{
 }
 
 // clockMembers are the members that each read takes from its own clock.
-var clockMembers = []string{"as_of", "read_at", "age_seconds", "oldest_lacking_seconds"}
+var clockMembers = []string{"as_of", "read_at", "computed_at", "age_seconds", "oldest_lacking_seconds"}
+
+// readCaller is who sends the reads. The routes that answers holds have to give this caller rows, and the others may refuse it.
+type readCaller struct {
+	header  readHeader
+	answers func(path string) bool
+}
+
+func signedInPerson() readCaller {
+	return readCaller{sameHeader(asUser(dispatchTestLogin)), func(string) bool { return true }}
+}
+
+func sessionWithTheSharedToken() readCaller {
+	return readCaller{sameHeader(agentBearer()), func(path string) bool {
+		return slices.Contains([]string{
+			"/artifacts/{id}/text", "/asks/{id}", "/comments/{id}", "/issues/{key}", "/issues/{key}/references", "/issues/{key}/steps", "/priorities", "/references",
+		}, path)
+	}}
+}
 
 type mountedRoute struct {
 	Method string `json:"method"`
@@ -207,7 +234,7 @@ func writeRowsOfEveryKind(t *testing.T, builds *twoBuilds) *keylessWorld {
 	const passage = "The handbook, written twice."
 	p.createProject(t, w.project, "Rows that the previous build wrote")
 	w.issue, w.spec = createDocument(t, p, w.project, "Each row reads back the same",
-		"# Rows\n\nThe "+readBackEarlierWord+" stands.\n\n- [ ] A task of the spec\n")
+		"# Rows\n\nThe "+readBackEarlierWord+" stands.\n\n:::requirement{#r1}\nEach row reads back the same.\n:::\n\n- [ ] A task of the spec\n")
 	issue, project, agent := "/api/v1/issues/"+w.issue, "/api/v1/projects/"+w.project, "/api/v1/agents/"+readBackSession
 	uploadText(t, p, issue+"/artifacts", "notes.md", "# Notes\n\nA note on the issue.\n", nil)
 	handbook, _ := uploadText(t, p, project+"/artifacts", "handbook.md", "# Handbook\n\nThe handbook, written once.\n", nil)
@@ -244,19 +271,26 @@ func writeRowsOfEveryKind(t *testing.T, builds *twoBuilds) *keylessWorld {
 	p.createProject(t, w.elsewhere, "Another project of the read-back")
 	elsewhere, _ := createDocument(t, p, w.elsewhere, "An issue of the other project", "# Elsewhere\n\nIts own passage.\n")
 	asSession(intentSessionTwo, "/api/v1/issues/"+elsewhere+"/asks", map[string]any{"question": "Does the other project ask as well?", "options": choices})
-	p.call(t, http.MethodPost, "/api/v1/issues", jsonBody(t, map[string]any{
+	var child struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal(p.call(t, http.MethodPost, "/api/v1/issues", jsonBody(t, map[string]any{
 		"project": w.project, "title": "A child whose create was checked for a near copy", "spec": "# Child\n\nWords that no other issue holds.\n", "parent": w.issue,
-	}), http.StatusCreated)
+	}), http.StatusCreated), &child); err != nil {
+		t.Fatal(err)
+	}
 	nearCopy := awaitStoredID(t, builds, "the near-copy check of a create", `select id::text from near_copy_checks where project_key = $1 order by created_at, id limit 1`, w.project)
 	post("/api/v1/priorities", map[string]any{"id": w.priority, "title": "Read every row back"})
 	p.call(t, http.MethodPatch, issue, jsonBody(t, map[string]any{
-		"advances": []string{w.priority}, "blocked_by": []string{elsewhere}, "labels": []string{"keyless"},
+		"advances": []string{w.priority}, "blocked_by": []string{elsewhere}, "labels": []string{"keyless", "legion"},
 		"external_links": []map[string]string{{"url": "https://example.com/the-design"}},
 	}), http.StatusOK)
 
 	put("/api/v1/me/issues/"+w.issue+"/state", map[string]any{"pinned": true})
 	put("/api/v1/me/documents/"+w.spec+"/read", map[string]any{"version": 1})
 	put("/api/v1/me/agents/"+intentSessionOne+"/state", map[string]any{"pinned": true})
+
+	w.writeRelationshipRows(t, builds, child.Key, quoted)
 
 	w.places = strings.NewReplacer(
 		"/issues/{key}/artifacts/{slug}", "/issues/"+w.issue+"/artifacts/"+model.ArtifactSlug("notes.md"),
@@ -294,6 +328,30 @@ func writeRowsOfEveryKind(t *testing.T, builds *twoBuilds) *keylessWorld {
 	return w
 }
 
+// keylessColumns are the keys that the world's rows wait for, each as its table and its column.
+func keylessColumns() []string {
+	var keys []string
+	for column, tables := range map[string]string{
+		"project_key": `artifact_versions ask_followers asks broadcasts comments handoffs messages user_issue_state
+			ask_block_refs comment_block_refs graph_tuples issue_resolved priority_nodes priority_tuples refs workflow_nodes
+			workflow_run_launches workflow_run_reports workflow_tuples`,
+		"subject_project": `artifacts events graph_nodes`,
+		"maker_key":       `search_records`,
+		"target_project_key": `delivery_pull_requests delivery_run_jobs delivery_run_warnings delivery_runs deploys merge_bot_outcomes
+			merge_bot_pull_request_claims merge_bot_staging_left merge_bot_tells merge_window_events merge_window_label_writes
+			pull_request_former_heads pull_request_heads pull_request_link_reads`,
+		"target_project_keys": `branch_commits ci_check_map_heads ci_check_maps commit_holds commit_pull_reads merge_bot_merges
+			merge_bot_run_causes merge_bot_staging_cancels merge_bot_staging_pushes merge_bot_stagings merge_bot_tree_checks
+			merge_window_stack_lending`,
+	} {
+		for _, table := range strings.Fields(tables) {
+			keys = append(keys, table+"."+column)
+		}
+	}
+	slices.Sort(keys)
+	return keys
+}
+
 // queries are the queries that each route is read with. A route without an entry is read with none.
 func (w *keylessWorld) queries() map[string][]url.Values {
 	queries := map[string][]url.Values{}
@@ -310,6 +368,8 @@ func (w *keylessWorld) queries() map[string][]url.Values {
 	window := url.Values{"from": {asof.CutAt(w.later.Time().Add(-24 * time.Hour)).String()}, "to": {w.later.String()}}
 	sessions := url.Values{"id": {intentSessionOne, seedFollower, "a-session-nobody-saw"}}
 	targets := url.Values{"ref": {address, address + "/ask/" + w.ask}}
+	ofRepository := url.Values{"repo": {rolloutRepo}}
+	repositoryDay := url.Values{"repo": {rolloutRepo}, "day": day["day"]}
 
 	v1("/agents/known", sessions)
 	v2("/known-sessions", sessions)
@@ -318,7 +378,11 @@ func (w *keylessWorld) queries() map[string][]url.Values {
 	v1("/artifacts/{id}/spec-form", url.Values{"version": {"1"}})
 	v1("/asks/open", nil, ofProject, ofOther, url.Values{"author_session": {intentSessionOne}})
 	v2("/asks", nil, ofProject, ofOther, url.Values{"project": {w.project}, "state": {"open"}}, url.Values{"source": {"artifact:" + w.spec}})
-	both("/block-links", url.Values{"from": {address + "/spec"}, "to": {address + "/spec"}})
+	both("/block-links", url.Values{"from": {address + "/artifact/" + model.ArtifactSlug("reasons.md")}, "to": {address + "/spec"}})
+	both("/deploys", ofRepository)
+	for _, path := range []string{"/merge-bot/groups", "/merge-bot/journal", "/merge-bot/staging", "/merge-bot/tree-checks", "/merge-window/decisions", "/merge-window/labels"} {
+		v2(path, repositoryDay)
+	}
 	v2("/design-gate-changes", day)
 	v2("/workflow-changes", day)
 	v2("/events/pages", url.Values{"issue": {w.issue}})
@@ -335,7 +399,7 @@ func (w *keylessWorld) queries() map[string][]url.Values {
 	v1("/priorities", nil, ofProject)
 	both("/projects/{key}/legion/observations", window)
 	v1("/projects/{key}/related", url.Values{"title": {"Keep the " + readBackEarlierWord}})
-	v1("/projects/{key}/results", url.Values{"commit": {strings.Repeat("0123456789", 4)}})
+	v1("/projects/{key}/results", url.Values{"commit": {strings.Repeat("c", 40)}})
 	both("/reference-reads", url.Values{"read": {"/api/v1/issues/" + w.issue + "/references"}})
 	both("/reference-targets", targets)
 	both("/references", url.Values{"to": {address}})
@@ -399,8 +463,8 @@ func dropMembers(value any, names []string) {
 	}
 }
 
-func readWithoutClocks(t *testing.T, p *dispatchProcess) func(versionRead) versionAnswer {
-	through := readThrough(t, p)
+func readWithoutClocks(t *testing.T, p *dispatchProcess, caller readHeader) func(versionRead) versionAnswer {
+	through := readAs(t, p, caller)
 	return func(read versionRead) versionAnswer {
 		t.Helper()
 		answer := through(read)
@@ -419,18 +483,77 @@ func readWithoutClocks(t *testing.T, p *dispatchProcess) func(versionRead) versi
 	}
 }
 
-func requireEveryRouteAnswered(t *testing.T, routes []string, reads []versionRead, manifest versionManifest) {
+// holdsRows says whether an answer shows a row. A list or a report shows one in some list of its top level, and an item is
+// one by itself. An answer without a list shows one where it says something that the request did not send.
+func holdsRows(answer versionAnswer, target string) bool {
+	if !strings.HasPrefix(answer.header.Get("Content-Type"), "application/json") {
+		return len(answer.body) > 0
+	}
+	decoded, err := decodeVersionJSON(answer.body)
+	if err != nil {
+		return false
+	}
+	if members, object := decoded.(map[string]any); object {
+		for _, name := range []string{"id", "key"} {
+			if named, _ := members[name].(string); named != "" {
+				return true
+			}
+		}
+		lists := 0
+		for _, member := range members {
+			if list, isList := member.([]any); isList {
+				if len(list) > 0 {
+					return true
+				}
+				lists++
+			}
+		}
+		if lists > 0 {
+			return false
+		}
+	}
+	sent, err := url.QueryUnescape(target)
+	if err != nil {
+		return false
+	}
+	return saysMoreThan(sent, decoded)
+}
+
+func saysMoreThan(sent string, value any) bool {
+	switch value := value.(type) {
+	case nil:
+		return false
+	case string:
+		return !strings.Contains(sent, value)
+	case bool:
+		return value
+	case []any:
+		return len(value) > 0
+	case map[string]any:
+		for _, member := range value {
+			if saysMoreThan(sent, member) {
+				return true
+			}
+		}
+		return false
+	default:
+		return fmt.Sprint(value) != "0"
+	}
+}
+
+func requireEveryRouteAnswered(t *testing.T, caller readCaller, routes []string, reads []versionRead, manifest versionManifest) {
 	t.Helper()
 	answers := map[string][]string{}
 	answered := map[string]bool{}
 	for _, read := range reads {
 		answer := manifest.answers[read.key()]
 		answers[read.route] = append(answers[read.route], fmt.Sprintf("%s: %d %s", read.target, answer.status, abbreviatedBody(answer.body)))
-		answered[read.route] = answered[read.route] || answer.status/100 == 2
+		answered[read.route] = answered[read.route] || answer.status/100 == 2 && holdsRows(answer, read.target)
 	}
 	for _, route := range routes {
-		if _, unread := unreadRoutes[versionedPath(route)]; !unread && !answered["GET "+route] {
-			t.Errorf("GET %s answers no read with success, so the comparison would hold little of it:\n\t%s", route, strings.Join(answers["GET "+route], "\n\t"))
+		path := versionedPath(route)
+		if _, unread := unreadRoutes[path]; !unread && caller.answers(path) && !answered["GET "+route] {
+			t.Errorf("GET %s answers no read with a row, so the comparison would hold little of it:\n\t%s", route, strings.Join(answers["GET "+route], "\n\t"))
 		}
 	}
 }
@@ -442,11 +565,31 @@ func skipBesideThisSourcesOwnBuild(t *testing.T) {
 	}
 }
 
-// requireRowsWithoutKeys takes each key as its table and its column, with a dot between them.
-func requireRowsWithoutKeys(t *testing.T, builds *twoBuilds, keys ...string) {
+// keysToCome gives the keys, each written as table.column, that the previous build's schema does not have yet. That build
+// gives the others to each row it writes.
+func keysToCome(t *testing.T, builds *twoBuilds, keys ...string) []string {
 	t.Helper()
-	if paused := queryRows(t, builds, "read whether the key fill is paused", `select paused::text from key_fill_control`); !slices.Equal(paused, []string{"true"}) {
-		t.Fatalf("after the migration of a stored database key_fill_control holds %v, want the fill paused", paused)
+	held := queryRows(t, builds, "read the previous schema's keys", `select table_name || '.' || column_name from information_schema.columns
+		where table_schema = 'public' and table_name || '.' || column_name = any($1::text[])`, keys)
+	return slices.DeleteFunc(keys, func(key string) bool { return slices.Contains(held, key) })
+}
+
+// migrateWithoutFill runs the migrations and leaves the key fill paused, as an operator finds it who has not started it.
+func migrateWithoutFill(t *testing.T, builds *twoBuilds) {
+	t.Helper()
+	paused := hasTable(t, builds.database, "key_fill_control")
+	builds.migrateLane(t, builds.executable)
+	if paused {
+		migrateSQL(t, builds.database, `update key_fill_control set paused = true`)
+	} else if read := queryRows(t, builds, "read whether the key fill is paused", `select paused::text from key_fill_control`); !slices.Equal(read, []string{"true"}) {
+		t.Fatalf("after the migration of a stored database key_fill_control holds %v, want the fill paused", read)
+	}
+}
+
+func requireRowsWithoutKeys(t *testing.T, builds *twoBuilds, keys []string) {
+	t.Helper()
+	if len(keys) == 0 {
+		t.Logf("the %s has every key already, so no read below meets a row without one", builds.previousName())
 	}
 	for _, key := range keys {
 		table, column, _ := strings.Cut(key, ".")
@@ -468,8 +611,9 @@ func finishKeyFill(t *testing.T, builds *twoBuilds) {
 
 // requireEachReadAnswersAsThePreviousBuild has the previous build write rows of every kind and answer each read, at its
 // own schema. Then it migrates the database, fills the keys if filled says so, and compares the current build's answers.
+// The caller sends the reads of both.
 // The previous build's versions of a document have a test of their own.
-func requireEachReadAnswersAsThePreviousBuild(t *testing.T, filled bool) {
+func requireEachReadAnswersAsThePreviousBuild(t *testing.T, caller readCaller, filled bool) {
 	t.Helper()
 	skipBesideThisSourcesOwnBuild(t)
 	builds := newTwoBuildsOnThePreviousSchema(t)
@@ -480,15 +624,16 @@ func requireEachReadAnswersAsThePreviousBuild(t *testing.T, filled bool) {
 	routes := readsOfBothBuilds(t, previous)
 	world := writeRowsOfEveryKind(t, builds)
 	reads := world.everyRead(t, routes)
-	manifest := recordManifest(t, readWithoutClocks(t, previous), reads)
-	requireEveryRouteAnswered(t, routes, reads, manifest)
+	manifest := recordManifest(t, readWithoutClocks(t, previous, caller.header), reads)
+	requireEveryRouteAnswered(t, caller, routes, reads, manifest)
 	openAsks := versionRead{target: "/api/v1/asks/open?" + url.Values{"project": {world.project}}.Encode()}
 	if answer := manifest.answers[openAsks.key()]; !strings.Contains(string(answer.body), world.ask) {
 		t.Fatalf("the previous build does not list the project's open question: %d %s", answer.status, abbreviatedBody(answer.body))
 	}
 	stopProcess(t, previous)
 
-	builds.migrateLane(t, builds.executable)
+	keys := keysToCome(t, builds, keylessColumns()...)
+	migrateWithoutFill(t, builds)
 	if filled {
 		finishKeyFill(t, builds)
 	}
@@ -502,11 +647,9 @@ func requireEachReadAnswersAsThePreviousBuild(t *testing.T, filled bool) {
 	awaitNothingOwed(t, builds.database)
 	awaitKeywordFillPast(t, builds.database, world.later, store.TextVersionsRules)
 	if !filled {
-		requireRowsWithoutKeys(t, builds, "artifact_versions.project_key", "artifacts.subject_project", "ask_followers.project_key",
-			"asks.project_key", "broadcasts.project_key", "comments.project_key", "events.subject_project", "handoffs.project_key",
-			"messages.project_key", "search_records.maker_key", "user_issue_state.project_key")
+		requireRowsWithoutKeys(t, builds, keys)
 	}
-	reading := manifest.withCompatibleResultsAbsentMarker(builds.build.commit, readEvery(reads, readWithoutClocks(t, current)))
+	reading := manifest.withCompatibleResultsAbsentMarker(builds.build.commit, readEvery(reads, readWithoutClocks(t, current, caller.header)))
 	lines, additions := manifest.differences(reading, acrossBuilds)
 	if len(lines) > 0 {
 		t.Errorf("%d of %d reads differ from the %s:\n%s", len(lines), len(reads), builds.previousName(), strings.Join(lines, "\n"))
@@ -531,13 +674,19 @@ func requireEachReadAnswersAsThePreviousBuild(t *testing.T, filled bool) {
 // reads, and the key fill waits for an operator. While nothing is private, each read then answers as before.
 func TestEachReadAnswersAsThePreviousBuildWhileTheKeyFillIsPaused(t *testing.T) {
 	t.Parallel()
-	requireEachReadAnswersAsThePreviousBuild(t, false)
+	requireEachReadAnswersAsThePreviousBuild(t, signedInPerson(), false)
+}
+
+// The database takes a session's rights from other settings than a person's, so a session sends the same reads.
+func TestEachReadOfASessionAnswersAsThePreviousBuildWhileTheKeyFillIsPaused(t *testing.T) {
+	t.Parallel()
+	requireEachReadAnswersAsThePreviousBuild(t, sessionWithTheSharedToken(), false)
 }
 
 // Once the key fill has given the previous build's rows their keys, each read still answers as that build did.
 func TestEachReadAnswersAsThePreviousBuildOnceTheKeyFillHasEnded(t *testing.T) {
 	t.Parallel()
-	requireEachReadAnswersAsThePreviousBuild(t, true)
+	requireEachReadAnswersAsThePreviousBuild(t, signedInPerson(), true)
 }
 
 // storeShortAnswer stores what a server stores of a short answer whose model was given the comment: the run, its source,
@@ -638,10 +787,11 @@ func TestAShortAnswerAndAnOpenedHitFromBeforeTheReleaseStandWhileTheKeyFillIsPau
 	search := awaitSearch(t, builds, previous, project)
 	stopProcess(t, previous)
 
-	builds.migrateLane(t, builds.executable)
-	current := builds.startCurrent(t, env)
-	requireRowsWithoutKeys(t, builds, "comments.project_key", "going_events.project_key", "going_request_posts.project_key",
+	keys := keysToCome(t, builds, "comments.project_key", "going_events.project_key", "going_request_posts.project_key",
 		"going_requests.project_key", "search_records.maker_key")
+	migrateWithoutFill(t, builds)
+	current := builds.startCurrent(t, env)
+	requireRowsWithoutKeys(t, builds, keys)
 
 	if answer := shortAnswer(t, current, old); answer != want {
 		t.Errorf("a short answer from before the release reads %q, want %q", answer, want)

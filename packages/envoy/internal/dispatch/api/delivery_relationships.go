@@ -11,9 +11,9 @@ import (
 )
 
 func (s *server) projectDeliveryRowsOn(ctx context.Context, q store.Queryer, pop *deliveryPopulation, earlier *[]delivery.DeliveryPullRequest) error {
-	viewer, held := viewerFrom(ctx)
-	if !held || viewer.All {
-		return nil
+	viewer, err := s.requestViewer(ctx)
+	if err != nil || viewer.All {
+		return err
 	}
 	populations := [][]delivery.DeliveryPullRequest{pop.prs, pop.waiting}
 	if earlier != nil {
@@ -70,18 +70,6 @@ func (s *server) projectDeliveryRowsOn(ctx context.Context, q store.Queryer, pop
 		*earlier = project(*earlier)
 	}
 	return nil
-}
-
-func (s *server) projectDeliveryCheckRuns(ctx context.Context, repo string, checks delivery.RunsWithJobs) (delivery.RunsWithJobs, error) {
-	if _, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); !carried {
-		return checks, nil
-	}
-	ctx, tx, viewer, err := s.beginItemRead(ctx)
-	if err != nil {
-		return delivery.RunsWithJobs{}, err
-	}
-	defer tx.Rollback(ctx)
-	return s.projectDeliveryCheckRunsOn(ctx, tx, viewer, repo, checks)
 }
 
 func (s *server) projectDeliveryCheckRunsOn(ctx context.Context, q store.Queryer, viewer model.Viewer, repo string, checks delivery.RunsWithJobs) (delivery.RunsWithJobs, error) {

@@ -101,10 +101,14 @@ func RowSecurityPredicate(classes RowSecurityList, name, alias string, viewer Ro
 	} else {
 		home += " or (" + key + " is null and (" + viewer.Open + "))"
 	}
-	if !table.HasTargets() {
-		return "(" + home + ")", nil
+	rule := "(" + home + ")"
+	if table.NamedProjects != "" {
+		rule += " and coalesce(" + ofRow(table.NamedProjects, column) + ", '{}') <@ (" + viewer.Projects + ")::text[]"
 	}
-	rule := "(" + home + ") and " + rowSecurityTargetPredicate(column(table.TargetColumn()), table.EachTarget, column, viewer)
+	if !table.HasTargets() {
+		return rule, nil
+	}
+	rule += " and " + rowSecurityTargetPredicate(column(table.TargetColumn()), table.EachTarget, column, viewer)
 	if table.SourceRuleFor != "" {
 		rule += " and " + sourceRulePredicate(table, name, column, viewer)
 	}

@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -13,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/attributiontext"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -179,6 +181,58 @@ func TestAMergeBotAnswerListsNoHiddenPullRequest(t *testing.T) {
 	}
 }
 
+// TestTheMergeQueuesTailAnswersTheSameOnceItsServerTablesClose asks the route, so each statement goes through the request
+// pool with the rules that the route declares. The control gives requests the closed tables back.
+func TestTheMergeQueuesTailAnswersTheSameOnceItsServerTablesClose(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	handler, database, _ := newTestServer(t, testServerOptions{mergeWindowRepos: []string{"acme/widgets"}, clock: clocktest.New(at)})
+	seedPeople(t, database, "alice", "bob")
+	createTestProject(t, handler, "PRIV", "OPEN")
+	seedExec(t, database, "a visible project that holds the repository", `update projects set default_repo='acme/widgets' where key='OPEN'`)
+	seedRelationshipHead(t, database, "acme/widgets", 7007, "hidden-head", "PRIV-7007")
+	seedReadPullRequest(t, database, "acme/widgets", 8, "visible-head")
+	for minute, entries := range []string{
+		`[{"number":8,"head":"visible-head","position":1,"state":"QUEUED"}]`,
+		`[{"number":8,"head":"visible-head","position":1,"state":"QUEUED"},{"number":7007,"head":"hidden-head","position":2,"state":"QUEUED"}]`,
+	} {
+		seedExec(t, database, "a read of the merge queue", `insert into merge_bot_queue_reads (repo, read_at, groups, entries)
+			values ('acme/widgets', $1, public.merge_window_queue_groups($2::jsonb), $2::jsonb)`, at.Add(time.Duration(minute-60)*time.Minute), entries)
+	}
+	tails := func(state string, entries map[string]int) map[string]string {
+		t.Helper()
+		bodies := map[string]string{}
+		for login, want := range entries {
+			response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/merge-window/repos/acme/widgets/tail", nil, login)
+			requireTaken(t, "read the queue's tail as "+login+", "+state, response, http.StatusOK)
+			if tail := decodeBody[delivery.WindowTail](t, response); tail.QueueEntries != want {
+				t.Errorf("%s, %s reads a queue of %d entries, want %d", state, login, tail.QueueEntries, want)
+			}
+			bodies[login] = response.Body.String()
+		}
+		return bodies
+	}
+	everyone, outside := map[string]int{"alice": 2, "bob": 2}, map[string]int{"alice": 2, "bob": 1}
+	turn := func(visibility string) {
+		t.Helper()
+		seedExec(t, database, "the project's visibility", `update projects set owner = 'alice', visibility = $1 where key = 'PRIV'`, visibility)
+	}
+	public := tails("with every project public", everyone)
+	turn("private")
+	private := tails("with PRIV private", outside)
+	for _, table := range []string{"merge_bot_groups", "merge_bot_queue_reads", "ci_lane_covers", "ci_receipt_debts", "merge_window_base_force_pushes"} {
+		seedExec(t, database, "open "+table, `alter table `+table+` disable row level security`)
+		seedExec(t, database, "grant "+table, `grant select on `+table+` to dispatch_app`)
+	}
+	if got := tails("with PRIV private and the tables open", outside); !maps.Equal(got, private) {
+		t.Errorf("with PRIV private the tails are\n%v\nand with the tables open\n%v", private, got)
+	}
+	turn("public")
+	if got := tails("with every project public and the tables open", everyone); !maps.Equal(got, public) {
+		t.Errorf("with every project public the tails are\n%v\nand with the tables open\n%v", public, got)
+	}
+}
+
 func TestARankThatNamesAnIssueAndNoProjectIsRedactedWhileAProjectIsPrivate(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -224,6 +278,11 @@ func seedReadPullRequest(t *testing.T, database *store.Store, repo string, numbe
 			attribution_branch_keys, attribution_cited_issues)
 		values ($1::text, $2::integer, 'Merged', 'https://github.com/' || $1::text || '/pull/' || ($2::integer)::text, 'alice', now(), $1::text,
 			'{}', '{}', '{}', '{}', '{}', '{}', '{}')`, repo, number)
+	// A repository that a hidden project names shows a pull request only once its claims are settled, which the server's
+	// worker does after the write commits.
+	if err := database.SettleItemClaimMarks(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func seedRelationshipHead(t *testing.T, database *store.Store, repo string, number int, head, issue string) {

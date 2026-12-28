@@ -1087,7 +1087,7 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if answerNotModified(w, r, etag) {
+	if s.bodyNotModified(w, r, etag) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, answer)

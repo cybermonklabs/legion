@@ -17,7 +17,7 @@ type mergeBotVisibility struct {
 }
 
 func (s *server) readMergeBotVisibility(ctx context.Context, q store.Queryer, viewer model.Viewer, repo string, numbers []int) (mergeBotVisibility, error) {
-	visible := mergeBotVisibility{all: viewer.All || viewer.EveryProject}
+	visible := mergeBotVisibility{all: viewer.All || viewer.EveryProject, projects: viewer.Sees}
 	if visible.all {
 		return visible, nil
 	}
@@ -113,7 +113,8 @@ func (v mergeBotVisibility) shadow(report *mergeBotShadowV2) {
 }
 
 // staging leaves out of report what the reader may not see. named holds, of each departure whose test can name another
-// pull request, the ones that it may name.
+// pull request, the ones that it may name. An issue that lends its rank is in none of them: mergeBotStagingCauses gives
+// the texts that can name one.
 func (v mergeBotVisibility) staging(report *mergeBotStagingsV2, named map[mergeBotDeparture][]int) {
 	if v.all {
 		return

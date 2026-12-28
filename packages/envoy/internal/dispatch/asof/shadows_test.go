@@ -332,6 +332,48 @@ func TestTheShadowsKeepPresentProtectionAtAPastCut(t *testing.T) {
 	}
 }
 
+func TestTheFollowersOfAnAskAtACutHoldEachSessionThatHandedItBack(t *testing.T) {
+	w := newWorld(t)
+	made := when(t, "2026-11-10T08:00:00Z")
+	const key, askID = "ASOF-1", "00000000-0000-4000-8000-0000000000a1"
+	w.project("ASOF", "carol", made.Add(-time.Hour))
+	issue := newIssue(key, "ASOF", 1, "Followers", made)
+	w.insertIssue(issue)
+	w.issueEvent("issue.created", issue, made)
+
+	issueKey := key
+	ask := model.Ask{ID: askID, IssueKey: &issueKey, Author: sessionActor("s-author"), Kind: "question", Question: "Ship it?",
+		Options: []model.AskOption{}, Urgency: "med", State: "open", CreatedAt: made}
+	w.exec(`insert into asks (id, issue_key, author, question, created_at) values ($1, $2, $3, $4, $5)`,
+		askID, key, w.encode(ask.Author), ask.Question, made)
+	payload := model.NewAskEventPayload(ask, model.ReferenceChanges{}, "")
+	left := map[string]any{"ask_id": askID, "session_id": "s-worker"}
+	w.event(issueOwned(key), "ask.opened", ask.Author, payload, made)
+	w.event(issueOwned(key), "ask.handed_back", sessionActor("s-worker"), payload, made.Add(10*time.Minute))
+	w.event(issueOwned(key), "ask.handed_back", sessionActor("s-worker"), payload, made.Add(20*time.Minute))
+	w.event(issueOwned(key), "ask.follower_removed", alice, left, made.Add(30*time.Minute))
+	w.event(issueOwned(key), "ask.handed_back", sessionActor("s-worker"), payload, made.Add(40*time.Minute))
+
+	for _, row := range []struct{ name, cut, want string }{
+		{"before the hand-back", "2026-11-10T08:05:00Z", "s-author since 08:00"},
+		{"after two hand-backs", "2026-11-10T08:25:00Z", "s-author since 08:00, s-worker since 08:10"},
+		{"after the session left", "2026-11-10T08:35:00Z", "s-author since 08:00"},
+		{"after it handed back again", "2026-11-10T08:45:00Z", "s-author since 08:00, s-worker since 08:40"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var got string
+			if err := w.database.Pool.QueryRow(atCut(t, row.cut), `
+				select coalesce(string_agg(f.session_id || ' since ' || to_char(f.since at time zone 'UTC', 'HH24:MI'), ', ' order by f.session_id), '')
+				from ask_followers f where f.ask_id = $1`, askID).Scan(&got); err != nil {
+				t.Fatalf("read the followers at %s: %v", row.cut, err)
+			}
+			if got != row.want {
+				t.Errorf("the followers at %s are %q, want %q", row.cut, got, row.want)
+			}
+		})
+	}
+}
+
 func TestTheMessageShadowKeepsVerifiedUndeliveredSourcesAndUnknownIdentities(t *testing.T) {
 	w := newWorld(t)
 	made := when(t, "2026-12-01T10:00:00Z")

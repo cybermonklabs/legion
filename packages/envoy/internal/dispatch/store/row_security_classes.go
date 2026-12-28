@@ -87,6 +87,9 @@ type RowSecurityTable struct {
 	// EveryProjectStops says why a table that takes targets from this one need not hold a '*' of it above a source that is
 	// not filled. Such a table then keeps the stamp that it has without the marker.
 	EveryProjectStops string
+	// NamedProjects is the SQL over row t of a text[] of the projects that the server names in the row's own words, or null.
+	// A reader must see each of them. No stamp stores them, so the rule also holds for a row that an earlier release wrote.
+	NamedProjects string
 	// SourceRule says that a row stores source_rule_required and words_unread: whether the source rule of its repository
 	// protects it, which it does unless the own words of every pull request of the row name an issue, and whether some of
 	// those words are not read. A table takes both from the pull requests that its Targets reach.

@@ -158,14 +158,12 @@ func TestADeployReplayAnswersOnlyWhileItsSavedDeployIsVisible(t *testing.T) {
 			rig.hiddenWork(t, "take the full member off the hidden work", http.MethodDelete)
 			requireSaved("an older deploy that stays visible", older)
 			missing := repeat("a deploy that is gone", gone)
+			keyedReplayRequireWithheld(t, gone.first, missing)
 			for _, sent := range []savedDeployWrite{newest, again} {
-				refused := repeat("a deploy that became hidden", sent)
-				if code, _ := refusalOf(t, refused); refused.Code != http.StatusNotFound || code != "NOT_FOUND" || replayed(refused) {
-					t.Errorf("the repeat under %s of a hidden deploy: %d replayed=%t %s, want 404 NOT_FOUND", sent.key, refused.Code, replayed(refused), refused.Body)
-				}
-				missing.Header().Set(contracts.IdempotencyKeyHeader, sent.key)
-				keyedReplaySameMissingAnswer(t, refused, missing)
+				keyedReplayRequireWithheld(t, sent.first, repeat("a deploy that became hidden", sent))
 			}
+			missing.Header().Set(contracts.IdempotencyKeyHeader, newest.key)
+			keyedReplaySameMissingAnswer(t, repeat("a deploy that became hidden", newest), missing)
 
 			rig.hiddenWork(t, "list the full member on the hidden work again", http.MethodPut)
 			requireSaved("once the deploy is visible again", older, newest, again)
@@ -952,6 +950,42 @@ func TestDeployShippingHiddenPullRequestInOpenRepositoryStaysReadable(t *testing
 	}
 }
 
+func TestARepeatedDeployKeepsItsAnswerOnceItsRowIsGoneUntilAProjectIsPrivate(t *testing.T) {
+	t.Parallel()
+	rig := newDeployReplayRig(t)
+	saved := make([]savedDeployWrite, len(deployVersions))
+	send := func(version string, sent savedDeployWrite) *httptest.ResponseRecorder {
+		return keyedRequest(t, rig.served, http.MethodPost, "/api/"+version+"/deploys", sent.body, accessFull, sent.key)
+	}
+	for index, version := range deployVersions {
+		commit := strings.Repeat(string(rune('a'+index)), 40)
+		sent := savedDeployWrite{key: "replay-gone-" + version, commit: commit, body: deployBody("gone-replay-"+version, commit)}
+		sent.first = send(version, sent)
+		wantStatus(t, "record the deploy", sent.first, http.StatusCreated)
+		seedExec(t, rig.database, "remove the recorded deploy", `delete from deploys where id = $1`, deployIDIn(t, version, sent.first))
+		saved[index] = sent
+	}
+	for _, private := range []bool{false, true} {
+		if private {
+			rig.makePrivate(t, "ITEMHIDE")
+		}
+		for index, version := range deployVersions {
+			t.Run(fmt.Sprintf("private=%t/%s", private, version), func(t *testing.T) {
+				sent, before := saved[index], rig.stored(t)
+				again := send(version, sent)
+				if private {
+					keyedReplayRequireWithheld(t, sent.first, again)
+				} else {
+					keyedReplaySameAnswer(t, sent.first, again, []string{"write_recipients"})
+				}
+				if rig.stored(t) != before {
+					t.Error("the repeat changed a deploy, its events or a saved key")
+				}
+			})
+		}
+	}
+}
+
 func TestADeployReplayRefusesOnceItsRepositoryCloses(t *testing.T) {
 	t.Parallel()
 	rig := newDeployReplayRig(t)
@@ -976,9 +1010,7 @@ func TestADeployReplayRefusesOnceItsRepositoryCloses(t *testing.T) {
 			sent := saved[index]
 			before := rig.stored(t)
 			refused := keyedRequest(t, rig.served, http.MethodPost, "/api/"+version+"/deploys", sent.body, accessFull, sent.key)
-			if code, _ := refusalOf(t, refused); refused.Code != http.StatusNotFound || code != "NOT_FOUND" || replayed(refused) {
-				t.Fatalf("replay after repository closed: %d replayed=%t %s, want 404 NOT_FOUND", refused.Code, replayed(refused), refused.Body)
-			}
+			keyedReplayRequireWithheld(t, sent.first, refused)
 			if rig.stored(t) != before {
 				t.Error("refused closed-repository replay modified deploys, events or request keys")
 			}

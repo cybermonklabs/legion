@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -57,10 +58,10 @@ func (trace *goingSourceWriterTrace) TraceQueryStart(ctx context.Context, conn *
 
 func (*goingSourceWriterTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// TestGoingSourceWriterOrdersBothCommentsBeforeItsRequest: the writer locks the comments it names in the order they
-// were written, whatever order its hits name them in, and its request after both. A change of a comment's keys holds
-// the comment FOR UPDATE and then takes the requests that name it, so another order could deadlock with one. An edit of
-// an issue's comment changes no key, so the test takes that lock itself.
+// TestGoingSourceWriterOrdersBothCommentsBeforeItsRequest: the writer locks the comments it names in the order of their
+// ids, whatever order its hits name them in, and its request after both. A change of a comment's keys holds the comment
+// FOR UPDATE and then takes the requests that name it, so another order could deadlock with one. An edit of an issue's
+// comment changes no key, so the test takes that lock itself.
 func TestGoingSourceWriterOrdersBothCommentsBeforeItsRequest(t *testing.T) {
 	t.Parallel()
 	for _, first := range []string{"source_writer", "change_of_the_later_comment", "change_of_the_earlier_comment"} {
@@ -73,7 +74,9 @@ func TestGoingSourceWriterOrdersBothCommentsBeforeItsRequest(t *testing.T) {
 				t.Helper()
 				return createdID(t, rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": body}))
 			}
-			earlier, later := comment("The earlier comment."), comment("The later comment.")
+			ids := []string{comment("One comment."), comment("Another comment.")}
+			slices.Sort(ids)
+			earlier, later := ids[0], ids[1]
 
 			writerCtx := store.WithViewer(ctx, store.Viewer{Person: brokerTestPerson, Open: true, Sees: []string{brokerTestProject}})
 			question, err := rig.served.recordGoingRequest(writerCtx, model.BrowserActor(brokerTestPerson), brokerTestProject, "Read both comments")
@@ -86,8 +89,8 @@ func TestGoingSourceWriterOrdersBothCommentsBeforeItsRequest(t *testing.T) {
 			}
 			hits := []going.Hit{{Kind: "comment", ID: later}, {Kind: "comment", ID: earlier}}
 			texts := map[string]going.Body{
-				hits[0].Key(): {Passage: "The later comment."},
-				hits[1].Key(): {Passage: "The earlier comment."},
+				hits[0].Key(): {Passage: "One passage."},
+				hits[1].Key(): {Passage: "Another passage."},
 			}
 			startWriter := func() <-chan error {
 				return startRemovalLockBackground(t, context.WithValue(writerCtx, goingSourceWriterKey{}, true), "the source writer", func(ctx context.Context) error {

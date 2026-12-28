@@ -487,7 +487,7 @@ func TestAHiddenAgentIsReadAsOneThatNobodyHas(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				counts, err := BacklinkCounts(read, request.Pool, who, "session", []string{session}, nil)
+				counts, err := countedByATest(read, request.Pool, who, "session", []string{session}, nil)
 				if err != nil {
 					t.Fatal(err)
 				}

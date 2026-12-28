@@ -341,7 +341,7 @@ func TestAStoredCheckPollKeepsCompleteIntegrityUnderTheRequestRole(t *testing.T)
 		{"a check lane hold", `insert into ci_lane_head_holds
 			(generation, repo, head_sha, held_at, cause_kind, cause_delivery)
 			values (1, 'acme/web', '` + headSHA + `', now(), 'check_run', 'held-check')`, false},
-		{"a repair that gave up", `update ci_check_runs set status = 'in_progress', conclusion = null,
+		{"a repair that gave up", `update ci_check_runs set status = 'in_progress', conclusion = '',
 			last_delivery_at = now() - interval '3 days', first_delivery_at = now() - interval '3 days',
 			first_stored_at = now() - interval '3 days', read_at = now(), read_status = 200 where check_run_id = 3;
 			update ci_check_suites set last_delivery_at = now() - interval '2 days', first_stored_at = now() - interval '2 days',

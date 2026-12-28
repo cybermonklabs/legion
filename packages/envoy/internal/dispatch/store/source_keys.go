@@ -77,12 +77,15 @@ func (s *Store) FillSources(ctx context.Context, sources []displaymodel.SearchPr
 
 type sourceRow struct{ table, id string }
 
+// sourceID is the one column that names a row of table. An undelivered note has no such column.
 func sourceID(table string) (column, kind string) {
 	switch table {
 	case "agent_sessions":
 		return "id", "text"
 	case "session_titles":
 		return "session_id", "text"
+	case "outbox_role_undelivered_notes":
+		return "", ""
 	default:
 		return "id", "uuid"
 	}
@@ -147,7 +150,8 @@ func (l RowSecurityList) sourcesOwed(ctx context.Context, q Queryer, named map[s
 }
 
 // sourcesOwedStatement reads the named rows of table that have no keys, each once alone and once beside every row
-// without keys that its stamp reads: its parents and targets, and the rows whose Changes name it.
+// without keys that its stamp reads: its parents and targets, and the rows whose Changes name it. It leaves out a
+// parent that no one column names: the key fill alone gives that row its keys, and the source stays unfilled until then.
 func (l RowSecurityList) sourcesOwedStatement(table string) string {
 	column, kind := sourceID(table)
 	named := func(row string) string {
@@ -155,8 +159,8 @@ func (l RowSecurityList) sourcesOwedStatement(table string) string {
 	}
 	reads := []string{"select t." + column + "::text, null::text, null::text from public." + table + " t where " + named("t")}
 	for _, parent := range l[table].edges() {
-		if above := l[parent.Table]; l.gives(parent) && above.installed() && above.FixedKeys == "" {
-			id, _ := sourceID(parent.Table)
+		id, _ := sourceID(parent.Table)
+		if above := l[parent.Table]; id != "" && l.gives(parent) && above.installed() && above.FixedKeys == "" {
 			reads = append(reads, "select t."+column+"::text, '"+parent.Table+"', p."+id+"::text from public."+table+" t join public."+parent.Table+
 				" p on ("+parent.On+") where "+named("t")+" and ("+l.unfilledRow(parent.Table, "p")+")")
 		}

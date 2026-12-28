@@ -1262,6 +1262,7 @@ dispatch_build_test(
         DISPATCH_TEST_LAZY_TEMPLATES = "1",
         DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(_TWOBUILD_LONG_CASES + [
             "TestAServerOfTheReleaseBeforeKeepsItsAnswers",
+            "TestAServerOfTheReleaseBeforeKeepsItsAnswersInItsOwnWork",
             "TestAServerOfTheReleaseBeforeKeepsItsAnswersPart2",
             "TestAServerOfTheReleaseBeforeKeepsItsAnswersPart3",
             "TestAServerOfTheReleaseBeforeKeepsItsAnswersPart4",
@@ -1273,7 +1274,6 @@ dispatch_build_test(
             "TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep",
             "TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated",
             "TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild",
-            "TestTheMergeBotOfTheReleaseBeforeRunsOnThisSchema",
             "TestTwoBuildsKeepThePriorityMembersEqualToTheWalk",
         ]),
     ),

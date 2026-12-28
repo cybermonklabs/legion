@@ -434,10 +434,10 @@ func TestGoingIssueLookupRetainsPriorityAtTheHistoricalCut(t *testing.T) {
 					defer tx.Rollback(ctx)
 					q = tx
 				}
-				viewer := model.Viewer{Open: true, Person: brokerTestPerson, Sees: []string{brokerTestProject}}
+				viewer := model.Viewer{Open: true, AnyPrivate: true, Person: brokerTestPerson, Sees: []string{brokerTestProject}}
 				backend := &planBackend{
 					server: rig.served, q: q, viewer: viewer, visibility: access.VisibilityArgument(viewer),
-					issues: make(map[string]model.Issue),
+					issues: make(map[string]model.Issue), inherits: !viewerSeesEveryRow(viewer),
 				}
 				raw, err := backend.read(ctx, "issue", read.key)
 				if read.key == root {
@@ -472,10 +472,10 @@ func TestGoingIssueLookupRetainsPriorityAtTheHistoricalCut(t *testing.T) {
 		if _, err := tx.Exec(ctx, `update issues set title = $2 where key = $1`, child, title); err != nil {
 			t.Fatal(err)
 		}
-		viewer := model.Viewer{Open: true, Person: brokerTestPerson, Sees: []string{brokerTestProject}}
+		viewer := model.Viewer{Open: true, AnyPrivate: true, Person: brokerTestPerson, Sees: []string{brokerTestProject}}
 		backend := &planBackend{
 			server: rig.served, q: tx, viewer: viewer, visibility: access.VisibilityArgument(viewer),
-			issues: make(map[string]model.Issue),
+			issues: make(map[string]model.Issue), inherits: !viewerSeesEveryRow(viewer),
 		}
 		issue, err := backend.issue(ctx, child)
 		if err != nil || issue.Title != title {

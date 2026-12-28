@@ -66,7 +66,11 @@ func relationshipObservedRequest(request *http.Request, observation *relationshi
 }
 
 type relationshipOwnerReads struct {
-	role, settings, groups, issueKeys, items string
+	role, settings, groups, issueKeys, items, everyProject, answeredHeads string
+}
+
+func (reads relationshipOwnerReads) statements() []string {
+	return []string{reads.settings, reads.groups, reads.issueKeys, reads.items, reads.everyProject, reads.answeredHeads}
 }
 
 type relationshipOwnerStatement struct {
@@ -110,6 +114,7 @@ func relationshipDeclaredOwnerReads(t *testing.T, database *store.Store) relatio
 	t.Logf("independently measured fixture owner: %q", reads.role)
 	ctx := store.WithOwnerRules(t.Context(), "relationship owner-read statements", []store.OwnerRule{
 		delivery.OwnerManagesSessionGroups, store.OwnerFiltersIssueKeys, store.OwnerReadsRepositoryReferences,
+		store.OwnerReadsAccess, store.OwnerJudgesCheckStanding,
 	})
 	capture := func(wantRule store.OwnerRule, read func(store.Queryer) error) string {
 		t.Helper()
@@ -137,10 +142,20 @@ func relationshipDeclaredOwnerReads(t *testing.T, database *store.Store) relatio
 		_, err := (&server{}).readPullRequestItemUses(ctx, q, model.Viewer{Open: true}, []delivery.PullRequestKey{{Repo: "example/owner-capture", Number: 1}})
 		return err
 	})
-	distinct := []string{reads.settings, reads.groups, reads.issueKeys, reads.items}
+	reads.everyProject = capture(store.OwnerReadsAccess, func(q store.Queryer) error {
+		_, err := seesEveryProject(filterCtx, q, model.Viewer{Open: true, AnyPrivate: true})
+		return err
+	})
+	reads.answeredHeads = capture(store.OwnerJudgesCheckStanding, func(q store.Queryer) error {
+		_, err := judgedRead(ctx, q, func(q store.Queryer) (map[[2]string]bool, error) {
+			return delivery.AnsweredCommitPulls(ctx, q, []string{"owner-capture"}, time.Now())
+		})
+		return err
+	})
+	distinct := reads.statements()
 	slices.Sort(distinct)
-	if len(slices.Compact(distinct)) != 4 {
-		t.Fatal("settings, session-group listing, issue-key filtering and item metadata do not have distinct statements")
+	if len(slices.Compact(distinct)) != len(reads.statements()) {
+		t.Fatalf("two of the declared owner reads send one statement: %q", reads.statements())
 	}
 	return reads
 }
@@ -162,7 +177,7 @@ func (o *relationshipSQLObservation) declaredError(route apiRoute, reads relatio
 	if len(o.baselines) != len(o.states) {
 		return fmt.Errorf("%s has %d actual SQL states but %d authoritative viewer baselines", name, len(o.states), len(o.baselines))
 	}
-	if reads.role == "" || reads.role == store.RequestRole || reads.settings == "" || reads.groups == "" || reads.issueKeys == "" || reads.items == "" {
+	if reads.role == "" || reads.role == store.RequestRole || slices.Contains(reads.statements(), "") {
 		return fmt.Errorf("%s has no bounded owner-read fixture", name)
 	}
 	effectiveRules := append(slices.Clone(everyRouteOwnerRules), route.OwnerRules...)
@@ -203,6 +218,15 @@ func (o *relationshipSQLObservation) declaredError(route apiRoute, reads relatio
 			singleCall = false
 		case reads.items:
 			rule = store.OwnerReadsRepositoryReferences
+			singleCall = false
+		case reads.everyProject:
+			rule = store.OwnerReadsAccess
+			singleCall = false
+		case reads.answeredHeads:
+			// The standing read asks one statement twice, as the request and as the owner.
+			if state.Role != store.RequestRole {
+				rule = store.OwnerJudgesCheckStanding
+			}
 			singleCall = false
 		}
 		wantRole := store.RequestRole

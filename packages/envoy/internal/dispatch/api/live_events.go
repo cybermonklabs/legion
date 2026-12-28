@@ -263,7 +263,7 @@ func (d *socketEventDelivery) missesNewProject(event model.Event) bool {
 func liveEventNeedsProjection(event model.Event) bool {
 	if contracts.IsDispatchChildEvent(event.Type) || contracts.ProjectableDispatchEvent(event.Type).Needed() ||
 		projectOwnEvents[event.Type] || followerEvents[event.Type] || event.Type == model.CheckStateChangedEventType ||
-		event.Actor.Kind == "session" {
+		event.Actor.Kind == "session" || event.Actor.Act != nil {
 		return true
 	}
 	payload, ok := event.Payload.(json.RawMessage)

@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -41,6 +42,8 @@ func TestSessionGroupListFollowsItsSessionsCurrentPlacement(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				database := storetest.Open(t)
+				// A limited member reads a session without a project only as its one known person.
+				storetest.CompleteSessionHistory(t, database)
 				ctx, pool := t.Context(), database.Pool
 				const reader = "group-reader@example.com"
 				for _, statement := range []string{
@@ -108,12 +111,12 @@ func TestSessionGroupListFollowsItsSessionsCurrentPlacement(t *testing.T) {
 					viewer, _ := storetest.WithOwnRequestStatements(viewer)
 					for _, table := range []string{"delivery_session_groups", "delivery_session_group_members"} {
 						var rows int
-						if err := requests.QueryRow(viewer, `select count(*) from `+table).Scan(&rows); err != nil || rows != 0 {
-							t.Errorf("request SQL reads %d rows of %s, want none: %v", rows, table, err)
+						refusal := "permission denied for table " + table
+						if err := requests.QueryRow(viewer, `select count(*) from `+table).Scan(&rows); err == nil || !strings.Contains(err.Error(), refusal) {
+							t.Errorf("request SQL reads %d rows of %s (%v), want %q", rows, table, err, refusal)
 						}
-						tag, err := requests.Exec(viewer, `delete from `+table)
-						if err != nil || tag.RowsAffected() != 0 {
-							t.Errorf("request SQL deletes %d rows of %s, want none: %v", tag.RowsAffected(), table, err)
+						if tag, err := requests.Exec(viewer, `delete from `+table); err == nil || !strings.Contains(err.Error(), refusal) {
+							t.Errorf("request SQL deletes %d rows of %s (%v), want %q", tag.RowsAffected(), table, err, refusal)
 						}
 					}
 				}

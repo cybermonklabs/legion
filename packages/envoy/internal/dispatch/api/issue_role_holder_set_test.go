@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -166,6 +167,34 @@ func TestRoleHolderSetRefusesADoubledRole(t *testing.T) {
 	}
 	if set := readRoleHolderSessionSet(t, handler, issue); len(set.Holders) != 0 {
 		t.Fatalf("after the refusal the by-session set holds %+v, want none", set.Holders)
+	}
+}
+
+// A keyed publication of the set that an issue holds writes nothing, so it ends without the step that marks its key.
+func TestAKeyedPublicationOfTheHeldSetAnswersAndReplays(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := roleHolderIssue(t, handler)
+	publishRoleHolderSessionSet(t, handler, issue, []issueRoleHolderSetEntry{
+		{Role: "architect", Session: "ses-o"}, {Role: "tester", Session: "ses-t"},
+	})
+	stored := readStoredRoleHolders(t, database, issue)
+	for _, route := range []string{"role-holder-set", "role-holder-session-set"} {
+		t.Run(route, func(t *testing.T) {
+			publish := func() *httptest.ResponseRecorder {
+				t.Helper()
+				return pressedAs(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/"+route, map[string]any{
+					"holders": []issueRoleHolder{{Role: "tester", Session: "ses-t"}, {Role: "architect", Session: "ses-o"}},
+					"actor":   daemonSessionOf("ACME"),
+				}, "agent-token", nil, "held-"+route)
+			}
+			first := publish()
+			requireTaken(t, "publish the held set in another order", first, http.StatusOK)
+			keyedReplaySameAnswer(t, first, publish(), nil)
+			if after := readStoredRoleHolders(t, database, issue); !sameStoredRoleHolders(after, stored) {
+				t.Errorf("the publication of the held set left %+v, want every pair and its time kept: %+v", after, stored)
+			}
+		})
 	}
 }
 

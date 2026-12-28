@@ -223,7 +223,7 @@ func requireGraphArmsHeld(t *testing.T) {
 func requireArmCounted(t *testing.T, ctx context.Context, tx pgx.Tx, who model.Actor, arm refstest.GraphArmFixture, seen bool) {
 	t.Helper()
 	count := func(excluded []string) int {
-		counts, err := BacklinkCounts(ctx, tx, who, arm.ToKind, []string{arm.ToID}, excluded)
+		counts, err := countedByATest(ctx, tx, who, arm.ToKind, []string{arm.ToID}, excluded)
 		if err != nil {
 			t.Fatal(err)
 		}

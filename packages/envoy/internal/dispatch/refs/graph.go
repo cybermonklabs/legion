@@ -454,8 +454,8 @@ type plainKeyEdge struct {
 }
 
 // plainKeyEdges is every plainKeyEdge at the node that query names, whose id is the parameter id. An
-// ask or a comment anchored to a document is none of an artifact's: an anchor has no column of its own,
-// and the view's arms over them answer only the rows that name no node.
+// anchor has no column of its own, so the ids of the rows anchored to a document come from a function
+// that searches the anchor's index as the owner.
 func plainKeyEdges(query Query, id string) []plainKeyEdge {
 	const undated = `null::bigint, null::text`
 	uuidKey := `(select ` + store.CanonicalUUID(id+`::text`) + `)`
@@ -479,14 +479,18 @@ func plainKeyEdges(query Query, id string) []plainKeyEdge {
 		return plainKeyEdge{item.BlockKind(), "part_of", string(item), `select b.node_id, b.` + tables.item + `::text, b.created_at, ` + undated + `
 			from ` + tables.blocks + ` b where b.` + tables.item + ` = ` + uuidKey + ` and ` + itemBlockCurrent}
 	}
+	near, far := `t.from_id`, `t.to_id`
+	if query.Direction == "in" {
+		near, far = far, near
+	}
 	// A row that names no node answers its edge from its own columns, and a row that names one from the
 	// store's current tuple (projectionCarries).
 	stored := func(fromKind, kind, toKind, table, unnamed string) plainKeyEdge {
 		return plainKeyEdge{fromKind, kind, toKind, unnamed + `
 			union all
 			select newest.from_id, newest.to_id, newest.at, newest.legacy_source_seq, null::text
-			from (` + graphstore.CurrentTupleRead(`t.to_id`, `t.from_id, t.to_id, t.at, t.legacy_source_seq, t.asserted`,
-			`t.from_kind = '`+fromKind+`' and t.from_id = `+id+`::text and t.kind = '`+kind+`' and t.to_kind = '`+toKind+`'`) + `
+			from (` + graphstore.CurrentTupleRead(far, `t.from_id, t.to_id, t.at, t.legacy_source_seq, t.asserted`,
+			`t.from_kind = '`+fromKind+`' and `+near+` = `+id+`::text and t.kind = '`+kind+`' and t.to_kind = '`+toKind+`'`) + `
 			) newest
 			where newest.asserted and ` + projectionCarries(table, fromKind, "newest") + `
 			and exists (select 1 from graph_nodes live
@@ -497,6 +501,11 @@ func plainKeyEdges(query Query, id string) []plainKeyEdge {
 			from (select x.id::text as id, `+document+` as document, x.created_at
 				from `+table+` x where x.id = `+uuidKey+` and `+rowNamesNoNode(`x.node_kind`)+` offset 0) x
 			join artifacts a on a.id = x.document`)
+	}
+	anchored := func(fromKind, table, keys string) plainKeyEdge {
+		return stored(fromKind, graphstore.TupleAnchoredTo, graphstore.KindArtifact, table, `select x.id::text, `+id+`::text, x.created_at, `+undated+`
+			from `+table+` x where `+rowNamesNoNode(`x.node_kind`)+` and x.id = any(array(select found.id
+				from public.`+keys+`(array(select a.id from artifacts a where a.ref_key = `+id+`::text)) found))`)
 	}
 	component := func(kind, columns, from, keys string) plainKeyEdge {
 		return plainKeyEdge{"component", kind, "component", `select ` + columns + `
@@ -531,6 +540,12 @@ func plainKeyEdges(query Query, id string) []plainKeyEdge {
 			from issue_component_members m join issue_components c on c.issue_key = m.issue_key
 			where m.project_key = ` + projectKey + ` and m.component_id = ` + componentKey,
 		}}
+	case in && query.Kind == graphstore.KindArtifact:
+		return []plainKeyEdge{
+			// kept for one release: asks-arms
+			anchored(graphstore.KindAsk, "asks", "dispatch_ask_anchor_keys"),
+			anchored(graphstore.KindComment, "comments", "dispatch_comment_anchor_keys"),
+		}
 	case in:
 		return nil
 	case query.Kind == graphstore.KindArtifact:

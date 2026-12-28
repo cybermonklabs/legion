@@ -58,7 +58,7 @@ func roleHolderSetUnchanged[A roleHolderAnswer[A]](ctx context.Context, s *serve
 	if !sameRoleHolders(copied, fold) {
 		return false, zero, nil
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := tx.Rollback(ctx); err != nil {
 		return false, zero, err
 	}
 	answer, err := visibleRoleHolderAnswer(ctx, s, viewer, shape.answer(storedSession.Issue, fold, storedSession.Holders))

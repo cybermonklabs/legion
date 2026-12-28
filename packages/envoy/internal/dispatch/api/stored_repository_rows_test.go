@@ -17,15 +17,12 @@ import (
 	"testing"
 	"time"
 
-	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storedrowstest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // storedRowsLogins are the readers who sign in, by their logins.
@@ -250,11 +247,19 @@ var storedRowsReports = []string{
 	"GET /api/v1/merge-window/repos/{owner}/{name}/tail", "GET /api/v2/repositories/{owner}/{repo}/forward-merge",
 }
 
-// storedRowsDrivenApart are the routes that testStoredRowsEvents and testStoredRowsDryRuns drive.
-var storedRowsDrivenApart = []string{
-	"GET /api/v1/events/log", "GET /api/v2/events",
-	"POST /api/v1/issues/{key}/results/dry-run", "POST /api/v2/issues/{key}/results/dry-run",
+// storedRowsDrivenApart are the routes that testStoredRowsDryRuns drives.
+var storedRowsDrivenApart = []string{"POST /api/v1/issues/{key}/results/dry-run", "POST /api/v2/issues/{key}/results/dry-run"}
+
+// storedRowsEventReads are the routes of events that storedRowsDrives does not hold, each with what reads it.
+var storedRowsEventReads = map[string]func(t *testing.T, f *storedRowsFixture, path string){
+	"/api/v1/events/log":   requireStoredRowsEventLog,
+	"/api/v2/events":       requireStoredRowsEventLog,
+	"/api/v2/events/pages": requireStoredRowsEventPages,
 }
+
+// storedRowsOtherEvents are the routes of the events of a project's document and of a run, none of which copies a row about a
+// repository.
+var storedRowsOtherEvents = []string{"/api/v1/artifacts/{id}/events", "/api/v2/artifacts/{id}/events", "/api/v2/going-runs/{id}/events"}
 
 // storedRowsOtherComputations are the requests, beside the driven ones, that compute an answer and store nothing. None reads a
 // relation of the world but the carry of a result, which TestResultCarriesRequireAnAdmittedSharedPullRequest drives.
@@ -265,6 +270,7 @@ var storedRowsOtherComputations = []string{
 
 type storedRowsEvent struct {
 	ID      int64           `json:"id"`
+	Seq     int             `json:"seq"`
 	Type    string          `json:"type"`
 	Project string          `json:"project"`
 	Payload json.RawMessage `json:"payload"`
@@ -521,14 +527,23 @@ var storedRowsRelationRead = regexp.MustCompile(`(?i)\b(?:from|join)\s+(?:only\s
 // relation of the world, and on a computation that nothing here names.
 func requireEveryReadHasItsDrive(t *testing.T, f *storedRowsFixture) {
 	driven := append(slices.Clone(storedRowsReports), storedRowsDrivenApart...)
+	for path := range storedRowsEventReads {
+		driven = append(driven, http.MethodGet+" "+path)
+	}
 	for _, drive := range storedRowsDrives() {
 		driven = append(driven, drive.route)
 	}
 	for _, route := range readOnlyTable() {
+		name := route.Method + " " + route.Pattern
+		if slices.Contains(driven, name) {
+			continue
+		}
 		computes := cmp.Or(route.Successor.Pattern, strings.TrimPrefix(route.Pattern, "/api/v2"))
-		if name := route.Method + " " + route.Pattern; route.Method != http.MethodGet && route.storesNothing &&
-			!slices.Contains(driven, name) && !slices.Contains(storedRowsOtherComputations, computes) {
+		if route.Method != http.MethodGet && route.storesNothing && !slices.Contains(storedRowsOtherComputations, computes) {
 			t.Errorf("%s computes an answer, and neither storedRowsDrives nor storedRowsOtherComputations holds it", name)
+		}
+		if route.Method == http.MethodGet && slices.Contains(strings.Split(route.Pattern, "/"), "events") && !slices.Contains(storedRowsOtherEvents, route.Pattern) {
+			t.Errorf("%s answers events, and neither storedRowsEventReads nor storedRowsOtherEvents holds it", name)
 		}
 	}
 	rows, drives := drivenRows(t, readWritesNothing)
@@ -601,6 +616,7 @@ func TestStoredRepositoryRowsReadAsTheirCasesSay(t *testing.T) {
 	t.Run("with HUSH private", func(t *testing.T) {
 		f.readsAll(t, f.world, drives, storedrowstest.Readers)
 		t.Run("events", func(t *testing.T) { testStoredRowsEvents(t, f) })
+		t.Run("events over the socket", func(t *testing.T) { testStoredRowsSocketEvents(t, f) })
 		t.Run("live views", func(t *testing.T) { testStoredRowsLiveViews(t, f) })
 		t.Run("dry runs of a result", func(t *testing.T) { testStoredRowsDryRuns(t, f) })
 		t.Run("covered repositories", func(t *testing.T) { testStoredRowsCoveredRepositories(t, f) })
@@ -705,68 +721,72 @@ func requireNamedBeside(t *testing.T, f *storedRowsFixture, where, kind string, 
 }
 
 func testStoredRowsEvents(t *testing.T, f *storedRowsFixture) {
+	for path, read := range storedRowsEventReads {
+		t.Run(path, func(t *testing.T) { read(t, f, path) })
+	}
+}
+
+// requireStoredRowsEventLog compares a log of every owner's events with what each reader gets.
+func requireStoredRowsEventLog(t *testing.T, f *storedRowsFixture, path string) {
+	t.Helper()
 	first, last := f.eventLogBounds(t)
-	for _, target := range []string{
-		fmt.Sprintf("/api/v1/events/log?limit=1000&after=%d", first-1), fmt.Sprintf("/api/v2/events?limit=1000&after=%d", first-1),
-	} {
-		sent := storedRowsRequest{method: http.MethodGet, target: target}
-		awaitHorizonRead(t, f.drive.raw, target, func() string { return f.answer(t, storedrowstest.MemberOfHidden, sent).body }, func(body string) bool {
-			return slices.ContainsFunc(storedRowsEventsOf(t, body), func(event storedRowsEvent) bool { return event.ID == last })
-		}, func(body string) string { return fmt.Sprintf("%d bytes", len(body)) })
-		path, _, _ := strings.Cut(target, "?")
-		for _, reader := range storedrowstest.Readers {
-			answer := f.answer(t, reader, sent)
-			if reader == storedrowstest.NoViewer {
-				if answer.status != http.StatusUnauthorized {
-					t.Errorf("%s without a credential answers %d, want 401", path, answer.status)
-				}
-				continue
+	sent := storedRowsRequest{method: http.MethodGet, target: fmt.Sprintf("%s?limit=1000&after=%d", path, first-1)}
+	awaitHorizonRead(t, f.drive.raw, sent.target, func() string { return f.answer(t, storedrowstest.MemberOfHidden, sent).body }, func(body string) bool {
+		return slices.ContainsFunc(storedRowsEventsOf(t, body), func(event storedRowsEvent) bool { return event.ID == last })
+	}, func(body string) string { return fmt.Sprintf("%d bytes", len(body)) })
+	for _, reader := range storedrowstest.Readers {
+		answer := f.answer(t, reader, sent)
+		if reader == storedrowstest.NoViewer {
+			if answer.status != http.StatusUnauthorized {
+				t.Errorf("%s without a credential answers %d, want 401", path, answer.status)
 			}
-			if answer.status != http.StatusOK {
-				t.Errorf("%s answers %s %d %.300s, want 200", path, reader, answer.status, answer.body)
-				continue
-			}
-			requireStoredRowsEvents(t, f, path, reader, answer.body)
-			requireNamedBeside(t, f, path, model.CheckStateChangedEventType, reader, answer.body)
-			t.Run("step.recorded leaves out a pull request that "+string(reader)+" does not get, on "+path, func(t *testing.T) {
-				requireNamedBeside(t, f, path, model.StepRecordedEventType, reader, answer.body)
-			})
+			continue
 		}
+		if answer.status != http.StatusOK {
+			t.Errorf("%s answers %s %d %.300s, want 200", path, reader, answer.status, answer.body)
+			continue
+		}
+		requireStoredRowsEvents(t, f, path, reader, answer.body)
+		requireNamedBeside(t, f, path, model.CheckStateChangedEventType, reader, answer.body)
+		t.Run("step.recorded leaves out a pull request that "+string(reader)+" does not get, on "+path, func(t *testing.T) {
+			requireNamedBeside(t, f, path, model.StepRecordedEventType, reader, answer.body)
+		})
 	}
-	if f.public {
-		return
-	}
-	server := httptest.NewServer(f.drive.rig.handler)
-	testcleanup.Add(t, server.Close)
-	address := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/live?" + url.Values{contracts.LiveSocketWebBuildParam: {"dev"}}.Encode()
-	ends := map[string]int64{
-		storedrowstest.Hidden: seedEvents(t, f.drive.raw, "HUSH-1", 1, 0),
-		storedrowstest.Open:   seedEvents(t, f.drive.raw, storedrowstest.OpenIssue, 1, 0),
-	}
-	for reader, login := range storedRowsLogins {
-		end := ends[storedrowstest.Open]
-		if !f.sees(reader, storedrowstest.Open) {
-			end = ends[storedrowstest.Hidden]
+}
+
+// requireStoredRowsEventPages compares the pages, which give an event's number and type and no payload, with the issue's log,
+// which storedRowsDrives reads.
+func requireStoredRowsEventPages(t *testing.T, f *storedRowsFixture, path string) {
+	t.Helper()
+	listed := map[storedrowstest.Reader]int{}
+	for _, reader := range storedrowstest.Readers {
+		log := f.answer(t, reader, storedRowsRequest{method: http.MethodGet, target: "/api/v2/issues/" + storedrowstest.OpenIssue + "/events?limit=200"})
+		answer := f.answer(t, reader, storedRowsRequest{method: http.MethodGet, target: path + "?events_limit=200&issue=" + storedrowstest.OpenIssue})
+		var read struct {
+			Pages []struct{ Events []storedRowsEvent }
 		}
-		client := openLiveSocketAt(t, gws.DefaultDialer, address, asUser(login)).servedBy(f.drive.raw).read()
-		since := first - 1
-		if start := subscribeEventsStart(t, client, "events", &since); !start.ReplayComplete {
-			t.Fatalf("the replay of %s skips events: %+v", reader, start)
-		}
-		var replayed []json.RawMessage
-		for {
-			frame, event := nextEvent(t, client, "events")
-			if event.ID >= end {
-				break
-			}
-			replayed = append(replayed, json.RawMessage(frame.Event))
-		}
-		body, err := json.Marshal(replayed)
-		if err != nil {
+		if err := json.Unmarshal([]byte(answer.body), &read); err != nil {
 			t.Fatal(err)
 		}
-		requireStoredRowsEvents(t, f, "the live event feed", reader, string(body))
-		requireNamedBeside(t, f, "the live event feed", model.CheckStateChangedEventType, reader, string(body))
+		var got, want []int
+		for _, page := range read.Pages {
+			for _, event := range page.Events {
+				got = append(got, event.Seq)
+			}
+		}
+		for _, event := range storedRowsEventsOf(t, log.body) {
+			want = append(want, event.Seq)
+		}
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s lists for %s the events %v of %s, and its log holds %v", path, reader, got, storedrowstest.OpenIssue, want)
+		}
+		listed[reader] = len(got)
+	}
+	member, outsider := listed[storedrowstest.MemberOfHidden], listed[storedrowstest.Outsider]
+	if outsider == 0 || (member > outsider) == f.public {
+		t.Errorf("%s lists %d events for the member of HUSH and %d for the outsider, with every project public: %t", path, member, outsider, f.public)
 	}
 }
 

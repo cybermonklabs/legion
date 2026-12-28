@@ -309,14 +309,19 @@ func (world *accessCaseWorld) placeOf(place accessCasePlace, login string) acces
 
 func (world *accessCaseWorld) seedListAsks(t *testing.T) {
 	t.Helper()
-	opened := world.send(t, namingToken, http.MethodPost, "/api/v1/issues/"+world.hidden.issue+"/asks", map[string]any{
-		"question": accessCaseListQuestion(privateTestProject),
-		"actor":    map[string]any{"kind": "session", "id": brokerTestSession},
-		"options":  []map[string]string{{"label": "Yes"}, {"label": "No"}},
-	})
-	requireTaken(t, "open the private project's list ask", opened, http.StatusCreated)
-	world.hidden.listAsk = decodeBody[model.Ask](t, opened).ID
-	world.shown.listAsk = openAskAs(t, world.handler, world.shown.issue, brokerTestSession, accessCaseListQuestion(brokerTestProject))
+	open := func(token string, place accessCasePlace) string {
+		t.Helper()
+		opened := world.send(t, token, http.MethodPost, "/api/v1/issues/"+place.issue+"/asks", map[string]any{
+			"question": accessCaseListQuestion(place.project),
+			"actor":    map[string]any{"kind": "session", "id": brokerTestSession},
+			"options":  []map[string]string{{"label": "Yes"}, {"label": "No"}},
+		})
+		requireTaken(t, "open the list ask of "+place.project, opened, http.StatusCreated)
+		return decodeBody[model.Ask](t, opened).ID
+	}
+	// A session belongs to the project of its first token, and bob reads the answers of one that he sees.
+	world.shown.listAsk = open(scopedToken, world.shown)
+	world.hidden.listAsk = open(namingToken, world.hidden)
 	for _, ask := range []string{world.shown.listAsk, world.hidden.listAsk} {
 		answered := dispatchRequest(t, world.handler, http.MethodPost, "/api/v1/asks/"+ask+"/answer",
 			map[string]any{"text": "The way is kept."}, brokerTestPerson)

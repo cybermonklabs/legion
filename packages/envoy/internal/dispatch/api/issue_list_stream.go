@@ -133,6 +133,9 @@ func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string
 		if err := projectIssueSummaries(ctx, tx, issues); err != nil {
 			return accesslog.StreamEndDatabase, err
 		}
+		if err := hideIssueActs(ctx, tx, issues); err != nil {
+			return accesslog.StreamEndDatabase, err
+		}
 		stream.s.shapeComponentsReasons(shapingRequest, issues)
 		if err := ctx.Err(); err != nil {
 			return accesslog.StreamEndTimeout, err

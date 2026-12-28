@@ -155,11 +155,6 @@ func askFollowersShadow(cut string) string {
 					and (ev.type = 'ask.opened' and ev.payload->'author'->>'kind' = 'session'
 						or ev.type = 'ask.handed_back' and ev.actor->>'kind' = 'session')
 				union all
-				select ev.actor->>'id', true, ev.id, ev.created_at
-				from (` + askEvents("a.id") + `) ev
-				where ev.type = 'ask.handed_back' and ev.created_at <= ` + cut + `
-					and ev.actor->>'kind' = 'session'
-				union all
 				select e.payload->'author'->>'id', true, e.id, e.created_at
 				from (` + commentCreations(commentsOfAsk, cut) + `) e
 				where e.payload->'author'->>'kind' = 'session'

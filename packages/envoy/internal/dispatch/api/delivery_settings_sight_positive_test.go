@@ -111,8 +111,14 @@ func requireDeliverySettingsSightPositive(t *testing.T, route apiRoute) {
 						return
 					}
 					wantStatus(t, "complete delivery settings as "+reader.login, response, http.StatusOK)
-					if !sameJSON(t, response.Body.Bytes(), []byte(expected)) {
-						t.Fatalf("%s %s as %s returned %s, want the complete literal settings %s", route.Method, route.Pattern, reader.login, response.Body.String(), expected)
+					want := expected
+					if private && !reader.control {
+						// The time and the words of a reconcile can tell of a repository that the reader does not see.
+						want = strings.NewReplacer(`"2026-12-20T01:02:03Z"`, `null`,
+							`Settings reconcile is waiting for its next scheduled pass.`, scopedDeliveryFreshnessError).Replace(expected)
+					}
+					if !sameJSON(t, response.Body.Bytes(), []byte(want)) {
+						t.Fatalf("%s %s as %s returned %s, want the complete literal settings %s", route.Method, route.Pattern, reader.login, response.Body.String(), want)
 					}
 					observation.mu.Lock()
 					ctx := requestContext

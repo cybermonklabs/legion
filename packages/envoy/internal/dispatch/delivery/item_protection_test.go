@@ -677,3 +677,93 @@ func TestObservedUnreadPullRequestInHiddenNamedRepositoryIsHidden(t *testing.T) 
 		})
 	}
 }
+
+// Words that nobody read may name a hidden issue. So they withhold a pull request from a reader from whom a project is
+// hidden, and from nobody while every project is public, whatever the release that stored its rows wrote of its claims.
+func TestUnreadWordsWithholdAPullRequestOnlyWhereAProjectIsHiddenFromTheReader(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	const repo = "acme/shared"
+	exec := func(statement string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee, owner, visibility, default_repo) values
+			('PUB', 'Public', 'alice', 'alice', 'public', 'acme/shared'),
+			('HIDE', 'Hidden', 'alice', 'alice', 'public', 'acme/shared')`,
+		`insert into issues (key, project_key, number, title, status, created_by, rank) values
+			('PUB-1', 'PUB', 1, 'Public work', 'todo', '{"kind":"system","id":"test"}', '00000001'),
+			('HIDE-1', 'HIDE', 1, 'Hidden work', 'todo', '{"kind":"system","id":"test"}', '00000001')`,
+		`insert into issue_external_links (issue_key, url, kind) values ('PUB-1', 'https://github.com/acme/shared/pull/964', 'url')`,
+		`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url) values
+			('acme/shared', 961, repeat('1', 40), 'pub-1-work', 'main', 'merged', 'PUB-1', 'branch', 'Work', 'https://github.com/acme/shared/pull/961'),
+			('acme/shared', 962, repeat('2', 40), 'hide-1-work', 'main', 'merged', 'HIDE-1', 'branch', 'Work', 'https://github.com/acme/shared/pull/962'),
+			('acme/shared', 963, repeat('3', 40), 'work', 'main', 'open', null, 'none', 'Work', 'https://github.com/acme/shared/pull/963'),
+			('acme/shared', 964, repeat('4', 40), 'work', 'main', 'open', 'PUB-1', 'external_link', 'Work', 'https://github.com/acme/shared/pull/964')`,
+		`insert into delivery_pull_requests (repo, number, title, url, author, merged_at, issue_key,
+			attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
+			attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_title_only_keys, attribution_head_repo)
+		values
+			('acme/shared', 961, 'Work', 'https://github.com/acme/shared/pull/961', 'octocat', now(), 'PUB-1', '{}', '{}', '{PUB-1}', '{}', '{}', '{}', '{}', 'acme/shared'),
+			('acme/shared', 962, 'Work', 'https://github.com/acme/shared/pull/962', 'octocat', now(), 'HIDE-1', '{}', '{}', '{HIDE-1}', '{}', '{}', '{}', '{}', 'acme/shared')`,
+	} {
+		exec(statement)
+	}
+	items := []struct {
+		name                string
+		number              int
+		withAProjectPrivate GitHubItemUse
+	}{
+		{"read, of an issue the outsider sees", 961, GitHubItemUse{}},
+		{"read, of a hidden issue", 962, GitHubItemUse{Hidden: true}},
+		{"stored without its words", 963, GitHubItemUse{Hidden: true}},
+		{"stored without its words, its claims unread", 964, GitHubItemUse{Hidden: true}},
+		{"not stored", 965, GitHubItemUse{UnobservedKind: true}},
+	}
+	pulls := make([]PullRequestKey, len(items))
+	for index, item := range items {
+		pulls[index] = PullRequestKey{Repo: repo, Number: item.number}
+	}
+	for _, rows := range []struct {
+		name  string
+		store func()
+	}{
+		{"with their marks unsettled", func() {}},
+		{"with their claims stored", func() {
+			if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
+				t.Fatalf("settle the item claim marks: %v", err)
+			}
+		}},
+		{"as the release before stored them", func() { emptyStoredKeys(t, ctx, database.Pool) }},
+	} {
+		rows.store()
+		for _, visibility := range []string{"public", "private"} {
+			exec(`update projects set visibility = '` + visibility + `' where key = 'HIDE'`)
+			for _, member := range []bool{false, true} {
+				var sees []string
+				var everyProject bool
+				if err := database.Pool.QueryRow(ctx, `select seen.keys, public.dispatch_projects_cover_all(seen.keys)
+					from (select array_agg(key order by key) as keys from projects where visibility = 'public' or $1) seen`, member).Scan(&sees, &everyProject); err != nil {
+					t.Fatalf("read what the reader sees: %v", err)
+				}
+				uses, err := ReadPullRequestItemUses(ctx, database.Pool, pulls, sees, everyProject, true)
+				if err != nil {
+					t.Fatalf("read the items: %v", err)
+				}
+				for index, item := range items {
+					want := GitHubItemUse{}
+					if visibility == "private" && !member {
+						want = item.withAProjectPrivate
+					}
+					if got := uses[index].GitHubItemUse; got != want {
+						t.Errorf("rows %s, HIDE %s, reader sees %v: a pull request %s answers %+v, want %+v", rows.name, visibility, sees, item.name, got, want)
+					}
+				}
+			}
+		}
+	}
+}

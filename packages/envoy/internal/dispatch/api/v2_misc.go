@@ -169,7 +169,7 @@ func (s *server) listReferenceTargetsV2(w http.ResponseWriter, r *http.Request) 
 	}
 	trees.resolve()
 	answer := pageOf(targets, query.pageQuery)
-	if answerNotModified(w, r, referenceTargetsV2ETag(answer)) {
+	if s.bodyNotModified(w, r, referenceTargetsV2ETag(answer)) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, answer)

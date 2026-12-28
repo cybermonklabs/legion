@@ -61,9 +61,9 @@ const rankOrderFirstText = "-- 20261201141645_project_rank_order.up.sql — the 
 
 // openBeforeTheRankOrderSetting returns a store on a database of the test's own as a release that
 // does not hold this tree's migrations of the setting left it. It applies every embedded migration
-// up to beforeRequestRoles, since a later one names the table, but the carry's, the widening's and
-// the delivery-rank setting trigger's
-// (rankRevisionSettingFiles), which need the table, and, of rankOrderVersion, either none (first
+// up to beforeRequestRoles, since a later one names the table, but the carry's, the widening's, the
+// delivery-rank setting trigger's (rankRevisionSettingFiles) and the read role's grants
+// (readerColumnsMigration), which need the table, and, of rankOrderVersion, either none (first
 // false), as production holds it, having never run that version though it ran versions after it,
 // or the first text (first true, rankOrderFirstText), as a database that ran the column holds it.
 // A test writes the rows that release wrote, then calls Migrate, as the next release's boot does.
@@ -74,13 +74,13 @@ const rankOrderFirstText = "-- 20261201141645_project_rank_order.up.sql — the 
 // would not be the one that release ran.
 func openBeforeTheRankOrderSetting(t *testing.T, first bool) *Store {
 	t.Helper()
-	set := migrationsThrough(t, beforeRequestRoles)
+	set := migrationsThrough(t, beforeRequestRoles(t))
 	for name, file := range set {
 		if pgmigrate.IsBaselineText(string(file.Data)) {
 			delete(set, name)
 		}
 	}
-	later := slices.Concat(rankOrderCarryFiles, oneBoardOrderFiles, rankRevisionSettingFiles)
+	later := slices.Concat(rankOrderCarryFiles, oneBoardOrderFiles, rankRevisionSettingFiles, []string{"migrations/" + readerColumnsMigration})
 	every := slices.Concat(rankOrderFiles, later)
 	for _, name := range every {
 		if set[name] == nil {
@@ -346,7 +346,7 @@ func TestTheProjectRankOrderMigrationsRunBesideAnExclusiveLockOnProjects(t *test
 	bounded, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
 	started := time.Now()
-	if err := database.MigrateThrough(bounded, beforeRequestRoles); err != nil {
+	if err := database.MigrateThrough(bounded, beforeRequestRoles(t)); err != nil {
 		t.Fatalf("migrate while session %d holds projects in EXCLUSIVE mode, within %s: %v", holder, deadline, err)
 	}
 	t.Logf("MigrateThrough applied the three migrations of the setting in %s while session %d held projects in EXCLUSIVE mode", time.Since(started), holder)

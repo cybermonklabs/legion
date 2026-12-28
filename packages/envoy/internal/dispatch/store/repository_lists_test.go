@@ -145,7 +145,8 @@ func TestTheKeyOfAnIssueNamesItsProject(t *testing.T) {
 
 // manyNamings gives each large table 3,000 rows in five repositories. HUSH holds the first of the 1,000 issues, and the
 // projects OPENA to OPENY share the others. Among a handful of projects the planner expects hardly an issue outside HUSH,
-// so it reads every issue of a repository to find one.
+// so it reads every issue of a repository to find one. The merge bot's empty tables are analysed too: the planner takes
+// one that never was for hundreds of rows, and reading 1,000 issues whole is cheaper than so many searches.
 const manyNamings = `
 	set local session_replication_role = replica;
 	insert into projects (key, name, default_assignee, visibility)
@@ -164,13 +165,13 @@ const manyNamings = `
 	insert into issue_external_links (issue_key, url, kind)
 		select k.key, 'https://github.com/acme/repo-' || i.n %% 5 || '/pull/' || i.n, 'url' from generate_series(1, 3000) i(n) join numbered k on k.n = 1 + i.n %% 1000;
 	set local session_replication_role = origin;
-	analyze projects, issues, pull_request_heads, delivery_pull_requests, check_results, issue_external_links`
+	analyze projects, issues, pull_request_heads, delivery_pull_requests, check_results, issue_external_links,
+		merge_window_stack_lending, merge_bot_staging_left, merge_bot_stagings`
 
 // TestTheRepositoryListsSearchTheLargeTables counts the rows that each list reads. A policy asks for a list once in a
 // statement, so a list that reads a table whole costs every statement of a reader outside a private project.
 func TestTheRepositoryListsSearchTheLargeTables(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
 	// Each of five repositories takes a search for the next one and a search for a project that names it.
 	const mostRows = 40
 	large := []string{"check_results", "delivery_pull_requests", "issue_external_links", "issues", "pull_request_heads"}
@@ -217,7 +218,8 @@ func TestTheRepositoryListsSearchTheLargeTables(t *testing.T) {
 		sees = append(sees, "OPEN"+string(letter))
 	}
 	for _, hushed := range []int64{50, 500} {
-		inRolledBack(t, database, func(tx pgx.Tx) {
+		// A store of its own for each: an index scan also counts the entries that a rolled-back transaction left.
+		inRolledBack(t, openTestStore(t), func(tx pgx.Tx) {
 			ownerExec(t, tx, fmt.Sprintf(manyNamings, hushed))
 			if err := SetViewer(t.Context(), tx, Viewer{Sees: sees, Open: true}); err != nil {
 				t.Fatal(err)

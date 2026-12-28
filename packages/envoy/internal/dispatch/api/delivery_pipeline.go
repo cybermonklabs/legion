@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 type deliveryPipelineResponse struct {
@@ -36,15 +35,12 @@ type pipelinePopulation struct {
 }
 
 func (s *server) readPipelinePopulation(ctx context.Context, settings delivery.DeliverySettings, at time.Time) (pipelinePopulation, error) {
-	if _, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried {
-		readCtx, tx, _, err := s.beginItemRead(ctx)
-		if err != nil {
-			return pipelinePopulation{}, err
-		}
-		defer tx.Rollback(readCtx)
-		return s.readPipelinePopulationOn(readCtx, tx, settings, at)
+	readCtx, tx, _, err := s.beginItemRead(ctx)
+	if err != nil {
+		return pipelinePopulation{}, err
 	}
-	return s.readPipelinePopulationOn(ctx, s.deps.Store.Pool, settings, at)
+	defer tx.Rollback(readCtx)
+	return s.readPipelinePopulationOn(readCtx, tx, settings, at)
 }
 
 func (s *server) readPipelinePopulationOn(ctx context.Context, q store.Queryer, settings delivery.DeliverySettings, at time.Time) (pipelinePopulation, error) {
@@ -62,22 +58,15 @@ func (s *server) readPipelinePopulationOn(ctx context.Context, q store.Queryer, 
 			return err
 		},
 	}
-	if _, pooled := q.(*store.Pool); pooled {
-		if err := poolguard.ReadSideBySide(ctx, reads...); err != nil {
+	for _, read := range reads {
+		if err := read(ctx); err != nil {
 			return pipelinePopulation{}, err
 		}
-	} else {
-		for _, read := range reads {
-			if err := read(ctx); err != nil {
-				return pipelinePopulation{}, err
-			}
-		}
 	}
-	viewer, held := viewerFrom(ctx)
-	if !held {
-		return pop, nil
+	viewer, err := s.requestViewer(ctx)
+	if err != nil {
+		return pipelinePopulation{}, err
 	}
-	var err error
 	pop.checks, err = s.projectDeliveryCheckRunsOn(ctx, q, viewer, settings.DeployRepo, pop.checks)
 	if err != nil {
 		return pipelinePopulation{}, err

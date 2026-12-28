@@ -202,3 +202,46 @@ func TestTheIssueListMaintenanceKeepsItsOtherSettings(t *testing.T) {
 	graphRelationshipExec(t, tx, migrations[at].Down)
 	require("rolled back", read(tx), false)
 }
+
+func TestARefusedRunIsReadWhereEachProjectThatItNamesIs(t *testing.T) {
+	t.Parallel()
+	database := openRepositories(t)
+	changeRow(t, database, `insert into projects (key, name, default_assignee) values ('HID', 'Shorter', 'carol'), ('HIDES', 'Longer', 'carol')`)
+	// These are the words that the releases before the policy stored.
+	named := func(repository, projects string) string {
+		return repository + `, the repository GitHub names run 7001 by, is the default repository of the projects ` + projects + `: a run's results are recorded for the one project whose default repository the run's repository is, so Dispatch records them for none of these until one of them defaults to another repository`
+	}
+	for _, run := range []struct{ name, project, reason string }{
+		{"names the hidden project", "VISA", named("acme/default", "HIDE, VISA")},
+		{"of the hidden project", "HIDE", named("acme/default", "HIDE, VISA")},
+		{"names keys around the hidden one", "VISA", named("acme/default", "HID, HIDES, VISA")},
+		{"of a repository with the hidden key", "VISA", named("HIDE/default", "HID, VISA")},
+		{"quotes the sentence", "VISA", `the report of job "unit", spec-report-unit-1, holds a run of the test "acme/default, the repository GitHub names run 1 by, is the default repository of the projects HIDE, VISA: one" of "pkg"`},
+		{"names its own project", "VISA", "acme/default, the repository GitHub names run 7001 by, is not the default repository of project VISA"},
+		{"was recorded", "VISA", ""},
+	} {
+		changeRow(t, database, `
+			insert into spec_check_run_reads (repository, run_id, attempt, project_key, workflow_path, event, head_sha, outcome, reason_code, reason, results)
+			select 'acme/default', count(*) + 1, 1, $1, $2, 'push', repeat('1', 40),
+				case when $3 = '' then 'recorded' else 'refused' end, case when $3 <> '' then 'REPOSITORY_NOT_THE_PROJECTS' end, nullif($3, ''), 0
+			from spec_check_run_reads`, run.project, run.name, run.reason)
+	}
+	const runs = `select workflow_path from spec_check_run_reads order by run_id`
+	every := []string{"names the hidden project", "of the hidden project", "names keys around the hidden one",
+		"of a repository with the hidden key", "quotes the sentence", "names its own project", "was recorded"}
+	outside := repositoryReader{"an open viewer of every project but HIDE", "HID,HIDES,VISA", true}
+
+	requireRepositoryRows(t, database, outside, "as stored", "", runs, every[2:]...)
+	requireRepositoryRows(t, database, limitedOutsider, "as stored", "", runs, every[4:]...)
+	requireRepositoryRows(t, database, limitedMember, "as stored", "", runs)
+	requireRepositoryRows(t, database, repositoryReader{"an open viewer of every project", "HID,HIDE,HIDES,VISA", true}, "as stored", "", runs, every...)
+	requireRepositoryRows(t, database, outside, "while no project is private", `update projects set visibility = 'public'`, runs, every...)
+
+	former, err := RowSecurityPredicate(repositoryEventRegistry, "spec_check_run_reads", "", requestRowViewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireRepositoryRows(t, database, outside, "by the row's own project alone",
+		"alter policy "+RowSecurityPolicyName+" on public.spec_check_run_reads using ("+former+")", runs,
+		slices.Concat(every[:1], every[2:])...)
+}

@@ -375,6 +375,16 @@ func (w *window) admitHeads(heads []headJudgement) []Admission {
 	stopped, above := false, 0
 	// counted is the places of the pull requests counted above a later wait for the cap.
 	counted := map[int]bool{}
+	// numbers only grows, so each wait holds its first part and copies nothing.
+	numbers := make([]int, 0, length+len(w.prs))
+	for _, entry := range w.s.Queue {
+		numbers = append(numbers, entry.Number)
+	}
+	number := func(c capCandidate) {
+		for _, i := range c.subjects {
+			numbers = append(numbers, w.prs[i].Number)
+		}
+	}
 	for _, c := range w.capOrder(known) {
 		lower := slices.IndexFunc(c.below, func(x int) bool { return !freed[x] })
 		switch {
@@ -383,8 +393,10 @@ func (w *window) admitHeads(heads []headJudgement) []Admission {
 			if slices.ContainsFunc(c.below, func(x int) bool { return !freed[x] && !counted[x] }) {
 				continue
 			}
+			number(c)
 		case !stopped && (len(c.subjects) <= free || free == limit):
 			free -= len(c.subjects)
+			number(c)
 			for _, i := range c.subjects {
 				freed[i] = true
 			}
@@ -393,9 +405,10 @@ func (w *window) admitHeads(heads []headJudgement) []Admission {
 			continue
 		default:
 			stopped = true
+			number(c)
 			waiting = w.wait(waiting, heads[c.head], c, CapWait{
 				Length: length, Cap: limit, Above: above, Taken: taken,
-				Given: initialFree - free, Needed: len(c.subjects),
+				Given: initialFree - free, Needed: len(c.subjects), counted: numbers[:len(numbers):len(numbers)],
 			})
 		}
 		above += len(c.subjects)

@@ -95,9 +95,9 @@ func TestOneBlockOfTheSlowestKeyFillFitsBeforeTheDeadlockCheck(t *testing.T) {
 	}
 	var slowest string
 	var longest time.Duration
-	for _, fill := range append(measured, callbacks...) {
+	for index, fill := range append(measured, callbacks...) {
 		t.Run(fill.progress, func(t *testing.T) {
-			elapsed := measureKeyFillBlock(t, database, fill)
+			elapsed := measureKeyFillBlock(t, database, fill, timingSeries(index*timingRowCount+1, (index+1)*timingRowCount))
 			if elapsed > longest {
 				slowest, longest = fill.progress, elapsed
 			}
@@ -106,11 +106,19 @@ func TestOneBlockOfTheSlowestKeyFillFitsBeforeTheDeadlockCheck(t *testing.T) {
 	t.Logf("KEY FILL MEASUREMENT: slowest among measured heuristic candidates, item-claim fills, every over-relation fill and every callback fill=%s one-block span=%s; this is not proof that unmeasured tables are faster; native route: TestOneBlockOfTheSlowestKeyFillFitsBeforeTheDeadlockCheck", slowest, longest)
 }
 
-func measureKeyFillBlock(t *testing.T, database *Store, fill keyFill) time.Duration {
+const timingRowCount = 256
+
+// timingSeries is the numbers n of one measurement. Several fills walk one table, and rows of the same numbers would have
+// the same keys.
+func timingSeries(first, last int) string {
+	return fmt.Sprintf("generate_series(%d, %d) n", first, last)
+}
+
+func measureKeyFillBlock(t *testing.T, database *Store, fill keyFill, series string) time.Duration {
 	t.Helper()
 	ctx := t.Context()
 	source := fill.over
-	stored := keyFillRowsOf(t, database, fill)
+	stored := keyFillRowsOf(t, database, fill, series)
 	if stored.base == nil {
 		seedContentCatalog(t, database, []string{source})
 	} else if countRowSecurityRows(t, database, source, "true") == 0 {
@@ -136,6 +144,7 @@ func measureKeyFillBlock(t *testing.T, database *Store, fill keyFill) time.Durat
 		for _, column := range rowSecurityStoredColumns(RowSecurityClasses, source) {
 			nullable = append(nullable, column.Name)
 		}
+		protection = nullable
 	} else if source == fill.table {
 		protection, nullable = rowSecurityStoredProtection(t, database, source)
 	}
@@ -172,14 +181,14 @@ func measureKeyFillBlock(t *testing.T, database *Store, fill keyFill) time.Durat
 		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
 			return err
 		}
-		if stored.before != "" {
-			if _, err := tx.Exec(ctx, stored.before); err != nil {
+		if stored.before != nil {
+			if _, err := tx.Exec(ctx, stored.before(series)); err != nil {
 				return fmt.Errorf("store what the rows name: %w", err)
 			}
 		}
 		if _, err := tx.Exec(ctx, `insert into `+table+` (`+strings.Join(quoted, ", ")+`) overriding system value
 			select `+strings.Join(selected, ", ")+` from (select to_jsonb(t) value from `+table+` t limit 1) original,
-			generate_series(1, 256) n,
+			`+series+`,
 			lateral jsonb_populate_record(null::`+table+`, original.value || jsonb_build_object(`+patch+`)) copy`); err != nil {
 			return err
 		}
@@ -256,7 +265,7 @@ func measureKeyFillBlock(t *testing.T, database *Store, fill keyFill) time.Durat
 
 type timingRows struct {
 	identity, payload string
-	before            string
+	before            func(series string) string
 	filled            string
 	base              map[string]any
 	natural           []string
@@ -285,44 +294,69 @@ const (
 	timingClaimed = `t.item_claim_issue_keys = array['KEYCASE-1'] and t.item_claims_unread is not null and t.target_project_keys @> array['SEEDA']`
 )
 
-const timingUnidentifiedNotes = `insert into public.outbox_role_undelivered_notes
-	select copy.* from public.outbox_role_undelivered_notes note join generate_series(1, 256) n on note.role = 'fill-timing-' || n,
+func timingUnidentifiedNotes(series string) string {
+	return `insert into public.outbox_role_undelivered_notes
+	select copy.* from public.outbox_role_undelivered_notes note join ` + series + ` on note.role = 'fill-timing-' || n,
 	lateral jsonb_populate_record(note, jsonb_build_object('role', 'fill-timing-unidentified-' || n,
 		'message_id', md5('fill-timing-unidentified-' || n)::uuid, 'posted_at', now())) copy`
+}
 
-const timingBroadcastMessages = `insert into public.messages
-	select copy.* from public.messages summary join generate_series(1, 256) n on summary.id = ` + timingSummary + `,
+func timingBroadcastMessages(series string) string {
+	return `insert into public.messages
+	select copy.* from public.messages summary join ` + series + ` on summary.id = ` + timingSummary + `,
 	lateral jsonb_populate_record(summary, jsonb_build_object('id', gen_random_uuid(),
 		'broadcast_id', md5('fill-timing-broadcast-' || n)::uuid)) copy`
+}
 
-const timingRequestPosts = `insert into public.going_request_posts
-	select copy.* from generate_series(1, 256) n,
+func timingRequestPosts(series string) string {
+	return `insert into public.going_request_posts
+	select copy.* from ` + series + `,
 	(select post from public.going_request_posts post
 		where post.target_project_keys is not null and array_position(post.target_project_keys, null) is null limit 1) held,
 	lateral jsonb_populate_record(held.post, jsonb_build_object('request_id', md5('fill-timing-request-' || n)::uuid,
 		'comment_id', null, 'message_id', ` + timingSummary + `)) copy`
+}
 
-const timingPostedRequests = `insert into public.going_requests
-	select copy.* from generate_series(1, 256) n,
+func timingPostedRequests(series string) string {
+	return `insert into public.going_requests
+	select copy.* from ` + series + `,
 	(select request from public.going_requests request
 		where request.target_project_keys is not null and array_position(request.target_project_keys, null) is null limit 1) held,
 	lateral jsonb_populate_record(held.request, jsonb_build_object('id', md5('fill-timing-posted-' || n)::uuid)) copy`
+}
 
-const timingSummaryStates = `delete from public.message_block_state
-	where message_id in (select ` + timingSummary + ` from generate_series(1, 256) n)`
+// timingFollowedRequests are requests, each with a post about an undelivered message, whose own fill has run.
+func timingFollowedRequests(series string) string {
+	return `insert into public.going_requests
+	select copy.* from ` + series + `,
+	(select request from public.going_requests request
+		where request.target_project_keys is not null and array_position(request.target_project_keys, null) is null limit 1) held,
+	lateral jsonb_populate_record(held.request, jsonb_build_object('id', md5('fill-timing-request-' || n)::uuid,
+		'copied_project_keys', jsonb_build_array('SEEDB'), 'copied_owner_required', false, 'copied_parties', '[]'::jsonb)) copy;
+	` + timingRequestPosts(series)
+}
 
-const timingDeliveredHeads = `insert into public.delivery_pull_requests (repo, number, title, url, author, issue_key)
+func timingSummaryStates(series string) string {
+	return `delete from public.message_block_state
+	where message_id in (select ` + timingSummary + ` from ` + series + `)`
+}
+
+func timingDeliveredHeads(series string) string {
+	return `insert into public.delivery_pull_requests (repo, number, title, url, author, issue_key)
 	select 'acme/widgets', (select max(number) from public.pull_request_heads) + n, ` + timingWords + `,
-		'https://github.com/acme/widgets/pull/' || n, 'carol', 'KEYCASE-1' from generate_series(1, 256) n on conflict do nothing`
+		'https://github.com/acme/widgets/pull/' || n, 'carol', 'KEYCASE-1' from ` + series + ` on conflict do nothing`
+}
 
 const timingNotice = `(select notice.id from public.events notice where notice.type = 'role.undelivered' and notice.payload ->> 'role' = 'fill-timing-notice')`
 
-const timingAccessEvents = `insert into public.events (issue_key, type, actor, payload, notify, seq, subject_project, owner, parties, target_project_keys,
+func timingAccessEvents(series string) string {
+	return `insert into public.events (issue_key, type, actor, payload, notify, seq, subject_project, owner, parties, target_project_keys,
 		target_owner_required, target_parties, copied_project_keys, copied_owner_required, copied_parties)
 	select notice.issue_key, notice.type, notice.actor, jsonb_build_object('event_id', notice.payload -> 'event_id', 'role', 'fill-timing-access-' || n), false,
 		(select max(seq) from public.events) + n, notice.subject_project, notice.owner, notice.parties, notice.target_project_keys,
 		notice.target_owner_required, notice.target_parties, notice.copied_project_keys, notice.copied_owner_required, notice.copied_parties
-	from public.events notice, generate_series(1, 256) n where notice.id = ` + timingNotice
+	from public.events notice, ` + series + ` where notice.id = ` + timingNotice
+}
 
 var joinedTimingRows = map[string]timingRows{
 	"outbox_role_undelivered_notes": {
@@ -432,8 +466,9 @@ var undeliveredTimingRows = map[string]timingRows{
 		payload:  `'block_state', ` + timingWords,
 	},
 	"going_events_undelivered_copies": {
-		identity: `'sequence', (select max(sequence) from public.going_events) + n`,
+		identity: `'request_id', md5('fill-timing-request-' || n)::uuid, 'sequence', (select max(sequence) from public.going_events) + n`,
 		payload:  `'name', 'item', 'data', jsonb_build_object('kind', 'message', 'id', ` + timingSummary + `, 'title', ` + timingWords + `)`,
+		before:   timingFollowedRequests,
 	},
 	"going_requests_undelivered_copies": {
 		identity: `'id', md5('fill-timing-request-' || n)::uuid`,
@@ -447,8 +482,9 @@ var undeliveredTimingRows = map[string]timingRows{
 		natural:  []string{"request_id", "comment_id", "message_id"},
 	},
 	"going_request_sources_undelivered_copies": {
-		identity: `'kind', 'message'`,
+		identity: `'request_id', md5('fill-timing-request-' || n)::uuid, 'kind', 'message'`,
 		payload:  `'item_id', ` + timingSummary,
+		before:   timingFollowedRequests,
 		natural:  []string{"request_id", "kind", "item_id"},
 	},
 	"write_suggestions_undelivered_copies": {
@@ -489,7 +525,7 @@ var undeliveredTimingRows = map[string]timingRows{
 	},
 }
 
-func keyFillRowsOf(t *testing.T, database *Store, fill keyFill) timingRows {
+func keyFillRowsOf(t *testing.T, database *Store, fill keyFill, series string) timingRows {
 	t.Helper()
 	table, retained := strings.CutSuffix(fill.progress, joinedRetentionSuffix)
 	joined := retained
@@ -508,7 +544,7 @@ func keyFillRowsOf(t *testing.T, database *Store, fill keyFill) timingRows {
 		if retained {
 			rows.complete, rows.filled = timingDroppedTarget, `'FILLDROPPED' = any(t.copied_project_keys)`
 		}
-		seedTimingSummaries(t, database)
+		seedTimingSummaries(t, database, series)
 		return rows
 	}
 	rows, found := undeliveredTimingRows[fill.progress]
@@ -519,7 +555,7 @@ func keyFillRowsOf(t *testing.T, database *Store, fill keyFill) timingRows {
 		if rows.filled == "" {
 			rows.filled = timingCopied
 		}
-		seedTimingSummaries(t, database)
+		seedTimingSummaries(t, database, series)
 		return rows
 	}
 	var claimed string
@@ -562,14 +598,33 @@ func keyFillRowsOf(t *testing.T, database *Store, fill keyFill) timingRows {
 			filled: claimed,
 			base:   map[string]any{"repo": "acme/widgets", "number": 100001, "issue_key": "KEYCASE-1"},
 		}
+	case "merge_bot_staging_cancels":
+		return timingRows{
+			identity: `'staging', md5('fill-timing-staging-' || n)::uuid`,
+			payload:  `'run', 900000 + n, 'work', 'tree'`,
+			natural:  []string{"repo", "staging", "n", "run", "work", "observed_at"},
+			base:     map[string]any{"repo": "acme/widgets"},
+		}
+	case "merge_bot_staging_pushes":
+		return timingRows{
+			identity: `'staging', md5('fill-timing-staging-' || n)::uuid`,
+			payload:  `'run', 900000 + n, 'reason', ` + timingWords,
+			base:     map[string]any{"repo": "acme/widgets"},
+		}
+	case "merge_bot_run_causes":
+		return timingRows{
+			identity: `'run', 900000 + n`,
+			payload:  `'verdict', 'leaves', 'named', jsonb_build_array(1), 'tests', jsonb_build_array(` + timingWords + `)`,
+			base:     map[string]any{"repo": "acme/widgets", "verdict": "lands"},
+		}
 	case "going_events", "going_request_sources":
 		prefix := "fill-timing-" + fill.progress
 		contentExec(t, database, `insert into messages (id, issue_key, author, body)
 			select md5($1 || '-message-' || n)::uuid, 'KEYCASE-1', '{"kind":"user","id":"carol"}', `+timingWords+`
-			from generate_series(1, 256) n`, prefix)
+			from `+series, prefix)
 		contentExec(t, database, `insert into going_requests (id, author, project, words, ends_at)
 			select md5($1 || '-request-' || n)::uuid, '{"kind":"user","id":"carol"}', 'SEEDA', `+timingWords+`, now() + interval '1 hour'
-			from generate_series(1, 256) n`, prefix)
+			from `+series, prefix)
 		message := `md5(` + QuoteLiteral(prefix) + ` || '-message-' || n)::uuid`
 		rows := timingRows{identity: `'request_id', md5(` + QuoteLiteral(prefix) + ` || '-request-' || n)::uuid`}
 		if fill.over == "going_events" {
@@ -585,28 +640,26 @@ func keyFillRowsOf(t *testing.T, database *Store, fill keyFill) timingRows {
 	}
 }
 
-func seedTimingSummaries(t *testing.T, database *Store) {
+func seedTimingSummaries(t *testing.T, database *Store, series string) {
 	t.Helper()
 	ctx := t.Context()
-	var stored bool
-	if err := database.Pool.QueryRow(ctx, `select exists (select from messages where undelivered_role = 'fill-timing-1')`).Scan(&stored); err != nil {
+	var source *int64
+	if err := database.Pool.QueryRow(ctx, `select (select (payload ->> 'event_id')::bigint from events where id = `+timingNotice+`)`).Scan(&source); err != nil {
 		t.Fatal(err)
 	}
-	if stored {
-		return
+	if source == nil {
+		if err := database.Pool.QueryRow(ctx, `insert into events (issue_key, type, actor, payload, notify, seq, copied_project_keys)
+			values ('KEYCASE-1', 'comment.created', '{"kind":"user","id":"carol"}', '{}', false, (select coalesce(max(seq), 0) + 1 from events), '{SEEDB}') returning id`).Scan(&source); err != nil {
+			t.Fatal(err)
+		}
+		contentExec(t, database, `insert into events (issue_key, type, actor, payload, notify, seq)
+			values ('KEYCASE-1', 'role.undelivered', '{"kind":"system","id":"dispatch-outbox"}',
+				jsonb_build_object('event_id', $1::bigint, 'role', 'fill-timing-notice'), false, (select coalesce(max(seq), 0) + 1 from events))`, *source)
+		contentExec(t, database, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+			values ('person', 'fill-timing-reader', 'person', 'project', 'live', now(), '{"kind":"user","id":"carol"}', 0)`)
 	}
-	var source int64
-	if err := database.Pool.QueryRow(ctx, `insert into events (issue_key, type, actor, payload, notify, seq, copied_project_keys)
-		values ('KEYCASE-1', 'comment.created', '{"kind":"user","id":"carol"}', '{}', false, (select coalesce(max(seq), 0) + 1 from events), '{SEEDB}') returning id`).Scan(&source); err != nil {
-		t.Fatal(err)
-	}
-	contentExec(t, database, `insert into events (issue_key, type, actor, payload, notify, seq)
-		values ('KEYCASE-1', 'role.undelivered', '{"kind":"system","id":"dispatch-outbox"}',
-			jsonb_build_object('event_id', $1::bigint, 'role', 'fill-timing-notice'), false, (select coalesce(max(seq), 0) + 1 from events))`, source)
 	contentExec(t, database, `insert into outbox_role_undelivered_notes (event_id, role, issue_key, event_type, keeps, reason, window_opened_at)
-		select $1::bigint, 'fill-timing-' || n, 'KEYCASE-1', 'comment.created', 1, 'expired', now() from generate_series(1, 256) n`, source)
+		select $1::bigint, 'fill-timing-' || n, 'KEYCASE-1', 'comment.created', 1, 'expired', now() from `+series, *source)
 	contentExec(t, database, `insert into messages (id, issue_key, author, body, undelivered_role, undelivered_event_ids)
-		select `+timingSummary+`, 'KEYCASE-1', `+timingOutbox+`, `+timingWords+`, 'fill-timing-' || n, array[$1::bigint] from generate_series(1, 256) n`, source)
-	contentExec(t, database, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		values ('person', 'fill-timing-reader', 'person', 'project', 'live', now(), '{"kind":"user","id":"carol"}', 0)`)
+		select `+timingSummary+`, 'KEYCASE-1', `+timingOutbox+`, `+timingWords+`, 'fill-timing-' || n, array[$1::bigint] from `+series, *source)
 }

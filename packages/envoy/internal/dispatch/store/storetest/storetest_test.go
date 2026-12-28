@@ -151,18 +151,28 @@ func TestACloneWritesTheLogOfAFileCopyNotOfTheTemplate(t *testing.T) {
 		t.Fatalf("read the template's size: %v", err)
 	}
 
-	name := randomName(t, testDatabasePrefix)
-	before := backendWALBytes(t, conn)
-	if _, err := conn.Exec(ctx, cloneStatement(name, template)); err != nil {
-		t.Fatalf("clone the template: %v", err)
+	written := func(statement func(name, template string) string) int64 {
+		t.Helper()
+		name := randomName(t, testDatabasePrefix)
+		before := backendWALBytes(t, conn)
+		if _, err := conn.Exec(ctx, statement(name, template)); err != nil {
+			t.Fatalf("clone the template: %v", err)
+		}
+		dropDatabase(name)
+		return backendWALBytes(t, conn) - before
 	}
-	dropDatabase(name)
-	written := backendWALBytes(t, conn) - before
 
-	if written > templateBytes/100 {
-		t.Fatalf("one clone wrote %d bytes of write-ahead log, more than a hundredth of the %d-byte template: it went through the log", written, templateBytes)
+	// A file copy still logs a pg_shdepend row for each right that the template gives a role, and column rights are thousands.
+	most := templateBytes / 10
+	if copied := written(cloneStatement); copied > most {
+		t.Errorf("one clone wrote %d bytes of write-ahead log, more than a tenth of the %d-byte template: it went through the log", copied, templateBytes)
 	}
-	t.Logf("one clone wrote %d bytes of write-ahead log; the template holds %d bytes", written, templateBytes)
+	throughLog := func(name, template string) string {
+		return strings.Replace(cloneStatement(name, template), "strategy file_copy", "strategy wal_log", 1)
+	}
+	if logged := written(throughLog); logged <= most {
+		t.Errorf("control: a clone through the log wrote %d bytes, want more than a tenth of the %d-byte template", logged, templateBytes)
+	}
 }
 
 func backendWALBytes(t *testing.T, conn *pgxpool.Conn) int64 {

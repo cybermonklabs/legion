@@ -31,6 +31,7 @@ func redactHiddenActors(ctx context.Context, encoded []byte) ([]byte, bool, erro
 func (s *server) hideSessionActors(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(context.WithValue(r.Context(), askedPostsKey{}, &askedPosts{}))
+		r = r.WithContext(withNamedAgents(r.Context()))
 		answer := &actorAnswer{ResponseWriter: w, server: s, request: r}
 		next(answer, r)
 		answer.finish()
@@ -44,6 +45,7 @@ type actorAnswer struct {
 	status    int
 	decided   bool
 	projected bool
+	tagsBody  bool
 	held      *bytes.Buffer
 }
 
@@ -130,15 +132,25 @@ func (w *actorAnswer) finish() {
 	}
 	ctx := w.request.Context()
 	if lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried && !lazy.read.Load() &&
-		w.server.deps.System != nil && (contracts.MayNameDispatchSession(w.held.Bytes()) || len(namedPosts(w.held.Bytes())) > 0) {
+		w.server.deps.System != nil && (contracts.MayNameDispatchSession(w.held.Bytes()) || len(namedPosts(w.held.Bytes())) > 0 || namesPlacedAgents(ctx, w.status)) {
 		// A failed resolution leaves a viewer who sees no project, so the answer still hides.
 		_, _ = w.server.requestViewer(ctx)
 	}
-	redacted, changed, err := redactHiddenActors(ctx, w.held.Bytes())
+	redacted, changed, err := w.server.hidePlacedAgents(ctx, w.request, w.status, w.held.Bytes())
+	if err == nil {
+		var hidden bool
+		redacted, hidden, err = redactHiddenActors(ctx, redacted)
+		changed = changed || hidden
+	}
 	if err == nil {
 		var blanked bool
 		redacted, blanked, err = w.server.hideNamedPosts(ctx, redacted)
 		changed = changed || blanked
+	}
+	if err == nil {
+		var acted bool
+		redacted, acted, err = w.server.hideActs(ctx, w.request, redacted)
+		changed = changed || acted
 	}
 	header := w.Header()
 	switch {
@@ -147,7 +159,7 @@ func (w *actorAnswer) finish() {
 		header.Del("ETag")
 		header.Del("Cache-Control")
 		w.server.writeHandlerError(w.ResponseWriter, w.request, fmt.Errorf("hide the session actors of %s: %w", w.request.URL.Path, err))
-	case changed && w.status == http.StatusOK && header.Get("ETag") != "" && w.retagged(redacted):
+	case (changed || w.tagsBody) && w.status == http.StatusOK && header.Get("ETag") != "" && w.retagged(redacted):
 	default:
 		if changed {
 			header.Del("Content-Length")
@@ -183,15 +195,22 @@ func (w *actorAnswer) retagged(redacted []byte) bool {
 // passProjectedAnswer tells the actorAnswer below w that the body to come has its actors hidden
 // already, so finish does not parse a kept list again.
 func passProjectedAnswer(w http.ResponseWriter) {
-	for {
-		if answer, ok := w.(*actorAnswer); ok {
-			answer.projected = true
-			return
-		}
-		wrapped, ok := w.(interface{ Unwrap() http.ResponseWriter })
-		if !ok {
-			return
-		}
-		w = wrapped.Unwrap()
+	if answer := actorAnswerBelow(w); answer != nil {
+		answer.projected = true
 	}
+}
+
+// bodyNotModified is answerNotModified for a tag of the body as its handler built it. What the reader may see of that
+// body can change while the body stays, so where a row can be hidden from them, finish tags and compares what remains.
+func (s *server) bodyNotModified(w http.ResponseWriter, r *http.Request, etag string) bool {
+	answer := actorAnswerBelow(w)
+	if answer == nil {
+		return answerNotModified(w, r, etag)
+	}
+	if viewer, err := s.requestViewer(r.Context()); err == nil && viewerSeesEveryRow(viewer) {
+		return answerNotModified(w, r, etag)
+	}
+	answer.tagsBody = true
+	w.Header().Set("ETag", etag)
+	return false
 }

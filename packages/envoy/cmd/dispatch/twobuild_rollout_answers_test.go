@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -11,22 +12,75 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// rolloutThisRelease is this release's step of dispatch_role_for_build, and the first table that its migrations close.
+// rolloutThisRelease is this release's step of dispatch_role_for_build. A policy can let dispatch_open into a closed table, so
+// the table is one whose rights are taken from dispatch_app too: dispatch_open has no other rights.
 var rolloutThisRelease = rolloutStep{
-	own: 3, ownOpen: "dispatch_app", older: []int{2},
+	own: 3, ownOpen: rolloutOpenRole, older: []int{1, rolloutStepBefore},
 	replaces: 20261225163015, waits: 20261225163016, closes: 20261225204640,
-	table: "backlink_count_epochs", write: `insert into backlink_count_epochs (epoch) values (1)`,
+	table: "backlink_marks", write: `insert into backlink_marks (target_kind, target_id) values ('ask', '00000000-0000-4000-8000-0000000000d1')`,
 }
 
 const (
-	rolloutOutsider = "bob"
+	rolloutStepBefore = 2 // the step by which the release before asks for its role
+	rolloutOpenRole   = "dispatch_open"
+	rolloutOwnerRole  = "the tables' owner"
+	rolloutOutsider   = "bob"
 	// rolloutHiddenWord stands in the texts of project ROLLHUSH and in no other.
 	rolloutHiddenWord = "heliotrope"
 )
+
+// rolloutWorld is a state of the database, and the role that the requests of the release before work as in it.
+type rolloutWorld struct{ name, role string }
+
+var (
+	rolloutBeforeTheStep = rolloutWorld{"as released, before this release's step", rolloutOpenRole}
+	rolloutAsReleased    = rolloutWorld{"as released, with this release's step", rolloutOwnerRole}
+)
+
+// roleFault has the release before write, and answers a line where current_user is not the world's role in the transaction
+// of that request. A comparison of answers in another role than the one it names would prove nothing.
+func (w rolloutWorld) roleFault(t *testing.T, builds *twoBuilds) string {
+	t.Helper()
+	before := migrateRead[int64](t, builds.database, `select coalesce(max(seq), 0) from twobuild_harness.roles`)
+	builds.previous().call(t, http.MethodPut, "/api/v1/me/issues/ROLL-1/state", `{"pinned":true}`, http.StatusOK)
+	role := migrateRead[string](t, builds.database, `
+		select coalesce(string_agg(distinct case when noted.role = owned.tableowner then $2 else noted.role end, ', '), 'no role')
+		from twobuild_harness.roles noted
+		join pg_tables owned on owned.schemaname = 'public' and owned.tablename = noted.relation
+		where noted.seq > $1 and noted.relation = 'user_issue_state'`, before, rolloutOwnerRole)
+	if role == w.role {
+		return ""
+	}
+	return fmt.Sprintf("%s: a request of the %s works as %s, want %s", w.name, builds.previousName(), role, w.role)
+}
+
+func (w rolloutWorld) requireRole(t *testing.T, builds *twoBuilds) {
+	t.Helper()
+	if fault := w.roleFault(t, builds); fault != "" {
+		t.Fatal(fault)
+	}
+}
+
+// openRollout starts the release before on its own schema, with a row in each table that its requests read.
+func openRollout(t *testing.T) (*twoBuilds, *rollout) {
+	t.Helper()
+	older := openPreviousBuild(t)
+	t.Logf("the release before is %s", older.commit)
+	builds := newRolloutBuilds(t, older, rolloutThisRelease)
+	storeRollout(t, builds.database, rolloutRows)
+	noteRoles(t, builds)
+	return builds, startRollout(t, builds, rolloutThisRelease)
+}
 
 // The steps are split over rolloutParts tests because each step sends every request, and a test case in CI has 60 seconds, of
 // which the start of a part takes about 25. All names begin alike, so that -run with the first of them runs the whole check.
@@ -43,25 +97,14 @@ func TestAServerOfTheReleaseBeforeKeepsItsAnswersPart8(t *testing.T) {
 	testRolloutSteps(t, rolloutParts)
 }
 
-func rolloutOlderBuild(t *testing.T) previousBuild {
-	t.Helper()
-	older := openPreviousBuild(t)
-	if _, commit := twoBuildCurrentSource(t); older.commit == commit {
-		t.Skipf("%s holds this source's own build, which sends this release's own step", previousBuildVariable)
-	}
-	t.Logf("the release before is %s", older.commit)
-	return older
-}
-
 func testRolloutSteps(t *testing.T, part int) {
 	t.Parallel()
-	builds := newRolloutBuilds(t, rolloutOlderBuild(t), rolloutThisRelease)
-	seedRollout(t, builds.database)
+	builds, rolling := openRollout(t)
 	rights := rolloutRights(t, builds.database)
-	rolling := startRollout(t, builds, rolloutThisRelease)
 	builds.previous().call(t, http.MethodPost, "/api/v1/issues/ROLL-1/artifacts", rolloutVerification, http.StatusCreated)
+	rolloutBeforeTheStep.requireRole(t, builds)
 	activity := rolloutActivity(t, builds.database)
-	rounds := &rolloutRounds{uses: rolloutUses(time.Now())}
+	rounds := &rolloutRounds{rolling: rolling, uses: rolloutUses(time.Now())}
 	rounds.send(t, builds.previous(), "before the first step")
 	requireRolloutTimeline(t, builds)
 	requireRolloutReaches(t, builds.database, activity, rolloutReached(rounds.uses))
@@ -76,6 +119,7 @@ func testRolloutSteps(t *testing.T, part int) {
 	}
 	t.Logf("%d steps, each with its round, took %v", to-from, time.Since(began))
 	requireRolloutTimeline(t, builds)
+	rolloutAsReleased.requireRole(t, builds)
 	if to != len(pending) {
 		return
 	}
@@ -106,6 +150,15 @@ func rolloutVersions(migrations []pgmigrate.Migration) []int {
 	return versions
 }
 
+// rolloutWithoutTheStep are the pending migrations up to last, but for this release's step and its wait.
+func rolloutWithoutTheStep(t *testing.T, rolling *rollout, last int) []int {
+	t.Helper()
+	step := rolloutThisRelease
+	return slices.DeleteFunc(rolloutVersions(rolling.pending(t)), func(version int) bool {
+		return version > last || version == step.replaces || version == step.waits
+	})
+}
+
 func requireRolloutTimeline(t *testing.T, builds *twoBuilds) {
 	t.Helper()
 	deployed := migrateRead[time.Time](t, builds.database, `select deployed_at from deploys where repo = $1 order by id limit 1`, rolloutRepo)
@@ -116,40 +169,119 @@ func requireRolloutTimeline(t *testing.T, builds *twoBuilds) {
 // closed. The request in between has to fail, and the late step has to repair it.
 func TestAServerOfTheReleaseBeforeKeepsItsAnswersOnlyWithItsStep(t *testing.T) {
 	t.Parallel()
-	builds := newRolloutBuilds(t, rolloutOlderBuild(t), rolloutThisRelease)
-	seedRollout(t, builds.database)
-	rolling := startRollout(t, builds, rolloutThisRelease)
-	previous := builds.previous()
+	builds, rolling := openRollout(t)
+	previous, step := builds.previous(), rolloutThisRelease
 	const asks = "/api/v1/issues/ROLL-1/asks"
 	previous.call(t, http.MethodPost, asks, `{"question":"Is its count still read?"}`, http.StatusCreated)
 	previous.call(t, http.MethodGet, asks, "", http.StatusOK)
 
-	var early []int
-	for _, version := range rolloutVersions(rolling.pending(t)) {
-		if version <= rolloutThisRelease.closes && version != rolloutThisRelease.replaces && version != rolloutThisRelease.waits {
-			early = append(early, version)
+	rolling.apply(t, rolloutWithoutTheStep(t, rolling, step.closes)...)
+	logged := len(previous.Output.String())
+	if refused := previous.send(t, http.MethodGet, asks, "", asUser(dispatchTestLogin)); refused.status != http.StatusInternalServerError {
+		t.Errorf("without migration %d the release before answers GET %s: %s, want 500 for a refused table: the step protects nothing that this check sees", step.replaces, asks, refused)
+	} else {
+		t.Logf("without migration %d GET %s fails: %s", step.replaces, asks, awaitRefusedRelation(t, previous, logged, asks))
+	}
+	rolling.apply(t, step.replaces, step.waits)
+	if answered := previous.send(t, http.MethodGet, asks, "", asUser(dispatchTestLogin)); answered.status != http.StatusOK {
+		t.Errorf("with migration %d the release before answers GET %s: %s, want 200", step.replaces, asks, answered)
+	}
+}
+
+// openRolloutBeforeTheWait applies each step before the first closing one but for the role's step and its wait. Some of
+// them change a table that a comment's transaction has locked, and would hold the release up in place of the wait.
+func openRolloutBeforeTheWait(t *testing.T) (*twoBuilds, *rollout) {
+	t.Helper()
+	builds, rolling := openRollout(t)
+	rolling.apply(t, rolloutWithoutTheStep(t, rolling, rolloutThisRelease.closes-1)...)
+	return builds, rolling
+}
+
+// TestAServerOfTheReleaseBeforeKeepsItsAnswersInAnOpenTransaction holds a transaction of the release before open while this
+// release replaces the role. The first table may be closed only once that transaction has ended.
+func TestAServerOfTheReleaseBeforeKeepsItsAnswersInAnOpenTransaction(t *testing.T) {
+	t.Parallel()
+	builds, rolling := openRolloutBeforeTheWait(t)
+	if faults := rolling.heldOpenFaults(t, true); len(faults) > 0 {
+		t.Error(strings.Join(faults, "\n"))
+	}
+	if roles := queryRows(t, builds, "read the role of the held transaction", `select role from twobuild_harness.held_open`); !slices.Equal(roles, []string{rolloutOpenRole}) {
+		t.Errorf("the transaction that was held open worked as %q, want %s: another role would show nothing of a closed table", roles, rolloutOpenRole)
+	}
+}
+
+// TestAServerOfTheReleaseBeforeKeepsItsAnswersInAnOpenTransactionOnlyWithTheWait leaves the wait out.
+func TestAServerOfTheReleaseBeforeKeepsItsAnswersInAnOpenTransactionOnlyWithTheWait(t *testing.T) {
+	t.Parallel()
+	_, rolling := openRolloutBeforeTheWait(t)
+	faults := strings.Join(rolling.heldOpenFaults(t, false), "\n")
+	for _, want := range []string{rolloutThisRelease.table + " is closed while a transaction", "permission denied for table " + rolloutThisRelease.table} {
+		if !strings.Contains(faults, want) {
+			t.Errorf("without migration %d the open transaction meets %q, want %q among its faults: the wait protects nothing that this check sees", rolloutThisRelease.waits, faults, want)
 		}
 	}
-	rolling.apply(t, early...)
-	logged := len(previous.Output.String())
-	refused := previous.send(t, http.MethodGet, asks, "", asUser(dispatchTestLogin))
-	if cause := refusedRelation.FindString(previous.Output.String()[logged:]); refused.status != http.StatusInternalServerError || cause == "" {
-		t.Errorf("without migration %d the release before answers GET %s: %s, want 500 for a refused table: the step protects nothing that this check sees", rolloutThisRelease.replaces, asks, refused)
+}
+
+// TestAServerOfTheReleaseBeforeKeepsItsAnswersAndHoldsARestriction: a transaction that the release before began while nothing
+// was hidden works as the tables' owner until it ends, also after the policies are switched on. So nobody may be limited
+// before that, and a transaction that only reads counts as well.
+func TestAServerOfTheReleaseBeforeKeepsItsAnswersAndHoldsARestriction(t *testing.T) {
+	t.Parallel()
+	builds, _, _ := openHiddenRollout(t)
+	ctx, database := testwait.Context(t), builds.database
+	migrateSQL(t, database, `insert into people (email) values ($1) on conflict (email) do nothing`, rolloutOutsider)
+
+	reading, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
 	}
-	rolling.apply(t, rolloutThisRelease.replaces, rolloutThisRelease.waits)
-	if answered := previous.send(t, http.MethodGet, asks, "", asUser(dispatchTestLogin)); answered.status != http.StatusOK {
-		t.Errorf("with migration %d the release before answers GET %s: %s, want 200", rolloutThisRelease.replaces, asks, answered)
+	defer func() { _ = reading.Rollback(ctx) }()
+	if _, err := reading.Exec(ctx, `select set_config('dispatch.viewer_person', $1, true), set_config('dispatch.viewer_open', 'true', true)`, rolloutOutsider); err != nil {
+		t.Fatal(err)
 	}
+	var role string
+	if err := reading.QueryRow(ctx, `select set_config('role', public.dispatch_role_for_build($1), true)`, rolloutStepBefore).Scan(&role); err != nil || role != "none" {
+		t.Fatalf("a transaction of the release before begins as %q (%v), want none, as while nothing is hidden", role, err)
+	}
+	storetest.TurnRowSecurityOn(t, database)
+
+	limit := func() error {
+		within, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		return pgx.BeginFunc(within, database.Pool, func(tx pgx.Tx) error {
+			_, err := access.SetMemberKind(within, tx, rolloutOutsider, model.MemberRestricted)
+			return err
+		})
+	}
+	if err := limit(); err == nil {
+		t.Errorf("%s is limited while a transaction of the release before is open that began before the policies were on", rolloutOutsider)
+	} else {
+		t.Logf("beside the open transaction: %v", err)
+	}
+
+	migrateSQL(t, database, `update people set member_kind = 'restricted' where email = $1`, rolloutOutsider)
+	var shown int
+	if err := reading.QueryRow(ctx, `select count(*) from issues where key = 'ROLLHUSH-1'`).Scan(&shown); err != nil || shown != 1 {
+		t.Errorf("limited without the wait, %s reads %d rows of the hidden issue in the open transaction (%v), want 1: the wait protects nothing that this check sees", rolloutOutsider, shown, err)
+	}
+	migrateSQL(t, database, `update people set member_kind = 'full' where email = $1`, rolloutOutsider)
+
+	if err := reading.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the restriction to go through once the transaction has ended", func() (string, bool) {
+		err := limit()
+		return fmt.Sprint(err), err == nil
+	})
 }
 
 // TestAServerOfTheReleaseBeforeKeepsItsAnswersAndRefusals holds a refusal that main makes while everything is public. The
 // release before works as the owner there, so its own code has to make it.
 func TestAServerOfTheReleaseBeforeKeepsItsAnswersAndRefusals(t *testing.T) {
 	t.Parallel()
-	builds := newRolloutBuilds(t, rolloutOlderBuild(t), rolloutThisRelease)
-	seedRollout(t, builds.database)
-	rolling := startRollout(t, builds, rolloutThisRelease)
+	builds, rolling := openRollout(t)
 	rolling.apply(t, rolloutVersions(rolling.pending(t))...)
+	rolloutAsReleased.requireRole(t, builds)
 	previous := builds.previous()
 	var searched struct {
 		SearchID string `json:"search_id"`
@@ -215,10 +347,17 @@ func (s rolloutState) in(t *testing.T, database *store.Store, run func()) {
 	}
 }
 
-var rolloutHiddenRows = []rolloutRow{
+// rolloutHiddenIssue is all that a build older than most tables of this check can be asked for.
+var rolloutHiddenIssue = []rolloutRow{
 	{"api/projects", `insert into projects (key, name, default_assignee, default_repo) values ('ROLLHUSH', 'Blossom heliotrope', 'alice', 'acme/hush')`},
 	{"api/issue_create", `insert into issues (key, project_key, number, title, status, created_by, rank, repo)
 		values ('ROLLHUSH-1', 'ROLLHUSH', 1, 'Blossom heliotrope', 'todo', '{"kind":"user","id":"alice"}', 'a3', 'acme/hush')`},
+}
+
+var rolloutHiddenRows = []rolloutRow{
+	{"specresults/reads", `insert into spec_check_run_reads (repository, run_id, attempt, project_key, workflow_path, event, head_sha, outcome, reason_code, reason, results, read_at)
+		values ('acme/rollout', 22, 1, 'ROLL', '.github/workflows/checks.yml', 'push', repeat('c', 40), 'refused', 'REPOSITORY_NOT_THE_PROJECTS',
+			'acme/rollout, the repository GitHub names run 22 by, is the default repository of the projects ROLL, ROLLHUSH: heliotrope', 0, now())`},
 	{"delivery/pull_request_heads", `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url, event_at, checked_at)
 		values ('acme/rollout', 7, repeat('5', 40), 'heliotrope', 'main', 'open', 'ROLLHUSH-1', 'link', 'Blossom heliotrope', 'https://github.com/acme/rollout/pull/7', now(), now())`},
 	{"delivery/store", `insert into delivery_pull_requests (repo, number, title, url, author, merged_at, merge_commit_sha, issue_key)
@@ -229,17 +368,14 @@ var rolloutHiddenRows = []rolloutRow{
 	{"mergewindow/ci_gate", `insert into merge_window_label_writes (repo, number, head, action, outcome) values ('acme/rollout', 7, 'heliotrope', 'add', 'written')`},
 }
 
-// rolloutHiddenWorld is a server of older on this release's schema with rows of project ROLLHUSH, and the paths that a
+// openHiddenRollout is the release before on this release's schema with rows of project ROLLHUSH, and the paths that a
 // reader asks. The rows come after the steps, so that they have their keys: nothing can turn private before every row has.
-func rolloutHiddenWorld(t *testing.T, older previousBuild) (*twoBuilds, []string) {
+func openHiddenRollout(t *testing.T) (*twoBuilds, *rollout, []string) {
 	t.Helper()
-	builds := newRolloutBuilds(t, older, rolloutThisRelease)
-	seedRollout(t, builds.database)
-	rolling := startRollout(t, builds, rolloutThisRelease)
+	builds, rolling := openRollout(t)
 	rolling.apply(t, rolloutVersions(rolling.pending(t))...)
-	for _, row := range rolloutHiddenRows {
-		migrateSQL(t, builds.database, row.statement)
-	}
+	storeRollout(t, builds.database, rolloutHiddenIssue)
+	storeRollout(t, builds.database, rolloutHiddenRows)
 	builds.previous().call(t, http.MethodPost, "/api/v1/issues/ROLLHUSH-1/comments", `{"body":"Blossom heliotrope follows dispatch://ROLL-1."}`, http.StatusCreated)
 	// A server of this release settles these marks, and none runs here.
 	migrateSQL(t, builds.database, `select settle_pull_request_item_claim_marks(repo, number) from (select distinct repo, number from pull_request_item_claim_marks) marked`)
@@ -252,42 +388,78 @@ func rolloutHiddenWorld(t *testing.T, older previousBuild) (*twoBuilds, []string
 			paths = append(paths, strings.ReplaceAll(use.path, "{issue}", "ROLL-1"))
 		}
 	}
-	return builds, paths
+	return builds, rolling, paths
 }
 
-// TestAServerOfTheReleaseBeforeKeepsItsAnswersAndHidesRows sets each state by SQL, since the routes refuse it in this
-// release.
-func TestAServerOfTheReleaseBeforeKeepsItsAnswersAndHidesRows(t *testing.T) {
-	t.Parallel()
-	builds, paths := rolloutHiddenWorld(t, rolloutOlderBuild(t))
-	previous := builds.previous()
-	if told := rolloutTold(t, previous, rolloutOutsider, paths); len(told) < 6 {
-		t.Fatalf("while everything is public the outsider reads the word of project ROLLHUSH at %v alone, so its absence below would prove little", told)
-	}
+// requireRolloutHides sets each state by SQL, since the routes refuse it in this release. In each the release before has to
+// work as dispatch_app and to show the outsider no hidden row.
+func requireRolloutHides(t *testing.T, builds *twoBuilds, paths []string, how string) {
+	t.Helper()
 	for _, state := range rolloutStates {
 		state.in(t, builds.database, func() {
-			if role := migrateRead[string](t, builds.database, `select dispatch_role_for_build(2)`); role != store.RequestRole {
-				t.Errorf("%s: the release before is told to work as %q, want %q", state.name, role, store.RequestRole)
+			when := how + ", " + state.name
+			rolloutWorld{when, store.RequestRole}.requireRole(t, builds)
+			for _, fault := range rolloutThisRelease.stepFaults(t, builds.database, when, true) {
+				t.Error(fault)
 			}
-			if told := rolloutTold(t, previous, rolloutOutsider, paths); state.hides && len(told) > 0 {
-				t.Errorf("%s: the release before shows the outsider the hidden word at %v", state.name, told)
+			if told := rolloutTold(t, builds.previous(), rolloutOutsider, paths); state.hides && len(told) > 0 {
+				t.Errorf("%s: the release before shows the outsider the hidden word at %v", when, told)
 			}
-			if told := rolloutTold(t, previous, dispatchTestLogin, []string{"/api/v1/issues/ROLLHUSH-1"}); len(told) != 1 {
-				t.Errorf("%s: the member no longer reads the issue of project ROLLHUSH", state.name)
+			if told := rolloutTold(t, builds.previous(), dispatchTestLogin, []string{"/api/v1/issues/ROLLHUSH-1"}); len(told) != 1 {
+				t.Errorf("%s: the member no longer reads the issue of project ROLLHUSH", when)
 			}
 		})
 	}
+}
 
+// TestAServerOfTheReleaseBeforeKeepsItsAnswersAndHidesRows leaves the policies switched off, so that each state alone has to
+// end the owner's role.
+func TestAServerOfTheReleaseBeforeKeepsItsAnswersAndHidesRows(t *testing.T) {
+	t.Parallel()
+	builds, _, paths := openHiddenRollout(t)
+	rolloutAsReleased.requireRole(t, builds)
+	for _, fault := range rolloutThisRelease.stepFaults(t, builds.database, rolloutAsReleased.name, false) {
+		t.Error(fault)
+	}
+	if told := rolloutTold(t, builds.previous(), rolloutOutsider, paths); len(told) < 6 {
+		t.Fatalf("while everything is public the outsider reads the word of project ROLLHUSH at %v alone, so its absence below would prove little", told)
+	}
+	requireRolloutHides(t, builds, paths, "with the policies off")
+
+	limited := rolloutStates[slices.IndexFunc(rolloutStates, func(state rolloutState) bool { return state.name == "somebody limited" })]
+	limited.in(t, builds.database, func() {
+		if fault := rolloutAsReleased.roleFault(t, builds); fault == "" {
+			t.Errorf("a limited member stands in the world %q, and the proof of its role does not say so", rolloutAsReleased.name)
+		}
+	})
 	migrateSQL(t, builds.database, `create or replace function public.dispatch_role_for_build(build_step integer) returns text
 		language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$ select 'none'::text $$`)
 	requireRolloutLeaks(t, builds, paths, "with the owner's role")
 }
 
-// TestAServerOfTheReleaseBeforeKeepsItsAnswersOnlyIfItAsksForItsRole runs a release that asks the database for no role.
+// TestAServerOfTheReleaseBeforeKeepsItsAnswersAndHidesRowsUnderThePolicies switches the policies on, as they have to be
+// before anything may become private.
+func TestAServerOfTheReleaseBeforeKeepsItsAnswersAndHidesRowsUnderThePolicies(t *testing.T) {
+	t.Parallel()
+	builds, _, paths := openHiddenRollout(t)
+	storetest.TurnRowSecurityOn(t, builds.database)
+	const on = "with the policies on"
+	rolloutWorld{on, store.RequestRole}.requireRole(t, builds)
+	for _, fault := range rolloutThisRelease.stepFaults(t, builds.database, on, true) {
+		t.Error(fault)
+	}
+	requireRolloutHides(t, builds, paths, on)
+}
+
+// TestAServerOfTheReleaseBeforeKeepsItsAnswersOnlyIfItAsksForItsRole runs a release that asks the database for no role. It is
+// too old for the requests of the other tests, and it starts on the finished schema: its pending migrations are hundreds.
 func TestAServerOfTheReleaseBeforeKeepsItsAnswersOnlyIfItAsksForItsRole(t *testing.T) {
 	t.Parallel()
-	builds, paths := rolloutHiddenWorld(t, openFirstRolloutBuild(t))
-	requireRolloutLeaks(t, builds, paths, "a release that asks for no role")
+	builds := newRankFirstBuilds(t)
+	builds.startPrevious(t, nil)
+	storeRollout(t, builds.database, rolloutRows[:1])
+	storeRollout(t, builds.database, rolloutHiddenIssue)
+	requireRolloutLeaks(t, builds, []string{"/api/v1/projects", "/api/v1/issues/ROLLHUSH-1"}, "a release that asks for no role")
 }
 
 // requireRolloutLeaks is the control of the hidden rows: work as the tables' owner has to show them.
@@ -307,6 +479,15 @@ func requireRolloutLeaks(t *testing.T, builds *twoBuilds, paths []string, how st
 
 var refusedRelation = regexp.MustCompile(`permission denied for (?:table|view|sequence|function) \w+`)
 
+// awaitRefusedRelation reads what the database refused from the log of p, whose lines can come after the answer.
+func awaitRefusedRelation(t *testing.T, p *dispatchProcess, logged int, path string) string {
+	t.Helper()
+	return testwait.Until(t, "the log to name the relation that the database refused to GET "+path, func() (string, bool) {
+		cause := refusedRelation.FindString(p.Output.String()[logged:])
+		return cause, cause != ""
+	})
+}
+
 // rolloutTold gives the paths whose answer to login holds the hidden word. An answer that the database refused is no
 // fault in the three states, and the log names what it refused.
 func rolloutTold(t *testing.T, p *dispatchProcess, login string, paths []string) []string {
@@ -318,15 +499,9 @@ func rolloutTold(t *testing.T, p *dispatchProcess, login string, paths []string)
 		if strings.Contains(string(answer.body), rolloutHiddenWord) {
 			told = append(told, path)
 		}
-		if answer.status < http.StatusInternalServerError {
-			continue
+		if answer.status >= http.StatusInternalServerError {
+			t.Logf("GET %s as %s: %d, %s", path, login, answer.status, awaitRefusedRelation(t, p, logged, path))
 		}
-		cause := refusedRelation.FindString(p.Output.String()[logged:])
-		if cause == "" {
-			t.Errorf("GET %s as %s: %s, and the log names no refused relation", path, login, answer)
-			continue
-		}
-		t.Logf("GET %s as %s: %d, %s", path, login, answer.status, cause)
 	}
 	return told
 }

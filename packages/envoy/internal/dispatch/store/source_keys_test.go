@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"regexp"
 	"slices"
 	"testing"
 
@@ -141,6 +143,62 @@ func TestASourceGetsTheKeysThatTheKeyFillGivesIt(t *testing.T) {
 	}
 }
 
+var sourceLink = regexp.MustCompile(`'(\w+)', [pt]\.(\w+)::text from`)
+
+// linksOfSources follows each table that a caller of SourceOf names to the tables that its rows take their keys from. A
+// link to a table without the column that names its rows is a fault.
+func linksOfSources(classes RowSecurityList, catalog map[string]catalogRelation) (tables, faults []string) {
+	tables = []string{"agent_sessions", "artifact_versions", "artifacts", "asks", "check_results", "comments", "messages", "session_titles"}
+	for at := 0; at < len(tables); at++ {
+		for _, link := range sourceLink.FindAllStringSubmatch(classes.sourcesOwedStatement(tables[at]), -1) {
+			above, column := link[1], link[2]
+			if !slices.Contains(catalog[above].Columns, column) {
+				if fault := fmt.Sprintf("%s takes keys from %s, which has no column %s", tables[at], above, column); !slices.Contains(faults, fault) {
+					faults = append(faults, fault)
+				}
+			} else if !slices.Contains(tables, above) {
+				tables = append(tables, above)
+			}
+		}
+	}
+	return tables, faults
+}
+
+// TestEveryLinkOfASourceNamesARow: one statement reads every link of a table, so one row without keys tries them all.
+func TestEveryLinkOfASourceNamesARow(t *testing.T) {
+	t.Parallel()
+	catalog := readCatalogRelations(t, openTestStore(t))
+	tables, faults := linksOfSources(RowSecurityClasses, catalog)
+	for _, fault := range faults {
+		t.Error(fault)
+	}
+	for _, table := range tables {
+		t.Run(table, func(t *testing.T) {
+			t.Parallel()
+			database := openOldSources(t)
+			id := "s-old"
+			if table != "agent_sessions" {
+				column, _ := sourceID(table)
+				if err := database.Pool.QueryRow(t.Context(), `select t.`+column+`::text from `+table+` t where `+
+					RowSecurityClasses.unfilledRow(table, "t")+` limit 1`).Scan(&id); err != nil {
+					t.Fatalf("find a row of %s without keys in oldSources: %v", table, err)
+				}
+			}
+			if _, err := database.FillSources(t.Context(), []displaymodel.SearchProtection{oldSource(table, id)}); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+
+	classes := maps.Clone(RowSecurityClasses)
+	messages := classes["messages"]
+	messages.Targets = append(slices.Clone(messages.Targets), rowOf("message_deliveries", "p.message_id = t.id"))
+	classes["messages"] = messages
+	if _, faults := linksOfSources(classes, catalog); !slices.Equal(faults, []string{"messages takes keys from message_deliveries, which has no column id"}) {
+		t.Errorf("control: a link to a table without an id gives the faults %q", faults)
+	}
+}
+
 // TestASourceAtTheEndOfAChainIsFilledFromTheFirstOn: a row that another transaction holds ends the first try. What it
 // filled stays, and the second try writes none of it again.
 func TestASourceAtTheEndOfAChainIsFilledFromTheFirstOn(t *testing.T) {
@@ -214,6 +272,44 @@ func TestASourceWithoutARowStaysUnfilled(t *testing.T) {
 		t.Errorf("the sources stay unfilled as %v, want %v", unfilled, want)
 	}
 	contentWant(t, database, `select coalesce(string_agg(id, ' '), '') from agent_sessions where id in ('s-none', 's-old')`, "s-old")
+}
+
+// TestAMessageStaysUnfilledUntilItsUndeliveredNoteHasKeys: a note takes its keys from an event, which a run cannot name.
+func TestAMessageStaysUnfilledUntilItsUndeliveredNoteHasKeys(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	event := seedLiveNote(t, database)
+	const summary = "9d000000-0000-4000-8000-000000000061"
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(t.Context(), `update outbox_role_undelivered_notes set project_key = null, target_project_keys = null,
+			copied_project_keys = null where event_id = $1`, event); err != nil {
+			return err
+		}
+		_, err := tx.Exec(t.Context(), `insert into messages (id, issue_key, author, body, undelivered_role, undelivered_event_ids)
+			values ($1, 'HOME-1', '{"kind":"system","id":"dispatch"}', 'one undelivered', 'reviewer', array[$2::bigint])`, summary, event)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fill := func() displaymodel.SearchProtection {
+		t.Helper()
+		got, err := database.FillSources(t.Context(), []displaymodel.SearchProtection{oldSource("messages", summary)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got[0]
+	}
+
+	if got := fill(); !got.Unfilled {
+		t.Errorf("beside a note without keys the message answers %+v, want it unfilled", got)
+	}
+	changeRow(t, database, `update outbox_role_undelivered_notes set reason = reason where event_id = $1`, event)
+	if got := fill(); got.Unfilled || !slices.Contains(got.TargetProjectKeys, "SOURCE") {
+		t.Errorf("beside a note with keys the message answers %+v, want the note's project SOURCE among its targets", got)
+	}
 }
 
 // TestFillingNoSourceSendsNoStatement: a run names its sources without keys alone, so where every row has its keys it
