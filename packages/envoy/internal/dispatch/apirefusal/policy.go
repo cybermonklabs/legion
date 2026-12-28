@@ -16,6 +16,8 @@ const (
 	// ScopeLayer is a write by a layer outside the route's handler: a gate, the decoder, the keyed
 	// layer or the drain. It is the scope of a request that carries no handler mark.
 	ScopeLayer Scope = iota
+	// ScopeHandler is a write made inside the route's own handler call, by the handler or any
+	// helper it calls (WithHandlerScope).
 	ScopeHandler
 )
 
@@ -47,17 +49,11 @@ type Violation struct {
 // Beside the route's report, the writer hands the violation to the receiver of the request it
 // belongs to, where its context carries one (WithViolationReport).
 type RoutePolicy struct {
-	// Route names the route in a violation and in the log line.
-	Route string
-	// HandlerCodes is the set a write made inside the route's handler is held to.
+	Route        string
 	HandlerCodes apicode.Set
-	// LayerCodes is the set a write made by a layer is held to, where CheckLayer is true.
-	LayerCodes apicode.Set
-	// CheckLayer is whether a write made by a layer is checked at all; a route whose layers
-	// answer codes no set names leaves it false.
-	CheckLayer bool
-	// Report receives each violation of the route.
-	Report func(Violation)
+	LayerCodes   apicode.Set
+	CheckLayer   bool
+	Report       func(Violation)
 }
 
 type (
