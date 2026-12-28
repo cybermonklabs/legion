@@ -213,6 +213,7 @@ go_test(
     shard_count = 2,  # keep
     deps = [
         "//packages/envoy/cipherappops",
+        "//packages/envoy/githubrate",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus/signedrecord",
