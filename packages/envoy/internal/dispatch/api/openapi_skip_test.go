@@ -33,7 +33,7 @@ func TestLegionAdmissionPublicSchemaMatchesItsMarshaler(t *testing.T) {
 	if !ok {
 		t.Fatalf("admission schema has no reference: %v", root)
 	}
-	name = strings.TrimPrefix(name, openAPISchemaPrefix)
+	name = strings.TrimPrefix(name, SchemaPrefix)
 	declared := components[name]
 	properties, ok := declared["properties"].(map[string]any)
 	if !ok {

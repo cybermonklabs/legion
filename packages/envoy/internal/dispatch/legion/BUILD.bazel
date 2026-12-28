@@ -99,7 +99,7 @@ go_test(
             "command": "legion-state-contract",
         }]),
     },  # keep
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     shared_inner = True,  # keep
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
