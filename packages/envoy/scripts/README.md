@@ -1053,6 +1053,7 @@ An `EXPECTED_SKIPS` line of the package whose test the pattern leaves out is not
 
 It prints `SKIP PACKAGE TEST` for each skip that `EXPECTED_SKIPS` does not name, then `database_skips=N`.
 The tests `EXPECTED_SKIPS` names skip by their own design in every CI run, which sets the database variables and none of what those tests need (a corpus, a seeded database, a built Lean model, the timing lane's `DISPATCH_BENCH_TIMING`), and are not counted.
+`TestSearchReadsOnCorpus` is one such measurement: ordinary API runs retain its skip, and `search-reads-compare.sh` runs its buffer-read comparison with `DISPATCH_BENCH_DATABASE_URL` naming a restored corpus.
 Each of its lines is a JSON array of an import path, a test name and the reason the test skips, so a name is read exactly, whatever spaces and quotes it holds; a line of any other form is refused by name.
 The table is one single-quoted shell word, so a line writes an apostrophe `\u0027`.
 Where another target runs the test, the reason names that target by its label: `tools/inventory` takes the skip for no gap only where the target a line names ended the test in the same run.

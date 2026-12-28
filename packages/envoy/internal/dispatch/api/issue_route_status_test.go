@@ -59,6 +59,12 @@ func cachedRouteStatusServer(t *testing.T, roster *fakeRoster) (http.Handler, *s
 
 func cachedRouteStatusServerOn(t *testing.T, roster *fakeRoster, database *store.Store) (http.Handler, *store.Store, *server) {
 	t.Helper()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{store: database, envoyURL: rosterListenerURL(t, roster), clock: clocktest.Held()})
+	return handler, database, served
+}
+
+func rosterListenerURL(t *testing.T, roster *fakeRoster) string {
+	t.Helper()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/sessions" {
 			http.NotFound(w, r)
@@ -82,8 +88,7 @@ func cachedRouteStatusServerOn(t *testing.T, roster *fakeRoster, database *store
 		_ = json.NewEncoder(w).Encode(rows)
 	}))
 	testcleanup.Add(t, listener.Close)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{store: database, envoyURL: listener.URL, clock: clocktest.Held()})
-	return handler, database, served
+	return listener.URL
 }
 
 type routedIssue struct {

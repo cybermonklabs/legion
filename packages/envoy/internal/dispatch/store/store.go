@@ -158,12 +158,7 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 		pool.Close()
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
-	wrapped := &Pool{
-		pool:        pool,
-		roles:       options.roles,
-		poolSizes:   sizes,
-		baseAppName: config.ConnConfig.RuntimeParams["application_name"],
-	}
+	wrapped := newPool(pool, options.roles, sizes, config.ConnConfig.RuntimeParams["application_name"])
 	if options.leaseCallers != nil {
 		if err := wrapped.UseLeaseCallers(options.leaseCallers); err != nil {
 			wrapped.Close()
@@ -173,7 +168,14 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 	return &Store{Pool: wrapped}, nil
 }
 
-var sessionSettings = map[string]string{"jit": "off", "default_transaction_isolation": "read committed"}
+var sessionSettings = map[string]string{
+	"jit":                           "off",
+	"default_transaction_isolation": "read committed",
+	"datestyle":                     "ISO",
+	"intervalstyle":                 "postgres",
+	"bytea_output":                  "hex",
+	"extra_float_digits":            "3",
+}
 
 func applySessionSettings(config *pgx.ConnConfig) {
 	for name, value := range sessionSettings {
@@ -283,7 +285,7 @@ func (s *Store) MigrateDeferredIndexes(ctx context.Context) error {
 
 func deferredIndexVersion(version int) bool {
 	switch version {
-	case 20261221100612, 20261221120305, 20261221211037,
+	case 20261220085823, 20261221100612, 20261221120305, 20261221211037,
 		20261222175303, 20261222175305, 20261222175310:
 		return true
 	}

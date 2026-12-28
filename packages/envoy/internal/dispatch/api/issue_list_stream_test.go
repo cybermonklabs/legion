@@ -1761,15 +1761,30 @@ type issueStreamTreeTrace struct {
 	read func(issueStreamTreeRead)
 }
 
-func (trace *issueStreamTreeTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.TrimSpace(data.SQL) == strings.TrimSpace(texttrees.ReadStatement) {
+func (trace *issueStreamTreeTrace) sent(ctx context.Context, sql string) {
+	if strings.TrimSpace(sql) == strings.TrimSpace(texttrees.ReadStatement) {
 		deadline, bounded := ctx.Deadline()
 		trace.read(issueStreamTreeRead{deadline: deadline, bounded: bounded, held: poolguard.HoldsPooledConnection(ctx)})
 	}
+}
+
+func (trace *issueStreamTreeTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	trace.sent(ctx, data.SQL)
 	return ctx
 }
 
 func (*issueStreamTreeTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (trace *issueStreamTreeTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, query := range data.Batch.QueuedQueries {
+		trace.sent(ctx, query.SQL)
+	}
+	return ctx
+}
+
+func (*issueStreamTreeTrace) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*issueStreamTreeTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // TestAStreamShapesItsFinalComponentReasonBeforeReleasingItsTransaction verifies that a cold
 // final reason completes with its display tree while text_trees stays locked, without a second

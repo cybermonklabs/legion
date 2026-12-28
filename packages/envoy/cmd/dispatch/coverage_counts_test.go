@@ -14,7 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/dispatchwire/search"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -142,7 +142,7 @@ func requireHealthy(t *testing.T, p *dispatchProcess) {
 	}
 }
 
-func coverageDifference(t *testing.T, database *store.Store, oracles coverageOracles, report model.SearchCoverage) string {
+func coverageDifference(t *testing.T, database *store.Store, oracles coverageOracles, report search.SearchCoverage) string {
 	t.Helper()
 	identity := ""
 	if report.Identity != nil {
@@ -162,14 +162,14 @@ func coverageDifference(t *testing.T, database *store.Store, oracles coverageOra
 	return strings.Join(differences, "\n")
 }
 
-func statementDifference(t *testing.T, tx pgx.Tx, side, statement, identity string, report model.SearchCoverage) []string {
+func statementDifference(t *testing.T, tx pgx.Tx, side, statement, identity string, report search.SearchCoverage) []string {
 	t.Helper()
 	rows, err := tx.Query(context.Background(), statement, identity)
 	if err != nil {
 		t.Fatalf("run %s: %v", side, err)
 	}
 	defer rows.Close()
-	kinds := map[string]model.SearchCoverageCounts{
+	kinds := map[string]search.SearchCoverageCounts{
 		"issue": report.Kinds.Issue, "document_block": report.Kinds.DocumentBlock, "comment_block": report.Kinds.CommentBlock,
 		"message_block": report.Kinds.MessageBlock, "ask_part": report.Kinds.AskPart,
 	}
@@ -206,7 +206,7 @@ func statementDifference(t *testing.T, tx pgx.Tx, side, statement, identity stri
 		t.Fatalf("read %s: %v", side, err)
 	}
 	for kind, got := range kinds {
-		if got != (model.SearchCoverageCounts{}) {
+		if got != (search.SearchCoverageCounts{}) {
 			differences = append(differences, fmt.Sprintf("%s: the route answers %+v, %s no row: no item", kind, got, side))
 		}
 	}
@@ -224,7 +224,7 @@ func requireCoverageIsMains(t *testing.T, server coverageServer, database *store
 		if answer.status != http.StatusOK {
 			t.Fatalf("the coverage route answers %s, want 200 with the kept counts", answer)
 		}
-		var report model.SearchCoverage
+		var report search.SearchCoverage
 		if err := json.Unmarshal(answer.body, &report); err != nil {
 			t.Fatalf("read the coverage route's answer: %v\n%s", err, answer.body)
 		}
@@ -257,7 +257,7 @@ func TestAServerListensBeforeItsRecountEnds(t *testing.T) {
 			requireRecountHeld(t, hold)
 			requireHealthy(t, process)
 			answer := server.coverage(t)
-			var kept model.SearchCoverage
+			var kept search.SearchCoverage
 			if err := json.Unmarshal(answer.body, &kept); err != nil || answer.status != http.StatusOK ||
 				kept.Kinds.Issue.Items != 3 || kept.Kinds.DocumentBlock.Items != 2 {
 				t.Fatalf("while the recount is held the coverage route answers %s, want 200 with the counts the writes kept: 3 issues and 2 document windows", answer)

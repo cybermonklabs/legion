@@ -21,10 +21,17 @@
 // pool or connection of PoolStatementReceivers is reported, and so is a CopyFrom or a SendBatch on
 // one, a transaction begun on one of the others, which the commit step never joins, unless it is
 // read-only, and a statement whose SQL the rule cannot read at all, since it cannot be told from a
-// write. A statement's SQL is read as package sqltext folds it, through the caller that names it
-// where its function takes it as a parameter it never assigns, and a statement that calls a SQL
-// function of WritingSQLFunctions counts as a write. Allowed names the bare writes a keyed route
-// may make, each with its reason.
+// write. The shared pool's SendBatchInOneTrip sends its batch on a bare connection at the present,
+// so each statement queued in it is judged as a bare statement is, and a batch whose statements
+// the rule cannot read (any but a local batch declared with no value and filled by direct Queue
+// calls) is reported. A statement's SQL is read as package sqltext folds it, through local bindings
+// and actual builder returns where needed, and through the caller that names it where its function
+// takes it as a parameter it never assigns. A pgx.QueryRewriter that leads a statement's arguments
+// may replace its SQL, which the rule then cannot read; pgx's NamedArgs and StrictNamedArgs keep
+// its words. An interface value or a spread slice may hold one, so where a package of the program
+// declares a rewriter, SQL read only through local bindings or builder returns is unread beside
+// such an argument. A statement that calls a SQL function of WritingSQLFunctions counts as a
+// write. Allowed names the bare writes a keyed route may make, each with its reason.
 //
 // A statement sent through an interface that may hold a pool (an Exec, a Query or a QueryRow of
 // an interface that has no Commit, such as api's queryer) is judged the same way on each keyed
@@ -73,7 +80,7 @@ import (
 // the rule no longer sees as it says.
 var Analyzer = &analysis.Analyzer{
 	Name:     "keyedwrite",
-	Doc:      "reports a bare pool write, CopyFrom, SendBatch, unreadable statement or non-read-only transaction on another pool, and a write or unreadable statement sent through an interface that may hold a pool on a path that hands it one, that a keyed route's handler reaches in the non-test files of the program outside the shared pool's transactions, which the commit step that marks the request's key committed never joins, and a stale entry of keyedwrite's censuses",
+	Doc:      "reports a bare pool write, CopyFrom, SendBatch, write queued in or unreadable batch of the shared pool's SendBatchInOneTrip, unreadable statement or non-read-only transaction on another pool, and a write or unreadable statement sent through an interface that may hold a pool on a path that hands it one, that a keyed route's handler reaches in the non-test files of the program outside the shared pool's transactions, which the commit step that marks the request's key committed never joins, and a stale entry of keyedwrite's censuses",
 	Requires: []*analysis.Analyzer{program.Analyzer},
 	Run:      run,
 }
@@ -123,6 +130,7 @@ var Stops = []Exception{
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Begin"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.BeginTx"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.begin"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool_one_trip.go", "Pool.SendBatchInOneTrip"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "RawLeasePool.Exec"}, Reason: rawLeasePool},
 	{Function: Function{"internal/dispatch/store/pool.go", "RawLeasePool.Query"}, Reason: rawLeasePool},
 	{Function: Function{"internal/dispatch/store/pool.go", "RawLeasePool.QueryRow"}, Reason: rawLeasePool},
@@ -147,13 +155,17 @@ var WritingSQLFunctions = []string{
 	"artifact_deletions_question_revisions", "artifact_reviews_event_seq",
 	"artifact_versions_document_search", "artifact_versions_file_text", "artifact_versions_issues_search",
 	"artifact_versions_question_revisions", "artifacts_question_revisions", "asks_question_revisions",
-	"asks_search_term_queue", "attribution_database_refusal", "block_grammar_owe", "check_states_owe",
-	"check_states_owe_check_block", "check_states_owe_commit", "check_states_owe_external_link",
+	"asks_search_term_queue", "attribution_database_refusal", "backlink_mark_links",
+	"backlink_mark_pending", "block_grammar_owe", "check_states_owe",
+	"check_states_owe_check_block", "check_states_owe_ci_attesters",
+	"check_states_owe_commit", "check_states_owe_external_link",
 	"check_states_owe_former_head", "check_states_owe_head", "check_states_owe_issue_tree",
 	"check_states_owe_project", "check_states_owe_project_approval_requirement",
 	"check_states_owe_pull_request", "check_states_owe_reparented_approval", "check_states_owe_result",
 	"check_states_owe_retraction", "check_states_owe_verification_approval",
-	"check_states_rekey_former_heads", "ci_check_map_heads_owe", "comment_list_mark", "comment_side_table_watermark",
+	"check_states_rekey_former_heads", "ci_check_map_heads_owe",
+	"comment_list_mark", "comment_list_mark_below", "comment_list_mark_document",
+	"comment_list_mark_scope", "comment_side_table_watermark",
 	"comment_watermark_bump",
 	"comments_question_revisions", "comments_search_term_queue", "comments_watermark",
 	"dashboard_builds_last_live", "delivery_change_log", "delivery_change_log_pending",
@@ -174,8 +186,9 @@ var WritingSQLFunctions = []string{
 	"issue_resolved_recompute", "issues_issue_resolved", "issues_priority_members_delete",
 	"issues_priority_members_fields", "issues_priority_members_pair", "issues_priority_members_rank",
 	"issues_priority_members_recompute", "issues_search_items_queue", "issues_search_term_queue",
-	"item_blocks_owe", "legion_observations_current", "meaning_vectors_fill_batch", "meaning_vectors_repair_owner",
-	"merge_bot_index_staging_prefixes",
+	"item_blocks_owe", "legion_observations_current", "meaning_vectors_fill_batch",
+	"meaning_vectors_queue_owner_if_source", "meaning_vectors_repair_owner",
+	"meaning_vectors_sync", "meaning_vectors_sync_owner", "merge_bot_index_staging_prefixes",
 	"merge_bot_mark_notice_told", "merge_window_design_gate_rows", "merge_window_dispatch_rows",
 	"merge_window_event_rows", "merge_window_group_rows",
 	"merge_window_journal_claimed_dispatch_changes", "merge_window_journal_dispatch_changes",
@@ -194,8 +207,8 @@ var WritingSQLFunctions = []string{
 	"refs_forms_owe_deleted_block_refs", "refs_forms_owe_deleted_comment_block_refs",
 	"refs_forms_owe_deleted_message_block_refs", "refs_forms_owe_version", "refs_grammar_owe",
 	"refs_grammar_owe_ask_scope", "refs_grammar_owe_version", "refs_one_source_relay", "refs_result_forms_relay",
-	"refs_store_forms_relay", "role_holders_mirror", "search_coverage_issue_refresh", "search_items_bm25_counts_write",
-	"search_items_queue_by_id", "search_items_word_counts_after_delete",
+	"refs_store_forms_relay", "role_holders_mirror", "search_coverage_issue_refresh",
+	"search_items_bm25_counts_write", "search_items_queue_by_id", "search_items_word_counts_after_delete",
 	"search_items_word_counts_after_insert", "search_items_word_counts_after_update",
 	"search_word_counts_add", "sync_route_roster_session_projects", "task_progress_owe",
 	"user_agent_thread_dismissed_clear", "user_threads_ask", "user_threads_comment",
@@ -217,9 +230,11 @@ var Reached = []Function{
 }
 
 // ReadsThroughAPool are reached functions that read through a bare pool statement, which the
-// rule must see.
+// rule must see: a comment mention's retry, and the read of stored display trees, which queues its
+// one statement in a bare one-trip batch.
 var ReadsThroughAPool = []Function{
 	{"internal/dispatch/api/comment_delivery.go", "server.retryCommentMention"},
+	{"internal/dispatch/texttrees/texttrees.go", "Table.ReadKeys"},
 }
 
 // ReadsThroughAnInterface are reached functions that send a statement through an interface that
@@ -300,8 +315,9 @@ const detachedField = report.ModulePath + "/internal/dispatch/api.serverDelivery
 // the one space it holds.
 var (
 	// WriteStatement is SQL that writes a row: an insert, an update (not a FOR UPDATE lock), a
-	// delete, a merge or a truncate, anywhere in the statement, a CTE's included.
-	WriteStatement = regexp.MustCompile(`\b(?:insert\s+into|delete\s+from|merge\s+into|truncate)\b|\bupdate\s+[a-z_."]+(?:\s+(?:as\s+)?[a-z_]+)?\s+set\b`)
+	// delete, a merge or a truncate, anywhere in the statement, a CTE's included. An update may
+	// name no table or a format verb, since a name known only at run time leaves no other text.
+	WriteStatement = regexp.MustCompile(`\b(?:insert\s+into|delete\s+from|merge\s+into|truncate)\b|\bupdate\s+(?:(?:only\s+)?(?:"[^"]*"|[a-z0-9_.%\[\]])+(?:\s+(?:as\s+)?(?:"[^"]*"|[a-z0-9_]+))?\s+)?set\b`)
 	writingCall    = regexp.MustCompile(`\b(?:` + strings.Join(WritingSQLFunctions, "|") + `)\s*\(`)
 )
 
@@ -415,10 +431,10 @@ func (g *guard) report(pass *analysis.Pass, functions []*program.Func) {
 	}
 	judge := func(fn *program.Func, at program.Pos, text string, known bool, what string) {
 		switch {
-		case !known:
-			refuse(fn, at, "a bare %s whose SQL the rule cannot read, so cannot tell from a write: name it with a constant", what)
 		case Writes(text):
 			refuse(fn, at, "a bare write: %s", text)
+		case !known:
+			refuse(fn, at, "a bare %s whose SQL the rule cannot read, so cannot tell from a write: name it with a constant", what)
 		}
 	}
 	for _, fn := range functions {
@@ -441,6 +457,15 @@ func (g *guard) report(pass *analysis.Pass, functions []*program.Func) {
 				}
 			case "CopyFrom", "SendBatch":
 				refuse(fn, statement.At, "%s, which writes outside a transaction", what)
+			case "SendBatchInOneTrip":
+				if !statement.BatchKnown {
+					refuse(fn, statement.At, "%s of a batch whose SQL the rule cannot read, so cannot tell from a write: declare a local batch with no value and queue each statement into it directly", what)
+					continue
+				}
+				g.pool[fn] += len(statement.Batch)
+				for _, queued := range statement.Batch {
+					judge(fn, statement.At, queued.Text, queued.Known, what)
+				}
 			case "Exec", "Query", "QueryRow":
 				if statement.SQL == nil {
 					continue
@@ -450,7 +475,7 @@ func (g *guard) report(pass *analysis.Pass, functions []*program.Func) {
 					g.carriers[fn] = statement.SQL.Param
 					continue
 				}
-				judge(fn, statement.At, statement.SQL.Text, statement.SQL.Known, what)
+				judge(fn, statement.At, statement.SQL.Text, g.program.Reads(*statement.SQL), what)
 			}
 		}
 	}
@@ -601,7 +626,7 @@ func (g *guard) throughInterface(fn *program.Func, statement program.InterfaceSt
 		}
 	}
 	what := fn.Package.Strings[statement.Method]
-	start := sent{judgment{fn, statement.At, statement.SQL.Text, statement.SQL.Known, what}, statement.SQL.Param}
+	start := sent{judgment{fn, statement.At, statement.SQL.Text, g.program.Reads(statement.SQL), what}, statement.SQL.Param}
 	if statement.Receiver < 0 {
 		bare(start)
 		return judged
