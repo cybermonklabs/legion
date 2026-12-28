@@ -71,6 +71,13 @@ func openVolumeWindow(listeners ...*listenertest.Listener) volumeWindow {
 	return w
 }
 
+// volumeTimedLines are the lines that either build writes only where an answer or a message takes
+// longer than its wait, so neither build's count of them says anything of the relay's lifecycle.
+var volumeTimedLines = []string{
+	"WARN envoy nats stream request unanswered; sending it again",
+	"session relay restarts again: none of the unconfirmed messages its restart had the server put back came",
+}
+
 func (w volumeWindow) close(t *testing.T) map[string]int {
 	t.Helper()
 	counts := map[string]int{}
@@ -132,7 +139,10 @@ func compareVolume(t *testing.T, row string, main, head map[string]int) {
 			}
 		}
 	}) {
-		if head[name] != main[name] {
+		switch {
+		case slices.Contains(volumeTimedLines, name):
+			t.Logf("%s: not compared, since either build writes it where an answer or a message comes late: message %q: head=%d main=%d", row, name, head[name], main[name])
+		case head[name] != main[name]:
 			t.Errorf("%s: message %q: head=%d main=%d", row, name, head[name], main[name])
 		}
 	}
@@ -186,11 +196,23 @@ func runVolumeLifecycle(t *testing.T, binary string, observe, lease bool) volume
 		s.nextOf(t, s.first)
 	}
 	whole, _ := relayHandOverLines(relayCancelNewEpoch)
-	for _, s := range sessions {
-		awaitSessionConsumerStored(t, publisher.Conn, s.id)
-		registerAsTheClientDoes(t, a.Port, consumerRegistration(s.id, "epoch-2"))
-		awaitVolumeLines(t, a, whole, map[string]any{"session_id": s.id, "reason": relayCancelNewEpoch.String()}, 1)
-		s.nextOf(t, s.first)
+	restarts := func(s *splitSession, restart string, again bool, does func()) {
+		before := sessionConsumerInfo(t, publisher, s.id).Created
+		if again {
+			leavePullWaiting(t, publisher.Conn, s.id)
+		}
+		does()
+		requireMadeAgain(t, publisher, s.id, restart, before, again)
+	}
+	for earlier, again := range []bool{false, true} {
+		for _, s := range sessions {
+			awaitSessionConsumerStored(t, publisher.Conn, s.id)
+			restarts(s, "a new epoch's restart", again, func() {
+				registerAsTheClientDoes(t, a.Port, consumerRegistration(s.id, fmt.Sprintf("epoch-%d", earlier+2)))
+				awaitVolumeLines(t, a, whole, map[string]any{"session_id": s.id, "reason": relayCancelNewEpoch.String()}, earlier+1)
+				s.nextOf(t, s.first)
+			})
+		}
 	}
 	for _, s := range sessions {
 		publishSeq(t, publisher, s.id, s.second)
@@ -200,16 +222,20 @@ func runVolumeLifecycle(t *testing.T, binary string, observe, lease bool) volume
 	const rewound = "session relay ends its pause probe and restarts at the ack floor"
 	for _, s := range sessions {
 		awaitVolumeLines(t, a, paused, map[string]any{"session_id": s.id}, 1)
-		registerAsTheClientDoes(t, a.Port, consumerRegistration(s.id, "epoch-2", pauseFollowedTopic))
-		s.nextOf(t, s.first)
-		s.nextOf(t, s.second)
+		restarts(s, "the pause's restart", true, func() {
+			registerAsTheClientDoes(t, a.Port, consumerRegistration(s.id, "epoch-3", pauseFollowedTopic))
+			s.nextOf(t, s.first)
+			s.nextOf(t, s.second)
+		})
 		awaitVolumeLines(t, a, rewound, map[string]any{"session_id": s.id, "cause": relayRewindWakeFilterChanged.String()}, 1)
 	}
 	for _, s := range sessions {
 		awaitSessionConsumerStored(t, publisher.Conn, s.id)
-		registerAsTheClientDoes(t, b.Port, consumerRegistration(s.id, "epoch-2"))
-		awaitVolumeLines(t, a, whole, map[string]any{"session_id": s.id, "reason": relayCancelNotOurs.String()}, 1)
-		s.nextOf(t, s.first)
+		restarts(s, "the next listener's start", true, func() {
+			registerAsTheClientDoes(t, b.Port, consumerRegistration(s.id, "epoch-3"))
+			awaitVolumeLines(t, a, whole, map[string]any{"session_id": s.id, "reason": relayCancelNotOurs.String()}, 1)
+			s.nextOf(t, s.first)
+		})
 	}
 	ordinary := window.close(t)
 	window = openVolumeWindow(a, b)

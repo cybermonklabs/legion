@@ -29,11 +29,11 @@ func TestARegistrationWriteLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
 
 	entry := session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/" + sessionID, Title: sessionID}
 	relay.RequireLost(t, client.Connection(), "a registration's write", bus.ErrRequestLostWithConnection, func(ctx context.Context) error {
-		_, _, err := sessions.PutWithin(ctx, sessionID, entry, nil)
+		_, err := sessions.PutWithin(ctx, sessionID, entry, nil)
 		return err
 	})
 
-	if _, _, err := sessions.PutWithin(context.Background(), sessionID, entry, nil); err != nil {
+	if _, err := sessions.PutWithin(context.Background(), sessionID, entry, nil); err != nil {
 		t.Fatalf("the registration again after the reconnect: %v", err)
 	}
 }
@@ -56,7 +56,7 @@ func registeredBehindALeaderReadRelay(t *testing.T, sessionID string) (*testnats
 		t.Fatalf("the session registry's first read: %v", err)
 	}
 	entry := session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/" + sessionID, Title: sessionID}
-	if _, _, err := sessions.PutWithin(ctx, sessionID, entry, nil); err != nil {
+	if _, err := sessions.PutWithin(ctx, sessionID, entry, nil); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
 	return relay, client, sessions, entry
@@ -77,11 +77,11 @@ func TestARegistrationWritesLeaderReadLostWithItsConnectionFailsAtTheDrop(t *tes
 	}
 
 	relay.RequireLost(t, client.Connection(), "a registration's leader read after a lost write", bus.ErrRequestLostWithConnection, func(ctx context.Context) error {
-		_, _, err := sessions.PutWithin(ctx, sessionID, entry, nil)
+		_, err := sessions.PutWithin(ctx, sessionID, entry, nil)
 		return err
 	})
 
-	if _, _, err := sessions.PutWithin(context.Background(), sessionID, entry, nil); err != nil {
+	if _, err := sessions.PutWithin(context.Background(), sessionID, entry, nil); err != nil {
 		t.Fatalf("the registration again after the reconnect: %v", err)
 	}
 }

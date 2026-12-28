@@ -947,8 +947,8 @@ func TestAGainStartKeepsItsBindAfterTheProcessRebinds(t *testing.T) {
 // With the setting off the writer is nil, and a relay's whole life, a bind among it, writes no
 // relay log record to any log: neither the writer's nor the listener's. The life holds a pause
 // that forgets a frame, its probe's resend, the session's received to the probe, whose rewind
-// forgets the probe and recreates the consumer in a new pass, a run replaced by a new epoch, and
-// the relay's end.
+// forgets the probe and has both messages put back in a new pass, a run replaced by a new epoch,
+// and the relay's end.
 func TestNoRelayRecordIsWrittenWhenTheSettingIsOff(t *testing.T) {
 	t.Parallel()
 	off := &cmdtest.LockedBuffer{}

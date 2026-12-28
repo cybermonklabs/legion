@@ -59,6 +59,13 @@ func recordIndex(listener *listenertest.Listener, where map[string]any) int {
 	})
 }
 
+func requireMadeAgain(t *testing.T, publisher *bus.Client, sessionID, restart string, before time.Time, again bool) {
+	t.Helper()
+	if after := sessionConsumerInfo(t, publisher, sessionID).Created; after.Equal(before) == again {
+		t.Fatalf("the plant did not take: %s found %s's consumer created at %s and left the one created at %s, want it made again: %t", restart, sessionID, before, after, again)
+	}
+}
+
 func sessionConsumerInfo(t *testing.T, publisher *bus.Client, sessionID string) *natsgo.ConsumerInfo {
 	t.Helper()
 	name, _ := bus.SessionConsumerName(sessionID)
@@ -150,9 +157,8 @@ type splitSession struct {
 	aInbox         string
 	firstRun       string
 	secondRun      string
-	recreations    int
-	recreationSeqs [][2]uint64
-	raiseSeqs      [][2]uint64
+	recreationSeqs [2]uint64
+	raiseSeqs      [2]uint64
 }
 
 func (s *splitSession) rule(frame listenertest.Frame) []string {
@@ -236,12 +242,8 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 		replaced := awaitLogRecords(t, a, relayEventRunReplaced, map[string]any{"session_id": s.id}, 1)[0]
 		s.secondRun = replaced["run_id"].(string)
 		s.nextOf(t, s.first)
-		if !sessionConsumerInfo(t, publisher, s.id).Created.Equal(created) {
-			s.recreations++
-			s.recreationSeqs = append(s.recreationSeqs, [2]uint64{before, streamLastSeq(t, publisher)})
-		} else {
-			s.raiseSeqs = append(s.raiseSeqs, [2]uint64{before, streamLastSeq(t, publisher)})
-		}
+		s.raiseSeqs = [2]uint64{before, streamLastSeq(t, publisher)}
+		requireMadeAgain(t, publisher, s.id, "the new epoch's restart", created, false)
 	}
 
 	created := map[string]time.Time{}
@@ -259,17 +261,14 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 	}
 	doneBefore := processSeries(t, a, outcomeSeries(outcomeDone))
 	for _, s := range sessions {
+		leavePullWaiting(t, publisher.Conn, s.id)
 		s.beat.register(t, a.Port, consumerRegistration(s.id, "epoch-2", pauseFollowedTopic))
 	}
 	for _, s := range sessions {
 		s.nextOf(t, s.first)
 		s.nextOf(t, s.second)
-		if !sessionConsumerInfo(t, publisher, s.id).Created.Equal(created[s.id]) {
-			s.recreations++
-			s.recreationSeqs = append(s.recreationSeqs, [2]uint64{lastBefore[s.id], streamLastSeq(t, publisher)})
-		} else {
-			s.raiseSeqs = append(s.raiseSeqs, [2]uint64{lastBefore[s.id], streamLastSeq(t, publisher)})
-		}
+		s.recreationSeqs = [2]uint64{lastBefore[s.id], streamLastSeq(t, publisher)}
+		requireMadeAgain(t, publisher, s.id, "the pause's restart", created[s.id], true)
 	}
 	waitProcessSeries(t, a, outcomeSeries(outcomeDone), doneBefore+float64(len(sessions)))
 	for _, s := range sessions {
@@ -486,7 +485,7 @@ func requireSeqBetween(t *testing.T, record map[string]any, key string, from, to
 func requireSessionSplit(t *testing.T, a *listenertest.Listener, s *splitSession, process any, machine string) {
 	t.Helper()
 	var events []string
-	var recreated, raised []map[string]any
+	var recreated, raised map[string]any
 	var pauses [][]uint64
 	for _, record := range linesIn(a.Output.String(), relayLogRecord, map[string]any{"session_id": s.id}) {
 		if record["machine_id"] != machine || record["process_id"] != process || record["relay_id"] != s.relayID {
@@ -514,10 +513,9 @@ func requireSessionSplit(t *testing.T, a *listenertest.Listener, s *splitSession
 		}
 		switch event {
 		case relayEventConsumerRecreated:
-			recreated = append(recreated, record)
+			recreated = record
 		case relayEventBoundaryRaised:
-			raised = append(raised, record)
-			continue
+			raised = record
 		}
 		events = append(events, run+" "+event)
 	}
@@ -528,30 +526,16 @@ func requireSessionSplit(t *testing.T, a *listenertest.Listener, s *splitSession
 		return
 	}
 	middle := events[3 : len(events)-2]
-	if len(middle) != 2+s.recreations {
-		t.Errorf("%s's records between its replacement and its end: %v, want its pause, its probe's retirement and its %d recreations", s.id, middle, s.recreations)
-	}
-	for _, event := range middle {
-		if event != "second forget:pause" && event != "second consumer_recreated" {
-			t.Errorf("%s's records between its replacement and its end: %v", s.id, middle)
-		}
+	if middle[0] != "second boundary_raised" || !slices.Equal(slices.Sorted(slices.Values(middle[1:])), []string{"second consumer_recreated", "second forget:pause", "second forget:pause"}) {
+		t.Errorf("%s's records between its replacement and its end: %v, want its restart's raise, then its pause, its probe's retirement and its recreation", s.id, middle)
+		return
 	}
 	if want := [][]uint64{{s.firstSeq}, {s.secondSeq}}; !slices.EqualFunc(pauses, want, slices.Equal[[]uint64]) {
 		t.Errorf("%s's pause forgets name %v, want %v: the pause's of the open message, then the probe's retirement's of the second", s.id, pauses, want)
 	}
-	for i, record := range recreated {
-		if i < len(s.recreationSeqs) {
-			requireSeqBetween(t, record, "last_seq", s.recreationSeqs[i][0], s.recreationSeqs[i][1])
-		}
-	}
-	if len(raised) != len(s.raiseSeqs) {
-		t.Errorf("%s's raises of its boundary: %v, want one for each of its %d restarts that kept the consumer", s.id, raised, len(s.raiseSeqs))
-		return
-	}
-	for i, record := range raised {
-		requireSeqBetween(t, record, "last_seq", s.raiseSeqs[i][0], s.raiseSeqs[i][1])
-		requireSeqBetween(t, record, "boundary", s.raiseSeqs[i][0], s.raiseSeqs[i][1])
-	}
+	requireSeqBetween(t, recreated, "last_seq", s.recreationSeqs[0], s.recreationSeqs[1])
+	requireSeqBetween(t, raised, "last_seq", s.raiseSeqs[0], s.raiseSeqs[1])
+	requireSeqBetween(t, raised, "boundary", s.raiseSeqs[0], s.raiseSeqs[1])
 }
 
 func requireLiveBindRecord(t *testing.T, record map[string]any, branch string, holder *natsgo.ConsumerInfo, startFrom, startTo, readFrom, readTo time.Time, source string) {

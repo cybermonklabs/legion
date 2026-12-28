@@ -4,17 +4,31 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-func (n *Names) settleOp(ctx context.Context, sel Selection, create CreateFunc, waited func(string) bool) (Selection, error) {
+type settleWait struct {
+	candidate string
+	since     time.Time
+}
+
+func (w *settleWait) begins(candidate string, now time.Time) bool {
+	if w.candidate == candidate {
+		return false
+	}
+	w.candidate, w.since = candidate, now
+	return true
+}
+
+func (n *Names) settleOp(ctx context.Context, sel Selection, create CreateFunc, current currentRead, absent *settleWait) (Selection, error) {
 	op := sel.Record.Op
 	if op.Kind == OpReplace && op.Candidate != "" && op.Candidate == sel.Record.Current && op.Old == n.fixed(sel.Logical) {
 		return n.finishFixedDelete(ctx, sel)
 	}
 	if op.Kind == OpDelete {
-		return n.settleDelete(ctx, sel)
+		return n.settleDelete(ctx, sel, current)
 	}
 	if op.Kind == OpReplace && (op.StartPending || sel.Record.Start == 0) {
 		if create == nil {
@@ -36,7 +50,12 @@ func (n *Names) settleOp(ctx context.Context, sel Selection, create CreateFunc, 
 	if !errors.Is(err, ErrNotFound) {
 		return sel, stepError(sel.Logical, OperationRecover, op.Candidate, err)
 	}
-	if n.cfg.Now().Sub(op.ReservedAt) < n.cfg.SettleAge && !waited(op.Candidate) {
+	if absent.begins(op.Candidate, n.cfg.Now()) && op.Kind == OpCreate {
+		if err := n.gone(ctx, sel, op.Candidate); err != nil {
+			return sel, err
+		}
+	}
+	if now := n.cfg.Now(); now.Sub(op.ReservedAt) < n.cfg.SettleAge && now.Sub(absent.since) < n.cfg.SettleAge {
 		return sel, errSettleLater
 	}
 	if create == nil {
@@ -97,18 +116,26 @@ func (n *Names) finishFixedDelete(ctx context.Context, sel Selection) (Selection
 	return n.write(ctx, sel, record)
 }
 
-func (n *Names) settleDelete(ctx context.Context, sel Selection) (Selection, error) {
+func (n *Names) settleDelete(ctx context.Context, sel Selection, current currentRead) (Selection, error) {
 	op := sel.Record.Op
 	if !op.FloorRecorded {
-		next, _, err := n.recordDeleteFloor(ctx, sel, nil)
+		next, _, err := n.recordDeleteFloor(ctx, sel, nil, current)
 		if err != nil {
 			return next, err
 		}
 		sel = next
 	}
 	info, deleted, err := n.deleteOwnedRead(ctx, sel.Logical, op.Old)
+	if info != nil && current == deleteCurrent {
+		n.found(ctx, info)
+	}
 	if err != nil {
 		return sel, stepError(sel.Logical, OperationDelete, op.Old, err)
+	}
+	if info == nil {
+		if err := n.gone(ctx, sel, op.Old); err != nil {
+			return sel, err
+		}
 	}
 	next, err := n.clearDeleted(ctx, sel)
 	if deleted {
@@ -118,15 +145,20 @@ func (n *Names) settleDelete(ctx context.Context, sel Selection) (Selection, err
 	return next, err
 }
 
-func (n *Names) recordDeleteFloor(ctx context.Context, sel Selection, info *jetstream.ConsumerInfo) (Selection, *jetstream.ConsumerInfo, error) {
+func (n *Names) recordDeleteFloor(ctx context.Context, sel Selection, info *jetstream.ConsumerInfo, current currentRead) (Selection, *jetstream.ConsumerInfo, error) {
 	op := sel.Record.Op
 	record := sel.Record.clone()
 	if info == nil {
 		read, err := n.info(ctx, sel.Logical, op.Old)
 		switch {
 		case err == nil:
-			info = read
+			if info = read; current == deleteCurrent {
+				n.found(ctx, read)
+			}
 		case errors.Is(err, ErrNotFound):
+			if err := n.gone(ctx, sel, op.Old); err != nil {
+				return sel, nil, err
+			}
 		default:
 			return sel, nil, stepError(sel.Logical, OperationDelete, op.Old, err)
 		}
