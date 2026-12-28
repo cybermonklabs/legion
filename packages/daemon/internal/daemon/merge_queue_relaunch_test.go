@@ -73,7 +73,7 @@ func TestARemovalReachesTheFreshSessionOfTheMergersLaunchWhileTheOldSessionHolds
 		t.Fatalf("create the failed merger's claim: %v", err)
 	}
 	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
-	removal := record.MergeQueueRemoval{Number: 86, Head: "sha-1"}
+	removal := record.MergeQueueRemoval{Event: mergeWakeEvent, Repo: "acme/widgets", Number: 86, Head: "sha-1"}
 	publisher.holdBy(func() string { return "ses-merger" })
 	retriedIntoAFreshSession(t, runner, machine)
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", removal, time.Now().Add(-time.Minute)))

@@ -1286,7 +1286,7 @@ func checkConvertedMergeQueueRemoval(t *testing.T, live bool) {
 		}
 	}
 	exec(`insert into project_pauses (project, began_at, by_kind, reason) values ('LEGION', now(), 'operator', 'hold the merger')`)
-	removal := record.MergeQueueRemoval{Repo: startedAgainRepo, Number: number, Head: head}
+	removal := record.MergeQueueRemoval{Event: mergeWakeEvent, Repo: startedAgainRepo, Number: number, Head: head}
 	at, err := out.mergingAt(ctx, key, removal.RepoOf, number, head)
 	if err != nil || at.NoticeLeft() != "" {
 		t.Fatalf("authorized predecessor merge run is not addressable: %+v, %v, refusal %q", at, err, at.NoticeLeft())
@@ -1386,7 +1386,7 @@ func checkConvertedMergeQueueRemoval(t *testing.T, live bool) {
 			t.Fatalf("the older merger session could use the replacement's binding: eligible=%t, response=%v", eligible, err)
 		}
 	}
-	if err := dequeue(record.MergeQueueRemoval{Repo: startedAgainRepo, Number: number, Head: staleHead}); err != nil {
+	if err := dequeue(record.MergeQueueRemoval{Event: mergeWakeEvent + 1, Repo: startedAgainRepo, Number: number, Head: staleHead}); err != nil {
 		t.Fatalf("reject the old head: %v", err)
 	}
 	if len(received) != 0 {
