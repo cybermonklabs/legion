@@ -255,7 +255,21 @@ func TestASettleWaitsForTheRetryOfAFailedRead(t *testing.T) {
 	if !ran || failed || owed || reads != 0 || len(marks) != 1 || len(left) != 1 || left[0].id != marks[0].id || !left[0].dueAt.Equal(marks[0].dueAt) {
 		t.Fatalf("a settle inside the retry wait: ran=%t failed=%t owed=%t, %d reads, the marks %+v; want a turn that reads nothing and leaves %+v", ran, failed, owed, reads, left, marks)
 	}
+	listed := func() bool {
+		t.Helper()
+		issues, err := other.owedIssues(poolguard.WithTransactionTracking(t.Context()))
+		if err != nil {
+			t.Fatalf("list the issues that are due: %v", err)
+		}
+		return slices.Contains(issues, rig.issue)
+	}
+	if listed() {
+		t.Fatal("a pass takes up the issue inside its retry wait")
+	}
 	rig.exec(t, `update check_states_owed set due_at = now() where issue_key = $1`, rig.issue)
+	if !listed() {
+		t.Fatal("a pass leaves out the issue at its retry time")
+	}
 	if ran, failed, _ := other.settle(poolguard.WithTransactionTracking(t.Context()), rig.issue); !ran || failed || reads == 0 {
 		t.Fatalf("the settle at the retry time: ran=%t failed=%t, %d reads; want one that reads", ran, failed, reads)
 	}

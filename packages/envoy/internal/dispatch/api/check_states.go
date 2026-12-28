@@ -34,16 +34,14 @@ const CheckStatesOwedChannel = "dispatch_check_states_owed"
 
 const checkStatesLeasePrefix = "check-states:"
 
-const checkStatesPartEvents = 50
-
 type checkStatesSchedule struct {
 	minGap, retry, retryMax time.Duration
-	batch, rounds           int
+	batch, rounds, part     int
 }
 
 var checkStatesProduction = checkStatesSchedule{
 	minGap: time.Second, retry: 30 * time.Second, retryMax: 10 * time.Minute,
-	batch: 20, rounds: 5,
+	batch: 20, rounds: 5, part: 50,
 }
 
 type checkStatesHooks struct {
@@ -1047,15 +1045,10 @@ func noResultYet(state checkStateAt) bool {
 
 func removalWakesFollowers(head headStates, before []string, published map[checkStateKey]publishedCheckState) bool {
 	for _, state := range head.states {
-		verdict := state.state
-		if state.deferred {
-			row := published[checkStateKey{head.repo, head.head, state.check}]
-			if row.eventSeq == 0 {
-				return false
-			}
-			verdict = row.state
-		}
-		if verdict != model.PassStandsYes {
+		row := published[checkStateKey{head.repo, head.head, state.check}]
+		passes := !state.deferred && state.state == model.PassStandsYes
+		lastToldPassing := row.eventSeq != 0 && row.state == model.PassStandsYes
+		if !passes && !lastToldPassing {
 			return false
 		}
 	}
@@ -1119,11 +1112,14 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		part = part[:0]
 		return nil
 	}
-	appendState := func(payload model.CheckStateChangedEventPayload) (int64, error) {
+	appendState := func(payload model.CheckStateChangedEventPayload, beforeCommit func() error) (int64, error) {
 		if payload.Repo == "" {
 			return 0, fmt.Errorf("publish check states for %s at %s: the head names no repository", issue, payload.Head)
 		}
-		if len(part) == checkStatesPartEvents {
+		if len(part) == c.schedule.part {
+			if err := beforeCommit(); err != nil {
+				return 0, err
+			}
 			if _, err := tx.Exec(ctx, `
 				insert into check_state_serials (issue_key, serial) values ($1, $2)
 				on conflict (issue_key) do update set serial = excluded.serial`, issue, serial); err != nil {
@@ -1165,7 +1161,14 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		set := checkSetKey{head.repo, head.head}
 		setRow, setHeld := sets[set]
 		sameSet := setHeld && sameStringSet(setRow.checks, head.checks)
+		listTold := sameSet && setRow.eventSeq != 0
 		wakeForRemoval := setHeld && !sameSet && removalWakesFollowers(head, setRow.checks, published)
+		storeNamedSet := func() error {
+			if listTold || setEventSeq == 0 {
+				return nil
+			}
+			return upsertCheckStateSet(ctx, tx, issue, set, artifact, head, setEventSeq, nil)
+		}
 		for _, state := range head.states {
 			key := checkStateKey{head.repo, head.head, state.check}
 			kept[key] = true
@@ -1189,7 +1192,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 				State: &answer, Reason: state.reason, Roles: state.roles, Results: state.results, CICase: state.ciCase,
 				FailedCIRunIDs: state.failedCIRunIDs,
 				Quiet:          !wakeForRemoval && (backlog || nothingYet || addedYes),
-			})
+			}, storeNamedSet)
 			if err != nil {
 				return settled, err
 			}
@@ -1199,7 +1202,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			}
 		}
 		keptSets[set] = true
-		if sameSet && setRow.eventSeq != 0 {
+		if listTold {
 			stampLegacy = stampLegacy || setRow.unstamped
 			continue
 		}
@@ -1213,11 +1216,11 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			if setEventSeq, err = appendState(model.CheckStateChangedEventPayload{
 				Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
 				PullRequests: head.pullRequests, Checks: head.checks, Quiet: backlog || notReady,
-			}); err != nil {
+			}, storeNamedSet); err != nil {
 				return settled, err
 			}
 		}
-		if err := upsertCheckStateSet(ctx, tx, issue, set, artifact, head, setEventSeq, serial); err != nil {
+		if err := upsertCheckStateSet(ctx, tx, issue, set, artifact, head, setEventSeq, &serial); err != nil {
 			return settled, err
 		}
 	}
@@ -1410,15 +1413,17 @@ func upsertCheckState(ctx context.Context, tx pgx.Tx, issue string, key checkSta
 	return nil
 }
 
-func upsertCheckStateSet(ctx context.Context, tx pgx.Tx, issue string, set checkSetKey, artifact *string, head headStates, seq, serial int64) error {
+func upsertCheckStateSet(ctx context.Context, tx pgx.Tx, issue string, set checkSetKey, artifact *string, head headStates, seq int64, stamp *int64) error {
 	if _, err := tx.Exec(ctx, `
+		with unlisted as (
+			delete from check_states where issue_key = $1 and repo = $2 and head_sha = $3 and not check_block_id = any($5::text[]))
 		insert into check_state_sets (issue_key, repo, head_sha, check_artifact_id, checks, pull_requests, event_seq, verification_serial)
 		values ($1, $2, $3, $4::uuid, $5, $6, $7, $8)
 		on conflict (issue_key, repo, head_sha) do update set
 			check_artifact_id = excluded.check_artifact_id, checks = excluded.checks,
 			pull_requests = excluded.pull_requests, event_seq = excluded.event_seq,
 			verification_serial = coalesce(check_state_sets.verification_serial, excluded.verification_serial)`,
-		issue, set.repo, set.head, artifact, nonNilStrings(head.checks), nonNilInts(head.pullRequests), seq, serial); err != nil {
+		issue, set.repo, set.head, artifact, nonNilStrings(head.checks), nonNilInts(head.pullRequests), seq, stamp); err != nil {
 		return refusedForGood(fmt.Errorf("store the published set of checks at %s of %s: %w", set.head, issue, err), checkStateKey{repo: set.repo, head: set.head})
 	}
 	return nil

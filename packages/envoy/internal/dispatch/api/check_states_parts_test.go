@@ -232,23 +232,37 @@ func TestASettleThatStopsBetweenPartsEndsAsOneThatDidNot(t *testing.T) {
 			wantQuiet(t, fmt.Sprintf("head %d", at.head), []checkStatesEvent{event}, at.quiet)
 		}
 	}
-	want := partsRecord(t, whole.database, whole.issue)
+	setNumbers := fmt.Sprintf("set %d ", partsMadeReady)
+	recordOf := func(rig *checkStatesRig) []string {
+		record := partsRecord(t, rig.database, rig.issue)
+		for index, line := range record {
+			if strings.HasPrefix(line, setNumbers) {
+				before, serial, _ := strings.Cut(line, " serial ")
+				_, stamp, _ := strings.Cut(serial, " ")
+				record[index] = before + " " + stamp
+			}
+		}
+		return record
+	}
+	basisAlone := newChangedSetRig(t)
+	leaveOnlyBasisOwed(t, basisAlone)
+	startedSettler(t, basisAlone, "a settler that does not stop").pass(poolguard.WithTransactionTracking(t.Context()))
 
 	for _, row := range []struct {
-		name       string
-		parts      int
-		basisAlone bool
+		name    string
+		parts   int
+		prepare func(t *testing.T, rig *checkStatesRig)
+		want    []string
 	}{
-		{"inside a head", 1, false},
-		{"after a head's last state", 2, false},
-		{"in a settle that only basis_owed owes", 1, true},
+		{"inside a head", 1, nil, recordOf(whole)},
+		{"after a head's last state", 2, nil, recordOf(whole)},
+		{"in a settle that only basis_owed owes", 1, leaveOnlyBasisOwed, recordOf(basisAlone)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newChangedSetRig(t)
-			if row.basisAlone {
-				approveVersion(t, rig.handler, rig.verification, "alice", 2)
-				rig.exec(t, `delete from check_states_owed where issue_key = $1`, rig.issue)
+			if row.prepare != nil {
+				row.prepare(t, rig)
 			}
 			owed := func() string {
 				t.Helper()
@@ -259,18 +273,8 @@ func TestASettleThatStopsBetweenPartsEndsAsOneThatDidNot(t *testing.T) {
 				}
 				return fmt.Sprintf("marks %v, basis_owed %q", markIDs(marksHeld(t, rig.database, rig.issue)), basis)
 			}
-			owedBefore, before := owed(), lastEventID(t, rig.database)
-			ctx, stop := context.WithCancel(poolguard.WithTransactionTracking(t.Context()))
-			defer stop()
-			stopped, parts := startedSettler(t, rig, "a settler that stops"), 0
-			stopped.hooks.afterPart = func(string) {
-				if parts++; parts == row.parts {
-					stop()
-				}
-			}
-			stopped.settle(ctx, rig.issue)
-
-			if written := len(checkStateEventsAfter(t, rig.database, before)); written != 50*row.parts {
+			owedBefore := owed()
+			if written := len(settleParts(t, rig, startedSettler(t, rig, "a settler that stops"), row.parts)); written != 50*row.parts {
 				t.Fatalf("the settle that stopped after %d parts published %d events, want %d", row.parts, written, 50*row.parts)
 			}
 			if left := owed(); left != owedBefore {
@@ -279,29 +283,197 @@ func TestASettleThatStopsBetweenPartsEndsAsOneThatDidNot(t *testing.T) {
 			for _, gone := range []struct {
 				head  int
 				check string
-			}{{partsLeft, "a01"}, {partsLeft, "removed"}, {partsStillEmpty, "removed"}} {
+			}{{partsLeft, "a01"}, {partsLeft, "removed"}, {partsReadyBeforeToo, "removed"}} {
 				if _, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, partsHead(gone.head), gone.check); !held {
-					t.Errorf("the row of %s at head %d went before the last part", gone.check, gone.head)
+					t.Errorf("the row of %s at head %d went before its head's turn", gone.check, gone.head)
 				}
+			}
+			if _, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, partsHead(partsStillEmpty), "removed"); held {
+				t.Errorf("the row of the check that left head %d stayed after the list that does not name it was stored", partsStillEmpty)
 			}
 			if !holdsPublishedSet(t, rig.database, rig.issue, ciJobRepository, partsHead(partsLeft)) {
 				t.Error("the set of the head that left went before the last part")
 			}
 
 			startedSettler(t, rig, "a settler that starts again").pass(poolguard.WithTransactionTracking(t.Context()))
-			wantSameRecord(t, "once it ran again", partsRecord(t, rig.database, rig.issue), want)
+			wantSameRecord(t, "once it ran again", recordOf(rig), row.want)
 		})
 	}
 }
 
-func wantEachStateOnce(t *testing.T, rig *checkStatesRig, after int64) {
+func leaveNothingOwed(t *testing.T, rig *checkStatesRig) {
+	t.Helper()
+	rig.exec(t, `delete from check_states_owed where issue_key = $1`, rig.issue)
+	rig.exec(t, `update check_states set event_seq = 1 where issue_key = $1 and event_seq = 0`, rig.issue)
+	rig.exec(t, `update check_state_sets set verification_serial = 1 where issue_key = $1 and verification_serial is null`, rig.issue)
+	rig.exec(t, `update check_state_serials set verification_serial = null, basis_owed = null, parent_verification_owed = null where issue_key = $1`, rig.issue)
+	wantOwed(t, rig, "with every cause removed", false)
+}
+
+func leaveOnlyBasisOwed(t *testing.T, rig *checkStatesRig) {
+	t.Helper()
+	leaveNothingOwed(t, rig)
+	approveVersion(t, rig.handler, rig.verification, "alice", 2)
+	rig.exec(t, `delete from check_states_owed where issue_key = $1`, rig.issue)
+	wantOwed(t, rig, "once version 2 is approved", true)
+}
+
+func wantOwed(t *testing.T, rig *checkStatesRig, when string, want bool) {
+	t.Helper()
+	if owed, err := holdsCheckStatesToPublish(t.Context(), rig.database.Pool, rig.issue); err != nil || owed != want {
+		t.Fatalf("%s: a settle of %s is owed = %v, %v; want %v", when, rig.issue, owed, err, want)
+	}
+}
+
+func settleParts(t *testing.T, rig *checkStatesRig, settler *checkStatesSettler, parts int) []checkStatesEvent {
+	t.Helper()
+	ctx, stop := context.WithCancel(poolguard.WithTransactionTracking(t.Context()))
+	defer stop()
+	settler.hooks.afterPart = func(string) {
+		if parts--; parts == 0 {
+			stop()
+		}
+	}
+	defer func() { settler.hooks.afterPart = nil }()
+	before := lastEventID(t, rig.database)
+	settler.settle(ctx, rig.issue)
+	return checkStateEventsAfter(t, rig.database, before)
+}
+
+func settleOnePart(t *testing.T, rig *checkStatesRig) {
+	t.Helper()
+	written := settleParts(t, rig, startedSettler(t, rig, "a settler that stops after one part"), 1)
+	if len(written) != 50 || len(eventsAt(written, ciJobRepository, partsHead(partsMadeReady))) != 10 {
+		t.Fatalf("precondition: the settle that stopped published %v, want 50 events, the last 10 at head %d", eventLines(written), partsMadeReady)
+	}
+}
+
+func TestChecksThatChangeBackAfterASettleStoppedInsideAHeadAreSentAgain(t *testing.T) {
+	t.Parallel()
+	rig := newChangedSetRig(t)
+	settleOnePart(t, rig)
+	stopped := lastEventID(t, rig.database)
+	rig.upload(t, rig.issue, partsBlocks("a01", "removed"))
+	startedSettler(t, rig, "the next settler").pass(poolguard.WithTransactionTracking(t.Context()))
+	sent := eventsAt(checkStateEventsAfter(t, rig.database, stopped), ciJobRepository, partsHead(partsMadeReady))
+	if len(sent) == 0 {
+		t.Fatalf("the next settle sent nothing at head %d, whose readers hold the list that changed back", partsMadeReady)
+	}
+	if list := sent[len(sent)-1].Payload.Checks; !sameStringSet(list, []string{"a01", "removed"}) {
+		t.Errorf("the next settle's last event at head %d names the checks %v, want a01 and removed", partsMadeReady, list)
+	}
+}
+
+func TestAFailingCheckThatComesBackAfterASettleStoppedIsSentAgain(t *testing.T) {
+	t.Parallel()
+	const inside, finished = 2, 1
+	rig := newCheckStatesRig(t, partsBlocks("gone", "n01", "n02", "n03"))
+	rig.settler.schedule.part = 6
+	for head := finished; head <= 3; head++ {
+		writeHead(t, rig.database, ciJobRepository, 100+head, partsHead(head), "open", rig.issue)
+		storeResults(t, rig, "gone", "fail", partsHead(head))
+	}
+	settleOwed(t, rig)
+
+	four := []string{"n01", "n02", "n03", "n04"}
+	rig.upload(t, rig.issue, partsBlocks(four...))
+	for head := finished; head <= 3; head++ {
+		storeResults(t, rig, "n%", "pass", partsHead(head))
+	}
+	first := settleParts(t, rig, rig.settler, 1)
+	if len(eventsAt(first, ciJobRepository, partsHead(finished))) != 4 || len(eventsAt(first, ciJobRepository, partsHead(inside))) != 2 {
+		t.Fatalf("precondition: the settle that stopped published %v, want head %d whole and 2 states of head %d", eventLines(first), finished, inside)
+	}
+
+	rig.upload(t, rig.issue, partsBlocks(append(four, "gone")...))
+	published := settleOwed(t, rig)
+	for _, head := range []int{finished, inside} {
+		sent := eventsOfCheck(published, "gone", partsHead(head))
+		wantEvents(t, fmt.Sprintf("the check that came back at head %d", head), sent, stateWant{"gone", partsHead(head), "no", "fail"})
+		wantQuiet(t, fmt.Sprintf("its failure at head %d", head), sent, false)
+	}
+}
+
+func TestANewHeadsShorterListIsSentWhileCICannotBeRead(t *testing.T) {
+	t.Parallel()
+	ci := checkStatesBlock("c1", ciCheckOrdinary+` ci_check="`+checkStatesJob+`"`, "CI runs the unit tests.") + "\n"
+	rig := newCheckStatesRig(t, ci+partsBlocks("n01", "n02", "n03", "n04"))
+	rig.settler.schedule.part = 3
+	rig.settler.evidence = unreadCI{Reader: rig.settler.evidence}
+	writeHead(t, rig.database, ciJobRepository, 101, partsHead(1), "open", rig.issue)
+	if sent := settleParts(t, rig, rig.settler, 1); len(sent) != 3 {
+		t.Fatalf("precondition: the settle that stopped inside the new head published %v, want 3 states", eventLines(sent))
+	}
+
+	rig.upload(t, rig.issue, ci+partsBlocks("n01", "n02", "n03"))
+	published := settleOwed(t, rig)
+	if len(published) == 0 || !sameStringSet(published[len(published)-1].Payload.Checks, []string{"c1", "n01", "n02", "n03"}) {
+		t.Errorf("while CI cannot be read the next settle published %v, want the list without n04", eventLines(published))
+	}
+}
+
+func TestAHeadThatBecomesReadyAcrossAStoppedSettleWakesItsFollowers(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, partsBlocks("failing", "reworded"))
+	rig.settler.schedule.part = 1
+	writeHead(t, rig.database, ciJobRepository, 101, partsHead(1), "open", rig.issue)
+	storeResults(t, rig, "failing", "fail", partsHead(1))
+	storeResults(t, rig, "reworded", "pass", partsHead(1))
+	settleOwed(t, rig)
+
+	added := partsBlocks("added")
+	rig.upload(t, rig.issue, added+checkStatesBlock("reworded", ciCheckOrdinary, "The server keeps another rule."))
+	storeResults(t, rig, "added", "pass", partsHead(1))
+	sent := settleParts(t, rig, rig.settler, 1)
+	wantEvents(t, "the settle that stopped before the reworded check", sent, stateWant{"added", partsHead(1), "yes", ""})
+	rig.upload(t, rig.issue, added)
+	sent = append(sent, settleOwed(t, rig)...)
+	if list := sent[len(sent)-1].Payload.Checks; !slices.Equal(list, []string{"added"}) {
+		t.Fatalf("precondition: the last event names the checks %v, want the one that passes", list)
+	}
+	if !slices.ContainsFunc(sent, func(event checkStatesEvent) bool { return !event.Payload.Quiet }) {
+		t.Errorf("the head became ready, and each of its events is quiet: %v", eventLines(sent))
+	}
+}
+
+func TestAListThatNoEventCarriedGoesOutOnceAcrossAStoppedSettle(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, partsBlocks("n01", "n02"))
+	rig.settler.schedule.part = 1
+	writeHead(t, rig.database, ciJobRepository, 101, partsHead(1), "open", rig.issue)
+	settleOwed(t, rig)
+	rig.exec(t, `update check_state_sets set event_seq = 0 where issue_key = $1`, rig.issue)
+
+	storeResults(t, rig, "n%", "pass", partsHead(1))
+	wantEvents(t, "the settle that stopped before n02", settleParts(t, rig, rig.settler, 1), stateWant{"n01", partsHead(1), "yes", ""})
+	rig.exec(t, `delete from check_results where check_issue_key = $1 and check_block_id = 'n02'`, rig.issue)
+	rig.owe(t, rig.issue)
+	if again := settleOwed(t, rig); len(again) != 0 {
+		t.Errorf("with n02's result taken back, the next settle published %v, want nothing", eventLines(again))
+	}
+}
+
+func TestASetWithNoStampThatASettleStoppedInsideOfIsStillOwed(t *testing.T) {
+	t.Parallel()
+	rig := newChangedSetRig(t)
+	after := lastEventID(t, rig.database)
+	leaveNothingOwed(t, rig)
+	rig.exec(t, `update check_state_sets set verification_serial = null where issue_key = $1 and head_sha = $2`, rig.issue, partsHead(partsMadeReady))
+	settleOnePart(t, rig)
+	wantOwed(t, rig, "after a stop inside the head whose set has no stamp", true)
+	startedSettler(t, rig, "the next settler").pass(poolguard.WithTransactionTracking(t.Context()))
+	wantEachStateOnce(t, rig, after, partsChangedStates-1)
+	wantOwed(t, rig, "after the next settle", false)
+}
+
+func wantEachStateOnce(t *testing.T, rig *checkStatesRig, after int64, want int) {
 	t.Helper()
 	times := map[string]int{}
 	for _, event := range checkStateEventsAfter(t, rig.database, after) {
 		times[event.check()+"@"+event.Payload.Head]++
 	}
-	if len(times) != partsChangedStates {
-		t.Errorf("after the next settle %d states are published, want %d", len(times), partsChangedStates)
+	if len(times) != want {
+		t.Errorf("after the next settle %d states are published, want %d", len(times), want)
 	}
 	for state, published := range times {
 		if published != 1 {
@@ -363,7 +535,7 @@ func TestASettleStopsOnceItLostItsLeaseOrItsSerialMoved(t *testing.T) {
 			}
 
 			startedSettler(t, rig, "the next settler").pass(poolguard.WithTransactionTracking(t.Context()))
-			wantEachStateOnce(t, rig, after)
+			wantEachStateOnce(t, rig, after, partsChangedStates)
 		})
 	}
 }
@@ -429,7 +601,7 @@ func TestARowRefusedForGoodInALaterPartLeavesThePartsBeforeItPublished(t *testin
 	rig.exec(t, `drop trigger refuse_check_state on check_states`)
 	rig.owe(t, rig.issue)
 	first.pass(tracked)
-	wantEachStateOnce(t, rig, after)
+	wantEachStateOnce(t, rig, after, partsChangedStates)
 	if owed, err := holdsCheckStatesToPublish(t.Context(), rig.database.Pool, rig.issue); err != nil || owed {
 		t.Errorf("once Postgres takes the row the issue still has states to publish = %v, %v; want none", owed, err)
 	}
