@@ -116,6 +116,17 @@ type StepLoad struct {
 	Lag            map[string]LatencySummary `json:"lag"`
 	Waited         map[string]int            `json:"waited"`
 	NotStarted     int                       `json:"not_started"`
+	Crossed        []CrossedAction           `json:"crossed,omitempty"`
+}
+
+// CrossedAction is an action that started in another minute of the steady window than it was due in,
+// or on the other side of one of the window's ends. Planned counts it where it was due and Sent where
+// it started, so these rows are the whole difference between the two in a step that sent every action.
+type CrossedAction struct {
+	Action    string             `json:"action"`
+	DueAt     time.Time          `json:"due_at"`
+	StartedAt time.Time          `json:"started_at"`
+	Axes      map[string]float64 `json:"axes"`
 }
 
 const (
@@ -152,13 +163,22 @@ func familyStores(axes ProfileAxes, schedule Schedule, ramp time.Duration, repla
 	return families
 }
 
+// steadyMinute is the minute of the steady window that an offset lies in, or -1 outside the window.
+func steadyMinute(ramp, end, offset time.Duration) time.Duration {
+	if offset < ramp || offset >= end {
+		return -1
+	}
+	return (offset - ramp) / time.Minute
+}
+
 func stepLoad(kept ScheduleKept, ramp, end time.Duration, gauges map[string]LoadCounts, families map[string]FamilyStores) StepLoad {
 	load := StepLoad{Short: []string{}, Steady: maps.Clone(gauges), StoredByFamily: families, Refused: map[string]AxisRefusals{}, RefusedActions: map[string]AxisRefusals{},
 		NotServed: map[string]float64{}, Lag: map[string]LatencySummary{}, Waited: map[string]int{waitedForBound: 0, waitedForTurn: 0}}
 	if load.Steady == nil {
 		load.Steady = map[string]LoadCounts{}
 	}
-	steady := func(offset time.Duration) bool { return offset >= ramp && offset < end }
+	steady := func(offset time.Duration) bool { return steadyMinute(ramp, end, offset) >= 0 }
+	minute := func(offset time.Duration) time.Duration { return steadyMinute(ramp, end, offset) }
 	plannedMinutes, sentMinutes, acceptedMinutes := map[time.Duration]float64{}, map[time.Duration]float64{}, map[time.Duration]float64{}
 	lags := map[string][]float64{}
 	for i, action := range kept.actions {
@@ -170,11 +190,11 @@ func stepLoad(kept ScheduleKept, ramp, end time.Duration, gauges map[string]Load
 			refused, parts := timing.outcome.of(axis)
 			if axis.axis == "burst" {
 				if steady(action.at) {
-					plannedMinutes[(action.at-ramp)/time.Minute] += axis.n
+					plannedMinutes[minute(action.at)] += axis.n
 				}
 				if sent && steady(sentAt) {
-					sentMinutes[(sentAt-ramp)/time.Minute] += axis.n
-					acceptedMinutes[(sentAt-ramp)/time.Minute] += axis.n - refused
+					sentMinutes[minute(sentAt)] += axis.n
+					acceptedMinutes[minute(sentAt)] += axis.n - refused
 				}
 				continue
 			}
@@ -215,6 +235,13 @@ func stepLoad(kept ScheduleKept, ramp, end time.Duration, gauges map[string]Load
 		lags[action.kind] = append(lags[action.kind], float64(timing.lag)/float64(time.Millisecond))
 		if timing.waited != "" {
 			load.Waited[timing.waited]++
+		}
+		if minute(sentAt) != minute(action.at) && len(action.axes) > 0 {
+			crossed := CrossedAction{Action: action.kind, DueAt: kept.start.UTC().Add(action.at), StartedAt: kept.start.UTC().Add(sentAt), Axes: map[string]float64{}}
+			for _, axis := range action.axes {
+				crossed.Axes[axis.axis] += axis.n
+			}
+			load.Crossed = append(load.Crossed, crossed)
 		}
 	}
 	if len(plannedMinutes) > 0 {

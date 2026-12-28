@@ -740,7 +740,23 @@
             "turn": { "$ref": "#/$defs/count" }
           }
         },
-        "not_started": { "$ref": "#/$defs/count" }
+        "not_started": { "$ref": "#/$defs/count" },
+        "crossed": {
+          "$comment": "Each action that started in another minute of the steady window than it was due in, or on the other side of one of its ends: steady counts it planned at due_at and sent at started_at. Absent where no action did.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["action", "due_at", "started_at", "axes"],
+            "additionalProperties": false,
+            "properties": {
+              "action": { "type": "string", "minLength": 1 },
+              "due_at": { "$ref": "#/$defs/time" },
+              "started_at": { "$ref": "#/$defs/time" },
+              "axes": { "$ref": "#/$defs/rates_by_name" }
+            }
+          }
+        }
       }
     },
     "load_error": {

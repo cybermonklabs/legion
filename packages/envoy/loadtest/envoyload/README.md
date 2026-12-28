@@ -675,6 +675,7 @@ Each phase's record says in `load` how its step kept the schedule:
 | `lag` | how late each kind of action began, over the whole schedule |
 | `waited` | the actions that waited for a free place (`bound`) and for their session's or durable's turn (`turn`) |
 | `not_started` | the actions the schedule ended before |
+| `crossed` | each action that started in another minute of the steady window than it was due in, or on the other side of one of the window's ends, with its kind (`action`), both times and how much of each axis it is (`axes`); absent where none did. `planned` counts it where it was due and `sent` where it started, so these rows explain each difference between the two in a step that sent every action |
 
 **The accepted `live_sessions` and `roles_held` come from the listeners.**
 At each 10-second sample, and at the window's end, the harness asks one running listener for its interest rows (`GET /v1/interests/`), each listener in turn.
