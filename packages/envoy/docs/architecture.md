@@ -1569,12 +1569,15 @@ holder that lost the role. The route first judges that by the listener's clock w
 acknowledges the forward, and then by the stream's own: it reads the forward back and treats it
 as late only when the time the stream stored it is late for the resolution too, and at least the
 fence and the budget, less one minute for the two clocks, after the forward's own `issued_at`
-(`frameStoredLate`). A forward the stream stored in time is answered `200`: a takeover record's
-passes copy it should its holder lose the role. For a late one the route reads the role's claim
+(`frameStoredLate`). A forward the stream stored in time is answered `200`. Should its holder lose
+the role before it reads the forward, a pass copies it only where a takeover or handover record is
+written, and only within that record's reach, as the passages on the two records below say. A
+claim through an edge listener writes none, nor does a release or a reap followed by a claim that
+names no previous session. For a late forward the route reads the role's claim
 from the role bucket stream's leader before it answers (`withdrawLateForward`), for the role the
 forward's topic names. When the claim still names the forward's holder, the holder reads the
-forward from its own subject, a takeover copies it should the holder lose the role later, and the
-send is answered `200`. When the claim names another session or none, the route withdraws the
+forward from its own subject, a pass can copy it in the same way should the holder lose the role
+later, and the send is answered `200`. When the claim names another session or none, the route withdraws the
 forward. It publishes a withdrawal mark to the role's kept lane under the `Nats-Msg-Id` that a
 takeover pass's or the session relay's copy of that frame takes, and the stream's own duplicate
 window (72 hours, longer than any takeover record's life) decides which landed first; a mark the
@@ -1606,7 +1609,9 @@ meet the frame store one forward past it on that holder's subject, and answers `
 forward. That is one publish and at most one read of the lane. The forward past it has an
 `issued_at` of its own, on this route the time its holder was resolved and on the kept lane the
 time of the resend, so a later duplicate of it is judged by its own age: one the stream stored in
-time is answered at once, and one stored late can be withdrawn in its turn. The session is shown
+time is answered at once. This route withdraws its own forward past a withdrawn frame in its turn
+when the stream stored that one late too, and answers `503` with `code: "maybe_stored"`; the kept
+lane withdraws none. The session is shown
 that time as the message's, `roles.ForwardFenceAge` (55 minutes) or more after the message was
 first sent, so the message can stand beside a newer one of the same sender and look as recent. If
 the withdrawal cannot be written, the copy or its read fails, or an edge listener cannot use the
