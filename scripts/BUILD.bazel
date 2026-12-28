@@ -427,7 +427,10 @@ DELIVERY_INTENTS_CASES = [
 # keep
 bun_build(
     name = "delivery_intents_driver_bundle",
-    srcs = ["e2e/dispatch-delivery-intents.ts"],
+    srcs = [
+        "e2e/dispatch-delivery-intents.ts",
+        "//scripts/e2e/lib:dispatch-request-line.ts",
+    ],
     command = [
         "bun",
         "build",

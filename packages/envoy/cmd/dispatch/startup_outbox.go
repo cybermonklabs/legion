@@ -43,6 +43,9 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		"envoy_dispatch_outbox_role_forwards_held_total",
 		"Role forwards of an event or an expired copy that the holder's resolution held pending with nothing sent, by the holder's state: unresponsive (the holder is past the live window), undated (nothing dates the holder) or unresolved (the role claim or the holder's session could not be read)",
 	)
+	outboxSendTimes := outbox.NewSendTimes(met)
+	outboxEventsPublished := met.NewCounter(outbox.EventsPublishedMetric,
+		"Events the outbox's batch records moved from unpublished to published: each unique Envoy message, whatever number of destinations it was sent to")
 	outboxWindows := met.NewCounter(
 		"envoy_dispatch_outbox_windows_total",
 		"Runs of one lane's topic publishes the outbox handed to a JetStream fast batch, by outcome: batch (the batch covered the run whole), stopped (the batch stopped or went unanswered part-way, some of it sent) or one_at_a_time (none of it sent: the stream or its server takes no fast batch, or a refusal came before the first send)",
@@ -52,7 +55,9 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		return database.Pool.Dedicated(ctx, store.OutboxListenerApplicationName)
 	}
 	deps.Intents, deps.IntentStore = startup.background.RelayIntent, database
+	deps.SendTimes = outboxSendTimes
 	if replyPath != nil {
+		deps.UnsentReads = database.Pool
 		holders := roles.NewBuckets(replyPath, startup.boot.RoleHolderWindows)
 		deps.Publisher, deps.KeptLanes, deps.LaneWindow = replyPath, replyPath, startup.outboxLaneWindow
 		deps.RoleClaims, deps.Sessions = holders, holders
@@ -62,6 +67,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		deps.PostIssueMessage = startup.background.PostSystemMessage
 		deps.PublishFailures = outboxPublishFailures
 		deps.RoleForwardsHeld = outboxRoleForwardsHeld
+		deps.EventsPublished = outboxEventsPublished
 		deps.Metrics = met
 		deps.Windows = outboxWindows
 	}

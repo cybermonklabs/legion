@@ -2574,14 +2574,15 @@ func TestTheV2GateJudgesTheMedianOfEachPagesReadsAfterAWarmUp(t *testing.T) {
 	}
 	const ended = `{"table":"issue_resolved_fill","done":true,"when":"after the pass"}`
 	for _, tc := range []struct {
-		name, elapsed, status, lost, fills, verdict, referred string
+		name, elapsed, status, lost, fills, verdict, referred, form string
 	}{
-		{"one read over the bound beside two within it", "400 250 310 260", "200", "", ended, "pass", "1"},
-		{"a median at the referral line", "400 230 235 240", "200", "", ended, "pass", "0"},
-		{"a build that runs no boot fill", "400 230 235 240", "200", "", "", "pass", "0"},
-		{"the median over the bound", "250 250 305 320", "200", "", ended, "fail", "1"},
-		{"a judged read not answered 200", "250 250 260 270", "500", "", ended, "fail", "1"},
-		{"a judged read missing from the log", "250 250 260 270", "200", "v2-priority-all~3", ended, "fail", "0"},
+		{"one read over the bound beside two within it", "400 250 310 260", "200", "", ended, "pass", "1", "json"},
+		{"a median at the referral line", "400 230 235 240", "200", "", ended, "pass", "0", "json"},
+		{"a build that runs no boot fill", "400 230 235 240", "200", "", "", "pass", "0", "json"},
+		{"the median over the bound", "250 250 305 320", "200", "", ended, "fail", "1", "json"},
+		{"the median over the bound, in a base build's text lines", "250 250 305 320", "200", "", ended, "fail", "1", "text"},
+		{"a judged read not answered 200", "250 250 260 270", "500", "", ended, "fail", "1", "json"},
+		{"a judged read missing from the log", "250 250 260 270", "200", "v2-priority-all~3", ended, "fail", "0", "json"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -2612,8 +2613,12 @@ curl() {
     elapsed=${times[n]}
     [ "$n" != 2 ] || status=$TEST_STATUS
   fi
-  [ "$form" = "$TEST_LOST" ] ||
+  [ "$form" != "$TEST_LOST" ] || return 0
+  if [ "$TEST_FORM" = text ]; then
     printf 'level=INFO msg="dispatch: request" method=GET user_agent=%s status=%s elapsed_ms=%s db_ms=1 db_calls=1\n' "$agent" "$status" "$elapsed" >>"$log"
+  else
+    printf '{"severity":"INFO","message":"dispatch: request","method":"GET","user_agent":"%s","status":%s,"elapsed_ms":%s,"db_ms":1,"db_calls":1}\n' "$agent" "$status" "$elapsed" >>"$log"
+  fi
 }
 log=$out/explain-dispatch.log
 v2_gate_reads "$out/explain"
@@ -2630,7 +2635,7 @@ jq -r .priority_gate.verdict "$out/explain-v2.json"
 				t.Fatal(err)
 			}
 			cmd := exec.Command("bash", scriptPath)
-			cmd.Env = append(os.Environ(), "TEST_WORK="+work, "TEST_ELAPSED="+tc.elapsed, "TEST_STATUS="+tc.status, "TEST_LOST="+tc.lost, "TEST_FILLS="+tc.fills)
+			cmd.Env = append(os.Environ(), "TEST_WORK="+work, "TEST_ELAPSED="+tc.elapsed, "TEST_STATUS="+tc.status, "TEST_LOST="+tc.lost, "TEST_FILLS="+tc.fills, "TEST_FORM="+tc.form)
 			output, err := cmd.CombinedOutput()
 			if err != nil {
 				t.Fatalf("harness: %v\n%s", err, output)

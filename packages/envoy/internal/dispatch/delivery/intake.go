@@ -91,6 +91,7 @@ type Intake struct {
 	ciResults         *CIResults
 	records           heldRecordWatch
 	mergedHeadRecords CIRecords
+	projections       *ProjectionTimer
 	heldDurable
 }
 
@@ -225,6 +226,7 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 			return false, fmt.Errorf("%w: kind: %w", errMalformedPayload, err)
 		}
 	}
+	ctx = withWebhookEvent(ctx, kind)
 	payload := flatPayload(fields)
 	var handle func(context.Context, *DeliverySettings, map[string]string) (bool, error)
 	switch kind {
@@ -460,7 +462,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	ctx, cancel := in.clock.WithTimeout(githubrate.WithCaller(handling, IntakeCaller), in.tuning.messageTimeout)
 	defer cancel()
 	if meta, err := msg.Metadata(); err == nil {
-		ctx = withStreamSeq(ctx, meta.Sequence.Stream)
+		ctx = withWebhook(withStreamSeq(ctx, meta.Sequence.Stream), timedWebhook{timer: in.projections, stored: meta.Timestamp})
 	}
 
 	envelope := message.envelope
@@ -578,6 +580,7 @@ func (in *Intake) handleChecksEnvelope(ctx context.Context, payload map[string]s
 	if _, err := in.pool.Exec(ctx, settledPullRequestOwed, repo, number); err != nil {
 		return fmt.Errorf("%w: %s#%d: %w", errCheckStatesNotMarked, repo, number, err)
 	}
+	projectionCommitted(ctx, projectionCheckStatesOwed)
 	return in.pullRequestWriter().keepMergedHeadCI(ctx, repo, number, payload["sha"], mergedHeadSourceSettlement)
 }
 

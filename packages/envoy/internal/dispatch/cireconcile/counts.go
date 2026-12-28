@@ -31,6 +31,7 @@ type counts struct {
 	runsNotFound  int
 	firstHead     headName
 	lastHead      headName
+	owed          *owedRead
 }
 
 type headName struct {
