@@ -81,16 +81,12 @@ func (l *Ledger) openQueue(tx pgx.Tx, hooks writequeue.Hooks) {
 	l.Asks = asks.NewUnsent(l.writes)
 }
 
-// Queue holds step until Commit, in the order of the calls.
 func (l *Ledger) Queue(step writequeue.Step) error { return l.writes.Queue(step) }
 
-// AfterWrites holds step until Commit has run every other write, and then sends it by itself.
 func (l *Ledger) AfterWrites(step writequeue.Step) error { return l.writes.AfterWrites(step) }
 
-// Now returns the transaction's time, or the one SeedNow gave.
 func (l *Ledger) Now(ctx context.Context) (time.Time, error) { return l.writes.Now(ctx) }
 
-// SeedNow gives Now the transaction's time where a read of the caller's already answered it.
 func (l *Ledger) SeedNow(now time.Time) { l.writes.SeedNow(now) }
 
 func queueFor(ctx context.Context, tx pgx.Tx) *Ledger {
@@ -253,11 +249,8 @@ func (l *Ledger) queuedAskAuthors(artifactID string, authors map[string]model.Ac
 }
 
 func (l *Ledger) QueueVersion(ctx context.Context, artifactID, markdown string, authors []model.Actor, summary *string, schemaVersion int) (model.Version, error) {
-	if l.writes == nil {
-		return model.Version{}, errUnjoined
-	}
-	if l.writes.Sealed() {
-		return model.Version{}, writequeue.ErrSealed
+	if err := l.writes.Refusal(); err != nil {
+		return model.Version{}, err
 	}
 	return queueVersionInsert(withLedger(ctx, l), l.writes.Tx(), artifactID, markdown, authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, markdown), schemaVersion)
 }
@@ -433,11 +426,8 @@ func (l *Ledger) QueueAskParts(
 	questionReconciled bool,
 	beside model.ReferenceChanges,
 ) (model.ReferenceChanges, error) {
-	if l.writes == nil {
-		return model.ReferenceChanges{}, errUnjoined
-	}
-	if l.writes.Sealed() {
-		return model.ReferenceChanges{}, writequeue.ErrSealed
+	if err := l.writes.Refusal(); err != nil {
+		return model.ReferenceChanges{}, err
 	}
 	ctx = l.ReadContext(ctx)
 	reader := refs.NewReaderInScope(ctx, l.writes.Tx(), ask.Author, "ask", ask.ID, origins, document)
@@ -801,7 +791,7 @@ func (l *Ledger) release() {
 	l.liveAhead = nil
 	l.membersAhead = nil
 	l.events = nil
-	l.Asks.Discard()
+	l.Asks = asks.NewUnsent(l.writes)
 	l.endRebuilds()
 }
 

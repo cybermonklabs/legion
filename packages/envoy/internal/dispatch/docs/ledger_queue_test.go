@@ -2,10 +2,32 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+func TestADiscardedLedgerRefusesAWrite(t *testing.T) {
+	t.Parallel()
+	service, _ := newTestService(t)
+	tx, err := service.store.Pool.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(context.Background())
+	_, ledger := service.Join(context.Background(), tx)
+	ledger.Discard()
+	step := func(*store.WriteBatch) error { return nil }
+	if err := ledger.Queue(step); !errors.Is(err, writequeue.ErrSealed) {
+		t.Fatalf("a write queued after Discard: %v, want ErrSealed", err)
+	}
+	if err := ledger.AfterWrites(step); !errors.Is(err, writequeue.ErrSealed) {
+		t.Fatalf("a step queued after the writes, after Discard: %v, want ErrSealed", err)
+	}
+}
 
 func TestAJoinedDocumentWriteHoldsNoTransactionIDUntilCommit(t *testing.T) {
 	t.Parallel()

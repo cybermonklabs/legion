@@ -137,12 +137,11 @@ func TestAPartsReadMadeAheadIsNotUsedOnceTheQueueWent(t *testing.T) {
 
 func TestWithoutAQueueUnsentRefusesAPlanAndKeepsNothing(t *testing.T) {
 	var unsent *Unsent
-	want := (*writequeue.Writes)(nil).Refusal()
-	if err := unsent.QueueReads(&pgx.Batch{}, "ask"); want == nil || !errors.Is(err, want) {
-		t.Fatalf("queue reads: %v, want %v", err, want)
+	if err := unsent.QueueReads(&pgx.Batch{}, "ask"); !errors.Is(err, writequeue.ErrNoQueue) {
+		t.Fatalf("queue reads: %v, want ErrNoQueue", err)
 	}
-	if _, err := unsent.PlanSettle(context.Background(), "ask", Reopened()); !errors.Is(err, want) {
-		t.Fatalf("plan a settlement: %v, want %v", err, want)
+	if _, err := unsent.PlanSettle(context.Background(), "ask", Reopened()); !errors.Is(err, writequeue.ErrNoQueue) {
+		t.Fatalf("plan a settlement: %v, want ErrNoQueue", err)
 	}
 	unsent.KeepAnchor("ask", model.Anchor{ArtifactID: "document"})
 	if kept := unsent.Anchors("document"); len(kept) != 0 {

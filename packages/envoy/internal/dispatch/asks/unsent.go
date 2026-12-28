@@ -37,16 +37,9 @@ func NewUnsent(writes *writequeue.Writes) *Unsent {
 	return &Unsent{writes: writes}
 }
 
-// Discard forgets every ask, as the queue's Discard forgets its writes.
-func (u *Unsent) Discard() {
-	if u != nil {
-		*u = Unsent{writes: u.writes}
-	}
-}
-
 func (u *Unsent) refusal() error {
 	if u == nil {
-		return (*writequeue.Writes)(nil).Refusal()
+		return writequeue.ErrNoQueue
 	}
 	return u.writes.Refusal()
 }
@@ -84,7 +77,8 @@ func (u *Unsent) PlanSettle(ctx context.Context, askID string, change Change) (S
 		delete(u.settleReads, askID)
 		settled, err = read.PlanSettle(change)
 	} else {
-		settled, err = PlanSettle(u.writes.ReadContext(ctx), u.writes.Tx(), askID, change)
+		tx := u.writes.Tx()
+		settled, err = PlanSettle(u.writes.ReadContext(ctx), tx, askID, change)
 	}
 	if err != nil {
 		return Settled{}, err

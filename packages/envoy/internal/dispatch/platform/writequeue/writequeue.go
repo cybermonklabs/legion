@@ -19,10 +19,10 @@ type Step func(b *store.WriteBatch) error
 // ErrSealed answers a write that comes too late for the queue.
 var ErrSealed = errors.New("writequeue: the transaction's write queue is sealed: Commit has begun or the queue was discarded")
 
-var (
-	errNoQueue     = errors.New("writequeue: the operation needs a transaction with a write queue")
-	errAfterWrites = errors.New("writequeue: Send runs no step of AfterWrites, and one waits: end the transaction with Commit")
-)
+// ErrNoQueue answers a write where no transaction with a write queue is.
+var ErrNoQueue = errors.New("writequeue: the operation needs a transaction with a write queue")
+
+var errAfterWrites = errors.New("writequeue: Send runs no step of AfterWrites, and one waits: end the transaction with Commit")
 
 // Hooks tie state that a caller holds outside the transaction to its commit. Each may be nil.
 //
@@ -95,7 +95,7 @@ func (w *Writes) AfterWrites(step Step) error {
 func (w *Writes) Refusal() error {
 	switch {
 	case w == nil:
-		return errNoQueue
+		return ErrNoQueue
 	case w.sealed:
 		return ErrSealed
 	}
@@ -126,7 +126,7 @@ func (w *Writes) ReadContext(ctx context.Context) context.Context {
 // Now returns the transaction's time, or the one SeedNow gave.
 func (w *Writes) Now(ctx context.Context) (time.Time, error) {
 	if w == nil {
-		return time.Time{}, errNoQueue
+		return time.Time{}, ErrNoQueue
 	}
 	if w.now == nil {
 		now, err := ReadNow(ctx, w.tx)
@@ -160,28 +160,29 @@ func (w *Writes) Send(ctx context.Context) error {
 	if len(w.afterWrites) > 0 {
 		return errAfterWrites
 	}
-	return w.send(ctx, nil)
+	return store.RunWrite(ctx, w.tx, w.runQueue)
 }
 
-func (w *Writes) send(ctx context.Context, last func(context.Context) error) error {
+func (w *Writes) runQueue(b *store.WriteBatch) error {
 	w.sealed = true
 	queue := w.queue
 	w.queue = nil
-	batch := store.NewWriteBatch(ctx)
 	for _, step := range queue {
-		if err := step(&batch); err != nil {
-			return batch.SendFailed(ctx, w.tx, err)
+		if err := step(b); err != nil {
+			return err
 		}
 	}
-	if last != nil {
-		w.batch = &batch
-		err := last(w.ReadContext(ctx))
-		w.batch = nil
-		if err != nil {
-			return batch.SendFailed(ctx, w.tx, err)
-		}
+	return nil
+}
+
+func (w *Writes) runLastWrites(ctx context.Context, b *store.WriteBatch) error {
+	if w.hooks.LastWrites == nil {
+		return nil
 	}
-	return batch.Send(ctx, w.tx)
+	w.batch = b
+	err := w.hooks.LastWrites(w.ReadContext(ctx))
+	w.batch = nil
+	return err
 }
 
 func (w *Writes) sendAfterWrites(ctx context.Context) error {
@@ -203,7 +204,12 @@ func (w *Writes) Commit(ctx context.Context) error {
 // CommitReading is Commit with a last read of the written transaction before it commits. An
 // error of read rolls the transaction back.
 func (w *Writes) CommitReading(ctx context.Context, read func(context.Context, pgx.Tx) error) error {
-	err := w.send(ctx, w.hooks.LastWrites)
+	err := store.RunWrite(ctx, w.tx, func(b *store.WriteBatch) error {
+		if err := w.runQueue(b); err != nil {
+			return err
+		}
+		return w.runLastWrites(ctx, b)
+	})
 	if err == nil {
 		err = w.sendAfterWrites(ctx)
 	}
