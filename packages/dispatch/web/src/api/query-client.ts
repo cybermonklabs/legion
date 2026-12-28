@@ -397,12 +397,10 @@ export function invalidateWaitingForPaused(client: QueryClient, queryKey: QueryK
 
 const signInNews = new WeakMap<QueryClient, number>();
 
-/** When this page was last told that somebody signed in or out: by another tab, or by an answer of Dispatch. */
 export function signInToldAt(client: QueryClient): number {
   return signInNews.get(client) ?? 0;
 }
 
-/** Asks who is signed in after such news. `AuthGate` asks on until a check is answered. */
 export function askAfterSignInNews(client: QueryClient): Promise<void> {
   signInNews.set(client, Date.now());
   return askSignInAgain(client);

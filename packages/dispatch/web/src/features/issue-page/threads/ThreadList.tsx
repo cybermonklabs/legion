@@ -100,9 +100,7 @@ export interface ChoiceView {
   readonly left: number;
   readonly busy: boolean;
   readonly failed: readonly FailedLine[];
-  /** The reads that the next rows wait for. */
   readonly next: readonly ButtonRead[];
-  /** Asks again for the pages that the next rows wait for, once their read has failed. */
   readonly nextAgain?: () => void;
   readonly olderBuild: boolean;
 }

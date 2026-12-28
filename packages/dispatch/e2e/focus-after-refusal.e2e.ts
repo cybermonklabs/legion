@@ -336,8 +336,6 @@ for (const [name, pressRetry] of [
 
 const SETTINGS_FRAME = /^\/api\/v1\/(projects|me\/state|me\/preferences|config)$/;
 
-/** Opens Settings with each read that `fails` names unanswered. The next ones answer once `down` is
- *  false, those that `waits` names only after `answer`. */
 async function openBrokenSettings(
   page: Page,
   fails: (path: string) => boolean,

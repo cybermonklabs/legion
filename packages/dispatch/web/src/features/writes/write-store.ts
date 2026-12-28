@@ -757,11 +757,6 @@ export class Writes {
     this.#update(entry, { ...write, detail: change(write.detail) });
   }
 
-  /**
-   * Whether another person has signed in than the first one of this page, which then loads again.
-   * The sign-in check can name them before `signedIn` does, and still names the first person while
-   * no one is signed in, so each is held against the first person and not against the other.
-   */
   takenOver(): boolean {
     const first = this.#firstLogin;
     if (first === undefined) return false;
@@ -770,11 +765,6 @@ export class Writes {
     );
   }
 
-  /**
-   * Whether a write started now would go out as another person's: another person has signed in, or
-   * this page's person has signed out, which takes their name from the sign-in check. A session that
-   * ended by itself leaves the name, and the write waits for that person.
-   */
   #takesNoWrite(): boolean {
     if (this.takenOver()) return true;
     return this.#firstLogin !== undefined && signedInLogin(this.#client) === undefined;

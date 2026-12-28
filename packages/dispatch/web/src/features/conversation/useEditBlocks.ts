@@ -12,7 +12,6 @@ export interface EditSnapshot {
 export interface FailedEditRead {
   readonly error: unknown;
   readonly retrying: boolean;
-  /** The read's state at the moment of the call: another person can delete the comment meanwhile. */
   readonly stateNow: () => { readonly kind: "current" | "failed" };
 }
 

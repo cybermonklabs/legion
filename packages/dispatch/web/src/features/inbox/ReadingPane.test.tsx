@@ -1456,8 +1456,6 @@ const HELD = {
   textLoading: /^The text of this request is still loading\./,
 } as const;
 
-/** Presses Approve by pointer and key, and expects no answer sent, and the reason: beside the button,
- *  or for a screen reader alone where the pane says it. */
 async function expectApproveHeld(
   answerAsk: ReturnType<typeof answerAskAnswers>,
   reason: keyof typeof HELD

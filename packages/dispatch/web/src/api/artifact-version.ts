@@ -10,7 +10,6 @@ export function isText(
   return content !== undefined && "markdown" in content;
 }
 
-/** Dispatch answered with a stored file, which has no text to show. */
 export class NoTextError extends TypeError {}
 
 function versionTextQuery(artifactId: string, version: number) {

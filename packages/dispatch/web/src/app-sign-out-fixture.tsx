@@ -35,7 +35,6 @@ export function renderApp({
   documents?: DocumentRuntimeValue;
   logout?: () => Promise<{ ok: true }>;
   queryClient?: QueryClient;
-  /** False: the page asks for its reload, and the browser leaves it as it stands. */
   reloads?: boolean;
   whoAmI: () => Promise<{ event_head: string; kind: "user"; login: string }>;
 }) {
@@ -126,10 +125,6 @@ export function renderApp({
   };
 }
 
-/**
- * On a held clock `findBy*` keeps an `act` open while it waits, and the answers to the first reads of
- * a page that loads again inside it land outside every `act`.
- */
 export async function pageLoadedAgainFor(login: string): Promise<void> {
   await getConfig().asyncWrapper(() =>
     turnsUntil(

@@ -11,10 +11,8 @@ export interface QueryErrorProps {
   error?: unknown;
   message: string;
   onRetry?: () => void;
-  /** The reads that Retry repeats, where it repeats reads. */
   reads?: readonly ButtonRead[];
   retryLabel?: string;
-  /** Whether the write that Retry repeats is out. */
   retrying?: boolean;
   refusal?: string | null;
   retryRef?: Ref<HTMLButtonElement>;

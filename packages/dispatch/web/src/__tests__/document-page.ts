@@ -1,7 +1,6 @@
 import type { api } from "../api/client";
 import type { Artifact } from "../api/types";
 
-/** The one page that a project's document list answers with where it holds these `documents`. */
 export function documentPage(
   documents: readonly Artifact[]
 ): Awaited<ReturnType<typeof api.listProjectArtifacts>> {

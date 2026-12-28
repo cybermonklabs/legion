@@ -2146,7 +2146,6 @@ function takenAwayAfterBoxTurns(
   });
 }
 
-/** Draws the control `down` its box's content, so that a scroll moves it on the screen as a browser does. */
 function drawDownTheBox(box: HTMLElement, control: HTMLElement, down: number): void {
   control.getBoundingClientRect = () => new DOMRect(0, down - box.scrollTop, 200, 40);
 }

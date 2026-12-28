@@ -9,7 +9,6 @@ import { CONTROL_LABELS } from "../page-words";
 export const FailedLineLeaves = createContext<(() => void) | undefined>(undefined);
 
 export interface FailedReadLineProps {
-  /** How the read that Retry repeats ended last. */
   error?: unknown;
   failure?: number;
   message: string;
@@ -17,7 +16,6 @@ export interface FailedReadLineProps {
   retryLabel?: string;
   retrying: boolean;
   speaks?: boolean;
-  /** The state of that read at the moment of the call (`ownRead`). */
   stateNow?: ButtonRead["stateNow"];
 }
 

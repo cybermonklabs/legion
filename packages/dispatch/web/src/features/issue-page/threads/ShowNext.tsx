@@ -12,7 +12,6 @@ export function ShowNext({
   onShow,
 }: {
   readonly busy: boolean;
-  /** How the read of the next pages ended last. */
   readonly error?: unknown;
   readonly left: number;
   readonly onShow: () => void;

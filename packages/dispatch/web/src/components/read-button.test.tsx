@@ -38,7 +38,6 @@ interface Shown {
   readonly reads: readonly ButtonRead[];
 }
 
-/** Presses Show more, takes `steps`, and names what has the focus then. */
 async function focusAfter(
   steps: readonly Step[],
   { first = [IDLE], landing = false }: { first?: readonly ButtonRead[]; landing?: boolean } = {}
@@ -171,8 +170,6 @@ function AgainButton({ page }: { readonly page: PageRead }): ReactNode {
   );
 }
 
-/** Loads a page into an error of `status`, takes `steps` from its Retry, in the app's order of
- *  notifications, and names what has the focus then. */
 async function focusOfRetry(
   status: number,
   landing: boolean,
@@ -324,11 +321,6 @@ interface Errors {
   readonly user: ReturnType<typeof userOnFakeClock>;
 }
 
-/** Draws `count` errors under each other, presses the Retry of `pressed` while the network is away and
- *  every read waits for it, brings the network back, and names what has the focus after `then`.
- *  `drawn`: "plain" is an error that took no page's place, whose read is the query itself, and "stays"
- *  one whose component stays drawn once its button has gone. `write`: this error's Retry sends a write
- *  again, so it has no read. */
 async function focusAmongErrors(
   count: number,
   pressed: number,

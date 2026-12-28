@@ -4,10 +4,6 @@ import type { PageRead, ReadState } from "../api/page-error";
 import { giveFocusBack, takeFocusOfReplaced } from "./focus-place";
 import { QueryError } from "./QueryError";
 
-/**
- * The ref of the control that takes the focus of what an error of `reads` replaced, and that hands it
- * back once they have answered.
- */
 export function useErrorControl(
   reads: readonly Pick<PageRead, "stateNow">[],
   stands: (read: ReadState) => boolean = ({ replaced }) => replaced

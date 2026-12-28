@@ -23,17 +23,12 @@ function stateOf(failed: FailedRead | undefined, drawable: boolean): ReadState {
   return { error, kind: drawable ? "old" : "failed", replaced: !drawable };
 }
 
-/**
- * Whether the last read of `query` failed, also while it is asked again: `isError` is false as soon
- * as a first read is.
- */
 export function readFailed(
   query: Pick<UseQueryResult, "data" | "errorUpdateCount" | "isError">
 ): boolean {
   return query.isError || (query.data === undefined && query.errorUpdateCount > 0);
 }
 
-/** `error`, and while its read is out again and has none, the last one: what an error says stays. */
 export function useLastError(error: unknown): unknown {
   const [last, setLast] = useState(error);
   if (error != null && error !== last) setLast(error);
@@ -44,7 +39,6 @@ export function readState(client: QueryClient, queryKey: QueryKey): ReadState {
   return stateOf(failedRead(client, queryKey), client.getQueryData(queryKey) !== undefined);
 }
 
-/** Asks for the state of a read at the moment of the call, for a control that leaves with its error. */
 export function useStateNow(queryKey: QueryKey): () => ReadState {
   const client = useQueryClient();
   return () => readState(client, queryKey);
@@ -62,9 +56,7 @@ type PageQuery = Pick<
 
 export type PageRead = ReadState &
   Pick<PageQuery, "fetchStatus" | "refetch"> & {
-    /** How the read ended last, where `error` is a refusal that still stands. */
     readonly ended: { readonly error: unknown };
-    /** The state at the moment of the call, for a control that leaves with its error. */
     readonly stateNow: () => ReadState;
   };
 

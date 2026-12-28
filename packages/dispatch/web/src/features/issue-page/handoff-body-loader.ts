@@ -132,7 +132,6 @@ export class HandoffBodyLoader {
     return () => this.#listeners.delete(listener);
   }
 
-  /** Why the last read of `id` failed, where it got no answer that names the handoff. */
   errorOf(id: string): unknown {
     return this.#failed.get(id)?.error;
   }

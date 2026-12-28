@@ -106,11 +106,6 @@ export function useRequestDocuments(
   });
 }
 
-/**
- * Whether the request names a newer version than `drawn`, the one that the pane draws. The request
- * comes with the Inbox's list, which can be read again without its document, so the document is then
- * asked for once.
- */
 function useNewerThan(drawn: number | undefined, lead: RequestDocument | undefined): boolean {
   const queryClient = useQueryClient();
   const asked = useRef("");
@@ -136,10 +131,8 @@ type HeldApproval =
   | "unreadable"
   | "unreadable_other";
 
-/** The pane says these itself where the text would stand, so beside Approve they are for a screen reader. */
 const PANE_SAYS: ReadonlySet<HeldApproval> = new Set(["text_failed", "text_loading"]);
 
-/** Why Approve sends nothing now: what it approves can no longer be read, or is not on the screen. */
 function heldBecause(
   documents: readonly RequestDocument[],
   lead: RequestDocument | undefined,

@@ -28,9 +28,7 @@ export interface DetailsErrorLineProps {
   readonly refused?: boolean;
   readonly retryRef?: Ref<HTMLButtonElement>;
   readonly retried?: RefObject<boolean>;
-  /** Whether the read that Retry repeats is out. Left out where Retry repeats a write. */
   readonly retrying?: boolean;
-  /** The state of that read at the moment of the call (`ownRead`). */
   readonly stateNow?: ButtonRead["stateNow"];
 }
 

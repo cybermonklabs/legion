@@ -308,7 +308,6 @@ function renderAppForAlice(options: Omit<Parameters<typeof renderApp>[0], "whoAm
   });
   const tab = new BroadcastChannel("dispatch-sign-in");
   return {
-    /** Changes what the next check answers, with no news of it from another tab. */
     answerCheck: (next: string | Error) => {
       answer = next;
     },
@@ -541,7 +540,6 @@ test("another person who signs in after an ended session and a check with no ans
   }
 });
 
-/** Lets the check that `ask` starts get no answer, and counts the checks from then on. */
 async function checkUnanswered(ask: () => void): Promise<() => number> {
   const whoAmI = spyOn(api, "whoAmI");
   const asked = whoAmI.mock.calls.length;

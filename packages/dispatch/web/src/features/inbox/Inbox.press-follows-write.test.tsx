@@ -822,7 +822,6 @@ test("a Priority pick hands the focus to the Inbox error's Retry when Dispatch r
 type Landed = <T>(answer: T) => Promise<T>;
 
 interface RereadWrite {
-  /** The reading view draws the control in the menu of its strip. */
   readonly inMore?: boolean;
   readonly stored?: Partial<InboxRow>;
   readonly press: (user: UserEvent, host: HTMLElement) => Promise<void>;

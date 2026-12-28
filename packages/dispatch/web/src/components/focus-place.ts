@@ -703,9 +703,7 @@ interface Sight {
   readonly element: HTMLElement;
   scrolls: number[] | null;
   pageScrolls: number;
-  /** Where the control stood in the window when the scrolls were saved. */
   stood: { readonly left: number; readonly top: number };
-  /** How long what scrolls was then. */
   length: number;
   seen: boolean;
 }
@@ -718,11 +716,6 @@ function lengthOf(boxes: readonly Element[]): number {
   return length;
 }
 
-/**
- * Whether a reader's scroll since `scrolls` carried the control: that moves it the other way on the
- * screen, and leaves the page as long as it was. A browser scrolls by itself where a draw makes the
- * page longer or shorter, to keep its place in it.
- */
 function carriedByScroll(scrolls: readonly number[], watched: Sight): boolean {
   const { boxes, element, stood } = watched;
   if (lengthOf(boxes) !== watched.length) return false;
@@ -928,10 +921,6 @@ interface FocusOfWrite {
   readonly until: number;
 }
 
-/**
- * The app put the focus on `control`, which can go by its own answer. The reader's own move of the
- * focus drops the record, also where they come back; a switch to another window does not.
- */
 interface FocusGiven {
   readonly back: () => void;
   readonly control: HTMLElement;
@@ -1165,10 +1154,6 @@ export function pressWriteOut(press: WritePress): () => void {
   return pressOf(press)?.beginWrite() ?? (() => undefined);
 }
 
-/**
- * Says that Dispatch made the write of `press`, or may have: a live event of it can then read the
- * page again after the press has ended, and an error of that read may take the focus.
- */
 export function pressSaved(press: WritePress): void {
   pressOf(press)?.saved();
 }
@@ -1749,7 +1734,6 @@ export function takeFocusOfReplaced(control: HTMLElement): void {
   noteFocusGiven(control, () => kept.until);
 }
 
-/** Hands the focus of `control`, which leaves by its own live `press`, to the element that `to` names. */
 export function handFocusOn(
   control: HTMLElement,
   press: WritePress,
@@ -1763,10 +1747,6 @@ export function handFocusOn(
   });
 }
 
-/**
- * Hands on the focus that the app gave to `control`, which leaves, where its reads have `answered`.
- * A control that gets it so hands it on in turn, by the same limit of time.
- */
 export function giveFocusBack(control: HTMLElement, answered: () => boolean): void {
   const from = focusGiven;
   if (from?.control !== control) return;

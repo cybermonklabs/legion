@@ -1333,7 +1333,6 @@ function ReloadForAnotherPerson(): ReactNode {
   );
 }
 
-/** How soon a page asks again who is signed in, once it was told that somebody signed in or out. */
 const SIGN_IN_ASKED_AGAIN_MS = 10_000;
 
 export function AuthGate(): ReactNode {
