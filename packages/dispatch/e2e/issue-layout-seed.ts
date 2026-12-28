@@ -99,7 +99,9 @@ export interface WholeIssueSeed {
   readonly verificationArtifactId: string;
 }
 
-export async function seedWholeIssue(): Promise<WholeIssueSeed> {
+export async function seedWholeIssue({
+  keepRepositoryInstalled = false,
+} = {}): Promise<WholeIssueSeed> {
   const seeded = await seedIssueWithDocuments({
     checks: 6,
     children: 7,
@@ -160,8 +162,8 @@ export async function seedWholeIssue(): Promise<WholeIssueSeed> {
     seq: 1,
   });
 
-  await seedFakeGithub({});
-  await awaitSeededCheckStates(seeded.key, 6, false);
+  if (!keepRepositoryInstalled) await seedFakeGithub({});
+  await awaitSeededCheckStates(seeded.key, 6, keepRepositoryInstalled);
 
   return {
     answeredAskId: seeded.answeredAskId,

@@ -42,3 +42,18 @@ export async function turnsUntil(
     await (options.turn ?? turn)();
   }
 }
+
+export async function settledInRealTime<T>(
+  what: string,
+  promise: PromiseLike<T>,
+  state?: () => string
+): Promise<T> {
+  const deadline = realTimeDeadline("settledInRealTime");
+  return await Promise.race([
+    promise,
+    deadline.reached.then((): never => {
+      const told = state === undefined ? "" : ` (${state()})`;
+      throw new Error(`settledInRealTime gave up waiting for ${what}, ${deadline.source}${told}`);
+    }),
+  ]);
+}

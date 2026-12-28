@@ -9,14 +9,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 func TestTheSessionReaperAStartedListenerRunsDeletesTheReapedSessionsConsumer(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
-	binary := cmdtest.Build(t, "envoy-listener")
+	binary := heldRequestWaitListenerBinary(t)
 	listener := startListenerProcess(t, binary, uri, "session-consumer-reap-wiring",
 		"ENVOY_SESSION_LIVE_WINDOW=100ms",
 		"ENVOY_SESSION_GONE_HORIZON=700ms",

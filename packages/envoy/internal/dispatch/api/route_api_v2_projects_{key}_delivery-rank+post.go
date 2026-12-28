@@ -20,7 +20,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/projects/{key}/delivery-rank", Auth: authAny,
+		Method: http.MethodPost, Pattern: "/projects/{key}/delivery-rank", Caller: callerRule{Kind: callerSignedIn},
 		Sight:    sightPath,
 		Resource: "delivery-rank", Kind: kindComputation, DelegationRead: true,
 		NoRequestKey: true,
@@ -29,7 +29,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:         requestBody{Kind: bodyJSON, Type: deliveryRankRequest{}},
 		Shape: routeShape{Status: http.StatusOK, Response: deliveryRankDecision{},
 			Also: []routeAnswer{{Status: http.StatusOK, Body: deliveryRankUnread{}}}},
-		Scope: scopeProject, ProjectOf: projectPathProject,
+		Scope: scopeProject, ProjectOf: projectPathProject, OwnProjectOnly: true,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, projectMissingRefusal, valuePastBoundRefusal,
 			{Condition: apicode.DeliveryRankBodyInvalid, Code: apicode.InvalidBody},
@@ -73,15 +73,14 @@ type deliveryRankUnread struct {
 }
 
 func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	key := r.PathValue("key")
-	caller, scoped := s.callerProject(r)
-	if scoped && caller != key {
-		writeError(w, r, apicode.ProjectScope, "a project-scoped credential can request delivery rank only for its own project")
+	caller, scoped, err := s.callerProject(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	request := v2Body[deliveryRankRequest](r)
