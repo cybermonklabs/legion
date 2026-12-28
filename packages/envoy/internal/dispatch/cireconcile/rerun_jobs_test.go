@@ -367,7 +367,7 @@ func TestARerunOfMoreJobsThanAPageHoldsSettles(t *testing.T) {
 	}
 }
 
-func TestAFirstAttemptThatIsShortAsksForNoJobs(t *testing.T) {
+func TestAFirstAttemptThatIsShortSettlesWithoutTheListOfJobs(t *testing.T) {
 	t.Parallel()
 	for _, verify := range []bool{true, false} {
 		t.Run(fmt.Sprintf("verification %t", verify), func(t *testing.T) {
@@ -380,7 +380,8 @@ func TestAFirstAttemptThatIsShortAsksForNoJobs(t *testing.T) {
 			settlements := h.subscribe()
 			h.rerunListed(rerunFirst())
 			h.rerunDelivered(rerunFirst().but("build", func(j *rerunJob) { j.noteLost, j.runLost = true, true }))
-			h.wantRerunHeld(settlements, time.Hour)
+			h.wantRerunHeld(settlements, 9*time.Minute)
+			h.wantRerunSettled(settlements, 3*time.Minute, 1, 1, 2)
 			if listed := h.github.countPath(rerunJobsPath); listed != 0 {
 				t.Fatalf("GitHub was asked for a first attempt's jobs %d times, want none", listed)
 			}

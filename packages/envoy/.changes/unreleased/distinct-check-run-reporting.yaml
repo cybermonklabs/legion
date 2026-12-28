@@ -5,7 +5,7 @@ body: |-
   newest attempts. Workflow replacement requires complete groups and strictly
   later recorded starts. A job that a rerun kept counts as its member once a
   read of the rerun's jobs recorded its attempt, for which GitHub sends no message,
-  and a failed run that may be such a copy is unresolved until then. Legacy name-level fields and
+  and a failed run that the rerun may have kept is unresolved until then. Legacy name-level fields and
   required-check decisions keep their existing policy.
   A record whose run list an earlier writer left incomplete settles with each
   surviving run unresolved and says the result is incomplete before any count, also

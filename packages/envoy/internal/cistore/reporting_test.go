@@ -102,6 +102,7 @@ func TestCurrentRunsUseWholeNewestAttemptMembership(t *testing.T) {
 	}{
 		{"attempt one keeps every same named ID", []Check{reportingCheck(101, "501", "failure", "2026-12-18T21:55:12Z", 0), reportingCheck(102, "501", "success", "2026-12-18T21:56:00Z", 0)}, 2, []Attempt{{Number: 1}}, []uint64{101, 102}, nil},
 		{"whole rerun retires cancelled job without a replacement name", []Check{reportingCheck(101, "501", "cancelled", "2026-12-18T21:55:12Z", 1), reportingCheck(201, "501", "success", "2026-12-18T23:00:16Z", 2)}, 1, []Attempt{{Number: 1}, {Number: 2, StartedAt: "2026-12-18T23:00:00Z"}}, []uint64{201}, nil},
+		{"a third attempt replaces a failure of each attempt before it", []Check{reportingCheck(101, "501", "failure", "2026-12-18T21:55:12Z", 0), reportingCheck(201, "501", "failure", "2026-12-18T22:30:16Z", 2), reportingCheck(301, "501", "success", "2026-12-18T23:00:16Z", 3)}, 1, []Attempt{{Number: 1}, {Number: 2}, {Number: 3, StartedAt: "2026-12-18T23:00:00Z"}}, []uint64{301}, nil},
 		{"copied partial rerun keeps unchanged starts", []Check{reportingCheck(1000023, "501", "success", "2026-12-18T21:55:12Z", 1), reportingCheck(1000035, "501", "success", "2026-12-18T21:55:12Z", 2), reportingCheck(1000036, "501", "failure", "2026-12-18T23:00:16Z", 2)}, 2, []Attempt{{Number: 1}, {Number: 2, StartedAt: "2026-12-18T23:00:00Z"}}, []uint64{1000035, 1000036}, nil},
 		{"whole rerun replaces a failure beside another suite's run of the name", []Check{reportingCheck(101, "501", "failure", "2026-12-18T21:55:12Z", 0), reportingCheck(201, "501", "success", "2026-12-18T23:00:16Z", 2), reportingCheck(301, "502", "success", "2026-12-18T23:00:16Z", 0)}, 1, []Attempt{{Number: 1}, {Number: 2, StartedAt: "2026-12-18T23:00:00Z"}}, []uint64{201, 301}, nil},
 		{"incomplete rerun retains unplaced sibling unresolved", []Check{reportingCheck(101, "501", "success", "2026-12-18T21:55:12Z", 0), reportingCheck(201, "501", "success", "2026-12-18T23:00:16Z", 2)}, 2, []Attempt{{Number: 1}, {Number: 2, StartedAt: "2026-12-18T23:00:00Z"}}, []uint64{201}, []uint64{101}},
@@ -936,7 +937,7 @@ func TestAnUnplacedRunOfANewerRerunIsNeverReplaced(t *testing.T) {
 	})
 }
 
-func TestAnUnplacedFailureThatMayBeARerunsCopyIsNeverReplaced(t *testing.T) {
+func TestAFailureThatARerunMayHaveKeptIsNeverReplaced(t *testing.T) {
 	t.Parallel()
 	const suite, copied = "501", 202
 	run := func(h head, name string, id uint64, conclusion, started, completed string) contracts.CIObservation {
@@ -951,12 +952,14 @@ func TestAnUnplacedFailureThatMayBeARerunsCopyIsNeverReplaced(t *testing.T) {
 		again       uint64
 		held        int
 		earlier     bool
+		missing     bool
 	}{
-		{"the first run is known", "2026-11-19T15:05:30Z", false, []uint64{101}, 0, 1, false},
-		{"the first run is unknown", "2026-11-19T15:05:30Z", false, nil, 0, 1, false},
-		{"the first attempt's end arrives late", "2026-11-19T15:06:00Z", true, []uint64{101}, 0, 1, false},
-		{"another job of the name has its place", "2026-11-19T15:05:30Z", false, []uint64{101, 102}, 201, 2, false},
-		{"the first run is of an earlier rerun, and is replaced", "2026-11-19T15:05:30Z", false, []uint64{101}, 0, 1, true},
+		{"the first run is known", "2026-11-19T15:05:30Z", false, []uint64{101}, 0, 1, false, false},
+		{"the first run is unknown", "2026-11-19T15:05:30Z", false, nil, 0, 1, false, false},
+		{"the first attempt's end arrives late", "2026-11-19T15:06:00Z", true, []uint64{101}, 0, 1, false, false},
+		{"another job of the name has its place", "2026-11-19T15:05:30Z", false, []uint64{101, 102}, 201, 2, false, false},
+		{"the first run is of an earlier rerun", "2026-11-19T15:05:30Z", false, []uint64{101}, 0, 1, true, false},
+		{"the first run is of an earlier rerun, and no copy is on record", "2026-11-19T15:05:30Z", false, []uint64{101}, 0, 1, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, h := newMissedRig(t), missedHead(940+i)
@@ -975,7 +978,15 @@ func TestAnUnplacedFailureThatMayBeARerunsCopyIsNeverReplaced(t *testing.T) {
 				r.job(h, tc.first[0], 2)
 			}
 			r.attempt(h, suite, newest, tc.began)
-			r.record(run(h, "test", copied, "failure", "01:00", "02:00"))
+			kept := []uint64{copied}
+			if tc.earlier {
+				kept = append(kept, tc.first...)
+			}
+			if tc.missing {
+				kept = tc.first
+			} else {
+				r.record(run(h, "test", copied, "failure", "01:00", "02:00"))
+			}
 			if tc.again != 0 {
 				r.job(h, tc.again, newest)
 				r.record(run(h, "test", tc.again, "success", "05:40", "06:00"))
@@ -989,13 +1000,15 @@ func TestAnUnplacedFailureThatMayBeARerunsCopyIsNeverReplaced(t *testing.T) {
 				t.Fatalf("the rerun published %d settlements, want 1", got)
 			}
 			sum := r.settled()
-			if got := listedRuns(sum)[copied]; got.Conclusion != "failure" || got.Disposition != dispositionUnresolved || slices.Contains(sum.SupersededRunIDs, copied) || !saysIncomplete(sum) {
-				t.Fatalf("a failure that may be the rerun's copy is %+v beside %v replaced under %q, want it unresolved and the result incomplete", got, sum.SupersededRunIDs, r.pub.last().PayloadSummary)
-			}
-			if tc.earlier && !slices.Equal(sum.SupersededRunIDs, tc.first) {
-				t.Fatalf("runs %v are replaced, want %v: that failure has an attempt of its own", sum.SupersededRunIDs, tc.first)
+			for _, id := range kept {
+				if got := listedRuns(sum)[id]; got.Conclusion != "failure" || got.Disposition != dispositionUnresolved || slices.Contains(sum.SupersededRunIDs, id) || !saysIncomplete(sum) {
+					t.Fatalf("a failure that the rerun may have kept is %+v beside %v replaced under %q, want it unresolved and the result incomplete", got, sum.SupersededRunIDs, r.pub.last().PayloadSummary)
+				}
 			}
 			r.job(h, copied, newest)
+			if tc.missing {
+				r.record(run(h, "test", copied, "failure", "01:00", "02:00"))
+			}
 			if got := r.settle(h); got != 2 {
 				t.Fatalf("the copy's place published %d settlements, want 2", got)
 			}
