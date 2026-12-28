@@ -231,7 +231,7 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
   ).toBe(13);
   expect(schemaCreatable(withoutTaskMetadata(withoutCreatedFrom19(beforeDefectWriting)))).toBe(12);
   expect(schemaCreatable({ ...compiledBlockSchema, version: 19 })).toBe(18);
-  expect(schemaCreatable(raisedByOne(compiledBlockSchema))).toBe(24);
+  expect(schemaCreatable(raisedByOne(compiledBlockSchema))).toBe(25);
 });
 
 test("the writer can create task attestations and defect references with other task fields staged", () => {
@@ -256,12 +256,12 @@ test("the writer can create task attestations and defect references with other t
   });
   expect(task?.attributes.fixes_defect).toEqual({
     kind: "string",
-    since: 23,
-    creatable_since: 24,
+    since: 24,
+    creatable_since: 25,
   });
   expect(schemaCreatable({ ...compiledBlockSchema, version: 20 })).toBe(18);
   expect(schemaCreatable({ ...compiledBlockSchema, version: 23 })).toBe(18);
-  expect(schemaCreatable(compiledBlockSchema)).toBe(24);
+  expect(schemaCreatable(compiledBlockSchema)).toBe(25);
 });
 
 test("the writer release keeps the change request types and attributes staged", () => {
