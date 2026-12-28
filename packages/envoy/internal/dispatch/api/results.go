@@ -1308,7 +1308,7 @@ func (s *server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha
 		slog.Warn("dispatch: read the stored pull request coverage of a recorded result's commit", "repo", *repo, "commit", sha, "error", err)
 		return
 	}
-	if covered[sha].Unread.Reason == delivery.ReadRefused {
+	if covered[sha].Unread.Reason == delivery.ReadRefused && sha == "" {
 		return
 	}
 	stop, release := s.clock().WithTimeoutCause(ctx, s.gitHubDeadline(), errResultsGitHubDeadline)
