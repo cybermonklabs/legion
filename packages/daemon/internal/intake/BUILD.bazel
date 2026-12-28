@@ -105,6 +105,8 @@ go_test(
         "checks_statuses_test.go",
         "ci_copies_test.go",
         "commit_outcome_test.go",
+        "consumer_lag_held_test.go",
+        "consumer_lag_reads_test.go",
         "consumer_lag_test.go",
         "converted_store_test.go",
         "cut_test.go",
