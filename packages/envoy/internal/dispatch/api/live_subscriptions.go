@@ -198,12 +198,23 @@ func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 		var readerEpoch <-chan struct{}
 		var err error
 		caller, readerEpoch, err = s.liveSocketReader(ctx, socket)
-		if err == nil && !socket.viewerReadIn(readerEpoch) {
+		unlisted := func() bool {
+			project := frame.View.Project
+			return kind == legionBoardView && project != nil && !slices.Contains(caller.Viewer.Sees, strings.TrimSpace(*project))
+		}
+		switch {
+		case err != nil:
+		case !socket.viewerReadIn(readerEpoch):
 			// The socket kept an older viewer, so the hub reads it again before the next frame.
 			readerEpoch = endedEpoch
-			if project := frame.View.Project; kind == legionBoardView && project != nil &&
-				!slices.Contains(caller.Viewer.Sees, strings.TrimSpace(*project)) {
+			if unlisted() {
 				err = errKeptListLacksProject
+			}
+		case viewerSeesEveryRow(*caller.Viewer) && unlisted():
+			// While nothing is restricted no refresh ends the kept list, which lacks a project whose notice did not come.
+			var fresh model.Viewer
+			if fresh, err = s.readSocketViewer(ctx, caller); err == nil {
+				caller.Viewer = &fresh
 			}
 		}
 		if err != nil {

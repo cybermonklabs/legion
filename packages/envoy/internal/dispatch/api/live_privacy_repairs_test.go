@@ -779,6 +779,7 @@ func readBesideHiddenRows(t *testing.T, t0 time.Time, withHidden bool, logins ..
 		t.Helper()
 		seedExec(t, database, "the head of a pull request", `insert into pull_request_heads (repo, number, head_sha, state, issue_key, event_at)
 			values ('acme/widgets', $1, repeat(($1 % 10)::text, 40), 'open', $2, $3)`, number, issue, t0)
+		readHeadWords(t, database, number)
 		started := t0.Add(-3 * time.Hour)
 		seedPipelineRun(t, database.Pool, delivery.DeliveryRun{
 			RunID: int64(number), Kind: delivery.DeliveryRunKindPRChecks, StartedAt: started, CreatedAt: &started, CompletedAt: new(started.Add(time.Hour)),

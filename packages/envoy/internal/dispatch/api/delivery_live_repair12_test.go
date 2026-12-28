@@ -61,6 +61,7 @@ func TestDeliveryLiveViewsHideHiddenSessionGroupsAndHiddenPRCheckRuns(t *testing
 		`, head.number, strings.Repeat("a", 37)+string(rune('0'+head.number/100))+"01", head.issue, now); err != nil {
 			t.Fatalf("seed pull_request_heads #%d: %v", head.number, err)
 		}
+		readHeadWords(t, database, head.number)
 	}
 
 	failure := delivery.DeliveryRunConclusionFailure

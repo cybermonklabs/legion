@@ -87,8 +87,6 @@ func TestDeliverySettingsAndFreshnessProjectReconcileErrorsForEveryHTTPReader(t 
 	}
 	failureBody = fmt.Sprintf(`{"message":"failed for %s and %s; NOISSUE-73 ordinary marker"}`, hidden, visible)
 	wantError := "GET " + upstream + "/repos/acme/widgets/installation: status 422: " + failureBody
-	wantRedacted := "GET " + upstream + "/repos/acme/widgets/installation: status 422: " +
-		fmt.Sprintf(`{"message":"failed for and %s; NOISSUE-73 ordinary marker"}`, visible)
 	callers, err := f.database.Pool.Leases()
 	if err != nil {
 		t.Fatal(err)
@@ -188,7 +186,7 @@ func TestDeliverySettingsAndFreshnessProjectReconcileErrorsForEveryHTTPReader(t 
 					raw = readRelationshipDeliveryView(t, f.handler, p.view, login)
 				}
 				answer := decodeDeliveryPrivacyBody[map[string]any](t, raw)
-				want := wantRedacted
+				want := scopedDeliveryFreshnessError
 				if login == accessOwner {
 					want = wantError
 				} else if strings.Contains(string(raw), hidden) {

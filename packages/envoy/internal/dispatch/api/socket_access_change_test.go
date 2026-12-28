@@ -1274,6 +1274,9 @@ func TestABoardOfAProjectThatNoNoticeNamedIsServed(t *testing.T) {
 	client := rig.dialBuild(t, "dev", asUser("bob"))
 	subscribeEvents(t, client, "events", nil)
 	createTestProject(t, rig.handler, "LATER")
+	if _, made := nextEvent(t, client, "events"); made.Type != "project.created" {
+		t.Fatalf("the socket got %+v, want the event of the new project", made)
+	}
 	nameLegionDaemon(t, rig.handler, "LATER", "http://legion-later.internal:13370")
 	reader, epoch, err := rig.served.liveSocketReader(t.Context(), rig.sockets(t, 1)[0])
 	if err != nil || slices.Contains(reader.Viewer.Sees, "LATER") {

@@ -462,7 +462,7 @@ func TestLiveDeliveryFreshnessRechecksAccessBeforeWriting(t *testing.T) {
 	resume := sync.OnceFunc(func() { close(release) })
 	defer resume()
 	gate.Arm(func(query pgx.TraceQueryStartData) bool {
-		return strings.Contains(query.SQL, "select issue_key from delivery_pull_requests where unfetchable_at is not null")
+		return strings.Contains(query.SQL, "from delivery_pull_requests where unfetchable_at is not null")
 	}, func(ctx context.Context, _ *pgx.Conn) {
 		signalOnce(blocked)
 		select {

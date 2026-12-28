@@ -994,9 +994,7 @@ func (rig *deliveryEpochRig) attribute(t *testing.T, number int, state, issue st
 	if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, rig.served.deps.Events, head); err != nil {
 		t.Errorf("attribute pull request %d to %q: %v", number, issue, err)
 	}
-	if err := rig.database.SettleItemClaimMarks(t.Context(), ""); err != nil {
-		t.Errorf("settle the claims of pull request %d: %v", number, err)
-	}
+	readHeadWords(t, rig.database, number)
 }
 
 func TestATimedRefreshAtWhichNothingChangedMakesNoDeliveryBodyAgain(t *testing.T) {
@@ -1229,15 +1227,15 @@ func TestAChangeBetweenTheReadsOfOneDeliveryBodyIsFoundAtTheTimedRefresh(t *test
 		ofHeads                bool
 		before, act            func(*testing.T, *deliveryEpochRig)
 	}{
-		{name: "the sessions that the reader sees", other: access.RosterSessionsSQL, text: nightSession, before: seenSession, act: hideSession},
+		{name: "the sessions that the reader sees", other: "public.dispatch_agent_standings(", text: nightSession, before: seenSession, act: hideSession},
 		{name: "the groups that the reader sees", other: "from delivery_session_groups g", text: nightCrew, before: seenSession, act: hideSession},
 		{
-			name: "the pull requests of the check runs", sub: "pipeline", other: "select number, issue_key from pull_request_heads", text: nightCheck, ofHeads: true,
+			name: "the pull requests of the check runs", sub: "pipeline", other: "public.pull_request_item_current_claims(", text: nightCheck, ofHeads: true,
 			before: func(t *testing.T, rig *deliveryEpochRig) { rig.failNightCheck(t, 9) },
 			act:    func(t *testing.T, rig *deliveryEpochRig) { rig.attribute(t, 9, "open", rig.vault) },
 		},
 		{
-			name: "the unfetchable pull requests", sub: "pipeline", other: "select issue_key from delivery_pull_requests where unfetchable_at", text: `"unfetchable_count":1`,
+			name: "the unfetchable pull requests", sub: "pipeline", other: "from delivery_pull_requests where unfetchable_at is not null", text: `"unfetchable_count":1`,
 			before: func(t *testing.T, rig *deliveryEpochRig) { rig.mergeUnfetchable(t, 3) },
 			act:    func(t *testing.T, rig *deliveryEpochRig) { rig.attribute(t, 3, "merged", rig.vault) },
 		},

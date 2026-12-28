@@ -337,9 +337,18 @@ func TestDeliveryBlanksHiddenReferencesBesideTypedIssueTitles(t *testing.T) {
 			want = text
 		}
 		for what, got := range map[string]string{
-			"a shipped pull request's title":   shown.Runs[0].PRs[0].Title,
-			"a session group's name":           shown.SessionGroups[0].Name,
-			"a session's title":                shown.SessionTitles["session"],
+			"a shipped pull request's title": shown.Runs[0].PRs[0].Title,
+			"a session group's name":         shown.SessionGroups[0].Name,
+			"a session's title":              shown.SessionTitles["session"],
+		} {
+			if got != want {
+				t.Errorf("%s reads %s as %q, want %q", login, what, got, want)
+			}
+		}
+		if login != accessOwner {
+			want = scopedDeliveryFreshnessError
+		}
+		for what, got := range map[string]string{
 			"the timeline's reconcile error":   *shown.Freshness.LastError,
 			"the measures' reconcile error":    *shown.Measures.Freshness.LastError,
 			"the live frame's reconcile error": *frame.(DeliveryLiveFreshness).Freshness.LastError,
