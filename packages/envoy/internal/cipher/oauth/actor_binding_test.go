@@ -120,14 +120,18 @@ func TestPilotRegistersNoPaneSession(t *testing.T) {
 	}
 }
 
-// TestPilotPaneRowTradesNothing writes rows as an older broker could have left them. The ordinary
-// trade reserves each fixed name first. The name's hold then expires before the fixed-name trade,
-// so only the pane rule can refuse it, with the same answer as an unregistered name.
+// TestPilotPaneRowTradesNothing writes rows as an older broker could have left them. The
+// unregistered trade reserves each fixed name first. The name's hold then expires before the
+// fixed-name trade, so only the pane rule can refuse it, with the same answer as an unregistered
+// name.
 func TestPilotPaneRowTradesNothing(t *testing.T) {
 	t.Parallel()
 	f := pilotPaneFixture(t)
 	daemon := kubernetes.Principal(daemonAccount)
-	var unregistered map[string]any
+	status, unregistered := f.exchange(t, exchangeForm(daemon, oauthwire.SubjectTokenTypePaneSession, "never-registered-pane"), newKey(t))
+	if status != http.StatusBadRequest || unregistered["error"] != "invalid_grant" || unregistered["access_token"] != nil {
+		t.Fatalf("unregistered pane trade = %d %v; want 400 invalid_grant and no access token", status, unregistered)
+	}
 	for _, row := range []struct {
 		name, machine, session string
 		trades                 bool
@@ -150,10 +154,6 @@ func TestPilotPaneRowTradesNothing(t *testing.T) {
 		status, body := f.exchange(t, exchangeForm(row.machine, oauthwire.SubjectTokenTypePaneSession, row.session), key)
 		if row.trades {
 			accessTokenOf(t, status, body)
-			status, unregistered = f.exchange(t, exchangeForm(daemon, oauthwire.SubjectTokenTypePaneSession, "never-registered-pane"), key)
-			if status != http.StatusBadRequest || unregistered["error"] != "invalid_grant" || unregistered["access_token"] != nil {
-				t.Fatalf("unregistered pane trade = %d %v; want 400 invalid_grant and no access token", status, unregistered)
-			}
 			continue
 		}
 		if status != http.StatusBadRequest || body["error"] != "invalid_grant" || body["access_token"] != nil {
@@ -439,9 +439,8 @@ func TestPilotRegistrationTakesTheSessionName(t *testing.T) {
 	pilotHasFixedHold(t, f, "after registration")
 	refused := func(trade string, form url.Values) {
 		t.Helper()
-		if status, body := f.exchange(t, form, newKey(t)); status != http.StatusBadRequest || body["error"] != "invalid_grant" || body["access_token"] != nil {
-			t.Errorf("%s after the pilot's registration = %d %v; want 400 invalid_grant and no access token", trade, status, body)
-		}
+		status, body := f.exchange(t, form, newKey(t))
+		expectTrade(t, trade+" after the pilot's registration", status, body, http.StatusBadRequest, "invalid_grant", "")
 	}
 	other := exchangeForm(f.podTokenOf(t, otherAccount, "other-pod"), oauthwire.SubjectTokenTypeKubernetes, pilotSession)
 	refused("the earlier holder's trade", exchangeForm(f.podTokenOf(t, account, "prior-pod"), oauthwire.SubjectTokenTypeKubernetes, pilotSession))
@@ -478,17 +477,16 @@ func pilotHasFixedHold(t *testing.T, f *signInFixture, when string) {
 }
 
 // TestTheSweepKeepsAHoldRegisteredWhileItWaits waits until the sweep tries to delete a claim
-// while the transaction that makes it permanent still holds its lock.
+// while the transaction that makes it permanent still holds its lock. Its first trade makes the
+// provider's one-time reservation pass, so no later exchange can restore a hold the sweep deleted.
 func TestTheSweepKeepsAHoldRegisteredWhileItWaits(t *testing.T) {
 	t.Parallel()
 	f := pilotFixtureWith(t, func(*oauth.Config) {}, []kubernetes.AccountEntry{{Account: otherAccount, Project: project, Person: person}})
 	ctx := t.Context()
 	f.registers(t, otherAccount, "other-pod", pilotSession)
-	// Finish the provider's one-time reservation pass before the race, so no subsequent
-	// exchange can restore the hold the sweep is supposed to leave in place.
 	key := newKey(t)
 	status, body := f.exchange(t, exchangeForm("unregistered", oauthwire.SubjectTokenTypePaneSession, "unregistered-pane"), key)
-	expectTrade(t, "unregistered pane", status, body, http.StatusBadRequest, "invalid_grant", "")
+	expectTrade(t, "unregistered pane trade, to initialize reservations", status, body, http.StatusBadRequest, "invalid_grant", "")
 	aged, err := f.pool.Exec(ctx, `update oauth_session_bindings set principal = $1, expires_at = now() - interval '1 second' where session = $2`,
 		kubernetes.Principal(otherAccount), pilotSession)
 	if err != nil || aged.RowsAffected() != 1 {
@@ -515,10 +513,8 @@ func TestTheSweepKeepsAHoldRegisteredWhileItWaits(t *testing.T) {
 		t.Fatal(err)
 	}
 	pilotHasFixedHold(t, f, "after the sweep")
-	form := exchangeForm(f.podTokenOf(t, otherAccount, "other-pod"), oauthwire.SubjectTokenTypeKubernetes, pilotSession)
-	if status, body := f.exchange(t, form, newKey(t)); status != http.StatusBadRequest || body["error"] != "invalid_grant" || body["access_token"] != nil {
-		t.Errorf("another account's trade after the sweep = %d %v; want 400 invalid_grant and no access token", status, body)
-	}
+	status, body = f.exchange(t, exchangeForm(f.podTokenOf(t, otherAccount, "other-pod"), oauthwire.SubjectTokenTypeKubernetes, pilotSession), newKey(t))
+	expectTrade(t, "another account's trade after the sweep", status, body, http.StatusBadRequest, "invalid_grant", "")
 }
 
 // TestTheRegistrationWarnsOfTheHolderAConcurrentTradeRevived checks the warning when a claim
