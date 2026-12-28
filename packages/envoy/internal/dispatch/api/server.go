@@ -369,6 +369,7 @@ type Deps struct {
 	// stall warning sees it inside its own patience.
 	HorizonStallAfter time.Duration
 	HorizonWarnEvery  time.Duration
+	HorizonClock      clock.Clock
 	// LiveSocketAge is how long a GET /ws/live socket lives before it closes with 4001 (max age),
 	// drawn as it opens. Nil draws it uniformly from [contracts.LiveSocketMinAge,
 	// contracts.LiveSocketMaxAge), so the sockets a deploy opened together do not all end
@@ -1174,6 +1175,7 @@ func (s *server) background() Background {
 		WarmCommentLists: func() {
 			s.detached.Go(func() { s.warmCommentLists(s.lifetime, commentListWarm) })
 		},
+		StartHorizonObserver: s.startHorizonObserver,
 	}
 }
 
@@ -1262,6 +1264,11 @@ type Background struct {
 	// WarmCommentLists starts the paced build of the comment lists a starting process keeps for
 	// readers (warmCommentLists). The process calls it once, as it starts serving.
 	WarmCommentLists func()
+	// StartHorizonObserver registers the gauge of the safe horizon's lag and starts the loop that
+	// observes the horizon for it, which ends with the server's lifetime (startHorizonObserver).
+	// Only a process whose roles open the horizon's pool calls it, once, on a server registered
+	// with a Store and a metrics registry.
+	StartHorizonObserver func()
 }
 
 func (s *server) stopAdmission() {
@@ -1311,6 +1318,7 @@ func (s *server) backgroundKinds() []countedWork {
 		{kind: "relay", work: &s.eventRelay.running},
 		{kind: "fetches", work: &s.githubSnippets.running},
 		{kind: "workers", work: &s.readWork},
+		{kind: "horizon", work: &s.horizonObserver},
 	}
 	if s.testHooks != nil {
 		kinds = append(kinds, countedWork{kind: "test_hooks", work: &s.testHooks.running})
@@ -1620,6 +1628,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 	s.searchRecordFailures = registerSearchRecordFailures(deps.Metrics)
 	s.deliveryAcceptLatency = registerDeliveryAcceptLatency(deps.Metrics)
 	s.agentFrameRelayLatency = registerAgentFrameRelayLatency(deps.Metrics)
+	s.registerInstruments(deps.Metrics)
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})
 	if deps.TestHooksEnabled && deps.Store != nil {
 		s.testHooks = startTestHookFanout(s, lifetime)
@@ -1813,7 +1822,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
 	}
-	handler := s.withinSeenDocument(route, s.routeOwnHandler(route))
+	handler := s.answerMessageIDAsMissing(route, s.withinSeenDocument(route, s.routeOwnHandler(route)))
 	if route.VariesOnAsks {
 		handler = varyOnAsks(handler)
 	}
@@ -1838,6 +1847,9 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		handler = s.refuseUploadToAClosedIssue(handler)
 	}
 	handler = s.gateCallerRuleLate(route, handler)
+	if decoder == nil {
+		handler = s.checkOwnerlessCommentAtBodyRead(route, handler)
+	}
 	if decoder != nil {
 		// After the decoder has read the body and outside the keyed layer, so a value the
 		// credential lacks the scope for is refused before the handler runs and claims no
@@ -1848,6 +1860,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// (approve_policy.go).
 		handler = s.gateApproveOnlyStates(route, handler)
 		handler = s.gateCredentialCreationStates(route, handler)
+		handler = s.refuseOwnerlessCommentAfterDecoder(route, handler)
 		handler = s.readV2Body(decoder, handler)
 	}
 	if route.Method != http.MethodGet {
@@ -3607,6 +3620,9 @@ func readJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *
 			return nil, tooLarge
 		}
 		return nil, errorf(apicode.InvalidJSON, "request body must contain one JSON value")
+	}
+	if err := checkCommentAfterBody(r); err != nil {
+		return nil, err
 	}
 	return read.Bytes(), nil
 }

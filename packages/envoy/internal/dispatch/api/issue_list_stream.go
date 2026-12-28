@@ -1,14 +1,13 @@
 package api
 
 import (
-	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -20,17 +19,19 @@ import (
 )
 
 const (
-	defaultIssueStreamBlockSize        = 500
-	defaultIssueStreamBlockCap         = 1000
+	defaultIssueStreamBlockSize        = 50
+	defaultIssueStreamBlockCap         = 4000
+	defaultIssueStreamRun              = 40000
 	defaultIssueStreamStatementTimeout = 30 * time.Second
 	issueStreamWorkMem                 = "16MB"
 	// DefaultIssueStreamBound is the bound of one streamed listing (Deps.IssueStreamBound): twice
 	// the longest unpaged listing of the 7 days before 2026-12-03 (60,158 ms), rounded up to a whole
 	// 10 s, so it cuts no read that succeeds today.
-	DefaultIssueStreamBound  = 130 * time.Second
-	issueStreamCursor        = "issue_list_stream"
-	issueStreamRollbackBound = 5 * time.Second
+	DefaultIssueStreamBound = 130 * time.Second
+	issueStreamCursor       = "issue_list_stream"
 )
+
+const issueStreamPlanSettings = `set_config('cursor_tuple_fraction', '1', true), set_config('work_mem', '` + issueStreamWorkMem + `', true), set_config('plan_cache_mode', 'force_custom_plan', true), ` + preferIndexReads
 
 type issueStream struct {
 	s                      *server
@@ -39,109 +40,87 @@ type issueStream struct {
 	line                   accesslog.Stream
 	listing                string
 	arguments              []any
-	routeStatus            string
+	reader                 *issueBlock
+	keys                   []string
+	ended                  bool
+	keyed                  issueRun
+	read                   int
 	roster                 routeRoster
 	now, deadline          time.Time
 	issues                 []displaymodel.IssueSummary
-	row                    issueSummaryRow
-	targets                []any
-	actors                 actorDecodeCache
-	block                  bytes.Buffer
-	encoder                *json.Encoder
+	encoder                entryJSON
 	began, opened, flushed bool
 	written                int
 }
 
-func (s *server) streamIssues(w http.ResponseWriter, r *http.Request, listing string, arguments []any, routeStatus string) {
+func (s *server) issueStreamBound() time.Duration {
+	return cmp.Or(s.deps.IssueStreamBound, DefaultIssueStreamBound)
+}
+
+func (s *server) streamIssues(w http.ResponseWriter, r *http.Request, deadline time.Time, listing string, arguments []any, moved bool, roster *routeRoster) {
 	line := accesslog.StartStream(r.Context())
-	bound := cmp.Or(s.deps.IssueStreamBound, DefaultIssueStreamBound)
-	deadline := time.Now().Add(bound)
 	ctx, cancel := context.WithDeadline(r.Context(), deadline)
 	defer cancel()
 
-	stream := &issueStream{
-		s: s, w: w, r: r, line: line, listing: listing, arguments: arguments, routeStatus: routeStatus,
-		roster:   s.routeRosterOrUnknown(ctx),
-		now:      s.clock().Now(),
-		deadline: deadline,
+	if roster == nil {
+		current := s.routeRosterOrUnknown(ctx)
+		roster = &current
 	}
-	stream.targets = stream.row.targets()
-	stream.actors = make(actorDecodeCache)
-	stream.encoder = json.NewEncoder(&stream.block)
-	if cause, err := stream.run(ctx, bound); err != nil {
+	stream := &issueStream{
+		s: s, w: w, r: r, line: line, listing: listing, arguments: arguments, reader: newIssueBlock(moved), roster: *roster, now: s.clock().Now(), deadline: deadline,
+	}
+	if cause, err := stream.run(ctx, s.issueStreamBound()); err != nil {
 		stream.fail(ctx, cause, err)
 	}
 }
 
 func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string, error) {
-	pool := stream.s.deps.Store.Pool
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	ctx, read, err := stream.s.takeIssueListRead(ctx)
 	if err != nil {
-		return accesslog.StreamEndDatabase, fmt.Errorf("begin the transaction of a streamed issue listing: %w", err)
+		return accesslog.StreamEndDatabase, fmt.Errorf("take the connection of a streamed issue listing: %w", err)
 	}
 	stream.line.Hold()
-	open, released := true, false
-	release := func() {
-		if !released {
-			released = true
-			stream.line.Release()
-		}
-	}
-	defer func() {
-		if open {
-			rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), issueStreamRollbackBound)
-			defer cancel()
-			_ = tx.Rollback(rollback)
-		}
-		release()
-	}()
+	release := sync.OnceFunc(func() {
+		read.release(ctx)
+		stream.line.Release()
+	})
+	defer release()
 
 	statementBound := cmp.Or(stream.s.issueStreamStatementTimeout, defaultIssueStreamStatementTimeout)
-	batch := &pgx.Batch{}
-	store.QueueExec(batch, "set the limits of a streamed issue listing's transaction",
-		"select set_config('cursor_tuple_fraction', '1', true), set_config('statement_timeout', $1, true), set_config('idle_in_transaction_session_timeout', $2, true), set_config('work_mem', '"+issueStreamWorkMem+"', true)",
-		fmt.Sprintf("%dms", wholeMilliseconds(statementBound)), fmt.Sprintf("%dms", wholeMilliseconds(bound)))
-	store.QueueExec(batch, "declare the cursor of a streamed issue listing",
-		"declare "+issueStreamCursor+" no scroll cursor for "+stream.listing, stream.arguments...)
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	first := max(cmp.Or(stream.s.issueStreamBlockSize, defaultIssueStreamBlockSize), cmp.Or(stream.s.issueStreamBlockCap, defaultIssueStreamBlockCap))
+	if err := read.begin(ctx, func(batch *pgx.Batch) {
+		store.QueueExec(batch, "set the limits of a streamed issue listing's transaction",
+			"select set_config('statement_timeout', $1, true), set_config('idle_in_transaction_session_timeout', $2, true), "+issueStreamPlanSettings,
+			fmt.Sprintf("%dms", wholeMilliseconds(statementBound)), fmt.Sprintf("%dms", wholeMilliseconds(bound)))
+		store.QueueExec(batch, "declare the cursor of a streamed issue listing",
+			"declare "+issueStreamCursor+" no scroll cursor for "+stream.listing, stream.arguments...)
+		queueIssueKeys(batch, &stream.keys, issueStreamFetch(first))
+	}); err != nil {
 		return accesslog.StreamEndDatabase, err
 	}
+	stream.ended = len(stream.keys) < first
 
-	block := cmp.Or(stream.s.issueStreamBlockSize, defaultIssueStreamBlockSize)
-	largest := cmp.Or(stream.s.issueStreamBlockCap, defaultIssueStreamBlockCap)
-	fetch := issueStreamFetch(block)
-	stream.issues = make([]displaymodel.IssueSummary, 0, block)
 	shapingRequest := stream.r.WithContext(ctx)
-	for fetches := 1; ; fetches++ {
+	for blocks := 1; ; blocks++ {
 		if hook := stream.s.issueStreamBeforeFetch; hook != nil {
-			if err := hook(ctx, fetches, tx); err != nil {
+			if err := hook(ctx, blocks, read.tx); err != nil {
 				return accesslog.StreamEndDatabase, err
 			}
 		}
-		issues, fetched, err := stream.fetch(ctx, tx, fetch)
+		issues, last, err := stream.next(ctx, read)
 		stream.line.Fetched()
 		if err != nil {
 			return accesslog.StreamEndDatabase, err
 		}
-		if fetched > 0 {
+		if len(issues) > 0 {
 			stream.line.RowsAfterFirstByte()
 		}
-		if err := projectIssueSummaries(ctx, tx, issues); err != nil {
-			return accesslog.StreamEndDatabase, err
-		}
+		projectIssueSummaries(ctx, issues)
 		stream.s.shapeComponentsReasons(shapingRequest, issues)
 		if err := ctx.Err(); err != nil {
 			return accesslog.StreamEndTimeout, err
 		}
-		last := fetched < block
-		if next := min(2*block, largest); next > block {
-			block, fetch = next, issueStreamFetch(next)
-		}
 		if last {
-			open = false
-			if err := tx.Commit(ctx); err != nil {
-				return accesslog.StreamEndDatabase, fmt.Errorf("end the transaction of a streamed issue listing: %w", err)
-			}
 			release()
 		}
 		if err := stream.write(ctx, issues, last); err != nil {
@@ -156,64 +135,74 @@ func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string
 	}
 }
 
-func issueStreamFetch(rows int) string {
-	return fmt.Sprintf("fetch forward %d from %s", rows, issueStreamCursor)
+func issueStreamFetch(keys int) string {
+	return fmt.Sprintf("fetch forward %d from %s", keys, issueStreamCursor)
 }
 
-func (stream *issueStream) fetch(ctx context.Context, tx pgx.Tx, fetch string) ([]displaymodel.IssueSummary, int, error) {
-	rows, err := tx.Query(ctx, fetch, pgx.QueryExecModeDescribeExec)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer rows.Close()
-	stream.issues = stream.issues[:0]
-	clear(stream.actors)
-	fetched := 0
-	for rows.Next() {
-		stream.row = issueSummaryRow{}
-		if err := rows.Scan(stream.targets...); err != nil {
-			return nil, 0, err
+func (stream *issueStream) next(ctx context.Context, read *issueListRead) (issues []displaymodel.IssueSummary, last bool, err error) {
+	batch := &pgx.Batch{}
+	if stream.read == len(stream.keyed.keys) {
+		if err := stream.nextRun(ctx, read.tx); err != nil {
+			return nil, false, err
 		}
-		fetched++
-		issue, err := stream.row.resolveWith(stream.actors)
+		if len(stream.keyed.keys) == 0 {
+			return nil, true, read.send(ctx, batch, true)
+		}
+		stream.keyed.queue(batch)
+	}
+	to := min(stream.read+cmp.Or(stream.s.issueStreamBlockCap, defaultIssueStreamBlockCap), len(stream.keyed.keys))
+	last = stream.ended && len(stream.keys) == 0 && to == len(stream.keyed.keys)
+	stream.reader.queue(batch, &stream.keyed, stream.read, to, &stream.issues)
+	if err := read.send(ctx, batch, last); err != nil {
+		return nil, false, err
+	}
+	stream.read = to
+	for index := range stream.issues {
+		stream.roster.judge(&stream.issues[index], stream.now)
+	}
+	return stream.issues, last, nil
+}
+
+func (stream *issueStream) nextRun(ctx context.Context, tx pgx.Tx) error {
+	size := cmp.Or(stream.s.issueStreamRun, defaultIssueStreamRun)
+	if stream.keyed.keys == nil && !stream.ended {
+		size = cmp.Or(stream.s.issueStreamBlockSize, defaultIssueStreamBlockSize)
+	}
+	if wanted := size - len(stream.keys); wanted > 0 && !stream.ended {
+		fetched, err := readIssueKeys(ctx, tx, issueStreamFetch(wanted), pgx.QueryExecModeExec)
 		if err != nil {
-			return nil, 0, err
+			return err
 		}
-		stream.roster.judge(&issue, stream.now)
-		if stream.routeStatus != "" && (issue.RouteStatus == nil || *issue.RouteStatus != stream.routeStatus) {
-			continue
-		}
-		stream.issues = append(stream.issues, issue)
+		stream.ended = len(fetched) < wanted
+		stream.keys = append(stream.keys, fetched...)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, err
-	}
-	return stream.issues, fetched, nil
+	size = min(size, len(stream.keys))
+	clear(stream.issues[:cap(stream.issues)])
+	stream.keyed, stream.read, stream.keys = newIssueRun(stream.keys[:size:size]), 0, stream.keys[size:]
+	return nil
 }
 
 func (stream *issueStream) write(ctx context.Context, issues []displaymodel.IssueSummary, last bool) error {
-	stream.block.Reset()
+	out := &stream.encoder
+	out.out = out.out[:0]
 	for index := range issues {
 		if stream.opened {
-			stream.block.WriteByte(',')
+			out.out = append(out.out, ',')
 		} else {
-			stream.block.WriteByte('[')
+			out.out = append(out.out, '[')
 			stream.opened = true
 		}
-		if err := stream.encoder.Encode(issues[index]); err != nil {
-			return fmt.Errorf("encode the issue %s of a streamed listing: %w", issues[index].Key, err)
+		writeIssueSummaryJSON(out, &issues[index])
+		if out.err != nil {
+			return fmt.Errorf("encode the issue %s of a streamed listing: %w", issues[index].Key, out.err)
 		}
-		stream.block.Truncate(stream.block.Len() - 1)
 	}
 	switch {
 	case !last:
 	case stream.opened:
-		stream.block.WriteString("]\n")
+		out.out = append(out.out, "]\n"...)
 	default:
-		stream.block.WriteString("[]\n")
-	}
-	if stream.block.Len() == 0 {
-		return nil
+		out.out = append(out.out, "[]\n"...)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -225,7 +214,7 @@ func (stream *issueStream) write(ctx context.Context, issues []displaymodel.Issu
 		stream.w.WriteHeader(http.StatusOK)
 		stream.began = true
 	}
-	written, err := stream.w.Write(stream.block.Bytes())
+	written, err := stream.w.Write(out.out)
 	stream.written += written
 	if err != nil {
 		return err

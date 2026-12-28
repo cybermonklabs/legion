@@ -16,6 +16,7 @@ type serverLiveState struct {
 	agentListeners         duty.Work
 	subscriptions          duty.Work
 	agentInterrupts        duty.Work
+	upgradedLiveSockets    atomic.Int64
 	socketAccess           store.AccessChanges
 	agentFrameRelayLatency *metrics.Histogram
 	liveKinds              map[string]liveKind

@@ -1207,6 +1207,29 @@ describe("dispatch result --project, as a CI job writes it", () => {
     });
   });
 
+  test("a 429 EDIT_QUEUE_FULL for the whole bound asks past the fifth time, nothing in the reserve, and ends as the refusal", async () => {
+    const { ran, askedAt, lastAsk } = await askedOnFakeClock(shortBound(60_000, 14_000), () =>
+      Response.json(
+        { code: "EDIT_QUEUE_FULL", error: "another write holds this issue; nothing was stored" },
+        { status: 429, headers: { "Retry-After": "1" } }
+      )
+    );
+
+    expect({
+      code: ran.code,
+      stdout: ran.stdout,
+      stderr: ran.stderr,
+      askedAt,
+      askedInReserve: askedAt.filter((at) => at > lastAsk),
+    }).toEqual({
+      code: 1,
+      stdout: "EDIT_QUEUE_FULL: another write holds this issue; nothing was stored\n",
+      stderr: "",
+      askedAt: [0, 1_000, 3_000, 7_000, 15_000, 23_000, 31_000, 39_000],
+      askedInReserve: [],
+    });
+  });
+
   const noRoute = (): Response =>
     Response.json(
       { code: "NOT_FOUND", error: `${NO_ROUTE_MESSAGE_PREFIX}POST /api/v1/projects/ACME/results` },

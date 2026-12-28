@@ -68,6 +68,7 @@ func (state *startupState) startDelivery() {
 		delivery.RunDeployFanOut(ctx, database.Pool, broker, deployFanOutWake)
 	})
 	if hasIntakes {
+		projections := delivery.NewProjectionTimer(state.met)
 		connectIntake := func(name string) (*bus.Client, error) {
 			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name),
 				bus.WithWriteDeadline(delivery.IntakeWriteDeadline))...)
@@ -87,6 +88,7 @@ func (state *startupState) startDelivery() {
 				WindowRepos:  boot.MergeWindowRepos,
 				WindowCI:     state.windowRecords,
 				Cancels:      boot.MergeGroupCancels,
+				Projections:  projections,
 			},
 				takeDeadline,
 				delivery.WithShortTestHolds(boot.DeliveryShortHolds),
@@ -120,7 +122,7 @@ func (state *startupState) startDelivery() {
 			connectCIIntake := func(name string) (*bus.Client, error) {
 				return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name))...)
 			}
-			window := delivery.CIWindow{Repos: state.mergeWindow, ApprovalCheck: state.approvalCheck, VerdictAppID: boot.VerdictAppID}
+			window := delivery.CIWindow{Repos: state.mergeWindow, ApprovalCheck: state.approvalCheck, VerdictAppID: boot.VerdictAppID, Projections: projections}
 			stop, err := delivery.StartDedicatedCIIntake(ctx, connectCIIntake, database.Pool, leases.ciIntake, state.met, window)
 			if err != nil {
 				slog.Error("dispatch: connect the CI intake to NATS", "error", err)
