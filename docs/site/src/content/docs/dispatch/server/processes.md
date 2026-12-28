@@ -217,7 +217,7 @@ What the two processes share, and what each keeps to itself:
 
 - No leased background loop runs a pass beside another process's pass of the same loop.
   Each pass takes a named session-level advisory lease for its length (`duty.Exclusive`), so a process whose attempt lands inside another's pass finds it held and logs a skip.
-  The leased timer loops that the `store.LeasePoolSize` comment (`internal/dispatch/store/pool.go`) lists write each pass to `duty_passes` (migration `0115`), so a process whose tick lands between another's passes still finds the period served and logs a skip.
+  A leased timer loop that runs its pass through `duty.Exclusive` (`internal/dispatch/duty/exclusive.go`) writes each pass to `duty_passes` (migration `0115`), so a process whose tick lands between another's passes still finds the period served and logs a skip.
   A row per lease and period is what keeps two builds whose interval for one loop differs from each running on every tick after the other's pass: the processes at one period make one pass per period between them, whatever the processes at another period do.
 
 - Leased woken loops take their lease with no period:
@@ -235,7 +235,7 @@ What the two processes share, and what each keeps to itself:
   [Background loops](/legion/dispatch/server/background-loops/) locates the loop classes and their code owners.
   Every caller of the [lease pool](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) reserves a connection by name at boot, including callers that renew holds.
   `store.LeaseCallers.Complete` refuses startup unless the number of reservations matches the pool size.
-  `store.LeasePoolSize` in `internal/dispatch/store/pool.go` declares the pool's size, and its comment names each caller and why it holds a connection.
+  `store.LeasePoolSize` in `internal/dispatch/store/pool.go` declares the pool's size, and `reserveLeases` in `cmd/dispatch/startup_leases.go` reserves a connection for each caller by its name.
   The [`reserveLeases` comment](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/startup_leases.go) describes how those callers reserve their connections by name at boot.
 
 - <a id="parent-status-repair"></a>The parent status repair runs before any process of a release serves, with projects in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`.
@@ -345,7 +345,8 @@ Each process holds its own room for a document.
 Postgres is the only channel between the rooms (`docs/room_sync.go`), so the message bus can be down and the rooms still sync:
 
 - **Edits.**
-  Every durable change notifies `dispatch_doc_head` (`{"r": artifact id, "v": head, "p": process id}`) and `dispatch_doc_changed` (the bare artifact id, which the earlier build reads) from inside the transaction that wrote it.
+  Every durable change that moves a document's head or replaces its history notifies `dispatch_doc_head` (`{"r": artifact id, "v": head, "p": process id, "g": history generation}`) and `dispatch_doc_changed` (the bare artifact id, which the earlier build reads) from inside the transaction that wrote it, and so does a prune's second transaction; the statement that notifies also writes the document's `doc_room_state` row, but for that second transaction, which moves neither the head nor the generation.
+  A compaction or a snapshot, which moves neither, notifies nothing.
   Every other process that holds a room of the document reads the stored rows its room does not hold from `doc_updates` and applies them as one batch.
   The room stays open, and its browsers see the edit on the socket they already have.
 
@@ -471,6 +472,10 @@ Increase database capacity before starting processes whose combined connection d
 
 Those sizes are every deployment's.
 Only a test process given `DISPATCH_TEST_POOL_BUDGET`, which a real deployment's start refuses, runs smaller ones: it opens no more connections than that budget, each pool scaled toward the smallest size that still serves its callers (`store.ScaledPoolSizes`), so that the processes a test suite starts fit a test server smaller than production's sizes need (`cmd/dispatch/connection_ceiling_test.go`).
+
+A document's prune (`PruneAfter`) holds one connection outside every pool and outside the maximum connections per process, `application_name=dispatch-prune <process id>`: its two transactions share one session-level advisory lock on the document, which a pooled connection may not carry past them, and it closes the connection when it ends.
+No production path prunes, and a process runs one prune at a time, so it holds at most one such connection, which is why it is not counted, as the test hooks' fan-out connection is not.
+The document writers that hold a document's lock on a connection of the shared pool, snapshots and history deletions, hold it for one transaction.
 
 **A connection is closed after its next response once it is 60 seconds old** (`maxConnAge`, `cmd/dispatch/conn_age.go`):
 the server stamps each connection's accept time and answers the first request it reads at that age or later with `Connection: close`, whatever the request's headers, and only a request whose handler hijacks the connection before it writes, as a websocket upgrade does, keeps its connection (`TestMaxConnAgeClosesAnAgedConnectionAfterARejectedUpgrade`).
@@ -685,6 +690,16 @@ So for each surface the two builds share, this is what build N+1 may change whil
   An upgrade of that dependency that changes the encoding is therefore a release deployed with no server of the earlier release running, like the migrations that took that exception, rather than a roll.
   What this build does answer is an element it does not know (`DOC_NEWER_CONTENT`, above) and the encodings two deployed builds already speak, which the two-build documents test drives; neither is the upgrade.
   This is the one statement of that rule; the other documents point here for it.
+
+- **Stored documents: the room state row and the head notification.**
+  This build writes each document's room state row (`doc_room_state`: the history generation, the head and whether the document was removed) in each transaction that moves the document's head or replaces its history, and marks it removed in the removal's; the build before reads nothing of it and writes nothing to it.
+  So while both serve, the build before's appends and rebuilds (a rebuild seeds one version past the head) leave the row's head behind the stored history's, and its prunes and history deletes leave it above, each with the generation unraised.
+  This build's readers read the stored history wherever the row's head is not the head of the stored history (`docs.ReadRoomHead` answers `Recorded` false there), and keep the bounds rule beside the generation, which catches the build before's rebuilds and history deletes, and its prunes while the head stays below a room's.
+  One case stays: the build before prunes and appends back to exactly the row's head, and the row then reads as recording the history at a generation that is no longer the history's.
+  The bounds rule cannot see it either: for a room at that head or behind it, the head is not below the room's and the rows at and below the prune's target remain, the case no bound can tell (`historyReplaced`).
+  An append of this build keeps the generation, so it does not end the case; a prune, a rebuild or a history delete of this build raises the generation and does.
+  The head notification `dispatch_doc_head` carries the generation as `g`: the build before decodes the payload with `json.Unmarshal`, which drops `g`, and this build reads a payload with no `g` as the build before's.
+  The room writers of both builds take the lock on one key, `hashtext` of the document: this build's transaction locks and the build before's session locks exclude each other.
 
 - **Stored versions.**
   A version row holds its whole text, or a delta (`artifact_version_forms.text_form` 2) against the version after it, and every reader of version text goes through one accessor (`internal/dispatch/versions`).
