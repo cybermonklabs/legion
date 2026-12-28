@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -77,12 +79,6 @@ type repairRewriteRow struct {
 }
 
 type repairRewriteSetup uint8
-
-const (
-	shortRepairPulls repairRewriteSetup = iota
-	shortRepairPullsWithDeleteProxy
-	waitingRepairPull
-)
 
 func newRepairRewriteRow(t *testing.T, setup repairRewriteSetup) *repairRewriteRow {
 	t.Helper()
@@ -603,3 +599,9 @@ func repairRewriteRegistration(t *testing.T) {
 	}
 	r.next(t, fmt.Sprintf("B's registration repair at entry revision %d", before.revision), true)
 }
+
+const (
+	shortRepairPulls repairRewriteSetup = iota
+	shortRepairPullsWithDeleteProxy
+	waitingRepairPull
+)
