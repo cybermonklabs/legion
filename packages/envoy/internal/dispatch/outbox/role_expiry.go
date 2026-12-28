@@ -307,7 +307,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 	}
 	for _, item := range sent {
 		err := awaitAnswer(ctx, item.answer)
-		verdict := judgeSend(ctx, deps, err, item.forward, "expired copy",
+		verdict := judgeSend(ctx, deps, err, "expired copy",
 			"event_id", item.held.eventID, "role", item.held.role, "next_attempt", item.held.attempt+1)
 		switch verdict.outcome {
 		case sendReached:
@@ -379,6 +379,11 @@ func rebuildControllerFeedCopy(ctx context.Context, deps Deps, held expiredCopy)
 	return item, nil
 }
 
+// expiryClaim is how long a pass's claim keeps an expired copy's row out of every other pass: the
+// claim is a next_attempt_at of its own, so a pass that dies before it records its rows leaves them
+// claimed for no longer than this.
+const expiryClaim = time.Minute
+
 const expiryClaimQuery = `
 		with claimed as (
 			update outbox_role_copy_expiries set next_attempt_at = now() + $2
@@ -404,7 +409,7 @@ const expiryClaimQuery = `
 func claimExpiredCopies(ctx context.Context, deps Deps, instance uuid.UUID) ([]expiredCopy, error) {
 	claim, cancel := context.WithTimeout(context.WithoutCancel(ctx), claimTimeout)
 	defer cancel()
-	rows, err := deps.Store.Pool.Query(claim, expiryClaimQuery, batchSize, fallbackClaim, publisherHold, instance, expiryUndelivered)
+	rows, err := deps.Store.Pool.Query(claim, expiryClaimQuery, batchSize, expiryClaim, publisherHold, instance, expiryUndelivered)
 	if err != nil {
 		return nil, err
 	}

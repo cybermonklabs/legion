@@ -90,25 +90,19 @@ func (m *moModel) explore() moResult {
 	}
 	visit(moStep{}, start)
 	result.states = len(visited)
-	for _, viaFallback := range []bool{false, true} {
-		memo := map[moState]int{}
-		for state := range visited {
-			if state.copied {
-				continue
+	memo := map[moState]int{}
+	for state := range visited {
+		if state.copied {
+			continue
+		}
+		steps, why := m.fair(state, memo)
+		if steps < 0 {
+			result.liveFailures++
+			if result.liveFirst == "" {
+				result.liveFirst = fmt.Sprintf("scenario: %s: %s", m.sc, why)
 			}
-			steps, why := m.fair(state, viaFallback, memo)
-			if steps < 0 {
-				result.liveFailures++
-				if result.liveFirst == "" {
-					road := "the API's send"
-					if viaFallback {
-						road = "the fallback row"
-					}
-					result.liveFirst = fmt.Sprintf("scenario: %s; by %s: %s", m.sc, road, why)
-				}
-			} else if steps > result.maxSteps {
-				result.maxSteps = steps
-			}
+		} else if steps > result.maxSteps {
+			result.maxSteps = steps
 		}
 	}
 	return result
@@ -155,12 +149,7 @@ func (m *moModel) counterexample(path []moState) *moCounterexample {
 	return c
 }
 
-func (m *moModel) fairStep(s moState, viaFallback bool) (moState, string, bool) {
-	if viaFallback {
-		if _, next, ok := m.expire(s); ok {
-			return next, "", true
-		}
-	}
+func (m *moModel) fairStep(s moState) (moState, string, bool) {
 	for p := range m.env.processes {
 		if _, next, ok := m.record(s, p); ok {
 			return next, "", true
@@ -169,7 +158,7 @@ func (m *moModel) fairStep(s moState, viaFallback bool) (moState, string, bool) 
 	if _, next, ok := m.client(s); ok {
 		return next, "", true
 	}
-	if _, next, ok := m.copyRoad(s, viaFallback && s.row); ok {
+	if _, next, ok := m.copyRoad(s); ok {
 		return next, "", true
 	}
 	if s.hold != 0 {
@@ -197,7 +186,7 @@ func (m *moModel) successfulBatch(s moState, p int) (moStep, moState) {
 	return m.applyBatch(s, p, events, chains, choice, s.fails)
 }
 
-func (m *moModel) fair(s moState, viaFallback bool, memo map[moState]int) (int, string) {
+func (m *moModel) fair(s moState, memo map[moState]int) (int, string) {
 	s.moves, s.fails = 0, 0
 	const visiting = -2
 	if v, ok := memo[s]; ok {
@@ -214,12 +203,12 @@ func (m *moModel) fair(s moState, viaFallback bool, memo map[moState]int) (int, 
 		return 0, ""
 	}
 	memo[s] = visiting
-	next, why, ok := m.fairStep(s, viaFallback)
+	next, why, ok := m.fairStep(s)
 	if !ok {
 		memo[s] = -1
 		return -1, why
 	}
-	answer, why := m.fair(next, viaFallback, memo)
+	answer, why := m.fair(next, memo)
 	if answer >= 0 {
 		answer++
 	}
