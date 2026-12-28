@@ -1139,18 +1139,11 @@ func (s *server) drainSearchItemsBeforeSearch(ctx context.Context) error {
 	}
 	worker, stop := searchItemsWorkerContext(ctx)
 	defer stop()
-	for {
-		taken, err := s.deps.Store.DrainSearchItemsQueue(worker, versions.HeadForm)
-		if err != nil {
-			if ended := ctx.Err(); ended != nil {
-				return fmt.Errorf("%w: %v", ended, err)
-			}
-			return err
-		}
-		if taken < store.SearchItemsQueueBatch {
-			return nil
-		}
+	_, err := s.deps.Store.DrainSearchItemsQueue(worker, versions.HeadForm)
+	if ended := ctx.Err(); err != nil && ended != nil {
+		return fmt.Errorf("%w: %v", ended, err)
 	}
+	return err
 }
 
 func searchItemsWorkerContext(ctx context.Context) (worker context.Context, stop context.CancelFunc) {
