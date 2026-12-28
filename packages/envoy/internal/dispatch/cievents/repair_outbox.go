@@ -370,7 +370,7 @@ func (s *RepairStep) checkAnsweredClaims(ctx context.Context) error {
 			and exists (select 1 from ci_receipt_uncovered u where
 				(u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch, u.delivery_guid) =
 				(d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.stream_epoch, d.delivery_guid))
-			and not exists (select 1 from ci_repair_outbox o where `+claimOfRow+` and o.state <> 'set_aside')
+			and not exists (select 1 from ci_repair_outbox o where `+claimOfRow+`)
 		order by 1, 2, 3, 4, 5, 6, 7, 8 limit $2`, func(c *storedAnswer) []any {
 		return []any{&c.object.Repo, &c.object.HeadSHA, &c.object.Kind, &c.object.ID, &c.object.Name, &c.object.Attempt,
 			&c.epoch, &c.through, &c.storedAt}
