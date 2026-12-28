@@ -256,9 +256,10 @@ func TestAGithubRateFieldOutOfItsContractMakesTheRowMalformed(t *testing.T) {
 	if n := strings.Count(query, githubRateTimeRule); n != 1 {
 		t.Fatalf("control: the view's query holds the time rule %d times, want once:\n%s", n, query)
 	}
+	const drop, create = "DROP VIEW events.github_rate_mv SYNC", "CREATE MATERIALIZED VIEW events.github_rate_mv TO events.github_rate DEFINER = CURRENT_USER SQL SECURITY DEFINER AS "
 	for _, statement := range []string{
-		"DROP VIEW events.github_rate_mv SYNC",
-		"CREATE MATERIALIZED VIEW events.github_rate_mv TO events.github_rate DEFINER = CURRENT_USER SQL SECURITY DEFINER AS " + strings.Replace(query, githubRateTimeRule, "'.*'", 1),
+		drop,
+		create + strings.Replace(query, githubRateTimeRule, "'.*'", 1),
 		"TRUNCATE TABLE events.github_rate SYNC",
 	} {
 		if err := admin.Exec(t.Context(), statement); err != nil {
@@ -272,6 +273,11 @@ func TestAGithubRateFieldOutOfItsContractMakesTheRowMalformed(t *testing.T) {
 		t.Errorf("control: the view read best effort stores the unix-seconds string as %q, want the time %s with nothing malformed, so the check could fail", got, inForm)
 	} else {
 		t.Logf("control: the view read best effort stores the unix-seconds string as the time %s and names nothing malformed", inForm)
+	}
+	for _, statement := range []string{drop, create + query} {
+		if err := admin.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("put events.github_rate_mv back: %s: %v", statement, err)
+		}
 	}
 }
 

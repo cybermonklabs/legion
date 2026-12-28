@@ -75,11 +75,9 @@ func pullRequestOf(fullName, id string) contracts.Envelope {
 func TestLegionReaderReadsNoCICopyOfAPrivateRepository(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
 	ctx := t.Context()
-	applied, err := telemetry.MigrateBefore(ctx, store.Client(telemetrytest.Schema), namedRepositoryVersion)
-	if err != nil {
+	if _, err := telemetry.MigrateBefore(ctx, store.Client(telemetrytest.Schema), namedRepositoryVersion); err != nil {
 		t.Fatalf("apply the migrations before %d: %v", namedRepositoryVersion, err)
 	}
-	t.Logf("the store before the fix: migrations %v", applied)
 	store.GrantReaders(t)
 	if err := store.Client(telemetrytest.Admin).Exec(ctx, mainGithubDeliveriesPublic); err != nil {
 		t.Fatalf("control: make events.github_deliveries_public as main made it: %v", err)

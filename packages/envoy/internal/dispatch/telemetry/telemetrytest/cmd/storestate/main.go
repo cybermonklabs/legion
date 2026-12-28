@@ -34,8 +34,15 @@ func run() error {
 	fixtureConfig := flag.String("fixture-config", "", "telemetrytest/clickhouse/legion.xml")
 	fixtureUsers := flag.String("fixture-users", "", "telemetrytest/clickhouse/users.xml")
 	before := flag.Int("before", 0, "apply the migrations older than this version; 0 applies all")
+	baseState := flag.String("base-state", "", "the state file of a change_base (bazel/change_base.bzl): apply the migrations whose versions the -base-name files have (telemetry.MigrateBase)")
+	var base []string
+	flag.Func("base-name", "the name of a schema file that the change's base has; give it once for each", func(name string) error {
+		base = append(base, name)
+		return nil
+	})
 	fill := flag.String("fill", "", "a file of statements the admin login runs after the migrations")
 	out := flag.String("out", "", "the directory that receives the fixture backup")
+	memory := flag.Int64("memory", 0, "the max_server_memory_usage, in bytes, of the server that migrates and fills the store")
 	restore := flag.String("restore", "", "restore this fixture into a new running server")
 	endpoint := flag.String("url", "", "HTTP URL of the server receiving the fixture")
 	flag.Parse()
@@ -47,6 +54,18 @@ func run() error {
 			return err
 		}
 		return restoreBackup(context.Background(), *endpoint, *restore)
+	}
+	if *memory <= 0 {
+		return errors.New("-memory is required: the max_server_memory_usage, in bytes, of the server that migrates and fills the store")
+	}
+	if *baseState != "" {
+		state, err := os.ReadFile(*baseState)
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(string(state)) == "base" && len(base) == 0 {
+			return errors.New("the change's base holds no event-store migration, so this store would hold all but the newest: _SCHEMA in bazel/clickhouse/state.bzl and the paths of @envoy_migrations_base in MODULE.bazel name the directory of the schema files")
+		}
 	}
 	buildStart := time.Now().Unix()
 	paths := map[string]*string{"launcher": launcher, "clickhouse": clickhouse, "config": config, "users": users,
@@ -91,7 +110,7 @@ func run() error {
 		"CLICKHOUSE=" + *clickhouse, "CLICKHOUSE_CONFIG=" + *config, "CLICKHOUSE_BASE_USERS=" + *users,
 		"CLICKHOUSE_FIXTURE_CONFIG=" + *fixtureConfig, "CLICKHOUSE_FIXTURE_USERS=" + *fixtureUsers, "CLICKHOUSE_FIXTURE_REPLICA=",
 		"CLICKHOUSE_HTTP_PORT=" + httpPort, "CLICKHOUSE_NATIVE_PORT=" + ports[1],
-		"CLICKHOUSE_KEEPER_PORT=" + ports[2], "CLICKHOUSE_RAFT_PORT=" + ports[3], "CLICKHOUSE_MEMORY=858993459",
+		"CLICKHOUSE_KEEPER_PORT=" + ports[2], "CLICKHOUSE_RAFT_PORT=" + ports[3], "CLICKHOUSE_MEMORY=" + strconv.FormatInt(*memory, 10),
 		"LEGION_REPLICA=", "MALLOC_CONF=dirty_decay_ms:0,percpu_arena:disabled,narenas:2"}
 	env = append(env, "CLICKHOUSE_BACKUP_ROOT="+*out)
 	url := "http://127.0.0.1:" + httpPort
@@ -108,9 +127,12 @@ func run() error {
 			return err
 		}
 		schema := telemetry.NewClient(migrationURL, telemetrytest.Schema)
-		if *before > 0 {
+		switch {
+		case *baseState != "":
+			_, err = telemetry.MigrateBase(ctx, schema, base)
+		case *before > 0:
 			_, err = telemetry.MigrateBefore(ctx, schema, *before)
-		} else {
+		default:
 			_, err = telemetry.Migrate(ctx, schema, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
 		}
 		if err != nil {
