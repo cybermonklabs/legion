@@ -246,13 +246,13 @@ func (r issueRead) path(escaped string) string { return r.route + escaped + r.qu
 var issueReads = [...]issueRead{
 	{route: "/api/v2/issues/", query: "?exclude=artifacts"},
 	{route: "/api/v2/issues/"},
-	{route: "/api/v1/issues/"},
+	{route: "/api/v1/issues/", query: "?referenced_by_count=none"},
 }
 
 var childrenReads = [...]issueRead{
 	{route: "/api/v2/issues/", query: "?exclude=artifacts&include=children"},
 	{route: "/api/v2/issues/", query: "?include=children"},
-	{route: "/api/v1/issues/"},
+	{route: "/api/v1/issues/", query: "?referenced_by_count=none"},
 }
 
 func (c *HTTPClient) IssueResults(ctx context.Context, key string) (IssueResults, error) {

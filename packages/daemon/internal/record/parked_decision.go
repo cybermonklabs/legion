@@ -52,6 +52,11 @@ const KeptToldSource = "kept-told"
 
 const KeptApprovalWithheldSource = "kept-approval-withheld"
 
+type Withholding struct {
+	Key      string
+	Withheld bool
+}
+
 func (k KeptDecisions) validate() error {
 	if k.Approved <= 0 || k.Latest <= k.Approved {
 		return fmt.Errorf("a kept approval names a version a person approved below the spec's latest version")

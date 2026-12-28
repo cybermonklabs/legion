@@ -477,6 +477,52 @@ class ManifestTest(CommandTest):
         [record] = [json.loads(data) for _, name, data in self.uploads if name.startswith("copy-run-")]
         self.assertEqual(record["placement"], {"workload": "example-workload", "cluster": "chosen-worker"})
 
+    def test_a_seeded_run_uses_the_configured_no_identity_account(self):
+        self.profile["no_identity_service_account"] = "fixture-sandbox"
+        manifest = self.manifest(spec())
+        self.assertEqual(pod(manifest)["serviceAccountName"], "fixture-sandbox")
+        self.assertFalse(pod(manifest)["automountServiceAccountToken"])
+        self.assertFalse(any("projected" in volume for volume in pod(manifest)["volumes"]))
+
+    def test_a_seeded_run_refuses_missing_or_privileged_no_identity_configuration(self):
+        client = Dispatch()
+        self.profile.pop("no_identity_service_account", None)
+        self.refused(spec(), "profile.no_identity_service_account: required", client=client)
+        for account, reason in (
+            ("default", "cannot use the default account"),
+            (self.profile["service_account"], "must differ from profile.service_account"),
+            ("fixture sandbox", "expected a Kubernetes ServiceAccount name"),
+        ):
+            with self.subTest(account=account):
+                self.profile["no_identity_service_account"] = account
+                self.refused(spec(), f"profile.no_identity_service_account: {reason}", client=client)
+        self.assertFalse(self.runner.git)
+        self.assertFalse(client.calls)
+        self.assertFalse(self.uploads)
+
+    def test_duplicate_account_keys_are_refused_in_local_and_artifact_profiles(self):
+        for field, request in (("no_identity_service_account", spec()), ("service_account", spec("export"))):
+            self.write_inputs(request)
+            raw = f'{{"{field}":"default",{json.dumps(self.profile)[1:]}'.encode()
+            self.profile_path.write_bytes(raw)
+            for source in ("file", "artifact"):
+                with self.subTest(field=field, source=source):
+                    client = Dispatch()
+                    client.files["operator.json"] = ("operator-json", raw)
+                    args = Namespace(
+                        profile=self.profile_path if source == "file" else None,
+                        profile_artifact="ACME-2/operator-json@v3" if source == "artifact" else None,
+                        spec=self.spec_path, estimate=False, manager_kubeconfig=str(self.kubeconfig),
+                        session="example-session", title=None,
+                    )
+                    with self.assertRaisesRegex(copy_run.Refused, f"duplicate profile key '{field}'"):
+                        copy_run.run_command(args, runner=self.runner, client=client, env={}, out=Mock(),
+                                             entry_path=self.entry_path, publish=self.publish)
+                    self.assertEqual(client.calls, [] if source == "file" else [
+                        "/api/v1/issues/ACME-2/artifacts/operator-json/versions/3",
+                    ])
+                    self.assertFalse(self.runner.git or self.runner.kube or self.uploads)
+
     def test_the_four_run_kinds_use_the_least_privileged_account(self):
         gateway = {"DISPATCH_RERANK_CHAT_TOKEN_FILE": "{gateway_token_file}"}
         for request, evaluation, azure_token, gateway_token in (
@@ -494,7 +540,7 @@ class ManifestTest(CommandTest):
             with self.subTest(request=request):
                 manifest = self.manifest(request)
                 template = pod(manifest)
-                account = self.profile["service_account"] if evaluation else "build-no-identity"
+                account = self.profile["service_account" if evaluation else "no_identity_service_account"]
                 self.assertEqual(template["serviceAccountName"], account)
                 self.assertNotEqual(template["serviceAccountName"], "default")
                 self.assertFalse(template["automountServiceAccountToken"])
@@ -518,7 +564,7 @@ class ManifestTest(CommandTest):
         rows = DEV | {"DISPATCH_RERANK_CHAT_TOKEN_FILE": "{gateway_token_file}"}
         manifest = self.manifest(spec(builds=[build(rows=rows)], test={"token_source": "A"}))
         template = pod(manifest)
-        self.assertEqual(template["serviceAccountName"], "build-no-identity")
+        self.assertEqual(template["serviceAccountName"], self.profile["no_identity_service_account"])
         self.assertIn("gateway-token", {entry["name"] for entry in template["volumes"]})
         self.assertNotIn("example.invalid/use-gateway", manifest["spec"]["template"]["metadata"]["labels"])
 
@@ -1048,11 +1094,19 @@ class RefusalTest(CommandTest):
         script = {"path": "scripts/example.sh", "starts_server": True}
         self.refused(spec(builds=[build(scripts=[script])]), "starts a server beside a DISPATCH_DEV_SIGNIN=1 build")
 
-    def test_an_export_cannot_ask_for_the_no_identity_or_default_account(self):
-        for account in ("build-no-identity", "default"):
-            with self.subTest(account=account):
-                self.profile["service_account"] = account
-                self.refused(spec("export"), f"profile.service_account: {account} cannot serve an export")
+    def test_export_and_model_runs_refuse_the_no_identity_and_default_accounts(self):
+        client = Dispatch()
+        gateway = {"DISPATCH_RERANK_CHAT_TOKEN_FILE": "{gateway_token_file}"}
+        for request in (spec("export"), spec(builds=[build(rows=DEV | gateway)])):
+            for account in (self.profile["no_identity_service_account"], "default"):
+                with self.subTest(source=request["source"], account=account):
+                    self.profile["service_account"] = account
+                    self.refused(
+                        request, "profile.service_account: cannot use the no-identity or default account", client=client,
+                    )
+        self.assertFalse(self.runner.git)
+        self.assertFalse(client.calls)
+        self.assertFalse(self.uploads)
 
     def test_estimate_and_run_print_the_same_rate_refusals_without_kubectl(self):
         base = AZURE | {"DISPATCH_AZURE_EMBED_ENDPOINT": "${profile.azure.endpoint}"}

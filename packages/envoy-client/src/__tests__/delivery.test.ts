@@ -204,6 +204,40 @@ describe("inbound delivery policy", () => {
 });
 
 describe("renderInbound dispatch events", () => {
+  test("a comment copy sent for following its thread names the command that leaves it", () => {
+    const root = "11111111-1111-4111-8111-111111111111";
+    const why = (followsThread: boolean | undefined): unknown => {
+      const raw = JSON.stringify(
+        envelope({
+          source: "dispatch",
+          payload: JSON.stringify({
+            id: 9,
+            issue_key: "CORE-1",
+            seq: 9,
+            type: "comment.created",
+            actor: { kind: "user", id: "alice" },
+            notify: true,
+            created_at: "2026-09-12T00:00:00Z",
+            payload: {
+              id: "comment-2",
+              issue_key: "CORE-1",
+              body: "Which hour?",
+              reply_to: root,
+            },
+            follows_thread: followsThread,
+          }),
+        })
+      );
+      const card = decode(renderInbound(raw, reader).content) as {
+        envoy: { dispatch: { why?: unknown } };
+      };
+      return card.envoy.dispatch.why;
+    };
+
+    expect(why(true)).toContain(`dispatch unfollow --comment ${root}`);
+    expect(why(undefined)).toBeUndefined();
+  });
+
   test("renders ask.answered as the answer alone: no ask row, no restated owner", () => {
     const rendered = renderInbound(dispatchEvent("ask.answered", answeredAsk), reader);
     const decoded = decode(rendered.content) as { envoy: Record<string, unknown> };
@@ -2232,6 +2266,74 @@ describe("renderInbound dispatch events", () => {
         dispatch: { type: "message.created", payload: { body: "Agent subject remains visible" } },
       },
     });
+  });
+
+  test("renders a Dispatch copy on Dispatch's form of the reader's subject as its agent subject's card", () => {
+    for (const [subject, topic] of [
+      [`notifications.dispatch.agent.PRIV.${reader}`, `notifications.agent.PRIV.${reader}`],
+      [`notifications.dispatch.agent.PRIV.${reader}`, `notifications.agent._.${reader}`],
+      [`notifications.dispatch.agent._.${reader}`, `notifications.agent._.${reader}`],
+    ]) {
+      for (const flags of [
+        { notify: false, quiet: true },
+        { notify: true, quiet: false },
+      ]) {
+        const row = `${subject} with topic ${topic}, quiet ${flags.quiet}`;
+        const raw = JSON.stringify({
+          ...JSON.parse(
+            dispatchEvent("message.created", { body: "A copy for one session" }, actor, flags)
+          ),
+          topic,
+        });
+        const rendered = renderInbound(raw, reader, subject);
+
+        expect(rendered.skip, row).toBe(false);
+        expect(rendered.content, row).toBe(
+          renderInbound(raw, reader, `notifications.agent.${reader}`).content
+        );
+        expect(decode(rendered.content), row).toMatchObject({
+          envoy: {
+            to: `you (${reader})`,
+            dispatch: { type: "message.created", payload: { body: "A copy for one session" } },
+          },
+        });
+      }
+    }
+  });
+
+  test("skips a quiet Dispatch copy on another session's form, as on an owner topic", () => {
+    const raw = JSON.stringify({
+      ...JSON.parse(
+        dispatchEvent("message.created", { body: "A copy for another session" }, actor, {
+          notify: false,
+          quiet: true,
+        })
+      ),
+      topic: "notifications.agent.PRIV.ses_other",
+    });
+
+    expect(renderInbound(raw, reader, "notifications.dispatch.agent.PRIV.ses_other").skip).toBe(
+      true
+    );
+  });
+
+  test("skips a quiet Dispatch copy on a malformed Dispatch form that names the reader's id, as on an owner topic", () => {
+    const raw = JSON.stringify({
+      ...JSON.parse(
+        dispatchEvent("message.created", { body: "A copy on no session's form" }, actor, {
+          notify: false,
+          quiet: true,
+        })
+      ),
+      topic: `notifications.agent.PRIV.${reader}`,
+    });
+
+    for (const subject of [
+      `notifications.dispatch.agent.priv.${reader}`,
+      `notifications.dispatch.agent.PRIV.${reader}.x`,
+    ]) {
+      expect(renderInbound(raw, reader, subject).skip, subject).toBe(true);
+    }
   });
 
   test("renders a non-notifying Dispatch event on a role subject", () => {

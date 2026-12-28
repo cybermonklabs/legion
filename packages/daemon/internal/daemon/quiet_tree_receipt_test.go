@@ -209,14 +209,14 @@ func TestQuietTreeReachesItsRegisteredController(t *testing.T) {
 			}
 			readReceipt(got)
 			if arm == "prior-queued-and-published" {
-				before, found, err := store.PublishedControllerNotice(r.ctx, r.pool, "LEGION", queued, got.DedupeKey, r.clock.Now())
-				if err != nil || !found || before.Issue != root {
-					t.Fatalf("published notice %d not retained for %s: found=%t, %v", queued, root, found, err)
+				before, found, err := store.PublishedControllerNotice(r.ctx, r.pool, "LEGION", queued, r.clock.Now())
+				if err != nil || !found || before.Issue != root || before.Key != got.DedupeKey {
+					t.Fatalf("published notice %d not retained for %s under %s: found=%t under %q, %v", queued, root, got.DedupeKey, found, before.Key, err)
 				}
 				boot()
-				after, found, err := store.PublishedControllerNotice(r.ctx, r.pool, "LEGION", queued, got.DedupeKey, r.clock.Now())
-				if err != nil || !found || after.Issue != before.Issue || string(after.Payload) != string(before.Payload) {
-					t.Fatalf("boot changed published notice %d: found=%t, %v", queued, found, err)
+				after, found, err := store.PublishedControllerNotice(r.ctx, r.pool, "LEGION", queued, r.clock.Now())
+				if err != nil || !found || after.Issue != before.Issue || string(after.Payload) != string(before.Payload) || after.Key != got.DedupeKey {
+					t.Fatalf("boot changed published notice %d: found=%t under %q, %v", queued, found, after.Key, err)
 				}
 				readReceipt(got)
 			}

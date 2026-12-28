@@ -465,7 +465,7 @@ func (r *rig) smokeController(token claim.Token, issue string) {
 	}
 	event := rigEventID(notice.data)
 	key := notice.key
-	if _, createdAt, ok := record.ParseOutboxKey(key); event == "" || !ok || createdAt.IsZero() {
+	if _, createdAt, _, ok := record.ParseOutboxKey(key); event == "" || !ok || createdAt.IsZero() {
 		r.fails("controller-notice", "workspace-kept notice stored at sequence %d for %s has event %q and outbox key %q", notice.seq, session, event, key)
 	}
 	r.note("the listener stored workspace-kept event %s under %s for %s at sequence %d", event, key, session, notice.seq)

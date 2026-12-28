@@ -102,7 +102,7 @@ func (r *podUpdateRig) wantOpeningWait(line, field string, want ...string) {
 	}
 }
 
-func TestABreakingRoundWaitingForACacheTellsTheControllerWithoutAWaitingRole(t *testing.T) {
+func TestABreakingRoundWaitingForACacheTellsTheControllerWhereItNamesNoWaitingRole(t *testing.T) {
 	t.Parallel()
 	role := claim.RoleImplementer
 	rig := newPodUpdateRig(t, readyWorker(role))
@@ -134,7 +134,7 @@ func TestADrainingDriftOpensNoRound(t *testing.T) {
 	}
 }
 
-func TestABreakingDriftOpensARoundAtOnce(t *testing.T) {
+func TestABreakingDriftOpensARoundAtOnceWhereARoleWaits(t *testing.T) {
 	t.Parallel()
 	for _, kind := range kindsThat(false) {
 		t.Run(string(kind), func(t *testing.T) {

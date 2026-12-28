@@ -55,6 +55,7 @@ func (a *pubsubStandin) state() (int, []map[string]string) {
 }
 
 func TestTheAlertRouteTakesItsTopicFromTheEnvironment(t *testing.T) {
+	// Not parallel: it sets an environment variable of the whole process.
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	t.Setenv(alertline.TopicVariable, "")
 	route, err := alertRouteFromEnvironment(context.Background(), logger, "LEGION")

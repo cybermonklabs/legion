@@ -169,7 +169,7 @@ func TestARetiredAlertKindReachesNoController(t *testing.T) {
 			if got := listener.attemptedTopics(); len(got) != 0 {
 				t.Errorf("published to %v, want no send to the controller", got)
 			}
-			if kept, found, err := store.PublishedControllerNotice(t.Context(), runner.pool, "LEGION", id, "", time.Now()); err != nil || found {
+			if kept, found, err := store.PublishedControllerNotice(t.Context(), runner.pool, "LEGION", id, time.Now()); err != nil || found {
 				t.Errorf("the read-back of row %d = %s, %t, %v; want no notice recorded for the controller", id, kept.Payload, found, err)
 			}
 			if rows := outboxRows(t, runner.pool); rows != 0 {

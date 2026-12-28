@@ -56,7 +56,6 @@ const doneByChecksVerification = "# Verification\n\n:::check{#" + doneByChecksCh
 type doneByChecksOptions struct {
 	production          claim.Role
 	controllerWake      time.Duration
-	natsURL             string
 	issues              []doneByChecksIssueSpec
 	tune                func(*overrides)
 	dispatchURL         func(scratch string) string
@@ -85,10 +84,7 @@ type doneByChecksRig struct {
 
 func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByChecksRig {
 	t.Helper()
-	natsURL := options.natsURL
-	if natsURL == "" {
-		natsURL = workflowNATS(t)
-	}
+	natsURL := workflowNATS(t)
 	proof := newLiveProofOn(t, natsURL)
 	proof.cfg.Project = doneByChecksProject
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {ProductionCheck: options.production}}
