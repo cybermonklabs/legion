@@ -649,7 +649,7 @@ func sightWalkDeal(names []string, routes []apiRoute, seconds rowSeconds) [][]st
 	dealt := make([][]string, sightWalkParts)
 	var rest []string
 	for at, route := range routes {
-		if strings.Contains(route.Pattern, "search") || strings.Contains(route.Pattern, "related") {
+		if sightSearchesOrRelates(route) {
 			dealt[sightWalkParts-1] = append(dealt[sightWalkParts-1], names[at])
 		} else {
 			rest = append(rest, names[at])
@@ -670,27 +670,45 @@ func sightWalkDeal(names []string, routes []apiRoute, seconds rowSeconds) [][]st
 	return dealt
 }
 
-// sightHeaviestShares is what is wrong where the heaviest row dealt to the parts before the last
-// shares its part with another row, and empty where it walks alone.
-func sightHeaviestShares(dealt [][]string, seconds rowSeconds) string {
-	var others []string
-	for _, held := range dealt[:sightWalkParts-1] {
-		others = append(others, held...)
-	}
-	weigh := seconds.weigh(others)
-	heaviest, part := "", -1
-	for at, held := range dealt[:sightWalkParts-1] {
-		for _, name := range held {
-			if part < 0 || weigh(name) > weigh(heaviest) {
-				heaviest, part = name, at
-			}
+// sightSearchesOrRelates reports whether route's pattern names search or related, the rows
+// sightWalkDeal deals to the last part.
+func sightSearchesOrRelates(route apiRoute) bool {
+	return strings.Contains(route.Pattern, "search") || strings.Contains(route.Pattern, "related")
+}
+
+// sightDealShape is what is wrong with the shape of a deal of the rows the server lists (names,
+// in the server's order, of routes), each found from the route list and not from the deal: the
+// last part must hold every search and related row, in the server's order, and no other row, and
+// the first part the heaviest of the other rows alone.
+func sightDealShape(dealt [][]string, names []string, routes []apiRoute, seconds rowSeconds) []string {
+	var searches, rest []string
+	for at, route := range routes {
+		if sightSearchesOrRelates(route) {
+			searches = append(searches, names[at])
+		} else {
+			rest = append(rest, names[at])
 		}
 	}
-	if part < 0 || len(dealt[part]) == 1 {
-		return ""
+	var problems []string
+	if last := dealt[sightWalkParts-1]; !slices.Equal(last, searches) {
+		problems = append(problems, fmt.Sprintf("%s holds %d rows, first %q, want the %d search and related rows in the server's order, first %q",
+			sightPartName(sightWalkParts-1), len(last), last[:min(len(last), 3)], len(searches), searches[:min(len(searches), 3)]))
 	}
-	return fmt.Sprintf("the heaviest row of the parts before the last, %s (%.2f s), shares %s with %d other rows, want it alone",
-		heaviest, weigh(heaviest), sightPartName(part), len(dealt[part])-1)
+	if len(rest) == 0 {
+		return problems
+	}
+	weigh := seconds.weigh(rest)
+	heaviest := rest[0]
+	for _, name := range rest[1:] {
+		if weigh(name) > weigh(heaviest) {
+			heaviest = name
+		}
+	}
+	if first := dealt[0]; !slices.Equal(first, []string{heaviest}) {
+		problems = append(problems, fmt.Sprintf("%s holds %d rows, first %q, want the heaviest row that is no search or related row, %s (%.2f s), alone",
+			sightPartName(0), len(first), first[:min(len(first), 3)], heaviest, weigh(heaviest)))
+	}
+	return problems
 }
 
 // sightWalkTally is what one part of the sight walk counted: the rows it walked, the test hooks it
@@ -736,9 +754,10 @@ func sightWalkTests() []func(*testing.T) {
 // (sightWalkTests, testPartOf), seeds a sight walk (newSightWalk), deals every row its server
 // lists to the parts (sightWalkDeal), walks the rows dealt to part (walkSightPart) and holds them
 // to the deal: the server lists every row it mounts, the deal deals each row to exactly one part
-// and leaves no part empty (dealProblems), the heaviest row of the parts before the last walks
-// alone (sightHeaviestShares), each report row is a listed row, and the part walks or leaves out
-// as a test hook every row dealt to it and walks each report row dealt to it.
+// and leaves no part empty (dealProblems), the last part holds the search and related rows in the
+// server's order and the first the heaviest other row alone (sightDealShape), each report row is a
+// listed row, and the part walks or leaves out as a test hook every row dealt to it and walks each
+// report row dealt to it.
 func holdSightWalkPart(t *testing.T) {
 	t.Parallel()
 	part := testPartOf(t, sightWalkParts, sightWalkTests())
@@ -756,11 +775,11 @@ func holdSightWalkPart(t *testing.T) {
 	seconds := readRowSeconds(t, sightSecondsPath)
 	logUnusedSeconds(t, sightSecondsPath, seconds, names)
 	dealt := sightWalkDeal(names, routes, seconds)
-	if problems := dealProblems(names, dealt, sightPartName); len(problems) != 0 {
+	if problems := dealProblems(names, dealt, sightWalkParts, sightPartName); len(problems) != 0 {
 		t.Fatalf("the deal of the %d rows the server lists to the %d parts: %s", len(names), sightWalkParts, strings.Join(problems, "; "))
 	}
-	if problem := sightHeaviestShares(dealt, seconds); problem != "" {
-		t.Fatal(problem)
+	if problems := sightDealShape(dealt, names, routes, seconds); len(problems) != 0 {
+		t.Fatalf("the shape of the deal: %s", strings.Join(problems, "; "))
 	}
 	mine := map[string]bool{}
 	for _, name := range dealt[part] {

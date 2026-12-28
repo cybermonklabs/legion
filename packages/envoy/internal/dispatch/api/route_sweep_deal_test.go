@@ -6,6 +6,7 @@ import (
 	"maps"
 	"math"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,9 +28,11 @@ import (
 //
 // With DISPATCH_ROUTE_SWEEP_SECONDS set, each part logs each row's seconds (logRowSeconds), so
 // this writes both seconds files again, run from this directory (only the ratios between rows
-// deal them, so a local run serves; the files hold the median of several hosted runs):
+// deal them, so a local run serves; the files hold the median of several hosted runs). It writes
+// new files beside the old ones only after every part passed, and moves them over the old ones
+// last, so no part reads a file while it is written:
 //
-//	DISPATCH_ROUTE_SWEEP_SECONDS=1 go test . -count=1 -v -run '^(TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter|TestTheMountedServerHoldsAHiddenViewerOnEveryRow)Part[0-9]+$' | awk -F'\t' '/route sweep seconds\t/ { if (!seen[$2]++) print "row\tseconds" > $2; print $3 "\t" $4 > $2 }'
+//	log=$(mktemp) && DISPATCH_ROUTE_SWEEP_SECONDS=1 go test . -count=1 -v -run '^(TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter|TestTheMountedServerHoldsAHiddenViewerOnEveryRow)Part[0-9]+$' > "$log" && awk -F'\t' '/route sweep seconds\t/ { f = $2 ".new"; if (!seen[f]++) print "row\tseconds" > f; print $3 "\t" $4 > f }' "$log" && for f in testdata/*_seconds.tsv.new; do mv "$f" "${f%.new}"; done
 
 // routeSweepSecondsVariable turns on logRowSeconds.
 const routeSweepSecondsVariable = "DISPATCH_ROUTE_SWEEP_SECONDS"
@@ -70,6 +73,9 @@ func unusedSeconds(seconds rowSeconds, rows []string) []string {
 // rowSeconds is each row's measured seconds, by its "METHOD pattern".
 type rowSeconds map[string]float64
 
+// rowForm is the form of a row: a method, a space and a path.
+var rowForm = regexp.MustCompile(`^[A-Z]+ /\S*$`)
+
 // parseRowSeconds reads a seconds file: the header "row\tseconds", then one line for each row, its
 // "METHOD pattern" and its seconds, a positive number. A line of another shape, a second line for a
 // row or another header is an error.
@@ -81,8 +87,8 @@ func parseRowSeconds(raw string) (rowSeconds, error) {
 	seconds := rowSeconds{}
 	for at, line := range lines[1:] {
 		fields := strings.Split(line, "\t")
-		if len(fields) != 2 || fields[0] == "" {
-			return nil, fmt.Errorf("line %d is %q, want a row and its seconds", at+2, line)
+		if len(fields) != 2 || !rowForm.MatchString(fields[0]) {
+			return nil, fmt.Errorf("line %d is %q, want a row (a method, a space and a path) and its seconds", at+2, line)
 		}
 		value, err := strconv.ParseFloat(fields[1], 64)
 		if err != nil || math.IsNaN(value) || math.IsInf(value, 0) || value <= 0 {
@@ -163,14 +169,17 @@ func dealBySeconds(rows []string, lanes int, weigh func(string) float64) [][]str
 }
 
 // dealProblems is what is wrong with a deal of rows to lanes (dealt), each lane named by name: a
-// lane dealt no row, a row dealt to no lane or to more than one, and a lane dealt a row that is
-// none of rows.
-func dealProblems(rows []string, dealt [][]string, name func(lane int) string) []string {
+// deal of other than lanes lanes, a lane dealt no row, a row dealt to no lane or to more than one,
+// and a lane dealt a row that is none of rows.
+func dealProblems(rows []string, dealt [][]string, lanes int, name func(lane int) string) []string {
 	listed := map[string]bool{}
 	for _, row := range rows {
 		listed[row] = true
 	}
 	var problems []string
+	if len(dealt) != lanes {
+		problems = append(problems, fmt.Sprintf("the deal has %d lanes, want %d", len(dealt), lanes))
+	}
 	lanesOf := map[string][]string{}
 	for lane, held := range dealt {
 		if len(held) == 0 {
@@ -228,12 +237,13 @@ func TestTheRouteSweepDealsNameWhatTheyMissOrRepeat(t *testing.T) {
 	seconds := readRowSeconds(t, driveSecondsPath)
 	logUnusedSeconds(t, driveSecondsPath, seconds, rows)
 	dealt := driveDeal(rows, seconds)
-	if problems := dealProblems(rows, dealt, driveLaneName); len(problems) != 0 {
+	lanes := driveParts * driveWorlds
+	if problems := dealProblems(rows, dealt, lanes, driveLaneName); len(problems) != 0 {
 		t.Fatalf("the read drive's deal: %v", problems)
 	}
 	expect := func(t *testing.T, dealt [][]string, opens string) {
 		t.Helper()
-		problems := dealProblems(rows, dealt, driveLaneName)
+		problems := dealProblems(rows, dealt, lanes, driveLaneName)
 		if len(problems) != 1 || !strings.HasPrefix(problems[0], opens) {
 			t.Errorf("the check of the deal says %q, want one problem that opens %q", problems, opens)
 		}
@@ -268,14 +278,37 @@ func TestTheRouteSweepDealsNameWhatTheyMissOrRepeat(t *testing.T) {
 			return d
 		}), driveLaneName(len(dealt)-1)+" is dealt no row")
 	})
+	t.Run("a deal of one lane more than the parts drive", func(t *testing.T) {
+		expect(t, spoil(func(d [][]string) [][]string {
+			extra := []string{d[many][0]}
+			d[many] = d[many][1:]
+			return append(d, extra)
+		}), fmt.Sprintf("the deal has %d lanes, want %d", lanes+1, lanes))
+	})
 	t.Run("a measured row that is no row of the list", func(t *testing.T) {
 		stale := maps.Clone(seconds)
 		stale["GET /api/v1/nowhere"] = 100
-		if unused := unusedSeconds(stale, rows); !slices.Equal(unused, []string{"GET /api/v1/nowhere"}) {
-			t.Errorf("the stale seconds name %q as weighing no row, want GET /api/v1/nowhere alone", unused)
+		want := append(unusedSeconds(seconds, rows), "GET /api/v1/nowhere")
+		slices.Sort(want)
+		if unused := unusedSeconds(stale, rows); !slices.Equal(unused, want) {
+			t.Errorf("the stale seconds name %q as weighing no row, want %q", unused, want)
 		}
-		if problems := dealProblems(rows, driveDeal(rows, stale), driveLaneName); len(problems) != 0 {
+		if problems := dealProblems(rows, driveDeal(rows, stale), lanes, driveLaneName); len(problems) != 0 {
 			t.Errorf("the deal by the stale seconds: %v, want every row dealt once", problems)
+		}
+	})
+	t.Run("a measured row the table no longer lists", func(t *testing.T) {
+		if _, measured := seconds[moved]; !measured {
+			t.Fatalf("%s does not list %s, so dropping it from the table leaves no stale weight", driveSecondsPath, moved)
+		}
+		fewer := slices.DeleteFunc(slices.Clone(rows), func(row string) bool { return row == moved })
+		want := append(unusedSeconds(seconds, rows), moved)
+		slices.Sort(want)
+		if unused := unusedSeconds(seconds, fewer); !slices.Equal(unused, want) {
+			t.Errorf("with %s dropped from the table, the seconds name %q as weighing no row, want %q", moved, unused, want)
+		}
+		if problems := dealProblems(fewer, driveDeal(fewer, seconds), lanes, driveLaneName); len(problems) != 0 {
+			t.Errorf("the deal of the table without %s: %v, want every row dealt once", moved, problems)
 		}
 	})
 	t.Run("a row the seconds file does not list", func(t *testing.T) {
@@ -283,15 +316,15 @@ func TestTheRouteSweepDealsNameWhatTheyMissOrRepeat(t *testing.T) {
 		delete(unmeasured, moved)
 		var known []float64
 		for _, row := range rows {
-			if row != moved {
-				known = append(known, seconds[row])
+			if value, listed := seconds[row]; listed && row != moved {
+				known = append(known, value)
 			}
 		}
 		slices.Sort(known)
 		if got, want := unmeasured.weigh(rows)(moved), known[len(known)/2]; got != want || got <= 0 {
 			t.Errorf("%s, which the seconds file does not list, weighs %v s, want the median of the rows it lists, %v s", moved, got, want)
 		}
-		if problems := dealProblems(rows, driveDeal(rows, unmeasured), driveLaneName); len(problems) != 0 {
+		if problems := dealProblems(rows, driveDeal(rows, unmeasured), lanes, driveLaneName); len(problems) != 0 {
 			t.Errorf("the deal with %s not measured: %v, want every row dealt once", moved, problems)
 		}
 	})
@@ -299,6 +332,9 @@ func TestTheRouteSweepDealsNameWhatTheyMissOrRepeat(t *testing.T) {
 		{"another header", "route\tseconds\nGET /a\t1\n", "opens \"route\\tseconds\""},
 		{"a line of three fields", "row\tseconds\nGET /a\t1\t2\n", "line 2 is"},
 		{"a line with no row", "row\tseconds\n\t1\n", "line 2 is"},
+		{"a row that is no method and path", "row\tseconds\ngarbage\t1\n", "line 2 is"},
+		{"a row with a lowercase method", "row\tseconds\nget /a\t1\n", "line 2 is"},
+		{"a row of a path with a space", "row\tseconds\nGET /a b\t1\n", "line 2 is"},
 		{"no seconds", "row\tseconds\nGET /a\tx\n", "line 2 gives \"x\" seconds"},
 		{"zero seconds", "row\tseconds\nGET /a\t0\n", "line 2 gives \"0\" seconds"},
 		{"negative seconds", "row\tseconds\nGET /a\t-1\n", "line 2 gives \"-1\" seconds"},

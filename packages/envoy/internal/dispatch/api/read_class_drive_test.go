@@ -744,11 +744,14 @@ func driveReadPart(t *testing.T) {
 	seconds := readRowSeconds(t, driveSecondsPath)
 	logUnusedSeconds(t, driveSecondsPath, seconds, all)
 	dealt := driveDeal(all, seconds)
-	if problems := dealProblems(all, dealt, driveLaneName); len(problems) != 0 {
+	if problems := dealProblems(all, dealt, driveParts*driveWorlds, driveLaneName); len(problems) != 0 {
 		t.Fatalf("the deal of the table's %d read rows to the worlds of the %d parts: %s", len(all), driveParts, strings.Join(problems, "; "))
 	}
 	named := driveRowsNamed(t, drives)
+	// lanes holds the rows of each world that drives any, and dealtWorld each such world's place
+	// in the deal, so a world keeps its name where the row filter leaves another world no row.
 	var lanes [][]string
+	var dealtWorld []int
 	rows := 0
 	for world := range driveWorlds {
 		var lane []string
@@ -759,6 +762,7 @@ func driveReadPart(t *testing.T) {
 		}
 		if len(lane) > 0 {
 			lanes = append(lanes, lane)
+			dealtWorld = append(dealtWorld, world)
 			rows += len(lane)
 		}
 	}
@@ -768,6 +772,9 @@ func driveReadPart(t *testing.T) {
 		}
 		t.Fatalf("part %d of %d is dealt none of the %d read rows", part+1, driveParts, len(all))
 	}
+	// Each world opens its store inside its own subtest, which skips there with no test database;
+	// the part skips first, so the count of the rows its worlds drove holds only where they ran.
+	storetest.SkipWithoutDatabase(t)
 	worlds := len(lanes)
 	driven := make([]int, worlds)
 	// Each world's last observation runs from its last row until every world of the part has
@@ -782,7 +789,7 @@ func driveReadPart(t *testing.T) {
 			running.Go(func() {
 				done := sync.OnceFunc(rowsDriven.Done)
 				defer done()
-				t.Run(fmt.Sprintf("world %d of %d", first+1, worlds), func(t *testing.T) {
+				t.Run(fmt.Sprintf("world %d of %d", dealtWorld[first]+1, driveWorlds), func(t *testing.T) {
 					world := newDriveWorld(t)
 					world.calibrate(t)
 					world.precheck(t)
@@ -863,10 +870,28 @@ func (w *driveWorld) precheck(t *testing.T) {
 		return all, unmarked
 	}
 
+	// The tie statement inserts only where no row ties the pair yet, and a server whose session
+	// cache is cold sends it either way, so the pair's row, read outside the traced pool, shows
+	// the read tied a session that no seed or template tied before it.
+	ties := func() int {
+		t.Helper()
+		var rows int
+		if err := w.raw.Pool.QueryRow(context.Background(), `select count(*) from session_owners where session_id = $1 and login = $2`,
+			driveUntiedSession, drivePerson).Scan(&rows); err != nil {
+			t.Fatalf("count the ties of session %s to %s: %v", driveUntiedSession, drivePerson, err)
+		}
+		return rows
+	}
+	if before := ties(); before != 0 {
+		t.Fatalf("before the pre-check's first read of a session, %d rows tie session %s to %s, want none", before, driveUntiedSession, drivePerson)
+	}
 	untied := w.brokerSend("a read-only token of a session no request has tied", w.untiedReadOnly)
 	tie := send(untied, "the pre-check's first read of a session", "/api/v1/whoami")
 	if tied, _ := count(tie, statementOf(`\binsert\s+into\s+session_owners\b`)); tied != 1 {
 		t.Fatalf("the pre-check's first read of a session made %d inserts into session_owners, want its tie: %v", tied, writesIn(tie))
+	}
+	if after := ties(); after != 1 {
+		t.Fatalf("after the pre-check's first read of a session, %d rows tie session %s to %s, want its tie", after, driveUntiedSession, drivePerson)
 	}
 
 	trees := send(readOnly, "the pre-check's read of a version no other test has shown", "/api/v1/artifacts/$prose/versions/1")
