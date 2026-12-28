@@ -140,7 +140,8 @@ func makeProjectPrivate(t testing.TB, database *store.Store, deps Deps, project 
 //
 // A status comment that Dispatch wrote names issues of other projects in its text, and the check
 // keeps an excerpt of it. Once one of those projects is private with bob off its list, the replay
-// leaves the comment's offer out, and a person's comment of the same text stays.
+// leaves the comment's offer out, and a person's comment of the same text, on another issue since
+// the check offers one item of an issue, stays.
 //
 // At main the replay answers the kept bytes as they are, so every row fails at its second repeat.
 func TestAKeyedRepeatLeavesOutEachOfferItsCallerMayNoLongerRead(t *testing.T) {
@@ -307,7 +308,8 @@ func TestAKeyedRepeatLeavesOutEachOfferItsCallerMayNoLongerRead(t *testing.T) {
 		body := "Dispatch changed the zymurgy ledger totals below.\n\n- " + child.Key + " moved from `triage` to `done` (`include_children`)"
 		goes := storeLegacyStatusComment(t, &privateProjectRig{brokerTokenRig: &brokerTokenRig{
 			handler: handler, deps: deps, database: database, served: served}}, parent.Key, body)
-		stays := searchComment(t, handler, parent.Key, "alice", body)
+		other := createInteractionIssue(t, handler, "HOME", "Garden notes", "Notes on the garden.")
+		stays := searchComment(t, handler, other.Key, "alice", body)
 		drainSearchItems(t, t.Context(), database)
 
 		send := func(what string) *httptest.ResponseRecorder {
