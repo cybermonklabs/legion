@@ -29,9 +29,19 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 	admin := adminDatabaseURL(t)
 	var store *Store
 	var next int
+	var profDump, profApply, profDown, profOpen time.Duration
+	var profDumps, profApplies int
+	profBegan := time.Now()
+	defer func() {
+		t.Logf("PROFDOWN range %d-%d: dump %.1fs/%d, apply %.1fs/%d, down %.1fs, open %.1fs, total %.1fs", start, end, profDump.Seconds(), profDumps, profApply.Seconds(), profApplies, profDown.Seconds(), profOpen.Seconds(), time.Since(profBegan).Seconds())
+	}()
 	applyAgain := func(through int) {
 		for _, pending := range migrations[next:through] {
-			if err := store.applyMigration(ctx, migrations, pending); err != nil {
+			profAt := time.Now()
+			err := store.applyMigration(ctx, migrations, pending)
+			profApply += time.Since(profAt)
+			profApplies++
+			if err != nil {
 				failures = append(failures, fmt.Errorf("after %s ran, applying %s fails: %w", migrations[next].DownName, pending.Name, err))
 				store.Pool.Close()
 				store = nil
@@ -52,23 +62,40 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 			if i > 0 {
 				predecessor = migrations[i-1].Version
 			}
+			profAt := time.Now()
 			store = openTemplateCopy(t, admin, ladder.template(t, admin, predecessor))
+			profOpen += time.Since(profAt)
 		}
 		databaseURL := store.Pool.Config().ConnString()
+		profAt := time.Now()
 		before := schemaDump(t, databaseURL)
-		if err := store.applyMigration(ctx, migrations, migration); err != nil {
+		profDump += time.Since(profAt)
+		profDumps++
+		profAt = time.Now()
+		profErr := store.applyMigration(ctx, migrations, migration)
+		profApply += time.Since(profAt)
+		profApplies++
+		if err := profErr; err != nil {
 			t.Fatalf("migrate through %s: %v", migration.Name, err)
 		}
 		conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
 		if err != nil {
 			t.Fatalf("connect to apply %s: %v", migration.DownName, err)
 		}
+		profAt = time.Now()
 		applied := runDownFile(ctx, conn, migration.DownName, migration.Down)
+		profDown += time.Since(profAt)
 		_ = conn.Close(ctx)
 		ran = append(ran, migration.DownName)
 		if applied != nil {
 			failures = append(failures, fmt.Errorf("%s, applied right after %s, fails: %w", migration.DownName, migration.Name, applied))
-		} else if diff := schemaDiff(before, schemaDump(t, databaseURL)); diff != "" {
+		} else if diff := func() string {
+			profAt := time.Now()
+			after := schemaDump(t, databaseURL)
+			profDump += time.Since(profAt)
+			profDumps++
+			return schemaDiff(before, after)
+		}(); diff != "" {
 			failures = append(failures, fmt.Errorf(
 				"%s does not restore the schema that stood before %s; the schema before %s (-) against the schema after it and %s (+):\n%s",
 				migration.DownName, migration.Name, migration.Name, migration.DownName, diff))
@@ -218,6 +245,7 @@ func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 	if _, err := exec.LookPath("pg_dump"); err != nil {
 		testdb.SkipOutsideCI(t, "pg_dump is not on PATH: install PostgreSQL 18's client (postgresql-client-18)")
 	}
+	profCase := time.Now()
 	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
 	if err != nil {
 		t.Fatalf("load the set the down files belong to: %v", err)
@@ -246,6 +274,7 @@ func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 	}
 	t.Logf("parsed down-file modes: ordinary=%d concurrent-drop=%d file-owned=%d; files with top-level LOCK TABLE=%d",
 		modes[downInOneTransaction], modes[downOutsideATransaction], modes[downOwnTransaction], topLevelLocks)
+	t.Logf("PROFDOWN load and parse %.1fs", time.Since(profCase).Seconds())
 	ranges := downRanges(migrations, 8)
 	if len(ranges) == 0 {
 		t.Fatal("the loaded migration set contains no down files")
@@ -259,6 +288,7 @@ func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 		}
 		ladder.template(t, admin, predecessor)
 	}
+	t.Logf("PROFDOWN ladder done at %.1fs", time.Since(profCase).Seconds())
 	results := make([][]string, len(ranges))
 	t.Run("migration ranges", func(t *testing.T) {
 		for part, r := range ranges {
