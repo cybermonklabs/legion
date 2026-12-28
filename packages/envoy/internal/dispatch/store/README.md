@@ -58,6 +58,44 @@ Correcting the connection does not move or remove objects left by an earlier par
 A passing `envoy-dispatch versions` check does not establish this requirement: it checks recorded identities and can pass on an existing non-public schema.
 That command exits 1 for a recorded version that its image has no file of, as after a rollback, although a boot of that image leaves such a row alone and is not refused for it.
 
+## Lock-wait preparation
+
+pgx prepares new statements before executing a batch.
+Preparation can wait for a relation's lock through a table reference, a composite type or function resolution, before a timeout lift queued in that batch executes.
+
+The recognizer accepts a closed scalar expression or a complete reviewed query template.
+Its scalar branch accepts one `SELECT` of an advisory-lock call whose arguments contain literals, explicitly catalog-cast parameters, parentheses, closed catalog scalar casts and text concatenation through `OPERATOR(pg_catalog.||)`.
+It accepts no `FROM`, bare or dotted row name, subquery, generic output alias, `ORDER BY` or `PERFORM`.
+The permitted catalog calls are `pg_advisory_lock`, `pg_advisory_lock_shared`, `pg_advisory_xact_lock` and `pg_advisory_xact_lock_shared` with an `int8` key or two `int4` keys; `hashtext(text)`; `hashtextextended(text,int8)`; `lower(text)`; and `btrim(text)`.
+The closed types are `pg_catalog.text`, `pg_catalog.int4`, `pg_catalog.int8` and `pg_catalog.bool`.
+The type of each expression must establish the catalog signature, including the built-in widening of an `int4` key to `int8`; a Go argument's type or a pgx-inferred OID proves nothing about this boundary.
+
+The complete templates are the exclusive, shared and try modes of `public.owner_lock`.
+Each template has one SQL source shared with its production callers.
+Every owner-function argument pins the reviewed `(pg_catalog.text, pg_catalog.int4, pg_catalog.text[], pg_catalog.float8, pg_catalog.float8)` signature, including the two zero windows.
+Template comparison ignores only whitespace, comments and unquoted keyword case.
+Literals, quoted identifiers, casts, parameter positions and statement boundaries remain exact; no prefix, wildcard or extra clause matches.
+Recognition stops at 256 tokens or 16 nested expressions.
+Unknown syntax or a bound overflow takes the conservative path.
+
+`ExecSessionLockWait` runs on a connection outside a transaction and sends the lift and lock as one unprepared extended-protocol batch with one Sync.
+It executes the lift before parsing the lock, so even cold lock preparation runs under the lifted bound.
+Their implicit transaction keeps the lift in force until the batch ends, then restores the session's bound.
+Arguments remain bound parameters; their types are inferred by PostgreSQL from the lock SQL.
+The helper also accepts the exact production session forms: `select pg_advisory_lock($1)`, `select pg_advisory_lock(hashtext($1))` and the GraphQL slot statement built from `graphQLSlotSQLKey`.
+These additional forms are admitted only for execution after the lift, not for preparation before it.
+Unknown SQL, query-rewriter arguments and a connection already in a transaction are refused before sending anything and leave the session open.
+A batch failure closes the session because a lock can be granted before the statement reports an error.
+
+## Wire-observed test fixtures
+
+The raw socket observers used by session-lock tests, `storetest.SentStore` and cancellation fixtures require a separately configured local PostgreSQL fixture with `sslmode=disable`.
+They refuse primary or fallback TLS settings before dialing, without changing certificate verification or authentication settings.
+The observers validate the entire original host and fallback set before dialing and pin any resolved `localhost` addresses; plaintext TCP destinations must resolve only to loopback addresses, and Unix sockets are local fixtures too.
+The cancel proxy retains the original upstream configuration separately from the pool configuration that it rewrites to reach its listener, binds each backend's protocol cancel identity to the peer that carried its connection, and forwards held cancels only to that peer under its bound.
+Its optional client-facing TLS protects the test client leg, not the upstream leg.
+The observers wrap the socket rather than `Frontend.Trace` because `pgconn.ExecBatch` writes directly to the connection.
+A post-TLS connection wrapper is unsuitable: pgx needs the concrete `*tls.Conn` for SCRAM channel binding.
 ## Migration guardrails
 
 A reviewed statement-local exception to a Squawk finding uses Squawk's `-- squawk-ignore <rule>` comment on the line of the finding or the line before it.
