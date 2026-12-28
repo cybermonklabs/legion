@@ -150,7 +150,7 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 	if assigned != nil {
 		entry = assigned.Delivered.Entry
 	}
-	if role == claim.RoleReviewer && req.PullRequest != nil &&
+	if assigned == nil && role == claim.RoleReviewer && req.PullRequest != nil &&
 		(refusal == nil || refusal.Code == "REVIEW_PULL_REQUEST_NOT_ASSIGNED") {
 		answer, err := s.completedNamedReview(ctx, &req, &c, entry, target.HeadSHA)
 		if err != nil {
@@ -190,12 +190,22 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 	if err := store.Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if assigned != nil {
-			current, err := s.records.ReviewAssignmentOf(ctx, tx, grant.Issue)
-			if err != nil {
-				return err
+			current := assigned
+			if !assigned.Delivered.Reported {
+				current, err = s.records.ReviewAssignmentOf(ctx, tx, grant.Issue)
+				if err != nil {
+					return err
+				}
 			}
 			if current == nil || current.Delivered == nil || current.Delivered.Entry != assigned.Delivered.Entry {
 				return errAssignedReviewReplaced
+			}
+			if current.Delivered.Reported {
+				submitted.ReviewID, err = s.records.CompletedSubmittedReviewID(ctx, tx, submitted.Issue, submitted.Request)
+				if err == nil && submitted.ReviewID == 0 {
+					return errAssignedReviewReported
+				}
+				return err
 			}
 		}
 		submitted, err = s.records.StartSubmittedReview(ctx, tx, submitted)
@@ -208,6 +218,10 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 	}); err != nil {
 		if errors.Is(err, errAssignedReviewReplaced) {
 			s.writeFailure(w, r, http.StatusConflict, "REVIEW_ASSIGNMENT_STALE", "The assigned review was replaced before submission.")
+			return
+		}
+		if errors.Is(err, errAssignedReviewReported) {
+			s.writeFailure(w, r, http.StatusConflict, "REVIEW_ASSIGNMENT_STALE", "The assigned review was already reported. Retry the original submission to recover its answer.")
 			return
 		}
 		s.logRequestFailure(r, err, "api: record a review submission", "issue", grant.Issue)

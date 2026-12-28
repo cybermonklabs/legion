@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -24,15 +25,29 @@ import (
 )
 
 func (s *server) assignedReviewOfClaim(ctx context.Context, grant credential.Grant, issue record.Issue, c supervise.Claim) (*record.ReviewAssignment, error) {
-	if grant.Role != claim.RoleReviewer || c.Session == "" || !s.grants.StillMatches(grant, c) ||
-		(issue.Phase != phase.Verifying && issue.Phase != phase.Done) {
+	if grant.Role != claim.RoleReviewer || c.Session == "" || !s.grants.StillMatches(grant, c) {
 		return nil, nil
 	}
 	var assignment *record.ReviewAssignment
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		active, err := s.records.ReviewAssignmentOf(ctx, tx, issue.Key)
-		if err == nil && active != nil && active.Delivered != nil && active.Delivered.Worker == grant.Claim {
-			assignment = active
+		var unserved *record.ReviewAssignment
+		if issue.Phase == phase.Verifying || issue.Phase == phase.Done {
+			active, err := s.records.ReviewAssignmentOf(ctx, tx, issue.Key)
+			if err != nil {
+				return err
+			}
+			if active != nil && active.Delivered != nil && active.Delivered.Worker == grant.Claim {
+				if active.ServedBy(c, c.Session) {
+					assignment = active
+					return nil
+				}
+				unserved = active
+			}
+		}
+		var err error
+		assignment, err = record.ReportedAssignedReview(ctx, tx, issue, c)
+		if err == nil && assignment == nil {
+			assignment = unserved
 		}
 		return err
 	})
@@ -59,8 +74,36 @@ func (s *server) completeAssignedReview(w http.ResponseWriter, r *http.Request, 
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACTS_UNAVAILABLE", "workflow completion is unavailable")
 		return dispatch.Handoff{}
 	}
+	if !a.ServedBy(c, c.Session) || c.Tree != issue.Tree || req.Commit != a.Head {
+		s.writeFailure(w, r, http.StatusConflict, "REVIEW_ASSIGNMENT_STALE",
+			"The claim does not serve the current assigned review at the delivered head and joined inputs.")
+		return dispatch.Handoff{}
+	}
 	entry := a.Delivered.Entry
-	key := fmt.Sprintf("handoff:assigned-review:%s:%d:%d:%d:%s", issue.Key, a.TreeGeneration, a.Generation, entry, c.Session)
+	recordKey := fmt.Sprintf("handoff:assigned-review:%s:%d:%d:%d:%s", issue.Key, a.TreeGeneration, a.Generation, entry, c.Session)
+	body, err := json.Marshal(struct {
+		Commit, Summary, Report string
+		FailedTasks             []string
+	}{req.Commit, req.Summary, req.Report, req.FailedTasks})
+	if err != nil {
+		panic(fmt.Sprintf("api: encode the assigned handoff's key: %v", err))
+	}
+	digest := sha256.Sum256(body)
+	key := recordKey + ":" + hex.EncodeToString(digest[:])
+	if a.Delivered.Reported {
+		applied, err := intake.Applied(r.Context(), s.pool, "api", []string{key})
+		switch {
+		case err != nil:
+			s.logRequestFailure(r, err, "api: read the completed assigned review", "issue", issue.Key)
+			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the completed assigned review")
+		case applied[key]:
+			s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
+		default:
+			s.writeFailure(w, r, http.StatusConflict, retryChangedCode,
+				"The assigned review was already reported. Retry the original completion to recover its answer.")
+		}
+		return dispatch.Handoff{}
+	}
 	fact := intake.HandoffComplete{Issue: issue.Key, Claim: grant.Claim, Role: claim.RoleReviewer, Task: a.Delivered.PullTask,
 		Generation: issue.Generation, Entry: entry, Session: c.Session, Commit: req.Commit, Summary: req.Summary, Report: req.Report,
 		Received: at, AssignedReview: true, FailedTasks: req.FailedTasks}
@@ -68,25 +111,30 @@ func (s *server) completeAssignedReview(w http.ResponseWriter, r *http.Request, 
 	ctx := s.readOnce(r.Context(), fact)
 	judgment, err := s.applyThrough(ctx, "api", key, fact, workflowcore.Judge(s.completions, key))
 	if err == nil && judgment.Duplicate {
-		s.answerKeyApplied(w, r, applying, true, c.Session, req.Report, key)
+		s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
 		return dispatch.Handoff{}
 	}
 	if !errors.Is(err, workflowcore.ErrTakes) {
 		s.answerApplied(w, r, applying, judgment, err, dispatch.Handoff{})
 		return dispatch.Handoff{}
 	}
-	wrote, refusal := s.writeHandoffRecord(r, issue.Key, word, c.Session, req.Report, key)
+	wrote, refusal := s.writeHandoffRecord(r, issue.Key, word, c.Session, req.Report, recordKey)
 	if refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return dispatch.Handoff{}
 	}
 	fact.HandoffRecord, fact.HandoffVersion = wrote.ID, wrote.Version
 	result, err := s.applyThrough(ctx, "api", key, fact, workflowcore.Completion(s.completions, key))
+	if err == nil && result.Duplicate {
+		s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
+		return dispatch.Handoff{}
+	}
 	s.answerApplied(w, r, applying, result, err, wrote)
 	return wrote
 }
 
 var errAssignedReviewReplaced = errors.New("the delivered review assignment was replaced")
+var errAssignedReviewReported = errors.New("the delivered review assignment was already reported")
 
 func assignedReviewRequestKey(submitted record.SubmittedReview) string {
 	sum := sha256.Sum256([]byte(submitted.Request + ":" + submitted.Session))
@@ -106,6 +154,9 @@ func (s *server) assignedReviewTarget(ctx context.Context, issue record.Issue, c
 	if req.Head != a.Head {
 		return reviewSubmissionTarget{}, &intake.Refusal{Status: http.StatusConflict, Code: "REVIEW_HEAD_MOVED",
 			Message: "Submit the assigned review naming the delivered head you read."}, nil
+	}
+	if a.Delivered.Reported {
+		return reviewSubmissionTarget{PullRequest: a.PullRequest()}, nil, nil
 	}
 	var current *record.StoredPlan
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {

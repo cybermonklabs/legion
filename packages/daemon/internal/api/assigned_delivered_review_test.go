@@ -63,6 +63,7 @@ func TestAssignedDeliveredReview(t *testing.T) {
 		{name: "stale_inputs_at_assignment", author: "implementer"},
 		{name: "ordinary_after_report", author: "implementer", pass: true},
 		{name: "replay", author: "implementer", replay: true, pass: true},
+		{name: "replay_with_queued_assignment", author: "implementer", replay: true, pass: true},
 		{name: "qualified_pass", author: "implementer", pass: true},
 		{name: "merge_without_timestamp", author: "implementer", pass: true},
 		{name: "failure", author: "implementer", fail: true, replay: true},
@@ -70,8 +71,9 @@ func TestAssignedDeliveredReview(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
 			mixed := strings.HasPrefix(tc.name, "mixed_targets")
+			queuedRetry := tc.name == "replay_with_queued_assignment"
 			var inputAuthor claim.Agent
-			if mixed || tc.changedInputs || tc.name == "stale_inputs_at_assignment" {
+			if mixed || tc.changedInputs || queuedRetry || tc.name == "stale_inputs_at_assignment" {
 				inputAuthor = "implementer"
 			}
 			withoutMergeTime := tc.name == "merge_without_timestamp"
@@ -343,30 +345,36 @@ func TestAssignedDeliveredReview(t *testing.T) {
 			review := map[string]any{"grantId": reviewer.grant(t), "pullRequest": ReviewPullRequest{Repo: assignedRepo, Number: 42},
 				"event": verdict, "head": readHead, "body": "Read the delivered implementation and its inputs."}
 			var reviewID int64
+			var submission *httptest.ResponseRecorder
+			var submissionBody string
 			if !tc.withoutReceipt {
-				seen := submitReview(h, review)
+				submission = submitReview(h, review)
 				if tc.wrongHead {
-					refused(t, seen, http.StatusConflict, "REVIEW_HEAD_MOVED")
+					refused(t, submission, http.StatusConflict, "REVIEW_HEAD_MOVED")
 					if len(github.creates()) != 0 {
 						t.Fatal("the old-head review was posted")
 					}
-				} else if seen.Code != http.StatusOK {
-					t.Fatalf("submit the review: %d %s", seen.Code, seen.Body)
-				} else if withoutMergeTime {
-					answer := submitted(t, seen)
+				} else if submission.Code != http.StatusOK {
+					t.Fatalf("submit the review: %d %s", submission.Code, submission.Body)
+				} else if withoutMergeTime || tc.replay {
+					submissionBody = submission.Body.String()
+					answer := submitted(t, submission)
 					if answer.Head != headSHA || answer.ReviewID <= 0 {
 						t.Fatalf("submit review at delivered head %s: %+v", headSHA, answer)
 					}
 					reviewID = answer.ReviewID
 				}
 			}
-			if tc.changedInputs {
+			changeInput := func(join bool) {
 				recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
-					if err := records.SetPassedHead(ctx, tx, assignedIssue, 1, "dependency", nextSideHead); err != nil || !tc.replaced {
+					if err := records.SetPassedHead(ctx, tx, assignedIssue, 1, "dependency", nextSideHead); err != nil || !join {
 						return err
 					}
 					return records.SetJoinedHeads(ctx, tx, assignedIssue, 1, plan.DefaultTask, headSHA, map[string]string{"dependency": nextSideHead})
 				})
+			}
+			if tc.changedInputs {
+				changeInput(tc.replaced)
 			}
 			if tc.name == "stale_assignment_refusal" {
 				other := assignPull(43, nextSideHead)
@@ -430,26 +438,110 @@ func TestAssignedDeliveredReview(t *testing.T) {
 			default:
 				refused(t, answered, http.StatusConflict, "REVIEW_ASSIGNMENT_STALE")
 			}
-			if withoutMergeTime {
-				var receipts int
-				err := h.store.Pool().QueryRow(t.Context(), `select count(*) from assigned_review_reports r
-					join submitted_reviews s using (entry, issue, repo, number, head, session, review_id)
-					where r.issue = $1 and r.generation = 1 and r.repo = $2 and r.number = 42 and r.head = $3
-					and r.session = $4 and r.entry = $5 and r.review_id = $6 and r.verdict = 'pass'
-					and s.claim = $7 and s.event = 'approve'`, assignedIssue, assignedRepo, headSHA,
-					reviewer.session, entry, reviewID, string(reviewer.token)).Scan(&receipts)
-				if err != nil || receipts != 1 {
-					t.Fatalf("handoff must use GitHub approval %d at head %s from session %s and entry %d: %d matching receipts, %v",
-						reviewID, headSHA, reviewer.session, entry, receipts, err)
-				}
-			}
+			var dispatchRecord string
 			if tc.replay {
-				if repeat := submitReview(h, review); repeat.Code != http.StatusOK && repeat.Code != http.StatusConflict {
-					t.Fatalf("review replay: %d %s", repeat.Code, repeat.Body)
+				if len(h.handoffs.written) != 1 {
+					t.Fatalf("first handoff created %d Dispatch records, want one", len(h.handoffs.written))
 				}
-				h.complete(report)
+				first := h.handoffs.written[0]
+				dispatchRecord = first.record.ID
+				if first.issue != assignedIssue || first.phase != "review" || first.session != reviewer.session ||
+					first.body != report.Report || dispatchRecord == "" || first.record.Version != 1 {
+					t.Fatalf("first handoff stored the wrong Dispatch record: %+v", first)
+				}
+				held := h.stored(reviewer.token)
+				if !a.ServedBy(held, reviewer.session) {
+					generation, served := held.ServingAt(a.Generation, phase.Reviewing, claim.RoleReviewer)
+					t.Fatalf("after handoff the reviewer serves generation %d, entry %d, session %s; want the original generation %d, entry %d, session %s",
+						generation, served, held.Session, a.Generation, entry, reviewer.session)
+				}
+				if issue := readIssue(t, h, assignedIssue); tc.fail && (issue.Generation != 2 || issue.NextChange != 2) {
+					t.Fatalf("the rejection should already have started its correction before the retry: %+v", issue)
+				}
+				var replacement *record.ReviewAssignment
+				if queuedRetry {
+					changeInput(true)
+					if second := assign(); second.Code != http.StatusOK {
+						t.Fatalf("assign the changed inputs after the first report: %d %s", second.Code, second.Body)
+					}
+					replacement = reviewAssignmentOf(t, h, assignedIssue)
+					held = h.stored(reviewer.token)
+					if replacement == nil || replacement.Delivered == nil || replacement.Delivered.Entry <= entry ||
+						replacement.Delivered.Worker != reviewer.token || replacement.ServedBy(held, reviewer.session) ||
+						!a.ServedBy(held, reviewer.session) {
+						t.Fatalf("want a new queued assignment while the reviewer still serves entry %d: %+v", entry, replacement)
+					}
+				}
+				if repeat := h.complete(report); repeat.Code != answered.Code || repeat.Body.String() != answered.Body.String() {
+					t.Errorf("assigned handoff replay = %d %q, want original %d %q",
+						repeat.Code, repeat.Body, answered.Code, answered.Body)
+				}
+				if repeat := submitReview(h, review); repeat.Code != submission.Code || repeat.Body.String() != submissionBody {
+					t.Errorf("assigned submit replay = %d %q, want original %d %q",
+						repeat.Code, repeat.Body, submission.Code, submissionBody)
+				}
+				changedReport := report
+				changedReport.Report = `{"summary":"Changed review report"}`
+				refused(t, h.complete(changedReport), http.StatusConflict, "HANDOFF_RETRY_CHANGED")
+				changedReport = report
+				changedReport.Summary = "Changed completion summary"
+				refused(t, h.complete(changedReport), http.StatusConflict, "HANDOFF_RETRY_CHANGED")
+				changedReport = report
+				changedReport.FailedTasks = []string{plan.DefaultTask}
+				refused(t, h.complete(changedReport), http.StatusConflict, "HANDOFF_RETRY_CHANGED")
+				changedReport = report
+				changedReport.Commit = pushedSHA
+				refused(t, h.complete(changedReport), http.StatusConflict, "REVIEW_ASSIGNMENT_STALE")
+				originalBody := review["body"]
+				review["body"] = "Changed review submission"
+				refused(t, submitReview(h, review), http.StatusConflict, "REVIEW_ASSIGNMENT_STALE")
+				review["body"] = originalBody
+				review["head"] = pushedSHA
+				refused(t, submitReview(h, review), http.StatusConflict, "REVIEW_HEAD_MOVED")
+				review["head"] = readHead
+				originalPull := review["pullRequest"]
+				review["pullRequest"] = ReviewPullRequest{Repo: assignedRepo, Number: 43}
+				refused(t, submitReview(h, review), http.StatusConflict, "REVIEW_PULL_REQUEST_NOT_ASSIGNED")
+				review["pullRequest"] = originalPull
+				if replacement != nil {
+					queuedEntry := replacement.Delivered.Entry
+					machine, found := h.supervisor.Machine(reviewer.token)
+					if !found {
+						t.Fatal("the original reviewer claim disappeared")
+					}
+					if retired, err := machine.RetireStoppedTask(t.Context(), phase.Reviewing, 1, entry); err != nil || !retired {
+						t.Fatalf("retire the reported entry %d: %t, %v", entry, retired, err)
+					}
+					hold(queuedEntry, queuedEntry, task)
+					refused(t, h.complete(report), http.StatusConflict, "REVIEW_ASSIGNMENT_STALE")
+					refused(t, submitReview(h, review), http.StatusConflict, "REVIEW_ASSIGNMENT_NOT_SERVED")
+					if saved := reviewAssignmentOf(t, h, assignedIssue); !reflect.DeepEqual(saved, replacement) {
+						t.Fatalf("the request for entry %d changed the new assignment: before %+v, after %+v", entry, replacement, saved)
+					}
+				}
+				if writes := h.handoffs.written; len(writes) != 1 || !reflect.DeepEqual(writes[0], first) {
+					t.Fatalf("replaying or changing the handoff changed its Dispatch record: %+v", writes)
+				}
 				if len(github.creates()) != 1 {
 					t.Fatalf("replaying the review posted %d GitHub reviews", len(github.creates()))
+				}
+			}
+			if withoutMergeTime || tc.replay {
+				var receipts, matched int
+				reportVerdict := "pass"
+				if tc.fail {
+					reportVerdict = "fail"
+				}
+				err := h.store.Pool().QueryRow(t.Context(), `select
+					(select count(*) from submitted_reviews where issue = $1), count(*)
+					from assigned_review_reports r join submitted_reviews s using (entry, issue, repo, number, head, session, review_id)
+					where r.issue = $1 and r.generation = 1 and r.repo = $2 and r.number = 42 and r.head = $3
+					and r.session = $4 and r.entry = $5 and r.review_id = $6 and r.verdict = $7 and s.claim = $8
+					and s.event = $9 and ($10 = '' or r.handoff = $10)`, assignedIssue, assignedRepo, headSHA,
+					reviewer.session, entry, reviewID, reportVerdict, string(reviewer.token), verdict, dispatchRecord).Scan(&receipts, &matched)
+				if err != nil || receipts != 1 || matched != 1 {
+					t.Fatalf("handoff must use GitHub review %d at %s from session %s and entry %d with Dispatch record %q: %d receipts, %d matched to report, %v",
+						reviewID, headSHA, reviewer.session, entry, dispatchRecord, receipts, matched, err)
 				}
 			}
 			if got := defects(); (tc.fail && got != 1) || (!tc.fail && got != 0) {
@@ -462,6 +554,9 @@ func TestAssignedDeliveredReview(t *testing.T) {
 				reports([]string{"fail:" + headSHA})
 			default:
 				reports(nil)
+			}
+			if queuedRetry {
+				return
 			}
 			if mixed && tc.pass {
 				recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {

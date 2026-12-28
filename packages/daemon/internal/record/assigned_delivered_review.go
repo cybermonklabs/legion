@@ -2,6 +2,7 @@ package record
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -257,6 +258,29 @@ func RecordAssignedReview(ctx context.Context, tx pgx.Tx, a ReviewAssignment, se
 		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) on conflict do nothing`, a.Delivered.Entry, a.Issue, int64(a.Generation),
 		int64(a.TreeGeneration), a.Repo, a.Number, a.Head, a.Delivered, session, review, report, verdict)
 	return err == nil && tag.RowsAffected() == 1, err
+}
+
+func ReportedAssignedReview(ctx context.Context, tx pgx.Tx, issue Issue, c supervise.Claim) (*ReviewAssignment, error) {
+	generation := c.ServingRun()
+	_, entry := c.ServingAt(generation, phase.Reviewing, claim.RoleReviewer)
+	if entry <= 0 {
+		return nil, nil
+	}
+	a := ReviewAssignment{Issue: issue.Key}
+	err := tx.QueryRow(ctx, `select generation, tree_generation, repo, number, head, scope
+		from assigned_review_reports where entry = $1 and issue = $2 and session = $3`, entry, issue.Key, c.Session).
+		Scan(&a.Generation, &a.TreeGeneration, &a.Repo, &a.Number, &a.Head, &a.Delivered)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the reported assigned review of %s at entry %d: %w", issue.Key, entry, err)
+	}
+	if !a.ServedBy(c, c.Session) || a.Delivered.Tree != issue.Tree || c.Tree != issue.Tree {
+		return nil, nil
+	}
+	a.Delivered.Reported = true
+	return &a, nil
 }
 
 func AssignedReviewStands(ctx context.Context, records Store, tx pgx.Tx, issue Issue, stored *StoredPlan, task, head string) (bool, error) {
