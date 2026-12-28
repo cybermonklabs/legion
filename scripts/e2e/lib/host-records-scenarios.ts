@@ -67,6 +67,7 @@ import {
   forgedCards,
   lastCard,
   type Probe,
+  stopUnechoed,
   subagentList,
   takeoverScale,
   twoProcesses,
@@ -1021,6 +1022,9 @@ export class Scenarios {
           );
           break;
         }
+        case "tester-stop-unechoed":
+          await stopUnechoed(this, host);
+          break;
         case "tester-copies":
           await copies(this.probe(host), async () => {
             const busy = await startBusyTurn(this, host);

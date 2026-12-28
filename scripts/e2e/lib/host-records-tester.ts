@@ -735,3 +735,96 @@ export async function cannotOpen(
   assert.equal(await probe.rows(old), 1);
   record(join(probe.dir, "cannot-open.jsonl"), { repaired: true });
 }
+
+function claudeOf(run: string, binary: string): number {
+  const pids = readdirSync("/proc").filter((name) => /^\d+$/.test(name)).filter((name) => {
+    try {
+      return (
+        readFileSync(`/proc/${name}/cmdline`, "utf8").split("\0")[0] === binary &&
+        readFileSync(`/proc/${name}/environ`, "utf8").split("\0").includes(`HOST_RECORDS_RUN=${run}`)
+      );
+    } catch {
+      return false;
+    }
+  });
+  assert.equal(pids.length, 1, `Expected one Claude Code process, found ${pids.join(", ")}`);
+  return Number(pids[0]);
+}
+
+/**
+ * Behind the pod's bridge: a person's message is already written to Claude Code, which has not echoed it, when the Stop
+ * comes. What Dispatch tells the person has to agree with what Claude Code then did with the words.
+ */
+export async function stopUnechoed(scenarios: Scenarios, host: Host): Promise<void> {
+  const { relay, model } = scenarios;
+  const watch = relay.watchTurns(host.id);
+  const results: Json[] = [];
+  try {
+    for (const thaw of [200, 700, 1_500, 2_500, 6_000, 200, 1_500]) {
+      await until("Claude Code to be idle", () => {
+        const last = relay.turns.findLast((row) => row.session === host.id && row.frame.kind === "turn");
+        return last === undefined || last.frame.running === false ? true : undefined;
+      }, 60_000);
+      const pid = claudeOf(host.run, scenarios.rig.claude);
+      const words = tag(`unechoed-${thaw}`);
+      const turnsFrom = relay.turns.length;
+      const from = relay.deliveries.length;
+      process.kill(pid, "SIGSTOP");
+      let stopped: Json = {};
+      let sent: Json = {};
+      let turn: Json | undefined;
+      try {
+        sent = await relay.person(host.id, words, "steer");
+        await relay.delivery(host.id, sent.id, from);
+        turn = await until(
+          "the bridge to name the message's turn",
+          () =>
+            relay.turns
+              .slice(turnsFrom)
+              .find((row) => row.session === host.id && row.frame.kind === "turn" && row.frame.running === true),
+          20_000
+        ).catch(() => undefined);
+        assert.equal(matching(await host.stored("transcript"), host.id, words).length, 0);
+        const pressing =
+          turn === undefined
+            ? Promise.resolve({ note: "no turn was named while Claude Code stood still" })
+            : relay.interrupt(host.id, turn.frame.turnId).catch((error: unknown) => ({ error: String(error).slice(0, 400) }));
+        await Bun.sleep(thaw);
+        process.kill(pid, "SIGCONT");
+        stopped = await pressing;
+      } finally {
+        process.kill(pid, "SIGCONT");
+      }
+      await Bun.sleep(4_000);
+      const thread = await relay.messageThread(sent.id);
+      const told = [
+        ...(thread.replies ?? []).map((reply: Json) => reply.body),
+        ...(thread.message?.deliveries ?? []).map((each: Json) => each.error),
+      ].filter((text) => typeof text === "string" && text !== "");
+      const rows = matching(await host.stored("transcript"), host.id, words).length;
+      const asked = model.requests.filter(({ input }) => JSON.stringify(input.messages).includes(words)).length;
+      const outcomes = jsonl(await host.stored("records")).flatMap((row) =>
+        row.kind === "completion" && row.payload.identity.person?.id === sent.id ? [row.payload.outcome.kind] : []
+      );
+      const withdrawn = stopped.withdrawn?.includes(sent.id) === true;
+      const saysNotRun = withdrawn || told.some((text: string) => /did not run|withdrew|withdrawn/i.test(text) && !/not known/i.test(text));
+      const result = { thaw, turn: turn?.frame.turnId !== undefined, stopped, withdrawn, told, outcomes, rows, asked, saysNotRun };
+      results.push({ ...result, id: sent.id, words });
+      console.log(`LIST unechoed ${JSON.stringify(result)}`);
+      record(join(host.dir, "unechoed.jsonl"), result);
+    }
+    await host.capture("unechoed");
+    await host.kill();
+    await host.start(true);
+    await Bun.sleep(5_000);
+    const raw = await host.stored("transcript");
+    const after = results.map(({ words }) => matching(raw, host.id, words).length);
+    console.log(`LIST unechoed after a restart ${JSON.stringify(after)}`);
+    for (const [index, { saysNotRun, rows, asked, thaw, outcomes }] of results.entries()) {
+      assert(!(saysNotRun && (rows > 0 || asked > 0)), `Dispatch says that the message did not run, and Claude Code ran it (thaw ${thaw})`);
+      assert.equal(after[index], outcomes.at(-1) === "conversation" ? 1 : rows, `The stopped message came back by itself (thaw ${thaw})`);
+    }
+  } finally {
+    watch();
+  }
+}
