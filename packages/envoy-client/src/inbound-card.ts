@@ -137,7 +137,7 @@ export function readInboundCard(text: string): InboundCard | undefined {
     summary: typeof summary === "string" ? summary : undefined,
     ...(summary === undefined && message === undefined
       ? {}
-      : { said: JSON.stringify([summary, message]) }),
+      : { said: JSON.stringify(message === undefined ? [summary] : [summary, message]) }),
     ...(typeof actorId === "string" &&
       typeof actorKind === "string" && {
         dispatchActor: {

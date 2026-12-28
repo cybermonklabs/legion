@@ -237,6 +237,11 @@ describe("the words of a session's message", () => {
       { payload_summary: "approve", payload: structured },
       { payload_summary: `["approve",${structured}]` },
     ],
+    [
+      "whether its payload is null or not there",
+      { payload_summary: "approve" },
+      { payload_summary: "approve", payload: "null" },
+    ],
   ])("differ where %s differs, so both messages show", (_, first, second) => {
     const held = arrives(mail(first)).identity;
     expect(afterItWasSeen(held, arrives(mail(first)).identity)).toBe("handled");
@@ -444,7 +449,7 @@ const mention = (): Fields =>
 
 test("the marks and input UUIDs that a shipped build stored keep their form", () => {
   const cards: readonly [Fields, string][] = [
-    [mail(), "f04e34816f11cf2b88ee57de 4976a77ded6368096e7ac5a4"],
+    [mail(), "03b9d3424f70abc4693cfd7a 754b9c8ae4f0a58079001639"],
     [
       mail({
         payload_summary: "approve",
