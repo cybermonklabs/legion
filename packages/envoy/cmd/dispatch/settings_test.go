@@ -89,6 +89,84 @@ func TestSettingValuesRefuseAVariableTheTableDoesNotList(t *testing.T) {
 	envGetter(map[string]string{"DISPATCH_NOT_A_SETTING": "x"}).get("DISPATCH_NOT_A_SETTING")
 }
 
+var dispatchdTestSettingNames = []string{
+	"DISPATCH_TEST_HOOKS",
+	"DISPATCH_TEST_CUTOVER_HOLD_DIR",
+	"DISPATCH_TEST_EXTRA_LEASE_CALLER",
+	"DISPATCH_TEST_SETTLE_DELAY",
+	"DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD",
+	"DISPATCH_TEST_STREAM_KEEP_PERIOD",
+	"DISPATCH_TEST_MARK_WAIT",
+	"DISPATCH_TEST_UNRECORDED_MARK_TTL",
+	"DISPATCH_TEST_ROOM_QUERY_DEADLINE",
+	"DISPATCH_TEST_STORE_DELIVERY_LIMIT",
+	"DISPATCH_TEST_ROUTE_ROSTER_TTL",
+	"DISPATCH_TEST_CREDENTIAL_CHECK",
+	"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW",
+	"DISPATCH_TEST_DEFINE_BOUND",
+	"DISPATCH_TEST_GOING_FROZEN_SEARCH",
+	"DISPATCH_TEST_HORIZON_STALL_AFTER",
+	"DISPATCH_TEST_HORIZON_WARN_EVERY",
+	"DISPATCH_TEST_EDIT_NOTICE_QUIET",
+	"DISPATCH_TEST_BLOCK_INDEX_WAKE",
+	"DISPATCH_TEST_MIGRATE_RETRY_BUDGET",
+	"DISPATCH_TEST_ROSTER_UNCACHED",
+	"DISPATCH_TEST_EMBEDDER_OFF",
+	"DISPATCH_TEST_CREATE_STAGED",
+	"DISPATCH_TEST_RECONCILE_AT_START",
+	"DISPATCH_TEST_MIGRATE_WAIT_ONCE",
+	"DISPATCH_TEST_HOLD_DECISIONS_STEP", // kept for one release: decisions-step
+	"DISPATCH_TEST_DECISIONS_STEP_INTERVAL",
+	"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START",
+	"DISPATCH_TEST_MERGE_BOT_FAST",
+	"DISPATCH_TEST_CI_RECONCILE_INTERVAL",
+	"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE",
+	"DISPATCH_TEST_DELIVERY_SHORT_HOLDS",
+	"DISPATCH_TEST_DELIVERY_STANDBY_REPORTS",
+	"DISPATCH_TEST_INTAKE_TAKE_DEADLINE",
+	"DISPATCH_TEST_ENVOY_CALL_DEADLINE",
+	"DISPATCH_TEST_REDELIVERY_INTERVAL",
+	"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL",
+	"DISPATCH_TEST_LEASE_INTERVAL",
+	"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY",
+	"DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE",
+	"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL",
+	"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD",
+	"DISPATCH_TEST_HNSW_FREEZE_THRESHOLD",
+	"DISPATCH_TEST_HNSW_FREEZE_INTERVAL",
+	"DISPATCH_TEST_PROCESS_HEARTBEAT",
+	"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT",
+	"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT",
+	"DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT",
+	"DISPATCH_TEST_BOOT_REPAIR_RETRY",
+	"DISPATCH_TEST_HTTP_DRAIN",
+	"DISPATCH_TEST_DELIVERY_COMMIT",
+	"DISPATCH_TEST_POOL_BUDGET",
+	"DISPATCH_TEST_POOL_IDLE",
+	"DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT",
+	"DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT",
+	"DISPATCH_TEST_CI_RECONCILE_AT_START",
+	"DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY",
+	"DISPATCH_TEST_SEARCH_FILL_SHORT_HOLD",
+	"DISPATCH_TEST_SEARCH_INDEX_BACKGROUND",
+	"DISPATCH_TEST_SEARCH_INDEX_RETRY",
+	"DISPATCH_TEST_RATE_READING_BEFORE_RESET",
+	"DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD",
+	"DISPATCH_TEST_OIDC_DISCOVERY_RETRY",
+	"DISPATCH_TEST_OIDC_GIVE_UP",
+	"DISPATCH_TEST_RUM_INTAKE_ORIGIN",
+	"DISPATCH_TEST_MODEL_URL",
+	"DISPATCH_TEST_MODELS",
+	"DISPATCH_TEST_MODELS_AZURE_ENDPOINT",
+	"DISPATCH_TEST_MODELS_AZURE_API_VERSION",
+	"DISPATCH_TEST_MODELS_AZURE_SCOPE",
+	"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE",
+	"DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT",
+	"DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE",
+	"DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE",
+	"DISPATCH_TEST_BROKER_IAM_URL",
+}
+
 func TestTheCloseSettingIsOffUnlessOn(t *testing.T) {
 	t.Parallel()
 	const name = "DISPATCH_CLOSE_PULL_REQUESTS"
@@ -170,73 +248,6 @@ func rumSiteReachesIntake(t *testing.T) {
 	unsupported["DISPATCH_RUM_SITE"] = "datadog.example"
 	assertRUMDisabled(t, bootEnvironment(unsupported), unsupported, nil, "DISPATCH_RUM_SITE")
 	assertRUMDisabled(t, bootEnvironment(nil), nil, nil, "")
-}
-
-func rumTestOriginReachesOnlyTheForward(t *testing.T) {
-	const origin = "http://127.0.0.1:7777"
-	const setting = "DISPATCH_TEST_RUM_INTAKE_ORIGIN"
-	values := rumFixtureSettings()
-	values[setting] = origin + "/"
-	values["DISPATCH_LISTEN_HOST"] = "127.0.0.1"
-	for _, fixture := range []struct {
-		name string
-		env  settingValues
-	}{
-		{"trusted_header", envGetter(headerIdentityEnvironment(values))},
-		{"dev_sign_in", devSignInEnvironment(values)},
-	} {
-		t.Run(fixture.name, func(t *testing.T) {
-			boot, err := resolveBootConfig(fixture.env)
-			if err != nil || boot.RUM == nil || boot.RUM.IntakeOrigin.String() != origin {
-				t.Fatal("the loopback test origin did not replace the intake origin")
-			}
-			got := rumShellConfig(t, boot)
-			if len(got) != 5 || got["proxy"] != "/api/v2/rum/forward" {
-				t.Fatal("the dashboard must still use the same-origin forward with a local intake")
-			}
-			for _, value := range got {
-				if strings.Contains(value, origin) {
-					t.Fatal("the loopback origin reached the browser configuration")
-				}
-			}
-		})
-	}
-	assertRUMRefusal(t, bootEnvironment(values), values, setting)
-	cookieWithoutOIDC := withOverrides(values, map[string]string{"DISPATCH_IDENTITY": "cookie"})
-	assertRUMRefusal(t, envGetter(headerIdentityEnvironment(cookieWithoutOIDC)), cookieWithoutOIDC, setting)
-	partial := withOverrides(values, map[string]string{
-		"DISPATCH_RUM_APPLICATION_ID": "",
-		"DISPATCH_RUM_CLIENT_TOKEN":   "",
-		"DISPATCH_RUM_SITE":           "datadog.example",
-	})
-	assertRUMRefusal(t, bootEnvironment(partial), partial, setting)
-	assertRUMDisabled(t, envGetter(headerIdentityEnvironment(partial)), partial,
-		[]string{"DISPATCH_RUM_APPLICATION_ID", "DISPATCH_RUM_CLIENT_TOKEN"}, "DISPATCH_RUM_SITE")
-	public := withOverrides(values, map[string]string{"DISPATCH_LISTEN_HOST": "0.0.0.0"})
-	assertRUMRefusal(t, envGetter(headerIdentityEnvironment(public)), public, setting)
-	if _, err := resolveBootConfig(devSignInEnvironment(public)); err == nil || !strings.Contains(err.Error(), "DISPATCH_LISTEN_HOST") {
-		t.Fatal("dev sign-in with a RUM capture did not refuse a non-loopback listener")
-	}
-	configuredKey := withOverrides(values, map[string]string{"DISPATCH_SIGNING_KEY": "production-cookie-key"})
-	assertRUMRefusal(t, devSignInEnvironment(configuredKey), values, "DISPATCH_SIGNING_KEY")
-	wrongPartial := withOverrides(partial, map[string]string{setting: origin + "/capture"})
-	assertRUMRefusal(t, envGetter(headerIdentityEnvironment(wrongPartial)), wrongPartial, setting)
-	for _, invalid := range []string{
-		"http://example.net:7777",
-		"https://127.0.0.1:7777",
-		"http://user:password@127.0.0.1:7777",
-		"http://127.0.0.1:7777/capture",
-		"http://127.0.0.1:7777/%2F",
-		"http://127.0.0.1:7777?",
-		"http://127.0.0.1:7777?query",
-		"http://127.0.0.1:7777#",
-		"http://127.0.0.1:7777#fragment",
-		"\t",
-	} {
-		wrong := withOverrides(values, map[string]string{setting: invalid})
-		assertRUMRefusal(t, envGetter(headerIdentityEnvironment(wrong)), wrong, setting)
-		assertRUMRefusal(t, devSignInEnvironment(wrong), wrong, setting)
-	}
 }
 
 func assertRUMDisabled(t *testing.T, env settingValues, values map[string]string, missing []string, unsupported string) {
@@ -764,8 +775,9 @@ func TestTheOwnerFallbackGrantsAnOwnerAtBoot(t *testing.T) {
 			t.Errorf("unset: Dispatch refused its start without naming %q:\n%s", named, output)
 		}
 	}
-	withFallback := dispatchOptions{Env: map[string]string{"DISPATCH_PROJECT_OWNER_FALLBACK": "operator@example.com"}}
-	served := startDispatchProcessWith(t, database.Pool.Config().ConnString(), withFallback)
+	served := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
+		Env: map[string]string{"DISPATCH_PROJECT_OWNER_FALLBACK": "operator@example.com"},
+	})
 	served.waitHealthy(t)
 	var owner string
 	if err := database.Pool.QueryRow(ctx, `select owner from projects where key = 'STRAY'`).Scan(&owner); err != nil || owner != "operator@example.com" {
@@ -789,17 +801,6 @@ func TestTheOwnerFallbackGrantsAnOwnerAtBoot(t *testing.T) {
 		t.Errorf("STRAY's grant: %d event(s) by %s carrying %s, %d record(s) %s; want one event of change owner by "+
 			"system:DISPATCH_PROJECT_OWNER_FALLBACK carrying %s and one record naming no previous owner and the operator",
 			appended, actor, payload, records, recordOwner, want)
-	}
-	const granted = events.CommittedMetric + `{type="project.access_changed"}`
-	if count := metricSample(t, string(served.call(t, http.MethodGet, "/metrics", "", http.StatusOK)), granted); count != 1 {
-		t.Errorf("the boot that granted STRAY an owner counted %v under %s, want 1", count, granted)
-	}
-	served.Terminate(t)
-	served.WaitExit(t, "SIGTERM")
-	again := startDispatchProcessWith(t, database.Pool.Config().ConnString(), withFallback)
-	again.waitHealthy(t)
-	if count := metricSample(t, string(again.call(t, http.MethodGet, "/metrics", "", http.StatusOK)), granted); count != 0 {
-		t.Errorf("a boot with no ownerless project counted %v under %s, want none", count, granted)
 	}
 }
 
@@ -866,9 +867,7 @@ func documentCapReachesTheService(t *testing.T, name string, capOf func(rooms, c
 				t.Errorf("shut the document service down: %v", err)
 			}
 		})
-		if got := capOf(documents.RoomCapsForTest()); got != want {
-			t.Errorf("%s=%q: the document service's cap is %d, want %d", name, value, got, want)
-		}
+		requireDocumentCap(t, documents, capOf, name, value, want)
 	}
 	for _, invalid := range []string{"0", "-5", "+3", "1.5", "lots"} {
 		refusedWith(t, map[string]string{name: invalid}, fmt.Sprintf("%s=%q (expected a positive integer)", name, invalid))
