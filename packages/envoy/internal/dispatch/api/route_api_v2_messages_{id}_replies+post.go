@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRow(func(s *server) routeRow {
+var routePostMessagesIdReplies = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/messages/{id}/replies", Caller: callerRule{Kind: callerBearer, Refusal: apicode.ReplyForbidden}, Versions: onlyV2,
 		Sight: sightPath,

@@ -19,6 +19,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -33,6 +35,8 @@ import (
 )
 
 var checkResultRole = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
+
+var checkResultRequest = regexp.MustCompile(`^(step|delivery)/[A-Za-z0-9._:-]{1,128}$`)
 
 const (
 	checkWhenAfterMerge    = "after_merge"
@@ -82,6 +86,8 @@ type checkResultInput struct {
 	Skipped         int          `json:"skipped"`
 	Excluded        int          `json:"excluded"`
 	Screenshots     []string     `json:"screenshots"`
+	RequestID       string       `json:"request_id"`
+	Ran             *bool        `json:"ran"`
 }
 
 type resultWrite struct {
@@ -253,10 +259,10 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 		s.writeHandlerError(w, r, err)
 		return resultRequest{}, false
 	}
-	input.Observed = pmdoc.LineFeeds(input.Observed)
-	input.Surface = pmdoc.LineFeeds(input.Surface)
-	input.Run = pmdoc.LineFeeds(input.Run)
-	input.NegativeControl = pmdoc.LineFeeds(input.NegativeControl)
+	input.Observed = lineending.ToLF(input.Observed)
+	input.Surface = lineending.ToLF(input.Surface)
+	input.Run = lineending.ToLF(input.Run)
+	input.NegativeControl = lineending.ToLF(input.NegativeControl)
 	warnOfALoneCR(r, "screenshots", input.Screenshots...)
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
@@ -546,6 +552,10 @@ func (s *server) recordResultUnderOwnerLocks(
 	if err != nil {
 		return recordedCheckResult{}, err
 	}
+	attemptID, err := checkResultAttempt(ctx, tx, check, input.RequestID)
+	if err != nil {
+		return recordedCheckResult{}, err
+	}
 	result := displaymodel.CheckResult{
 		ID: uuid.NewString(), IssueKey: issueKey, CheckIssueKey: check.IssueKey,
 		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID,
@@ -557,11 +567,13 @@ func (s *server) recordResultUnderOwnerLocks(
 		Failed: input.Failed, Skipped: input.Skipped, Excluded: input.Excluded,
 		Verdict: input.Verdict, Screenshots: nonNilStrings(input.Screenshots),
 		Session: sessionOf(actor), Actor: actor,
+		RequestID: input.RequestID, AttemptID: attemptID, Ran: input.Ran,
 	}
 	event, err := s.appendEvent(ctx, tx, issueOwner(check.IssueKey).event("result.recorded", actor, model.CheckResultEventPayload{
 		ResultID: result.ID, Issue: issueKey, CheckIssue: check.IssueKey,
 		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID, CheckVersion: resolved.Version,
 		When: resolved.Attributes.When, Verdict: result.Verdict, Role: result.Role, CommitSHA: result.CommitSHA,
+		RequestID: result.RequestID, AttemptID: result.AttemptID, Ran: result.Ran,
 	}))
 	if err != nil {
 		return recordedCheckResult{}, err
@@ -580,6 +592,20 @@ func (s *server) recordResultUnderOwnerLocks(
 		check:  resolvedCheck{checkBlockRef: check, checkResolution: resolved},
 		role:   role,
 	}, nil
+}
+
+func checkResultAttempt(ctx context.Context, tx pgx.Tx, check checkBlockRef, request string) (string, error) {
+	if request == "" {
+		return "", nil
+	}
+	var before int
+	if err := tx.QueryRow(ctx, `
+		select count(*) from check_results
+		where check_artifact_id = $1::uuid and check_block_id = $2 and request_id = $3
+	`, check.ArtifactID, check.BlockID, request).Scan(&before); err != nil {
+		return "", fmt.Errorf("count the attempts of request %s at check %s: %w", request, check.BlockID, err)
+	}
+	return fmt.Sprintf("%s/%s/%s/%d", request, check.IssueKey, check.BlockID, before+1), nil
 }
 
 type issueCheckResults struct {
@@ -852,6 +878,14 @@ func (input checkResultInput) refusal() error {
 	if input.Verdict != "pass" && input.Verdict != "fail" {
 		return errorf(apicode.ResultInput, "verdict is pass or fail")
 	}
+	if input.RequestID != "" && !checkResultRequest.MatchString(input.RequestID) {
+		return errorf(apicode.ResultInput,
+			"request_id is optional, and names the request the attempt answered: step/<Legion step record id> or delivery/<delivery id>, the id 1 to 128 characters of A-Z, a-z, 0-9, ., _, : and -")
+	}
+	if input.Ran != nil && !*input.Ran && input.Verdict != "fail" {
+		return errorf(apicode.ResultContradicts,
+			"a check that did not run (ran false) proves nothing, so its verdict is fail; this one is %s", input.Verdict)
+	}
 	if !commitid.Valid(input.Commit) {
 		return errorf(apicode.ResultInput, "commit is the commit the check ran at: "+commitid.Words)
 	}
@@ -902,25 +936,29 @@ func issuesOpenForResult(ctx context.Context, tx pgx.Tx, issueKey, checkIssueKey
 }
 
 func (s *server) requireIssueExists(ctx context.Context, key string) error {
-	if s.deps.Store == nil || s.deps.Store.Pool == nil {
-		return errorf(apicode.DatabaseUnavailable, "database unavailable")
+	err := s.refuseMissingIssueOnPool(ctx, key)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errorf(apicode.NotFound, "issue not found")
 	}
-	var exists bool
-	if err := s.deps.Store.Pool.QueryRow(ctx, `select true from issues where key = $1`, key).Scan(&exists); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return errorf(apicode.NotFound, "issue not found")
-		}
-		return fmt.Errorf("read issue %s: %w", key, err)
-	}
-	return nil
+	return err
 }
 
-func (s *server) verificationDocument(ctx context.Context, q queryer, issueKey, slug string) (model.Artifact, bool, error) {
-	artifact, err := docs.ScanArtifact(q.QueryRow(ctx, `
-		select `+docs.ArtifactColumns+` from artifacts`+docs.ArtifactDeletionJoin+`
-		where issue_key = $1 and `+verificationRolePredicate+` and ($2 = '' or slug = $2)
+var verificationDocumentQuery = `select ` + docs.ArtifactColumns +
+	roleDocumentFrom("artifacts", docs.ArtifactDeletionJoin, "$1", model.ArtifactRoleVerification) + `
+		and ($2 = '' or slug = $2)` + roleHolderFirst
+
+var verificationDocumentQueryAtCut = `
+		select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + `
+		where issue_key = $1 and ` + inboxsql.DocumentRolePredicate("", model.ArtifactRoleVerification) + ` and ($2 = '' or slug = $2)
 		limit 1
-	`, issueKey, slug))
+	`
+
+func (s *server) verificationDocument(ctx context.Context, q queryer, issueKey, slug string) (model.Artifact, bool, error) {
+	query := verificationDocumentQuery
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		query = verificationDocumentQueryAtCut
+	}
+	artifact, err := docs.ScanArtifact(q.QueryRow(ctx, query, issueKey, slug))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Artifact{}, false, nil
 	}
@@ -932,13 +970,11 @@ func (s *server) verificationDocument(ctx context.Context, q queryer, issueKey, 
 
 var verificationDocumentOfReadQuery = `
 	with recursive subjects as (select $1::text as key), ` + refs.IssueRepoTerms + `
-	select ` + docs.ArtifactColumns + `, issue_repo.own, issue_repo.resolved, coalesce(issue_repo.too_deep, false)
-	from artifacts` + docs.ArtifactDeletionJoin + `
+	select ` + docs.ArtifactColumns + `, issue_repo.own, issue_repo.resolved, coalesce(issue_repo.too_deep, false)` +
+	roleDocumentFrom("artifacts", docs.ArtifactDeletionJoin+`
 	left join (
-		select ` + refs.IssueRepoColumns + ` from issues i ` + refs.IssueRepoJoin + ` where i.key = $1
-	) issue_repo (own, resolved, too_deep) on true
-	where issue_key = $1 and ` + verificationRolePredicate + `
-	limit 1`
+		select `+refs.IssueRepoColumns+` from issues i `+refs.IssueRepoJoin+` where i.key = $1
+	) issue_repo (own, resolved, too_deep) on true`, "$1", model.ArtifactRoleVerification) + roleHolderFirst
 
 func (s *server) verificationDocumentOfRead(ctx context.Context, issueKey string) (model.Artifact, bool, repositoryAnswer, error) {
 	var repo repoScan

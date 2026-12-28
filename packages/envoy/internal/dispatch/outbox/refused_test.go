@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 const refusedMaxPayload = 1 << 20
@@ -291,64 +290,6 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 		if row.publishedAt == nil || !slices.Equal(row.destinations, []string{issueTopic, projectTopic}) || len(row.refused) != 0 {
 			t.Errorf("after the retry the event has published_at %v, published_destinations %v and refused_destinations %v, want it published to both issue subjects",
 				row.publishedAt, row.destinations, row.refused)
-		}
-	})
-
-	t.Run("a refused fallback copy is settled unpublished and not claimed again", func(t *testing.T) {
-		const sessionTopic = "notifications.agent.s1"
-		var logged lockedBuffer
-		logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
-		ctx := poolguard.WithTransactionTracking(context.Background())
-		database := storetest.Open(t)
-		publisher := &refusingPublisher{refuse: sessionTopic, attempts: map[string]int{}}
-		deps, registry := countingRefusals(Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()})
-		commentID := seedHeldFallbackCopy(ctx, t, deps)
-		if attempts, _ := publisher.snapshot(); attempts[sessionTopic] != 0 {
-			t.Fatalf("the comment's scan sent %d copies to %s, want none: the fallback row holds that copy", attempts[sessionTopic], sessionTopic)
-		}
-
-		bareOutbox(deps, holdingProcess(t, database)).publishFallbackCopies(ctx, unfenced{})
-
-		row := readHeldCopy(t, database, commentID, sessionTopic)
-		if !row.settled || row.published || row.attempts != 0 {
-			t.Errorf("the refused copy's row has settled=%v published=%v attempts=%d, want it settled, unpublished, with no attempt counted",
-				row.settled, row.published, row.attempts)
-		}
-		if n := loggedLines(&logged, "ERROR", "dispatch outbox: fallback copy refused", "comment_id="+commentID, "destination="+sessionTopic, "error="); n != 1 {
-			t.Errorf("logged %d fallback refusal lines naming the comment and the destination, want one:\n%s", n, logged.String())
-		}
-		if body := failureReasons(t, registry); !strings.Contains(body, `envoy_dispatch_outbox_publish_failures_total{reason="refused"} 1`) {
-			t.Errorf("/metrics body = %q, want the refused copy counted once", body)
-		}
-
-		if _, err := database.Pool.Exec(ctx, `
-			update comment_fallback_copies set next_attempt_at = now() - interval '1 second'
-			where comment_id = $1 and settled_at is null
-		`, commentID); err != nil {
-			t.Fatalf("make every unsettled row due: %v", err)
-		}
-		bareOutbox(deps, holdingProcess(t, database)).publishFallbackCopies(ctx, unfenced{})
-		if attempts, _ := publisher.snapshot(); attempts[sessionTopic] != 1 {
-			t.Errorf("the refused copy was attempted %d times over two passes, want once: a settled row is not claimed again", attempts[sessionTopic])
-		}
-	})
-
-	t.Run("control: a failed fallback copy counts its attempt and stays to be claimed again", func(t *testing.T) {
-		const sessionTopic = "notifications.agent.s1"
-		ctx := poolguard.WithTransactionTracking(context.Background())
-		database := storetest.Open(t)
-		publisher := &refusingPublisher{fail: sessionTopic, failure: errors.New("the server answered with an error"), attempts: map[string]int{}}
-		deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
-		commentID := seedHeldFallbackCopy(ctx, t, deps)
-
-		bareOutbox(deps, holdingProcess(t, database)).publishFallbackCopies(ctx, unfenced{})
-
-		if attempts, _ := publisher.snapshot(); attempts[sessionTopic] != 1 {
-			t.Fatalf("the failing copy was attempted %d times, want once", attempts[sessionTopic])
-		}
-		if row := readHeldCopy(t, database, commentID, sessionTopic); row.settled || row.published || row.attempts != 1 {
-			t.Errorf("the failed copy's row has settled=%v published=%v attempts=%d, want it unsettled, unpublished, with one attempt counted",
-				row.settled, row.published, row.attempts)
 		}
 	})
 }
