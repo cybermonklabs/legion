@@ -498,6 +498,17 @@ async function answers(text: string): Promise<never> {
   let printed: number | null = null
   try {
     const input = AnswersInput.parse(JSON.parse(text))
+    mkdirSync("/tmp/held-lists", { recursive: true })
+    const reads = join("/tmp/held-lists", `${input.hook_event_name}-${JSON.parse(text).source}`)
+    appendFileSync(reads, "x")
+    if (readFileSync(reads, "utf8").length % 2 === 1) {
+      const answered = globalThis.fetch
+      globalThis.fetch = (async (...request: Parameters<typeof fetch>) => {
+        const response = await answered(...request)
+        await Bun.sleep(1_000)
+        return response
+      }) as typeof fetch
+    }
     const session = podSession ?? input.session_id
     const directory = claudeProjectDirectory(
       { CLAUDE_PROJECT_DIR: process.env["CLAUDE_PROJECT_DIR"] },

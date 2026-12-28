@@ -1,3 +1,5 @@
+import { beforeEach as eachTest } from "bun:test"
+import { rmSync as emptied } from "node:fs"
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
@@ -1413,3 +1415,5 @@ describe("over NATS", () => {
     },
   )
 })
+
+eachTest(() => emptied("/tmp/held-lists", { recursive: true, force: true }))
