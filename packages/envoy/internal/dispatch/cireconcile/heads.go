@@ -6,6 +6,9 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
+	"maps"
+	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
@@ -17,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
@@ -24,6 +28,8 @@ import (
 const maxPages = 100
 
 const maxWorkflowRunPages = 10
+
+const runJobsPerPage = 40
 
 type Writer interface {
 	RecordWorkflowRuns(context.Context, contracts.CIHead, []contracts.SuiteEventObservation, []string) (bool, error)
@@ -95,6 +101,7 @@ type headAnswer struct {
 	statuses     []github.RepoStatus
 	workflowRuns []githubapp.HeadWorkflowRun
 	listed       bool
+	attempts     map[int64]int
 
 	statusesUnread  bool
 	workflowsUnread bool
@@ -226,6 +233,39 @@ func (r *Reconciler) readWorkflowRuns(ctx context.Context, head pullHead, held h
 	return nil
 }
 
+func (r *Reconciler) readRerunJobs(ctx context.Context, head pullHead, held headRecord, answer *headAnswer, c *counts) error {
+	short := held.ShortReruns(r.VerdictAppID)
+	for _, run := range answer.workflowRuns {
+		if suite := restGitHubID(run.CheckSuiteID); short[suite] == "" {
+			if _, ok := short[suite]; ok {
+				short[suite] = restGitHubID(run.ID)
+			}
+		}
+	}
+	for _, suite := range slices.Sorted(maps.Keys(short)) {
+		run, err := strconv.ParseInt(short[suite], 10, 64)
+		if err != nil {
+			continue
+		}
+		err = r.GitHub.ListWorkflowRunJobs(ctx, head.owner, head.repo, run, runJobsPerPage, nil, func(body []byte) (int, int, error) {
+			c.restRequests++
+			jobs, total, err := delivery.DecodeJobsPage(body)
+			for _, job := range jobs {
+				remember(&answer.attempts, job.CheckRunID, job.RunAttempt)
+			}
+			return len(jobs), total, err
+		})
+		var refused *githubapp.ActionsPageStatusError
+		if errors.As(err, &refused) && refused.Status == http.StatusForbidden {
+			err = fmt.Errorf("%w: %w", githubapp.ErrRepositoryUnreadable, err)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (r *Reconciler) record(ctx context.Context, writer Writer, head pullHead, answer headAnswer) (changedRecord, ok bool) {
 	if answer.listed {
 		changed, landed := r.recordWorkflowRuns(ctx, writer, head, answer.workflowRuns, actionsSuites(answer.runs))
@@ -234,7 +274,7 @@ func (r *Reconciler) record(ctx context.Context, writer Writer, head pullHead, a
 		}
 		changedRecord = changed
 	}
-	changedRuns, runsOK := r.recordRuns(ctx, writer, head, answer.runs)
+	changedRuns, runsOK := r.recordRuns(ctx, writer, head, answer.runs, answer.attempts)
 	if !runsOK {
 		return changedRecord || changedRuns, false
 	}
@@ -297,13 +337,14 @@ func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pul
 	return changedRecord, ok
 }
 
-func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHead, items []github.CheckRun) (changedRecord, ok bool) {
+func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHead, items []github.CheckRun, attempts map[int64]int) (changedRecord, ok bool) {
 	runs := make([]contracts.CIObservation, 0, len(items))
 	for i := range items {
 		observation, mapped := githubCheckRunObservation(&items[i], head.owner, head.repo, head.number)
 		if !mapped || !r.recordVerdict(observation, head) {
 			continue
 		}
+		observation.RunAttempt = attempts[items[i].GetID()]
 		runs = append(runs, observation)
 	}
 	changed, err := writer.RecordHeadRuns(ctx, contracts.CIHead{Owner: head.owner, Repo: head.repo, Number: head.number, SHA: head.sha}, runs)
