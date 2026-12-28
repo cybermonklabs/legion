@@ -5,24 +5,22 @@
  * Both Claude Code and Codex use this contract. The Envoy plugin (server)
  * delivers person-turn events carrying the DispatchDelivery and envelope
  * fields that acceptUserTurn requires. The Dispatch plugin (subscriber)
- * runs the full acceptance policy and returns a disposition.
- *
- * The event carries enough data to reconstruct a RenderInboundResult and
- * call acceptUserTurn without a second round trip. This is the "one host
- * action across the boundary" — the envoy plugin sends one event per
- * person turn; the dispatch plugin runs the acceptance and returns one
- * disposition.
+ * runs the full acceptance policy and returns a typed disposition.
  *
  * Shape decisions follow from acceptUserTurn's requirements:
- *   - delivery carries all DispatchDelivery fields (id, attempt, mode,
- *     resource, replyFields, issueKey, body, broadcastId, direct) so
- *     isUserTurnCandidate and the HTTP accept call can work.
- *   - envelope.source and actor.kind are required for isUserTurnCandidate.
- *   - frame carries storedAt and receivedAtMonotonicMs for timing (but
- *     NOT claimFirstHandling, which is a closure and cannot cross a
- *     process boundary — the subscriber creates its own proof key).
+ *   - delivery carries all DispatchDelivery fields so isUserTurnCandidate
+ *     and the HTTP accept call can work.
+ *   - envelope.source and actor are authoritative from the frame, never
+ *     fabricated as fallbacks. If either is absent the event is not a
+ *     person turn.
+ *   - firstHandling (key + token) is claimed ONCE on the envoy side
+ *     from the NATS consumer frame and sent with the event. The
+ *     subscriber cannot call claimFirstHandling across a process boundary.
+ *   - frame.storedAt carries the NATS stored time for timing.
  *   - content is the rendered text for display, separate from delivery.body.
  *   - conversation scopes the turn to a launcher conversation.
+ *   - generation tracks the envoy plugin's identity generation so the
+ *     subscriber can detect stale events after a session change.
  */
 import type { DispatchDelivery } from "@legion/envoy-client/delivery";
 
@@ -33,7 +31,9 @@ export interface PersonTurnEvent {
   readonly content: string;
   /** The session this event targets. */
   readonly session: string;
-  /** The launcher conversation ID. */
+  /** The envoy identity generation (increments on session change). Optional until the session-change tracking is wired. */
+  readonly generation?: number;
+  /** The launcher conversation ID at event creation time. */
   readonly conversation: string;
   /**
    * The DispatchDelivery from the inbound frame. The subscriber uses it
@@ -42,25 +42,41 @@ export interface PersonTurnEvent {
    */
   readonly delivery: DispatchDelivery;
   /**
-   * The envelope source. isUserTurnCandidate requires envelope.source === "dispatch".
+   * The envelope source from the inbound frame. isUserTurnCandidate
+   * requires envelope.source === "dispatch". This is authoritative —
+   * the gate must NOT fabricate a fallback.
    */
   readonly envelopeSource: string;
   /**
-   * The Dispatch actor. isUserTurnCandidate requires actor.kind === "user".
+   * The Dispatch actor from the inbound frame. isUserTurnCandidate
+   * requires actor.kind === "user". This is authoritative — the gate
+   * must NOT fabricate a fallback.
    */
   readonly actor: { readonly kind: string; readonly id?: string };
   /**
-   * Frame timing from the NATS consumer. Used by acceptUserTurn for
-   * acceptance timing. claimFirstHandling cannot cross process boundaries
-   * (it's a closure), so the subscriber creates its own proof key.
+   * First-handling proof, claimed once on the envoy side from the NATS
+   * consumer frame's claimFirstHandling(). Absent when the frame does
+   * not carry a first-handling epoch. The subscriber passes this to
+   * acceptUserTurn so it reaches Dispatch in the HTTP call without
+   * the subscriber needing the closure.
    */
-  readonly frame?: {
-    readonly storedAt: string;
-    readonly receivedAtMonotonicMs: number;
+  readonly firstHandling?: {
+    readonly key: string;
+    readonly token: string;
   };
+  /**
+   * NATS stored time from the consumer frame, for acceptance timing.
+   */
+  readonly storedAt?: string;
 }
 
-/** Discriminated union disposition the subscriber returns. */
+/**
+ * Discriminated union disposition the subscriber returns.
+ * The gate consumes this to decide TurnDelivery behavior:
+ *   - accepted: run TurnDelivery with the accepted body
+ *   - refused: nak so NATS redelivers
+ *   - withdrawn: drop the event (do NOT retry)
+ */
 export type PersonTurnDisposition =
   | PersonTurnAccepted
   | PersonTurnRefused
@@ -70,7 +86,11 @@ export interface PersonTurnAccepted {
   readonly kind: "accepted";
   /** The delivery.id (message or comment ID). */
   readonly messageId: string;
-  /** The accepted turn's body, from Dispatch's response. */
+  /**
+   * The accepted turn's body from Dispatch's response. This may differ
+   * from the original rendered content. The gate must use this body
+   * for TurnDelivery blocks, not the original.
+   */
   readonly body: string;
   /** The accepted turn's mode. */
   readonly mode: "aside" | "steer";
@@ -92,9 +112,14 @@ export interface PersonTurnWithdrawn {
 /**
  * Subscriber lifecycle phases.
  *
+ * The canonical lifecycle comes from HostCleanup33's host-abi:
+ *   - everSubscribed tracks whether a subscriber was ever connected
+ *   - onClose transitions connected -> disconnected
+ *
  * The Dispatch plugin tracks these for the live view. The Envoy gate
- * uses the host-abi server's everSubscribed set to distinguish
- * standalone (NO_SUBSCRIBER) from disconnected (SUBSCRIBER_DISCONNECTED).
+ * uses everSubscribed to distinguish:
+ *   - NO_SUBSCRIBER + never subscribed = explicit standalone (bypass)
+ *   - NO_SUBSCRIBER + was subscribed = wait/redeliver (nak)
  *
  * Paths:
  *   not-started -> connecting -> connected -> disconnected (socket drop)
@@ -109,16 +134,10 @@ export type SubscriberPhase =
 
 /**
  * The live projection the dispatch_status tool returns.
- *
- * Fields:
- *   session       — the session ID this plugin serves
- *   conversation  — from host-abi conversation method
- *   subscriber    — the lifecycle phase of the host-abi subscriber connection
- *   turns         — count of accepted turns and last accepted turn detail
- *   lastRefused   — the last refused person-turn
  */
 export interface DispatchLiveView {
   readonly session: string;
+  readonly generation?: number;
   readonly conversation: unknown;
   readonly subscriber: SubscriberPhase;
   readonly turns: {
@@ -158,4 +177,23 @@ export function renderFromEvent(event: PersonTurnEvent) {
     dispatchActor: event.actor,
     delivery: event.delivery,
   };
+}
+
+/**
+ * Parse a typed PersonTurnDisposition from a HostAbiDisposition's result
+ * field. Returns undefined if the result is not a valid disposition.
+ */
+export function parseDisposition(result: unknown): PersonTurnDisposition | undefined {
+  if (result === null || result === undefined || typeof result !== "object") return undefined;
+  const r = result as Record<string, unknown>;
+  if (r.kind === "accepted" && typeof r.messageId === "string" && typeof r.body === "string") {
+    return result as PersonTurnAccepted;
+  }
+  if (r.kind === "refused" && typeof r.messageId === "string" && typeof r.reason === "string") {
+    return result as PersonTurnRefused;
+  }
+  if (r.kind === "withdrawn" && typeof r.messageId === "string") {
+    return result as PersonTurnWithdrawn;
+  }
+  return undefined;
 }

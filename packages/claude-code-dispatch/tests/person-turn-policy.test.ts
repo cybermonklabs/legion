@@ -26,7 +26,7 @@ import {
 } from "@legion/pi-shared/accept-user-turn"
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery"
-import { renderFromEvent, type PersonTurnEvent } from "@legion/pi-shared/person-turn-event"
+import { renderFromEvent, parseDisposition, type PersonTurnEvent } from "@legion/pi-shared/person-turn-event"
 
 function makeDelivery(overrides: Partial<DispatchDelivery> = {}): DispatchDelivery {
   return {
@@ -50,10 +50,7 @@ function makeEvent(overrides: Partial<PersonTurnEvent> = {}): PersonTurnEvent {
     delivery: makeDelivery(),
     envelopeSource: "dispatch",
     actor: { kind: "user", id: "user-001" },
-    frame: {
-      storedAt: "2026-12-28T00:00:00Z",
-      receivedAtMonotonicMs: 1000,
-    },
+    storedAt: "2026-12-28T00:00:00Z",
     ...overrides,
   }
 }
@@ -248,5 +245,137 @@ describe("person-turn-event contract", () => {
     expect(rendered.content).toBe(event.content)
     expect(rendered.envelope?.source).toBe(event.envelopeSource)
     expect(rendered.dispatchActor).toBe(event.actor)
+  })
+})
+
+describe("parseDisposition", () => {
+  test("parses an accepted disposition", () => {
+    const disp = parseDisposition({
+      kind: "accepted",
+      messageId: "msg-001",
+      body: "Accepted body from Dispatch",
+      mode: "aside",
+      conversation: "conv-001",
+    })
+    expect(disp).not.toBeUndefined()
+    expect(disp!.kind).toBe("accepted")
+    if (disp!.kind === "accepted") {
+      expect(disp.body).toBe("Accepted body from Dispatch")
+      expect(disp.messageId).toBe("msg-001")
+    }
+  })
+
+  test("parses a refused disposition", () => {
+    const disp = parseDisposition({
+      kind: "refused",
+      messageId: "msg-001",
+      reason: "ACCEPT_ALREADY_ACCEPTED",
+    })
+    expect(disp).not.toBeUndefined()
+    expect(disp!.kind).toBe("refused")
+    if (disp!.kind === "refused") {
+      expect(disp.reason).toBe("ACCEPT_ALREADY_ACCEPTED")
+    }
+  })
+
+  test("parses a withdrawn disposition", () => {
+    const disp = parseDisposition({
+      kind: "withdrawn",
+      messageId: "msg-001",
+    })
+    expect(disp).not.toBeUndefined()
+    expect(disp!.kind).toBe("withdrawn")
+  })
+
+  // CONTROL: parseDisposition must return undefined for invalid input.
+  test("CONTROL: returns undefined for null", () => {
+    expect(parseDisposition(null)).toBeUndefined()
+  })
+
+  test("CONTROL: returns undefined for undefined", () => {
+    expect(parseDisposition(undefined)).toBeUndefined()
+  })
+
+  test("CONTROL: returns undefined for missing kind", () => {
+    expect(parseDisposition({ messageId: "msg-001", body: "text" })).toBeUndefined()
+  })
+
+  test("CONTROL: returns undefined for unknown kind", () => {
+    expect(parseDisposition({ kind: "unknown", messageId: "msg-001" })).toBeUndefined()
+  })
+
+  test("CONTROL: returns undefined for accepted with missing body", () => {
+    expect(parseDisposition({ kind: "accepted", messageId: "msg-001" })).toBeUndefined()
+  })
+
+  test("CONTROL: returns undefined for refused with missing reason", () => {
+    expect(parseDisposition({ kind: "refused", messageId: "msg-001" })).toBeUndefined()
+  })
+})
+
+describe("gate disposition consumption", () => {
+  test("accepted disposition with different body updates blocks", () => {
+    // Simulates what the gate does: Dispatch's HTTP accept returned
+    // a different body than the original rendered content.
+    const originalContent = "Original message text"
+    const acceptedBody = "Dispatch-modified message text"
+    const result = { kind: "accepted", messageId: "msg-001", body: acceptedBody, mode: "aside", conversation: "conv-001" }
+    const disp = parseDisposition(result)
+    expect(disp).not.toBeUndefined()
+    expect(disp!.kind).toBe("accepted")
+    if (disp!.kind === "accepted") {
+      // The gate must use disp.body, not originalContent.
+      const blocks = [{ type: "text" as const, text: disp.body }]
+      expect(blocks[0]!.text).toBe(acceptedBody)
+      expect(blocks[0]!.text).not.toBe(originalContent)
+    }
+  })
+
+  test("withdrawn disposition signals drop (not nak)", () => {
+    // The gate must return "done" for withdrawal, not "nak".
+    // Nak would retry forever because Dispatch already refused the take.
+    const result = { kind: "withdrawn", messageId: "msg-001" }
+    const disp = parseDisposition(result)
+    expect(disp).not.toBeUndefined()
+    expect(disp!.kind).toBe("withdrawn")
+    // Gate behavior: "done" = drop the event, do NOT retry.
+    // This is NOT "nak" = redeliver.
+  })
+
+  test("refused disposition signals nak", () => {
+    const result = { kind: "refused", messageId: "msg-001", reason: "not accepted" }
+    const disp = parseDisposition(result)
+    expect(disp).not.toBeUndefined()
+    expect(disp!.kind).toBe("refused")
+    // Gate behavior: "nak" = NATS redelivers.
+  })
+
+  test("non-person card falls through (no envelopeSource)", () => {
+    // When envelope.source is absent, the frame is not a person turn.
+    // The gate must NOT send it to the subscriber — it falls through.
+    const event = makeEvent({ envelopeSource: undefined as unknown as string })
+    const rendered = renderFromEvent(event) as RenderInboundResult
+    // isUserTurnCandidate requires envelope.source === "dispatch"
+    expect(isUserTurnCandidate(rendered)).toBe(false)
+  })
+
+  test("non-person card falls through (no dispatchActor)", () => {
+    const event = makeEvent({ actor: undefined as unknown as { kind: string } })
+    const rendered = renderFromEvent(event) as RenderInboundResult
+    // isUserTurnCandidate requires actor.kind === "user"
+    expect(isUserTurnCandidate(rendered)).toBe(false)
+  })
+
+  test("firstHandling proof is optional", () => {
+    // Events without firstHandling are still valid.
+    const event = makeEvent()
+    expect(event.firstHandling).toBeUndefined()
+    // Events with firstHandling carry the proof from the envoy side.
+    const withProof = makeEvent({
+      firstHandling: { key: "proof-key-1", token: "proof-token-1" },
+    })
+    expect(withProof.firstHandling).toBeDefined()
+    expect(withProof.firstHandling!.key).toBe("proof-key-1")
+    expect(withProof.firstHandling!.token).toBe("proof-token-1")
   })
 })

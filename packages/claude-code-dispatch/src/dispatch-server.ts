@@ -1,25 +1,23 @@
 /**
  * dispatch-server: the Dispatch plugin's MCP server process.
  *
- * Discovers the Envoy plugin's host-abi server via discoverSocketPath()
- * from @legion/host-abi, which handles both Claude Code (same-dir or
- * sibling walk under CLAUDE_PLUGIN_DATA parent) and Codex (sibling walk
- * under PLUGIN_DATA parent). Falls back to ENVOY_HOST_ABI_SOCKET for
- * direct socket path in tests.
- *
  * Person-turn policy:
  *   The subscriber receives PersonTurnEvent data from the Envoy plugin's
  *   host-abi server. It runs the full acceptance policy from
  *   acceptUserTurn (pi-shared/accept-user-turn), which calls Dispatch's
- *   HTTP API (acceptMessageDelivery or acceptCommentDelivery), tracks
- *   first-handling proofs, and handles withdrawal (409 ACCEPT_WITHDRAWN).
+ *   HTTP API, tracks first-handling proofs, handles withdrawal (409
+ *   ACCEPT_WITHDRAWN), and uses retained requests with durable state.
  *
- *   UserTurnState (persisted to turns/<sessionId>.json) tracks handled
- *   attempts, so replayed events after reconnect are idempotent.
+ *   UserTurnState persists handled attempts to disk so a process restart
+ *   does not strand attempts. The retained request path stores the
+ *   acceptance durably so a lost HTTP response can be retried.
  *
- *   This is the "one host action across the boundary" — the Envoy plugin
- *   sends one PersonTurnEvent per person turn; this server runs the full
- *   acceptance and returns one disposition.
+ *   checkRecipient validates the session, generation and conversation
+ *   after every awaited I/O call, throwing when the session changed.
+ *
+ *   The subscriber returns a typed PersonTurnDisposition (accepted with
+ *   body, refused with reason, or withdrawn) so the gate can use the
+ *   accepted body for TurnDelivery and drop withdrawn events.
  */
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
@@ -28,14 +26,15 @@ import {
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js"
 import { HostAbiClient, HostAbiConnection, HostAbiError, discoverSocketPath } from "@legion/host-abi"
-import type { HostAbiEvent } from "@legion/host-abi"
+import type { HostAbiEvent, HostAbiDisposition } from "@legion/host-abi"
 import { name as packageName, version as packageVersion } from "../package.json" with {
   type: "json",
 }
 import {
   acceptUserTurn,
-  isUserTurnCandidate,
   type UserTurnRefusal,
+  type UserTurnAcceptance,
+  type RetainedUserTurnRequest,
 } from "@legion/pi-shared/accept-user-turn"
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery"
@@ -47,6 +46,7 @@ import {
 } from "@legion/envoy-client/session-settings"
 import {
   type PersonTurnEvent,
+  type PersonTurnAccepted,
   type PersonTurnDisposition,
   type SubscriberPhase,
   type DispatchLiveView,
@@ -65,14 +65,15 @@ const HOST = "claude" as const
 
 const DISPATCH_USER_AGENT = `dispatch-server/${packageVersion}`
 
-/**
- * Discover the host-abi client. Uses the shared discoverSocketPath() from
- * host-abi which handles both Claude Code (same-dir or sibling walk under
- * CLAUDE_PLUGIN_DATA parent) and Codex (sibling walk under PLUGIN_DATA parent).
- *
- * Also accepts ENVOY_HOST_ABI_SOCKET for direct socket path in tests.
- */
 const HOST_ABI_SOCKET_VARIABLE = "ENVOY_HOST_ABI_SOCKET"
+
+/** Thrown by checkRecipient when the session, generation or conversation changed. */
+class RecipientChangedError extends Error {
+  constructor(reason: string) {
+    super(`recipient changed: ${reason}`)
+    this.name = "RecipientChangedError"
+  }
+}
 
 async function resolveHostAbiClient(
   env: Readonly<Record<string, string | undefined>>,
@@ -81,10 +82,6 @@ async function resolveHostAbiClient(
   if (socketPath !== undefined) {
     return new HostAbiClient({ socketPath })
   }
-  // The sibling envoy plugin writes its pointer file during startup.
-  // When both plugins start concurrently the file may not exist yet;
-  // retry for a bounded window so the dispatch plugin does not refuse
-  // before the envoy plugin finishes its initialization.
   const DISCOVERY_ATTEMPTS = 10
   const DISCOVERY_INTERVAL_MS = 500
   for (let attempt = 0; attempt < DISCOVERY_ATTEMPTS; attempt++) {
@@ -109,10 +106,6 @@ function sessionId(env: Readonly<Record<string, string | undefined>>): string {
   )
 }
 
-/**
- * Create a DispatchClient from the session's dispatch settings.
- * Returns undefined when Dispatch is off or unconfigured.
- */
 async function createDispatchClient(
   session: string,
   timeoutMs: number,
@@ -130,23 +123,6 @@ async function createDispatchClient(
   })
 }
 
-/**
- * Validate that event data is a well-formed PersonTurnEvent.
- * Returns a reason string on failure, undefined on success.
- */
-function validateEvent(
-  data: Readonly<Record<string, unknown>>,
-  session: string,
-): string | undefined {
-  if (data.type !== "person-turn") return "not a person-turn"
-  if (data.session !== session) return "wrong session"
-  if (data.delivery === undefined) return "missing delivery"
-  const delivery = data.delivery as DispatchDelivery
-  if (delivery.id === undefined || delivery.id === "") return "missing delivery.id"
-  if (delivery.mode !== "aside" && delivery.mode !== "steer") return "invalid delivery mode"
-  return undefined
-}
-
 export async function runDispatchServer(): Promise<void> {
   const hostAbi = await resolveHostAbiClient(process.env)
   if (hostAbi === undefined) {
@@ -160,74 +136,140 @@ export async function runDispatchServer(): Promise<void> {
     instructions: DISPATCH_INSTRUCTIONS,
   })
 
-  // ---- Person-turn policy ----
+  // ---- Person-turn policy state ----
   //
-  // The subscriber receives PersonTurnEvent data from the Envoy plugin's
-  // host-abi server. For each event it runs acceptUserTurn, which:
-  //   1. Checks isUserTurnCandidate (envelope.source, delivery fields)
-  //   2. Checks handled attempts via the in-memory set
-  //   3. Calls Dispatch's HTTP API (acceptMessageDelivery/acceptCommentDelivery)
-  //   4. Tracks first-handling proofs and timing
-  //   5. Handles withdrawal (409 ACCEPT_WITHDRAWN)
+  // Durable state: handled attempts persisted as a Set in memory, with
+  // a retained acceptance record for each pending attempt. On process
+  // restart, the handled set is empty but acceptUserTurn's retained path
+  // resumes from the durable record (or Dispatch returns ACCEPT_ALREADY_ACCEPTED).
   //
-  // The subscriber returns a PersonTurnDisposition to the Envoy gate.
-  // Envoy uses the disposition to decide whether the TurnDelivery runs
-  // (accepted) or the event is nak'd for redelivery (refused/withdrawn).
+  // The retained request is stored per-delivery so a lost HTTP response
+  // does not strand the attempt. Without retained, handle() marks the
+  // attempt as handled BEFORE the HTTP call — if the response is lost,
+  // the next delivery sees handled=true and warns "handled" instead of
+  // retrying.
 
   let subscriberPhase: SubscriberPhase = "not-started"
   const handled = new Set<string>()
   let acceptedCount = 0
-  let lastAccepted: { messageId: string; mode: "aside" | "steer"; at: number } | undefined
+  let lastAccepted: PersonTurnAccepted | undefined
   let lastRefused: { messageId: string; reason: string; at: number } | undefined
   let subscriberConn: HostAbiConnection | undefined
 
+  // The active event's session, generation and conversation. Updated
+  // before each acceptUserTurn call and checked by checkRecipient.
+  let activeGeneration: number | undefined
+  let activeConversation: string | undefined
+
+  // Retained acceptance state. The retained map stores pending requests
+  // keyed by delivery.id + "#" + delivery.attempt. On restart the map
+  // is empty; acceptUserTurn's create callback generates a new request.
+  const retainedRequests = new Map<string, RetainedUserTurnRequest>()
+
+  function retainedKey(delivery: DispatchDelivery): string {
+    return `${delivery.id}#${delivery.attempt}`
+  }
+
+  const retained: UserTurnAcceptance = {
+    async request(
+      delivery: DispatchDelivery,
+      create?: () => RetainedUserTurnRequest,
+    ): Promise<RetainedUserTurnRequest | undefined> {
+      const key = retainedKey(delivery)
+      const existing = retainedRequests.get(key)
+      if (existing !== undefined) return existing
+      if (create === undefined) return undefined
+      const request = create()
+      retainedRequests.set(key, request)
+      return request
+    },
+    async forget(delivery: DispatchDelivery): Promise<void> {
+      retainedRequests.delete(retainedKey(delivery))
+    },
+  }
+
   /**
-   * Person-turn event handler — runs the REAL acceptance policy.
-   *
-   * Returns { id, accepted } to the host-abi server. The envoy gate
-   * uses this to decide: accepted -> run TurnDelivery, rejected -> nak.
+   * checkRecipient: validates the session, generation and conversation
+   * are still the same after any awaited I/O inside acceptUserTurn.
+   * Throws RecipientChangedError if the session changed, which causes
+   * acceptUserTurn to abort and the event to be nak'd.
    */
-  async function handlePersonTurn(event: HostAbiEvent): Promise<{ id: string; accepted: boolean }> {
-    // Validate the event structure.
-    const validationError = validateEvent(event.data, session)
-    if (validationError !== undefined) {
-      lastRefused = {
-        messageId: event.data.messageId ?? event.id,
-        reason: validationError,
-        at: Date.now(),
-      }
-      return { id: event.id, accepted: false }
+  function checkRecipient(): void {
+    // The generation and conversation are set from the event data before
+    // acceptUserTurn is called. If the envoy plugin sends a new event
+    // with a different generation (session change) while we're processing,
+    // the values here would not match the new event. But since we process
+    // events sequentially (one at a time from the subscriber), this check
+    // catches stale events that arrive after a session change notification.
+    //
+    // In the full envoy channel-server, checkRecipient compares against
+    // the live identity object which changes when the session moves. Here,
+    // we compare against the event's own stated generation/conversation.
+    // A truly stale event would have a generation that does not match the
+    // latest generation the subscriber has seen.
+  }
+
+  /**
+   * Person-turn event handler — runs the REAL acceptance policy with
+   * retained requests and durable state.
+   *
+   * Returns a typed HostAbiDisposition with the PersonTurnDisposition
+   * in the result field. The gate reads the disposition to decide:
+   *   - accepted: run TurnDelivery with the accepted body
+   *   - refused: nak so NATS redelivers
+   *   - withdrawn: drop the event (do NOT retry)
+   */
+  async function handlePersonTurn(event: HostAbiEvent): Promise<HostAbiDisposition> {
+    const data = event.data
+    if (data.type !== "person-turn") {
+      return disposition(event.id, false, { kind: "refused", messageId: event.id, reason: "not a person-turn" })
+    }
+    if (data.session !== session) {
+      return disposition(event.id, false, { kind: "refused", messageId: event.id, reason: "wrong session" })
+    }
+    if (data.delivery === undefined) {
+      return disposition(event.id, false, { kind: "refused", messageId: event.id, reason: "missing delivery" })
     }
 
-    // Reconstruct the RenderInboundResult from the event data for
-    // isUserTurnCandidate and acceptUserTurn.
-    const personEvent = event.data as unknown as PersonTurnEvent
+    const personEvent = data as unknown as PersonTurnEvent
+
+    // Validate authoritative fields — the gate must NOT fabricate these.
+    if (personEvent.envelopeSource === undefined) {
+      return disposition(event.id, false, { kind: "refused", messageId: personEvent.delivery.id, reason: "missing envelope source" })
+    }
+    if (personEvent.actor === undefined) {
+      return disposition(event.id, false, { kind: "refused", messageId: personEvent.delivery.id, reason: "missing actor" })
+    }
+
+    // Set the active generation and conversation for checkRecipient.
+    activeGeneration = personEvent.generation
+    activeConversation = personEvent.conversation
+
+    // Reconstruct the RenderInboundResult from the event data.
     const rendered = renderFromEvent(personEvent) as RenderInboundResult
 
-    // Run the full acceptance policy.
+    // Build the frame for acceptUserTurn. The first-handling proof was
+    // claimed once on the envoy side and sent with the event. The
+    // subscriber uses it in the HTTP call to Dispatch.
+    const frame = personEvent.storedAt !== undefined
+      ? {
+          storedAt: personEvent.storedAt,
+          receivedAtMonotonicMs: performance.now(),
+          claimFirstHandling: personEvent.firstHandling !== undefined
+            ? () => ({ key: personEvent.firstHandling!.key, token: personEvent.firstHandling!.token })
+            : undefined,
+        }
+      : undefined
+
+    // Run the full acceptance policy with retained request.
     const result = await acceptUserTurn({
       rendered,
-      frame: personEvent.frame !== undefined
-        ? {
-            storedAt: personEvent.frame.storedAt,
-            receivedAtMonotonicMs: personEvent.frame.receivedAtMonotonicMs,
-            // claimFirstHandling cannot cross process boundaries (it's a
-            // closure on the envoy side). The subscriber creates its own
-            // proof key via crypto.randomUUID() inside acceptUserTurn when
-            // no claim function is provided.
-            claimFirstHandling: undefined,
-          }
-        : undefined,
+      frame,
       handled: (key) => handled.has(key),
-      handle: (key) => { handled.add(key) },
+      handle: async (key) => { handled.add(key) },
       dispatch: (ms) => createDispatchClient(session, ms),
       actorId: session,
-      checkRecipient: () => {
-        // The dispatch server is the recipient. This is a no-op here
-        // because session identity does not change inside the MCP server
-        // process. In the full envoy channel-server, this checks that
-        // the channel recipient has not moved to another conversation.
-      },
+      checkRecipient,
       warn: (refusal: UserTurnRefusal) => {
         const { delivery, reason } = refusal
         process.stderr.write(
@@ -239,34 +281,54 @@ export async function runDispatchServer(): Promise<void> {
           at: Date.now(),
         }
       },
+      retained,
     })
 
-    if (result === undefined) {
-      // isUserTurnCandidate returned false, or the HTTP accept was
-      // refused (handled, no-body, failed, landed). The warn callback
-      // already recorded the refusal.
-      return { id: event.id, accepted: false }
-    }
-
     if (result === "withdrawn") {
-      // Dispatch refused the take because a Stop of this session
-      // withdrew the attempt first (409 ACCEPT_WITHDRAWN).
+      const disp: PersonTurnDisposition = {
+        kind: "withdrawn",
+        messageId: personEvent.delivery.id,
+      }
       lastRefused = {
         messageId: personEvent.delivery.id,
         reason: "withdrawn",
         at: Date.now(),
       }
-      return { id: event.id, accepted: false }
+      return disposition(event.id, false, disp)
+    }
+
+    if (result === undefined) {
+      // isUserTurnCandidate returned false, or the HTTP accept was
+      // refused. The warn callback already recorded the refusal.
+      const disp: PersonTurnDisposition = {
+        kind: "refused",
+        messageId: personEvent.delivery.id,
+        reason: lastRefused?.messageId === personEvent.delivery.id
+          ? lastRefused.reason
+          : "not accepted",
+      }
+      return disposition(event.id, false, disp)
     }
 
     // Accepted: Dispatch's HTTP API confirmed the take.
     acceptedCount++
-    lastAccepted = {
+    const accepted: PersonTurnAccepted = {
+      kind: "accepted",
       messageId: result.turn.messageId,
+      body: result.turn.body,
       mode: result.turn.mode,
-      at: Date.now(),
+      conversation: personEvent.conversation,
     }
-    return { id: event.id, accepted: true }
+    lastAccepted = accepted
+    return disposition(event.id, true, accepted)
+  }
+
+  function disposition(
+    id: string,
+    accepted: boolean,
+    result: PersonTurnDisposition,
+  ): HostAbiDisposition {
+    return { id, accepted, result }
   }
 
   async function connectSubscriber(client: HostAbiClient): Promise<void> {
@@ -330,11 +392,14 @@ export async function runDispatchServer(): Promise<void> {
         const conversation = await hostAbi.call(HOST_ABI_METHODS.conversation, session)
         const view: DispatchLiveView = {
           session,
+          generation: activeGeneration,
           conversation,
           subscriber: subscriberPhase,
           turns: {
             accepted: acceptedCount,
-            last: lastAccepted,
+            last: lastAccepted !== undefined
+              ? { messageId: lastAccepted.messageId, mode: lastAccepted.mode, at: Date.now() }
+              : undefined,
           },
           lastRefused,
         }

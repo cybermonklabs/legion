@@ -4026,25 +4026,41 @@ export async function runEnvoyChannelServer(): Promise<void> {
           const rendered = renderInbound(frame.data, identity.id, frame.subject)
           if (rendered.skip || rendered.delivery === undefined) return "fallthrough"
 
-          const messageId = rendered.delivery.id
-          const blocks: readonly { type: "text"; text: string }[] = [
-            { type: "text" as const, text: rendered.content },
-          ]
+          // Non-person card guard: frames without an authoritative
+          // envelope source or Dispatch actor are not person turns.
+          // Do NOT send these to the subscriber — fall through to
+          // TurnDelivery directly (standalone behavior).
+          if (rendered.envelope?.source === undefined || rendered.dispatchActor === undefined) {
+            return "fallthrough"
+          }
 
-          // Dispatch gate: when a subscriber is connected, deliver the person-turn
-          // event and wait for the decision. The decision controls whether the
-          // TurnDelivery (the single executor) runs.
+          const messageId = rendered.delivery.id
+
+          // Claim first-handling proof once on the envoy side.
+          // This cannot cross a process boundary (it's a closure on
+          // the NATS consumer frame). The proof is sent with the event
+          // so the subscriber can pass it to Dispatch in the HTTP call.
+          const firstHandling = frame.claimFirstHandling?.()
+
+          // Dispatch gate: deliver the person-turn event to the subscriber
+          // and consume the typed disposition.
+          //
+          // The subscriber returns a PersonTurnDisposition in the result
+          // field of the HostAbiDisposition:
+          //   accepted: run TurnDelivery with the accepted body
+          //   refused: nak so NATS redelivers
+          //   withdrawn: drop the event (do NOT retry)
           //
           // Error categories from host-abi deliver():
-          //   NO_SUBSCRIBER  — no dispatch plugin subscribed (standalone host).
-          //                    Fall through to TurnDelivery.
-          //   subscriber disconnected — dispatch was there but dropped.
-          //                    Nak so NATS redelivers when it reconnects.
-          //   DUPLICATE_DELIVERY — event already in flight (should not happen
-          //                    with unique messageId). Nak.
-          //   other          — unexpected handler failure. Nak, do not authorize.
+          //   NO_SUBSCRIBER  — no subscriber connected. Nak so NATS
+          //                    redelivers when the subscriber connects.
+          //                    Only explicit standalone (HostCleanup33's
+          //                    everSubscribed=false) may bypass.
+          //   SUBSCRIBER_DISCONNECTED — was connected, now dropped. Nak.
+          //   DUPLICATE_DELIVERY — event already in flight. Nak.
+          //   other — unexpected handler failure. Nak.
+          let acceptedBody: string | undefined
           {
-            let gateResult: "accepted" | "rejected" | "standalone" | "nak" = "standalone"
             try {
               const decision = await hostAbiServer!.deliver(identity.id, messageId, {
                 type: "person-turn",
@@ -4052,28 +4068,36 @@ export async function runEnvoyChannelServer(): Promise<void> {
                 session: identity.id,
                 conversation: watcherConversation,
                 delivery: rendered.delivery,
-                envelopeSource: rendered.envelope?.source ?? "dispatch",
-                actor: rendered.dispatchActor ?? { kind: "user" },
-                frame: {
-                  storedAt: frame.storedAt,
-                  receivedAtMonotonicMs: frame.receivedAtMonotonicMs,
-                },
+                envelopeSource: rendered.envelope?.source,
+                actor: rendered.dispatchActor,
+                storedAt: frame.storedAt,
+                ...(firstHandling !== undefined
+                  ? { firstHandling: { key: firstHandling.key, token: firstHandling.token } }
+                  : {}),
               })
-              gateResult = decision.accepted ? "accepted" : "rejected"
-            } catch (err) {
-              if (err instanceof HostAbiDeliveryError && err.code === "NO_SUBSCRIBER") {
-                // No dispatch plugin subscribed — deliberately standalone.
-                gateResult = "standalone"
+              // Consume the typed disposition from the result field.
+              const result = decision.result as { kind?: string; body?: string; reason?: string } | undefined
+              if (decision.accepted && result?.kind === "accepted") {
+                // Use the accepted body from Dispatch's response for
+                // TurnDelivery. The body may differ from the original
+                // rendered content.
+                acceptedBody = typeof result.body === "string" ? result.body : rendered.content
+              } else if (result?.kind === "withdrawn") {
+                // Dispatch refused the take because a Stop of this session
+                // withdrew the attempt (409 ACCEPT_WITHDRAWN). Drop the
+                // event — do NOT retry.
+                return "done"
               } else {
-                // SUBSCRIBER_DISCONNECTED, DUPLICATE_DELIVERY, or unexpected
-                // error. Do NOT authorize — nak so NATS redelivers.
-                gateResult = "nak"
+                // Refused or unknown disposition. Nak so NATS redelivers.
+                return "nak"
               }
-            }
-            if (gateResult === "rejected" || gateResult === "nak") {
+            } catch (err) {
+              // NO_SUBSCRIBER: nak so NATS redelivers when the subscriber
+              // connects. Only explicit standalone (never subscribed)
+              // should bypass, which requires HostCleanup33's everSubscribed
+              // tracking — until then, always nak.
               return "nak"
             }
-            // "accepted" or "standalone" — fall through to TurnDelivery.
           }
 
           // Single executor: create TurnDelivery to request the turn from the
@@ -4081,11 +4105,16 @@ export async function runEnvoyChannelServer(): Promise<void> {
           // acceptance gates it, but does not create a second one.
           const { promise, resolve } = Promise.withResolvers<"done" | "nak" | "fallthrough">()
           const replyKey = frame.reply ?? messageId
+          // Use the accepted body from the disposition for TurnDelivery
+          // blocks, not the original rendered content.
+          const acceptedBlocks: readonly { type: "text"; text: string }[] = [
+            { type: "text" as const, text: acceptedBody ?? rendered.content },
+          ]
           const delivery = new TurnDelivery({
             socket: launcherClient!.socket,
             conversation: watcherConversation,
             messageId,
-            blocks,
+            blocks: acceptedBlocks,
             onConfirmed: () => {
               activeTurnDeliveries.delete(replyKey)
               resolve("done")
@@ -4112,7 +4141,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
               if (code === "other-conversation") {
                 otherConvPending.set(replyKey, {
                   messageId,
-                  blocks,
+                  blocks: acceptedBlocks,
                   resolve,
                   old: delivery,
                 })
