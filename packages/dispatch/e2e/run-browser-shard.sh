@@ -23,5 +23,8 @@ fi
 if [[ -n ${PGBIN:-} ]]; then
   export DISPATCH_E2E_PG_BIN=$PGBIN
 fi
+if [[ -n ${BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE:-} && -z ${PAIR_COLD:-} ]]; then
+  export DISPATCH_E2E_PG_TEMPLATE="${TEST_SRCDIR:?}/$BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE"
+fi
 export GIO_USE_NETWORK_MONITOR=base
 exec "$@"
