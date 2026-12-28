@@ -850,14 +850,12 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 		if holding && (member.Key != root.Key && member.StoppedBy != "" || member.Key == root.Key && !stopNeedsRelease(ctx, root)) || fenced[member.Key] {
 			continue
 		}
-		if !holding || member.Phase == phase.Done {
-			workers, err := record.LingerCheckWorkers(ctx, e.store, tx, member)
-			if err != nil {
-				return err
-			}
-			for _, worker := range workers {
-				spared[member.Key] = spareClaim(spared[member.Key], worker)
-			}
+		workers, err := record.LingerCheckWorkers(ctx, e.store, tx, member, holding)
+		if err != nil {
+			return err
+		}
+		for _, worker := range workers {
+			spared[member.Key] = spareClaim(spared[member.Key], worker)
 		}
 		keep := spared[member.Key]
 		if member.Key == root.Key {
@@ -1373,7 +1371,7 @@ func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.Linge
 	if err != nil {
 		return intake.Result{}, err
 	}
-	spared, err := record.SparedThroughLinger(ctx, tx, *issue)
+	spared, err := e.store.SparedThroughLinger(ctx, tx, *issue)
 	if err != nil {
 		return intake.Result{}, err
 	}
