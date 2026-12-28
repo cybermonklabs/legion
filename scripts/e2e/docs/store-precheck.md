@@ -131,7 +131,9 @@ A command run with `--through-local-proxy` that reached the server must show:
 ## The output contract
 
 Every run of the command that the contract calls valid must exit 0, 2 or 3 with stderr empty and stdout one JSON object and one LF, whose keys are `status`, `checks`, `findings`, `error`, `suspension_versions` and `reported` in that order, whose checks are `writer_census`, `legacy_agent_waits`, `obsolete_holds` and `suspension_preservation` in that order, each with `name` and `status`;
-the status must be the one the case states for that store (`clean` with exit 0, `refused` with exit 2, `unknown` with exit 3), `error` set exactly when the status is unknown, no finding when it is clean, each finding's issues sorted and distinct, and each `reported` entry `migration`, `condition`, `rows`, `issues` (sorted and distinct) and a boolean `out_of_workflow`.
+the status must be the one the case states for that store (`clean` with exit 0, `refused` with exit 2, `unknown` with exit 3), `error` set exactly when the status is unknown, no finding when it is clean, each finding's issues sorted and distinct, and each `reported` entry `migration`, `condition`, `rows`, `issues` (sorted and distinct) and a boolean `out_of_workflow`, with `claims` only where it has rows.
+An entry that lists `claims` lists one per row, each `token`, `issue`, `role` and `reason`.
+Each row of `claim.retired.stop_marked` carries its reason: `R1`, `R2` or `R3` in its finding, `S2` in its in-workflow `reported` entry and `S1` in its out-of-workflow one.
 The rig never derives the status from the checks the command printed: each case states it from what it built.
 A run that could not read the store has every check unknown, no finding, no version and nothing reported.
 Where the command read the store, it lists at least one lossy version, ascending, each once; each one's `applied` is what the store's `schema_version` holds, its `history` is `unavailable_history` when applied and `not_applied` otherwise, and, with `--candidate-tree`, each is a migration of the candidate.
@@ -144,12 +146,14 @@ On every store of the old commit that records no later version, the run reads ea
 The classes, the migrations each one names (`file:line`), what the upgrade does to its rows and whether it refuses come from one table, `packages/daemon/internal/store/testdata/cold-path-classes.txt` in the checkout that holds the script, which the store package's Go tests read too; the run reads its rows from order 10 on.
 The run stops before any case where that table lists a class with no predicate, or `cold_class_rows` holds one it does not list.
 Six classes refuse: `claim.suspended.operator`, `claim.suspended.controller`, `claim.suspended.kept_phase_task`, `claim.retired.stop_marked`, `claim.retired.start_outlived` and `hold.person`.
+`claim.retired.stop_marked` refuses only on its claims whose reason is `R1`, `R2` or `R3`.
+Its predicate reads the candidate's own query, `packages/daemon/internal/store/upgrade_precheck_stop_marked.sql`, the file the class embeds: `cold_class_rows` holds its `R1`, `R2`, `R3` and `S1` rows, and `cold_class_kept` its `S2` rows, which it reports in the workflow.
 The rig leaves out the cold check's version classes and its legacy agent wait, which the command reads its own way.
 After each such run of the command:
 
 - its findings whose condition is a class must be exactly the refusing classes with rows of issues in the workflow, each with those rows and issues
 
-- `reported` must hold exactly, each with its rows and issues and at 0 rows too: for each class that never refuses, its in-workflow rows (`out_of_workflow` false) and its out-of-workflow rows (`out_of_workflow` true); for each refusing class, its out-of-workflow rows (`out_of_workflow` true); and nothing else.
+- `reported` must hold exactly, each with its rows and issues and at 0 rows too: for each class that never refuses, its in-workflow rows (`out_of_workflow` false) and its out-of-workflow rows (`out_of_workflow` true); for each refusing class, its out-of-workflow rows (`out_of_workflow` true), and its rows in `cold_class_kept` (`out_of_workflow` false) where there are any; and nothing else.
   A class read at two migrations is listed under each, and its rows and issues are summed over them before the comparison
 
 - `reported` must be in order of migration, then of the cold check's classes, then in-workflow before out-of-workflow

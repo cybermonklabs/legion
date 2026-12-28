@@ -61,6 +61,7 @@ The object's keys, in this order:
   A check's status is `clean`, `refused`, `already_applied` (the store records the migration the check guards), `uninitialized` (the store lacks a table or column the check reads) or `unknown`.
 
 - `findings`: one `{migration, condition, rows, issues}` for each class that refuses, with the migration whose statement loses it, how many of its rows belong to issues still in the workflow and which issues; a `writer_census` finding names migration 0 and lists the other `projects`.
+  A finding of `claim.retired.stop_marked` also lists `claims`: each refusing claim as `{token, issue, role, reason}`.
   Where `writer_census` is `unknown`, `findings` also lists, under migration 0, what the census could not rule out, as "What to do with the answer" says.
 
 - `error`: `null`, or why the store could not be checked: `dsn_file` (the file is missing, unreadable, empty, too large or no regular file), `dsn_invalid` (the DSN does not parse, names several hosts, lacks a user, a database or, without the proxy, a host, names a service, a password file or a host address, or `PGSERVICE` selects a service that cannot be read), `connect`, `permission`, `timeout`, `schema`, `query` or `writer_unknown`.
@@ -69,6 +70,7 @@ The object's keys, in this order:
   The list is empty where the command could not read which migrations the store records.
 
 - `reported`: one `{migration, condition, rows, issues, out_of_workflow}` for each class the upgrade rewrites or deletes without losing stored work, and one for the rows of a refusing class that belong to an issue the workflow has left (`triage`, `icebox`, `backlog`, `done`), which never refuse.
+  `claim.retired.stop_marked` also lists its claims that refuse nothing: those of issues out of the workflow, and, in a second entry with `out_of_workflow` false where there are any, those in the workflow; each entry with rows names them in `claims`, `{token, issue, role, reason}`.
   Each class of a migration the store does not record is listed even at 0 rows, ordered by migration and, within a migration, in a fixed class order; a non-refusing class is listed twice, first its rows in the workflow and then its rows out of it.
   A class whose rows several migrations take is listed under each, with the rows that one takes: `release.session_snapshot` counts the sessions of an uncommitted idle release under `20261225235258`, which deletes that release and its sessions with it, and every other session under `20261225235356`, which drops the table.
   `release.queued.teardown` and `release.queued.workspace_check` are split the same way: `20261225235258` deletes the queued rows of an uncommitted idle release with no pod release, and `20261225235356` deletes the rest.
@@ -81,7 +83,14 @@ The object's keys, in this order:
 
   - `claim.suspended.kept_phase_task` — a claim suspended by an operator, the controller or a release, whose pending task delivery keeps the phase it stopped in, which the upgrade loses
 
-  - `claim.retired.stop_marked` — a retired claim that carries the write mark of its stop, which the upgrade drops
+  - `claim.retired.stop_marked` — a retired claim that carries the write mark of its stop, which the upgrade drops, where a path of the new release would start the queued claim the upgrade makes of it with no new start written.
+    `packages/daemon/internal/store/upgrade_precheck_stop_marked.sql` gives each such claim its `reason`, the first that holds:
+    `S1`, its issue is out of the workflow;
+    `R1`, boot or project resume starts it at its issue's open step;
+    `R2`, admission sends it an entry an open run of its issue owes it;
+    `R3`, a message to the root architect it is starts it;
+    `S2`, none of these.
+    Only `R1`, `R2` and `R3` refuse; `S1` and `S2` are reported.
 
   - `claim.retired.start_outlived` — a queued start of a claim that was retired at or after that start was written
 
@@ -106,7 +115,8 @@ The checks:
 - `obsolete_holds` runs `packages/daemon/internal/store/obsolete_holds_precheck.sql` and refuses on each of its rows whose `rows` is not 0; [the rollback page of that migration](../rollbacks/20261223231252_obsolete_holds.md#when-the-upgrade-stops-at-this-migration) says how to end each hold.
 
 - `suspension_preservation` reads each class of every guarded migration the store does not record, and refuses on the six whose rows carry a stop or a hold that the upgrade would lose: `claim.suspended.operator`, `claim.suspended.controller`, `claim.suspended.kept_phase_task`, `claim.retired.stop_marked`, `claim.retired.start_outlived` and `hold.person`, counting only the rows of issues still in the workflow.
-  Every other class, and the out-of-workflow rows of those six, go to `reported`.
+  Of `claim.retired.stop_marked` it counts only the claims whose reason is `R1`, `R2` or `R3`.
+  Every other class, the out-of-workflow rows of those six, and the `S2` claims of `claim.retired.stop_marked` go to `reported`.
   A class that cannot be read because no migration pending before its own could build the table or column it reads makes the check `unknown` with `schema`.
   So does `hold.person` on a store before `20261207052831`: it cannot be read until `20261207052831` and the migrations before it that build its columns run, and those migrations carry a held issue the store holds now into the rows it counts, so the daemon's boot checks it in the transaction of each guarded migration, from `20261218200127` on.
   A class whose table or column such a migration builds empty, or with a value no refusing class counts, is not read and not listed: the daemon's boot reads a refusing one again in the transaction of each guarded migration before its own, and stops at its own migration where it still cannot read it.
