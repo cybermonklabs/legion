@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -40,6 +41,16 @@ func (b *deliveryBody) prepare(ctx context.Context, publisher Publisher, item co
 func (b *deliveryBody) omit(item contracts.Envelope, why string) contracts.Envelope {
 	b.omitted = why
 	return contracts.GithubBodyMarker(item, b.input, b.size, why)
+}
+
+// copyOmitted logs a body copy that went as the omitted marker: the copy's readers then read the
+// delivery's object from GitHub, and the line counts how often.
+func (b *deliveryBody) copyOmitted(item contracts.Envelope) {
+	if item.GithubBodyOmitted == nil || !contracts.IsGithubBodySubject(item.Topic) {
+		return
+	}
+	log.Printf("github body copy omitted delivery=%q event=%s topic=%s body_bytes=%d reason=%q",
+		b.input.Delivery, b.input.Event, item.Topic, b.size, item.GithubBodyOmitted.BodyOmitted)
 }
 
 func (b *deliveryBody) fields(item contracts.Envelope) string {
