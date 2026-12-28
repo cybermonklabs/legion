@@ -90,6 +90,8 @@ type relaySocketRigConfig struct {
 	newExpiryTimer            func(time.Duration) clock.Timer
 	connectOptions            []bus.ConnectOption
 	account                   ciphertoken.Account
+	ownerOptions              []bus.ConnectOption
+	ownerClock                clock.Clock
 }
 
 func withSocketNATSLatency(rtt time.Duration) relaySocketRigOption {
@@ -98,6 +100,14 @@ func withSocketNATSLatency(rtt time.Duration) relaySocketRigOption {
 
 func withSocketNATSProxy() relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.proxied = true }
+}
+
+func withOwnerClient(options ...bus.ConnectOption) relaySocketRigOption {
+	return func(c *relaySocketRigConfig) { c.ownerOptions = options }
+}
+
+func withOwnerClock(c clock.Clock) relaySocketRigOption {
+	return func(config *relaySocketRigConfig) { config.ownerClock = c }
 }
 
 func withCheckEvery(every time.Duration) relaySocketRigOption {
@@ -174,7 +184,8 @@ func newRelaySocketRig(t *testing.T, options ...relaySocketRigOption) *relaySock
 	if err != nil {
 		t.Fatalf("the owner's edge grant: %v", err)
 	}
-	owner := newRelayRigUnownedAs(t, relayPauseFirst, relayPauseMax, grant)
+	owner := newRelayRigUnownedAsWith(t, relayPauseFirst, relayPauseMax, grant, config.ownerOptions...)
+	owner.relays.clock = config.ownerClock
 	owner.relays.setOwned(true)
 
 	url := owner.url
