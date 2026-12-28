@@ -143,9 +143,9 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	result := batchResult{}
 	events := make([]*batchEvent, len(pending))
 	for index := range pending {
-		delivered := publishedDestinationSet(pending[index].destinations)
+		delivered := recordedSetOf(pending[index].destinations)
 		for subject := range pending[index].refused {
-			delivered[subject] = struct{}{}
+			delivered.add(subject)
 		}
 		events[index] = &batchEvent{pendingEvent: pending[index], delivered: delivered}
 		if pending[index].due {
@@ -414,7 +414,7 @@ func owedKeys(event *batchEvent, reached []string, refused []refusedDestination)
 		owed = append(owed, model.OwedAnySession)
 	}
 	for _, dest := range event.destinationsOf {
-		if _, ok := event.delivered[dest.subject]; ok || slices.Contains(reached, dest.subject) {
+		if event.delivered.has(dest.subject) || slices.Contains(reached, dest.subject) {
 			continue
 		}
 		if slices.ContainsFunc(refused, func(r refusedDestination) bool { return r.subject == dest.subject }) {
@@ -804,16 +804,14 @@ type destinations struct {
 	list           []destination
 	seen           map[string]struct{}
 	actions        []mentionAction
-	delivered      map[string]struct{}
+	delivered      recordedSet
 	mentions       mentionDeliveries
 	mentionPending bool
 	directRefusals map[string]struct{}
 	hasIntents     bool
 	intentTargets  []string
 	commentID      string
-	// followers are the sessions the comment's thread reaches because they follow it, whose
-	// copies say so (destination.followsThread).
-	followers map[string]bool
+	followers      map[string]bool
 }
 
 func (d *destinations) markPostIntentCopy(dest *destination) {
@@ -831,7 +829,7 @@ func (d *destinations) addDestination(dest destination) {
 	if _, ok := d.seen[dest.subject]; ok {
 		return
 	}
-	if _, ok := d.mentions.held[dest.subject]; ok {
+	if d.mentions.held.has(dest.subject) {
 		return
 	}
 	d.seen[dest.subject] = struct{}{}
@@ -912,7 +910,7 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 					failures, failed = append(failures, holdErr), append(failed, action)
 					continue
 				}
-				selected.mentions.held[action.destination] = struct{}{}
+				selected.mentions.held.add(action.destination)
 			}
 		}
 		if !performed {
@@ -979,9 +977,6 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 			}
 		}
 		addClaimantRoute(event, routing.claimant, d)
-		// From here a copy to a follower of the comment's thread says so, whether the spec's
-		// credit or the thread added it: leaving the thread stops it either way, where it would
-		// stop neither the route's copy nor the claimant's, added above.
 		credited := len(d.list)
 		if err := addPrimaryDocumentAuthors(event, routing, look, d); err != nil {
 			return d, err
@@ -1273,8 +1268,6 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 				switch {
 				case !leave.keeps(recipient.sessionID):
 				case recipient.fromThread:
-					// A session that left the thread is kept here only for a mention of it that
-					// failed or is still out, so its copy does not say it follows.
 					if !leave.left[recipient.sessionID] {
 						if d.followers == nil {
 							d.followers = map[string]bool{}
@@ -1356,14 +1349,6 @@ func commentedDocument(event model.Event) string {
 		document = *event.ArtifactID
 	}
 	return document
-}
-
-func publishedDestinationSet(subjects []string) map[string]struct{} {
-	delivered := make(map[string]struct{}, len(subjects))
-	for _, subject := range subjects {
-		delivered[subject] = struct{}{}
-	}
-	return delivered
 }
 
 // Envelope is the envelope the outbox publishes event under and each subject it publishes it on

@@ -47,6 +47,7 @@ type intakeRig struct {
 	logger                *slog.Logger
 	changes               *rigChanges
 	stateOptions          []Option
+	durableOptions        []delivery.IntakeOption
 	run                   string
 	published             int
 	firstRetry, lastRetry time.Duration
@@ -373,7 +374,7 @@ func (r *intakeRig) begin(source timeSource, set func(*Intake)) {
 		r.t.Fatalf("connect the intake: %v", err)
 	}
 	r.t.Cleanup(client.Close)
-	intake := NewIntake(client, r.database.Pool, r.leases, r.wake, StateReaders{})
+	intake := NewIntake(client, r.database.Pool, r.leases, r.wake, StateReaders{}, r.durableOptions...)
 	intake.clock = source
 	intake.handBackAfter = nil
 	intake.wakeHandled = r.handledWake
