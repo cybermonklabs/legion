@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -656,6 +657,39 @@ func TestAnEventKeptForASilentHolderReachesItBeforeTheNext(t *testing.T) {
 			})
 			rig.send(t, request).require(t, "the second event again", http.StatusOK)
 			requireInOrder(t, "the holder", rig.forwards(t, passHolder), second)
+		},
+		"the role's kept lane cannot be read": func(t *testing.T, rig *passRig, first, second contracts.Envelope) {
+			release := rig.holdDrains(t)
+			rig.comesBack(t)
+			unread, err := bus.Connect([]string{rig.url}, bustest.Answered(t)...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bustest.Close(t, unread)
+			readable := rig.deps.delivery
+			delivery := *readable
+			delivery.client = unread
+			var clockReads atomic.Int64
+			secondTry := make(chan struct{})
+			delivery.now = func() time.Time {
+				if clockReads.Add(1) == 3 {
+					close(secondTry)
+				}
+				return readable.now()
+			}
+			rig.deps.delivery = &delivery
+			request := passOf(t, passDispatch(), second)
+			answered := rig.start(t, request)
+			testwait.Receive(t, "the send's second try, after it could not read the lane", secondTry)
+			rig.requireWindowEnds(t, "the second event", answered)
+			if logged := logLines(rig.harness.logs.String(), "listener role send ended because it could not read its role's kept messages"); len(logged) != 1 {
+				t.Fatalf("the log has %d lines that say why the second event was not sent, want 1: %v", len(logged), logged)
+			}
+			requireInOrder(t, "the holder", rig.forwards(t, passHolder))
+			rig.deps.delivery = readable
+			release()
+			rig.send(t, request).require(t, "the second event again", http.StatusOK)
+			requireInOrder(t, "the holder", rig.forwards(t, passHolder), first, second)
 		},
 		"the holder goes silent again": func(t *testing.T, rig *passRig, first, second contracts.Envelope) {
 			release := rig.holdDrains(t)
