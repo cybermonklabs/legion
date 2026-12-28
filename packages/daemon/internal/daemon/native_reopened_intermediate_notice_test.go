@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// perIssueBoard is Dispatch for several issues at once: each issue's stored events, children and
-// snapshot.
 type perIssueBoard struct {
 	*nativeStopBoard
 	snapshots map[string]*dispatch.WorkflowSnapshot
@@ -62,9 +60,9 @@ func TestANativeNoticeOfAnIntermediateReopenedToIceboxChangesNeitherIssue(t *tes
 	}
 	for _, tc := range []struct {
 		name     string
-		active   bool // the intermediate runs
-		beneath  bool // the running issue stands beneath the intermediate
-		wantHeld bool // the intermediate's own notice holds it
+		active   bool
+		beneath  bool
+		wantHeld bool
 	}{
 		{name: "an intermediate closed here and reopened to icebox", beneath: true},
 		{name: "control: an active intermediate", active: true, beneath: true, wantHeld: true},

@@ -36,7 +36,7 @@ func TestAStopWalkLeavesADescendantOnItsOwnProvenRunToItsOwnNotice(t *testing.T)
 	person, controller := dispatch.Actor{Kind: "user", ID: "smoke"}, dispatch.Actor{Kind: "session", ID: "ses-controller"}
 	for _, order := range []struct {
 		name              string
-		readmit, recorded int64 // the child's proven move and its applied sequence
+		readmit, recorded int64
 		stops             bool
 	}{
 		{name: "a stop after the child's proven resume", readmit: 3, recorded: 3, stops: true},
@@ -122,7 +122,6 @@ func TestAStopWalkLeavesADescendantOnItsOwnProvenRunToItsOwnNotice(t *testing.T)
 						root, resumed, queue.work.now().Sub(frozen))
 				}
 
-				// The child's own read, as a fresh worker that the walk's wake runs.
 				child := nativeStopQueue(t, pool, records, board, engine)
 				child.client = perIssueSnapshots{board: board}
 				deliver := intake.IssueHint{Issue: resumed, Kind: intake.StopReachedEventType, Event: 1004, Revision: 4}

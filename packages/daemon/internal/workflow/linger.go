@@ -38,9 +38,6 @@ func (e *Engine) leaveHolding(ctx context.Context, tx pgx.Tx, issue record.Issue
 	}
 	in := record.StopInput{Issue: issue.Key, By: issue.Key, Cause: cause, BySeq: seq}
 	if status == labelRemovedLeave {
-		// A label removal leaves the status Dispatch shows as it is. R36's receipt rule excludes an issue
-		// Dispatch shows done, so such an issue (a root that lingers at done) takes no claim and no mark
-		// of its own stop, and the stop still reaches the open issues beneath it.
 		reaches, err := e.stopReaches(ctx, tx, issue)
 		if err != nil {
 			return err
@@ -956,8 +953,6 @@ func (e *Engine) stopMembers(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	return nil
 }
 
-// openStopMembers answers the tree root of issue and the members beneath issue a stop's walk reaches
-// (walkReaches), those Dispatch shows open, each also when another stop already holds it.
 func (e *Engine) openStopMembers(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.Issue, []record.Issue, error) {
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		if held, err := record.OperatorHoldsTree(ctx, e.store, tx, issue); err != nil || held {
@@ -980,12 +975,6 @@ func (e *Engine) openStopMembers(ctx context.Context, tx pgx.Tx, issue record.Is
 	return root, slices.DeleteFunc(beneath, func(member record.Issue) bool { return !reaches[member.Key] }), nil
 }
 
-// walkReaches answers which of the issues beneath a stop's named issue its walk reaches: those
-// stopReaches answers, less each whose current run began on its own proven move
-// (record.Issue.Readmitted). R4 rule (b): Dispatch sequences belong to one issue each, so the
-// source's sequence says nothing about that run; the issue takes the stop only from its own
-// issue.stopped notice, judged on its own log against that move (settleStopReached). The named
-// issue's own stop reads stopReaches, since its own event or notice is judged already.
 func (e *Engine) walkReaches(ctx context.Context, tx pgx.Tx, issues ...record.Issue) (map[string]bool, error) {
 	reaches, err := e.stopReaches(ctx, tx, issues...)
 	if err != nil {
@@ -999,9 +988,6 @@ func (e *Engine) walkReaches(ctx context.Context, tx pgx.Tx, issues ...record.Is
 	return reaches, nil
 }
 
-// spareProvenRuns adds to fenced each member of root's tree but root whose current run began on its
-// own proven move: the walk leaves it out (walkReaches), so the root's leave leaves it as it stands
-// too, its flow run, claims and session kept for its own notice.
 func (e *Engine) spareProvenRuns(ctx context.Context, tx pgx.Tx, root record.Issue, fenced map[string]bool) (map[string]bool, error) {
 	if !claim.IsTreeRoot(root.Key, root.Tree) {
 		return fenced, nil
@@ -1021,10 +1007,6 @@ func (e *Engine) spareProvenRuns(ctx context.Context, tx pgx.Tx, root record.Iss
 	return fenced, nil
 }
 
-// stopReaches answers which of the issues a stop may mark it reaches: each Dispatch shows at a status
-// but done, by the newest Dispatch observation of it, the blockers mirror's row or the issue's own,
-// read in the stop's transaction. A received stop and the named issue's own label removal decide by
-// it; the walk beneath the named issue decides by walkReaches.
 func (e *Engine) stopReaches(ctx context.Context, tx pgx.Tx, issues ...record.Issue) (map[string]bool, error) {
 	if len(issues) == 0 {
 		return nil, nil
@@ -1059,10 +1041,6 @@ func (e *Engine) stopReaches(ctx context.Context, tx pgx.Tx, issues ...record.Is
 	return reaches, nil
 }
 
-// parkedHere says whether this daemon records the issue parked out of the workflow (backlog, icebox
-// or triage) after its run ended: parked here, or closed here and reopened by a person to a parked
-// status, which this daemon records as Dispatch's status while its own stays done (dispatchIssue,
-// ClosedHere). Neither has a run under way.
 func parkedHere(issue record.Issue) bool {
 	if issue.Phase != phase.Done {
 		return false
@@ -1073,10 +1051,6 @@ func parkedHere(issue record.Issue) bool {
 	return issue.DispatchStatus != "" && issue.DispatchStatus != record.DoneStatus && record.OutOfWorkflow(issue.DispatchStatus)
 }
 
-// parkedIntermediate says whether a parked issue stands between a stop and recorded issues beneath
-// it. A stop passes through such an inactive intermediate and leaves it as it stands, its state and
-// any earlier stop kept, since a new mark changes how it can resume. A parked issue with nothing
-// recorded beneath it is still held by the stop until its own todo.
 func (e *Engine) parkedIntermediate(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	roots, err := e.store.RootsBeneath(ctx, tx, issue.Project, issue.Key)
 	if err != nil || len(roots) > 0 {
@@ -1339,30 +1313,21 @@ func (e *Engine) stopTrees(ctx context.Context, tx pgx.Tx, trees []treeStop, sta
 	return nil
 }
 
-// stopReached takes a stop that an issue of another project named. Unlike a verification park,
-// this stop also leaves the issue's run. A named issue this daemon does not record is not an error
-// and not a retry, and the stop walks beneath it to nothing: what is open there has its own notice.
 func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopReached) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil {
 		return intake.Result{}, err
 	}
 	if issue == nil {
-		// Each open issue beneath an unrecorded recipient takes its own notice of the stop (TREE option
-		// B), so the receiver walks beneath none: a replay would stop work opened there since the stop.
 		e.logOnCommit(ctx, "workflow: a stop names an issue this project does not record",
 			"issue", fact.Issue, "by", fact.By, "cause", string(fact.Cause))
 		return intake.Result{}, nil
 	}
 	if parkedHere(*issue) {
-		// An inactive intermediate keeps its state and any earlier stop, and the stop does not walk
-		// beneath it: each open issue beneath takes its own notice of the stop (TREE option B).
 		if through, err := e.parkedIntermediate(ctx, tx, *issue); err != nil || through {
 			return intake.Result{}, err
 		}
 	}
-	// R36's receipt rule excludes an issue Dispatch shows done, so such a recipient takes no claim and
-	// no mark of this stop, even where an earlier stop still holds it.
 	held := issue.StoppedBy != ""
 	reaches, err := e.stopReaches(ctx, tx, *issue)
 	if err != nil || !reaches[issue.Key] {
@@ -1376,19 +1341,12 @@ func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopRea
 		return intake.Result{}, err
 	}
 	if held {
-		// The recipient keeps the stop that holds it; this stop's claim there makes a replay after its
-		// own todo apply nothing. The stop walks beneath it to nothing: each open issue beneath takes
-		// its own notice of the stop (TREE option B), and a walk on a replay would stop work opened
-		// there since.
 		e.logOnCommit(ctx, "workflow: a stop of another project's issue reached one that a stop already holds; it keeps that stop",
 			"issue", fact.Issue, "by", fact.By, "bySeq", fact.BySeq, "heldBy", issue.StoppedBy, "cause", string(fact.Cause))
 		return intake.Result{}, nil
 	}
 	in := record.StopInput{Issue: fact.Issue, By: fact.By, Cause: fact.Cause, BySeq: fact.BySeq}
 	if issue.Phase == phase.Done {
-		// No run of the recipient is under way here (at done, parked, or back at todo before its
-		// admission), so the stop leaves nothing: it marks the recipient and, where nothing held it,
-		// ends its sessions by claim, which also ends any run its own move started since an earlier stop.
 		_, err := e.ApplyStop(ctx, tx, *issue, in)
 		return intake.Result{}, err
 	}
