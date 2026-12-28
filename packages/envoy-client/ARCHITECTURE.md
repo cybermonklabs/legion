@@ -54,13 +54,17 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Event ids and eligible dedupe keys are source-bound; session mail also binds the sender and exact words.
   The names of a session's message leave its source out, since its card does not print one.
   A session can have the name of a source, so a card that prints such a name and wants no reply fits both, and it is read as the session's: that identity also holds the words, and so hides no event of the source.
-  An exact person attempt includes its target, mode and text version, while a different attempt repeats only within 72 hours of the time when the agent saw the first one, which is the line's own time and not the time of its record.
+  An attempt is named as Dispatch's own key names it, by the message, its recipient and the number, so a copy in another mode is the same attempt.
+  The mode counts in one case: an attempt that was passed over, such as a late side question, hides only copies in its own mode, since nobody saw it and it started nothing.
+  A corrected text of an attempt is a message of its own, and what a host keeps of the words, such as their row and input, stands under that text (`wordsKey`).
+  A different attempt repeats only within 72 hours of the time when the agent saw the first one, which is the line's own time and not the time of its record.
   A copy that only the 72 hours hide gets a record of its own, so that it stays hidden after them.
   A copy that shows to nobody by rule hides only copies that show to nobody too, since the same event can also come by a route that shows it.
   A card carries one mark for each name, a short hash under the store's secret, so a line alone answers as its record would, and a pasted or forged card answers nothing.
+  The names are therefore a stored form: once a build has shipped, a changed name shows each message again that only its card remembers.
   A host that waits for a message's own line asks `findRow`, and only the delivery of a new copy asks `findRepeat`: the line of a Retry hides a third copy, but it does not show that the first attempt was seen.
   A Stop's not-known outcome replaces a withdrawal saved for the same attempt, since a withdrawal that the Stop could not save in time can still reach the records first.
-  A started or answered command never launches again.
+  A started or answered command never launches again, and no other text of its attempt launches either.
 
 - Record projection validates an append batch before exposing any of it.
   Adapters commit the bytes before publishing the prepared projection.
