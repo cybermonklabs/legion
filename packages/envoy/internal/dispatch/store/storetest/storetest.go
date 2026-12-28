@@ -427,12 +427,23 @@ const embeddingsStatistics = `alter table embeddings set (autovacuum_enabled = f
 // drains the queue first (api's drainThenAnalyze).
 const searchItemsStatistics = `alter table search_items set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`
 
+const readRoleGrants = `do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    revoke all on all tables in schema public from dispatch_reader;
+    revoke usage on schema public from dispatch_reader;
+  end if;
+end
+$$`
+
+const readRoleColumnsVersion = "20261224052013"
+
 // templateSteps are the statements migrateWith runs, each in turn and in this order, on each
 // template it builds, after the migrations. It builds Open's template, OpenAtSendRequestKeyColumn's
 // (send_request_key_column.go) and the two question revision templates (question_map_revisions.go).
 // The list also names Open's template alone (templateForm, server_template.go), so a step added
 // here changes that template's name.
-var templateSteps = []string{embeddingsStatistics, searchItemsStatistics}
+var templateSteps = []string{embeddingsStatistics, searchItemsStatistics, readRoleGrants}
 
 // ready makes sure the package's TestMain runs Run, skips t when DISPATCH_TEST_DATABASE_URL is
 // unset, and opens the admin pool, once: here, in the first test that asks, with that test's
