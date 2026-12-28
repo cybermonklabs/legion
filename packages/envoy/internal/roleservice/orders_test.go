@@ -25,7 +25,7 @@ import (
 
 var (
 	orderSeed  = flag.Uint64("order-seed", 0, "run this seed of TestTwoEnginesInEveryOrder alone, and print its order")
-	orderSeeds = flag.Uint64("order-seeds", 10_000, "how many seeds TestTwoEnginesInEveryOrder plays")
+	orderSeeds = flag.Uint64("order-seeds", 10_000, "how many seeds TestTwoEnginesInEveryOrder plays, and TestTheLeasesAreLostUnderWay a tenth of them")
 )
 
 const (
@@ -86,6 +86,27 @@ func firstProblem(t *testing.T, plant planted, from, part, parts uint64) (seed u
 	})
 	return seed, problem, order
 }
+
+// The bucket of the leases is lost while acts are under way, and it is there again at once. One wrong order is
+// accepted: a claim, or a pass that notes a gap, read the lease before the loss and writes after it, so the epoch can
+// be below one that was answered before. An operator who waits 30 seconds before he makes the bucket again excludes
+// that too, since no act lasts longer.
+func TestTheLeasesAreLostUnderWay(t *testing.T) {
+	var seen lossUnderWay
+	seed, problem, order := firstProblem(t, func(r *orders, stores roleservice.Stores) roleservice.Stores {
+		r.underWay = &seen
+		return stores
+	}, 1, 1, 10)
+	if seed != 0 {
+		t.Fatalf("seed %d: %s\n%s", seed, problem, strings.Join(order[max(0, len(order)-60):], "\n"))
+	}
+	t.Logf("%d of %d seeds lose the leases, and %d roles get a lower epoch by an act from before the loss", seen.losses.Load(), *orderSeeds/10, seen.lower.Load())
+	if seen.lower.Load() == 0 {
+		t.Error("no seed has the order that is accepted, so none shows what comes after it")
+	}
+}
+
+type lossUnderWay struct{ losses, lower atomic.Int64 }
 
 func TestASeedGivesTheSameOrderAgain(t *testing.T) {
 	for seed := range uint64(100) {
@@ -382,6 +403,7 @@ type act struct {
 	held    map[string][]byte
 	heldErr error
 	mark    *rolelease.Mark
+	readAt  int
 	ended   func()
 	over    atomic.Bool
 }
@@ -440,6 +462,14 @@ type orders struct {
 	epochs   []answeredEpoch
 	messages []*message
 	lost     string
+	lostAt   int
+	underWay *lossUnderWay
+	late     map[epochOf]bool
+}
+
+type epochOf struct {
+	role  rolelease.Role
+	epoch uint64
 }
 
 type answeredEpoch struct {
@@ -468,7 +498,7 @@ func playSeed(t *testing.T, seed uint64, plant planted) (problem string, order [
 }
 
 func newOrders(seed uint64, plant planted, sleep func(time.Duration)) *orders {
-	r := &orders{sleep: sleep, rng: rand.New(rand.NewPCG(seed, 7348)), world: storetest.NewWorldOn(time.Now), pushed: map[string]bool{}, kept: map[rolelease.Role]int{}, unsure: map[rolelease.Role]bool{}}
+	r := &orders{sleep: sleep, rng: rand.New(rand.NewPCG(seed, 7348)), world: storetest.NewWorldOn(time.Now), pushed: map[string]bool{}, kept: map[rolelease.Role]int{}, unsure: map[rolelease.Role]bool{}, late: map[epochOf]bool{}}
 	r.groups.Small.Side, r.groups.Rest.Side = roleservice.SideService, roleservice.SideService
 	r.ctx, r.end = context.WithCancel(context.Background())
 	for i := range r.engines {
@@ -521,12 +551,17 @@ func (r *orders) hold(ctx context.Context, call storetest.Call, do func() error)
 	select {
 	case <-h.goes:
 		switch call.Name {
+		case "Leases.Read":
+			h.act.readAt = r.step
 		case "Leases.Write":
 			role, _ := rolelease.ParseRole(call.Key)
-			before := r.holder(role)
+			before, revision := r.holder(role), r.revision(role)
 			err := do()
 			if after := r.holder(role); after != before {
 				r.taken(h.act, role, after)
+			}
+			if r.revision(role) != revision {
+				r.written(h.act, role)
 			}
 			return err
 		case "Mail.Put":
@@ -588,6 +623,11 @@ func (r *orders) lease(role rolelease.Role) rolelease.Lease {
 	return lease
 }
 
+func (r *orders) revision(role rolelease.Role) uint64 {
+	record, _ := r.world.Leases.Read(context.Background(), role.Key())
+	return record.Revision
+}
+
 func (r *orders) key(role rolelease.Role) (key rolelease.SuspendedRole, found bool) {
 	record, err := r.world.Links.Read(context.Background(), rolelease.SuspendedKey(role))
 	if err != nil || !record.Found {
@@ -611,6 +651,18 @@ func (r *orders) taken(by *act, role rolelease.Role, holder string) {
 		r.fail("%s took %s of a suspended session with a soft claim", holder, role.Key())
 	}
 	r.kept[role] = 0
+}
+
+// written notes whether an act that read the lease before the loss gave the role its epoch after it.
+func (r *orders) written(by *act, role rolelease.Role) {
+	of, late := epochOf{role, r.lease(role).Epoch}, by.readAt < r.lostAt && r.lostAt < r.step
+	r.late[of] = r.late[of] || late
+	for other := range r.late {
+		if late && other.role == role && other.epoch > of.epoch {
+			r.underWay.lower.Add(1)
+			return
+		}
+	}
 }
 
 func (r *orders) isKept() bool {
@@ -730,6 +782,12 @@ func (r *orders) goOn() bool {
 	return true
 }
 
+func (r *orders) waitsFor(call string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.ContainsFunc(r.waiting, func(h *held) bool { return h.call.Name == call })
+}
+
 func (r *orders) pass(d time.Duration) {
 	r.note("%v pass", d)
 	r.sleep(d)
@@ -747,7 +805,9 @@ func (r *orders) beat() {
 func (r *orders) play() {
 	for range 40 + r.rng.IntN(160) {
 		r.step++
-		if n := r.rng.IntN(100); n < 70 && r.goOn() {
+		if n := r.rng.IntN(100); r.underWay != nil && n%4 == 0 && r.waitsFor("Leases.Write") {
+			r.lose()
+		} else if n < 70 && r.goOn() {
 		} else if n < 92 {
 			r.startOne()
 		} else if n < 93 {
@@ -890,7 +950,8 @@ func (r *orders) claim(a *client, mode string) {
 				r.unsure[a.at] = false
 			}
 			for _, earlier := range r.epochs {
-				if earlier.role == a.at && earlier.at < started && (got.HolderEpoch < earlier.epoch || got.HolderEpoch == earlier.epoch && earlier.session != a.by.Session) {
+				lower := got.HolderEpoch < earlier.epoch && !r.late[epochOf{a.at, got.HolderEpoch}]
+				if earlier.role == a.at && earlier.at < started && (lower || got.HolderEpoch == earlier.epoch && earlier.session != a.by.Session) {
 					r.fail("%s got epoch %d after %s had %d", a.by.Session, got.HolderEpoch, earlier.session, earlier.epoch)
 				}
 			}
@@ -913,7 +974,7 @@ func (r *orders) claim(a *client, mode string) {
 
 func (r *orders) judge(a *client, what, result, good string, epoch uint64, started int) {
 	r.note("%s hears %s for its %s", a.by.Session, result, what)
-	if result == good && slices.ContainsFunc(r.epochs, func(newer answeredEpoch) bool { return newer.role == a.at && newer.epoch > epoch && newer.at < started }) {
+	if result == good && !r.late[epochOf{a.at, epoch}] && slices.ContainsFunc(r.epochs, func(newer answeredEpoch) bool { return newer.role == a.at && newer.epoch > epoch && newer.at < started }) {
 		r.fail("%s has a %s under epoch %d after a newer one was answered", a.by.Session, what, epoch)
 	}
 	switch result {
@@ -1096,11 +1157,17 @@ func (r *orders) lose() {
 	}
 	stores := []string{"the leases", "the links", "the outcomes", "the mail", "the presences", "the marks"}
 	r.lost = stores[r.rng.IntN(len(stores))]
+	if r.underWay != nil {
+		r.lost, r.lostAt = stores[0], r.step
+		r.underWay.losses.Add(1)
+	}
 	r.note("%s are lost", r.lost)
 	switch r.lost {
 	case "the leases":
-		r.pass(31 * time.Second)
-		r.settle()
+		if r.underWay == nil {
+			r.pass(31 * time.Second)
+			r.settle()
+		}
 		r.world.Leases.Lose()
 		for _, role := range []rolelease.Role{orderRole, otherRole} {
 			if r.holder(role) != "" {
