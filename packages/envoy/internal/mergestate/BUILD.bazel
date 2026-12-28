@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "model_go_case_cap")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part", "model_go_case_cap")
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 go_library(
@@ -30,6 +30,34 @@ MODEL_TESTS = [
     "TestMergeStateClaimClockAgreesWithTheModel",
 ]
 
+LOAD_PARTS = {
+    "limit_unknown": ["TestMergeStateReadsKeepTheirHourlyLimitWhenEachAnswerIsUnknown"],
+    "limit_ten_times": ["TestMergeStateReadsKeepTheirHourlyLimitAtTenTimesThePushes"],
+    "limit_twenty_times": ["TestMergeStateReadsKeepTheirHourlyLimitAtTwentyTimesThePushes"],
+    "limit_repositories_failures": [
+        "TestMergeStateReadsKeepTheirHourlyLimitOverManyRepositories",
+        "TestMergeStateReadsKeepTheirHourlyLimitOverManyRepositoriesAtTwice",
+        "TestMergeStateReadsKeepTheirHourlyLimitWhenEveryQueryFails",
+        "TestMergeStateReadsKeepTheirHourlyLimitWithAPullRequestThatAlwaysFails",
+    ],
+    "limit_listener_start": ["TestMergeStateReadsKeepTheirHourlyLimitAtAListenerStart"],
+    "limit_reader_stops": ["TestMergeStateReadsKeepTheirHourlyLimitWhenTheReaderStops"],
+    "notices_recorded_hour": ["TestMergeStateNoticesComeInTimeInARecordedHour"],
+    "notices_late_hour": ["TestMergeStateNoticesComeInTimeInARecordedHourWhenGitHubIsLate"],
+    "notices_quiet_base": [
+        "TestMergeStateNoticesComeInTimeInsideTheMinute",
+        "TestMergeStateNoticesComeInTimeOnAQuietBase",
+    ],
+    "notices_failures": [
+        "TestMergeStateNoticesComeInTimeAfterTenMinutesOfFailures",
+        "TestMergeStateNoticesComeInTimeWhenNATSIsLostAfterTheAnswers",
+        "TestMergeStateNoticesComeInTimeWhenNATSIsLostAfterTheSecondAnswers",
+        "TestMergeStateNoticesComeInTimeWhenNATSIsLostInTheClaims",
+        "TestMergeStateNoticesComeInTimeWithOneThatAlwaysFails",
+        "TestMergeStateNoticesComeInTimeWithOneThatAlwaysFailsAmongEight",
+    ],
+}
+
 go_test(
     name = "mergestate_test",
     srcs = [
@@ -38,6 +66,8 @@ go_test(
         "closed_identity_review_test.go",
         "delivery_review_test.go",
         "interest_review_test.go",
+        "load_reader_test.go",
+        "load_test.go",
         "mergestate_test.go",
         "move_review_test.go",
         "namespace_review_test.go",
@@ -53,7 +83,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(MODEL_TESTS),
+        anchored(MODEL_TESTS + [test for tests in LOAD_PARTS.values() for test in tests]),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/mergestate/mergestate_test.tsv",
     data = [
@@ -70,6 +100,24 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
+
+# keep
+[
+    go_test_part(
+        name = "mergestate_%s_test" % what,
+        size = "small",
+        timeout = "short",
+        of = "mergestate_test",
+        args = [
+            "-test.run",
+            anchored(tests),
+        ],
+        deadline = 60,
+        shared = True,
+        tags = ["cpu:2"],
+    )
+    for what, tests in LOAD_PARTS.items()
+]
 
 # keep
 with_tools_test(
