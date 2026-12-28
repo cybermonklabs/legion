@@ -502,6 +502,9 @@ func (s *server) recordIntentRetry(
 	if err := tx.Commit(ctx); err != nil {
 		return model.IntentOutcome{}, err
 	}
+	if intent.AttemptCount == 0 {
+		time.Sleep(1500 * time.Millisecond) // SCRATCH (INFRA-6722 proof): a batch slow to end after its first answer.
+	}
 	return model.IntentOutcome{Retry: true, Error: failure}, nil
 }
 
