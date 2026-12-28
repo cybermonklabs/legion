@@ -89,6 +89,7 @@ packages/pi-legion/.changes/unreleased/pr7700-Added-20261207-043725.yaml	*	shipp
 
 # Compatibility records and negative controls.
 packages/daemon/internal/store/deployment_roles_way_back_test.go	issue_bundle	role-layout rollback fixture for the old schema
+packages/daemon/internal/store/claims_statements_test.go	issue_bundle	seeds the old sandbox-check rows the boot's retirement settles
 packages/daemon/internal/store/migration_20261225235258_test.go	issue_bundle	seeds and checks a release before the sandbox cutover
 packages/daemon/internal/store/migration_20261228043041_test.go	*	seeds and checks removed rows on the earlier schema
 packages/daemon/internal/store/migration_upgrade_from_main_test.go	issue_bundle	seeds the outbox of the older source release
