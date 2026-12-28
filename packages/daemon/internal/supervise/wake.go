@@ -60,8 +60,8 @@ type wake struct {
 	paid          bool
 	ran           bool
 	park          *podHold
-	// taskStart marks the wake of a task process start the pacing held (paceTaskStart): its turn asks the
-	// roster to start the process (Deps.TaskStartDue), since the roster's pass owns the start.
+	// taskStart marks the wake of a task process start the pacing held (paceTaskStart): its turn calls the start's
+	// turn, which asks for the start again, since the daemon's pass owns the start.
 	taskStart bool
 }
 
@@ -100,10 +100,11 @@ func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepac
 }
 
 // paceTaskStart takes a task process start through the wake pacing that reserveWake gives every other launch:
-// an exact task claim's process starts on the roster's path (startTaskProcess), which launchGated leaves.
+// an exact task claim's process starts on the daemon's path (startTaskProcess), which launchGated leaves.
 // When the pacing holds the start, the claim keeps its place as a waiting launch wake, so the state shows it
-// with its due time, and the start returns ErrTaskStartPaced; at its turn wakeNow asks the roster again.
-func (m *Machine) paceTaskStart() error {
+// with its due time, and the start returns ErrTaskStartPaced; at its place's turn the wake calls turn, which
+// asks for the start again. A nil turn leaves the start unpaced.
+func (m *Machine) paceTaskStart(turn func()) error {
 	if m.taskStartLet {
 		m.taskStartLet = false
 		return nil
@@ -112,7 +113,7 @@ func (m *Machine) paceTaskStart() error {
 		return ErrTaskStartPaced
 	}
 	controller := claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree)
-	if !gatePaces(&m.deps, controller) || m.deps.TaskStartDue == nil {
+	if !gatePaces(&m.deps, controller) || turn == nil {
 		m.wakeRan(WakeLaunch, false, 0, m.spendKeptPlace(), nil)
 		return nil
 	}
@@ -128,9 +129,8 @@ func (m *Machine) paceTaskStart() error {
 		m.wakeRan(WakeLaunch, true, m.deps.Clock.Now().Sub(ran.joined), let, ran)
 		return nil
 	}
-	due := m.deps.TaskStartDue
 	ask := func(context.Context) error {
-		due(m.current())
+		turn()
 		return nil
 	}
 	waiting := &wake{place: place, joined: place.JoinedAt(), kind: WakeLaunch, state: m.claim.State, paid: true,
@@ -278,8 +278,8 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 		let = m.spendKeptPlace()
 	}
 	if waiting.taskStart {
-		// The task roster's pass owns the start (startTaskProcess): the turn asks it to start the process, and
-		// that start spends the turn rather than joining the pacing again.
+		// The daemon's pass owns the start (startTaskProcess): the turn asks for the start again, and that start
+		// spends the turn rather than joining the pacing again.
 		if paced {
 			let, _ = waiting.letOut()
 		}
