@@ -115,7 +115,7 @@ var (
 	shellLine     = []byte("shell: ")
 	testOutput    = []byte("==================== Test output for ")
 	testOutputEnd = bytes.Repeat([]byte("="), 80)
-	classOrder    = []string{Primary, Secondary, GraphQL, GitTransport, Unclassified}
+	classOrder    = []string{Primary, Secondary, GraphQL, GitTransport}
 	headerLines   = 20_000
 )
 
