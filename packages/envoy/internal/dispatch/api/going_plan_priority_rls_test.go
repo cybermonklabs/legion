@@ -436,7 +436,7 @@ func TestGoingPriorityWalkRequiresItsDeclaredOwnerRule(t *testing.T) {
 	}
 }
 
-func TestInheritedPriorityApprovalKeepsTheOriginalTokenLifetime(t *testing.T) {
+func TestInheritedPriorityApprovalTransfersTheGrant(t *testing.T) {
 	t.Parallel()
 	for _, stage := range []string{"review", "call"} {
 		for _, ended := range []string{"revoked", "expired"} {
@@ -465,26 +465,32 @@ func TestInheritedPriorityApprovalKeepsTheOriginalTokenLifetime(t *testing.T) {
 				if err != nil {
 					t.Fatalf("end the run's original token: %v", err)
 				}
-				_, grantErr := w.server.goingGrantCaller(store.WithSystemWork(t.Context()), plan.Run, time.Now().Add(time.Hour))
-				var grantRefusal goingGrantEnded
-				if !errors.As(grantErr, &grantRefusal) || grantRefusal.Reason != wantReason {
-					t.Fatalf("ended token grant = %v, want %s", grantErr, wantReason)
-				}
-				before := w.issues(t)
 				if stage == "review" {
-					requireRefused(t, w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusConflict, apicode.GoingPlanChanged.Name())
-				} else {
-					_, err := client.Call(t.Context(), call)
-					var refusal *agentwire.Error
-					if !errors.As(err, &refusal) || refusal.Code != agentwire.CodeGrantEnded || refusal.Reason != wantReason {
-						t.Fatalf("approved call after original token ended: %v, want %s/%s", err, agentwire.CodeGrantEnded, wantReason)
+					_, grantErr := w.server.goingGrantCaller(store.WithSystemWork(t.Context()), plan.Run, time.Now().Add(time.Hour))
+					var grantRefusal goingGrantEnded
+					if !errors.As(grantErr, &grantRefusal) || grantRefusal.Reason != wantReason {
+						t.Fatalf("ended token grant = %v, want %s", grantErr, wantReason)
 					}
+					before := w.issues(t)
+					requireRefused(t, w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusConflict, apicode.GoingPlanChanged.Name())
+					w.unchanged(t, before)
+					return
 				}
-				w.unchanged(t, before)
-				var kind, id string
+				answer, err := client.Call(t.Context(), call)
+				if err != nil || answer.Status != http.StatusOK {
+					t.Fatalf("approved call after original token ended: HTTP %d %s, %v", answer.Status, answer.Body, err)
+				}
+				res := dispatchRequest(t, w.alice, http.MethodGet, "/api/v2/issues/"+f.target, nil, "")
+				requireCommandStatus(t, "read the applied inherited-priority change", res, http.StatusOK)
+				got := decodeBody[model.Issue](t, res)
+				if got.Priority != nil || got.ResolvedPriority == nil || *got.ResolvedPriority != 1 || got.Title != "Approved ferry timetable" {
+					t.Fatalf("the approved operation did not clear and inherit priority: %s", res.Body)
+				}
+				var kind string
+				var tokenID *string
 				if err := w.db.Pool.QueryRow(t.Context(), `select kind, token_id::text from going_run_grants where run_id=$1`, plan.Run).
-					Scan(&kind, &id); err != nil || kind != "token" || id != token.ID {
-					t.Fatalf("approval replaced the original credential: kind=%q, token=%q, err=%v", kind, id, err)
+					Scan(&kind, &tokenID); err != nil || kind != "sign_in" || tokenID != nil {
+					t.Fatalf("the approved grant is not the sign-in: kind=%q, token=%v, err=%v", kind, tokenID, err)
 				}
 			})
 		}

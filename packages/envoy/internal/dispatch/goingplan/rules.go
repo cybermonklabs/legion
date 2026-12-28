@@ -74,6 +74,10 @@ func checkArguments(tool goingtools.Tool, args map[string]any) error {
 		}
 	case issueUpdate:
 		return issueUpdateProblem(args)
+	case "dispatch_message":
+		if len(args) != 3 || !hasText(args["body"]) || !hasText(args["delivery"]) {
+			return refusal("a planned message needs only the issue, delivery and complete text")
+		}
 	case "dispatch_follow", "dispatch_unfollow":
 		if _, named := args["comment"]; named {
 			return refusal("argument %q has no registered thread operation", "comment")

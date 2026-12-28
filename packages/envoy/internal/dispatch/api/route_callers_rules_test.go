@@ -157,12 +157,8 @@ var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, cal
 	callerThePerson: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		return callerExpect(!call.credential().PersonPod, false)
 	},
-	callerPersonalCredential: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
-		credential := call.credential()
-		personal := !call.human && credential.TokenID != "" && call.actor.Owner != nil &&
-			(call.actor.Act == nil || call.actor.Act.Agent != model.ActAgentCommandBar)
-		return callerExpect(personal && credential.Holds(model.ScopePerson), true)
-	},
+	callerPersonalCredential: callerRunCredentialRule,
+	callerRunHistory:         callerRunCredentialRule,
 	callerBearer: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		return callerExpect(!call.human, false)
 	},
@@ -295,6 +291,16 @@ func (call callerCall) provesReportSession() bool {
 
 func callerAdminRule(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 	return callerExpect(call.human && !call.viewer.Restricted && slices.Contains(callerAdmins, call.viewer.Person), true)
+}
+
+func callerRunCredentialRule(w *callerWorld, mount callerMount, call callerCall) callerAdmission {
+	if call.human {
+		return callerSignedRunRule(w, mount, call)
+	}
+	credential := call.credential()
+	personal := credential.TokenID != "" && call.actor.Owner != nil &&
+		(call.actor.Act == nil || call.actor.Act.Agent != model.ActAgentCommandBar)
+	return callerExpect(personal && credential.Holds(model.ScopePerson), true)
 }
 
 func callerSignedRunRule(w *callerWorld, _ callerMount, call callerCall) callerAdmission {

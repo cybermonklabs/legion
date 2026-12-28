@@ -44,6 +44,7 @@ const (
 	CallerExclusionRosterReader
 	CallerThePerson
 	CallerPersonalCredential
+	CallerRunHistory
 	CallerAdmin
 	CallerAdminApprove
 	CallerSettings
@@ -172,6 +173,9 @@ func (kind callerKind) facts() callerKindFacts {
 	case callerPersonalCredential:
 		return callerKindFacts{name: "callerPersonalCredential", auth: "any", code: apicode.RunNeedsPersonCredential,
 			message: "start a run with your own sign-in or personal agent token", lateGate: (*server).gateRunGrant}
+	case callerRunHistory:
+		return callerKindFacts{name: "callerRunHistory", auth: "sign-in", scopes: v2PersonScope, code: apicode.RunNeedsPersonCredential,
+			message: "read your command history with your own sign-in or personal agent token", lateGate: (*server).gateRunGrant}
 	case callerAdmin:
 		return callerKindFacts{name: "callerAdmin", auth: "any", scopes: v2PersonScope, code: apicode.AdminRequired,
 			message: adminRequiredText, lateRefuses: refusesAllButAnAdmin}

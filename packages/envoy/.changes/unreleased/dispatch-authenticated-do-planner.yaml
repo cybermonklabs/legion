@@ -1,0 +1,27 @@
+kind: Changed
+body: |-
+  The private Dispatch worker drafts Do plans for review from typed judgments
+  and records the signed-in person as the assignee for “me” and “myself”. A
+  split cannot draft a plan unless the worker can read every direct child.
+  A request to revise the current issue's spec proposes a suggestion unless the
+  person explicitly requests a direct edit. Both show a diff before approval.
+  After review the worker applies only the approved rows, in order. A changed
+  item returns to review, and the run result offers Undo for recorded effects.
+  The answer preview can open a panel beside the page. The signed-in person's
+  History keeps a conversation for seven days after its newest turn. Opening a
+  saved turn does not start a new model call.
+  Choose Ask or Auto-review for each change request. A separate typed decision
+  checks each eligible change. Messages, document edits and changes that notify
+  an agent still wait for the person. A spec suggestion can include a separate
+  message to the issue's agent. Undo reports sent messages without recalling them.
+  Undo restores a direct spec edit as a new version. If the document changed
+  again, Undo keeps the newer text and names the writer. Saving the same reviewed
+  text as a numbered version does not invalidate approval. History hides runs
+  whose sources are no longer readable. Approval and Undo recheck access before
+  committing, and Auto-review checks notifications to a parent issue's agent.
+  A browser approval moves the approved run to the approver's own sign-in.
+  A revoked starting token cannot be promoted. History drops cached questions
+  when the server refuses access to a turn, even if its status check fails
+  after the answer stream reports that access was withdrawn.
+  Set DISPATCH_AGENT_PLAN_CONFIDENCE from the held-out decision evaluation to
+  enable drafting. With no policy, Do refuses to draft and other runs continue.
