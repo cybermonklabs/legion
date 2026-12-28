@@ -47,8 +47,10 @@ const StopTimeout = 3500 * time.Millisecond
 // declare-wait with saved. The dispatch command waits a little longer than this.
 const DaemonTimeout = 30000 * time.Millisecond
 
-// One request on the connection. It is a TurnRequest, ConversationRequest, StopRequest,
-// AgentRequest, StartTaskRequest or DeclareWaitRequest.
+// One request on the connection.
+//
+// Each Request is a TurnRequest, ConversationRequest, StopRequest, AgentRequest, StartTaskRequest
+// or DeclareWaitRequest.
 type Request interface{ isRequest() }
 
 func (TurnRequest) isRequest()         {}
@@ -337,8 +339,9 @@ func (v VersionRefused) MarshalJSON() ([]byte, error) {
 	}{"refused", "version", fields(v)})
 }
 
-// An answer to turn. The end of the turn is no part of it: that comes over conversation. It is a
-// TurnStarted, TurnBusy, TurnRefused or VersionRefused.
+// An answer to turn. The end of the turn is no part of it: that comes over conversation.
+//
+// Each TurnAnswer is a TurnStarted, TurnBusy, TurnRefused or VersionRefused.
 type TurnAnswer interface{ isTurnAnswer() }
 
 func (TurnStarted) isTurnAnswer()    {}
@@ -473,7 +476,9 @@ const (
 	RefusalClosing           Refusal = "closing"
 )
 
-// An answer to conversation. It is a ConversationOpen, ConversationNotOpen or VersionRefused.
+// An answer to conversation.
+//
+// Each ConversationAnswer is a ConversationOpen, ConversationNotOpen or VersionRefused.
 type ConversationAnswer interface{ isConversationAnswer() }
 
 func (ConversationOpen) isConversationAnswer()    {}
@@ -489,8 +494,8 @@ func DecodeConversationAnswer(data []byte) (ConversationAnswer, error) {
 	)
 }
 
-// The conversation as it is now. The launcher keeps the ends of this agent's turns on the disk, so
-// no end is lost with a connection.
+// The conversation as it is now. The launcher keeps the ends of the turns of this launch on the
+// disk, so no end is lost with a connection.
 type ConversationOpen struct {
 	// The request that this answers.
 	ID string `json:"id"`
@@ -592,7 +597,9 @@ func (v ConversationNotOpen) MarshalJSON() ([]byte, error) {
 	}{"not-open", fields(v)})
 }
 
-// An answer to stop. It is a StopResult or VersionRefused.
+// An answer to stop.
+//
+// Each StopAnswer is a StopResult or VersionRefused.
 type StopAnswer interface{ isStopAnswer() }
 
 func (StopResult) isStopAnswer()     {}
@@ -636,13 +643,15 @@ const (
 	StopOutcomeNotKnown StopOutcome = "not-known"
 )
 
-// An answer to agent. It is a AgentIdentity or VersionRefused.
+// An answer to agent.
+//
+// Each AgentAnswer is an AgentIdentity or VersionRefused.
 type AgentAnswer interface{ isAgentAnswer() }
 
 func (AgentIdentity) isAgentAnswer()  {}
 func (VersionRefused) isAgentAnswer() {}
 
-// DecodeAgentAnswer reads a AgentAnswer.
+// DecodeAgentAnswer reads an AgentAnswer.
 func DecodeAgentAnswer(data []byte) (AgentAnswer, error) {
 	return readOneOf("AgentAnswer", data, 0, []string{"state", "code"},
 		choice[AgentAnswer]{agentIdentityMembers, readAs[AgentAnswer, AgentIdentity]},
@@ -699,7 +708,9 @@ func (v AgentIdentity) MarshalJSON() ([]byte, error) {
 	}{"ok", fields(v)})
 }
 
-// An answer to start-task. It is a MayStart, MustWait, NoTask or VersionRefused.
+// An answer to start-task.
+//
+// Each StartTaskAnswer is a MayStart, MustWait, NoTask or VersionRefused.
 type StartTaskAnswer interface{ isStartTaskAnswer() }
 
 func (MayStart) isStartTaskAnswer()       {}
@@ -720,10 +731,12 @@ func DecodeStartTaskAnswer(data []byte) (StartTaskAnswer, error) {
 // The agent may start this task. The daemon has checked that the project is not paused, Dispatch
 // has checked that the task and this launch of the agent are the current ones, and the daemon has
 // looked at the pause once more. The command now reads the task from Dispatch for this attempt and
-// launch, with the agent's login, and not for the ones of an earlier answer to agent. That read is
-// the record that the agent got the task. may-start alone is no such record: until Dispatch has the
-// read, the daemon sends its message again. Dispatch has no route for this read yet. Until it has
-// one, the command stops after may-start with an error that says so.
+// launch, with the agent's login, and not for the ones of an earlier answer to agent. With that
+// read, Dispatch records that it gave the task to this launch. may-start alone is no such record:
+// until Dispatch has the read, the daemon sends its message again. The record does not prove that
+// the text arrived. When the answer to the read is lost, the command reads again and gets the same
+// text. Dispatch has no route for this read yet. Until it has one, the command stops after
+// may-start with an error that says so.
 type MayStart struct {
 	// The request that this answers.
 	ID string `json:"id"`
@@ -823,7 +836,9 @@ func (v NoTask) MarshalJSON() ([]byte, error) {
 	}{"none", fields(v)})
 }
 
-// An answer to declare-wait. It is a WaitAnswered, WaitSaved or VersionRefused.
+// An answer to declare-wait.
+//
+// Each DeclareWaitAnswer is a WaitAnswered, WaitSaved or VersionRefused.
 type DeclareWaitAnswer interface{ isDeclareWaitAnswer() }
 
 func (WaitAnswered) isDeclareWaitAnswer()   {}
@@ -920,7 +935,9 @@ const SavedAnswerSuffix = ".answer.json"
 // Whoever sends the request holds a lock on the file. Under the lock, it first looks whether the
 // answer is there already, and it writes the answer before it lets the lock go. After the answer,
 // the launcher gives it to the daemon, and deletes both files when the daemon has saved it. A
-// refusal goes to the architect with its reason. It is a SavedReport or SavedWait.
+// refusal goes to the architect with its reason.
+//
+// Each SavedRequest is a SavedReport or SavedWait.
 type SavedRequest interface{ isSavedRequest() }
 
 func (SavedReport) isSavedRequest() {}

@@ -153,6 +153,10 @@ ${fixed
   return parts.join("\n\n");
 }
 
+function article(name: string): string {
+  return /^[AEIOU]/.test(name) ? "an" : "a";
+}
+
 function goUnion(schema: LauncherSchema, name: string, definition: Definition): string {
   const members = membersOf(schema, definition);
   const fixed = members.flatMap((member) =>
@@ -164,12 +168,12 @@ function goUnion(schema: LauncherSchema, name: string, definition: Definition): 
   );
   const names = members.map((member) => member.name);
   const listed = `${names.slice(0, -1).join(", ")} or ${names.at(-1)}`;
-  return `${comment(`${definition.description} It is a ${listed}.`, "// ")}
+  return `${comment(`${definition.description}\n\nEach ${name} is ${article(names[0] ?? "")} ${listed}.`, "// ")}
 type ${name} interface{ is${name}() }
 
 ${names.map((member) => `func (${member}) is${name}() {}`).join("\n")}
 
-// Decode${name} reads a ${name}.${version === undefined ? "" : " Its error is an *UnsupportedVersionError where the version is\n// one that this build does not know."}
+// Decode${name} reads ${article(name)} ${name}.${version === undefined ? "" : " Its error is an *UnsupportedVersionError where the version is\n// one that this build does not know."}
 func Decode${name}(data []byte) (${name}, error) {
 	return readOneOf(${JSON.stringify(name)}, data, ${version === undefined ? "0" : follow(schema, version.prop.$ref ?? "").name}, []string{${[...keys].map((key) => JSON.stringify(key)).join(", ")}},
 ${names.map((member) => `\t\tchoice[${name}]{${member.charAt(0).toLowerCase()}${member.slice(1)}Members, readAs[${name}, ${member}]},`).join("\n")}

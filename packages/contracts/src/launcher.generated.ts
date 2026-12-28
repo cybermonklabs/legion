@@ -265,8 +265,8 @@ export const LauncherConversationAnswerSchema = /* @__PURE__ */ lazySchema("Laun
 export type LauncherConversationAnswer = z.infer<typeof LauncherConversationAnswerSchema>;
 
 /**
- * The conversation as it is now. The launcher keeps the ends of this agent's turns on the disk, so
- * no end is lost with a connection.
+ * The conversation as it is now. The launcher keeps the ends of the turns of this launch on the
+ * disk, so no end is lost with a connection.
  */
 export const LauncherConversationOpenSchema = /* @__PURE__ */ lazySchema("LauncherConversationOpenSchema", () =>
   z.object({
@@ -392,10 +392,12 @@ export type LauncherStartTaskAnswer = z.infer<typeof LauncherStartTaskAnswerSche
  * The agent may start this task. The daemon has checked that the project is not paused, Dispatch
  * has checked that the task and this launch of the agent are the current ones, and the daemon has
  * looked at the pause once more. The command now reads the task from Dispatch for this attempt and
- * launch, with the agent's login, and not for the ones of an earlier answer to agent. That read is
- * the record that the agent got the task. may-start alone is no such record: until Dispatch has the
- * read, the daemon sends its message again. Dispatch has no route for this read yet. Until it has
- * one, the command stops after may-start with an error that says so.
+ * launch, with the agent's login, and not for the ones of an earlier answer to agent. With that
+ * read, Dispatch records that it gave the task to this launch. may-start alone is no such record:
+ * until Dispatch has the read, the daemon sends its message again. The record does not prove that
+ * the text arrived. When the answer to the read is lost, the command reads again and gets the same
+ * text. Dispatch has no route for this read yet. Until it has one, the command stops after
+ * may-start with an error that says so.
  */
 export const LauncherMayStartSchema = /* @__PURE__ */ lazySchema("LauncherMayStartSchema", () =>
   z.object({
@@ -605,8 +607,8 @@ export type LauncherSavedAnswer = z.infer<typeof LauncherSavedAnswerSchema>;
 
 /**
  * One content block of ACP. The five blocks and their fields are a copy of schema/schema.json in
- * github.com/coder/acp-go-sdk v0.20.0, for TypeScript. Go uses the types of that module. ACP also
- * takes null for an optional field, which means the same as no field.
+ * github.com/coder/acp-go-sdk, for TypeScript. Go uses the types of that module. ACP also takes
+ * null for an optional field, which means the same as no field.
  */
 export const AcpContentBlockSchema = /* @__PURE__ */ lazySchema("AcpContentBlockSchema", () =>
   z.union([AcpContentBlockTextSchema, AcpContentBlockImageSchema, AcpContentBlockAudioSchema, AcpContentBlockResourceLinkSchema, AcpContentBlockResourceSchema])

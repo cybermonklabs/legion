@@ -19,8 +19,6 @@ func (e *UnsupportedVersionError) Error() string {
 	return fmt.Sprintf("launcherwire: unsupported version %d", e.Version)
 }
 
-// decode reads only the fields with exactly the names of into. json.Unmarshal also takes a name in
-// other capitals, which is a field that this build does not know.
 func decode(data []byte, into any) error {
 	return jsonv2.Unmarshal(data, into, json.DefaultOptionsV1(), jsonv2.MatchCaseInsensitiveNames(false))
 }

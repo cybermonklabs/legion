@@ -459,6 +459,12 @@
       "line": { "waiting_on": "the check result", "wake_at": "2026-12-28T08:00:00Z" }
     },
     {
+      "name": "the body of a declared wait, with a time in another zone",
+      "reader": "WaitBody",
+      "is": "WaitBody",
+      "line": { "waiting_on": "the check result", "wake_at": "2026-12-28T10:00:00+02:00" }
+    },
+    {
       "name": "the file of a final answer",
       "reader": "SavedAnswer",
       "is": "SavedAnswer",
@@ -469,10 +475,17 @@
       }
     },
     {
-      "name": "a request with a field that the launcher does not know",
+      "name": "a request with fields that the launcher does not know",
       "reader": "Request",
       "is": "ConversationRequest",
-      "line": { "v": 1, "id": "r-5", "kind": "conversation", "later": { "a": [1] } },
+      "line": {
+        "v": 1,
+        "V": 2,
+        "id": "r-5",
+        "ID": "r-6",
+        "kind": "conversation",
+        "later": { "a": [1] }
+      },
       "reads": { "v": 1, "id": "r-5", "kind": "conversation" }
     },
     {
@@ -531,6 +544,40 @@
         "kind": "report",
         "method": "PUT",
         "path": "/p",
+        "body": "{}",
+        "issue": "LEGION-208",
+        "attempt": "a",
+        "launch": 0,
+        "binding_id": "b",
+        "session": "s",
+        "saved_at": "2026-12-28T06:52:42Z"
+      }
+    },
+    {
+      "name": "a saved report with a time that is not RFC 3339",
+      "reader": "SavedRequest",
+      "line": {
+        "v": 1,
+        "key": "k",
+        "kind": "report",
+        "method": "PUT",
+        "path": "/p",
+        "body": "{}",
+        "issue": "LEGION-208",
+        "attempt": "a",
+        "launch": 1,
+        "binding_id": "b",
+        "session": "s",
+        "saved_at": "today"
+      }
+    },
+    {
+      "name": "a saved wait of a launch that is not from 1",
+      "reader": "SavedRequest",
+      "line": {
+        "v": 1,
+        "key": "k",
+        "kind": "wait",
         "body": "{}",
         "issue": "LEGION-208",
         "attempt": "a",
@@ -661,6 +708,19 @@
       "name": "may-start with no launch, so the task could be read for an older one",
       "reader": "StartTaskAnswer",
       "line": { "id": "r-9", "state": "may-start", "issue": "LEGION-208", "task": "build-api" }
+    },
+    {
+      "name": "may-start with a launch that is not from 1",
+      "reader": "StartTaskAnswer",
+      "line": {
+        "id": "r-9",
+        "state": "may-start",
+        "issue": "LEGION-208",
+        "task": "build-api",
+        "attempt": "a",
+        "launch": 0,
+        "binding_id": "b"
+      }
     },
     {
       "name": "a launch that is not from 1",
