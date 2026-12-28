@@ -36,7 +36,7 @@ import {
 } from "@legion/envoy-client/transport"
 import {
   executeShellCommand,
-  stopAllCommands as stopAllShellCommands,
+  stopSessionCommands as stopSessionShellCommands,
   type ShellHostAdapter,
 } from "@legion/envoy-client/shell-host"
 import { shellCommandMessage } from "@legion/envoy-client/typed-shell"
@@ -2043,7 +2043,7 @@ function startCodexThreadRuntime(
     })
     .finally(async () => {
       stop()
-      stopAllShellCommands()
+      stopSessionShellCommands(podSession ?? bound.session_id)
       stopWatchingRecord()
       follower?.stop()
       stream?.stop()

@@ -414,7 +414,7 @@ import {
   piShellHandlerCallbacks,
   executeShellCommand,
   getRunningCommand,
-  stopAllCommands as stopAllShellCommands,
+  stopSessionCommands as stopSessionShellCommands,
   SHELL_COMMAND_LIMIT_MS as DEFAULT_SHELL_COMMAND_LIMIT_MS,
 } from "../src/pi-shell-adapter";
 import { MESSAGE_TAKEN_ENTRY, messageTaken } from "../src/untaken-messages";
@@ -2923,7 +2923,7 @@ function installPersonTurns(
   return {
     btwEvents,
     noteBtw,
-    stopRunningShellCommands: stopAllShellCommands,
+    stopRunningShellCommands: () => stopSessionShellCommands(vars.sessionID),
     answeringCommands,
     commandAnswerKey,
     answerCommand,
