@@ -20,6 +20,7 @@ type intakeTuning struct {
 	takeDeadline            clock.Deadline
 	shortHolds              bool
 	reportEveryStandby      bool
+	fencedHold              bool
 	clock                   intakeClock
 	callClock               intakeClock
 	mergedHeadClock         clock.Clock
@@ -90,16 +91,33 @@ func WithMergedHeadClock(c clock.Clock) IntakeOption {
 // ShortTestIntakeRenewal is the renewal and check period used with WithShortTestHolds.
 const ShortTestIntakeRenewal = intakeHoldRenew / 2
 
+const shortTestHeadWriteRedeliverAfter = time.Second
+
 // WithShortTestHolds halves the expiry, renewal and standby poll intervals together, so a
 // subprocess test need not move the database's clock ahead of the stopped holder's loss timer.
-// The loss margin, statement budgets and ownership checks are unchanged.
+// An event whose write was not stored is delivered again after shortTestHeadWriteRedeliverAfter,
+// not headWriteRedeliverAfter. The loss margin, statement budgets and ownership checks are unchanged.
 func WithShortTestHolds(enabled bool) IntakeOption {
-	return func(tuning *intakeTuning) { tuning.shortHolds = enabled }
+	return func(tuning *intakeTuning) {
+		tuning.shortHolds = enabled
+		if enabled {
+			tuning.headWriteRedeliverAfter = shortTestHeadWriteRedeliverAfter
+		}
+	}
 }
 
 // WithTestStandbyReports reports every actual standby decision without changing timers or ownership.
 func WithTestStandbyReports(enabled bool) IntakeOption {
 	return func(tuning *intakeTuning) { tuning.reportEveryStandby = enabled }
+}
+
+// WithFencedHold fences the handling of what the durable delivers by its hold's generation: each
+// subscription a take-over makes first advances the hold's generation (duty.AdvanceGeneration), and
+// the handling of what that subscription delivers runs under it (duty.WithFence), so a write the
+// handling makes through duty.BeginFenced commits only while no later take-over of the durable has
+// advanced it.
+func WithFencedHold() IntakeOption {
+	return func(tuning *intakeTuning) { tuning.fencedHold = true }
 }
 
 func (t *intakeTuning) holdSchedule() (ttl, renew, poll time.Duration) {

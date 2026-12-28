@@ -18,7 +18,7 @@ It serves on that socket, and `DISPATCH_LISTEN_HOST` and `DISPATCH_PORT`, when s
 A descriptor that is not a listening TCP socket, or a setting that names another address, refuses the boot, and nothing is bound in its place.
 `DISPATCH_SERVER_URL` is not derived from the socket.
 Either way the server logs `msg="dispatch: listening" addr=<host:port> since_start_ms=<n>` once it serves.
-Use the milliseconds since the process started to time the [search coverage fill and recount](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/embedqueue/counts.go).
+Use the milliseconds since the process started to time the [search coverage recount](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/embedqueue/counts.go).
 
 ### Profiling
 

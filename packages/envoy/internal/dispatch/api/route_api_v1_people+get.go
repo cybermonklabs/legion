@@ -10,7 +10,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/people",
-	Auth:    authAny,
+	Caller:  callerRule{Kind: callerSignedIn},
 	Sight:   sightUntilPrivate,
 	Description: fmt.Sprintf("List signed-in people as [{name, email}], sorted by email. Any authenticated "+
 		"credential permitted to read the present can use this directory. Name is null until a sign-in "+

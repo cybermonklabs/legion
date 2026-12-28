@@ -8,8 +8,10 @@
 
 --- a/packages/envoy/internal/cipher/proxy/github_route.go
 +++ b/packages/envoy/internal/cipher/proxy/github_route.go
-@@ -145,4 +145,5 @@
- func graphqlRoute(graphql githubGraphQL) string {
+@@ -143,6 +143,7 @@
+ // directives. A request that was not read, or a document this reader cannot follow to a field, is
+ // "graphql" alone or "graphql <operation>", never a guess.
+ func graphqlRoute(graphql graphQLCall) string {
 +	graphql.read = false
  	if !graphql.read {
  		return "graphql"
