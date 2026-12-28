@@ -601,6 +601,23 @@ func TestIssueStatePendingPreparationRollsBackOnWriteAndReadbackFailure(t *testi
 
 func TestIssueStateJudgesPendingVerificationWithoutSavingARefusedClose(t *testing.T) {
 	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		stamped bool
+		refused string
+	}{
+		{"a check with its id", true, "k2 (no, no_result)"},
+		{"a check with no id yet", false, " (no, no_result)"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			judgePendingVerification(t, row.stamped, row.refused)
+		})
+	}
+}
+
+func judgePendingVerification(t *testing.T, stamped bool, refused string) {
+	t.Helper()
 	options := resultsGitHubOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	options.settle, options.browserPeers = time.Hour, true
@@ -621,25 +638,33 @@ func TestIssueStateJudgesPendingVerificationWithoutSavingARefusedClose(t *testin
 	artifact := read.VerificationArtifactID
 	versions := versionHashes(t, rig.database, artifact)
 	stored := storedUpdateCount(t, rig.database, artifact)
-	writeBrowserDocument(t, documents, artifact, initial+"\n"+ciCheckBlock("k2", ciCheckOrdinary))
+	typeBlocks(t, documents, artifact, ciCheckBlock("k2", ciCheckOrdinary), stamped)
 	awaitStoredUpdates(t, rig.database, artifact, stored+1)
-	live := liveTree(t, documents, artifact)
+	reading := func() string {
+		markdown, _, err := documents.TextWithToken(t.Context(), artifact)
+		return fmt.Sprintf("%s (%v)", markdown, err)
+	}
+	live := reading()
 	before := databaseFingerprint(t, rig.database)
 	response := rig.asPerson(t, http.MethodPut, issueStatePath(parent), map[string]any{
 		"state": "done", "include_children": true, "reason": "This must wait for the new check.",
 	})
 	closeCheckRefusal(t, response, http.StatusConflict, closeCheckNotPassing,
-		"k2 (no, no_result)", "dispatch results --issue "+child)
+		refused, "dispatch results --issue "+child)
 	assertUnchanged(t, "the pending Verification's refused atomic close", before, databaseFingerprint(t, rig.database))
 	if after := versionHashes(t, rig.database, artifact); !slices.Equal(after, versions) {
 		t.Errorf("a refused atomic close saved the pending Verification: before %v, after %v", versions, after)
 	}
-	if after := liveTree(t, documents, artifact); after != live {
+	if after := reading(); after != live {
 		t.Errorf("a refused atomic close changed the pending Verification from %q to %q", live, after)
 	}
 	closeCheckStatus(t, rig.database, parent, "in_progress", false)
 	closeCheckStatus(t, rig.database, child, "todo", false)
 	closeCheckStatus(t, rig.database, sibling, "todo", false)
+	settleIssue(t, documents, child)
+	if checks := strings.Count(liveTree(t, documents, artifact), ":::check{#"); checks != 2 {
+		t.Errorf("the Verification settles with %d checks after the refused close, want 2", checks)
+	}
 }
 
 func TestIssueStateReasonedCloseRemainsTheHistoricalFinalSnapshot(t *testing.T) {
@@ -769,6 +794,63 @@ func TestIssueStateCloseRepairsRepeatedBlockIDsBeforeWithdrawal(t *testing.T) {
 	live := liveTree(t, documents, issue.PrimaryArtifactID)
 	if strings.Count(live, `state="resolved"`) != 2 || strings.Contains(live, `state="open"`) {
 		t.Fatalf("closed repeated blocks read:\n%s", live)
+	}
+}
+
+func typeBlocks(t *testing.T, documents *docs.Service, artifactID, markdown string, stamped bool) {
+	t.Helper()
+	typed, err := pmdoc.Parse(markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stamped {
+		for _, block := range typed.Children {
+			block.Attrs.BlockID = pmdoc.Attr[string]{}
+		}
+	}
+	peer := connectBrowserPeer(t, documents, artifactID)
+	testcleanup.Add(t, peer.close)
+	peer.edit(t, func(tree *pmdoc.Node) error {
+		tree.Children = append(tree.Children, typed.Children...)
+		return nil
+	})
+	peer.barrier(t)
+}
+
+func TestIssueStateCloseSettlesTypedBlocksThatHaveNoIDYet(t *testing.T) {
+	t.Parallel()
+	const decision = ":::ask{urgency=\"med\" multiple=\"false\"}\nIs this decision kept?\n:::\n"
+	handler, database, documents := closedSettlementHandlerSettlingAfter(t, time.Hour)
+	parent := createInteractionIssue(t, handler, "BARE", "Blocks typed just before the close", "Context\n")
+	filed := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "BARE", "title": "A child closed with it", "spec": "Context\n", "parent": parent.Key, "force": true}, "alice")
+	requireTaken(t, "file the child", filed, http.StatusCreated)
+	child := decodeBody[model.Issue](t, filed)
+	uploaded := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+parent.Key+"/artifacts",
+		map[string]string{"name": "plan.md", "content": "# Plan\n"}, "alice")
+	requireTaken(t, "upload the plan", uploaded, http.StatusCreated)
+	plan := decodeBody[struct {
+		Artifact model.Artifact `json:"artifact"`
+	}](t, uploaded).Artifact.ID
+	typeBlocks(t, documents, parent.PrimaryArtifactID, decision, false)
+	typeBlocks(t, documents, plan, ":::plan_task{steps=\"implementer\"}\nBuild it.\n:::\n", false)
+	typeBlocks(t, documents, child.PrimaryArtifactID, decision, false)
+
+	requireIssueStateAnswer(t, dispatchRequest(t, handler, http.MethodPut, issueStatePath(parent.Key), map[string]any{
+		"state": "done", "include_children": true, "reason": "The typed decisions are withdrawn with the close.",
+	}, "bob"), parent.Key, "done")
+
+	requireLiveText(t, handler, plan, ":::plan_task{#", "Build it.")
+	for key, document := range map[string]string{parent.Key: parent.PrimaryArtifactID, child.Key: child.PrimaryArtifactID} {
+		requireLiveText(t, handler, document, "Is this decision kept?", `state="resolved"`)
+		var id string
+		if err := database.Pool.QueryRow(t.Context(), `select id::text from asks where issue_key = $1 and block_id is not null`, key).Scan(&id); err != nil {
+			t.Fatalf("read the decision typed in %s: %v", key, err)
+		}
+		if ask := readBlockAsk(t, handler, id); ask.Author.Kind != "user" || ask.Author.ID != "alice" {
+			t.Errorf("the author of %s's typed decision = %+v, want the browser's alice", key, ask.Author)
+		}
+		requireWithdrawn(t, handler, key, id, model.Actor{Kind: "user", ID: "bob", Proven: true})
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
@@ -28,6 +29,12 @@ type CloseSnapshot struct {
 }
 
 func (s CloseSnapshot) DocumentID() string { return s.document }
+
+var closeBlockIDNamespace = uuid.MustParse("113c5d8b-8449-4755-813d-ee7995ac1ae8")
+
+func (s CloseSnapshot) blockIDs() func() string {
+	return repeatableBlockIDs(closeBlockIDNamespace, sha256.Sum256(append([]byte(s.document), s.content[:]...)))
+}
 
 // ClosePreparationError leaves this exact unreadable snapshot to a bounded retry or sweep.
 // The caller must discard its entire transaction and ledger before trying again.
@@ -138,7 +145,7 @@ func (s *Service) PrepareIssueClose(ctx context.Context, issueKey string, deferr
 		}
 	}
 	for _, candidate := range candidates {
-		if err := s.prepareCloseDocument(ctx, ledger, candidate.write, candidate.fork); err != nil {
+		if err := s.prepareCloseDocument(ctx, ledger, candidate.write, candidate.fork, candidate.snapshot.blockIDs()); err != nil {
 			return nil, closePreparationFailure(candidate.snapshot, err)
 		}
 	}
@@ -168,7 +175,7 @@ func closePreparationFailure(snapshot CloseSnapshot, err error) error {
 	return err
 }
 
-func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, write *liveWrite, fork *crdt.Doc) error {
+func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, write *liveWrite, fork *crdt.Doc, mint func() string) error {
 	room, tx := write.artifactID, ledger.tx
 	owner, _, err := lockArtifactOwner(ctx, tx, room)
 	if err != nil {
@@ -182,7 +189,7 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 		return err
 	}
 	before, _, err := renderTreeWithOffsets(valid.Node())
-	if err != nil {
+	if err != nil && pmdoc.BlockIDRepairCount(valid.Node()) == 0 {
 		return err
 	}
 	latest, err := latestVersion(ctx, tx, room)
@@ -212,7 +219,7 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 	write.forkMarkdown = nil
 	var renamed []stampedAsk
 	_, err = op.change(func() error {
-		st.reconciled, _, renamed, err = stampBlockIDs(fork, nil, nil)
+		st.reconciled, _, renamed, err = stampBlockIDs(fork, nil, nil, mint)
 		return err
 	})
 	if err != nil {

@@ -1233,7 +1233,7 @@ func ArtifactVersionEventPayload(
 	return payload
 }
 
-func stampBlockIDs(doc *crdt.Doc, origin any, at func()) (*pmdoc.Node, int, []stampedAsk, error) {
+func stampBlockIDs(doc *crdt.Doc, origin any, at func(), mint func() string) (*pmdoc.Node, int, []stampedAsk, error) {
 	minted := 0
 	var stamped []stampedAsk
 	tree, err := rewriteLiveWith(doc, origin, func(live *pmdoc.Node) bool {
@@ -1241,7 +1241,7 @@ func stampBlockIDs(doc *crdt.Doc, origin any, at func()) (*pmdoc.Node, int, []st
 			at()
 		}
 		before := askBlockOrder(live)
-		minted = pmdoc.EnsureBlockIDsCount(live)
+		minted = pmdoc.EnsureBlockIDsWith(live, mint)
 		if minted > 0 && len(before) > 0 {
 			stamped = stampedAskBlocks(before, askBlockOrder(live))
 		}
@@ -1682,7 +1682,7 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 		if s.afterBackfillRead != nil {
 			s.afterBackfillRead(artifactID)
 		}
-		_, minted, stampRenamed, err := stampBlockIDs(doc, origin, nil)
+		_, minted, stampRenamed, err := stampBlockIDs(doc, origin, nil, nil)
 		report.Stamped = minted
 		renamed = stampRenamed
 		return err
