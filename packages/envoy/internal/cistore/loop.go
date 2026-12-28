@@ -314,6 +314,9 @@ type summarizer struct {
 	// restoring is true from the loop's start, and from a read of its copy again, through the first
 	// pass that finds the copy servable: a covered record's asks then replay its plan (firstAsk).
 	restoring bool
+	// readsAsked is, while restoring, the time of the newest read request entry of each record the
+	// bucket holds (Store.readsAsked), which firstAsk replays a plan up to.
+	readsAsked map[string]int64
 }
 
 type heldMark struct {
@@ -351,6 +354,15 @@ func (z *summarizer) pass(ctx context.Context, pub Publisher, logger *logging.Lo
 		z.verifying = map[string]verifyWait{}
 		z.reads = map[string]readAsk{}
 		z.restoring = true
+	}
+	if z.restoring && z.readsAsked == nil {
+		asked, err := z.store.readsAsked(ctx)
+		if err != nil {
+			logger.Warn("checks could not list the read requests in the bucket; a covered record past a due of its plan asks at once",
+				slog.String("error", err.Error()))
+			asked = map[string]int64{}
+		}
+		z.readsAsked = asked
 	}
 	var waits []string
 	for key, wait := range z.verifying {
@@ -396,7 +408,7 @@ func (z *summarizer) pass(ctx context.Context, pub Publisher, logger *logging.Lo
 	z.mu.Lock()
 	defer z.mu.Unlock()
 	if served {
-		z.restoring = false
+		z.restoring, z.readsAsked = false, nil
 	}
 	if z.queue.Len() > 0 {
 		next, ok = z.queue.entries[0].at, true
@@ -428,15 +440,17 @@ func (z *summarizer) fileLocked(key string, now int64) (cachedRecord, bool) {
 		delete(z.reads, key)
 	case verdictWait:
 		if reason == reasonNotReady && st.waiting && st.readDues != nil {
-			at = min(at, z.oweReadLocked(key, st, now))
+			if ask, asks := z.oweReadLocked(key, st, now); asks {
+				at = min(at, ask)
+			}
 		}
 		z.queue.set(key, at)
 	case verdictStuck:
 		z.oweHeldLocked(key, st)
-		if st.waiting {
-			z.queue.set(key, z.oweReadLocked(key, st, now))
-		} else {
+		if !st.waiting {
 			delete(z.reads, key)
+		} else if ask, asks := z.oweReadLocked(key, st, now); asks {
+			z.queue.set(key, ask)
 		}
 	case verdictHeld:
 		z.held[key] = struct{}{}

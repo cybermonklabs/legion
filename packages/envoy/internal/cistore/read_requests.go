@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -52,9 +53,16 @@ const (
 	readBackstopped
 	// readRunEnded: an attempt of a covered item completed while the item is still open.
 	readRunEnded
+	// readSuiteShort: a completed GitHub Actions suite counts more check runs than the record holds
+	// (heldSuiteShort), as when GitHub never sent a job's check_run deliveries. Its plan asks one
+	// read, readGrace after the suite's run ended, and no more (readAsk.next).
+	readSuiteShort
 )
 
-var readReasons = [...]string{readHeld: "held", readBackstopped: "backstop", readRunEnded: "run_ended"}
+var readReasons = [...]string{readHeld: "held", readBackstopped: "backstop", readRunEnded: "run_ended", readSuiteShort: "suite_short"}
+
+// readNever is the time of the next ask of a plan that asks no more (readAsk.next).
+const readNever = math.MaxInt64
 
 func (r readReason) String() string { return readReasons[r] }
 
@@ -72,7 +80,7 @@ const ReadAsksMetric = "envoy_ci_read_asks_total"
 // NewReadAsks registers on met the counter WithReadAsks takes.
 func NewReadAsks(met *metrics.Registry) *metrics.FixedCounter {
 	return met.NewFixedCounter(ReadAsksMetric,
-		"Read requests the CI summary loop asked Dispatch for, by the rule that set the ask's time (held: 10 minutes after the record's last event; backstop: 2 hours after the start of the attempt of each open check; run_ended: 2 minutes after GitHub completed an attempt whose check is still open) and by result: written, pending (a request already waits) or failed",
+		"Read requests the CI summary loop asked Dispatch for, by the rule that set the ask's time (held: 10 minutes after the record's last event; backstop: 2 hours after the start of the attempt of each open check; run_ended: 2 minutes after GitHub completed an attempt whose check is still open; suite_short: one read 2 minutes after the run of a completed Actions suite that counts more check runs than the record holds ended) and by result: written, pending (a request already waits) or failed",
 		metrics.Label{Name: "reason", Values: readReasons[:]},
 		metrics.Label{Name: "result", Values: []string{readAskWritten, readAskPending, readAskFailed}})
 }
@@ -161,12 +169,22 @@ func orderedPlan(dues []readDue) []readDue {
 // GitHub holds. Such a suite is due readGrace after its newest attempt completed where the record
 // knows that end; else readBackstop after that attempt started, or, where the record knows no start
 // of it, after the earliest start of the suite's check runs, or after the record's last event. A
-// suite that holds fewer runs than GitHub counts (heldSuiteShort) asks no read, as before. nil where
-// no suite is due so.
+// completed suite that counts more check runs than the record holds of it (heldSuiteShort), as when
+// GitHub never sent a job's check_run deliveries, is due once (readSuiteShort), readGrace after its
+// run ended: its attempt's completion where the record knows it, else the suite's own completion. A
+// read of the head writes the runs GitHub lists, so the record holds the missing job and can settle
+// and ask Dispatch to verify the settlement. nil where no suite is due so.
 func suiteEndPlan(st State, verdictApp string) []readDue {
 	var dues []readDue
 	for _, gap := range suiteGaps(st, verdictApp) {
-		if gap.reason != heldSuiteMissing && gap.reason != heldSuiteRunning {
+		switch gap.reason {
+		case heldSuiteMissing, heldSuiteRunning:
+		case heldSuiteShort:
+			if st.Suites[gap.suite].AppID == contracts.GithubActionsAppID {
+				dues = append(dues, readDue{at: suiteEnded(st, gap.suite).Add(readGrace).UnixMilli(), why: readSuiteShort})
+			}
+			continue
+		default:
 			continue
 		}
 		if due, ok := attemptDue(st.SuiteFacts[gap.suite], newestAttempt(st, gap.suite), ""); ok {
@@ -185,6 +203,22 @@ func suiteEndPlan(st State, verdictApp string) []readDue {
 		return nil
 	}
 	return orderedPlan(dues)
+}
+
+// suiteEnded answers when the run of a completed suite ended: its newest attempt's completion where
+// the record knows it, else the suite's completion as the record holds it, else the record's last
+// event.
+func suiteEnded(st State, suiteID string) time.Time {
+	n := newestAttempt(st, suiteID)
+	for _, attempt := range st.SuiteFacts[suiteID].Attempts {
+		if completed, ok := readTime(attempt.CompletedAt); ok && attempt.Number == n {
+			return completed
+		}
+	}
+	if at, ok := readTime(st.Suites[suiteID].ObservedAt); ok {
+		return at
+	}
+	return time.UnixMilli(st.LastEventAt)
 }
 
 func attemptDue(facts SuiteFacts, n int, checkStartedAt string) (readDue, bool) {
@@ -327,13 +361,19 @@ type readAsk struct {
 	nextAt   int64
 }
 
-// next answers when a covered record asks after its asks so far.
+// next answers when a covered record asks after its asks so far: readNever where every due of its
+// plan is a short suite's (readSuiteShort) and it asked at or after the last of them, so a suite
+// that a read leaves short, as a job GitHub counts and lists no run of would, costs one read.
 func (a readAsk) next() int64 {
 	if a.asks == 0 {
 		return a.dues[0].at
 	}
+	due, ok := dueAfter(a.dues, a.lastAt)
+	if !ok && !slices.ContainsFunc(a.dues, func(d readDue) bool { return d.why != readSuiteShort }) {
+		return readNever
+	}
 	next := a.lastAt + readAskAfter(a.asks).Milliseconds()
-	if due, ok := dueAfter(a.dues, a.lastAt); ok {
+	if ok {
 		next = min(next, due.at)
 	}
 	return next
@@ -361,22 +401,50 @@ func dueBetween(dues []readDue, from, to int64) bool {
 const restoringAsksAfter = 10_000
 
 // firstAsk starts the asks of a covered record the loop holds no asks of. Where its first due has
-// passed in the first pass after the loop started or its copy was read again, the loop that ran
-// before most likely asked on the plan already, so the asks replay the plan's schedule from that
-// due and the record asks at the first time of it still to come: a listener that starts again
-// makes no burst of the reads the one before it asked.
-func (z *summarizer) firstAsk(dues []readDue, now int64) readAsk {
+// passed in the first pass after the loop started or its copy was read again, the asks replay the
+// plan's schedule from that due for each time of it that the bucket shows a read request at or
+// after (readsAsked): a request still pending, or the delete Dispatch's answer left. A time of the
+// plan that passed with no such request after it asks at once, as when no listener served the
+// record across that time; one still to come waits. So a listener that starts again makes no burst
+// of the reads the one before it asked, and skips none it did not.
+func (z *summarizer) firstAsk(key string, dues []readDue, now int64) readAsk {
 	ask := readAsk{dues: dues, nextAt: dues[0].at}
 	if !z.restoring || ask.nextAt >= now {
 		return ask
 	}
+	last, asked := z.readsAsked[key]
 	for range restoringAsksAfter {
+		if !asked || ask.nextAt > last {
+			return ask
+		}
 		ask.asked(ask.nextAt)
 		if ask.nextAt >= now {
 			return ask
 		}
 	}
 	return ask
+}
+
+// readsAsked answers, by record key, the time of the newest entry of each read request key in the
+// bucket: a request still pending, or the delete marker Dispatch's answer left (DoneReading). A key
+// the bucket's age limit removed is absent.
+func (s *Store) readsAsked(ctx context.Context) (map[string]int64, error) {
+	ctx, cancel := s.clock.WithTimeout(ctx, RecordWait)
+	defer cancel()
+	watcher, err := s.kv().WatchKeys(ctx, readRequestKeys)
+	if err != nil {
+		return nil, err
+	}
+	asked := map[string]int64{}
+	for entry := range watcher.Updates() {
+		if entry == nil {
+			_ = watcher.Stop()
+			go bus.DrainWatcher(watcher)
+			return asked, nil
+		}
+		asked[strings.TrimPrefix(entry.Key(), readKeyPrefix+".")] = entry.Created().UnixMilli()
+	}
+	return nil, fmt.Errorf("cistore: the watch of the read requests ended before it delivered them all: %w", ctx.Err())
 }
 
 type owedRead struct {
@@ -387,8 +455,8 @@ type owedRead struct {
 }
 
 // oweReadLocked asks a read of a held record that waits on an end (cachedRecord.waiting) where its
-// time has come, and answers when it asks next.
-func (z *summarizer) oweReadLocked(key string, r cachedRecord, now int64) int64 {
+// time has come, and answers when it asks next, false where its plan asks no more (readNever).
+func (z *summarizer) oweReadLocked(key string, r cachedRecord, now int64) (int64, bool) {
 	ask, held := z.reads[key]
 	switch {
 	case r.readDues == nil:
@@ -396,7 +464,7 @@ func (z *summarizer) oweReadLocked(key string, r cachedRecord, now int64) int64 
 			ask = readAsk{snapshot: r.snapshot, nextAt: now}
 		}
 	case !held || ask.dues == nil:
-		ask = z.firstAsk(r.readDues, now)
+		ask = z.firstAsk(key, r.readDues, now)
 	case !slices.Equal(ask.dues, r.readDues):
 		ask.dues = r.readDues
 		ask.nextAt = ask.next()
@@ -413,7 +481,7 @@ func (z *summarizer) oweReadLocked(key string, r cachedRecord, now int64) int64 
 		z.owedReads = append(z.owedReads, owedRead{key: key, head: r.CIHead, asks: ask.asks, why: why})
 	}
 	z.reads[key] = ask
-	return ask.nextAt
+	return ask.nextAt, ask.nextAt != readNever
 }
 
 func (z *summarizer) askOwedReads(ctx context.Context, logger *logging.Logger, now int64) {
