@@ -39,6 +39,10 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   It excludes `public` from its search path so a function another login defines there cannot run as the master, and it names `public` as the schema for each extension it creates.
   A server below PostgreSQL 17 fails bootstrap before the service, backup or restore changes.
 
+- `gcp:Dispatch` renders one Deployment for each entry of its `roles` input from a copy of the server's role and pool table, which a test holds equal to the server's; the entry that runs `api` is the one the app Service selects, and its Deployment waits for every other entry's.
+  With `roles` and `migrateStep`, every Deployment of the component waits for the migrate Job, so a migration that fails changes none of them.
+  It refuses an entry that runs `api` without `rooms` or `rooms` without `api`, because no Service routes the document socket apart from the API, and a document room's state does not yet survive the loss of its process.
+
 ## NATS authorization
 
 - The GCP hub assembly refuses static users whose rules admit a protected subject, a stream barrier or a flow-control subject.
