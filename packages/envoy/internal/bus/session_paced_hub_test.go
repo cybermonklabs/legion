@@ -2,6 +2,7 @@ package bus
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -33,6 +34,7 @@ type pacedHub struct {
 	mu       sync.Mutex
 	fake     *clocktest.Fake
 	each     time.Duration
+	pause    time.Duration
 	atOnce   int
 	silent   func(subject string) bool
 	asked    []string
@@ -167,11 +169,12 @@ func (h *pacedHub) step() {
 		return armed[0], true
 	}
 	if len(h.withheld) == 0 {
-		wait := longestPause
+		wait := h.pause
 		if h.unheard {
 			wait = longestBound
 		}
 		if at, ok := within(wait); ok {
+			h.unheard = h.unheard && at.Sub(now) <= h.pause
 			h.fake.Set(at)
 		}
 		return
@@ -191,6 +194,7 @@ func (h *pacedHub) step() {
 
 type pacedCall struct {
 	limit, each time.Duration
+	pause       time.Duration
 	atOnce      int
 	silent      func(subject string) bool
 }
@@ -209,7 +213,7 @@ func onPacedHub[T any](t *testing.T, hub *pacedHub, consumers *SessionConsumers,
 	defer cancel()
 	began := fake.Now()
 	hub.mu.Lock()
-	hub.fake, hub.each, hub.atOnce, hub.silent, hub.asked = fake, how.each, how.atOnce, how.silent, nil
+	hub.fake, hub.each, hub.pause, hub.atOnce, hub.silent, hub.asked = fake, how.each, cmp.Or(how.pause, longestPause), how.atOnce, how.silent, nil
 	hub.mu.Unlock()
 	running := runCall(func() (T, error) { return call(limitShown{limited, began.Add(how.limit)}) })
 	testwait.Until(t, "the call on the paced hub to end", func() (string, bool) {

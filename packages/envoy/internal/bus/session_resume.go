@@ -50,6 +50,7 @@ const (
 	restartRecordWait = time.Second
 	recordWalkWait    = time.Second
 	recordWalkMost    = 16
+	recordWalkFar     = 10_000
 	callsAfterTheWalk = 3
 )
 
@@ -84,21 +85,18 @@ func (s *SessionConsumers) recordResumeFloor(ctx context.Context, sessionID stri
 		return 0, false, err
 	}
 	record := SessionResumeRecord{Floor: position.floor, StreamID: state.id, Ends: position.ends, EndsAt: min(position.streamEnd, state.lastSeq)}
-	var last storedResumeRecord
-	if position.held != nil {
-		last = s.lastRecordWithin(ctx, sessionID, state.id)
-		if last.sequence > 0 && last.endedAfter(position.held) {
-			record.Floor, record.FromFirst = min(record.Floor, last.Floor), last.FromFirst
-		}
-	}
-	state, pastTheEnd, err := s.pastStreamEnd(ctx, sessionID, state, record.Floor+1)
+	state, pastTheEnd, err := s.pastStreamEnd(ctx, sessionID, state, position.floor+1)
 	if err != nil {
 		return 0, false, err
 	}
+	var last storedResumeRecord
 	if pastTheEnd {
 		record.Floor, record.FromFirst = state.firstStart()-1, true
-	} else if position.held == nil {
+	} else {
 		last = s.lastRecordWithin(ctx, sessionID, state.id)
+		if position.held != nil && last.sequence > 0 && last.endedAfter(position.held) {
+			record.Floor, record.FromFirst = min(record.Floor, last.Floor), last.FromFirst
+		}
 	}
 	if last.sequence > 0 && last.Ends == record.Ends {
 		markOfTheLast = last.FromFirst && !record.FromFirst
@@ -219,6 +217,9 @@ func (s *SessionConsumers) lowerToRecords(ctx context.Context, sessionID string,
 	ctx, cancel := s.leaving(ctx, leaves, recordWalkWait)
 	defer cancel()
 	next, err := last.EndsAt+1, ctx.Err()
+	if last.sequence > last.EndsAt+recordWalkFar {
+		err = fmt.Errorf("the last record lies %d messages after the stream's end that it names, more than %d", last.sequence-last.EndsAt, recordWalkFar)
+	}
 	for read := 0; ; read++ {
 		if err == nil && read == recordWalkMost {
 			err = fmt.Errorf("more than %d records", recordWalkMost)
