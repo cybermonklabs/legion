@@ -143,7 +143,7 @@ func (l FileStoreLimit) startClusterMembers(t testing.TB, parent string, n, runn
 		if i < running {
 			hub = routes[:running]
 		}
-		server := newServerIn(t, parent, clusterConfig(i, hub, listeners[i].Addr().(*net.TCPAddr).IP.String(), l)+config, []string{"-js"}, nil)
+		server := newServerIn(t, parent, clusterConfig(i, hub, listeners[i].Addr().(*net.TCPAddr).IP.String(), l)+config, []string{"-js"})
 		server.name = memberName(i)
 		if i < running {
 			server.launch(t).write(t, server.id)
