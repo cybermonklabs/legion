@@ -3,7 +3,37 @@ import { surfacePreparation } from "../../model";
 import { type Bindings, iso, keptRead } from "../../selection";
 import type { Experiment } from "./contract";
 import { gradesSurface } from "./grades";
-import { experimentRepositories } from "./merges";
+
+const repositoryExperiment = /^linux-exp-[a-z0-9-]+$/;
+
+/**
+ * The repositories of the experiments for the grades, the one place that chooses them: a Linux
+ * experiment `linux-exp-<id>` names the repository `<owner>/linux-exp-<id>`, with the owner from
+ * `ACTIVITY_EXPERIMENT_REPOSITORY_OWNER`. `named` lists the experiments that name a repository,
+ * `repositories` their full names (none while no owner is given), and `unnamed` says why the
+ * experiments' grades are unknown, where they are: no owner is configured, or an experiment names
+ * no repository. The merges do not use it.
+ */
+export function experimentRepositories(
+  experiments: readonly string[],
+  owner: string | undefined
+): { named: string[]; repositories: string[]; unnamed: string | null } {
+  const named = experiments.filter((id) => repositoryExperiment.test(id));
+  const without = experiments.filter((id) => !repositoryExperiment.test(id));
+  const one = without.length === 1;
+  let unnamed: string | null = null;
+  if (owner === undefined)
+    unnamed =
+      "ACTIVITY_EXPERIMENT_REPOSITORY_OWNER names no owner of the experiments' repositories";
+  else if (without.length > 0)
+    unnamed = `${without.join(", ")} name${one ? "s" : ""} no repository of ${one ? "its" : "their"} own`;
+  else if (named.length === 0) unnamed = "no experiment names a repository";
+  return {
+    named,
+    repositories: owner === undefined ? [] : named.map((id) => `${owner}/${id}`),
+    unnamed,
+  };
+}
 
 type Graded = Experiment["graded"];
 type Grade = NonNullable<Graded["repositories"][number]["before"]>;
@@ -56,9 +86,10 @@ const difference = (newest: number | null, start: number | null) =>
  * registry does not admit, or whose admission is not known, shows no count and says why, and
  * leaves unknown each change and total it would be in. The totals are unknown while no owner is
  * configured, an experiment of the scope names no repository, or the registry names no grade of
- * a repository. The grades come only from the scoped grade read, `events.graded_runs_accepted`
- * joined to `events.graded_run_states` for the reason a grade is absent. No refresh step reads
- * it yet, so every grade is unknown, with the reason "no scoped grade read yet".
+ * a repository. The grades come only from the scoped grade read
+ * `events.experiment_grade_facts_scoped(project, experiment_id, since, until)`, which is reserved
+ * and not deployed or granted yet. No refresh step reads it yet, so every grade is unknown, with
+ * the reason "no scoped grade read yet".
  */
 export function readGraded(
   db: Database,

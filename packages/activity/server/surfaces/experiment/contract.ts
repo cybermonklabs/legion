@@ -80,9 +80,10 @@ const gradeSchema = z.strictObject({
 export const experimentSchema = z.strictObject({
   receipt: receiptSchema,
   /**
-   * The experiment's CI grades of `main`, shown beside the merges, as the scoped grade read gives
-   * them: `events.graded_runs_accepted`, joined to `events.graded_run_states` for the reason a
-   * grade is absent. By push time; unknown, with `reason`, while no refresh step reads them.
+   * The experiment's CI grades, shown beside the merges, as the scoped grade read
+   * `events.experiment_grade_facts_scoped(project, experiment_id, since, until)` gives them; that
+   * read is reserved and not deployed or granted yet. By push time; unknown, with `reason`, while
+   * no refresh step reads them.
    * `added` is the change from `from`, the last grade pushed before the window or else the
    * first in it, to `through`, the newest grade pushed in it; null when the window holds no grade.
    * `coversWindow` is true when `from` is before the window.
@@ -116,30 +117,40 @@ export const experimentSchema = z.strictObject({
     reason: z.string().min(1).nullable(),
   }),
   /**
-   * The merged pull requests of the experiments' repositories in the window, from the scoped merge
-   * facts read `v-experiment-merge-facts` (the view `events.experiment_merge_facts_scoped`)
-   * alone, each with its kind by the framework's rule. A
-   * delivered proof is a merge of kind `proof`, counted once however many files it changes. A
-   * count is null while a merge it would hold has kind `unknown`; every count, `unknown`
-   * included, is null while the merges are unknown, and then `pulls` and `commits` are empty.
+   * The merged pull requests linked to the selected experiments' launches in the window, from the
+   * scoped merge facts read `v-experiment-merge-facts` (the view
+   * `events.experiment_merge_facts_scoped`, asked for each experiment's ID) alone, each with its
+   * kind by the framework's rule. A merge is one merge commit of one repository, counted once
+   * across the read's sources and the scope's experiments. A delivered proof is a merge of kind
+   * `proof`, counted once however many files it changes. A count is null while a merge it would
+   * hold has kind `unknown`; every count, `unknown` included, is null while the merges are
+   * unknown, and then `pulls` and `commits` are empty.
    */
   delivered: z.strictObject({
     /** The framework's rule for a delivered proof, in words. */
     rule: z.string().min(1),
     /**
-     * The repositories the experiments name, each `<owner>/linux-exp-<id>` with the owner the
-     * server's configuration gives.
+     * The sources the read names for the experiments over the window, for audit only: each
+     * repository's full name and GitHub ID, and the run key the read resolved for the
+     * experiment, as the read gives them. Nothing is chosen by them.
      */
-    repositories: z.array(z.string().min(1)),
+    repositories: z.array(
+      z.strictObject({
+        repo: z.string().min(1),
+        repositoryId: z.int().positive().nullable(),
+        runKey: z.string().min(1),
+      })
+    ),
     /**
-     * Null while the merges are unknown, as `reason` says: the configuration names no repository
-     * owner or no project; an experiment of the scope names no repository; the merge facts were
-     * never read, or their last read failed; the read's coverage of a repository is not complete
-     * from the window's start through its end ("Merge coverage for this repository and period is
-     * not verified." where the read gives no reason of its own), or the window is not inside the
-     * period the read asked for; the rows of one repository's answer name two publications; or a
-     * merge of the repositories has no merge time, so it could fall in any period. A covered
-     * window with no merge has 0.
+     * Null while the merges are unknown, as `reason` says: the configuration names no project; an
+     * experiment of the scope has no ID the read takes (its sessions carry no launcher label, or
+     * its ID does not match the launcher's rule); the merge facts were never read, or their last
+     * read failed; the read names no source for an experiment; the rows of one answer do not
+     * agree, or the answers of one experiment name two publications or two run keys; the window
+     * is not inside the period the read asked for; a source's coverage is not complete over the
+     * window ("Merge coverage for this repository and period is not verified." where the read
+     * gives no reason of its own); or a merge has no merge time, or two, so it could fall in any
+     * period. A covered window with no merge has 0.
      */
     merges: count.nullable(),
     /**
@@ -164,8 +175,12 @@ export const experimentSchema = z.strictObject({
     ),
     pulls: z.array(
       z.strictObject({
-        /** The repository's full name. */
+        /** The repository's full name, as the read gives it, for audit only. */
         repo: z.string().min(1),
+        /** The repository's GitHub ID, as the read gives it, for audit only. */
+        repositoryId: z.int().positive(),
+        /** The run key the read resolved for the merge's experiment, for audit only. */
+        runKey: z.string().min(1),
         /**
          * The pull request the facts attribute the merge to; null when they give no positive
          * number, or two pull requests for its merge commit.
@@ -185,13 +200,16 @@ export const experimentSchema = z.strictObject({
     /**
      * Changes outside a pull request: the commits of the window that the facts confirm as direct
      * pushes and that touch a proof file, by commit time, each with its kind by the same rule. A
+     * confirmed direct push with no single commit time is listed too, with `committedAt` null. A
      * direct push is not a merge: it is in no count, day or per-proof figure.
      */
     commits: z.array(
       z.strictObject({
         repo: z.string().min(1),
+        repositoryId: z.int().positive(),
+        runKey: z.string().min(1),
         sha: z.string().min(1),
-        committedAt: timestampSchema,
+        committedAt: timestampSchema.nullable(),
         kind: z.enum(mergeKinds),
         /** The paths of the files the facts hold for the commit; null when they hold none. */
         changedPaths: z.array(z.string().min(1)).nullable(),
@@ -244,12 +262,20 @@ export const experimentSchema = z.strictObject({
   /**
    * Tool time by the pipeline's class of tool call, and model cost, over the window's hours (its
    * bounds are whole UTC hours), with the state of the calls read: `costed` when it holds every
-   * hour of the window; `partial` when it holds only the hours `from` to `through`, so neither is
-   * shown; `notRead` while it holds none. `cost` and `others` are null unless the state is
-   * `costed`.
+   * hour of the window for every host of the window's sessions; `partial` when it holds only the
+   * hours `from` to `through`, so neither is shown; `notRead` while it holds none of the window,
+   * or holds no call of a host of the window's sessions. `cost` and `others` are null unless the
+   * state is `costed`.
    */
   tools: z.discriminatedUnion("state", [
-    z.strictObject({ state: z.literal("notRead") }),
+    z.strictObject({
+      state: z.literal("notRead"),
+      /**
+       * The hosts of the window's sessions whose calls the calls read does not hold; empty when
+       * the calls were never read or hold none of the window.
+       */
+      hosts: z.array(z.string().min(1)),
+    }),
     z.strictObject({
       state: z.literal("partial"),
       from: timestampSchema,

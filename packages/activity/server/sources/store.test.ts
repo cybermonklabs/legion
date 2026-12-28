@@ -366,7 +366,9 @@ test.each<StatementCase>([
         (error: unknown) => error
       );
       expect(refusal).toBeInstanceOf(Error);
-      expect((refusal as Error).message).toContain("events.graded_runs_accepted");
+      expect((refusal as Error).message).toContain(
+        "events.experiment_grade_facts_scoped(project, experiment_id, since, until)"
+      );
       expect((refusal as Error).message).not.toMatch(/\b[A-Z][A-Z\d]*-\d+\b/);
       expect(queries).toEqual([]);
     });

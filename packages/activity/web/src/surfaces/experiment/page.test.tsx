@@ -22,9 +22,11 @@ const reasons = {
 type SourceName = keyof typeof reasons;
 const sourceNames = Object.keys(reasons) as SourceName[];
 const hour = 3_600_000;
-const mergesNotRead = "the pull requests were never read";
+const mergesNotRead = "the merge facts were never read";
 const coverageDetail = "the classifier has not read some sessions of box-1";
 const repo = "acme/linux-exp-wren-one";
+const repositoryId = 731104;
+const runKey = "wren-one";
 
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 const sha = (digit: string) => digit.repeat(40);
@@ -40,6 +42,7 @@ function fixture({
   unmeasured = 0,
   perProof = null,
   toolsState = "costed",
+  unreadHosts = [],
   unregisteredGrade = null,
   commits = [],
 }: {
@@ -52,6 +55,7 @@ function fixture({
   unmeasured?: number | null;
   perProof?: Partial<Experiment["perProof"]> | null;
   toolsState?: Experiment["tools"]["state"];
+  unreadHosts?: string[];
   unregisteredGrade?: string | null;
   commits?: Experiment["delivered"]["commits"];
 } = {}) {
@@ -119,7 +123,7 @@ function fixture({
     delivered: mergesUnknown
       ? {
           rule: "A merge adds a proof when it raises the number of proved functions.",
-          repositories: noRepository ? [] : [repo],
+          repositories: noRepository ? [] : [{ repo, repositoryId, runKey }],
           merges: null,
           proofs: null,
           proofChanges: null,
@@ -131,7 +135,7 @@ function fixture({
         }
       : {
           rule: "A merge adds a proof when it raises the number of proved functions.",
-          repositories: [repo],
+          repositories: [{ repo, repositoryId, runKey }],
           merges: 53,
           proofs: kindsUnknown ? null : proofs,
           proofChanges: kindsUnknown ? null : 4,
@@ -148,6 +152,8 @@ function fixture({
           pulls: [
             {
               repo,
+              repositoryId,
+              runKey,
               number: 41,
               sha: sha("a"),
               mergedAt: "2026-12-21T09:00:00.000Z",
@@ -156,6 +162,8 @@ function fixture({
             },
             {
               repo,
+              repositoryId,
+              runKey,
               number: 42,
               sha: sha("b"),
               mergedAt: "2026-12-21T12:00:00.000Z",
@@ -164,6 +172,8 @@ function fixture({
             },
             {
               repo,
+              repositoryId,
+              runKey,
               number: 43,
               sha: sha("d"),
               mergedAt: "2026-12-21T15:00:00.000Z",
@@ -234,7 +244,7 @@ function fixture({
               usdReason: costed
                 ? null
                 : toolsState === "partial"
-                  ? "tool time and model cost are read only from 23 Dec, 03:00 UTC to 25 Dec, 18:00 UTC so far"
+                  ? "tool time and model cost are read only in part, from 23 Dec, 03:00 UTC to 25 Dec, 18:00 UTC"
                   : "tool time and model cost are not read yet for this window",
               proofs: 9,
             }
@@ -259,7 +269,7 @@ function fixture({
               from: "2026-12-23T03:00:00.000Z",
               through: "2026-12-25T18:00:00.000Z",
             }
-          : { state: "notRead" },
+          : { state: "notRead", hosts: unreadHosts },
     cost: costed ? { usd: 54, unpriced: 0, uncosted: 0 } : null,
     others: costed
       ? { hosts: ["box-1"], sessions: 2, usd: 6, tools: [{ class: "bash", ms: 60_000 }] }
@@ -411,14 +421,22 @@ test("with no delivered proof, the work and cost for each are not called unknown
   const none = page(fixture({ noProofs: true })).figures;
   const unknown = page(fixture({ kindsUnknown: true })).figures;
   expect(none.get("Delivered proofs")?.value).toBe("0");
-  for (const label of ["Work per delivered proof", "Cost per delivered proof"]) {
+  const labels = ["Work per delivered proof", "Cost per delivered proof"];
+  for (const label of labels) {
     expect(none.get(label)?.value).not.toMatch(/\d/);
     expect(none.get(label)?.value).not.toBe(unknown.get(label)?.value);
   }
+  expect(
+    labels.map((label) => {
+      const text = none.get(label)?.text ?? "";
+      return { label, shown: text.length > 0, unknown: /unknown/i.test(text) };
+    })
+  ).toEqual(labels.map((label) => ({ label, shown: true, unknown: false })));
 });
 
 const divisorOf = (text = "") =>
-  text.match(/divided by the delivered proofs merged in the window\W*(\w+)/i)?.[1];
+  text.match(/divided by the window's delivered proofs\W*(\w+)/i)?.[1];
+const divided = "divided by the window's delivered proofs";
 
 test("with a merge in the window's first hour, both per-proof figures name and use the same divisor count", () => {
   const experiment = fixture({ perProof: { workMs: 3 * hour, usd: 8, proofs: 7 } });
@@ -446,29 +464,92 @@ test("with a merge in the window's first hour, both per-proof figures name and u
   ]);
 });
 
-test("each per-proof figure names its divisor and period when it is unknown: model cost not read, read only in part, or merges unknown", () => {
-  const work = "agent work in the window divided by the delivered proofs merged in the window";
-  const cost = "model cost of the window divided by the delivered proofs merged in the window";
-  const notRead = page(fixture({ toolsState: "notRead" })).figures.get("Cost per delivered proof");
-  const partial = page(fixture({ toolsState: "partial" })).figures.get("Cost per delivered proof");
-  for (const figure of [notRead, partial]) {
-    expect(figure?.value).toBe("Unknown");
-    expect(figure?.text.toLowerCase()).toContain(cost);
-    expect(divisorOf(figure?.text)).toBe("9");
-  }
-  expect(notRead?.text).toContain("not read yet");
-  expect(partial?.text).toContain("read only from 23 Dec, 03:00 UTC to 25 Dec, 18:00 UTC so far");
+test("each per-proof figure names its total and divisor when it is unknown, and the cost figure names its cost state: not read yet, read only in part, a host whose calls were not read, unpriced calls, or sessions with tool calls and no model call; or the merges' reason", () => {
+  const host = "legion-vlx";
+  const withCost = (cost: NonNullable<Experiment["cost"]>, usdReason: string) => {
+    const experiment = fixture({ perProof: { usd: null, usdReason } });
+    experiment.cost = cost;
+    return experimentSchema.parse(experiment);
+  };
+  const states = [
+    { experiment: fixture({ toolsState: "notRead" }), words: ["not read yet"] },
+    {
+      experiment: fixture({ toolsState: "partial" }),
+      words: ["read only in part", "23 Dec, 03:00", "25 Dec, 18:00"],
+    },
+    {
+      experiment: fixture({
+        toolsState: "notRead",
+        unreadHosts: [host],
+        perProof: {
+          usdReason: `tool time and model cost miss a host whose calls were not read: ${host}`,
+        },
+      }),
+      words: ["a host whose calls were not read", host],
+    },
+    {
+      experiment: withCost(
+        { usd: null, unpriced: 3, uncosted: 0 },
+        "the window has unpriced calls (3 model calls with no price)"
+      ),
+      words: ["unpriced calls", "3 model calls"],
+    },
+    {
+      experiment: withCost(
+        { usd: null, unpriced: 0, uncosted: 2 },
+        "the window has sessions with tool calls and no model call (2 sessions)"
+      ),
+      words: ["sessions with tool calls and no model call", "2 sessions"],
+    },
+  ];
+  expect(
+    states.map(({ experiment, words }) => {
+      const figure = page(experiment).figures.get("Cost per delivered proof");
+      const text = figure?.text.toLowerCase() ?? "";
+      return {
+        value: figure?.value,
+        total: text.includes("the window's model cost"),
+        divided: text.includes(divided),
+        divisor: divisorOf(text),
+        words: words.filter((word) => text.includes(word.toLowerCase())),
+      };
+    })
+  ).toEqual(
+    states.map(({ words }) => ({
+      value: "Unknown",
+      total: true,
+      divided: true,
+      divisor: "9",
+      words,
+    }))
+  );
   const { figures } = page(fixture({ mergesUnknown: true }));
-  for (const [label, words] of [
-    ["Work per delivered proof", work],
-    ["Cost per delivered proof", cost],
-  ] as const) {
-    const figure = figures.get(label);
-    expect(figure?.value).toBe("Unknown");
-    expect(figure?.text.toLowerCase()).toContain(words);
-    expect(divisorOf(figure?.text)).toBe("unknown");
-    expect(figure?.text).toContain(mergesNotRead);
-  }
+  const totals = [
+    ["Work per delivered proof", "the window's total agent work"],
+    ["Cost per delivered proof", "the window's model cost"],
+  ] as const;
+  expect(
+    totals.map(([label, total]) => {
+      const text = figures.get(label)?.text ?? "";
+      return {
+        label,
+        value: figures.get(label)?.value,
+        total: text.toLowerCase().includes(total),
+        divided: text.toLowerCase().includes(divided),
+        divisor: divisorOf(text),
+        reason: text.includes(mergesNotRead),
+      };
+    })
+  ).toEqual(
+    totals.map(([label]) => ({
+      label,
+      value: "Unknown",
+      total: true,
+      divided: true,
+      divisor: "unknown",
+      reason: true,
+    }))
+  );
 });
 
 test("zero and unknown counts use the framework's words: a covered window with no merge shows 0, no delivered proof shows neither per-proof figure, and an unknown count reads unknown, not 0", () => {
@@ -577,6 +658,8 @@ test('each merge shows its kind in the words of framework-md v13, "Which merges 
   const experiment = fixture({ kindsUnknown: true });
   experiment.delivered.pulls = framework.map(([kind], index) => ({
     repo,
+    repositoryId,
+    runKey,
     number: 41 + index,
     sha: sha(String(index + 1)),
     mergedAt: "2026-12-21T09:00:00.000Z",
@@ -634,6 +717,8 @@ test('a direct push is listed under "Changes outside a pull request" with its re
     commits: [
       {
         repo,
+        repositoryId,
+        runKey,
         sha: sha("c"),
         committedAt: "2026-12-22T08:30:00.000Z",
         kind: "proofChange",
@@ -681,6 +766,95 @@ test('a direct push is listed under "Changes outside a pull request" with its re
     costDivisor: "9",
     days: ["21 Dec", "5", "2", "1"],
   });
+});
+
+test("each merge row and each direct push row shows its own repository ID and run key, also a run key that differs from the experiment ID", () => {
+  const pine = {
+    repo: "acme/linux-exp-pine-two",
+    repositoryId: 902215,
+    runKey: "pt-launch-7",
+  };
+  const experiment = fixture({
+    commits: [
+      {
+        repo,
+        repositoryId,
+        runKey,
+        sha: sha("c"),
+        committedAt: "2026-12-22T08:30:00.000Z",
+        kind: "proofChange",
+        changedPaths: ["Wren/Write/Proof.lean"],
+      },
+      {
+        ...pine,
+        sha: sha("e"),
+        committedAt: "2026-12-23T08:30:00.000Z",
+        kind: "proof",
+        changedPaths: ["Pine/Look/Proof.lean"],
+      },
+    ],
+  });
+  experiment.receipt.scope = { kind: "experiments", ids: ["wren-one", "pine-two"] };
+  experiment.delivered.repositories = [...experiment.delivered.repositories, pine];
+  experiment.delivered.pulls = experiment.delivered.pulls.map((pull) =>
+    pull.number === 43 ? { ...pull, ...pine } : pull
+  );
+  const view = render(
+    createElement(ExperimentPage, { experiment: experimentSchema.parse(experiment) })
+  );
+  const rows = [
+    ...view.container.querySelectorAll("[aria-labelledby='experiment-delivered'] li"),
+  ].map((row) => row.textContent ?? "");
+  view.unmount();
+  const items = [...experiment.delivered.pulls, ...experiment.delivered.commits];
+  const ids = [repositoryId, pine.repositoryId].map(String);
+  const runKeys = [runKey, pine.runKey];
+  expect(
+    items.map((item) => {
+      const short = item.sha.slice(0, 8);
+      const text = (rows.find((row) => row.includes(short)) ?? "").replaceAll(item.repo, "");
+      return {
+        sha: short,
+        ids: ids.filter((id) => text.includes(id)),
+        runKeys: runKeys.filter((key) => text.includes(key)),
+      };
+    })
+  ).toEqual(
+    items.map((item) => ({
+      sha: item.sha.slice(0, 8),
+      ids: [String(item.repositoryId)],
+      runKeys: [item.runKey],
+    }))
+  );
+});
+
+test("a direct push with no single commit time is listed with its time unknown and shows no date", () => {
+  const experiment = fixture({
+    commits: [
+      {
+        repo,
+        repositoryId,
+        runKey,
+        sha: sha("c"),
+        committedAt: null,
+        kind: "proofChange",
+        changedPaths: ["Wren/Write/Proof.lean"],
+      },
+    ],
+  });
+  const view = render(createElement(ExperimentPage, { experiment }));
+  const row = [
+    ...view.container.querySelectorAll("[aria-labelledby='experiment-delivered'] li"),
+  ].find((item) => item.textContent?.includes("cccccccc"));
+  const text = row ? linesOf(row) : null;
+  view.unmount();
+  expect({
+    listed: text !== null,
+    date: /\b\d{1,2} (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b|\d{2}:\d{2}/.test(
+      text ?? ""
+    ),
+    timeUnknown: /\btime unknown\b/i.test(text ?? ""),
+  }).toEqual({ listed: true, date: false, timeUnknown: true });
 });
 
 test("fresh sources show no age", () => {
@@ -734,7 +908,7 @@ test("the page shows the coverage of the read", () => {
   expect(shown).toContain(coverageDetail);
 });
 
-test("the tool section names the window as its period, and while the calls are read only in part it says from when to when so far", () => {
+test("the tool section names the window as its period, and while the calls are read only in part it says so, from when to when", () => {
   const text = (toolsState: Experiment["tools"]["state"]) => {
     const view = render(createElement(ExperimentPage, { experiment: fixture({ toolsState }) }));
     const shown =
@@ -745,8 +919,60 @@ test("the tool section names the window as its period, and while the calls are r
   const costed = text("costed");
   expect(costed).toContain("20 Dec, 00:00");
   expect(costed).toContain("27 Dec, 00:00");
-  expect(text("partial")).toContain("read only from 23 Dec, 03:00 to 25 Dec, 18:00 UTC so far");
+  const partial = text("partial");
+  expect(
+    ["read only in part", "23 Dec, 03:00", "25 Dec, 18:00"].filter((words) =>
+      partial.includes(words)
+    )
+  ).toEqual(["read only in part", "23 Dec, 03:00", "25 Dec, 18:00"]);
   expect(text("notRead")).toContain("not read yet");
+});
+
+test("while the calls are read only in part, the model cost figure says so, from when to when, and while they are not read it says not read yet", () => {
+  const text = (toolsState: Experiment["tools"]["state"]) =>
+    page(fixture({ toolsState })).figures.get("Model cost")?.text ?? "";
+  const partial = text("partial");
+  expect({
+    partial: ["read only in part", "23 Dec, 03:00", "25 Dec, 18:00"].filter((words) =>
+      partial.includes(words)
+    ),
+    notRead: text("notRead").includes("not read yet"),
+  }).toEqual({ partial: ["read only in part", "23 Dec, 03:00", "25 Dec, 18:00"], notRead: true });
+});
+
+test("when the calls of a host of the window's sessions were not read, the model cost figure and the tool section name each such host, and do not say not read yet", () => {
+  const cases = [
+    { hosts: ["legion-vlx", "box-2"], words: "hosts whose calls were not read" },
+    { hosts: ["legion-vlx"], words: "a host whose calls were not read" },
+  ];
+  const check = (text: string, hosts: string[], words: string) => ({
+    named: hosts.filter((host) => text.includes(host)),
+    words: text.includes(words),
+    notReadYet: text.includes("not read yet"),
+  });
+  expect(
+    cases.map(({ hosts, words }) => {
+      const experiment = fixture({ toolsState: "notRead", unreadHosts: hosts });
+      const view = render(createElement(ExperimentPage, { experiment }));
+      const section =
+        view.container.querySelector("[aria-labelledby='experiment-tools']")?.textContent ?? "";
+      view.unmount();
+      const figure = page(experiment).figures.get("Model cost")?.text ?? "";
+      return {
+        hosts,
+        cost: experiment.cost,
+        figure: check(figure, hosts, words),
+        section: check(section, hosts, words),
+      };
+    })
+  ).toEqual(
+    cases.map(({ hosts }) => ({
+      hosts,
+      cost: null,
+      figure: { named: hosts, words: true, notReadYet: false },
+      section: { named: hosts, words: true, notReadYet: false },
+    }))
+  );
 });
 
 function showSurface(selection: Selection) {

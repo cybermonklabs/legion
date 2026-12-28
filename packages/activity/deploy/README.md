@@ -20,7 +20,7 @@ Measured on the preview host on 2026-12-25 with production data, the Timeline an
 
 ## Private settings
 
-`$config/preview.env` holds `NAME=value` lines for systemd, not a shell script. It names the store address and identity, the model gateway and its identity audience, the scope names Ask refuses, the change-effect cases, the git token file and its source, the fleet contexts, and `PATH`. Do not set `ACTIVITY_PORT`, `ACTIVITY_REVISION`, `ACTIVITY_WEB_DIST`, `ACTIVITY_DB_PATH`, `ACTIVITY_DISCOVERY_DB` or `SQLITE_TMPDIR`: the launcher sets them. Change effect needs git 2.44 or later on `PATH`.
+`$config/preview.env` holds `NAME=value` lines for systemd, not a shell script. It names the store address and identity, the model gateway and its identity audience, the scope names Ask refuses, the change-effect cases, the git token file and its source, the fleet contexts, the Experiment page's `ACTIVITY_EXPERIMENT_PROJECT` and `ACTIVITY_EXPERIMENT_REPOSITORY_OWNER`, and `PATH`. Do not set `ACTIVITY_PORT`, `ACTIVITY_REVISION`, `ACTIVITY_WEB_DIST`, `ACTIVITY_DB_PATH`, `ACTIVITY_DISCOVERY_DB` or `SQLITE_TMPDIR`: the launcher sets them. Change effect needs git 2.44 or later on `PATH`.
 
 `ACTIVITY_GIT_TOKEN_COMMAND` names a private executable that prints one token that can read the mirrored repositories. The timer `legion-activity-git-token.timer` runs `activity-preview.sh refresh-git-token` every 30 minutes. That command writes the token to `ACTIVITY_GIT_TOKEN_FILE` in one rename and keeps the last token when the source fails. Change effect, where the deployed head has it, reads the file at each git call, so a new token needs no restart. A source message that holds the token is dropped from the log.
 

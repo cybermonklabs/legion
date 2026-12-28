@@ -2,30 +2,43 @@ import type { Database } from "bun:sqlite";
 import { z } from "zod";
 import type { Migration, RefreshStep, WriteGeneration } from "../../model";
 import type { StoreReader } from "../../sources/store";
-import { experimentRepositories, mergeFactsSurface } from "./merges";
+import { experimentIdOf, mergeFactsSurface } from "./merges";
 import { hourMs } from "./storage";
 
 /**
  * The model's copy of the scoped merge facts read `v-experiment-merge-facts`, the view
- * `events.experiment_merge_facts_scoped`, one answer for each experiment repository, replaced
- * whole at each refresh. `experiment_merge_coverage` holds one row
- * for each repository the read was asked for: `repo` as `<owner>/<name>`, the period
- * `requested_since` to `requested_until` (Unix milliseconds, half-open) it was asked for,
- * `consistent` (0 when the answer's rows name more than one repository ID, name or publication, or
- * hold more than one coverage row), and the answer's coverage row: `repository_id`, `version` (the
- * publication), the walk's bounds `walk_from_exclusive` and `tip_inclusive` (commit IDs), the
- * covered period `covered_from` to `covered_until` and `extended_at` (Unix milliseconds of GitHub
- * merge times, null where the read gives none), `run_at`, `state` and `reason`; all null when the
- * answer holds no coverage row. `experiment_merge_facts` holds each merge (`kind` `merge`) and each
- * commit pushed outside a known pull request (`kind` `commit`) of a consistent answer: the exact
- * `sha`, the `repository_id` the read resolved, the pull request `number` and `merged_at` of a
- * merge as `attribution` settles them, a commit's `pr_state` and `committed_at`, and the evidence
- * of the file list (`complete`, `incomplete`, or `no_proof_path` for a complete diff that changes
- * no proof file). `attribution` is `matched` when the merge has one positive pull request number
- * and one exact merge time; `unattributed` when its rows give no single positive number (none,
- * two, or one and none) or no merge time; `times` when they give two merge times; and `shas`
- * when its pull request names two merge commits. `number` is null for `unattributed`, and
+ * `events.experiment_merge_facts_scoped`, one answer for each piece of the requested period and
+ * each experiment ID the read takes (`experimentIdOf`), replaced whole at each refresh. Times are
+ * Unix milliseconds; periods are half-open.
+ *
+ * `experiment_merge_reads` holds one row for each answer: the `experiment_id` and the piece
+ * `requested_since` to `requested_until` it was asked for; `consistent` (0 when its rows do not
+ * agree: a row names another project or experiment ID, the rows name more than one run key,
+ * publication or publication time, a publication is empty, a segment has two coverage rows, or a
+ * merge or commit row names a segment with no coverage row); and the `run_key` the read resolved,
+ * the publication `version` and its `run_at`, null for an inconsistent or empty answer; and
+ * `waiting_reason`, the reason of the answer's one `waiting` coverage row, null when it has none.
+ * A `waiting` row gives the status only: a launch that waits for a verified `created` result, which
+ * an independent reservation authorizes. It names no run key, source or covered period, and stands
+ * alone in its answer; any other waiting row fails the step as an invalid answer.
+ *
+ * `experiment_merge_coverage` holds the coverage row of each segment of a consistent answer: the
+ * `segment` key (the JSON array of `repository_id`, `repo` and `registration_version`), those
+ * three fields, `measure`, the covered period `covered_from` to `covered_until`, `extended_at`,
+ * `state` and `reason`. A consistent answer with no coverage row names no source.
+ *
+ * `experiment_merge_facts` holds each merge (`kind` `merge`) and each commit pushed outside a
+ * known pull request (`kind` `commit`) of a consistent answer, keyed by its answer, segment, exact
+ * `sha` and kind: the segment's `repository_id` and `repo`, the pull request `number` and
+ * `merged_at` of a merge as `attribution` settles them, a commit's `pr_state` and `committed_at`,
+ * and the evidence of the file list (`complete`, `incomplete`, `no_proof_path` for a complete diff
+ * that changes no proof file, or `disagree` when the rows of one commit give different evidence or
+ * files). `attribution` is `matched` when the merge has one positive pull request number and one
+ * exact merge time; `unattributed` when its rows give no single positive number (none, two, or
+ * one and none) or no merge time; `times` when they give two merge times; and `shas` when its pull
+ * request names two merge commits in the segment. `number` is null for `unattributed`, and
  * `merged_at` is null where the rows give no single time.
+ *
  * `experiment_merge_files` holds the read's entries of each merge's or commit's files: `old_path`
  * and `new_path` (null for a side that does not exist), `status`, the placeholder counts
  * `sorry_before` and `sorry_after` (null where the file does not exist on that side or the read
@@ -36,51 +49,64 @@ export const mergeFactsMigrations: readonly Migration[] = [
   {
     id: "experiment.003",
     sql: `
-      CREATE TABLE experiment_merge_coverage (
-        repo TEXT PRIMARY KEY, requested_since INTEGER NOT NULL, requested_until INTEGER NOT NULL,
+      CREATE TABLE experiment_merge_reads (
+        experiment_id TEXT NOT NULL, requested_since INTEGER NOT NULL,
+        requested_until INTEGER NOT NULL,
         consistent INTEGER NOT NULL CHECK (consistent IN (0, 1)),
-        repository_id INTEGER, version TEXT, walk_from_exclusive TEXT, tip_inclusive TEXT,
-        covered_from INTEGER, covered_until INTEGER, extended_at INTEGER, run_at INTEGER,
-        state TEXT, reason TEXT
+        run_key TEXT, version TEXT, run_at INTEGER, waiting_reason TEXT,
+        PRIMARY KEY (experiment_id, requested_since)
+      ) WITHOUT ROWID, STRICT;
+      CREATE TABLE experiment_merge_coverage (
+        experiment_id TEXT NOT NULL, requested_since INTEGER NOT NULL, segment TEXT NOT NULL,
+        repository_id INTEGER, repo TEXT NOT NULL, registration_version TEXT, measure TEXT,
+        covered_from INTEGER, covered_until INTEGER, extended_at INTEGER, state TEXT, reason TEXT,
+        PRIMARY KEY (experiment_id, requested_since, segment)
       ) WITHOUT ROWID, STRICT;
       CREATE TABLE experiment_merge_facts (
-        repo TEXT NOT NULL, sha TEXT NOT NULL,
-        kind TEXT NOT NULL CHECK (kind IN ('merge', 'commit')),
-        repository_id INTEGER, number INTEGER, merged_at INTEGER,
+        experiment_id TEXT NOT NULL, requested_since INTEGER NOT NULL, segment TEXT NOT NULL,
+        sha TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('merge', 'commit')),
+        repository_id INTEGER, repo TEXT NOT NULL, number INTEGER, merged_at INTEGER,
         attribution TEXT
           CHECK (attribution IN ('matched', 'unattributed', 'times', 'shas')),
         pr_state TEXT, committed_at INTEGER, evidence TEXT NOT NULL,
         CHECK ((kind = 'merge') = (attribution IS NOT NULL AND pr_state IS NULL)),
-        PRIMARY KEY (repo, sha, kind)
+        PRIMARY KEY (experiment_id, requested_since, segment, sha, kind)
       ) WITHOUT ROWID, STRICT;
       CREATE INDEX experiment_merge_facts_merged ON experiment_merge_facts (merged_at);
       CREATE TABLE experiment_merge_files (
-        repo TEXT NOT NULL, sha TEXT NOT NULL, kind TEXT NOT NULL,
+        experiment_id TEXT NOT NULL, requested_since INTEGER NOT NULL, segment TEXT NOT NULL,
+        sha TEXT NOT NULL, kind TEXT NOT NULL,
         old_path TEXT, new_path TEXT, status TEXT NOT NULL,
         sorry_before INTEGER, sorry_after INTEGER,
         complete INTEGER NOT NULL CHECK (complete IN (0, 1))
       ) STRICT;
-      CREATE INDEX experiment_merge_files_commit ON experiment_merge_files (repo, sha, kind);
+      CREATE INDEX experiment_merge_files_commit
+        ON experiment_merge_files (experiment_id, requested_since, segment, sha, kind);
     `,
   },
 ];
 
 /**
- * The one statement of the step: the scoped merge facts read for one project and repository over
- * [since, until) in Unix milliseconds. The read itself takes the latest committed whole
- * publication before it filters, and returns one `coverage` row, then that publication's `merge`
- * and `commit` rows.
+ * The one statement of the step: the scoped merge facts read for one project and experiment ID
+ * over [since, until), each bound a UTC time to the millisecond. The read resolves the run key and
+ * the sources itself, takes the latest committed whole publication before it filters, and returns
+ * one `coverage` row for each source segment it is authorized for, then that publication's
+ * `merge` and `commit` rows.
  */
 export const mergeFactsSql = `/* experiment:merge-facts */
-  SELECT kind, repository_id AS repositoryId, repo, version, run_at AS runAt,
-    walk_from_exclusive AS walkFromExclusive, tip_inclusive AS tipInclusive,
-    covered_from AS coveredFrom, covered_until AS coveredUntil, extended_at AS extendedAt,
-    state, reason, sha, first_parent AS firstParent, pr, pr_state AS prState,
-    merged_at AS mergedAt, committed_at AS committedAt, evidence, files
-  FROM events.experiment_merge_facts_scoped(project = {project:String}, repo = {repo:String},
-    since = {since:Int64}, until = {until:Int64})`;
+  SELECT kind, project, experiment_id AS experimentId, run_key AS runKey, measure,
+    registration_version AS registrationVersion, repository_id AS repositoryId, repo, version,
+    run_at AS runAt, covered_from AS coveredFrom, covered_until AS coveredUntil,
+    extended_at AS extendedAt, state, reason, sha, first_parent AS firstParent, pr,
+    pr_state AS prState, merged_at AS mergedAt, committed_at AS committedAt, evidence, files
+  FROM events.experiment_merge_facts_scoped(project = {project:String},
+    experiment_id = {experiment_id:String}, since = {since:DateTime64(3, 'UTC')},
+    until = {until:DateTime64(3, 'UTC')})`;
 
 const executionSeconds = 30;
+// The read answers at most seven days.
+const pieceMs = 168 * hourMs;
+const readsAtOnce = 4;
 
 const whole = z
   .union([
@@ -102,12 +128,27 @@ const instant = z.union([
 const text = z.string().nullable().optional();
 const factRow = z.object({
   kind: z.enum(["coverage", "merge", "commit"]),
+  project: z.string(),
+  experimentId: z.string(),
+  runKey: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((value) => value ?? ""),
+  measure: text,
+  registrationVersion: z
+    .union([z.string(), z.number()])
+    .nullable()
+    .optional()
+    .transform((value) => (value == null ? null : String(value))),
   repositoryId: whole.nullable(),
-  repo: z.string().min(1),
-  version: z.string(),
-  runAt: instant,
-  walkFromExclusive: text,
-  tipInclusive: text,
+  repo: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((value) => value ?? ""),
+  version: text,
+  runAt: instant.nullable().optional(),
   coveredFrom: instant.nullable().optional(),
   coveredUntil: instant.nullable().optional(),
   extendedAt: instant.nullable().optional(),
@@ -141,10 +182,27 @@ function decode(raw: unknown): FactRow {
   const row = parsed.success ? parsed.data : null;
   if (
     row === null ||
+    (row.state !== "waiting" && (row.repo === "" || row.version == null || row.runAt == null)) ||
     (row.kind !== "coverage" && (!row.sha || row.evidence == null)) ||
     (row.kind === "commit" && !row.prState)
   )
     throw new Error("The activity store returned an invalid Experiment merge facts row.");
+  if (
+    row.state === "waiting" &&
+    (row.kind !== "coverage" ||
+      row.runKey !== "" ||
+      row.repo !== "" ||
+      row.repositoryId !== null ||
+      row.registrationVersion !== null ||
+      row.coveredFrom != null ||
+      row.coveredUntil != null ||
+      row.extendedAt != null ||
+      row.sha != null ||
+      row.pr != null)
+  )
+    throw new Error(
+      "The activity store returned a waiting Experiment merge facts row that names a run key, a source or a covered period."
+    );
   return row;
 }
 
@@ -152,41 +210,74 @@ type Attribution = "matched" | "unattributed" | "times" | "shas";
 
 interface Fact {
   row: FactRow;
+  segment: string;
   kind: "merge" | "commit";
   number: number | null;
   mergedAt: number | null;
   attribution: Attribution | null;
   prState: string | null;
   committedAt: number | null;
+  evidence: string;
+  files: NonNullable<FactRow["files"]>;
 }
 
-/** The repository's answer as the model keeps it. */
 interface Answer {
-  repo: string;
+  experimentId: string;
   since: number;
   until: number;
   consistent: boolean;
-  coverage: FactRow | null;
+  runKey: string | null;
+  version: string | null;
+  runAt: number | null;
+  waiting: string | null;
+  coverage: { segment: string; row: FactRow }[];
   facts: Fact[];
 }
 
-/**
- * One merge for each merge commit of one publication's rows, by the contract's attribution rules:
- * an attributed merge has one positive pull request number and one exact merge time; rows of the
- * commit that name two pull requests, or one and none, or give two non-null merge times leave it
- * unknown; a missing time is filled only from a row of the same pull request and commit; and a pull
- * request that two merge commits name leaves each of them unknown.
- */
-function attribute(rows: readonly FactRow[]): Fact[] {
+const segmentOf = (row: FactRow) =>
+  JSON.stringify([row.repositoryId, row.repo, row.registrationVersion]);
+
+const byCommit = (rows: readonly FactRow[]) => {
   const commits = new Map<string, FactRow[]>();
   for (const row of rows) commits.set(row.sha ?? "", [...(commits.get(row.sha ?? "") ?? []), row]);
-  const merges = [...commits.values()].map((group): Fact => {
-    const [row] = group as [FactRow, ...FactRow[]];
+  return [...commits.values()] as [FactRow, ...FactRow[]][];
+};
+
+// The evidence and files of one commit's rows: theirs when every row gives the same, else
+// `disagree` with no file, whatever the order of the rows.
+function evidenceOf(group: readonly [FactRow, ...FactRow[]]) {
+  const sorted = (row: FactRow) =>
+    JSON.stringify(
+      [...(row.files ?? [])].sort((a, b) =>
+        `${a.old_path}\u0000${a.new_path}`.localeCompare(`${b.old_path}\u0000${b.new_path}`)
+      )
+    );
+  const [first] = group;
+  return group.every((row) => row.evidence === first.evidence && sorted(row) === sorted(first))
+    ? { evidence: first.evidence ?? "", files: first.files ?? [] }
+    : { evidence: "disagree", files: [] };
+}
+
+// One merge for each merge commit of one segment's rows, by the contract's attribution rules: an
+// attributed merge has one positive pull request number and one exact merge time; rows of the
+// commit that name two pull requests, or one and none, or give two non-null merge times leave it
+// unknown; a missing time is filled only from a row of the same pull request and commit; and a
+// pull request that two merge commits name leaves each of them unknown.
+function attribute(segment: string, rows: readonly FactRow[]): Fact[] {
+  const merges = byCommit(rows).map((group): Fact => {
+    const [row] = group;
     const pulls = new Set(group.map((fact) => (fact.pr != null && fact.pr > 0 ? fact.pr : null)));
     const number = pulls.size === 1 ? ([...pulls][0] ?? null) : null;
     const times = new Set(group.flatMap((fact) => (fact.mergedAt == null ? [] : [fact.mergedAt])));
     const mergedAt = times.size === 1 ? ([...times][0] ?? null) : null;
-    const merge = { row, kind: "merge" as const, prState: null, committedAt: null };
+    const merge = {
+      row,
+      segment,
+      kind: "merge" as const,
+      prState: null,
+      committedAt: null,
+      ...evidenceOf(group),
+    };
     if (number === null || (mergedAt === null && times.size === 0))
       return { ...merge, number, mergedAt, attribution: "unattributed" };
     if (times.size > 1) return { ...merge, number, mergedAt: null, attribution: "times" };
@@ -203,61 +294,105 @@ function attribute(rows: readonly FactRow[]): Fact[] {
   );
 }
 
-/**
- * One fact for each commit pushed outside a known pull request: direct only when every row of the
- * commit says so, with the commit time its rows agree on.
- */
-function commitsOf(rows: readonly FactRow[]): Fact[] {
-  const commits = new Map<string, FactRow[]>();
-  for (const row of rows) commits.set(row.sha ?? "", [...(commits.get(row.sha ?? "") ?? []), row]);
-  return [...commits.values()].map((group) => {
-    const [row] = group as [FactRow, ...FactRow[]];
+// One fact for each commit of one segment pushed outside a known pull request: direct only when
+// every row of the commit says so, with the commit time its rows agree on.
+function commitsOf(segment: string, rows: readonly FactRow[]): Fact[] {
+  return byCommit(rows).map((group) => {
+    const [row] = group;
     const times = new Set(
       group.flatMap((fact) => (fact.committedAt == null ? [] : [fact.committedAt]))
     );
     return {
       row,
+      segment,
       kind: "commit",
       number: null,
       mergedAt: null,
       attribution: null,
       prState: group.find((fact) => fact.prState !== "direct")?.prState ?? "direct",
       committedAt: times.size === 1 ? ([...times][0] ?? null) : null,
+      ...evidenceOf(group),
     };
   });
 }
 
-/**
- * The model's answer for one repository from the read's rows: consistent when every row names the
- * requested repository, one repository ID, one nonempty publication and one publication time, and
- * the answer holds at most one coverage row. An inconsistent answer keeps no fact.
- */
-function answerOf(repo: string, since: number, until: number, rows: readonly FactRow[]): Answer {
-  const coverages = rows.filter((row) => row.kind === "coverage");
-  const consistent =
-    coverages.length <= 1 &&
-    rows.every(
-      (row) =>
-        row.repo === repo &&
-        row.version !== "" &&
-        row.version === rows[0]?.version &&
-        row.repositoryId === rows[0]?.repositoryId &&
-        row.runAt === rows[0]?.runAt
+// The model's answer for one experiment ID and piece from the read's rows: consistent when every
+// row names the requested project and experiment ID, the rows name one nonempty run key, one
+// nonempty publication and one publication time, each segment has exactly one coverage row, and
+// each merge or commit row names a segment that has one. An inconsistent answer keeps no fact.
+function answerOf(
+  project: string,
+  experimentId: string,
+  since: number,
+  until: number,
+  rows: readonly FactRow[]
+): Answer {
+  const [first] = rows;
+  const waiting = rows.filter((row) => row.state === "waiting");
+  if (waiting.length > 0 && rows.length > 1)
+    throw new Error(
+      "The activity store returned a waiting Experiment merge facts row beside other rows of one answer."
     );
-  const coverage = consistent ? (coverages[0] ?? null) : null;
+  const [wait] = waiting;
+  if (wait !== undefined) {
+    const own = wait.project === project && wait.experimentId === experimentId;
+    return {
+      experimentId,
+      since,
+      until,
+      consistent: own,
+      runKey: null,
+      version: null,
+      runAt: null,
+      waiting: own ? wait.reason || "the launch waits for a verified created result" : null,
+      coverage: [],
+      facts: [],
+    };
+  }
+  const coverage = new Map<string, FactRow>();
+  let consistent = rows.every(
+    (row) =>
+      row.project === project &&
+      row.experimentId === experimentId &&
+      row.runKey !== "" &&
+      row.runKey === first?.runKey &&
+      row.version !== "" &&
+      row.version === first?.version &&
+      row.runAt === first?.runAt
+  );
+  for (const row of rows) {
+    if (row.kind !== "coverage") continue;
+    if (coverage.has(segmentOf(row))) consistent = false;
+    coverage.set(segmentOf(row), row);
+  }
+  const bySegment = new Map<string, FactRow[]>();
+  for (const row of rows) {
+    if (row.kind === "coverage") continue;
+    if (!coverage.has(segmentOf(row))) consistent = false;
+    bySegment.set(segmentOf(row), [...(bySegment.get(segmentOf(row)) ?? []), row]);
+  }
   return {
-    repo,
+    experimentId,
     since,
     until,
     consistent,
-    coverage,
-    facts:
-      consistent && coverage !== null
-        ? [
-            ...attribute(rows.filter((row) => row.kind === "merge")),
-            ...commitsOf(rows.filter((row) => row.kind === "commit")),
-          ]
-        : [],
+    runKey: consistent ? (first?.runKey ?? null) : null,
+    version: consistent ? (first?.version ?? null) : null,
+    runAt: consistent ? (first?.runAt ?? null) : null,
+    waiting: null,
+    coverage: consistent ? [...coverage].map(([segment, row]) => ({ segment, row })) : [],
+    facts: consistent
+      ? [...bySegment].flatMap(([segment, list]) => [
+          ...attribute(
+            segment,
+            list.filter((row) => row.kind === "merge")
+          ),
+          ...commitsOf(
+            segment,
+            list.filter((row) => row.kind === "commit")
+          ),
+        ])
+      : [],
   };
 }
 
@@ -265,69 +400,82 @@ function writeAnswers(db: Database, answers: readonly Answer[]) {
   db.run("DELETE FROM experiment_merge_files");
   db.run("DELETE FROM experiment_merge_facts");
   db.run("DELETE FROM experiment_merge_coverage");
+  db.run("DELETE FROM experiment_merge_reads");
+  const read = db.query(
+    `INSERT INTO experiment_merge_reads
+       (experiment_id, requested_since, requested_until, consistent, run_key, version, run_at,
+        waiting_reason)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  );
   const coverage = db.query(
     `INSERT INTO experiment_merge_coverage
-       (repo, requested_since, requested_until, consistent, repository_id, version,
-        walk_from_exclusive, tip_inclusive, covered_from, covered_until, extended_at, run_at,
-        state, reason)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       (experiment_id, requested_since, segment, repository_id, repo, registration_version,
+        measure, covered_from, covered_until, extended_at, state, reason)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   );
   const fact = db.query(
     `INSERT INTO experiment_merge_facts
-       (repo, sha, kind, repository_id, number, merged_at, attribution, pr_state, committed_at,
-        evidence)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       (experiment_id, requested_since, segment, sha, kind, repository_id, repo, number,
+        merged_at, attribution, pr_state, committed_at, evidence)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   );
   const file = db.query(
     `INSERT INTO experiment_merge_files
-       (repo, sha, kind, old_path, new_path, status, sorry_before, sorry_after, complete)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       (experiment_id, requested_since, segment, sha, kind, old_path, new_path, status,
+        sorry_before, sorry_after, complete)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   );
   for (const answer of answers) {
-    const row = answer.coverage;
-    coverage.run(
-      answer.repo,
-      answer.since,
+    const { experimentId, since } = answer;
+    read.run(
+      experimentId,
+      since,
       answer.until,
       answer.consistent ? 1 : 0,
-      row?.repositoryId ?? null,
-      row?.version ?? null,
-      row?.walkFromExclusive ?? null,
-      row?.tipInclusive ?? null,
-      row?.coveredFrom ?? null,
-      row?.coveredUntil ?? null,
-      row?.extendedAt ?? null,
-      row?.runAt ?? null,
-      row?.state ?? null,
-      row?.reason ?? null
+      answer.runKey,
+      answer.version,
+      answer.runAt,
+      answer.waiting
     );
-    for (const {
-      row: facts,
-      kind,
-      number,
-      mergedAt,
-      attribution,
-      prState,
-      committedAt,
-    } of answer.facts) {
-      const sha = facts.sha ?? "";
-      fact.run(
-        answer.repo,
-        sha,
-        kind,
-        facts.repositoryId,
-        number,
-        mergedAt,
-        attribution,
-        prState,
-        committedAt,
-        facts.evidence ?? ""
+    for (const { segment, row } of answer.coverage)
+      coverage.run(
+        experimentId,
+        since,
+        segment,
+        row.repositoryId,
+        row.repo,
+        row.registrationVersion,
+        row.measure ?? null,
+        row.coveredFrom ?? null,
+        row.coveredUntil ?? null,
+        row.extendedAt ?? null,
+        row.state ?? null,
+        row.reason ?? null
       );
-      for (const entry of facts.files ?? [])
+    for (const each of answer.facts) {
+      const sha = each.row.sha ?? "";
+      fact.run(
+        experimentId,
+        since,
+        each.segment,
+        sha,
+        each.kind,
+        each.row.repositoryId,
+        each.row.repo,
+        each.number,
+        each.mergedAt,
+        each.attribution,
+        each.prState,
+        each.committedAt,
+        each.evidence
+      );
+      for (const entry of each.files)
         file.run(
-          answer.repo,
+          experimentId,
+          since,
+          each.segment,
           sha,
-          kind,
+          each.kind,
           entry.old_path === "" ? null : entry.old_path,
           entry.new_path === "" ? null : entry.new_path,
           entry.status,
@@ -340,37 +488,62 @@ function writeAnswers(db: Database, answers: readonly Answer[]) {
 }
 
 /**
- * Asks the scoped merge facts read (`mergeFactsSql`) for each repository of the experiments in the
- * read model, as `experimentRepositories` names it with `owner`, for `project` over the cut's
- * period from its first whole hour, and replaces the model's copy with the answers. A read the
- * store refuses, such as one of an object it does not have, fails the step, so the surface keeps
- * its last kept write and records the failure and its time.
+ * Asks the scoped merge facts read (`mergeFactsSql`) for `project` and each experiment of the read
+ * model that has an ID the read takes, as `experimentIdOf` gives it, and replaces the model's copy
+ * with the answers. The cut's period, from its first whole hour to its last, is read in
+ * consecutive pieces of at most 168 whole hours, each piece for each experiment, with at most four
+ * reads at once. A read the store refuses, such as one of an object it does not have, fails the
+ * step, so the surface keeps its last kept write and records the failure and its time.
  */
-export function mergeFactsRefresh(store: StoreReader, owner: string, project: string): RefreshStep {
+export function mergeFactsRefresh(store: StoreReader, project: string): RefreshStep {
   return {
     surface: mergeFactsSurface,
     async prepare(cut, signal, { db }): Promise<WriteGeneration> {
-      const experiments = db
+      const ids = db
         .query<{ id: string }, []>(
           "SELECT DISTINCT experiment_id AS id FROM experiment_memberships ORDER BY id"
         )
         .all()
-        .map(({ id }) => id);
+        .flatMap(({ id }) => experimentIdOf(db, id).experimentId ?? []);
       const since = Math.floor(cut.from / hourMs) * hourMs;
-      const until = cut.to;
+      const until = Math.floor(cut.to / hourMs) * hourMs;
+      const reads: { experimentId: string; since: number; until: number }[] = [];
+      for (const experimentId of ids)
+        for (let start = since; start < until; start += pieceMs)
+          reads.push({ experimentId, since: start, until: Math.min(start + pieceMs, until) });
       const answers: Answer[] = [];
-      for (const repo of experimentRepositories(experiments, owner).repositories) {
-        const rows: FactRow[] = [];
-        for await (const row of store(
-          mergeFactsSql,
-          { project, repo, since, until },
-          decode,
-          signal,
-          executionSeconds
-        ))
-          rows.push(row);
-        answers.push(answerOf(repo, since, until, rows));
-      }
+      const stop = new AbortController();
+      const readSignal = AbortSignal.any([signal, stop.signal]);
+      const utc = (ms: number) => new Date(ms).toISOString().replace("T", " ").replace("Z", "");
+      let next = 0;
+      await Promise.all(
+        Array.from({ length: Math.min(readsAtOnce, reads.length) }, async () => {
+          while (next < reads.length && !readSignal.aborted) {
+            const index = next++;
+            const piece = reads[index] as (typeof reads)[number];
+            const rows: FactRow[] = [];
+            try {
+              for await (const row of store(
+                mergeFactsSql,
+                {
+                  project,
+                  experiment_id: piece.experimentId,
+                  since: utc(piece.since),
+                  until: utc(piece.until),
+                },
+                decode,
+                readSignal,
+                executionSeconds
+              ))
+                rows.push(row);
+            } catch (error) {
+              stop.abort(error);
+              throw error;
+            }
+            answers[index] = answerOf(project, piece.experimentId, piece.since, piece.until, rows);
+          }
+        })
+      );
       return (writer) => {
         writeAnswers(writer, answers);
         return undefined;

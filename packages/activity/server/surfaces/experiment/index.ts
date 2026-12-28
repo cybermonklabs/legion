@@ -18,16 +18,15 @@ const configuration = (): ExperimentConfiguration => ({
 
 /**
  * Tool time and model cost, and the merge facts, from the store. The merge facts step runs only
- * while `ACTIVITY_EXPERIMENT_REPOSITORY_OWNER` and `ACTIVITY_EXPERIMENT_PROJECT` are both set;
- * otherwise the read says which is missing. The grades wait for their scoped read (`grades.ts`).
+ * while `ACTIVITY_EXPERIMENT_PROJECT` is set; otherwise the read says it is missing. The grades
+ * wait for their scoped read (`grades.ts`); `ACTIVITY_EXPERIMENT_REPOSITORY_OWNER` serves only
+ * them.
  */
 export function refresh(store: StoreReader) {
-  const { owner, project } = configuration();
+  const { project } = configuration();
   return [
     ...costAndToolsRefresh(store),
-    ...(owner === undefined || project === undefined
-      ? []
-      : [mergeFactsRefresh(store, owner, project)]),
+    ...(project === undefined ? [] : [mergeFactsRefresh(store, project)]),
   ];
 }
 
@@ -53,9 +52,7 @@ export function routes({ model }: SurfaceDependencies) {
       experiments: true,
       summary: "Read the experiments with sessions in the selected window, most sessions first.",
       handle({ selection }) {
-        return withSelection(model, selection, (read) =>
-          readExperimentList(model.db, read, settings.owner)
-        );
+        return withSelection(model, selection, (read) => readExperimentList(model.db, read));
       },
     }),
   ];

@@ -16,14 +16,14 @@ import {
   workNotMeasuredSql,
 } from "../../selection";
 import type { Experiment, ExperimentList } from "./contract";
-import { readGraded } from "./graded";
+import { experimentRepositories, readGraded } from "./graded";
 import { gradesSurface } from "./grades";
-import { type ExperimentConfiguration, experimentRepositories, readMerges, time } from "./merges";
+import { type ExperimentConfiguration, readMerges, time } from "./merges";
 import { experimentSurface, hourMs } from "./storage";
 
-/** The sessions of each role that the page lists, most agent work first. */
+// The sessions of each role that the page lists, most agent work first.
 const topSessions = 8;
-/** The classes of tool call each listed session shows. */
+// The classes of tool call each listed session shows.
 const topClasses = 3;
 
 function rounded(parts: TimeParts | null): TimeParts | null {
@@ -68,27 +68,26 @@ export function costedHours(
 }
 
 const hostList = new Intl.ListFormat("en", { type: "conjunction" });
+const missingHosts = (hosts: readonly string[]) =>
+  hosts.length === 1
+    ? `a host whose calls were not read: ${hosts[0]}`
+    : `hosts whose calls were not read: ${hostList.format(hosts)}`;
+const unpricedText = (calls: number) =>
+  `unpriced calls (${calls === 1 ? "1 model call" : `${calls.toLocaleString("en-US")} model calls`} with no price)`;
+const uncostedText = (sessions: number) =>
+  `sessions with tool calls and no model call (${sessions === 1 ? "1 session" : `${sessions.toLocaleString("en-US")} sessions`})`;
 
 function costGap(costed: CostedHours, unpriced: number, uncosted: number): string | null {
   if (costed.state === "notRead" && costed.hosts.length > 0)
-    return `the calls of ${costed.hosts.length === 1 ? "host" : "hosts"} ${hostList.format(costed.hosts)} were not read`;
+    return `tool time and model cost miss ${missingHosts(costed.hosts)}`;
   if (costed.state === "notRead")
     return "tool time and model cost are not read yet for this window";
   if (costed.state === "partial")
-    return `tool time and model cost are read only from ${time(costed.from)} to ${time(costed.through)} so far`;
-  if (unpriced > 0) return unpricedText(unpriced);
-  if (uncosted > 0) return uncostedText(uncosted);
+    return `tool time and model cost are read only in part, from ${time(costed.from)} to ${time(costed.through)}`;
+  if (unpriced > 0) return `the window has ${unpricedText(unpriced)}`;
+  if (uncosted > 0) return `the window has ${uncostedText(uncosted)}`;
   return null;
 }
-
-const unpricedText = (calls: number) =>
-  calls === 1
-    ? "1 model call had no price"
-    : `${calls.toLocaleString("en-US")} model calls had no price`;
-const uncostedText = (sessions: number) =>
-  sessions === 1
-    ? "1 session made tool calls but has no model call in the store"
-    : `${sessions.toLocaleString("en-US")} sessions made tool calls but have no model call in the store`;
 
 /** A total that a figure for each proof divides: its value, or null and why. */
 export type Total = { value: number; reason: null } | { value: null; reason: string };
@@ -169,8 +168,8 @@ export function wholeHours(read: SelectionRead, window: Selection["window"]): Se
 /**
  * The selected experiments' delivered proofs beside their agents' time. A session's role and
  * issue come from its Legion membership; a session with none keeps the role its transcript names.
- * `configuration` gives the experiments' repository owner and the project of the scoped merge
- * facts read.
+ * `configuration` gives the project of the scoped merge facts read, and the experiments'
+ * repository owner for the grades.
  */
 export function readExperiment(
   db: Database,
@@ -356,7 +355,7 @@ export function readExperiment(
     read.from,
     read.to,
     read.receipt.generation,
-    configuration
+    configuration.project
   );
 
   const totalParts = workTimeParts(work);
@@ -480,21 +479,22 @@ export function readExperiment(
     );
   if (costed.state === "notRead" && costed.hosts.length > 0)
     notes.push(
-      `Tool time and model cost are not shown for this window: the calls of ${costed.hosts.length === 1 ? "host" : "hosts"} ${hostList.format(costed.hosts)} were not read.`
+      `Tool time and model cost are not shown for this window: they miss ${missingHosts(costed.hosts)}.`
     );
   else if (costed.state === "notRead")
-    notes.push("Tool time and model cost have not been read for this window yet.");
+    notes.push("Tool time and model cost are not read yet for this window.");
   else if (costed.state === "partial")
     notes.push(
-      `Tool time and model cost are read only from ${iso(costed.from)} to ${iso(costed.through)} so far, so they are not shown for this window.`
+      `Tool time and model cost are read only in part, from ${time(costed.from)} to ${time(costed.through)}, so they are not shown for this window.`
     );
   else {
     notes.push(
       "A nested agent run lasts as long as its subagent's session, and that session is counted too, so tool time can be more than agent work."
     );
-    if (unpriced > 0) notes.push(`${unpricedText(unpriced)}, so the model cost is unknown.`);
+    if (unpriced > 0)
+      notes.push(`The window has ${unpricedText(unpriced)}, so the model cost is unknown.`);
     if (uncosted.size > 0)
-      notes.push(`${uncostedText(uncosted.size)}, so the model cost is unknown.`);
+      notes.push(`The window has ${uncostedText(uncosted.size)}, so the model cost is unknown.`);
   }
   read.receipt.coverage.push(
     ...readHostCoverage(
@@ -533,7 +533,7 @@ export function readExperiment(
           }
         : costed.state === "partial"
           ? { state: "partial", from: iso(costed.from), through: iso(costed.through) }
-          : { state: "notRead" },
+          : { state: "notRead", hosts: costed.state === "notRead" ? [...costed.hosts] : [] },
     cost: costed.state === "costed" ? { usd, unpriced, uncosted: uncosted.size } : null,
     others,
     sources: {
@@ -551,13 +551,9 @@ export function readExperiment(
 
 /**
  * The experiments with a member session that overlaps the window, most sessions first, each with
- * whether it names a repository of its own (`experimentRepositories`).
+ * whether it names a repository of its own for the grades (`experimentRepositories`).
  */
-export function readExperimentList(
-  db: Database,
-  read: SelectionRead,
-  owner: string | undefined
-): ExperimentList {
+export function readExperimentList(db: Database, read: SelectionRead): ExperimentList {
   const rows = db
     .query<{ id: string; sessions: number }, Bindings>(
       `SELECT experiment_id AS id, count(DISTINCT host || char(0) || session_id) AS sessions
@@ -568,7 +564,7 @@ export function readExperimentList(
     .all({ from: read.from, to: read.to });
   const { named } = experimentRepositories(
     rows.map((row) => row.id),
-    owner
+    undefined
   );
   return {
     receipt: read.receipt,

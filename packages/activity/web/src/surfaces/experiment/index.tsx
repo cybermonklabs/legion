@@ -47,6 +47,7 @@ const numberCell = "px-2 py-1 text-end tabular-nums";
 const between = (from: string, to: string) =>
   `${clock.format(new Date(from))} to ${clock.format(new Date(to))} UTC`;
 const sentence = (text: string) => (text.endsWith(".") ? text : `${text}.`);
+const hostList = new Intl.ListFormat("en", { type: "conjunction" });
 
 function perProofValue(
   value: number | null,
@@ -55,6 +56,26 @@ function perProofValue(
 ) {
   if (value !== null) return format(value);
   return proofs === 0 ? "No delivered proof" : "Unknown";
+}
+
+function callsGap(tools: Exclude<Experiment["tools"], { state: "costed" }>) {
+  if (tools.state === "partial") {
+    const read = `read only in part, from ${between(tools.from, tools.through)}`;
+    return {
+      cost: `Model cost ${read}`,
+      tools: `Tool time and model cost are ${read}, so they are not shown for this window.`,
+    };
+  }
+  if (tools.hosts.length === 0)
+    return {
+      cost: "Model cost not read yet",
+      tools: "Tool time and model cost are not read yet for this window.",
+    };
+  const missing = `${tools.hosts.length === 1 ? "a host" : "hosts"} whose calls were not read: ${hostList.format(tools.hosts)}`;
+  return {
+    cost: `Model cost misses ${missing}`,
+    tools: `Tool time and model cost miss ${missing}, so they are not shown for this window.`,
+  };
 }
 
 function timeOf(value: TimeParts | null, key: keyof TimeParts) {
@@ -128,6 +149,14 @@ function Notes({ texts }: { texts: readonly string[] }) {
       {text}
     </p>
   ));
+}
+
+function Audit({ repositoryId, runKey }: { repositoryId: number; runKey: string }) {
+  return (
+    <span className={`text-xs ${textMutedOnSurface}`}>
+      repository {repositoryId} · run {runKey}
+    </span>
+  );
 }
 
 function timelineHref(issueKey: string, window: Selection["window"]) {
@@ -285,13 +314,7 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
       );
       return text === null ? [] : [text];
     });
-  const costRead =
-    tools.state === "costed"
-      ? null
-      : tools.state === "partial"
-        ? `read only from ${between(tools.from, tools.through)} so far`
-        : "not read yet";
-  const divisor = `divided by the delivered proofs merged in the window (${perProof.proofs === null ? "unknown" : count.format(perProof.proofs)})`;
+  const divisor = `divided by the window's delivered proofs (${perProof.proofs === null ? "unknown" : count.format(perProof.proofs)})`;
   const unmeasured =
     total.unmeasured === null
       ? ["Sessions not measured: unknown for this data set, so some work may not be counted."]
@@ -300,7 +323,17 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
         : [
             `${count.format(total.unmeasured)} session${total.unmeasured === 1 ? "" : "s"} not measured; their work is not counted.`,
           ];
-  const why = (reason: string | null) => (reason === null ? [] : [sentence(`Unknown: ${reason}`)]);
+  const noProof = perProof.proofs === 0;
+  const why = (reason: string | null, countIsZero = false) =>
+    reason === null
+      ? []
+      : [
+          sentence(
+            countIsZero
+              ? `${reason.charAt(0).toUpperCase()}${reason.slice(1)}`
+              : `Unknown: ${reason}`
+          ),
+        ];
   const sessionNotes = [...ages("sessions"), ...unmeasured];
   const callNotes = ages("calls");
   return (
@@ -332,20 +365,24 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
           <Stat
             label="Work per delivered proof"
             value={perProofValue(perProof.workMs, perProof.proofs, hours)}
-            detail={`Agent work in the window ${divisor}`}
-            notes={[...ages("sessions", "merges"), ...unmeasured, ...why(perProof.workMsReason)]}
+            detail={`The window's total agent work ${divisor}`}
+            notes={[
+              ...ages("sessions", "merges"),
+              ...unmeasured,
+              ...why(perProof.workMsReason, noProof),
+            ]}
           />
           <Stat
             label="Model cost"
             value={cost?.usd == null ? "Unknown" : dollars.format(cost.usd)}
-            detail={costRead === null ? "Model cost of the window" : `Model cost ${costRead}`}
+            detail={tools.state === "costed" ? "Model cost of the window" : callsGap(tools).cost}
             notes={ages("calls")}
           />
           <Stat
             label="Cost per delivered proof"
             value={perProofValue(perProof.usd, perProof.proofs, (usd) => dollars.format(usd))}
-            detail={`Model cost of the window ${divisor}`}
-            notes={[...ages("calls", "merges"), ...why(perProof.usdReason)]}
+            detail={`The window's model cost ${divisor}`}
+            notes={[...ages("calls", "merges"), ...why(perProof.usdReason, noProof)]}
           />
         </dl>
       </section>
@@ -430,11 +467,7 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
             )}
           </>
         ) : (
-          <p className={textSecondaryOnSurface}>
-            {tools.state === "partial"
-              ? `Tool time and model cost are read only from ${between(tools.from, tools.through)} so far, so they are not shown for this window.`
-              : "Tool time and model cost are not read yet for this window."}
-          </p>
+          <p className={textSecondaryOnSurface}>{callsGap(tools).tools}</p>
         )}
       </section>
 
@@ -493,18 +526,21 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
                   className="grid grid-cols-[8rem_minmax(0,1fr)] gap-x-3 @min-[40rem]:grid-cols-[8rem_minmax(0,1fr)_6rem_8rem]"
                 >
                   <span className={`text-xs ${textMutedOnSurface}`}>{kindLabels[pull.kind]}</span>
-                  {pull.number === null ? (
-                    <span className={`truncate ${textSecondaryOnSurface}`}>
-                      {pull.repo}: the merge facts give no single pull request number
-                    </span>
-                  ) : (
-                    <a
-                      className={`truncate ${linkText}`}
-                      href={`https://github.com/${pull.repo}/pull/${pull.number}`}
-                    >
-                      {pull.repo}#{pull.number}
-                    </a>
-                  )}
+                  <span className="truncate">
+                    {pull.number === null ? (
+                      <span className={textSecondaryOnSurface}>
+                        {pull.repo}: the merge facts give no single pull request number
+                      </span>
+                    ) : (
+                      <a
+                        className={linkText}
+                        href={`https://github.com/${pull.repo}/pull/${pull.number}`}
+                      >
+                        {pull.repo}#{pull.number}
+                      </a>
+                    )}{" "}
+                    <Audit repositoryId={pull.repositoryId} runKey={pull.runKey} />
+                  </span>
                   <span className="col-start-2 font-mono text-xs @min-[40rem]:col-start-auto">
                     {pull.sha.slice(0, 8)}
                   </span>
@@ -535,9 +571,12 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
                   <span className={`text-xs ${textMutedOnSurface}`}>{kindLabels[commit.kind]}</span>
                   <span className="truncate">
                     {commit.repo}{" "}
+                    <Audit repositoryId={commit.repositoryId} runKey={commit.runKey} />{" "}
                     <span className="font-mono text-xs">{commit.sha.slice(0, 8)}</span>{" "}
                     <span className={`text-xs ${textMutedOnSurface}`}>
-                      {clock.format(new Date(commit.committedAt))} UTC
+                      {commit.committedAt === null
+                        ? "time unknown"
+                        : `${clock.format(new Date(commit.committedAt))} UTC`}
                     </span>
                   </span>
                   <span className={`col-start-2 text-xs wrap-anywhere ${textSecondaryOnSurface}`}>

@@ -249,7 +249,7 @@ function resultRows(summary: string | null): number | undefined {
 
 const gradedRuns = /\bgraded_runs\b/i;
 const gradeReadRefusal =
-  "The activity store reader refuses a statement that names events.graded_runs; read grades through the scoped grade read events.graded_runs_accepted.";
+  "The activity store reader refuses a statement that names events.graded_runs; read grades through the scoped grade read events.experiment_grade_facts_scoped(project, experiment_id, since, until).";
 
 function quotedEnd(sql: string, start: number, quote: string) {
   for (let i = start + 1; i < sql.length; i++) {
@@ -369,8 +369,9 @@ function namesGradedRuns(value: Param): boolean {
  * reaches the store when its statement has the word `graded_runs`, in any case, outside comments as
  * ClickHouse 26.8 finds them and including the text of its quoted names, strings and heredocs with
  * their escapes decoded, or when a string in its query parameters has that word. The Experiment
- * page's grade read is the scoped grade read `events.graded_runs_accepted`, joined to
- * `events.graded_run_states` for the reason a grade is absent.
+ * page's grade read is the scoped grade read
+ * `events.experiment_grade_facts_scoped(project, experiment_id, since, until)`, which is reserved
+ * and not deployed or granted yet.
  */
 export function createReader(
   env: NodeJS.ProcessEnv,

@@ -82,7 +82,7 @@ describe("the agents' work and model cost for each delivered proof", () => {
     reason: string | null = null
   ): Experiment["delivered"] => ({
     rule: "framework-md v13",
-    repositories: ["acme/linux-exp-one"],
+    repositories: [{ repo: "acme/linux-exp-one", repositoryId: 4001, runKey: "one-launch-1" }],
     merges: proofs,
     proofs,
     proofChanges: proofs === null ? null : 0,
@@ -168,19 +168,20 @@ function experimentModel(span: { from: number; to: number } = day) {
       uncounted_work_generation_id = 'g'`,
     [span.from, span.to]
   );
-  for (const [experiment, host, session, role] of [
-    ["linux-exp-a", "box-1", "measured", "prover"],
-    ["linux-exp-a", "box-1", "no-coverage", "prover"],
-    ["linux-exp-a", "box-2", "unmeasured", "prover"],
-    ["linux-exp-a", "box-2", "uncounted", "reviewer"],
-    ["linux-exp-b", "box-3", "elsewhere", "prover"],
+  for (const [experiment, host, session, role, evidence] of [
+    ["linux-exp-a", "box-1", "measured", "prover", '["experiment_path"]'],
+    ["linux-exp-a", "box-1", "no-coverage", "prover", '["experiment_path"]'],
+    ["linux-exp-a", "box-2", "unmeasured", "prover", '["experiment_path"]'],
+    ["linux-exp-a", "box-2", "uncounted", "reviewer", '["experiment_path"]'],
+    ["linux-exp-b", "box-3", "elsewhere", "prover", '["experiment_repository"]'],
   ] as const) {
-    model.db.run("INSERT INTO experiment_memberships VALUES (?, ?, ?, NULL, ?, ?, NULL, '[]')", [
+    model.db.run("INSERT INTO experiment_memberships VALUES (?, ?, ?, NULL, ?, ?, NULL, ?)", [
       experiment,
       host,
       session,
       role,
       span.from,
+      evidence,
     ]);
     model.db.run("INSERT INTO session_spans VALUES (?, ?, ?, ?)", [
       host,
@@ -214,29 +215,41 @@ const prepared = (
     reason,
   ]);
 
+const readSince = day.from - 24 * hour;
+const segment = JSON.stringify([4001, "acme/linux-exp-a", "1"]);
+
 function mergesRead(model: Model) {
   prepared(model, mergeFactsSurface, "g", day.to + hour);
   model.db.run(
+    `INSERT INTO experiment_merge_reads
+       (experiment_id, requested_since, requested_until, consistent, run_key, version, run_at)
+     VALUES ('linux-exp-a', ?1, ?2, 1, 'a-launch-1', 'v1', ?2)`,
+    [readSince, day.to + hour]
+  );
+  model.db.run(
     `INSERT INTO experiment_merge_coverage
-       (repo, requested_since, requested_until, consistent, repository_id, version, covered_from,
-        covered_until, run_at, state, reason)
-     VALUES ('acme/linux-exp-a', ?1, ?2, 1, 4001, 'v1', ?1, ?2, ?2, 'complete', NULL)`,
-    [day.from - 24 * hour, day.to + hour]
+       (experiment_id, requested_since, segment, repository_id, repo, registration_version,
+        measure, covered_from, covered_until, extended_at, state, reason)
+     VALUES ('linux-exp-a', ?1, ?3, 4001, 'acme/linux-exp-a', '1', 'proofs', ?1, ?2, NULL,
+       'complete', NULL)`,
+    [readSince, day.to + hour, segment]
   );
 }
 
 function proofMerged(model: Model, number: number, mergedAt: number) {
   model.db.run(
     `INSERT INTO experiment_merge_facts
-       (repo, sha, kind, repository_id, number, merged_at, attribution, evidence)
-     VALUES ('acme/linux-exp-a', ?, 'merge', 4001, ?, ?, 'matched', 'complete')`,
-    [`sha-${number}`, number, mergedAt]
+       (experiment_id, requested_since, segment, sha, kind, repository_id, repo, number,
+        merged_at, attribution, evidence)
+     VALUES ('linux-exp-a', ?, ?, ?, 'merge', 4001, 'acme/linux-exp-a', ?, ?, 'matched', 'complete')`,
+    [readSince, segment, `sha-${number}`, number, mergedAt]
   );
   model.db.run(
     `INSERT INTO experiment_merge_files
-       (repo, sha, kind, old_path, new_path, status, sorry_before, sorry_after, complete)
-     VALUES ('acme/linux-exp-a', ?, 'merge', 'F/Proof.lean', 'F/Proof.lean', 'modified', 1, 0, 1)`,
-    [`sha-${number}`]
+       (experiment_id, requested_since, segment, sha, kind, old_path, new_path, status,
+        sorry_before, sorry_after, complete)
+     VALUES ('linux-exp-a', ?, ?, ?, 'merge', 'F/Proof.lean', 'F/Proof.lean', 'modified', 1, 0, 1)`,
+    [readSince, segment, `sha-${number}`]
   );
 }
 
@@ -339,7 +352,7 @@ describe("an experiment read of the read model", () => {
     expect(experiment.receipt.dataThrough).toBe(iso(day.to));
   });
 
-  test("with an experiment of the scope that names no repository, merges, grades and costs per proof are unknown", () => {
+  test("with an experiment of the scope that names no repository and has no launcher label, merges, grades and costs per proof are unknown", () => {
     using model = experimentModel();
     mergesRead(model);
     prepared(model, experimentSurface, "g", day.to);
@@ -375,19 +388,19 @@ describe("an experiment read of the read model", () => {
     expect(
       [never, partial, whole].map((experiment) => [experiment.tools, experiment.cost])
     ).toEqual([
-      [{ state: "notRead" }, null],
+      [{ state: "notRead", hosts: [] }, null],
       [{ state: "partial", from: iso(day.from), through: iso(day.from + 12 * hour) }, null],
       [
         { state: "costed", classes: [] },
         { usd: 0, unpriced: 0, uncosted: 0 },
       ],
     ]);
-    expect(never.notes).toContain(
-      "Tool time and model cost have not been read for this window yet."
-    );
-    expect(partial.notes.join("\n")).toContain(
-      `read only from ${iso(day.from)} to ${iso(day.from + 12 * hour)}`
-    );
+    const noted = (experiment: Experiment, words: string, ...parts: string[]) =>
+      experiment.notes.some((line) => [words, ...parts].every((part) => line.includes(part)));
+    expect([
+      noted(never, "not read yet"),
+      noted(partial, "read only in part", "26 Dec, 00:00 UTC", "26 Dec, 12:00 UTC"),
+    ]).toEqual([true, true]);
   });
 });
 
@@ -404,7 +417,7 @@ describe("hosts whose calls were not read", () => {
     const experiment = readFor(model, []);
     expect([experiment.cost, experiment.tools, experiment.others]).toEqual([
       null,
-      { state: "notRead" },
+      { state: "notRead", hosts: ["box-1", "box-2"] },
       null,
     ]);
     const note = experiment.notes.find((line) => line.includes("box-1"));
@@ -448,14 +461,17 @@ describe("hosts whose calls were not read", () => {
       [null, 1, null, hour, null],
       [0, 1, 0, hour, null],
     ]);
+    const reasons = [never, partial, unreadHost, costed].map(
+      (experiment) => experiment.perProof.usdReason
+    );
     expect(
-      [never, partial, unreadHost, costed].map((experiment) => experiment.perProof.usdReason)
-    ).toEqual([
-      expect.stringContaining("not read yet"),
-      expect.stringContaining("read only from"),
-      expect.stringContaining("box-2"),
-      null,
-    ]);
+      [
+        ["not read yet"],
+        ["read only in part", "26 Dec, 00:00 UTC", "26 Dec, 12:00 UTC"],
+        ["a host whose calls were not read", "box-2"],
+      ].map((parts, index) => parts.every((part) => reasons[index]?.includes(part)))
+    ).toEqual([true, true, true]);
+    expect(reasons[3]).toBeNull();
   });
 
   test("members on two hosts, one read and one not: the cost is unknown, and the note names only the host not read", () => {
@@ -473,7 +489,7 @@ describe("hosts whose calls were not read", () => {
 });
 
 describe("the Experiment route's window", () => {
-  const handle = (model: Model, window: Selection["window"]) => {
+  const handle = (model: Model, window: Selection["window"], ids = ["linux-exp-a"]) => {
     const saved = process.env.ACTIVITY_EXPERIMENT_REPOSITORY_OWNER;
     process.env.ACTIVITY_EXPERIMENT_REPOSITORY_OWNER = "acme";
     try {
@@ -481,7 +497,7 @@ describe("the Experiment route's window", () => {
       const [route] = routes(dependencies as SurfaceDependencies);
       if (!route) throw new Error("the Experiment surface has no route");
       return route.handle({
-        selection: { scope: { kind: "experiments", ids: ["linux-exp-a"] }, window },
+        selection: { scope: { kind: "experiments", ids }, window },
       } as Parameters<typeof route.handle>[0]) as Experiment;
     } finally {
       if (saved === undefined) delete process.env.ACTIVITY_EXPERIMENT_REPOSITORY_OWNER;
@@ -540,6 +556,18 @@ describe("the Experiment route's window", () => {
     ).toEqual({ from: "2026-12-26T01:00:00.000Z", to: "2026-12-26T06:00:00.000Z" });
   });
 
+  test("an experiment with no launcher label is not refused: its other sections answer, and only its merges read unknown, naming the missing label", () => {
+    using model = experimentModel();
+    const window = { from: "2026-12-26T00:00:00.000Z", to: "2026-12-26T06:00:00.000Z" };
+    const experiment = handle(model, window, ["linux-exp-b"]);
+    expect({
+      sessions: experiment.total.sessions,
+      roles: experiment.roles.map((role) => [role.role, role.sessions]),
+      merges: experiment.delivered.merges,
+      named: experiment.delivered.reason?.includes("launcher label"),
+    }).toEqual({ sessions: 1, roles: [["prover", 1]], merges: null, named: true });
+  });
+
   test("a window that holds no whole UTC hour of the read model is not available", () => {
     using model = experimentModel({ from: day.from + 20 * 60_000, to: day.from + 50 * 60_000 });
     expect(
@@ -565,11 +593,79 @@ test("one session with tool calls and no model call is counted in the singular i
     [day.from + 3 * hour]
   );
   const experiment = read(model);
+  const named = (line: string | null) =>
+    ["sessions with tool calls and no model call", "1 session"].every((part) =>
+      line?.includes(part)
+    ) && !line?.includes("1 sessions");
   expect([
     experiment.cost?.usd ?? null,
-    experiment.perProof.usdReason,
-    experiment.notes.some((line) =>
-      line.startsWith("1 session made tool calls but has no model call")
-    ),
-  ]).toEqual([null, "1 session made tool calls but has no model call in the store", true]);
+    named(experiment.perProof.usdReason),
+    experiment.notes.some(named),
+  ]).toEqual([null, true, true]);
+});
+
+describe("the count, the cost and both figures for each proof over a window's whole hours", () => {
+  const window = { from: day.from + 6 * hour, to: day.from + 12 * hour };
+  const costRow =
+    (start: number, usd: number, unpriced = 0) =>
+    (model: Model) =>
+      model.db.run("INSERT INTO experiment_cost_hours VALUES ('box-1', 'measured', ?, ?, ?)", [
+        start,
+        usd,
+        unpriced,
+      ]);
+  const worked = (model: Model, start: number) =>
+    model.db.run("INSERT INTO work_hours VALUES ('box-1', 'measured', ?, 'model', ?, ?, 0, NULL)", [
+      start,
+      workTimeClassification.classifierVersion,
+      hour,
+    ]);
+  const edges = (cost: ((model: Model) => void)[]) => {
+    const model = experimentModel();
+    mergesRead(model);
+    prepared(model, experimentSurface, "g", day.to);
+    proofMerged(model, 1, window.from - 1);
+    proofMerged(model, 2, window.from + 30_000);
+    proofMerged(model, 3, window.to - 30 * 60_000);
+    proofMerged(model, 4, window.to);
+    for (const start of [window.from - hour, window.from, window.to - hour, window.to])
+      worked(model, start);
+    for (const add of cost) add(model);
+    return model;
+  };
+
+  test("merges in the first minute and the last hour count, one just before the window or at its end does not, and the cost is the window's hours alone", () => {
+    using model = edges([
+      costRow(window.from - hour, 1),
+      costRow(window.from, 10),
+      costRow(window.to - hour, 100),
+      costRow(window.to, 1000),
+    ]);
+    const experiment = read(model, window);
+    expect({
+      proofs: experiment.delivered.proofs,
+      pulls: experiment.delivered.pulls.map((pull) => pull.number),
+      usd: experiment.cost?.usd,
+      perProof: [experiment.perProof.proofs, experiment.perProof.usd, experiment.perProof.workMs],
+      prover: experiment.roles.find((role) => role.role === "prover")?.usd,
+    }).toEqual({
+      proofs: 2,
+      pulls: [2, 3],
+      usd: 110,
+      perProof: [2, 55, hour],
+      prover: 110,
+    });
+  });
+
+  test("a model call with no price leaves the cost, its figure for each proof and its role's cost unknown, with a reason naming unpriced calls", () => {
+    using model = edges([costRow(window.from, 10), costRow(window.from + hour, 5, 1)]);
+    const experiment = read(model, window);
+    expect({
+      usd: experiment.cost?.usd,
+      perProof: experiment.perProof.usd,
+      reason: experiment.perProof.usdReason?.includes("unpriced calls"),
+      prover: experiment.roles.find((role) => role.role === "prover")?.usd,
+      work: experiment.perProof.workMs,
+    }).toEqual({ usd: null, perProof: null, reason: true, prover: null, work: hour });
+  });
 });

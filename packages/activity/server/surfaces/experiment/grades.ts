@@ -1,12 +1,13 @@
 import type { Migration } from "../../model";
 
 /**
- * The CI grades of the repository experiments, one row per graded commit of `main` with the
- * counts its grader checked and whether the grade registry admits its run (`registered`: 1 when
- * it does, 0 when its run is not registered or not signed, null while that is not known). The
- * grades come only from the scoped grade read, `events.graded_runs_accepted` joined to
- * `events.graded_run_states` for the reason a grade is absent, never from the store's raw grade
- * table. No refresh step reads it yet, so they read unknown with "no scoped grade read yet". The
+ * The CI grades of the repository experiments, one row per graded commit with the counts its
+ * grader checked and whether the grade registry admits its run (`registered`: 1 when it does, 0
+ * when its run is not registered or not signed, null while that is not known). The grades come
+ * only from the scoped grade read
+ * `events.experiment_grade_facts_scoped(project, experiment_id, since, until)`, which is reserved
+ * and not deployed or granted yet, never from the store's raw grade table. No refresh step reads
+ * it yet, so they read unknown with "no scoped grade read yet". The
  * surface `experiment-grade-reads` is named for the scoped grade read, not `experiment-grades`: a
  * read model kept across deploys can still hold a preparation under that name.
  */

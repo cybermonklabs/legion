@@ -308,7 +308,7 @@ test("no Experiment refresh step reads graded_runs as it prepares or fills histo
   };
   const db = model(false);
   db.run(
-    "INSERT INTO experiment_memberships VALUES ('linux-exp-one', 'box-1', 's1', NULL, 'prover', ?, NULL, '[]')",
+    "INSERT INTO experiment_memberships VALUES ('linux-exp-one', 'box-1', 's1', NULL, 'prover', ?, NULL, '[\"experiment_path\"]')",
     [from]
   );
   db.run("INSERT INTO experiment_read_hosts VALUES ('box-1')");
@@ -359,13 +359,15 @@ test("no Experiment refresh step reads graded_runs as it prepares or fills histo
     merges.map(({ sql, params }) => ({
       objects: [...new Set(sql.match(/\bevents\s*\.\s*\w+/gi))],
       project: params.project,
-      repo: params.repo,
+      experimentId: params.experiment_id,
+      names: Object.keys(params).sort(),
     }))
   ).toEqual([
     {
       objects: ["events.experiment_merge_facts_scoped"],
       project: "LINUX",
-      repo: "acme/linux-exp-one",
+      experimentId: "linux-exp-one",
+      names: ["experiment_id", "project", "since", "until"],
     },
   ]);
   const graded = readGraded(db, ["linux-exp-one"], from, to, "acme");
