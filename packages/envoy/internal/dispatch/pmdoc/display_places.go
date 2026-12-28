@@ -11,6 +11,55 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
+// ReadBodyReferences reads references without delivering a picker link that the body displays
+// inside the alt text of a reference image. It runs the display reader only when the reference
+// scan finds such a candidate.
+func ReadBodyReferences(markdown string, origins text.Origins) []text.Located {
+	return text.ExtractAtWithReferenceImages(markdown, origins, drawnBodyReferenceImages)
+}
+
+func drawnBodyReferenceImages(markdown string) map[int]struct{} {
+	back, mark := offsetsBack(markdown)
+	read := referenceImageRead{back: back, mark: mark}
+	readForDisplay(markdown, DisplayBody, &read)
+	return read.starts
+}
+
+type referenceImageRead struct {
+	unvisitedDisplay
+	back   []int
+	body   int
+	mark   int
+	starts map[int]struct{}
+}
+
+func (r *referenceImageRead) spans(body int, _ []textRange) {
+	r.body = body
+}
+
+func (r *referenceImageRead) drawn(root ast.Node, source []byte, offset int) {
+	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		image, ok := node.(*ast.Image)
+		if entering && ok && image.Reference != nil && image.Pos() >= 0 && image.Pos() < len(source) {
+			pos := r.body + offset + image.Pos()
+			if r.back != nil {
+				pos = r.back[pos]
+			} else {
+				pos += r.mark
+			}
+			if r.starts == nil {
+				r.starts = make(map[int]struct{})
+			}
+			r.starts[pos] = struct{}{}
+		}
+		return ast.WalkContinue, nil
+	})
+}
+
+func (r *referenceImageRead) literal() {
+	r.starts = nil
+}
+
 // displayPlaces is where the display read of a text draws code, where the text's top-level blocks
 // stand, each a range of the text's own bytes as it was handed in, and how many matches its tree
 // marks (readDisplayPlaces).

@@ -68,8 +68,8 @@ func TestANewProcessesRegistrationIsWrittenInItsHelloDecision(t *testing.T) {
 	r.h.ready()
 
 	r.h.rt.ScriptResume(r.inPod(2))
-	r.h.must(RequestSuspend{Claim: r.h.token, By: SuspendedByOperator})
-	r.h.must(RequestResume{Claim: r.h.token, By: SuspendedByOperator})
+	r.h.must(RequestEnd{Claim: r.h.token})
+	r.h.must(RequestSpawn{Claim: r.h.token, Exempt: true})
 	r.fillQueue(100)
 	writesBefore := len(r.broker.writesFor(session))
 	if err := r.hello(newKey); err != nil {
@@ -109,8 +109,8 @@ func TestARestartBeforeTheFirstRegistrationIsTakenKeepsItABindingWrite(t *testin
 		r.h.ready()
 
 		r.h.rt.ScriptResume(r.inPod(2))
-		r.h.must(RequestSuspend{Claim: r.h.token, By: SuspendedByOperator})
-		r.h.must(RequestResume{Claim: r.h.token, By: SuspendedByOperator})
+		r.h.must(RequestEnd{Claim: r.h.token})
+		r.h.must(RequestSpawn{Claim: r.h.token, Exempt: true})
 		r.broker.setStatus(session, http.StatusServiceUnavailable)
 		if err := r.hello(newKey); err != nil {
 			t.Fatal(err)
@@ -308,7 +308,6 @@ func TestAnUnmarkedNonbindingWriteStoppedBeforePersistenceFallsBackSafelyOnResta
 	c.PodSessionRegistered = ""
 	r.restore(c)
 
-	// Prevent the async Taken event from persisting before restart, modelling a stop before save.
 	r.h.store.fail("PutClaim", errors.New("store closed before event persistence"))
 	if err := r.hello(key); err != nil {
 		t.Fatalf("hello with empty queue: %v", err)
@@ -371,14 +370,14 @@ func TestATakenEventOfAnOlderIncarnationRecordsNothing(t *testing.T) {
 	r.h.rt.ScriptResume(r.inPod(2))
 	relaunched := make(chan error, 1)
 	go func() {
-		if err := r.h.handle(RequestSuspend{Claim: r.h.token, By: SuspendedByOperator}); err != nil {
+		if err := r.h.handle(RequestEnd{Claim: r.h.token}); err != nil {
 			relaunched <- err
 			return
 		}
-		relaunched <- r.h.handle(RequestResume{Claim: r.h.token, By: SuspendedByOperator})
+		relaunched <- r.h.handle(RequestSpawn{Claim: r.h.token, Exempt: true})
 	}()
-	testwait.Eventually(t, "suspend waiting on held registration write", func() bool {
-		_, ok := r.h.m.Deciding().(RequestSuspend)
+	testwait.Eventually(t, "end waiting on held registration write", func() bool {
+		_, ok := r.h.m.Deciding().(RequestEnd)
 		return ok
 	})
 	release()
@@ -387,7 +386,6 @@ func TestATakenEventOfAnOlderIncarnationRecordsNothing(t *testing.T) {
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", r.h.m.Wait)
 
-	// A stale Taken event arriving once the claim already holds the new incarnation is also ignored.
 	r.h.must(PodSessionTaken{Claim: r.h.token, Incarnation: runtime.SandboxIncarnation(pod, 1)})
 	if got := r.h.claim().PodSessionRegistered; got != "" {
 		t.Fatalf("in-memory PodSessionRegistered after stale Taken = %q, want empty", got)
@@ -485,7 +483,7 @@ func TestARoleStoppedWhileItsWriteIsQueuedIsCountedCancelled(t *testing.T) {
 	if err := r.hello(key); err != nil {
 		t.Fatal(err)
 	}
-	r.h.must(RequestSuspend{Claim: r.h.token, By: SuspendedByOperator})
+	r.h.must(RequestEnd{Claim: r.h.token})
 
 	if got := len(r.broker.writesFor(session)); got != writesBefore {
 		t.Fatalf("stopped queued write reached broker %d times, want 0", got-writesBefore)
@@ -554,12 +552,9 @@ func TestARoleStoppedWhileItsWriteIsInFlightIsCountedCancelled(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newSeamRig(t, "pod-uid-stop-inflight-"+strings.ReplaceAll(tc.name, " ", "-"))
-			// The rig cleanup reads this context outside the bubble.
 			_ = r.h.ctx.Done()
 			synctest.Test(t, func(t *testing.T) {
 				defer r.h.shutdown()
-				// A direct transport keeps the real client and broker handler while allowing
-				// synctest to see the stop wait without a socket or a wall-clock delay.
 				r.client.HTTP = &http.Client{Transport: seamTransport(func(req *http.Request) (*http.Response, error) {
 					rec := httptest.NewRecorder()
 					r.broker.ServeHTTP(rec, req)
@@ -592,15 +587,13 @@ func TestARoleStoppedWhileItsWriteIsInFlightIsCountedCancelled(t *testing.T) {
 
 				stopped := make(chan error, 1)
 				go func() {
-					stopped <- r.h.handle(RequestSuspend{Claim: r.h.token, By: SuspendedByOperator})
+					stopped <- r.h.handle(RequestEnd{Claim: r.h.token})
 				}()
 				<-entered
-				// For the in-flight cases, the idle bubble proves the keeper has recorded
-				// the stop and is waiting for the write. The other case holds stop outside it.
 				synctest.Wait()
 				select {
 				case err := <-stopped:
-					t.Fatalf("suspend returned before held write answered: %v", err)
+					t.Fatalf("the end returned before held write answered: %v", err)
 				default:
 				}
 				release()
@@ -610,7 +603,7 @@ func TestARoleStoppedWhileItsWriteIsInFlightIsCountedCancelled(t *testing.T) {
 					close(allow)
 				}
 				if err := <-stopped; err != nil {
-					t.Fatalf("suspend: %v", err)
+					t.Fatalf("end: %v", err)
 				}
 
 				if got := len(r.recordsFor("agent-secrets: registered the pod to trade under its session", session)); got != tc.wantRegistered {

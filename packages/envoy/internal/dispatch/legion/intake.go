@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package legion
 
 import (
@@ -12,8 +13,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -184,9 +185,9 @@ const settingsKey = ""
 // bus.DispatchLegionStateDurable (legion-state-events), using delivery.NewHeldDurable. It runs
 // whenever Dispatch has NATS, with or without a GitHub App. A daemon publishes the committed
 // changes to an issue's phase, generation, tree, slot, wait or stepRole, a role's claim, a step's
-// design-gate answer (designGate), admission, or boot. stepRole names the role, of the deployment
-// or of the issue's plan, that works the issue's current or held step, and can change without a
-// phase change. The intake decodes a designGate change and keeps no row of it (stateChange says why).
+// design-gate answer (designGate), admission, or boot. stepRole names the built-in or plan-defined
+// role that works the issue's current or held step. It can change without a phase change. The
+// intake decodes a designGate change and keeps no row of it (stateChange says why).
 //
 // Each project applies messages and performs whole reads in order on its runner. Until a
 // successful GET /legion/v1/state?view=observed identifies the store (daemon.stateId), it applies
@@ -280,9 +281,12 @@ type reportKey struct {
 // (ReserveLeases), reading the settings again on each signal of settingsWake: in the server, the
 // shared listener's wake on SettingsChannel, and presenting to each project's daemon the read-only
 // bearer readers holds for it, only at the URL bound to it (StateReaders). options set the parts of
-// its durable's tuning a caller may set (delivery.IntakeOption).
+// its durable's tuning a caller may set (delivery.IntakeOption). Its durable's hold is fenced
+// (delivery.WithFencedHold), so its message batches, whole reads and owed-read writes commit only
+// while the subscription's generation still stands. PruneReads deletes by age outside that fence.
 func NewIntake(natsClient *bus.Client, pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}, readers StateReaders, options ...delivery.IntakeOption) *Intake {
 	in := newIntake(pool, settingsWake, readers)
+	options = append([]delivery.IntakeOption{delivery.WithFencedHold()}, options...)
 	in.durable = delivery.NewHeldDurable(natsClient, leases, consumerConfig, in.messageKey, in.deliver, in.subscribing, in.takenOver, options...)
 	return in
 }
@@ -306,11 +310,18 @@ type timeSource interface {
 	AfterFunc(d time.Duration, f func()) clock.Timer
 }
 
+func LeaseCallers() []string {
+	return delivery.DurableLeaseCallers(bus.DispatchLegionStateDurable)
+}
+
+func Duties() []string {
+	return delivery.DurableDuties(bus.DispatchLegionStateDurable)
+}
+
 // ReserveLeases reserves the intake's callers of the lease pool: three, as every held durable's
 // (delivery.ReserveDurableLeases) - the consumer lease its take-over runs under, its hold's
-// statements and its hold's renewal, each of bus.DispatchLegionStateDurable. The server reserves
-// them while it wires itself, before the lease pool's callers are complete, whether or not it then
-// starts the intake, so every configuration reserves the same callers.
+// statements and its hold's renewal, each of bus.DispatchLegionStateDurable.
+// A process running the worker role reserves them even when the intake is idle.
 func ReserveLeases(callers *store.LeaseCallers) (delivery.DurableLeases, error) {
 	return delivery.ReserveDurableLeases(callers, bus.DispatchLegionStateDurable)
 }

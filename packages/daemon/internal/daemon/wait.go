@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// waitHolds compares and ends a declaration under the project barrier held exclusive, as every
-// fact runs, before new work is sent.
 func (w *workflowRuntime) waitHolds(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
 	var holds bool
 	err := store.TransactScoped(ctx, w.pool, "end a declared wait at a send", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
@@ -53,12 +51,11 @@ func (r *outbox) startWaits(ctx context.Context, issue record.Issue, token claim
 	return waits, err
 }
 
-// A delayed time start is fenced before it creates or resumes a claim, as well as at send.
 func (r *outbox) waitTimeCurrent(ctx context.Context, issue string, token claim.Token, id string) (bool, error) {
 	var current bool
 	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		run, found, err := r.records.RunOfWait(ctx, tx, issue, id)
-		if err != nil || !found || run.Wait == nil || run.Claim != token || run.Wait.EndCause != "its time came" {
+		if err != nil || !found || run.Wait == nil || run.Claim != token || !record.WaitEndWakes(run.Wait.EndCause) {
 			return err
 		}
 		standing, err := r.records.Issue(ctx, tx, issue)

@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// requireTokenKeystrokeDropped types over the first paragraph in peer's token connection and fails
-// if service's room took it or the store moved past head. The room answers peer's messages in
-// order, so once it has answered the request for its document that follows the keystroke, it has
-// dealt with the keystroke; the answers already received are drained first.
 func requireTokenKeystrokeDropped(t *testing.T, service *Service, peer *docstest.Peer, artifactID string, head int64, text string) {
 	t.Helper()
 	for drained := false; !drained; {
@@ -35,17 +31,6 @@ func requireTokenKeystrokeDropped(t *testing.T, service *Service, peer *docstest
 	}
 }
 
-// Two broker-issued tokens' connections on one open issue's document, each handed its own session
-// (SocketCaller), see each other's presence. Each opens read-only and sets its cursor (awareness),
-// and the other connection receives it. The room takes no document update from either: a
-// keystroke each sends is neither taken nor stored. Presence carries no document content, so
-// sharing it opens no write path.
-//
-// Control: a token connection admitted read-only without its awareness exception (authorize and
-// authorizeSchemaVersion leaving ConnectionConfig.AwarenessWhileReadOnly unset) has ygo drop each
-// connection's awareness as a read-only peer's (provider/websocket/peer.go), and the row fails
-// waiting for the first cursor. An exception that let document updates in too fails the keystroke
-// check.
 func TestTwoTokenDocumentSocketsSeeEachOthersPresence(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

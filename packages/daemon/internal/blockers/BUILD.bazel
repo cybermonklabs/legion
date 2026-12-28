@@ -19,7 +19,6 @@ go_library(
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/record",
-        "//packages/daemon/internal/supervise",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
@@ -36,10 +35,10 @@ go_test(
         "slots_test.go",
         "waited_on_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/blockers/blockers_test.tsv",
     data = [
         "//packages/daemon/internal/intake:all_files",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":blockers"],
     services = ["postgres"],
     tags = [

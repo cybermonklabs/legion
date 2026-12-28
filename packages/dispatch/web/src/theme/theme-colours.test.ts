@@ -1,25 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import {
+  COLOR_FAMILIES,
+  classStringsOf,
+  type ThemeTokenDeclaration,
+  themeTokenDeclarations,
+} from "@legion/design/checks";
 
 import { stripComments } from "../__tests__/strip-comments";
-import { type ThemeTokenDeclaration, themeTokenDeclarations } from "./built-css-tokens";
+import { SHELL_CLASS_FUNCTION_BRANCHES } from "./class-strings";
 import * as classes from "./classes";
-import { classStringsOf, SHELL_CLASS_FUNCTION_BRANCHES } from "./classes-in-build-css";
-import { COLOR_FAMILIES } from "./raw-color-pattern";
 import * as shellClasses from "./shell-classes";
-
-/**
- * The colour tokens of the web app's classes, held to the token tables below from both sides:
- * `styles.css` declares each token with its light value in `@theme` (or `@theme static`, for a
- * token no class names) and its dark value in the dark scheme's `:root`, and `classes.ts` says
- * which swatch each token renders in each scheme (`THEME_COLORS`), which its `ColorPair`
- * constants and so its contrast checks read. `page-colours.test.ts` holds the issue page's own
- * tokens (`--color-page-*`, `--color-icon-rail*`) and `PAGE_COLORS` the same way.
- *
- * The two modules of classes are held to a baseline: for each colour export, each colour it draws
- * in each scheme, so a class string drawn through tokens draws its baseline colours.
- */
 
 const THEME_DIR = import.meta.dir;
 const WEB_SRC_ROOT = join(THEME_DIR, "..");
@@ -29,14 +21,8 @@ function collapsed(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
-// ------------------------------------------------------------------------------------------
-// The token tables.
-// ------------------------------------------------------------------------------------------
-
-/** A token, its light value and its dark value; one with no dark value is the same in both. */
 type TokenRow = readonly [token: string, light: string, dark?: string];
 
-/** The class-role tokens, each a Tailwind shade in each scheme (`THEME_COLORS`). */
 const THEME_TOKENS: readonly TokenRow[] = [
   ["canvas", "slate-50", "slate-950"],
   ["surface", "white", "slate-900"],
@@ -136,16 +122,11 @@ const THEME_TOKENS: readonly TokenRow[] = [
   ["status-ink", "sky-950"],
 ];
 
-/** The two class-role tokens no class string names, only a `ColorPair` constant a contrast check
- *  reads; `@theme static` keeps Tailwind from pruning them. */
 const STATIC_THEME_TOKENS: ReadonlySet<string> = new Set([
   "callout-danger-title",
   "status-connected",
 ]);
 
-/** Each exported `ColorPair` constant of `classes.ts` and the class-role token it renders: 75 read
- *  from `THEME_COLORS` and the 6 aliases `PROGRESS_TRACK`, `PROGRESS_FILL`, `BADGE_LOW_BG`,
- *  `BADGE_LOW_TEXT`, `STATUS_OFFLINE_BG` and `STATUS_OFFLINE_TEXT`. */
 const COLOR_PAIR_TOKENS: Readonly<Record<string, string>> = {
   ASK_BLOCK_PILL_BLOCKING_BG: "badge-danger-raised",
   ASK_BLOCK_PILL_HIGH_BG: "badge-warning-raised",
@@ -230,28 +211,7 @@ const COLOR_PAIR_TOKENS: Readonly<Record<string, string>> = {
   TRUST_WARNING_BORDER: "warning-line",
 };
 
-/** The script-read tokens: those a script reads with `getComputedStyle` (the delivery charts and a
- *  collaborator's presence), in `@theme static`, each a 6-digit hex. */
 const SCRIPT_READ_TOKENS: readonly TokenRow[] = [
-  ["chart-axis", "#cbd5e1", "#334155"],
-  ["chart-label", "#64748b", "#94a3b8"],
-  ["chart-split", "#e2e8f0", "#1e293b"],
-  ["chart-outline", "#ffffff", "#0f172a"],
-  ["chart-deploy", "#22c55e"],
-  ["chart-failure", "#ef4444"],
-  ["chart-waiting", "#f59e0b"],
-  ["series-1", "#38bdf8"],
-  ["series-2", "#f472b6"],
-  ["series-3", "#a3e635"],
-  ["series-4", "#fb923c"],
-  ["series-5", "#c084fc"],
-  ["series-6", "#facc15"],
-  ["series-7", "#2dd4bf"],
-  ["series-8", "#f87171"],
-  ["series-9", "#818cf8"],
-  ["series-10", "#4ade80"],
-  ["series-placeholder", "#64748b"],
-  ["series-other", "#a8a29e"],
   ["presence-1", "#0284c7"],
   ["presence-2", "#7c3aed"],
   ["presence-3", "#c2410c"],
@@ -272,8 +232,6 @@ const TINT_TOKENS: readonly TokenRow[] = [
   ["sheet-shadow", "rgb(15 23 42 / 0.08)"],
 ];
 
-/** The prose tokens: the colours of Markdown's `prose`, in place of `dark:prose-invert`, in
- *  `@theme`. */
 const PROSE_TOKENS: readonly TokenRow[] = [
   ["prose-link", "#0069a8", "#00bcff"],
   ["prose-counters", "var(--color-slate-500)", "var(--color-slate-400)"],
@@ -293,7 +251,6 @@ const PROSE_TOKENS: readonly TokenRow[] = [
   ["prose-td-borders", "var(--color-slate-200)", "var(--color-slate-700)"],
 ];
 
-/** The rule tokens: the colours `styles.css`'s own rules read, in `@theme`. */
 const RULE_TOKENS: readonly TokenRow[] = [
   ["root-ink", "#0f172b", "#f1f5f9"],
   ["root-canvas", "#f8fafc", "#020618"],
@@ -315,14 +272,11 @@ const RULE_TOKENS: readonly TokenRow[] = [
   ["mark-delete-ink", "var(--color-slate-500)"],
 ];
 
-/** Each consumer of a tint token, the mark that names its token in its classes, and where the
- *  classes are read: an export of `classes.ts`, whose class string is the fourth column, or else
- *  a feature file's source without comments. */
 const TINT_CONSUMERS: readonly (readonly [
   consumer: string,
   token: string,
   mark: string,
-  exportClasses?: string,
+  source: string | (() => string),
 ])[] = [
   [
     "theme/classes.ts pageComposer.answering",
@@ -373,24 +327,38 @@ const TINT_CONSUMERS: readonly (readonly [
     "var(--color-contents-shadow)",
     classes.selectionBarShadow,
   ],
-  ["features/issue-page/IssueHeader.tsx", "header-shadow", "var(--color-header-shadow)"],
-  ["features/margin/Margin.tsx", "margin-shadow", "var(--color-margin-shadow)"],
-  ["features/issue-page/IssueActionsMenu.tsx", "menu-shadow", "var(--color-menu-shadow)"],
-  ["features/issue-page/contents-frame.tsx", "contents-shadow", "var(--color-contents-shadow)"],
-  ["features/margin/MarginSheet.tsx", "sheet-shadow", "var(--color-sheet-shadow)"],
+  [
+    "features/issue-page/IssueHeader.tsx",
+    "header-shadow",
+    "var(--color-header-shadow)",
+    () => readFileSync(join(WEB_SRC_ROOT, "features/issue-page/IssueHeader.tsx"), "utf8"),
+  ],
+  [
+    "features/margin/Margin.tsx",
+    "margin-shadow",
+    "var(--color-margin-shadow)",
+    () => readFileSync(join(WEB_SRC_ROOT, "features/margin/Margin.tsx"), "utf8"),
+  ],
+  [
+    "features/issue-page/IssueActionsMenu.tsx",
+    "menu-shadow",
+    "var(--color-menu-shadow)",
+    () => readFileSync(join(WEB_SRC_ROOT, "features/issue-page/IssueActionsMenu.tsx"), "utf8"),
+  ],
+  [
+    "features/issue-page/contents-frame.tsx",
+    "contents-shadow",
+    "var(--color-contents-shadow)",
+    () => readFileSync(join(WEB_SRC_ROOT, "features/issue-page/contents-frame.tsx"), "utf8"),
+  ],
+  [
+    "features/margin/MarginSheet.tsx",
+    "sheet-shadow",
+    "var(--color-sheet-shadow)",
+    () => readFileSync(join(WEB_SRC_ROOT, "features/margin/MarginSheet.tsx"), "utf8"),
+  ],
 ];
 
-// ------------------------------------------------------------------------------------------
-// The baseline exports of the two modules of classes.
-// ------------------------------------------------------------------------------------------
-
-/**
- * What each colour export of the two modules draws, one entry per colour utility group: its
- * variants (less `dark:`), its property, its light and dark swatch, and its alpha, as
- * `variants:property=light/dark@alpha`, the form `colourEntries` below reads an export's class
- * string into. `detailsBackdrop25`'s scrim is written as the tint token holding its value,
- * `details-scrim`.
- */
 const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "shell-classes.ts › backdrop50": ["bg=slate-950/slate-950@50"],
   "shell-classes.ts › badgeBlocking.bg": ["bg=rose-100/rose-950"],
@@ -534,7 +502,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › badgePrimary.text": ["text=sky-800/sky-300"],
   "classes.ts › bgTransparent": ["bg=transparent/transparent"],
   "classes.ts › borderStrongHover": ["hover:border=slate-300/slate-700"],
-  "classes.ts › brushBand": ["bg=sky-400/sky-400@15", "border=sky-400/sky-400@70"],
   "classes.ts › calloutInfoBg": ["bg=sky-50/sky-950"],
   "classes.ts › calloutInfoBorder": ["border=sky-200/sky-900"],
   "classes.ts › calloutInfoTitleText": ["text=sky-950/sky-300"],
@@ -646,6 +613,19 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
     "text=page-ink/slate-100",
   ],
   "classes.ts › pageFocusedRow": ["bg=page-pane/slate-900"],
+  "classes.ts › pageGanttActual": [
+    "bg=page-step/amber-400",
+    "forced-colors:bg=CanvasText/CanvasText",
+  ],
+  "classes.ts › pageGanttLinkWarning": [
+    "forced-colors:stroke=Highlight/Highlight",
+    "stroke=page-waiting/orange-400",
+  ],
+  "classes.ts › pageGanttNow": ["bg=page-ink/slate-100", "forced-colors:bg=CanvasText/CanvasText"],
+  "classes.ts › pageGanttOverrun": [
+    "bg=page-waiting/orange-400",
+    "forced-colors:bg=Highlight/Highlight",
+  ],
   "classes.ts › pageGuideBg": ["bg=page-guide/slate-800"],
   "classes.ts › pageGuideLineBg": ["bg=page-line/slate-800"],
   "classes.ts › pageHairBg": ["bg=page-hair/slate-700"],
@@ -798,32 +778,19 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › unreadDotBg": ["bg=sky-500/sky-400"],
 };
 
-// ------------------------------------------------------------------------------------------
-// Reading `styles.css`'s token declarations.
-// ------------------------------------------------------------------------------------------
-
-/** The issue page's tokens, which `page-colours.test.ts` holds. */
 const PAGE_TOKEN = /^--color-(?:page-|icon-rail)/;
 
 type TokenBlock = ThemeTokenDeclaration["block"];
 type LightBlock = Exclude<TokenBlock, "dark :root">;
 
-/** Each `--color-*` declaration of a top-level `@theme` or `@theme static` block, and of the
- *  `:root` of a top-level dark-scheme block, in the order written, its value collapsed. */
 const TOKEN_DECLARATIONS: readonly ThemeTokenDeclaration[] = themeTokenDeclarations(stylesCss).map(
   (declaration) => ({ ...declaration, value: collapsed(declaration.value) })
 );
 
-/** The block `styles.css` declares the class-role token `token`'s light value in. */
 function themeBlockOf(token: string): LightBlock {
   return STATIC_THEME_TOKENS.has(token) ? "@theme static" : "@theme";
 }
 
-/**
- * One line for each way `styles.css` differs from `--color-<token>: <light>` declared once in
- * `block`, and `--color-<token>: <dark>` declared once in the dark scheme's `:root`, or not there
- * at all for a token with no dark value.
- */
 function tokenProblems(
   token: string,
   block: LightBlock,
@@ -861,23 +828,17 @@ function tokenProblems(
   return problems;
 }
 
-/** A class-role token's problems: it names its Tailwind shade as `var(--color-<shade>)`. */
 function themeTokenProblems([token, light, dark]: TokenRow): string[] {
   const block = themeBlockOf(token);
   const darkValue = dark === undefined ? undefined : `var(--color-${dark})`;
   return tokenProblems(token, block, `var(--color-${light})`, darkValue);
 }
 
-// ------------------------------------------------------------------------------------------
-// Reading `classes.ts`'s colour tables.
-// ------------------------------------------------------------------------------------------
-
 interface SwatchNames {
   readonly dark: string;
   readonly light: string;
 }
 
-/** The swatch names of a `ColorPair`, or `undefined` for anything else. */
 function swatchNames(value: unknown): SwatchNames | undefined {
   if (typeof value !== "object" || value === null || !("light" in value) || !("dark" in value)) {
     return undefined;
@@ -889,7 +850,6 @@ function swatchNames(value: unknown): SwatchNames | undefined {
   return typeof light === "string" && typeof dark === "string" ? { dark, light } : undefined;
 }
 
-/** `THEME_COLORS` of `classes.ts`: each class-role token's swatch names in each scheme. */
 const THEME_COLOR_NAMES: ReadonlyMap<string, SwatchNames> = new Map(
   Object.entries(classes.THEME_COLORS).map(([token, pair]) => [
     token,
@@ -897,7 +857,6 @@ const THEME_COLOR_NAMES: ReadonlyMap<string, SwatchNames> = new Map(
   ])
 );
 
-/** `THEME_TINTS` of `classes.ts`: the tint tokens a class names, which no swatch renders. */
 const THEME_TINT_NAMES: ReadonlySet<string> = new Set<string>(classes.THEME_TINTS);
 
 const PAGE_COLOR_NAMES: ReadonlyMap<string, SwatchNames> = new Map(
@@ -907,11 +866,6 @@ const PAGE_COLOR_NAMES: ReadonlyMap<string, SwatchNames> = new Map(
   ])
 );
 
-// ------------------------------------------------------------------------------------------
-// Reading the colours of a class string.
-// ------------------------------------------------------------------------------------------
-
-/** The prefixes of Tailwind's colour utilities, the longer of two that share a start first. */
 const COLOUR_PREFIXES: readonly string[] = [
   "border-x",
   "border-y",
@@ -951,7 +905,6 @@ const SHADOW_PREFIXES: ReadonlySet<string> = new Set([
   "text-shadow",
 ]);
 
-/** The values a colour prefix takes that are no colour, by prefix: a width, a style, a size. */
 const NON_COLOUR_VALUES: Readonly<Record<string, RegExp>> = {
   bg: /^(?:none|fixed|local|scroll|auto|cover|contain|center|top|bottom|left|right|(?:left|right)-(?:top|bottom)|repeat(?:-x|-y|-round|-space)?|no-repeat|clip-(?:border|padding|content|text)|origin-(?:border|padding|content)|blend-[a-z-]+|linear-.+|radial(?:-.+)?|conic(?:-.+)?)$/,
   border: /^(?:solid|dashed|dotted|double|hidden|none|collapse|separate|spacing-.+|[xysetrbl])$/,
@@ -968,14 +921,11 @@ const NON_COLOUR_VALUES: Readonly<Record<string, RegExp>> = {
   via: /^\d+%$/,
 };
 
-/** A bracketed value that names a colour: a hex value, a colour function or Tailwind's `color:`
- *  hint (`raw-color-pattern.ts`'s rule). */
 const ARBITRARY_COLOUR =
   /^\[(?:#|color:|(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix|light-dark|device-cmyk|contrast-color)\()/i;
 
 const PALETTE_SHADE = new RegExp(`^(?:(?:${COLOR_FAMILIES.join("|")})-\\d{2,3}|white|black)$`);
 
-/** CSS Color 4's system colours, which name the colour the browser draws in forced colours. */
 const SYSTEM_COLOURS: ReadonlySet<string> = new Set([
   "accentcolor",
   "accentcolortext",
@@ -998,9 +948,6 @@ const SYSTEM_COLOURS: ReadonlySet<string> = new Set([
   "visitedtext",
 ]);
 
-/** How a colour value resolves: through a table of `classes.ts`, `token` naming its `THEME_COLORS`
- *  or `THEME_TINTS` key, or as a colour keyword the theme allows; or not, as a palette shade or a
- *  literal does. */
 interface Resolution extends SwatchNames {
   readonly resolved: boolean;
   readonly token?: string;
@@ -1012,7 +959,6 @@ interface ColourTables {
   readonly tints: ReadonlySet<string>;
 }
 
-/** The colour `value` names after a colour prefix, or `undefined` where it names none. */
 function resolveColour(
   prefix: string,
   value: string,
@@ -1039,7 +985,6 @@ function resolveColour(
   return literal ? { dark: value, light: value, resolved: false } : undefined;
 }
 
-/** `token` split into its variants and its utility, at each `:` outside brackets and parentheses. */
 function variantsOf(token: string): { utility: string; variants: string[] } {
   const parts: string[] = [];
   let depth = 0;
@@ -1056,7 +1001,6 @@ function variantsOf(token: string): { utility: string; variants: string[] } {
   return { utility: token.slice(start), variants: parts };
 }
 
-/** A value and its alpha (`slate-950/50`), the alpha after a `/` outside brackets. */
 function alphaOf(value: string): { alpha: string; value: string } {
   const opening = value[0];
   const close =
@@ -1067,9 +1011,6 @@ function alphaOf(value: string): { alpha: string; value: string } {
     : { alpha: value.slice(slash + 1), value: value.slice(0, slash) };
 }
 
-/** What a colour-prefixed utility is: a colour, a value that is none (a width, a style, a size,
- *  a bracketed length or image), or neither, which a check that must read every colour refuses
- *  rather than passes over. */
 type UtilityReading =
   | {
       readonly alpha: string;
@@ -1107,12 +1048,6 @@ function readUtility(utility: string, tables: ColourTables): UtilityReading {
     : { kind: "unknown" };
 }
 
-/**
- * The colours of one class string: one entry per variant chain (less `dark:`) and property, with
- * the swatch it draws in each scheme (a `dark:` utility's own, else the one a token carries for
- * the dark scheme) and its alpha; each utility that names no colour of the tables; and each
- * `THEME_COLORS` or `THEME_TINTS` token it reads.
- */
 function colourEntries(
   classString: string,
   tables: ColourTables
@@ -1155,14 +1090,11 @@ function colourEntries(
   return { entries: entries.sort(), tokens, unresolved };
 }
 
-/** Each module of classes, and the branches its function exports are read with. */
 const MODULES = [
   ["shell-classes.ts", shellClasses, SHELL_CLASS_FUNCTION_BRANCHES],
   ["classes.ts", classes, undefined],
 ] as const;
 
-/** Every class string of every export of the two modules of classes, by its path
- *  (`classStringsOf`). */
 function exportClassStrings(): [path: string, classes: string][] {
   return MODULES.flatMap(([file, module, branches]) =>
     classStringsOf(module, branches).map(([path, value]): [string, string] => [
@@ -1172,8 +1104,6 @@ function exportClassStrings(): [path: string, classes: string][] {
   );
 }
 
-/** A problem for each function export of the two modules of classes with no branches pinned to
- *  read it, whose class strings `exportClassStrings` cannot read. */
 function unpinnedFunctionExports(): string[] {
   return MODULES.flatMap(([file, module, branches]) =>
     Object.entries(module)
@@ -1182,13 +1112,8 @@ function unpinnedFunctionExports(): string[] {
   );
 }
 
-// ------------------------------------------------------------------------------------------
-// The rows.
-// ------------------------------------------------------------------------------------------
-
 describe("the colour tokens of the web app's classes", () => {
   test("every THEME_COLORS token matches styles.css light and dark declarations", () => {
-    // 65 class-role tokens that switch with the scheme, 31 fixed in both.
     expect(THEME_TOKENS.filter(([, , dark]) => dark !== undefined)).toHaveLength(65);
     expect(THEME_TOKENS).toHaveLength(96);
     const problems: string[] = [];
@@ -1254,7 +1179,7 @@ describe("the colour tokens of the web app's classes", () => {
   test("every script-read, tint, prose, and CSS-rule token matches styles.css light and dark declarations", () => {
     expect(
       [SCRIPT_READ_TOKENS, TINT_TOKENS, PROSE_TOKENS, RULE_TOKENS].map(({ length }) => length)
-    ).toEqual([25, 9, 12, 18]);
+    ).toEqual([6, 9, 12, 18]);
     const problems = [
       ...SCRIPT_READ_TOKENS.flatMap(([token, light, dark]) =>
         tokenProblems(token, "@theme static", light, dark)
@@ -1304,10 +1229,8 @@ describe("the colour tokens of the web app's classes", () => {
   test("each tint consumer draws its assigned tint token", () => {
     expect(TINT_CONSUMERS).toHaveLength(14);
     const problems: string[] = [];
-    for (const [consumer, token, mark, exportClasses] of TINT_CONSUMERS) {
-      const text =
-        exportClasses ??
-        stripComments(readFileSync(join(WEB_SRC_ROOT, consumer), "utf8"), consumer);
+    for (const [consumer, token, mark, source] of TINT_CONSUMERS) {
+      const text = typeof source === "string" ? source : stripComments(source(), consumer);
       if (!text.includes(mark)) problems.push(`${consumer}: names no ${mark}, its token ${token}`);
       for (const [other] of TINT_TOKENS) {
         if (other !== token && text.includes(other)) {

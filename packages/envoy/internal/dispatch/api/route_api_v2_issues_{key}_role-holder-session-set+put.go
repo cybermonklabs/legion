@@ -9,11 +9,11 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-session-set", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-session-set", Caller: callerRule{Kind: callerRoleHolderDaemon}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: fmt.Sprintf("Publish the session that holds each role of this issue by session, two "+
 			"sessions of one role among them, a bearer naming its session in actor: role one of architect, planner, "+
-			"implementer, tester, reviewer and merger, a role the deployment defines or a role the issue's plan defines "+
+			"implementer, tester, reviewer and merger or a role the issue's plan defines "+
 			"(a name of the role grammar, ^[a-z][a-z0-9-]{0,31}$, other than controller), session a session id of at most %d bytes, claim the "+
 			"Legion claim token of an agent of the issue it holds the role by (named at most once, left out for a "+
 			"holder with none) and works_step whether that claim works the role's step, or [] for an issue where no "+
@@ -45,7 +45,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"over %d bytes, a session or a claim named twice, a claim that is not of the issue, an empty session "+
 			"and works_step with no claim are each 400 INVALID_ROLE_HOLDER, and nothing is stored. The session of an ended claim keeps "+
 			"its role until the daemon's next publication lands, and its process can still run in that window. 404 "+
-			"ISSUE_NOT_FOUND for an issue that does not exist.", maxRoleHolderSessionBytes, issueRoleHoldersText, maxRoleHolderSessionBytes),
+			"ISSUE_NOT_FOUND for an issue that does not exist, once its rule admits the writer.", maxRoleHolderSessionBytes, issueRoleHoldersText, maxRoleHolderSessionBytes),
 		Handler:  s.putIssueRoleHolderSessionSet,
 		Resource: "role-holder-session-set", Kind: kindSingleton,
 		Body:  requestBody{Kind: bodyJSON, Type: issueRoleHolderSetInput{}},

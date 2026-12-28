@@ -10,6 +10,70 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+func TestAskCreationWordingLimit(t *testing.T) {
+	t.Parallel()
+	atLimit := strings.Repeat("x", 998) + "😀"
+	for _, version := range []string{"v1", "v2"} {
+		for _, route := range []struct {
+			scope string
+			field string
+		}{
+			{"issues", "question"},
+			{"artifacts", "question"},
+			{"artifacts", "summary"},
+		} {
+			t.Run(version+"/"+route.scope+"/"+route.field, func(t *testing.T) {
+				for _, test := range []struct {
+					name    string
+					wording string
+					status  int
+				}{
+					{"at_limit", atLimit, http.StatusCreated},
+					{"over_limit", atLimit + "x", http.StatusBadRequest},
+				} {
+					t.Run(test.name, func(t *testing.T) {
+						handler := newTestHandler(t)
+						var id string
+						action := "asks"
+						switch {
+						case route.field == "summary":
+							id = createInteractionIssue(t, handler, "TEST", t.Name(), "A spec").PrimaryArtifactID
+							action = "approval-requests"
+						case route.scope == "artifacts":
+							project := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",
+								map[string]string{"key": "TEST", "name": "Test"}, "alice")
+							if project.Code != http.StatusCreated {
+								t.Fatalf("create project: status=%d body=%s", project.Code, project.Body.String())
+							}
+							id = createProjectDocument(t, handler, "TEST", "Notes", "Notes").ID
+						default:
+							id = createInteractionIssue(t, handler, "TEST", t.Name(), "A spec").Key
+						}
+						path := "/api/" + version + "/" + route.scope + "/" + id + "/" + action
+						response := sessionRequest(t, handler, http.MethodPost, path, map[string]any{
+							route.field: test.wording,
+							"actor":     sessionActor(),
+						})
+						if response.Code != test.status {
+							t.Fatalf("%s: status=%d, want %d; body %.200s", path, response.Code, test.status, response.Body.String())
+						}
+						if test.status == http.StatusBadRequest {
+							body := response.Body.String()
+							if !strings.Contains(body, `"code":"CAP_EXCEEDED"`) {
+								t.Fatalf("missing CAP_EXCEEDED in refusal: %s", body)
+							}
+							if !strings.Contains(body, "Shorten the "+route.field+" to 1,000 characters or fewer") ||
+								!strings.Contains(body, "Put supporting facts in the issue or in a document it links to.") {
+								t.Fatalf("missing instructions in refusal: %s", body)
+							}
+						}
+					})
+				}
+			})
+		}
+	}
+}
+
 // A to-do handed to a human is an ordinary question whose asker chose Done / Can't; no option
 // label carries a server rule of its own.
 func TestDoneCantQuestionAnswersLikeAnyQuestion(t *testing.T) {
@@ -112,8 +176,6 @@ func TestCreateAskRefusesUnsupportedKinds(t *testing.T) {
 	}
 }
 
-// issueAskListThread is an issue ask row's thread as a client reads it, and the same eight keys
-// the single-ask read returns at its top level, so the two can be compared.
 type issueAskListThread struct {
 	Replies     []model.Comment     `json:"replies"`
 	Edits       []model.AskEdit     `json:"edits"`
@@ -125,9 +187,6 @@ type issueAskListThread struct {
 	RouteHolder *string             `json:"route_holder"`
 }
 
-// issueAskListRow names the ask fields a reader had before the row carried a thread, so
-// decoding proves they are still at the row's own top level, beside the two new keys. Thread
-// is a pointer because `?thread=` decides whether the key is there at all.
 type issueAskListRow struct {
 	ID            string              `json:"id"`
 	State         string              `json:"state"`
@@ -194,7 +253,6 @@ func TestIssueAskListCarriesLastReplyAndThreadOnRequest(t *testing.T) {
 
 	byID := rowsByID("")
 	openRow, answeredRow, retractedRow := byID[open.ID], byID[answeredID], byID[retractedID]
-	// Every field a reader already had is still the row's own, not nested under the ask.
 	if openRow.State != "open" || openRow.Question != "Which transport should we implement?" || openRow.OpenedEventID == nil {
 		t.Fatalf("open ask row = %#v, want the ask's own fields at the row's top level", openRow)
 	}
@@ -202,7 +260,6 @@ func TestIssueAskListCarriesLastReplyAndThreadOnRequest(t *testing.T) {
 		t.Fatalf("listed states = %q and %q, want answered and resolved", answeredRow.State, retractedRow.State)
 	}
 
-	// The newest reply is the one a client sorts by; an ask nobody replied to has none.
 	if openRow.LastReply == nil || openRow.LastReply.Author.ID != "session-open-replier" || openRow.LastReply.CreatedAt == "" {
 		t.Fatalf("open ask last_reply = %#v, want the replying session's reply", openRow.LastReply)
 	}
@@ -213,8 +270,6 @@ func TestIssueAskListCarriesLastReplyAndThreadOnRequest(t *testing.T) {
 		t.Fatalf("retracted ask last_reply = %#v, want null on an ask nobody replied to", retractedRow.LastReply)
 	}
 
-	// Unasked, the thread is not there at all: the readers that render the ask alone pay for no
-	// reply body, follower or answer on this unpaged list.
 	for _, row := range []issueAskListRow{openRow, answeredRow, retractedRow} {
 		if row.Thread != nil {
 			t.Fatalf("thread on %q without ?thread= = %#v, want no thread key at all", row.ID, row.Thread)
@@ -245,7 +300,6 @@ func TestIssueAskListCarriesLastReplyAndThreadOnRequest(t *testing.T) {
 		t.Fatalf("empty thread parts = %#v and %#v, want arrays rather than null", openThread, retractedThread)
 	}
 
-	// The thread the list carries is the one the per-ask fetch it replaces would have returned.
 	for _, askID := range []string{open.ID, answeredID, retractedID} {
 		read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+askID, nil, "alice")
 		if read.Code != http.StatusOK {
@@ -256,7 +310,6 @@ func TestIssueAskListCarriesLastReplyAndThreadOnRequest(t *testing.T) {
 		}
 	}
 
-	// ?state= still narrows the same list.
 	if filtered := listIssueAskRows(t, handler, issue.Key, "?state=open"); len(filtered) != 1 || filtered[0].ID != open.ID {
 		t.Fatalf("?state=open = %#v, want the open ask alone", filtered)
 	}
@@ -264,7 +317,6 @@ func TestIssueAskListCarriesLastReplyAndThreadOnRequest(t *testing.T) {
 		t.Fatalf("?state=answered = %#v, want the answered ask alone", filtered)
 	}
 
-	// A ?thread= the server cannot read is refused, not answered without the thread.
 	invalid := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks?thread=yes", nil, "alice")
 	if invalid.Code != http.StatusBadRequest || !strings.Contains(invalid.Body.String(), `"code":"INVALID_ASK_THREAD"`) {
 		t.Fatalf("list asks with invalid thread: status=%d body=%s", invalid.Code, invalid.Body.String())

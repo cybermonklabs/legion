@@ -1,8 +1,3 @@
-// The Go spelling helpers gen-go.ts and its renderers share. gen-go.ts writes its outputs when it
-// is loaded, so a renderer cannot import it; the helpers live here, and gen-go.ts imports them too.
-
-/** A snake_case or kebab-case word in Go's spelling, each part capitalised and `id` written `ID`:
- *  `stream_replaced` is `StreamReplaced`, `msg_id` is `MsgID`. */
 export function goWord(word: string): string {
   return word
     .split(/[_-]/)
@@ -10,29 +5,53 @@ export function goWord(word: string): string {
     .join("");
 }
 
-/** One line of a Go const block for each of values: the constant prefix followed by the value in
- *  Go's spelling (goWord), set to the value itself. gofmt aligns the block. */
-export function goNamedValues(prefix: string, values: readonly string[]): string {
-  return values.map((value) => `\t${prefix}${goWord(value)} = ${JSON.stringify(value)}`).join("\n");
+export function goNamedValues(prefix: string, values: readonly string[], type?: string): string {
+  const typed = type === undefined ? "" : ` ${type}`;
+  return values
+    .map((value) => `\t${prefix}${goWord(value)}${typed} = ${JSON.stringify(value)}`)
+    .join("\n");
 }
 
-/** A Go expression compiling `pattern` with regexp.MustCompile, its source a Go raw string
- *  literal where it holds no backquote, so a backslash is written once, as the pattern has it. */
-export function goRegexp(pattern: RegExp): string {
+export function goWordList(
+  prefix: string,
+  list: string,
+  noun: string,
+  source: string,
+  values: readonly string[],
+  type?: string
+): string {
+  return `const (
+${goNamedValues(prefix, values, type)}
+)
+
+// ${list} is every ${noun}, in ${source}'s order.
+var ${list} = []${type ?? "string"}{${values.map((value) => `${prefix}${goWord(value)}`).join(", ")}}`;
+}
+
+function flaglessSource(pattern: RegExp): string {
   if (pattern.flags !== "") {
     throw new Error(`${pattern} has flags, which a Go regexp writes another way`);
   }
-  const source = pattern.source.includes("`")
-    ? JSON.stringify(pattern.source)
-    : `\`${pattern.source}\``;
-  return `regexp.MustCompile(${source})`;
+  return pattern.source;
 }
 
-// splitAtSentinels is the text a builder puts around the values it interpolates: what comes
-// before the first value, between each pair of them, and after the last, read by building it with
-// one sentinel per value. A builder that stopped interpolating one of them, interpolated one
-// twice, or interpolated them in another order throws here rather than generating Go that reads
-// nothing like it.
+function goRawString(text: string): string {
+  return text.includes("`") ? JSON.stringify(text) : `\`${text}\``;
+}
+
+export function goRegexp(pattern: RegExp): string {
+  return `regexp.MustCompile(${goRawString(flaglessSource(pattern))})`;
+}
+
+/** The Go string of a pattern anchored at both ends, with its two anchors removed. */
+export function goRegexpShape(pattern: RegExp): string {
+  const source = flaglessSource(pattern);
+  if (!source.startsWith("^") || !source.endsWith("$") || source.endsWith("\\$")) {
+    throw new Error(`${pattern} is not anchored at both ends, so it has no unanchored shape`);
+  }
+  return goRawString(source.slice(1, -1));
+}
+
 export function splitAtSentinels(built: string, ...sentinels: string[]): string[] {
   const parts: string[] = [];
   let rest = built;
@@ -48,8 +67,6 @@ export function splitAtSentinels(built: string, ...sentinels: string[]): string[
   return parts;
 }
 
-/** The Go expression that concatenates `parts` around `values`, as splitAtSentinels read them:
- *  each part as a string literal, an empty one left out. */
 export function goConcat(parts: readonly string[], values: readonly string[]): string {
   const terms = parts.flatMap((part, index) => {
     const value = values[index];

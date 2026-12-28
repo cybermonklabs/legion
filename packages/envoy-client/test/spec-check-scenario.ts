@@ -3,35 +3,20 @@ import { join } from "node:path";
 import type { Checkout } from "./ci-report-step";
 import type { CIResultsStack } from "./ci-results-stack";
 
-// The scenario of The Spec that ci-report.live.test.ts hands `spec-check state --json`, the graph
-// logic's own command (specgraph.Derive), to read the state of one check over the rows Dispatch
-// stored: probeStates writes each file of spec-check's scenario format (approved.json,
-// history.json, ties.json, results.json, jobs.json, uncited.json, subjects.json and files/) and
-// runs the command over them, so a change to that format changes this writer too.
-// Test-only: nothing outside this package's tests imports it.
-
-/** What `probeStates` reads of the suite that runs it, each under the suite's own name. */
 export interface ScenarioSuite {
-  /** The suite's scratch directory: each scenario is written under its scenarios/. */
   readonly work: string;
-  /** The spec-check binary the suite's `beforeAll` found or built. */
   readonly specCheck: () => string;
-  /** The spec files of the scenario: one check, PROBE, of the job JOB. */
   readonly SPEC_WITHOUT_SECOND: string;
   readonly JOB: string;
   readonly PROBE: string;
-  /** The running stack, whose Dispatch holds the rows. */
   readonly running: () => CIResultsStack;
 }
 
-/** One commit of the scenario of `probeStates`: its checkout, and the legs of each run of JOB
- *  that ended there, [""] for a job of no matrix and [] for a commit where no run of JOB ran. */
 export interface Subject {
   readonly checkout: Checkout;
   readonly ended: readonly string[];
 }
 
-/** `probeStates` over the suite's own helpers and constants. */
 export function probeStatesOf({
   work,
   specCheck,
@@ -40,16 +25,6 @@ export function probeStatesOf({
   PROBE,
   running,
 }: ScenarioSuite) {
-  /** The state of PROBE at each commit of `subjects`, by commit, as the graph logic derives it:
-   *  `spec-check state --json` (specgraph.Derive) over a scenario of The Spec whose runs are the
-   *  rows that Dispatch stored at those commits, each as Dispatch stored it. Dispatch holds
-   *  nothing else that the derivation reads yet, so the rest is written here, each part so that
-   *  it allows true: the approved text of the check, the text that the files at each commit
-   *  hold, approved before any row; a failing example of the check that caught its fault,
-   *  planted on each commit by an agent that did not write the test; a history where each commit
-   *  after the first is a child of the first that changes a file of the check's tie, so that no
-   *  rule of carry counts a pass of one commit at another; and the runs of JOB that ended. A row
-   *  whose words the approved text does not hold throws, since no approved version holds them. */
   async function probeStates(
     name: string,
     subjects: readonly [Subject, ...Subject[]]
@@ -138,10 +113,6 @@ export function probeStatesOf({
       )
     );
     json("uncited.json", {});
-    // The present the states are derived at: the time of the newest result the scenario holds,
-    // compared to the millisecond, and not the clock, so two runs over the same rows write the
-    // same scenario. specgraph refuses a subject with no now, and reads now only against a check's
-    // time limit (checkstate.go); PROBE has none, so the states do not depend on its value.
     const now = [...runs, ...faults].reduce((newest, result) =>
       Date.parse(result.at) > Date.parse(newest.at) ? result : newest
     ).at;

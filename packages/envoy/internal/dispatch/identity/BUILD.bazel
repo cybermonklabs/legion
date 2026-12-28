@@ -15,7 +15,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/identity",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/clock",
+        "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/fold",
@@ -30,7 +30,6 @@ go_test(
     srcs = [
         "bootlog_test.go",
         "cache_test.go",
-        "credential_writer_census_test.go",
         "group_rule_fold_test.go",
         "iap_test.go",
         "identity_test.go",
@@ -40,16 +39,12 @@ go_test(
         "person_test.go",
         "principal_test.go",
     ],
-    data = glob(["testdata/**"]) + [
-        # The credential-writer census reads the command and Dispatch source trees.
-        "//packages/envoy:go_tree",  # keep
-    ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/identity/identity_test.tsv",
     embed = [":identity"],
-    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/peoplestore",

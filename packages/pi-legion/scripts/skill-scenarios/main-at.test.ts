@@ -4,7 +4,6 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { githubToken, mainAtFrom } from "./case-patch";
 import type { Fetch } from "./production-dispatch";
 
-// GitHub's push records, newest first: before, after, timestamp and activity type.
 const pushes = readFileSync(
   new URL("./testdata/main-pushes-2026-11-16.txt", import.meta.url),
   "utf8"
@@ -36,9 +35,6 @@ function githubActivity(): Fetch {
   };
 }
 
-// GitHub answers 60 reads an hour from one address with no token and 5,000 on one, and the stage
-// reads a page of main's activity for each case it stages.
-// Control: mainAtFrom sends the same headers whatever the environment holds.
 test("the read of main's activity carries the environment's GitHub token, and no authorization where it sets none", async () => {
   const sentBy = async (env: Record<string, string | undefined>) => {
     const sent: (string | null)[] = [];

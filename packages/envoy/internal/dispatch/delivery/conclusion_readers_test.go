@@ -27,7 +27,6 @@ func TestTheIntakeAndTheResultsReadUseOneClassForEachConclusion(t *testing.T) {
 		"waiting":         cievidence.ClassNotCompleted,
 		"":                cievidence.ClassNotCompleted,
 	}
-	// What each stored column's check constraint accepts.
 	runStores := map[string]bool{"success": true, "failure": true, "cancelled": true}
 	jobStores := map[string]bool{"success": true, "failure": true, "cancelled": true, "skipped": true, "timed_out": true}
 	proves := map[cievidence.ConclusionClass]string{

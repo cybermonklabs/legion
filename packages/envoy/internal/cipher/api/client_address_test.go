@@ -1,5 +1,3 @@
-// This file is package api rather than api_test because it calls clientAddress, the broker's own
-// address's reading of a caller's address, which is not exported.
 package api
 
 import (
@@ -7,15 +5,6 @@ import (
 	"testing"
 )
 
-// TestTheBrokersOwnAddressReadsTheTrustedProxysLastLine holds clientAddress under
-// BROKER_TRUSTED_PROXY_HEADER to the last entry of the header's last line, the one the trusted
-// proxy appends however it writes the header: folded into one line, appended to the last line, or
-// added as a line of its own. A line the client sent before the proxy's picks no bucket. A last
-// line holding no entry, and no header, key on the connection's own address; with the setting
-// unset the header is never read.
-//
-// The named revert: read the first line (r.Header.Get), as before this change, and a caller that
-// sends a line of its own before the proxy's picks its bucket by that line's last entry.
 func TestTheBrokersOwnAddressReadsTheTrustedProxysLastLine(t *testing.T) {
 	t.Parallel()
 	const remote = "10.20.30.40"

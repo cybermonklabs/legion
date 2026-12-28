@@ -3,20 +3,19 @@
 /proc/sys/kernel/yama/ptrace_scope is 1 in a Legion pod, so the reader has to be an ancestor of
 what it reads; a scanner started beside the command reads "permission denied". Every needle
 reaches it in a file, never on a command line, which /proc shows to everybody.
-
-Usage: memscan.py <ready file> <needles file> <out file> <working directory> <command>...
 """
 
 import json, os, subprocess, sys, time
 
+USAGE = "Usage: memscan.py <ready file> <needles file> <out file> <working directory> <command>..."
+if len(sys.argv) < 6 or not all(sys.argv[1:6]):
+    sys.exit(USAGE)
 ready, needles_file, out_file = sys.argv[1], sys.argv[2], sys.argv[3]
 cwd, cmd = sys.argv[4], sys.argv[5:]
 needles = [bytes.fromhex(line.strip()) for line in open(needles_file) if line.strip()]
 
-child = subprocess.Popen(cmd, cwd=cwd)
-# The command writes the ready file once it has made its calls and before it sleeps.
-deadline = time.time() + 120
-while time.time() < deadline and not os.path.exists(ready) and child.poll() is None:
+child = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.PIPE)
+while not os.path.exists(ready) and child.poll() is None:
     time.sleep(0.1)
 
 result = {"pid": child.pid, "scanned": False, "regions": 0, "bytes": 0,
@@ -39,8 +38,6 @@ try:
             if len(fields) < 2 or "r" not in fields[1]:
                 continue
             lo, hi = (int(x, 16) for x in fields[0].split("-"))
-            # [vsyscall] sits above the top of the address space a seek offset can hold, and
-            # a very large mapping is a reservation nothing has written to.
             if hi - lo > (1 << 30) or lo >= (1 << 63):
                 continue
             try:
@@ -56,6 +53,7 @@ try:
 except OSError as e:
     result["scan_error"] = (result["scan_error"] + " " + f"mem: {e}").strip()
 
+child.stdin.close()
 result["exit"] = child.wait()
 with open(out_file, "w") as f:
     json.dump(result, f)

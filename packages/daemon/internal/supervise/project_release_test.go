@@ -1,90 +1,129 @@
 package supervise
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// The project release's suspension ranks above the idle release's and below the daemon's
-// (suspensionRank). So the release takes over a claim an idle release is stopping, and the next
-// boot starts it rather than leaving it for a wake; a linger, park or close that lands during the
-// release takes over a claim it stopped, and an operator's suspend takes it over too, which is how
-// the release holds the claims of a pod it leaves. It takes over nothing stronger: not the
-// daemon's, the operator's, a root's exit or one recorded before migration 0038.
-func TestTheProjectReleasesSuspensionRanksBetweenTheIdleReleaseAndTheDaemon(t *testing.T) {
+func TestAProjectReleasesEndOfAClaimInATurnWaitsForItsBoundThenCutsTheTurn(t *testing.T) {
+	t.Parallel()
+	for _, release := range []bool{true, false} {
+		t.Run(map[bool]string{true: "the project release's end", false: "control: a backlog's end"}[release], func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			h.reach(StateReady)
+			h.must(RequestDeliver{Claim: h.token, Task: "Continue testing.", ID: "outbox:9", Phase: phase.Testing, Generation: 1})
+			h.must(StreamTurnStart{Claim: h.token})
+			h.wantState(StateWorking)
+
+			end := RequestEnd{Claim: h.token, Reason: "the issue's pods move", ProjectRelease: release}
+			if err := h.handle(end); !errors.Is(err, ErrInTurn) {
+				t.Fatalf("the end before the bound = %v, want ErrInTurn", err)
+			}
+			h.wantState(StateWorking)
+			if h.claim().ProjectReleaseStopped {
+				t.Fatal("an end that changed nothing marked the claim")
+			}
+
+			end.CutsTurn = true
+			h.must(end)
+			h.wantState(StateQueued)
+			got := h.claim()
+			if got.ProjectReleased() != release || h.store.load(h.token).ProjectReleaseStopped != release {
+				t.Fatalf("after the cut the claim is marked %t, stored %t; want %t", got.ProjectReleaseStopped, h.store.load(h.token).ProjectReleaseStopped, release)
+			}
+			p := got.Pending
+			switch {
+			case release && (p == nil || p.Task != "Continue testing." || !p.Interrupted || !p.ConfirmedAt.IsZero()):
+				t.Fatalf("after the release's cut pending %+v, want the phase task kept, interrupted and unconfirmed", p)
+			case !release && p != nil:
+				t.Fatalf("after the backlog's cut pending %+v, want the phase task retired", p)
+			}
+		})
+	}
+}
+
+func TestAProjectReleasesEndTakesTheClaimOutOfItsRound(t *testing.T) {
+	t.Parallel()
+	for _, release := range []bool{true, false} {
+		t.Run(map[bool]string{true: "the project release's end", false: "control: the daemon's end"}[release], func(t *testing.T) {
+			t.Parallel()
+			h := updateHarness(t, PodUpdateContract)
+			h.reach(StateIdle)
+			h.openUpdate(testRound, testReasons)
+			h.wantRound(testRound)
+			h.must(RequestEnd{Claim: h.token, Reason: "the issue's pods move", ProjectRelease: release})
+			h.wantState(StateQueued)
+			want := testRound
+			if release {
+				want = ""
+			}
+			if got, stored := h.claim().UpdateRound, h.store.load(h.token).UpdateRound; got != want || stored != want {
+				t.Fatalf("after the end the claim's round is %q, stored %q; want %q", got, stored, want)
+			}
+		})
+	}
+}
+
+func TestTheProjectReleasesMarkIsItsEndsAlone(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		first SuspendSource
-		then  SuspendSource
-		want  SuspendSource
+		name   string
+		then   func(h *harness)
+		marked bool
 	}{
-		{name: "it takes over a claim the idle release suspended", first: SuspendedByReleased, then: SuspendedByProjectRelease, want: SuspendedByProjectRelease},
-		{name: "the idle release does not take a claim it stopped back", first: SuspendedByProjectRelease, then: SuspendedByReleased, want: SuspendedByProjectRelease},
-		{name: "the daemon's suspend takes over a claim it stopped", first: SuspendedByProjectRelease, then: SuspendedByDaemon, want: SuspendedByDaemon},
-		{name: "the operator's suspend takes over a claim it stopped", first: SuspendedByProjectRelease, then: SuspendedByOperator, want: SuspendedByOperator},
-		{name: "it does not take over the daemon's", first: SuspendedByDaemon, then: SuspendedByProjectRelease, want: SuspendedByDaemon},
-		{name: "it does not take over the operator's", first: SuspendedByOperator, then: SuspendedByProjectRelease, want: SuspendedByOperator},
+		{name: "the control: nothing after the release's end", then: func(*harness) {}, marked: true},
+		{name: "an operator's stop after it", then: func(h *harness) { h.must(RequestStop{Claim: h.token, By: AskedByOperator}) }},
+		{name: "a close of the issue after it", then: func(h *harness) { h.must(RequestIssueClose{Claim: h.token}) }},
+		{name: "the boot's start after it", then: func(h *harness) { h.must(RequestSpawn{Claim: h.token}) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			h := newHarness(t)
-			suspendedBy(h, tc.first)
-			h.must(RequestSuspend{Claim: testToken, Reason: "the test suspends it again", By: tc.then})
-			if got := h.store.load(testToken).SuspendedBy; got != tc.want {
-				t.Fatalf("a %s suspend of a claim suspended by %s stored %q, want %q", tc.then, tc.first, got, tc.want)
+			h.reach(StateIdle)
+			h.must(RequestEnd{Claim: h.token, Reason: "the project release ends it", ProjectRelease: true})
+			if c, stored := h.claim(), h.store.load(h.token); !c.ProjectReleased() || !stored.ProjectReleaseStopped {
+				t.Fatalf("after the release's end the claim is %s, marked %t, stored marked %t; want queued and marked",
+					c.State, c.ProjectReleaseStopped, stored.ProjectReleaseStopped)
 			}
-			h.wantState(StateSuspended)
-			h.wantCalls("Suspend", 1)
+			tc.then(h)
+			if got, stored := h.claim().ProjectReleaseStopped, h.store.load(h.token).ProjectReleaseStopped; got != tc.marked || stored != tc.marked {
+				t.Fatalf("the mark is %t, stored %t; want %t", got, stored, tc.marked)
+			}
 		})
 	}
 
-	t.Run("it does not take over a suspension recorded before migration 0038", func(t *testing.T) {
+	t.Run("a claim whose session had already ended is not marked", func(t *testing.T) {
+		t.Parallel()
 		h := newHarness(t)
-		suspendedBy(h, SuspendedByDaemon)
-		c := h.claim()
-		c.SuspendedBy = SuspendedByUnknown
-		if err := h.store.PutClaim(h.ctx, c); err != nil {
-			t.Fatal(err)
-		}
-		h.restart()
-		h.must(RequestSuspend{Claim: testToken, Reason: "the project release stops it", By: SuspendedByProjectRelease})
-		if got := h.store.load(testToken).SuspendedBy; got != SuspendedByUnknown {
-			t.Fatalf("the project release's suspend of an unknown suspension stored %q, want unknown", got)
-		}
-	})
-
-	t.Run("it does not take over a root's own exit", func(t *testing.T) {
-		h := newHarnessOf(t, rootClaim())
 		h.reach(StateIdle)
-		h.exit()
-		h.wantState(StateSuspended)
-		h.must(RequestSuspend{Claim: rootToken, Reason: "the project release stops it", By: SuspendedByProjectRelease})
-		if got := h.store.load(rootToken).SuspendedBy; got != SuspendedByExit {
-			t.Fatalf("the project release's suspend of a root that exited stored %q, want exit", got)
+		h.must(RequestEnd{Claim: h.token, Reason: "the daemon ends it"})
+		h.must(RequestEnd{Claim: h.token, Reason: "the project release ends it", ProjectRelease: true})
+		if c := h.claim(); c.ProjectReleased() || h.store.load(h.token).ProjectReleaseStopped {
+			t.Fatal("the release marked a claim whose session had already ended")
 		}
 	})
 }
 
-// A phase task queued on a claim survives the project release's suspension, as it survives an
-// operator's: the release ends no phase, and the next boot's start resumes the same claim by rule,
-// which sends that task again. A turn the release cut at its bound goes back to waiting that way,
-// and the boot's start carries no task of its own.
-func TestAProjectReleaseSuspensionKeepsThePendingPhaseTaskForTheBootsStart(t *testing.T) {
+func TestAProjectReleasesEndKeepsThePendingPhaseTaskForTheBootsStart(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "Continue testing.", ID: "outbox:7", Phase: phase.Testing, Generation: 1})
-	h.must(RequestSuspend{Claim: testToken, Reason: "the project release stops it", By: SuspendedByProjectRelease})
-	h.wantState(StateSuspended)
+	h.must(RequestEnd{Claim: testToken, Reason: "the project release ends it", ProjectRelease: true})
+	h.wantState(StateQueued)
 	if pending := h.claim().Pending; pending == nil || pending.Task != "Continue testing." || pending.Phase != phase.Testing {
-		t.Fatalf("after the project release's suspension pending %+v, want the phase task kept", pending)
+		t.Fatalf("after the project release's end pending %+v, want the phase task kept", pending)
 	}
 	h.restart()
-	h.must(RequestRuleResume{Claim: testToken, Reason: "the boot starts a claim the project release stopped"})
+	h.must(RequestSpawn{Claim: testToken})
 	h.reach(StateReady)
 	if pending := h.claim().Pending; pending == nil || pending.Task != "Continue testing." {
-		t.Fatalf("after the boot's resume pending %+v, want the original phase task", pending)
+		t.Fatalf("after the boot's start pending %+v, want the original phase task", pending)
 	}
 	if prompts := h.wantPrompts(2); prompts[1].Message != prompts[0].Message {
-		t.Fatalf("the boot's resume sent %q, want the task the cut turn was given, %q", prompts[1].Message, prompts[0].Message)
+		t.Fatalf("the boot's start sent %q, want the task the ended session was given, %q", prompts[1].Message, prompts[0].Message)
 	}
 }

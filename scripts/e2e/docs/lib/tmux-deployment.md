@@ -7,10 +7,8 @@ The scratch Legion deployment a stage proof on tmux runs its daemon in, which [`
 drop_role_environment
 ```
 
-It defines functions alone, so a proof sources it before anything else and calls `drop_role_environment` at once.
 Its other functions call [`lib/rig.sh`](./rig.md#librigsh), `lib/dispatch-identity.sh`, [`lib/dispatch-broker.sh`](./dispatch-broker.md#libdispatch-brokersh), [`lib/workflow.sh`](./workflow.md#libworkflowsh) and `lib/nats-server.sh`, which the proof sources before it calls them.
-The file's header lists the variables the proof sets and those the functions set.
-Each proof keeps its own `legion.yaml` (`write_legion_config`) and its own `agent_descendant`, the pane's agent the watcher reads, since those are where the two differ: the Claude Code proof puts its implementer on Claude Code, and the multi-task proof builds every binary from the release under test.
+A proof keeps its own `legion.yaml` (`write_legion_config`) and its own `agent_descendant`, the pane's agent the watcher reads, where its agents differ: the Claude Code proof puts its implementer on Claude Code, while the proofs whose every agent is an Oh My Pi pane, [`multi-task-release.sh`](../multi-task-release.md#multi-task-releasesh) and [`workflow-production.sh`](../workflow-production.md#workflow-productionsh), share those of [`lib/tmux-proof.sh`](./tmux-proof.md#libtmux-proofsh).
 
 Each item below names a function, then what it does.
 
@@ -20,10 +18,12 @@ Each item below names a function, then what it does.
   An operator's own Envoy and Dispatch variables stay, since on the proxy route the daemon's token command trades in that session at the secrets broker;
   `role_environment_dropped` holds the names it dropped, never their values
 
-- `start_postgres`, `start_nats`, `stop_rig_services`
+- `require_postgres`, `start_postgres`, `start_nats`, `stop_rig_services`
 
-  the rig's Postgres and NATS, docker containers where `docker` is on `PATH`, and otherwise a private cluster of the host's `legion-testpg`, for the user named after `deployment_tag`, and the nats-server `packages/envoy/go.mod` pins, built for the run;
-  [`lib/workflow.sh`](./workflow.md#libworkflowsh)'s `db_value` reads the daemon's database on whichever started
+  the rig's Postgres and NATS: a private cluster of the checkout's `packages/daemon/docker/legion-testpg`, for the user named after `deployment_tag`, on a socket under `work` alone, and the nats-server `packages/envoy/go.mod` pins, built for the run and started with `-p -1`, so the kernel chooses its port, which the run reads from the server's log;
+  neither server is a container: a test must not publish a host port that Docker chooses;
+  `require_postgres` refuses, by name, a `work` that is no absolute path of letters, digits, `/`, `.`, `_` and `-` alone, since the socket's directory is part of each PostgreSQL URL, and a machine where `legion-testpg check` finds no server, no `en_US.UTF-8` locale, no pgvector or no pg_textsearch;
+  [`lib/workflow.sh`](./workflow.md#libworkflowsh)'s `db_value` reads the daemon's database there with `psql`
 
 - `resolve_omp`
 

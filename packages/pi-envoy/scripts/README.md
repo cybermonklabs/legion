@@ -118,11 +118,12 @@ predecessor that is gone or is the claimant's own client instance (dispatch://IN
 A5 of its spec); and once a session that holds a role restarts, the role lookup and the session
 listing name the same holder (dispatch://INFRA-2747). It is the only smoke here that needs
 neither a model provider nor a deployment, only the tools its prerequisites (below) list, so CI
-runs it as the Bazel target `//packages/pi-envoy:smoke_role_takeover`, in the `test-arm64` leg.
+runs it as five Bazel targets, `//packages/pi-envoy:smoke_role_takeover_<group>`, each a group of
+its rows (`--rows`).
 
 It builds natsd, fixturebuckets and the listener from the checkout, or uses those binaries from
-the directory `LEGION_ENVOY_STACK_BIN` names, which in CI the `test-arm64` leg's prepare step
-(`.github/scripts/ci-leg.sh prepare`) builds all three into, once, and sets for the target. It
+the directory `LEGION_ENVOY_STACK_BIN` names, which each Bazel target sets to the declared
+`envoy_stack` tool. It
 provisions the local NATS server with the copied buckets before starting the listener, as
 [`packages/envoy-client/test/envoy-stack.ts`](../../envoy-client/test/envoy-stack.ts) does.
 Real client processes drive the listener on loopback:
@@ -154,7 +155,7 @@ Slack events and reads which sessions were shown them (`ENVOY_ROLE_TOPICS`, in t
 README). `{"op":"entries"}` answers the session's branch, the `envoy-role-claim` records among
 them, so that test compares the client instance id a claim recorded with the one the listener's
 role lookup names. It runs only with `LEGION_E2E_ENVOY_STACK=1`, which the env of its target
-`//packages/pi-envoy:bun_test_role_topics` sets, in the `test-arm64` leg.
+`//packages/pi-envoy:bun_test_role_topics` sets.
 
 [`scripts/e2e/nats-callout-sessions.sh`](../../../scripts/e2e/docs/nats-callout-sessions.md#nats-callout-sessionssh)
 drives the same two clients as the sessions of its stack behind the NATS auth service, with no
@@ -236,7 +237,8 @@ The run ends with `SMOKE ROLE TAKEOVER PASS:`, or with the rows that did not hol
 
 - **INFRA-2747**, one row — a session that holds a role restarts: its Oh My Pi process is
   killed, a new one starts under the same session id and is granted the role once the live
-  window passes, and within 90 seconds of that process's first registration
+  window passes, and within 10 seconds of that process's first registration (90 seconds under
+  `SMOKE_DROP_ROLE_FROM_COPY=1`, below)
   `GET /v1/roles/<role>` and `GET /v1/sessions?include=unresponsive` name the same holder, or
   both name none. The lookup reads the claim record and the listing the listener's copy of the
   role claims, so a copy that lost the claim shows as the holder listed with no role. The
@@ -252,6 +254,7 @@ bash packages/pi-envoy/scripts/smoke-role-takeover.sh
 LEGION_ENVOY_STACK_BIN=<dir> bash packages/pi-envoy/scripts/smoke-role-takeover.sh
 bash packages/pi-envoy/scripts/smoke-role-takeover.sh --base-rev 'remote_bookmarks(exact:"main", exact:"origin")'
 bash packages/pi-envoy/scripts/smoke-role-takeover.sh --listener-bin <built listener>
+bash packages/pi-envoy/scripts/smoke-role-takeover.sh --rows row9_no_instance,row10_live_restart
 SMOKE_DROP_ROLE_FROM_COPY=1 bash packages/pi-envoy/scripts/smoke-role-takeover.sh \
   --listener-bin <scratch build that serves the drop route>   # the INFRA-2747 row's control
 ```
@@ -265,6 +268,9 @@ go build -o <dir>/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixture
 
 The smoke uses those binaries even if you edit `packages/envoy` after the build. It refuses with
 exit 2 if the directory is not absolute or any of the three files is missing or not executable.
+
+`--rows <row>,<row>` drives only the named rows, in that order, against one stack; it refuses a
+name that is not one of the smoke's row functions (`row1_omp` to `row10_live_restart`).
 
 `--base-rev <rev>` builds only the listener from that revision, leaving every client as it is in
 the working copy. Against `main@origin` at `b601d25b` (2026-11-13) none of the eighteen rows
@@ -291,7 +297,8 @@ asks the listener to take the role out of its copy of the role claims
 the listing once and requires that the drop took the role out of it, sends the process no
 heartbeat, and requires at the end that the process sent no registration and no claim, so
 nothing but the listener's own repair can put the role back in the copy. The comparison starts
-once the drop has answered and keeps the same window. Only a scratch build serves the route: a
+once the drop has answered and its window is 90 seconds: the listener reads the role claim bucket
+whole once a minute, and that read repairs the copy. Only a scratch build serves the route: a
 patch that adds it is applied to a `git archive` of the revision under `$TMPDIR`, built there with
 `go build ./cmd/listener`, and passed with `--listener-bin`. The patch is never committed. A
 listener that repairs its copy within the window passes the row; one that does not lists the

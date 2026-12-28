@@ -6,16 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
-// TestTheBackfillReadsTheTrailersOfAStoredRowThatHasNone: a delivery row stored before
-// 20261128154633 added the trailer keys, or by the release before this one while both run, holds
-// null in both trailer columns, which the batch would read as no trailer, while its four other
-// inputs are stored. A backfill that took only a row whose inputs are all unread passed it over
-// for good, so the row stayed credited to the issue its body only mentions, while its head row,
-// read again under rule 10, was credited to the issue its trailer names: two rows of one pull
-// request disagreeing for good. The backfill reads such a row from GitHub once more and stores its
-// trailer keys, and the batch then credits it as the head row is credited. Until that read the
-// batch leaves the row as it is stored: each move it makes appends an event, and a move by the
-// mentions alone would be one the read then takes back.
 func TestTheBackfillReadsTheTrailersOfAStoredRowThatHasNone(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

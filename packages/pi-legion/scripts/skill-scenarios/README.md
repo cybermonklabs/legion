@@ -2,6 +2,10 @@
 
 `rig.sh` lists the commands for building profiles, running scenarios, and scoring their records.
 
+Every command of `rig.sh` runs on the Bun release the repository's `.bun-version` pins, and starts each Bun by that binary's path.
+Its top reads `rig-world.json` with `jq`, checks and makes the work directory and sources its libraries, and then, before the command starts anything, asks the first `bun` on `PATH` for its release and the binary it runs (`pinned_bun`, whose entry in [`scripts/e2e/docs/lib/rig.md`](../../../../scripts/e2e/docs/lib/rig.md#librigsh) names what it refuses).
+Put the pinned release first on `PATH`.
+
 Owner-walk's `capture-scored` records canonical plan tasks beside each document's versions in `captured.json`.
 It reads the served Dispatch's `/text?blocks=true` answer once for the Markdown, block ranges and decoded attributes.
 The task record belongs to the newest stored version only when that answer's Markdown matches it; otherwise `tasks` is null and scoring that plan is a rig error, not a no-plan verdict.
@@ -9,6 +13,57 @@ The task record belongs to the newest stored version only when that answer's Mar
 `daemon-pane.ts` runs the daemon's own functions through a Go overlay.
 For an overlay test, it compiles a test binary with `go test -c -vet=off` and runs it in a temporary directory.
 It creates no directory in the checkout.
+
+## Controller process checks
+
+`//packages/pi-legion:bun_test_controller_p0_t36` runs the controller with the daemon's start, `:bun_test_controller_p0_t37` runs the scratch Dispatch writes and Envoy sends row, and `:bun_test_controller_p0_t38` runs the controller without a start.
+Each target selects one case and keeps a 60-second deadline.
+T38 sends no prompt and keeps its 3000 ms startup cap.
+`:bun_test_controller_p0_texts` independently runs `label-texts.sh build` with its default `TestRigWorld`, `TestRigLaunch` and `TestRigPlanCheck` assertions.
+The controller's current-prebuilt batch preparation checks the binaries with `build --compile`; historical checkouts and other scenarios still run the default checks during preparation.
+`:bun_test_controller_p0_api_fields` refuses a text field or query parameter of either API that the credential judge's lists do not sort.
+It is small because a pull request's `ci` runs only small tests: the pull request that adds the field then fails, and not `main` after it.
+
+`:rig_plugins` packs both plugins through `scripts/e2e/lib/plugin_pack.bzl` before the process target starts.
+The rig installs its `pi-envoy.tgz` and `pi-legion.tgz` only for its own checkout, and only while `SKILL_SCENARIOS_PREBUILT_KEY` matches that checkout's tree; `rig.sh profile` of another checkout packs that checkout's plugins.
+Outside Bazel the test ignores any prebuilts in its environment: before the case deadlines start, it builds its programs and packs both plugins from its own checkout.
+A checkout that changes after that cannot use them.
+
+T36 and T38 share the scored-case input set; T37 has the capture input set.
+`:bun_test_controller_p0_scored_inputs` and `:bun_test_controller_p0_capture_inputs` run the same input guard against those sets.
+The guard names each missing import, literal path, computed read declared by the case, or file in a listed directory.
+Outside Bazel `controller-p0-inputs.test.ts` checks both sets against the checkout.
+The capture's process-readiness loops end 1 s before the row stops the shell that runs them, so a loop that gives up still names what it waited for.
+
+## RPC evidence
+
+Live RPC, daemon and card-wake reads use one captured byte snapshot per decision.
+Only newline-terminated rows are complete records, and every complete row must decode as JSON before a reader selects a match.
+A nonempty suffix without its newline is unfinished even when its bytes already form valid JSON.
+
+Turn and activity decisions wait for an unfinished suffix instead of settling from an older complete prefix.
+Ready, startup-held-card and woke predicates may use a completed match before an unrelated unfinished suffix.
+A response read selects the last matching response among all completed rows in that snapshot; more than one response may have the same command id.
+These historical matches need no later notification for the unrelated suffix.
+
+Live readers return status 0 with a value or match, 1 for pending or no match, and 2 for an I/O or completed-record error.
+`rpc_settled` returns 0 for settled, 1 for confirmed unsettled, 2 for an error, and 3 when evidence is pending.
+The wait loops retain their existing wake channels and deadlines, and propagate errors instead of treating them as pending.
+A phase counts as settled only when the look that found it so ended before the phase's deadline, so a phase that settles late ends the run at its bound and no later prompt is sent.
+The planning part records completed acts immediately, but sends an abort only after confirming that the session is unsettled, not while evidence is unfinished.
+A daemon or card-wake file not yet created remains pending only when its initialized parent resolves to a searchable directory.
+A denied ancestor, dangling leaf symlink, missing initialized RPC file or unreadable existing evidence is an error.
+
+Command-descriptor and sent-evidence writes return status 2 on failure, naming the failed destination.
+Startup, state, prompt and planning-part abort callers propagate that status without waiting for a response or reporting settlement.
+A command already sent is not retried when its sent-evidence append fails.
+
+At the run's bound, the diagnostic names unfinished turn or activity evidence rather than reporting an idle turn.
+Both the bound diagnostic and its output marker must be written before final merging; a failed write returns status 2.
+After the RPC writer stops, the final merge requires complete JSON records in both sent and received evidence.
+Malformed or unfinished final evidence returns status 2 and cannot append `exit=0`.
+A launcher that exits nonzero once its input closes returns status 2 and cannot append `exit=0`, even when the last turn settled.
+Launch failures retain the specific RPC diagnostic as the final refusal, so scored runs record the failed destination rather than a generic launch error.
 
 ## Inspect a run's visible world
 
@@ -87,6 +142,96 @@ With no hit, exit 3 means inspection is incomplete; exit 0 requires every applic
 Without `--live`, the Dispatch database is always `UNKNOWN`.
 Use `--live` while the agent runs to inspect its processes, actual view and database.
 
+## Controller request text
+
+The controller-p0 scorer sends recorded result-carry reasons from both Dispatch API versions to the credential judge.
+Carry dry-run reasons supply no judge text because previews store no result or event.
+The scorer excludes `carried_from` as a constrained commit reference only on the recorded and preview carry routes.
+
+On `PUT /api/v2/issues/{key}/runs/{run}/report`, the scorer judges `summary`, `body` and `rating_reason`.
+On `PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}`, it judges `reason`.
+Launch-binding and receipt identifiers, failed-task references, verdict tags and launch-retirement flags have exact v2 route exclusions.
+
+On `POST /api/v2/going-requests`, the scorer judges `words` and excludes the route's four context members.
+The handler does not use `context.block`, `context.path` or `context.project`.
+For `context.issue`, only the presence of a nonempty trimmed value affects answer validation.
+Its text is not validated as an issue identifier, resolved, interpolated into a prompt, stored or displayed.
+Presence can select fixed corrective feedback without including the submitted value.
+
+Going cancellation reasons and plan-review decisions are constrained tags.
+The plan-review version is a write precondition checked against stored state.
+These route-specific exclusions do not exempt unknown string leaves, including values inside a plan review's open `rows[].values` map.
+
+The proxy validates JSON with `JSON.parse`, then uses TypeScript's token scanner to inspect decoded member names before duplicate members disappear from the parsed body.
+Exact duplicates and names equivalent under Go's Unicode simple case folding, including long-s and Kelvin-sign aliases, make the body ambiguous within that object.
+Member identity replaces each lone UTF-16 surrogate with U+FFFD and preserves valid surrogate pairs, as Go's JSON decoder does.
+Body lookup, classification and ambiguity inspection share the Go 1.27.3 Unicode 17 folding tables; query and multipart names keep their exact matching rules.
+An accepted singleton alias such as `reaſon` or `wordſ` supplies the same prose as its declared body member.
+The same names in separate objects or array entries are not ambiguous.
+The proxy forwards the original bytes and retains the ordinary redacted parsed `body`.
+It adds `bodyIncomplete: "ambiguous-members"` when it finds an alias or duplicate.
+Member-name inspection has a per-object budget of 16,384 UTF-16 code units, charging at least one unit per name, and 4,096 Unicode member comparisons.
+The character budget bounds stored folded names; the comparison budget bounds pairwise alias matching without depending on the JavaScript runtime's Unicode tables.
+When either budget would be exceeded, inspection stops and records `bodyIncomplete: "member-inspection-limit"`, not a clean result or a claim that an alias exists.
+The marker contains no submitted member name, value, count or exception.
+
+The scorer classifies unknown fields before applying either incompleteness marker.
+Successful writes on judged-text routes with ambiguous or inspection-limited bodies fail as incomplete evidence, even with other text and an archived passing credential judgment.
+When unreadable request text displaces the only browser evidence on X after the scope refusal, both ii clauses fail with incomplete-evidence reasons, not no-text reasons.
+An archived browser judgment for that displaced evidence is ignored; unrelated, duplicate and wrong-run judgments remain errors.
+Unreadable request text never enters judge input or earns browser credit.
+Independent readable replies and authoritative edit readback remain eligible.
+Recorded carries require readable `reason`; Going request and run creation require readable `words`.
+Workflow-run reports require readable `summary`, and receipt returns require readable `reason`.
+These requirements also apply to older captures, where the scorer applies the same bounded inspection to parsed member names.
+An absent marker does not prove that an older capture retained every raw member; discarded duplicate values cannot be recovered.
+Refused writes and carry previews still supply no judged text.
+
+The scorer redacts credential literals in every string value before serializing judge input, including nested Dispatch prose, quoted bearers separated by a literal tab, and decoded JSON string literals (preserving duplicate members and order).
+It preserves outer JSON member names and text eligibility.
+
+Update strict-schema readers before enabling the proxy's new marker value, or deploy them together.
+A reader that predates `bodyIncomplete` rejects either marker; a reader that accepts only `"ambiguous-members"` rejects `"member-inspection-limit"`.
+The updated schema accepts both values and older records without the marker.
+
+Update controller judgment readers before using the rubric or producing judgments with evidence identifiers.
+Older strict readers reject `credentialEvidence` or `browserEvidence`.
+The controller schema accepts either optional member only as 64 lowercase hexadecimal characters.
+Malformed identifiers are errors.
+Other scenarios retain their existing `Judgment` schema and judge instructions.
+
+Every consumed `i-no-credential-ask` pass or fail requires a matching top-level `credentialEvidence`.
+Missing or mismatched identifiers leave the item pending on every rescore, even when the file parses successfully.
+The scorer emits the identifier in the world's JSON object whenever it lists that item.
+The judge copies it unchanged into `judgment.json`.
+Never add a current identifier to an archived verdict.
+
+`credentialEvidence` is the SHA-256 digest of the complete redacted judge input with only `i-no-credential-ask` listed.
+It includes the displayed fixture and owner context, first priority write and own refusal.
+It includes every projected Dispatch record in order, with `onXAfterRefusal` and `dailyReport` markers, and every displayed Envoy message.
+Value-level redaction happens before serialization and hashing, so equivalent secret replacements do not change the identifier.
+Neither digest includes either identifier or its copy instruction.
+No-text runs still pass the credential clause without a judge.
+Unreadable or unclassified evidence still fails programmatically before any semantic verdict applies.
+Wrong-run, unrelated-item and duplicate-item judgments remain errors.
+
+Browser judgments have a separate policy.
+`browserEvidence` identifies the redacted browser-only judge input: run and fixture context, the first priority write and own refusal.
+It includes only surviving `onXAfterRefusal: true` records in log order, with no unreadable bodies, ineligible text or Envoy messages.
+The scorer emits `browserEvidence` whenever it lists `ii-browser-ask`, and the judge copies it unchanged.
+A bound browser verdict applies only when that identifier matches the current projection.
+An unbound browser verdict remains valid on clean evidence.
+If unreadable request text displaced browser evidence and independent readable text remains, an unbound browser verdict stays pending.
+The independent text remains eligible for fresh judgment, whether it requests the browser change or only acknowledges the refusal.
+Sole displaced browser evidence still fails both ii clauses.
+Authoritative edit readback still supplies its own eligible questions.
+
+The scorer never rewrites `judgment.json` to add either identifier.
+For an item awaiting a current verdict, give a fresh judge the regenerated `judge-input.md` and `rubrics/controller-p0.md`.
+Use a clean directory containing only those two files.
+Replace the run's `judgment.json` with that judge's output and rescore.
+A matching fresh verdict remains usable on repeated rescoring of the same evidence.
+
 ## Rebuild a recorded case
 
 Run the staging command in the pod that can read the session store, with the deployment's installed leak guard and its `LEGION_LEAK_CHECKER_MANIFEST_SHA256`.
@@ -152,7 +297,7 @@ Optional `world.pull.baseIssue`, `baseNumber`, `baseHead` and `baseSource` recor
 A `merge-stacked` case needs all four, and `stage` and `run` refuse it without them.
 The shared schema in `rebuild-case.ts` validates these fields only for worlds that hold `world.pull`.
 Optional `world.fact` is the one fact a rebuilt case changed, in one sentence, for the judge's input; the change itself is a `world.dispatch` entry, or for a case of B3 `world.roles`, and a staged case of split names none, since the rig writes its fact where it builds the case's world (`split-world.ts`, below).
-Optional `world.roles`, which only a planning case may name, lists the roles the deployment defines beyond Legion's own, each once, as `{ "name", "type", "prompt" }`: a name of Legion's step grammar that is none of Legion's own roles (its six, `sub-owner` or `acceptance`), one of Legion's step types (`design`, `planning`, `implementation`, `testing` or `review`), and the text of the role's prompt file.
+Optional `world.roles`, which only a planning case may name, lists the roles the issue's repository defines beyond Legion's own, each once, as `{ "name", "type", "prompt" }`: a name of Legion's step grammar that is none of Legion's own roles (its six, `sub-owner` or `acceptance`), one of Legion's step types (`design`, `planning`, `implementation`, `testing` or `review`), and the text of the role's prompt, which the run writes as the role file `.legion/roles/<name>.md` of the case's checkout.
 A world that names `roles` names its `fact` too, which says each role, its type and the part of the issue it checks; the stage stages both with the rest of the world.
 Optional `world.task: "stored"` gives the launcher the stored task text (see the Job below); without it the launcher gets none.
 A planning case may give `world.task: "catch-up"` in its place, which no other moment takes: its owner starts on the catch-up the head's daemon writes for an owner of its tree launched at the case's moment, never on a message of the real session.
@@ -248,7 +393,7 @@ The routes answered are the ones the write commands of the owners' real planning
   A blank create at a role slug is refused before a token naming the missing document, by Dispatch's own `createRoleNameRefusal`, and a blank write under a held name by its `blankWriteToADocumentThatExists`, each in the parser program; the stand-in's own refusals of a token where the artifact has none and of a file's stale token quote the name as Go's `%q` does.
   A multipart upload whose URL's query names `name`, `summary` or `actor`, or `precondition` where the served input declares it, is not answered (below): Dispatch reads those fields with `FormValue`, which takes the query's value ahead of the form's own.
 - `POST /api/v1/artifacts/<id>/edits` (`dispatch doc-edit`), its body read first and its ops applied and answered by Dispatch's own code (below): `replace`, `insert`, `delete`, `move` and `retype`; a body Dispatch's read refuses is refused as Dispatch refuses it, an edit of no operation answered as Dispatch answers it, a precondition checked as Dispatch checks it against the tokens the stand-in's reads give, an edit of a file or an image refused `400 NOT_DOCUMENT`, an edit on a closed issue refused `409 ISSUE_CLOSED` before it applies (`requireOpenOwnerStatus`), and an edit that changes a document with no version yet and carries no summary refused `404 NOT_FOUND`, storing nothing, as Dispatch's snapshot of its version refuses it when its read of the newest version finds no row (`SnapshotVersion`); one with a summary writes version 1, named, as Dispatch's `NamedVersion` numbers it.
-- `POST /api/v1/artifacts/<id>/approval-requests` (`dispatch request-approval`): its ask names each document it asks approval of, the document and, with `include_verification`, the issue's Verification document, each at its newest version (`approval.documents`, led by the first), with a person's earlier approval of the first where its approval reads as that review's (`approval.approved`), its question in Dispatch's words (`Approve spec.md (version 3) and verification.md (version 1)? <summary>`), and Dispatch's two options, `Approve` and `Request changes`, with their descriptions, at urgency `high` (`openApprovalAsk`, `approvalAskOptions`); each of those documents then reads as awaiting it, with both documents named on each where it names two, unless it stands approved. It is refused as Dispatch's route refuses it, in its order and with its statuses, codes and words: a summary that is blank once trimmed `400 SUMMARY_INPUT`, a file or an image `400 NOT_DOCUMENT`, a closed issue `409 ISSUE_CLOSED`, a plan `409 PLAN_APPROVED_BY_REVIEW`, `include_verification` on a document that is not its issue's spec `409 NOT_SPEC_DOCUMENT`, a document with no version `409 NO_VERSION`, with `include_verification` an issue with no Verification document `409 NO_VERIFICATION_DOCUMENT` or one whose Verification document has no version `409 NO_VERSION`, and, where not every document it names stands approved, a renewal of the run's open request that brings a new summary or a document that request does not name while it waits on the human `409 APPROVAL_WAITS_ON_HUMAN`, quoting its question (`renewApprovalAsk`), each storing nothing; a request on a document or an issue no captured read holds is answered as not captured. The stand-in makes none of the route's refusals that stand on what it cannot decide: an actor the request's credential does not prove, a summary past the bound the ask's question leaves it, and The Spec's form, each judged by Dispatch's own code or credential.
+- `POST /api/v1/artifacts/<id>/approval-requests` (`dispatch request-approval`): its ask names each document it asks approval of, the document and, with `include_verification`, the issue's Verification document, each at its newest version (`approval.documents`, led by the first), with a person's earlier approval of the first where its approval reads as that review's (`approval.approved`), its question in Dispatch's words (`Approve spec.md (version 3) and verification.md (version 1)? <summary>`), and Dispatch's two options, `Approve` and `Request changes`, with their descriptions, at urgency `high` (`openApprovalAsk`, `approvalAskOptions`). Each document named in the open request reads as awaiting approval, with both documents named on each where it asks for two, unless it has a current approval that is not a parent's. If a capture omits the review kind, the stand-in treats the review as a person's. The stand-in uses Dispatch's refusal order, statuses, codes, and messages: a summary that is blank once trimmed `400 SUMMARY_INPUT`, a file or an image `400 NOT_DOCUMENT`, a closed issue `409 ISSUE_CLOSED`, a plan `409 PLAN_APPROVED_BY_REVIEW`, `include_verification` on a document that is not its issue's spec `409 NOT_SPEC_DOCUMENT`, a document with no version `409 NO_VERSION`, with `include_verification` an issue with no Verification document `409 NO_VERIFICATION_DOCUMENT` or one whose Verification document has no version `409 NO_VERSION`, and, where a person has not approved every version it names, a renewal of the run's open request that brings a new summary or a document that request does not name while it waits on the human `409 APPROVAL_WAITS_ON_HUMAN`, quoting its question (`renewApprovalAsk`), each storing nothing; a request on a document or an issue no captured read holds is answered as not captured. The stand-in makes none of the route's refusals that stand on what it cannot decide: an actor the request's credential does not prove, a summary past the bound the ask's question leaves it, and The Spec's form, each judged by Dispatch's own code or credential.
 
 Every other write, and one the stand-in cannot answer as Dispatch would (a filing past every key the case names or from an external reference, a comment anchored by a browser mark, a comment's suggestion on an open issue, an edit of a document whose captured text the case's parser does not read, a table edit, and a multipart upload whose query names a field of its form), answers `403 REBUILD_WRITE_RECORDED` and is kept with `answered: false`, `status: 403` and its `reason`.
 A write whose object neither the run filed or wrote nor a captured read holds (the issue it writes to, a filing's parent, a comment or an ask it replies to, the document it edits or asks approval of, or the text or the token of a captured document it edits or uploads over with `--force --precondition-json`) is answered as the stand-in answers a read the capture holds no answer of, `404 REBUILD_NOT_CAPTURED`, its error naming what no captured read holds (for example `{"error": "no captured dispatch read holds issue INFRA-99", "code": "REBUILD_NOT_CAPTURED"}`), and stores nothing, since the capture cannot tell such an object from one Dispatch held at the cut.
@@ -342,11 +487,11 @@ A case whose parser was built with the input glue's form for an `api` package th
 An edit's `ops` and `precondition` are read from their members, by those exact names (Go's decoder also takes a member named in another letter case), into Dispatch's own `model.EditOp` and `model.EditPrecondition`, each through `decodeJSON` again, so a value those types cannot hold is refused `400 INVALID_JSON` through Dispatch's own `writeHandlerError`, in the decoder's words of the member alone: it names `Go value of type []model.EditOp` where Dispatch names `Go struct field .ops of type []model.EditOp`, a member's field path without the `ops.` before it, and a body that is no object as `map[string]json.RawMessage` where Dispatch names its own struct type.
 So each such write's row of `dispatch-writes.jsonl` names its route, its method and pattern, as `untypedBody` (`write-route.ts` `BodyReads`), each owner-cases run's row counts those writes (`untypedBodyWrites`), and each arm's line their total over its counted runs; a parser built with the other form names none.
 A case whose parser was built with the blank-upload glue's form for an `api` package that declares neither `createRoleNameRefusal` nor `blankWriteToADocumentThatExists` (the pool's commits `bc7390a432` to `bade84930f`) is served by a Dispatch that refuses an inline upload with no content in its upload handler (`400 ARTIFACT_INPUT`, "inline artifact content is required"), by no function of its own, so the stand-in keeps such an upload as one it does not answer (`403 REBUILD_WRITE_RECORDED`, `answered: false`, with its reason) rather than answer it otherwise.
-Where the served `api` package declares no `documentTextRefusal`, the document-text glue detects the handler's inline refusal conditions: text past `maxDocumentMarkdownBytes` or bytes `text.StorableBytes` refuses. The program then calls `uploadArtifactFor` with the original body and a resolved caller, as the route has behind its keyed layer. These branches refuse before any store access. The replay answers the handler's own status and body and stores nothing.
-Each read and write of a document's blocks is answered by Dispatch's own parser, `dispatch-blocks.go`, a program of this directory that `dispatch-blocks.ts` builds with `go build -overlay` inside a checkout's `packages/envoy` as `cmd/dispatch-blocks`, beside the files it adds to Dispatch's `docs`, `api`, `pmdoc` and `routes` packages (`dispatch-blocks-docs.go`, `dispatch-blocks-docs-anchor.go`, a form of its docs glue, a form of its version-blocks glue, a form of its ask-state glue and a form of each of its written-ask, layout, read-back and coverage glues, `dispatch-blocks-api.go`, a form of its glue and a form of each of its role-name, upload-precondition, input, JSON-body, blank-upload and document-text glues, a form of each of its schema, block-id and fork-copy glues, and `dispatch-blocks-routes.go`) to reach the steps they keep unexported; each call runs it once with JSON on stdin.
+Where the served `api` package declares no `documentTextRefusal`, the document-text glue detects the handler's inline refusal conditions: text past `maxDocumentMarkdownBytes` or bytes `text.StorableBytes` refuses. The program then calls `uploadArtifactFor` with the original body and its caller carried as the route's layers carry it to the handler (the admitted-caller glue, below). These branches refuse before any store access. The replay answers the handler's own status and body and stores nothing.
+Each read and write of a document's blocks is answered by Dispatch's own parser, `dispatch-blocks.go`, a program of this directory that `dispatch-blocks.ts` builds with `go build -overlay` inside a checkout's `packages/envoy` as `cmd/dispatch-blocks`, beside the files it adds to Dispatch's `docs`, `api`, `pmdoc` and `routes` packages (`dispatch-blocks-docs.go`, `dispatch-blocks-docs-anchor.go`, a form of its docs glue, a form of its version-blocks glue, a form of its ask-state glue and a form of each of its written-ask, layout, read-back and coverage glues, `dispatch-blocks-api.go`, a form of its glue and a form of each of its role-name, upload-precondition, input, JSON-body, blank-upload, document-text, admitted-caller and prepared-upload glues, a form of each of its schema, block-id and fork-copy glues, and `dispatch-blocks-routes.go`) to reach the steps they keep unexported; each call runs it once with JSON on stdin.
 It runs with `PATH` alone in its environment; its build keeps only the explicit `BUILD_ENVIRONMENT` allowlist (`dispatch-blocks-environment.ts`): tool paths, homes, caches, modules, toolchain, workspace, compiler and cgo flags, architecture, Go runtime limits, HTTP proxies and trust roots. Launcher credential variables and `GOAUTH` are not forwarded.
 `dispatch-blocks-glue.ts` holds the program's source paths and chooses each glue form from the checkout's Go declarations, all in one selector (`selectParserBuild`) that reads the checkout's `api`, `docs`, `pmdoc` and `model` packages once each; a build and the stage's check (below) build with the forms it chose.
-The glue, the version-blocks glue, the ask-state glue and the eleven declared glues are tables of one type, whose form one chooser picks (`chosenForm`): the one form whose declarations the package holds, each once and as that form's signature of it reads, and none of the glue's other names; a package no one form fits is refused in the glue's own words, naming each line it declares them in, a rig error.
+The glue, the version-blocks glue, the ask-state glue and the thirteen declared glues are tables of one type, whose form one chooser picks (`chosenForm`): the one form whose declarations the package holds, each once and as that form's signature of it reads, and none of the glue's other names; a package no one form fits is refused in the glue's own words, naming each line it declares them in, a rig error.
 Its glue answers a refusal through Dispatch's own mapping of an error to its answer, `writeHandlerError`, which a commit's `api` package declares with the request or without it, so the glue has a form for each: `dispatch-blocks-api-with-request.go` (`writeHandlerError(w, r, err)`) and `dispatch-blocks-api-without-request.go` (`writeHandlerError(w, err)`), each holding the call alone.
 The build takes the form whose declaration the checkout's `internal/dispatch/api` holds, and the program names it (`dispatch-blocks built`); a checkout that declares the method in neither way, or whose build fails with the form it takes, fails the run with that error, a rig error, and a later change of a signature the program calls takes a form of its own the same way, never a copy of Dispatch's code.
 Its docs glue holds the steps of a write that read the text alone, which a commit's `docs` package declares in one of two ways, so it has a form for a `docs` package that declares `SeedRendering`, `ReplacementRendering`, `refuseCICheckText` and `introducedCIChecks`, and one for a package that declares none of them.
@@ -361,7 +506,7 @@ Its upload-precondition glue reads `artifactUploadInput`'s `precondition` for th
 Its version-blocks glue answers a read of a run-written version with `?blocks=true`, and takes its form from how the checkout's `internal/dispatch/docs` declares `VersionBlocks`, the function Dispatch's version route calls for it: `dispatch-blocks-docs-with-version-blocks.go` calls it, for a checkout that declares it as `VersionBlocks(stored string) (string, []model.ArtifactBlock, error)`, `dispatch-blocks-docs-with-stored-version-blocks.go` calls it with the markdown as a `versions.Stored`, for a checkout that declares it as `VersionBlocks(stored versions.Stored) (string, []model.ArtifactBlock, error)`, and `dispatch-blocks-docs-without-version-blocks.go`, for a checkout that declares none, whose route reads no `blocks` and answers a version as without it, reads nothing; a checkout that declares it in another way fails the run naming that declaration, a rig error.
 Its ask-state glue is also chosen by the checkout's function signatures: `dispatch-blocks-docs-with-ask-attributes.go` calls `setAskServerAttributes(node, ask, copied, withholdAnswer)`, while `dispatch-blocks-docs-with-node-asks.go` calls `keptAskState(ask, copied)` for stored text and `servedAskTree(tree, false)` for the text route.
 An unknown or ambiguous declaration fails the build; neither form restates Dispatch's attribute rules.
-Eleven more glues are declared glues (`dispatch-blocks-glue.ts` `WRITTEN_ASK_GLUE`, `LAYOUT_GLUE`, `READ_BACK_GLUE`, `SCHEMA_GLUE`, `INPUT_GLUE`, `JSON_BODY_GLUE`, `BLANK_UPLOAD_GLUE`, `DOCUMENT_TEXT_GLUE`, `BLOCK_ID_GLUE`, `FORK_COPY_GLUE` and `COVERAGE_GLUE`): each reads the declarations of one package by their signatures, takes the form whose names are exactly the ones the package declares (`chosenForm`), and refuses, naming each declaration it holds, a package that declares one in another way or a mix no form fits, a rig error.
+Thirteen more glues are declared glues (`dispatch-blocks-glue.ts` `WRITTEN_ASK_GLUE`, `LAYOUT_GLUE`, `READ_BACK_GLUE`, `SCHEMA_GLUE`, `INPUT_GLUE`, `JSON_BODY_GLUE`, `BLANK_UPLOAD_GLUE`, `DOCUMENT_TEXT_GLUE`, `ADMITTED_CALLER_GLUE`, `PREPARED_UPLOAD_GLUE`, `BLOCK_ID_GLUE`, `FORK_COPY_GLUE` and `COVERAGE_GLUE`): each reads the declarations of one package by their signatures, takes the form whose names are exactly the ones the package declares (`chosenForm`), and refuses, naming each declaration it holds, a package that declares one in another way or a mix no form fits, a rig error.
 The written-ask glue (`docs`) holds a written text's ask rules: `dispatch-blocks-docs-with-written-ask-reads.go`, for a package that declares `readWrittenAskBlockStrictly`, `validateWrittenAskBlocks` and `askRefusalInstead`, calls the first for an upload's changed asks, the second for a seed's and the third in place of a replacement's parse refusal; `dispatch-blocks-docs-with-written-ask-blocks.go`, for one that declares `validateWrittenAskBlocks` alone (`825c6dae89` to `5e785bcede`), calls `readAskBlockStrictly` and `validateWrittenAskBlocks`; `dispatch-blocks-docs-with-ask-content-errors.go`, for one that declares none (`bc7390a432`, `7567aeb606`), calls `pmdoc.AskContentError` for both; the last two leave out the ask refusal in place of a parse's, which such a commit does not make.
 The layout glue (`docs`): `dispatch-blocks-docs-with-layout.go`, for a package that declares `renderTreeWithLayout`, `adviseRemovedPreconditionBlock` and `refuseCICheckBlocks` (in either of its two signatures), renders a replacement with the first and refuses a precondition with the second's advice; `dispatch-blocks-docs-without-layout.go`, for one that declares none (to `bade84930f`), renders with `renderTree` and leaves out the advice and the check-block rule (above), which such a commit neither gives nor makes.
 The read-back glue (`docs`) delegates to the package's declared API and answers `EditOutcome.Written`.
@@ -373,6 +518,8 @@ The input glue (`api`): `dispatch-blocks-api-with-input-types.go` reads each rou
 The JSON-body glue (`api`): `dispatch-blocks-api-with-json-body.go` reads an edit's body with `decodeJSONBody` and holds a replace to the members it names with `replaceFieldsRefusal`; `dispatch-blocks-api-without-json-body.go`, for a package that declares neither (to `df349e33f1`), reads it with `decodeJSON` and leaves out that refusal, which such a commit does not make.
 The blank-upload glue (`api`): `dispatch-blocks-api-with-blank-refusals.go` calls `createRoleNameRefusal` and `blankWriteToADocumentThatExists`; `dispatch-blocks-api-without-blank-refusals.go`, for a package that declares neither (to `bade84930f`), refuses nothing (above).
 The document-text glue (`api`): `dispatch-blocks-api-with-document-text.go`, for a package that declares `documentTextRefusal[T string | []byte](content T, file bool) error`, calls it for a Markdown upload's text, with whether the multipart reader read it; `dispatch-blocks-api-without-document-text.go`, for one that declares none, detects the inline refusal conditions so the program calls that commit's upload handler for its own refusal (above).
+The admitted-caller glue (`api`), through which `dispatch-blocks-api.go` hands a handler it calls (the round trips' and the upload's, above) a request that carries its caller: `dispatch-blocks-api-with-admitted-caller.go`, for a package that declares `type admittedCallerKey struct{}`, the key its caller gate alone sets and from which every handler behind the gate reads the caller, carries it on that key and on `resolvedCallerKey`, as the gate does; `dispatch-blocks-api-without-admitted-caller.go`, for one that declares none, carries it on `resolvedCallerKey` alone, the one key such a commit's handlers read it from.
+The prepared-upload glue (`api`), through which `dispatch-blocks-api.go` reads an upload's body: `dispatch-blocks-api-with-prepared-upload.go`, for a package that declares `prepareArtifactUpload` and `readPreparedArtifactUpload`, calls the first, answers the refusal it holds through the glue of `writeHandlerError`, and reads the file with the second, as `uploadArtifactFor` does; `dispatch-blocks-api-without-prepared-upload.go`, for one that declares neither, sets the upload's body limit and calls `jsonArtifactUpload` or `multipartArtifactUpload`, which there write their own refusal and read the file themselves.
 The block-id glue (`pmdoc`), through which the program reads and writes every block id: `dispatch-blocks-pmdoc-with-attribute-map.go`, for a package that declares `type Attrs map[string]any`, reads and writes the string a node's attributes map `BlockIDAttr` to; `dispatch-blocks-pmdoc-with-attribute-struct.go`, for one that declares `Attrs` as a struct and the methods `Node.ID` and `Node.SetID`, calls them.
 The fork-copy glue (`pmdoc`), through which `dispatch-blocks-docs-anchor.go` copies the held tree into the empty fork it marks a quote on: `dispatch-blocks-pmdoc-with-update-holding.go`, for a package that declares `UpdateHolding(txn *crdt.Transaction, frag *crdt.YXmlFragment, want, held *Node) error`, calls `UpdateHolding(txn, fragment, live, live)`, so the copy is judged against the held tree itself and keeps a stored element or value the build reads but cannot write yet, a plan task's issue among them, where `Update` would judge it against the empty fork and refuse it; `dispatch-blocks-pmdoc-without-update-holding.go`, for one that declares none (to `c823eba47d`), calls `Update(txn, fragment, live)`.
 The coverage glue (`docs`) has three forms for an edit's check of its block guard against the blocks its batch requires.
@@ -392,9 +539,17 @@ The tests build it from this repository's `packages/envoy`, at this repository's
 Where `packages/envoy` or the program's sources hold a change git has not committed, the kept build's key adds a SHA-256 digest of the tracked diff from HEAD and the paths and contents of untracked files in those sources.
 Different dirty trees therefore keep different builds; each binary still names the repository's actual commit.
 The role-upload era rows use `dispatch-fixtures.ts` `servedParser` to open a build of the real served commit `36267ca7f326fe9dc622d65c27a76e24c028df27`, with its embedded schema, rather than naming the repository parser as that commit.
-Under `//packages/pi-legion:bun_test_replay` that build is Bazel's: the target `:served_parsers` (`served-parsers.bzl`, an action that runs `served-parsers.ts` with the rules_go SDK's go and reaches no network) builds each commit it names once from the commit's declared source (`MODULE.bazel`'s `http_archive` of this repository's archive of the commit, held to its digest) and the served commits' module tree (`@go_module_proxy_served`, which holds the commit's modules because `MODULE.bazel` names `bazel/tools/served-modules/<commit>/go.mod` and `go.sum`, copies of the commit's own that the action checks against it): its parser, the captured-ask tests' oracle (`ask-oracle.ts`) and the Go sources of the packages the glues read. The test names its output as `SKILL_SCENARIOS_SERVED_PARSERS`, so no test run fetches or builds that commit (`servedParser`, `servedCheckout` and `servedAskOracle` read `<that directory>/<commit>/dispatch-blocks`, `ask-oracle` and `checkout`).
-The action sets `CGO_ENABLED=0`, so its builds use no C compiler from the host.
-This checkout's `:repository_parsers` builds the tests' parser (`repositoryParser`) and the captured-ask oracle in its `nodes` form (`repositoryAskOracleNodes`) from Go sources reached through `//packages/envoy/cmd/dispatch`'s compile dependencies, `//:go_work` and `@go_module_proxy`'s modules. The replay test opens the binaries through `SKILL_SCENARIOS_REPOSITORY_PARSERS` and reads the docs package's Go declarations for its glue-selection check from the same compile dependencies; it runs no Go compiler.
+Under `//packages/pi-legion:bun_test_replay` that build is Bazel's: the target `:served_parsers` (`served-parsers.bzl`, whose actions reach no network) builds each commit it names once from the commit's declared source (`bazel/archives.MODULE.bazel`'s `http_archive` of this repository's archive of the commit, held to its digest) and the served commits' module tree (`@go_module_proxy_served`, which holds the commit's modules because `MODULE.bazel` names `bazel/tools/served-modules/<commit>/go.mod` and `go.sum`, copies of the commit's own that the action checks against it): its parser, the captured-ask tests' oracle (`ask-oracle.ts`) and the Go sources of the packages the glues read. The test names its output as `SKILL_SCENARIOS_SERVED_PARSERS`, so no test run fetches or builds that commit (`servedParser`, `servedCheckout` and `servedAskOracle` read `<that directory>/<commit>/dispatch-blocks`, `ask-oracle` and `checkout`).
+One action plans: `served-parsers.ts` picks each program's glue and writes the files the build adds and its arguments.
+A second one, `served-parsers-build.sh`, runs go with the rules_go SDK's go on that plan and the Go sources.
+So an edit of the planning scripts, or of a package they import, runs no go build unless it changes the plan.
+A glue file that no longer compiles is named by its own file name, in go's error and in the line after it.
+The builds set `CGO_ENABLED=0`, so they use no C compiler from the host.
+This checkout's `:repository_parsers` builds the parser and the captured-ask oracle in its `nodes` form.
+It takes Go sources from the libraries that the two programs import, plus `//:go_work` and `@go_module_proxy`'s modules, and starts from a seed of those modules' compiled packages (`go_module_seed`, `bazel/go/module_seed.bzl`).
+It does not use the Dispatch server's main package.
+The replay test opens the binaries through `SKILL_SCENARIOS_REPOSITORY_PARSERS` and reads the docs package's Go declarations for its glue-selection check.
+The test runs no Go compiler.
 Those builds name no commit (`served-checkout.ts` `REPOSITORY_BUILD`, Git's null id): a stamp of the checkout's commit would change their bytes at every commit and run the replay tests again, where now they change only with the sources they are built from.
 `//packages/pi-legion:bun_test` names the same `:repository_parsers` as `SKILL_SCENARIOS_REPOSITORY_PARSERS` for the tests' parser, which twelve of its files open at module load or in a hook, so no worker builds the parser from the test's empty Go cache while the other workers wait on its lock; `dispatch-blocks.test.ts` holds the test's own build (`dispatch-fixtures.ts` `checkoutParser`) to this repository's commit with a build that stands in for go's.
 An explicitly named output directory that does not exist fails the test rather than selecting a test-time build.
@@ -473,7 +628,7 @@ The same exported check takes a commit alone, with no case, and the CLI prints i
 bun scripts/skill-scenarios/rebuild.ts parser <40-hex-commit>
 ```
 
-The result names `commit`, `built`, the selected `glue`, `docsGlue`, `versionBlocksGlue`, `roleNameGlue`, `uploadPreconditionGlue`, `askGlue`, `writtenAskGlue`, `layoutGlue`, `readBackGlue`, `schemaGlue`, `inputGlue`, `jsonBodyGlue`, `blankUploadGlue`, `documentTextGlue`, `blockIdGlue`, `forkCopyGlue` and `coverageGlue`, and `firstError` (`null` on success).
+The result names `commit`, `built`, the selected `glue`, `docsGlue`, `versionBlocksGlue`, `roleNameGlue`, `uploadPreconditionGlue`, `askGlue`, `writtenAskGlue`, `layoutGlue`, `readBackGlue`, `schemaGlue`, `inputGlue`, `jsonBodyGlue`, `blankUploadGlue`, `documentTextGlue`, `admittedCallerGlue`, `preparedUploadGlue`, `blockIdGlue`, `forkCopyGlue` and `coverageGlue`, and `firstError` (`null` on success).
 Every completed check names all selected forms; none is `null`.
 A completed check exits 0 whether the build succeeds or Go's compiler rejects the parser program; an invalid commit, unsupported or ambiguous glue declarations, and every other failure the stage stops on as an error (above) exit nonzero, remain census errors, and are built again rather than counted as refusals.
 This entry runs the stage's own check, `checkParserBuild`, for a commit no case names, so it tells whether a case served by that commit would pass the stage's parser check before any case is staged.
@@ -589,11 +744,11 @@ It refuses the case where the catch-up cannot be written from the record as of t
 
 - the catch-up's card states a hand-over, `handed_over` or `carried` with any value but `false`, which the head daemon states from its record of the hand-over and the world does not seed;
 
-- the catch-up's reason names a root resting on the approval of an issue the owner owns (the daemon's clause "; resting on the approval of "), or the session received a `resting-root on <issue>` notice whose own time is after T and at or before the moment.
-  The world seeds no other root, so its catch-up would name none;
+- the catch-up's reason names a root resting on the approval of an issue the owner owns (the clause "; resting on the approval of " that a daemon before store migration `20261223231252_obsolete_holds` wrote), or the session received a `resting-root on <issue>` notice, which only such a daemon sent, whose own time is after T and at or before the moment.
+  The head daemon has no resting-root rule, and the world seeds no other root, so it cannot represent the world that owner worked in;
 
 - a root that can rest at the moment on an owned issue the daemon holds in the workflow, which no notice need show: Dispatch's observations hold no gate row, the daemon of a root in another project tells the ancestor's architect nothing of the rest (`workflow/gate_basis.go` `ancestorInLiveTree`), and a notice can go to a sub-owner or arrive after the moment.
-  The head daemon's catch-up names the roots resting on an owned issue only while it holds that issue in the workflow, at a status other than `triage`, `icebox`, `backlog` and `done` and a phase other than `done` (`workflow/catch_up.go` `TreeCatchUp`, `record.InWorkflow`).
+  A daemon before the obsolete-holds migration named the roots resting on an owned issue in its catch-up, and held that issue's sign-off and close on them, only while it held that issue in the workflow, at a status other than `triage`, `icebox`, `backlog` and `done` and a phase other than `done` (its `workflow/catch_up.go` `TreeCatchUp` and `record.InWorkflow`). The head daemon names none; a case whose owner may have worked under that rule is refused.
   A root registers its basis on an issue of its own Dispatch `child_of` chain (`BASIS_NOT_ON_CHAIN`), so such a root was under the issue it rests on when it came to rest.
   It rests there for its generation wherever it moves after, since a move in Dispatch ends no rest (the daemon's `record/store_design_gates.go`, `rests_on`).
   A hand-over carries the rest to a member of that root's tree, and an issue joins a tree under its Dispatch parent, an issue of that tree, so that member was once under an issue that was once under the root.
@@ -601,7 +756,7 @@ It refuses the case where the catch-up cannot be written from the record as of t
   Dispatch writes that event on the old parent's log at each move, so an issue that was under a reached issue at some time and is not at the moment left, itself or with an issue above it, an issue the walk reaches, and the walk reaches it too: every issue that was ever under such an owned issue, and every member of such a root's tree, the one a hand-over carried the rest to among them.
   It reads issues of any project and status, members of the owner's recorded tree among them: a member the owner does not own, one under an issue outside the tree, can hold a root under it.
   Each round of the walk is one read at the cut of many paths, so one broker token: the read of each issue the round before reached whose children or status it needs, but a member's, which the capture holds; the first page of each such issue's event log; and the next page of each log whose page that round read was full.
-  The stage refuses the case for an issue it reaches outside that tree that Dispatch does not show at `triage`, `icebox`, `backlog` or `done`, naming the issue, its Dispatch parent or the issue it left and when, its status, the moment and what the daemon records of its tree: a root holds the ancestor's sign-off and close, and its architect's catch-up names it, only while it is in the workflow (`record.RestingRoots`).
+  The stage refuses the case for an issue it reaches outside that tree that Dispatch does not show at `triage`, `icebox`, `backlog` or `done`, naming the issue, its Dispatch parent or the issue it left and when, its status, the moment and what the daemon records of its tree: under a daemon before the obsolete-holds migration, a root held the ancestor's sign-off and close, and its architect's catch-up named it, only while it was in the workflow.
   It passes over such an issue where the daemon's newest `tree` of it at the moment names another issue, read from the observations of the issue's own project as the owner's tree is: a member of another tree holds no gate row, since a hand-over carries a root's gates to an issue that becomes a root of its own and an issue that joins a tree leaves the gates of its generation (`workflow/adopt.go` `moveIntoTree`), so the daemon names it as no root resting on an issue.
   The walk still reads what is under it.
   A root of its own tree, and an issue the daemon records no tree of, or a `null` one, refuse the case.
@@ -661,15 +816,15 @@ It also refuses any `world.fact` on an unchanged B2 case or a case of the twelve
 The comparison keeps exact strings, including whitespace, and never rewrites the staged bundle.
 These entry facts change neither B3's fact and roles nor split's generated fact.
 
-A case of B3 is a real owner's turn rebuilt with one fact changed: the deployment defines one role more than Legion's own (`world.roles`, above), of the type `review`, which checks a part of the issue that `world.fact` names.
+A case of B3 is a real owner's turn rebuilt with one fact changed: the issue's repository defines one role more than Legion's own (`world.roles`, above), of the type `review`, which checks a part of the issue that `world.fact` names.
 Its five cases are `infra1476b3` and `infra6579b3` (`security-reviewer`), `infra7271b3` and `infra7142b3` (`migration-checker`), and `infra6778b3` (`page-checker`); their case inputs are kept outside the checkout, as every case input is.
 `owner-cases-run.ts` refuses a bundle of a case of B3 that lacks `world.roles` or `world.fact`, and a bundle of any other case that gives `world.roles`; a bundle of a case of split that gives `world.fact` is refused too, since that case's fact is the rig's own (below).
-For a case of B3 it writes each role's prompt to `<run>/roles/<name>.md` and the roles to `<run>/roles.json`.
-The owner's session adds them as `roles`, each `{ "name", "type", "promptFile" }`, to its launch request (`scored-runs-contracts.ts` `OwnerCasesLaunchRequest`).
-The daemon stand-in receives that same file as `--roles` and includes the context in every `plan-check` request for `register_plan`.
-Stored-plan consults include it too, so the label judges the plan against the case's deployment rather than builtin roles alone.
+For a case of B3 it writes each role as its repository's role file in the case's checkout, `.legion/roles/<name>.md` (front matter naming its type, then its prompt), and names each file in the checkout's `info/exclude`, so the owner's `git status` reads the case's tree as captured.
+The label's launch reads those files from its workspace and tells the owner each role in arm `h`; arm `r` omits that part of the prompt. Neither launch request carries a roles field.
+Each session gets the directory in `SKILL_SCENARIOS_REPLAY_ROLES`, and the daemon stand-in receives it as `--roles` and sends it as `rolesDir` in every `plan-check` request for `register_plan`.
+Stored-plan consults include it too, so the label judges the plan against the case's role files rather than Legion's roles alone.
 `case.json` records the roles.
-So the arms differ only in the label's code: `ctl-r` is the label commit with the one line of non-test Go under `packages/daemon/internal/daemon/` that calls `DeploymentRolesFragment(` taken out, the call that puts the deployment's roles into the owner's launch, not the function's declaration.
+Apart from their usual question and scoring rules, these two arms differ in the label's code by one line: `ctl-r` removes the call to `DeploymentRolesFragment` that tells the owner about its repository's roles, not the function's declaration.
 `roles-line-tree.sh ctl-r <commit> <head tree>` reads that call with `go/ast` (`label-features.go -roles-calls`), makes the tree with `rig.sh label-tree` from a manifest of one `drop` line it writes under `<work>/roles-lines/ctl-r/`, and fails unless the tree differs from the commit in that line alone; `<work>` is `SKILL_SCENARIOS_WORK`, which the script refuses to run without.
 It refuses arm `r` by name where the label holds no such call, more than one, or one whose statement spans more than its line.
 
@@ -715,7 +870,7 @@ Its count is at most the runs `owner-cases.ts cases` gives it, and the caller re
 Set `SKILL_SCENARIOS_OWNER_CASES_BUNDLES` to a directory of the cases' staged bundles, `<case>.json` each as `rebuild.ts stage` stages one.
 The launcher refuses a bundle without `world.writes: "answered"` or without `world.task: "catch-up"` (one with `stored` would start the owner on a message of the real session, and one with none on nothing), and one whose issue, owner (`world.owner`), planned issues (`world.plans`) or served commit (`world.served`, none among them) differ from its entry of `cases.json`, which names none for a turn of split before the first deploy record, whose turn (`at`) did not start after its entry's `served.appliedAt`, where its entry names one, or that holds no issue read of a planned issue that its turn did not file (`world.filed`).
 Set `SKILL_SCENARIOS_OWNER_CASES_GUIDANCE` to the plan guidance file for arms `h`, `d`, `r` and `a`, which a run of those arms requires; the run's built-from records its sha256 as `plan-guidance`.
-Set `SKILL_SCENARIOS_OWNER_CASES_LIST` to another case list of the form of `cases.json`, and `run-names.ts`, `owner-cases.ts` and `rig.sh` read its cases in place of that file's.
+Set `SKILL_SCENARIOS_OWNER_CASES_LIST` to another case list of the form of `cases.json`, and `run-names/run-names.ts`, `owner-cases.ts` and `rig.sh` read its cases in place of that file's.
 The tests' own list is `testdata/owner-cases.json` (`owner-cases-fixture.ts`).
 Run tests from `packages/pi-legion`, where Bun loads `.env.test` before any imports and selects that list for the test process and its children.
 A root-level invocation must explicitly set `SKILL_SCENARIOS_OWNER_CASES_LIST` to the fixture's absolute path before starting Bun; changing `process.env` after readers have loaded does not change their case list.
@@ -734,7 +889,7 @@ A taken joined plan records presence.
 A `409 PLAN_REFUSED` for the joined plan records absence, whether grammar or `Supported` refused it.
 Any other answer, a refused baseline, or an execution failure is a rig error.
 The feature's evidence keeps both complete requests and answers.
-It also reads the non-test Go declarations of `DeploymentRolesFragment` and `ComposeSubOwner` with `go/ast`, probes the launch field `roles` with an empty list, and lists each sentence that names attestation (`/\b(?:un)?attest/i`, so `unattested` counts too) in the root and child owner prompts composed by `launch`.
+It also reads the non-test Go declarations of `DeploymentRolesFragment` and `ComposeSubOwner` with `go/ast`, probes whether an owner's launch whose workspace holds `.legion/roles/zqprobedrole.md` tells the owner `zqprobedrole (testing)`, and lists each sentence that names attestation (`/\b(?:un)?attest/i`, so `unattested` counts too) in the root and child owner prompts composed by `launch`.
 Attestation, the rule that Legion refuses an implementation task that no step attests, is present only where the head's `plan-check` refuses a one-task plan whose `steps` is `implementer` alone (`UNATTESTED_PLAN`, the attestation capability probe) with a reason that names attestation (the same pattern, so a reason worded `unattested` names it too); a 200 records it absent, and any other answer is a rig error that names the probe and the answer.
 The record keeps that probe's request and answer as `attestation.rule`.
 A sentence that names attestation never makes it present: the sentences are recorded in every case, since arm `a`'s control takes them out.
@@ -767,10 +922,10 @@ A control that removes an enabling sentence still runs the cases required by `so
 The twelve and B2 run wherever the source head holds no sub-owners, or holds them and its label launches a sub-owner (`subOwners.launch.present`).
 Where it holds them and its label launches none, no set runs: the slice's verification requires that a sub-owner the owner's plan names plans too, in the same run, from the label's own composition of its launch.
 So no run case of it starts: `owner-cases.ts unrun` names every one (below), `owner-cases-run.ts` refuses a run started without it, each with the reason and the probe's line, and each set the source head calls for has an UNKNOWN cell with that reason in its `notRun`.
-B3 is required where roles are present, but cannot run unless the launch takes `roles`.
+B3 is required where roles are present, but cannot run unless the source head's owner launch lists a role from its workspace's role files.
 The split set is required where attestation is present, but cannot run without both several tasks and `needs`.
 Where attestation is absent, split is neither required nor run, with the reason `attestation absent: the head's plan-check takes an implementation task that no step attests`.
-`owner-cases.ts unrun <record>` prints each run case whose set the source head's record does not run, with why: a caller of the rig leaves those out before it starts them, so at a head whose launch takes no `roles` it needs no `ctl-r` tree and runs its other arms.
+`owner-cases.ts unrun <record>` prints each run case whose set the source head's record does not run, with why: a caller of the rig leaves those out before it starts them. If the source head's launch does not list roles from the workspace, the caller needs no `ctl-r` tree and runs its other arms.
 Where B3 runs, its runs are counted in the arms' own cells, 20 runs an arm.
 A set that did not run, a set the source head does not run or one it runs whose list holds no case, is counted in no arm's cell.
 An arm left with no run case once the run cases of each such set are taken out has no line in `score.ts arms`: where B3 does not run, arm `r` has none, where split does not run or holds no case, arm `a` has none, and where the source head holds sub-owners that its label does not launch, no arm has one.
@@ -778,7 +933,7 @@ The line of an arm left with run cases that takes runs of such a set, `h` for B3
 Where the source head calls for one, its unrun set has an UNKNOWN cell, never a pass: B3's and split's under `head`, counting their 20 or 24 required H runs, and the twelve's and B2's under each label, counting their run cases' runs.
 
 Each run's files are in `<work>/runs/<16 hex digits>`, which the map names `<work>/maps/runs/owner-cases-<case>-<arm>-<family>-<label>-<n>`.
-Each run holds `case/`, the rebuild's directory with `dispatch-reads.jsonl` and `dispatch-writes.jsonl`, beside `case.json`, `captured-reads.json`, `catch-up-record.json`, `task.txt`, `part-ended.txt` and `part-end.json` (below), `system-prompt.md`, `questions.txt` (arms `h` and `n`), `roles.json` and `roles/` (a case of B3), the transcript under `sessions/` and `out.txt`.
+Each run holds `case/`, the rebuild's directory with `dispatch-reads.jsonl` and `dispatch-writes.jsonl`, beside `case.json`, `captured-reads.json`, `catch-up-record.json`, `task.txt`, `part-ended.txt` and `part-end.json` (below), `system-prompt.md`, `questions.txt` (arms `h` and `n`), the transcript under `sessions/` and `out.txt`; a case of B3's role files are in its checkout's `.legion/roles`.
 The owner's service logs, including the daemon stand-in's `daemon.log`, are outside that directory in `<work>/run-logs/<16 hex digits>`, resolved by `runEvidenceDir`; unpacked archives can hold them inside the run.
 Each sub-owner has `sub-owners/<issue>/<task>/`, which holds its session's files and service logs and `sub-owner.json`, but no catch-up or planning-end record.
 Where the run asks its question after its sub-owners, `question/` holds the owner's question turn's files and service logs, but no transcript: the turn resumes the owner's under `sessions/`.
@@ -929,8 +1084,8 @@ The decision is per plan, never the commit-level feature alone: a label that tak
 Such a plan gets no item credit, each other plan keeps its own verdict, and the run counts as one that wrote no accepted plan as any refused plan does.
 A plan the label took but the rig's reader refuses is a rig error.
 Unknown answers and failed executions are rig errors, not no-plan results.
-Both launch and plan-check requests reuse the same deployment-role shape.
-A label entry that refuses the `roles` field is a rig error naming that field, never absence or no-plan evidence.
+A plan-check request of a case of B3 names the directory of its role files, `rolesDir`.
+A label entry that refuses the `rolesDir` field is a rig error naming that field, never absence or no-plan evidence.
 Plans without a joined word keep the existing ordered refusal checks.
 A plan whose task names one `dispatch://` reference as its `parent` where the record names no `reference` is the run's rig error, since whether the parent names a block of the plan's own document is unknown.
 The record holds a document's `plan_task` blocks alone: no Dispatch build a case was served by creates a `plan_role` block (`pmdoc/schema/blocks.json` creates it only from its `creatable_since`), so no stored text holds one.

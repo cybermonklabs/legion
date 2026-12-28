@@ -10,17 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The entry of a step records the claim its start assigns to the step's stored run, not its
-// role's own claim (enter, placeClaim). Tasks m (`implementer:k`) and n (`implementer:j`), with no
-// needs, start their implementer steps at once, on the claims of k and of j, whose sessions are
-// ses-k and ses-j. Each step's stored run names its agent's claim and keeps the entry its start
-// raised. The record of each agent's design news, which its entry writes (baselineTold), is kept
-// for the session of its own claim. Each claim records the implementer as its role, the role of
-// its agent's first step (pods.AgentRoleSQL). Task z, `reviewer`, needing m and n, is the plan's one
-// task that no task needs, as intake requires (record.HoldPlanSinks), and does not start.
-//
-// Taking the role's own claim at either start loses both that step's worker and its session's
-// baseline record. The run's claim and the session on its own design record are checked together.
 func TestTheEntryOfAStepOfSeveralTasksRecordsTheClaimOfItsAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

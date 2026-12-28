@@ -1,7 +1,3 @@
-// packages/envoy/cmd/dev-proxy-stands/load_test.go
-// The load driver takes the proxy URL, with the grant's proxy password in it, and the bearer each
-// request carries from files, and refuses both as arguments, which every process of the pod reads
-// in /proc/<pid>/cmdline.
 package main
 
 import (
@@ -15,7 +11,6 @@ import (
 	"testing"
 )
 
-// writeFile writes text to a file of its own under dir and answers its path.
 func writeFile(t *testing.T, dir, name, text string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
@@ -25,22 +20,15 @@ func writeFile(t *testing.T, dir, name, text string) string {
 	return path
 }
 
-// The proxy password and the placeholder the tests hand the driver, which no refusal may repeat.
 const (
 	fixturePassword    = "proxy-password-not-a-secret"
 	fixturePlaceholder = "the-placeholder"
 )
 
-// fixtureProxy is the proxy URL at addr with the grant's user and fixturePassword in it, as
-// airlock-check.sh's proxy_for writes one.
 func fixtureProxy(addr string) string {
 	return (&url.URL{Scheme: "http", User: url.UserPassword("agent-secrets", fixturePassword), Host: addr}).String()
 }
 
-// TestTheLoadDriverRefusesACredentialInItsArguments: --proxy and --header, which took the proxy
-// password and the placeholder as arguments, are refused by name in each spelling and point at
-// the file flag, without the value in the refusal; a file that holds nothing and a CONNECT mode
-// with no proxy are usage errors too.
 func TestTheLoadDriverRefusesACredentialInItsArguments(t *testing.T) {
 	dir := t.TempDir()
 	proxyFile := writeFile(t, dir, "proxy", fixtureProxy("127.0.0.1:1")+"\n")
@@ -74,11 +62,8 @@ func TestTheLoadDriverRefusesACredentialInItsArguments(t *testing.T) {
 	}
 }
 
-// TestTheLoadDriverNamesAnUnreadableProxyURLWithoutItsPassword: a proxy URL the driver cannot parse
-// is reported by the flag it came from, never by its text, which holds the grant's proxy password.
 func TestTheLoadDriverNamesAnUnreadableProxyURLWithoutItsPassword(t *testing.T) {
 	dir := t.TempDir()
-	// A host whose bracket is never closed, which url.Parse refuses; the URL holds the password.
 	proxyFile := writeFile(t, dir, "proxy", fixtureProxy("[::1")+"\n")
 	var stdout, stderr strings.Builder
 	if code := run(context.Background(), []string{"load", "gap", "--proxy-file", proxyFile, "--host", "example.com"}, &stdout, &stderr); code != 0 {

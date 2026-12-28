@@ -124,8 +124,6 @@ func TestTheSeedLeavesLegionCurrentAsTheIntakeWould(t *testing.T) {
 	}
 }
 
-// compact is a JSON value's text without spaces, so the sampler's text and the text Postgres
-// writes of the same jsonb compare equal.
 func compact(value string) string {
 	out := make([]byte, 0, len(value))
 	quoted, escaped := false, false
@@ -146,7 +144,6 @@ func compact(value string) string {
 	return string(out)
 }
 
-// sameMoment is whether two optional moments are both absent or the same instant.
 func sameMoment(a, b *time.Time) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil

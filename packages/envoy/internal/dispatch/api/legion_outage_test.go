@@ -10,12 +10,15 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+// Only the project's own proven daemon writes its outage, with the project's outage grant on: the
+// grant admits no other caller.
 func TestLegionOutageAcceptsOnlyItsProvenProjectDaemon(t *testing.T) {
 	t.Parallel()
-	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true})
+	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true, outageIssueProjects: []string{brokerTestProject}})
 	project := brokerTestProject
 	if got := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": "Outage"}); got.Code != http.StatusCreated {
 		t.Fatalf("create project: %d %s", got.Code, got.Body.String())
@@ -23,34 +26,41 @@ func TestLegionOutageAcceptsOnlyItsProvenProjectDaemon(t *testing.T) {
 	caller := newBrokerCaller(t)
 	body := map[string]any{"action": "join", "item": 1, "effect": 1, "kind": "start", "subject": project + "-1/task", "episode": 1, "last_error": "launch refused"}
 	path := "/api/v2/projects/" + project + "/legion-outages"
-	for _, tc := range []struct {
-		name   string
-		answer ciphertoken.Introspection
-	}{
-		{"non-daemon", liveNamedToken(caller.jkt)},
-		{"other-project daemon", func() ciphertoken.Introspection {
-			v := liveDaemonToken(caller.jkt)
-			v.Session = "legion-daemon:OTHER"
-			v.Projects = []string{"OTHER"}
-			return v
-		}()},
-		{"daemon session on a person-scoped token", func() ciphertoken.Introspection {
-			v := liveDaemonToken(caller.jkt)
-			v.ProjectScope, v.Projects = ciphertoken.ProjectScopePerson, nil
-			return v
-		}()},
-		{"no legion status", func() ciphertoken.Introspection {
-			v := liveDaemonToken(caller.jkt)
-			v.Scope = "dispatch.write"
-			return v
-		}()},
-	} {
-		rig.broker.Says(tc.name, tc.answer)
-		got := rig.serve(caller.presenting(t, http.MethodPost, path, tc.name, body))
-		if got.Code != http.StatusForbidden {
-			t.Errorf("%s: status %d %s, want 403", tc.name, got.Code, got.Body.String())
+	rig.broker.Says("non-daemon", liveNamedToken(caller.jkt))
+	rig.requireCreateRefused(t, func() *http.Request {
+		return caller.presenting(t, http.MethodPost, path, "non-daemon", body)
+	})
+	t.Run("other project's daemon", func(t *testing.T) {
+		rig.broker.Says("other-project", liveDaemonTokenOf(caller.jkt, "OTHER"))
+		rig.requireCreateRefused(t, func() *http.Request {
+			return caller.presenting(t, http.MethodPost, path, "other-project", body)
+		})
+		end := map[string]any{"action": "end", "item": 1, "effect": 2}
+		response := rig.serve(caller.presenting(t, http.MethodPost, path, "other-project", end))
+		requireRefused(t, response, http.StatusForbidden, apicode.ProjectScope.V1Name())
+		if got := response.Header().Get("WWW-Authenticate"); got != "" {
+			t.Errorf("unexpected authentication challenge on end: %q", got)
 		}
-	}
+	})
+	t.Run("daemon session on a person-scoped token", func(t *testing.T) {
+		token := liveDaemonToken(caller.jkt)
+		token.ProjectScope, token.Projects = ciphertoken.ProjectScopePerson, nil
+		rig.broker.Says("person", token)
+		response := rig.serve(caller.presenting(t, http.MethodPost, path, "person", body))
+		requireRefused(t, response, http.StatusForbidden, apicode.RoleHolderForbidden.V1Name())
+		if got := response.Header().Get("WWW-Authenticate"); got != "" {
+			t.Errorf("unexpected authentication challenge for person: %q", got)
+		}
+	})
+	t.Run("no legion status", func(t *testing.T) {
+		token := liveDaemonToken(caller.jkt)
+		token.Scope = "dispatch.write"
+		rig.broker.Says("no-legion-status", token)
+		response := rig.serve(caller.presenting(t, http.MethodPost, path, "no-legion-status", body))
+		if response.Code != http.StatusForbidden {
+			t.Errorf("status %d %s, want 403", response.Code, response.Body.String())
+		}
+	})
 	if got := countRows(t, rig.database, "select count(*) from issues"); got != 0 {
 		t.Fatalf("unauthorized writes created %d issues", got)
 	}
@@ -59,9 +69,31 @@ func TestLegionOutageAcceptsOnlyItsProvenProjectDaemon(t *testing.T) {
 	if got.Code != http.StatusOK {
 		t.Fatalf("proven project daemon: %d %s, want 200", got.Code, got.Body.String())
 	}
+
+	rig.broker.Says("issue-creator", liveIssueCreateToken(caller.jkt, project, brokerTestSession))
+	effects := countRows(t, rig.database, "select count(*) from core_outage_effects where project = $1", project)
+	for _, tc := range []struct {
+		action string
+		body   map[string]any
+	}{
+		{"join", outageJoin(1, 2, project+"-1/another-task", "launch refused")},
+		{"end", map[string]any{"action": "end", "item": 1, "effect": 3}},
+	} {
+		t.Run(tc.action+" with issue-create but no daemon identity", func(t *testing.T) {
+			request := caller.presenting(t, http.MethodPost, path, "issue-creator", tc.body)
+			request.Header.Set(contracts.IdempotencyKeyHeader, "issue-creator-"+tc.action)
+			response := rig.serve(request)
+			requireRefused(t, response, http.StatusForbidden, apicode.RoleHolderForbidden.V1Name())
+			if got := response.Header().Get("WWW-Authenticate"); got != "" {
+				t.Errorf("unexpected authentication challenge: %q", got)
+			}
+			if got := countRows(t, rig.database, "select count(*) from core_outage_effects where project = $1", project); got != effects {
+				t.Errorf("refused %s changed outage effects from %d to %d", tc.action, effects, got)
+			}
+		})
+	}
 }
 
-// outageRig is a project whose proven daemon writes its outages, each request under its own key.
 type outageRig struct {
 	*brokerTokenRig
 	caller *brokerCaller
@@ -70,7 +102,7 @@ type outageRig struct {
 
 func newOutageRig(t *testing.T) *outageRig {
 	t.Helper()
-	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true})
+	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true, outageIssueProjects: []string{brokerTestProject}})
 	if got := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": brokerTestProject, "name": "Outage"}); got.Code != http.StatusCreated {
 		t.Fatalf("create project: %d %s", got.Code, got.Body.String())
 	}
@@ -88,6 +120,41 @@ func (r *outageRig) send(t *testing.T, key string, body map[string]any) *httptes
 
 func outageJoin(item, effect int64, subject, lastError string) map[string]any {
 	return map[string]any{"action": "join", "item": item, "effect": effect, "kind": "step", "subject": subject, "episode": effect, "last_error": lastError}
+}
+
+// With enforcement on, a project the outage grant does not name gets no outage issue: the join is
+// refused 403 ISSUE_CREATE_SCOPE_REQUIRED naming issue-create and writes nothing. The refusal
+// releases its key, so the daemon's repeat of the same join under the same key opens the issue once
+// the deployment names the project (the server built again on the same store, as a rollout does).
+// A refusal kept under the key would answer that repeat the 403 again.
+func TestLegionOutageOpensOnceTheDeploymentGrantsItsProject(t *testing.T) {
+	t.Parallel()
+	ungranted := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true})
+	if got := ungranted.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": brokerTestProject, "name": "Outage"}); got.Code != http.StatusCreated {
+		t.Fatalf("create project: %d %s", got.Code, got.Body.String())
+	}
+	caller := newBrokerCaller(t)
+	join := func() *http.Request {
+		request := caller.presenting(t, http.MethodPost, "/api/v2/projects/"+brokerTestProject+"/legion-outages", "daemon",
+			outageJoin(1, 61, "A/x", "launch refused"))
+		request.Header.Set(contracts.IdempotencyKeyHeader, "outage-before-its-grant")
+		return request
+	}
+	ungranted.broker.Says("daemon", liveDaemonToken(caller.jkt))
+	ungranted.requireCreateRefused(t, join)
+	if got := countRows(t, ungranted.database, "select (select count(*) from core_outage_items) + (select count(*) from core_outage_effects)"); got != 0 {
+		t.Fatalf("the refused join left %d outage rows, want none", got)
+	}
+
+	granted := newBrokerTokenRigOn(t, testServerOptions{store: ungranted.database, issueCreateScope: true, outageIssueProjects: []string{brokerTestProject}})
+	granted.broker.Says("daemon", liveDaemonToken(caller.jkt))
+	opened := decodeBody[legionOutageRecord](t, wantStatus(t, "the same join under its key once the project is granted", granted.serve(join()), http.StatusOK))
+	if opened.Issue == "" || opened.Ended {
+		t.Fatalf("the granted join answered %+v, want the open outage issue", opened)
+	}
+	if got := countRows(t, granted.database, "select count(*) from core_outage_items where dispatch_issue = $1", opened.Issue); got != 1 {
+		t.Errorf("the granted join left %d outage items for %s, want 1", got, opened.Issue)
+	}
 }
 
 // A join opens one issue, assigned to the project's default and holding the error as a comment;

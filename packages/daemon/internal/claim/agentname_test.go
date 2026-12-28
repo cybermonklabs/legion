@@ -6,12 +6,6 @@ import (
 	"testing"
 )
 
-// The name of a role's numbered agent (NumberedAgentName, from FirstAgentNumber, the role cut so
-// that the name holds at most 32 bytes) is a name of the role grammar, which an agent's name takes,
-// and reads back to its role
-// (NumberedAgentRole), and only such a name does: a role's own name, a number below
-// FirstAgentNumber or one NumberedAgentName never spells, a role cut otherwise, a name of no role
-// and the controller's read back to none.
 func TestANumberedAgentsNameReadsBackToItsRole(t *testing.T) {
 	long := Role(strings.Repeat("r", 32))
 	roles := append(slices.Clone(Roles), long, RoleController)
@@ -42,11 +36,6 @@ func TestANumberedAgentsNameReadsBackToItsRole(t *testing.T) {
 	}
 }
 
-// A role is no numbered agent of itself. A role of 32 bytes that ends in `-2`, 30 r's and -2, is
-// the name NumberedAgentName gives its own second agent, and NumberedAgentRole answers none for it
-// among roles that hold it. A role it is another role's numbered agent of, 30 r's, is still
-// answered. The fault: the role was read back as its own numbered agent, and each caller took it
-// out of the list first.
 func TestARoleIsNoNumberedAgentOfItself(t *testing.T) {
 	self := Role(strings.Repeat("r", 30) + "-2")
 	other := Role(strings.Repeat("r", 30))

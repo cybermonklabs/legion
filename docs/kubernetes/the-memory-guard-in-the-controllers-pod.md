@@ -149,7 +149,7 @@ The launcher of an earlier image runs no guard in its single-role form, and it i
 The release that adds the guard also moves the daemon API contract, so a daemon's first boot on that release relaunches the controller onto its plugins at once, where the daemon knows a plugin pair to install ([Contract discipline](contract-discipline.md#contract-discipline)).
 That relaunch replaces a controller pod built on another image, and the fresh pod comes up on the configured image, with the release's launcher and its guard ([Pinning a release that drops what a running pod still uses](pinning-a-release-that-drops-what-a-running-pod-still-uses.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)).
 So the controller's pod takes the guard at the deploy, with no operator step.
-A suspend and resume of the controller's claim (`legion claims suspend`, then `legion claims resume`) is for a controller pod that a daemon of an earlier release keeps: such a daemon keeps the pod at the relaunch that installs its plugins.
+A stop of the controller's claim (`legion claims stop`), after which the controller keeper's retry builds the pod, is for a controller pod that a daemon of an earlier release keeps: such a daemon keeps the pod at the relaunch that installs its plugins.
 
 **What it does not do.**
 

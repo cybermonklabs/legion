@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Warm observes the completion of every background fill that the seed leaves owed.
-// Health alone is not this barrier; its decisions counter must also be present, non-null and zero.
 func (h Harness) Warm(ctx context.Context, p Process, label string) error {
 	ticks := time.NewTicker(time.Second)
 	defer ticks.Stop()
@@ -49,13 +47,7 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) error {
 			name string
 			read func(context.Context) (bool, error)
 		}{
-			{"embeddings_project_key", h.DB.EmbeddingProjectKeyFillDone},
-			{"search_items", h.DB.SearchItemsFillDone},
 			{"search_indexes", h.DB.SearchIndexesReady},
-			{"priority_members", h.DB.PriorityMembersFillDone},
-			{"priority_members_fields", h.DB.PriorityMembersFieldsFillDone},
-			{"priority_members_order", h.DB.PriorityMembersOrderFillDone},
-			{"issue_resolved", h.DB.IssueResolvedFillDone},
 			{"meaning_vector_graphs", h.DB.MeaningVectorWorkSettled},
 		} {
 			done, err := probe.read(ctx)
@@ -65,20 +57,20 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) error {
 			probes[probe.name] = done
 			ready = ready && done
 		}
-		var cursors, queues, coverage, tree bool
+		var cursors, queues, tree bool
 		if err := h.DB.Pool.QueryRow(ctx, `select
-			not exists(select from session_titles_backfill) and not exists(select from issue_sessions_fill),
+			not exists(select from refs_one_source_seed_cursor where done_at is null),
 			not exists(select from refs_forms_owed) and not exists(select from refs_decisions_forms_owed)
 			and not exists(select from refs_decisions_forms_seed_owed) and not exists(select from refs_store_forms_owed)
 			and not exists(select from refs_result_forms_owed)
+			and not exists(select from refs_one_source_owed) and not exists(select from refs_one_source_seed_owed)
 			and not exists(select from search_items_queue) and not exists(select from search_coverage_deltas),
-			exists(select from search_coverage_filled),
-			exists(select from text_tree_rebuild where version=$1 and done)`, pmdoc.DisplayTreeVersionNow()).Scan(&cursors, &queues, &coverage, &tree); err != nil {
+			exists(select from text_tree_rebuild where version=$1 and done)`, pmdoc.DisplayTreeVersionNow()).Scan(&cursors, &queues, &tree); err != nil {
 			return err
 		}
-		probes["boot_cursors_empty"], probes["refs_and_search_queues_empty"], probes["coverage_filled"], probes["current_display_tree_done"] = cursors, queues, coverage, tree
+		probes["boot_cursors_empty"], probes["refs_and_search_queues_empty"], probes["current_display_tree_done"] = cursors, queues, tree
 		probes["display_tree_version"] = pmdoc.DisplayTreeVersionNow()
-		ready = ready && cursors && queues && coverage && tree
+		ready = ready && cursors && queues && tree
 		var documentsEmpty, blockGrammarEmpty, refsGrammarEmpty, itemBlocksEmpty, settlementsEmpty bool
 		if err := h.DB.Pool.QueryRow(ctx, `select
 			not exists(`+refs.OwedBlockIndexDebts+`),
@@ -160,19 +152,12 @@ func unchanged(before, after []heapSize) bool {
 	return true
 }
 
-// HoldOrdinaryAutovacuum turns ordinary autovacuum off on every heap the freeze reads
-// (hnswfreeze.Population), so none moves a control's relfrozenxid; no wraparound vacuum is forced
-// in the seeded measurement and no instance setting changes. The seed's driver calls it on the
-// migrated database before seeding, and Seed again before its first size read, since a server
-// builds the meaning-vector graph of a partition the seed created and that heap joins the
-// population only then. It returns the heaps.
 func HoldOrdinaryAutovacuum(ctx context.Context, db *store.Store) ([]string, error) {
 	heaps, err := (Harness{DB: db}).hnswHeaps(ctx)
 	if err != nil {
 		return nil, err
 	}
 	for _, heap := range heaps {
-		// hnswHeaps quotes each part with format's %I, so the name is safe to splice.
 		if _, err := db.Pool.Exec(ctx, `alter table `+heap+` set (autovacuum_enabled=false)`); err != nil {
 			return heaps, fmt.Errorf("hold autovacuum off %s: %w", heap, err)
 		}
@@ -180,9 +165,6 @@ func HoldOrdinaryAutovacuum(ctx context.Context, db *store.Store) ([]string, err
 	return heaps, nil
 }
 
-// Seed measures the checkout's unmodified --scale 1 fixture. The caller has already seeded it.
-// main starts the recorded main binary, not a mock or a switch in the product. All three
-// measurement arms reuse this one database serially, after its persisted fills owe nothing.
 func (h Harness) Seed(ctx context.Context, main func() (Process, error)) (err error) {
 	warm, err := h.start(ctx, "seed-warm", math.MaxInt64, time.Second)
 	if err != nil {
@@ -201,8 +183,6 @@ func (h Harness) Seed(ctx context.Context, main func() (Process, error)) (err er
 	if err = warm.Stop(); err != nil {
 		return err
 	}
-	// The warm server built each project's meaning-vector graph, so heaps the seed created have
-	// joined the HNSW population since prepare held autovacuum off the ones migration made.
 	held, err := HoldOrdinaryAutovacuum(ctx, h.DB)
 	if err != nil {
 		return err

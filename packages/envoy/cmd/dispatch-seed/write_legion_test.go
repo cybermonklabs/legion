@@ -19,31 +19,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// legionTables are the tables the Legion history fills, beside the two the events' triggers fill
-// from the sessions it gives the log (issue_sessions, session_titles).
 var legionTables = []string{
 	"legion_settings", "legion_current", "workflow_nodes", "workflow_tuples", "issue_sessions", "session_titles",
 }
 
-// TestSeedWritesTheLegionHistoryAtProductionsShape holds the history the seed writes to its
-// shape: every table of it holds rows; the issues that carry
-// Legion phase work (legion.PhaseWorkKeys, over the whole log) are the worked issues; the open
-// ones are the sizes' count, and every worked issue's `tree` names its tree's root;
-// legion_current holds the newest of the history's observations of every field, changed when it
-// was observed; the observations are claim states of the daemon's seven, about 94% of them,
-// beside phases, slots, trees and waits; the admission blocks read as the daemon's and build
-// waiting lines that move and lines that stand; every titled session carries a Legion title of
-// the project, one session at least two, the daemon's session none; each issue a session filed
-// has one `issue.created`, the create route's payload, by the filer the history names; the runs
-// and the plans read back through the workflow store; and the admission page the trees lay out is
-// the page the sizes lay out, by arithmetic, over most of the project's observations.
+// If this test fails because it is brittle, delete it.
 func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	// Keep a closed issue, a large and a small page tree, an open non-root, and an
-	// out-of-tree filing. Four blocks include a changed waiting line and a repeated
-	// one. The rest of the database can stay small; none of its counts set that shape.
 	s := newSizes(0.001)
 	s.LegionIssues, s.LegionPageIssues, s.LegionLargeTree = 6, 5, 2
 	s.LegionOpenRows, s.LegionAdmissionBlocks, s.LegionStrayFilings = 3, 4, 1
@@ -179,16 +163,19 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 
 	t.Run("the observations are the daemon's fields", func(t *testing.T) {
 		var claims, phases, slots, trees, waits int
-		states := map[string]bool{}
+		words, turns := map[string]bool{}, map[string]bool{}
 		for _, row := range observed {
 			switch field := row[2].(string); {
 			case len(field) > len(legion.ClaimFieldPrefix) && field[:len(legion.ClaimFieldPrefix)] == legion.ClaimFieldPrefix:
 				claims++
-				var state string
-				if err := json.Unmarshal([]byte(row[3].(string)), &state); err != nil {
+				var word string
+				if err := json.Unmarshal([]byte(row[3].(string)), &word); err != nil {
 					t.Fatalf("a claim observation holds %s: %v", row[3], err)
 				}
-				states[state] = true
+				words[word] = true
+			case len(field) > len(legion.InTurnFieldPrefix) && field[:len(legion.InTurnFieldPrefix)] == legion.InTurnFieldPrefix:
+				claims++
+				turns[row[3].(string)] = true
 			case field == legion.FieldPhase:
 				phases++
 			case field == legion.FieldSlot:
@@ -204,13 +191,16 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 			t.Errorf("the worked issues hold %d observations, not the sizes' %d", total, want)
 		}
 		if share := float64(claims) / float64(total); share < 0.92 || share > 0.96 {
-			t.Errorf("%.3f of the issues' observations are claim states, not about 94%%", share)
+			t.Errorf("%.3f of the issues' observations are claim words and turns, not about 94%%", share)
 		}
 		if phases == 0 || slots == 0 || trees != len(worked) || waits == 0 {
 			t.Errorf("the issues hold %d phases, %d slots, %d trees and %d waits; want each, and one tree an issue", phases, slots, trees, waits)
 		}
-		if got := slices.Sorted(maps.Keys(states)); !slices.Equal(got, slices.Sorted(slices.Values(legionClaimStates))) {
-			t.Errorf("the claims take the states %v, not the daemon's %v", got, legionClaimStates)
+		if got := slices.Sorted(maps.Keys(words)); !slices.Equal(got, slices.Sorted(slices.Values(legionClaimWords))) {
+			t.Errorf("the claims take the words %v, not the daemon's %v", got, legionClaimWords)
+		}
+		if got := slices.Sorted(maps.Keys(turns)); !slices.Equal(got, []string{"false", "true"}) {
+			t.Errorf("the claims' turns take %v, want false and true", got)
 		}
 	})
 

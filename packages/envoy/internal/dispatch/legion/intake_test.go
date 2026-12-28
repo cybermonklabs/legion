@@ -19,10 +19,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -64,7 +64,8 @@ type intakeRig struct {
 	changes *rigChanges
 	// stateOptions are the options each intake the rig starts calls its daemons with
 	// (Intake.stateOptions): none, or the window a test gives its daemons' answers (windowed).
-	stateOptions []Option
+	stateOptions   []Option
+	durableOptions []delivery.IntakeOption
 	// run is the daemon run the rig's messages name unless a test names another.
 	run string
 	// published numbers the rig's messages, so each has an id and a dedupe key of its own.
@@ -527,7 +528,7 @@ func (r *intakeRig) begin(source timeSource, set func(*Intake)) {
 		r.t.Fatalf("connect the intake: %v", err)
 	}
 	r.t.Cleanup(client.Close)
-	intake := NewIntake(client, r.database.Pool, r.leases, r.wake, StateReaders{})
+	intake := NewIntake(client, r.database.Pool, r.leases, r.wake, StateReaders{}, r.durableOptions...)
 	intake.clock = source
 	// No hand-back of the test's own (intakeRun.handBackAfter) until set gives one.
 	intake.handBackAfter = nil
@@ -879,7 +880,7 @@ func (r *intakeRig) quietBy(end time.Time) (rigState, bool) {
 // pace (testwait.Poll) where none comes.
 func (r *intakeRig) runUntil(cond func() bool, jumps, deadline time.Duration) bool {
 	r.t.Helper()
-	bound := testwait.Bounded(r.t, deadline, testwait.Margin)
+	bound := testwait.Bounded(r.t, deadline, testwait.Margin())
 	end := time.Now().Add(bound)
 	var jumped time.Duration
 	held := false
@@ -1270,12 +1271,6 @@ func currentValues(t *testing.T, database *store.Store, project string) map[stri
 	return values
 }
 
-// keepWrites makes database keep each row the intake writes into legion_current, in the table
-// legion_current_writes that only this package's tests create: legion_current keeps one row per
-// field and no history, so a test that asks which values a field took, and when, reads every write
-// there (history, observedRows). A row-level trigger copies each insert and each update the
-// upsert makes; a write the upsert skips, since it is older than the row (upsertCurrent), copies
-// nothing.
 func keepWrites(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -1301,8 +1296,6 @@ func keepWrites(t *testing.T, database *store.Store) {
 	}
 }
 
-// history is one field's values as the intake wrote them into legion_current, oldest first, each
-// as its JSON text (keepWrites).
 func history(t *testing.T, database *store.Store, project, issue, field string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -1626,8 +1619,6 @@ func TestAMovedFieldTakesItsMessagesAtWhereItsRowIsLater(t *testing.T) {
 	if !changedAt.Equal(at) {
 		t.Errorf("the phase's changed_at is %s, want the message's at %s", changedAt.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano))
 	}
-	// The move is appended to the history its last readers read (appendHistory), at the row's
-	// moment and with the message's at.
 	var history []string
 	rows, err := rig.database.Pool.Query(t.Context(), `
 		select value::text || '@' || to_char(observed_at at time zone 'UTC', 'HH24:MI:SS.US') || ' changed '
@@ -2683,8 +2674,6 @@ func readStateEventsGolden(t *testing.T) []goldenStep {
 	return steps
 }
 
-// observedRow is one write the intake made into legion_current (keepWrites): its issue and field,
-// its value as jsonb writes it, and when it was observed.
 type observedRow struct {
 	issue, field, value string
 	at                  time.Time
@@ -2694,8 +2683,6 @@ func (r observedRow) String() string {
 	return fmt.Sprintf("%s/%s=%s@%s", r.issue, r.field, r.value, r.at.UTC().Format(time.RFC3339Nano))
 }
 
-// observedRows is every write the intake made into project's legion_current (keepWrites), by
-// issue, field and time.
 func observedRows(t *testing.T, database *store.Store, project string) []observedRow {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `

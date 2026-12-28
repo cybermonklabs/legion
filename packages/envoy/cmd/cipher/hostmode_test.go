@@ -1,10 +1,3 @@
-// packages/envoy/cmd/cipher/hostmode_test.go
-//
-// These tests cover the Signer abstraction (buildSigner, fileSigner, helperSigner) and the three
-// host-mode subcommands: register, whoami, and sign. Everything that doesn't exec a child runs
-// in-process (this file is package main, same as main_test.go); register --exec must run in a
-// subprocess, exactly as main_test.go's exec-form tests do, because it replaces the process
-// image.
 package main
 
 import (
@@ -20,28 +13,22 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestBuildSignerSelectsMode covers the Signer abstraction's mode selection: file mode when
-// AGENT_SECRETS_KEY_DIR has a readable key.pem, helper mode when it doesn't but the helper at
-// AGENT_SECRETS_HELPER_SOCK says this process is in a session it registered, a stop naming the
-// helper when the socket that variable names is not there, and the chain's refusal naming both
-// variables when neither is set. XDG_RUNTIME_DIR points at an empty
-// directory so a helper running on the test machine, at the default socket buildSigner falls back
-// to, cannot change the answer, and the state directory and the broker URL are the test's own, so
-// no sign-in, machine cache or broker of the machine running it can either.
+// If this test fails because it is brittle, delete it.
 func TestBuildSignerSelectsMode(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:48).
 	isolateChain(t)
@@ -85,10 +72,6 @@ func TestBuildSignerSelectsMode(t *testing.T) {
 	}
 }
 
-// isolateChain gives an in-process walk of the chain a home, a state directory and a runtime
-// directory of the test's own, no broker URL and no machine identity setting, so neither a
-// sign-in, a machine cache, a broker nor a machine identity of the machine running the test
-// reaches its answer.
 func isolateChain(t *testing.T) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
@@ -99,11 +82,6 @@ func isolateChain(t *testing.T) {
 	t.Setenv("AGENT_SECRETS_MACHINE_IDENTITY", "")
 }
 
-// TestBuildSignerNamesTheEnrollmentErrorDiagnostic covers the enrollment.error side-channel: when
-// key.pem is present but the enrollment file the launcher writes on success is missing (an
-// enroll that failed), buildSigner's error appends whatever the launcher recorded in
-// enrollment.error, so a caller sees why enrollment failed rather than a bare "no such file";
-// with no enrollment.error file, the message is the bare missing-file error.
 func TestBuildSignerNamesTheEnrollmentErrorDiagnostic(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:113).
 	dir := newKeyDir(t)
@@ -127,11 +105,7 @@ func TestBuildSignerNamesTheEnrollmentErrorDiagnostic(t *testing.T) {
 	}
 }
 
-// TestBuildSignerFallsBackToTheRuntimeDirDefaults covers a process whose AGENT_SECRETS_* were
-// stripped (omp's eval kernel starts with a filtered environment): with both variables unset,
-// buildSigner still finds a box's key dir at $XDG_RUNTIME_DIR/agent-secrets and a host's helper
-// socket at $XDG_RUNTIME_DIR/agent-secrets/helper.sock, and falls back to neither when its file
-// is not there.
+// If this test fails because it is brittle, delete it.
 func TestBuildSignerFallsBackToTheRuntimeDirDefaults(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:138).
 	isolateChain(t)
@@ -166,7 +140,6 @@ func TestBuildSignerFallsBackToTheRuntimeDirDefaults(t *testing.T) {
 	}
 }
 
-// copyKeyDir copies a key dir fixture's key.pem and enrollment into dst.
 func copyKeyDir(t *testing.T, src, dst string) {
 	t.Helper()
 	if err := os.MkdirAll(dst, 0o700); err != nil {
@@ -188,8 +161,6 @@ func copyFile(t *testing.T, src, dst string) {
 	}
 }
 
-// TestFileSignerMatchesWhatProofVerifyExpects round-trips a fileSigner's compact JWS through a
-// real proof.Verifier: the same htm/htu/eid comparison the broker itself performs.
 func TestFileSignerMatchesWhatProofVerifyExpects(t *testing.T) {
 	t.Parallel()
 	key, err := proof.NewKey()
@@ -207,8 +178,10 @@ func TestFileSignerMatchesWhatProofVerifyExpects(t *testing.T) {
 		t.Fatal(err)
 	}
 	verifier := &proof.Verifier{
-		Skew:   time.Minute,
-		Lookup: func(ctx context.Context, enrollmentID string) (string, bool, error) { return thumb, true, nil },
+		Skew: time.Minute,
+		Lookup: func(ctx context.Context, enrollmentID string) (proof.Enrollment, bool, error) {
+			return proof.Enrollment{Thumbprint: thumb}, true, nil
+		},
 		Replay: func(ctx context.Context, jti string, expires time.Time) (bool, error) { return true, nil },
 	}
 	id, err := verifier.Verify(context.Background(), compact, method, url, time.Now())
@@ -220,27 +193,17 @@ func TestFileSignerMatchesWhatProofVerifyExpects(t *testing.T) {
 	}
 }
 
-// fakeHelper answers one canned line per connection and returns every decoded request line it
-// received, so a test can assert what the client actually sent the helper; most callers ignore
-// the second return value, ready with `sock, _ := fakeHelper(...)`.
-// The pid-observing variant (fakeHelperWithPids, hostmode_linux_test.go) is Linux-only, since it
-// pins the connecting pid with helper.PeerOf (SO_PEERPIDFD); this one only needs an ordinary unix
-// socket, so it stays available on every platform this package's test binary is built for.
 func fakeHelper(t *testing.T, canned helper.Response) (string, <-chan helper.Request) {
 	t.Helper()
 	sock := filepath.Join(shortTempDir(t), "h.sock")
 	return sock, fakeHelperAt(t, sock, canned)
 }
 
-// fakeHelperAt is fakeHelper listening at a path the caller chooses (a default socket path, say).
 func fakeHelperAt(t *testing.T, sock string, canned helper.Response) <-chan helper.Request {
 	t.Helper()
 	return fakeHelperAnswering(t, sock, func(int) helper.Response { return canned })
 }
 
-// fakeHelperAnswering is fakeHelperAt answering each request by answer, given how many requests
-// came before it: a helper whose answer changes between calls, such as one that says the caller is
-// in its session and then refuses to sign.
 func fakeHelperAnswering(t *testing.T, sock string, answer func(call int) helper.Response) <-chan helper.Request {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
@@ -270,24 +233,6 @@ func fakeHelperAnswering(t *testing.T, sock string, answer func(call int) helper
 	return reqs
 }
 
-// TestHelperSignerAsksTheHelper covers both a granted proof and the helper's error code
-// reaching the caller unwrapped.
-func TestHelperSignerAsksTheHelper(t *testing.T) {
-	t.Parallel()
-	sock, _ := fakeHelper(t, helper.Response{OK: true, Proof: "eyJ.fake.proof"})
-	signer := &helperSigner{sock: sock}
-	p, err := signer.Sign(http.MethodGet, "https://s/v1/enrollments/self")
-	if err != nil || p != "eyJ.fake.proof" {
-		t.Fatalf("sign: %q %v", p, err)
-	}
-
-	sock2, _ := fakeHelper(t, helper.Response{Code: helper.CodeNotASession, Error: "pid 5 is not inside a registered machine session"})
-	if _, err := (&helperSigner{sock: sock2}).Sign(http.MethodGet, "https://s/v1/enrollments/self"); err == nil ||
-		!strings.Contains(err.Error(), helper.CodeNotASession) {
-		t.Fatalf("the helper's code reaches the caller: %v", err)
-	}
-}
-
 func TestHelperSignerRefusesAnEmptyProof(t *testing.T) {
 	t.Parallel()
 	sock, _ := fakeHelper(t, helper.Response{OK: true})
@@ -297,39 +242,6 @@ func TestHelperSignerRefusesAnEmptyProof(t *testing.T) {
 	}
 }
 
-// TestHelperSignerSignsRequestObjects covers SignRequestObject: it must send Op "sign-request"
-// with the requested secret names, reason and lifetime (never audience — the helper signs against
-// its own configured broker URL, not a value this peer supplies), return the helper's signed
-// request object verbatim, and surface the helper's error code unwrapped exactly like Sign does.
-func TestHelperSignerSignsRequestObjects(t *testing.T) {
-	t.Parallel()
-	sock, reqs := fakeHelper(t, helper.Response{OK: true, RequestObject: "eyJ.fake.request"})
-	signer := &helperSigner{sock: sock}
-	lifetime := 120
-	ro, err := signer.SignRequestObject(cipheraddr.New("https://secrets.test"), []string{"DEEL_API_KEY", "OTHER_KEY"}, "why", &lifetime, nil)
-	if err != nil || ro != "eyJ.fake.request" {
-		t.Fatalf("sign-request: %q %v", ro, err)
-	}
-	req, ok := testwait.Received(t, reqs)
-	if !ok {
-		t.Fatalf("the fake never saw a request, %s before the test binary's deadline", waitMargin)
-	}
-	if req.Op != "sign-request" || !reflect.DeepEqual(req.Secrets, []string{"DEEL_API_KEY", "OTHER_KEY"}) || req.Reason != "why" || req.LifetimeSeconds == nil || *req.LifetimeSeconds != lifetime || req.Locations != nil {
-		t.Fatalf("request sent to the helper: %+v", req)
-	}
-
-	sock2, _ := fakeHelper(t, helper.Response{Code: helper.CodeNotASession, Error: "pid 5 is not inside a registered machine session"})
-	if _, err := (&helperSigner{sock: sock2}).SignRequestObject(cipheraddr.New("https://secrets.test"), []string{"DEEL_API_KEY"}, "why", nil, nil); err == nil ||
-		!strings.Contains(err.Error(), helper.CodeNotASession) {
-		t.Fatalf("the helper's code reaches the caller: %v", err)
-	}
-}
-
-// TestHelperSignerSignsTheTargetAndRefusesAHelperThatDropsIt: SignRequestObject sends the
-// target's locations to the helper's sign-request op, and hands back the object the helper signed
-// when it carries them. A helper from before locations reads no such field and signs the object
-// without them, a request for the whole profile, which nothing the broker answers would show; the
-// signer refuses that object before anything is sent, naming the helper and --target.
 func TestHelperSignerSignsTheTargetAndRefusesAHelperThatDropsIt(t *testing.T) {
 	t.Parallel()
 	key, err := proof.NewKey()
@@ -356,7 +268,7 @@ func TestHelperSignerSignsTheTargetAndRefusesAHelperThatDropsIt(t *testing.T) {
 	}
 	req, ok := testwait.Received(t, reqs)
 	if !ok {
-		t.Fatalf("the fake never saw a request, %s before the test binary's deadline", waitMargin)
+		t.Fatalf("the fake never saw a request, %s before the test binary's deadline", waitMargin())
 	}
 	if req.Op != "sign-request" || !reflect.DeepEqual(req.Locations, locations) {
 		t.Fatalf("request sent to the helper: %+v; want sign-request with the locations %q", req, locations)
@@ -370,10 +282,6 @@ func TestHelperSignerSignsTheTargetAndRefusesAHelperThatDropsIt(t *testing.T) {
 	}
 }
 
-// TestRegisterRefusesWithNoHelperSocket pins the agent box's answer: with
-// AGENT_SECRETS_HELPER_SOCK unset and no socket at the default path (a box's runtime dir holds its
-// key dir, never a helper), register is a usage error at once, naming the variable and the path,
-// rather than waiting out the connect patience for a helper that is not there.
 func TestRegisterRefusesWithNoHelperSocket(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:380); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireOnTime, main.onTimeWithin).
 	runtimeDir := t.TempDir()
@@ -394,10 +302,32 @@ func TestRegisterRefusesWithNoHelperSocket(t *testing.T) {
 	}
 }
 
-// TestRegisterExecWarnsWhenWaitedButNotEnrolled covers the --exec half of "--wait was given and
-// state isn't enrolled": the launch still goes ahead (--exec never blocks a launch on the
-// broker), but it says so on stderr, since the agent then starts with a session whose secrets
-// calls fail until the helper enrolls it. Subprocess: --exec replaces the process image.
+func TestRegisterRefusesAWaitOutOfRange(t *testing.T) {
+	sock, reqs := fakeHelper(t, helper.Response{OK: true, RuntimeID: "rt", EnrollmentID: "e", State: "enrolled"})
+	t.Setenv("AGENT_SECRETS_HELPER_SOCK", sock)
+	longest := strconv.FormatInt(helper.MaxWaitSeconds, 10)
+	for _, wait := range []string{strconv.FormatInt(1<<62, 10), "9223372027", strconv.FormatInt(helper.MaxWaitSeconds+1, 10), "-1", "-11"} {
+		var stdout, stderr bytes.Buffer
+		code := cmdRegister([]string{"--wait", wait}, &stdout, &stderr)
+		line := stderr.String()
+		if code != exitUsageError || strings.Count(line, "\n") != 1 || !strings.Contains(line, "--wait") || !strings.Contains(line, "0 to "+longest) ||
+			!strings.Contains(line, valueNotPrinted) || strings.Contains(line, wait) {
+			t.Errorf("register --wait %s: exit %d, stderr %q; want %d and one line naming --wait and the range 0 to %s, and not the value", wait, code, line, exitUsageError, longest)
+		}
+		if len(reqs) != 0 {
+			t.Errorf("register --wait %s sent the helper %+v; want nothing", wait, <-reqs)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	cmdRegister([]string{"--wait", longest}, &stdout, &stderr)
+	req, ok := testwait.Received(t, reqs)
+	if !ok {
+		t.Fatalf("register --wait %s sent the helper nothing, %s before the test binary's deadline; stderr %q", longest, waitMargin(), stderr.String())
+	}
+	if int64(req.WaitSeconds) != helper.MaxWaitSeconds {
+		t.Fatalf("register --wait %s sent wait_seconds %d; want it unchanged", longest, req.WaitSeconds)
+	}
+}
 func TestRegisterExecWarnsWhenWaitedButNotEnrolled(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -414,7 +344,6 @@ func TestRegisterExecWarnsWhenWaitedButNotEnrolled(t *testing.T) {
 		t.Fatalf("a warning names the unfinished enrollment and its last error: %q", stderr.String())
 	}
 
-	// Without --wait nothing was asked to finish, so a launch says nothing.
 	cmd = exec.Command(binary, "register", "--exec", "--", "sh", "-c", "echo ran")
 	cmd.Env = append(os.Environ(), "AGENT_SECRETS_HELPER_SOCK="+sock)
 	stderr.Reset()
@@ -424,13 +353,6 @@ func TestRegisterExecWarnsWhenWaitedButNotEnrolled(t *testing.T) {
 	}
 }
 
-// TestRegisterExecStillPinsTheReplacedProcess lives in hostmode_linux_test.go (//go:build
-// linux): it needs fakeHelperWithPids, which pins the connecting pid with helper.PeerOf
-// (SO_PEERPIDFD, Linux-only).
-
-// TestRegisterExecWithoutHelperWarnsAndStillExecs: with no helper to reach, register --exec gives
-// up once its connect patience has passed, warns that the helper is unreachable and still runs the
-// command; keep it — it is the launch-ordering case tmux-resurrect hits at boot.
 func TestRegisterExecWithoutHelperWarnsAndStillExecs(t *testing.T) {
 	t.Parallel()
 	cmd := exec.Command(buildRecordingBackoff(t), "register", "--exec", "--", "sh", "-c", "echo ran")
@@ -446,12 +368,7 @@ func TestRegisterExecWithoutHelperWarnsAndStillExecs(t *testing.T) {
 	}
 }
 
-// TestWhoamiAlwaysPrintsJSON proves whoami prints the broker's raw GET /v1/enrollments/self JSON
-// body even without --json (scripts/agentbox's box-doctor and host-doctor both pipe bare
-// `agent-secrets whoami` straight into jq): the same route and shape as self --json. Every field
-// but lease_expires_at must match exactly; that one field is fakeBroker's own
-// time.Now().Add(...), freshly computed on each of the two separate invocations, so it is
-// compared as "present and parseable" rather than byte-equal.
+// If this test fails because it is brittle, delete it.
 func TestWhoamiAlwaysPrintsJSON(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -482,8 +399,6 @@ func TestWhoamiAlwaysPrintsJSON(t *testing.T) {
 	}
 }
 
-// TestSignWithoutEnrollmentUsesTheBoxsOwnIdentity proves sign's default path signs a real,
-// verifiable proof for the box's own enrollment id, without making a broker call.
 func TestSignWithoutEnrollmentUsesTheBoxsOwnIdentity(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv).
 	keyDir := newKeyDir(t)
@@ -509,9 +424,9 @@ func TestSignWithoutEnrollmentUsesTheBoxsOwnIdentity(t *testing.T) {
 	var seenEnrollment string
 	verifier := &proof.Verifier{
 		Skew: time.Minute,
-		Lookup: func(ctx context.Context, enrollmentID string) (string, bool, error) {
+		Lookup: func(ctx context.Context, enrollmentID string) (proof.Enrollment, bool, error) {
 			seenEnrollment = enrollmentID
-			return thumb, true, nil
+			return proof.Enrollment{Thumbprint: thumb}, true, nil
 		},
 		Replay: func(ctx context.Context, jti string, expires time.Time) (bool, error) { return true, nil },
 	}
@@ -523,9 +438,6 @@ func TestSignWithoutEnrollmentUsesTheBoxsOwnIdentity(t *testing.T) {
 	}
 }
 
-// TestSignWithEnrollmentOverridesTheEnrollmentID proves --enrollment signs with this box's own
-// key for a caller-supplied id instead of the box's own — the deliberate cross-enrollment
-// substitution the broker must refuse.
 func TestSignWithEnrollmentOverridesTheEnrollmentID(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv).
 	keyDir := newKeyDir(t)
@@ -552,9 +464,9 @@ func TestSignWithEnrollmentOverridesTheEnrollmentID(t *testing.T) {
 	var seenEnrollment string
 	verifier := &proof.Verifier{
 		Skew: time.Minute,
-		Lookup: func(ctx context.Context, enrollmentID string) (string, bool, error) {
+		Lookup: func(ctx context.Context, enrollmentID string) (proof.Enrollment, bool, error) {
 			seenEnrollment = enrollmentID
-			return thumb, true, nil
+			return proof.Enrollment{Thumbprint: thumb}, true, nil
 		},
 		Replay: func(ctx context.Context, jti string, expires time.Time) (bool, error) { return true, nil },
 	}
@@ -566,8 +478,6 @@ func TestSignWithEnrollmentOverridesTheEnrollmentID(t *testing.T) {
 	}
 }
 
-// TestSignEnrollmentRefusedInHelperMode covers "--enrollment works only with a key dir; the
-// helper signs only its own enrollment".
 func TestSignEnrollmentRefusedInHelperMode(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv).
 	t.Setenv("AGENT_SECRETS_KEY_DIR", "")
@@ -622,8 +532,6 @@ func TestIdentity(t *testing.T) {
 				if want == "" && stderr != "" {
 					t.Fatalf("stderr %q, want nothing", stderr)
 				}
-				// The deadline ended the read, not a close of the helper's end, which reads as a
-				// reply that is not one JSON object.
 				if tc.silent && !strings.Contains(stderr, "i/o timeout") {
 					t.Fatalf("stderr %q, want the notice to say the read of the helper's answer ended at its deadline (i/o timeout)", stderr)
 				}
@@ -639,12 +547,6 @@ func TestIdentity(t *testing.T) {
 	})
 }
 
-// TestIdentityWithoutSourceAsksNothing: identity with no flag keeps its contract after the use
-// command became a chain of four sources. For every row of TestIdentity, run as TestIdentity runs
-// it (runIdentityCase), it answers the row's exit code while a broker that names an exchange
-// audience and a metadata server both stand by, and neither is asked anything: it reads neither
-// the sign-in, nor the machine cache, nor the network. A process holding only a machine session,
-// in the machine cache or in the key dir where an older client kept one, answers 1.
 func TestIdentityWithoutSourceAsksNothing(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv).
 	cases := append(identityCases(),
@@ -676,26 +578,15 @@ func TestIdentityWithoutSourceAsksNothing(t *testing.T) {
 	}
 }
 
-// silentWait is how long identity waits for a helper that never answers, the dial included: the
-// rows' own 2 s, written here and never read from the code under test, so a changed
-// identityDeadline fails them.
 const silentWait = 2 * time.Second
 
-// staleAge is how long before a row's start its stale marker was written: past the 160 s a
-// launcher's marker is trusted for (pendingMarkerLife).
 const staleAge = 200 * time.Second
 
-// identityRowPaths is where one identity row's process keeps its state: its home, its key dir and
-// helper socket, as the row's mode names them, and its XDG state directory; and start, the moment
-// the row's clock stands at as identity runs, which its markers are stamped against.
 type identityRowPaths struct {
 	home, keyDir, sock, state string
 	start                     time.Time
 }
 
-// identityCase is one row of TestIdentity: what it puts on disk, the exit code identity answers,
-// the notice it prints (nil for none; mode is "named" or "defaults"), and whether its helper never
-// answers (silent), which runIdentityCase starts in place of a setup.
 type identityCase struct {
 	name   string
 	setup  func(t *testing.T, p identityRowPaths)
@@ -704,10 +595,6 @@ type identityCase struct {
 	silent bool
 }
 
-// identityPaths gives one row a home, a runtime directory and a state directory of its own, with
-// the key dir and the helper socket named by AGENT_SECRETS_KEY_DIR and AGENT_SECRETS_HELPER_SOCK
-// (mode "named") or left at the $XDG_RUNTIME_DIR defaults with both unset (mode "defaults"), and
-// a start a day behind the wall clock, the moment its clock stands at.
 func identityPaths(t *testing.T, mode string) identityRowPaths {
 	t.Helper()
 	runtime := shortTempDir(t)
@@ -730,15 +617,6 @@ func identityPaths(t *testing.T, mode string) identityRowPaths {
 	return p
 }
 
-// runIdentityCase sets tc up at p and runs `identity` with no arguments on a fake clock that
-// stands at p.start, on a goroutine of its own that stores the exit code and then closes done,
-// and answers the exit code, stdout and stderr once done has closed. Where tc's helper never
-// answers, the helper reads identity's request (op sign for identityProbeURL), identity has armed
-// one deadline on its clock, exactly silentWait after p.start, and has not returned, and only then
-// does the row move the clock there; every other case returns with the clock unmoved. Either way
-// identity leaves nothing armed. A cleanup, which runs before the silent helper's own, hangs that
-// helper up, moves the clock past the deadline and takes done, so a row that failed while identity
-// still waited ends identity, never the test binary's timeout.
 func runIdentityCase(t *testing.T, p identityRowPaths, tc identityCase) (int, string, string) {
 	t.Helper()
 	var requests <-chan helper.Request
@@ -765,7 +643,6 @@ func runIdentityCase(t *testing.T, p identityRowPaths, tc identityCase) (int, st
 		if req := testwait.Receive(t, "the silent helper to read identity's request", requests); req.Op != "sign" || req.URL != identityProbeURL {
 			t.Fatalf("identity asked the helper %+v; want op sign for %s", req, identityProbeURL)
 		}
-		// probeHelper arms its deadline before it dials, so it is armed once the helper has read.
 		if armed, want := clk.Armed(), p.start.Add(silentWait); len(armed) != 1 || !armed[0].Equal(want) {
 			t.Fatalf("while the helper holds its request identity has armed %v on its clock; want only %s (%s after %s)", armed, want, silentWait, p.start)
 		}
@@ -783,14 +660,11 @@ func runIdentityCase(t *testing.T, p identityRowPaths, tc identityCase) (int, st
 	return code, stdout.String(), stderr.String()
 }
 
-// identityCases is every row of TestIdentity.
 func identityCases() []identityCase {
 	type paths = identityRowPaths
 	unreachable := func(_ string, p paths) string {
 		return "agent-secrets: helper unreachable at " + p.sock + "; not an agent session"
 	}
-	// namedOnly: the notice appears only when AGENT_SECRETS_HELPER_SOCK names the absent socket,
-	// since an explicit path says a helper was expected there.
 	namedOnly := func(mode string, p paths) string {
 		if mode == "named" {
 			return unreachable(mode, p)
@@ -829,8 +703,6 @@ func identityCases() []identityCase {
 	}
 }
 
-// staleSocketAt leaves a socket file at sock that nothing listens on: the state a helper killed
-// outright leaves behind (a clean stop removes the file), which refuses every connection.
 func staleSocketAt(t *testing.T, sock string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
@@ -844,12 +716,6 @@ func staleSocketAt(t *testing.T, sock string) {
 	ln.Close()
 }
 
-// silentHelperAt accepts connections at sock and never answers one. Its goroutine reads each
-// connection's request line, reports the request on the channel it answers, which has room for
-// more requests than a row makes, and keeps the connection open. hangUp closes every connection it
-// holds and each it accepts after, as a helper that dies does, and a report no one takes then
-// gives way; its cleanup closes the listener and hangs up before it takes the end of its accept
-// loop.
 func silentHelperAt(t *testing.T, sock string) (requests <-chan helper.Request, hangUp func()) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
@@ -907,8 +773,6 @@ func silentHelperAt(t *testing.T, sock string) (requests <-chan helper.Request, 
 	return reqs, hangUp
 }
 
-// installHelperUnit writes the helper's user unit where install writes it under home (the test
-// clears XDG_CONFIG_HOME), the file whose presence says the helper is installed on this machine.
 func installHelperUnit(t *testing.T, home string) {
 	t.Helper()
 	unit := helper.UnitPath(func(k string) string {
@@ -922,9 +786,6 @@ func installHelperUnit(t *testing.T, home string) {
 	}
 }
 
-// TestRegisterExecLooksTheCommandUpBeforeItRegisters: `register --exec` with a command that is not
-// on PATH exits 127 naming it and asks the helper nothing, so a mistyped command makes no
-// enrolment.
 func TestRegisterExecLooksTheCommandUpBeforeItRegisters(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)

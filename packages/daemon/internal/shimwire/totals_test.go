@@ -8,9 +8,6 @@ import (
 	"testing"
 )
 
-// The daemon reads a launch's totals, the shim answers or sends its last ones unasked, the Claude
-// Code bridge names its set model to the shim, and a shim that counts says so in its hello. Each
-// frame decodes to its own type, not to Raw, and encodes back to the bytes that were sent.
 func TestTheTotalsFramesRoundTrip(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -72,11 +69,31 @@ func TestTheTotalsFramesRoundTrip(t *testing.T) {
 	}
 }
 
-// The shim is the only sender of an answer and of the final totals, so the daemon refuses totals
-// no shim counts: an answer to no read, an answer with no totals, a refusal with no reason, more
-// models than MaxTotalsModels, a model counted with no call, a model listed twice and a read
-// numbered 0. The final totals hold to the same rules. Totals of exactly MaxTotalsModels models,
-// totals of no call and a refusal with its reason validate.
+func TestUnavailableModelTotalsAreFinalAndRoundTrip(t *testing.T) {
+	const payload = `{"type":"model_totals_final","totals":{"read":0,"counts":null,"outsideForm":0,"overflowed":false,"unavailable":true}}`
+	frame, err := Decode([]byte(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	final, ok := frame.(ModelTotalsFinal)
+	if !ok {
+		t.Fatalf("decoded final accounting as %T", frame)
+	}
+	if err := final.Validate(); err != nil {
+		t.Fatalf("unavailable final accounting was refused: %v", err)
+	}
+	if encoded, err := json.Marshal(final); err != nil || string(encoded) != payload {
+		t.Fatalf("encoded final accounting as %s, %v, want %s", encoded, err, payload)
+	}
+	if err := (ModelTotalsResult{ID: "read", OK: true, Totals: &final.Totals}).Validate(); !errors.Is(err, ErrMalformedFrame) {
+		t.Fatalf("unavailable accounting in a successful totals read gave %v, want ErrMalformedFrame", err)
+	}
+	final.Totals.Read = 1
+	if err := final.Validate(); !errors.Is(err, ErrMalformedFrame) {
+		t.Fatalf("unavailable accounting in a numbered final snapshot gave %v, want ErrMalformedFrame", err)
+	}
+}
+
 func TestATotalsFrameOutsideItsRulesIsRefused(t *testing.T) {
 	counts := func(n int) []ModelCount {
 		out := make([]ModelCount, n)

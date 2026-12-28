@@ -2,17 +2,22 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -22,9 +27,35 @@ import (
 func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
-	process := startDispatchProcess(t, database.Pool.Config().ConnString())
-	process.waitHealthy(t)
-	issue, document := process.createIssue(t)
+	boot, err := resolveBootConfig(envGetter(headerIdentityEnvironment(nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := routerFor(t, boot, routes.AppContextOptions{
+		Store: database, People: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil),
+	})
+	post := func(path, body string) []byte {
+		t.Helper()
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, path, strings.NewReader(body))
+		req.Header = asUser(dispatchTestLogin)
+		req.Header.Set("Content-Type", "application/json")
+		out := httptest.NewRecorder()
+		seed.ServeHTTP(out, req)
+		if out.Code != http.StatusCreated {
+			t.Fatalf("seed %s: status %d, want 201: %s", path, out.Code, out.Body.String())
+		}
+		return out.Body.Bytes()
+	}
+	post("/api/v1/projects", `{"key":"STOP","name":"Shutdown"}`)
+	var created struct {
+		Key      string `json:"key"`
+		Document string `json:"primary_artifact_id"`
+	}
+	answer := post("/api/v1/issues", `{"project":"STOP","title":"Settle at shutdown","spec":"before"}`)
+	if err := json.Unmarshal(answer, &created); err != nil || created.Key == "" || created.Document == "" {
+		t.Fatalf("create fixture issue and spec: %v: %s", err, answer)
+	}
+	issue, document := created.Key, created.Document
 	items := make(map[refs.ItemKind]string)
 	for _, item := range []struct {
 		kind   refs.ItemKind
@@ -44,8 +75,9 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		items[item.kind] = id
 	}
 
-	// Establish the fixture's indexed blocks and windows independently of Warm.
-	// Only the real server writes these completion markers.
+	process := startDispatchProcess(t, database.Pool.Config().ConnString())
+	process.waitHealthy(t)
+
 	testwait.Until(t, "the server to index and window every fixture owner", func() (bool, bool) {
 		var done bool
 		if err := database.Pool.QueryRow(ctx, `select
@@ -76,7 +108,6 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 	process.Terminate(t)
 	process.WaitExit(t, "the barrier test stopped its own server")
 
-	// Reuse the actual health handler and decision step, without any background consumers.
 	step := docs.NewDecisionStep(database, "c0ffee", slog.New(slog.DiscardHandler))
 	if err := step.Boot(ctx); err != nil {
 		t.Fatal(err)
@@ -91,9 +122,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 	}
 
 	readyProbes := []string{
-		"embeddings_project_key", "search_items", "search_indexes", "priority_members",
-		"priority_members_fields", "priority_members_order", "issue_resolved",
-		"boot_cursors_empty", "refs_and_search_queues_empty", "coverage_filled", "current_display_tree_done",
+		"search_indexes", "boot_cursors_empty", "refs_and_search_queues_empty", "current_display_tree_done",
 		"block_index_documents_empty", "block_grammar_owed_empty", "refs_grammar_owed_empty",
 		"item_block_index_owed_empty", "doc_settlements_pending_empty", "document_windows_empty",
 		"comment_windows_empty", "message_windows_empty", "ask_windows_empty", "meaning_vector_graphs",
@@ -230,7 +259,6 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			h.Record = func(label string, value any) error {
 				sample = value.(map[string]any)
 				t.Logf("%s: %+v", label, sample)
-				// Cancel after a complete real observation, never after an elapsed-time guess.
 				cancel()
 				return nil
 			}
@@ -305,9 +333,6 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		}
 	})
 
-	// A server builds each project's meaning-vector graph on its own once the fill is done
-	// (api.RunMeaningVectorIndexBuild); a graph that appears while a control runs adds an HNSW
-	// heap to the set the control compares, so Warm owes the graph like any other fill.
 	t.Run("missing_meaning_vector_graph", func(t *testing.T) {
 		if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 			t.Fatalf("make every project's meaning-vector partition: %v", err)

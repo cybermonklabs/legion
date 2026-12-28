@@ -11,22 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The Dispatch events TestAForgedDispatchEventAppliesNothing forges, stored, apply as Dispatch
-// stores them, each after one read of the event by its issue and its id: a person's approval
-// opens the gated root's step; a person's answer answers the root's wait on the ask; an
-// issue.updated records its sequence, and the root's next real event applies. What applies is the
-// stored event, never the delivered payload: an issue.updated whose stored status and sequence
-// differ from the delivered ones records the stored ones; an envelope whose event_id names a
-// stored issue.updated while its payload, dedupe_key and source_event_id copy a stored approval of
-// the same root applies the issue.updated alone, under its own id, and the approval stays
-// unapplied until its own envelope comes; an answer delivered as a session's and stored as the
-// person's is the person's answer, and the converse is a session's close; and a changes request
-// delivered as a person's with one reason and stored as a session's with another closes the step,
-// as a changes request on the approved version does whoever made it, and the root's architect is
-// told the stored reason and maker.
-//
-// The roots' gate seeds run at boot, while the fake shows each document with no review, and from
-// then on the fake holds every read of the gated roots' documents.
 func TestADispatchEventThatDispatchStoresApplies(t *testing.T) {
 	t.Parallel()
 	r := newBusRig(t)
@@ -52,7 +36,6 @@ func TestADispatchEventThatDispatchStoresApplies(t *testing.T) {
 		r.board.holdDocument("spec-" + key)
 	}
 
-	// readOnce fails the test unless the fake was read once for event, under its own issue.
 	readOnce := func(t *testing.T, event busEvent) {
 		t.Helper()
 		if reads := r.board.idReadsOf(event.ID); len(reads) != 1 || reads[0].Issue != event.Key {
@@ -74,8 +57,6 @@ func TestADispatchEventThatDispatchStoresApplies(t *testing.T) {
 		event := r.askAnswered(asked, "ask-"+asked, 2, busPerson)
 		r.store(event)
 		r.applied(event)
-		// The handling answers the wait by the person's answer and resumes the root at once,
-		// clearing the wait, so its line is the record of the answer.
 		if lines := r.answeredByAsk(asked); len(lines) != 1 {
 			t.Fatalf("lines %q of %s = %v, want one: the person's answer Dispatch stores answers the wait", answeredByAskLine, asked, lines)
 		}
@@ -114,15 +95,10 @@ func TestADispatchEventThatDispatchStoresApplies(t *testing.T) {
 	})
 
 	t.Run("a copied payload under a stored id applies the stored event of that id", func(t *testing.T) {
-		// B, an issue.updated of the root with a status and a sequence of its own, and A, the
-		// person's approval of its spec, both stored.
 		b := r.issueUpdated(copied, "in_progress", 2)
 		a := r.approval(copied, "spec-"+copied, 1, 3, busPerson)
 		r.store(b)
 		r.store(a)
-		// Only event_id names B: the dedupe_key and the source_event_id are A's, and the payload is
-		// A's whole event, its id among it. No Nats-Msg-Id, so the stream keeps A's own envelope
-		// later.
 		subject := dispatchSubject(copied, a.Type)
 		envelope := dispatchEnvelope(subject, a.ID, a.raw())
 		envelope["event_id"] = fmt.Sprintf("dispatch-%d", b.ID)
@@ -211,15 +187,11 @@ func TestADispatchEventThatDispatchStoresApplies(t *testing.T) {
 	})
 }
 
-// answeredByAskLine is the workflow's line of a root's wait answered by the person's answer of the
-// ask it waits on (record.AnsweredByAsk), and itemLeftLine its line of a wait whose last item left
-// the person by another's act, a session's close among them (record.AnsweredByClosed).
 const (
 	answeredByAskLine = "workflow: an architect ask was answered"
 	itemLeftLine      = "workflow: an item of a root's wait left the person, and nothing else is with them"
 )
 
-// answeredByAsk is every line of key's wait on ask-<key> answered by the person's answer.
 func (r *busRig) answeredByAsk(key string) []map[string]any {
 	return r.lines(answeredByAskLine, map[string]any{"issue": key, "ask": "ask-" + key})
 }

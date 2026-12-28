@@ -8,11 +8,6 @@ import (
 	"testing"
 )
 
-// paragraphLineVerdictsFixture is testdata/paragraph-line-verdicts.json. Each row of rows names
-// its case and gives a markdown and Go's verdict on it, refusedLine, which is null where the
-// markdown is taken (TestParagraphLineVerdictsAreGos says what the rows hold and how a verdict is
-// measured). Each row of namedLines names its case and gives a markdown Go refuses and the line
-// its refusal names (TestParagraphLineNamesAreGos says how that line is measured).
 type paragraphLineVerdictsFixture struct {
 	Rows []struct {
 		Case        string `json:"case"`
@@ -26,7 +21,6 @@ type paragraphLineVerdictsFixture struct {
 	} `json:"namedLines"`
 }
 
-// readParagraphLineVerdictsFixture reads testdata/paragraph-line-verdicts.json.
 func readParagraphLineVerdictsFixture(t *testing.T) paragraphLineVerdictsFixture {
 	t.Helper()
 	raw, err := os.ReadFile("testdata/paragraph-line-verdicts.json")
@@ -40,15 +34,6 @@ func readParagraphLineVerdictsFixture(t *testing.T) paragraphLineVerdictsFixture
 	return fixture
 }
 
-// Each row holds a markdown of paragraph lines, and its case names the shape of that markdown. The
-// browser editor's strict reader is held to the same rows
-// (packages/proof-editor/tests/paragraph-line-verdicts.test.ts).
-//
-// A reader's verdict on a row is taken (null) when it reads the whole markdown, else the line it
-// refuses: the smallest k for which it refuses the markdown's first k lines, the text up to and
-// including the k-th line feed. Go's refusal names no line for most directive refusals, so both
-// languages measure the line this way rather than read it from the message. Parse of LineFeeds of
-// the text, the server's write path, gives each row the verdict the fixture holds.
 func TestParagraphLineVerdictsAreGos(t *testing.T) {
 	t.Parallel()
 	fixture := readParagraphLineVerdictsFixture(t)
@@ -63,8 +48,6 @@ func TestParagraphLineVerdictsAreGos(t *testing.T) {
 	}
 }
 
-// goParagraphLineVerdict is Parse's verdict on markdown, read through LineFeeds: nil when it reads
-// the whole markdown, else the smallest k for which it refuses the markdown's first k lines.
 func goParagraphLineVerdict(markdown string) *int {
 	if _, err := Parse(LineFeeds(markdown)); err == nil {
 		return nil
@@ -77,7 +60,6 @@ func goParagraphLineVerdict(markdown string) *int {
 		} else {
 			end = len(markdown)
 		}
-		// The whole markdown is known refused, so its parse is not repeated.
 		if end == len(markdown) {
 			break
 		}
@@ -88,17 +70,6 @@ func goParagraphLineVerdict(markdown string) *int {
 	return &line
 }
 
-// namedLines holds, for each markdown Go refuses, the line a reader's refusal names. Go's refusal
-// message names no line for most directive refusals (only a typed opening that continues a
-// paragraph, and an HTML block, name one), so the test measures the line Go refuses with Go's
-// reader alone: the smallest k for which Parse of LineFeeds of the markdown still refuses it with
-// a backslash inserted before the first `:` of each line after line k. A line with no colon is
-// unchanged, and a backslash before a colon makes that line plain text in both readers, so k is
-// the first line whose directive-like text Go refuses. The two measures differ where a line is
-// refused only once another line follows it, as `:::` then spaces or a tab four columns past a
-// paragraph's prefixes is: the table's verdict is the line that follows, and the named line is
-// the `:::` line. The browser editor's strict reader is held to the same list by the message it
-// throws, which starts `line <n>:` (packages/proof-editor/tests/paragraph-line-verdicts.test.ts).
 func TestParagraphLineNamesAreGos(t *testing.T) {
 	t.Parallel()
 	fixture := readParagraphLineVerdictsFixture(t)
@@ -118,8 +89,6 @@ func TestParagraphLineNamesAreGos(t *testing.T) {
 	}
 }
 
-// goNamedLine is the line Parse refuses in markdown, which it refuses: the smallest k for which it
-// still refuses markdown with a backslash before the first colon of each line after line k.
 func goNamedLine(markdown string) int {
 	count := 0
 	for range strings.Lines(markdown) {
@@ -130,12 +99,9 @@ func goNamedLine(markdown string) int {
 			return k
 		}
 	}
-	// With no line after the last one the text is markdown itself, which Parse refuses.
 	return count
 }
 
-// escapeColonsAfterLine is markdown with a backslash before the first colon of each line after
-// line k.
 func escapeColonsAfterLine(markdown string, k int) string {
 	var text strings.Builder
 	text.Grow(len(markdown) + strings.Count(markdown, "\n") + 1)
@@ -154,7 +120,6 @@ func escapeColonsAfterLine(markdown string, k int) string {
 	return text.String()
 }
 
-// describeParagraphLineVerdict is a verdict as a failure names it: taken, or the line refused.
 func describeParagraphLineVerdict(line *int) string {
 	if line == nil {
 		return "taken"

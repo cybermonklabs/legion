@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// productionCheckColumns reads the look id's three columns and opened_generation, which an older
-// binary leaves null on a check it inserts, as the empty id, look 0, the zero time and generation 0.
-// result_floor defaults to 0 on rows an older binary inserts; its updates leave an existing floor.
 const productionCheckColumns = `issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at, role, looks, look_open,
 	look_wake_at, last_wake_kind, last_wake_detail, last_wake_at, wake_at, last, closed_at, outcome, failed_looks,
 	coalesce(look_id, ''), coalesce(look_id_look, 0), look_id_opened_at, coalesce(opened_generation, 0), relook_seq, generation, task,
@@ -32,7 +29,6 @@ func (s *Postgres) ProductionCheckAt(ctx context.Context, tx pgx.Tx, issue strin
 	return readProductionCheck(row, issue)
 }
 
-// NewestProductionCheck supplies the row for legacy facts that named only the issue.
 func (s *Postgres) NewestProductionCheck(ctx context.Context, tx pgx.Tx, issue string) (*ProductionCheck, error) {
 	row := tx.QueryRow(ctx, "select "+productionCheckColumns+" from production_checks where issue = $1 order by opened_at desc limit 1", issue)
 	return readProductionCheck(row, issue)
@@ -72,13 +68,6 @@ func (s *Postgres) OpenProductionChecksOfIssue(ctx context.Context, tx pgx.Tx, i
 		"list open production checks of "+issue, issue)
 }
 
-// PutProductionCheck writes the whole check. The look id's columns and opened_generation are
-// written null for their zero values, as an older binary, which names none of them, leaves them on
-// a check it inserts. result_floor only rises: an update keeps the greater of the stored floor and
-// the check's (record.ProductionCheck.ResultFloor), so no copy read before a report lowers it.
-// owed_closes is not null and defaults to the empty array, which an older binary's insert takes,
-// so a check that owes no close is written as that same empty array, which scanProductionCheck
-// reads back as none.
 func (s *Postgres) PutProductionCheck(ctx context.Context, tx pgx.Tx, check ProductionCheck) error {
 	if check.Generation > maxInt64 {
 		return fmt.Errorf("put production check of %s: generation %d does not fit a bigint", check.Issue, check.Generation)
@@ -185,8 +174,6 @@ func scanProductionCheck(row scanner) (*ProductionCheck, error) {
 		&check.ResultFloor, &owedCloses); err != nil {
 		return nil, err
 	}
-	// The empty array is what nearly every check holds, so it reads as no owed close without a
-	// decode of its own.
 	if string(owedCloses) != "[]" {
 		if err := json.Unmarshal(owedCloses, &check.OwedCloses); err != nil {
 			return nil, fmt.Errorf("the production check of %s: decode the closes that owe a judgement: %w", check.Issue, err)

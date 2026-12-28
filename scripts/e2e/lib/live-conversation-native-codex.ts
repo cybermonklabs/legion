@@ -18,21 +18,15 @@ import {
   waitFor,
 } from "./live-conversation-runtime";
 
-// The headless terminal emulator pi-shared installs. It reads the native TUI's actual screen, as
-// the plugin's own native terminal test reads it through tmux (`codex-shared-real.test.ts`).
 const { Terminal: Screen }: { Terminal: typeof ScreenTerminal } = createRequire(
   new URL("../../../packages/pi-shared/package.json", import.meta.url)
 )("@xterm/headless");
 
-/** The ordinary model the private installation names; the full TUI's session header shows it. */
 const nativeModelName = "standin-model";
-/** The native terminal's size, which its emulator shares. */
 const terminalSize = { cols: 140, rows: 42 };
-/** The most screen lines and raw output characters a failure keeps as evidence. */
 const keptScreenLines = 400;
 const keptOutputChars = 65536;
 
-/** The visible rows of the emulated screen, top to bottom, as `tmux capture-pane` reads them. */
 function visibleRows(screen: ScreenTerminal): string {
   const buffer = screen.buffer.active;
   return Array.from(
@@ -41,8 +35,6 @@ function visibleRows(screen: ScreenTerminal): string {
   ).join("\n");
 }
 
-/** Whether a session header on the screen still says `model: loading`, as the provisional startup
- *  composer draws it (`startup_session_header`, tui/src/startup_draft.rs in 0.154.0). */
 function headerLoading(rows: string): boolean {
   for (let at = rows.indexOf("model:"); at >= 0; at = rows.indexOf("model:", at + 6)) {
     if (
@@ -56,8 +48,6 @@ function headerLoading(rows: string): boolean {
   return false;
 }
 
-/** The composer's text on the cursor's row, after its `›` prompt, or undefined where that row is no
- *  composer: the line form `codex-shared-real.test.ts` reads, read forward once. */
 function composerAtCursor(screen: ScreenTerminal): string | undefined {
   const buffer = screen.buffer.active;
   const line = buffer.getLine(buffer.baseY + buffer.cursorY)?.translateToString(true) ?? "";
@@ -70,24 +60,16 @@ function composerAtCursor(screen: ScreenTerminal): string | undefined {
   return rest.slice(1);
 }
 
-/** Whether a composer owns the cursor empty, with bracketed paste on, so a paste goes into it. */
 function composerEmpty(screen: ScreenTerminal): boolean {
   const text = composerAtCursor(screen);
   return screen.modes.bracketedPasteMode && (text === "" || text?.startsWith("Ask Codex") === true);
 }
 
-/** Whether the full chat composer, not the provisional startup one, owns the cursor empty. The
- *  startup composer draws the same placeholder but drops Enter (`handle_startup_draft_key`,
- *  tui/src/startup_draft.rs), so the configured model in the session header is what tells them
- *  apart, as in the plugin's native terminal test. Startup happens once, so later turns, whose
- *  rows can scroll the header away, need only `composerEmpty`. */
 function composerReady(screen: ScreenTerminal): boolean {
   const rows = visibleRows(screen);
   return composerEmpty(screen) && !headerLoading(rows) && rows.includes(nativeModelName);
 }
 
-/** One held request of a planned turn: whether it arrived, whether its release came first, and
- *  what lets it answer. */
 type Step = { entered: boolean; opened: boolean; resolve?: () => void };
 type Plan = { steps: Step[]; tools: boolean; messages?: number };
 
@@ -96,13 +78,10 @@ type NativeModel = {
   url: string;
   requests(): number;
   padding(marker: string, messages: number): void;
-  /** Holds the turn's first request, or with `tools`, each of its first `tools` requests, each of
-   *  which then answers a real `exec_command` call, until that step is released. */
   hold(marker: string, tools?: number): ModelHold;
   close(): Promise<void>;
 };
 
-/** Only the ordinary model is scripted. Codex writes every turn, tool call and rollout row. */
 function startModel(): NativeModel {
   const plans = new Map<string, Plan>();
   let requests = 0;
@@ -120,7 +99,6 @@ function startModel(): NativeModel {
       const title = fields(fields(body.text).format).type === "json_schema";
       const planned = title ? undefined : [...plans].find(([marker]) => latest?.includes(marker));
       const plan = planned?.[1];
-      // A turn's step is how many of this plan's own calls Codex has already answered.
       const callPrefix = `call_native_origin_${planned?.[0]}_`;
       const answered = input.filter(
         (item) => item.type === "function_call_output" && text(item.call_id).startsWith(callPrefix)
@@ -224,7 +202,6 @@ export function nativeWords(item: Fields): string {
     .join("\n");
 }
 
-/** Resolve the npm launcher's actual executable, so the version and digest name the producer. */
 async function nativeExecutable(selected: string): Promise<string> {
   const entry = await realpath(selected);
   const file = Bun.file(entry);
@@ -282,7 +259,6 @@ export type NativeCodex = {
   close(): Promise<void>;
 };
 
-/** A scenario-owned native installation. It never reads the stack's credential file. */
 export async function startNativeCodex(options: NativeCodexOptions): Promise<NativeCodex> {
   const { rig, signal } = options;
   const selected =
@@ -293,7 +269,6 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
   if (!selected)
     throw new Error("Set SESSION_DELIVERY_NATIVE_CODEX or --native-codex to Codex 0.154.0");
   const binary = await nativeExecutable(selected);
-  // This call's own scratch directory, the only one its cleanup removes.
   const root = await mkdtemp(join(await realpath(options.scratch), "nco."));
   const evidence = options.evidence;
   const home = join(root, "home");
@@ -317,8 +292,6 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
   let screen: ScreenTerminal | undefined;
   let terminalOutput = "";
   let closing: Promise<void> | undefined;
-  // Set as the start makes each, so the cleanup of a start that failed part way stops the model
-  // only once it started, and keeps the installation's state only once its directories exist.
   let stopModel: (() => Promise<void>) | undefined;
   let installed = false;
   const threads = new Map<string, NativeCodexThread>();
@@ -349,13 +322,9 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
   const onAbort = () => {
     void close().catch(() => undefined);
   };
-  /** The terminal as a failure left it: the emulated screen and its state, and the raw output's
-   *  tail, kept before any process is stopped. */
   async function keepTerminalState() {
     const kept = screen;
     if (kept === undefined) return;
-    // The emulator parses what it is fed asynchronously; an empty write's callback runs once
-    // everything before it is parsed.
     const parsed = Promise.withResolvers<void>();
     kept.write("", () => parsed.resolve());
     await parsed.promise;
@@ -380,15 +349,11 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
     );
     await writeFile(join(evidence, "native-terminal-output.log"), terminalOutput, { mode: 0o600 });
   }
-  /** What the plugin's inbox held when the run ended, before a stopping server withdraws a waiting
-   *  line: each file under `codex-inbox/` (waiting, taken, queued, contexts, sent) and, for each
-   *  delivery it records, whose it is and how long its words were, never the words. */
   async function keepInboxState() {
     const facts: Fields[] = [];
     for await (const name of new Bun.Glob("plugins/data/*/codex-inbox/**/*.json").scan(codexHome)) {
       const raw = await readFile(join(codexHome, name), "utf8").catch(
         (error: NodeJS.ErrnoException) => {
-          // Taken by the hook or a sweep meanwhile.
           if (error.code === "ENOENT") return undefined;
           throw error;
         }
@@ -417,7 +382,6 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
       { mode: 0o600 }
     );
   }
-  /** Every rollout this private installation wrote, matched to a case or not. */
   async function keepRollouts() {
     const kept = join(evidence, "rollouts");
     await mkdir(kept, { recursive: true, mode: 0o700 });
@@ -435,7 +399,6 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
         problems.push(error);
       }
     };
-    // A start that failed before the installation's directories existed ran nothing in it.
     if (installed) {
       await step(keepTerminalState);
       await step(keepInboxState);
@@ -449,8 +412,6 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
     if (problems.length === 1) throw problems[0];
     if (problems.length > 1) throw new AggregateError(problems, "Native Codex cleanup failed");
   }
-  /** Stops and reaps every process this installation started, and every plugin process that still
-   *  runs in it. */
   async function stopProcesses() {
     const pluginPids = new Set<number>();
     for await (const name of new Bun.Glob("plugins/data/**/codex-servers/**/*.json").scan(
@@ -469,8 +430,6 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
     const stillOurs = async (pid: number) => {
       const directory = await realpath(`/proc/${pid}/cwd`).catch((error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT" || error.code === "ESRCH") return "";
-        // Every process this installation starts runs as this user with a cwd it can read, so an
-        // unreadable cwd means the pid now names another process: one that reused it after exit.
         if (error.code === "EACCES" || error.code === "EPERM") return "";
         throw error;
       });
@@ -489,9 +448,7 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
         const timer = setTimeout(() => {
           try {
             process.kill(-child.pid, "SIGKILL");
-          } catch {
-            /* Already reaped. */
-          }
+          } catch {}
         }, 10000);
         try {
           await child.exited;
@@ -500,8 +457,6 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
         }
       }
     }
-    // Shared-app-server standbys can start in a detached process group. Let their own
-    // parent-exit path finish; kill only a still-running process in this private installation.
     for (const pid of pluginPids) {
       try {
         await waitFor(
@@ -561,7 +516,6 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
         'name = "standin"',
         `base_url = ${JSON.stringify(model.url)}`,
         'wire_api = "responses"',
-        // Native realtime insists on a key even for a local peer. This is not a credential.
         'experimental_bearer_token = "synthetic-local-only-no-credential"',
         "requires_openai_auth = false",
         `[projects.${JSON.stringify(cwd)}]`,
@@ -576,9 +530,6 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
     );
     const marketName = text(marketplace.name);
     if (!marketName) throw new Error("The stack's native marketplace has no name");
-    // The count of hooks Codex must list comes from the hooks file of the plugin the stack packed,
-    // so it holds whichever build that is: the head's, or an older `--plugins-from` revision's.
-    // Codex lists each command hook of each event as one hook.
     const listing = blocks(marketplace.plugins).find((plugin) => plugin.name === "codex-envoy");
     const pluginPath = text(fields(listing?.source).path);
     if (!pluginPath) throw new Error("The stack's native marketplace names no codex-envoy path");
@@ -776,7 +727,6 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
           if (listenerRows.length !== 1 || dispatchRows.length !== 1) return undefined;
           if (listenerRows[0]?.plugin !== "@sjawhar/codex-envoy")
             throw new Error("Native thread registered the wrong plugin");
-          // Keep only identity facts, never a registry entry's transport/auth configuration.
           const result = {
             sessionStart: record,
             listener: { session_id: listenerRows[0]?.session_id, plugin: listenerRows[0]?.plugin },
@@ -807,8 +757,6 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
         },
       });
       terminal = tty;
-      // The emulator answers the TUI's terminal queries (cursor position, device attributes) as
-      // the terminal it draws on, from its own state.
       emulator.onData((reply) => tty.write(reply));
       const running = Bun.spawn(
         [binary, "--no-alt-screen", "--dangerously-bypass-approvals-and-sandbox", "-C", cwd],
@@ -860,7 +808,6 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
       signal.throwIfAborted();
       if (!terminal || terminal.closed || screen === undefined)
         throw new Error("The native terminal is not open");
-      // A paste a disabled or a non-empty composer would take without submitting fails here.
       if (!composerEmpty(screen)) {
         throw new Error(
           "The native terminal's full composer did not own the cursor empty; see native-terminal-screen.txt"
@@ -915,7 +862,6 @@ export async function startNativeCodex(options: NativeCodexOptions): Promise<Nat
       const marker = `NATIVE-PADDING-${crypto.randomUUID()}`;
       const before = (await target.journal.read()).length;
       const asked = model.requests();
-      // Multiple native model messages in one native turn keep this proof small and deterministic.
       model.padding(marker, 205);
       if (terminalInput) {
         submit(marker);

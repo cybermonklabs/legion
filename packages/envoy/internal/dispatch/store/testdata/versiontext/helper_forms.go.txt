@@ -1,9 +1,0 @@
-package helperforms
-
-// emptyTable empties table.
-func emptyTable(table string) string {
-	return "delete from " + table
-}
-
-// emptyForms empties the table of the versions' forms through the helper.
-var emptyForms = emptyTable("artifact_version_forms")

@@ -62,10 +62,6 @@ func legionLabelRefusal(key string) error {
 	return errorf(apicode.LegionLabelNotPermitted, "%s keeps its legion label: only a person or its project controller can remove it.", key)
 }
 
-// statusAuthorization is what authorizeChildStatus decided for one status move. marked is a
-// protected move Dispatch authorized. controller names the writer as the project's status
-// controller (status_role) and grants nothing alone; controllerGranted is a move that only the
-// controller's binding allowed, which the write refuses when that binding moves before it commits.
 type statusAuthorization struct {
 	marked, controller, controllerGranted bool
 }
@@ -100,8 +96,6 @@ func readChildStatusScope(ctx context.Context, q queryer, key string, parent *st
 	return scope, nil
 }
 
-// The cascade preflights without locks on the controller row. The issue write keeps the issue
-// and ancestor locks throughout, and rechecks the controller binding when the write phase starts.
 func (s *server) authorizeChildStatus(ctx context.Context, q queryer, writer issueWriter, step issueWriteStep, labels *[]string, attribute bool) (statusAuthorization, error) {
 	if !step.changesStatus() || !s.deps.ParentStatusRule.holds(step.project) {
 		return statusAuthorization{}, nil
@@ -133,11 +127,8 @@ func (s *server) authorizeChildStatus(ctx context.Context, q queryer, writer iss
 	}
 	child := (step.parentBefore != nil && before.managed) || (parent != nil && after.managed)
 	protected := child || (status == "backlog" && (before.managed || after.managed))
-	// A reopen of a closed child is the parent-status rule's reopen gate's to judge: its writer is
-	// named as the controller from that gate's own check (decidePatchReopen), not read here again.
 	reopensClosedChild := step.parentBefore != nil && step.statusBefore == "done"
 	if !protected {
-		// A controller's unprotected transition still names the owner of the requested work.
 		if attribute && !reopensClosedChild {
 			authorization.controller, err = readStatusController(ctx, q, writer, step.project)
 		}
@@ -208,9 +199,6 @@ func childTriageHold(ctx context.Context, q queryer, key, project string) (strin
 	}
 }
 
-// A close settles documents in transactions of their own before taking issue locks. A caller
-// that already lacks permission must not cause that settlement. The write still rechecks under
-// its locks; this read grants nothing.
 func (s *server) refuseUnauthorizedCloseBeforeSettlement(ctx context.Context, call issueWriteCall, parentProvided bool, parent *string, replacement *[]string, added []string) error {
 	if personOrStatusRepair(call.writer) || (!s.deps.ParentStatusRule.On() && replacement == nil) {
 		return nil

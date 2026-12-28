@@ -2,7 +2,6 @@ import { imageBlocks, type ToolImage } from "@legion/envoy-client/dispatch-pictu
 import { messageFor } from "@legion/envoy-client/errors";
 import type { ToolResult } from "./pi-types";
 
-/** A result the model reads: the text, then each picture as an image block. */
 export function toolSuccess(
   text: string,
   details: Readonly<Record<string, unknown>> = {},

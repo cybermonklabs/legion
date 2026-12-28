@@ -6,23 +6,11 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
-// Two Dispatch sign-ins of one person, by the launcher credential each one's approval minted.
 const (
 	firstSignIn  = "6f1f9d5e-3c2a-4b7e-9d1a-0b5e2a9c7d11"
 	secondSignIn = "6f1f9d5e-3c2a-4b7e-9d1a-0b5e2a9c7d12"
 )
 
-// A principal names the kind of credential and its scope beside the person or service, so two
-// credentials acting for one person on different grants are two principals: a person's own token,
-// a token an operator's entry gave the same person for a project, and each of that person's
-// Dispatch sign-ins, above all. Each row pins one form; a row fails where two kinds read as one
-// principal, two sign-ins of one person read as one, or a form changes under the listener's
-// records and Dispatch's reply check, which compare these strings.
-//
-// Controls: reading a consented caller after the person scope rather than before it, which is
-// what a sign-in's token carries, makes the sign-in rows read person:ada@example.com; building a
-// sign-in's principal from its person alone makes all three read consented:ada@example.com: and no
-// sign-in, the second sign-in's row reading as the first's.
 func TestAPrincipalNamesTheKindOfItsCredential(t *testing.T) {
 	for _, row := range []struct {
 		name   string
@@ -51,6 +39,58 @@ func TestAPrincipalNamesTheKindOfItsCredential(t *testing.T) {
 	} {
 		if got := ciphertoken.IdentityPrincipal(subject); got != want {
 			t.Errorf("IdentityPrincipal(%q) = %q; want %q", subject, got, want)
+		}
+	}
+}
+
+func TestACallerActsForThePersonOfAPrincipalOnlyWhenBothNameThatPerson(t *testing.T) {
+	ada := ciphertoken.Caller{Session: "s", Person: "ada@example.com", ProjectScope: ciphertoken.ProjectScopePerson}
+	held := map[string]string{
+		"person":    "person:ada@example.com",
+		"consented": "consented:ada@example.com:" + firstSignIn,
+	}
+	for name, principal := range held {
+		if !ada.ActsForPersonOf(principal) {
+			t.Errorf("a person-scoped caller of ada does not act for the person of the %s principal %q", name, principal)
+		}
+	}
+	for _, row := range []struct {
+		name      string
+		caller    ciphertoken.Caller
+		principal string
+	}{
+		{"ada's project entry's token", ciphertoken.Caller{Session: "s", Person: "ada@example.com", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"INFRA"}}, "person:ada@example.com"},
+		{"ada's project entry's token against its own principal", ciphertoken.Caller{Session: "s", Person: "ada@example.com", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"INFRA"}}, "named:INFRA:ada@example.com"},
+		{"ada's Dispatch sign-in's token", ciphertoken.Caller{Session: "s", Person: "ada@example.com", ProjectScope: ciphertoken.ProjectScopeConsented, Consented: []string{"person"}, SignIn: secondSignIn}, "person:ada@example.com"},
+		{"ada's Dispatch sign-in's token against its own sign-in", ciphertoken.Caller{Session: "s", Person: "ada@example.com", ProjectScope: ciphertoken.ProjectScopeConsented, Consented: []string{"person"}, SignIn: firstSignIn}, "consented:ada@example.com:" + firstSignIn},
+		{"another person", ciphertoken.Caller{Session: "s", Person: "eve@example.com", ProjectScope: ciphertoken.ProjectScopePerson}, "person:ada@example.com"},
+		{"another person's sign-in", ciphertoken.Caller{Session: "s", Person: "eve@example.com", ProjectScope: ciphertoken.ProjectScopePerson, Consented: []string{"person"}, SignIn: firstSignIn}, "consented:ada@example.com:" + firstSignIn},
+		{"a project entry's principal of the caller's own person", ada, "named:INFRA:ada@example.com"},
+		{"a project entry's principal naming no project", ada, "named::ada@example.com"},
+		{"a person whose name ends another's", ciphertoken.Caller{Session: "s", Person: "a@example.com", ProjectScope: ciphertoken.ProjectScopePerson}, "named:INFRA:ada@example.com"},
+		{"a named principal of a person whose name holds a colon", ada, "named:INFRA:eve:ada@example.com"},
+		{"a consented principal of a person whose name holds a colon", ciphertoken.Caller{Session: "s", Person: "eve", ProjectScope: ciphertoken.ProjectScopePerson}, "consented:eve:ada@example.com:" + firstSignIn},
+		{"a caller whose name holds a colon", ciphertoken.Caller{Session: "s", Person: "eve:ada@example.com", ProjectScope: ciphertoken.ProjectScopePerson}, "person:eve:ada@example.com"},
+		{"a machine's token naming a service", ciphertoken.Caller{Session: "s", Service: "example-fleet", ProjectScope: ciphertoken.ProjectScopePerson}, "service:example-fleet"},
+		{"a service caller against a person", ciphertoken.Caller{Session: "s", Service: "ada@example.com", ProjectScope: ciphertoken.ProjectScopePerson}, "person:ada@example.com"},
+		{"a person's token narrowed to reading", ciphertoken.Caller{Session: "s", Person: "ada@example.com", ProjectScope: ciphertoken.ProjectScopePerson, ReadOnly: true}, "person:ada@example.com"},
+		{"a results token", ciphertoken.Caller{Session: "s", Person: "ada@example.com", ProjectScope: ciphertoken.ProjectScopeResults, Projects: []string{"INFRA"}, ResultsOnly: true}, "person:ada@example.com"},
+		{"an approve-only token", ciphertoken.Caller{Session: "s", Person: "ada@example.com", ProjectScope: ciphertoken.ProjectScopePerson, ApproveOnly: true}, "person:ada@example.com"},
+		{"a delegated token", ciphertoken.Caller{Session: "s", Person: "ada@example.com", ProjectScope: ciphertoken.ProjectScopeDelegated, Delegated: true, ActingSession: "t"}, "person:ada@example.com"},
+		{"a caller with no broker token", ciphertoken.Caller{}, "person:ada@example.com"},
+		{"a read principal of the person", ada, "read:person:ada@example.com"},
+		{"an OIDC identity", ada, ciphertoken.IdentityPrincipal("ada@example.com")},
+		{"no principal", ada, ""},
+		{"a person principal naming nobody", ada, "person:"},
+		{"a named principal with no person", ada, "named:INFRA"},
+		{"a named principal ending in its separator", ada, "named:INFRA:"},
+		{"a consented principal with no sign-in separator", ada, "consented:ada@example.com"},
+		{"a consented principal naming nobody", ada, "consented::" + firstSignIn},
+		{"a person principal with a trailing field", ada, "person:ada@example.com:" + firstSignIn},
+		{"a kind in another case", ada, "Person:ada@example.com"},
+	} {
+		if row.caller.ActsForPersonOf(row.principal) {
+			t.Errorf("%s: ActsForPersonOf(%q) = true; want false", row.name, row.principal)
 		}
 	}
 }

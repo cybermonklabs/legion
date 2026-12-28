@@ -1,27 +1,36 @@
 #!/usr/bin/env bash
-# Live proof for stopping a turn. Run on Linux with Go, Bun, Git history, Chromium, the
-# pinned Oh My Pi and a loopback LEGION_TEST_PG_DSN with pgvector. Claude checks use a real gateway.
-# LIVE_STOP_OLD_WEB_COMMIT is required: use the production Dispatch healthz commit.
-# See scripts/e2e/docs/dispatch-live-stop.md for comparison builds, check selection and evidence.
 set +x
 set -euo pipefail
 umask 077
 
-# Only the scope launcher uses the caller's user bus; builds and services never inherit it.
+newest_claude_release() {
+  local checkout rows tags tag commit
+  checkout=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P) || return 1
+  rows=$(git -C "$checkout" ls-remote --tags origin 'refs/tags/claude-envoy-v*') || return 1
+  tags=$(jq -Rr 'split("\t")[1] // empty | select(test("^refs/tags/claude-envoy-v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$")) | ltrimstr("refs/tags/")' \
+    <<<"$rows" | sort -rV) || return 1
+  tag=$(GITHUB_REPOSITORY=cybermonklabs/legion \
+    bash "$checkout/packages/envoy/scripts/newest-public-release.sh" <<<"$tags") || return 1
+  [ -n "$tag" ] || { printf 'FAIL setup: the remote has no public stable claude-envoy release\n' >&2; return 1; }
+  commit=$(jq -Rsr --arg tag "refs/tags/$tag" \
+    'split("\n") | map(split("\t")) | map(select(.[1] == ($tag + "^{}") or .[1] == $tag)) | last | .[0]' <<<"$rows") || return 1
+  [[ $commit =~ ^[0-9a-f]{40}$ ]] || { printf 'FAIL setup: the released Claude tag names no commit\n' >&2; return 1; }
+  printf '%s %s\n' "$tag" "$commit"
+}
+claude_release=''
+if [[ ${LIVE_STOP_ONLY:-} == *claude-released-plugin* ]]; then claude_release=$(newest_claude_release); fi
+
 systemd_runtime_dir=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
-# Only rig inputs and the tool lookup survive. In particular, no pane identity, proxy,
-# provider key, PostgreSQL override or user configuration reaches a service or browser.
 for name in $(compgen -e); do
   case $name in
-    PATH | HOME | XDG_CACHE_HOME | TMPDIR | NODE_OPTIONS | GOGC | GOMEMLIMIT | LEGION_TEST_PG_DSN | LEGION_E2E_NATS_BIN | LEGION_TEST_OMP | LIVE_STOP_ONLY | LIVE_STOP_BASE_COMMIT | LIVE_STOP_OLD_WEB_COMMIT | LIVE_STOP_RELEASED_PI_ENVOY | LIVE_STOP_CHROMIUM | LIVE_STOP_BUILD_CACHE) ;;
+    PATH | HOME | XDG_CACHE_HOME | TMPDIR | NODE_OPTIONS | GOCACHE | GOMODCACHE | GOGC | GOMEMLIMIT | LEGION_TEST_PG_DSN | LEGION_E2E_NATS_BIN | LEGION_TEST_OMP | LIVE_STOP_ONLY | LIVE_STOP_BASE_COMMIT | LIVE_STOP_OLD_WEB_COMMIT | LIVE_STOP_RELEASED_PI_ENVOY | LIVE_STOP_CHROMIUM | LIVE_STOP_BUILD_CACHE) ;;
     LIVE_STOP_CLAUDE_GATEWAY | ANTHROPIC_BASE_URL | LIVE_STOP_CLAUDE_KEY_FILE | LIVE_STOP_CLAUDE_MODEL | LIVE_STOP_CLAUDE_TMUX | LIVE_STOP_CLAUDE_KIND) ;;
     *) unset "$name" ;;
   esac
 done
 export -n LEGION_TEST_PG_DSN
-# Retain the route and key-file path as shell inputs, never exported to builds or Chromium.
 claude_gateway=${LIVE_STOP_CLAUDE_GATEWAY:-${ANTHROPIC_BASE_URL:-}}
-claude_key_file=${LIVE_STOP_CLAUDE_KEY_FILE:-/var/run/model-gateway-key/key}
+claude_key_file=${LIVE_STOP_CLAUDE_KEY_FILE:-/var/run/operator/token}
 unset ANTHROPIC_BASE_URL LIVE_STOP_CLAUDE_GATEWAY LIVE_STOP_CLAUDE_KEY_FILE
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 started=$SECONDS
@@ -34,9 +43,6 @@ build_environment() {
   export GOGC="${GOGC-40}" GOMEMLIMIT="${GOMEMLIMIT-1GiB}"
   printf 'Build environment: NODE_OPTIONS=%s GOGC=%s GOMEMLIMIT=%s\n' "$NODE_OPTIONS" "$GOGC" "$GOMEMLIMIT" >&2
 }
-# Bun's native bundler ignores NODE_OPTIONS. Bound its address space in this subprocess
-# and its children, never raising a stricter inherited soft or hard limit.
-# This is not an RSS or aggregate process-tree memory ceiling.
 native_build() (
   local limit
   limit=$(ulimit -S -v) || exit 1
@@ -48,8 +54,6 @@ native_build() (
   "$@"
 )
 
-# Vite on Bun needs a resident-memory cgroup bound, not the native build's address-space bound.
-# A pod without a user manager must already have a container limit no larger than 8 GiB.
 browser_container_limit() {
   local file
   for file in /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do
@@ -90,9 +94,6 @@ mkdir -p "$evidence/logs" "$evidence/checks" "$evidence/sessions"
 natives=$(omp_natives_dir)
 # shellcheck source-path=SCRIPTDIR source=lib/host-tools.sh
 . "$root/scripts/e2e/lib/host-tools.sh"
-# Everything below runs under the run's own HOME and starts bun, python3 and bunx by name, a build's
-# package scripts and Claude Code's hooks among them; so those go first on PATH, each by its own
-# path, read while HOME is still the caller's (lib/host-tools.sh).
 host_names=(bun python3)
 ! command -v bunx >/dev/null || host_names+=(bunx)
 host_bin=$(host_tools "$work/host-bin" "${host_names[@]}") ||
@@ -102,7 +103,7 @@ tool_home=${HOME:-}
 unset XDG_CACHE_HOME
 export HOME="$work/home" TMPDIR="$work/tmp" LEGION_E2E_RUN="$work"
 cache=${cache:-$work/cache}
-export GOCACHE="$cache/go-build" GOMODCACHE="$cache/go-mod" BUN_INSTALL_CACHE_DIR="$cache/bun"
+export GOCACHE="${GOCACHE:-$cache/go-build}" GOMODCACHE="${GOMODCACHE:-$cache/go-mod}" BUN_INSTALL_CACHE_DIR="$cache/bun"
 export GOFLAGS=-modcacherw
 export CGO_ENABLED=0
 export GOMAXPROCS=2
@@ -165,9 +166,7 @@ done
 [ -n "${LEGION_TEST_PG_DSN:-}" ] || fail 'LEGION_TEST_PG_DSN must name a loopback PostgreSQL with pgvector'
 [ -n "${LIVE_STOP_OLD_WEB_COMMIT:-}" ] || fail 'LIVE_STOP_OLD_WEB_COMMIT must name the production Dispatch healthz commit'
 head=$(git -C "$root" rev-parse HEAD)
-# The plugin before it handled Stop, independent of the page comparison.
 plugin_without_stop=73ef500901ef80b19ee88ad03fed922b9a44f586
-# The Stop page before it read the no-answer cause, not the production-SPA comparison.
 page_without_no_answer_cause=10b9e59372efb2f0f9a84ff3870aaa2b1c8aa346
 base=${LIVE_STOP_BASE_COMMIT:-$plugin_without_stop}
 base=$(git -C "$root" rev-parse --verify "$base^{commit}") || fail 'no base commit; set LIVE_STOP_BASE_COMMIT'
@@ -198,8 +197,6 @@ database=legion_e2e_live_stop_$$_${work##*.}
 database_url=''
 run_database_url_env database_url LEGION_TEST_PG_DSN "$database" 'the run creates and drops a database there' || fail "$database_url"
 if [ -z "${LEGION_E2E_NATS_BIN:-}" ]; then
-  # The checkout's Go toolchain, resolved under the caller's HOME with none of that HOME's go
-  # settings (GOENV=off), first on PATH for the build.
   (
     cd -- "$root" &&
       build_environment &&
@@ -210,7 +207,6 @@ if [ -z "${LEGION_E2E_NATS_BIN:-}" ]; then
     fail 'nats-server did not build; see build-nats.log or set LEGION_E2E_NATS_BIN'
 fi
 [ -x "$nats_bin" ] || fail "LEGION_E2E_NATS_BIN is not executable: $nats_bin"
-# Read the installed native modules without giving Oh My Pi a writable link to the caller's cache.
 if [ -d "$natives" ]; then cp -aL --reflink=auto "$natives/." "$HOME/.omp/natives/"; fi
 note "checkout $head, base $base, production SPA $old_web"
 note "released @sjawhar/pi-envoy@$released: $tag at $released_commit"
@@ -233,9 +229,6 @@ install_tree() {
   ) >"$evidence/logs/deps-$1.log" 2>&1 ||
     fail "$1 dependencies or contracts did not build; see deps-$1.log"
 }
-# Each tree's SPA is built on Bun (`--bun`), as its image build does, whatever its own script
-# says: under the host's Node, Rollup's diagnostic report lists every network interface of the
-# host, which can take minutes while containers add and remove interfaces.
 web() {
   (
     build_environment
@@ -258,8 +251,6 @@ archive "$head" "$work/head"
 archive "$base" "$work/base"
 archive "$old_web" "$work/old-web"
 if [ "$no_responder_tree" = no-responder-web ]; then archive "$page_without_no_answer_cause" "$work/$no_responder_tree"; fi
-# Helpers may be copied before their changes are committed. Source, plugins and SPAs still
-# come from archived Git commits; no build writes into the checkout.
 for part in dispatch-live-stop live-stop-claude live-stop-model live-stop-stand-in session-settings-omp session-settings-services session-settings-session-file; do
   cp -- "$root/scripts/e2e/lib/$part.ts" "$work/head/scripts/e2e/lib/"
 done
@@ -279,8 +270,6 @@ if selected queue-withdrawal-negative-control; then
     saved=$work/queue-control-envoy.original.ts
     cp -- "$source" "$saved"
     trap 'cp -- "$saved" "$source"' EXIT
-    # Mutate only this invocation in the archived source. The ordinary packed plugin stays
-    # intact, and packing again reuses head's installed dependencies, not another Go build.
     bun -e '
       import { readFileSync, writeFileSync } from "node:fs";
       const path = process.argv[1];
@@ -308,7 +297,6 @@ release_dir=$work/released/node_modules/@sjawhar/pi-envoy
     go build -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
 ) >"$evidence/logs/build-go.log" 2>&1 || fail 'Dispatch, the listener or fixturebuckets did not build; see build-go.log'
 
-# Claude runs are opt-in, leaving every existing Oh My Pi check and its model unchanged.
 claude_manifest=null
 if [[ ,${LIVE_STOP_ONLY:-}, == *,claude-* ]]; then
   check=claude-builds
@@ -346,19 +334,11 @@ if [[ ,${LIVE_STOP_ONLY:-}, == *,claude-* ]]; then
     ) >"$evidence/logs/claude-base-build.log" 2>&1 || fail 'the pre-change Claude plugin or bridge did not build'
   fi
   if [[ ${LIVE_STOP_ONLY:-} == *claude-released-plugin* ]]; then
-    git -C "$root" ls-remote --tags origin 'refs/tags/claude-envoy-v*' >"$work/claude-tags"
-    newest=$(cut -f2 "$work/claude-tags" | sort -V |
-      jq -Rsr 'split("\n") | map(select(test("^refs/tags/claude-envoy-v[0-9]+\\.[0-9]+\\.[0-9]+$"))) | last // empty')
-    [ -n "$newest" ] || fail 'the remote has no stable claude-envoy release'
-    claude_release_commit=$(jq -Rsr --arg tag "$newest" \
-      'split("\n") | map(split("\t")) | map(select(.[1] == ($tag + "^{}") or .[1] == $tag)) | last | .[0]' \
-      "$work/claude-tags")
-    [[ $claude_release_commit =~ ^[0-9a-f]{40}$ ]] || fail 'the released Claude tag names no commit'
-    claude_release_tag=${newest#refs/tags/}
+    read -r claude_release_tag claude_release_commit <<<"$claude_release"
     claude_release_version=${claude_release_tag#claude-envoy-v}
     claude_release_asset=sjawhar-claude-envoy-$claude_release_version.tgz
     claude_release_url="https://github.com/cybermonklabs/legion/releases/download/$claude_release_tag/$claude_release_asset"
-    printf '%s %s\n%s\n' "$newest" "$claude_release_commit" "$claude_release_url" >"$evidence/claude-release.txt"
+    printf 'refs/tags/%s %s\n%s\n' "$claude_release_tag" "$claude_release_commit" "$claude_release_url" >"$evidence/claude-release.txt"
     curl --fail --silent --show-error --location --max-time 120 \
       "$claude_release_url" -o "$work/$claude_release_asset" >"$evidence/logs/claude-released-package.log" 2>&1 ||
       fail 'the published Claude package did not download; see claude-released-package.log'
@@ -406,8 +386,6 @@ start_process nats "$nats_bin" -js -a 127.0.0.1 -p -1 -sd "$work/nats-store"
 until_true 60 'NATS to be ready' grep -q 'Server is ready' "$evidence/logs/nats.log"
 nats_url="nats://127.0.0.1:$(report_port "$evidence/logs/nats.log" 'Listening for client connections on [^ ]*:')"
 [[ $nats_url =~ ^nats://127\.0\.0\.1:[0-9]+$ ]] || fail 'NATS did not report its loopback port'
-# No listener creates a bucket it copies: the run provisions its own server with them
-# before the listener starts.
 provision_fixture_buckets "$work/fixturebuckets" "$nats_url" "$evidence/logs/fixturebuckets.log"
 psql_env LEGION_TEST_PG_DSN -Xq -v ON_ERROR_STOP=1 -c "create database \"$database\"" >"$evidence/logs/create-database.log" 2>&1 ||
   fail 'could not create the rig database; see create-database.log'
@@ -419,10 +397,6 @@ printf 'Authorization: Bearer %s\n' "$(cat "$work/envoy-token")" >"$work/envoy-a
 signing_key=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
 root="$work/head" dispatch_identity_start
 listener_port='' dispatch_port='' old_dispatch_port=''
-# Each setting is a --setting, so it is the service's environment and nothing else's: its value is
-# in no process's arguments, where every user of the machine would read it (the bearer tokens, and
-# Dispatch's database password and signing key below). PORT and the two URLs holding {port} are
-# --env, which held-port.py substitutes the port into.
 listener_settings=(PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work"
   ENVOY_API_TOKEN="$(cat "$work/envoy-token")" ENVOY_LISTEN_HOST=127.0.0.1
   ENVOY_MACHINE_ID="live-stop-$$" NATS_URLS="$nats_url"

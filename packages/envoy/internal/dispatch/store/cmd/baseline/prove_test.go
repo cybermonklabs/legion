@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -72,6 +73,9 @@ func checkoutRoot(t *testing.T) string {
 // commit's driver is built once for both. TestMain makes its directory and removes it.
 var embeddedSources = &sourceBuilds{}
 
+// embeddedHistoryRepo is the proof part's declared Git fixture. Native tests use the checkout.
+var embeddedHistoryRepo string
+
 func embeddedProof(t *testing.T) (*proof, []pgmigrate.Migration) {
 	t.Helper()
 	server := testServer(t)
@@ -79,7 +83,16 @@ func embeddedProof(t *testing.T) (*proof, []pgmigrate.Migration) {
 	if err != nil {
 		t.Fatalf("the embedded set: %v", err)
 	}
-	p := &proof{log: &testLog{t: t}, server: server, repo: checkoutRoot(t), head: head, scratch: t.TempDir(), sources: embeddedSources}
+	repo := embeddedHistoryRepo
+	toolchain := "local"
+	if repo == "" {
+		if os.Getenv("TEST_SRCDIR") != "" {
+			t.Fatal("the Bazel proof requires its BASELINE_HISTORY runfile")
+		}
+		repo = checkoutRoot(t)
+		toolchain = "auto"
+	}
+	p := &proof{log: &testLog{t: t}, server: server, repo: repo, head: head, scratch: t.TempDir(), sources: embeddedSources, toolchain: toolchain}
 	baselines, err := p.baselines(context.Background())
 	if err != nil {
 		t.Fatal(err)

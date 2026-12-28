@@ -1,74 +1,29 @@
 package policy_test
 
 import (
-	"context"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
-	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
-// TestTheProjectRollbackGuardIsRefusedByTheMergeBaseAndIgnoredHere is the head half of the
-// project tags' rollback guard check (rollbackguard_base_test.go). The golden is what the merge
-// base 545b2116 answered for each case: it must refuse every guarded secret by name and serve
-// every bare twin, the control that shows the guard, and no other tag of the shape, is what
-// refuses. This broker must serve every guarded secret exactly as it serves its bare twin: the
-// guard reaches no Secret field, so a requesters tag holding it alone is no list and a real list
-// beside it keeps its meaning.
-func TestTheProjectRollbackGuardIsRefusedByTheMergeBaseAndIgnoredHere(t *testing.T) {
-	for base, head := range map[string]string{
-		baseRollbackGuard:      policy.RequestersRollbackGuard,
-		baseTagProject:         policy.TagProject,
-		baseTagProjectChannels: policy.TagProjectChannels,
-	} {
-		if base != head {
-			t.Fatalf("rollbackguard_base_test.go records %q, but this broker and agent-secrets write %q: the golden records another string than the one written", base, head)
-		}
-	}
-	// The golden's loader registers no service, so it cannot show that no deployment's would
-	// accept the guard as one: BROKER_SERVICES holds every name to record.ValidService, which
-	// refuses it, in this release and at the merge base alike.
-	if record.ValidService(policy.RequestersRollbackGuard) {
-		t.Fatalf("%q is a valid service name, so a deployment could register it and a broker before the project tags would read the guard as that service", policy.RequestersRollbackGuard)
-	}
-	golden, cases := readRollbackGolden(t), rollbackGuardCases()
-	for _, c := range cases {
-		switch answer := golden[c.name]; {
-		case c.guarded && (answer.Served || answer.Reason != policy.ReasonRequestersMalformed):
-			t.Errorf("the merge base answered %s, which carries the guard, %+v; want it refused %s", c.name, answer, policy.ReasonRequestersMalformed)
-		case !c.guarded && !answer.Served:
-			t.Errorf("the merge base answered %s, the bare twin, %+v; want it served, or the guard is not what refuses its twin", c.name, answer)
-		}
-	}
-
-	loader := policytest.Loader(rollbackGuardStore())
-	loader.Configuration.ProjectChecks = true
-	set, err := loader.Load(context.Background())
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	for _, c := range cases {
-		got, served := set.Secrets[c.name]
-		if !served {
-			t.Errorf("this broker refuses %s as %+v; want it served", c.name, set.Refused[policytest.ID(c.name)])
-			continue
-		}
-		if got.Requesters != c.list {
-			t.Errorf("%s loaded with requesters %q, want %q: the guard is no requester", c.name, got.Requesters, c.list)
-		}
-		if !c.guarded {
-			continue
-		}
-		twin, ok := set.Secrets["BARE_"+c.name[len("GUARDED_"):]]
-		if !ok {
-			continue
-		}
-		got.Name, got.Source = twin.Name, twin.Source
-		if got != twin {
-			t.Errorf("%s loaded as %+v, its bare twin as %+v; want them equal but for the name", c.name, got, twin)
-		}
-	}
+func checkProjectRequesterGuard(t *testing.T) {
+	const guardOutsider = "mallory@example.com"
+	set := checkGuardedSecrets(t, "rollback-guard:project-tags", true, []guardSecretCase{
+		{name: "STORED", owner: policy.OwnerShared, tier: policy.TierAgent, tags: map[string]string{policy.TagProject: "PRIV"}},
+		{name: "LISTED", owner: guardOwner, tier: policy.TierHuman, requesters: guardOwner,
+			tags: map[string]string{policy.TagProject: "PRIV"}},
+		{name: "ADMIN", owner: guardOwner, tier: policy.TierHuman, requesters: guardOwner,
+			tags: map[string]string{policy.TagProject: "PRIV", policy.TagAdmin: policy.AdminTrue, policy.TagMaxGrant: "1h"}},
+		{name: "APP", owner: policy.OwnerShared, tier: policy.TierAgent,
+			tags: map[string]string{policy.TagProject: "PRIV", "kind": "github-app", policy.TagRollbackGuard: "kind-secret", policy.TagGitHubOwners: policytest.FixtureGitHubOwners}},
+		{name: "ACCOUNT", owner: guardOwner, tier: policy.TierHuman, requesters: guardOwner,
+			tags: map[string]string{policy.TagProject: "PRIV", "kind": "google-service-account", policy.TagRollbackGuard: "kind-secret", policy.TagMaxGrant: policytest.FixtureMaxGrant}},
+		{name: "CHANNELS", owner: policy.OwnerShared, tier: policy.TierAgent,
+			tags: map[string]string{policy.TagProjectChannels: "slack"}},
+		{name: "SLACK", owner: policy.OwnerShared, tier: policy.TierAgent,
+			tags: map[string]string{policy.TagProject: "PRIV", policy.TagProjectChannels: "slack", policy.TagDefaultGrant: policy.DefaultGrantSession, "shape": "token"}},
+	})
 
 	privStates := map[string]policy.ProjectState{"PRIV": policy.ProjectPrivate}
 	for _, c := range []struct {

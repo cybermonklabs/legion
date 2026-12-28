@@ -1,6 +1,5 @@
 import { DOT_STROKE, ICONS, type IconName } from "./icons";
 
-/** An icon of the set, hidden from assistive technology: its control carries the name. */
 export function Icon({ name }: { readonly name: IconName }) {
   return (
     <svg

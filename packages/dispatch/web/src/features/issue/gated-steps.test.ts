@@ -41,8 +41,6 @@ test("an issue that is not its tree's root draws none, whatever its project gate
 });
 
 test("an issue whose parent is in another project is a root of its own project and draws its steps", () => {
-  // A parent of another project passes nothing on, so the issue stands in its own project's
-  // gate as a root does; only a parent of the issue's own project makes it a child.
   const rootUnderAnotherProject: IssueDetails = {
     ...root,
     approval_gate: [criteria, spec],
@@ -72,7 +70,6 @@ test("each step names its own document, the Verification document among them", (
     { step: "criteria", label: "Verification", document: verificationDoc },
     { step: "spec", label: "Spec", document: specArtifact },
   ]);
-  // The gate names the document by id; the full issue artifact (with its review trees) survives.
   expect(entries[0]?.document).toBe(verificationDoc);
 });
 
@@ -91,7 +88,6 @@ test("a step naming a document absent from the issue read is drawn with no docum
 });
 
 test("a step word this build has no name for is left out and the rest keep their order", () => {
-  // A Dispatch newer than this build may gate another step; the header draws what it knows.
   const newer: IssueDetails = {
     ...root,
     approval_gate: [spec, { ...primary, step: "thresholds" }, criteria],

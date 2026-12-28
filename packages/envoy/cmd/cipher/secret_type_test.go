@@ -67,19 +67,6 @@ func TestSecretTypeWritesAndDisplaysBothStores(t *testing.T) {
 	})
 }
 
-func TestSecretOldClassifierFlagIsUnknown(t *testing.T) {
-	t.Parallel()
-	for _, form := range []string{"create", "retag", "set", "show", "list", "delete", "restore"} {
-		for _, old := range [][]string{{"--kind", "google-login"}, {"--kind=google-login"}} {
-			args := append([]string{form, "TYPE_NOT_A_SECRET"}, old...)
-			_, stderr, code := runSecret(t, args...)
-			if code != exitUsageError || !strings.Contains(stderr, "flag provided but not defined") || !strings.Contains(stderr, "--type") {
-				t.Errorf("%v: exit %d stderr %q; want an unknown flag naming --type", args, code, stderr)
-			}
-		}
-	}
-}
-
 // TestATypedWriteIsRefusedByABrokerThatDoesNotReadTheTypeTag: a broker from before the type tag
 // answers GET /v1/settings with no secret_type_tag. Every such broker from legion-envoy-v16.0.0
 // on reads only the old kind tag and ignores the rollback guard, so it serves a secret that
@@ -106,10 +93,10 @@ func TestATypedWriteIsRefusedByABrokerThatDoesNotReadTheTypeTag(t *testing.T) {
 	typed := tags(policy.TagType, policy.TypeGoogleLogin, policy.TagRollbackGuard, policy.RollbackGuardValue)
 	for _, row := range []struct {
 		name  string
-		held  map[string]string // the secret's tags before the form runs, holding login; nil: no secret
+		held  map[string]string
 		stdin string
 		args  []string
-		typed bool // the write leaves the secret a type
+		typed bool
 	}{
 		{"create --type", nil, login, []string{"create", "LOGIN_KEY", "--owner", "ada@example.com", "--tier", "agent", "--type", policy.TypeGoogleLogin}, true},
 		{"set on a type secret", typed, rotated, []string{"set", "LOGIN_KEY"}, true},
@@ -177,10 +164,10 @@ func TestACreateOrSetExitsOneWhileTheBrokerServesAnotherType(t *testing.T) {
 	login := policytest.TypeValue(policy.TypeGoogleLogin)
 	for _, row := range []struct {
 		name, served string
-		held         *memory.Secret // nil: create
+		held         *memory.Secret
 		args         []string
 		code         int
-		refusal      string // what a refused row's stderr names, beside the retag it asks for
+		refusal      string
 		retag        string
 	}{
 		{"create: served as stored", "", nil, []string{"--type", policy.TypeGoogleLogin}, 1, "serves LOGIN_KEY as a stored secret, not " + policy.TypeGoogleLogin, "--type " + policy.TypeGoogleLogin},

@@ -13,29 +13,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// Under dispatch_token_broker (DispatchCredential.Broker) a launch into a pod that carries an
-// exchange identity carries no Dispatch token: not in its start command's Files, which the
-// launcher writes into the generation's private directory, and so no DISPATCH_TOKEN_FILE in its
-// role's environment, which is told DISPATCH_TOKEN_BROKER=1 instead. A launch that keeps a pod
-// built before that identity carries the transition token as a launch carried the bearer before,
-// or, with none named, waits for the pod's update round (dispatch://INFRA-4425 R3, R4).
-
-// testTransitionToken is the shared Dispatch token dispatch_token_transition_file holds.
 const testTransitionToken = "shared-transition-token-3a9f"
 
-// builtBeforeTheBroker is a deployment whose pods a daemon of a release before dispatch_token_broker
-// built: enrolled with the secrets broker and carrying no exchange identity. Such a daemon handed
-// each launch the shared bearer, which no daemon of this release holds, so the runtime that builds
-// them here configures no Dispatch at all; what its launches were told is not what the tests of a
-// kept pod read, which is what a launch of the daemon restarted over the pod carries.
 func builtBeforeTheBroker(o *Options) {
 	o.AgentSecrets = &AgentSecrets{URL: keptBrokerURL, Audience: "agent-secrets", TokenExpiry: time.Hour}
 	o.DispatchURL, o.Dispatch = "", DispatchCredential{}
 }
 
-// brokerDispatchFor is the Dispatch a daemon under agentSecrets configures: dispatch_token_broker
-// where the block names an exchange audience, as every daemon that writes Dispatch is, and no
-// Dispatch at all where it names none, since the broker needs the audience.
 func brokerDispatchFor(agentSecrets *AgentSecrets) (string, DispatchCredential) {
 	if agentSecrets == nil || agentSecrets.ExchangeAudience == "" {
 		return "", DispatchCredential{}
@@ -43,9 +27,6 @@ func brokerDispatchFor(agentSecrets *AgentSecrets) (string, DispatchCredential) 
 	return testDispatchURL, DispatchCredential{Broker: true}
 }
 
-// dispatchBroker is the same deployment with dispatch_token_broker on, beside the exchange
-// audience the setting needs, and transition as dispatch_token_transition_file's token ("" for no
-// such file).
 func dispatchBroker(transition string) func(*Options) {
 	return func(o *Options) {
 		o.AgentSecrets = &AgentSecrets{URL: keptBrokerURL, Audience: "agent-secrets", TokenExpiry: time.Hour, ExchangeAudience: testExchangeAudience}
@@ -53,8 +34,6 @@ func dispatchBroker(transition string) func(*Options) {
 	}
 }
 
-// wantNoDispatchToken fails the test unless start, what's start command, carries no Dispatch token
-// and tells its role DISPATCH_TOKEN_BROKER=1, and no word of it holds the transition token.
 func wantNoDispatchToken(t *testing.T, what string, start shimwire.LauncherStart) {
 	t.Helper()
 	env := startEnv(start)
@@ -74,20 +53,11 @@ func wantNoDispatchToken(t *testing.T, what string, start shimwire.LauncherStart
 	}
 }
 
-// brokerLaunch is what the broker golden records of one launch: the environment its role's
-// process starts with — its pod's container's, then its start command's (workerOf) — and the names
-// of the files its start command carries, never their values, which are credentials and a prompt.
 type brokerLaunch struct {
 	Env   map[string]string `json:"env"`
 	Files []string          `json:"files"`
 }
 
-// A fresh issue pod's launch under the setting carries no Dispatch token: its start command's
-// Files hold no DISPATCH_TOKEN, its role is told no DISPATCH_TOKEN_FILE, and it is told
-// DISPATCH_TOKEN_BROKER=1. The golden pins that launch's whole environment and the names of its
-// Files, read as the launch baseline reads them (TestLaunchBaselineOfADeploymentWithNoExperiment),
-// since none of it rides the Sandbox manifest: every DISPATCH_ variable travels in the start
-// command. With the setting off every other golden is the one it was (TestManifestGoldens).
 func TestNoDispatchBearerIsHandedOutWithTheBrokerKey(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
@@ -107,11 +77,6 @@ func TestNoDispatchBearerIsHandedOutWithTheBrokerKey(t *testing.T) {
 	checkGolden(t, "pod-with-dispatch-broker", brokerLaunch{Env: env, Files: slices.Sorted(maps.Keys(start.Files))})
 }
 
-// A launch that keeps a pod built before the setting, which carries no exchange identity, carries
-// the transition token as every launch carried the shared bearer before: as DISPATCH_TOKEN in its
-// start command's Files, which its role reads through DISPATCH_TOKEN_FILE, and with no
-// DISPATCH_TOKEN_BROKER, since its role has no identity to trade until the pod's update round
-// replaces the pod.
 func TestAKeptPodWithoutTheExchangeIdentityGetsTheTransitionToken(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(builtBeforeTheBroker))
@@ -142,10 +107,6 @@ func TestAKeptPodWithoutTheExchangeIdentityGetsTheTransitionToken(t *testing.T) 
 	}
 }
 
-// A launch into a pod that carries an exchange identity never carries the transition token, with
-// dispatch_token_transition_file named: neither a launch that builds its pod, which carries the
-// identity whenever the deployment names an exchange audience, nor one that keeps a pod built with
-// it.
 func TestAPodWithTheExchangeIdentityNeverGetsTheTransitionToken(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(dispatchBroker(testTransitionToken)))
@@ -163,21 +124,6 @@ func TestAPodWithTheExchangeIdentityNeverGetsTheTransitionToken(t *testing.T) {
 	wantNoDispatchToken(t, "the launch that kept its pod", lastStart(t, g, workerToken))
 }
 
-// A launch that would keep a pod with no exchange identity, under the setting with no transition
-// file named, is refused before anything of the pod is touched: no write reaches the cluster and
-// no start reaches the pod's launcher, and the refusal is runtime.ErrAwaitingPodRound, naming the
-// pod and the round that replaces it, which the supervisor waits out charging nothing.
-//
-// The refusal names the pod by a locator too (runtime.AwaitingPodRound): the one a process of the
-// refused claim in that pod would have, at the launch's own generation, which this runtime's
-// PodDrift takes as it takes a running process's and answers the identity the pod lacks, marked as
-// a drift that breaks the pod (runtime.BreakingDrift, R7 of #5285, spec v26). This is the one case
-// of the exchange identity's drift that breaks the pod: the deployment sets dispatch_token_broker,
-// names no transition file, and the pod carries no identity the exchange trades, so every launch
-// into the pod is refused and the claim runs again only once the round has replaced the pod. No
-// read of the pod's disk keeps it, then. That is what the supervisor keeps of a claim that records
-// no process, and what the update round opens over and replaces the pod through where no claim
-// records one.
 func TestAKeptPodWithNoTransitionFileWaitsForItsRound(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(builtBeforeTheBroker))
@@ -240,10 +186,6 @@ func TestAKeptPodWithNoTransitionFileWaitsForItsRound(t *testing.T) {
 	}
 }
 
-// The round replaces the pod through the locator the refusal named, as it replaces a pod through
-// the locator of a process there, and the claim's next launch builds the pod in its place, which
-// carries the exchange identity: that launch carries no Dispatch token at all, and tells its role
-// DISPATCH_TOKEN_BROKER=1 (dispatch://INFRA-4425 R4).
 func TestTheRoundReplacesThePodItsRefusalNamesAndTheNextLaunchTradesTheIdentity(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(builtBeforeTheBroker))
@@ -278,10 +220,6 @@ func TestTheRoundReplacesThePodItsRefusalNamesAndTheNextLaunchTradesTheIdentity(
 	wantNoDispatchToken(t, "the launch after the round", start)
 }
 
-// The controller's launch takes the same path as an issue pod's, and its pod is never one a launch
-// keeps without the exchange identity: no round covers it, so a launch replaces it for that drift
-// (movedInPod). So under the setting the controller's launch carries no Dispatch token, whether it
-// builds the pod or finds one built before the setting, with no transition file named.
 func TestTheControllerLaunchCarriesNoDispatchToken(t *testing.T) {
 	t.Parallel()
 	t.Run("a pod the launch builds", func(t *testing.T) {

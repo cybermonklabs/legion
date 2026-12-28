@@ -1,17 +1,3 @@
-// The key of the install a Bun test runs on: what bazel/bun/repositories.bzl's frozen install
-// reads, less the manifest fields no install reads. A Bun test holds this key
-// (//:bun_install_key) in place of the install's inputs, so an edit to such a field (a script, a
-// version, a note) leaves the key as it was, and reruns only the tests that hold that manifest
-// themselves; any other edit to an install input changes the key.
-//
-// bun install-key.ts <out> <file>...
-//
-// The files are the declared inputs (//:bun_install_inputs), paths from the root, which is the
-// working directory. The key, canonical JSON, holds: the Bun version; bun.lock's SHA-256; the root
-// manifest and each workspace manifest it lists, less the fields no install reads; the SHA-256 of
-// each patch the root manifest's patchedDependencies names; and the SHA-256 of each file: tarball
-// a workspace manifest installs. Reading a file no argument names fails, so the key rests on
-// declared inputs alone.
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 
@@ -30,14 +16,6 @@ function sha256(path: string): string {
   return new Bun.CryptoHasher("sha256").update(read(path)).digest("hex");
 }
 
-/** The manifest fields no install reads: notes, scripts, versions, the package's prose, what its
- *  importers resolve (exports, main...; a test that imports a workspace package holds its
- *  manifest itself), what packing reads, and the engine and platform fields. The key holds every
- *  other field, so a field this file has never heard of reruns the tests rather than serving one a
- *  stale result; Bun's linker reads nativeDependencies, ignoreScripts, directories.bin,
- *  installConfig and packageExtensions, among others, which stay in. A real frozen, script-free
- *  install of this repository wrote the same node_modules with each field here set, on a
- *  workspace manifest and on the root (pull request #10468). */
 const NOT_INSTALLED: Record<string, true> = {
   "//": true,
   author: true,
@@ -81,7 +59,6 @@ function installed(fields: Manifest): Manifest {
   );
 }
 
-/** Each value sorted by key, at every depth, so the key's bytes follow its content alone. */
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
   if (value && typeof value === "object") {

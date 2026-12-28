@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// A stopped task's replacement can reach the same phase and run before the outbox stops its old
-// worker. That worker must drop its old entry at ready, before either queued row can retire it.
 func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -71,7 +69,6 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 		}},
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 	}
-	// As in the entry tests, execute the stored row and finish it by id, leaving unrelated writes alone.
 	run := func(row record.OutboxRow) {
 		t.Helper()
 		if err := runner.execute(ctx, row); err != nil {
@@ -131,7 +128,6 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 		replaced.Generation != issue.Generation || replaced.Hold != nil {
 		t.Fatalf("issue after plan v2 = %+v, want implementing in the same run with no hold", replaced)
 	}
-	// A phase worker's entry is its run's: its phases row holds none (record.Store.PutPhase).
 	role := rolePhaseRow(t, pool, issue.Key, claim.RoleImplementer)
 	raised := roleEntryRun(t, pool, issue.Key, claim.RoleImplementer)
 	starts = roleStartRows(t, pool, issue.Key, claim.RoleImplementer)
@@ -161,7 +157,6 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 		}
 		testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
 	}
-	// Neither queued row has run: readiness must exercise the delivery fence, not the stop's retirement.
 	oldConn := fake.NewConn()
 	ready(oldConn)
 	if prompts := oldConn.Prompts(); len(prompts) != 0 {
@@ -173,8 +168,8 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 
 	run(stop)
 	testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
-	if held := machine.Claim(); held.State != supervise.StateSuspended || held.Pending != nil {
-		t.Fatalf("claim after step_stop = %+v, want suspended with no pending task", held)
+	if held := machine.Claim(); held.State != supervise.StateQueued || held.Pending != nil {
+		t.Fatalf("claim after step_stop = %+v, want queued, its session ended, with no pending task", held)
 	}
 	sup.deps.Conns.(*fake.Conns).Remove(token)
 	run(replacement.row)

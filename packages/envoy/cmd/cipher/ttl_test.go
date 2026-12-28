@@ -13,21 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
-// ttlBroker is a fake broker for --ttl: POST /v1/requests verifies the signed request object
-// against its own URL, records the lifetime it signed, and answers by the first secret's name —
-// TTL_GRANTED and TTL_PENDING echo the lifetime, while OLD_GRANTED, OLD_PENDING, OLD_COALESCED,
-// OLD_DENIED and OLD_APPROVED_GRANTED answer as a broker from before lifetime_seconds (no such
-// field). OLD_APPROVED_GRANTED is an existing human-approved grant reused by that broker, and
-// OLD_COALESCED a request an earlier call left pending, which that broker answers `coalesced`
-// whatever --ttl asked; the client must leave both alone when it refuses the mismatched lifetime.
-// OTHER_GRANTED names a lifetime of its own. It serves values for every grant, and counts each
-// grant revoke and request cancel.
 type ttlBroker struct {
 	srv *httptest.Server
 
 	mu        sync.Mutex
 	posts     int
-	lifetimes []int // each POST's signed lifetime, 0 for none
+	lifetimes []int
 	verifyErr error
 	revoked   []string
 	cancelled []string
@@ -130,15 +121,12 @@ func newTTLBroker(t *testing.T, wantSession string) *ttlBroker {
 		b.mu.Unlock()
 		writeJSON(w, map[string]any{"state": "cancelled"})
 	})
-	// The handler reads b.srv.URL, so b.srv is assigned before the server serves: Start, which
-	// sets the URL, runs after the assignment and before the goroutine that serves.
 	b.srv = httptest.NewUnstartedServer(mux)
 	b.srv.Start()
 	t.Cleanup(b.srv.Close)
 	return b
 }
 
-// take returns what the broker recorded since the last take, and forgets it.
 func (b *ttlBroker) take() (posts int, lifetimes []int, verifyErr error, revoked, cancelled []string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -147,11 +135,6 @@ func (b *ttlBroker) take() (posts int, lifetimes []int, verifyErr error, revoked
 	return
 }
 
-// TestTTLReachesTheSignedRequestObject: `--ttl 2m` on `request` and on the exec form signs
-// lifetime_seconds 120 into the request object the broker verifies, and a broker that gives the
-// grant that lifetime is answered as before: request prints its id and state, and the exec form
-// runs the command with the secret. With no --ttl the object carries no lifetime claim at all
-// (a claim of 0 would not verify), the request for a grant that lasts until the session ends.
 func TestTTLReachesTheSignedRequestObject(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -180,7 +163,6 @@ func TestTTLReachesTheSignedRequestObject(t *testing.T) {
 			if exit != 0 || len(revoked) != 0 || len(cancelled) != 0 {
 				t.Fatalf("exit %d, revoked %v, cancelled %v (stdout %q, stderr %q); want exit 0 ending nothing", exit, revoked, cancelled, stdout, stderr)
 			}
-			// This broker serves no settings, so the source names the broker alone (source.go).
 			want := "request_id: req-ttl_granted\nstate: granted\nsource: " + brokerSource(cipheraddr.New(b.srv.URL)).String() + "\n"
 			if tc.args[0] != "request" {
 				want = "ran value-of-TTL_GRANTED\n"
@@ -192,9 +174,6 @@ func TestTTLReachesTheSignedRequestObject(t *testing.T) {
 	}
 }
 
-// TestABadTTLExitsTwo: a --ttl that is not a positive whole number of seconds, or is past the most
-// the broker records, is a usage error (exit 2) on `request` and on the exec form, and nothing
-// reaches the broker or runs.
 func TestABadTTLExitsTwo(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -218,13 +197,6 @@ func TestABadTTLExitsTwo(t *testing.T) {
 	}
 }
 
-// TestATTLTheBrokerDidNotGiveEndsWhatTheRequestMade: a broker or helper from before --ttl signs or
-// grants without the lifetime and does not refuse the request, so the grant would outlive what
-// --ttl asked for. When the answer names no lifetime, or another one, the CLI revokes the grant it
-// was given (or cancels the request still waiting for approval), exits 1 saying why, and prints
-// no answer and runs nothing. What an earlier call made is never ended: an existing approved grant
-// and a pending request the answer says this call joined (`coalesced`) are left alone, and the
-// exit names them. A denied request made nothing to end, and still exits 77.
 func TestATTLTheBrokerDidNotGiveEndsWhatTheRequestMade(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)

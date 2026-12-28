@@ -24,9 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// retroAdmission is the engine and the admission the tests of the retro after a close drive, on
-// the clock now points at: the default steps with the design gate off, a one-hour linger and the
-// tester as the role of the production check.
 func retroAdmission(now *time.Time) (*workflow.Engine, *Admission) {
 	clock := func() time.Time { return *now }
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateOff.Steps(),
@@ -36,9 +33,6 @@ func retroAdmission(now *time.Time) (*workflow.Engine, *Admission) {
 	return engine, admission
 }
 
-// startFirstPhase starts key's first phase as the admission's promotion does, in a fact of its
-// own, inside the fact's transaction and settle (Admission.OpenFact and SettleFact are the
-// engine's): the start of the issue's run, and of the run of each issue above it.
 func startFirstPhase(t *testing.T, pool *pgxpool.Pool, engine *workflow.Engine, admission *Admission, key string) {
 	t.Helper()
 	stored := issue(t, pool, key)
@@ -56,7 +50,6 @@ func startFirstPhase(t *testing.T, pool *pgxpool.Pool, engine *workflow.Engine, 
 	}
 }
 
-// roleToken is the claim token of role on key in the test project.
 func roleToken(t *testing.T, key string, role claim.Role) claim.Token {
 	t.Helper()
 	project, err := claim.ProjectToken(testProject)
@@ -70,21 +63,16 @@ func roleToken(t *testing.T, key string, role claim.Role) claim.Token {
 	return token
 }
 
-// seedWokenArchitect records root's architect claim working in its own tree at generation 1, as
-// the start of a retro's wake leaves it once it has relaunched the architect the root's close
-// suspended: nothing of the wake is queued any longer.
 func seedWokenArchitect(t *testing.T, pool *pgxpool.Pool, root string) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-		suspended_by, serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, 'legion', $2, $2, 'architect', 1, 'ses-architect', '', 'working', '', 1, 0, 0, 0, 0)`,
+		serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, 'legion', $2, $2, 'architect', 1, 'ses-architect', '', 'working', 1, 0, 0, 0, 0)`,
 		string(roleToken(t, root, claim.RoleArchitect)), root); err != nil {
 		t.Fatalf("seed the woken architect of %s: %v", root, err)
 	}
 }
 
-// outboxMark is the id of the newest outbox row, 0 for none: every row a later fact writes is
-// newer.
 func outboxMark(t *testing.T, pool *pgxpool.Pool) int64 {
 	t.Helper()
 	var id int64
@@ -94,27 +82,21 @@ func outboxMark(t *testing.T, pool *pgxpool.Pool) int64 {
 	return id
 }
 
-// architectSuspendsSince counts the supervise rows newer than mark that suspend key's architect.
 func architectSuspendsSince(t *testing.T, pool *pgxpool.Pool, key string, mark int64) int {
 	t.Helper()
 	var suspends int
 	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and id > $2 and kind = $3
-		and payload->>'op' = 'suspend' and payload->>'role' = 'architect'`, key, mark, string(record.OutboxKindSupervise)).Scan(&suspends); err != nil {
+		and payload->>'op' = 'end_session' and payload->>'role' = 'architect'`, key, mark, string(record.OutboxKindSupervise)).Scan(&suspends); err != nil {
 		t.Fatalf("count the suspends of %s's architect: %v", key, err)
 	}
 	return suspends
 }
 
-// retrosEndedRow is a linger_close row that names the end of a tree's last retro after a close
-// (record.LingerClose with RetrosEnded), and when it is due.
 type retrosEndedRow struct {
 	due   time.Time
 	close record.LingerClose
 }
 
-// retrosEndedRowsSince is key's linger_close rows newer than mark that name the end of its tree's
-// last retro after a close, oldest first: the stop or the close the workflow queues for the hour
-// after that end.
 func retrosEndedRowsSince(t *testing.T, pool *pgxpool.Pool, key string, mark int64) []retrosEndedRow {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select next_at, payload from outbox where issue = $1 and id > $2 and kind = $3 order by id`,
@@ -143,8 +125,6 @@ func retrosEndedRowsSince(t *testing.T, pool *pgxpool.Pool, key string, mark int
 	return got
 }
 
-// retroEnd is how the retro after the close of key's run generation ended, as run_retros holds it:
-// when (nil while it is open), with what outcome, by what, and in which tree the retro ran.
 func retroEnd(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) (ended *time.Time, outcome record.RetroOutcome, endedBy record.RetroEndCause, tree string) {
 	t.Helper()
 	if err := pool.QueryRow(context.Background(), `select ended_at, outcome, ended_by, tree from run_retros
@@ -154,13 +134,6 @@ func retroEnd(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) (
 	return ended, outcome, endedBy, tree
 }
 
-// retroAfterCloseDoors are the two doors a person's todo on a closed issue takes (D17 of the
-// done-by-checks plan), a row each of the tests below, each set up on key's record before the
-// todo. "never merged" records a person's confirmation that key's work never merged, so the todo
-// re-admits key as today (readmit). "merged" records key's merge snapshot, so the todo starts key's
-// next change (admission's continueChange, workflow's StartRequestedChange). Each door's cause is
-// the one its transition records on the open retro: record.RetroEndTodo for the re-admission and
-// record.RetroEndNextChange for the next change.
 var retroAfterCloseDoors = []struct {
 	name   string
 	before func(t *testing.T, pool *pgxpool.Pool, key string)
@@ -170,22 +143,6 @@ var retroAfterCloseDoors = []struct {
 	{name: "merged", before: mnwSnapshot, cause: record.RetroEndNextChange},
 }
 
-// A person's todo on a closed root while its tree lingers takes the root into a new run at its
-// next generation, and the retro Legion runs after the root's close, still open, ends there (P10,
-// the readmit half of s7): its step row ends stopped with no rating, as a child's todo ends it
-// (the workflow's TestATodoOnAClosedIssueEndsItsOpenRetro), and the run's record ends stopped by
-// the re-admission's todo or by the next change's start. The root's run started at its first
-// phase, which the admission's own start of it (workflow.Engine.StartFirstPhase) began, and its
-// close owed that run its retro. The todo takes either door (retroAfterCloseDoors), a row each:
-// "never merged" re-admits the root (readmit), and "merged" starts its next change
-// (continueChange). Either leaves the root at admitted at generation 2 with its linger cleared.
-//
-// The retro is its tree's last, and a retro's wake has brought the root architect back, so its end
-// would stop that architect and queue its stop for the hour after, were the tree still read as
-// lingering. Each door ends the retro once it has written the root's new
-// generation, readmit the re-admitted root and StartNextChange the change's, so the end finds
-// the tree running again and stops nothing of it: no suspend of the root architect and no
-// linger_close row for the hour after the end.
 func TestAReadmissionEndsAnOpenRetroAfterAClose(t *testing.T) {
 	t.Parallel()
 	for _, door := range retroAfterCloseDoors {
@@ -237,17 +194,6 @@ func TestAReadmissionEndsAnOpenRetroAfterAClose(t *testing.T) {
 	}
 }
 
-// A person's todo on a done child while its tree is past its linger takes the child into a tree of
-// its own at its next generation, an orphan of a tree that is not live, and ends the retro after
-// the child's close, the last open retro of the tree it left. The todo takes either door
-// (retroAfterCloseDoors), a row each: "never merged"
-// re-admits the child (readmit), and "merged" starts its next change as a root of its own
-// (continueChange). The linger's end applied at its deadline with that retro open and left the
-// child's claims and workspace to it, and reserved none of the tree's cleanup (lingerExpired). The
-// end of that retro is decided by the old tree's own state, read from the ended row, whichever
-// door ended it: the tree is past its linger, so it queues the old tree's close for the hour after
-// the end on the root (a linger_close row naming the end), whose rows the workflow's
-// TestEveryEndOfATreesLastRetroStopsWhatTheTreeKeptByItsState asserts.
 func TestAChildsReadmissionPastItsTreesLingerQueuesTheClose(t *testing.T) {
 	t.Parallel()
 	for _, door := range retroAfterCloseDoors {

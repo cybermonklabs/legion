@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -47,7 +47,7 @@ func delegationListenerReceiver(t *testing.T, rig *brokerRig, sessionID string) 
 	t.Helper()
 	config := *rig.deps.delivery
 	config.machineID = "test-machine"
-	relays, err := startSessionRelays(rig.deps.consumers, config)
+	relays, err := startSessionRelays(rig.deps.consumers, config, nil)
 	if err != nil {
 		t.Fatalf("start the listener's session relays: %v", err)
 	}
@@ -56,7 +56,6 @@ func delegationListenerReceiver(t *testing.T, rig *brokerRig, sessionID string) 
 			relays.stop(testwait.Context(t))
 		})
 	})
-	// The test judges delivery and authorization, not receipt timeouts or relay backoff.
 	relays.clock = clocktest.New(time.Now())
 	relays.setOwned(true)
 	standIn := startSessionStandIn(t, testnats.URL(t), sessionID, answerDone)
@@ -71,7 +70,6 @@ func delegationListenerReceiver(t *testing.T, rig *brokerRig, sessionID string) 
 func delegationListenerState(t *testing.T, rig *brokerRig) map[string]uint64 {
 	t.Helper()
 	state := (&bodyLimitRig{client: rig.deps.client}).storedState(t)
-	// Authenticating a refused request spends its proof, but must change no application state.
 	delete(state, "KV_"+bus.DPoPProofBucket)
 	return state
 }

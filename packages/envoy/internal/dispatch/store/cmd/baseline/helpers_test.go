@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"testing/fstest"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -26,8 +28,11 @@ const databaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 // the settings or the credentials of the machine it runs on: a Legion pod hands every process
 // GIT_ variables of its own. It sets them here, before any test, so the tests can run beside each
 // other. It also makes the directory of the source builds the embedded set's proofs share
-// (embeddedSources), which outlives each test, and removes it after the last.
+// (embeddedSources), which outlives each test, and removes it after the last. The stores the
+// command's own code opens (cut.go's replay, prove.go's proof.migrate), which no test can reach,
+// take the binary's give-up, where it has one, as their default migration deadline.
 func TestMain(m *testing.M) {
+	pgmigrate.DefaultDeadlineForTest(testwait.MainGiveUpAt())
 	for _, variable := range os.Environ() {
 		if name, _, _ := strings.Cut(variable, "="); strings.HasPrefix(name, "GIT_") {
 			_ = os.Unsetenv(name)
@@ -35,15 +40,43 @@ func TestMain(m *testing.M) {
 	}
 	_ = os.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	_ = os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	dir, err := os.MkdirTemp("", "baseline-sources-*")
+	os.Exit(runBaselineTests(m))
+}
+
+func runBaselineTests(m *testing.M) int {
+	dir, err := os.MkdirTemp(os.Getenv("TEST_TMPDIR"), "baseline-sources-*")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "make the shared source builds' directory: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 	embeddedSources.dir = dir
-	code := testwait.Run(m)
-	_ = os.RemoveAll(dir)
-	os.Exit(code)
+	defer os.RemoveAll(dir)
+	if history := os.Getenv("BASELINE_HISTORY"); history != "" {
+		if err := useBaselineHistory(history, dir); err != nil {
+			fmt.Fprintf(os.Stderr, "prepare the baseline history fixture: %v\n", err)
+			return 1
+		}
+	}
+	return testwait.Run(m)
+}
+
+func useBaselineHistory(history, scratch string) error {
+	root := os.Getenv("TEST_SRCDIR")
+	if !filepath.IsAbs(root) || !filepath.IsLocal(history) {
+		return fmt.Errorf("BASELINE_HISTORY must name a runfile under TEST_SRCDIR")
+	}
+	history = filepath.Join(root, history)
+	archive, err := os.Open(filepath.Join(history, "repo.tar"))
+	if err != nil {
+		return err
+	}
+	defer archive.Close()
+	if err := extractTar(archive, scratch); err != nil {
+		return err
+	}
+	embeddedHistoryRepo = filepath.Join(scratch, "repo")
+	proxy := url.URL{Scheme: "file", Path: filepath.Join(history, "goproxy")}
+	return os.Setenv("GOPROXY", proxy.String())
 }
 
 func testServer(t *testing.T) string {
@@ -99,6 +132,7 @@ func migrateWithTexts(t *testing.T, databaseURL string, set crafted) error {
 	if err != nil {
 		t.Fatal(err)
 	}
+	storetest.WithTestDeadline(t, opened)
 	defer opened.Pool.Close()
 	return opened.MigrateSetWithAppliedTexts(ctx, set.fs(), set.appliedTexts(t))
 }

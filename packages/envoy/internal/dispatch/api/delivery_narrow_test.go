@@ -15,19 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// narrowFrom is the narrowing tests' window start: five past a UTC hour, so the next UTC midnight
-// falls inside the window.
 var narrowFrom = time.Date(2024, 3, 1, 5, 0, 0, 0, time.UTC)
 
 const narrowWindow = 7 * 24 * time.Hour
 
-// seedNarrowingFixture seeds a deploy repository's pull requests and deploy runs around
-// narrowFrom: #1 shipped before it; #2 and #3 still waiting at it, both shipped an hour after it by
-// run 301, whose head commit is before it; #4, #5, #6 and #7 merged inside it (#4 and #5 shipped
-// three hours in by run 302, #6 of another repository and never tracked, #7 four days in and never
-// shipped), a run that failed, and run 304, which ships nothing new. #5 and #6 name issues and
-// sessions, so their titles
-// leave with them.
 func seedNarrowingFixture(t *testing.T, database *store.Store) delivery.DeliverySettings {
 	t.Helper()
 	ctx := t.Context()
@@ -73,18 +64,13 @@ func seedNarrowingFixture(t *testing.T, database *store.Store) delivery.Delivery
 		conclusion       delivery.DeliveryRunConclusion
 		jobs             []delivery.DeliveryRunJob
 	}{
-		// Ships #1 before from.
 		{id: 300, head: -60 * time.Hour, start: -59 * time.Hour, end: -58 * time.Hour, conclusion: success},
-		// Its head is before from; ships #3 an hour after from.
 		{id: 301, head: -12 * time.Hour, start: -11 * time.Hour, end: time.Hour, conclusion: success},
-		// Ships #5 at once.
 		{id: 302, head: 2 * time.Hour, start: 2 * time.Hour, end: 3 * time.Hour, conclusion: success},
-		// Fails its build; ships nothing.
 		{id: 303, head: 12 * time.Hour, start: 12 * time.Hour, end: 13 * time.Hour, conclusion: failure, jobs: []delivery.DeliveryRunJob{
 			{Name: "build", StartedAt: at(12 * time.Hour), CompletedAt: at(12*time.Hour + 20*time.Minute), Conclusion: &jobFailure},
 			{Name: "release / release", Conclusion: &jobSkipped},
 		}},
-		// Ships #4 two days in (its head after #4's merge).
 		{id: 304, head: 40 * time.Minute, start: 46 * time.Hour, end: 2 * day, conclusion: success},
 	} {
 		if err := delivery.UpsertRun(ctx, pool, delivery.DeliveryRun{
@@ -101,16 +87,14 @@ func seedNarrowingFixture(t *testing.T, database *store.Store) delivery.Delivery
 		for i := range jobs {
 			jobs[i].Repo, jobs[i].RunID = "acme/widgets", run.id
 		}
-		if err := delivery.UpsertRunJobs(ctx, pool, "acme/widgets", run.id, nil, jobs, true); err != nil {
+		if err := delivery.UpsertRunJobs(ctx, pool, "acme/widgets", run.id, nil, jobs, delivery.ListedAfterEnd(nil)); err != nil {
 			t.Fatalf("seed run %d's jobs: %v", run.id, err)
 		}
 	}
-	// Each pull request's deploy, as the attribution step stores it over this linear main.
 	deliverytest.ShipAsALinearHistory(t, pool)
 	return settings
 }
 
-// asJSONTree is v as decoded JSON: what the routes answer, compared field for field.
 func asJSONTree(t *testing.T, v any) map[string]any {
 	t.Helper()
 	data, ok := v.([]byte)
@@ -162,7 +146,7 @@ func assertSameTree(t *testing.T, what string, got, want map[string]any) {
 // only what the remaining rows name.
 func TestANarrowedPopulationComputesWhatAFreshReadReturns(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	_, database, deps := newTestServer(t, testServerOptions{})
 	settings := seedNarrowingFixture(t, database)
 	s := directServer(deps)
 	ctx := t.Context()
@@ -188,15 +172,10 @@ func TestANarrowedPopulationComputesWhatAFreshReadReturns(t *testing.T) {
 			label := window
 
 			got := deliveryTimelineCompute(settings, timeline.narrowedTo(settings, narrowedFrom), narrowedFrom, narrowedTo)
-			assertSameTree(t, "timeline "+label, asJSONTree(t, got), asJSONTree(t, getRaw(t, handler, "/api/v1/delivery/timeline?"+window)))
+			assertSameTree(t, "timeline "+label, asJSONTree(t, got), asJSONTree(t, readDeliveryBody(t, database, "timeline", window)))
 		}
 	}
 
-	// The fixture moves what the test claims it does: just after from, #2 and #3 still wait and
-	// ship an hour in; by from+1d they have shipped, and #4, #5 and #6 have left the pull requests
-	// without joining the waiting line (#4 and #5 shipped three hours in by run 302, whose head
-	// follows their merges; #6 is another repository's); by from+3d only #7 remains, and #6's issue
-	// and session titles have gone.
 	timeline, err := s.readDeliveryPopulation(ctx, settings, from, to, url.Values{})
 	if err != nil {
 		t.Fatalf("read: %v", err)
@@ -231,6 +210,18 @@ func TestANarrowedPopulationComputesWhatAFreshReadReturns(t *testing.T) {
 	}
 }
 
+// A pull request row keeps GitHub's spelling of its repository, and the settings hold the deploy
+// repository in lower case, so one that leaves the window still joins the waiting line.
+func TestANarrowedWaitingLineKeepsADeployPullRequestSpelledInCapitals(t *testing.T) {
+	t.Parallel()
+	merged := narrowFrom.Add(10 * time.Minute)
+	population := deliveryPopulation{prs: []delivery.DeliveryPullRequest{{Repo: "Acme/Widgets", Number: 8, MergedAt: &merged}}}
+	narrowed := population.narrowedTo(delivery.DeliverySettings{DeployRepo: "acme/widgets"}, narrowFrom.Add(time.Hour))
+	if len(narrowed.waiting) != 1 || narrowed.waiting[0].Number != 8 {
+		t.Errorf("the narrowed waiting line = %+v, want Acme/Widgets#8", narrowed.waiting)
+	}
+}
+
 // TestNextExpiryIsTheOldestMergeLeaving: with nothing else leaving sooner, a preset window's next
 // expiry is just past the oldest pull request's merge plus the window's length.
 func TestNextExpiryIsTheOldestMergeLeaving(t *testing.T) {
@@ -248,8 +239,6 @@ func TestNextExpiryIsTheOldestMergeLeaving(t *testing.T) {
 	}
 }
 
-// TestNextExpiryIsMidnightWhenNothingLeavesSooner: with every row well inside the window, the next
-// expiry is the next UTC midnight.
 func TestNextExpiryIsMidnightWhenNothingLeavesSooner(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 9, 10, 12, 0, 0, 0, time.UTC)

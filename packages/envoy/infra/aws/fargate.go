@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// The parts both AWS components register identically: each child's options, its tags, the log
-// group and the Fargate task definition's base. What differs between the services (their
-// deployment policy, Cloud Map health check and volumes) stays in each component.
-
-// childOptions are the options of each of comp's children: comp as the parent and, with adopt,
-// an alias that takes over the root-level resource of the child's own name and type.
 func childOptions(comp pulumi.Resource, adopt bool) []pulumi.ResourceOption {
 	child := []pulumi.ResourceOption{pulumi.Parent(comp)}
 	if adopt {
@@ -26,7 +20,6 @@ func childOptions(comp pulumi.Resource, adopt bool) []pulumi.ResourceOption {
 	return child
 }
 
-// refuseServiceTag refuses baseTags holding service, which serviceTags sets on each child.
 func refuseServiceTag(baseTags map[string]string) error {
 	if _, ok := baseTags["service"]; ok {
 		return errors.New(`baseTags holds "service", which the component sets on each child`)
@@ -34,14 +27,12 @@ func refuseServiceTag(baseTags map[string]string) error {
 	return nil
 }
 
-// serviceTags are a child's tags: baseTags, which refuseServiceTag has passed, and service.
 func serviceTags(baseTags map[string]string, service string) pulumi.StringMap {
 	tags := map[string]string{"service": service}
 	maps.Copy(tags, baseTags)
 	return pulumi.ToStringMap(tags)
 }
 
-// newLogGroup registers logical, the log group groupName kept retentionDays days.
 func newLogGroup(ctx *pulumi.Context, logical, groupName string, retentionDays int, tags pulumi.StringMap,
 	child []pulumi.ResourceOption,
 ) (*cloudwatch.LogGroup, error) {
@@ -52,7 +43,6 @@ func newLogGroup(ctx *pulumi.Context, logical, groupName string, retentionDays i
 	}, child...)
 }
 
-// fargateTask is what a component's Fargate task definition is made of.
 type fargateTask struct {
 	family, cpu, memory           string
 	executionRoleArn, taskRoleArn pulumi.StringInput
@@ -60,8 +50,6 @@ type fargateTask struct {
 	tags                          pulumi.StringMap
 }
 
-// args returns the task definition's arguments: one awsvpc task on Fargate. A component adds what
-// only it has, such as volumes.
 func (t fargateTask) args() *ecs.TaskDefinitionArgs {
 	return &ecs.TaskDefinitionArgs{
 		Family:                  pulumi.String(t.family),
@@ -76,11 +64,8 @@ func (t fargateTask) args() *ecs.TaskDefinitionArgs {
 	}
 }
 
-// defaultLogRetentionDays is how long a component's log group keeps its logs when the consumer sets
-// no retention.
 const defaultLogRetentionDays = 30
 
-// orInt is *v, or def when v is nil.
 func orInt(v *int, def int) int {
 	if v == nil {
 		return def
@@ -88,8 +73,6 @@ func orInt(v *int, def int) int {
 	return *v
 }
 
-// checkBothOrNeither refuses one of two inputs that come together given without the other, naming
-// the missing one.
 func checkBothOrNeither(a string, aGiven bool, b string, bGiven bool) error {
 	switch {
 	case aGiven && !bGiven:
@@ -100,9 +83,6 @@ func checkBothOrNeither(a string, aGiven bool, b string, bGiven bool) error {
 	return nil
 }
 
-// resolveRegion is the region the consumer gives, or, when it gives none, the region of the aws
-// provider the component was given, read through it: invoke carries the component, whose providers
-// the read takes.
 func resolveRegion(ctx *pulumi.Context, given string, invoke pulumi.InvokeOption) pulumi.StringOutput {
 	if given != "" {
 		return pulumi.String(given).ToStringOutput()

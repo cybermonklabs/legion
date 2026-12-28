@@ -16,6 +16,7 @@ go_binary(
 
 go_test(
     name = "natsfloor_test",
+    size = "small",
     srcs = ["main_test.go"],
     embed = [":natsfloor_lib"],
     deps = [

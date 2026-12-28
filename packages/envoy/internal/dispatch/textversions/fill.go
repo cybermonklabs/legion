@@ -10,7 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -46,8 +46,9 @@ const (
 	// counts the title an artifact.version's row carries forward, at most contracts.IssueTitleMax
 	// (about 3 KB) a row. The bytes counted bound each statement of the batch (statementTimeout).
 	// A full batch measured 0.6 to 1.3 s.
-	batchEvents = 500
-	batchBytes  = 2 << 20
+	batchEvents  = 500
+	batchBytes   = 2 << 20
+	batchEntries = 50_000
 	// batchStatementBase and batchStatementPerMB bound each statement of a batch: 10 s, and 1 s
 	// more for each MB of text the batch holds.
 	batchStatementBase  = 10 * time.Second
@@ -142,10 +143,9 @@ type filler struct {
 	// takes at most half of one backend's time: clock.Sleep, which FillToHorizonUnpaced replaces
 	// with no wait and a test may replace with its own, such as testFiller's, which waits for
 	// nothing, or a fake clock's Sleep.
-	rest func(ctx context.Context, d time.Duration) error
-	// maxEvents and maxBytes are the bounds of one batch (batchEvents, batchBytes).
+	rest      func(ctx context.Context, d time.Duration) error
 	maxEvents int
-	maxBytes  int64
+	bound     batchBound
 	// reachMargin is the margin each batch computes the reach with
 	// (store.ComputeTextVersionsReach); zero is the store's 1 s.
 	reachMargin time.Duration
@@ -195,7 +195,7 @@ func newFiller(pool txBeginner, horizon *events.Horizon, c clock.Clock, reachMar
 		clock:         c,
 		rest:          c.Sleep,
 		maxEvents:     batchEvents,
-		maxBytes:      batchBytes,
+		bound:         batchBound{bytes: batchBytes, entries: batchEntries},
 		reachMargin:   reachMargin,
 		rules:         &currentRules,
 		reads:         versionReadsOf(form),
@@ -306,6 +306,7 @@ type batchResult struct {
 	events      int
 	first       int64
 	bytes       int64
+	entries     int64
 	rows, cut   int
 	cursor      int64
 	reach       *time.Time // the reach the cursor row holds once the batch committed
@@ -521,7 +522,7 @@ func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
 	if err != nil {
 		return batchResult{}, err
 	}
-	got, n, err := decideVersions(ctx, tx, f.logger, f.rules, f.reads, read, f.maxBytes)
+	got, n, err := decideVersions(ctx, tx, f.logger, f.rules, f.reads, read, f.bound)
 	if err != nil && !errors.Is(err, errUnreadablePayload) {
 		return batchResult{}, fmt.Errorf("keyword fill: %w", err)
 	}
@@ -535,6 +536,7 @@ func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
 	result := batchResult{
 		events:      len(read),
 		bytes:       got.Bytes,
+		entries:     got.Entries,
 		rows:        len(got.Versions),
 		cut:         got.Cut,
 		cursor:      row.event,
@@ -612,20 +614,16 @@ func insertVersionsQuery(form versions.Form) string {
 const insertAgainSQL = `
 	    on conflict (kind, id, event_seq) do nothing`
 
-// versionReads are the fill's statements that read a document version's text or its size, on a
-// database of one form: the read of an issue's rows (issueRowsQuery), the measure of the primary
-// document versions a batch's rows name (specVersionsQuery), and the insert of a batch's versions,
-// whose issue vectors read that text (insertVersionsQuery), with the re-read's own end of it
-// (insertAgainSQL). No other statement of a batch or of a re-read batch reads artifact_versions.
 type versionReads struct {
-	issueRows, specVersions, insert, insertAgain string
+	issueRows, specVersions, specEntries, insert, insertAgain string
 }
 
 func newVersionReads(form versions.Form) versionReads {
 	insert := insertVersionsQuery(form)
 	return versionReads{
 		issueRows:    issueRowsQuery(form),
-		specVersions: specVersionsQuery(form),
+		specVersions: specMeasureQuery(form, specStoredEntriesOf(form)),
+		specEntries:  specMeasureQuery(form, specEntriesOf(form)),
 		insert:       insert,
 		insertAgain:  insert + insertAgainSQL,
 	}
@@ -791,7 +789,7 @@ func (f *filler) readEvents(ctx context.Context, tx pgx.Tx, cursor, safe int64) 
 // shape (rereadEventsQuery), within the batch's bounds, counting the payloads of types and reading
 // the ask's body of asks.
 func (f *filler) readLog(ctx context.Context, tx pgx.Tx, query string, after, through int64, types, asks []string) ([]event, int, error) {
-	rows, err := tx.Query(ctx, query, after, through, f.maxEvents, f.maxBytes, types, asks)
+	rows, err := tx.Query(ctx, query, after, through, f.maxEvents, f.bound.bytes, types, asks)
 	if err != nil {
 		return nil, 0, fmt.Errorf("keyword fill: read the events after event %d: %w", after, err)
 	}
@@ -826,12 +824,12 @@ func (f *filler) record(r batchResult) {
 	if r.reread {
 		f.logger.Info(rereadMessage,
 			"events", r.events, "first_event", r.first, "cursor", r.cursor, "rows", r.rows, "redone", r.redone,
-			"cut_bodies", r.cut, "bytes", r.bytes, "raised", r.raised, "batch_ms", r.took.Milliseconds())
+			"cut_bodies", r.cut, "bytes", r.bytes, "entries", r.entries, "raised", r.raised, "batch_ms", r.took.Milliseconds())
 		return
 	}
 	f.logger.Debug(batchMessage,
 		"events", r.events, "first_event", r.first, "cursor", r.cursor, "rows", r.rows, "cut_bodies", r.cut,
-		"bytes", r.bytes, "reach", r.reach, "batch_ms", r.took.Milliseconds())
+		"bytes", r.bytes, "entries", r.entries, "reach", r.reach, "batch_ms", r.took.Milliseconds())
 	now := time.Now()
 	if f.progress.since.IsZero() {
 		f.progress.since = now

@@ -17,8 +17,6 @@ import (
 )
 
 func TestMarkdownlintParsesJSON(t *testing.T) {
-	// Captured with bun <npm>/node_modules/markdownlint-cli2/markdownlint-cli2-bin.mjs :sample.md,
-	// with the JSON formatter configured, over # A\n\n### B\n.
 	data, err := os.ReadFile("testdata/markdownlint/findings.json")
 	if err != nil {
 		t.Fatal(err)
@@ -34,8 +32,6 @@ func TestMarkdownlintParsesJSON(t *testing.T) {
 }
 
 func TestMarkdownlintExit2IsUnreadable(t *testing.T) {
-	// Captured with bun <npm>/node_modules/markdownlint-cli2/markdownlint-cli2-bin.mjs :sample.md
-	// in a directory whose .markdownlint.jsonc contains { invalid.
 	data, err := os.ReadFile("testdata/markdownlint/invalid-config.json")
 	if err != nil {
 		t.Fatal(err)

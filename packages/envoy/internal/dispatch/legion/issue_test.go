@@ -68,14 +68,40 @@ func TestAnIssuesRolesAreTheKnownRolesInTheirOrderThenTheRestByName(t *testing.T
 		state.Observe(ClaimFieldPrefix+claim.role, []byte(claim.value), at)
 	}
 	wantRoles := []RoleClaim{
-		{"architect", "retired"}, {"planner", "working"}, {"implementer", "working"}, {"tester", "idle"},
-		{"merger", "idle"}, {"auditor", "working"}, {"zeta", "idle"},
+		{"architect", "retired", false}, {"planner", "working", true}, {"implementer", "working", true}, {"tester", "idle", false},
+		{"merger", "idle", false}, {"auditor", "working", true}, {"zeta", "idle", false},
 	}
 	if got := state.Roles(); !slices.Equal(got, wantRoles) {
 		t.Errorf("the roles are %v, want %v", got, wantRoles)
 	}
 	if got, want := state.Working(), []string{"auditor", "implementer", "planner"}; !slices.Equal(got, want) {
 		t.Errorf("the roles in a turn are %v, want %v", got, want)
+	}
+}
+
+func TestARoleIsInATurnByItsInTurnAndByAnOlderDaemonsWorking(t *testing.T) {
+	t.Parallel()
+	var state IssueState
+	at := time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC)
+	for _, observed := range []struct{ field, value string }{
+		{ClaimFieldPrefix + "implementer", `"running"`}, {InTurnFieldPrefix + "implementer", `true`},
+		{ClaimFieldPrefix + "reviewer", `"running"`}, {InTurnFieldPrefix + "reviewer", `false`},
+		{ClaimFieldPrefix + "tester", `"running"`}, {InTurnFieldPrefix + "tester", `true`}, {InTurnFieldPrefix + "tester", `null`},
+		{ClaimFieldPrefix + "architect", `"starting"`}, {InTurnFieldPrefix + "architect", `"true"`},
+		{ClaimFieldPrefix + "planner", `"working"`},
+		{ClaimFieldPrefix + "merger", `"failed to start"`}, {InTurnFieldPrefix + "merger", `false`},
+	} {
+		state.Observe(observed.field, []byte(observed.value), at)
+	}
+	if got, want := state.Working(), []string{"implementer", "planner"}; !slices.Equal(got, want) {
+		t.Errorf("the roles in a turn are %v, want %v: the implementer's in_turn is true and the planner's older claim is working", got, want)
+	}
+	wantRoles := []RoleClaim{
+		{"architect", "starting", false}, {"planner", "working", true}, {"implementer", "running", true},
+		{"tester", "running", false}, {"reviewer", "running", false}, {"merger", "failed to start", false},
+	}
+	if got := state.Roles(); !slices.Equal(got, wantRoles) {
+		t.Errorf("the roles are %v, want %v", got, wantRoles)
 	}
 }
 
@@ -137,9 +163,6 @@ func TestReadIssueReadsOneIssueItsProjectsAdmissionAndWhetherItsPhaseWasSeenToSt
 	seedLegionProject(t, database, "OTHER", "http://127.0.0.1:1")
 	at := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
 	hour := func(n int) time.Time { return at.Add(time.Duration(n) * time.Hour) }
-	// history appends one row of a field's history to legion_observations, which PhaseStartSeen
-	// reads. It runs before observe writes the field's legion_current row, so the row observe
-	// writes is the one held, whether or not a trigger on the history upserts legion_current.
 	history := func(issue, value string, observed time.Time) {
 		t.Helper()
 		if _, err := database.Pool.Exec(t.Context(), `
@@ -159,8 +182,6 @@ func TestReadIssueReadsOneIssueItsProjectsAdmissionAndWhetherItsPhaseWasSeenToSt
 	history("INFRA-4", `"planning"`, hour(2))
 	history("INFRA-5", `"reviewing"`, hour(1))
 	history("INFRA-5", `null`, hour(2))
-	// observe writes one legion_current row: the field's value, the moment it was last observed,
-	// and the moment it took its value, nil for a row of the build before changed_at.
 	observe := func(project, issue, field, value string, observed time.Time, changed *time.Time) {
 		t.Helper()
 		if _, err := database.Pool.Exec(t.Context(), `
@@ -211,7 +232,7 @@ func TestReadIssueReadsOneIssueItsProjectsAdmissionAndWhetherItsPhaseWasSeenToSt
 	if slot := first.State.Slot; slot == nil || *slot != 0 {
 		t.Errorf("INFRA-1's slot is %v, want 0", slot)
 	}
-	if got, want := first.State.Roles(), []RoleClaim{{"implementer", "idle"}}; !slices.Equal(got, want) {
+	if got, want := first.State.Roles(), []RoleClaim{{"implementer", "idle", false}}; !slices.Equal(got, want) {
 		t.Errorf("INFRA-1's roles are %v, want %v: the reviewer's claim is gone, and INFRA-2's tester is another issue's", got, want)
 	}
 	var gotWait, wantWait map[string]any

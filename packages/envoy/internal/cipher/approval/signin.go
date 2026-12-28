@@ -49,8 +49,6 @@ func validNext(next string) bool {
 // browser may hold now is left alone: the callback ends it when it makes the new one.
 func (p *Page) beginSignIn(w http.ResponseWriter, r *http.Request, recordID, hint string, selectAccount bool) {
 	pending := pendingSignIn{State: randomValue(), Nonce: randomValue(), Verifier: oauth2.GenerateVerifier(), Next: approvePrefix + recordID}
-	// The one failure here is the provider's discovery document, which the sign-in's code flow
-	// reads when it is first needed; nothing is written to the browser until it has succeeded.
 	authURL, err := p.signIn.OnlineAuthURL(r.Context(), p.redirectURL, oidc.OnlineSignIn{
 		State: pending.State, Nonce: pending.Nonce, Verifier: pending.Verifier, LoginHint: hint, SelectAccount: selectAccount,
 	})
@@ -130,8 +128,6 @@ func (p *Page) ServeCallback(w http.ResponseWriter, r *http.Request, _ Session) 
 		return
 	}
 	if providerError := query.Get("error"); providerError != "" {
-		// The error is the callback's query, which whoever holds the browser writes, so the line
-		// cuts it (answer.ClipFields).
 		slog.Warn("approval sign-in refused by the provider", answer.ClipFields([]any{"error", providerError})...)
 		writeMessage(w, http.StatusForbidden, codeSignInProviderRefused, say("Not signed in",
 			"The sign-in provider did not sign you in. Open the request again to try once more."))
@@ -148,9 +144,6 @@ func (p *Page) ServeCallback(w http.ResponseWriter, r *http.Request, _ Session) 
 		State: pending.State, Nonce: pending.Nonce, Verifier: pending.Verifier,
 	})
 	if err != nil {
-		// A callback is a sign-in with a code in hand, so a provider that cannot be reached here
-		// is an exchange that failed, and the status says so (issuer_unreachable); the person
-		// reads that the broker could not reach the provider rather than that they were refused.
 		p.recordFailedSignIn(r.Context(), err)
 		if errors.Is(err, oidc.ErrIssuerUnavailable) {
 			p.writeSignInUnavailable(w, err)

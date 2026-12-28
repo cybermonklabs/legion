@@ -16,11 +16,10 @@ func TestTheGateRetirementRefusesToRunWhileABuildAtProtocolZeroCanComeBack(t *te
 		commit   = "earlier-commit"
 		build    = "earlier-build"
 	)
-	// seconds spells d as a Postgres interval in whole seconds.
 	seconds := func(d time.Duration) string { return fmt.Sprintf("%d seconds", int64(d/time.Second)) }
 	for _, row := range []struct {
 		name            string
-		startedAge      string // the build's publish; "" seeds one long past the hour
+		startedAge      string
 		heartbeatAge    string
 		lastLiveAge     string
 		deleteProcess   bool
@@ -36,8 +35,6 @@ func TestTheGateRetirementRefusesToRunWhileABuildAtProtocolZeroCanComeBack(t *te
 		{name: "late prune beyond the window", heartbeatAge: "30 minutes", deleteProcess: true, lastLiveAge: "61 minutes"},
 		{name: "build with no process", lastLiveAge: "5 minutes", dashboardBlocks: true},
 		{name: "both rows hold off retirement", heartbeatAge: "11 minutes", lastLiveAge: "5 minutes", processBlocks: true, dashboardBlocks: true},
-		// A build that has published and not registered writes owners under the owner's row
-		// alone, so its publish holds off retirement for an hour unless a departure followed it.
 		{name: "publish within the hour and not registered", startedAge: "5 minutes", arrivalBlocks: true},
 		{name: "publish within the hour after the build's last departure", startedAge: "5 minutes", lastLiveAge: "61 minutes", arrivalBlocks: true},
 		{name: "publish beyond the hour and not registered", startedAge: "61 minutes"},
@@ -62,8 +59,6 @@ func TestTheGateRetirementRefusesToRunWhileABuildAtProtocolZeroCanComeBack(t *te
 				}
 			}
 			if row.deleteProcess {
-				// Delete at about 30 minutes after the last heartbeat, as a late prune would.
-				// Check the real trigger stamped the deletion; lastLiveAge then dates it.
 				tx, err := database.Pool.Begin(ctx)
 				if err != nil {
 					t.Fatal(err)
@@ -85,7 +80,6 @@ func TestTheGateRetirementRefusesToRunWhileABuildAtProtocolZeroCanComeBack(t *te
 					t.Fatalf("set the dashboard's last-live age: %v", err)
 				}
 			}
-			// A recent row from a supported build does not count in either table.
 			if _, err := database.Pool.Exec(ctx, `
 				insert into dashboard_builds (build, entry, owner_lock_protocol, last_live_at) values ('current-build', '', $1, now())`, OwnerLockProtocol); err != nil {
 				t.Fatalf("seed the protocol-1 dashboard: %v", err)
@@ -95,7 +89,6 @@ func TestTheGateRetirementRefusesToRunWhileABuildAtProtocolZeroCanComeBack(t *te
 				t.Fatalf("seed the protocol-1 process: %v", err)
 			}
 
-			// blockingRows counts the protocol-0 rows inside the migration's three guard windows.
 			blockingRows := func() int64 {
 				t.Helper()
 				var count int64

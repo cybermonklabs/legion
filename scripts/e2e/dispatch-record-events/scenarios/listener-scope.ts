@@ -1,6 +1,3 @@
-// run.sh's scope mode: the writes, and the judgement of what the listener's sessions received.
-// Two projects, PA and PB, each with one issue and a plan and a step write on it, written while
-// scope.ts beside acc.ts holds two sessions at a real cmd/listener: s1 holds PA alone, s2 both.
 import { readFileSync } from "node:fs";
 
 import { iso } from "../driver/clock";
@@ -68,10 +65,6 @@ export async function scopeWrite(): Promise<void> {
   saveState(state);
 }
 
-// scopeJudge reads scope.ts's lines (--scope-out): each session's registration, every frame it
-// received and the run's end. s1, which holds PA alone, keeps the topic of PA's records, is refused
-// PB's and the family's wildcard, and receives exactly PA's records; s2, which holds both, receives
-// every record of both. scope.ts's own probe through the edge makes a count of zero a real count.
 export async function scopeJudge(): Promise<void> {
   const state = loadState();
   const lines = readFileSync(options.scopeOut, "utf8")

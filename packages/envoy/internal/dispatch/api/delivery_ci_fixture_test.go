@@ -10,11 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// pipelineAt pins "today" to the fixture's last day, as the e2e seed and the docs screenshot do.
 const pipelineAt = "2026-10-02T12:00:00Z"
 
-// pipelineFixtureTime is the prototype's collector/tests/test_pipeline.py _ts: a time on
-// 2026-09-<day> (a day past 30 rolls into October).
 func pipelineFixtureTime(day, hour int, minute float64) time.Time {
 	return time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC).
 		Add(time.Duration(day-1)*24*time.Hour + time.Duration(hour)*time.Hour + time.Duration(minute*float64(time.Minute)))
@@ -22,12 +19,11 @@ func pipelineFixtureTime(day, hour int, minute float64) time.Time {
 
 type pipelineFixtureJob struct {
 	name       string
-	conclusion string // "" while running
+	conclusion string
 	start      time.Time
 	end        time.Time
 }
 
-// seedPipelineRun writes one run and its jobs through the store calls intake and reconcile use.
 func seedPipelineRun(t *testing.T, pool *store.Pool, run delivery.DeliveryRun, jobs []pipelineFixtureJob) {
 	t.Helper()
 	run.Repo = "acme/widgets"
@@ -49,15 +45,11 @@ func seedPipelineRun(t *testing.T, pool *store.Pool, run delivery.DeliveryRun, j
 			rows[i].Conclusion = new(delivery.DeliveryJobConclusion(job.conclusion))
 		}
 	}
-	if err := delivery.UpsertRunJobs(t.Context(), pool, "acme/widgets", run.RunID, nil, rows, true); err != nil {
+	if err := delivery.UpsertRunJobs(t.Context(), pool, "acme/widgets", run.RunID, nil, rows, delivery.ListedAfterEnd(nil)); err != nil {
 		t.Fatalf("seed jobs of run %d: %v", run.RunID, err)
 	}
 }
 
-// seedPipelineFixture writes the CI rows of the prototype's test_pipeline.py fixtures with
-// placeholder job names: PR-checks runs as pull_request runs, 50 build / unit results, four push
-// deploy runs on main and a workflow_dispatch one, plus a merge_group PR-checks run and a push run
-// on feature/x, each with a successful named job.
 func seedPipelineFixture(t *testing.T, database *store.Store, settings delivery.DeliverySettings) {
 	t.Helper()
 	pool := database.Pool
@@ -113,7 +105,6 @@ func seedPipelineFixture(t *testing.T, database *store.Store, settings delivery.
 	deploy(506, "feature/x", "push", map[string][2]any{"staging-e2e / run": {"success", 30.0}, "widgets-release / widgets-release": {"success", 9.0}})
 }
 
-// pipelineSettings is the delivery settings the CI fixture is read under.
 func pipelineSettings() delivery.DeliverySettings {
 	return delivery.DeliverySettings{
 		DeployRepo: "acme/widgets", DeployWorkflowPath: ".github/workflows/deploy.yml",

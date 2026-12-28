@@ -38,15 +38,11 @@ func TestAPullRequestMergedBeforeItsRepositorysFirstDeployIsNotLeadTimed(t *test
 	}
 	firstDeploy, laterDeploy := record(1, first), record(2, later)
 
-	// Each pull request was opened an hour before its merge, its first commit half an hour before
-	// that, and is stored with the deploy the attribution step stores for it.
 	type shipped struct {
 		number int
 		merged time.Time
 		deploy int64
-		// timed is whether its lead time to production is known: its merge is at or after the
-		// repository's first deploy.
-		timed bool
+		timed  bool
 	}
 	prs := []shipped{
 		{number: 1, merged: first.Add(-time.Hour), deploy: firstDeploy},

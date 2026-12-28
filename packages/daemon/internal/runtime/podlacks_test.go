@@ -8,10 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// PodLacks answers what a pod was built without of a launch whose claim runs in a slot on a step of
-// a role: the role alone for a claim named for its role (slot and role one name), the slot of the
-// claim's agent and the role of its step apart where they differ, both, or neither, and it names
-// each as a wait's text reads it.
 func TestPodLacksNamesWhatThePodWasBuiltWithout(t *testing.T) {
 	t.Parallel()
 	lacks := func(names ...claim.Role) func(claim.Role) bool {

@@ -5,13 +5,8 @@ import (
 	"testing"
 )
 
-// projectsDefaultRepoVersion adds projects.default_repo and copies into it the repository of each
-// repo_projects row that carries is_default (INFRA-4402).
 const projectsDefaultRepoVersion = 20261119000230
 
-// issueRepoTerms is the base's refs.IssueRepoTerms over every issue, held here letter for letter
-// with 32 for refs.IssueDepthCap. It is a copy and not the package's constants, which this package
-// cannot import and which would move with the rule they are to be compared with.
 const issueRepoTerms = `
 	with recursive subjects as (select key from issues), repo_chain as (
 		select s.key as start, i.parent_key, i.repo, 0 as depth
@@ -28,31 +23,18 @@ const issueRepoTerms = `
 		group by c.start
 	)`
 
-// baseIssueRepoRead is every issue's resolved repository by the base's rule: its own, else its
-// nearest ancestor's, else the repository of its project's mapping row that carries is_default
-// (the base's refs.IssueRepoJoin and IssueRepoResolved, copied).
 const baseIssueRepoRead = issueRepoTerms + `
 	select string_agg(i.key || '=' || coalesce(coalesce(repo.owned, repo_default.repo), 'none'), ' ' order by i.key)
 	from issues i
 	left join repo on repo.key = i.key
 	left join repo_projects repo_default on repo_default.project = i.project_key and repo_default.is_default`
 
-// headIssueRepoRead is the same read by this release's rule, whose default is the project's own
-// default_repo (refs.IssueRepoJoin and IssueRepoResolved, copied).
 const headIssueRepoRead = issueRepoTerms + `
 	select string_agg(i.key || '=' || coalesce(coalesce(repo.owned, repo_default.default_repo), 'none'), ' ' order by i.key)
 	from issues i
 	left join repo on repo.key = i.key
 	left join projects repo_default on repo_default.key = i.project_key`
 
-// The migration over rows shaped as production holds them: INFRA has a default mapping row and two
-// other rows, one of them the rename pair; BETA has rows and no default; GAMMA has none. Issues
-// own a repository, inherit one from an ancestor, or take their project's default. Stored
-// settings.repo_project.updated events record the mapping's writes.
-//
-// After it, each default is on its project and on no other project, each
-// issue resolves to the repository it resolved to before, and every row of repo_projects, every
-// column projects had, and every stored event are as they were.
 func TestTheDefaultRepositoryMigrationKeepsEveryResolvedRepository(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -119,7 +101,6 @@ func TestTheDefaultRepositoryMigrationKeepsEveryResolvedRepository(t *testing.T)
 	}
 }
 
-// readText answers query's one text value.
 func readText(t *testing.T, store *Store, query string) string {
 	t.Helper()
 	var value *string

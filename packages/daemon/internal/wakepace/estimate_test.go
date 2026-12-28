@@ -7,29 +7,11 @@ import (
 	"time"
 )
 
-// seededJitter is the daemon's own jitter — a draw from [0, interval) — from a source seeded with
-// a fixed value, so a run of this file draws the same numbers every time. The daemon passes
-// math/rand/v2's global rand.N (wakepace.New).
 func seededJitter() func(time.Duration) time.Duration {
 	source := rand.New(rand.NewPCG(0x8048, 0x5682))
 	return func(i time.Duration) time.Duration { return time.Duration(source.Int64N(int64(i))) }
 }
 
-// ranAfterItsEstimate samples one place turnsAhead turns back: it joins one place that the
-// refilled bucket lets out at once, then turnsAhead filler places, which wait, and then the
-// sampled place, which it checks waits behind exactly turnsAhead turns before it reads its
-// estimate. It runs the clock until every place is let out, and answers how far the sampled
-// place's let-out fell after the estimate its join was given, in intervals. No place passes
-// another and none leaves, so the two things that move a waiting place's estimate are out of the
-// measure and what is left is the pace and its jitter.
-//
-// The first place is what keeps the count honest: the clock has run past the last let-out of the
-// sample before, so the bucket has refilled and the first join after it waits for nothing. A
-// filler in its place would leave the sampled place one turn nearer than asked.
-//
-// Each sample runs on the caller's pacer and clock, and the clock drops the timers it has fired
-// (paceClock.move), so the measure's tens of thousands of turns cost no more than the places
-// still waiting.
 func ranAfterItsEstimate(t *testing.T, p *Pacer, clock *paceClock, turnsAhead int) float64 {
 	t.Helper()
 	if _, out := p.Join(Second).Let(); !out {
@@ -63,18 +45,6 @@ func median(xs []float64) float64 {
 	return (sorted[n/2-1] + sorted[n/2]) / 2
 }
 
-// TestEstimateCountsTheLimiterMeanSpacing checks that the due time a waiting launch reads
-// counts each turn ahead of it at the limiter's mean spacing — the interval plus the mean of the
-// jitter the limiter draws — and not at the interval alone.
-//
-// The measure is the median of the signed difference between the moment a wake ran and the due
-// time its join was given, in intervals, over 1,000 wakes at a number of turns ahead drawn from 1
-// to 200, and then over 300 wakes at each of 10, 50 and 200 turns ahead. The spread of a single
-// wake around its estimate is the jitter and is not bounded: at 200 turns its standard deviation
-// is about 4 intervals, so a test that asserted on one wake would be a flake.
-//
-// The negative control is an estimate that counts one Interval per turn: at 50 turns
-// ahead the median is then about 25 intervals late and every group below fails.
 func TestEstimateCountsTheLimiterMeanSpacing(t *testing.T) {
 	draw := rand.New(rand.NewPCG(0x1464, 0x7985))
 	clock := newPaceClock()
@@ -99,21 +69,6 @@ func TestEstimateCountsTheLimiterMeanSpacing(t *testing.T) {
 	}
 }
 
-// TestAColdWaveIsEstimatedAsItRuns checks the estimate of the first wave a daemon
-// paces, the one a restart starts: a fresh limiter with the daemon's own jitter, seeded, and 200
-// launches that join it at once with no pass and no leave, each due time read at its join and all
-// of them before the clock moves, as an operator reads the due times of a restart's wave. The
-// median of the signed difference between each launch's let-out and the due time its join was
-// given is within one interval.
-//
-// It is apart from TestEstimateCountsTheLimiterMeanSpacing because that test samples one limiter
-// over tens of thousands of turns, so the turns a limiter has not yet drawn weigh in it as one
-// sample in 1,900. Here every estimate is read before the limiter has drawn more than the one
-// turn the first waiting launch reserved.
-//
-// The negative control is a Pace measured from the jitter the limiter has drawn so far: at the
-// joins of a cold wave it has drawn one, so every estimate of the wave counts that one draw as
-// the mean of all of them, and the median is tens of intervals off.
 func TestAColdWaveIsEstimatedAsItRuns(t *testing.T) {
 	const wave = 200
 	clock := newPaceClock()
@@ -142,12 +97,6 @@ func TestAColdWaveIsEstimatedAsItRuns(t *testing.T) {
 	}
 }
 
-// TestPaceIsTheIntervalAndTheJittersMean pins what Estimate multiplies by: the interval for a
-// limiter with no jitter, and the interval and a half for one with a jitter, whose contract is a
-// uniform draw from [0, interval) (New). The jitter here draws nothing near half an interval, and
-// the pace is the same before its first draw and after ten: it is the contract's mean, not a mean
-// of what the limiter has drawn, which is what a cold wave's estimates read before anything is
-// drawn (TestAColdWaveIsEstimatedAsItRuns).
 func TestPaceIsTheIntervalAndTheJittersMean(t *testing.T) {
 	plain := New(rate, 1, nil)
 	if got := plain.Pace(); got != interval {

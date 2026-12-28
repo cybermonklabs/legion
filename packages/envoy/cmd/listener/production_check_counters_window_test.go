@@ -19,9 +19,6 @@ var heartbeatCounterNames = map[string]string{
 	"SessionConsumerRepairRewrites": "envoy_session_consumer_repair_rewrites_total",
 }
 
-// A counter window counts distinct attempts through the bucket wrappers and checks their
-// outcomes against the streams separately. In particular, a committed write with a lost answer
-// is one attempt, not a stored message plus a second count for the lost answer.
 type counterWindow struct {
 	r         *termWeightRig
 	counts    map[string]int64
@@ -78,8 +75,6 @@ func counterSequences(t *testing.T, r *productionCounterRig) [3]uint64 {
 	return sequences
 }
 
-// readCounterSequences is the last sequence of the session, interest and known-session streams,
-// in that order, or the stream read that failed.
 func readCounterSequences(r *productionCounterRig) ([3]uint64, error) {
 	var sequences [3]uint64
 	for index, bucket := range []string{bus.SessionBucket, bus.InterestBucket, bus.KnownSessionBucket} {
@@ -98,9 +93,6 @@ func startCounterWindow(t *testing.T, r *termWeightRig) *counterWindow {
 	return &counterWindow{r: r, counts: heartbeatCounterSamples(t, r.met), sequences: counterSequences(t, r.productionCounterRig)}
 }
 
-// startCounterWindowInHook is startCounterWindow for a seam hook, which may run off the test
-// goroutine: a stream it cannot read is reported, and the window starts from what it read, so the
-// hook returns and the delete it runs inside goes on.
 func startCounterWindowInHook(t *testing.T, r *termWeightRig) *counterWindow {
 	r.resetWrites()
 	sequences, err := readCounterSequences(r.productionCounterRig)

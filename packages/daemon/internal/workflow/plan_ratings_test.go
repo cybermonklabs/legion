@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -18,17 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// todaysDefaultSteps is the five steps of today's default plan, typed here rather than read from
-// the production list: this file is the oracle of what that list is, so a change of the production
-// list fails here instead of following it.
 var todaysDefaultSteps = []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}
 
-// A run with no plan rows walks today's default steps as the task default's (todaysWalk), and its
-// plan node names them, whatever the configured project's default steps say: a project's
-// `default_steps` read later by the loader does not reach them. Today's places, each with its role
-// and type, are held by TestStepOfIsTodaysSequence (steps_test.go). Nothing global is swapped:
-// RunsByDefault answers a fresh copy, so a caller that changes the slice it got changes no later
-// answer.
 func TestARunWithNoPlanRowsWalksTodaysDefaultSteps(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Generation: 1}
@@ -47,7 +39,6 @@ func TestARunWithNoPlanRowsWalksTodaysDefaultSteps(t *testing.T) {
 	}
 }
 
-// planWrites is every plan record row issue's outbox holds, in the order they were written.
 func planWrites(t *testing.T, pool *pgxpool.Pool, issue string) []record.PlanRecord {
 	t.Helper()
 	var got []record.PlanRecord
@@ -61,21 +52,15 @@ func planWrites(t *testing.T, pool *pgxpool.Pool, issue string) []record.PlanRec
 	return got
 }
 
-// defaultPlanNamed is the default plan the test expects for the run named name ("<key>/<generation>")
-// at generation, whose one task needs none: the oracle of a plan record's id and body, computed
-// apart from PlanID, defaultRows and planNode, which write the plan node of a run whose owner gave
-// no plan.
 func defaultPlanNamed(name string, generation uint64) record.PlanRecord {
 	namespace := uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-plan-record"))
-	return record.PlanRecord{ID: uuid.NewSHA1(namespace, []byte(name)).String(), Generation: generation, Source: "default",
-		Tasks: []record.PlanRecordTask{{ID: "default", Steps: slices.Clone(todaysDefaultSteps), Needs: &[]string{}}}}
+	id := uuid.NewSHA1(namespace, []byte(name)).String()
+	return record.PlanRecord{ID: id, Generation: generation, Source: "default",
+		Tasks: []record.PlanRecordTask{{ID: "default", BlockID: "default:" + id, Steps: slices.Clone(todaysDefaultSteps), Needs: &[]string{}}}}
 }
 
-// retroPlace is the place of an issue's retro, which no list of steps holds.
 var retroPlace = record.StepPlace{Task: "default", Kind: "retro"}
 
-// retroEndsAndRatings is every end of the retro and every write carrying a rating that issue's
-// outbox holds, each in the order written.
 func retroEndsAndRatings(t *testing.T, pool *pgxpool.Pool, issue string) (ends, rated []record.StepRecord) {
 	t.Helper()
 	for _, write := range stepWrites(t, pool, issue) {
@@ -89,17 +74,6 @@ func retroEndsAndRatings(t *testing.T, pool *pgxpool.Pool, issue string) (ends, 
 	return ends, rated
 }
 
-// The work of an issue starts at its move out of admitted, and that move writes the plan the run
-// carries out: one plan record of the issue, with the source default and one task, default, whose
-// steps are DefaultSteps. Its id is a version 5 uuid of the issue and its run, in the plan records'
-// own namespace, so a write sent again lands on the same plan and the next run gets a plan of its
-// own. No later move of the run writes another.
-//
-// The next run is the issue re-admitted, which stands it at admitted at the next generation
-// (admit's readmit), and its gate opened by a new engine over the same store, as after a restart,
-// through the admission's own start (StartFirstPhase). That run writes a plan of its own beside
-// the first, with run 2's generation and run 2's id, and the first stays as it was. A second
-// opening of that gate, by one more engine, writes no plan: the issue has left admitted.
 func TestTheWorkStartsWithTheDefaultPlan(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -142,10 +116,6 @@ func TestTheWorkStartsWithTheDefaultPlan(t *testing.T) {
 	}
 }
 
-// A child's plan is named by the child's own key and run, never its tree's: two children of one
-// root, at the same run, each write at the start of their work a plan whose id is a version 5 uuid
-// of the child's key and that run, so neither carries the other's id or the root's. Dispatch
-// refuses a plan id that belongs to another issue, so a plan named by the tree would be lost.
 func TestAChildsPlanIsNamedByItsOwnKey(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -164,20 +134,10 @@ func TestAChildsPlanIsNamedByItsOwnKey(t *testing.T) {
 	}
 }
 
-// The agent that does the retro rates the plan on the completion that ends the retro, and the
-// rating is written onto the record of that retro's run: a step record row of its own, whose id is
-// the id of the retro's end, carrying the rating, its reason and every identity field of the run,
-// so it makes the record where the retro's start and end have not landed yet, and no moment and no
-// result, which are the end's. A retro from a plugin of the release before the rating completes
-// with none, and the daemon takes it and writes no rating. The run here started before this release
-// wrote plans: its gate opened under the release before, so it has no plan record, and its retro,
-// rated or not, writes none either. A plan is written at the start of a run's work alone, so a run
-// already working at the deploy finishes with no plan (its read shows the plan null).
 func TestTheRetrosRatingReachesItsRecord(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// rating is the completion's rating of the plan, nil for a retro that gives none.
+		name   string
 		rating *record.PlanRating
 	}{
 		{name: "a retro that rates the plan", rating: &record.PlanRating{Rating: 2, Reason: "The plan put the tests after the review."}},
@@ -223,13 +183,6 @@ func TestTheRetrosRatingReachesItsRecord(t *testing.T) {
 	}
 }
 
-// A retro runs again in its run when the merger sends the work back from merging (a backward
-// move, as after a second conflict removal of the same head): the work comes through testing,
-// review and acceptance to the retro once more, and that retro's completion rates the plan again.
-// Each rating lands on the record of its own run of the retro, the id of that run's end, from the
-// count of the retro's starts, and the first rating stays as it was written. The run is the issue's
-// third, so the generation in each id is a number neither retro's count of starts is, and each
-// retro is completed by a new engine over the same store, as after a restart.
 func TestASecondRetroOfARunRatesItsOwnRecord(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -274,24 +227,12 @@ func TestASecondRetroOfARunRatesItsOwnRecord(t *testing.T) {
 	}
 }
 
-// A retro already running when this release deployed started under the release before, which
-// counted no start, so the retro's place holds no count of starts. The daemon's boot opens it as a
-// run of its own at the count 0 (record.Store.OpenUncountedStep), under the agent its start would
-// have named, the implementer's claim, and its completion ends that run (record.Store.EndRun); the rating
-// the completion carries lands on that same record: the id of the run counted 0, the implementer's
-// agent, the rating and its reason. The retro writes no plan, which only the start of a run's work
-// writes.
 func TestARetroRunningAtTheDeployRatesTheRecordItsEndMakes(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Retro)
-	// The retro's run started under the release before, which counted none of its starts: the
-	// issue stands at its retro on the default plan the upgrade gives it (seedAt), and the retro's
-	// place holds no run (startedUncounted).
 	seedAt(t, pool, root, phase.Retro)
 	startedUncounted(t, pool, root.Key, retroPlace)
-	// The release before raised the implementer's entry on its row, which this release neither
-	// writes (record.Store.PutPhase) nor reads for the retro's run, whose place holds none.
 	implementer := wakeTokenOf(t, root.Key, claim.RoleImplementer)
 	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: implementer})
 	place := retroPlace
@@ -326,7 +267,6 @@ func TestARetroRunningAtTheDeployRatesTheRecordItsEndMakes(t *testing.T) {
 	}
 }
 
-// deref is a pointer's value, or "<absent>" for nil, so a failure prints what a field says.
 func deref[T any](value *T) any {
 	if value == nil {
 		return "<absent>"

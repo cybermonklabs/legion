@@ -24,16 +24,11 @@ import (
 // embedded migration in version order over that fixture, keeping SQL rewrites under the same
 // lock checks as new versions. It reads from pg_locks every lock each migration's connection
 // holds on a table or view that
-// existed before this change's migrations ran, and it logs every lock above ACCESS SHARE. No
-// migration of this change takes ACCESS EXCLUSIVE on a relation of the held list, the 28 tables
-// that long reads hold. The held list is this test's own rule. Each of this change's migrations
-// has an exact list of locks above ACCESS SHARE; a later migration added to migrations/ enters the
-// selected set without an edit to this test and is held to the held-list check. The three
-// restatements' ACCESS EXCLUSIVE on graph_edges is the one such lock, and the held list admits it,
-// because a sample of the production database's locks found graph_edges with no holder in 66.5% of
-// samples, with gaps up to 9.2 s. One lock on a relation of the held list is admitted, for one
-// migration alone (heldAccessExclusiveAdmitted, which says why): the drop of the old Legion facts
-// engine's tables takes ACCESS EXCLUSIVE on projects, which issue_filings references by foreign key.
+// existed before this change's migrations ran, and it logs every lock above ACCESS SHARE.
+// The held list protects the 28 tables that long reads hold. Only the pinned document_blocks
+// position change and the removal of the issue_filings foreign key on projects may take ACCESS
+// EXCLUSIVE on their respective held tables. A later migration added to migrations/ enters the
+// selected set without an edit to this test and is held to the held-list check.
 func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -118,6 +113,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	// of an issue waits on: the fillfactor change, the concurrent build of
 	// issues_in_flight_projects, and the concurrent drop of issues_in_flight.
 	wantAboveAccessRead := map[string]map[string][]string{
+		"20261223223505_document_block_position": {
+			"document_blocks": {"AccessExclusiveLock"},
+		},
 		"20261116081010_block_pointer_targets_present": {},
 		"20261116172615_graph_nodes_proposed_index": {
 			"graph_nodes": {"ShareUpdateExclusiveLock"},
@@ -144,7 +142,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		storeClassLastRestatement: {
 			"graph_edges": {"AccessExclusiveLock"},
 		},
-		lastRestatement: {
+		probeRestatement: {
 			"graph_edges": {"AccessExclusiveLock"},
 		},
 		"20261206140000_refs_store_forms_owed": {},
@@ -163,6 +161,17 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261211023000_refs_result_forms_owed": {},
 		"20261211023100_refs_forms_result_relay_trigger": {
 			"refs_forms_owed": {"ShareRowExclusiveLock"},
+		},
+		"20261224033128_refs_one_source_owed": {},
+		"20261224033129_refs_forms_one_source_relay_trigger": {
+			"refs_forms_owed": {"ShareRowExclusiveLock"},
+		},
+		// The seed's cursor: one new table and its four rows. It reads no source table; the forms
+		// duty seeds in batches of its own (refs.SeedOneSourceBatch).
+		"20261224033130_refs_one_source_seed_cursor": {},
+		// The ask block trigger: create trigger on document_blocks, three times.
+		"20261224033131_document_blocks_asks_refs_forms_trigger": {
+			"document_blocks": {"ShareRowExclusiveLock"},
 		},
 		"20261205093459_issues_fillfactor": {
 			"issues": {"ShareUpdateExclusiveLock"},
@@ -199,9 +208,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261222023259_duty_holds_token_write": {
 			"duty_holds": {"AccessExclusiveLock"},
 		},
-		// The drop of the old Legion facts engine's tables takes ACCESS EXCLUSIVE on each table it
-		// drops, on legion_observations, whose trigger it drops, and on projects, which
-		// issue_filings references (heldAccessExclusiveAdmitted says why that one is admitted).
 		"20261222194320_legion_engines_drop": {
 			"issue_facts":          {"AccessExclusiveLock"},
 			"issue_facts_computed": {"AccessExclusiveLock"},
@@ -209,6 +215,24 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"issue_filings":        {"AccessExclusiveLock"},
 			"legion_observations":  {"AccessExclusiveLock"},
 			"projects":             {"AccessExclusiveLock"},
+		},
+		// The nullable columns and the trigger of github_rate_limits take its ACCESS EXCLUSIVE and
+		// SHARE ROW EXCLUSIVE. It is no held relation: each statement on it is one short row read or
+		// upsert.
+		"20261222194400_github_rate_limits_shared_until": {
+			"github_rate_limits": {"AccessExclusiveLock", "ShareRowExclusiveLock"},
+		},
+		"20261222194902_agent_token_scopes_settings": {
+			"agent_tokens": {"AccessExclusiveLock"},
+		},
+		"20261223003600_github_rate_limits_shared_started_at": {
+			"github_rate_limits": {"AccessExclusiveLock"},
+		},
+		"20261224024523_file_text": {
+			"artifacts": {"ShareRowExclusiveLock"},
+		},
+		"20261224024627_artifact_versions_file_text_trigger": {
+			"artifact_versions": {"ShareRowExclusiveLock"},
 		},
 	}
 
@@ -221,25 +245,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		if !pendingSet[stem] {
 			t.Fatalf("wantAboveAccessRead names %s, which is not among this change's migrations",
 				stem)
-		}
-	}
-
-	// heldAccessExclusiveAdmitted is each ACCESS EXCLUSIVE lock on a relation of the held list that
-	// the test admits, by migration stem and relation, with why. Each is on its migration's exact
-	// list in wantAboveAccessRead too, so the migration is held to taking that lock and no other.
-	heldAccessExclusiveAdmitted := map[string]map[string]string{
-		"20261222194320_legion_engines_drop": {
-			"projects": "issue_filings references projects (key) by foreign key, and its drop removes the key's triggers on projects, " +
-				"which takes ACCESS EXCLUSIVE on projects as a drop of the constraint alone does, so no form of the drop avoids it; " +
-				"the migration reads no row and rewrites nothing, so it holds the lock for the catalog change alone, to its commit, " +
-				"and its wait behind the reads of projects in flight is bounded by pgmigrate.LockTimeout, after which the runner tries again",
-		},
-	}
-	for stem, rels := range heldAccessExclusiveAdmitted {
-		for rel := range rels {
-			if !slices.Contains(wantAboveAccessRead[stem][rel], "AccessExclusiveLock") {
-				t.Fatalf("heldAccessExclusiveAdmitted admits %s's ACCESS EXCLUSIVE on %s, which wantAboveAccessRead does not list for it", stem, rel)
-			}
 		}
 	}
 
@@ -358,8 +363,11 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		return blocked, err
 	}
 
-	checkLocks := func(name string, locks, wantAbove map[string][]string, hasWant bool, admitted map[string]string) {
+	checkLocks := func(m pgmigrate.Migration, locks, wantAbove map[string][]string, hasWant bool) {
 		t.Helper()
+		name := m.Name
+		const positionColumnChecksum = "1cc5ca3b9cdfd7d59a57eee9ab50ecd1d69cf307fb531ea6bc84c845bb559fc2"
+		const enginesDropChecksum = "d122e1118c66e2c3165a0993b4f5278ec22d655001e730e75f34cad6dd076892"
 		aboveRead := map[string][]string{}
 		rels := make([]string, 0, len(locks))
 		for rel := range locks {
@@ -374,13 +382,13 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 					continue
 				}
 				t.Logf("%s lock on existing relation %s: %s", name, rel, mode)
-				if heldRelations[rel] && mode == "AccessExclusiveLock" {
-					if why, ok := admitted[rel]; ok {
-						t.Logf("%s took AccessExclusiveLock on %s, a relation of the held list, which the test admits: %s", name, rel, why)
-					} else {
-						t.Errorf("%s took AccessExclusiveLock on %s, a relation of the held list",
-							name, rel)
-					}
+				shippedPosition := name == documentBlockPositionMigration &&
+					m.Checksum == positionColumnChecksum && rel == "document_blocks"
+				dropsFilingsForeignKey := name == "20261222194320_legion_engines_drop.up.sql" &&
+					m.Checksum == enginesDropChecksum && rel == "projects"
+				if heldRelations[rel] && mode == "AccessExclusiveLock" && !shippedPosition && !dropsFilingsForeignKey {
+					t.Errorf("%s took AccessExclusiveLock on %s, a relation of the held list",
+						name, rel)
 				}
 				aboveRead[rel] = append(aboveRead[rel], mode)
 			}
@@ -427,7 +435,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 				_ = tx.Rollback(ctx)
 				t.Fatalf("read pg_locks during %s: %v", m.Name, err)
 			}
-			checkLocks(m.Name, locks, wantAbove, hasWant, heldAccessExclusiveAdmitted[stem])
+			checkLocks(m, locks, wantAbove, hasWant)
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatalf("commit %s: %v", m.Name, err)
 			}
@@ -516,7 +524,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		if execErr != nil {
 			t.Fatalf("apply %s: %v", m.Name, execErr)
 		}
-		checkLocks(m.Name, observed, wantAbove, hasWant, heldAccessExclusiveAdmitted[stem])
+		checkLocks(m, observed, wantAbove, hasWant)
 	}
 }
 

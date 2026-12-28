@@ -73,7 +73,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/Run"
+              "$ref": "#/components/schemas/GoingRunWithPlan"
             }
           }
         }
@@ -111,6 +111,7 @@
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
       "DELEGATION_ONLY_TOKEN": 403,
+      "DEPLOYS_ONLY_TOKEN": 403,
       "GOING_REQUEST_NOT_FOUND": 404,
       "GOING_RUN_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,

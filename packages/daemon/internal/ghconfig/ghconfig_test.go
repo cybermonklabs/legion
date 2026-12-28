@@ -6,10 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -18,13 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A pane can put anything at its gh directory's paths between two of the daemon's refreshes, and
-// Write never opens what is no regular file: a named pipe at config.yml or hosts.yml, which a read
-// would wait on until something wrote to it, stalling every pane's refresh behind it, and a
-// directory or a symbolic link there, are each removed and the rendered file written in its place.
-// Each write's answer is waited for with testwait.Receive, so a Write that waits on the pipe fails
-// the row by name before the test binary's deadline rather than hanging it, and a Write that is
-// merely slow passes.
 func TestWriteOpensNoFileThatIsNoRegularFile(t *testing.T) {
 	rendered := Render("ghs_fifo_token", "implement", time.Now().Add(time.Hour))
 	for _, tc := range []struct {
@@ -73,63 +63,63 @@ func TestWriteOpensNoFileThatIsNoRegularFile(t *testing.T) {
 	}
 }
 
-// A pane that swaps a named pipe and a regular file onto config.yml or hosts.yml by rename, again
-// and again while the daemon's refresh runs, stalls no refresh: Write reads what is there only
-// through ReadRegular, which never waits on a pipe whatever was at the path a moment before, and
-// writes only by renaming a file of its own over it. A check of the path followed by an open of
-// it blocked on the pipe within a few dozen Writes (the 53rd, measured by #4424's second review).
-// Each Write's answer is waited for with testwait.Receive, so a Write that blocked fails the row by
-// name before the test binary's deadline. Each pipe keeps a hard link in a side directory, and the
-// row's end opens every pipe there, which releases such a Write.
 func TestWriteStallsOnNoPipeSwappedInWhileItRuns(t *testing.T) {
-	rendered := Render("ghs_race_token", "implement", time.Now().Add(time.Hour))
-	release := func(side string) {
-		entries, _ := os.ReadDir(side)
-		for _, entry := range entries {
-			if f, err := os.OpenFile(filepath.Join(side, entry.Name()), os.O_RDWR|syscall.O_NONBLOCK, 0); err == nil {
-				_ = f.Close()
-			}
-		}
-	}
+	rendered := Render("ghs_race_token", "implement", time.Time{})
 	for _, file := range []string{ConfigFile, HostsFile} {
 		t.Run(file, func(t *testing.T) {
+			t.Parallel()
 			dir, side := t.TempDir(), t.TempDir()
+			target := filepath.Join(dir, file)
+			regular, pipe := filepath.Join(side, "regular"), filepath.Join(side, "pipe")
+			content := rendered.Config
+			if file == HostsFile {
+				content = rendered.Hosts
+			}
 			if _, err := Write(dir, rendered, paneuser.Modes{}); err != nil {
 				t.Fatal(err)
 			}
-			target := filepath.Join(dir, file)
-			var stop atomic.Bool
-			var swapping sync.WaitGroup
-			swapping.Add(1)
+			if err := os.WriteFile(regular, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			next := filepath.Join(side, "next")
+			swap := func(source string) {
+				t.Helper()
+				if err := os.Link(source, next); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(next, target); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write := make(chan struct{})
+			answered := make(chan error, 1)
+			finished := make(chan struct{})
 			go func() {
-				defer swapping.Done()
-				for i := 0; !stop.Load(); i++ {
-					regular := filepath.Join(dir, ".regular"+strconv.Itoa(i))
-					if os.WriteFile(regular, []byte("x\n"), 0o600) == nil {
-						_ = os.Rename(regular, target)
-					}
-					pipe := filepath.Join(side, "pipe"+strconv.Itoa(i))
-					if syscall.Mkfifo(pipe, 0o600) != nil {
-						continue
-					}
-					link := filepath.Join(dir, ".pipe"+strconv.Itoa(i))
-					if os.Link(pipe, link) == nil {
-						_ = os.Rename(link, target)
-					}
+				defer close(finished)
+				for range write {
+					_, err := Write(dir, rendered, paneuser.Modes{})
+					answered <- err
 				}
 			}()
 			defer func() {
-				stop.Store(true)
-				swapping.Wait()
-				release(side)
+				close(write)
+				f, err := os.OpenFile(pipe, os.O_RDWR|syscall.O_NONBLOCK, 0)
+				if err != nil {
+					t.Errorf("open the FIFO for cleanup: %v", err)
+					return
+				}
+				defer f.Close()
+				<-finished
 			}()
+			swap(regular)
 			for round := range 2000 {
-				done := make(chan error, 1)
-				go func() {
-					_, err := Write(dir, rendered, paneuser.Modes{})
-					done <- err
-				}()
-				if err := testwait.Receive(t, "Write "+strconv.Itoa(round)+" while a pipe was swapped onto "+file, done); err != nil {
+				write <- struct{}{}
+				swap(pipe)
+				swap(regular)
+				if err := testwait.Receive(t, "write while a pipe was swapped onto "+file, answered); err != nil {
 					t.Fatalf("Write %d: %v", round, err)
 				}
 			}
@@ -137,9 +127,6 @@ func TestWriteStallsOnNoPipeSwappedInWhileItRuns(t *testing.T) {
 	}
 }
 
-// Hosts renders exactly the file gh >= 2.40 writes for one account, and TokenFromHosts reads the
-// token back out of it: the daemon writes one and the `legion` CLI reads the other, so the shape
-// is a contract between them.
 func TestHostsRoundTripsThroughTokenFromHosts(t *testing.T) {
 	const token = "ghs_roundtrip_token"
 	want := "github.com:\n" +
@@ -162,8 +149,6 @@ func TestHostsRoundTripsThroughTokenFromHosts(t *testing.T) {
 	}
 }
 
-// A hosts.yml gh wrote before 2.40 has no `users` block; the token still sits at
-// github.com.oauth_token, and TokenFromHosts reads it from there.
 func TestTokenFromHostsReadsGhsPre240Shape(t *testing.T) {
 	legacy := "github.com:\n" +
 		"    oauth_token: ghs_legacy_token\n" +
@@ -178,8 +163,6 @@ func TestTokenFromHostsReadsGhsPre240Shape(t *testing.T) {
 	}
 }
 
-// A hosts.yml with no token for github.com is refused naming the key it lacks, whether the file
-// has a github.com entry without one or nothing at all.
 func TestTokenFromHostsNamesTheMissingKey(t *testing.T) {
 	for name, data := range map[string]string{
 		"no oauth_token":    "github.com:\n    user: x-access-token\n    git_protocol: https\n",
@@ -198,10 +181,6 @@ func TestTokenFromHostsNamesTheMissingKey(t *testing.T) {
 	}
 }
 
-// A hosts.yml yaml.v3 cannot decode is refused naming the file and the line, with no part of the
-// token: one where the token stands in place of github.com's mapping (yaml.v3's TypeError quotes
-// the scalar's head), one whose token is written after a "*" (its error names the unknown anchor),
-// and one that does not parse. The token is made up.
 func TestTokenFromHostsQuotesNoTokenOfAFileItCannotDecode(t *testing.T) {
 	const token = "ghs_madeUpHostsToken0123456789"
 	for name, tc := range map[string]struct{ data, want string }{
@@ -217,7 +196,6 @@ func TestTokenFromHostsQuotesNoTokenOfAFileItCannotDecode(t *testing.T) {
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("TokenFromHosts = %v, want %q", err, tc.want)
 			}
-			// Seven characters: the head of a scalar yaml.v3's TypeError quotes.
 			for i := 0; i+7 <= len(token); i++ {
 				if strings.Contains(err.Error(), token[i:i+7]) {
 					t.Fatalf("the refusal %q holds %q of the token", err, token[i:i+7])
@@ -227,11 +205,6 @@ func TestTokenFromHostsQuotesNoTokenOfAFileItCannotDecode(t *testing.T) {
 	}
 }
 
-// Write brings a role's GH_CONFIG_DIR to a render: a fresh directory is made and chmod'ed 0700 with
-// both files written and changed reported true, a second call with the same render writes nothing
-// and reports changed false, a different token rewrites hosts.yml alone and reports changed true,
-// and a directory that already exists 0755 is chmod'ed to 0700 regardless of whether hosts.yml
-// changes.
 func TestWriteBringsTheDirectoryToTheRender(t *testing.T) {
 	assertMode := func(t *testing.T, dir string) {
 		t.Helper()
@@ -305,11 +278,14 @@ func TestWriteBringsTheDirectoryToTheRender(t *testing.T) {
 	assertMode(t, looseDir)
 }
 
-// ghBinary is the real GitHub CLI to prove the rendered files against: LEGION_GH_PATH when the test
-// runs in a Legion pane or pod, whose `gh` on PATH is the `legion gh` wrapper in front of it, and
-// otherwise the `gh` on PATH. A machine with neither skips.
 func ghBinary(t *testing.T) string {
 	t.Helper()
+	if path := os.Getenv("LEGION_TEST_GH"); path != "" {
+		return path
+	}
+	if os.Getenv("GO_TEST_RUN_FROM_BAZEL") == "1" {
+		t.Fatal("LEGION_TEST_GH is unset: ghconfig_test must declare the gh tool")
+	}
 	if path := os.Getenv("LEGION_GH_PATH"); path != "" {
 		return path
 	}
@@ -320,10 +296,6 @@ func ghBinary(t *testing.T) string {
 	return ""
 }
 
-// The real gh reads the rendered files as its own: `gh auth token` prints the token, its
-// git-credential helper answers git with the installation-token username and the token, and a
-// `store` from git changes nothing in a directory gh may not write — which is what a pod's
-// read-only Secret volume is.
 func TestGhReadsTheRenderedFilesWithoutWriting(t *testing.T) {
 	gh := ghBinary(t)
 	const token = "ghs_test_token"
@@ -332,8 +304,6 @@ func TestGhReadsTheRenderedFilesWithoutWriting(t *testing.T) {
 	if err := os.Mkdir(dir, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	// TempDir's cleanup removes the directory, which it cannot do while it is read-only; cleanups
-	// run last-registered first, so this one runs before TempDir's.
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o750) })
 	rendered := RenderInstallation(token, "implement", time.Now().Add(time.Hour), "101")
 	files := map[string]string{HostsFile: rendered.Hosts, ConfigFile: rendered.Config}
@@ -349,8 +319,6 @@ func TestGhReadsTheRenderedFilesWithoutWriting(t *testing.T) {
 	if err := os.Mkdir(home, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	// Nothing of the running environment reaches gh: a GH_TOKEN or GH_HOST would outrank the
-	// files, and gh ignores an empty value exactly as an unset one.
 	env := []string{
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + home,
@@ -364,9 +332,10 @@ func TestGhReadsTheRenderedFilesWithoutWriting(t *testing.T) {
 		"GH_HOST=",
 		"GH_NO_UPDATE_NOTIFIER=1",
 	}
+	ctx := testwait.Context(t)
 	run := func(stdin string, args ...string) string {
 		t.Helper()
-		cmd := exec.Command(gh, args...)
+		cmd := exec.CommandContext(ctx, gh, args...)
 		cmd.Env = env
 		cmd.Stdin = strings.NewReader(stdin)
 		var stderr bytes.Buffer

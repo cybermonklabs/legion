@@ -56,7 +56,7 @@ func fixture(t *testing.T) (*session, manifest.Model, *bytes.Buffer) {
 		GoTests:    []manifest.GoTest{{Name: "comparison", Module: "mod", Package: "./checks", Run: "TestComp", Tags: []string{"linux_model", "lean"}}},
 		Properties: []manifest.Property{{Name: "agrees", Kind: "hold", GoTest: "comparison"}}, Depths: map[string]manifest.Depth{"ci": {}, "deep": {}},
 	}
-	for _, name := range []string{"model/model.qnt", "model/README.md", "source/logic.go", "fixed/data.json", "mod/go.sum", "mod/checks/main_test.go", "mod/checks/testdata/case", "mod/library/dep.go", "mod/library/embed/file.txt", "mod/unrelated/unused.go", manifest.ToolRows} {
+	for _, name := range []string{"model/model.qnt", "model/README.md", "source/logic.go", "fixed/data.json", "mod/go.sum", "mod/checks/main_test.go", "mod/checks/testdata/case", "mod/library/dep.go", "mod/library/embed/file.txt", "mod/unrelated/unused.go", ".bazelversion"} {
 		file(t, root, name, "")
 	}
 	file(t, root, "mod/go.mod", "go 1.27.3\n")
@@ -79,9 +79,55 @@ func TestGoTestCannotStart(t *testing.T) {
 	}
 }
 
-// An interrupt during one Go test records no row for it and starts no later Go
-// test, although the tests run in parallel groups: the model's one row is its
-// interrupted selection row.
+func TestDeclaredGoTestBinaryKeepsTheManifestVerdictAndEvents(t *testing.T) {
+	for _, tc := range []struct {
+		name, ran string
+		want      string
+	}{
+		{"selected test ran", "TestComparison", verdict.Pass},
+		{"different test ran", "TestSomethingElse", verdict.NoResult},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m, _ := fixture(t)
+			m.GoTests[0].Run, m.GoTests[0].Tags, m.GoTests[0].Parallel = "^TestComparison$", nil, 3
+			s.options.Report = filepath.Join(t.TempDir(), "report.jsonl")
+			s.env["TEST_SRCDIR"] = s.work
+			s.env["MODELS_GO_TEST_BINARY"] = `{"model":"fixture","module":"mod","package":"checks","import_path":"example.com/checks","binary":"_main/checks.test","test2json":"_main/test2json"}`
+			s.env["GO_TEST_RUN_FROM_BAZEL"] = "1"
+			s.env["TESTBRIDGE_TEST_ONLY"] = "TestSomethingElse"
+			s.env["TEST_TOTAL_SHARDS"] = "2"
+			calls := 0
+			s.Packages = func(context.Context, manifest.GoTest) (map[string][]string, error) {
+				t.Fatal("declared executable must not load or build the source packages")
+				return nil, nil
+			}
+			s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				calls++
+				want := []string{filepath.Join(s.work, "_main/test2json"), "-t", "-p", goPackage,
+					filepath.Join(s.work, "_main/checks.test"), "-test.v=test2json", "-test.count=1", "-test.paniconexit0",
+					"-test.run=^TestComparison$", "-test.parallel=3"}
+				if !slices.Equal(c.Args, want) || c.Dir != filepath.Join(s.Root, "mod/checks") ||
+					c.Env["MODELS_DEPTH"] != "ci" || c.Env["LEGION_MODEL_INPUTS"] != filepath.Join(s.Root, "fixed/data.json") {
+					t.Fatalf("unexpected declared executable command: %v in %s", c.Args, c.Dir)
+				}
+				if c.Env["GO_TEST_WRAP"] != "0" || c.Env["GO_TEST_RUN_FROM_BAZEL"] != "" ||
+					c.Env["TESTBRIDGE_TEST_ONLY"] != "" || c.Env["TEST_TOTAL_SHARDS"] != "" {
+					t.Fatal("the outer Bazel test's filters or wrapper reached the replay")
+				}
+				return checker.Output{Text: goEvents(tc.ran, "pass")}
+			}
+			s.model(t.Context(), selected(m, "go-tests"), nil)
+			rows := s.results.Rows
+			if calls != 1 || len(rows) != 1 || rows[0].Property != "agrees" || rows[0].Verdict.Status != tc.want {
+				t.Fatalf("after %d commands, rows %+v, want property agrees with %s", calls, rows, tc.want)
+			}
+			if !strings.Contains(strings.Join(s.results.GoEvents, "\n"), tc.ran) {
+				t.Fatalf("report lost the Go test events: %v", s.results.GoEvents)
+			}
+		})
+	}
+}
+
 func TestInterruptDuringGoTestRecordsNoGoRow(t *testing.T) {
 	s, m, _ := fixture(t)
 	m.GoTests[0].Run = "^TestComparison$"
@@ -109,7 +155,6 @@ func TestInterruptDuringGoTestRecordsNoGoRow(t *testing.T) {
 
 func TestMissingDecidingRowCountsAsNoResult(t *testing.T) {
 	s, m, _ := fixture(t)
-	// No Go stage produced a row for this property.
 	m.GoTests = nil
 	s.model(t.Context(), selection.Model{Model: m, Stages: []string{"go-tests"}}, nil)
 	rows := s.results.Rows
@@ -151,16 +196,12 @@ func TestStageSetupFailureSkipsFaultRows(t *testing.T) {
 			m.Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}}
 			m.Faults = []manifest.Fault{{Name: "break-mutex", Violates: "mutex"}}
 			m.Depths["ci"] = manifest.Depth{Exhaustive: &manifest.Search{}}
-			s.Tools = func(context.Context, string, bool, io.Writer) (map[string]string, error) {
+			s.Tools = func(bool) (map[string]string, error) {
 				return map[string]string{"QUINT": "/example/quint"}, nil
 			}
 			if stage == "tools" {
-				dir := t.TempDir()
-				if err := os.Chmod(dir, 0o770); err != nil {
-					t.Fatal(err)
-				}
-				t.Setenv("MODELS_TOOLS_DIR", dir)
-				s.Tools = nil // Use the real permission check.
+				t.Setenv("QUINT_ROW", "")
+				s.Tools = nil
 			} else {
 				s.Root = filepath.Join(s.Root, "missing-checkout")
 			}
@@ -175,6 +216,9 @@ func TestStageSetupFailureSkipsFaultRows(t *testing.T) {
 			code, err := s.Run(t.Context(), models, options)
 			if code != 1 || err != nil || !strings.Contains(stdout.String(), "NORESULT fixture "+stage+":") || strings.Contains(stdout.String(), "break-mutex") {
 				t.Fatalf("exit=%d, error=%v, stdout:\n%s", code, err, stdout)
+			}
+			if stage == "tools" && !strings.Contains(stdout.String(), "QUINT_ROW is unset") {
+				t.Fatal(stdout.String())
 			}
 			for _, path := range []string{options.Report, options.Summary} {
 				data, err := os.ReadFile(path)
@@ -240,6 +284,75 @@ func TestTemporalPropertiesWithoutExhaustive(t *testing.T) {
 	}
 }
 
+func TestDeclaredGoTestBinariesReportTheirCasesAsOneTest(t *testing.T) {
+	const both = `<testsuite name="s2" failures="0"><testcase name="TestSecond"></testcase></testsuite>`
+	for _, tc := range []struct {
+		name, second, status string
+		unwritable           bool
+		want                 []string
+	}{
+		{"both passed", both, "pass", false, []string{"TestFirst", "TestSecond"}},
+		{"one failed", `<testsuite name="s2" failures="1"><testcase name="TestSecond"><failure>no</failure></testcase></testsuite>`, "fail", false, []string{"TestFirst", "TestSecond"}},
+		{"one left no report", "", "pass", false, nil},
+		{"the run could not write its events", both, "pass", true, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m, _ := fixture(t)
+			m.GoTests = []manifest.GoTest{
+				{Name: "first", Module: "mod", Package: "./checks", Run: "^TestFirst$"},
+				{Name: "second", Module: "mod", Package: "./checks", Run: "^TestSecond$"},
+			}
+			m.Properties = []manifest.Property{{Name: "firstAgrees", Kind: "hold", GoTest: "first"}, {Name: "secondAgrees", Kind: "hold", GoTest: "second"}}
+			output := filepath.Join(t.TempDir(), "test.xml")
+			t.Setenv("XML_OUTPUT_FILE", output)
+			t.Setenv("TEST_SRCDIR", s.work)
+			t.Setenv("LEGION_MODELS_GO_EXEC", "_main/wrapper.sh")
+			t.Setenv("LEGION_GO_CASE_ADAPTER", "_main/caprunner")
+			t.Setenv("MODELS_GO_TEST_BINARY", `{"model":"fixture","module":"mod","package":"checks","import_path":"example.com/checks","binary":"_main/checks.test","test2json":"_main/test2json"}`)
+			s.Tools = func(bool) (map[string]string, error) { return map[string]string{"QUINT": "/example/quint"}, nil }
+			s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				name := strings.Trim(strings.TrimPrefix(c.Args[len(c.Args)-1], "-test.run="), "^$")
+				if c.Args[4] != filepath.Join(s.work, "_main/wrapper.sh") || c.Env["LEGION_GO_CASE_ADAPTER"] != "" || c.Env["XML_OUTPUT_FILE"] == output {
+					t.Errorf("%s ran %q with adapter %q, reporting to %q", name, c.Args, c.Env["LEGION_GO_CASE_ADAPTER"], c.Env["XML_OUTPUT_FILE"])
+				}
+				suite, status, code := `<testsuite name="s1" failures="0"><testcase name="TestFirst"></testcase></testsuite>`, "pass", 0
+				if name == "TestSecond" {
+					suite, status = tc.second, tc.status
+				}
+				if status == "fail" {
+					code = 1
+				}
+				if suite != "" {
+					if err := os.WriteFile(c.Env["XML_OUTPUT_FILE"], []byte("<testsuites>"+suite+"</testsuites>"), 0o600); err != nil {
+						t.Error(err)
+					}
+				}
+				return checker.Output{Text: goEvents(name, status), Code: code}
+			}
+			options := Options{Depth: "ci"}
+			if tc.unwritable {
+				options.Report = t.TempDir()
+			}
+			status, err := s.Run(t.Context(), []selection.Model{selected(m, "go-tests")}, options)
+			if (err != nil) != tc.unwritable || (status == 0) != (tc.status == "pass" && !tc.unwritable) {
+				t.Fatalf("status %d, error %v, want a %s", status, err, tc.status)
+			}
+			data, err := os.ReadFile(output)
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			var names []string
+			for _, part := range strings.Split(string(data), `<testcase name="`)[1:] {
+				name, _, _ := strings.Cut(part, `"`)
+				names = append(names, name)
+			}
+			if !slices.Equal(names, tc.want) {
+				t.Fatalf("the run's report holds %q, want %q:\n%s", names, tc.want, data)
+			}
+		})
+	}
+}
+
 func TestSelectedGoFaultUsesReportForm(t *testing.T) {
 	s, m, stdout := fixture(t)
 	m.GoTests[0].Run = "^TestComparison$"
@@ -264,7 +377,6 @@ func TestSelectedGoFaultUsesReportForm(t *testing.T) {
 	s.results.Models = []selection.Model{model}
 	s.model(t.Context(), model, nil)
 	rows := s.results.Rows
-	// The Quint fault's property is checked by no selected stage, so it reports NOTRUN.
 	if len(rows) != 3 || rows[0].Verdict.Status != verdict.Pass || rows[1].Fault != "break-agreement" ||
 		rows[1].Verdict.Status != verdict.Fail || rows[2].Fault != "break-mutex" ||
 		rows[2].Verdict.Status != verdict.NotRun || rows[2].Verdict.Detail != "fault requires exhaustive" || s.results.ExitCode() != 1 {

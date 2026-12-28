@@ -11,45 +11,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The hold of an InsertBarrier: barrierStages views of the test's own, each of which sleeps
-// barrierStage while the barrier is closed. ClickHouse refuses a sleep of more than 3 s a block,
-// so the hold is a chain of sleeps, one block each, and each view reads whether the barrier is open
-// as it starts, so an insert held when Open runs leaves within one stage. The whole hold, 40 s, is
-// under the shipped reader's read_timeout of 60 s (reader/redpanda-connect.yaml), so an insert the
-// test leaves held ends by itself before the reader gives up on it, and it is long past the time
-// the test takes to see the hold and kill what it kills.
 const (
 	barrierStages = 16
 	barrierStage  = 2500 * time.Millisecond
 	barrierHold   = barrierStages * barrierStage
 )
 
-// InsertBarrier holds the reader's insert of one message on whichever of the store's servers takes
-// it, until the test opens the barrier on that server or barrierHold has passed, so a fault the
-// test brings about (a server's kill, the reader's kill) meets an insert in progress, which the
-// test names by its server, its query id and the messages it holds (Await).
-//
-// Its objects are in the control database of each server. barrier_seen, a MergeTree table, holds
-// each row of events.bus that watch selects, with the id of the query that inserted it (queryID())
-// and the row's key, written by the view barrier_watch on events.bus. barrier_0 is a Null table the
-// view barrier_arm fills with the row of barrier_seen whose key is the trigger, so only the insert
-// that holds that row reaches the stages: barrier_1 to barrier_16, Null tables, each filled by a
-// view of the one before that sleeps barrierStage while barrier_open, which Open writes a row into,
-// is empty. ClickHouse writes a table's part before it runs the views on that table, so the held
-// insert's rows are in events.bus and in barrier_seen, where Await and Retried read them, while the
-// stages hold it. A view runs on its own server's inserts alone, never on a part another replica
-// fetches, so each server holds its own inserts. Every view runs as its definer, the
-// administrator, since the reader's login reads nothing.
 type InsertBarrier struct {
 	store   *Store
 	trigger uint64
 }
 
-// HeldInsert is an insert an InsertBarrier holds: the server that runs it, its query id, the keys
-// of the rows of events.bus it inserted that the barrier watches, in order, and Began, a moment no
-// later than the one the server began it: the moment Await asked for its time in
-// system.processes, less that time. The server reads that time after the question leaves, so a
-// slow answer moves Began earlier, never later.
 type HeldInsert struct {
 	Server  string
 	QueryID string
@@ -57,14 +29,8 @@ type HeldInsert struct {
 	Began   time.Time
 }
 
-// HeldUntil is the earliest moment a held insert can leave a barrier the test has not opened on
-// its server: barrierHold after the server began it, since it entered the barrier after that.
 func (h HeldInsert) HeldUntil() time.Time { return h.Began.Add(barrierHold) }
 
-// HoldInsert makes, on each of the store's servers, a barrier that holds the insert whose rows of
-// events.bus that watch selects include one whose key is trigger. watch is a condition on a row
-// of events.bus and key an expression of a row that gives a UInt64, both as ClickHouse reads them.
-// Every server must run.
 func (s *Store) HoldInsert(t testing.TB, watch, key string, trigger uint64) *InsertBarrier {
 	t.Helper()
 	s.CreateControlDatabase(t)
@@ -86,9 +52,6 @@ func (s *Store) HoldInsert(t testing.TB, watch, key string, trigger uint64) *Ins
 	return &InsertBarrier{store: s, trigger: trigger}
 }
 
-// Await waits until an insert of the barrier's trigger is held on one of the store's servers that
-// run, and answers it. It fails t where none is held by deadline, or where a server's insert of
-// the trigger has already left the barrier, which then held nothing.
 func (b *InsertBarrier) Await(t testing.TB, deadline time.Time) HeldInsert {
 	t.Helper()
 	type reading struct {
@@ -126,7 +89,6 @@ func (b *InsertBarrier) Await(t testing.TB, deadline time.Time) HeldInsert {
 	return last.held
 }
 
-// Open lets every insert the barrier holds or will hold on server through.
 func (b *InsertBarrier) Open(t testing.TB, server string) {
 	t.Helper()
 	if err := telemetry.NewClient(b.store.server(t, server).URL, Admin).Exec(t.Context(), "INSERT INTO control.barrier_open (opened) VALUES (now64(3, 'UTC'))"); err != nil {
@@ -134,8 +96,6 @@ func (b *InsertBarrier) Open(t testing.TB, server string) {
 	}
 }
 
-// OpenOthers opens the barrier on each server that runs but held's, so an insert held's fault
-// makes the store try again is not held there.
 func (b *InsertBarrier) OpenOthers(t testing.TB, held HeldInsert) {
 	t.Helper()
 	for _, server := range b.store.upServers() {
@@ -145,8 +105,6 @@ func (b *InsertBarrier) OpenOthers(t testing.TB, held HeldInsert) {
 	}
 }
 
-// Retried is what the store inserted again of held's rows, read from each server that runs: for
-// each of held's keys that another insert also holds, those inserts, as server/query id.
 func (b *InsertBarrier) Retried(t testing.TB, held HeldInsert) map[uint64][]string {
 	t.Helper()
 	keys := make([]string, 0, len(held.Keys))
@@ -168,8 +126,6 @@ func (b *InsertBarrier) Retried(t testing.TB, held HeldInsert) map[uint64][]stri
 	return again
 }
 
-// Ended waits, until deadline, for held to end on its server, which must run, and answers how it
-// ended as the server's query log says: its type, exception code and exception.
 func (b *InsertBarrier) Ended(t testing.TB, held HeldInsert, deadline time.Time) string {
 	t.Helper()
 	running := testwait.Until(t, "the insert "+held.QueryID+" to end on "+held.Server, func() (string, bool) {
@@ -183,7 +139,6 @@ func (b *InsertBarrier) Ended(t testing.TB, held HeldInsert, deadline time.Time)
 	return b.query(t, held.Server, "SELECT concat(toString(type), ' ', toString(exception_code), ' ', exception) FROM system.query_log WHERE query_id = "+quote(held.QueryID)+" AND type != 'QueryStart'")
 }
 
-// Remove drops the barrier's objects on each of the store's servers, every one of which must run.
 func (b *InsertBarrier) Remove(t testing.TB) {
 	t.Helper()
 	statements := []string{"DROP VIEW control.barrier_watch SYNC", "DROP VIEW control.barrier_arm SYNC"}
@@ -199,7 +154,6 @@ func (b *InsertBarrier) Remove(t testing.TB) {
 	}
 }
 
-// keys are the keys barrier_seen holds on server of the rows where says, in order.
 func (b *InsertBarrier) keys(t testing.TB, server, where string) []uint64 {
 	t.Helper()
 	var keys []uint64
@@ -213,8 +167,6 @@ func (b *InsertBarrier) keys(t testing.TB, server, where string) []uint64 {
 	return keys
 }
 
-// query answers statement on server as the administrator, in TabSeparated, with its last newline
-// cut.
 func (b *InsertBarrier) query(t testing.TB, server, statement string) string {
 	t.Helper()
 	format := " FORMAT TabSeparated"
@@ -228,7 +180,6 @@ func (b *InsertBarrier) query(t testing.TB, server, statement string) string {
 	return strings.TrimSuffix(answer, "\n")
 }
 
-// upServers names the store's servers that run, in order.
 func (s *Store) upServers() []string {
 	var names []string
 	for _, server := range s.servers {

@@ -19,17 +19,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The rig the microVM cases of this package share: the stage that stands for a microVM pod's
-// container (microVMStageReport, asMicroVMStage, enterMicroVMStage), and the probe that a role's
-// agent or a stage starts to read what a process of its namespaces can open and do
-// (TestMicroVMRoleProbeHelper).
-
-// microVMStageReport runs the role stage of plan (TestMicroVMRoleStageHelper) as a microVM stage
-// (asMicroVMStage), with its layout on stageMountPoint and the case's waitBound as the plan's
-// Deadline, and answers every `<who> <key>=<value>` line the stage and its roles' agents printed
-// (reported), with its whole output for a failure's message. It waits for the stage to end with no
-// bound of its own (reentry): the stage is the init of its PID namespace, so its end ends every
-// process it started, and its own -test.timeout ends it.
 func microVMStageReport(t *testing.T, plan microVMPlan) (map[string]string, string) {
 	t.Helper()
 	if err := helperCopyRefusal(); err != nil {
@@ -55,13 +44,6 @@ func microVMStageReport(t *testing.T, plan microVMPlan) (map[string]string, stri
 	return reported(string(output)), string(output)
 }
 
-// asMicroVMStage starts stage, a copy of this test binary that stands for a microVM pod's
-// container, in a user, mount, PID and IPC namespace of its own (roleStageAttr, with the IPC
-// namespace a container has), and has its wait read its output for a second more at most once it
-// has exited: a process that still held the pipe would otherwise hold that wait. The stage is the
-// init of its PID namespace, so its end ends every process it started there. Each microVM case
-// starts its stage so (microVMStageReport, runInMicroVMStage), and the stage then enters itself
-// (enterMicroVMStage).
 func asMicroVMStage(stage *exec.Cmd) {
 	attr := roleStageAttr()
 	attr.Cloneflags |= syscall.CLONE_NEWIPC
@@ -69,9 +51,6 @@ func asMicroVMStage(stage *exec.Cmd) {
 	stage.WaitDelay = time.Second
 }
 
-// enterMicroVMStage is a microVM stage's first act (asMicroVMStage): its mounts held to itself,
-// and its PID namespace's own /proc mounted (stageOwnProc), through which the stage and the roles
-// it runs read the stage's processes alone, as a microVM pod's processes read the container's.
 func enterMicroVMStage() error {
 	if err := privateMounts(); err != nil {
 		return err
@@ -79,8 +58,6 @@ func enterMicroVMStage() error {
 	return stageOwnProc()
 }
 
-// microVMProbe is what the probe opens: each path by its name, which its line under Label carries,
-// and, where Act names a process, what it reads when it tries to act as that process (actAs).
 type microVMProbe struct {
 	Label string
 	Opens []microVMOpen
@@ -89,10 +66,6 @@ type microVMProbe struct {
 
 type microVMOpen struct{ Name, Path string }
 
-// TestMicroVMRoleProbeHelper is the probe: a process of its starter's own namespaces that opens each
-// path it is given and prints what the open answered under its label, and tries to act as the
-// process it is given, if any (actAs).
-//
 //nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestMicroVMRoleProbeHelper(t *testing.T) {
 	encoded := os.Getenv(microVMProbeEnv)
@@ -113,14 +86,10 @@ func TestMicroVMRoleProbeHelper(t *testing.T) {
 	exitHelper(t)
 }
 
-// runProbe runs the probe as a child of this process, in its own namespaces, opening opens, its
-// lines under label going to this process's standard output.
 func runProbe(t *testing.T, label string, opens ...microVMOpen) error {
 	return runProbeOf(t, microVMProbe{Label: label, Opens: opens})
 }
 
-// runProbeOf runs the probe of probe as a child of this process, in its own namespaces, its lines
-// going to this process's standard output.
 func runProbeOf(t *testing.T, probe microVMProbe) error {
 	body, err := json.Marshal(probe)
 	if err != nil {
@@ -132,8 +101,6 @@ func runProbeOf(t *testing.T, probe microVMProbe) error {
 	return cmd.Run()
 }
 
-// opened is what an open of path for reading answers: `opened`, or the name of the errno it was
-// refused with. It never blocks, on a terminal or a pipe a descriptor names, and reads nothing.
 func opened(path string) string {
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -143,11 +110,6 @@ func opened(path string) string {
 	return "opened"
 }
 
-// seized is what a PTRACE_SEIZE of pid answers: `attached` once the process is seized, stopped and
-// let go again (PTRACE_INTERRUPT, a wait for its stop, PTRACE_DETACH), the errno's name where the
-// seize is refused, and the step that failed after it otherwise. ptrace ties a tracee to the thread
-// that seized it, so the steps run on one locked thread, which is let go of only once the tracee
-// is: a thread still tracing ends with its goroutine, and its end lets the tracee go.
 func seized(pid int) string {
 	answer := make(chan string, 1)
 	go func() {
@@ -183,8 +145,6 @@ func seized(pid int) string {
 	return <-answer
 }
 
-// errnoName is the name of the errno err carries, EACCES say, and err's own text where it carries
-// none.
 func errnoName(err error) string {
 	var errno syscall.Errno
 	if errors.As(err, &errno) {
@@ -195,8 +155,6 @@ func errnoName(err error) string {
 	return err.Error()
 }
 
-// namespaceLink is the link of the namespace of kind of the process at pid in the /proc this
-// process sees, `pid:[4026531836]` say, or why it could not be read.
 func namespaceLink(pid int, kind string) string {
 	link, err := os.Readlink(filepath.Join("/proc", strconv.Itoa(pid), "ns", kind))
 	if err != nil {
@@ -205,8 +163,6 @@ func namespaceLink(pid int, kind string) string {
 	return link
 }
 
-// launcherUIDMap admits exactly one line `0 <id> 1`, its columns padded as the kernel writes them,
-// and nothing else: the machine's own map, a role shim's, two lines and an empty map are refused.
 func TestLauncherUIDMapAdmitsTheOneUIDMapOfTheLaunchersCloneAlone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -226,13 +182,6 @@ func TestLauncherUIDMapAdmitsTheOneUIDMapOfTheLaunchersCloneAlone(t *testing.T) 
 	}
 }
 
-// The mountinfo reader (mountLines, lastMountAt) takes a mount's filesystem type and super options
-// from the two fields after the lone `-` that ends a mountinfo line's optional fields, whatever
-// optional fields come before it, finds a mount point the table escapes by its own name, reads the
-// last mount the table lists at a path, and finds nothing at a path no mount is at. The lines are
-// written in mountinfo's format (proc_pid_mountinfo(5)) as Linux writes a microVM role's home
-// overlay and its home layer; TestAMicroVMRoleRunsInNamespacesOfItsOwnWithoutAPIDNamespace logs the
-// two lines it matched on the runner, which may stand in for these.
 func TestMountOptionsReadsTheTypeAndSuperOptionsOfTheMountAtAPath(t *testing.T) {
 	t.Parallel()
 	const table = `930 921 8:1 /home /mnt/home rw,relatime shared:1 - ext4 /dev/sda1 rw,discard

@@ -371,16 +371,6 @@ func recordObservations(ctx context.Context, tx pgx.Tx, project string, at time.
 	return tag.RowsAffected(), nil
 }
 
-// upsertCurrent is the conflict rule of both writes of legion_current, a whole read's
-// (recordObservations) and a batch of state events' (recordEvents), whose insert names the table
-// `kept`. A row moves only forward: a value observed at or before the moment the row holds is
-// older than it and writes nothing, so whichever of two writes commits last, the newer moment
-// stays. changed_at is the moment the field took its value as far as Dispatch knows: the moment
-// the write names, a batch's `at` (the daemon's commit time of the change) or a whole read's own
-// time, for a row's first insert as for a write that moves the value (whether Dispatch saw a phase
-// begin is the history's to say: ReadIssue's PhaseStartSeen). A write of the value the row holds
-// already, which two holders of the intake's durable can make when they overlap, moves observed_at
-// and keeps changed_at, so the start of a phase is never moved by a second sight of it.
 const upsertCurrent = `
 		on conflict (project, issue_key, field) do update
 		set value = excluded.value, observed_at = excluded.observed_at,
@@ -389,16 +379,6 @@ const upsertCurrent = `
 		where excluded.observed_at > kept.observed_at
 `
 
-// appendHistory ends a write of legion_current that names its rows `written` (a CTE over the
-// insert with upsertCurrent's conflict rule): it returns the rows the write moved and appends each
-// to legion_observations, with changedAt, the SQL of the moment the daemon says the value changed
-// (a batch's `at`, or a whole read's own time). The history is no longer what
-// legion_current is made from, but two readers still read it: GET
-// /api/v{1,2}/projects/{key}/legion/observations, which pi-legion's catch-up capture reads past
-// states from, and ChildStartHistory, which asks whether a child ever reached a started phase. A
-// row it appends moves nothing on legion_current: the table's trigger from the release before
-// (legion_observations_current) updates a row only for a moment past the one it holds, which this
-// write has just stored.
 func appendHistory(changedAt string) string {
 	return `
 		returning kept.project, kept.issue_key, kept.field, kept.value, kept.observed_at

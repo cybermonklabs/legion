@@ -17,7 +17,7 @@ func TestPendingHalfPagesAdvancePastRetainedOpenWork(t *testing.T) {
 	record(t, s, g)
 	makeSplit := func(members []mergebot.Member, base string) mergebot.Staging {
 		st := mergebot.Staging{Repo: g.Repo, ID: newID(t), Group: g.ID, BaseSHA: base, Members: members}
-		if ok, err := s.StartStaging(t.Context(), st); err != nil || !ok {
+		if ok, err := s.StartStaging(t.Context(), st, nil); err != nil || !ok {
 			t.Fatal(ok, err)
 		}
 		if ok, err := s.EndStaging(t.Context(), g.Repo, st.ID, 0, 0, mergebot.StagingSplits, nil, [][]int{{members[0].Number}, {members[1].Number}}, mergebot.ModeLand); err != nil || !ok {

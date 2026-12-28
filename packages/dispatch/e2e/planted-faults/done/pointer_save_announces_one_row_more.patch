@@ -7,9 +7,9 @@ the pointer save Done lists every loaded row once, in its order"), at the walk's
 the list's announced total (`loadedDoneIds`, e2e/inbox-window.ts): the place check before it
 reads only the drawn window, which this keeps.
 
---- a/packages/dispatch/web/src/features/inbox/Inbox.tsx
-+++ b/packages/dispatch/web/src/features/inbox/Inbox.tsx
-@@ -449,7 +449,12 @@
+--- a/packages/dispatch/web/src/components/list/InboxRowFrame.tsx
++++ b/packages/dispatch/web/src/components/list/InboxRowFrame.tsx
+@@ -59,7 +59,12 @@
      <li
        aria-current={selected ? "true" : undefined}
        aria-posinset={slot === undefined ? undefined : slot.index + 1}
@@ -20,15 +20,15 @@ reads only the drawn window, which this keeps.
 +          : slot.count +
 +            ((window as unknown as { __plantedPointerSave?: boolean }).__plantedPointerSave ? 1 : 0)
 +      }
-       className={`group rounded-xl outline-none focus-visible:ring-2 ${focusVisibleRing} ${
-         selected ? surfaceMutedBg : ""
-       }`}
-@@ -2190,6 +2195,11 @@
+       className={`group rounded-xl ${listFocusRing} ${selected ? surfaceMutedBg : ""}`}
+       data-dd-action-name={onSelect === undefined ? undefined : "Inbox open"}
+       data-inbox-group={groupKey}
+--- a/packages/dispatch/web/src/features/inbox/Inbox.tsx
++++ b/packages/dispatch/web/src/features/inbox/Inbox.tsx
+@@ -2064,6 +2064,11 @@
        true,
        (into) => fromRow?.contains(into) === true || paneRef.current?.contains(into) === true
      );
-+    // Planted fault (INFRA-8839 B5): after a press with the pointer, each row drawn from then on
-+    // announces one row more than the list holds.
 +    if ((window.event as MouseEvent | undefined)?.detail) {
 +      (window as unknown as { __plantedPointerSave?: boolean }).__plantedPointerSave = true;
 +    }

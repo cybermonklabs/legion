@@ -12,6 +12,7 @@ go_library(
 
 go_test(
     name = "natsurl_test",
+    size = "small",
     srcs = [
         "natsurl_test.go",
         "reach_test.go",

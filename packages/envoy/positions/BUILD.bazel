@@ -25,6 +25,7 @@ go_test(
         "refused_test.go",
         "session_account_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/positions/positions_test.tsv",
     data = [
         "//packages/contracts:fixtures/envoy-native/position.json",  # keep
     ],
@@ -39,12 +40,11 @@ go_test(
     ],
 )
 
-# The tests of positions_test's //go:build natslive files, in its build with that tag. Each
-# starts its NATS server in the test process (internal/testnats), on localhost.
 # keep
 go_tagged_test(
     name = "positions_natslive_test",
+    size = "small",
     of = "positions_test",
-    deadline = 600,
+    deadline = 60,
     tag = "natslive",
 )

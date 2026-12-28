@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// dispatchSwitchModes is each mode that runs Dispatch: a tailnet Dispatch with browser sign-in and
-// without it, and the sandbox. defaults is that args are the defaults' own, whose listener and
-// front door pods have committed goldens.
 var dispatchSwitchModes = []struct {
 	name     string
 	args     func() *gcp.DispatchArgs
@@ -23,10 +20,6 @@ var dispatchSwitchModes = []struct {
 	{"sandbox", dispatchSandboxArgs, false},
 }
 
-// parentStatusRuleProjects renders DISPATCH_PARENT_STATUS_RULE_PROJECTS on the app's container,
-// the keys joined by commas, right after DISPATCH_SERVER_URL, in each mode that runs Dispatch, and
-// never DISPATCH_PARENT_STATUS_RULE, which Dispatch refuses at startup. Unset or empty renders the
-// pod it always had: the listener's and the front door's pods are the defaults' own.
 func TestTheParentStatusRuleProjectsInputRendersTheSetting(t *testing.T) {
 	t.Parallel()
 	const variable = "DISPATCH_PARENT_STATUS_RULE_PROJECTS"
@@ -56,16 +49,6 @@ func TestTheParentStatusRuleProjectsInputRendersTheSetting(t *testing.T) {
 	}
 }
 
-// parentStatusRuleProjects is refused by its own name, as a core.InputError naming it, before
-// anything registers, in each mode that runs Dispatch, on each entry that is not a project key as
-// written (contracts.ProjectKeyPattern). Dispatch refuses to start on an entry that is no project
-// key (parentStatusRuleProjects in packages/envoy/cmd/dispatch/boot_config_features.go), and at
-// one replica the app's Recreate strategy has removed the old pod by then; an entry holding a
-// comma or whitespace around a key, which the boot would split or trim, is refused too, so the
-// list renders the keys as given. The refusal names the entry by its index. A seed in an entry is
-// refused as in every plain input, without echoing it.
-//
-// Control: drop the check, and every row but the seed's registers Dispatch and fails.
 func TestDispatchRefusesAParentStatusRuleProjectsEntryThatIsNoProjectKey(t *testing.T) {
 	t.Parallel()
 	const rule = " is not a project key: an uppercase letter, then 1 to 9 uppercase letters or digits, such as CORE"
@@ -105,7 +88,6 @@ func TestDispatchRefusesAParentStatusRuleProjectsEntryThatIsNoProjectKey(t *test
 		args := dispatchArgs()
 		args.ParentStatusRuleProjects = []string{"ACME", strings.ToLower(seed)}
 		_, err := gcp.ResolveDispatch(args)
-		// The message names the entry by its path; the core.InputError names the list.
 		require.EqualError(t, err, "parentStatusRuleProjects[1] holds an nkey seed (not echoed)")
 		requireInputError(t, err, "parentStatusRuleProjects")
 	})

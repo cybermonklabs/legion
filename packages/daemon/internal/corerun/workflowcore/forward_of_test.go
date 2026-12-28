@@ -9,12 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The loader gives the core Dispatch's answer of whether only merges of main lead from one head to
-// another only where the answer decides it. A Dispatch response with no base_merges_only field
-// (one built before the field) and a forward_merge_only of false decides nothing: read as a
-// commit that is no merge of main, it would send a task whose pass carries back to its
-// implementation step. The loader gives no answer for it, and the task waits. The cases decode the
-// response body the daemon receives; they say nothing of what a conflict worker sends Dispatch.
 func TestTheLoaderGivesTheForwardAnswerOnlyWhereItDecides(t *testing.T) {
 	t.Parallel()
 	const from, to = "h1", "h2"

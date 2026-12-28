@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// twoIssuers starts two issuers, each publishing one key, and the set naming them first and
-// second, with no key-set spacing. The set is armed at the test's give-up (testwait.BoundArm), so
-// a slow runner is not taken for an issuer that never answered.
 func twoIssuers(t *testing.T) (set *IssuerSet, first, second *oidctest.Issuer, firstKey, secondKey *oidctest.Key) {
 	t.Helper()
 	first, second = oidctest.New(t), oidctest.New(t)
@@ -25,16 +22,10 @@ func twoIssuers(t *testing.T) (set *IssuerSet, first, second *oidctest.Issuer, f
 	return set, first, second, firstKey, secondKey
 }
 
-// reads is how often issuer's discovery document and key set have been read.
 func reads(issuer *oidctest.Issuer) [2]int {
 	return [2]int{issuer.DiscoveryRequests(), issuer.JWKSFetches()}
 }
 
-// Key answers the key the issuer named by URL publishes, and reads nothing of the other issuer
-// for it. An issuer the set does not name is ErrIssuer and reads nothing. A key the issuer does
-// not publish is ErrNoKey and not ErrIssuerUnavailable; an issuer whose discovery document or key
-// set cannot be read is ErrIssuerUnavailable, the key set's failure carrying ErrKeySet, while the
-// other issuer's keys still answer.
 func TestAnIssuerSetAnswersEachIssuersKey(t *testing.T) {
 	set, first, second, _, _ := twoIssuers(t)
 	ctx := context.Background()
@@ -80,8 +71,6 @@ func TestAnIssuerSetAnswersEachIssuersKey(t *testing.T) {
 	}
 }
 
-// setKeys is the issuer of set whose URL is url as a KeySource, read through the set
-// (IssuerSet.Key).
 type setKeys struct {
 	set *IssuerSet
 	url string
@@ -91,11 +80,6 @@ func (k setKeys) Key(ctx context.Context, kid, alg string) (crypto.PublicKey, er
 	return k.set.Key(ctx, k.url, kid, alg)
 }
 
-// A Verifier over an issuer of a set (NewWithKeys) verifies that issuer's tokens for its audience
-// and reads the issuer's discovery document only through the set, so two verifiers of different
-// audiences over one issuer of the set read it once between them. While the set cannot read the
-// issuer, the verifier answers its tokens ErrIssuerUnavailable and not ErrSignature, both before
-// the discovery document is read and while the key set cannot be.
 func TestAVerifierOverAnIssuerOfASetReadsItThroughTheSet(t *testing.T) {
 	const audience = "another-audience"
 	set, first, _, firstKey, _ := twoIssuers(t)
@@ -131,13 +115,9 @@ func TestAVerifierOverAnIssuerOfASetReadsItThroughTheSet(t *testing.T) {
 	}
 }
 
-// Boot tries every issuer once and answers which it read, in the set's order; Run then reads the
-// one that failed once it answers and reports it once, and never reports one Boot read.
 func TestAnIssuerSetBootsAndReadsTheRestInTheBackground(t *testing.T) {
 	set, first, second, _, _ := twoIssuers(t)
 	first.FailDiscovery(http.StatusServiceUnavailable)
-	// A failed read holds the next one back for discoveryRetrySpacing; on a clock of its own, the
-	// first issuer can be moved past it so Run reads at once rather than after its wait.
 	clock := newTestClock()
 	set.entries[0].keys.now = clock.Now
 	ctx := context.Background()
@@ -167,10 +147,7 @@ func TestAnIssuerSetBootsAndReadsTheRestInTheBackground(t *testing.T) {
 	}
 }
 
-// An issuer set gives each issuer's key set the failure spacing its caller names (NewIssuerSet):
-// once a key set it holds is stale and the issuer's key set fails, the Key calls that arrive go on
-// answering from the set it holds, and cost the issuer one read of it with the broker's spacing,
-// or one read each with none.
+// If this test fails because it is brittle, delete it.
 func TestAnIssuerSetSpacesTheRefreshOfAKeySetItHolds(t *testing.T) {
 	for _, c := range []struct {
 		name    string
@@ -192,8 +169,6 @@ func TestAnIssuerSetSpacesTheRefreshOfAKeySetItHolds(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the discovered key set: %v", err)
 			}
-			// Every Key call finds the set past Lifetime + MinRefresh, so it reads the key set
-			// first and the set held is only ever the fallback.
 			keys.Lifetime, keys.MinRefresh = 0, 0
 			issuer.FailKeys(http.StatusServiceUnavailable)
 			before := issuer.JWKSFetches()
@@ -209,11 +184,6 @@ func TestAnIssuerSetSpacesTheRefreshOfAKeySetItHolds(t *testing.T) {
 	}
 }
 
-// A verifier set verifies each issuer's token with that issuer's verifier and answers its name,
-// and reads nothing of the other issuer for it. A token whose iss names no issuer of the set is
-// ErrIssuer, and a bearer whose claim set cannot be read is ErrMalformed, each reading no issuer.
-// A token of an issuer whose discovery document cannot be read is ErrIssuerUnavailable while the
-// other issuer's tokens still verify, and Discovered holds only once every issuer is read.
 func TestAVerifierSetVerifiesEachIssuersTokenAndNamesItsIssuer(t *testing.T) {
 	first, second := oidctest.New(t), oidctest.New(t)
 	firstKey, secondKey := first.PublishKey(t, "signing-key"), second.PublishKey(t, "signing-key")
@@ -263,9 +233,6 @@ func TestAVerifierSetVerifiesEachIssuersTokenAndNamesItsIssuer(t *testing.T) {
 	}
 }
 
-// A verifier set keeps each issuer's name with its verifier when it is built: reordering the slice
-// it was built from afterwards changes no name a token is answered with, so a token of the second
-// issuer is never answered as the first's, whose reader entries it would then match.
 func TestAVerifierSetKeepsTheNamesItWasBuiltWith(t *testing.T) {
 	first, second := oidctest.New(t), oidctest.New(t)
 	secondKey := second.PublishKey(t, "signing-key")

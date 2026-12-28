@@ -8,11 +8,6 @@ import (
 	"testing"
 )
 
-// The wire encoding of a display tree leaves out only what the reader puts back. Every document
-// of both corpora is read in both modes, encoded as a response carries it, decoded, and filled
-// as the browser's schema fills a node it is handed no attribute for (ProseMirror's
-// NodeType.create, which documentFromJSON calls): the result must be the tree the read made,
-// attribute for attribute.
 func TestTheDisplayEncodingLeavesOutOnlyWhatTheSchemaFillsBack(t *testing.T) {
 	t.Parallel()
 	for _, path := range displayEncodingCorpus(t) {
@@ -45,9 +40,6 @@ func TestTheDisplayEncodingLeavesOutOnlyWhatTheSchemaFillsBack(t *testing.T) {
 	}
 }
 
-// The encoding really does leave those attributes out: a plain bullet list carries no minted
-// block id, no list marker the schema already knows and no spread the schema already knows,
-// and keeps the one attribute whose value is not its default (a tight item's `spread`).
 func TestTheDisplayEncodingWritesNoDefaultAttribute(t *testing.T) {
 	t.Parallel()
 	encoded, err := json.Marshal(ReadForDisplay("# Title\n\n- one\n- two\n", DisplayLatest).toDisplayJSON())
@@ -64,9 +56,6 @@ func TestTheDisplayEncodingWritesNoDefaultAttribute(t *testing.T) {
 	}
 }
 
-// A typed block is written whole, every attribute standing at its schema's default included: its
-// schema can be installed over while a tree stored under it is still served (display_encode.go),
-// so none of it is left for the reader's schema to fill back.
 func TestTheDisplayEncodingWritesATypedBlockWhole(t *testing.T) {
 	t.Parallel()
 	encoded, err := json.Marshal(ReadForDisplay(":::callout{kind=\"note\"}\nBody.\n:::\n", DisplayLatest).toDisplayJSON())
@@ -80,8 +69,6 @@ func TestTheDisplayEncodingWritesATypedBlockWhole(t *testing.T) {
 	}
 }
 
-// displayEncodingCorpus is every document both corpora hold: the writer's and the display
-// read's own.
 func displayEncodingCorpus(t *testing.T) []string {
 	t.Helper()
 	var paths []string
@@ -95,9 +82,6 @@ func displayEncodingCorpus(t *testing.T) []string {
 	return paths
 }
 
-// fillSchemaDefaults gives every node and mark of tree the attributes the encoding left out, as
-// the browser's schema gives them to a node built with none: the declared default of each
-// attribute the object does not name. It fills only fields the encoding may omit.
 func fillSchemaDefaults(tree *Node) {
 	Walk(tree, func(node *Node) bool {
 		if c, ok := nodeAttrCodecs[node.Type]; ok {

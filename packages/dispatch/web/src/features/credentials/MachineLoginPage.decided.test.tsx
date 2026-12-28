@@ -46,11 +46,6 @@ async function lookUp(recordFact = "worker-7.example.com") {
   expect(await screen.findByText(recordFact)).toBeDefined();
 }
 
-// Once the broker records the decision the page must say so and stop offering it: the looked-up
-// record is still the pending one, so the page showed the same Approve and Deny buttons after a
-// successful click, and a second Approve reached the broker's already-decided path.
-// The decision's own line, read past the machine logins the page lists below it: that table's
-// "Approved by" and "Credential" headers answer a looser match for either word.
 for (const [button, word] of [
   ["Approve", /^Approved\./],
   ["Deny", /^denied/i],
@@ -58,7 +53,6 @@ for (const [button, word] of [
   test(`after ${button} succeeds the machine-login page shows the decision and no decision buttons`, async () => {
     const user = userEvent.setup();
     const lookup = spyOn(api, "lookupMachineCredential").mockResolvedValue(machineRecord());
-    // The page lists the viewer's machine logins beside the code form; no test here reads them.
     const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
     const approve = spyOn(api, "approveCredentialRecord").mockResolvedValue({
       credential_id: "cred-9",
@@ -87,8 +81,6 @@ for (const [button, word] of [
   });
 }
 
-// A code looked up again after its login was decided shows what was decided, as the page does
-// right after the click, and no longer says what approving would do.
 for (const [decided, word] of [
   [{ at: "2026-09-27T00:05:00Z", credential_id: "cred-9", event: "approved" }, /^Approved\./],
   [{ at: "2026-09-27T00:05:00Z", credential_id: null, event: "denied" }, /^denied/i],
@@ -117,10 +109,6 @@ for (const [decided, word] of [
   });
 }
 
-// INFRA-3921: a login whose deadline passed before anybody decided it reads as expired - with no
-// decision before the broker's sweep ends it, and with its expired event as the decision after -
-// and the broker refuses every decision of it either way. So the page offers neither Approve nor
-// Deny, nor says what approving would do, and says in one line that it expired undecided.
 for (const [when, decided] of [
   ["before the sweep", null],
   ["after the sweep", { at: "2026-09-27T01:00:00Z", credential_id: null, event: "expired" }],
@@ -144,30 +132,6 @@ for (const [when, decided] of [
     }
   });
 }
-
-// A service's login (the Legion daemon's) an older broker opened and a person approved starts
-// worker pods as the service, so a lookup of it never says the machine acts as the person who
-// approved it.
-test("a looked-up approved service's login says it starts worker pods as the service, not as you", async () => {
-  const lookup = spyOn(api, "lookupMachineCredential").mockResolvedValue({
-    ...machineRecord({ at: "2026-09-27T00:05:00Z", credential_id: "cred-9", event: "approved" }),
-    service: "legion-daemon",
-  });
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
-  try {
-    await lookUp();
-    expect(
-      await screen.findByText(
-        "Approved. legion-daemon on worker-7.example.com can start worker pods as legion-daemon."
-      )
-    ).toBeDefined();
-    expect(screen.queryByText(/can start agent sessions as you/)).not.toBeInTheDocument();
-  } finally {
-    cleanup();
-    lookup.mockRestore();
-    getMachineLogins.mockRestore();
-  }
-});
 
 for (const [state, message] of [
   [

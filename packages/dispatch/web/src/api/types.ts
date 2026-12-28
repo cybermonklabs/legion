@@ -4,6 +4,7 @@ export type {
   ActorOrigin,
   Agent,
   AgentLiveView,
+  AgentPodRow,
   AgentStateRow,
   AgentToken,
   Anchor,
@@ -16,6 +17,7 @@ export type {
   ArchitectureSource,
   ArchitectureTree,
   ArchitectureTreeComponent,
+  ArchitectureTreeDependency,
   ArchitectureTreeIssue,
   ArchitectureTreeIssueRef,
   ArchitectureTreeNone,
@@ -106,9 +108,6 @@ export type {
   Definition,
   DefinitionAgent,
   DeliveryCapability,
-  DeliveryColorFacet,
-  DeliveryComponent,
-  DeliveryFacet,
   DeliveryLiveBody,
   DeliveryLiveCounts,
   DeliveryLiveDelta,
@@ -120,18 +119,14 @@ export type {
   DeliveryLiveRevs,
   DeliveryLiveSnapshot,
   DeliveryLiveView,
-  DeliveryLiveWindow,
   DeliveryPR,
   DeliveryRun,
-  DeliveryRunDetail,
   DeliveryRunJob,
-  DeliveryRunJobDetail,
   DeliveryRunProduction,
   DeliverySessionGroup,
   DeliverySettings,
   DeliverySettingsInput,
   DeliveryTimelineResponse,
-  DeliveryWaitingPR,
   DispatchEvent,
   DispatchScope,
   DispatchTokenScope,
@@ -302,13 +297,10 @@ export type {
   WriteSuggestion,
   WriteValue,
 } from "@legion/contracts";
+export type { Member, ProjectAccess } from "@legion/contracts/dispatch-api-v2";
 
 import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
 
-/** A collaborator session the Legion registry knows: its `legion` entry is never null. Both
- *  readers that keep such sessions apart from the rest - the Collaborators tab's Legion sections
- *  and the composer's "Not running" options - narrow to this with a type guard of their own, so
- *  the narrowed shape is named once here. */
 export type IssueCollaboratorLegionAgent = IssueCollaboratorAgent & {
   readonly legion: IssueCollaboratorLegion;
 };
