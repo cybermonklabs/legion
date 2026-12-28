@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -260,7 +261,7 @@ func devSignInRouterOn(t *testing.T, people auth.PeopleStore, sessions auth.Sess
 		t.Fatalf("build context: %v", err)
 	}
 	standInEventLog(ctx, 0)
-	handler, background := New(ctx)
+	handler, background := New(ctx, roles.All)
 	cleanupRouterBackground(t, background)
 	return handler
 }
@@ -292,7 +293,7 @@ func routerSignInRefusalRows(t *testing.T, rows routerRefusalRows) {
 		// New reads eventHead by value. Mount a router with this reader before sending the request.
 		copy := *ctx
 		copy.eventHead = func(context.Context) (int64, error) { return 0, row.err }
-		whoami, background := New(&copy)
+		whoami, background := New(&copy, roles.All)
 		cleanupRouterBackground(t, background)
 		request := httptest.NewRequest(http.MethodGet, refusalOrigin+"/auth/whoami", nil)
 		request.Header.Set("X-Dispatch-User", "alice@d.example")
