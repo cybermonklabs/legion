@@ -1,0 +1,5 @@
+kind: Changed
+body: The read role `dispatch_reader` reads `doc_room_state`, the row that holds each document's history generation, stored head and removal.
+time: 2026-12-28T07:08:00Z
+custom:
+  Issue: INFRA-7423

@@ -36,11 +36,6 @@ var dispatchReaderNeverRead = []string{
 // dispatchReaderNotGrantedYet names columns that hold no credential and that no migration grants to the read role yet.
 // The migration that grants one takes its name off this list.
 var dispatchReaderNotGrantedYet = []string{
-	"doc_room_state.artifact_id",
-	"doc_room_state.generation",
-	"doc_room_state.head",
-	"doc_room_state.removed",
-	"doc_room_state.removed_at",
 	"duty_lease_generations.generation",
 	"duty_lease_generations.name",
 	"search_word_counts.items",
@@ -58,6 +53,14 @@ var dispatchReaderNotGrantedYet = []string{
 var withheldAfterTheCutover = []string{"passkey_links.token_sha256", "workflow_run_launches.binding_id"}
 
 const readerColumnBeforeTheCutover = "pull_request_heads.ci_read_whole_sha"
+
+var readerRoomStateColumns = []string{
+	"doc_room_state.artifact_id",
+	"doc_room_state.generation",
+	"doc_room_state.head",
+	"doc_room_state.removed",
+	"doc_room_state.removed_at",
+}
 
 var readerRunReportColumns = []string{
 	readerColumnBeforeTheCutover,
@@ -205,8 +208,9 @@ func TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration(t *testing.T) {
 	}
 	tx := readerTx(t, st)
 	columns := readColumnCensus(t, tx)
-	if unread := unreadColumns(columns); !slices.Equal(unread, []string{readerColumnBeforeTheCutover}) {
-		t.Errorf("reader cannot read %v at the cutover, want %s alone; name non-secret columns in the grant migration", unread, readerColumnBeforeTheCutover)
+	wantUnread := append(slices.Clone(readerRoomStateColumns), readerColumnBeforeTheCutover)
+	if unread := unreadColumns(columns); !slices.Equal(unread, wantUnread) {
+		t.Errorf("reader cannot read %v at the cutover, want %v alone; name non-secret columns in the grant migration", unread, wantUnread)
 	}
 	if !columns["schema_migrations.version"] {
 		t.Error("reader cannot read schema_migrations.version after the runner's migrate")
@@ -248,7 +252,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				t.Fatal(err)
 			}
 			tx := readerTx(t, st)
-			wantUnread := append(slices.Clone(readerRunReportColumns),
+			wantUnread := append(slices.Concat(readerRunReportColumns, readerRoomStateColumns),
 				"artifact_version_forms.task_run_starts",
 				"issue_folds.key",
 				"issue_folds.key_folded",
