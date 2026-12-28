@@ -159,6 +159,7 @@ type splitSession struct {
 	secondRun      string
 	recreations    int
 	recreationSeqs [][2]uint64
+	raiseSeqs      [][2]uint64
 }
 
 func (s *splitSession) rule(frame listenertest.Frame) []string {
@@ -191,7 +192,7 @@ func (s *splitSession) nextOf(t *testing.T, text string) listenertest.Frame {
 // first listener, A, with the setting on, relays two sessions whose events interleave: a relay
 // start, a run replaced by a new epoch, a pause that forgets frames and keeps its probe, a
 // reconnect within the new run, a registration of the same epoch that adds a topic, whose probe
-// finds the filter changed and starts the run's new pass at once, which recreates the consumer,
+// finds the filter changed and starts the run's new pass at once, which keeps the consumer,
 // and a relay end by a move to the second listener, B, with the setting off, while a receipt is
 // open. A marker stored for the first session then reaches it through B, and a registration
 // through A takes the session back from B: A's new relay start names a machine move, which A's
@@ -261,6 +262,8 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 		if !sessionConsumerInfo(t, publisher, s.id).Created.Equal(created) {
 			s.recreations++
 			s.recreationSeqs = append(s.recreationSeqs, [2]uint64{before, streamLastSeq(t, publisher)})
+		} else {
+			s.raiseSeqs = append(s.raiseSeqs, [2]uint64{before, streamLastSeq(t, publisher)})
 		}
 	}
 
@@ -287,6 +290,8 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 		if !sessionConsumerInfo(t, publisher, s.id).Created.Equal(created[s.id]) {
 			s.recreations++
 			s.recreationSeqs = append(s.recreationSeqs, [2]uint64{lastBefore[s.id], streamLastSeq(t, publisher)})
+		} else {
+			s.raiseSeqs = append(s.raiseSeqs, [2]uint64{lastBefore[s.id], streamLastSeq(t, publisher)})
 		}
 	}
 	waitProcessSeries(t, a, outcomeSeries(outcomeDone), doneBefore+float64(len(sessions)))
@@ -487,7 +492,7 @@ func requireSeqBetween(t *testing.T, record map[string]any, key string, from, to
 func requireSessionSplit(t *testing.T, a *listenertest.Listener, s *splitSession, process any, machine string) {
 	t.Helper()
 	var events []string
-	var recreated []map[string]any
+	var recreated, raised []map[string]any
 	var pauses [][]uint64
 	for _, record := range linesIn(a.Output.String(), relayLogRecord, map[string]any{"session_id": s.id}) {
 		if record["machine_id"] != machine || record["process_id"] != process || record["relay_id"] != s.relayID {
@@ -513,8 +518,12 @@ func requireSessionSplit(t *testing.T, a *listenertest.Listener, s *splitSession
 				t.Errorf("%s's forget %v names %v, want %v", s.id, record, seqs, []uint64{s.firstSeq})
 			}
 		}
-		if event == relayEventConsumerRecreated {
+		switch event {
+		case relayEventConsumerRecreated:
 			recreated = append(recreated, record)
+		case relayEventBoundaryRaised:
+			raised = append(raised, record)
+			continue
 		}
 		events = append(events, run+" "+event)
 	}
@@ -540,6 +549,14 @@ func requireSessionSplit(t *testing.T, a *listenertest.Listener, s *splitSession
 		if i < len(s.recreationSeqs) {
 			requireSeqBetween(t, record, "last_seq", s.recreationSeqs[i][0], s.recreationSeqs[i][1])
 		}
+	}
+	if len(raised) != len(s.raiseSeqs) {
+		t.Errorf("%s's raises of its boundary: %v, want one for each of its %d restarts that kept the consumer", s.id, raised, len(s.raiseSeqs))
+		return
+	}
+	for i, record := range raised {
+		requireSeqBetween(t, record, "last_seq", s.raiseSeqs[i][0], s.raiseSeqs[i][1])
+		requireSeqBetween(t, record, "boundary", s.raiseSeqs[i][0], s.raiseSeqs[i][1])
 	}
 }
 
