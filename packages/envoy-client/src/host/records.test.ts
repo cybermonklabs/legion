@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { turn } from "@legion/test-fixtures/fake-clock";
-import { decideDelivery } from "./identity";
+import { decideDelivery, type HandledIdentity } from "./identity";
 import { createDeliveryCoordinator } from "./record-delivery";
-import type { ConfirmedOutcome, UnconfirmedOutcome } from "./records";
+import type { ConfirmedOutcome, DeliveryWork, UnconfirmedOutcome } from "./records";
 import {
   ANSWER,
   BINDING,
@@ -84,6 +84,62 @@ describe("two messages under way", () => {
       again: false,
       next: true,
     });
+  });
+
+  const inOneLine = () => {
+    const coordinator = createDeliveryCoordinator({
+      records: deterministicStore(false).open(),
+      now: () => T0,
+    });
+    const shows: string[] = [];
+    const deliver = (
+      name: string,
+      identity: HandledIdentity,
+      work: () => DeliveryWork<ConfirmedOutcome> = () => immediate(shown)
+    ) =>
+      coordinator.deliver({
+        binding: BINDING,
+        identity,
+        effect: () => {
+          shows.push(name);
+          return work();
+        },
+      }).effect;
+    return { deliver, shows };
+  };
+
+  test("the messages behind a Retry show in order while the first attempt's answer is open", async () => {
+    const { deliver, shows } = inOneLine();
+    const answer = Promise.withResolvers<ConfirmedOutcome>();
+    const handled = [
+      deliver("question", PERSON, () => ({ admitted: Promise.resolve(), effect: answer.promise })),
+      deliver("Retry", RETRY),
+      ...["a", "b", "c"].map((eventId) => deliver(eventId, { ...OTHER, eventId })),
+    ];
+    await turn();
+    expect(shows).toEqual(["question", "a", "b", "c"]);
+    answer.resolve(shown);
+    await Promise.all(handled);
+    expect(shows).toEqual(["question", "a", "b", "c"]);
+  });
+
+  test("of two Retries behind a message that nobody saw, only the first shows", async () => {
+    const { deliver, shows } = inOneLine();
+    const outcome = Promise.withResolvers<ConfirmedOutcome>();
+    const handled = [
+      deliver("first", PERSON, () => ({ admitted: Promise.resolve(), effect: outcome.promise })),
+      ...[2, 3].map((attempt) =>
+        deliver(`attempt ${attempt}`, {
+          ...PERSON,
+          eventId: `event-${attempt}`,
+          person: { ...PERSON.person, attempt },
+        })
+      ),
+    ];
+    await turn();
+    outcome.resolve({ kind: "failed", shown: false, reason: "nobody saw it" });
+    await Promise.all(handled);
+    expect(shows).toEqual(["first", "attempt 2"]);
   });
 });
 

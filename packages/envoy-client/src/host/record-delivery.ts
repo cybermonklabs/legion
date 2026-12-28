@@ -176,7 +176,6 @@ export function createDeliveryCoordinator(
   const hold = options.hold ?? createStoreHold({ awaitRetry });
   const liveBindings = new Map<string, LiveDelivery<Result>[]>();
   const lanes = new Map<string, Promise<void>>();
-  const asides = new WeakMap<DeliveryWork<Result>, Promise<void>>();
 
   return {
     deliver(request: DeliveryRequest<Outcome>) {
@@ -205,8 +204,6 @@ export function createDeliveryCoordinator(
       const released = Promise.withResolvers<void>();
       const lane = predecessor.then(() => released.promise);
       lanes.set(laneKey, lane);
-      const aside = Promise.withResolvers<void>();
-      asides.set(work, aside.promise);
       const check = () => {
         if (request.signal?.aborted === true) throw aborted(request.signal);
       };
@@ -215,12 +212,8 @@ export function createDeliveryCoordinator(
         admission.resolve();
         released.resolve();
       };
-      const stepAside = () => {
-        aside.resolve();
-        admit();
-      };
       const retryRow = async (reason: string) => {
-        stepAside();
+        admit();
         await until(awaitRetry(reason));
         check();
       };
@@ -302,7 +295,7 @@ export function createDeliveryCoordinator(
         try {
           await until(predecessor);
           if (earlier !== undefined) {
-            void asides.get(earlier.work)?.then(stepAside);
+            admit();
             await until(earlier.work.effect.catch(() => undefined));
           }
           for (;;) {

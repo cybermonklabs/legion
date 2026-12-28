@@ -291,8 +291,10 @@ confirmation is separate from transcript-row confirmation.
 `createDeliveryCoordinator({records, ...})` returns `deliver({binding, identity, effect, ...})`.
 Each delivery has two promises: `admitted` releases the next harness handoff, and `effect`
 settles only after the effect and completion record are durable. Concurrent copies join the
-same handling. A read, lookup, append or confirmation outage leaves handling pending rather
-than throwing into the relay's three-failure path. The relay continues progress while it waits.
+same handling. A later attempt waits for the outcome of the first one, and is admitted
+meanwhile, so it holds up no other message. A read, lookup, append or confirmation outage leaves
+handling pending rather than throwing into the relay's three-failure path. The relay continues
+progress while it waits.
 
 Adapters return `found`, `absent` or `unavailable` when reading records and looking up a
 conversation row. Only a complete successful search proves absence. An initialized missing

@@ -30,6 +30,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A conversation effect names its original session, journal incarnation and exact saved entry or byte range.
   A side question or command names the confirmed Dispatch answer instead.
   Admission releases the next harness handoff without settling the earlier frame.
+  A copy that waits for the outcome of an earlier message, such as a Retry of a question whose answer is still open, is admitted as soon as that message is, so it holds up no later one.
   A storage outage keeps the frame pending with progress and never enters delivery failure give-up.
   While the records do not answer, one hold (`createStoreHold`) stops the whole session: no other message shows, no command or side question starts, and nothing is answered `done`, since what the session handles then could not be recorded and would come again.
   One caller asks the store for all of them, so the store is not asked once per message.
