@@ -4997,7 +4997,7 @@ func offeredComponents(m OfferedMeasures) map[string]map[string]float64 {
 	return out
 }
 
-func axisDiffers(a, b map[string]map[string]float64, axis string, scale, tolerance float64) []string {
+func axisDiffers(a, b map[string]map[string]float64, axis string, scale, tolerance, slack float64) []string {
 	var keys []string
 	for k := range a[axis] {
 		keys = append(keys, k)
@@ -5014,7 +5014,7 @@ func axisDiffers(a, b map[string]map[string]float64, axis string, scale, toleran
 		if axis == "webhook_deliveries_per_s" && k == githubBusiestMinuteComponent && !declared {
 			continue
 		}
-		if want := target * scale; relDiff(a[axis][k], want) > tolerance {
+		if want := target * scale; relDiff(a[axis][k], want) > tolerance && math.Abs(a[axis][k]-want) > slack {
 			out = append(out, fmt.Sprintf("%s[%s] %.4g, not %.4g", axis, k, a[axis][k], want))
 		}
 	}
@@ -5133,7 +5133,7 @@ func judgeProfiles(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 				if slices.Contains(rule.Keep, axis) {
 					continue
 				}
-				ten = append(ten, axisDiffers(tenTimes, base, axis, 10, 1e-9)...)
+				ten = append(ten, axisDiffers(tenTimes, base, axis, 10, 1e-9, 0)...)
 			}
 			if !recipientsEqual(tenProfile.Axes.RecipientsPerMessageByKind.Value, baseProfile.Axes.RecipientsPerMessageByKind.Value) {
 				recipients.addf("the ten-times profile of %s changes the recipient distributions", version)
@@ -5173,7 +5173,7 @@ func judgeProfiles(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 				if axis == rule.Axis {
 					scale = rule.Multiplier
 				}
-				*stress.issues = append(*stress.issues, axisDiffers(got, tenTimes, axis, scale, 1e-9)...)
+				*stress.issues = append(*stress.issues, axisDiffers(got, tenTimes, axis, scale, 1e-9, 0)...)
 			}
 		}
 	}
@@ -5225,7 +5225,7 @@ func judgeProfiles(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 			if other == axis {
 				scale = mult
 			}
-			for _, d := range axisDiffers(measured, base, other, scale, offeredTolerance) {
+			for _, d := range axisDiffers(measured, base, other, scale, offeredTolerance, offeredSlack(other, p.EndedAt.Sub(p.RampEndAt))) {
 				independent.addf("phase %s (%s ×%v): offered %s, beyond 20%%", p.Name, axis, mult, d)
 			}
 		}

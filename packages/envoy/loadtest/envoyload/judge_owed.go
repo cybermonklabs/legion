@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/alertrules"
 	"github.com/sjawhar/envoy/alerts"
@@ -25,7 +26,14 @@ func nearOwed(got, want float64) bool {
 	return math.Abs(got-want) <= max(loadShortfall*want, owedCountSlack)
 }
 
-func (s owedStep) plannedAxes() map[string]float64 {
+func offeredSlack(axis string, steady time.Duration) float64 {
+	if axis != "stored_per_s_by_family" {
+		return 0
+	}
+	return owedCountSlack / steady.Seconds()
+}
+
+func (s owedStep) plannedAxes(stored float64) map[string]float64 {
 	parts, seconds := profileComponents(s.profile.Axes), s.duration.Seconds()
 	registrations := parts["registrations_per_s"][""] * seconds
 	planned := map[string]float64{
@@ -41,10 +49,11 @@ func (s owedStep) plannedAxes() map[string]float64 {
 		return planned
 	}
 	planned["burst"] = parts["burst"][""]
-	stored := 0.0
+	profiled := 0.0
 	for _, family := range slices.Sorted(maps.Keys(parts["stored_per_s_by_family"])) {
-		stored += parts["stored_per_s_by_family"][family] * seconds
+		profiled += parts["stored_per_s_by_family"][family] * seconds
 	}
+	stored = min(stored, profiled)
 	for kind, mean := range parts["recipients_per_message_by_kind"] {
 		planned["recipients_per_message_by_kind/"+kind] = stored * mean
 	}
@@ -127,7 +136,7 @@ func (s owedStep) loadIssues(p jvPhase) []string {
 	if p.Counts != nil && float64(p.Counts.Stored-control) != stored {
 		issues.addf("phase %s counts %d stored messages, %d of them sent for control, and its families %g", s.name(), p.Counts.Stored, control, stored)
 	}
-	planned := s.plannedAxes()
+	planned := s.plannedAxes(stored)
 	for _, axis := range slices.Sorted(maps.Keys(planned)) {
 		if counts := p.Load.Steady[axis]; !nearOwed(counts.Planned, planned[axis]) {
 			issues.addf("phase %s planned %g of %s, and its profile asks for %g", s.name(), counts.Planned, axis, planned[axis])
@@ -178,11 +187,11 @@ func (s owedStep) offeredIssues(p jvPhase) []string {
 			for family, stores := range p.Load.StoredByFamily {
 				stored[axis][family] = stores.Stored / p.EndedAt.Sub(p.RampEndAt).Seconds()
 			}
-			for _, d := range axisDiffers(measured, stored, axis, 1, 1e-9) {
+			for _, d := range axisDiffers(measured, stored, axis, 1, 1e-9, 0) {
 				issues.addf("phase %s offered %s, which its stored messages show", s.name(), d)
 			}
 		case s.phase.ReplayRatePerS == nil:
-			for _, d := range axisDiffers(measured, owed, axis, 1, offeredTolerance) {
+			for _, d := range axisDiffers(measured, owed, axis, 1, offeredTolerance, 0) {
 				issues.addf("phase %s offered %s, beyond %g%%", s.name(), d, 100*offeredTolerance)
 			}
 		}

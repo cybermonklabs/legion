@@ -840,7 +840,7 @@ func TestHarnessControlsApplyBeforeTheHarnessBuild(t *testing.T) {
 		offered := offeredComponents(steadyWindow(schedule, phase.Ramp).MeasureOffered())
 		var apart []string
 		for _, axis := range profileAxisNames {
-			if len(axisDiffers(offered, want, axis, 1, 0.2)) > 0 {
+			if len(axisDiffers(offered, want, axis, 1, 0.2, 0)) > 0 {
 				apart = append(apart, axis)
 			}
 		}
@@ -883,7 +883,7 @@ func checkBuildScheduleProfile(t *testing.T, profiles *ProfilesFile, scale strin
 	}
 	want, got := profileComponents(profile.Axes), offeredComponents(schedule.MeasureOffered())
 	for _, axis := range profileAxisNames {
-		if differences := axisDiffers(got, want, axis, 1, 0.2); len(differences) > 0 {
+		if differences := axisDiffers(got, want, axis, 1, 0.2, 0); len(differences) > 0 {
 			t.Errorf("%s", differences)
 		}
 	}

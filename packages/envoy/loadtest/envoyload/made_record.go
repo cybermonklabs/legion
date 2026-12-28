@@ -116,7 +116,7 @@ func (m *madeRecord) phase(index int, step owedStep) (PhaseRecord, error) {
 	load := StepLoad{LoadPoint: true, Short: []string{}, StoredByFamily: map[string]FamilyStores{}, Refused: map[string]AxisRefusals{}, RefusedActions: map[string]AxisRefusals{},
 		NotServed: map[string]float64{}, Lag: map[string]LatencySummary{}, Waited: map[string]int{waitedForBound: 0, waitedForTurn: 0},
 		Steady: map[string]LoadCounts{"webhook_deliveries_per_s/github/push": {Planned: 1200, Sent: 1200, Accepted: 1200}}}
-	for axis, planned := range step.plannedAxes() {
+	for axis, planned := range step.plannedAxes(math.Inf(1)) {
 		load.Steady[axis] = LoadCounts{Planned: planned, Sent: planned, Accepted: planned}
 	}
 	for family, rate := range axes.StoredPerSByFamily.Value {

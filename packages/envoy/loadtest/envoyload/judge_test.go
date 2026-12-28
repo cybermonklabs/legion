@@ -2664,7 +2664,7 @@ func TestProfileComparisonChecksEachComponentAtTwentyPercent(t *testing.T) {
 				GitHubBusiestMinute:        100,
 			}
 			row.change(&offered)
-			if got := axisDiffers(offeredComponents(offered), want, row.axis, 1, 0.20); len(got) != row.differences {
+			if got := axisDiffers(offeredComponents(offered), want, row.axis, 1, 0.20, 0); len(got) != row.differences {
 				t.Errorf("%s comparison = %v, want %d differences", row.axis, got, row.differences)
 			}
 		})
@@ -2709,8 +2709,35 @@ func TestLegacyProfileComparisonKeepsDeclaredTargets(t *testing.T) {
 			if row.slack > 0 {
 				offered.WebhookDeliveriesPerS["slack"] = map[string]float64{"event_callback": row.slack}
 			}
-			if got := axisDiffers(offeredComponents(offered), want, row.axis, 1, 0.20); len(got) != row.differences {
+			if got := axisDiffers(offeredComponents(offered), want, row.axis, 1, 0.20, 0); len(got) != row.differences {
 				t.Errorf("%s comparison = %v, want %d differences", row.axis, got, row.differences)
+			}
+		})
+	}
+}
+
+func TestAStoredFamilyMayMissOneMessageOfAShortPhase(t *testing.T) {
+	t.Parallel()
+	const axis = "stored_per_s_by_family"
+	for _, row := range []struct {
+		name            string
+		axis            string
+		steady          time.Duration
+		stored, profile float64
+		differs         bool
+	}{
+		{"one message fewer in five minutes", axis, 5 * time.Minute, 3, 3.76, false},
+		{"two messages fewer in five minutes", axis, 5 * time.Minute, 2, 3.76, true},
+		{"beyond a fifth fewer in twenty minutes", axis, 20 * time.Minute, 11, 15, true},
+		{"another axis", "webhook_deliveries_per_s", 5 * time.Minute, 3, 3.76, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rates := func(n float64) map[string]map[string]float64 {
+				return map[string]map[string]float64{row.axis: {"slack": n / row.steady.Seconds()}}
+			}
+			got := axisDiffers(rates(row.stored), rates(row.profile), row.axis, 1, offeredTolerance, offeredSlack(row.axis, row.steady))
+			if (len(got) > 0) != row.differs {
+				t.Errorf("%g messages of the %g its profile asks for differ: %v, want %t", row.stored, row.profile, got, row.differs)
 			}
 		})
 	}
