@@ -39,6 +39,9 @@ func RoleStorage() Permissions {
 	for n := range topology.RoleMailStreams {
 		publish = append(publish, jsAPI+"STREAM.INFO."+n.Name(), jsAPI+"STREAM.MSG.GET."+n.Name(), jsAPI+"STREAM.PURGE."+n.Name())
 	}
+	for _, bucket := range []string{bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleGroupsBucket} {
+		publish = append(publish, jsAPI+"STREAM.PURGE."+kvStream+bucket)
+	}
 	const leases = kvStream + bus.RoleLeasesBucket
 	publish = append(publish,
 		jsAPI+"STREAM.INFO."+bus.Stream,

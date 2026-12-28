@@ -630,11 +630,17 @@ func TestStoreContract(t *testing.T) {
 				store.Break(damaged, true)
 				return func() { store.Break(unopenable, false) }
 			},
-			Aim: func(_ *testing.T, subject string) { store.Aim(subject) },
+			Aim: func(_ *testing.T, subject, _ string) { store.Aim(subject) },
 			Barriers: func(*testing.T) {
 				for n := range topology.RoleMailStreams {
-					store.Aim(fmt.Sprintf("barrier.%d", n))
+					store.Aim(rolemailboxtest.Barrier(n))
 				}
+			},
+			Stray: func(_ *testing.T, ours map[string]string) (foreign []string, own string) {
+				store.Aim("notifications.agent.ses_1")
+				store.Aim("notifications.agent.ses_2")
+				store.Stray("notifications.agent.ses_3", ours)
+				return []string{"notifications.agent.ses_1", "notifications.agent.ses_2"}, "notifications.agent.ses_3"
 			},
 			Stored: func(*testing.T) []string { return store.Stored() },
 			StopLeader: func(*testing.T) func() {

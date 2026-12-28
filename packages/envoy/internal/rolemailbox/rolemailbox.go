@@ -49,18 +49,21 @@ type ID string
 // Parse splits the subject of a copy into its mailbox and its id. A copy has seven words,
 // notifications.envoy.mailbox.role.<project>.<role>.<id>. Every other subject is no copy.
 func Parse(subject string) (of Name, id ID, ok bool) {
-	words := 0
-	for word := range strings.SplitSeq(subject, ".") {
-		if word == "" || strings.ContainsAny(word, "*> \t\r\n") {
-			return "", "", false
-		}
-		words++
-	}
-	if words != 7 {
+	if !Literal(subject) || strings.Count(subject, ".") != 6 {
 		return "", "", false
 	}
 	cut := strings.LastIndexByte(subject, '.')
 	return Name(subject[:cut]), ID(subject[cut+1:]), true
+}
+
+// Literal says whether a subject names one subject alone: it has no wildcard and no empty word.
+func Literal(subject string) bool {
+	for word := range strings.SplitSeq(subject, ".") {
+		if word == "" || strings.ContainsAny(word, "*> \t\r\n") {
+			return false
+		}
+	}
+	return true
 }
 
 func subjectOf(of Name, id ID) (string, error) {
@@ -78,7 +81,8 @@ type Ref struct {
 }
 
 // Copy is a stored copy. First is the store's time. Meta is what Put stored beside the body, and the
-// store can add fields of its own.
+// store can add fields of its own. It is empty for a message that no client surely wrote, whatever its
+// header says, so such a message is never taken for a copy.
 type Copy struct {
 	Ref
 	First time.Time
@@ -152,11 +156,12 @@ type Ender interface {
 // three seconds makes a call late and does nothing twice. rolemailboxtest holds the cases that each Store passes.
 //
 // Identity is a random value that names the mailbox's part since it was made or restored. Put stores a message
-// if its subject holds none, and is ErrThere if it holds one, which stays as it is. Subjects
-// lists the copies of a mailbox, and Parts all copies, each list in the order of the text. End deletes the
-// message of one subject, unless the message there now has a higher sequence. It is ErrGone if there was nothing
-// to delete. A subject that Parse refuses is ErrInvalid, and so is an End with a sequence of 0: that request
-// could empty every mailbox.
+// if its subject holds none, and is ErrThere if it holds one, which stays as it is. Subjects lists the copies of a
+// mailbox, and Parts all copies and all strays, each list in the order of the text. End deletes the message of one
+// subject, unless the message there now has a higher sequence. It is ErrGone if there was nothing to delete. A
+// subject that Parse refuses is ErrInvalid, and so is an End with a sequence of 0: that request could empty every
+// mailbox. EndStray deletes one stray of a part unless keep says yes to it, which is ErrUnreadable. It is ErrGone
+// if there is none.
 type Store interface {
 	Identity(ctx context.Context, of Name) (string, error)
 	Put(ctx context.Context, subject string, meta map[string]string, body []byte) error
@@ -164,11 +169,15 @@ type Store interface {
 	Subjects(ctx context.Context, of Name) ([]string, error)
 	Parts(ctx context.Context) []Part
 	End(ctx context.Context, subject string, sequence uint64) error
+	EndStray(ctx context.Context, part int, subject string, keep func(c Copy) bool) error
 }
 
-// Part is the list of one part of a Store, or why there is none.
+// Part is the list of one part of a Store, or why there is none. A stray is a message that lies there where no copy
+// of this release does, so it would never end. It has the subject under which the part keeps it. The barrier of an
+// operator's hold is none.
 type Part struct {
 	Subjects []string
+	Strays   []string
 	Err      error
 }
 
@@ -178,7 +187,7 @@ type Part struct {
 // at their longest. Put refuses a copy that takes more alone. Note says what the caller has to know of a copy
 // that waits, and copies with the same note share it in memory. A copy whose Note is an error counts as
 // unreadable, and one whose error is ErrForeign is deleted, since it stands in the way of the copy with its
-// id.
+// id. So is each stray, but for one with a note: another release can have stored it, and it counts as unreadable.
 type Box struct {
 	Store     Store
 	Now       func() time.Time
@@ -318,7 +327,7 @@ func inStoredOrder(a, b Waits) int { return cmp.Compare(a.Sequence, b.Sequence) 
 // from what it listed itself. It deletes each message that is no copy.
 //
 // For an empty name the parts of the store are read side by side, and an error can come beside mailboxes: then
-// those of a part that gave no answer are missing.
+// those of a part that gave no answer are missing. A mailbox without a name counts the strays of a part.
 func (b *Box) Waiting(ctx context.Context, of Name) ([]Mailbox, error) {
 	if of != "" {
 		return b.waiting(ctx, of, true)
@@ -331,7 +340,12 @@ func (b *Box) Waiting(ctx context.Context, of Name) ([]Mailbox, error) {
 	var group sync.WaitGroup
 	for i, part := range parts {
 		if failed[i] = part.Err; part.Err == nil {
-			group.Go(func() { found[i], failed[i] = b.look(ctx, part.Subjects, true) })
+			group.Go(func() {
+				found[i], failed[i] = b.look(ctx, part.Subjects, true)
+				if len(part.Strays) > 0 {
+					found[i] = append(found[i], b.endStrays(ctx, i, part.Strays))
+				}
+			})
 		}
 	}
 	group.Wait()
@@ -419,6 +433,30 @@ func (b *Box) look(ctx context.Context, subjects []string, cleans bool) ([]Mailb
 		slices.SortFunc(box.Copies, inStoredOrder)
 	}
 	return boxes, nil
+}
+
+func (b *Box) endStrays(ctx context.Context, part int, subjects []string) (box Mailbox) {
+	var mu sync.Mutex
+	var group errgroup.Group
+	group.SetLimit(readsAtOncePerPart)
+	for _, subject := range subjects {
+		group.Go(func() error {
+			err := b.Store.EndStray(ctx, part, subject, func(c Copy) bool {
+				_, err := b.Note(c)
+				return !errors.Is(err, ErrForeign)
+			})
+			mu.Lock()
+			defer mu.Unlock()
+			if err == nil {
+				box.Foreign++
+			} else if !errors.Is(err, ErrGone) {
+				box.Unreadable++
+			}
+			return nil
+		})
+	}
+	_ = group.Wait()
+	return box
 }
 
 func (b *Box) read(ctx context.Context, subjects []string, take func(i int, c Copy, m memo, err error)) error {

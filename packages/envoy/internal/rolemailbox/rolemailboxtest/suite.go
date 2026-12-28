@@ -21,15 +21,27 @@ import (
 // blocks of 32,000 bytes, so that the suite knows which copies share one.
 const Room = 120_000
 
-// Rig is one empty store under test with the faults that the suite makes in it. Barriers puts the message of a
-// hold into each part. Stored lists the subject of every message as it lies in the store, those of the barriers
-// too.
+// The answers of a server that Aim can have stored: one of no copy, and three to a direct read of a message
+// that has the header of a copy. HiddenHeaders has bytes after an empty line of that header, which hide what
+// the server adds to it, and NoHeader is asked for without the header.
+const (
+	NoCopy        = "no copy"
+	WholeCopy     = "a whole copy"
+	HiddenHeaders = "a copy with hidden headers"
+	NoHeader      = "a copy without its header"
+)
+
+// Rig is one empty store under test with the faults that the suite makes in it. Aim has the server store an
+// answer on a subject. Barriers puts the message of a hold into each part. Stray puts messages into the store
+// that lie where no copy does, one of them with the header of ours, and says under which subjects. Stored lists the
+// subject of every message as it lies in the store, those of the barriers too.
 type Rig struct {
 	Store      rolemailbox.Store
 	Others     []rolemailbox.Store
 	Break      func(t *testing.T, unopenable, damaged string) (mend func())
-	Aim        func(t *testing.T, subject string)
+	Aim        func(t *testing.T, subject, answer string)
 	Barriers   func(t *testing.T)
+	Stray      func(t *testing.T, ours map[string]string) (foreign []string, own string)
 	Stored     func(t *testing.T) []string
 	StopLeader func(t *testing.T) (start func())
 	StandStill func(t *testing.T) (goOn func())
@@ -49,6 +61,7 @@ func Run(t *testing.T, start func(t *testing.T) Rig) {
 		{"a full store refuses and loses nothing", fullStore},
 		{"a copy that cannot be read is never gone", unreadable},
 		{"an answer that is aimed at a mailbox covers no copy", aimed},
+		{"a message under no copy's subject is deleted", strays},
 		{"a store that stands still makes a call late and no more", standsStill},
 		{"no leader", noLeader},
 	} {
@@ -257,7 +270,7 @@ func listing(t *testing.T, r Rig) {
 	r.put(t, r.subject("a.b", "2"), "x")
 	r.put(t, r.subject("a.bc", "3"), "x")
 	long := len(r.Stored(t))
-	r.Aim(t, r.subject("a.b.c", "4"))
+	r.Aim(t, r.subject("a.b.c", "4"), NoCopy)
 	testwait.Eventually(t, "the message of too many words to be stored", func() bool { return len(r.Stored(t)) > long })
 	want := []string{r.subject("a.b", "1"), r.subject("a.b", "2")}
 	if got, err := r.Store.Subjects(t.Context(), rolemailbox.Name(mailbox("a.b"))); err != nil || !slices.Equal(got, want) {
@@ -265,6 +278,49 @@ func listing(t *testing.T, r Rig) {
 	}
 	if got := r.all(t); !slices.Equal(got, append(want, r.subject("a.bc", "3"))) {
 		t.Errorf("the store lists the copies %q", got)
+	}
+}
+
+func strays(t *testing.T, r Rig) {
+	good := r.put(t, r.subject("a.b", "1"), "x")
+	r.Barriers(t)
+	kept := r.Stored(t)
+	foreign, own := r.Stray(t, ours)
+	kept = slices.Sorted(slices.Values(append(kept, own)))
+	testwait.Eventually(t, fmt.Sprintf("the strays to be stored under %q and %q", foreign, own), func() bool {
+		return len(r.Stored(t)) == len(kept)+len(foreign)
+	})
+	for _, deleted := range []int{len(foreign), 0} {
+		boxes, err := r.box().Waiting(t.Context(), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var outside rolemailbox.Mailbox
+		for _, box := range boxes {
+			if box.Name == "" {
+				outside.Foreign, outside.Unreadable = outside.Foreign+box.Foreign, outside.Unreadable+box.Unreadable
+			} else if box.Name != rolemailbox.Name(mailbox("a.b")) || box.Foreign != 0 || len(box.Copies) != 1 || box.Copies[0].Ref != good.Ref {
+				t.Errorf("a mailbox is %+v, want the one copy", box)
+			}
+		}
+		if outside.Foreign != deleted || outside.Unreadable != 1 {
+			t.Errorf("%d strays are deleted and %d stay, want %d and the one with our header", outside.Foreign, outside.Unreadable, deleted)
+		}
+		if left := r.Stored(t); !slices.Equal(left, kept) {
+			t.Errorf("the store holds %q, want %q", left, kept)
+		}
+	}
+	no := func(rolemailbox.Copy) bool { return false }
+	for part := range r.Store.Parts(t.Context()) {
+		if err := r.Store.EndStray(t.Context(), part, foreign[0], no); !errors.Is(err, rolemailbox.ErrGone) {
+			t.Errorf("an end of the stray %q, which is gone, in part %d: %v", foreign[0], part, err)
+		}
+	}
+	if err := r.Store.EndStray(t.Context(), 0, native.RoleMailboxPrefix+">", no); !errors.Is(err, rolemailbox.ErrInvalid) {
+		t.Errorf("an end of every stray at once: %v", err)
+	}
+	if got := r.read(t, r.subject("a.b", "1")); got.Ref != good.Ref {
+		t.Errorf("the copy is %+v after them, and was %+v", got.Ref, good.Ref)
 	}
 }
 
@@ -294,10 +350,10 @@ func fullStore(t *testing.T, r Rig) {
 	r.put(t, r.subject("a.b", "new"), string(large(0)))
 }
 
-func (r Rig) aim(t *testing.T, subjects ...string) {
+func (r Rig) aim(t *testing.T, answer string, subjects ...string) {
 	t.Helper()
 	for _, subject := range subjects {
-		r.Aim(t, subject)
+		r.Aim(t, subject, answer)
 	}
 	last := subjects[len(subjects)-1]
 	testwait.Eventually(t, "the answer to be stored on "+last, func() bool { return slices.Contains(r.all(t), last) })
@@ -307,7 +363,7 @@ func aimed(t *testing.T, r Rig) {
 	const name = "a.b"
 	waits, empty := r.subject(name, "waits"), r.subject(name, "empty")
 	before := r.put(t, waits, "waits")
-	r.aim(t, waits, empty)
+	r.aim(t, NoCopy, waits, empty)
 	if after := r.read(t, waits); after.Ref != before.Ref || string(after.Body) != "waits" {
 		t.Errorf("the copy that waits is %+v after the answer, and was %+v", after, before)
 	}
@@ -317,23 +373,29 @@ func aimed(t *testing.T, r Rig) {
 			t.Fatalf("the mailbox is %+v, %v, want the one copy and %d messages that were none", boxes, err, foreign)
 		}
 	}
-	const sent = "before-a-look"
-	r.aim(t, r.subject(name, sent))
+	if got := r.put(t, empty, "lands"); string(got.Body) != "lands" {
+		t.Errorf("the copy with the id of the answer is %+v", got)
+	}
 	box, to := r.box(), rolemailbox.Name(mailbox(name))
-	if got, err := box.Find(t.Context(), to, sent); !errors.Is(err, rolemailbox.ErrTryAgain) {
-		t.Errorf("the answer counts as the copy %+v, %v", got, err)
-	}
-	if err := box.Put(t.Context(), to, sent, ours, []byte("lands")); !errors.Is(err, rolemailbox.ErrTryAgain) {
-		t.Errorf("put a copy where an answer stands: %v", err)
-	}
-	if _, err := box.Waiting(t.Context(), to); err != nil {
-		t.Fatal(err)
-	}
-	if err := box.Put(t.Context(), to, sent, ours, []byte("lands")); err != nil {
-		t.Errorf("the same put once the answer is deleted: %v", err)
-	}
-	if got := r.read(t, r.subject(name, sent)); string(got.Body) != "lands" {
-		t.Errorf("the put is a success, and the message there is %+v", got)
+	for i, answer := range []string{NoCopy, WholeCopy, HiddenHeaders, NoHeader} {
+		id := rolemailbox.ID(fmt.Sprintf("sent-%d", i))
+		subject := r.subject(name, string(id))
+		r.aim(t, answer, subject)
+		if got, err := box.Find(t.Context(), to, id); !errors.Is(err, rolemailbox.ErrTryAgain) {
+			t.Errorf("the answer with %s counts as the copy %+v, %v", answer, got, err)
+		}
+		if err := box.Put(t.Context(), to, id, ours, []byte("lands")); !errors.Is(err, rolemailbox.ErrTryAgain) {
+			t.Errorf("put a copy where the answer with %s stands: %v", answer, err)
+		}
+		if _, err := box.Waiting(t.Context(), ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := box.Put(t.Context(), to, id, ours, []byte("lands")); err != nil {
+			t.Errorf("the same put once the answer with %s is deleted: %v", answer, err)
+		}
+		if got := r.read(t, subject); string(got.Body) != "lands" {
+			t.Errorf("the put is a success, and the message there is %+v", got)
+		}
 	}
 }
 
@@ -367,7 +429,7 @@ func unreadable(t *testing.T, r Rig) {
 		t.Errorf("end the damaged copy: %v", err)
 	}
 	probe := r.subject(filler, "probe")
-	r.aim(t, unopenable, damaged, probe)
+	r.aim(t, NoCopy, unopenable, damaged, probe)
 	if err := r.Store.End(t.Context(), probe, r.read(t, probe).Sequence); err != nil {
 		t.Fatal(err)
 	}

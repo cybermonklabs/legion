@@ -13,6 +13,9 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
+// noMark is the id of no mark. An answer with it says nothing to an owner, as an answer to an older mark does.
+const noMark = "00000000000000000000000000000000"
+
 type markedRole struct {
 	role       rolelease.Role
 	holder     rolelease.Holder
@@ -113,7 +116,7 @@ func (e *Engine) answersOver(ctx context.Context, marks map[rolelease.MarkName]r
 		if _, revisions[i], err = e.answer(ctx, key); err != nil || revisions[i] != 0 {
 			return err
 		}
-		if _, err = e.stores.Links.Delete(ctx, key, 0); err != nil {
+		if _, err = e.writeAnswer(ctx, key, native.Answer{ID: noMark, State: native.AnswerStateWaits, Since: e.now()}, 0); err != nil {
 			return err
 		}
 		_, revisions[i], err = e.answer(ctx, key)

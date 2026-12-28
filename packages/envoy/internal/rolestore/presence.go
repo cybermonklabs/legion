@@ -63,7 +63,7 @@ func (p presences) absent(ctx context.Context, session, process string) error {
 		return err
 	}
 	read, err := atLeader(ctx, func(ctx context.Context) (bus.SubjectRead, error) { return p.bucket.listed(ctx, key) })
-	if err == nil && read.Listed && !read.Marker {
+	if err == nil && read.Listed && (!read.Marker || read.FromServer) {
 		err = fmt.Errorf("the presence %s was written while it was read", key)
 	}
 	return err

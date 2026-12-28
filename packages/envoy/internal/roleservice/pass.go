@@ -109,6 +109,14 @@ func (e *Engine) passMail(ctx context.Context) error {
 		}
 		return boxes, err
 	})
+	unreadable := 0
+	boxes = slices.DeleteFunc(boxes, func(box rolemailbox.Mailbox) bool {
+		if box.Name == "" && box.Unreadable > 0 {
+			unreadable += box.Unreadable
+			e.logger.ErrorContext(ctx, "messages that lie outside every mailbox cannot be read, or are copies of another release", "messages", box.Unreadable)
+		}
+		return box.Name == ""
+	})
 	sights := make([]mailSight, len(boxes))
 	err := e.each(ctx, len(boxes), func(i int) error {
 		role, err := rolelease.RoleOfMailbox(string(boxes[i].Name))
@@ -125,7 +133,7 @@ func (e *Engine) passMail(ctx context.Context) error {
 	if listErr != nil {
 		return errors.Join(fmt.Errorf("list the waiting mail: %w", listErr), err)
 	}
-	unreadable, now := 0, e.now()
+	now := e.now()
 	var oldest, suspended, live time.Duration
 	age := func(first time.Time) time.Duration {
 		if first.IsZero() {

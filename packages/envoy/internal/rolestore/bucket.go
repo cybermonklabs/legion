@@ -8,9 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strings"
-	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -32,8 +30,6 @@ const (
 
 // Bucket is a roleservice.Bucket on a KV bucket.
 type Bucket struct {
-	MarkerLife time.Duration
-
 	conn    *nats.Conn
 	kv      bus.KeyValue
 	signals *roleservice.Signals
@@ -52,7 +48,7 @@ func openBucket(ctx context.Context, conn *nats.Conn, bucket string, signals *ro
 	if err != nil {
 		return nil, fmt.Errorf("open bucket %s: %w", bucket, err)
 	}
-	return &Bucket{MarkerLife: time.Hour, conn: conn, kv: kv, signals: signals, logger: logger}, nil
+	return &Bucket{conn: conn, kv: kv, signals: signals, logger: logger}, nil
 }
 
 func (b *Bucket) stream() string { return "KV_" + b.kv.Bucket() }
@@ -61,33 +57,26 @@ func (b *Bucket) info(ctx context.Context) (jetstream.StreamInfo, error) {
 	return streamInfo(ctx, b.conn, b.stream())
 }
 
-// Read puts the last good value of a spoiled key back before it answers. That write expects the spoiled
-// revision, so a read that asks again after a lost answer does nothing twice.
+// Read puts the last good value of a spoiled key back before it answers, or leaves the key empty if it had
+// none. That write expects the spoiled revision, so a read that asks again after a lost answer does nothing
+// twice. It puts back nothing that is older than this process has seen, and does not answer with it.
 //
-// What this process has seen is asked first: a write that came in between would make a right answer look old.
+// What was seen is asked first: a write that came in between would make a right answer look old.
 func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, error) {
 	seen := b.seen.of(key)
 	record, err := atLeader(ctx, func(ctx context.Context) (roleservice.Record, error) {
 		for {
-			last, spoiled, err := b.kv.LastGood(ctx, key, func(value []byte) bool { return b.ours(key, value) })
+			last, newest, err := b.kv.LastGood(ctx, key, func(value []byte) bool { return b.ours(key, value) })
 			if err != nil {
 				return roleservice.Record{}, err
 			}
-			newest := last.Revision
-			if n := len(spoiled); n > 0 {
-				newest = spoiled[n-1]
+			if b.seen.older(key, seen, last.Revision) {
+				return roleservice.Record{}, errOlder
 			}
-			switch {
-			case seen.ahead(newest):
-				return roleservice.Record{}, errOlder
-			case newest == last.Revision:
-				b.seen.saw(key, newest, last.Kind != bus.LeaderPut, true)
-				return roleservice.Record{Found: last.Kind == bus.LeaderPut, Value: last.Value, Revision: newest}, nil
-			case last.Revision >= seen.good || slices.Contains(spoiled, seen.good):
-			case seen.goodDeleted:
-				last = bus.LeaderEntry{}
-			default:
-				return roleservice.Record{}, errOlder
+			if last.Revision == newest {
+				record := roleservice.Record{Found: last.Kind == bus.LeaderPut, Value: last.Value, Revision: newest}
+				b.seen.saw(key, seen, record)
+				return record, nil
 			}
 			var landed bool
 			if last.Kind == bus.LeaderPut {
@@ -99,7 +88,7 @@ func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, erro
 				return roleservice.Record{}, err
 			}
 			if landed {
-				b.logger.ErrorContext(ctx, "a stored value was spoiled, and the last good one stands again", "bucket", b.kv.Bucket(), "key", key)
+				b.logger.ErrorContext(ctx, "a stored value was spoiled, and the key is as it was before", "bucket", b.kv.Bucket(), "key", key)
 				b.signals.Foreign()
 			}
 		}
@@ -107,11 +96,16 @@ func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, erro
 	if errors.Is(err, errOlder) {
 		b.seen.refuse(key)
 	}
-	if errors.Is(err, bus.ErrNoGoodValue) || errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, errOlder) {
+	if hidesNoOther(err) {
 		b.logger.ErrorContext(ctx, "a stored record cannot be read", "bucket", b.kv.Bucket(), "key", key, "error", err)
 		b.signals.UnreadableRecord()
 	}
 	return record, err
+}
+
+// hidesNoOther says of the error of a read that the record under this one key cannot be known, now or ever.
+func hidesNoOther(err error) bool {
+	return errors.Is(err, bus.ErrNoGoodValue) || errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, errOlder)
 }
 
 func (b *Bucket) ours(key string, value []byte) bool {
@@ -152,7 +146,7 @@ func (b *Bucket) Write(ctx context.Context, key string, value []byte, read uint6
 func (b *Bucket) Delete(ctx context.Context, key string, read uint64) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, storeLimit)
 	defer cancel()
-	return landed(b.kv.PurgeWithin(ctx, key, read, b.MarkerLife))
+	return b.kv.DeleteThrough(ctx, key, read)
 }
 
 func landed(err error) (bool, error) {

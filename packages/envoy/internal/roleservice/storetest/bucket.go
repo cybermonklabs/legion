@@ -7,32 +7,16 @@ import (
 	"context"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/roleservice"
 )
 
-// Bucket is a roleservice.Bucket in memory, of a World.
+// Bucket is a roleservice.Bucket in memory.
 type Bucket struct {
-	MarkerLife time.Duration
-
-	now     func() time.Time
-	mu      sync.Mutex
-	last    uint64
-	records map[string]stored
-}
-
-type stored struct {
-	roleservice.Record
-	markerEnds time.Time
-}
-
-func (b *Bucket) at(key string) roleservice.Record {
-	record := b.records[key]
-	if !record.Found && !b.now().Before(record.markerEnds) {
-		return roleservice.Record{}
-	}
-	return record.Record
+	mu       sync.Mutex
+	last     uint64
+	records  map[string]roleservice.Record
+	refusing string
 }
 
 // Lose empties the bucket and starts its revisions again, as a bucket that was made again does.
@@ -45,7 +29,7 @@ func (b *Bucket) Lose() {
 func (b *Bucket) Read(_ context.Context, key string) (roleservice.Record, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	record := b.at(key)
+	record := b.records[key]
 	record.Value = bytes.Clone(record.Value)
 	return record, nil
 }
@@ -55,8 +39,8 @@ func (b *Bucket) Keys(_ context.Context, filter string) ([]string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	var keys []string
-	for key, record := range b.records {
-		if record.Found && matches(filter, key) {
+	for key := range b.records {
+		if matches(filter, key) {
 			keys = append(keys, key)
 		}
 	}
@@ -78,39 +62,49 @@ func (b *Bucket) All(context.Context) (map[string][]byte, error) {
 	defer b.mu.Unlock()
 	all := map[string][]byte{}
 	for key, record := range b.records {
-		if record.Found {
-			all[key] = bytes.Clone(record.Value)
-		}
+		all[key] = bytes.Clone(record.Value)
 	}
 	return all, nil
 }
 
 func (b *Bucket) Write(_ context.Context, key string, value []byte, read uint64) (bool, error) {
-	return b.put(key, roleservice.Record{Found: true, Value: bytes.Clone(value)}, read), nil
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	refused := b.refusing == key
+	b.refusing = ""
+	if refused || b.records[key].Revision != read {
+		return false, nil
+	}
+	b.put(key, bytes.Clone(value))
+	return true, nil
 }
 
 func (b *Bucket) Delete(_ context.Context, key string, read uint64) (bool, error) {
-	return b.put(key, roleservice.Record{}, read), nil
-}
-
-func (b *Bucket) put(key string, record roleservice.Record, read uint64) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.at(key).Revision != read {
-		return false
+	if b.records[key].Revision > read {
+		return false, nil
 	}
-	if b.records == nil {
-		b.records = map[string]stored{}
-	}
-	b.last++
-	record.Revision = b.last
-	b.records[key] = stored{record, b.now().Add(b.MarkerLife)}
-	return true
+	delete(b.records, key)
+	return true, nil
 }
 
+func (b *Bucket) put(key string, value []byte) {
+	if b.records == nil {
+		b.records = map[string]roleservice.Record{}
+	}
+	b.last++
+	b.records[key] = roleservice.Record{Found: true, Value: value, Revision: b.last}
+}
+
+// touch gives the key a newer revision. For a key without a record it has the next write refused, as if
+// somebody had written the key and deleted it again meanwhile.
 func (b *Bucket) touch(key string) {
 	b.mu.Lock()
-	record := b.at(key)
-	b.mu.Unlock()
-	b.put(key, roleservice.Record{Found: record.Found, Value: record.Value}, record.Revision)
+	defer b.mu.Unlock()
+	if record, there := b.records[key]; there {
+		b.put(key, record.Value)
+	} else {
+		b.refusing = key
+	}
 }

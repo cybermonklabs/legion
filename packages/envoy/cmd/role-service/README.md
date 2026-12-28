@@ -69,7 +69,7 @@ A hub with no auth callout gets no role service: there each client could speak f
 | The role service | `role-service/-/*=<account>` | It takes sends and calls, hands sends over, answers them, and tells a holder that mail waits. |
 | The role service's stores | `role-storage/-/*=<account>`, for the same token | It keeps holders and messages, and wakes an agent. |
 | A Dispatch | `dispatch/<machine id>/*=<account>`, the entry that it has already | It may send as `dispatch`, `<machine id>`. A machine id that holds a dot gives no right to send. |
-| A Legion daemon | `daemon/-/*=<account>`, the entry that it has already | Nothing: the auth service gives no daemon the right to send yet. |
+| A Legion daemon | The entry that it has already, `daemon/-/*=<account>` or `daemon/-/-=<account>`. Leave it as it is: `daemon/-/-` holds the daemon to its own projects, and `daemon/-/*` does not. | Nothing: the auth service gives no daemon the right to send yet. |
 | A listener | `listener/<machine id>/*=<account>` or `webhook-listener/<machine id>/*=<account>`, the entry that it has already | It takes hand-overs. |
 
 A Dispatch and a session need no setting of the role service: the entry gives the one its right, and its own token the other.
@@ -143,6 +143,14 @@ Each group's record (`roles.Group`) names a side:
 
 A replica may use the answer for 10 seconds, and an act ends 30 seconds after that read.
 
+Write a group's record with `nats kv create` or `nats kv update`, which name the revision that they replace.
+The service takes a record that `nats kv put` wrote for one that the hub was made to store, and puts the last good one back.
+If the key had no good record before, the service deletes that one, and every send to a role of the group hears `unavailable`.
+
+Delete a key of the role stores with `nats stream purge KV_<bucket> --subject '$KV.<bucket>.<key>'`.
+`nats kv del` writes a marker, which the service takes for one that the hub was made to store, and `nats kv purge` writes one that these stores refuse.
+Note the time of a deleted lease as `leases_lost_at` in the record of the role's group, with `nats kv update`.
+
 ## Sends
 
 The request and the answer are `RoleSendRequest` and `RoleSendAnswer` of `packages/envoy/listenerwire/native`.
@@ -196,14 +204,20 @@ Where a listener serves the role, its answer becomes the send's answer:
 | An acceptance that names no message, or that a send answer cannot carry, and a refusal whose body cannot be read | `unavailable`, `maybe_stored` |
 | Any other refusal | an error with the listener's status and text |
 
-Two messages under one id that name no source session, say the same and answer the same message count as one, whoever sent them, because nothing in the stored message tells the senders apart.
+Two messages under one id that name no source session count as one, whoever sent them, where their text, payload, `in_reply_to`, `supersedes`, `urgency` and `expects_reply` are the same, because nothing in the stored message tells the senders apart.
 So the second is answered as a repeat of the first, and not with `key_taken`.
+`expires_at` does not count, because a sender may compute it anew for each try.
+The role does not count either: the same message under one id to two roles that one session holds reaches that session once.
+A Legion daemon's key is an exception: a session that sends the daemon's words under it gets `key_taken`.
 
 The service waits `native.RolePassWait` for that answer, so a caller waits longer.
 No answer in that time is `unavailable`, `maybe_stored`: the caller repeats the send under the same id.
 With no listener, or with 32 sends already running, the answer is `unavailable` at once and nothing was handed over.
 
-A message of Dispatch does not overtake an older one that is kept for the role without a keep time of its own.
+A message of Dispatch does not overtake an older one that is kept for the role without a keep time of its own, except where the role's agent is stopped.
+There a Legion daemon takes a comment or a message at once and wakes the agent with it, so the agent can have it before an older event that is kept for the role.
+If it waited, nothing would wake the agent.
+No daemon takes an event of an issue, so events keep their order among themselves.
 Where one still waits when the role's holder is back, the listener hands that one over first.
 If that takes longer than the 4 seconds that a send has, the answer is `unavailable` and nothing of the new message is stored.
 If the holder goes silent again meanwhile, the new message is kept behind the older one, and the answer is `stored`.
@@ -212,10 +226,12 @@ A listener that dies while it hands kept messages over can delay Dispatch's mess
 A kept message that NATS can read and no listener can hand over holds the later ones up until a listener first looks at it after its hour is over.
 That listener ends it, with a notice to its sender.
 A message that Dispatch sends again does not wait for its own kept copy.
-A message also does not wait where NATS lists a kept message of any role, or the record of how far this role's are handed over, and cannot read it.
-The listener finds this role's kept messages by reading those of all roles in turn, so it could then hand none of them over.
+A message also does not wait where NATS lists a kept message of the role, or the record of how far they are handed over, and cannot read it, because the listener could then hand none of them over.
+The same holds for another role's kept message that lies before this role's next one, because the listener finds that one by reading the kept messages of all roles in turn.
 It is forwarded, or kept and answered `stored` where the role has no live holder.
 A kept message that had not reached the holder yet can arrive after newer ones once NATS reads the lane again.
+A damaged message with a keep time of its own does hold others up: the listener tries it again for up to 10 minutes while it hands the role's messages over.
+In that time a message can wait behind an older one that NATS can read, and one for a role with no live holder is answered `maybe_stored`.
 The listener logs `listener role send does not wait for its role's kept messages: NATS lists a kept message, of this role or another, and cannot read it`: check the storage of the stream's leader.
 
 ## Calls of a role's holder
@@ -343,7 +359,8 @@ The engine has these series, and each replica reports its own:
 ### An older lease
 
 A damaged NATS server can name an older lease of a role than the newest, or none.
-Each process remembers the newest revision that it has seen of each lease, also when it changes its connections.
+Each process remembers the newest lease of each role that it has read, also when it changes its connections.
+Where the leader names none, a process believes it only if the lease that it remembers may have been deleted: released 72 hours ago, its holder gone for 30 days, or older than the noted loss.
 Where the leader names an older one, every act on that role hears `unavailable`, the log says `the leader names an older lease than this process has seen`, and no owner of a suspended agent hears that nothing waits.
 
 1. Let each of the other servers lead the stream `KV_envoy_role_leases` in turn.
@@ -356,17 +373,21 @@ Where the leader names an older one, every act on that role hears `unavailable`,
 
 When the bucket of the leases is lost as a whole:
 
-1. Note the time of the loss: set `leases_lost_at` to it in both records of `envoy_role_groups`.
+1. Delete the bucket if it still stands, so that nobody claims a role in between.
 
-2. Wait 30 seconds.
+2. Set `leases_lost_at` to the present time, not to the time of the loss, in both records of `envoy_role_groups`.
+
+3. Wait 30 seconds.
    A process can go by the old record for that long.
    In a new bucket it could then give a role an epoch below the last one, and what the new holder does would count as an old holder's.
 
-3. Make the bucket again.
+4. Make the bucket again.
+
+5. If a role stays `unavailable`, set `leases_lost_at` to the present time once more.
 
 Without the note each role that a process has seen in the old bucket is `unavailable`.
 A process that has just started has seen nothing, and believes what the leader names.
-So does one that could not follow the leases for 50 minutes, since the note of a deletion ends after one hour.
+So does one that could not follow the leases for 50 minutes, since a role can have been released and its lease deleted by then.
 
 ## Logs
 

@@ -58,8 +58,31 @@ func TestStoreContract(t *testing.T) {
 			return mend
 		}
 		asker := connect(t, cluster.URL())
-		rig.Aim = func(t *testing.T, subject string) {
-			if err := asker.PublishRequest("$JS.API.STREAM.INFO."+stream, placed(subject), nil); err != nil {
+		other := stream + "_OTHER"
+		cluster.CreateStream(t, nats.StreamConfig{Name: other, Subjects: []string{"other." + native.RoleMailboxPrefix + ">"}, Replicas: 1, AllowDirect: true})
+		t.Cleanup(func() {
+			if err := cluster.JetStream(t).DeleteStream(other); err != nil {
+				t.Error(err)
+			}
+		})
+		rig.Aim = func(t *testing.T, subject, answer string) {
+			ask, request := "$JS.API.DIRECT.GET."+other, `{"last_by_subj":"other.`+subject+`"}`
+			block := "NATS/1.0\r\nEnvoy-Role-Copy: record\r\n\r\n"
+			switch answer {
+			case rolemailboxtest.NoCopy:
+				ask, request = "$JS.API.STREAM.INFO."+stream, ""
+			case rolemailboxtest.HiddenHeaders:
+				block += "After: the empty line\r\n\r\n"
+			case rolemailboxtest.NoHeader:
+				request = strings.Replace(request, "}", `,"no_hdr":true}`, 1)
+			}
+			last := streamState(t, cluster.JetStream(t), other).LastSeq
+			testnats.PublishHeaderBlock(t, cluster.Servers[0].URL(), "", "other."+subject, []byte(block), []byte("planted"))
+			testwait.Until(t, "the message to be stored that the answer copies", func() (uint64, bool) {
+				now := streamState(t, cluster.JetStream(t), other).LastSeq
+				return now, now > last
+			})
+			if err := asker.PublishRequest(ask, placed(subject), []byte(request)); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -69,6 +92,26 @@ func TestStoreContract(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+		}
+		rig.Stray = func(t *testing.T, ours map[string]string) (foreign []string, own string) {
+			pulled, js := "other."+native.RoleMailboxPrefix+"pulled", cluster.JetStream(t)
+			elsewhere := ((ofAB + 1) % topology.RoleMailStreams).Prefix() + "a.b."
+			header := nats.Header{}
+			for name, value := range ours {
+				header.Set(name, value)
+			}
+			for subject, header := range map[string]nats.Header{pulled: nil, elsewhere + "foreign": nil, elsewhere + "own": header} {
+				if _, err := js.PublishMsg(&nats.Msg{Subject: subject, Header: header, Data: []byte("a stray")}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := js.AddConsumer(other, &nats.ConsumerConfig{Durable: "pull", AckPolicy: nats.AckNonePolicy, DeliverPolicy: nats.DeliverLastPolicy}); err != nil {
+				t.Fatal(err)
+			}
+			if err := asker.PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+other+".pull", ofAB.Prefix()+"a.b.pulled", []byte("1")); err != nil {
+				t.Fatal(err)
+			}
+			return []string{pulled, elsewhere + "foreign"}, elsewhere + "own"
 		}
 		rig.Stored = func(t *testing.T) []string {
 			var stored []string

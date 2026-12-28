@@ -28,7 +28,6 @@ func (g groups) Read(ctx context.Context) (roleservice.Groups, error) {
 	if err != nil {
 		return roleservice.Groups{}, err
 	}
-	g.seen.note(small.LeasesLostAt, small.RestoredAt, rest.LeasesLostAt, rest.RestoredAt)
 	info, err := g.bucket.info(ctx)
 	if err != nil {
 		return roleservice.Groups{}, err
@@ -36,7 +35,9 @@ func (g groups) Read(ctx context.Context) (roleservice.Groups, error) {
 	if small.Side == roleservice.SideMissing {
 		return roleservice.Groups{StoreTime: info.TimeStamp}, nil
 	}
-	return roleservice.Groups{Small: small, Rest: rest, InSmall: inSmall, StoreTime: info.TimeStamp}, nil
+	read := roleservice.Groups{Small: small, Rest: rest, InSmall: inSmall, StoreTime: info.TimeStamp}
+	g.seen.note(read)
+	return read, nil
 }
 
 func (g groups) record(ctx context.Context, key string) (roleservice.Group, map[string]bool, error) {

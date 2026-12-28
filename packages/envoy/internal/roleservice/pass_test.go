@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/rolemailbox"
+	"github.com/sjawhar/envoy/internal/rolemailbox/rolemailboxtest"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -375,6 +377,20 @@ func TestMailThatCannotBeReadIsCountedAndStopsNothing(t *testing.T) {
 		t.Errorf("after 72 hours %d and %d copies are left, want the one of each role that cannot be read", s.waiting("reviewer"), s.waiting("tester"))
 	}
 	s.wants(unreadableSeries, 3)
+}
+
+func TestAPassLeavesTheOperatorsBarrierAlone(t *testing.T) {
+	const stray = "notifications.agent.ses_1"
+	barrier := rolemailboxtest.Barrier(1)
+	s := plainScene(t)
+	s.world.Mail.Aim(barrier)
+	s.world.Mail.Aim(stray)
+	if err := s.engine.Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if left := s.world.Mail.Stored(); !slices.Equal(left, []string{barrier}) {
+		t.Errorf("after a pass the mailboxes' streams hold %q, want the barrier", left)
+	}
 }
 
 func TestRunPassesAtOnceAndThenEachMinute(t *testing.T) {

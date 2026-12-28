@@ -43,7 +43,9 @@ type StreamValue struct {
 	Subject string
 	Seq     uint64
 	Marker  bool
-	Data    []byte
+	// FromServer is that of SubjectRead.
+	FromServer bool
+	Data       []byte
 }
 
 // LastValue reads the newest message on subject from the leader of stream. It answers the zero
@@ -174,6 +176,7 @@ func storedValue(ctx context.Context, api JetStreamAPI, stream string, request a
 	}
 	value := StreamValue{Subject: got.Message.Subject, Seq: got.Message.Sequence}
 	if len(got.Message.Header) > 0 {
+		value.FromServer = !WrittenByClient(got.Message.Header)
 		header, err := nats.DecodeHeadersMsg(got.Message.Header)
 		if err != nil {
 			return StreamValue{}, fmt.Errorf("decode the headers of message %d: %w", got.Message.Sequence, err)

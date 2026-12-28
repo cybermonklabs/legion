@@ -33,10 +33,14 @@ func answerAt(t *testing.T, world *storetest.World, key string) native.Answer {
 	return answer
 }
 
+// hears is what the owner of the mark reads: an answer with another id says nothing to it.
 func (s *passScene) hears(what, want string) {
 	s.Helper()
 	got := answerAt(s.T, s.world, answerOfA)
-	if got.State != want || want != "" && got.ID != standing.ID {
+	if got.ID != standing.ID {
+		got.State = ""
+	}
+	if got.State != want {
 		s.Errorf("%s: the owner reads %+v, want %q for %s", what, got, want, standing.ID)
 	}
 }
@@ -195,8 +199,8 @@ func TestNothingWaitsIsSaidOnlyOverTheKeysOfTheRoles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := len(written); n != 4 || written[0] != "Links.Delete "+answerOfA || written[n-1] != "Links.Write "+answerOfA {
-		t.Errorf("a pass writes %q, want a marker for the answer, the two keys and then the answer", written)
+	if n := len(written); n != 4 || written[0] != "Links.Write "+answerOfA || written[n-1] != "Links.Write "+answerOfA {
+		t.Errorf("a pass writes %q, want an answer to no mark, the two keys and then the answer", written)
 	}
 	s = newPassScene(t)
 	suspendedAgent(s)
@@ -393,7 +397,7 @@ func TestWhatComesWhileAPassAnswersIsNotCovered(t *testing.T) {
 			s.world.Mark(markOfA, rolelease.Mark{Stands: rolelease.No, EndedAt: s.world.Now()})
 			s.claims("tester", "ses_a", native.RoleClaimModeSoft)
 			s.world.Mark(markOfA, rolelease.Mark{Stands: rolelease.Yes, ID: randomID("mark-2"), SetAt: s.world.Now()})
-		}, "", ""},
+		}, strings.Repeat("0", 32), "waits"},
 	} {
 		t.Run(what, func(t *testing.T) {
 			s := newPassScene(t)
@@ -403,7 +407,7 @@ func TestWhatComesWhileAPassAnswersIsNotCovered(t *testing.T) {
 				t.Fatal(err)
 			}
 			if got := answerAt(t, s.world, answerOfA); got.ID != row.id || got.State != row.answer {
-				t.Errorf("the owner reads %+v, want %q for %s", got, row.answer, row.id)
+				t.Errorf("the answer is %+v, want %q for %s", got, row.answer, row.id)
 			}
 		})
 	}

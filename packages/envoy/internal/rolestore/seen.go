@@ -1,47 +1,55 @@
 package rolestore
 
 import (
+	"bytes"
 	"errors"
 	"maps"
 	"sync"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/roleservice"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
 const trustSeen = 50 * time.Minute
 
 var errOlder = errors.New("the leader names an older lease than this process has seen")
 
-// SeenLeases is what one process has seen of the leases, over all its connections. A server that searches
-// wrongly can name an older record of a key, or none, and says nothing of it.
+// SeenLeases is the newest good lease of each role that one process has read at the leader, over all its
+// connections. A server that searches wrongly can name an older record of a key, or none, and says nothing of it.
+// A deletion leaves nothing behind, so a lease that is not there any more has to show by itself that it may be
+// gone (rolelease.Lease.MayBeGone). A lease that this release cannot decode is not remembered.
 //
-// It forgets when the record of a group notes a later loss or restore, and after 50 minutes without a whole copy
-// of the leases: the marker of a deletion ends after one hour, so a deletion can have been missed by then. A
-// bucket that was made again without such a note ends nothing, since its empty leases would give every role away.
+// It forgets when the record of a group notes a later loss or restore, and after 50 minutes without a whole copy of
+// the leases: a role can have been released and its lease deleted by then. A bucket that is made again ends nothing
+// by itself, since its empty leases would give every role away.
 type SeenLeases struct {
 	now func() time.Time
 
 	mu       sync.Mutex
-	keys     map[string]sight
+	leases   map[string]sight
+	noted    bool
+	losses   losses
+	inSmall  map[string]bool
 	followed time.Time
-	noted    []time.Time
 }
 
-// sight is the newest revision that was seen of a key, and the newest that looked good. It is refused from a read
-// at the leader that gave an older one until the next one that did not.
+// sight is a lease as it was read. It is refused from a read at the leader that gave an older one until the next
+// one that did not.
 type sight struct {
-	newest, good         uint64
-	deleted, goodDeleted bool
-	refused              bool
+	revision uint64
+	value    []byte
+	lease    rolelease.Lease
+	refused  bool
 }
 
 // NewSeenLeases is the memory of a process that has seen no lease yet.
 func NewSeenLeases(now func() time.Time) *SeenLeases {
-	return &SeenLeases{now: now, keys: map[string]sight{}, followed: now()}
+	return &SeenLeases{now: now, leases: map[string]sight{}, followed: now()}
 }
 
-// ahead says that an answer of this revision, 0 for no record, is older than what was seen.
-func (s sight) ahead(revision uint64) bool {
-	return revision < s.newest && (revision > 0 || !s.deleted)
+func (s sight) is(l lease) bool {
+	return !s.refused && s.revision == l.revision && bytes.Equal(s.value, l.value)
 }
 
 func (s *SeenLeases) of(key string) sight {
@@ -51,40 +59,60 @@ func (s *SeenLeases) of(key string) sight {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.forgetIfLate()
-	return s.keys[key]
+	return s.leases[key]
 }
 
 func (s *SeenLeases) all() (map[string]sight, time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.forgetIfLate()
-	return maps.Clone(s.keys), s.now()
+	return maps.Clone(s.leases), s.now()
 }
 
-func (s *SeenLeases) saw(key string, revision uint64, deleted, good bool) {
-	if s == nil || revision == 0 {
-		return
+// older says whether an answer of the leader is older than what was seen before it was asked. The revision is that
+// of the last good value, 0 for none.
+func (s *SeenLeases) older(key string, seen sight, revision uint64) bool {
+	if revision > 0 || seen.revision == 0 {
+		return revision < seen.revision
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.forgetIfLate()
-	seen := s.keys[key]
-	seen.refused = false
-	if revision > seen.newest {
-		seen.newest, seen.deleted = revision, deleted
+	lostAt := s.losses.rest
+	if s.inSmall[key] {
+		lostAt = s.losses.small
 	}
-	if good && revision > seen.good {
-		seen.good, seen.goodDeleted = revision, deleted
+	return !seen.lease.MayBeGone(s.now(), lostAt)
+}
+
+// saw notes what the leader answered for a key after seen was asked for. A newer lease that came in between stays.
+func (s *SeenLeases) saw(key string, seen sight, record roleservice.Record) {
+	if s == nil {
+		return
 	}
-	s.keys[key] = seen
+	var read sight
+	if role, err := rolelease.ParseRole(key); err == nil && record.Found {
+		if lease, err := rolelease.DecodeLease(role, record.Value); err == nil {
+			read = sight{revision: record.Revision, value: record.Value, lease: lease}
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch now := s.leases[key]; {
+	case now.revision > max(seen.revision, record.Revision):
+	case read.revision > 0:
+		s.leases[key] = read
+	default:
+		delete(s.leases, key)
+	}
 }
 
 func (s *SeenLeases) refuse(key string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	seen := s.keys[key]
-	seen.refused = true
-	s.keys[key] = seen
+	if seen, there := s.leases[key]; there {
+		seen.refused = true
+		s.leases[key] = seen
+	}
 }
 
 func (s *SeenLeases) followedAt(at time.Time) {
@@ -95,26 +123,36 @@ func (s *SeenLeases) followedAt(at time.Time) {
 	}
 }
 
-// note takes the losses and restores that the groups' records name, each in its own place. The first ones say
-// nothing of what this process has seen before them.
-func (s *SeenLeases) note(losses ...time.Time) {
+// losses are the last times that the groups' records note: when the leases of each group were lost, and when the
+// stores of either were restored.
+type losses struct{ small, rest, restored time.Time }
+
+func latest(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}
+
+// note takes the losses and restores of the groups' records. The first ones say nothing of what this process has
+// seen before them.
+func (s *SeenLeases) note(groups roleservice.Groups) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.noted == nil {
-		s.noted = losses
-		return
+	now := losses{
+		small:    latest(s.losses.small, groups.Small.LeasesLostAt),
+		rest:     latest(s.losses.rest, groups.Rest.LeasesLostAt),
+		restored: latest(s.losses.restored, latest(groups.Small.RestoredAt, groups.Rest.RestoredAt)),
 	}
-	for i, at := range losses {
-		if at.After(s.noted[i]) {
-			s.noted[i] = at
-			clear(s.keys)
-		}
+	if s.noted && now != s.losses {
+		clear(s.leases)
 	}
+	s.noted, s.losses, s.inSmall = true, now, groups.InSmall
 }
 
 func (s *SeenLeases) forgetIfLate() {
 	if now := s.now(); now.Sub(s.followed) > trustSeen {
-		clear(s.keys)
+		clear(s.leases)
 		s.followed = now
 	}
 }

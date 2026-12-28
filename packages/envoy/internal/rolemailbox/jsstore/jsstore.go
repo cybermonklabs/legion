@@ -134,18 +134,18 @@ func (s *Store) Subjects(ctx context.Context, of rolemailbox.Name) ([]string, er
 	if err != nil {
 		return nil, err
 	}
-	return at.subjects(ctx, mailbox+".*")
+	copies, _, err := at.subjects(ctx, mailbox+".*")
+	return copies, err
 }
 
 // Parts implements rolemailbox.Store. It asks each stream for a small answer first, so that a missing leader
 // shows within the limit of a read. One answer of a list holds at most 100,000 subjects: a copy that ends
-// between two answers can hide another one, which the next call lists. What is no copy, such as the barrier of
-// a hold, is left out.
+// between two answers can hide another one, which the next call lists.
 func (s *Store) Parts(ctx context.Context) []rolemailbox.Part {
 	parts := make([]rolemailbox.Part, len(s.streams))
 	var group sync.WaitGroup
 	for n := range s.streams {
-		group.Go(func() { parts[n].Subjects, parts[n].Err = s.streams[n].all(ctx) })
+		group.Go(func() { parts[n].Subjects, parts[n].Strays, parts[n].Err = s.streams[n].all(ctx) })
 	}
 	group.Wait()
 	return parts
@@ -163,6 +163,22 @@ func (s *Store) End(ctx context.Context, subject string, sequence uint64) error 
 		return fmt.Errorf("%w: a delete of %q at 0", rolemailbox.ErrInvalid, subject)
 	}
 	return at.end(ctx, placed, sequence)
+}
+
+// EndStray implements rolemailbox.Store.
+func (s *Store) EndStray(ctx context.Context, part int, subject string, keep func(c rolemailbox.Copy) bool) error {
+	if !rolemailbox.Literal(subject) {
+		return fmt.Errorf("%w: a delete of %q", rolemailbox.ErrInvalid, subject)
+	}
+	at := &s.streams[part]
+	c, err := at.read(ctx, subject)
+	if err != nil {
+		return err
+	}
+	if keep(c) {
+		return fmt.Errorf("%w: %s", rolemailbox.ErrUnreadable, subject)
+	}
+	return at.end(ctx, subject, c.Sequence)
 }
 
 const (
@@ -210,6 +226,7 @@ type config struct {
 	MaxMsgsPerSubject    int64             `json:"max_msgs_per_subject"`
 	DiscardNewPerSubject bool              `json:"discard_new_per_subject"`
 	AllowRollup          bool              `json:"allow_rollup_hdrs"`
+	DenyPurge            bool              `json:"deny_purge"`
 	Retention            string            `json:"retention"`
 }
 
@@ -232,6 +249,8 @@ func (s *stream) judge(c config) error {
 		return fmt.Errorf("%w: %s drops an unread message for a newer one on its subject (discard_new_per_subject)", errUnfit, s.name)
 	case c.AllowRollup:
 		return fmt.Errorf("%w: %s lets a message roll up unread ones (allow_rollup_hdrs)", errUnfit, s.name)
+	case c.DenyPurge:
+		return fmt.Errorf("%w: %s lets no message end (deny_purge)", errUnfit, s.name)
 	case c.Retention != "limits":
 		return fmt.Errorf("%w: %s keeps a message only while a consumer waits for it (retention %s)", errUnfit, s.name, c.Retention)
 	}
@@ -379,7 +398,7 @@ func copyOf(a answer) (rolemailbox.Copy, error) {
 		return rolemailbox.Copy{}, fmt.Errorf("%w: an answer without a message", rolemailbox.ErrTryAgain)
 	}
 	meta := map[string]string{}
-	if len(m.Header) > 0 {
+	if bus.WrittenByClient(m.Header) {
 		fields, err := nats.DecodeHeadersMsg(m.Header)
 		if err != nil {
 			return rolemailbox.Copy{}, fmt.Errorf("%w: the header of %s: %v", rolemailbox.ErrUnreadable, m.Subject, err)
@@ -392,32 +411,43 @@ func copyOf(a answer) (rolemailbox.Copy, error) {
 	return rolemailbox.Copy{Ref: rolemailbox.Ref{ID: rolemailbox.ID(id), Sequence: m.Sequence}, First: m.Time, Meta: meta, Body: m.Data}, nil
 }
 
-func (s *stream) all(ctx context.Context) ([]string, error) {
+func (s *stream) all(ctx context.Context) (copies, strays []string, err error) {
 	if _, err := s.info(ctx, infoRequest{}); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	return s.subjects(ctx, wholeStream)
 }
 
-func (s *stream) subjects(ctx context.Context, filter string) ([]string, error) {
-	var subjects []string
+func (s *stream) subjects(ctx context.Context, filter string) (copies, strays []string, err error) {
 	for read := 0; ; {
 		listed, err := s.info(ctx, infoRequest{filter, read})
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for placed := range listed.State.Subjects {
-			subject := native.RoleMailboxPrefix + strings.TrimPrefix(placed, s.prefix)
-			if _, _, ok := rolemailbox.Parse(subject); ok {
-				subjects = append(subjects, subject)
+			if subject, ok := s.copyAt(placed); ok {
+				copies = append(copies, subject)
+			} else if placed != s.number.HoldBarrier() {
+				strays = append(strays, placed)
 			}
 		}
 		read += len(listed.State.Subjects)
 		if len(listed.State.Subjects) == 0 || read >= listed.Total {
-			slices.Sort(subjects)
-			return slices.Compact(subjects), nil
+			slices.Sort(copies)
+			slices.Sort(strays)
+			return slices.Compact(copies), slices.Compact(strays), nil
 		}
 	}
+}
+
+func (s *stream) copyAt(placed string) (subject string, ok bool) {
+	mailbox, ours := strings.CutPrefix(placed, s.prefix)
+	subject = native.RoleMailboxPrefix + mailbox
+	if _, _, whole := rolemailbox.Parse(subject); !ours || !whole {
+		return "", false
+	}
+	words := strings.Split(mailbox, ".")
+	return subject, topology.RoleMailStreamOf(words[0], words[1]) == s.number
 }
 
 func (s *stream) end(ctx context.Context, subject string, sequence uint64) error {

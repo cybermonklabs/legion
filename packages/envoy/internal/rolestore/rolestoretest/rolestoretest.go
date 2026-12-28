@@ -4,8 +4,10 @@ package rolestoretest
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -53,19 +55,21 @@ func Configs() map[string]nats.StreamConfig {
 	}
 	for _, bucket := range Buckets() {
 		config := nats.StreamConfig{
-			Subjects: []string{"$KV." + bucket + ".>"}, MaxMsgsPerSubject: 1, Discard: nats.DiscardNew, AllowDirect: true, AllowRollup: true,
+			Subjects: []string{"$KV." + bucket + ".>"}, MaxMsgsPerSubject: 1, Discard: nats.DiscardNew, AllowDirect: true,
 		}
 		switch bucket {
 		case bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleGroupsBucket:
-			config.MaxMsgsPerSubject, config.AllowMsgTTL = rolestore.KeptValues, true
+			config.MaxMsgsPerSubject = rolestore.KeptValues
 		case bus.RoleOutcomesBucket:
-			config.MaxAge, config.AllowMsgTTL = rolelease.CopyAge, true
+			config.MaxAge = rolelease.CopyAge
 		case native.MarksBucket:
 			row, err := topology.SessionMarks(id.New())
 			if err != nil {
 				panic(err)
 			}
 			config = *row.Stream
+		default:
+			config.AllowRollup = true
 		}
 		configs["KV_"+bucket] = config
 	}
@@ -149,10 +153,18 @@ func Delete(t testing.TB, conn *nats.Conn, stream string) {
 	}
 }
 
-// Put writes a record as it is.
+// Put writes a record as it is, in place of the newest one.
 func Put(t testing.TB, conn *nats.Conn, bucket, key string, value []byte) {
 	t.Helper()
-	write(t, conn, &nats.Msg{Subject: "$KV." + bucket + "." + key, Data: value})
+	subject := "$KV." + bucket + "." + key
+	last := uint64(0)
+	switch newest, err := jetStream(t, conn).GetLastMsg("KV_"+bucket, subject); {
+	case err == nil:
+		last = newest.Sequence
+	case !errors.Is(err, nats.ErrMsgNotFound):
+		t.Fatalf("read %s: %v", subject, err)
+	}
+	write(t, conn, &nats.Msg{Subject: subject, Data: value, Header: nats.Header{nats.ExpectedLastSubjSeqHdr: {strconv.FormatUint(last, 10)}}})
 }
 
 // Drop leaves a delete marker under the key.
@@ -249,8 +261,8 @@ func (m Marks) write(name rolelease.MarkName, write func(context.Context, markst
 	}
 }
 
-// Private writes the whole list of the private projects with its marker, as Dispatch does: a project that
-// is public again leaves a delete marker.
+// Private writes the whole list of the private projects with its marker, as Dispatch does: each value without
+// a header, and a delete marker for a project that is public again.
 func Private(t testing.TB, conn *nats.Conn, projects ...string) {
 	t.Helper()
 	prefix := "$KV." + bus.PrivateProjectsBucket + "."
@@ -259,12 +271,12 @@ func Private(t testing.TB, conn *nats.Conn, projects ...string) {
 		t.Fatal(err)
 	}
 	for _, project := range projects {
-		Put(t, conn, bus.PrivateProjectsBucket, project, []byte("private"))
+		write(t, conn, &nats.Msg{Subject: prefix + project, Data: []byte("private")})
 	}
 	for subject := range listed.State.Subjects {
 		if key := strings.TrimPrefix(subject, prefix); key != bus.PrivateProjectsSyncedKey && !slices.Contains(projects, key) {
 			Drop(t, conn, bus.PrivateProjectsBucket, key)
 		}
 	}
-	Put(t, conn, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey, []byte(time.Now().UTC().Format(time.RFC3339Nano)))
+	write(t, conn, &nats.Msg{Subject: prefix + bus.PrivateProjectsSyncedKey, Data: []byte(time.Now().UTC().Format(time.RFC3339Nano))})
 }

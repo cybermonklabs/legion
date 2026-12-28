@@ -61,25 +61,31 @@ func (r *rig) hides(record *nats.RawStreamMsg) {
 	}
 }
 
-// deletesForGood deletes a lease, shows it to the replicas that run, and waits for the note of it to end.
-func (r *rig) deletesForGood(of rolelease.Role) {
+// deletes takes a lease away as a person does, with all its values.
+func (r *rig) deletes(of rolelease.Role) {
 	r.t.Helper()
-	js, err := bus.JetStreamOn(r.admin)
+	if err := r.leases().PurgeStream(leasesStore, &nats.StreamPurgeRequest{Subject: leaseOf + of.Key()}); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// writes stores a lease as a replica would have done some time ago.
+func (r *rig) writes(l rolelease.Lease) {
+	r.t.Helper()
+	text, err := rolelease.EncodeLease(l)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	leases, err := bus.OpenKeyValue(testwait.Context(r.t), r.admin, js, bus.RoleLeasesBucket)
-	if err != nil {
+	rolestoretest.Put(r.t, r.admin, bus.RoleLeasesBucket, l.Role.Key(), text)
+}
+
+func (r *rig) hasLease(of rolelease.Role) bool {
+	r.t.Helper()
+	_, err := r.leases().GetLastMsg(leasesStore, leaseOf+of.Key())
+	if err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
 		r.t.Fatal(err)
 	}
-	if err := leases.PurgeWithin(testwait.Context(r.t), of.Key(), r.newestLease(of).Sequence, time.Second); err != nil {
-		r.t.Fatal(err)
-	}
-	r.pass()
-	testwait.Until(r.t, "the note of the deletion to end", func() (error, bool) {
-		_, err := r.leases().GetLastMsg(leasesStore, leaseOf+of.Key())
-		return err, errors.Is(err, nats.ErrMsgNotFound)
-	})
+	return err == nil
 }
 
 func (r *rig) notesALoss() {
@@ -163,7 +169,8 @@ func TestAnOlderLeaseIsNotBelieved(t *testing.T) {
 		worker.beat()
 		nobodyIsBelieved("both agents are silent")
 
-		rolestoretest.Drop(t, r.admin, bus.RoleLeasesBucket, reviewer.Key())
+		r.deletes(reviewer)
+		nobodyIsBelieved("the older lease is deleted, and nobody noted the time")
 		r.notesALoss()
 		r.pass()
 		holder.beat()
@@ -206,24 +213,81 @@ func TestAnOlderLeaseIsNotBelieved(t *testing.T) {
 			}
 		})
 	})
-	t.Run("a deleted lease is no older one", func(t *testing.T) {
+	for name, last := range map[string]func(now time.Time) rolelease.Lease{
+		"a lease that was released": func(now time.Time) rolelease.Lease {
+			return rolelease.Lease{Role: reviewer, Epoch: 7, ReleasedAt: now.Add(-71 * time.Hour)}
+		},
+		"a lease whose holder went": func(now time.Time) rolelease.Lease {
+			holder := rolelease.Holder{Session: "ses_gone", Process: "p1", Principal: lovelace, Owner: owner, ClaimedAt: now.Add(-40 * 24 * time.Hour)}
+			return rolelease.Lease{Role: reviewer, Holder: &holder, Epoch: 7, GoneAt: now.Add(time.Hour - 30*24*time.Hour)}
+		},
+	} {
+		t.Run(name+" is deleted by one replica, and the other believes it", func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			r.writes(last(r.clock.Now().UTC().Truncate(time.Millisecond)))
+			r.pass()
+			r.clock.Pass(31 * time.Minute)
+			r.pass()
+			r.clock.Pass(31 * time.Minute)
+			if err := r.replicas[0].engine.Pass(testwait.Context(t)); err != nil {
+				t.Fatal(err)
+			}
+			if r.hasLease(reviewer) {
+				t.Fatal("the clean-up deletes no lease")
+			}
+			back := r.agent("ses_gone")
+			back.beat()
+			r.onlyThrough(r.replicas[1], func() {
+				r.send(r.daemon, reviewer, "waits", "waits")
+				back.isFree("the other replica deleted the lease, a message waits, and the agent is back")
+				if got := back.triesToClaim(soft); got.Result != native.RoleClaimResultHeld {
+					t.Errorf("a claim of the free role hears %+v", got)
+				}
+			})
+		})
+	}
+	t.Run("every lease is gone at once, and the bucket is the same", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t)
+		a, other := r.agent("ses_a").holds(), r.agent("ses_other")
+		r.pass()
+		if err := r.leases().PurgeStream(leasesStore); err != nil {
+			t.Fatal(err)
+		}
+		a.nobodyKnows("the leases are gone", other)
+		r.clock.Pass(49 * time.Minute)
+		r.changesConnections()
+		a.nobodyKnows("49 minutes later", other)
+	})
+	t.Run("a replica that followed nothing for 50 minutes has seen nothing", func(t *testing.T) {
 		t.Parallel()
 		r := newRig(t)
 		a := r.agent("ses_a").holds()
 		r.pass()
-		away := r.replicas[0]
-		away.dies()
-		away.end()
-		r.deletesForGood(reviewer)
-		a.isFree("the replica saw the deletion")
-		r.clock.Pass(61 * time.Minute)
-		away.opens(r.cluster.URL())
-		r.onlyThrough(away, func() {
-			a.isFree("the replica was away for the deletion")
-			if got := a.triesToClaim(soft); got.Result != native.RoleClaimResultHeld {
-				t.Errorf("a claim of the free role hears %+v", got)
-			}
-		})
+		r.deletes(reviewer)
+		r.clock.Pass(51 * time.Minute)
+		a.isFree("51 minutes after the last whole copy")
+	})
+	t.Run("a role is claimed between the note of a loss and the new bucket", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t)
+		former, holder, other := r.agent("ses_former").holds(), r.agent("ses_holder"), r.agent("ses_other")
+		r.pass()
+		r.notesALoss()
+		r.pass()
+		r.clock.Pass(lossWait)
+		holder.beat()
+		if got := holder.claim(hard); got.Result != native.RoleClaimResultHeld {
+			t.Fatalf("a hard claim hears %+v", got)
+		}
+		r.pass()
+		r.lose(leasesStore)
+		r.changesConnections()
+		holder.nobodyKnows("the lease is younger than the note", other)
+		r.notesALoss()
+		r.pass()
+		former.isFree("the time is noted once more")
 	})
 	t.Run("the bucket is made anew without a note", func(t *testing.T) {
 		t.Parallel()
@@ -265,8 +329,8 @@ func TestAnOlderLeaseIsNotBelieved(t *testing.T) {
 
 		r.notesALoss()
 		r.pass()
-		r.deletesForGood(reviewer)
+		r.deletes(reviewer)
 		spoils()
-		holder.isFree("a deleted lease is spoiled after its note has ended")
+		holder.isFree("a deleted lease is spoiled afterwards")
 	})
 }

@@ -65,6 +65,9 @@ func engineSubjects(t *testing.T) []string {
 	}
 	return slices.Concat(subjects, engineNotices(t), []string{
 		"$JS.API.STREAM.INFO." + bus.Stream,
+		"$JS.API.STREAM.PURGE." + leases,
+		"$JS.API.STREAM.PURGE.KV_" + bus.RoleSuccessionBucket,
+		"$JS.API.STREAM.PURGE.KV_" + bus.RoleGroupsBucket,
 		"$JS.API.CONSUMER.CREATE." + leases + ".watch.$KV." + bus.RoleLeasesBucket + ".>",
 		"$JS.API.CONSUMER.DELETE." + leases + ".watch",
 		"$JS.FC." + leases + ".watch.x1",
@@ -154,10 +157,10 @@ func TestTheRoleStorageGrantRefusesByName(t *testing.T) {
 		if stream != leases {
 			refused = append(refused, "$JS.API.CONSUMER.CREATE."+stream+".c", "$JS.API.CONSUMER.CREATE."+stream+".c.>", "$JS.API.CONSUMER.DELETE."+stream+".c")
 		}
-		if !slices.Contains(mail, stream) {
+		if !slices.Contains(append([]string{leases, "KV_" + bus.RoleSuccessionBucket, "KV_" + bus.RoleGroupsBucket}, mail...), stream) {
 			refused = append(refused, "$JS.API.STREAM.PURGE."+stream)
 		}
-		refused = append(refused, "$JS.API.STREAM.CREATE."+stream, "$JS.API.STREAM.UPDATE."+stream, "$JS.API.STREAM.DELETE."+stream, "$JS.API.CONSUMER.MSG.NEXT."+stream+".c")
+		refused = append(refused, "$JS.API.STREAM.MSG.DELETE."+stream, "$JS.API.STREAM.CREATE."+stream, "$JS.API.STREAM.UPDATE."+stream, "$JS.API.STREAM.DELETE."+stream, "$JS.API.CONSUMER.MSG.NEXT."+stream+".c")
 	}
 	for _, bucket := range []string{bus.RoleClaimBucket, native.PresenceBucket, native.MarksBucket, bus.PrivateProjectsBucket} {
 		refused = append(refused, "$KV."+bucket+".k")
@@ -185,6 +188,29 @@ func TestOnlyTheNamedWritersPublishInTheRoleServicesBuckets(t *testing.T) {
 			}
 		}
 		require.ElementsMatch(t, writers, publish, "the grants that publish in %s", bucket)
+	}
+}
+
+func TestOnlyTheRoleServiceDeletesInItsBuckets(t *testing.T) {
+	t.Parallel()
+	for bucket, deletes := range map[string][]string{
+		bus.RoleLeasesBucket: {"RoleStorage()"}, bus.RoleSuccessionBucket: {"RoleStorage()"}, bus.RoleGroupsBucket: {"RoleStorage()"}, bus.RoleOutcomesBucket: nil,
+	} {
+		stream := "KV_" + bucket
+		var purge, single []string
+		for name, grant := range grantTable(t) {
+			if strings.HasPrefix(name, "Operator(") {
+				continue
+			}
+			if len(collisions(grant, []string{"$JS.API.STREAM.PURGE." + stream})) > 0 {
+				purge = append(purge, name)
+			}
+			if len(collisions(grant, []string{"$JS.API.STREAM.MSG.DELETE." + stream})) > 0 {
+				single = append(single, name)
+			}
+		}
+		require.ElementsMatch(t, deletes, purge, "the grants that purge %s", stream)
+		require.Empty(t, single, "the grants that delete a message of %s", stream)
 	}
 }
 

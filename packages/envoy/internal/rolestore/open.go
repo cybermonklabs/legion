@@ -23,8 +23,8 @@ import (
 // What goes to a session leaves on calls, since the login of the stores may send it nothing. seen belongs to the
 // process and outlives its connections. owners are those that set suspend marks here.
 //
-// It makes no store. It is an error if one is missing, if one would drop a message or an outcome before
-// its time, or if one could not put back a value that was spoiled.
+// It makes no store. It is an error if one is missing, if one would drop a message, a record or an outcome
+// before its time, if one could not put back a value that was spoiled, or if one lets nobody delete a key.
 func Open(ctx context.Context, conn, calls *nats.Conn, seen *SeenLeases, owners marks.Owners, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
 	stores, end, err := open(ctx, conn, calls, seen, owners, signals, logger)
 	if err != nil {
@@ -47,18 +47,20 @@ func open(ctx context.Context, conn, calls *nats.Conn, seen *SeenLeases, owners 
 			return roleservice.Stores{}, nil, err
 		}
 	}
-	for _, name := range []string{bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleGroupsBucket} {
+	for _, name := range []string{bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleGroupsBucket, bus.RoleOutcomesBucket} {
 		info, err := buckets[name].info(ctx)
 		if err != nil {
 			return roleservice.Stores{}, nil, err
 		}
 		switch config := info.Config; {
-		case config.MaxMsgsPerSubject < KeptValues:
+		case config.MaxMsgsPerSubject < KeptValues && name != bus.RoleOutcomesBucket:
 			err = fmt.Errorf("bucket %s keeps %d values of a key, not %d (max_msgs_per_subject)", name, config.MaxMsgsPerSubject, KeptValues)
-		case !config.AllowMsgTTL:
-			err = fmt.Errorf("bucket %s allows no message a life of its own (allow_msg_ttl)", name)
-		case !config.AllowRollup:
-			err = fmt.Errorf("bucket %s allows no roll-up (allow_rollup_hdrs)", name)
+		case config.AllowRollup:
+			err = fmt.Errorf("bucket %s lets one message delete others (allow_rollup_hdrs)", name)
+		case config.AllowMsgTTL:
+			err = fmt.Errorf("bucket %s lets a message end before its time (allow_msg_ttl)", name)
+		case config.DenyPurge && name != bus.RoleOutcomesBucket:
+			err = fmt.Errorf("bucket %s lets nobody delete a key (deny_purge)", name)
 		}
 		if err != nil {
 			return roleservice.Stores{}, nil, err

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -41,12 +42,15 @@ func NewStore(now func() time.Time, room int) *Store {
 }
 
 // Aim stores a message that no Put made, unless its subject holds one.
-func (s *Store) Aim(subject string) {
+func (s *Store) Aim(subject string) { s.Stray(subject, nil) }
+
+// Stray is Aim with a header.
+func (s *Store) Stray(subject string, meta map[string]string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, there := s.messages[subject]; !there {
 		_, id, _ := rolemailbox.Parse(subject)
-		s.messages[subject] = rolemailbox.Copy{Ref: rolemailbox.Ref{ID: id, Sequence: s.next(subject)}, First: s.now(), Body: []byte(`{"type":"an answer of the server"}`)}
+		s.messages[subject] = rolemailbox.Copy{Ref: rolemailbox.Ref{ID: id, Sequence: s.next(subject)}, First: s.now(), Meta: meta, Body: []byte(`{"type":"an answer of the server"}`)}
 	}
 }
 
@@ -191,9 +195,21 @@ func (s *Store) Parts(ctx context.Context) []rolemailbox.Part {
 			continue
 		}
 		parts[part].Subjects = s.list(func(_ rolemailbox.Name, subject string) bool { return partOf(subject) == part })
+		for subject := range s.messages {
+			if _, _, ok := rolemailbox.Parse(subject); !ok && partOf(subject) == part && !strings.HasPrefix(subject, barriers) {
+				parts[part].Strays = append(parts[part].Strays, subject)
+			}
+		}
+		slices.Sort(parts[part].Strays)
 	}
 	return parts
 }
+
+const barriers = "barrier."
+
+// Barrier is the subject under which this store holds the barrier of a part. Its subjects have no number of a
+// part, so the real one would name a copy here.
+func Barrier(part topology.RoleMailStream) string { return barriers + strconv.Itoa(int(part)) }
 
 func (s *Store) list(takes func(of rolemailbox.Name, subject string) bool) []string {
 	var listed []string
@@ -229,6 +245,27 @@ func (s *Store) End(ctx context.Context, subject string, sequence uint64) error 
 		return err
 	case c.Sequence > sequence:
 		return rolemailbox.ErrGone
+	}
+	delete(s.messages, subject)
+	return nil
+}
+
+// EndStray implements rolemailbox.Store.
+func (s *Store) EndStray(ctx context.Context, part int, subject string, keep func(c rolemailbox.Copy) bool) error {
+	if !rolemailbox.Literal(subject) {
+		return fmt.Errorf("%w: a delete of %q", rolemailbox.ErrInvalid, subject)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.answers(ctx, topology.RoleMailStream(part)); err != nil {
+		return err
+	}
+	c, err := s.read(subject)
+	if err != nil {
+		return err
+	}
+	if keep(c) {
+		return rolemailbox.ErrUnreadable
 	}
 	delete(s.messages, subject)
 	return nil
