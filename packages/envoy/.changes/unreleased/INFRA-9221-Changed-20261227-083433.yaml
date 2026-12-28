@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The project Documents list reads one page at a time. A document deleted at or before the cursor no longer causes the next page to skip a row. Title checks include files beyond the first page.
+time: 2026-12-27T08:34:33Z
+custom:
+  Issue: INFRA-9221

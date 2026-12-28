@@ -233,6 +233,24 @@ func TestTheProjectReferenceFilterPagesEveryMatchingNameInListOrder(t *testing.T
 		if ids := projectReferenceIDs(got); !slices.Equal(ids, expected) {
 			t.Fatalf("the two v2 pages contain %v, want %v", ids, expected)
 		}
+		query := url.Values{"issue": {"none"}, "reference": {"paged.md"}, "name": {"paged.md"}, "limit": {"20"}, "include_deleted": {strconv.FormatBool(inclusive)}}
+		for start := 0; start < len(expected); start += 20 {
+			answer := dispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/REF/artifacts?"+query.Encode(), nil, "alice")
+			if answer.Code != http.StatusOK {
+				t.Fatalf("combined reference page: %d %s", answer.Code, answer.Body.String())
+			}
+			page := decodeBody[artifactPage](t, answer)
+			end := min(start+20, len(expected))
+			if page.Total != len(expected) || len(page.Items) != end-start || (page.After != "") != (end < len(expected)) {
+				t.Fatalf("offset %d: unexpected reference page of %d/%d with cursor %q", start, len(page.Items), page.Total, page.After)
+			}
+			for i, row := range page.Items {
+				if row.ID != expected[start+i] {
+					t.Fatalf("row %d: got %s, want %s", start+i, row.ID, expected[start+i])
+				}
+			}
+			query.Set("after", page.After)
+		}
 		t.Logf("reference=paged.md include_deleted=%t v1=%v v2=%v", inclusive, expected, projectReferenceIDs(got))
 	}
 	refused := dispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/REF/artifacts?issue=none&reference=paged.md&limit=201", nil, "alice")

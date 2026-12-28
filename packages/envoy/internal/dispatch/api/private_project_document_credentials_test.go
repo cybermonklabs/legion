@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -147,8 +148,17 @@ func TestAnAgentCredentialReadsAPrivateProjectsDocumentWhereItsListCoversIt(t *t
 			return agentRequest(t, rig.handler, http.MethodGet, path, nil, listedToken)
 		}, false},
 	}
+	const list = "/api/v2/projects/{key}/artifacts?issue=none&limit=1"
+	second := createProjectDocument(t, rig.handler, rig.private.project, "next.md", "# Next\n")
+	first := rig.send(t, namingToken, http.MethodGet, rig.private.path(list), nil)
+	requireTaken(t, "read the private project's first page", first, http.StatusOK)
+	cursor := decodeBody[artifactPage](t, first).After
+	if cursor == "" {
+		t.Fatal("the private project's first document has no continuation")
+	}
+	next := list + "&after=" + url.QueryEscape(cursor)
 	for _, pattern := range []string{"/api/v1/artifacts/{id}", "/api/v1/artifacts/{id}/text", "/api/v2/artifacts/{id}?include=text",
-		"/api/v1/projects/{key}/artifacts/{slug}/text", "/api/v2/projects/{key}/artifacts"} {
+		"/api/v1/projects/{key}/artifacts/{slug}/text", "/api/v2/projects/{key}/artifacts", next} {
 		for _, credential := range credentials {
 			if public := credential.send(rig.public.path(pattern)); public.Code != http.StatusOK {
 				t.Errorf("%s: %s reads the public project's document %d %s, want 200", pattern, credential.name, public.Code, public.Body.String())
@@ -157,6 +167,11 @@ func TestAnAgentCredentialReadsAPrivateProjectsDocumentWhereItsListCoversIt(t *t
 			switch {
 			case credential.readsPrivate && private.Code != http.StatusOK:
 				t.Errorf("%s: %s reads the private project's document %d %s, want 200", pattern, credential.name, private.Code, private.Body.String())
+			case credential.readsPrivate && pattern == next:
+				page := decodeBody[artifactPage](t, private)
+				if len(page.Items) != 1 || page.Items[0].ID != second.ID || page.After != "" {
+					t.Errorf("%s: private continuation gave %s, want only %s", credential.name, private.Body.String(), second.ID)
+				}
 			case !credential.readsPrivate:
 				missing := credential.send(missingPlace.path(pattern))
 				want := strings.NewReplacer(missingDocument, rig.private.document, missingProject, rig.private.project).Replace(missing.Body.String())
