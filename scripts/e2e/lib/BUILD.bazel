@@ -52,6 +52,7 @@ _SOURCE_SCAN_DATA = glob(
     exclude = ["**/*.test.ts"],
 ) + [
     "//:.github/scripts/ci-tools.sh",
+    "//bazel/sh:test-lib.sh",
     "//packages/dispatch:reads_scripts_e2e_lib_shell",
     "//packages/envoy/deploy/scripts:compose-refusal.sh",
     "//packages/envoy/scripts:reads_scripts_e2e_lib",
@@ -135,6 +136,25 @@ bun_test(
     directory = "",
     script = None,
     tools = ["tar"],
+)
+
+tool_harness_test(
+    name = "daemon_go_job_credentials_test",
+    size = "small",
+    timeout = "short",
+    src = "daemon-go-job-credentials.test.sh",
+    data = [
+        "daemon-go-job-bazel.py",
+        "daemon-go-job-run.sh",
+        "//bazel/sh:test-lib.sh",
+        "//scripts:e2e/daemon-go-job.sh",
+        "//scripts:e2e/daemon-go-job.yaml",
+    ],
+    tools = [
+        "git",
+        "jq",
+        "pyyaml",
+    ],
 )
 
 harness_test(

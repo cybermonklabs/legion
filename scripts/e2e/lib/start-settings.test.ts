@@ -2406,46 +2406,43 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   });
 
   test("control: a cleared write clears its own word in its own file, and nothing else", () => {
-    const file = "scripts/e2e/lib/daemon-go-job-run.sh";
+    const file = "scripts/e2e/lib/cleared-here.sh";
     const elsewhere = "scripts/e2e/lib/elsewhere.sh";
-    const listed = '"$build_name=$scratch/build-dispatch/bin/$build_name"';
-    const other = '"$build_name=$scratch/$build_name"';
+    const listed = '"DATABASE_URL=$base"';
+    const other = '"DATABASE_URL=$database_url"';
     const read = (path: string, word: string, ...before: string[]) => {
-      let answer: { found: string[]; refused: string[]; met: boolean } | undefined;
+      let answer: { found: string[]; met: boolean } | undefined;
       const text = [...before, 'take() { env "$@"; }', `take ${word}`].join("\n");
       inTree([{ path, text }], (tree) => {
         answer = {
           found: secretSettingsFound(tree).sort(),
-          refused: unreadableStarts(tree),
           met: !clearedWritesNotMet(tree).includes(`${file}: ${listed}`),
         };
       });
       return answer;
     };
-    const given = (at: string, word: string) =>
-      `${at}: take ${word}: a setting whose name is a variable, known only at run time`;
-    const carried = (at: string, word: string) =>
-      `${at}: "$@": an array whose words come at run time, from ${word}`;
-    expect(read(file, listed)).toEqual({
-      found: [],
-      refused: [given(`${file}:3`, listed)],
-      met: true,
-    });
-    expect(read(elsewhere, listed)).toEqual({
-      found: [],
-      refused: [carried(`${elsewhere}:2`, listed), given(`${elsewhere}:3`, listed)],
-      met: false,
-    });
-    expect(read(file, other)).toEqual({
-      found: [],
-      refused: [carried(`${file}:2`, other), given(`${file}:3`, other)],
-      met: false,
-    });
-    expect(read(file, listed, 'build_name="TOKEN=$t"')).toEqual({
-      found: [`${file}:3: TOKEN (through $@)`, `${file}:4: TOKEN (through $build_name)`],
-      refused: [given(`${file}:4`, listed)],
-      met: true,
-    });
+    cleared = new Set([`${file}: ${listed}`]);
+    try {
+      expect(read(file, listed)).toEqual({ found: [`${file}:3: ${listed}`], met: true });
+      expect(read(elsewhere, listed)).toEqual({
+        found: [`${elsewhere}:2: DATABASE_URL (through $@)`, `${elsewhere}:3: ${listed}`],
+        met: false,
+      });
+      expect(read(file, other)).toEqual({
+        found: [`${file}:2: DATABASE_URL (through $@)`, `${file}:3: ${other}`],
+        met: false,
+      });
+      expect(read(file, listed, 'base="TOKEN=$t"')).toEqual({
+        found: [
+          `${file}:3: TOKEN (through $@)`,
+          `${file}:4: ${listed}`,
+          `${file}:4: TOKEN (through $base)`,
+        ],
+        met: true,
+      });
+    } finally {
+      cleared = undefined;
+    }
   });
 
   // Each refusal is a named exception with a checked reason: either no secret-named setting
