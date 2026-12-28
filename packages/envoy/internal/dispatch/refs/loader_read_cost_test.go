@@ -32,6 +32,14 @@ const (
 	loaderSeenDocuments  = 100
 )
 
+func itemTriggers(action string) string {
+	var statements strings.Builder
+	for _, table := range []string{"issues", "comments", "asks", "messages", "graph_nodes"} {
+		statements.WriteString("alter table " + table + " " + action + " trigger user;")
+	}
+	return statements.String()
+}
+
 func seedLoaderReads(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	node := func(kind, id, from string) string {
@@ -42,13 +50,6 @@ func seedLoaderReads(t *testing.T, ctx context.Context, pool *store.Pool) {
 				case when n % 70 = 10 then 'gone' when n % 90 = 20 then 'proposed' else 'live' end,
 				now(), '{"kind":"user","id":"alice"}', 0
 			from ` + from
-	}
-	itemTriggers := func(action string) string {
-		var statements strings.Builder
-		for _, table := range []string{"issues", "comments", "asks", "messages", "graph_nodes"} {
-			statements.WriteString("alter table " + table + " " + action + " trigger user;")
-		}
-		return statements.String()
 	}
 	seedInOneTransaction(t, ctx, pool, "loaders' fixture", []struct{ what, statement string }{
 		{"turn the fixture's triggers off", itemTriggers("disable")},
@@ -289,6 +290,102 @@ func TestEachLoaderReadsThroughAnIndexAndTheStoreOncePerList(t *testing.T) {
 			explaintest.RequireControlFails(t, "main c38ec898's "+list.kind+" loader over "+list.name+" under "+mode, "the control",
 				"a read of the store once a list from a read once a row", plan, func(tb testing.TB) { requireStoreReadOnce(tb, mode, "bob", plan) })
 		}
+	}
+}
+
+const (
+	replyChains        = 4
+	replyChainDepth    = 75
+	replyChainStrays   = 5000
+	replyReadsPerTable = 5
+)
+
+func seedReplyChains(t *testing.T, ctx context.Context, pool *store.Pool) []string {
+	t.Helper()
+	seedInOneTransaction(t, ctx, pool, "reply chains", []struct{ what, statement string }{
+		{"turn the fixture's triggers off", itemTriggers("disable")},
+		{"create the project", `insert into projects (key, name, default_assignee) values ('CHN', 'CHN', 'alice')`},
+		{"create the issue", `insert into issues (key, project_key, number, title, created_by, rank) values ('CHN-1', 'CHN', 1, 'Chains', '{"kind":"user","id":"alice"}', 'U')`},
+		{"create the issue's spec and another document", `
+			insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by)
+			select md5('chn-doc-' || n)::uuid, 'CHN-1', 'CHN', 'doc' || n, 'Document ' || n, 'doc', n = 1, '{"kind":"user","id":"alice"}'::jsonb
+			from generate_series(1, 2) n`},
+		{"write the chains, the root of every second one anchored in the other document", `
+			insert into comments (id, issue_key, author, body, reply_to, anchor)
+			select md5('chn-' || chain || '-' || place)::uuid, 'CHN-1', '{"kind":"user","id":"alice"}', 'Reply ' || place,
+				case when place > 1 then md5('chn-' || chain || '-' || place - 1)::uuid end,
+				case when place = 1 and chain % 2 = 0 then jsonb_build_object('artifact_id', md5('chn-doc-2')::uuid::text, 'mark_id', 'm') end
+			from generate_series(1, ` + strconv.Itoa(replyChains) + `) chain, generate_series(1, ` + strconv.Itoa(replyChainDepth) + `) place`},
+		{"write comments of no chain", `
+			insert into comments (id, issue_key, author, body)
+			select md5('chn-stray-' || n)::uuid, 'CHN-1', '{"kind":"user","id":"alice"}', 'Stray ' || n
+			from generate_series(1, ` + strconv.Itoa(replyChainStrays) + `) n`},
+		{"store the comments' nodes, one of them reserved, so that each scope asks who may see it", `
+			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+			select 'comment', id::text, 'comment', case when id = md5('chn-stray-1')::uuid then 'author' else 'project' end, 'live', now(), '{"kind":"user","id":"alice"}', 0
+			from comments`},
+		{"turn the fixture's triggers on", itemTriggers("enable")},
+	})
+	if _, err := pool.Exec(ctx, `analyze`); err != nil {
+		t.Fatalf("analyze the reply chains: %v", err)
+	}
+	rows, err := pool.Query(ctx, `select id::text from comments where body like 'Reply %' order by id`)
+	if err != nil {
+		t.Fatalf("list the replies: %v", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("list the replies: %v", err)
+	}
+	if len(ids) != replyChains*replyChainDepth {
+		t.Fatalf("the chains hold %d comments, not %d", len(ids), replyChains*replyChainDepth)
+	}
+	return ids
+}
+
+func TestTheCommentLoaderReadsEachReplyOfAChainAFewTimes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	ids := seedReplyChains(t, ctx, database.Pool)
+	nodes := requireMainsNodes(t, ctx, database.Pool, statementReader{"bob", openOutsider}, false, allScopes, edgeRowsAt("comment", ids), "every reply of the chains")
+	named := map[string]int{}
+	for _, node := range nodes {
+		if document := node.NamedDocument.QuestionDocument.Document; document != "" {
+			named[document]++
+		}
+	}
+	if len(named) != 2 {
+		t.Fatalf("the chains name %d documents, not the spec and the other one: %v", len(named), named)
+	}
+	requireFewReads := func(tb testing.TB, mode string, plan json.RawMessage) {
+		tb.Helper()
+		read := map[string]float64{}
+		for _, scan := range explaintest.ScanReads(t, plan) {
+			read[scan.Relation] += scan.RowsRead
+		}
+		tb.Logf("under %s %d replies read %v, rows handled %.0f", mode, len(ids), read, explaintest.RowsHandled(explaintest.Nodes(t, plan)))
+		for _, table := range growingTables {
+			if most := float64(replyReadsPerTable * len(ids)); read[table] > most {
+				tb.Errorf("under %s the comment loader reads %.0f rows of %s for %d replies in chains of %d, more than %.0f", mode, read[table], table, len(ids), replyChainDepth, most)
+			}
+		}
+	}
+	recorder := &statementRecorder{Queryer: database.Pool}
+	if err := loadCommentNodes(ctx, recorder, openOutsider, "comment", false, allScopes, ids, map[[2]string]resolvedNode{}); err != nil {
+		t.Fatalf("load the replies: %v", err)
+	}
+	if len(recorder.statements) != 1 {
+		t.Fatalf("the comment loader sent %d statements, not one", len(recorder.statements))
+	}
+	walked := mainC38ec898Statement(refstest.MainC38ec898Loaders(t), openOutsider, "comment", false, ids)
+	walked.sql = withMainsScopes(t, walked.sql, "comment", allScopes)
+	for _, mode := range explaintest.PlanCacheModes {
+		sent := explaintest.Statement{SQL: recorder.statements[0].sql, Args: recorder.statements[0].args}
+		requireFewReads(t, mode, explaintest.ExplainBuffered(t, ctx, database.Pool, sent, mode, "json"))
+		plan := explaintest.ExplainBuffered(t, ctx, database.Pool, explaintest.Statement{SQL: walked.sql, Args: walked.args}, mode, "json")
+		explaintest.RequireControlFails(t, "a comment loader that walks up from each comment under "+mode, "the control",
+			"one pass over a chain from a walk of it for each reply", plan, func(tb testing.TB) { requireFewReads(tb, mode, plan) })
 	}
 }
 

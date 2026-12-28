@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -55,11 +56,22 @@ func mainC38ec898Registry(t *testing.T) map[string]nodeKind {
 	return registry
 }
 
+var mainsCommentScopes = []func() string{
+	sync.OnceValue(func() string { return ScopeColumn("comment", "c.id", "$2") }),
+	sync.OnceValue(func() string {
+		return `case
+		         when c.replies_to_block is not null then ` + ReplyBlockScopeColumn("c.replies_to_block", "$2") + `
+		         when c.reply_to is not null then ` + ScopeColumn("comment", "c.reply_to", "$2") + `
+		         when c.ask_id is not null then ` + ScopeColumn("ask", "c.ask_id", "$2") + `
+		       end`
+	}),
+}
+
 func withMainsScopes(t *testing.T, sql, kind string, scopes nodeScopes) string {
 	t.Helper()
 	columns := map[string][]func() string{
 		"ask":     {askNodeScope},
-		"comment": {commentNodeScope, commentParentScope},
+		"comment": mainsCommentScopes,
 		"message": {messageNodeScope, messageParentScope},
 	}[kind]
 	parts := strings.Split(sql, "null::text")

@@ -727,8 +727,8 @@ func anyScopeNodeReserved() string {
 	for index, kind := range scopedKinds {
 		kinds[index] = `'` + StoredKindOf(kind) + `'`
 	}
-	return `(select ` + VisibilityMarker + `the kinds a scope reads */exists(select 1 from graph_nodes visible_node where visible_node.kind in (` +
-		strings.Join(kinds, ", ") + `) and visible_node.visibility <> '` + graphstore.VisibilityProject + `'))`
+	return `(select ` + VisibilityMarker + `the kinds a scope reads */exists(select 1 from graph_nodes hidden_node where hidden_node.kind in (` +
+		strings.Join(kinds, ", ") + `) and hidden_node.visibility <> '` + graphstore.VisibilityProject + `'))`
 }
 
 // authorIsOfRow is the comparison of the author of the `graph_nodes` row alias names with the
