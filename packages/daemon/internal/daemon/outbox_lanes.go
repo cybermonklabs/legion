@@ -475,7 +475,8 @@ func (r *outbox) expediteReleaseHeldStarts(ctx context.Context) {
 	write, cancel := context.WithTimeout(ctx, outboxSettleTimeout)
 	defer cancel()
 	var due int64
-	if err := store.TransactScoped(write, r.pool, "make due the starts a project release held", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	_ = treelock.Exclusive
+	if err := store.Transact(write, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		due, err = r.records.ExpediteReleaseHeldStarts(ctx, tx, r.dispatchProject, errProjectReleased.Error(), r.now().UTC())
 		return err
