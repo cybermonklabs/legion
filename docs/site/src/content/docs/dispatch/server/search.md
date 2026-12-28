@@ -143,11 +143,9 @@ select 'issue', key from issues
 union
 select 'document', id::text from artifacts where kind = 'doc' and project_key is not null
 union
-select 'comment', id::text from comments
+select 'comment', id::text from comments where issue_key is not null or artifact_id is not null
 union
 select 'ask', id::text from asks
-union
-select 'message', id::text from messages where issue_key is not null
 union
 select kind, id from search_items;
 ```
