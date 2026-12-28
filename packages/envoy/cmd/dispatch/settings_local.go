@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -157,6 +158,7 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD", Default: "`1m`", Required: "no",
 			Description: "How long a test process's suggestion outcome sweep leaves an event or a suggestion to settle, and the least time between two of its passes, in place of the minute a deployment uses for each. A positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_HNSW_FREEZE_THRESHOLD", Default: "the server's `autovacuum_freeze_max_age` minus 50000000", Required: "no",
+			Integer:     &integerRule{Min: 1, Max: math.MaxInt64, Expected: "a positive int64 age"},
 			Description: "Absolute transaction-ID age above which a test process freezes an HNSW heap. A positive int64, only with `DISPATCH_TEST_HOOKS=1`, never in a deployment."},
 		{Name: "DISPATCH_TEST_HNSW_FREEZE_INTERVAL", Default: "`1h`", Required: "no",
 			Description: "Fixed cadence of a test process's HNSW freeze pass, with its first tick at startup. A positive Go duration at most `1h`, only with `DISPATCH_TEST_HOOKS=1`, never in a deployment."},
@@ -183,6 +185,7 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_TEST_DELIVERY_COMMIT", Default: "every delivery write commits", Required: "no",
 			Description: "What a test process does inside the transaction of every write that makes a delivery - a comment with a mention, the edit that adds one, a message to a target, a broadcast, either Retry - after its write batch and before its commit: `hold` logs one line `test hold: delivery write held before commit` naming the post and blocks until the request ends, so an end-to-end run can kill the process between its delivery intents and its commit; `rollback` fails there, so the write rolls back. Unset, every such write commits. For an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_POOL_BUDGET", Required: "no",
+			Integer:     &integerRule{Min: int64(store.MinBudget()), Max: math.MaxInt, Expected: fmt.Sprintf("a whole number of connections, at least store.MinBudget's %d", store.MinBudget())},
 			Description: fmt.Sprintf("How many connections a test process may open to Postgres in all, the test hooks' own listener among them: its pools are scaled to fit, each scaled down toward, never below, the smallest size that still serves its callers, so the processes a test suite starts fit a test server too small for production's pool sizes. A whole number, at least %d, the budget with every pool at its smallest; unset keeps production's sizes, which a deployment never changes. Set only with `DISPATCH_TEST_HOOKS=1`.", store.MinBudget())},
 		{Name: "DISPATCH_TEST_POOL_IDLE", Default: "`DATABASE_URL`'s, else pgxpool's `30m` idle and `1m` health check", Required: "no",
 			Description: "How long a test process keeps an idle Postgres connection open before its pool closes it, applied to the shared pool and every separate pool copied from its configuration (`MaxConnIdleTime`), with `HealthCheckPeriod` set to the larger of a fifth of it and `1s`. A positive Go duration, for an end-to-end test process only and never a real deployment; unset keeps `DATABASE_URL`'s idle time and health-check period, else pgxpool's `30m` and `1m`. Set only with `DISPATCH_TEST_HOOKS=1`."},

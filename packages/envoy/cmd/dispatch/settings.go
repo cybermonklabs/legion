@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/url"
 	"os"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 
@@ -41,6 +41,14 @@ type integerRule struct {
 	Expected    string
 	RefuseBlank bool
 }
+
+var positiveInteger = &integerRule{Min: 1, Max: math.MaxInt, Expected: "a positive integer"}
+
+var poolConnections = &integerRule{Min: 0, Max: math.MaxInt, Expected: "a whole number of connections", RefuseBlank: true}
+
+var tokensPerMinute = &integerRule{Min: 1, Max: math.MaxInt, Expected: "a positive integer, the deployment's tokens-per-minute quota"}
+
+var verdictAppNumber = &integerRule{Min: 1, Max: math.MaxInt64, Expected: "the verdict App's numeric ID"}
 
 type settingGroup struct {
 	Order    int
@@ -83,17 +91,11 @@ func orderedSettings(groups []settingGroup) []setting {
 func collectPoolSizes(env settingValues, problems *settingProblems) store.PoolSizes {
 	var sizes store.PoolSizes
 	for _, pool := range sizes.Settings() {
-		value, set := env.lookup(pool.Setting)
-		if !set {
-			continue
+		size, set, err := integerSetting(env, pool.Setting)
+		problems.invalid(pool.Setting, err)
+		if set {
+			*pool.Size = new(int(size))
 		}
-		raw := strings.TrimSpace(value)
-		n, err := strconv.Atoi(raw)
-		if err != nil || strings.TrimLeft(raw, "0123456789") != "" {
-			problems.invalid(pool.Setting, fmt.Errorf("%s=%q (expected a whole number of connections)", pool.Setting, value))
-			continue
-		}
-		*pool.Size = new(n)
 	}
 	return sizes
 }
@@ -161,6 +163,36 @@ func warnRetiredSettings(env settingValues) {
 	}
 }
 
+func refuseBlankFileSettings(env settingValues) error {
+	if blank := blankFileSettings(env); len(blank) > 0 {
+		return blankFileSetting(blank[0])
+	}
+	return nil
+}
+
+func blankFileSettings(env settingValues) []string {
+	var blank []string
+	for _, row := range settings() {
+		names := []string{row.Name}
+		switch {
+		case row.File:
+			names = []string{row.fileVariable(), row.Name}
+		case !strings.HasSuffix(row.Name, "_FILE"):
+			continue
+		}
+		for _, name := range names {
+			if value, set := env.lookup(name); set && strings.TrimSpace(value) == "" {
+				blank = append(blank, name)
+			}
+		}
+	}
+	return blank
+}
+
+func blankFileSetting(name string) error {
+	return &settingFileError{name, "empty", fmt.Errorf("%s is set but empty", name)}
+}
+
 func (s setting) fileVariable() string {
 	return s.Name + "_FILE"
 }
@@ -211,21 +243,23 @@ func (values settingValues) get(name string) string {
 	return value
 }
 
-func fileSetting(env settingValues, name string) (string, *settingFileError) {
+func fileSetting(env settingValues, name string) (value, variable string, err error) {
 	fileVariable := name + "_FILE"
 	if path := strings.TrimSpace(env.get(fileVariable)); path != "" {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			class := fileerr.Class(err)
-			return "", &settingFileError{fileVariable, class, fmt.Errorf("%s names a file that cannot be read (%s), and %s is not read in its place", fileVariable, class, name)}
+			return "", "", &settingFileError{fileVariable, class, fmt.Errorf("%s names a file that cannot be read (%s), and %s is not read in its place", fileVariable, class, name)}
 		}
-		value := strings.TrimSpace(string(data))
-		if value == "" {
-			return "", &settingFileError{fileVariable, "empty", fmt.Errorf("%s names a file that is empty, and %s is not read in its place", fileVariable, name)}
+		if value = strings.TrimSpace(string(data)); value == "" {
+			return "", "", &settingFileError{fileVariable, "empty", fmt.Errorf("%s names a file that is empty, and %s is not read in its place", fileVariable, name)}
 		}
-		return value, nil
+		return value, fileVariable, nil
 	}
-	return strings.TrimSpace(env.get(name)), nil
+	if value = strings.TrimSpace(env.get(name)); value == "" {
+		return "", "", nil
+	}
+	return value, name, nil
 }
 
 func integerSetting(env settingValues, name string) (int64, bool, error) {
@@ -474,14 +508,8 @@ func cancelApp(env settingValues, cancels []mergecancel.Entry, problems *setting
 			problems.invalid(name, err)
 		}
 	}
-	var id int64
-	var idErr error
-	if raw := strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_ID")); raw != "" {
-		if id, idErr = strconv.ParseInt(raw, 10, 64); idErr != nil || id <= 0 {
-			idErr = fmt.Errorf("DISPATCH_CANCEL_APP_ID=%q (expected the cancel App's numeric ID, a positive decimal number)", raw)
-		}
-		problems.invalid("DISPATCH_CANCEL_APP_ID", idErr)
-	}
+	id, _, idErr := integerSetting(env, "DISPATCH_CANCEL_APP_ID")
+	problems.invalid("DISPATCH_CANCEL_APP_ID", idErr)
 	var pem string
 	var pemErr error
 	if raw := env.get("DISPATCH_CANCEL_APP_PEM_B64"); strings.TrimSpace(raw) != "" {

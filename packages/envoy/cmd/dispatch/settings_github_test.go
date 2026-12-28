@@ -141,6 +141,17 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("redeliver-webhooks rate-limited as App 4242 recorded %s under its own scope and %s under the primary App's (%v, %v); want GitHub's wait under its own alone\nstdout %q\nstderr %q",
 				own, primary, ownErr, primaryErr, stdout.String(), stderr.String())
 		}
+		t.Setenv("HOME", t.TempDir())
+		var noApp bytes.Buffer
+		code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h"}, envGetter(map[string]string{
+			"NATS_URLS":       url,
+			"DATABASE_URL":    database.Pool.Config().ConnString(),
+			"XDG_CONFIG_HOME": t.TempDir(),
+			"DISPATCH_APP_ID": "4242",
+		}), &noApp, &stderr)
+		if want := "redeliver-webhooks: no GitHub App private key (DISPATCH_APP_PEM_B64) to sign with\n"; code != 1 || noApp.String() != want {
+			t.Errorf("redeliver-webhooks with no App: exit %d, stdout %q; want 1 and %q", code, noApp.String(), want)
+		}
 	},
 	"DISPATCH_VERDICT_APP_ID": func(t *testing.T) {
 		if boot := resolveWith(t, nil); boot.VerdictAppID != "" {
