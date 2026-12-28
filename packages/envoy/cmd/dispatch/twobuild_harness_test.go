@@ -37,7 +37,7 @@ const rankFirstBuildVariable = "DISPATCH_RANK_FIRST_BUILD"
 
 const rankFirstRelease = "4cf2bd80d2bb68ead8850588867fa1cc707a0461"
 
-const releaseOneRelease = "a08f6d92d77ed8c9b79e5c842868dca9136f23dd"
+const releaseOneRelease = "139570488b6ac2583777eec74c682ee9706fa088"
 
 type buildPart struct {
 	path string

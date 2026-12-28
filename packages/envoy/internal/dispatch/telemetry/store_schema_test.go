@@ -348,7 +348,7 @@ func newReadBarrier(t *testing.T, target string, runners int) string {
 // which it reads through its public view; and Dispatch's views (dispatchReadViews), each read
 // through its public view too. events.github_rate's malformed count,
 // events.github_rate_malformed, names no project, and legion_reader reads it.
-var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", "dispatch_events_history", "dispatch_records", "project_visibility", "project_visibility_ranked", "public_projects",
+var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", "dispatch_events_history", "dispatch_records", "dispatch_record_publications", "project_visibility", "project_visibility_ranked", "public_projects",
 	"private_repositories", "legion_state_events", "legion_worker_events", "github_deliveries", "envoy_delivery_ends",
 	"ci_jobs", "ci_runs", "ci_markers", "github_rate", "github_rate_hour_cells", "github_rate_stream_hours", "github_rate_stream_days",
 	"github_rate_hour_callers", "github_rate_listed_callers", "github_rate_holds", "github_rate_readings", githubUseEngine, "code_repositories",
@@ -358,6 +358,10 @@ var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", 
 	"ci_run_requests", "ci_job_steps", "repository_ci_heads", "repository_ci_double_runs", "repository_ci_queue_moves", "pull_request_reviews"}, timelineViews,
 	versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews, prerequisiteEdgesObjects, repositoryCIViews, reviewRoundsViews, dispatchReadViews, storedCIObjects,
 	storedBlockerObjects)
+
+var definerOnlyObjects = []string{"dispatch_record_publications", "dispatch_records_public_eligible", "dispatch_records_for",
+	"issue_events_of", "stage_visits_of", "issue_intervals_of", "issue_timeline_of", "stage_visit_versions_of",
+	"issue_segment_figures_of", "issue_stage_figures_of", "stage_stats_of", "issue_type_summaries_of", "stored_visit_segments_of"}
 
 var storedCIObjects = []string{"issue_ci_rows", "pull_request_heads_of", "issue_ci_run_attempts_of", "issue_ci_jobs_of", "issue_ci_runs_of",
 	"issue_ci_summary_of", "issue_design_gate_holds_of", "stored_visit_segments", "visit_segment_rows"}
@@ -448,24 +452,11 @@ func sampleArguments(t *testing.T, store *telemetrytest.Store) (map[string]strin
 	return arguments, problems
 }
 
-// The reader roles' grants and limits. legion_dispatch_reader reads every table and view of the
-// migrations, a parameterized view with a sample value for each parameter (sampleArguments);
-// legion_reader reads each but readerWithheld, the views among them, and is refused each of
-// readerWithheld (ACCESS_DENIED), each refusal's control being legion_dispatch_reader's answer to
-// the same query. A view with a parameter no sample stands for fails the test, so no view goes
-// unread: the control is a view of the test's own with such a parameter. The migrations load no
-// row of the repository list. legion_dispatch_reader reads under Dispatch's read limits, which a
-// query can lower, cannot raise, and cannot take away by setting one to 0, which ClickHouse reads
-// as no limit; a read past a limit fails, and no query of it runs on more than 2 threads. Each
-// limit's control is the same query as legion_reader, which runs under no such limit and answers
-// it. Both roles carry the join setting (query_plan_join_swap_table = 0) and read with the query
-// condition cache off (use_query_condition_cache = 0) with no setting on the query; their control
-// is the admin login.
 func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	store := migratedStore(t)
 	tables := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT name FROM system.tables WHERE database = 'events' AND engine != 'MaterializedView' ORDER BY name"))
 	made := slices.Concat([]string{"dispatch_events_public", "dispatch_records_public", "bus_freshness", "legion_schema_versions", "github_rate_malformed"},
-		readerWithheld, slices.Collect(maps.Keys(telemetrytest.TypedTables)))
+		readerWithheld, definerOnlyObjects, slices.Collect(maps.Keys(telemetrytest.TypedTables)))
 	for _, lane := range laneViews {
 		made = append(made, lane.view)
 	}
@@ -485,6 +476,14 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	}
 	for _, table := range tables {
 		read := "SELECT count() FROM events." + table + arguments[table]
+		if slices.Contains(definerOnlyObjects, table) {
+			for _, login := range []telemetry.Login{telemetrytest.Reader, telemetrytest.DispatchReader} {
+				if _, err := store.Client(login).Query(t.Context(), read); !telemetry.IsCode(err, accessDenied) {
+					t.Errorf("%s reading events.%s = %v, want ACCESS_DENIED", login.User, table, err)
+				}
+			}
+			continue
+		}
 		count := store.Query(t, telemetrytest.DispatchReader, read)
 		if table == "code_repositories" && count != "0" {
 			t.Errorf("the migration populated the repository list: %s rows", count)
@@ -585,9 +584,8 @@ func TestStoreIngestionAndSchemaLogin(t *testing.T) {
 // leaked schema password make a profile of readonly = 1 TO ALL, which makes every login read-only,
 // is kept in Keeper, and the default user cannot drop. Under the current grants, building
 // //bazel/clickhouse:state_migrated (which applies the migrations as legion_schema) refuses a
-// migration that creates a settings profile with ACCESS_DENIED (497). A SchemaGrants change that
-// names SETTINGS PROFILE fails SHOW GRANTS on the restored store; a wider right (such as ACCESS
-// MANAGEMENT) that omits those words fails the live CREATE SETTINGS PROFILE probe below.
+// migration that creates a settings profile with ACCESS_DENIED (497). The probe below catches a
+// wider right, such as ACCESS MANAGEMENT, whose text need not name settings profiles.
 func schemaLoginHoldsNoSettingsProfileGrant(t *testing.T, store *telemetrytest.Store) {
 	if grants := store.Query(t, telemetrytest.Admin, "SHOW GRANTS FOR "+telemetrytest.Schema.User); strings.Contains(grants, "SETTINGS PROFILE") {
 		t.Errorf("legion_schema holds %q, which names CREATE SETTINGS PROFILE: the migrations need no settings profile", grants)
@@ -1045,20 +1043,15 @@ func TestTheBusWriterReachesEveryTypedTableThroughBusIn(t *testing.T) {
 	telemetrytest.Direct(t, store, daemon.Publishes[0])
 	// The first insert takes 2.5 s, so the durable's 1 s wait expires and the
 	// durable delivers the same message again.
-	waited := time.Now()
-	copies := testwait.Until(t, "the stream's second delivery of "+subject+" inserted into events.bus, or three minutes", func() (int, bool) {
+	copies := testwait.Until(t, "the stream's second delivery of "+subject+" inserted into events.bus: the sleep view must hold the reader's acknowledgement past the durable's wait", func() (int, bool) {
 		found := count(t, store, "SELECT count() FROM events.bus WHERE subject = '"+subject+"' AND written_at >= toDateTime64('"+held+"', 3, 'UTC')")
-		return found, found >= 2 || time.Since(waited) >= 3*time.Minute
+		return found, found >= 2
 	})
-	if copies < 2 {
-		t.Errorf("%s: one publish under the sleep view on events.bus was inserted %d times in 3 min, want the stream's second delivery inserted too: the view does not hold the reader's acknowledgement", subject, copies)
-	} else {
-		store.Settle(t)
-		if holds := count(t, store, "SELECT count() FROM control.held"); holds != 1 {
-			t.Errorf("the stream delivered %d copies, but the reader delayed %d inserts; want one delay", copies, holds)
-		}
-		t.Logf("%s: one publish, held by the sleep view on events.bus, inserted %d times by the reader", subject, copies)
+	store.Settle(t)
+	if holds := count(t, store, "SELECT count() FROM control.held"); holds != 1 {
+		t.Errorf("the stream delivered %d copies, but the reader delayed %d inserts; want one delay", copies, holds)
 	}
+	t.Logf("%s: one publish, held by the sleep view on events.bus, inserted %d times by the reader", subject, copies)
 	release()
 
 	// The control: the same view with a definer that may read events.bus_in and may not insert

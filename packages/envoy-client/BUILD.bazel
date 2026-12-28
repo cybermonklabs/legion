@@ -35,12 +35,9 @@ _RUNTIME_READS = {
         "src/__tests__/ci-result-refusal-log.live.test.ts",
         "src/__tests__/ci-results.live.test.ts",
         "src/__tests__/comment-mention.live.test.ts",
-        "src/__tests__/dispatch-bin.test.ts",
         "src/__tests__/dispatch-cli.test.ts",
-        "src/__tests__/dispatch-config-cli.test.ts",
         "src/__tests__/dispatch-delivery-rank.test.ts",
         "src/__tests__/dispatch-job-result.test.ts",
-        "src/__tests__/dispatch-next-issue.test.ts",
         "src/__tests__/dispatch-proxy-process.test.ts",
         "src/__tests__/results-reading-one-line.test.ts",
         "test/ci-report-step.ts",
@@ -118,6 +115,12 @@ _DISPATCH_IO = [
     "src/__tests__/dispatch-next-issue.test.ts",
 ]
 
+_DISPATCH_BUNDLE_TESTS = [
+    _DISPATCH_CONFIG_CLI,
+    _DISPATCH_CONFIG_SHAPES,
+    _DISPATCH_IO,
+]
+
 _DISPATCH_PROXY = [
     "src/__tests__/dispatch-job-result.test.ts",
     "src/__tests__/dispatch-keyed-writes.test.ts",
@@ -179,16 +182,19 @@ _DISPATCH_SUBCOMMANDS = [
         name = name,
         size = "small",
         srcs = files,
-        api = files != _DISPATCH_CONFIG_SHAPES,
+        api = files not in [
+            _DISPATCH_CONFIG_CLI,
+            _DISPATCH_CONFIG_SHAPES,
+        ],
         bun_args = [
             "--timeout",
             "45000",
         ] + ["./" + file for file in files],
         candidates = _TEST_SUPPORT,
-        data = _TEST_DATA + ([":dispatch_cli_bundle"] if files == _DISPATCH_CONFIG_SHAPES else []),
+        data = _TEST_DATA + ([":dispatch_cli_bundle"] if files in _DISPATCH_BUNDLE_TESTS else []),
         env = {
             "BUN_RUNNER_RUNFILE_ONLY_DISPATCH_CLI_BUNDLE": "$(rlocationpath :dispatch_cli_bundle)",
-        } if files == _DISPATCH_CONFIG_SHAPES else {},
+        } if files in _DISPATCH_BUNDLE_TESTS else {},
         reads = _RUNTIME_READS,
         script = None,
         tmpdir_left_empty = True,
@@ -532,12 +538,12 @@ envoy_bun_test(
         "//packages/contracts:srcs",
         "//packages/envoy/cmd/listener:testdata/release_one_direct_post_frames.json",
         "//packages/test-fixtures:srcs",
-        "@legion_release_one_base_a08f6d92//:root_package_json",
-        "@legion_release_one_base_a08f6d92//:srcs",
+        "@legion_release_one_base_13957048//:root_package_json",
+        "@legion_release_one_base_13957048//:srcs",
     ],
     deadline = 60,
     env = {
-        "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_BASE_PACKAGE_JSON": "$(rlocationpath @legion_release_one_base_a08f6d92//:root_package_json)",
+        "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_BASE_PACKAGE_JSON": "$(rlocationpath @legion_release_one_base_13957048//:root_package_json)",
     },
     reads = _RUNTIME_READS,
     script = None,

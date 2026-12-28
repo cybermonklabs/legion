@@ -2843,6 +2843,7 @@ test.each([
           `${title} · Queued: ${title} is stopped; it gets the message if it runs again within 72 hours`
         )
       );
+      await waitFor(() => expect(known).toHaveBeenCalled());
     } finally {
       view.unmount();
       stub.restore();

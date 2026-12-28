@@ -11,10 +11,10 @@
 // internal/dispatch/model/model.go), and GuardSkips is where its senders use them.
 package releaseonepin
 
-const PayloadReaderCommit = "a08f6d92d77ed8c9b79e5c842868dca9136f23dd"
+const PayloadReaderCommit = "139570488b6ac2583777eec74c682ee9706fa088"
 
 // FrameSchema includes the fixture's pin comment so the frame check can compare its bytes with
 // the schema this reader uses.
 const FrameSchema = dispatchFrameSchemaJSON
 
-const BaseSendersCommit = "a08f6d92d77ed8c9b79e5c842868dca9136f23dd"
+const BaseSendersCommit = "139570488b6ac2583777eec74c682ee9706fa088"
