@@ -290,15 +290,26 @@ Its payload carries `channel_id`, `user_id`, `text`, `ts`, `thread_ts` (inside a
 
 An agent in one of Legion's own pods (the daemon's controllers and workers) replies in a thread, or
 posts a new message in a channel, with the `slack_post` tool, as the same Slack app. The listener
-holds no Slack token: the tool asks the [Secrets Broker](/legion/broker/) for the agent secret
-`LEGION_SLACK_BOT_TOKEN`, the app's bot token (`xoxb-…`), through the broker's own client
-(`agent-secrets LEGION_SLACK_BOT_TOKEN --reason … --wait 0s -- <poster>`), which puts it in the
-environment of the one process that calls Slack's `chat.postMessage`, never the session's. Store
-the token in the broker's store with owner `shared` and tier `agent`, so the broker grants it at
-once to the Legion daemon's pods, its controller's included. The tool and this token serve Legion's
-own pods: any other agent session posts with the Slack secret and the tool its deployment's
-instructions name. The app needs the `chat:write` bot scope and must be added to each channel it
-answers in. A request still waiting
+holds no Slack token: the tool asks the [Secrets Broker](/legion/broker/) for the agent secret that
+`SLACK_POST_SECRET_NAME` names, the app's bot token (`xoxb-…`), through the broker's own client
+(`agent-secrets <secret>=SLACK_POST_BOT_TOKEN --reason … --wait 0s -- <poster>`), which puts it in
+`SLACK_POST_BOT_TOKEN` of the one process that calls Slack's `chat.postMessage`, never the
+session's. That `NAME=VARIABLE` form needs `agent-secrets` from cybermonklabs/legion#6752 on: an
+older client asks the broker for the whole word, and the tool reports that nothing was posted.
+The operator sets the variable in the daemon's pods under `runtime.kubernetes.pod.env`, as in
+`SLACK_POST_SECRET_NAME: LEGION_SLACK_BOT_TOKEN` (under the tmux runtime, in
+`runtime.tmux.pane_env`), and stores the token in the broker's store with owner `shared`, tier
+`agent` and `--requesters` naming the service the daemon's pods prove, such as
+`--requesters legion-daemon`, so the broker grants it at once to that service's sessions, the
+Legion daemon's pods and its controller's among them, and to no other. Under the tmux runtime a
+pane's token acts for the person its box's exchange entry names and proves no service, so there
+the list names that person, which also admits that person's other sessions. Without that list, the
+broker grants a shared agent-tier secret to any session that asks. Where the variable is unset,
+empty or not an uppercase secret name (capital letters and digits joined by single underscores),
+the tool asks the broker nothing and posts nothing. The app's token serves Legion's own pods: a
+deployment sets `SLACK_POST_SECRET_NAME` in any other agent session to its own Slack bot's secret,
+or leaves it unset there and names another Slack tool in its instructions. The app needs the
+`chat:write` bot scope and must be added to each channel it answers in. A request still waiting
 for approval, or denied, posts nothing, and the tool says which; Slack's own refusal comes back as
 Slack's error code, such as `not_in_channel`. A message is at most 4,000 characters, and the tool
 sends each one once, because a message whose answer was lost may already be in Slack. A session
@@ -1162,12 +1173,13 @@ The `$JS.ACK` row is the subject a consumer acknowledges a message on. The `gith
 daemon's publish of its GitHub API use, each minute ([Running
 Legion](/legion/legion/running-legion/)), and no other notification subject; the notification
 stream acknowledges each such message on `_INBOX.>`. Replies to the API requests come
-back on `_INBOX.>`. The stored-message get (`STREAM.MSG.GET`) is how `legion state` reads each
-consumer's oldest waiting message, whose time is the consumer's lag, and how the daemon confirms
+back on `_INBOX.>`. The stored-message get (`STREAM.MSG.GET`) is how `legion state` reads the
+stored time of a consumer's oldest waiting message where the daemon does not hold that message
+itself, and how the daemon confirms
 its Dispatch consumer has nothing waiting before admission releases the roots it held for that
 consumer to catch up; it only reads, one message at a time. A daemon whose user lacks it still
-runs. NATS does not answer a request it refuses, so the daemon's state shows each consumer with
-messages waiting as `unavailable: read the oldest waiting message: context deadline exceeded`, its
+runs. NATS does not answer a request it refuses, so the daemon's state shows such a consumer
+as `unavailable: read the oldest waiting message: context deadline exceeded`, its
 waiting count still shown and the other consumers unchanged; a reconcile reads the Dispatch
 consumer as not idle and holds the roots its listing shows behind their log, the hold poller
 releases them on the consumer's own count, and the daemon's log names the refused subject.
