@@ -1,7 +1,7 @@
 package main
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 83,
+	Order: 830,
 	Settings: []setting{
 		{Name: "DISPATCH_CANCEL_APP_CLIENT_ID", Required: "when `DISPATCH_MERGE_GROUP_CANCELS` or another `DISPATCH_CANCEL_APP_*` setting is set",
 			Description: "Client ID of the merge-group cancel's own GitHub App, a second App apart from the `DISPATCH_APP_*` one, which names it in the JWT its private key signs. Only the merge-group cancel calls GitHub as this App, each time with a token of one repository: Actions read and Contents read to read, Actions write alone to force-cancel. Set with some and not all of the three `DISPATCH_CANCEL_APP_*` settings, it refuses startup naming those left unset."},
@@ -13,7 +13,7 @@ var _ = declareSettingGroup(settingGroup{
 })
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 132,
+	Order: 1320,
 	Settings: []setting{
 		{Name: "DISPATCH_TEST_RECONCILE_AT_START", Required: "no",
 			Description: "Set to `1` so a test process runs the delivery reconcile's first pass as it starts, rather than at a random moment within its first 5 minutes, for an end-to-end test that must see a pass inside its window. Set only with `DISPATCH_TEST_HOOKS=1`."},
@@ -21,7 +21,7 @@ var _ = declareSettingGroup(settingGroup{
 })
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 136,
+	Order: 1360,
 	Settings: []setting{
 		{Name: "DISPATCH_TEST_MERGE_BOT_FAST", Required: "no",
 			Description: "Set to `1` so a test process's merge bot ticks every second, claims its staging step every 2 seconds and cancels a staging whose run has not started after 10 seconds, in place of a deployment's minute, 2 minutes and 10 minutes, for an end-to-end test whose holds, verdicts and recoveries need repeated polls. Set only with `DISPATCH_TEST_HOOKS=1`."},
@@ -29,7 +29,7 @@ var _ = declareSettingGroup(settingGroup{
 })
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 138,
+	Order: 1380,
 	Settings: []setting{
 		{Name: "DISPATCH_TEST_DELIVERY_SHORT_HOLDS", Required: "no",
 			Description: "Set to `1` to halve the lease expiry, renewal and standby poll intervals of the two delivery intakes in a test process, and to deliver an event whose write was not stored again after 1 second instead of 10. The loss margin does not change. Requires `DISPATCH_TEST_HOOKS=1`."},
@@ -39,7 +39,7 @@ var _ = declareSettingGroup(settingGroup{
 })
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 141,
+	Order: 1410,
 	Settings: []setting{
 		{Name: "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", Default: "`5m`", Required: "no",
 			Description: "How often a test process's delivery reconcile pass runs, in place of the five minutes a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
@@ -47,7 +47,7 @@ var _ = declareSettingGroup(settingGroup{
 })
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 143,
+	Order: 1430,
 	Settings: []setting{
 		{Name: "DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY", Default: "`1h`", Required: "no",
 			Description: "How long a test process's delivery reconcile leaves an open pull request of a fork's parent, which Dispatch learned from the fork's commit and no event reaches, after its last read before it reads it again, in place of the hour a deployment leaves it; a positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},

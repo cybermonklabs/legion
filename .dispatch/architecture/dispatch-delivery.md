@@ -20,6 +20,8 @@ paths:
   - packages/envoy/internal/dispatch/api/deps_delivery.go
   - packages/envoy/internal/dispatch/api/testserver_delivery_test.go
   - packages/envoy/cmd/dispatch/boot_config_delivery.go
+  - packages/envoy/cmd/dispatch/merge_window_tail.go
+  - packages/envoy/cmd/dispatch/merge_window_tail_test.go
   - packages/envoy/cmd/dispatch/settings_delivery.go
   - packages/envoy/cmd/dispatch/settings_merge_window.go
   - packages/envoy/cmd/dispatch/settings_broker.go

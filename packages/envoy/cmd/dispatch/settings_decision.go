@@ -1,7 +1,7 @@
 package main
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 112,
+	Order: 1120,
 	Settings: []setting{
 		{Name: "DISPATCH_DECISION_MODEL", Required: "no",
 			Description: "The measured System One model Dispatch uses for typed command-bar decisions. If unset or absent from the committed measurement, Dispatch starts without a decision model."},

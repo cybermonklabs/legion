@@ -6,11 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"net/netip"
 	"net/url"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -19,52 +17,14 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
-var (
-	// All Dispatch boot settings that name projects use the same whole-key pattern.
-	projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
-	rosterServiceName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
-)
-
-func exclusionRosterReaders(value string) (map[string]string, error) {
-	const setting = "DISPATCH_EXCLUSION_ROSTER_READERS"
-	readers := make(map[string]string)
-	for i, entry := range strings.Fields(value) {
-		project, service, found := strings.Cut(entry, "=")
-		if !found || !projectKeyPattern.MatchString(project) || !rosterServiceName.MatchString(service) {
-			return nil, fmt.Errorf("%s entry %d must be PROJECT=service", setting, i+1)
-		}
-		if readers[project] != "" {
-			return nil, fmt.Errorf("%s repeats a project at entry %d", setting, i+1)
-		}
-		readers[project] = service
-	}
-	return readers, nil
-}
-
-// outageIssueProjects reads DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS: project keys separated by
-// white space, as the broker's BROKER_EXCHANGE_ISSUE_CREATE_PODS separates its pairs. It refuses a
-// word that is no project key and a key named twice.
-func outageIssueProjects(value string) ([]string, error) {
-	const setting = "DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS"
-	projects := strings.Fields(value)
-	for i, project := range projects {
-		if !projectKeyPattern.MatchString(project) {
-			return nil, fmt.Errorf("%s entry %d (%q) is no project key: %s", setting, i+1, project, contracts.ProjectKeyRule)
-		}
-		if slices.Contains(projects[:i], project) {
-			return nil, fmt.Errorf("%s names project %s twice", setting, project)
-		}
-	}
-	return projects, nil
-}
+// All Dispatch boot settings that name projects use the same whole-key pattern.
+var projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
 
 func collectBootFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	boot.Push = collectPushSettings(env, problems)
@@ -236,36 +196,6 @@ func resolveRUMConfig(env settingValues, localFixture bool) (*routes.RUMConfig, 
 	return &config, nil
 }
 
-// specRootsSetting is DISPATCH_SPEC_ROOTS as the server and the backfill commands read it: the
-// issue keys of the roots of The Spec, trimmed, which api.NewSpecForm parses.
-func specRootsSetting(env settingValues) string {
-	return strings.TrimSpace(env.get("DISPATCH_SPEC_ROOTS"))
-}
-
-// parentStatusRuleProjects is DISPATCH_PARENT_STATUS_RULE_PROJECTS: project keys separated by
-// commas, each trimmed, a key named twice once. A blank value names no project, which is the rule
-// off. An item that is no project key, an empty one among them, refuses startup. Startup reads no
-// database here: the boot refuses a key that no project has once it can read them
-// (api.NewParentStatusRule).
-func parentStatusRuleProjects(env settingValues) ([]string, error) {
-	raw := strings.TrimSpace(env.get("DISPATCH_PARENT_STATUS_RULE_PROJECTS"))
-	if raw == "" {
-		return nil, nil
-	}
-	var projects []string
-	for item := range strings.SplitSeq(raw, ",") {
-		key := strings.TrimSpace(item)
-		if !projectKeyPattern.MatchString(key) {
-			return nil, fmt.Errorf("invalid DISPATCH_PARENT_STATUS_RULE_PROJECTS %q (expected project keys separated by commas): %q is not a project key: %s",
-				raw, key, contracts.ProjectKeyRule)
-		}
-		if !slices.Contains(projects, key) {
-			projects = append(projects, key)
-		}
-	}
-	return projects, nil
-}
-
 // devSignInFence is the dev sign-in fence over the environment; devSignInLoadedFence covers what
 // main loads after it. With the flag any loopback client signs in as any person it names, so the
 // process must listen, keep its data and reach the services that act on a human's word (NATS, the
@@ -358,33 +288,6 @@ func loopbackDatabase(databaseURL string) error {
 	return nil
 }
 
-// proofOriginEntries reads DISPATCH_PROOF_ORIGINS: each comma-separated entry as the bare origin
-// it is, written scheme://host. A value of nothing but whitespace is unset. An entry that is not a
-// bare origin - empty, a scheme other than http or https, no host, a path, a query, a fragment or
-// user info - refuses the start, naming the entry by its position and by its value where
-// redact.URL prints it, as the DISPATCH_AGENT_SECRETS_URL refusal names its value.
-func proofOriginEntries(value string) ([]string, error) {
-	if strings.TrimSpace(value) == "" {
-		return nil, nil
-	}
-	entries := strings.Split(value, ",")
-	origins := make([]string, 0, len(entries))
-	for i, entry := range entries {
-		entry = strings.TrimSpace(entry)
-		if entry == "" {
-			return nil, fmt.Errorf("DISPATCH_PROOF_ORIGINS entry %d of %d is empty", i+1, len(entries))
-		}
-		parsed, err := url.Parse(entry)
-		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" ||
-			parsed.Path != "" || parsed.User != nil || strings.ContainsAny(entry, "?#") {
-			return nil, fmt.Errorf("DISPATCH_PROOF_ORIGINS entry %d of %d is %q (expected an origin: an absolute http(s) URL with no path, query, fragment or user)",
-				i+1, len(entries), redact.URL(entry))
-		}
-		origins = append(origins, parsed.Scheme+"://"+parsed.Host)
-	}
-	return origins, nil
-}
-
 // parseTrustedProxyRanges reads DISPATCH_TRUSTED_PROXY_RANGES: each comma-separated entry,
 // trimmed, a range netaddr.TrustedRange takes: a CIDR, IPv4 or IPv6 but no IPv4-mapped IPv6 prefix,
 // which no peer's address is ever inside, written as the network it names (10.129.0.0/23, not
@@ -417,64 +320,6 @@ func parseTrustedProxyRanges(value string) ([]netip.Prefix, error) {
 		ranges[index] = prefix
 	}
 	return ranges, nil
-}
-
-func resolveIdentity(boot *bootConfig, env settingValues, mode string, problems *settingProblems) {
-	iapAudience := strings.TrimSpace(env.get("DISPATCH_IAP_AUDIENCE"))
-	modeErr := identityModeRefusal(mode)
-	problems.invalid("DISPATCH_IDENTITY", modeErr)
-	switch {
-	case mode == "iap":
-		switch {
-		case iapAudience == "":
-			problems.add("DISPATCH_IAP_AUDIENCE", "required", errors.New("DISPATCH_IAP_AUDIENCE required: DISPATCH_IDENTITY=iap admits a request only on an assertion Identity-Aware Proxy signed for that audience, /projects/<project number>/global/backendServices/<backend service id> behind a load balancer"))
-		case !iapAudienceShape.MatchString(iapAudience):
-			problems.invalid("DISPATCH_IAP_AUDIENCE", iapAudienceShapeRefusal(iapAudience))
-		default:
-			boot.IAPAudience, boot.IAPKeySetURL = iapAudience, oidc.IAPKeySetURL
-		}
-		return
-	case strings.HasPrefix(mode, "header:"):
-		boot.IdentityHeader = strings.TrimSpace(strings.TrimPrefix(mode, "header:"))
-		if modeErr == nil && env.get("DISPATCH_IDENTITY_HEADER_TRUSTED") != "1" {
-			problems.add("DISPATCH_IDENTITY_HEADER_TRUSTED", "required", errors.New("DISPATCH_IDENTITY_HEADER_TRUSTED=1 required: header identity is only for tests and local harnesses"))
-		}
-	}
-	switch {
-	case iapAudience == "":
-	case modeErr == nil:
-		problems.add("DISPATCH_IAP_AUDIENCE", "conflict", errors.New("DISPATCH_IAP_AUDIENCE is read only with DISPATCH_IDENTITY=iap; unset it, or set DISPATCH_IDENTITY=iap"))
-	case !iapAudienceShape.MatchString(iapAudience):
-		// Every fix of DISPATCH_IDENTITY refuses an audience of another shape: iap reads it and
-		// refuses it, and every other identity refuses it as set.
-		problems.invalid("DISPATCH_IAP_AUDIENCE", iapAudienceShapeRefusal(iapAudience))
-	}
-}
-
-// identityModeRefusal is why mode, DISPATCH_IDENTITY trimmed, names no identity the server takes,
-// or nil: cookie (or unset), iap, or header identity of identity.UserHeader. Header identity of
-// any other header is refused, so no setting can make it read a credential header such as
-// Authorization or Cookie as a person.
-func identityModeRefusal(mode string) error {
-	switch {
-	case mode == "" || mode == "cookie" || mode == "iap":
-		return nil
-	case strings.HasPrefix(mode, "header:"):
-		switch header := strings.TrimSpace(strings.TrimPrefix(mode, "header:")); {
-		case header == "":
-			return errors.New("DISPATCH_IDENTITY header name required")
-		case http.CanonicalHeaderKey(header) != identity.UserHeader:
-			return fmt.Errorf("DISPATCH_IDENTITY=%q: header identity reads %s alone; set DISPATCH_IDENTITY=header:%s", mode, identity.UserHeader, identity.UserHeader)
-		}
-		return nil
-	}
-	return fmt.Errorf("DISPATCH_IDENTITY=%q (expected cookie, iap or header:%s)", mode, identity.UserHeader)
-}
-
-// iapAudienceShapeRefusal is the refusal of audience, DISPATCH_IAP_AUDIENCE's value, where
-// iapAudienceShape does not match it.
-func iapAudienceShapeRefusal(audience string) error {
-	return fmt.Errorf("DISPATCH_IAP_AUDIENCE=%q must be the audience IAP signs its assertions for, which begins /projects/<project number>/, such as /projects/<project number>/global/backendServices/<backend service id>", audience)
 }
 
 func devSignInAppFence(boot bootConfig, app *auth.AppConfig, source appCredentialSource) error {

@@ -150,8 +150,7 @@ type AppContextOptions struct {
 	// answer.
 	GitHubFacts githubapi.Facts
 	// Each module's part of api.DepsInput that the caller sets whole, which BuildAppContext hands to
-	// api.NewDeps. The github module's part it makes of App, GitHubAPIBase and GitHubRate with
-	// SigningKey and GitHubLink, and the graph module's of SigningKey alone.
+	// api.NewDeps. It makes the github and graph modules' parts itself.
 	api.ChecksDepsInput
 	api.IssuesDepsInput
 	api.DeploysDepsInput

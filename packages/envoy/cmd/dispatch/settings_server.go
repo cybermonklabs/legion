@@ -10,7 +10,7 @@ import (
 var defaultSharedPoolSize = *store.DefaultPoolSizes(roles.All).Shared
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 30,
+	Order: 300,
 	Settings: []setting{
 		{Name: "DISPATCH_ROLES", Default: "`all`", Required: "no",
 			Description: "Run one or more of `api`, `rooms` and `worker`, separated by commas, or `all` for all three. Any other word refuses startup and is named in the error."},
@@ -42,7 +42,7 @@ var _ = declareSettingGroup(settingGroup{
 })
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 32,
+	Order: 320,
 	Settings: []setting{
 		{Name: "XDG_CONFIG_HOME", Default: "`~/.config`", Required: "no",
 			Description: "Directory whose `legion/envoy.json` is the user `envoy.json`, which `DISPATCH_SERVER_URL` and `NATS_URLS` fall back to; set but empty, it is `~/.config` too, and a path that is not absolute refuses startup."},

@@ -8,7 +8,7 @@ import (
 )
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 20,
+	Order: 200,
 	Settings: []setting{
 		{Name: "DISPATCH_AGENT_TOKEN", Required: "no",
 			Description: "Shared bearer token an agent may authenticate with: one value, or several separated by whitespace while it rotates, the first the current one, all accepted. " +
@@ -54,7 +54,7 @@ var _ = declareSettingGroup(settingGroup{
 })
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 117,
+	Order: 1170,
 	Settings: []setting{
 		{Name: "DISPATCH_DEV_SIGNIN", Required: "no",
 			Description: "Set to `1` on a loopback-only local server to sign anyone in by email at `/auth/_dev/signin` without the sign-in issuer; refused alongside any `DISPATCH_SIGNIN_*` setting, `DISPATCH_SIGNIN_DOMAIN` included." +
@@ -94,7 +94,7 @@ var _ = declareSettingGroup(settingGroup{
 })
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 156,
+	Order: 1560,
 	Settings: []setting{
 		{Name: "DISPATCH_TEST_OIDC_DISCOVERY_RETRY", Default: "`1s` first wait, `5s` spacing", Required: "no",
 			Description: "The first background wait and the minimum time between failed OIDC discovery attempts for both issuers, in place of a deployment's one-second wait and five-second spacing; a positive Go duration of at most `1s`, so an end-to-end test can watch discovery recover without lengthening either wait. Set only with `DISPATCH_TEST_HOOKS=1`."},

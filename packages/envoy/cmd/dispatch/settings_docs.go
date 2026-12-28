@@ -7,7 +7,7 @@ import (
 )
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 31,
+	Order: 310,
 	Settings: []setting{
 		{Name: "DISPATCH_MAX_LIVE_ROOMS", Default: "`1000`", Required: "no",
 			Description: "Most document rooms the server holds in memory at once; a document socket that would open one more is refused (503) until a room goes. A positive integer." +
@@ -26,7 +26,7 @@ var _ = declareSettingGroup(settingGroup{
 })
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 120,
+	Order: 1200,
 	Settings: []setting{
 		{Name: "DISPATCH_TEST_SETTLE_DELAY", Default: "`2s`", Required: "no",
 			Description: "Document settlement delay for an end-to-end test process; a positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
@@ -36,7 +36,7 @@ var _ = declareSettingGroup(settingGroup{
 })
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 122,
+	Order: 1220,
 	Settings: []setting{
 		{Name: "DISPATCH_TEST_MARK_WAIT", Default: "`1s`", Required: "no",
 			Description: "How long a mark a browser says it wrote is waited for before the server answers that the document does not hold it, for an end-to-end test process; a positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
@@ -48,7 +48,7 @@ var _ = declareSettingGroup(settingGroup{
 })
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 127,
+	Order: 1270,
 	Settings: []setting{
 		{Name: "DISPATCH_TEST_EDIT_NOTICE_QUIET", Default: "`30s`", Required: "no",
 			Description: "How long a document stays quiet after a person's last settled version before its `artifact.human_edited` notice goes, for an end-to-end test process; a positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
@@ -58,7 +58,7 @@ var _ = declareSettingGroup(settingGroup{
 })
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 134,
+	Order: 1340,
 	Settings: []setting{
 		// kept for one release: decisions-step
 		{Name: "DISPATCH_TEST_HOLD_DECISIONS_STEP", Required: "no",

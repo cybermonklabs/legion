@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -92,4 +93,22 @@ func fillProjectsDepsInput(boot bootConfig, input *api.ProjectsDepsInput) {
 	input.ProjectRepositoryReaders = boot.ProjectRepositoryReaders
 	input.SessionMoveConsumers = boot.SessionMoveConsumers
 	input.ExclusionRosterReaders = boot.ExclusionRosterReaders
+}
+
+var rosterServiceName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+func exclusionRosterReaders(value string) (map[string]string, error) {
+	const setting = "DISPATCH_EXCLUSION_ROSTER_READERS"
+	readers := make(map[string]string)
+	for i, entry := range strings.Fields(value) {
+		project, service, found := strings.Cut(entry, "=")
+		if !found || !projectKeyPattern.MatchString(project) || !rosterServiceName.MatchString(service) {
+			return nil, fmt.Errorf("%s entry %d must be PROJECT=service", setting, i+1)
+		}
+		if readers[project] != "" {
+			return nil, fmt.Errorf("%s repeats a project at entry %d", setting, i+1)
+		}
+		readers[project] = service
+	}
+	return readers, nil
 }

@@ -3,6 +3,8 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -10,7 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 type identityBootConfig struct {
@@ -161,4 +165,100 @@ func collectBootIdentityDevSignIn(env settingValues, boot bootConfig, devSignIn 
 func fillIdentityDepsInput(boot bootConfig, input *api.IdentityDepsInput) {
 	input.AgentSecretsURL = boot.AgentSecretsURL
 	input.AgentSecretsTokenFile = boot.AgentSecretsTokenFile
+}
+
+func agentSecretsURLRefusal(raw string) error {
+	if err := credentialURLRefusal("DISPATCH_AGENT_SECRETS_URL", "the broker's URL", raw); err != nil {
+		return err
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.Path != "" {
+		return fmt.Errorf("DISPATCH_AGENT_SECRETS_URL=%q (expected an absolute http(s) URL with no path)", redact.URL(raw))
+	}
+	return nil
+}
+
+// proofOriginEntries reads DISPATCH_PROOF_ORIGINS: each comma-separated entry as the bare origin
+// it is, written scheme://host. A value of nothing but whitespace is unset. An entry that is not a
+// bare origin - empty, a scheme other than http or https, no host, a path, a query, a fragment or
+// user info - refuses the start, naming the entry by its position and by its value where
+// redact.URL prints it, as the DISPATCH_AGENT_SECRETS_URL refusal names its value.
+func proofOriginEntries(value string) ([]string, error) {
+	if strings.TrimSpace(value) == "" {
+		return nil, nil
+	}
+	entries := strings.Split(value, ",")
+	origins := make([]string, 0, len(entries))
+	for i, entry := range entries {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			return nil, fmt.Errorf("DISPATCH_PROOF_ORIGINS entry %d of %d is empty", i+1, len(entries))
+		}
+		parsed, err := url.Parse(entry)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" ||
+			parsed.Path != "" || parsed.User != nil || strings.ContainsAny(entry, "?#") {
+			return nil, fmt.Errorf("DISPATCH_PROOF_ORIGINS entry %d of %d is %q (expected an origin: an absolute http(s) URL with no path, query, fragment or user)",
+				i+1, len(entries), redact.URL(entry))
+		}
+		origins = append(origins, parsed.Scheme+"://"+parsed.Host)
+	}
+	return origins, nil
+}
+
+func resolveIdentity(boot *bootConfig, env settingValues, mode string, problems *settingProblems) {
+	iapAudience := strings.TrimSpace(env.get("DISPATCH_IAP_AUDIENCE"))
+	modeErr := identityModeRefusal(mode)
+	problems.invalid("DISPATCH_IDENTITY", modeErr)
+	switch {
+	case mode == "iap":
+		switch {
+		case iapAudience == "":
+			problems.add("DISPATCH_IAP_AUDIENCE", "required", errors.New("DISPATCH_IAP_AUDIENCE required: DISPATCH_IDENTITY=iap admits a request only on an assertion Identity-Aware Proxy signed for that audience, /projects/<project number>/global/backendServices/<backend service id> behind a load balancer"))
+		case !iapAudienceShape.MatchString(iapAudience):
+			problems.invalid("DISPATCH_IAP_AUDIENCE", iapAudienceShapeRefusal(iapAudience))
+		default:
+			boot.IAPAudience, boot.IAPKeySetURL = iapAudience, oidc.IAPKeySetURL
+		}
+		return
+	case strings.HasPrefix(mode, "header:"):
+		boot.IdentityHeader = strings.TrimSpace(strings.TrimPrefix(mode, "header:"))
+		if modeErr == nil && env.get("DISPATCH_IDENTITY_HEADER_TRUSTED") != "1" {
+			problems.add("DISPATCH_IDENTITY_HEADER_TRUSTED", "required", errors.New("DISPATCH_IDENTITY_HEADER_TRUSTED=1 required: header identity is only for tests and local harnesses"))
+		}
+	}
+	switch {
+	case iapAudience == "":
+	case modeErr == nil:
+		problems.add("DISPATCH_IAP_AUDIENCE", "conflict", errors.New("DISPATCH_IAP_AUDIENCE is read only with DISPATCH_IDENTITY=iap; unset it, or set DISPATCH_IDENTITY=iap"))
+	case !iapAudienceShape.MatchString(iapAudience):
+		// Every fix of DISPATCH_IDENTITY refuses an audience of another shape: iap reads it and
+		// refuses it, and every other identity refuses it as set.
+		problems.invalid("DISPATCH_IAP_AUDIENCE", iapAudienceShapeRefusal(iapAudience))
+	}
+}
+
+// identityModeRefusal is why mode, DISPATCH_IDENTITY trimmed, names no identity the server takes,
+// or nil: cookie (or unset), iap, or header identity of identity.UserHeader. Header identity of
+// any other header is refused, so no setting can make it read a credential header such as
+// Authorization or Cookie as a person.
+func identityModeRefusal(mode string) error {
+	switch {
+	case mode == "" || mode == "cookie" || mode == "iap":
+		return nil
+	case strings.HasPrefix(mode, "header:"):
+		switch header := strings.TrimSpace(strings.TrimPrefix(mode, "header:")); {
+		case header == "":
+			return errors.New("DISPATCH_IDENTITY header name required")
+		case http.CanonicalHeaderKey(header) != identity.UserHeader:
+			return fmt.Errorf("DISPATCH_IDENTITY=%q: header identity reads %s alone; set DISPATCH_IDENTITY=header:%s", mode, identity.UserHeader, identity.UserHeader)
+		}
+		return nil
+	}
+	return fmt.Errorf("DISPATCH_IDENTITY=%q (expected cookie, iap or header:%s)", mode, identity.UserHeader)
+}
+
+// iapAudienceShapeRefusal is the refusal of audience, DISPATCH_IAP_AUDIENCE's value, where
+// iapAudienceShape does not match it.
+func iapAudienceShapeRefusal(audience string) error {
+	return fmt.Errorf("DISPATCH_IAP_AUDIENCE=%q must be the audience IAP signs its assertions for, which begins /projects/<project number>/, such as /projects/<project number>/global/backendServices/<backend service id>", audience)
 }

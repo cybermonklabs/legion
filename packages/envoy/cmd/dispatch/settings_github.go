@@ -7,7 +7,7 @@ const (
 )
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 80,
+	Order: 800,
 	Settings: []setting{
 		{Name: "DISPATCH_APP_CLIENT_ID", Required: "no",
 			Description: "GitHub App client ID, which names the App in the JWT its private key signs. Set, the App comes from the `DISPATCH_APP_*` variables instead of `~/.local/share/dispatch/app.json`." +
@@ -30,7 +30,7 @@ var _ = declareSettingGroup(settingGroup{
 })
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 82,
+	Order: 820,
 	Settings: []setting{
 		{Name: "DISPATCH_APP_SLUG", Required: "no",
 			Description: "The GitHub App's slug."},
@@ -40,7 +40,7 @@ var _ = declareSettingGroup(settingGroup{
 })
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 84,
+	Order: 840,
 	Settings: []setting{
 		{Name: "DISPATCH_GITHUB_API_BASE", Default: "`https://api.github.com`", Required: "no",
 			Description: "GitHub API origin the App calls, an absolute http(s) URL with a host (a GitHub Enterprise base keeps its path, such as `/api/v3`); tests point it at a fake. A GitHub account link reads its account (`GET /user`) and revokes an unlinked account's token (`DELETE /applications/{client_id}/token`) there. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone; any other value that is no absolute http(s) URL with a host is refused too, printed only as the URL rule prints a URL." +
@@ -55,7 +55,7 @@ var _ = declareSettingGroup(settingGroup{
 })
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 155,
+	Order: 1550,
 	Settings: []setting{
 		{Name: "DISPATCH_TEST_RATE_READING_BEFORE_RESET", Default: "`45s`", Required: "no",
 			Description: "How long before a counter's reset a test process's GitHub rate reading takes its before-reset pass, in place of the forty-five seconds a deployment leads by; a positive Go duration of at most `60s`, the last minute before a reset, since a pass due earlier than that marks no reset tried and the process would read GitHub again at once, for an end-to-end test that waits for the before-reset reading. Set only with `DISPATCH_TEST_HOOKS=1`."},

@@ -9,7 +9,7 @@ import (
 const largeFileStorageVariable = "DISPATCH_LARGE_FILE_STORAGE"
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 10,
+	Order: 100,
 	Settings: []setting{
 		{Name: "DATABASE_URL", Required: "yes",
 			Description: "Postgres connection string. `migrate` migrates this database before a step-on server serves; a step-off server migrates it at boot. `migrate wait`, `backfill-block-ids`, `backfill-anchor-blocks`, `backfill-graph-store`, `restore-answered-asks`, `convert-decisions`, `rebuild-refs`, `redeliver-webhooks`, `census`, `versions`, `backfill-files`, `lens-kind-add`, `premortem-convert`, `keyword-versions-restore`, `stored-order`, `load-card-corpus`, `delivery-audit`, `project-owner`, `issue-records`, `merge-window-tail`, `ci-purge` and `ci-backfill` read it too. A `pool_max_conns` parameter is refused, and so is a URL holding an `@` after its user name and password, by the variable's name alone: write each `@` in a password, a user name or a query value as `%40`, and a `/` in a password as `%2F`; a database name holding an `@` is refused however it is written." +

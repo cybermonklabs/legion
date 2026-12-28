@@ -1,7 +1,7 @@
 package main
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 70,
+	Order: 700,
 	Settings: []setting{
 		{Name: "DISPATCH_PROJECT_OWNER_FALLBACK", Required: "when a project has no owner: the boot refuses to serve while one has none",
 			Description: "The lowercase email of a full member who has signed in. `envoy-dispatch migrate` or a step-off boot makes that person the owner of every ownerless project. If the setting is unset or does not name a full member, the release pass fails, naming each ownerless project and both repairs: this setting and `envoy-dispatch project-owner <KEY> <email>`. A value that is not a lowercase email refuses startup."},
@@ -15,7 +15,7 @@ var _ = declareSettingGroup(settingGroup{
 })
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 87,
+	Order: 870,
 	Settings: []setting{
 		{Name: "DISPATCH_PROJECT_REPOSITORY_READERS", Required: "no",
 			Description: "Whitespace-separated entries naming the verified service-account tokens (`DISPATCH_OIDC_ISSUER`, `DISPATCH_OIDC_AUDIENCE`) that may read `GET /api/v2/access/projects/{key}/repositories`: the repositories of every issue of a project and of their pull requests, a private project's included." +

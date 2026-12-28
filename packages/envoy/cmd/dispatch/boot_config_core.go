@@ -15,14 +15,11 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/envconf"
-	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/weborigin"
 	"github.com/sjawhar/envoy/listenfd"
 	"github.com/sjawhar/envoy/natsurl"
 	"github.com/sjawhar/envoy/pgdsn"
@@ -123,65 +120,6 @@ func credentialURLRefusal(setting, what, raw string) error {
 	return nil
 }
 
-func agentSecretsURLRefusal(raw string) error {
-	if err := credentialURLRefusal("DISPATCH_AGENT_SECRETS_URL", "the broker's URL", raw); err != nil {
-		return err
-	}
-	parsed, err := url.Parse(raw)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.Path != "" {
-		return fmt.Errorf("DISPATCH_AGENT_SECRETS_URL=%q (expected an absolute http(s) URL with no path)", redact.URL(raw))
-	}
-	return nil
-}
-
-func gitHubAPIBaseRefusal(raw string) error {
-	if err := credentialURLRefusal("DISPATCH_GITHUB_API_BASE", "the GitHub API's base URL", raw); err != nil {
-		return err
-	}
-	parsed, err := url.Parse(raw)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return fmt.Errorf("DISPATCH_GITHUB_API_BASE=%q (expected an absolute http(s) URL with a host)", redact.URL(raw))
-	}
-	return nil
-}
-
-const defaultGitHubWebOrigin = "https://github.com"
-
-func readGitHubLink(env settingValues, problems *settingProblems) routes.GitHubLink {
-	link := routes.GitHubLink{
-		ClientID:     strings.TrimSpace(env.get("DISPATCH_APP_CLIENT_ID")),
-		ClientSecret: strings.TrimSpace(env.get("DISPATCH_GITHUB_LINK_CLIENT_SECRET")),
-		WebOrigin:    defaultGitHubWebOrigin,
-		CallbackURL:  strings.TrimSpace(env.get("DISPATCH_GITHUB_LINK_CALLBACK_URL")),
-	}
-	if raw := strings.TrimSpace(env.get("DISPATCH_GITHUB_WEB_ORIGIN")); raw != "" {
-		if origin, err := weborigin.Parse(raw); err != nil {
-			problems.invalid("DISPATCH_GITHUB_WEB_ORIGIN", fmt.Errorf("DISPATCH_GITHUB_WEB_ORIGIN: %w", err))
-		} else {
-			link.WebOrigin = origin.String()
-		}
-	}
-	if link.CallbackURL != "" {
-		if err := gitHubLinkCallbackRefusal(link.CallbackURL); err != nil {
-			problems.invalid("DISPATCH_GITHUB_LINK_CALLBACK_URL", err)
-			link.CallbackURL = ""
-		}
-	}
-	return link
-}
-
-func gitHubLinkCallbackRefusal(raw string) error {
-	const setting = "DISPATCH_GITHUB_LINK_CALLBACK_URL"
-	if err := credentialURLRefusal(setting, "the GitHub App's callback", raw); err != nil {
-		return err
-	}
-	parsed, err := url.Parse(raw)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return fmt.Errorf("%s=%q (expected an absolute http(s) URL, the callback the GitHub App registers)", setting, redact.URL(raw))
-	}
-	return nil
-}
-
 func parsePort(name, raw string) (int, error) {
 	port, err := strconv.Atoi(raw)
 	if err != nil || strings.TrimLeft(raw, "0123456789") != "" || port < 1 || port > 65535 {
@@ -234,30 +172,6 @@ func settingOn(env settingValues, name string) (bool, error) {
 	default:
 		return false, fmt.Errorf("%s=%q (expected on or off)", name, value)
 	}
-}
-
-func searchHedgeAfter(env settingValues) (time.Duration, error) {
-	raw := strings.TrimSpace(env.get("DISPATCH_SEARCH_HEDGE_AFTER"))
-	if raw == "" {
-		return 0, nil
-	}
-	value, err := time.ParseDuration(raw)
-	if err != nil || value <= 0 || value >= api.SearchStatementBound {
-		return 0, fmt.Errorf("DISPATCH_SEARCH_HEDGE_AFTER=%q (expected a positive Go duration below %s, the bound on a search statement, such as 9s; leave it unset for no hedge)", raw, api.SearchStatementBound)
-	}
-	return value, nil
-}
-
-func issueStreamBound(env settingValues) (time.Duration, error) {
-	raw := strings.TrimSpace(env.get("DISPATCH_ISSUE_STREAM_BOUND"))
-	if raw == "" {
-		return 0, nil
-	}
-	value, err := time.ParseDuration(raw)
-	if err != nil || value <= 0 {
-		return 0, fmt.Errorf("DISPATCH_ISSUE_STREAM_BOUND=%q (expected a positive Go duration, such as 130s; leave it unset for the default %s)", raw, api.DefaultIssueStreamBound)
-	}
-	return value, nil
 }
 
 func roleHolderWindows(env settingValues, problems *settingProblems) roles.Windows {
@@ -340,25 +254,4 @@ func listenAddress(env settingValues) (string, error) {
 		return "", err
 	}
 	return net.JoinHostPort(host, port), nil
-}
-
-func meaningVectorsFillPacing(env settingValues, problems *settingProblems) api.MeaningVectorsPacing {
-	pacing := api.DefaultMeaningVectorsPacing
-	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_FILL_DUTY")); raw != "" {
-		duty, err := strconv.ParseFloat(raw, 64)
-		if err != nil || !(duty >= api.MeaningVectorsMinDuty && duty <= 1) {
-			problems.invalid("DISPATCH_MEANING_FILL_DUTY", fmt.Errorf("DISPATCH_MEANING_FILL_DUTY=%q (expected a number from 0.001 to 1, such as 0.25)", raw))
-		} else {
-			pacing.Duty = duty
-		}
-	}
-	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND")); raw != "" {
-		rate, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil || rate <= 0 {
-			problems.invalid("DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND", fmt.Errorf("DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND=%q (expected a positive whole number of bytes, such as 2097152)", raw))
-		} else {
-			pacing.WALBytesPerSecond = rate
-		}
-	}
-	return pacing
 }
