@@ -90,7 +90,8 @@ The three share one module, which pins their dependency versions, and one image;
   Legacy status-change and PATCH callers retain their own transaction boundaries.
   A reason belongs to the issue it was given on: the event of each other issue that the write moves names that issue in `cause`, and a reader who may not see it gets neither.
   An event with no reason names none, because the event store's public view decides by the reason and would show the key.
-  Every path that hands an event's payload to a reader applies that rule: the API's event reads, the listener and `envoy-dispatch issue-records` through one redactor (`contracts.DispatchEventProjection`), and the event store's public view, which that redactor does not reach, in its own SQL.
+  Each path that knows its reader applies that rule: the API's event reads, the listener and `envoy-dispatch issue-records` through one redactor (`contracts.DispatchEventProjection`), and the event store's public view, which that redactor does not reach, in its own SQL.
+  A login that reads the event stream itself gets the payload whole, since a cut before the publish would take the reason from a session that may see both issues.
 
 - Invocation advertising is deployment configuration, not a handler feature gate.
   Static OpenAPI declares false; the served document takes the setting before encoding and validator generation.
