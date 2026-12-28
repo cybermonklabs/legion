@@ -83,10 +83,7 @@ type asked struct {
 
 func (c *client) begin(t *testing.T, instance string) <-chan asked {
 	t.Helper()
-	record, id := presenceOf(c.sid, instance), newRequestID()
-	body, err := native.EncodeHeartbeatRequest(native.HeartbeatRequest{RequestID: id, Presence: &record})
-	require.NoError(t, err)
-	posted, err := c.post(t, id, body)
+	_, posted, err := c.postBeat(t, instance)
 	require.NoError(t, err)
 	ctx, answered := testnats.Context(t), make(chan asked, 1)
 	go func() {
@@ -101,8 +98,8 @@ func (c *client) begin(t *testing.T, instance string) <-chan asked {
 	return answered
 }
 
+//nolint:paralleltest // it reads every goroutine of the process (awaitInWave), and a heartbeat of another test would count as one of its own.
 func TestHeartbeatsThatComeTogetherAreWrittenTogether(t *testing.T) {
-	t.Parallel()
 	s := startHeldStore(t)
 	r := startAttending(t, s.url)
 	session := signIn(t, s.url, sessionA)
@@ -114,6 +111,7 @@ func TestHeartbeatsThatComeTogetherAreWrittenTogether(t *testing.T) {
 			answers = append(answers, session.begin(t, instance))
 		}
 		r.awaitUnderWay(t, len(answers))
+		awaitInWave(t, len(instances))
 		leave := testwait.Receive(t, fmt.Sprintf("wave %d to be set", wave), waves)
 		if wave == 0 {
 			r.advance(t, storeTimeout)
@@ -151,7 +149,7 @@ func TestAStopSendsTheWritesThatWaitForTheirWave(t *testing.T) {
 func TestAHeartbeatThatFindsNoPlaceIsUnavailable(t *testing.T) {
 	t.Parallel()
 	s := startHeldStore(t)
-	r := startAttending(t, s.url)
+	r := startSharing(t, s.url)
 	session := signIn(t, s.url, sessionA)
 	var under []<-chan asked
 	var writes []*natsgo.Msg
@@ -338,6 +336,7 @@ func TestAReplicaSaysWhatItsBucketLacks(t *testing.T) {
 	r := runReplica(t, url)
 	r.awaitReadyz(t, http.StatusServiceUnavailable, "it does not exist, or has no leader", recordAgain)
 	r.awaitLastTry(t, "failed")
+	r.share(t)
 	session := signIn(t, url, sessionA)
 	requireUnavailable(t, session.beat(t, "a1"))
 
