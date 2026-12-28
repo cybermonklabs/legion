@@ -624,7 +624,7 @@ var (
 	CarrySourceWithoutStandingPass   = Condition{"no standing pass at the earlier commit"}
 	CarryCommitsNotOnSamePullRequest = Condition{"commits not on the same open or merged pull request"}
 	CarryOfLiveCheck                 = Condition{"carry of a check that reads a live system"}
-	// ResultPassWithoutNegativeControl is a before_merge pass whose negative_control
+	// ResultPassWithoutNegativeControl is a pass, of a check of any when, whose negative_control
 	// is absent, empty or whitespace alone.
 	ResultPassWithoutNegativeControl = Condition{"pass with no negative control"}
 	CheckReworded                    = Condition{"check reworded while its result was written"}
@@ -944,12 +944,13 @@ var (
 	DeploymentMemberScoped = Condition{"deployment member written under a project scope"}
 	// CallerProvesNoService is a read only a service may make, from an authenticated caller whose
 	// credential its rule does not admit: GET /api/v2/covered-repositories, whose set holds the
-	// repositories of private projects. The handler decides it from the caller it resolves, by
-	// the api package's provesServiceAlone, before it reads anything.
+	// repositories of private projects. The route's caller rule (callerServiceAlone) decides it
+	// in front of every layer that reads the request.
 	CallerProvesNoService = Condition{"caller proves no service"}
 	// CallerReadsNoProjectRepositories is a read of a project's repositories by an authenticated
-	// caller that is no listed reader: GET /api/v2/access/projects/{key}/repositories. The handler
-	// checks the resolved caller with listsServiceAccount before reading anything.
+	// caller that is no listed reader: GET /api/v2/access/projects/{key}/repositories. The
+	// route's caller rule (callerProjectRepositoryReader) decides it in front of every layer that
+	// reads the request.
 	CallerReadsNoProjectRepositories = Condition{"caller reads no project repositories"}
 	// CallerConsumesNoSessionMoves is a move assignment or consume by an authenticated caller
 	// that is not a listed session watch.

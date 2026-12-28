@@ -164,6 +164,12 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	if n := publicRows(t, store, stale); n == 0 {
 		t.Fatalf("step 4: legion_reader reads no row of %s while its project.created says public in the store, so its leaving the public views would say nothing", stale)
 	}
+	first.Terminate(t)
+	first.WaitExit(t, "SIGTERM")
+	testwait.Until(t, "ClickHouse to end each write of a project's visibility that the first Dispatch sent it (the writes last counted)", func() (int, bool) {
+		running := storeCount(t, store, "SELECT count() FROM system.processes WHERE user = '"+telemetrytest.Schema.User+"' AND position(query, 'project_visibility') > 0")
+		return running, running == 0
+	})
 	if _, err := database.Exec(context.Background(), "update projects set visibility = 'private' where key = $1", stale); err != nil {
 		t.Fatalf("step 4: make %s private in Postgres: %v", stale, err)
 	}
@@ -173,10 +179,13 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 		}
 	}
 	unstatedRows := storeCount(t, store, "SELECT uniqExact(event_id) FROM events.dispatch_events WHERE project_key = '"+unstated+"'")
-	unstatedBefore := publicRows(t, store, unstated)
-	t.Logf("step 4: before the second boot, %s is %d events of events.dispatch_events and %d of the public views, the store holding no visibility of it; %s, made private in Postgres alone, is %d events of the public views", unstated, unstatedRows, unstatedBefore, stale, publicRows(t, store, stale))
+	unstatedBefore, staleBefore := publicRows(t, store, unstated), publicRows(t, store, stale)
+	t.Logf("step 4: before the second boot, %s is %d events of events.dispatch_events and %d of the public views, the store holding no visibility of it; %s, made private in Postgres alone, is %d events of the public views", unstated, unstatedRows, unstatedBefore, stale, staleBefore)
 	if unstatedRows == 0 || unstatedBefore != 0 {
 		t.Errorf("step 4: before the snapshot %s is %d events of events.dispatch_events and %d of the public views, want some and none: a project the store holds no visibility of is no reader's", unstated, unstatedRows, unstatedBefore)
+	}
+	if staleBefore == 0 {
+		t.Errorf("step 4: before the snapshot %s is no event of the public views, so the second boot's snapshot is not what takes it out of them", stale)
 	}
 	for _, table := range []string{"project_visibility", "project_visibility_ranked"} {
 		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM STOP MERGES events."+table); err != nil {
@@ -184,8 +193,6 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 		}
 	}
 	recorded := store.Query(t, telemetrytest.Admin, versionsQuery+" ORDER BY version")
-	first.Terminate(t)
-	first.WaitExit(t, "SIGTERM")
 	second := boot(settings)
 	second.awaitLog(t, eventStoreAppliedLine, "applied=[]")
 	if again := store.Query(t, telemetrytest.Admin, versionsQuery+" ORDER BY version"); again != recorded {
@@ -414,8 +421,15 @@ func requireRecordRows(t *testing.T, store *telemetrytest.Store, database *pgx.C
 	for i, id := range ids {
 		subject := "notifications.dispatch.record." + project + "." + issue + "." + kinds[i]
 		want[i] = strings.Join([]string{strconv.FormatInt(id, 10), kinds[i], project, issue, subject, records[i].id, records[i].role, records[i].step, "1"}, "\t")
-		if subjects := store.Query(t, telemetrytest.Admin, "SELECT arrayStringConcat(arraySort(groupUniqArray(subject)), ' ') FROM events.bus WHERE stream = 'ENVOY_NOTIFICATIONS' AND JSONExtractString(body, 'source') = 'dispatch' AND JSONExtractString(body, 'source_event_id') = '"+strconv.FormatInt(id, 10)+"'"); subjects != subject {
-			t.Errorf("step 2: record event %d (%s) has copies in events.bus on %q, want one on %s alone", id, kinds[i], subjects, subject)
+		copies := []string{subject}
+		if kinds[i] == model.PlanRecordedEventType {
+			// A plan's record also wakes the plan's own issue, whose daemon follows no record subject:
+			// one workflow.task.dependency_changed on the issue's subject carries the record's event id.
+			copies = append(copies, contracts.DispatchIssueSubject(project, issue, "workflow.task.dependency_changed"))
+		}
+		slices.Sort(copies)
+		if subjects := store.Query(t, telemetrytest.Admin, "SELECT arrayStringConcat(arraySort(groupUniqArray(subject)), ' ') FROM events.bus WHERE stream = 'ENVOY_NOTIFICATIONS' AND JSONExtractString(body, 'source') = 'dispatch' AND JSONExtractString(body, 'source_event_id') = '"+strconv.FormatInt(id, 10)+"'"); subjects != strings.Join(copies, " ") {
+			t.Errorf("step 2: record event %d (%s) has copies in events.bus on %q, want one on each of %v", id, kinds[i], subjects, copies)
 		}
 	}
 	if got != strings.Join(want, "\n") {

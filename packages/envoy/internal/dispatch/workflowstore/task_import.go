@@ -479,7 +479,7 @@ func (w *TaskWorkflow) ContinueImport(ctx context.Context, tx pgx.Tx, input Task
 		return answer, false, ErrTaskStale
 	}
 	slot := w.Slot(task.TaskKey())
-	if slot == nil || !slot.Ready || slot.Attempt != "" || slot.resultAttempt != "" || slot.ReleaseID != "" || slot.ClosedAt != nil || slot.Cancelled {
+	if slot == nil || !slot.Ready || slot.Attempt != "" || w.byTaskKey[slot.Key].resultAttempt != "" || slot.ReleaseID != "" || slot.ClosedAt != nil || slot.Cancelled {
 		return answer, false, ErrTaskStale
 	}
 	inputs, ready := w.CurrentInputs(*task)

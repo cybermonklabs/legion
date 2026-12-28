@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/cicase"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -40,7 +41,7 @@ type taskNoticeCIFailure struct {
 	check      string
 }
 
-func (f TaskCIFailure) noticeKey() taskNoticeCIFailure {
+func ciFailureNoticeKey(f TaskCIFailure) taskNoticeCIFailure {
 	return taskNoticeCIFailure{f.Source, f.Repository, f.Head, f.Check}
 }
 
@@ -68,7 +69,7 @@ func (w *TaskWorkflow) TaskNoticeBasis() TaskNoticeBasis {
 	}
 	for _, a := range w.Attempts {
 		basis.attempts[a.ID] = taskNoticeAttempt{
-			current: a.Current, standing: a.PassStands, delivered: a.Delivered, failed: a.storedDecision == "fail",
+			current: a.Current, standing: a.PassStands, delivered: a.Delivered, failed: w.byAttempt[a.ID].decision == report.TaskFail,
 		}
 	}
 	for _, round := range w.FailureRounds {
@@ -77,7 +78,7 @@ func (w *TaskWorkflow) TaskNoticeBasis() TaskNoticeBasis {
 		}
 	}
 	for _, failure := range w.CIFailures {
-		basis.ci[failure.noticeKey()] = true
+		basis.ci[ciFailureNoticeKey(failure)] = true
 	}
 	for _, change := range w.taskAttestations(basis.failing) {
 		basis.attested[taskNoticeRevision{change.input.TaskKey, change.commit}] = true
@@ -142,7 +143,7 @@ func (w *TaskWorkflow) taskNoticeChanges(before TaskNoticeBasis) []taskNoticeCha
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
 		previous := before.attempts[a.ID]
-		if !previous.current || previous.failed || a.storedDecision != "fail" || a.Report == nil {
+		if !previous.current || previous.failed || w.byAttempt[a.ID].decision != report.TaskFail || a.Report == nil {
 			continue
 		}
 		targets, valid := TaskFailureTargets(w, a, a.Report.FailedTasks)
@@ -160,7 +161,7 @@ func (w *TaskWorkflow) taskNoticeChanges(before TaskNoticeBasis) []taskNoticeCha
 	}
 	for _, failure := range w.CIFailures {
 		input := w.Attempt(failure.Source)
-		if before.ci[failure.noticeKey()] || failed[failure.Source] || input == nil || input.Report == nil || input.Delivered {
+		if before.ci[ciFailureNoticeKey(failure)] || failed[failure.Source] || input == nil || input.Report == nil || input.Delivered {
 			continue
 		}
 		failed[input.ID] = true
@@ -227,7 +228,7 @@ func (w *TaskWorkflow) UnresolvedCIFixFailures(run, receipt string) []TaskCIFail
 			continue
 		}
 		set := w.checkSet(failure.Repository, failure.Head)
-		if set == nil || !set.Current || !slices.Contains(set.pullRequests, pull.Number) {
+		if set == nil || !set.Current || !slices.Contains(w.checkFacts(set).pullRequests, pull.Number) {
 			continue
 		}
 		if slices.ContainsFunc(set.Checks, func(check TaskCheck) bool {
@@ -243,7 +244,7 @@ func (w *TaskWorkflow) UnresolvedCIFixFailures(run, receipt string) []TaskCIFail
 // ActiveCIFixTargets returns the running repairs already holding the exact accepted finding.
 func (w *TaskWorkflow) ActiveCIFixTargets(attempt, receipt string) []*TaskAttempt {
 	a := w.Attempt(attempt)
-	if a == nil || a.Report == nil || a.Report.ID != receipt || a.storedDecision != "fail" {
+	if a == nil || a.Report == nil || a.Report.ID != receipt || w.byAttempt[a.ID].decision != report.TaskFail {
 		return nil
 	}
 	targets, valid := TaskFailureTargets(w, a, a.Report.FailedTasks)

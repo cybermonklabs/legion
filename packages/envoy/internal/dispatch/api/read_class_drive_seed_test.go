@@ -57,6 +57,8 @@ type driveWorld struct {
 	outsideGrantPair                                   [2]driveSend
 	values                                             map[string]string
 	entries                                            *clocktest.Fake
+	reportRead                                         stepReportRead
+	taskReportRead                                     report.Receipt
 }
 
 func (w *driveWorld) fill(t *testing.T, target string) string {
@@ -74,6 +76,7 @@ func newDriveWorld(t *testing.T) *driveWorld {
 	t.Helper()
 	world := newDriveRig(t)
 	world.seed(t)
+	world.seedReportReads(t)
 	world.seedWorkflowReads(t)
 	world.seedOutsideGrantRead(t)
 	awaitSettledDocuments(t, world.raw)
@@ -273,20 +276,14 @@ func idOf(t *testing.T, what string, response *httptest.ResponseRecorder) string
 	return id
 }
 
-func (w *driveWorld) stoppedGoingRun(t *testing.T) string {
+func (w *driveWorld) seedReportReads(t *testing.T) {
 	t.Helper()
-	send := func(method, target string, body any, want int) *httptest.ResponseRecorder {
-		t.Helper()
-		response := httptest.NewRecorder()
-		w.rig.handler.ServeHTTP(response, brokerRequest(t, method, target, body, "Bearer "+w.personalWriter, ""))
-		if response.Code != want {
-			t.Fatalf("seed %s %s as P's personal token: status=%d body=%s, want %d", method, target, response.Code, response.Body.String(), want)
-		}
-		return response
-	}
-	run := idOf(t, "command-bar run", send(http.MethodPost, "/api/v2/going-runs", map[string]any{"words": "What does the drive read?"}, http.StatusCreated))
-	send(http.MethodPut, "/api/v2/going-runs/"+run+"/state", map[string]any{"state": "stopped"}, http.StatusOK)
-	return run
+	issue := decodeBody[tourIssue](t, w.as(t, "alice", http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": driveProject, "title": "The drive reads an accepted step report", "force": true,
+	}, http.StatusCreated))
+	w.reportRead = seedStepReportForWorker(t, w.rig, issue.Key, `{"summary":"The step report belongs to the machine login."}`, driveSession,
+		tourCaller{Token: w.writer, Broker: w.caller})
+	w.values["reportIssue"], w.values["reportRun"], w.values["reportReceipt"] = issue.Key, w.reportRead.Run, w.reportRead.ID
 }
 
 const readProbeTask = "read-probe"
@@ -310,12 +307,12 @@ func seedTaskLaunchRead(t *testing.T, rig taskWorkflowRig, worker tourCaller) (r
 func seedTaskReportRead(t *testing.T, rig taskWorkflowRig, worker tourCaller) report.Receipt {
 	t.Helper()
 	run, binding := seedTaskLaunchRead(t, rig, worker)
-	facts := report.Facts{Summary: "Work for the read audits", Commit: taskWorkflowHead, Body: "{}"}
+	facts := report.Facts{Summary: "Work for the read audits", Commit: taskWorkflowHead, Body: `{"summary":"The task report belongs to the confirmed launch."}`}
 	receipt := decodeBody[report.Receipt](t, wantStatus(t, "seed a report for the confirmed launch",
 		rig.submit(t, run, binding, worker, facts), http.StatusOK))
-	if receipt.ID == "" || receipt.Issue != rig.issue.Key || receipt.Run != run ||
-		receipt.Launch != 1 || receipt.Session != worker.Token || receipt.Status != report.Accepted {
-		t.Fatalf("the seeded report returned %+v, want an accepted receipt for %s/%s/1 from %s",
+	if !receipt.ForLaunch(rig.issue.Key, run, 1, worker.Token) || receipt.Status != report.Accepted ||
+		receipt.HandoffID == "" || !receipt.Facts.SameAs(facts) {
+		t.Fatalf("the seeded report returned %+v, want the accepted report and handoff for %s/%s/1 from %s",
 			receipt, rig.issue.Key, run, worker.Token)
 	}
 	return receipt
@@ -332,8 +329,8 @@ func (w *driveWorld) seedWorkflowReads(t *testing.T) {
 	answer := liveNamedToken(w.caller.jkt)
 	answer.Session, answer.Person, answer.Projects = driveSession, drivePerson, []string{driveProject}
 	rig.brokerSays(worker.Token, answer)
-	receipt := seedTaskReportRead(t, rig, worker)
-	w.values["workflowIssue"], w.values["workflowRun"], w.values["workflowReceipt"] = issue.Key, receipt.Run, receipt.ID
+	w.taskReportRead = seedTaskReportRead(t, rig, worker)
+	w.values["workflowIssue"], w.values["workflowRun"], w.values["workflowReceipt"] = issue.Key, w.taskReportRead.Run, w.taskReportRead.ID
 
 	live := decodeBody[tourIssue](t, w.as(t, "alice", http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": driveProject, "title": "The drive reads an eligible task launch", "force": true,
@@ -526,7 +523,7 @@ func (w *driveWorld) seed(t *testing.T) {
 	w.as(t, ada, http.MethodPut, "/api/v1/me/documents/"+notes.Artifact.ID+"/read", map[string]any{"version": 1}, http.StatusOK)
 	putAgentState(t, w.rig.handler, ada, driveSession, map[string]any{"pinned": true})
 
-	w.values["goingRun"] = w.stoppedGoingRun(t)
+	w.values["goingRun"] = stoppedGoingRun(t, w.rig.handler, w.personalWriter)
 
 	verification := ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\nThe server records a result against a check.\n:::\n\n" +
 		afterMergeAndDefaultChecks

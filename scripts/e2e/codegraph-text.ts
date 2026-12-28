@@ -13,6 +13,7 @@ import {
 } from "node:fs/promises";
 import { delimiter, isAbsolute, join, relative, resolve } from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { timeLeft } from "@legion/test-fixtures/wait";
 import {
   CHANGED_FILE,
   CHANGED_STATUS,
@@ -60,7 +61,6 @@ const sources = {
   "c.ts": "export const extra = true;",
 };
 const stepMs = 90_000;
-const runMs = 600_000;
 
 type Options = { keep: boolean; tree?: string };
 type Recipient = "parent" | "deep-worker";
@@ -611,7 +611,7 @@ async function run(options: Options): Promise<number> {
   }
   const tmpDir = await realpath(configuredTmp);
   await access(binary, constants.X_OK);
-  const deadline = performance.now() + runMs;
+  const deadline = performance.now() + timeLeft();
   const scratch = await mkdtemp(join(tmpDir, "codegraph-text."));
   const cleanup: Cleanup = [];
   const checks = new Checks();

@@ -4,6 +4,15 @@ This package has no release of its own, so nothing renders its changelog entries
 each stays readable as the fragment file that holds it, under `.changes/unreleased/`.
 `CHANGELOG.md` is the history before that and stops where the fragments begin.
 
+## Browser imports
+
+Import Going constants and event types from `@legion/contracts/going`; the root exports remain available.
+The Going subpath loads no schemas or CLI specifications.
+`@legion/contracts/dispatch-api-constants` exports `AGENT_INTERRUPT_NO_ANSWER_CAUSES` and the synchronous `readAgentInterruptNoAnswerCause(payload)`.
+The reader returns a known cause only when `code` is `AGENT_NO_ANSWER` and `error` is a string.
+It accepts extra fields and an empty error string, and returns `undefined` for malformed responses, absent or unknown causes, arrays, null and primitives.
+Callers that need full response validation can still use `AgentInterruptNoAnswerResponseSchema`.
+
 ## Commands
 
 Run each from this directory.

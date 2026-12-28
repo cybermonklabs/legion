@@ -81,13 +81,105 @@ func planTaskInputOf(task workflowstore.PlanTask) planTaskInput {
 	}
 }
 
+type admittedPlanBodyKey struct{}
+
+func (s *server) gateIssuePlan(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		caller, human, ok := s.admittedCaller(w, r)
+		if !ok {
+			return
+		}
+		var input planRecordInput
+		if route.decoded() {
+			input = v2Body[planRecordInput](r)
+		} else {
+			body, err := readJSONBody(r, &input, route.BodyLimit.Bytes, route.BodyLimit.TooLarge)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			logUndeclaredMembers(r, &input, body)
+			r = r.WithContext(context.WithValue(r.Context(), admittedPlanBodyKey{}, input))
+		}
+		key := r.PathValue("key")
+		if textEdit, taskForm := input.planForm(input.storeTasks()); textEdit || taskForm {
+			if err := s.admitTaskPlanWriter(r, key, input); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		} else {
+			actor, err := recordedActor(r, caller, human, input.Actor)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			if !s.isIssueDaemon(r, actor, key) {
+				s.refuseCaller(w, r, route.Caller)
+				return
+			}
+		}
+		next(w, r)
+	}
+}
+
+// admitTaskPlanWriter admits the writer of a task plan, a task disposition or an imported plan's text
+// edit. The issue's proven daemon passes; the handler then checks the plan custody it holds. Any other
+// writer passes only as the issue's current plan holder: another project's daemon that relays its
+// team's plan for the current plan attempt and architect, or that architect's own proven session.
+func (s *server) admitTaskPlanWriter(r *http.Request, key string, input planRecordInput) error {
+	writer, err := s.requestWriter(r, input.Actor)
+	if err != nil {
+		return err
+	}
+	project := legionProjectOf(key)
+	if writer.provesProjectDaemon(project) {
+		return nil
+	}
+	held, err := readTaskPlanHolder(r.Context(), s.deps.Store.Pool, key)
+	if err != nil {
+		return err
+	}
+	if !held.Recorded {
+		return errorf(apicode.StepWriter, "the issue's proven daemon selects its task plan")
+	}
+	return requireTaskPlanSelection(r.Context(), s.deps.Store.Pool, writer, key, project, input.PlanAttempt, input.ArchitectSession)
+}
+
 func (s *server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
-	var input planRecordInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
+	input, ok := r.Context().Value(admittedPlanBodyKey{}).(planRecordInput)
+	if !ok {
+		s.writeHandlerError(w, r, errNoAdmittedCaller)
 		return
 	}
 	s.putIssuePlanFrom(w, r, input, nil)
+}
+
+func (input planRecordInput) storeTasks() []workflowstore.PlanTask {
+	if input.Tasks == nil {
+		return nil
+	}
+	tasks := make([]workflowstore.PlanTask, len(input.Tasks))
+	for i, task := range input.Tasks {
+		tasks[i] = task.definition()
+	}
+	return tasks
+}
+
+func (input planRecordInput) hasDisposition() bool {
+	return len(input.Cancellations) != 0 || len(input.Transfers) != 0
+}
+
+// planForm classifies a plan write the same way for the route's caller gate and for the handler.
+// A text edit names previous_version. A task plan defines a task with a task-form field, or names
+// only dispositions with an empty task list. Any other write is a positional plan.
+func (input planRecordInput) planForm(tasks []workflowstore.PlanTask) (textEdit, taskForm bool) {
+	switch {
+	case input.PreviousVersion != nil:
+		return true, false
+	case len(tasks) == 0:
+		return false, tasks != nil && input.hasDisposition()
+	}
+	return false, workflowstore.IsTaskPlan(tasks)
 }
 
 func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input planRecordInput, unchanged func(workflowstore.Plan) bool) {
@@ -101,22 +193,14 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 	var pullReads taskPullReads
 	var pullReadErr error
 	document := input.document()
-	var tasks []workflowstore.PlanTask
-	if input.Tasks != nil {
-		tasks = make([]workflowstore.PlanTask, len(input.Tasks))
-		for index, task := range input.Tasks {
-			tasks[index] = task.definition()
-		}
-	}
-	textEdit := input.PreviousVersion != nil
-	hasDisposition := len(input.Cancellations) != 0 || len(input.Transfers) != 0
+	tasks := input.storeTasks()
+	textEdit, taskForm := input.planForm(tasks)
+	hasDisposition := input.hasDisposition()
 	if textEdit && (unchanged == nil || input.Tasks == nil || len(tasks) != 0 || len(input.Archives) != 0 ||
 		hasDisposition || input.ProductionCheckRole != nil) {
 		writeError(w, r, apicode.PlanInput, "an imported plan text edit can only change its document version")
 		return
 	}
-	taskForm := !textEdit && (len(tasks) != 0 || hasDisposition) &&
-		(&workflowstore.Plan{Tasks: tasks}).TaskForm()
 	if !taskForm && hasDisposition {
 		writeError(w, r, apicode.PlanInput, "task dispositions go only with a plan of tasks")
 		return
@@ -201,7 +285,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		graphWrite = len(input.Transfers) != 0 || changesTaskPlanGraph(current, planID, tasks)
 	} else if !textEdit {
 		var ok bool
-		actor, key, ok = s.requireIssueDaemon(w, r, input.Actor, "a plan")
+		actor, ok = s.requireActor(w, r, input.Actor)
 		if !ok {
 			return
 		}
@@ -292,20 +376,19 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		if !ok {
 			return
 		}
-		if err := refuseLegacyPlanWrite(ctx, tx, key); err != nil {
+		if err := s.refuseLegacyPlanWrite(r, tx, key, project, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
-	var previous *workflowstore.Plan
+	previous, err := workflowstore.NewestPlan(ctx, tx, key)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	var reasons map[string]string
 	if taskForm {
 		if err := s.bindPlanTaskIdentities(ctx, tx, key, document, tasks); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		previous, err = workflowstore.NewestPlan(ctx, tx, key)
-		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -356,7 +439,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			}
 			if previous.FixedGroup() && (hasDisposition || input.Generation == nil || *input.Generation != previous.Generation ||
 				(input.ProductionCheckRole != nil && *input.ProductionCheckRole != previous.ProductionCheckRole) ||
-				!previous.AllowsDefaultWorkText(tasks)) {
+				!previous.AllowsDefaultWorkText(heldAttestForms(previous.Tasks, tasks))) {
 				writeError(w, r, apicode.PlanInput, "the recorded plan experiment allows only the default work task's text to change")
 				return
 			}
@@ -372,6 +455,19 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		ProductionCheckRole: input.ProductionCheckRole,
 		CancelAll:           len(tasks) == 0 && len(reasons) != 0,
 	}, actor, time.Now())
+	var cancelledWorkers []taskNoticeMessage
+	if err == nil && len(reasons) != 0 && len(set) != 0 {
+		cancelledWorkers, err = readPlanCancellationNotices(ctx, tx, key, previous, reasons)
+	}
+	var selected *workflowstore.Plan
+	if err == nil && len(set) != 0 {
+		selected, eligibility, err = s.syncSelectedPlan(r, tx, planSelection{
+			issue: key, project: project, actor: input.Actor, written: &written, previous: previous,
+			taskForm: taskForm, graphWrite: graphWrite, reasons: reasons, archives: archives, pullReads: pullReads,
+		}, eligibility)
+	} else {
+		eligibility = nil
+	}
 	switch {
 	case errors.Is(err, workflowstore.ErrPlanInput):
 		writeError(w, r, apicode.PlanInput, err.Error())
@@ -382,54 +478,6 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 	case err != nil:
 		s.writeHandlerError(w, r, err)
 		return
-	}
-	var selected *workflowstore.Plan
-	var cancelledWorkers []taskNoticeMessage
-	if len(reasons) != 0 && len(set) != 0 {
-		cancelledWorkers, err = readPlanCancellationNotices(ctx, tx, key, previous, reasons)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	if taskForm && len(set) != 0 {
-		if graphWrite {
-			if err := assertPlanDependencyGraph(ctx, tx, &written); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-		}
-		selected, err = workflowstore.NewestPlan(ctx, tx, key)
-		if err == nil && selected != nil && selected.ID == written.ID {
-			err = guardRemovedTasks(ctx, tx, key, previous, selected, reasons, archives)
-		}
-		if err == nil && selected != nil && selected.ID == written.ID {
-			err = bindTaskPullRequests(ctx, tx, s.deps.Events, selected, pullReads)
-		}
-		if err == nil && selected != nil && selected.ID == written.ID {
-			err = workflowstore.SyncTaskPlan(ctx, tx, key, previous, selected, reasons)
-			for i := range eligibility {
-				if err != nil {
-					break
-				}
-				eligibility[i], err = s.appendEvent(ctx, tx, eligibility[i])
-			}
-		} else {
-			eligibility = nil
-		}
-		if err == nil && selected != nil && selected.ID == written.ID && previous.TaskForm() {
-			err = endChangedPlanApprovals(ctx, tx, key, previous, selected)
-		}
-		if err == nil && selected != nil && selected.ID == written.ID && changesTaskPlanGraph(previous, selected.ID, selected.Tasks) {
-			_, err = tx.Exec(ctx, `select check_states_owe($1) where exists (
-				select from workflow_task_attempt_inputs where issue_key = $1 and not attests)`, key)
-		}
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	} else {
-		eligibility = nil
 	}
 	record := planRecord(written)
 	if hasDisposition {
@@ -446,11 +494,8 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		s.commitPlanWithNotices(w, r, tx, actor, written, set, selected, waiting, eligibility)
 		return
 	}
-	var eventIssue *string
-	if taskForm {
-		eventIssue = &key
-	}
-	s.commitRecordWrite(w, r, tx, eventIssue, actor, set, model.PlanRecordedEventType, func(changed []string) any {
+	// A plan's plan.recorded is a record about its issue that no issue owns, so it moves no issue's sequence.
+	s.commitRecordWrite(w, r, tx, nil, actor, set, model.PlanRecordedEventType, func(changed []string) any {
 		return model.PlanRecordedEventPayload{PlanRecord: record, Changed: changed}
 	}, record, eligibility...)
 }
@@ -497,8 +542,8 @@ func (s *server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, t
 ) {
 	ctx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	event, err := s.appendEvent(ctx, tx, issueOwner(sent.issue).event(model.PlanRecordedEventType, actor,
-		model.PlanRecordedEventPayload{PlanRecord: record, Changed: workflowstore.RecordFields(set)}))
+	event, err := s.appendEvent(ctx, tx, model.Event{Type: model.PlanRecordedEventType, Actor: actor,
+		Payload: model.PlanRecordedEventPayload{PlanRecord: record, Changed: workflowstore.RecordFields(set)}})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -546,22 +591,103 @@ func (input planRecordInput) matchesLegacyPlan(held workflowstore.Plan) bool {
 	return input.document() == document && putChangesNothing(input, planHeld(input, held), noSetterRecorded, "")
 }
 
-func refuseLegacyPlanWrite(ctx context.Context, q queryer, issue string) error {
-	managed, err := taskPlanHasCustody(ctx, q, issue)
+// refuseLegacyPlanWrite runs under the issue owner lock, before a positional plan is written. Once the
+// issue's plan task holds custody or the issue selects a task plan, no positional plan is written,
+// selected or not.
+func (s *server) refuseLegacyPlanWrite(r *http.Request, tx pgx.Tx, issue, project string, actor *model.Actor) error {
+	ctx := r.Context()
+	managed, err := taskPlanHasCustody(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
 	if !managed {
-		selected, err := workflowstore.NewestPlan(ctx, q, issue)
+		selected, err := workflowstore.NewestPlan(ctx, tx, issue)
 		if err != nil {
 			return err
 		}
 		managed = selected.TaskForm()
 	}
 	if managed {
-		return errorf(apicode.StepWriter, "the issue's current plan holder selects its task plan")
+		return s.refusePositionalPlan(r, issue, project, actor)
 	}
 	return nil
+}
+
+// refusePositionalPlan refuses a positional plan for an issue whose task workflow selects its plan.
+// The issue's proven daemon sent plan input that cannot apply; any other writer selects no task plan.
+func (s *server) refusePositionalPlan(r *http.Request, issue, project string, actor *model.Actor) error {
+	writer, err := s.requestWriter(r, actor)
+	if err != nil || !writer.provesProjectDaemon(project) {
+		return errorf(apicode.StepWriter, "the issue's proven daemon selects its task plan")
+	}
+	return errorf(apicode.PlanInput, "a positional plan cannot replace the selected task workflow of %s", issue)
+}
+
+// planSelection is one plan write that syncSelectedPlan checks after PutPlan stored it.
+type planSelection struct {
+	issue, project string
+	actor          *model.Actor
+	written        *workflowstore.Plan
+	previous       *workflowstore.Plan
+	taskForm       bool
+	graphWrite     bool
+	reasons        map[string]string
+	archives       map[string]workflowstore.TaskArchive
+	pullReads      taskPullReads
+}
+
+// syncSelectedPlan runs under the issue owner lock. It checks the plan that would
+// actually be selected, so a positional write cannot hide task custody or receipts.
+// For a selected task plan it then guards the removed tasks, binds the planned pull
+// requests, syncs the task slots, appends the eligibility events, ends the approvals
+// the change ends and owes check states for a changed graph. It answers the selected
+// plan, or nil when the write selected none, and the eligibility events it appended.
+func (s *server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelection, eligibility []model.Event) (*workflowstore.Plan, []model.Event, error) {
+	ctx := r.Context()
+	if !write.taskForm && !write.previous.TaskForm() {
+		hasSlots, err := workflowstore.HasTaskSlots(ctx, tx, write.issue)
+		if err != nil || !hasSlots {
+			return nil, nil, err
+		}
+	}
+	if write.taskForm && write.graphWrite {
+		if err := assertPlanDependencyGraph(ctx, tx, write.written); err != nil {
+			return nil, nil, err
+		}
+	}
+	selected, err := workflowstore.NewestPlan(ctx, tx, write.issue)
+	if err != nil || selected == nil || selected.ID != write.written.ID {
+		return nil, nil, err
+	}
+	if !write.taskForm {
+		return nil, nil, s.refusePositionalPlan(r, write.issue, write.project, write.actor)
+	}
+	if err := guardRemovedTasks(ctx, tx, write.issue, write.previous, selected, write.reasons, write.archives); err != nil {
+		return nil, nil, err
+	}
+	if err := bindTaskPullRequests(ctx, tx, s.deps.Events, selected, write.pullReads); err != nil {
+		return nil, nil, err
+	}
+	if err := workflowstore.SyncTaskPlan(ctx, tx, write.issue, write.previous, selected, write.reasons); err != nil {
+		return nil, nil, err
+	}
+	for i := range eligibility {
+		if eligibility[i], err = s.appendEvent(ctx, tx, eligibility[i]); err != nil {
+			return nil, nil, err
+		}
+	}
+	if write.previous.TaskForm() {
+		if err := endChangedPlanApprovals(ctx, tx, write.issue, write.previous, selected); err != nil {
+			return nil, nil, err
+		}
+	}
+	if changesTaskPlanGraph(write.previous, selected.ID, selected.Tasks) {
+		if _, err := tx.Exec(ctx, `select check_states_owe($1) where exists (
+			select from workflow_task_attempt_inputs where issue_key = $1 and not attests)`, write.issue); err != nil {
+			return nil, nil, err
+		}
+	}
+	return selected, eligibility, nil
 }
 
 func (s *server) commitPlanWithNotices(w http.ResponseWriter, r *http.Request, tx pgx.Tx, actor model.Actor,
@@ -570,8 +696,8 @@ func (s *server) commitPlanWithNotices(w http.ResponseWriter, r *http.Request, t
 	ctx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
 	record := planRecord(written)
-	planEvent, err := s.queueEvent(ledger, issueOwner(written.Issue).event(model.PlanRecordedEventType, actor,
-		model.PlanRecordedEventPayload{PlanRecord: record, Changed: workflowstore.RecordFields(set)}))
+	planEvent, err := s.queueEvent(ledger, model.Event{Type: model.PlanRecordedEventType, Actor: actor,
+		Payload: model.PlanRecordedEventPayload{PlanRecord: record, Changed: workflowstore.RecordFields(set)}})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -631,6 +757,21 @@ func samePlanTaskStructure(left, right []workflowstore.PlanTask) bool {
 		b.Text, b.Guidance, b.RolePrompt = "", model.PlanTaskGuidance{}, nil
 		return reflect.DeepEqual(a, b)
 	})
+}
+
+// heldAttestForms answers tasks with each empty attestation list in the form its held task has.
+// Storage omits an empty attestation list, so both forms name no targets.
+func heldAttestForms(held, tasks []workflowstore.PlanTask) []workflowstore.PlanTask {
+	if len(held) != len(tasks) {
+		return tasks
+	}
+	compared := slices.Clone(tasks)
+	for i := range compared {
+		if len(compared[i].Attests) == 0 && len(held[i].Attests) == 0 {
+			compared[i].Attests = held[i].Attests
+		}
+	}
+	return compared
 }
 
 func (s *server) bindPlanTaskIdentities(ctx context.Context, q queryer, issue string, document workflowstore.PlanDocument, tasks []workflowstore.PlanTask) error {
@@ -783,7 +924,7 @@ func (s *server) putImportedPlanText(w http.ResponseWriter, r *http.Request, tx 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.commitRecordWrite(w, r, tx, &issue, actor, set, model.PlanRecordedEventType, func(fields []string) any {
+	s.commitRecordWrite(w, r, tx, nil, actor, set, model.PlanRecordedEventType, func(fields []string) any {
 		return model.PlanRecordedEventPayload{PlanRecord: record, Changed: fields}
 	}, reply)
 }
@@ -836,9 +977,6 @@ func (input planRecordInput) document() workflowstore.PlanDocument {
 }
 
 func (s *server) listProjectPlans(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := r.URL.Query()
 	window, err := parsePlansWindow(query)
 	if err != nil {

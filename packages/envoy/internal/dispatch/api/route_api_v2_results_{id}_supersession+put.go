@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/results/{id}/supersession", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPut, Pattern: "/results/{id}/supersession", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Explain why the result {id} replaces the earlier result named in supersedes. Use at least three words and " +
 			"twelve letters or digits in reason. Give both measurement contexts with the branch recorded with each result " +

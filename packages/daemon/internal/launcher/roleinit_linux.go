@@ -135,8 +135,8 @@ func provisionOutsideRepository(ctx context.Context, dir, name string) error {
 	_, err = workspace.ProvisionOutsideRepository(ctx, run, workspace.Request{
 		StateDir: root, Repo: repo, Issue: issue, DefaultBranch: os.Getenv(workspace.TaskDefaultBranchVariable),
 		CredentialHelper: workspace.GitHubCredentialHelper,
-		Source: workspace.ForIssuePod(token, os.TempDir(), "", "", clock.Real(), 0, procgroup.NoReaper, log),
-		Log: log, Origin: origin,
+		Source:           workspace.ForIssuePod(token, os.TempDir(), "", "", clock.Real(), 0, procgroup.NoReaper, log),
+		Log:              log, Origin: origin,
 	})
 	return err
 }

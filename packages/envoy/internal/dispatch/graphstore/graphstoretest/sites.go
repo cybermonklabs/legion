@@ -172,11 +172,11 @@ func StoreWriteCallSites() map[string]string {
 		// QueueCaused; a route that appends its event at once queues the cause in the event's own
 		// batch, appendCausingEvent), and api's TestEveryObjectNodeWriterTakesTheStoreLockOrder drives
 		// each of them through it.
-		"api/broadcasts.go#writeBroadcast":           "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
-		"api/message_delivery.go#insertSessionReply": "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
-		"api/messages.go#createStoredMessage":        "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
-		"api/reviews.go#openApprovalAsk":             "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
-		"docs/ask_blocks.go#createAskBlock":          "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+		"api/broadcasts.go#writeBroadcast":                       "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+		"api/message_delivery.go#insertSessionReply":             "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+		"api/messages.go#createStoredMessage":                    "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+		"api/reviews.go#openApprovalAsk":                         "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+		"docs/ask_blocks.go#createAskBlock":                      "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 		"api/task_dependent_notices.go#appendTaskNoticeMessages": "api#TestTaskNoticeMessagesTakeTheStoreLockOrder",
 		// The removal of an untouched document, under the issue's owner lock it holds from the start:
 		// Write of the node the document's create would have written, for a document an earlier build

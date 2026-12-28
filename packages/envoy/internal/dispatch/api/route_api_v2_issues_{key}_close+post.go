@@ -15,7 +15,7 @@ const closeVerificationDescription = "Dispatch uses the live Verification checks
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/close", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/issues/{key}/close", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath, Scope: scopeProject, ProjectOf: projectPathIssue,
 		Description: "Close the issue (status done) on Dispatch's verified basis. Send {request_id, expected_revision}, where " +
 			"request_id is a UUID and expected_revision is the issue's last_seq. Only the issue's proven project daemon or a person " +

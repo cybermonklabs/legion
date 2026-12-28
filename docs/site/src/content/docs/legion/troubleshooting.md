@@ -18,7 +18,8 @@ If two tasks reuse an agent, the second waits for that agent to finish its work.
 
 When combined work fails, the report names which attested tasks failed.
 Each named unmerged task returns once after the other checks already started on those attempts report.
-A failure of delivered work stays in the report and opens a defect for a new task. The original delivery stands.
+A failure of delivered work sends nothing back: it stays in the report and opens a defect for a new task. The original delivery stands.
+A pull request review that requests changes only to merged work sends nothing back either: Legion tells the reviewer that no work was sent back and to complete its step.
 
 ## A worker has declared a wait
 
@@ -1148,6 +1149,8 @@ The daemon's own controller is its keeper's to retry.
 prints each one it retried, and exits 1 naming each it refused: run it once the cause of a run of
 failed launches is gone (a host moved onto tmux, a broken key replaced). It passes over a stopped
 claim, which is queued rather than failed, so name that one with `--claim`.
+If it prints nothing while `legion claims list` shows a claim `failed`, this `legion` and the daemon are
+of different releases: run the daemon's own release, or name each claim with `--claim`.
 
 `legion claims compact --claim <token>` is the first recovery for a claim whose session a
 provider keeps refusing: the daemon has Oh My Pi write a handoff document of that session, with
@@ -2170,15 +2173,28 @@ These arrive as comments on the Dispatch issue:
   from that head leaves it undecided until the new head arrives. The remedy is the reviewer's
   approval of the head itself, which ends the round once the record reaches that head and GitHub
   reports that head one the issue may advance on.
+- **A review round whose pull request has already merged.** The reviewer submits its review of the
+  task's own pull request with `submit_review` as for an open one, and the daemon posts it at the
+  merged head its record holds. An approval an earlier round submitted does not decide this one, so
+  the reviewer submits its approval again, which ends the round. After a `request_changes`, Legion
+  sends nothing back and tells the reviewer to complete its step; that completion is taken even
+  where the reviewer had completed before, and records a defect of the issue for its next change.
+  Send no `failed_tasks` with it unless the step reads another task's work and that work failed.
+  Where the reviewer's review assignment names a head the pull request left before it merged, a
+  review submitted with no `head` is refused with `REVIEW_HEAD_MOVED`: the reviewer reads the merged
+  head and names it.
 - **A later review round reads the whole change, or from an older commit.** The reviewer's task of
   a later round names `Last reviewed commit: <sha>`, and the reviewer reads the difference from that
   commit to the head. A review moves that commit only when it is the reviewer's own (the daemon
   recorded it from the reviewer's `submit_review` under the reviewer's claim), the reviewer's phase
   row holds the task of an entry, and the entry the daemon recorded with the review, the claim's
-  entry when it was submitted, is the entry on that row. A review recorded at another entry, such
-  as a review of a round before a new generation or a carried hand-over's promotion entered the
-  reviewer again, decides its round as any other and leaves the commit where it stands; so does a
-  person's review. The next round then reads from an older commit, or the whole change where none
+  entry when it was submitted, is the entry on that row. A review recorded at another entry whose
+  submission reached the daemon after the standing entry was first raised, such as one a carried reviewer
+  submits before its claim serves the new entry, decides its round as any other and leaves the commit
+  where it stands; so does a person's review. One whose submission reached the daemon before the standing
+  entry was first raised decides nothing, whatever entry it names, even if the daemon posted it after, such as a
+  submission still in flight when its task entered
+  reviewing again. The next round then reads from an older commit, or the whole change where none
   stands, and a new generation clears the commit, so its first round reads the whole change. The
   `submittedReviews` that `read_record` lists show the entry and head of each review of the
   reviewer's.

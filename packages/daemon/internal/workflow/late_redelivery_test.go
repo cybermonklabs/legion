@@ -230,19 +230,26 @@ func TestAReviewOfAnEarlierRoundDecidesNoLaterRound(t *testing.T) {
 		return intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 12, SubmittedAt: at, State: "changes_requested", CommitID: headOne,
 			Author: "a-writer", AuthorCanWrite: true, Body: "rename the widget"}
 	}
+	asked := func(entry int64, head string, at time.Time) *record.SubmittedReview {
+		submitted := submittedAt(reviewClaim, head, entry)
+		submitted.RecordedAt = at
+		return submitted
+	}
 	for _, tc := range []struct {
 		name   string
 		review intake.PullRequestReview
 	}{
 		{name: "a review-App approval whose record names the earlier entry",
-			review: app("approved", "ship it", submittedAt(reviewClaim, headOne, 1), before)},
+			review: app("approved", "ship it", asked(1, headOne, before), before)},
 		{name: "a person's changes request submitted before the entry was raised", review: person(before)},
 		{name: "a review-App changes request of the earlier entry whose record names another head",
-			review: app("changes_requested", "rename the widget", submittedAt(reviewClaim, headTwo, 1), before)},
+			review: app("changes_requested", "rename the widget", asked(1, headTwo, before), before)},
 		{name: "a review-App approval of the earlier entry submitted after the raise",
-			review: app("approved", "ship it", submittedAt(reviewClaim, headOne, 1), after)},
-		{name: "a review-App approval whose record names no entry",
-			review: app("approved", "ship it", reviewerSubmitted(headOne), before)},
+			review: app("approved", "ship it", asked(1, headOne, after), after)},
+		{name: "a review-App approval whose record names no entry, asked for after the raise",
+			review: app("approved", "ship it", asked(0, headOne, after), before)},
+		{name: "a review-App approval whose record names no entry, asked for before the raise",
+			review: app("approved", "ship it", asked(0, headOne, before), after)},
 		{name: "a person's changes request with no submission time", review: person(time.Time{})},
 		{name: "a person's changes request submitted after the raise", review: person(after)},
 	} {

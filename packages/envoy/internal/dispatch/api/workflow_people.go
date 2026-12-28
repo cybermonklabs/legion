@@ -184,7 +184,7 @@ type workflowWaitWriter struct {
 
 func (s *server) writeWorkflowWait(w http.ResponseWriter, r *http.Request, write func(workflowWaitWriter) (workflowstore.WorkflowWait, *model.Event, error)) {
 	issue := r.PathValue("key")
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, issue) {
+	if !s.requireIssueV2(w, r, issue) {
 		return
 	}
 	id, err := uuid.Parse(r.PathValue("id"))

@@ -80,7 +80,9 @@ func TestHistoricalUnattestedLaunchKeepsOnlyItsReceipt(t *testing.T) {
 	}
 }
 
-func TestHistoricalAttestedFailureRecordsTheDeliveredTargetDefect(t *testing.T) {
+// R34: a historical report of a cancelled attempt is history only, so a late failure records no
+// defect on the delivered input it attests.
+func TestHistoricalAttestedFailureRecordsNoDeliveredDefect(t *testing.T) {
 	f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("review"))
 	producer := f.take(t, "join", f.team)
 	joiner := f.worker(t, "session-joiner")
@@ -108,8 +110,8 @@ func TestHistoricalAttestedFailureRecordsTheDeliveredTargetDefect(t *testing.T) 
 		t.Fatalf("late review did not retain the signed historical receipt: %+v", late)
 	}
 	after := f.workflow(t)
-	if len(after.Defects) != 1 || after.Defects[0].Attempt != producer || after.Defects[0].Receipt != late.ID {
-		t.Fatalf("late review opened %+v, want the exact defect %s on delivered %s", after.Defects, late.ID, producer)
+	if len(after.Defects) != 0 {
+		t.Fatalf("late review %s recorded defects %+v on delivered %s, want history only", late.ID, after.Defects, producer)
 	}
 	if kept := taskAttemptIn(t, after, producer); !kept.Delivered || kept.Report == nil || kept.Report.ID != accepted.ID ||
 		taskAttemptIn(t, after, review).Report != nil || len(after.FailureRounds) != 0 {
@@ -172,9 +174,9 @@ func TestHistoricalGeneratedProductionFailureUsesItsProtectedMerge(t *testing.T)
 	replay := decodeBody[report.Receipt](t, wantStatus(t, "replay the bound historical production failure",
 		f.submit(t, check, binding, tester, facts), http.StatusOK))
 	after := f.workflow(t)
-	if replay.ID != receipt.ID || !slices.Equal(after.Defects, []workflowstore.TaskDefect{{Attempt: source, Receipt: receipt.ID}}) ||
+	if replay.ID != receipt.ID || len(after.Defects) != 0 ||
 		!taskAttemptIn(t, after, source).Delivered || len(after.FailureRounds) != 0 {
-		t.Fatalf("historical production failure did not retain one defect on the delivered source: receipt=%+v replay=%+v defects=%+v rounds=%+v",
+		t.Fatalf("historical production failure did not stay history only beside the delivered source: receipt=%+v replay=%+v defects=%+v rounds=%+v",
 			receipt, replay, after.Defects, after.FailureRounds)
 	}
 }

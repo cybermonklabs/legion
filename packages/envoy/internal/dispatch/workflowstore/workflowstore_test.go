@@ -36,8 +36,14 @@ func TestReviewChecksUseTheBoundHeadEvenAfterMerge(t *testing.T) {
 	const repo = "example-org/source"
 	const original = "1111111111111111111111111111111111111111"
 	const corrected = "2222222222222222222222222222222222222222"
-	w := TaskWorkflow{PullRequests: []TaskPull{{Repository: repo, Number: 1, Head: corrected, State: "open"}}}
-	a := TaskAttempt{Definition: PlanTask{Role: "reviewer"}, storedDecision: "waiting"}
+	a := TaskAttempt{ID: "review-run", Definition: report.AttemptPlanTask{Role: "reviewer"}}
+	w := TaskWorkflow{
+		TaskWorkflow: report.TaskWorkflow{
+			Attempts:     []TaskAttempt{a},
+			PullRequests: []TaskPull{{Repository: repo, Number: 1, Head: corrected, State: "open"}},
+		},
+		byAttempt: map[string]taskAttemptState{a.ID: {decision: report.TaskWaiting}},
+	}
 	placement := report.Placement{Repository: repo, PullRequest: 1, Revision: corrected}
 	record := func(id int, head, name, state, conclusion string) {
 		t.Helper()

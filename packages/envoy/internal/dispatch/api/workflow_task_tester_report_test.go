@@ -61,15 +61,17 @@ func TestTaskTesterReportRequiresAnApplicableCheckSet(t *testing.T) {
 	f.requireStoredDecision(t, receipt.ID, "pass")
 }
 
+// R34: the report of a retired launch is history only. A failure at a merged input records no
+// defect, the same as a failure at an unmerged one.
 func TestTaskTesterHistoricalReportTakesOnlyItsBoundRevisionOnce(t *testing.T) {
 	for _, tc := range []struct {
-		name                 string
-		state, reason, ci    string
-		merged, defect, tell bool
+		name              string
+		state, reason, ci string
+		merged, tell      bool
 	}{
 		{name: "pass", state: "yes", merged: true},
-		{name: "merged failure", state: "no", reason: "fail", merged: true, defect: true},
-		{name: "merged CI failure", state: "no", reason: "fail", ci: "failure", merged: true, defect: true},
+		{name: "merged failure", state: "no", reason: "fail", merged: true},
+		{name: "merged CI failure", state: "no", reason: "fail", ci: "failure", merged: true},
 		{name: "unmerged failure", state: "no", reason: "fail"},
 		{name: "CI still running", state: "no", reason: "no_result", ci: "not_completed", merged: true, tell: true},
 		{name: "missing check set", merged: true, tell: true},
@@ -120,12 +122,8 @@ func TestTaskTesterHistoricalReportTakesOnlyItsBoundRevisionOnce(t *testing.T) {
 					compareReadiness && !reflect.DeepEqual(after.Tasks, before.Tasks) {
 					t.Fatalf("history changed task %s or failure rounds: before %+v, after %+v", current, before, after)
 				}
-				if tc.defect {
-					if len(after.Defects) != 1 || after.Defects[0] != (workflowstore.TaskDefect{Attempt: producer, Receipt: first.ID}) {
-						t.Fatalf("defects = %+v, want one for %s and %s", after.Defects, producer, first.ID)
-					}
-				} else if len(after.Defects) != 0 {
-					t.Fatalf("history added an unexpected defect: %+v", after.Defects)
+				if len(after.Defects) != 0 {
+					t.Fatalf("history receipt %s added defects %+v, want none on %s", first.ID, after.Defects, producer)
 				}
 				notices := taskNoticeDeliveries(t, f)
 				if tc.tell {

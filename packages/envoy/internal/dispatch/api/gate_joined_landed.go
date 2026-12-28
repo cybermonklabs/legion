@@ -56,8 +56,7 @@ func (g *GateReader) confirmJoinedApproval(ctx context.Context, issue, repo stri
 	if err != nil {
 		return err
 	}
-	if held.Revision != evidence.snapshot.Revision || !held.Open || !held.Plan.TaskForm() || held.Plan.ID != evidence.snapshot.Plan.ID ||
-		held.Plan.Generation != evidence.snapshot.Plan.Generation || planDocument(held.Plan) != planDocument(evidence.snapshot.Plan) {
+	if held.Revision != evidence.snapshot.Revision || !held.Open || !sameSelectedTaskPlan(held.Plan, evidence.snapshot.Plan) {
 		return errReportStale
 	}
 	var active, confirmed bool
@@ -199,13 +198,12 @@ func (g *GateReader) recordLandedTaskCarry(ctx context.Context, prior *workflows
 	}
 	current := held.Pull(pull.Repository, pull.Number)
 	work := held.Attempt(source.ID)
-	if held.Revision != prior.Revision || !held.Open || !held.Plan.TaskForm() || held.Plan.ID != prior.Plan.ID ||
-		held.Plan.Generation != prior.Plan.Generation || planDocument(held.Plan) != planDocument(prior.Plan) ||
+	if held.Revision != prior.Revision || !held.Open || !sameSelectedTaskPlan(held.Plan, prior.Plan) ||
 		current == nil || !current.Protected || current.Base != pull.Base || current.Head != pull.Head || current.Merge != pull.Merge ||
-		work == nil || !work.Definition.ProducesWork() || work.Report == nil || work.Report.ID != source.Report.ID {
+		work == nil || !workflowstore.PlanTask(work.Definition).ProducesWork() || work.Report == nil || work.Report.ID != source.Report.ID {
 		return errReportStale
 	}
-	if !current.JoinedDeliveryOwed(work.Report) {
+	if !held.JoinedDeliveryOwed(current, work.Report) {
 		return tx.Commit(ctx)
 	}
 	rows, err := tx.Query(ctx, `

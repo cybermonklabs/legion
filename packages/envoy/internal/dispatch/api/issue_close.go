@@ -442,15 +442,16 @@ func retainedCheckDefectIDs(ctx context.Context, q queryer, issue string, named 
 func closeDefectRule(workflow *workflowstore.TaskWorkflow, resultReceipts []string) []string {
 	answered := func(receipt string) bool {
 		named := false
-		for _, slot := range workflow.Tasks {
-			if !strings.EqualFold(slot.FixesDefect(), receipt) {
+		for i := range workflow.Tasks {
+			slot := &workflow.Tasks[i]
+			if !strings.EqualFold(workflow.FixesDefect(slot), receipt) {
 				continue
 			}
 			named = true
 			if slot.Cancelled && slot.CancelReason != nil && strings.TrimSpace(*slot.CancelReason) != "" {
 				continue
 			}
-			if attempt := workflow.TaskResultAttempt(&slot); attempt == nil || !attempt.Delivered {
+			if attempt := workflow.TaskResultAttempt(slot); attempt == nil || !attempt.Delivered {
 				return false
 			}
 		}
@@ -578,8 +579,8 @@ func (s *server) readVerifiedCloseChecks(ctx context.Context, issueKey string) (
 	if inputs.basis.repo != "" {
 		repo = &inputs.basis.repo
 	}
-	ctx = context.WithValue(store.WithoutBeforeCommit(ctx), readOnlyCheckDiscoveryKey{}, true)
-	reader := newComparisonReader(ctx, s, noCommitNamed, map[string]repositoryAnswer{issueKey: {repo: repo, answered: true}})
+	ctx = store.WithoutBeforeCommit(ctx)
+	reader := newComparisonReader(s, noCommitNamed, true, map[string]repositoryAnswer{issueKey: {repo: repo, answered: true}})
 	reader.learn(ctx, checks)
 	reader.headCI, err = s.deriveCIResults(ctx, reader, issueKey, checks, nil)
 	if err != nil {

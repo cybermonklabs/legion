@@ -42,8 +42,8 @@ func TestLegacyPlanWriteCannotReplaceSelectedTaskPlan(t *testing.T) {
 				t.Fatalf("legacy replay returned %s, want %s", replayed.ID, original.ID)
 			}
 			newPath := "/plans/" + uuid.NewString()
-			wantStatus(t, "refuse a legacy plan for a newer generation", rig.serve(put(newPath,
-				withFields(legacy, map[string]any{"generation": 3}))), http.StatusForbidden)
+			requireRefused(t, rig.serve(put(newPath, withFields(legacy, map[string]any{"generation": 3}))),
+				http.StatusBadRequest, "PLAN_INPUT")
 		})
 	}
 	after := decodeBody[issueWorkflowSnapshot](t, wantStatus(t, "read the plan after legacy requests",

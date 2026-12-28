@@ -77,7 +77,11 @@ func (s *server) putResultSupersessionV2(w http.ResponseWriter, r *http.Request)
 		EarlierContext: earlierContext, LaterContext: laterContext,
 		LegacyBranchesAttested: input.AttestLegacyBranches,
 	}
-	callerProject, _ := s.callerProject(r)
+	callerProject, _, err := s.callerProject(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	annotation, err = s.recordResultSupersession(r.Context(), id, annotation, callerProject)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

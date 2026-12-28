@@ -63,15 +63,15 @@ type Notice struct {
 }
 
 type ClosedChildNoticeProof struct {
-	Parent       string `json:"parent"`
-	ParentTask   string `json:"parent_task"`
-	Tree         string `json:"tree"`
-	Generation   uint64 `json:"generation"`
-	CloseEvent   int64  `json:"close_event"`
-	CloseSeq     int64  `json:"close_seq"`
-	ResultEvent  int64  `json:"result_event"`
-	ResultSeq    int64  `json:"result_seq"`
-	ResultID     string `json:"result_id"`
+	Parent      string `json:"parent"`
+	ParentTask  string `json:"parent_task"`
+	Tree        string `json:"tree"`
+	Generation  uint64 `json:"generation"`
+	CloseEvent  int64  `json:"close_event"`
+	CloseSeq    int64  `json:"close_seq"`
+	ResultEvent int64  `json:"result_event"`
+	ResultSeq   int64  `json:"result_seq"`
+	ResultID    string `json:"result_id"`
 }
 
 // ClosedChildCheckNotice is the outbox representation. Only its Notice is sent.

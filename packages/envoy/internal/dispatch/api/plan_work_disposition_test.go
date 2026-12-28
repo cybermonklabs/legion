@@ -103,7 +103,7 @@ func TestTaskPlanEarlierRunWorkNeedsDisposition(t *testing.T) {
 				archive = workflowstore.TaskArchive{Task: slot.Key, Repository: dispositionRepo, Tag: tag, Commit: tc.archiveTip}
 				fields["archives"] = []workflowstore.TaskArchive{archive}
 			}
-			eventCount := rig.eventCount(t, rig.issue.Key, model.PlanRecordedEventType)
+			eventCount := len(planEventsOf(t, rig.database, rig.issue.Key))
 			answer := put(amendment, 2, 3, []map[string]any{gate}, fields)
 			selected, err := workflowstore.NewestPlan(t.Context(), rig.database.Pool, rig.issue.Key)
 			if err != nil || selected == nil || selected.Document == nil {
@@ -114,7 +114,7 @@ func TestTaskPlanEarlierRunWorkNeedsDisposition(t *testing.T) {
 					t.Errorf("remove earlier-run work: HTTP %d %s, want PLAN_INPUT mentioning %q", answer.Code, answer.Body, tc.refusal)
 				}
 				if selected.ID != second || selected.Generation != 2 || selected.Document.Version != 2 ||
-					!reflect.DeepEqual(before, workflow()) || rig.eventCount(t, rig.issue.Key, model.PlanRecordedEventType) != eventCount {
+					!reflect.DeepEqual(before, workflow()) || len(planEventsOf(t, rig.database, rig.issue.Key)) != eventCount {
 					t.Fatalf("a refused amendment changed the selected version or workflow: selected=%+v", selected)
 				}
 				return
@@ -480,7 +480,7 @@ func TestTaskPlanTransferPreservesVerifiedPullBinding(t *testing.T) {
 	binding := rig.confirm(t, attempt, team, worker)
 	before := workflow()
 	originalAttempt := taskAttemptIn(t, before, attempt)
-	reads, events := calls.Load(), rig.eventCount(t, rig.issue.Key, model.PlanRecordedEventType)
+	reads, events := calls.Load(), len(planEventsOf(t, rig.database, rig.issue.Key))
 	checkBinding := func() {
 		t.Helper()
 		var issue, key, author, branch string
@@ -529,7 +529,7 @@ func TestTaskPlanTransferPreservesVerifiedPullBinding(t *testing.T) {
 	latestPlan := readOriginalPullWorkflow(t, rig).Plan
 	if replay.Body.String() != accepted.Body.String() || latestPlan == nil || latestPlan.Version == nil || *latestPlan.Version != 3 ||
 		taskSlotIn(t, latest, "continued").Key != original.Key || calls.Load() != reads ||
-		rig.eventCount(t, rig.issue.Key, model.PlanRecordedEventType) != events+2 {
+		len(planEventsOf(t, rig.database, rig.issue.Key)) != events+2 {
 		t.Fatalf("transfer replay changed the selected plan, original answer, binding reads, or event count: %s", replay.Body)
 	}
 	checkBinding()

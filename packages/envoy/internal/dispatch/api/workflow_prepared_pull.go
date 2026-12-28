@@ -64,7 +64,7 @@ type preparedPullObservation struct {
 }
 
 func (s *server) checkPreparedPull(w http.ResponseWriter, r *http.Request) {
-	writer, err := s.runReportWriter(r)
+	writer, err := s.requestWriter(r, nil)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return

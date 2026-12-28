@@ -12,7 +12,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/import/continuation", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/import/continuation", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight:       sightPath,
 		Description: "Continue one worker the earlier daemon started during rollback. The selected import, team, inputs, positional run and session must still match. An exact retry returns the stored run identity.",
 		Handler:     s.continueTaskImport, Resource: "workflow-import-continuation", Kind: kindItem,

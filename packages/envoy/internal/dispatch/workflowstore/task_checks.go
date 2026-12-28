@@ -24,10 +24,11 @@ func TestedHead(placement *report.Placement, commit string) string {
 }
 
 func (w *TaskWorkflow) testingDecisionFinal(a *TaskAttempt) bool {
-	if a.storedDecision == "fail" {
+	saved := w.byAttempt[a.ID].decision
+	if saved == report.TaskFail {
 		return true
 	}
-	return a.storedDecision == "pass" && (a.CheckSerial == 0 || slices.ContainsFunc(w.Defects, func(defect TaskDefect) bool {
+	return saved == report.TaskPass && (a.CheckSerial == 0 || slices.ContainsFunc(w.Defects, func(defect TaskDefect) bool {
 		return defect.Receipt == a.Report.ID
 	}))
 }
@@ -89,7 +90,7 @@ type protectedTestEvidence struct {
 
 func (w *TaskWorkflow) protectedTestBasis(a *TaskAttempt) (protectedTestEvidence, *TaskAttempt) {
 	launch := a.LatestLaunch()
-	if a.storedDecision != "pass" || a.CheckSerial <= 0 || a.Report == nil || launch == nil ||
+	if w.byAttempt[a.ID].decision != report.TaskPass || a.CheckSerial <= 0 || a.Report == nil || launch == nil ||
 		launch.Placement == nil || launch.Retired || launch.Agent == "" ||
 		!a.Report.ForLaunch(w.Issue, a.ID, uint64(launch.Number), launch.Session) ||
 		w.TaskResultAttempt(w.Slot(a.TaskKey)) != a {
@@ -112,7 +113,7 @@ func (w *TaskWorkflow) protectedTestBasis(a *TaskAttempt) (protectedTestEvidence
 			continue
 		}
 		pull := w.ReportedPull(input)
-		if !input.Definition.ProducesWork() || !input.Delivered || !w.IndependentOf(a, input) ||
+		if !PlanTask(input.Definition).ProducesWork() || !input.Delivered || !w.IndependentOf(a, input) ||
 			pull == nil || pull.State != "merged" || pull.Merge == "" || !pull.Protected ||
 			pull.Head != head || !strings.EqualFold(pull.Repository, placement.Repository) ||
 			placement.PullRequest > 0 && placement.PullRequest != pull.Number {
@@ -129,7 +130,7 @@ func (w *TaskWorkflow) protectedTestBasis(a *TaskAttempt) (protectedTestEvidence
 }
 
 func (w *TaskWorkflow) protectedTestPassStands(a *TaskAttempt) bool {
-	saved := a.protectedTestEvidence
+	saved := w.byAttempt[a.ID].protectedTestEvidence
 	if saved == nil || saved.Finalization == "" || w.checkSet(saved.Delivery.Repository, saved.Delivery.Head) != nil {
 		return false
 	}
@@ -144,10 +145,10 @@ func (w *TaskWorkflow) protectedTestPassStands(a *TaskAttempt) bool {
 func (w *TaskWorkflow) RetainProtectedTestEvidence(ctx context.Context, tx pgx.Tx, keepsSet func(repo, head string) bool) error {
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
-		if !a.Definition.Testing() || a.Report == nil {
+		if !PlanTask(a.Definition).Testing() || a.Report == nil {
 			continue
 		}
-		if saved := a.protectedTestEvidence; saved != nil {
+		if saved := w.byAttempt[a.ID].protectedTestEvidence; saved != nil {
 			if keepsSet(saved.Delivery.Repository, saved.Delivery.Head) {
 				if _, err := tx.Exec(ctx, `update workflow_run_reports set protected_test_evidence = null
 					where issue_key = $1 and id = $2`, w.Issue, a.Report.ID); err != nil {
@@ -164,7 +165,7 @@ func (w *TaskWorkflow) RetainProtectedTestEvidence(ctx context.Context, tx pgx.T
 			continue
 		}
 		set := w.checkSet(basis.Delivery.Repository, basis.Delivery.Head)
-		if set == nil || !set.Current || set.Serial != basis.Serial || !slices.Contains(set.pullRequests, basis.Delivery.Number) {
+		if set == nil || !set.Current || set.Serial != basis.Serial || !slices.Contains(w.checkFacts(set).pullRequests, basis.Delivery.Number) {
 			continue
 		}
 		reader := &dependencyResultsReader{q: tx}
@@ -195,7 +196,7 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
 		placement := latest.Placement
 		repository := placement.Repository
 		head := TestedHead(placement, a.Report.Commit)
-		if a.Definition.ProducesWork() {
+		if PlanTask(a.Definition).ProducesWork() {
 			if pull := w.ReportedPull(a); pull != nil {
 				repository, head = pull.Repository, a.Report.Commit
 			}
@@ -203,23 +204,23 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
 		if !changedHead(repository, head) {
 			continue
 		}
-		changed = unionTaskIDs(changed, []string{a.Task})
+		changed = unionTaskIDs(changed, []string{w.Slot(a.TaskKey).ID})
 		if err := w.SettleProducerCI(ctx, tx, a); err != nil {
 			return nil, err
 		}
-		if !w.Open || !a.Current || latest.Retired || !a.Definition.Testing() || w.testingDecisionFinal(a) {
+		saved := w.byAttempt[a.ID].decision
+		if !w.Open || !a.Current || latest.Retired || !PlanTask(a.Definition).Testing() || w.testingDecisionFinal(a) {
 			continue
 		}
 		decision, serial := w.TestingDecision(placement, a.Report.Commit, false)
-		if decision == "waiting" || serial < a.CheckSerial || a.storedDecision == decision && serial == a.CheckSerial ||
-			!w.testingInputsMatchPlan(a) {
+		if decision == report.TaskWaiting || serial < a.CheckSerial || !w.testingInputsMatchPlan(a) {
 			continue
 		}
-		failed, valid := TaskFailureTargets(w, a, a.Report.FailedTasks)
-		if decision == "fail" && !valid {
+		outcome, err := w.taskOutcome(a, a.Report.Facts, decision, serial)
+		if err != nil || saved == outcome.decision && serial == a.CheckSerial {
 			continue
 		}
-		if err := w.RecordTaskDecision(ctx, tx, a, *a.Report, decision, serial, failed); err != nil {
+		if err := w.RecordTaskDecision(ctx, tx, a, *a.Report, outcome.decision, outcome.serial, outcome.failed); err != nil {
 			return nil, err
 		}
 	}
@@ -241,7 +242,7 @@ func (w *TaskWorkflow) reviewPulls(a *TaskAttempt, placement *report.Placement, 
 	var pulls []*TaskPull
 	for _, edge := range a.Inputs {
 		input := w.Attempt(edge.Attempt)
-		if !edge.Attests || input == nil || !input.Definition.ProducesWork() || input.Report == nil ||
+		if !edge.Attests || input == nil || !PlanTask(input.Definition).ProducesWork() || input.Report == nil ||
 			input.Report.Commit != head {
 			continue
 		}
@@ -254,7 +255,7 @@ func (w *TaskWorkflow) reviewPulls(a *TaskAttempt, placement *report.Placement, 
 }
 
 func (w *TaskWorkflow) reviewReadyForSuccessor(a *TaskAttempt) bool {
-	if !a.Definition.ReviewsWork() || a.Report == nil || a.Delivered {
+	if !PlanTask(a.Definition).ReviewsWork() || a.Report == nil || a.Delivered {
 		return true
 	}
 	launch := a.LatestLaunch()
@@ -270,7 +271,7 @@ func (w *TaskWorkflow) reviewReadyForSuccessor(a *TaskAttempt) bool {
 		if pull.GitHubReadiness == nil {
 			continue
 		}
-		if !pull.holdsReport(a.Report) {
+		if !w.pullHoldsReport(pull, a.Report) {
 			return false
 		}
 		if pull.State == "merged" && pull.Protected && pull.Merge != "" {
@@ -283,13 +284,7 @@ func (w *TaskWorkflow) reviewReadyForSuccessor(a *TaskAttempt) bool {
 	return true
 }
 
-type ReviewCheckReadiness struct {
-	Repository string   `json:"repository"`
-	Number     int      `json:"number"`
-	Head       string   `json:"head"`
-	Reason     string   `json:"reason"`
-	Checks     []string `json:"checks,omitempty"`
-}
+type ReviewCheckReadiness = report.ReviewCheckReadiness
 
 type ReviewCIEvidence struct {
 	Known    bool
@@ -314,7 +309,7 @@ func (w *TaskWorkflow) ProjectReviewChecks(ctx context.Context, q store.Queryer,
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
 		launch := a.LatestLaunch()
-		if !a.Current || !a.Definition.ReviewsWork() || a.Report == nil || a.Report.Verdict != "pass" ||
+		if !a.Current || !PlanTask(a.Definition).ReviewsWork() || a.Report == nil || a.Report.Verdict != "pass" ||
 			launch == nil || launch.Retired || launch.Placement == nil ||
 			!a.Report.ForLaunch(w.Issue, a.ID, uint64(launch.Number), launch.Session) {
 			continue
@@ -329,11 +324,12 @@ func (w *TaskWorkflow) ProjectReviewChecks(ctx context.Context, q store.Queryer,
 }
 
 func (w *TaskWorkflow) readReviewChecks(ctx context.Context, q store.Queryer, a *TaskAttempt, placement *report.Placement, head string, evidence ReviewCIEvidenceReader) ([]ReviewCheckReadiness, error) {
-	if head == "" || head != placement.Revision || !a.Definition.ReviewsWork() {
+	if head == "" || head != placement.Revision || !PlanTask(a.Definition).ReviewsWork() {
 		return nil, nil
 	}
 	pulls := w.reviewPulls(a, placement, head)
-	if len(pulls) == 0 && (a.storedDecision == "waiting" || placement.PullRequest > 0) {
+	saved := w.byAttempt[a.ID].decision
+	if len(pulls) == 0 && (saved == report.TaskWaiting || placement.PullRequest > 0) {
 		return []ReviewCheckReadiness{{Repository: placement.Repository, Number: placement.PullRequest, Head: head, Reason: "pull_not_current"}}, nil
 	}
 	var reads []ReviewCheckReadiness
@@ -347,7 +343,7 @@ func (w *TaskWorkflow) readReviewChecks(ctx context.Context, q store.Queryer, a 
 			if err != nil {
 				return nil, err
 			}
-			if !held.Known && a.storedDecision != "waiting" {
+			if !held.Known && saved != report.TaskWaiting {
 				continue
 			}
 			read.Reason, read.Checks = reviewCheckReason(held)
@@ -413,7 +409,7 @@ func (w *TaskWorkflow) SettleReviewChecks(ctx context.Context, tx pgx.Tx, eviden
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
 		launch := a.LatestLaunch()
-		if !a.Current || !a.Definition.ReviewsWork() || a.storedDecision != "waiting" || a.Report == nil ||
+		if !a.Current || !PlanTask(a.Definition).ReviewsWork() || w.byAttempt[a.ID].decision != report.TaskWaiting || a.Report == nil ||
 			a.Report.Verdict != "pass" || launch == nil || launch.Retired || launch.Placement == nil ||
 			a.Report.Commit != launch.Placement.Revision ||
 			!a.Report.ForLaunch(w.Issue, a.ID, uint64(launch.Number), launch.Session) || !w.InputsCurrent(a) {
@@ -426,16 +422,16 @@ func (w *TaskWorkflow) SettleReviewChecks(ctx context.Context, tx pgx.Tx, eviden
 		if pending {
 			continue
 		}
-		if err := w.RecordTaskDecision(ctx, tx, a, *a.Report, "pass", 0, nil); err != nil {
+		if err := w.RecordTaskDecision(ctx, tx, a, *a.Report, report.TaskPass, 0, nil); err != nil {
 			return nil, err
 		}
-		changed = unionTaskIDs(changed, []string{a.Task})
+		changed = unionTaskIDs(changed, []string{w.Slot(a.TaskKey).ID})
 	}
 	return changed, nil
 }
 
 func (w *TaskWorkflow) SettleProducerCI(ctx context.Context, tx pgx.Tx, source *TaskAttempt) error {
-	if !source.Definition.ProducesWork() || source.Report == nil || source.Decision != "pass" || !w.Open || source.Delivered {
+	if !PlanTask(source.Definition).ProducesWork() || source.Report == nil || source.Decision != report.TaskPass || !w.Open || source.Delivered {
 		return nil
 	}
 	slot := w.Slot(source.TaskKey)
@@ -447,21 +443,25 @@ func (w *TaskWorkflow) SettleProducerCI(ctx context.Context, tx pgx.Tx, source *
 		return nil
 	}
 	set := w.checkSet(pull.Repository, pull.Head)
-	if set == nil || !set.Current || !slices.Contains(set.pullRequests, pull.Number) {
+	if set == nil || !set.Current {
+		return nil
+	}
+	facts := w.checkState[taskCheckHead{set.Repository, set.Head}]
+	if !slices.Contains(facts.pullRequests, pull.Number) {
 		return nil
 	}
 	for _, check := range set.Checks {
 		if check.Cursor == 0 || check.State != model.PassStandsNo || check.Reason != model.PassSubjectReasonFail || !cicase.Ended(check.CI) {
 			continue
 		}
-		if err := w.recordCIFailure(ctx, tx, slot, source, pull, check, set.Serial); err != nil {
+		if err := w.recordCIFailure(ctx, tx, slot, source, pull, check, facts.ci[check.ID], set.Serial); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (w *TaskWorkflow) recordCIFailure(ctx context.Context, tx pgx.Tx, slot *TaskSlot, source *TaskAttempt, pull *TaskPull, check TaskCheck, serial int64) error {
+func (w *TaskWorkflow) recordCIFailure(ctx context.Context, tx pgx.Tx, slot *TaskSlot, source *TaskAttempt, pull *TaskPull, check TaskCheck, ci taskCIObservation, serial int64) error {
 	for _, failure := range w.CIFailures {
 		if failure.Head == pull.Head && strings.EqualFold(failure.Repository, pull.Repository) && failure.Check == check.ID &&
 			w.Attempt(failure.Source).TaskKey == source.TaskKey {
@@ -487,7 +487,7 @@ func (w *TaskWorkflow) recordCIFailure(ctx context.Context, tx pgx.Tx, slot *Tas
 			return nil
 		}
 		task := w.PlanTask(slot.ID)
-		if task == nil {
+		if task == nil || task.TaskKey() != slot.Key {
 			return nil
 		}
 		if round == "" {
@@ -506,7 +506,7 @@ func (w *TaskWorkflow) recordCIFailure(ctx context.Context, tx pgx.Tx, slot *Tas
 		}
 		slot.Attempt, source.Current = fix, false
 		w.addAttempt(TaskAttempt{ID: fix, Task: source.Task, TaskKey: source.TaskKey, TeamRun: source.TeamRun,
-			TeamProject: source.TeamProject, Definition: *task, Previous: source.ID, FixCheck: check.ID, Current: true})
+			TeamProject: source.TeamProject, Definition: report.AttemptPlanTask(*task), Previous: source.ID, FixCheck: check.ID, Current: true})
 		for i := range w.FailureRounds {
 			active := &w.FailureRounds[i]
 			if active.ID == round {
@@ -520,10 +520,10 @@ func (w *TaskWorkflow) recordCIFailure(ctx context.Context, tx pgx.Tx, slot *Tas
 		}
 	}
 	failure := TaskCIFailure{Source: source.ID, Fix: fix, Round: round, Repository: pull.Repository,
-		Head: pull.Head, Check: check.ID, Serial: serial, LogURL: check.ciLogURL, JobName: check.ciJobName}
+		Head: pull.Head, Check: check.ID, Serial: serial, LogURL: ci.logURL, JobName: ci.jobName}
 	if _, err := tx.Exec(ctx, `insert into workflow_task_ci_failures (issue_key, source, fix, round, repo, head, check_id, serial, ci_result_id, log_url, job_name)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`, w.Issue, failure.Source, failure.Fix, failure.Round,
-		failure.Repository, failure.Head, failure.Check, failure.Serial, check.ciResult, failure.LogURL, failure.JobName); err != nil {
+		failure.Repository, failure.Head, failure.Check, failure.Serial, ci.resultID, failure.LogURL, failure.JobName); err != nil {
 		return err
 	}
 	w.CIFailures = append(w.CIFailures, failure)

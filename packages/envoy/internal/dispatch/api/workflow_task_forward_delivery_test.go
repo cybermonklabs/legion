@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -127,5 +128,151 @@ func TestTaskDeliveryNeedsTheExactForwardedHeadAndProtectedBase(t *testing.T) {
 				t.Fatalf("eligibility and delivery after observed merge are %t/%t, want %t; report=%s carried=%s merged=%+v", downstream.Ready, attempt.Delivered, tc.wantDelivered, attempt.Report.Commit, carried, snapshot.PullRequests[merged])
 			}
 		})
+	}
+}
+
+func TestTaskCarryRechecksStandingEvidenceUnderTheIssueLock(t *testing.T) {
+	work := map[string]any{"id": "work", "role": "implementer", "merges": false}
+	join := joinedTask()
+	join["needs"] = []string{"work"}
+	f := newTaskSettlementFixture(t, work, join, map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
+	h := mergewindowtest.NewHarness(t, f.database)
+	const repo = mergewindowtest.Repo
+	const firstHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const secondHead = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	input := f.take(t, "work", f.team)
+	implementer := f.worker(t, "session-implementer")
+	f.reportFor(t, input, f.confirm(t, input, f.team, implementer), implementer,
+		report.Facts{Summary: "Made the input", Commit: taskWorkflowHead, Body: "{}"})
+	joined := f.take(t, "join", f.team)
+	worker := f.worker(t, "session-joiner")
+	receipt := f.reportFor(t, joined, f.confirm(t, joined, f.team, worker), worker,
+		report.Facts{Summary: "Joined its input", Commit: taskWorkflowHead, PullRequest: &report.ResultPullRequest{Repository: repo, Number: settlementPull}})
+	gate := NewGateReader(f.served.deps, nil)
+	carries := func(head string, want bool) {
+		t.Helper()
+		writeTaskCarryHead(t, f, repo, head, "")
+		// The evidence names the receipt as deciding. Only the recheck under the issue lock can
+		// refuse it once a failed input leaves the report standing no longer.
+		err := gate.recordTaskCarry(t.Context(), f.issue.Key, repo, settlementPull, h.Origin.SHA("main"), head,
+			joinedCarryEvidence(t, gate, f.issue.Key, receipt.ID), true)
+		if err != nil && (want || !errors.Is(err, errReportStale)) {
+			t.Fatal(err)
+		}
+		var got bool
+		if err := f.database.Pool.QueryRow(t.Context(), `select exists(select 1 from workflow_task_carried_heads
+			where issue_key = $1 and receipt_id = $2 and head_sha = $3)`, f.issue.Key, receipt.ID, head).Scan(&got); err != nil || got != want {
+			t.Fatalf("carry of %s at %s = %t, want %t: %v", receipt.ID, head, got, want, err)
+		}
+	}
+	carries(firstHead, true)
+	review := f.take(t, "review", f.team)
+	reviewer := f.worker(t, "session-reviewer")
+	f.reportReview(t, review, f.confirm(t, review, f.team, reviewer), reviewer, "fail")
+	if got := taskAttemptIn(t, f.workflow(t), joined); !got.Current || got.PassStands {
+		t.Fatalf("expected a selected but stale report after replacing its failed input: %+v", got)
+	}
+	carries(secondHead, false)
+}
+
+func TestTaskCarryKeepsAStoppedPassWhenItsInputsStillStand(t *testing.T) {
+	f := newTaskSettlementFixture(t, joinedTask())
+	h := mergewindowtest.NewHarness(t, f.database)
+	const repo = mergewindowtest.Repo
+	joined := f.take(t, "join", f.team)
+	worker := f.worker(t, "session-joiner")
+	receipt := f.reportFor(t, joined, f.confirm(t, joined, f.team, worker), worker,
+		report.Facts{Summary: "Joined work", Commit: taskWorkflowHead, PullRequest: &report.ResultPullRequest{Repository: repo, Number: settlementPull}})
+	closeReportedTask(t, f, "join", joined)
+	if got := taskAttemptIn(t, f.workflow(t), joined); got.Current || !got.PassStands {
+		t.Fatalf("the stopped launch was not distinguished from its standing pass: %+v", got)
+	}
+	const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	writeTaskCarryHead(t, f, repo, head, "")
+	gate := NewGateReader(f.served.deps, nil)
+	if err := gate.recordTaskCarry(t.Context(), f.issue.Key, repo, settlementPull, h.Origin.SHA("main"), head,
+		joinedCarryEvidence(t, gate, f.issue.Key, receipt.ID), true); err != nil {
+		t.Fatal(err)
+	}
+	var carry string
+	if err := f.database.Pool.QueryRow(t.Context(), `select head_sha from workflow_task_carried_heads
+		where issue_key = $1 and receipt_id = $2`, f.issue.Key, receipt.ID).Scan(&carry); err != nil || carry != head {
+		t.Fatalf("stopping the producer lost its exact carry: head=%q err=%v", carry, err)
+	}
+}
+
+// joinedCarryEvidence is the gate's evidence for the joined task's carry of receipt, read from
+// the issue's current workflow snapshot.
+func joinedCarryEvidence(t *testing.T, gate *GateReader, issue, receipt string) taskGateResult {
+	t.Helper()
+	snapshot, err := gate.s.readIssueWorkflow(t.Context(), issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return taskGateResult{snapshot: snapshot.TaskWorkflow, sourceTask: "join", carried: []string{receipt}, deciding: []string{receipt}}
+}
+
+func TestLateFailedTaskReportRecordsOnlyTheDeliveredDefect(t *testing.T) {
+	checkLateTaskDefect(t, false)
+}
+
+func TestLateFailedTaskReportAfterCloseKeepsOnlyTheReceipt(t *testing.T) {
+	checkLateTaskDefect(t, true)
+}
+
+func checkLateTaskDefect(t *testing.T, closeFirst bool) {
+	t.Helper()
+	f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("review"))
+	h := mergewindowtest.NewHarness(t, f.database)
+	const repo = mergewindowtest.Repo
+	joined := f.take(t, "join", f.team)
+	worker := f.worker(t, "session-joiner")
+	f.reportFor(t, joined, f.confirm(t, joined, f.team, worker), worker,
+		report.Facts{Summary: "Joined work", Commit: taskWorkflowHead, PullRequest: &report.ResultPullRequest{Repository: repo, Number: settlementPull}})
+	review := f.take(t, "review", f.team)
+	reviewer := f.worker(t, "session-reviewer")
+	binding := f.confirm(t, review, f.team, reviewer)
+	if closeFirst {
+		closeReportedTask(t, f, "review", review)
+	}
+	writeTaskCarryHead(t, f, repo, taskWorkflowHead, h.Origin.SHA("main"))
+	if got := taskAttemptIn(t, f.workflow(t), joined); !got.Delivered {
+		t.Fatalf("test did not seed delivered work: %+v", got)
+	}
+	facts := report.Facts{Summary: "Found a defect in delivered work", Commit: taskWorkflowHead, Verdict: "fail", Body: "{}"}
+	submit := func() report.Receipt {
+		return decodeBody[report.Receipt](t, wantStatus(t, "record or replay the review's original failure",
+			f.submit(t, review, binding, reviewer, facts), http.StatusOK))
+	}
+	late := submit()
+	wantState := report.Accepted
+	var wantDefects []report.TaskDefect
+	if closeFirst {
+		wantState = report.Historical
+	} else {
+		wantDefects = []report.TaskDefect{{Attempt: joined, Receipt: late.ID}}
+		closeReportedTask(t, f, "review", review)
+	}
+	replay := submit()
+	view := f.workflow(t)
+	if late.ID == "" || late.Status != wantState || replay.ID != late.ID || replay.Status != wantState ||
+		!replay.Facts.SameAs(facts) || !slices.Equal(view.Defects, wantDefects) ||
+		len(view.FailureRounds) != 0 || taskSlotIn(t, view, "join").Attempt != joined {
+		t.Fatalf("closing or replaying changed the authority of the late report: receipt=%+v replay=%+v workflow=%+v", late, replay, view)
+	}
+}
+
+func writeTaskCarryHead(t *testing.T, f taskSettlementFixture, repo, head, merge string) {
+	t.Helper()
+	now := time.Now()
+	pull := delivery.PullRequestHead{
+		Repo: repo, Number: settlementPull, HeadSHA: head, HeadRef: "legion/" + f.issue.Key, BaseRef: "main",
+		IssueKey: &f.issue.Key, AttributionSource: "branch", AttributionComplete: true, State: "open", EventAt: &now,
+	}
+	if merge != "" {
+		pull.State, pull.MergeCommitSHA, pull.MergedAt = "merged", merge, &now
+	}
+	if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, nil, pull); err != nil {
+		t.Fatal(err)
 	}
 }

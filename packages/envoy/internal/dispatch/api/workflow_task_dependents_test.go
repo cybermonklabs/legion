@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -64,7 +65,10 @@ func TestDeliveryInputsWakeTheProjectWhoseBlockerInheritsRank(t *testing.T) {
 	wait(2, "the protected merge", owner[0], owner[1])
 	rig := taskWorkflowRig{routeTour: tour, issue: tourIssue{Key: middle}, daemon: outageByItsDaemon(t, tour, "MID", nil).As}
 	rig.setPlan(t, map[string]any{"id": "one", "role": "implementer"}, map[string]any{"id": "two", "role": "implementer"})
-	dependencyEventAfter(t, tour, middle, model.PlanRecordedEventType, 0)
+	// No issue owns a plan's plan.recorded: the record is found by the issue its payload names.
+	if recorded := planEventsOf(t, database, middle); len(recorded) != 1 {
+		t.Fatalf("found %d committed plan.recorded events for %s, want one (%+v)", len(recorded), middle, recorded)
+	}
 	wait(3, "the second planned merge", owner[1], owner[0])
 	revision := func() int64 {
 		t.Helper()
@@ -276,10 +280,15 @@ func TestSelectedTaskDependenciesWakeCurrentConsumer(t *testing.T) {
 		wantStatus(t, "select a new source plan", tour.serve(source.selection(t, planID, 2, graphTask("work"))), http.StatusOK)
 	}
 	selectPlan()
-	recorded := dependencyEventAfter(t, tour, source.issue.Key, model.PlanRecordedEventType, after)
-	assertTaskDependencyReceipts(t, tour, client.JS(), recorded, recipients)
+	// No issue owns a plan's plan.recorded: the wake source is found by the issue its payload names.
+	// The record goes out on the record family alone, so it also wakes the plan's own issue, which
+	// an event the issue owns, as the report above and the finalization below, never does.
+	recorded := planEventAfter(t, tour, source.issue.Key, after)
+	planRecipients := maps.Clone(recipients)
+	planRecipients[source.issue.Key] = project
+	assertTaskDependencyReceipts(t, tour, client.JS(), recorded, planRecipients)
 	selectPlan()
-	if again := dependencyEventAfter(t, tour, source.issue.Key, model.PlanRecordedEventType, after); again != recorded {
+	if again := planEventAfter(t, tour, source.issue.Key, after); again != recorded {
 		t.Fatalf("replaying the plan write created a new source event %d after %d", again, recorded)
 	}
 
@@ -369,6 +378,23 @@ func dependencyEventAfter(t *testing.T, tour *routeTour, issue, kind string, aft
 	}
 	if len(ids) != 1 {
 		t.Fatalf("found %d committed %s events for %s after %d, want one (%v)", len(ids), kind, issue, after, ids)
+	}
+	return ids[0]
+}
+
+// planEventAfter answers the one plan.recorded about issue committed after the event id after. No
+// issue owns a plan's plan.recorded, so it is found by the issue its payload names (planEventsOf),
+// not by issue_key as dependencyEventAfter finds an issue's own event.
+func planEventAfter(t *testing.T, tour *routeTour, issue string, after int64) int64 {
+	t.Helper()
+	var ids []int64
+	for _, row := range planEventsOf(t, tour.database, issue) {
+		if row.ID > after {
+			ids = append(ids, row.ID)
+		}
+	}
+	if len(ids) != 1 {
+		t.Fatalf("found %d committed %s events about %s after %d, want one (%v)", len(ids), model.PlanRecordedEventType, issue, after, ids)
 	}
 	return ids[0]
 }

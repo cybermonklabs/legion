@@ -15,12 +15,13 @@ Record defects and reusable lessons. The retro itself neither returns work nor h
 
 Run every step in your own session, even for a small change. A retro can work beside the merger or after close.
 Use the delivery and revision in the task brief. Do not edit the working copy, move a branch or bookmark, commit or push.
+Only the assigned merger may integrate the base during the merge.
 For read failures or refused Dispatch or GitHub writes, follow [When the retro stops](#when-the-retro-stops).
 
 ## Steps
 
 1. **Read the work.** Read the issue, agreed spec, selected plan and its task threads, assigned pull request, task reports, reviews, threads and `dispatch results`. Read a named handoff with `dispatch handoff-read`.
-   - Use the exact assigned delivery revision as `<head>`, not the merge commit. Note the pull request's current head separately. If it moved, assess and report the assigned revision.
+   - Use the exact assigned delivery revision as `<head>`, not the merge commit. Read the change at `<head>` and give each reader that diff, even if the merger has already pushed. If the pull request's head moved, assess and report the assigned revision.
    - For each `before_merge` check on the assigned pull request, read the standing result at its required head. Match `#<n>` in the issue's repository, otherwise `<owner>/<repo>#<n>`. After a merge, use `dispatch results --json` and its `compared_with` field if the ordinary output omits it. Do not use `--at` to make a result stand.
    - A `ci_check` derives its result from CI. A failure, skip, neutral or cancelled run is no pass. Record unfinished runs for step 3. Do not wait for them or treat them as successes or failures.
 2. **Start the goal check if the plan assigns no acceptance for this work.** Give `task(agent="goal-red-team")` the goal, each requirement of the agreed spec, the plan, the pull request body and the diff at `<head>`.
@@ -74,6 +75,26 @@ Send the command and its output to the architect's topic on your `Legion address
 
 ## Before you complete
 
-- The working copy named in the brief has no edits from your retro. You did not move or push the branch. If the pull request head changed, name the move and keep the original assignment revision in your report.
 - Each defect is recorded or sent to the architect at the affected revision.
 - The comment is posted, or your summary says there was nothing to record.
+- You did not move or push the branch.
+
+If any check below fails or evidence is missing, follow [When the retro stops](#when-the-retro-stops).
+Never move the checkout.
+
+1. **Identify the revision.** Without a pull request, set `<revision>` to `<head>` and go to step 3.
+   Otherwise read the current pull request head from GitHub as `<revision>`.
+   If it equals `<head>`, go to step 3.
+2. **Verify each update.** Stop unless your task says “the merger merges its pull request beside this retro”.
+   - Trace every push from `<head>` to `<revision>` using the assigned merger's records or direct confirmation from that merger.
+     Match the task, pull request, previous head, new head, base branch and base tip at each push.
+   - Require exactly two parents per update: the previous head first and that base tip second.
+     Run `git show --remerge-diff --format= --no-ext-diff --no-textconv <new-head>` in the backing Git repository for each update.
+     Require success with no diff.
+   - Name `<head>` and `<revision>` in the summary.
+     Keep the assessment, checks and plan rating on `<head>`, the original assignment revision. Never transfer a pass to the integration commit.
+3. **Check the working copy.** Use the directory on the task's `Working copy:` line as `<copy>`.
+   Use `$LEGION_WORKSPACE` if the line names none.
+   Require `@` to be `<revision>` or its direct child with no other parent.
+   `jj -R "<copy>" diff --from <revision> --to @ --name-only` must succeed and list no paths: the working copy has no edits from your retro.
+4. **Confirm stability.** If there is a pull request, read its head again and require it to equal `<revision>`.

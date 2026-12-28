@@ -36,13 +36,13 @@ var legacyStepNamespace = uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-re
 type TaskWorkflowImportStage struct {
 	PendingRun     string
 	PendingRequest json.RawMessage
-	ID            string
-	Generation    int64
-	Tasks         json.RawMessage
-	Legacy        json.RawMessage
-	PreparedBasis json.RawMessage
-	Payload       json.RawMessage
-	Imported      bool
+	ID             string
+	Generation     int64
+	Tasks          json.RawMessage
+	Legacy         json.RawMessage
+	PreparedBasis  json.RawMessage
+	Payload        json.RawMessage
+	Imported       bool
 }
 
 type LegacyTaskRun struct {
@@ -240,7 +240,7 @@ func (s LegacyTaskSource) WithEndedReports(issue string) (LegacyTaskSource, erro
 		if prior, found := ended[write.ID]; found &&
 			(prior.ambiguous || *prior.Result != *write.Result || legacyText(prior.EndCommit) != legacyText(write.EndCommit) ||
 				legacyText(prior.Report) != legacyText(write.Report) || legacyText(prior.Session) != legacyText(write.Session) ||
-			!sameLegacyReturn(prior.ReturnedTo, write.ReturnedTo) ||
+				!sameLegacyReturn(prior.ReturnedTo, write.ReturnedTo) ||
 				!sameLegacyPull(prior.LegacyCompletionPull, write.LegacyCompletionPull)) {
 			ended[write.ID] = completion{legacyStepCompletion: write, ambiguous: true}
 			continue

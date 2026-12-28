@@ -22,7 +22,7 @@ For each new run of a non-CI `before_merge` check, run a negative control first.
    - Judge implementer evidence separately. A missing implementer pass rejects `implementerProof`, not your own run. Explain it in `implementerProof.how`.
    - Give a fresh reader the requirements, checks, evidence and test diff. Ask which required behavior lacks proof and which tests are weak. Exercise the missing behavior or record a failure. Check repairs yourself. Ask a second reader only if the first showed that a check could not fail.
    - Use the neutral-cleanup procedure in “In an issue's pod” for wording-only edits. Report a behavior change or uncertain edit as a failure of the task that needs repair.
-4. **Report your verdict.** Send the implementer each finding and reproduction as soon as you find it. Pass only when applicable requirements and checks have qualifying proof at the assigned revision. Call `handoff_complete` with your `test` handoff as `report`. Copy the `task_report` identity unchanged if the brief supplies it. Follow “Three rounds, then a step back” after three failed rounds.
+4. **Report your verdict.** Send the implementer each finding and reproduction as soon as you find it. Pass only when applicable requirements and checks have qualifying proof at the assigned revision. A missing check that no requirement, caller, state or attack path needs is not a defect. Call `handoff_complete` with your `test` handoff as `report`. Copy the `task_report` identity unchanged if the brief supplies it. Follow “Three rounds, then a step back” after three failed rounds.
 
 ## Production checks
 

@@ -472,7 +472,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 					pull    int
 				}{{apiWork, apiHead, apiPull}, {runnerWork, runnerHead, runnerPull}, {join, joinHead, joinPull}} {
 					producer := taskAttemptIn(t, standing, work.receipt.Run)
-					target := producer.ResultPullRequest()
+					target := workflowstore.ResultPullRequest(&producer)
 					if !producer.PassStands || producer.Report == nil || producer.Report.ID != work.receipt.ID ||
 						producer.Report.Commit != work.head || target == nil || target.Repository != repo || target.Number != work.pull {
 						t.Fatalf("%s: work receipt %s did not stand for %s#%d at %s: %+v",
@@ -1102,7 +1102,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 				}
 				held := taskAttemptIn(t, *before, join.Run)
 				if pull := before.Pull(repo, joinPull); held.Delivered || held.Report == nil || held.Report.ID != join.ID ||
-					pull == nil || !pull.JoinedDeliveryOwed(held.Report) {
+					pull == nil || !before.JoinedDeliveryOwed(pull, held.Report) {
 					t.Fatalf("the finalized pull must still owe delivery of source receipt %s: delivered=%t pull=%+v", join.ID, held.Delivered, pull)
 				}
 				if due := dueMarks(); len(due) == 0 {
@@ -1344,7 +1344,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 							}
 						}
 
-						checks, _, err := gate.s.readIssueChecks(t.Context(), f.issue.Key, next, &ciGate{}, nil, &gateOpenHeads{repo: repo, number: joinPull})
+						checks, _, err := gate.s.readIssueChecks(t.Context(), f.issue.Key, next, false, newCIGate(repo, joinPull), nil)
 						if err != nil {
 							t.Fatal(err)
 						}

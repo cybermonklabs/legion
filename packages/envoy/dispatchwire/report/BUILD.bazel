@@ -4,7 +4,9 @@ go_library(
     name = "report",
     srcs = [
         "report.go",
+        "task_workflow.go",
         "wait.go",
+        "workflow_records.go",
     ],
     importpath = "github.com/sjawhar/envoy/dispatchwire/report",
     visibility = ["//visibility:public"],

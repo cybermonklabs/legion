@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}", Caller: callerRule{Kind: callerIssuePlan, Record: "a plan"}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Select a task plan under the original issue. Each runnable task has one role. " +
 			"Needs can name local tasks, selected tasks in other issues, or whole issues. " +
@@ -36,8 +36,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"distinguishes different occurrences of the same task slug. A newer version replaces the plan. A write of the same " +
 			"version can fill missing attesters and block identities without overwriting held values. The default plan counts as " +
 			"version 0. The first write sets the generation. An unchanged body " +
-			"answers the plan and writes nothing. The write makes the plan whatever id it names, so no plan is " +
-			"missing to it. The actor " +
+			"answers the plan and writes nothing. The write records the plan under the given id. " +
+			"Task-form plans give each task a role instead of steps. They may give task placement and attests, a plan_group, " +
+			"and archives for removed work. Only the proven daemon of the issue's project can select this form. " +
+			"A positional plan cannot replace the selected task workflow (400 PLAN_INPUT). " +
+			"If dependencies changed during selection, read them again (409 RUN_REPORT_CONFLICT). " +
+			"For a positional record, the actor " +
 			"must be session legion-daemon:<PROJECT> of the issue's project, or session legion-daemon:<P> of another " +
 			"project's daemon whose broker token holds legion-status, names P and proves that session (403 STEP_WRITER otherwise). Before " +
 			"the airlock a bearer caller names its own session, so a caller whose credential proves no session and " +
@@ -49,7 +53,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"and version null for a default plan. A value outside its form, a need or an attester that names no task " +
 			"of the plan, an attester's place below 1 and an attester named twice among them, is 400 PLAN_INPUT naming the field, a " +
 			"step whose role a step record refuses naming the step and its role, and an id whose plan is another " +
-			"issue's 409 PLAN_OTHER_ISSUE; 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+			"issue's 409 PLAN_OTHER_ISSUE; 404 ISSUE_NOT_FOUND for an issue that does not exist, once its rule admits the writer.",
 		Handler:  s.putIssuePlanV2,
 		Resource: "plans", Kind: kindItem, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: planRecordInput{}},

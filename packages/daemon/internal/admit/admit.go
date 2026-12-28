@@ -1883,8 +1883,14 @@ func (a *Admission) releaseSlotsForWaits(ctx context.Context, tx pgx.Tx, issues 
 				continue
 			}
 		}
-		if err := a.store.ReleaseSlotForWait(ctx, tx, slot.Issue, a.now()); err != nil {
+		at := a.now()
+		if err := a.store.ReleaseSlotForWait(ctx, tx, slot.Issue, at); err != nil {
 			return released, fmt.Errorf("release the slot of %s for what it waits on: %w", slot.Issue, err)
+		}
+		if reason == record.TakenDeclaredWait {
+			if err := a.store.MarkDeclaredWaitRelease(ctx, tx, slot.Issue, at); err != nil {
+				return released, err
+			}
 		}
 		inUse--
 		released = append(released, slot.Issue)

@@ -14,34 +14,23 @@ import (
 )
 
 var (
-	ErrTaskMissing = errors.New("no task or attempt with that identity")
-	ErrTaskStale   = errors.New("the task's saved authority or readiness is no longer current")
+	ErrTaskMissing            = errors.New("no task or attempt with that identity")
+	ErrTaskStale              = errors.New("the task's saved authority or readiness is no longer current")
+	ErrTaskExecutionAuthority = errors.New("only the task's executing daemon can record its launch observations")
+	ErrTaskExecutionConflict  = errors.New("the launch already holds a different execution observation")
 )
 
 // PlanningTaskKey identifies the issue's plan independently of its selected version.
 const PlanningTaskKey = "@plan"
 
-type TaskTake struct {
-	TeamRun           string                 `json:"team_run" required:"true"`
-	RequestID         string                 `json:"request_id" required:"true"`
-	ReadinessRevision int64                  `json:"readiness_revision" required:"true" minimum:"1"`
-	TeamIssue         string                 `json:"team_issue,omitempty"`
-	ArchitectSession  string                 `json:"architect_session,omitempty"`
-	HeldAttempt       string                 `json:"held_attempt,omitempty"`
-	Capability        *TaskCapability        `json:"capability,omitempty"`
-	DependencyInputs  []TaskDependencyResult `json:"dependency_inputs,omitempty"`
-}
-
-type TaskCapability struct {
-	Repository string `json:"repository" required:"true"`
-	Role       string `json:"role" required:"true"`
-}
-
-type TaskAuthority struct {
-	TeamIssue       string          `json:"team_issue,omitempty"`
-	TeamPlanAttempt string          `json:"team_plan_attempt,omitempty"`
-	Capability      *TaskCapability `json:"execution_capability,omitempty"`
-}
+type (
+	TaskTake       = report.TaskTake
+	TaskGrant      = report.TaskGrant
+	TaskCapability = report.TaskCapability
+	TaskAuthority  = report.TaskAuthority
+	TaskRelease    = report.TaskRelease
+	LaunchEnd      = report.LaunchEnd
+)
 
 type storedTaskDefinition struct {
 	PlanTask
@@ -49,36 +38,21 @@ type storedTaskDefinition struct {
 	LaunchRoleTypes map[int64]string `json:"launch_role_types,omitempty"`
 }
 
-func (authority TaskAuthority) matches(other TaskAuthority) bool {
+func taskAuthorityMatches(authority, other TaskAuthority) bool {
 	return authority.TeamIssue == other.TeamIssue && authority.TeamPlanAttempt == other.TeamPlanAttempt &&
 		(authority.Capability == nil && other.Capability == nil ||
 			authority.Capability != nil && other.Capability != nil && *authority.Capability == *other.Capability)
 }
 
-type TaskGrant struct {
-	Task    string `json:"task"`
-	Attempt string `json:"attempt"`
-	TeamRun string `json:"team_run"`
+func taskTeamMatches(savedRun, savedProject, run, project string) bool {
+	return savedRun == run && savedProject == project
 }
 
-type TaskRelease struct {
-	Task      string      `json:"task"`
-	ReleaseID string      `json:"release_id"`
-	ClosedAt  *time.Time  `json:"closed_at,omitempty"`
-	Launches  []LaunchEnd `json:"launches" nullable:"false"`
-}
-
-type LaunchEnd struct {
-	Attempt   string `json:"attempt" required:"true"`
-	Number    int64  `json:"number" required:"true" minimum:"1"`
-	Result    string `json:"result,omitempty" enum:"checkout_mismatch"`
-	BindingID string `json:"binding_id,omitempty"`
-}
-
-func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project string, take TaskTake, authority TaskAuthority, authorizeGrant func() error) (TaskGrant, bool, error) {
+// Take grants one team the selected ready slot, or recovers its exact current grant.
+func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project string, take report.TaskTake, authority TaskAuthority, authorizeGrant func() error) (report.TaskGrant, bool, error) {
 	slot, task := w.MatchTask(taskKey)
 	if slot == nil || task == nil || slot.Key != task.TaskKey() {
-		return TaskGrant{}, false, ErrTaskMissing
+		return report.TaskGrant{}, false, ErrTaskMissing
 	}
 	var keptTask, keptTeam, keptProject, attempt string
 	var revision int64
@@ -90,32 +64,33 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 		saved := w.Attempt(attempt)
 		if saved == nil || slot.ClosedAt != nil || slot.Cancelled || slot.Attempt != attempt ||
 			!w.Open && !w.HeldRetro(saved) || keptTask != slot.Key ||
-			keptTeam != take.TeamRun || keptProject != project || revision != take.ReadinessRevision ||
-			!saved.Authority.matches(authority) || !slices.Equal(saved.Definition.DependencyInputs, take.DependencyInputs) {
-			return TaskGrant{}, false, ErrTaskStale
+			!taskTeamMatches(keptTeam, keptProject, take.TeamRun, project) || revision != take.ReadinessRevision ||
+			!taskAuthorityMatches(saved.Authority, authority) || !slices.Equal(saved.Definition.DependencyInputs, take.DependencyInputs) {
+			return report.TaskGrant{}, false, ErrTaskStale
 		}
 		if saved.TeamIssue != "" && saved.TeamIssue != w.Issue {
 			if !w.OutsideGrantRecoverable(saved) {
-				return TaskGrant{}, false, ErrTaskStale
+				return report.TaskGrant{}, false, ErrTaskStale
 			}
 			if err := authorizeGrant(); err != nil {
-				return TaskGrant{}, false, err
+				return report.TaskGrant{}, false, err
 			}
 		}
-		return TaskGrant{Task: slot.Key, Attempt: attempt, TeamRun: keptTeam}, false, nil
+		return report.TaskGrant{Task: slot.Key, Attempt: attempt, TeamRun: keptTeam}, false, nil
 	case !errors.Is(err, pgx.ErrNoRows):
-		return TaskGrant{}, false, err
+		return report.TaskGrant{}, false, err
 	}
 	previous := w.Attempt(slot.Attempt)
-	if previous != nil && (previous.TeamProject != project || previous.TeamRun != take.TeamRun || !previous.Authority.matches(authority)) {
-		return TaskGrant{}, false, fmt.Errorf("%w: held by team run %s", ErrTaskStale, previous.TeamRun)
+	if previous != nil && (!taskTeamMatches(previous.TeamRun, previous.TeamProject, take.TeamRun, project) ||
+		!taskAuthorityMatches(previous.Authority, authority)) {
+		return report.TaskGrant{}, false, fmt.Errorf("%w: held by team run %s", ErrTaskStale, previous.TeamRun)
 	}
 	if !slot.Ready || slot.ReadinessRevision != take.ReadinessRevision {
-		return TaskGrant{}, false, ErrTaskStale
+		return report.TaskGrant{}, false, ErrTaskStale
 	}
 	inputs, ready := w.taskInputs(*task)
 	if !ready {
-		return TaskGrant{}, false, ErrTaskStale
+		return report.TaskGrant{}, false, ErrTaskStale
 	}
 	fix := ""
 	replacingUnreported := previous != nil && previous.Report == nil
@@ -124,37 +99,37 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	}
 	dependencies, ready := w.DependencyInputs(*task)
 	if !ready || !slices.Equal(dependencies, take.DependencyInputs) {
-		return TaskGrant{}, false, ErrTaskStale
+		return report.TaskGrant{}, false, ErrTaskStale
 	}
 	if err := authorizeGrant(); err != nil {
-		return TaskGrant{}, false, err
+		return report.TaskGrant{}, false, err
 	}
 	if slot.Key == PlanningTaskKey {
 		if _, err := tx.Exec(ctx, `insert into workflow_task_slots (issue_key, task_key, task_id)
 			values ($1, $2, $2) on conflict (issue_key, task_key) do nothing`, w.Issue, PlanningTaskKey); err != nil {
-			return TaskGrant{}, false, err
+			return report.TaskGrant{}, false, err
 		}
 	}
 	taskForAttempt := *task
 	taskForAttempt.DependencyInputs = dependencies
 	id, err := w.insertTaskAttempt(ctx, tx, slot, taskForAttempt, take.TeamRun, project, inputs, fix, authority)
 	if err != nil {
-		return TaskGrant{}, false, err
+		return report.TaskGrant{}, false, err
 	}
 	if _, err := tx.Exec(ctx, `insert into workflow_task_take_requests
 		(issue_key, request_id, task_key, team_run, team_project, readiness_revision, attempt)
 		values ($1, $2, $3, $4, $5, $6, $7)`, w.Issue, take.RequestID, slot.Key, take.TeamRun, project, take.ReadinessRevision, id); err != nil {
-		return TaskGrant{}, false, err
+		return report.TaskGrant{}, false, err
 	}
 	if replacingUnreported {
 		if err := w.replaceUnreportedRoundMember(ctx, tx, previous, id); err != nil {
-			return TaskGrant{}, false, err
+			return report.TaskGrant{}, false, err
 		}
 	}
 	if err := w.replaceReleasedMember(ctx, tx, slot.Key, id, inputs); err != nil {
-		return TaskGrant{}, false, err
+		return report.TaskGrant{}, false, err
 	}
-	return TaskGrant{Task: slot.Key, Attempt: id, TeamRun: take.TeamRun}, true, w.custodyChanged(ctx, tx, slot)
+	return report.TaskGrant{Task: slot.Key, Attempt: id, TeamRun: take.TeamRun}, true, w.custodyChanged(ctx, tx, slot)
 }
 
 func (w *TaskWorkflow) newTaskAttempt(ctx context.Context, tx pgx.Tx, slot *TaskSlot, task PlanTask, team, project string, inputs []AttemptInput, fix string) (string, error) {
@@ -214,8 +189,8 @@ func (w *TaskWorkflow) insertTaskAttempt(ctx context.Context, tx pgx.Tx, slot *T
 }
 
 func (w *TaskWorkflow) replaceUnreportedRoundMember(ctx context.Context, tx pgx.Tx, previous *TaskAttempt, next string) error {
-	if previous.failureRound != "" {
-		if err := w.linkRound(ctx, tx, next, previous.failureRound); err != nil {
+	if round := w.byAttempt[previous.ID].round; round != "" {
+		if err := w.linkRound(ctx, tx, next, round); err != nil {
 			return err
 		}
 	}
@@ -266,6 +241,7 @@ func (w *TaskWorkflow) OutsideGrantRecoverable(a *TaskAttempt) bool {
 	return w.LaunchAllowed(a)
 }
 
+// LaunchAllowed reports whether the selected attempt can confirm a launch.
 func (w *TaskWorkflow) LaunchAllowed(a *TaskAttempt) bool {
 	if a == nil || !a.Current || a.Report != nil || w.InputsHeld(a.TaskKey, a.ID, a.Inputs) {
 		return false
@@ -313,7 +289,7 @@ func (w *TaskWorkflow) taskInputs(task PlanTask) ([]AttemptInput, bool) {
 }
 
 func (w *TaskWorkflow) readyForTaskInputs(slot *TaskSlot, inputs []AttemptInput) bool {
-	if w.InputsHeld(slot.Key, "", inputs) || slot.Attempt == "" && slot.failedWhileClosed {
+	if w.InputsHeld(slot.Key, "", inputs) || slot.Attempt == "" && w.byTaskKey[slot.Key].failedWhenClosed {
 		return false
 	}
 	a := w.TaskResultAttempt(slot)
@@ -339,13 +315,13 @@ func (w *TaskWorkflow) readyForTaskInputs(slot *TaskSlot, inputs []AttemptInput)
 	if a.PassStands {
 		return false
 	}
-	if slot.Attempt == "" && slot.ReleaseID != "" && (latest == nil || latest.Retired) &&
-		a.Definition.Testing() && !a.Definition.ProducesWork() && a.CheckSerial > 0 &&
-		a.storedDecision == "pass" && !w.testingInputsMatchPlan(a) {
+	if definition := PlanTask(a.Definition); slot.Attempt == "" && slot.ReleaseID != "" && (latest == nil || latest.Retired) &&
+		definition.Testing() && !definition.ProducesWork() && a.CheckSerial > 0 &&
+		w.byAttempt[a.ID].decision == report.TaskPass && !w.testingInputsMatchPlan(a) {
 		_, selected := w.MatchTask(slot.Key)
 		return selected != nil && selected.Testing() && !selected.ProducesWork()
 	}
-	return !a.Delivered && a.Decision != "waiting"
+	return !a.Delivered && a.Decision != report.TaskWaiting
 }
 
 func sameAttemptInputs(expected, saved []AttemptInput) bool {
@@ -354,8 +330,10 @@ func sameAttemptInputs(expected, saved []AttemptInput) bool {
 	})
 }
 
+// CheckInputRevisionMatches verifies the exact commit of each contribution on the bound pull request.
 func (w *TaskWorkflow) CheckInputRevisionMatches(attempt *TaskAttempt, placement *report.Placement) bool {
-	if !attempt.Definition.Checking() || attempt.Definition.ProducesWork() || placement.PullRequest == 0 {
+	task := PlanTask(attempt.Definition)
+	if !task.Checking() || task.ProducesWork() || placement.PullRequest == 0 {
 		return true
 	}
 	seen := make(map[string]bool)
@@ -365,7 +343,7 @@ func (w *TaskWorkflow) CheckInputRevisionMatches(attempt *TaskAttempt, placement
 			return true
 		}
 		seen[input.ID] = true
-		if input.Report != nil && input.Definition.ProducesWork() {
+		if input.Report != nil && PlanTask(input.Definition).ProducesWork() {
 			if pull := w.ReportedPull(input); pull != nil && pull.Number == placement.PullRequest && strings.EqualFold(pull.Repository, placement.Repository) {
 				return input.Report.Commit == placement.Revision
 			}
@@ -395,6 +373,7 @@ func (w *TaskWorkflow) taskLaunchEnds(key string) (active, recorded []LaunchEnd)
 	return active, recorded
 }
 
+// ReleaseOwner is the attempt whose team holds or last held the slot's custody.
 func (w *TaskWorkflow) ReleaseOwner(slot *TaskSlot) *TaskAttempt {
 	if a := w.Attempt(slot.Attempt); a != nil {
 		return a
@@ -428,6 +407,8 @@ func (w *TaskWorkflow) SelectedTaskSlot(key string) *TaskSlot {
 	return nil
 }
 
+// CloseTask freezes the exact attempt and tells the caller which launches to end.
+// The caller has checked that it may release the slot.
 func (w *TaskWorkflow) CloseTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, releaseID string) (TaskRelease, bool, error) {
 	active, _ := w.taskLaunchEnds(slot.Key)
 	result := TaskRelease{Task: slot.Key, ReleaseID: slot.ReleaseID, ClosedAt: slot.ClosedAt, Launches: active}
@@ -446,6 +427,8 @@ func (w *TaskWorkflow) CloseTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot,
 	return result, true, w.custodyChanged(ctx, tx, slot)
 }
 
+// OpenTask clears custody only for the same release and exact launch-end proof.
+// The caller has checked that it may release the slot.
 func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, releaseID string, ended []LaunchEnd, personAttested bool) (TaskRelease, bool, error) {
 	result := TaskRelease{Task: slot.Key, ReleaseID: slot.ReleaseID, Launches: []LaunchEnd{}}
 	if slot.Cancelled || slot.ReleaseID != releaseID {
@@ -477,9 +460,9 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, 
 		from workflow_task_attempts a where a.issue_key = $1 and a.task_key = $2 and l.issue_key = a.issue_key and l.run_id = a.id and not l.retired`, w.Issue, slot.Key); err != nil {
 		return result, false, err
 	}
-	kept := slot.resultAttempt
+	kept := w.byTaskKey[slot.Key].resultAttempt
 	// The releasing team's view of dependencies cannot erase an accepted result.
-	if a := w.Attempt(slot.Attempt); slot.Key != PlanningTaskKey && a != nil && (a.storedDecision == "pass" || a.Delivered) {
+	if a := w.Attempt(slot.Attempt); slot.Key != PlanningTaskKey && a != nil && (w.byAttempt[a.ID].decision == report.TaskPass || a.Delivered) {
 		kept = a.ID
 	}
 	if _, err := tx.Exec(ctx, `update workflow_task_slots set closed_at = null, attempt = null, result_attempt = nullif($3::text, '')::uuid
@@ -495,7 +478,8 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, 
 			}
 		}
 	}
-	slot.Attempt, slot.ClosedAt, slot.resultAttempt = "", nil, kept
+	slot.Attempt, slot.ClosedAt = "", nil
+	w.setSlotResultAttempt(slot, kept)
 	if err := w.FinishFailureRounds(ctx, tx); err != nil {
 		return result, false, err
 	}
@@ -512,6 +496,7 @@ func (w *TaskWorkflow) custodyChanged(ctx context.Context, tx pgx.Tx, slot *Task
 	return TaskReadinessChanged(ctx, tx, w.Plan, []string{slot.ID})
 }
 
+// ReadTaskLaunch reads one saved launch of a task attempt.
 func ReadTaskLaunch(ctx context.Context, tx pgx.Tx, issue, attempt string, number int64) (RunLaunch, error) {
 	var l RunLaunch
 	err := tx.QueryRow(ctx, `select `+launchColumns+`, agent_key, placement from workflow_run_launches
@@ -520,12 +505,14 @@ func ReadTaskLaunch(ctx context.Context, tx pgx.Tx, issue, attempt string, numbe
 	return l, err
 }
 
+// TaskLaunchExecution is the saved team, binding and execution observations of one task launch.
 type TaskLaunchExecution struct {
 	Task, TeamRun, TeamProject, BindingID string
 	Model                                 *string
 	EndedAt                               *time.Time
 }
 
+// ReadTaskLaunchExecution reads the saved team, binding and execution observations of one task launch.
 func ReadTaskLaunchExecution(ctx context.Context, tx pgx.Tx, issue, attempt string, number int64) (TaskLaunchExecution, error) {
 	var launch TaskLaunchExecution
 	err := tx.QueryRow(ctx, `select a.task_id, a.team_run::text, a.team_project, l.binding_id::text, l.execution_model, l.ended_at
@@ -536,16 +523,56 @@ func ReadTaskLaunchExecution(ctx context.Context, tx pgx.Tx, issue, attempt stri
 	return launch, err
 }
 
-// RecordTaskLaunchExecution writes only missing observations for an already proven launch.
-// The caller checks the exact binding and any existing values under the issue lock.
-func RecordTaskLaunchExecution(ctx context.Context, tx pgx.Tx, issue, attempt string, number int64, value report.LaunchExecution) error {
-	_, err := tx.Exec(ctx, `update workflow_run_launches
+// RecordTaskLaunchExecution adds observations to the exact stored launch. An
+// old team's proven daemon may add its late facts; it cannot change custody.
+// project is the proven daemon project, or empty when the caller proves none.
+func RecordTaskLaunchExecution(ctx context.Context, tx pgx.Tx, issue, attempt string, number int64, project string, value report.LaunchExecution) (string, bool, error) {
+	var task, teamRun, teamProject, binding string
+	var model *string
+	var ended *time.Time
+	err := tx.QueryRow(ctx, `select a.task_id, a.team_run::text, a.team_project, l.binding_id::text, l.execution_model, l.ended_at
+		from workflow_task_attempts a
+		join workflow_run_launches l on l.issue_key = a.issue_key and l.run_id = a.id
+		where a.issue_key = $1 and a.id = $2 and l.launch = $3 and l.kind = 'task'`,
+		issue, attempt, number).Scan(&task, &teamRun, &teamProject, &binding, &model, &ended)
+	if err != nil {
+		return "", false, err
+	}
+	if project == "" || teamProject != project {
+		return "", false, ErrTaskExecutionAuthority
+	}
+	if !taskTeamMatches(teamRun, teamProject, value.TeamRun, project) || binding != value.BindingID {
+		return "", false, ErrTaskStale
+	}
+	if value.ExecutionModel != nil && model != nil && *value.ExecutionModel != *model ||
+		value.EndedAt != nil && ended != nil && !value.EndedAt.Equal(*ended) {
+		return "", false, ErrTaskExecutionConflict
+	}
+	if (value.ExecutionModel == nil || model != nil) && (value.EndedAt == nil || ended != nil) {
+		return task, false, nil
+	}
+	_, err = tx.Exec(ctx, `update workflow_run_launches
 		set execution_model = coalesce(execution_model, $4), ended_at = coalesce(ended_at, $5)
 		where issue_key = $1 and run_id = $2 and launch = $3 and kind = 'task'`,
 		issue, attempt, number, value.ExecutionModel, value.EndedAt)
-	return err
+	return task, err == nil, err
 }
 
+// TaskLaunchOwner checks the team identity and exact readiness revision of a launch request.
+func (w *TaskWorkflow) TaskLaunchOwner(id, team, project string, revision int64) (*TaskAttempt, error) {
+	a := w.Attempt(id)
+	if a == nil {
+		return nil, ErrTaskMissing
+	}
+	slot := w.Slot(a.TaskKey)
+	if !taskTeamMatches(a.TeamRun, a.TeamProject, team, project) || slot == nil || slot.ReadinessRevision != revision {
+		return nil, ErrTaskStale
+	}
+	return a, nil
+}
+
+// ConfirmTaskLaunch records or exactly replays a launch while its attempt still has authority.
+// It answers the review base recorded for the launch.
 func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *TaskAttempt, launch RunLaunch) (string, error) {
 	if !w.LaunchAllowed(a) {
 		return "", ErrTaskStale
@@ -607,7 +634,7 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 }
 
 func (w *TaskWorkflow) RecordTaskRoleType(ctx context.Context, tx pgx.Tx, attempt *TaskAttempt, launch int64, roleType string) error {
-	recorded := attempt.launchRoleTypes[launch]
+	recorded := w.byAttempt[attempt.ID].launchRoleTypes[launch]
 	if roleType == "" || recorded == roleType {
 		return nil
 	}
@@ -621,7 +648,8 @@ func (w *TaskWorkflow) RecordTaskRoleType(ctx context.Context, tx pgx.Tx, attemp
 	return err
 }
 
-func TaskLaunchAgent(input report.Binding, task PlanTask) string {
+// TaskLaunchAgent uses the exact executing agent when supplied, otherwise the saved role assignment.
+func TaskLaunchAgent(input report.Binding, task report.AttemptPlanTask) string {
 	if input.AgentKey != "" {
 		return input.AgentKey
 	}

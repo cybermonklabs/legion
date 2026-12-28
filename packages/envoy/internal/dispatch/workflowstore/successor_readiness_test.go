@@ -15,14 +15,18 @@ func TestCurrentGitHubReadinessControlsTheReviewSuccessor(t *testing.T) {
 	reviewKey, acceptKey := review.TaskKey(), successor.TaskKey()
 	accepted := &report.Receipt{Facts: report.Facts{Verdict: "pass", Commit: head}}
 	w := TaskWorkflow{
-		Issue: "EXAMPLE-1", Open: true, Plan: &Plan{Tasks: []PlanTask{review, successor}},
-		Tasks: []TaskSlot{{ID: "review", Key: reviewKey, resultAttempt: "review-run"}, {ID: "accept", Key: acceptKey}},
-		Attempts: []TaskAttempt{{ID: "review-run", Task: "review", TaskKey: reviewKey, Definition: review, Report: accepted, Decision: "pass", PassStands: true,
-			Launches: []AttemptLaunch{{Number: 1, Placement: &report.Placement{Repository: repo, PullRequest: 17, Revision: head}}}},
-			{ID: "accept-run", Task: "accept", TaskKey: acceptKey, Definition: successor, Current: true, Inputs: []AttemptInput{{Attempt: "review-run"}}}},
-		PullRequests: []TaskPull{{Repository: repo, Number: 17, Head: head, State: "open"}},
-		byTaskKey:    map[string]int{reviewKey: 0, acceptKey: 1}, bySlug: map[string]int{"review": 0, "accept": 1},
-		byAttempt: map[string]int{"review-run": 0, "accept-run": 1},
+		TaskWorkflow: report.TaskWorkflow{
+			Issue: "EXAMPLE-1", Open: true,
+			Tasks: []TaskSlot{{ID: "review", Key: reviewKey}, {ID: "accept", Key: acceptKey}},
+			Attempts: []TaskAttempt{{ID: "review-run", Task: "review", TaskKey: reviewKey, Definition: report.AttemptPlanTask(review), Report: accepted, Decision: "pass", PassStands: true,
+				Launches: []AttemptLaunch{{Number: 1, Placement: &report.Placement{Repository: repo, PullRequest: 17, Revision: head}}}},
+				{ID: "accept-run", Task: "accept", TaskKey: acceptKey, Definition: report.AttemptPlanTask(successor), Current: true, Inputs: []AttemptInput{{Attempt: "review-run"}}}},
+			PullRequests: []TaskPull{{Repository: repo, Number: 17, Head: head, State: "open"}},
+		},
+		Plan:      &Plan{Tasks: []PlanTask{review, successor}},
+		byTaskKey: map[string]taskSlotState{reviewKey: {index: 0, resultAttempt: "review-run"}, acceptKey: {index: 1}},
+		bySlug:    map[string]int{"review": 0, "accept": 1},
+		byAttempt: map[string]taskAttemptState{"review-run": {index: 0}, "accept-run": {index: 1}},
 	}
 	for _, tc := range []struct {
 		name string

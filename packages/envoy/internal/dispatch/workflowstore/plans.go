@@ -216,7 +216,7 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 	if len(write.Tasks) == 0 && !write.CancelAll {
 		return "", nil, refusal(ErrPlanInput, "tasks is empty: a plan has at least one task")
 	}
-	if taskPlan(write.Tasks) {
+	if IsTaskPlan(write.Tasks) {
 		if err := validateTaskPlan(write.Tasks); err != nil {
 			return "", nil, err
 		}
@@ -317,7 +317,7 @@ func planTasksAttribute(id string, tasks []PlanTask) (attribute, error) {
 	if tasks != nil {
 		stored = make([]storedPlanTask, len(tasks))
 		for i, task := range tasks {
-			stored[i] = storedPlanTask{PlanTask: task, SlotKey: task.slotKey}
+			stored[i] = storedPlanTask{PlanTask: task, SlotKey: task.SlotKey}
 		}
 	}
 	text, err := json.Marshal(stored)
@@ -339,7 +339,7 @@ func restorePlanTasks(stored []storedPlanTask) []PlanTask {
 	tasks := make([]PlanTask, len(stored))
 	for i, task := range stored {
 		tasks[i] = task.PlanTask
-		tasks[i].slotKey = task.SlotKey
+		tasks[i].SlotKey = task.SlotKey
 	}
 	return tasks
 }

@@ -42,7 +42,10 @@ func (s *server) requirePlanDocumentWrite(r *http.Request, tx pgx.Tx, artifact m
 	if err != nil {
 		return err
 	}
-	project, _ := s.callerProject(r)
+	project, _, err := s.callerProject(r)
+	if err != nil {
+		return err
+	}
 	writer := issueWriter{actor: author, caller: caller, credential: caller.Credential, callerProject: project}
 	issue := *artifact.IssueKey
 	err = requireTaskPlanWrite(ctx, tx, writer, issue, artifact.Project, "")

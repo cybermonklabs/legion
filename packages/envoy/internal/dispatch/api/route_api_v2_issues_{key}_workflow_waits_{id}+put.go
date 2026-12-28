@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/waits/{id}", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/waits/{id}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Declare a wait on the named revision of an ask of this issue. The issue's current architect, " +
 			"using its proven session, names the exact ask and revision. The first matching action or the optional deadline ends the wait. " +

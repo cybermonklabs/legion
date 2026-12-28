@@ -4,7 +4,6 @@ import (
 	"context"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -15,214 +14,98 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type TaskSlot struct {
-	ID                     string                 `json:"id"`
-	Key                    string                 `json:"key"`
-	Role                   string                 `json:"role"`
-	Serves                 *string                `json:"serves" nullable:"true"`
-	MergeOccurrence        *string                `json:"merge_occurrence" nullable:"true"`
-	ReadinessRevision      int64                  `json:"readiness_revision"`
-	Attempt                string                 `json:"attempt,omitempty"`
-	TeamRun                string                 `json:"team_run,omitempty"`
-	ReleaseID              string                 `json:"release_id,omitempty"`
-	ClosedAt               *time.Time             `json:"closed_at,omitempty"`
-	CompletedWithoutCommit bool                   `json:"completed_without_commit,omitempty"`
-	DeliveryReady          *bool                  `json:"delivery_ready,omitempty"`
-	Cancelled              bool                   `json:"cancelled"`
-	CancelReason           *string                `json:"cancel_reason"`
-	Ready                  bool                   `json:"ready"`
-	LaunchReady            bool                   `json:"launch_ready"`
-	Child                  *TaskChild             `json:"child" nullable:"true"`
-	Archive                *TaskArchive           `json:"archive,omitempty"`
-	DependencyInputs       []TaskDependencyResult `json:"dependency_inputs,omitempty"`
-	DelegatedResult        *TaskDependencyResult  `json:"delegated_result,omitempty"`
-	resultAttempt          string
-	failedWhileClosed      bool
-	fixesDefect            string
-}
+type (
+	TaskSlot         = report.TaskSlot
+	TaskChild        = report.TaskChild
+	TaskArchive      = report.TaskArchive
+	AttemptInput     = report.AttemptInput
+	AttemptLaunch    = report.AttemptLaunch
+	TaskAttempt      = report.TaskAttempt
+	TaskFailureRound = report.TaskFailureRound
+	TaskCheck        = report.TaskCheck
+	TaskCheckSet     = report.TaskCheckSet
+	TaskPull         = report.TaskPull
+	TaskDefect       = report.TaskDefect
+	TaskCIFailure    = report.TaskCIFailure
+)
 
-type TaskChild struct {
-	Issue  string `json:"issue"`
-	Status string `json:"status"`
-	Open   bool   `json:"open"`
-}
-
-func (slot TaskSlot) FixesDefect() string { return slot.fixesDefect }
-
-type TaskArchive struct {
-	Task       string `json:"task" required:"true"`
-	Repository string `json:"repository" required:"true"`
-	Tag        string `json:"tag" required:"true"`
-	Commit     string `json:"commit" required:"true"`
-}
-
-type AttemptInput struct {
-	Attempt string `json:"attempt"`
-	Attests bool   `json:"attests"`
-}
-
-type AttemptLaunch struct {
-	Number            int64             `json:"number"`
-	Session           string            `json:"session,omitempty"`
-	Retired           bool              `json:"retired"`
-	Agent             string            `json:"agent_key,omitempty"`
-	Placement         *report.Placement `json:"placement,omitempty"`
-	EndResult         string            `json:"result,omitempty" enum:"checkout_mismatch"`
-	ReadinessRevision int64             `json:"readiness_revision,omitempty"`
-	ExecutionModel    *string           `json:"execution_model" required:"true"`
-	EndedAt           *time.Time        `json:"ended_at" required:"true"`
-	RoleType          string            `json:"role_type,omitempty"`
-	ReviewBase        string            `json:"-"`
-}
-
-type TaskAttempt struct {
-	ID                    string                 `json:"id"`
-	Task                  string                 `json:"task"`
-	TaskKey               string                 `json:"task_key"`
-	TeamRun               string                 `json:"team_run,omitempty"`
-	TeamProject           string                 `json:"team_project,omitempty"`
-	TeamIssue             string                 `json:"team_issue,omitempty"`
-	Authority             TaskAuthority          `json:"-"`
-	PlanID                string                 `json:"plan_id,omitempty"`
-	PlanVersion           int                    `json:"plan_version,omitempty"`
-	Definition            PlanTask               `json:"definition"`
-	RoleType              string                 `json:"role_type,omitempty"`
-	Previous              string                 `json:"previous_attempt,omitempty"`
-	StartedAt             *time.Time             `json:"started_at,omitempty"`
-	FixCheck              string                 `json:"fix_check,omitempty"`
-	Inputs                []AttemptInput         `json:"inputs" nullable:"false"`
-	Launches              []AttemptLaunch        `json:"launches" nullable:"false"`
-	PreparedPlacement     *report.Placement      `json:"prepared_placement,omitempty"`
-	LegacyReviewID        int64                  `json:"legacy_review_id,omitempty"`
-	Report                *report.Receipt        `json:"report,omitempty"`
-	Decision              string                 `json:"decision,omitempty"`
-	CheckSerial           int64                  `json:"check_serial,omitempty"`
-	Current               bool                   `json:"current"`
-	PassStands            bool                   `json:"pass_stands"`
-	Delivered             bool                   `json:"delivered"`
-	Independent           []string               `json:"independent_for" nullable:"false"`
-	Findings              []string               `json:"findings" nullable:"false"`
-	ReviewChecks          []ReviewCheckReadiness `json:"review_checks,omitempty"`
-	Step                  *model.StepRecord      `json:"step,omitempty"`
-	storedDecision        string
+// taskAttemptState holds an attempt's stored facts that the snapshot does not serialize.
+type taskAttemptState struct {
+	index                 int
+	decision              report.TaskDecision
+	round                 string
 	protectedTestEvidence *protectedTestEvidence
-	failureRound          string
 	launchRoleTypes       map[int64]string
 }
 
-func (a *TaskAttempt) LatestLaunch() *AttemptLaunch {
-	if len(a.Launches) == 0 {
-		return nil
-	}
-	return &a.Launches[len(a.Launches)-1]
+// taskSlotState holds a slot's stored facts that the snapshot does not serialize.
+// The plan's custody slot is not in Tasks, so its index is -1; Slot answers it directly.
+type taskSlotState struct {
+	index            int
+	failedWhenClosed bool
+	resultAttempt    string
+	fixesDefect      string
 }
 
-type TaskFailureRound struct {
-	ID       string   `json:"id"`
-	Inputs   []string `json:"inputs" nullable:"false"`
-	Members  []string `json:"members" nullable:"false"`
-	Failed   []string `json:"failed" nullable:"false"`
-	Reports  []string `json:"reports" nullable:"false"`
-	Released []string `json:"released" nullable:"false"`
+type taskCheckHead struct{ repository, head string }
+
+type taskCIObservation struct {
+	resultID, logURL, jobName *string
 }
 
-type TaskCheck struct {
-	ID        string `json:"id"`
-	State     string `json:"state"`
-	Reason    string `json:"reason"`
-	CI        string `json:"ci_case,omitempty"`
-	Cursor    int64  `json:"event_cursor"`
-	ciResult  *string
-	ciLogURL  *string
-	ciJobName *string
-}
-
-type TaskCheckSet struct {
-	Repository   string      `json:"repository"`
-	Head         string      `json:"head"`
-	Serial       int64       `json:"serial"`
-	Current      bool        `json:"current"`
-	Checks       []TaskCheck `json:"checks" nullable:"false"`
-	pullRequests []int
+type taskCheckState struct {
+	pullRequests  []int
+	ci            map[string]taskCIObservation
 	checkArtifact string
-	pullChecks   *PublishedPullChecks
+	pullChecks    *PublishedPullChecks
 }
 
 // PublishedPullChecks records which published states belong to each pull.
 // The event cursor binds the projection to the containing check state set.
 type PublishedPullChecks struct {
-	EventSeq int64            `json:"event_seq"`
-	VerificationVersion int `json:"verification_version"`
-	Pulls    []PullCheckScope `json:"pulls"`
+	EventSeq            int64            `json:"event_seq"`
+	VerificationVersion int              `json:"verification_version"`
+	Pulls               []PullCheckScope `json:"pulls"`
 }
 
 type PullCheckScope struct {
-	Repository string `json:"repository"`
-	Number int      `json:"number"`
-	Branch string   `json:"branch"`
-	Checks []string `json:"checks"`
+	Repository string   `json:"repository"`
+	Number     int      `json:"number"`
+	Branch     string   `json:"branch"`
+	Checks     []string `json:"checks"`
 }
 
-type TaskPull struct {
-	Repository      string                  `json:"repository"`
-	Number          int                     `json:"number"`
-	Head            string                  `json:"head"`
-	Merge           string                  `json:"merge,omitempty"`
-	State           string                  `json:"state"`
-	Base            string                  `json:"base"`
-	Protected       bool                    `json:"protected"`
-	HeadRepository  string                  `json:"head_repository,omitempty"`
-	OriginalAuthor  string                  `json:"original_author,omitempty"`
-	OriginalBranch  string                  `json:"original_branch,omitempty"`
-	GitHubReadiness *report.GitHubReadiness `json:"github_readiness,omitempty"`
-	applicabilityBranch string
-	applicabilityRepository string
-	carriedReceipts []string
-	joinedReceipts  []string
-	landedReceipts  []string
+type taskPullID struct {
+	repository string
+	number     int
 }
 
-type TaskDefect struct {
-	Attempt string `json:"attempt"`
-	Receipt string `json:"receipt"`
+// taskPullState holds a pull request's delivery facts that the snapshot does not serialize.
+type taskPullState struct {
+	applicabilityBranch, applicabilityRepository    string
+	carriedReceipts, joinedReceipts, landedReceipts []string
 }
 
-type TaskCIFailure struct {
-	Source     string  `json:"source"`
-	Fix        string  `json:"fix"`
-	Round      string  `json:"round"`
-	Repository string  `json:"repository"`
-	Head       string  `json:"head"`
-	Check      string  `json:"check"`
-	Serial     int64   `json:"serial"`
-	LogURL     *string `json:"log_url"`
-	JobName    *string `json:"job_name"`
-}
-
+// TaskWorkflow couples the public snapshot to the stored facts needed to decide
+// custody and report transitions. Only the snapshot is serialized by the route.
 type TaskWorkflow struct {
-	Issue                  string                        `json:"issue"`
-	Project                string                        `json:"project"`
-	Revision               int64                         `json:"revision"`
-	Repository             *string                       `json:"repository,omitempty"`
-	Open                   bool                          `json:"open"`
-	Status                 string                        `json:"-"`
-	PlanCustody            *TaskSlot                     `json:"plan_task"`
-	Tasks                  []TaskSlot                    `json:"tasks" nullable:"false"`
-	Attempts               []TaskAttempt                 `json:"attempts" nullable:"false"`
-	FailureRounds          []TaskFailureRound            `json:"failure_rounds" nullable:"false"`
-	Checks                 []TaskCheckSet                `json:"checks" nullable:"false"`
-	PullRequests           []TaskPull                    `json:"pull_requests" nullable:"false"`
-	Defects                []TaskDefect                  `json:"defects" nullable:"false"`
-	CIFailures             []TaskCIFailure               `json:"ci_failures" nullable:"false"`
-	Plan                   *Plan                         `json:"-"`
-	OpeningGitHubReference *model.OpeningGitHubReference `json:"opening_github_reference,omitempty"`
-	byAttempt              map[string]int
-	byTaskKey              map[string]int
-	bySlug                 map[string]int
-	dependencies           map[string]resolvedTaskDependencies
-	blockedBy              []string
-	verificationArtifact  string
-	verificationVersion   int
+	report.TaskWorkflow
+	Status               string `json:"-"`
+	Plan                 *Plan  `json:"-"`
+	byAttempt            map[string]taskAttemptState
+	byTaskKey            map[string]taskSlotState
+	bySlug               map[string]int
+	checkState           map[taskCheckHead]taskCheckState
+	pullState            map[taskPullID]taskPullState
+	dependencies         map[string]resolvedTaskDependencies
+	blockedBy            []string
+	verificationArtifact string
+	verificationVersion  int
+}
+
+// FixesDefect names the delivered defect that the slot's task was added to fix.
+func (w *TaskWorkflow) FixesDefect(slot *TaskSlot) string {
+	return w.byTaskKey[slot.Key].fixesDefect
 }
 
 func readTaskRows(ctx context.Context, q store.Queryer, issue, statement string, scan func(pgx.Rows) error) error {
@@ -239,6 +122,7 @@ func readTaskRows(ctx context.Context, q store.Queryer, issue, statement string,
 	return rows.Err()
 }
 
+// ReadTaskWorkflow reads the attempt graph and derives its standings from stored evidence.
 func ReadTaskWorkflow(ctx context.Context, q store.Queryer, issue string) (*TaskWorkflow, error) {
 	w, err := readTaskWorkflowFacts(ctx, q, issue)
 	if err != nil {
@@ -266,9 +150,12 @@ func ReadTaskWorkflow(ctx context.Context, q store.Queryer, issue string) (*Task
 }
 
 func readTaskWorkflowFacts(ctx context.Context, q store.Queryer, issue string) (*TaskWorkflow, error) {
-	w := &TaskWorkflow{Issue: issue, Tasks: []TaskSlot{}, Attempts: []TaskAttempt{}, FailureRounds: []TaskFailureRound{},
-		Checks: []TaskCheckSet{}, PullRequests: []TaskPull{}, Defects: []TaskDefect{}, CIFailures: []TaskCIFailure{},
-		byAttempt: map[string]int{}, byTaskKey: map[string]int{}, bySlug: map[string]int{}}
+	w := &TaskWorkflow{
+		TaskWorkflow: report.TaskWorkflow{Issue: issue, Tasks: []TaskSlot{}, Attempts: []TaskAttempt{},
+			FailureRounds: []TaskFailureRound{}, Checks: []TaskCheckSet{}, PullRequests: []TaskPull{},
+			Defects: []TaskDefect{}, CIFailures: []TaskCIFailure{}},
+		byAttempt: map[string]taskAttemptState{}, byTaskKey: map[string]taskSlotState{}, bySlug: map[string]int{},
+	}
 	if err := q.QueryRow(ctx, `
 		select i.project_key, i.closed_at is null, i.last_seq, i.status,
 		       array(select l.target_key from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by' order by l.target_key),
@@ -276,10 +163,10 @@ func readTaskWorkflowFacts(ctx context.Context, q store.Queryer, issue string) (
 		from issues i
 		join projects p on p.key = i.project_key
 		left join lateral (
-			select a.id::text as id, ` + inboxsql.VerificationInputVersion + ` as version
+			select a.id::text as id, `+inboxsql.VerificationInputVersion+` as version
 			from artifacts a
-			left join lateral (` + inboxsql.VerificationApprovalSQL + `) approved on true
-			where a.issue_key = i.key and ` + inboxsql.AliasedVerificationRole + ` limit 1
+			left join lateral (`+inboxsql.VerificationApprovalSQL+`) approved on true
+			where a.issue_key = i.key and `+inboxsql.AliasedVerificationRole+` limit 1
 		) v on true
 		where i.key = $1`, issue).Scan(&w.Project, &w.Open, &w.Revision, &w.Status, &w.blockedBy,
 		&w.verificationArtifact, &w.verificationVersion); err != nil {
@@ -308,7 +195,7 @@ func readTaskWorkflowFacts(ctx context.Context, q store.Queryer, issue string) (
 		}
 		for _, step := range steps {
 			record := step.Record()
-			w.addAttempt(TaskAttempt{ID: step.ID, Task: step.Task, Definition: PlanTask{ID: step.Task, Role: step.Role, Type: step.Type},
+			w.addAttempt(TaskAttempt{ID: step.ID, Task: step.Task, Definition: report.AttemptPlanTask{ID: step.Task, Role: step.Role, Type: step.Type},
 				StartedAt: step.StartedAt, Step: &record})
 		}
 	}
@@ -318,18 +205,63 @@ func readTaskWorkflowFacts(ctx context.Context, q store.Queryer, issue string) (
 	return w, nil
 }
 
+// ReadTaskRoles fills the snapshot's displayed roles, including cancelled tasks
+// that never had an attempt. Only the selected slot may use the current plan role.
+func (w *TaskWorkflow) ReadTaskRoles(ctx context.Context, q store.Queryer) error {
+	var missing map[string]*TaskSlot
+	for i := range w.Tasks {
+		slot := &w.Tasks[i]
+		if task := w.PlanTask(slot.ID); task != nil && task.TaskKey() == slot.Key {
+			slot.Role = task.Role
+		} else {
+			if missing == nil {
+				missing = make(map[string]*TaskSlot)
+			}
+			missing[slot.Key] = slot
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	plans, err := IssuesPlans(ctx, q, []string{w.Issue})
+	if err != nil {
+		return err
+	}
+	for _, version := range slices.Backward(plans[w.Issue].Versions) {
+		for _, task := range version.Plan.Tasks {
+			key := task.TaskKey()
+			if slot := missing[key]; slot != nil && task.Role != "" {
+				slot.Role = task.Role
+				delete(missing, key)
+			}
+		}
+		if len(missing) == 0 {
+			break
+		}
+	}
+	for _, slot := range missing {
+		if attempt := w.ReleaseOwner(slot); attempt != nil {
+			slot.Role = attempt.Definition.Role
+		}
+	}
+	return nil
+}
+
 func (w *TaskWorkflow) addAttempt(a TaskAttempt) {
 	a.Inputs, a.Launches, a.Independent = []AttemptInput{}, []AttemptLaunch{}, []string{}
 	if a.Findings == nil {
 		a.Findings = []string{}
 	}
-	w.byAttempt[a.ID] = len(w.Attempts)
+	state := w.byAttempt[a.ID]
+	state.index = len(w.Attempts)
+	w.byAttempt[a.ID] = state
 	w.Attempts = append(w.Attempts, a)
 }
 
+// Attempt finds an exact saved attempt, including one that no longer holds its task.
 func (w *TaskWorkflow) Attempt(id string) *TaskAttempt {
-	if i, ok := w.byAttempt[id]; ok {
-		return &w.Attempts[i]
+	if state, ok := w.byAttempt[id]; ok {
+		return &w.Attempts[state.index]
 	}
 	return nil
 }
@@ -342,7 +274,16 @@ func (w *TaskWorkflow) TaskResultAttempt(slot *TaskSlot) *TaskAttempt {
 	if slot.Attempt != "" {
 		return w.Attempt(slot.Attempt)
 	}
-	return w.Attempt(slot.resultAttempt)
+	return w.Attempt(w.byTaskKey[slot.Key].resultAttempt)
+}
+
+func (w *TaskWorkflow) setSlotResultAttempt(slot *TaskSlot, attempt string) {
+	state, ok := w.byTaskKey[slot.Key]
+	if !ok && slot.Key == PlanningTaskKey {
+		state.index = -1
+	}
+	state.resultAttempt = attempt
+	w.byTaskKey[slot.Key] = state
 }
 
 func (w *TaskWorkflow) FilterTaskTeamIdentity(visible func(string) bool) {
@@ -357,12 +298,13 @@ func (w *TaskWorkflow) FilterTaskTeamIdentity(visible func(string) bool) {
 	}
 }
 
+// Slot finds the custody slot by its stable task key, not its current slug.
 func (w *TaskWorkflow) Slot(key string) *TaskSlot {
 	if key == PlanningTaskKey {
 		return w.PlanCustody
 	}
-	if i, ok := w.byTaskKey[key]; ok {
-		return &w.Tasks[i]
+	if state, ok := w.byTaskKey[key]; ok {
+		return &w.Tasks[state.index]
 	}
 	return nil
 }
@@ -418,17 +360,21 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		from workflow_task_slots s left join carried on carried.task_key = s.task_key
 		where s.issue_key = $1 order by s.task_id, s.task_key`, func(row pgx.Rows) error {
 		var slot TaskSlot
-		if err := row.Scan(&slot.ID, &slot.Key, &slot.ReadinessRevision, &slot.Attempt, &slot.resultAttempt, &slot.ReleaseID,
-			&slot.ClosedAt, &slot.Cancelled, &slot.CancelReason, &slot.fixesDefect, &slot.Archive, &slot.failedWhileClosed,
+		var state taskSlotState
+		if err := row.Scan(&slot.ID, &slot.Key, &slot.ReadinessRevision, &slot.Attempt, &state.resultAttempt, &slot.ReleaseID,
+			&slot.ClosedAt, &slot.Cancelled, &slot.CancelReason, &state.fixesDefect, &slot.Archive, &state.failedWhenClosed,
 			&slot.CompletedWithoutCommit); err != nil {
 			return err
 		}
 		if slot.Key == PlanningTaskKey {
 			slot.Role = w.PlanCustody.Role
 			w.PlanCustody = &slot
+			state.index = -1
+			w.byTaskKey[slot.Key] = state
 			return nil
 		}
-		w.byTaskKey[slot.Key] = len(w.Tasks)
+		state.index = len(w.Tasks)
+		w.byTaskKey[slot.Key] = state
 		w.Tasks = append(w.Tasks, slot)
 		return nil
 	}); err != nil {
@@ -447,12 +393,13 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		where a.issue_key = $1 order by a.started_at, a.id`, func(row pgx.Rows) error {
 		var a TaskAttempt
 		var stored storedTaskDefinition
+		var round string
 		if err := row.Scan(&a.ID, &a.Task, &a.TaskKey, &a.TeamRun, &a.TeamProject, &a.PlanID, &a.PlanVersion, &stored, &a.Previous,
-			&a.StartedAt, &a.FixCheck, &a.failureRound, &a.Findings); err != nil {
+			&a.StartedAt, &a.FixCheck, &round, &a.Findings); err != nil {
 			return err
 		}
-		a.Definition, a.Authority, a.TeamIssue = stored.PlanTask, stored.TaskAuthority, stored.TeamIssue
-		a.launchRoleTypes = stored.LaunchRoleTypes
+		a.Definition, a.Authority, a.TeamIssue = report.AttemptPlanTask(stored.PlanTask), stored.TaskAuthority, stored.TeamIssue
+		w.byAttempt[a.ID] = taskAttemptState{round: round, launchRoleTypes: stored.LaunchRoleTypes}
 		w.addAttempt(a)
 		return nil
 	}); err != nil {
@@ -582,7 +529,7 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 			return err
 		}
 		if a := w.Attempt(id); a != nil {
-			launch.RoleType = a.launchRoleTypes[launch.Number]
+			launch.RoleType = w.byAttempt[a.ID].launchRoleTypes[launch.Number]
 			a.RoleType = launch.RoleType
 			a.Launches = append(a.Launches, launch)
 		}
@@ -601,7 +548,7 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 		where r.issue_key = $1 and r.state in ('accepted', 'applied') order by r.seq`, func(row pgx.Rows) error {
 		r := report.Receipt{Issue: issue}
 		var launch, serial int64
-		var decision string
+		var decision report.TaskDecision
 		var protectedTest *protectedTestEvidence
 		if err := row.Scan(&r.ID, &r.Run, &launch, &r.Session, &r.Summary, &r.Verdict, &r.Commit, &r.Body, &r.ReturnTo,
 			&r.FailedTasks, &r.PullRequest, &r.Rating, &r.RatingReason, &r.HandoffID, &r.HandoffVersion, &r.Status, &r.Reason,
@@ -611,8 +558,9 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 		r.Launch = uint64(launch)
 		if a := w.Attempt(r.Run); a != nil {
 			a.Report, a.Decision, a.CheckSerial = &r, decision, serial
-			a.storedDecision = decision
-			a.protectedTestEvidence = protectedTest
+			state := w.byAttempt[a.ID]
+			state.decision, state.protectedTestEvidence = decision, protectedTest
+			w.byAttempt[a.ID] = state
 		}
 		return nil
 	}); err != nil {
@@ -622,6 +570,12 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 		return err
 	}
 	return w.readTaskPulls(ctx, q)
+}
+
+func (w *TaskWorkflow) rememberTaskDecision(id string, decision report.TaskDecision) {
+	state := w.byAttempt[id]
+	state.decision = decision
+	w.byAttempt[id] = state
 }
 
 func (w *TaskWorkflow) readChecks(ctx context.Context, q store.Queryer) error {
@@ -642,8 +596,9 @@ func (w *TaskWorkflow) readChecks(ctx context.Context, q store.Queryer) error {
 		var scopeSeq int64
 		var id *string
 		var check TaskCheck
+		var ci taskCIObservation
 		if err := row.Scan(&repo, &head, &serial, &pullRequests, &scope, &scopeSeq, &artifact, &current, &id, &check.State, &check.Reason,
-			&check.CI, &check.Cursor, &check.ciResult, &check.ciLogURL, &check.ciJobName); err != nil {
+			&check.CI, &check.Cursor, &ci.resultID, &ci.logURL, &ci.jobName); err != nil {
 			return err
 		}
 		if len(w.Checks) == 0 || w.Checks[len(w.Checks)-1].Repository != repo || w.Checks[len(w.Checks)-1].Head != head {
@@ -651,12 +606,25 @@ func (w *TaskWorkflow) readChecks(ctx context.Context, q store.Queryer) error {
 				scope = nil
 			}
 			w.Checks = append(w.Checks, TaskCheckSet{Repository: repo, Head: head, Serial: serial,
-				Current: current, Checks: []TaskCheck{}, pullRequests: pullRequests, checkArtifact: artifact, pullChecks: scope})
+				Current: current, Checks: []TaskCheck{}})
+			if w.checkState == nil {
+				w.checkState = make(map[taskCheckHead]taskCheckState)
+			}
+			w.checkState[taskCheckHead{repo, head}] = taskCheckState{pullRequests: pullRequests, checkArtifact: artifact, pullChecks: scope}
 		}
 		if id != nil {
 			check.ID = *id
 			set := &w.Checks[len(w.Checks)-1]
 			set.Checks = append(set.Checks, check)
+			if ci.resultID != nil || ci.logURL != nil || ci.jobName != nil {
+				key := taskCheckHead{repo, head}
+				facts := w.checkState[key]
+				if facts.ci == nil {
+					facts.ci = make(map[string]taskCIObservation)
+				}
+				facts.ci[check.ID] = ci
+				w.checkState[key] = facts
+			}
 		}
 		return nil
 	})
@@ -672,24 +640,34 @@ func (w *TaskWorkflow) checkSet(repository, head string) *TaskCheckSet {
 	return nil
 }
 
+// checkFacts answers a check set's stored facts that the snapshot does not serialize.
+func (w *TaskWorkflow) checkFacts(set *TaskCheckSet) taskCheckState {
+	return w.checkState[taskCheckHead{set.Repository, set.Head}]
+}
+
 // PullChecksAllowMerge reads the publisher's current applicability, then its
 // existing verdicts. A present scope with no checks is a known empty scope.
 func (w *TaskWorkflow) PullChecksAllowMerge(pull *TaskPull) bool {
 	if w.verificationArtifact == "" {
 		return true
 	}
-	set := w.checkSet(pull.applicabilityRepository, pull.Head)
-	if set == nil || !set.Current || set.checkArtifact != w.verificationArtifact || set.pullChecks == nil {
+	applicability := w.pullFacts(pull)
+	set := w.checkSet(applicability.applicabilityRepository, pull.Head)
+	if set == nil || !set.Current {
 		return false
 	}
-	if set.pullChecks.VerificationVersion != w.verificationVersion {
+	facts := w.checkFacts(set)
+	if facts.checkArtifact != w.verificationArtifact || facts.pullChecks == nil {
+		return false
+	}
+	if facts.pullChecks.VerificationVersion != w.verificationVersion {
 		return false
 	}
 	var scope *PullCheckScope
-	for i := range set.pullChecks.Pulls {
-		candidate := &set.pullChecks.Pulls[i]
+	for i := range facts.pullChecks.Pulls {
+		candidate := &facts.pullChecks.Pulls[i]
 		if candidate.Number != pull.Number || !strings.EqualFold(candidate.Repository, pull.Repository) ||
-			candidate.Branch != pull.applicabilityBranch {
+			candidate.Branch != applicability.applicabilityBranch {
 			continue
 		}
 		if scope != nil {
@@ -710,13 +688,15 @@ func (w *TaskWorkflow) PullChecksAllowMerge(pull *TaskPull) bool {
 	return true
 }
 
-func (w *TaskWorkflow) TestingDecision(placement *report.Placement, commit string, historical bool) (string, int64) {
+// TestingDecision judges a tester's launch from the checks published at its tested head.
+// A historical report with checks still pending waits rather than fails.
+func (w *TaskWorkflow) TestingDecision(placement *report.Placement, commit string, historical bool) (report.TaskDecision, int64) {
 	set := w.checkSet(placement.Repository, TestedHead(placement, commit))
 	if set == nil {
-		return "waiting", 0
+		return report.TaskWaiting, 0
 	}
-	if !set.Current || set.Serial == 0 || placement.PullRequest > 0 && !slices.Contains(set.pullRequests, placement.PullRequest) {
-		return "waiting", set.Serial
+	if !set.Current || set.Serial == 0 || placement.PullRequest > 0 && !slices.Contains(w.checkFacts(set).pullRequests, placement.PullRequest) {
+		return report.TaskWaiting, set.Serial
 	}
 	waiting, failed := false, false
 	for _, check := range set.Checks {
@@ -733,12 +713,12 @@ func (w *TaskWorkflow) TestingDecision(placement *report.Placement, commit strin
 		}
 	}
 	if failed && !(historical && waiting) {
-		return "fail", set.Serial
+		return report.TaskFail, set.Serial
 	}
 	if waiting {
-		return "waiting", set.Serial
+		return report.TaskWaiting, set.Serial
 	}
-	return "pass", set.Serial
+	return report.TaskPass, set.Serial
 }
 
 func (w *TaskWorkflow) Pull(repo string, number int) *TaskPull {
@@ -751,15 +731,32 @@ func (w *TaskWorkflow) Pull(repo string, number int) *TaskPull {
 	return nil
 }
 
+// pullFacts answers a pull request's stored delivery facts that the snapshot does not serialize.
+func (w *TaskWorkflow) pullFacts(pull *TaskPull) taskPullState {
+	if pull == nil {
+		return taskPullState{}
+	}
+	return w.pullState[taskPullID{pull.Repository, pull.Number}]
+}
+
+func (w *TaskWorkflow) addPull(pull TaskPull, facts taskPullState) {
+	if w.pullState == nil {
+		w.pullState = make(map[taskPullID]taskPullState)
+	}
+	w.pullState[taskPullID{pull.Repository, pull.Number}] = facts
+	w.PullRequests = append(w.PullRequests, pull)
+}
+
 func (w *TaskWorkflow) ReportedPull(attempt *TaskAttempt) *TaskPull {
-	pull := attempt.ResultPullRequest()
+	pull := ResultPullRequest(attempt)
 	if pull == nil {
 		return nil
 	}
 	return w.Pull(pull.Repository, pull.Number)
 }
 
-func (attempt *TaskAttempt) ResultPullRequest() *report.ResultPullRequest {
+// ResultPullRequest returns the reported output, or the launch's bound pull request.
+func ResultPullRequest(attempt *TaskAttempt) *report.ResultPullRequest {
 	if attempt.Report == nil {
 		return nil
 	}
@@ -785,7 +782,7 @@ func (w *TaskWorkflow) InputsCurrent(a *TaskAttempt) bool {
 	return true
 }
 
-func (slot *TaskSlot) selects(attempt *TaskAttempt) bool {
+func selectedAttempt(slot *TaskSlot, attempt *TaskAttempt) bool {
 	return slot != nil && slot.Attempt == attempt.ID && !slot.Cancelled
 }
 
@@ -796,38 +793,39 @@ func (w *TaskWorkflow) inputStillStands(input *TaskAttempt) bool {
 		return false
 	}
 	if fix == input {
-		return input.Delivered || input.Decision == "pass" && !slot.failedWhileClosed
+		return input.Delivered || input.Decision == report.TaskPass && !w.byTaskKey[slot.Key].failedWhenClosed
 	}
 	if slot.ClosedAt != nil {
 		return false
 	}
 	return fix.Previous == input.ID && fix.FixCheck != "" && fix.Report != nil &&
-		fix.Decision == "pass" && input.Report.Commit != "" && input.Report.Commit == fix.Report.Commit
+		fix.Decision == report.TaskPass && input.Report.Commit != "" && input.Report.Commit == fix.Report.Commit
 }
 
 func (w *TaskWorkflow) deriveAttempts() {
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
 		slot := w.Slot(a.TaskKey)
-		a.Current = slot.selects(a) && slot.ClosedAt == nil
+		a.Current = selectedAttempt(slot, a) && slot.ClosedAt == nil
 		pull := w.ReportedPull(a)
 		_, generated := generatedTaskOf(a.TaskKey)
-		a.Delivered = !generated && a.Definition.ProducesWork() && pull != nil && pull.Protected &&
-			pull.holdsReport(a.Report) && !pull.JoinedDeliveryOwed(a.Report)
+		a.Delivered = !generated && PlanTask(a.Definition).ProducesWork() && pull != nil && pull.Protected &&
+			w.pullHoldsReport(pull, a.Report) && !w.JoinedDeliveryOwed(pull, a.Report)
 	}
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
 		latest := a.LatestLaunch()
-		if a.protectedTestEvidence != nil &&
+		state := w.byAttempt[a.ID]
+		if state.protectedTestEvidence != nil &&
 			(a.Report == nil || latest == nil || latest.Placement == nil || uint64(latest.Number) != a.Report.Launch) {
-			a.Decision = "waiting"
+			a.Decision = report.TaskWaiting
 			continue
 		}
-		if a.Report == nil || !a.Definition.Testing() || a.storedDecision != "pass" {
+		if a.Report == nil || !PlanTask(a.Definition).Testing() || state.decision != report.TaskPass {
 			continue
 		}
 		if a.CheckSerial > 0 && !w.testingInputsMatchPlan(a) {
-			a.Decision = "waiting"
+			a.Decision = report.TaskWaiting
 			continue
 		}
 		if w.testingDecisionFinal(a) {
@@ -836,9 +834,9 @@ func (w *TaskWorkflow) deriveAttempts() {
 		if latest != nil && latest.Placement != nil && uint64(latest.Number) == a.Report.Launch {
 			decision, serial := w.TestingDecision(latest.Placement, a.Report.Commit, false)
 			if w.protectedTestPassStands(a) {
-				a.Decision = "pass"
-			} else if decision != "pass" || serial < a.CheckSerial {
-				a.Decision = "waiting"
+				a.Decision = report.TaskPass
+			} else if decision != report.TaskPass || serial < a.CheckSerial {
+				a.Decision = report.TaskWaiting
 			}
 		}
 	}
@@ -859,7 +857,7 @@ func (w *TaskWorkflow) deriveAttempts() {
 
 func (w *TaskWorkflow) attemptPassStands(a *TaskAttempt) bool {
 	slot := w.Slot(a.TaskKey)
-	if w.TaskResultAttempt(slot) != a || slot.failedWhileClosed || a.Report == nil || a.Decision != "pass" {
+	if w.TaskResultAttempt(slot) != a || w.byTaskKey[slot.Key].failedWhenClosed || a.Report == nil || a.Decision != report.TaskPass {
 		return false
 	}
 	if delivery, production := w.ProductionMerge(a); production {
@@ -873,7 +871,7 @@ func reviewsExistingPull(task PlanTask) bool {
 }
 
 func (w *TaskWorkflow) checkedPullDeliveryBasis(a *TaskAttempt) []*TaskAttempt {
-	if !reviewsExistingPull(a.Definition) || !a.PassStands || a.Report.Commit == "" {
+	if !reviewsExistingPull(PlanTask(a.Definition)) || !a.PassStands || a.Report.Commit == "" {
 		return nil
 	}
 	task := w.Plan.TaskByKey(a.TaskKey)
@@ -884,7 +882,7 @@ func (w *TaskWorkflow) checkedPullDeliveryBasis(a *TaskAttempt) []*TaskAttempt {
 	pull := w.ReportedPull(a)
 	if pull == nil || !pull.Protected || pull.State != "merged" || pull.Merge == "" ||
 		pull.Number != task.PullRequest || !w.taskBindsRepository(*task, pull.Repository) ||
-		pull.Head != a.Report.Commit || pull.JoinedDeliveryOwed(a.Report) ||
+		pull.Head != a.Report.Commit || w.JoinedDeliveryOwed(pull, a.Report) ||
 		!w.checkStandsAtPull(a, *task, pull, true) {
 		return nil
 	}
@@ -904,7 +902,7 @@ func (w *TaskWorkflow) checkedPullDeliveryBasis(a *TaskAttempt) []*TaskAttempt {
 		check := w.TaskResultAttempt(slot)
 		bound := other.PullRequest == pull.Number && w.taskBindsRepository(other, pull.Repository)
 		if check != nil {
-			ref := check.ResultPullRequest()
+			ref := ResultPullRequest(check)
 			bound = bound || ref != nil && ref.Number == pull.Number && strings.EqualFold(ref.Repository, pull.Repository)
 		}
 		if bound && w.SeparatelyMerges(other) {
@@ -986,7 +984,7 @@ func (w *TaskWorkflow) localDeliveryBasisMatches(attempt *TaskAttempt, task Plan
 			if selected == nil {
 				return false
 			}
-			if input.Definition.ProducesWork() {
+			if PlanTask(input.Definition).ProducesWork() {
 				if !w.SeparatelyMerges(*selected) {
 					return false
 				}
@@ -1034,7 +1032,10 @@ func (w *TaskWorkflow) derive() {
 			}
 		}
 		if task := w.PlanTask(slot.ID); task != nil {
-			slot.Role = task.Role
+			// Only the selected slot may use the current plan role (ReadTaskRoles).
+			if task.TaskKey() == slot.Key {
+				slot.Role = task.Role
+			}
 			slot.Ready = w.Open && slot.ClosedAt == nil && !slot.Cancelled && w.ReadyToTake(slot, *task)
 		}
 	}
@@ -1051,7 +1052,7 @@ func (w *TaskWorkflow) IndependentOf(check, contribution *TaskAttempt) bool {
 	agent := canonicalTaskAgent(launch.Agent)
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
-		if a.TaskKey == contribution.TaskKey && a.Definition.ProducesWork() && a.Report != nil {
+		if a.TaskKey == contribution.TaskKey && PlanTask(a.Definition).ProducesWork() && a.Report != nil {
 			if source := a.LatestLaunch(); source == nil || source.Agent == "" ||
 				canonicalTaskAgent(source.Agent) == agent || source.Session == launch.Session {
 				return false
@@ -1074,7 +1075,7 @@ func (task PlanTask) Testing() bool {
 }
 
 func (task PlanTask) Checking() bool {
-	return task.Testing() || task.Role == "reviewer" || task.Role == "acceptance" || task.Type == "reviewing" || len(task.Attests) > 0
+	return task.Testing() || task.Role == "reviewer" || task.Role == RoleAcceptance || task.Type == "reviewing" || len(task.Attests) > 0
 }
 
 func (task PlanTask) Joins() bool { return task.Role == "joiner" || task.Type == "joining" }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -40,12 +41,12 @@ func taskMergeProducer(w *workflowstore.TaskWorkflow, repo string, number int) *
 		if slot == nil || slot.Serves != nil || w.TaskResultAttempt(slot) != a {
 			continue
 		}
-		pull := a.ResultPullRequest()
+		pull := workflowstore.ResultPullRequest(a)
 		if pull == nil || pull.Number != number || !strings.EqualFold(pull.Repository, repo) {
 			continue
 		}
 		selected := w.Plan.TaskByKey(a.TaskKey)
-		if selected == nil || !a.Definition.ProducesWork() && (selected.Merges == nil || !*selected.Merges) {
+		if selected == nil || !workflowstore.PlanTask(a.Definition).ProducesWork() && (selected.Merges == nil || !*selected.Merges) {
 			continue
 		}
 		merges := w.SeparatelyMerges(*selected)
@@ -148,7 +149,7 @@ func (g *GateReader) taskMergeEvidence(ctx context.Context, w *workflowstore.Tas
 	}
 	passed := make(map[string]bool, len(contributors))
 	var failing []string
-	plannedChecks := w.MergePlanChecks(producer.Definition)
+	plannedChecks := w.MergePlanChecks(workflowstore.PlanTask(producer.Definition))
 	for _, task := range w.Plan.Tasks {
 		if !task.Checking() {
 			continue
@@ -158,7 +159,7 @@ func (g *GateReader) taskMergeEvidence(ctx context.Context, w *workflowstore.Tas
 			continue
 		}
 		a := w.TaskResultAttempt(slot)
-		if task.Role == "acceptance" {
+		if task.Role == workflowstore.RoleAcceptance {
 			if w.Plan.Group != "owner-alone" && (a == nil || a.LatestLaunch() == nil || a.LatestLaunch().Placement == nil ||
 				a.LatestLaunch().Placement.PullRequest != number || !strings.EqualFold(a.LatestLaunch().Placement.Repository, repo)) &&
 				!slices.ContainsFunc(plannedChecks, func(check workflowstore.PlanTask) bool { return check.TaskKey() == task.TaskKey() }) {
@@ -171,7 +172,7 @@ func (g *GateReader) taskMergeEvidence(ctx context.Context, w *workflowstore.Tas
 			accepted = accepted && pass
 			continue
 		}
-		if !slices.ContainsFunc(task.Attests, func(name string) bool { return taskContributionNamed(contributors, name) }) {
+		if !slices.ContainsFunc(task.Attests, func(name string) bool { return taskContributionNamed(w, contributors, name) }) {
 			continue
 		}
 		ok, err := carries(a, checksJoinedComponents(w, a, producer, contributors, repo))
@@ -189,7 +190,7 @@ func (g *GateReader) taskMergeEvidence(ctx context.Context, w *workflowstore.Tas
 		}
 	}
 	for _, task := range w.Plan.Tasks {
-		if input := contributors[task.TaskKey()]; input != nil && input.Definition.ProducesWork() {
+		if input := contributors[task.TaskKey()]; input != nil && workflowstore.PlanTask(input.Definition).ProducesWork() {
 			if w.Plan.Group != "owner-alone" && !passed[task.TaskKey()] {
 				failing = append(failing, "independent_pass:"+task.ID)
 			} else if input != producer && !componentPass[task.TaskKey()] {
@@ -304,7 +305,7 @@ func hasJoinedMerge(w *workflowstore.TaskWorkflow) bool {
 	}
 	return slices.ContainsFunc(w.Plan.Tasks, func(task workflowstore.PlanTask) bool {
 		source := w.TaskResultAttempt(w.Slot(task.TaskKey()))
-		return source != nil && source.Definition.ProducesWork() && w.SeparatelyMerges(task) &&
+		return source != nil && workflowstore.PlanTask(source.Definition).ProducesWork() && w.SeparatelyMerges(task) &&
 			!source.Delivered && len(w.MergeContributors(source)) > 1
 	})
 }
@@ -350,7 +351,7 @@ func (g *GateReader) settleJoinedTaskMerges(ctx context.Context, issue string) e
 			var source *workflowstore.TaskAttempt
 			for i := range w.Attempts {
 				attempt := &w.Attempts[i]
-				if !attempt.Definition.ProducesWork() || !pull.JoinedDeliveryOwed(attempt.Report) {
+				if !workflowstore.PlanTask(attempt.Definition).ProducesWork() || !w.JoinedDeliveryOwed(pull, attempt.Report) {
 					continue
 				}
 				if source != nil {
@@ -371,7 +372,7 @@ func (g *GateReader) settleJoinedTaskMerges(ctx context.Context, issue string) e
 		}
 		source := taskMergeProducer(w, c.repo, c.number)
 		if source == nil || !source.PassStands ||
-			!(w.NeedsJoinedCarry(source, pull) || pull.HasJoinedApproval(source.Report.ID)) {
+			!(w.NeedsJoinedCarry(source, pull) || w.HasJoinedApproval(pull, source.Report.ID)) {
 			continue
 		}
 		if _, err := g.ResultsAt(ctx, issue, c.head, c.repo, c.base, c.number); err != nil {
@@ -396,9 +397,7 @@ func (g *GateReader) recordTaskCarry(ctx context.Context, issue, repo string, nu
 		return err
 	}
 	prior := evidence.snapshot
-	if prior == nil || !prior.Plan.TaskForm() || !held.Open || held.Revision != prior.Revision || !held.Plan.TaskForm() ||
-		held.Plan.ID != prior.Plan.ID || held.Plan.Generation != prior.Plan.Generation ||
-		planDocument(held.Plan) != planDocument(prior.Plan) {
+	if prior == nil || !held.Open || held.Revision != prior.Revision || !sameSelectedTaskPlan(held.Plan, prior.Plan) {
 		return errReportStale
 	}
 	priorPull := prior.Pull(repo, number)
@@ -497,18 +496,17 @@ func (g *GateReader) publishTaskCarry(ctx context.Context, tx pgx.Tx, held *work
 	return nil
 }
 
-func planDocument(plan *workflowstore.Plan) workflowstore.PlanDocument {
-	if plan.Document == nil {
-		return workflowstore.PlanDocument{}
-	}
-	return *plan.Document
+// sameSelectedTaskPlan reports whether the issue still selects the exact task plan the gate's
+// evidence was read under. A task plan's plan.recorded event has no owner and moves no issue's
+// last_seq, so the workflow's Revision does not show a plan write. A newly selected plan, a new
+// version of the selected plan, and a write at the same version that fills task metadata or sets
+// the production check role (workflowstore.PutPlan) each leave Revision as it was. So the whole
+// plan is compared: its id, generation, document, group, production check role and tasks.
+func sameSelectedTaskPlan(held, prior *workflowstore.Plan) bool {
+	return held.TaskForm() && prior.TaskForm() && reflect.DeepEqual(held, prior)
 }
 
-func taskContributionNamed(tasks map[string]*workflowstore.TaskAttempt, id string) bool {
-	for _, a := range tasks {
-		if a.Task == id {
-			return true
-		}
-	}
-	return false
+func taskContributionNamed(w *workflowstore.TaskWorkflow, tasks map[string]*workflowstore.TaskAttempt, slug string) bool {
+	task := w.PlanTask(slug)
+	return task != nil && tasks[task.TaskKey()] != nil
 }

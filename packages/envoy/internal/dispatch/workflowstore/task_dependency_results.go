@@ -119,7 +119,7 @@ func (w *TaskWorkflow) FilterTaskDependencyEvidence(ctx context.Context, q store
 		}
 	}
 	for i := range w.Attempts {
-		if err := project(&w.Attempts[i].Definition); err != nil {
+		if err := project((*PlanTask)(&w.Attempts[i].Definition)); err != nil {
 			return err
 		}
 	}
@@ -242,8 +242,8 @@ func dependencyBasisMatches(plan *Plan, selected PlanTask, attempt *TaskAttempt,
 	if exact || basis.Changed || !basis.Unchanged {
 		return exact && !basis.Changed
 	}
-	if hasTaskDependencies(selected) || hasTaskDependencies(attempt.Definition) ||
-		!slices.Equal(taskNeeds(selected), taskNeeds(attempt.Definition)) || !slices.Equal(selected.Attests, attempt.Definition.Attests) {
+	if hasTaskDependencies(selected) || hasTaskDependencies(PlanTask(attempt.Definition)) ||
+		!slices.Equal(taskNeeds(selected), taskNeeds(PlanTask(attempt.Definition))) || !slices.Equal(selected.Attests, attempt.Definition.Attests) {
 		return false
 	}
 	for _, names := range [][]string{taskNeeds(selected), selected.Attests} {
@@ -416,7 +416,7 @@ func (r *dependencyResultsReader) issueDelivery(ctx context.Context, issue strin
 				return nil, nil
 			}
 			if attempt.PassStands && attempt.Report.Commit == "" &&
-				attempt.ResultPullRequest() == nil && task.PullRequest == 0 {
+				ResultPullRequest(attempt) == nil && task.PullRequest == 0 {
 				stands, err := r.attemptInputsStand(ctx, workflow, attempt)
 				if err != nil {
 					return nil, err
@@ -456,7 +456,7 @@ func (w *TaskWorkflow) readSelectedDeliveryReadiness(ctx context.Context, q stor
 			continue
 		}
 		if attempt.PassStands && attempt.Report.Commit == "" &&
-			attempt.ResultPullRequest() == nil && task.PullRequest == 0 {
+			ResultPullRequest(attempt) == nil && task.PullRequest == 0 {
 			stands, err := reader.attemptInputsStand(ctx, w, attempt)
 			if err != nil {
 				return err

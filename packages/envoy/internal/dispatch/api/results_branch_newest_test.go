@@ -716,7 +716,7 @@ A different observation cannot answer the disposition check.
 		t.Helper()
 		// Read the live checks and settle their document events before taking
 		// the sequence used by the status write.
-		if _, err := rig.served.readCloseChecks(t.Context(), issue, nil); err != nil {
+		if _, err := rig.served.readCloseChecks(t.Context(), issue, nil, false); err != nil {
 			t.Fatal(err)
 		}
 		settledResultsCut(t, rig.database, rig.served)

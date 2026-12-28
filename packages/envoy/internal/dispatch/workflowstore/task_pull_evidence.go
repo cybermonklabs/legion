@@ -162,8 +162,8 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 	}
 	for i := range w.Attempts {
 		attempt := &w.Attempts[i]
-		if attempt.Definition.ProducesWork() {
-			if pull := attempt.ResultPullRequest(); pull != nil {
+		if PlanTask(attempt.Definition).ProducesWork() {
+			if pull := ResultPullRequest(attempt); pull != nil {
 				repositories = append(repositories, strings.ToLower(pull.Repository))
 				numbers = append(numbers, pull.Number)
 				continue
@@ -190,16 +190,17 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 	defer rows.Close()
 	for rows.Next() {
 		var p TaskPull
+		var facts taskPullState
 		var readiness *taskPullWindowReadiness
 		var configured, baseCurrent, policyCurrent bool
 		if err := rows.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected,
-			&p.HeadRepository, &p.OriginalAuthor, &p.OriginalBranch, &p.applicabilityBranch, &p.applicabilityRepository,
-			&p.carriedReceipts, &p.joinedReceipts, &p.landedReceipts,
+			&p.HeadRepository, &p.OriginalAuthor, &p.OriginalBranch, &facts.applicabilityBranch, &facts.applicabilityRepository,
+			&facts.carriedReceipts, &facts.joinedReceipts, &facts.landedReceipts,
 			&readiness, &configured, &baseCurrent, &policyCurrent); err != nil {
 			return err
 		}
 		p.GitHubReadiness = readiness.forPull(p, configured, baseCurrent, policyCurrent)
-		w.PullRequests = append(w.PullRequests, p)
+		w.addPull(p, facts)
 	}
 	return rows.Err()
 }
@@ -375,13 +376,17 @@ const taskPullEvidenceQuery = `
 	where s.bound or h.attribution_complete and (h.issue_key = $1 or not s.needs_issue and h.issue_key is null)
 	order by h.repo, h.number`
 
-func (p *TaskPull) HasJoinedApproval(receipt string) bool {
-	return p != nil && slices.Contains(p.joinedReceipts, receipt)
+// HasJoinedApproval reports whether the pull request's joined delivery holds an
+// approval for the receipt. A nil pull request holds none.
+func (w *TaskWorkflow) HasJoinedApproval(pull *TaskPull, receipt string) bool {
+	return pull != nil && slices.Contains(w.pullFacts(pull).joinedReceipts, receipt)
 }
 
-func (p *TaskPull) JoinedDeliveryOwed(receipt *report.Receipt) bool {
-	return p != nil && p.Protected && receipt != nil &&
-		p.HasJoinedApproval(receipt.ID) && !slices.Contains(p.landedReceipts, receipt.ID)
+// JoinedDeliveryOwed reports whether the receipt's joined delivery is approved
+// on the protected pull request but has not landed.
+func (w *TaskWorkflow) JoinedDeliveryOwed(pull *TaskPull, receipt *report.Receipt) bool {
+	return pull != nil && pull.Protected && receipt != nil &&
+		w.HasJoinedApproval(pull, receipt.ID) && !slices.Contains(w.pullFacts(pull).landedReceipts, receipt.ID)
 }
 
 func (w *TaskWorkflow) readLegacyTaskPulls(ctx context.Context, q store.Queryer) error {
@@ -395,10 +400,11 @@ func (w *TaskWorkflow) readLegacyTaskPulls(ctx context.Context, q store.Queryer)
 		from pull_request_heads p left join merge_window_repositories r on r.repo = lower(p.repo)
 		where p.issue_key = $1 and p.attribution_complete order by p.repo, p.number`, func(row pgx.Rows) error {
 		var p TaskPull
-		if err := row.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected, &p.carriedReceipts); err != nil {
+		var facts taskPullState
+		if err := row.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected, &facts.carriedReceipts); err != nil {
 			return err
 		}
-		w.PullRequests = append(w.PullRequests, p)
+		w.addPull(p, facts)
 		return nil
 	})
 }

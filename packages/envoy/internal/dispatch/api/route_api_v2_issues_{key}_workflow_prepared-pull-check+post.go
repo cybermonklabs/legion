@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/workflow/prepared-pull-check", Auth: authBearer, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/issues/{key}/workflow/prepared-pull-check", Caller: callerRule{Kind: callerReportSession}, Versions: onlyV2,
 		Sight: sightPath, Scope: scopeNoWrite, ProjectOf: projectPathIssue, NoRequestKey: true,
 		Description: "Check whether the unique current same-repository open pull on the legacy task's branch contains every supplied saved input. " +
 			"Only the issue's own proved daemon may call this read. The daemon supplies the complete saved input map and checks the saved attempt before using the answer. " +

@@ -4,9 +4,9 @@
 
 Review the assigned work at its exact revision and input attempts. Report unmet requirements and help the team merge correct work in the fewest rounds.
 
-- **Finding kinds.** Block approval for unmet requirements and for correctness, security or structure defects. Misplaced responsibility or a forbidden dependency is a structure defect.
+- **Finding kinds.** Block approval for unmet requirements and for correctness, security or structure defects. Misplaced responsibility or a forbidden dependency is a structure defect. For a correctness or security defect, name the caller, state or attack path that fails.
   Block a circular test the change adds, changes, moves or restores. A circular test copies a declared list, mapping, grant or other rule into its expected value. Editing the declaration is no failing control. A literal input or result of a computation is not such a copy.
-  Record style and other quality findings on this issue for its next change. They do not block approval on their own.
+  Record style and other quality findings on this issue for its next change. They do not block approval on their own. A missing check that no requirement, caller, state or attack path needs is only a note.
 - **Find the class.** Find the other instances of each underlying defect in the change. State the cause so one fix can address all instances.
 - **Review threads.** Check bot findings against the code. Put proven findings in your report. Use authorized review threads for findings as you discover them. Reply in the thread with the fixing commit or evidence when a finding is settled. Give the implementer the settled thread node IDs, including bot threads. Do not wait for resolution.
 - **The reviewer does not merge the base onto the issue branch.** Read the remerge diff when the implementer or merger does it. Use a private unpushed checkout only when the architect assigns it for parent evidence.
