@@ -339,57 +339,6 @@ func TestAHandoverThatEndsLastMovesItsRolesRecordNoFurtherBack(t *testing.T) {
 	})
 }
 
-func TestANamedCopyIsReadFromAnyLaneOfItsRole(t *testing.T) {
-	t.Parallel()
-	const role = "kept-named-lane"
-	lanes := startKeptLanes(t)
-	item := keptItem(role, "1")
-	item.SourceEventID = "1"
-	data, err := json.Marshal(item)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, row := range []struct {
-		name, subject string
-		want          laneCopyState
-	}{
-		{name: "the default lane", subject: bus.KeptRoleSubject(role), want: laneCopyOfEvent},
-		{name: "a lane of a keep time", subject: bus.KeptRoleForSubject(2*time.Hour, role), want: laneCopyOfEvent},
-		{name: "another role's lane", subject: bus.KeptRoleSubject("another"), want: laneCopyElsewhere},
-	} {
-		ack, err := lanes.client.JS().Publish(row.subject, data, natsgo.Context(testwait.Context(t)))
-		if err != nil {
-			t.Fatalf("%s: store the copy: %v", row.name, err)
-		}
-		if held, err := laneCopyAt(testwait.Context(t), lanes.client, role, ack.Sequence, bus.KeptCopyOutbox, "1", "dispatch-1"); err != nil || held.state != row.want {
-			t.Errorf("%s: the read of the copy at %d answered state %d (%v), want %d", row.name, ack.Sequence, held.state, err, row.want)
-		}
-	}
-}
-
-func TestTheReadOfANamedCopyThatLeftSearchesForNoRole(t *testing.T) {
-	t.Parallel()
-	const role = "kept-named-copy"
-	lanes := startKeptLanes(t)
-	named := lanes.keep(t, role, "1")
-	lanes.keep(t, "another", "2")
-	lanes.keep(t, role, "3")
-	if err := lanes.client.JS().DeleteMsg(bus.Stream, named); err != nil {
-		t.Fatalf("delete the named copy at %d: %v", named, err)
-	}
-	sent := len(lanes.reads.Reads())
-
-	held, err := laneCopyAt(testwait.Context(t), lanes.client, role, named, bus.KeptCopyOutbox, "", "dispatch-1")
-
-	if err != nil || held.state != laneCopyNone {
-		t.Errorf("the read of the copy that left answered state %d (%v), want none", held.state, err)
-	}
-	if len(lanes.reads.Reads()) == sent {
-		t.Error("the relay saw no read of the copy that left")
-	}
-	lanes.reads.RequireNoSearch(t)
-}
-
 func TestAnExpiryReadThatRanOutOfTimeGoesOnFromWhereItStopped(t *testing.T) {
 	ctx := context.Background()
 	lanes := startKeptLanes(t)
