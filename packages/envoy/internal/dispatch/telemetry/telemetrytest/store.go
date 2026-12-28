@@ -53,21 +53,27 @@ type Options struct {
 
 	replicaNative [2]string
 	prebuilt      bool
+	backup        string
 }
 
 func EnvOptions() Options {
-	reader := os.Getenv("TELEMETRY_READER_BIN")
-	if runfile := os.Getenv("TELEMETRY_READER_RUNFILE"); runfile != "" {
-		reader = filepath.Join(cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR")), filepath.FromSlash(runfile))
-	}
 	return Options{
 		ClickHouseURL:    os.Getenv("TELEMETRY_CLICKHOUSE_URL"),
 		ClickHouseNative: os.Getenv("TELEMETRY_CLICKHOUSE_NATIVE"),
 		NATSURL:          os.Getenv("TELEMETRY_NATS_URL"),
-		ReaderBinary:     reader,
+		ReaderBinary:     cmp.Or(runfile(os.Getenv("TELEMETRY_READER_RUNFILE")), os.Getenv("TELEMETRY_READER_BIN")),
 		replicaNative:    [2]string{os.Getenv("TELEMETRY_REPLICA_NATIVE_1"), os.Getenv("TELEMETRY_REPLICA_NATIVE_2")},
 		prebuilt:         os.Getenv("TELEMETRY_CLICKHOUSE_STATE") != "",
+		backup:           runfile(os.Getenv("TELEMETRY_CLICKHOUSE_BACKUP_RUNFILE")),
 	}
+}
+
+// runfile is the path of the runfile at path, or "" for "".
+func runfile(path string) string {
+	if path == "" {
+		return ""
+	}
+	return filepath.Join(cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR")), filepath.FromSlash(path))
 }
 
 type Server struct {
@@ -150,12 +156,24 @@ func Start(t testing.TB, options Options) *Store {
 			}
 			return fmt.Sprint(ready), ready
 		})
+		t.Logf("took the prebuilt store that %s restored when it started", servers[0].Name)
 	} else if options.prebuilt && options.KeepStore {
 		if err := emptyStore(ctx, admin); err != nil {
 			t.Fatal(err)
 		}
-	} else if err := ResetStore(ctx, admin, servers); err != nil {
-		t.Fatal(err)
+	} else if options.prebuilt && options.backup != "" && !replicated {
+		// The server restored this backup when it started; a later case gets the same store
+		// back, not a migration of an empty one.
+		started := time.Now()
+		if err := RestoreStore(ctx, servers[0], options.backup); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("restored the prebuilt store on %s in %s", servers[0].Name, time.Since(started))
+	} else {
+		if err := ResetStore(ctx, admin, servers); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("made an empty store on %s", strings.Join(serverNames(servers), ", "))
 	}
 	store := &Store{URL: clickHouse, NATSURL: natsURL, JS: js, Carried: provisioned.Carried, reader: reader,
 		durables: map[string]string{testnatsstream.NotificationsStream: testnatsstream.NotificationsDurable},
@@ -198,6 +216,39 @@ func emptyStore(ctx context.Context, admin *telemetry.Client) error {
 }
 
 func ResetStore(ctx context.Context, admin *telemetry.Client, servers []Server) error {
+	if err := clearStore(ctx, admin, servers); err != nil {
+		return err
+	}
+	database := "CREATE DATABASE events ENGINE = Replicated('/clickhouse/databases/events_" + strings.ReplaceAll(uuid.NewString(), "-", "") + "', '{shard}', '{replica}')"
+	for _, server := range servers {
+		if err := telemetry.NewClient(server.URL, Admin).Exec(ctx, database); err != nil {
+			return fmt.Errorf("make the store on %s: %s: %w", server.Name, database, err)
+		}
+	}
+	for _, statement := range append([]string{
+		"CREATE USER " + Schema.User + " IDENTIFIED WITH sha256_password BY '" + Schema.Password + "'",
+	}, schemaGrants()...) {
+		if err := admin.Exec(ctx, statement); err != nil {
+			return fmt.Errorf("make the store: %s: %w", statement, err)
+		}
+	}
+	return nil
+}
+
+// RestoreStore clears the store on server as ResetStore does, then restores the prebuilt store
+// in backup (cmd/storestate), which the server restored when it started.
+func RestoreStore(ctx context.Context, server Server, backup string) error {
+	if err := clearStore(ctx, telemetry.NewClient(server.URL, Admin), []Server{server}); err != nil {
+		return err
+	}
+	if err := RestoreFixture(ctx, server.URL, backup); err != nil {
+		return fmt.Errorf("restore the prebuilt store in %s on %s: %w", backup, server.Name, err)
+	}
+	return nil
+}
+
+// clearStore drops the store's databases on each server, and its logins and roles.
+func clearStore(ctx context.Context, admin *telemetry.Client, servers []Server) error {
 	for _, server := range servers {
 		client := telemetry.NewClient(server.URL, Admin)
 		for _, statement := range []string{"DROP DATABASE IF EXISTS control SYNC", "DROP DATABASE IF EXISTS events SYNC"} {
@@ -212,19 +263,6 @@ func ResetStore(ctx context.Context, admin *telemetry.Client, servers []Server) 
 	} {
 		if err := admin.Exec(ctx, statement); err != nil {
 			return fmt.Errorf("clear the store: %s: %w", statement, err)
-		}
-	}
-	database := "CREATE DATABASE events ENGINE = Replicated('/clickhouse/databases/events_" + strings.ReplaceAll(uuid.NewString(), "-", "") + "', '{shard}', '{replica}')"
-	for _, server := range servers {
-		if err := telemetry.NewClient(server.URL, Admin).Exec(ctx, database); err != nil {
-			return fmt.Errorf("make the store on %s: %s: %w", server.Name, database, err)
-		}
-	}
-	for _, statement := range append([]string{
-		"CREATE USER " + Schema.User + " IDENTIFIED WITH sha256_password BY '" + Schema.Password + "'",
-	}, schemaGrants()...) {
-		if err := admin.Exec(ctx, statement); err != nil {
-			return fmt.Errorf("make the store: %s: %w", statement, err)
 		}
 	}
 	return nil
@@ -250,8 +288,12 @@ func (s *Store) Client(login telemetry.Login) *telemetry.Client {
 }
 
 func (s *Store) Servers() []string {
-	names := make([]string, 0, len(s.servers))
-	for _, server := range s.servers {
+	return serverNames(s.servers)
+}
+
+func serverNames(servers []Server) []string {
+	names := make([]string, 0, len(servers))
+	for _, server := range servers {
 		names = append(names, server.Name)
 	}
 	return names
@@ -328,6 +370,7 @@ func (s *Store) MigrateSchema(t testing.TB) []int {
 	if err != nil {
 		t.Fatalf("apply the event store's migrations: %v", err)
 	}
+	t.Logf("applied %d migrations to the store on %s", len(applied), strings.Join(s.Servers(), ", "))
 	return applied
 }
 

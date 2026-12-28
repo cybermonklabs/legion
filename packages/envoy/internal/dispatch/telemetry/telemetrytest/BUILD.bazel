@@ -6,6 +6,7 @@ go_library(
         "barrier.go",
         "cases.go",
         "database.go",
+        "fixture.go",
         "github_rate.go",
         "github_use.go",
         "reader.go",

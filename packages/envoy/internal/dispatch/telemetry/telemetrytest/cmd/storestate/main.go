@@ -47,7 +47,7 @@ func run() error {
 		if err := awaitServer(*endpoint, nil); err != nil {
 			return err
 		}
-		return restoreBackup(context.Background(), *endpoint, *restore)
+		return telemetrytest.RestoreFixture(context.Background(), *endpoint, *restore)
 	}
 	if *memory <= 0 {
 		return errors.New("-memory is required: the max_server_memory_usage, in bytes, of the server that migrates and fills the store")
@@ -141,7 +141,7 @@ func run() error {
 	}
 	env = append(env, "TEST_TMPDIR="+filepath.Join(logs, "restored"))
 	restoreEnv := append(slices.Clone(env), "CLICKHOUSE_INTERSERVER_PORT="+ports[5], "CLICKHOUSE_PAUSE_VIEWS=1")
-	if err := serve(*launcher, restoreEnv, log, url, func(<-chan error) error { return restoreBackup(ctx, url, *out) }); err != nil {
+	if err := serve(*launcher, restoreEnv, log, url, func(<-chan error) error { return telemetrytest.RestoreFixture(ctx, url, *out) }); err != nil {
 		return err
 	}
 	restart := append(env, "CLICKHOUSE_INTERSERVER_PORT="+ports[6])
