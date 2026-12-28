@@ -37,30 +37,18 @@ import { stubbed } from "./stub/stub-test";
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    request:
-      "GET //stub/api/v1/issues/PANE-2?artifacts=documents&referenced_by_count=none&versions=latest",
-    row: "a short row's checkbox takes a press anywhere in a 44 px square, beside the column and below it @phone",
+    request: "GET //stub/api/v1/artifacts/80b8c9cb-0ba7-4f18-aeac-9a1e775b0f93",
+    row: "the reading pane shows an anchored question and a question in no document as cards, and the arrow keys, j, k, Enter and ?item= drive it @pr",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/529fae6d-6aab-4e8b-b188-2aaf18061916",
-    row: "the arrow keys, j, k, Enter and ?item= drive the reading pane",
+    request: "GET //stub/api/v1/artifacts/38d93266-0cba-4532-8189-98ca5045b885",
+    row: "the reading pane shows an anchored question and a question in no document as cards, and the arrow keys, j, k, Enter and ?item= drive it @pr",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/644ffc77-54b5-460d-b3d7-a818c8349c33",
-    row: "the arrow keys, j, k, Enter and ?item= drive the reading pane",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/artifacts/644ffc77-54b5-460d-b3d7-a818c8349c33/versions/3",
-    row: "the arrow keys, j, k, Enter and ?item= drive the reading pane",
-  },
-  {
-    project: "stub-phone",
-    request:
-      "GET //stub/api/v1/issues/PANE-4?artifacts=documents&referenced_by_count=none&versions=latest",
-    row: "a short row's checkbox takes a press anywhere in a 44 px square, beside the column and below it @phone",
+    request: "GET //stub/api/v1/artifacts/38d93266-0cba-4532-8189-98ca5045b885/versions/3",
+    row: "the reading pane shows an anchored question and a question in no document as cards, and the arrow keys, j, k, Enter and ?item= drive it @pr",
   }
 );
 

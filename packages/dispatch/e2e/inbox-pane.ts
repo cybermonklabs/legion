@@ -11,6 +11,28 @@ export function inboxPane(page: Page): Locator {
   return page.getByTestId("inbox-pane");
 }
 
+export async function columnWidths(page: Page): Promise<{ list: number; pane: number }> {
+  const list = inboxList(page);
+  const [listBox, paneBox, reach] = await Promise.all([
+    list.boundingBox(),
+    inboxPane(page).boundingBox(),
+    list.evaluate((element) => Number.parseFloat(getComputedStyle(element).marginLeft)),
+  ]);
+  if (listBox === null || paneBox === null) throw new Error("the Inbox drew one column");
+  return { list: listBox.width + reach, pane: paneBox.width };
+}
+
+export async function expectOpeningWidths(page: Page): Promise<{ list: number; pane: number }> {
+  const opened = await columnWidths(page);
+  expect(opened.list, "the list's width as it opens").toBeLessThanOrEqual(521);
+  expect(opened.pane, "the pane's width as it opens").toBeGreaterThanOrEqual(479);
+  expect(
+    opened.list >= 519 || opened.pane <= 481,
+    `the list (${opened.list} px) is at its default or the pane (${opened.pane} px) at its minimum`
+  ).toBe(true);
+  return opened;
+}
+
 export function readingView(page: Page): Locator {
   return page.getByTestId("inbox-reading-view");
 }
