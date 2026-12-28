@@ -212,6 +212,13 @@ type withheldOp struct {
 
 func (w *Withheld) Held() <-chan struct{} { return w.held }
 
+// Count is how many operations the withhold holds now; after Release or Drop it holds none.
+func (w *Withheld) Count() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.ops)
+}
+
 func (w *Withheld) Release() {
 	w.proxy.stopWithholding(w)
 	w.mu.Lock()
@@ -223,6 +230,15 @@ func (w *Withheld) Release() {
 	for _, op := range w.ops {
 		op.queue.put(op.data)
 	}
+	w.ops = nil
+}
+
+// Drop ends the withhold and discards what it held, as a network that lost those operations.
+func (w *Withheld) Drop() {
+	w.proxy.stopWithholding(w)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.released = true
 	w.ops = nil
 }
 
