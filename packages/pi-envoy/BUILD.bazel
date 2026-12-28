@@ -55,6 +55,7 @@ _OMP_NATS = [
     "extensions/card-answer-lists-omp.test.ts",
     "extensions/card-delivery-omp.test.ts",
     "extensions/card-subagent-replies-omp.test.ts",
+    "extensions/card-subagent-replies-worker-thread-omp.test.ts",
     "extensions/live-stop-long-session-omp.test.ts",
     "extensions/live-stop-omp.test.ts",
     "extensions/session-surface-context-omp.test.ts",

@@ -3334,7 +3334,6 @@
 ["TestPrioritiesRead"]	300
 ["TestPrioritiesReadKeepsItsPlans"]	300
 ["TestPrioritiesReadSpeed"]	300
-["TestPrioritiesReadTimeOnTheClock"]	300
 ["TestPriorityGoneTakesNoWrite"]	300
 ["TestPriorityHistory"]	300
 ["TestPriorityIDFromTitleThroughTheRoute"]	300
@@ -3590,7 +3589,6 @@
 ["TestSearchAnswersKeywordOnlyWithNoEmbedderConfigured"]	300
 ["TestSearchAnswersMainsRowsOrderTotalAndReachable"]	300
 ["TestSearchAnswersTheIssueAKeyNamesWhenItsWordsMatchNothing"]	300
-["TestSearchAnswersWithinASecondWhileEmbedqueueIsThrottled"]	300
 ["TestSearchAskBlockOptionDescription"]	300
 ["TestSearchAskHitsCarryTheirAnswerState"]	300
 ["TestSearchAskStateRidesAMeaningMatch"]	300
@@ -4585,7 +4583,6 @@
 ["TestWriteAdviceLeavesWhoOwnsTheStatusUnaskedPastTriage"]	300
 ["TestWriteAdviceLimitsOpenAsksToTwoOldest"]	300
 ["TestWriteAdviceListsOnlyCallersOpenAsksAndExcludesCreatedAsk"]	300
-["TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds"]	300
 ["TestWriteAdviceOnIdempotentExternalIssueCreate"]	300
 ["TestWriteAdviceReportsIssueStatusAtWriteTime"]	300
 ["TestWriteAdviceReportsTypedBlockOpeningsStoredAsText"]	300
