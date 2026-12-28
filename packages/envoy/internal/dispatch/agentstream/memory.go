@@ -17,6 +17,8 @@ type Memory struct {
 	watchSeen     map[string]int
 	interrupt     map[string]Frame
 	interruptSeen map[string][]string
+	approval      map[string]Frame
+	approvalSeen  map[string][]ApprovalDecision
 }
 
 type historyKey struct {
@@ -34,6 +36,8 @@ func NewMemory() *Memory {
 		watchSeen:     make(map[string]int),
 		interrupt:     make(map[string]Frame),
 		interruptSeen: make(map[string][]string),
+		approval:      make(map[string]Frame),
+		approvalSeen:  make(map[string][]ApprovalDecision),
 	}
 }
 
@@ -99,6 +103,7 @@ func (m *Memory) ResetAnswers() {
 	clear(m.replay)
 	clear(m.responder)
 	clear(m.interrupt)
+	clear(m.approval)
 }
 
 func (m *Memory) Interrupt(send, _ context.Context, sessionID, turnID string) (Frame, error) {
@@ -127,7 +132,33 @@ func (m *Memory) Interrupts(sessionID string) []string {
 	return slices.Clone(m.interruptSeen[sessionID])
 }
 
-func (m *Memory) Watch(sessionID string) error {
+func (m *Memory) Decide(ctx context.Context, sessionID string, decision ApprovalDecision) (Frame, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	m.approvalSeen[sessionID] = append(m.approvalSeen[sessionID], decision)
+	frame, ok := m.approval[sessionID]
+	if !ok {
+		return nil, ErrNoResponder
+	}
+	return frame, nil
+}
+
+func (m *Memory) SetApprovalReply(sessionID string, frame Frame) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.approval[sessionID] = frame
+}
+
+func (m *Memory) Approvals(sessionID string) []ApprovalDecision {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.approvalSeen[sessionID])
+}
+
+func (m *Memory) Watch(sessionID string, _ bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.watchSeen[sessionID]++

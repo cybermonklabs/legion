@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  A person who can send to an agent can approve or deny one pending native tool request in its live view. Dispatch forwards the signed-in person's name. Only the session confirms which decision took effect.
+time: 2026-12-27T07:03:44Z
+custom:
+    Issue: LINUX-2501

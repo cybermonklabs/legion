@@ -63,6 +63,10 @@ func (s *server) startAgentView(ctx context.Context, stream liveStreamer, sub st
 
 const agentViewStateFrameLimit = 16
 
+// Older relays ignore unknown names in the frames list, so only an upgraded
+// viewer and relay together can advertise a surface for native decisions.
+const approvalSurface = "tool-approvals"
+
 func agentViewStateFrames(raw json.RawMessage) ([]string, string) {
 	if len(raw) == 0 {
 		return nil, ""
@@ -73,7 +77,7 @@ func agentViewStateFrames(raw json.RawMessage) ([]string, string) {
 	}
 	var kept []string
 	for _, name := range names {
-		if slices.Contains(contracts.AgentStreamStateFrames, name) && !slices.Contains(kept, name) {
+		if (name == approvalSurface || slices.Contains(contracts.AgentStreamStateFrames, name)) && !slices.Contains(kept, name) {
 			kept = append(kept, name)
 		}
 	}
@@ -90,6 +94,10 @@ func (s *server) startAgentSubscription(ctx context.Context, stream liveStreamer
 
 func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer, sub, sessionID string, stateFrames []string) {
 	source := s.deps.AgentStream
+	approvals := slices.Contains(stateFrames, approvalSurface)
+	if approvals {
+		stateFrames = slices.DeleteFunc(stateFrames, func(name string) bool { return name == approvalSurface })
+	}
 	queue := newAgentStreamQueue()
 	lost := source.Disconnected()
 	dropped := make(chan struct{})
@@ -108,7 +116,7 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 	var stopRelayOnce sync.Once
 	stopRelay := func() { stopRelayOnce.Do(unsubscribe) }
 	defer stopRelay()
-	if err := source.Watch(sessionID); err != nil {
+	if err := source.Watch(sessionID, approvals); err != nil {
 		stopRelay()
 		s.endAgentAfterFailure(ctx, stream, sub, "tell the session a viewer is attached", err)
 		return
@@ -211,7 +219,7 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 			if endedBy() != "" {
 				break
 			}
-			if err := source.Watch(sessionID); err != nil {
+			if err := source.Watch(sessionID, approvals); err != nil {
 				stopRelay()
 				s.endAgentAfterFailure(ctx, stream, sub, "re-arm the session", err)
 				return
