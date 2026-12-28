@@ -1,0 +1,215 @@
+//go:build unix
+
+package main
+
+import (
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/hosttool"
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
+)
+
+// pathHostBundle names the directory that holds the host program's bundle under Bazel. Where it is
+// not set, a test runs the program's source with the checkout's own install.
+const pathHostBundle = "CIPHERD_SESSION_PATH_HOST"
+
+func pathHostProgram(t *testing.T) string {
+	t.Helper()
+	if bundle := os.Getenv(pathHostBundle); bundle != "" {
+		return filepath.Join(os.Getenv("TEST_SRCDIR"), filepath.FromSlash(bundle), "session-path-host.js")
+	}
+	return filepath.Join(testcheckout.RepositoryRoot(t), "scripts", "e2e", "session-path-host.ts")
+}
+
+// pathHost is one process of scripts/e2e/session-path-host.ts, which keeps one session's connection
+// with the TypeScript client and tells each event of it on a line of its own.
+type pathHost struct {
+	*cmdtest.Process
+}
+
+// pathHostEvent is one line of a pathHost. Trade counts the tokens that the host was given, and
+// PublishesNative is null where the connection ended before the hub answered.
+type pathHostEvent struct {
+	Event           string `json:"event"`
+	Path            string `json:"path"`
+	Trade           int    `json:"trade"`
+	PublishesNative *bool  `json:"publishesNative"`
+}
+
+func (e pathHostEvent) admitted() bool { return e.Event == "connected" || e.Event == "reconnected" }
+
+// startHost starts a host for the session that asks broker for its tokens. One that keepsRefusedToken
+// presents its first token for as long as that lives, whatever the hub answers.
+func (p pathSession) startHost(t *testing.T, broker *brokerProcess, keepsRefusedToken bool) *pathHost {
+	t.Helper()
+	bun, err := hosttool.Path("bun")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := x509.MarshalPKCS8PrivateKey(p.proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	write := func(name string, content []byte) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	config, err := json.Marshal(map[string]any{
+		"broker": "http://" + broker.Addr, "hub": p.hub, "session": p.name,
+		"keyFile":       write("key.pem", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key})),
+		"identityFile":  write("identity", []byte(p.podToken(t))),
+		"nativeSubject": "test.native." + p.name + ".x", "keepsRefusedToken": keepsRefusedToken,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bun, pathHostProgram(t), write("config.json", config))
+	cmd.Dir = dir
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "TMPDIR=" + dir, "BUN_RUNTIME_TRANSPILER_CACHE_PATH=0"}
+	return &pathHost{cmdtest.Start(t, "the host of "+p.name, cmd)}
+}
+
+func pathHostEvents(t *testing.T, log string) []pathHostEvent {
+	t.Helper()
+	var events []pathHostEvent
+	for line := range strings.Lines(log) {
+		if !strings.HasPrefix(line, `{"event":`) || !strings.HasSuffix(line, "\n") {
+			continue
+		}
+		var event pathHostEvent
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			t.Fatalf("the host's line %q: %v", line, err)
+		}
+		events = append(events, event)
+	}
+	return events
+}
+
+// await waits until find answers the index of one of the host's events, and answers that index with
+// the events so far. It fails the test at once where the host ends before.
+func (h *pathHost) await(t *testing.T, what string, find func([]pathHostEvent) int) (int, []pathHostEvent) {
+	t.Helper()
+	var at int
+	var events []pathHostEvent
+	testwait.UntilChanged(t, what, func() (string, bool, <-chan struct{}) {
+		log, changed := h.Output.Snapshot()
+		ended := false
+		select {
+		case <-h.Exited:
+			log, ended = h.Output.String(), true
+		default:
+		}
+		events = pathHostEvents(t, log)
+		at = find(events)
+		if at < 0 && ended {
+			t.Fatalf("the host ended before %s; it said:\n%s", what, log)
+		}
+		return log, at >= 0, changed
+	})
+	return at, events
+}
+
+// admittedOn waits for the host's first connection on path after its event number after, requires that
+// the connection may publish on a subject of the native grant on native alone, and answers its number.
+func (h *pathHost) admittedOn(t *testing.T, path string, after int) (int, []pathHostEvent) {
+	t.Helper()
+	at, events := h.await(t, "the host's connection on "+path, func(events []pathHostEvent) int {
+		for i := after + 1; i < len(events); i++ {
+			if events[i].admitted() && events[i].Path == path && events[i].PublishesNative != nil {
+				return i
+			}
+		}
+		return -1
+	})
+	if publishes := *events[at].PublishesNative; publishes != (path == "native") {
+		t.Fatalf("the host was admitted with a token for %s, and the hub took its publish on a subject of the native grant: %t", path, publishes)
+	}
+	return at, events
+}
+
+// backOn requires that the host, whose connection number from had the path before a change, is refused
+// with that connection's token and is then back on path by itself, within one minute from now.
+func (h *pathHost) backOn(t *testing.T, path string, from int) int {
+	t.Helper()
+	ended := time.Now()
+	at, events := h.admittedOn(t, path, from)
+	if took := time.Since(ended); took > time.Minute {
+		t.Errorf("the host came back on %s %s after its old login's end, want one minute at most", path, took)
+	}
+	if !slices.ContainsFunc(events[from:at], func(e pathHostEvent) bool { return e.Event == "refused" && e.Trade == events[from].Trade }) {
+		t.Errorf("the host came back on %s and was never refused with its token from before the change: %+v", path, events[from:at+1])
+	}
+	return at
+}
+
+// end stops a host that has kept its connection until now.
+func (h *pathHost) end(t *testing.T) {
+	t.Helper()
+	if slices.ContainsFunc(pathHostEvents(t, h.Output.String()), func(e pathHostEvent) bool { return e.Event == "closed" }) {
+		t.Errorf("the host's connection closed before the test stopped the host")
+	}
+	h.Terminate(t)
+	h.WaitExit(t, "SIGTERM")
+	events := pathHostEvents(t, h.Output.String())
+	if code := h.Cmd.ProcessState.ExitCode(); code != 0 || events[len(events)-1].Event != "closed" {
+		t.Errorf("the stopped host ended with the code %d after the event %q, want 0 after closed", code, events[len(events)-1].Event)
+	}
+}
+
+func TestATypeScriptHostComesBackOnItsSessionsPathByItself(t *testing.T) {
+	t.Parallel()
+	s := newPathStand(t)
+	s.start(t, []string{offersNative}, []string{offersNative})
+	session, keeping := s.session(t, "ses_host"), s.session(t, "ses_host_keeping_its_token")
+	host, control := session.startHost(t, s.brokers[1], false), keeping.startHost(t, s.brokers[1], true)
+	t.Cleanup(func() {
+		t.Logf("the host said:\n%s", host.Output.String())
+		t.Logf("the host that keeps its refused token said:\n%s", control.Output.String())
+	})
+	first, _ := host.admittedOn(t, "legacy", -1)
+	control.admittedOn(t, "legacy", -1)
+
+	status, answer := s.ask(t, keeping.name, pathAsked{Transfer: moveID(1), From: "legacy", To: "native"})
+	if status != http.StatusOK || answer["path"] != "native" {
+		t.Fatalf("the move of %s = %d %v, want 200 with native", keeping.name, status, answer)
+	}
+	s.moved(t, session.name, pathAsked{Transfer: moveID(2), From: "legacy", To: "native"})
+	there := host.backOn(t, "native", first)
+	s.moved(t, session.name, pathAsked{Transfer: moveID(3), From: "native", To: "legacy"})
+	host.backOn(t, "legacy", there)
+
+	control.await(t, "a third refusal of the token that its host keeps", func(events []pathHostEvent) int {
+		refusals := 0
+		return slices.IndexFunc(events, func(e pathHostEvent) bool {
+			if e.Event == "refused" {
+				refusals++
+			}
+			return refusals == 3
+		})
+	})
+	refused := false
+	for _, event := range pathHostEvents(t, control.Output.String()) {
+		refused = refused || event.Event == "refused"
+		if refused && event.admitted() {
+			t.Errorf("the host that keeps its refused token came back on %q, so this run says nothing about the client's rule for refusals", event.Path)
+		}
+	}
+	host.end(t)
+	control.end(t)
+}
