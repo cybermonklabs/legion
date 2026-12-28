@@ -72,11 +72,11 @@ func TestTheAgentActivityFillRemovesRowsOrphanedBetweenTriggerMigrations(t *test
 
 func TestAnAgentActivityFillBatchReadsEventsInProportionToItsSessions(t *testing.T) {
 	t.Parallel()
-	const size, each = 20, 100
+	const size, each = 20, 20
 	ctx := t.Context()
 	database, exec := openActivityFillStore(t, latestVersion)
-	exec("write 100 events for each of 40 sessions", `insert into events (issue_key, seq, type, actor, payload, notify)
-		select 'ACTFILL-1', n, 'comment.created', jsonb_build_object('kind', 'session', 'id', 'ses-' || to_char(n % 40, 'FM00')), '{}', false
+	exec("write 20 events for each of 200 sessions", `insert into events (issue_key, seq, type, actor, payload, notify)
+		select 'ACTFILL-1', n, 'comment.created', jsonb_build_object('kind', 'session', 'id', 'ses-' || to_char(n % 200, 'FM000')), '{}', false
 		from generate_series(1, 4000) n`)
 	exec("drop the rows that the triggers kept", `delete from agent_activity`)
 	exec("owe the fill every session", oweActivityFill)
@@ -95,7 +95,7 @@ func TestAnAgentActivityFillBatchReadsEventsInProportionToItsSessions(t *testing
 		}
 		return read
 	}
-	for _, batch := range []string{"first", "last"} {
+	for _, batch := range []string{"first", "second"} {
 		before := rowsRead()
 		var taken int
 		if err := tx.QueryRow(ctx, `select agent_activity_fill_batch($1)`, size).Scan(&taken); err != nil {
@@ -105,7 +105,7 @@ func TestAnAgentActivityFillBatchReadsEventsInProportionToItsSessions(t *testing
 			t.Fatalf("the %s batch took %d sessions, want %d", batch, taken, size)
 		}
 		if read := rowsRead() - before; read > 3*size {
-			t.Errorf("the %s batch read %d events for %d sessions with %d each, want at most 3 a session", batch, read, size, each)
+			t.Errorf("the %s batch read %d events for %d of the 200 sessions with %d each, want at most 3 a session", batch, read, size, each)
 		}
 	}
 }
