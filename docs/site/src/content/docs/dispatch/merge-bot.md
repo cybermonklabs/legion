@@ -843,7 +843,6 @@ derive infrastructure retry deadlines; the current staging API does not return t
 `GET /api/v2/merge-bot/staging` returns GitHub base comparisons in each push's `base_runs`, with the run and attempt numbers.
 For a build-service comparison, `build.result.base_runs` names each source by staging UUID and push number.
 An absent build-result list or an empty GitHub list means the verdict compared no base evidence.
-Roll back the reader before running the down migration that removes GitHub `base_runs`.
 
 Each staging records the tester that started it, `github` or `build` (`merge_bot_stagings.tester`),
 and a restart tests the same commit under that tester.
