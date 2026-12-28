@@ -1,0 +1,217 @@
+import { expect, test } from "bun:test";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { keyedLayer } from "../../test/keyed-layer";
+import { runDispatchCli } from "../dispatch-cli";
+
+const directory = temporaryDirectories("dispatch-conversation-nodes");
+const ask = "dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001";
+const first = "dispatch://requirement/01234567-0000-4000-8000-000000000002";
+const second = "dispatch://requirement/01234567-0000-4000-8000-000000000003";
+const check = "dispatch://check/01234567-0000-4000-8000-000000000004";
+const route = "/api/v2/issues/DSP-1/node-operations";
+
+interface Answer {
+  readonly status: number;
+  readonly body: unknown;
+}
+
+function written(...nodes: readonly [string, string, string][]): Answer {
+  return {
+    status: 200,
+    body: { nodes: nodes.map(([address, state, revision]) => ({ address, state, revision })) },
+  };
+}
+
+async function cli(argv: readonly string[], answer: Answer) {
+  const root = directory();
+  const sent: { method: string; path: string; body: unknown }[] = [];
+  let output = "";
+  const code = await runDispatchCli(
+    argv,
+    {
+      HOME: root,
+      DISPATCH_STATE_DIR: root,
+      DISPATCH_URL: "https://dispatch.example.com",
+      DISPATCH_TOKEN: fixtureSecret("dsp"),
+      DISPATCH_HOST: "omp",
+      DISPATCH_SESSION_ID: "tree-cli",
+    },
+    {
+      cwd: root,
+      stdout: (text) => {
+        output += text;
+      },
+      stderr: (text) => {
+        output += text;
+      },
+      readText: () => {
+        throw new Error("this call reads no file");
+      },
+      fetchImpl: Object.assign(
+        keyedLayer(
+          async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+            const request = new Request(input, init);
+            const path = new URL(request.url).pathname;
+            sent.push({
+              method: request.method,
+              path,
+              body: request.method === "POST" ? await request.json() : null,
+            });
+            if (path !== route) return Response.json({ error: "unexpected route" }, { status: 500 });
+            return Response.json(answer.body, { status: answer.status });
+          }
+        ),
+        { preconnect: fetch.preconnect }
+      ),
+    }
+  );
+  const ops = sent.map(({ body }) => (body as { ops?: unknown } | null)?.ops);
+  return { code, output, sent, ops };
+}
+
+test("dispatch requirement proposes a node under an answer and prints its address, state and revision", async () => {
+  const text = "A reload keeps every saved row.";
+  const run = await cli(
+    ["requirement", "--issue", "DSP-1", "--under", ask, "--text", text],
+    written([first, "proposed", "41"])
+  );
+  expect(run.code, run.output).toBe(0);
+  expect(run.sent.map(({ method, path }) => `${method} ${path}`)).toEqual([`POST ${route}`]);
+  expect(run.ops).toEqual([[{ op: "create", kind: "requirement", text, under: ask }]]);
+  expect(run.output).toBe(
+    `${first}\nState: proposed. It waits for a person to accept it in the Tree tab of DSP-1.\nRevision: 41\n`
+  );
+});
+
+test("dispatch check stands under its first requirement and sends each field as text", async () => {
+  const run = await cli(
+    [
+      "check",
+      "--issue",
+      "DSP-1",
+      "--serves",
+      first.toUpperCase().replace("DISPATCH://REQUIREMENT", "dispatch://requirement"),
+      "--serves",
+      second,
+      "--text",
+      "Reload the page and count the rows.",
+      "--negative-control",
+      "Drop the last row on save.",
+      "--surface",
+      "browser",
+      "--removes",
+    ],
+    written([check, "settled", "7"])
+  );
+  expect(run.code, run.output).toBe(0);
+  expect(run.ops).toEqual([
+    [
+      {
+        op: "create",
+        kind: "check",
+        text: "Reload the page and count the rows.",
+        serves: [first, second],
+        fields: { negative_control: "Drop the last row on save.", surface: "browser", removes: "true" },
+      },
+    ],
+  ]);
+  expect(run.output).toBe(`${check}\nState: settled.\nRevision: 7\n`);
+});
+
+test("an edit sends one operation per change, the revision on the first, and prints the last answer", async () => {
+  const run = await cli(
+    [
+      "check",
+      "--issue",
+      "DSP-1",
+      "--node",
+      check,
+      "--revision",
+      "41",
+      "--serves",
+      second,
+      "--under",
+      second,
+      "--when",
+      "after_merge",
+      "--text",
+      "Count the rows after the merge.",
+    ],
+    written([check, "proposed", "42"], [check, "proposed", "43"], [check, "proposed", "44"])
+  );
+  expect(run.code, run.output).toBe(0);
+  expect(run.ops).toEqual([
+    [
+      { op: "set", node: check, serves: [second], fields: { when: "after_merge" }, revision: "41" },
+      { op: "move", node: check, under: second },
+      { op: "text", node: check, text: "Count the rows after the merge." },
+    ],
+  ]);
+  expect(run.output).toContain("Revision: 44\n");
+  const deleted = await cli(
+    ["requirement", "--issue", "DSP-1", "--node", first, "--delete"],
+    written([first, "gone", "45"])
+  );
+  expect(deleted.code, deleted.output).toBe(0);
+  expect(deleted.ops).toEqual([[{ op: "delete", node: first }]]);
+  expect(deleted.output).toBe(`${first}\nState: gone.\nRevision: 45\n`);
+});
+
+test("each refusal of the route prints Dispatch's words and the next step on its line", async () => {
+  const create = ["requirement", "--issue", "DSP-1", "--under", ask, "--text", "Keep each row."];
+  const edit = ["check", "--issue", "DSP-1", "--node", check, "--when", "before_merge"];
+  for (const [argv, status, code, error, step] of [
+    [create, 400, "NODE_NEEDS_SOURCE", "no person answered the ask", "ask the person with dispatch ask"],
+    [
+      edit,
+      400,
+      "NEGATIVE_CONTROL_REQUIRED",
+      "a before_merge check names its negative_control",
+      "give --negative-control",
+    ],
+    [
+      [...edit.slice(0, 5), "--revision", "40", "--text", "Count."],
+      409,
+      "NODE_CHANGED",
+      `node ${check} changed: revision 40 is not its current revision 41`,
+      "send again with --revision",
+    ],
+    [create, 409, "ISSUE_CLOSED", "DSP-1 is done", "write them on an open issue"],
+  ] as const) {
+    const run = await cli(argv, { status, body: { code, error } });
+    expect(run.code, run.output).not.toBe(0);
+    expect(run.sent).toHaveLength(1);
+    const line = run.output.split("\n").find((text) => text.includes(code)) ?? "";
+    expect(line, code).toContain(error);
+    expect(line, code).toContain(step);
+  }
+});
+
+test("the command refuses a call it can judge before it sends anything", async () => {
+  const create = ["check", "--issue", "DSP-1", "--text", "Count the rows."];
+  for (const [argv, problem] of [
+    [["requirement", "--issue", "DSP-1", "--text", "Keep each row."], "--under is required"],
+    [
+      ["requirement", "--issue", "DSP-1", "--under", "dispatch://DSP-1/spec#b-r1", "--text", "Keep."],
+      "--under must be one of",
+    ],
+    [[...create, "--serves", first], "--negative-control is required for a before_merge check"],
+    [[...create, "--serves", check, "--negative-control", "Drop one."], "--serves must be a"],
+    [
+      [...create, "--serves", first, "--under", second, "--negative-control", "Drop one."],
+      `--serves must name ${second}`,
+    ],
+    [["requirement", "--issue", "DSP-1", "--node", check, "--text", "Keep."], "--node must be a"],
+    [["requirement", "--issue", "DSP-1", "--node", first], "--node needs an edit"],
+    [
+      ["requirement", "--issue", "DSP-1", "--node", first, "--delete", "--text", "Keep."],
+      "--delete takes no edit: drop --text",
+    ],
+  ] as const) {
+    const run = await cli(argv, written());
+    expect(run.code, run.output).toBe(2);
+    expect(run.sent).toEqual([]);
+    expect(run.output, argv.join(" ")).toContain(problem);
+  }
+});
