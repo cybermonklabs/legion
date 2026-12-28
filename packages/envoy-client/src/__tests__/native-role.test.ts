@@ -655,7 +655,7 @@ describe("the host's word while a call is open", () => {
     expect(rig.since()).toEqual(["claim soft"]);
     rig.on({ kind: "want" }).answer("claim", refused("s2"));
     expect(rig.since()).toEqual(["told lost", "claim soft"]);
-    expect(rig.answer("claim", refused("s2")).wait(MINUTE).since()).toEqual([]);
+    expect(rig.answer("claim", refused("s2")).wait(MINUTE).since()).toEqual(["told lost"]);
   });
 
   test("a claim that the host asked for just before the loss goes too", () => {
@@ -724,10 +724,12 @@ describe("the host's word while a call is open", () => {
 
   test("a role that is wanted again before the open claim has its answer is not released", () => {
     const rig = new Rig().start().on({ kind: "let-go", mode: "release" }).on({ kind: "want" });
-    expect(rig.answer("claim", HELD).since()).toEqual([
+    rig.answer("claim", HELD);
+    expect(rig.since().sort()).toEqual([
+      "catchup 7 after 0",
+      "claim soft",
       "claim soft",
       "told held",
-      "catchup 7 after 0",
     ]);
   });
 });

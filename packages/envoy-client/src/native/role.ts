@@ -36,6 +36,7 @@ import {
   again,
   claimAgain,
   claimAnswered,
+  claims,
   claimsOnceConnected,
   connected,
   type Definite,
@@ -474,8 +475,8 @@ class Step {
 
   #keepUnreleased(): void {
     const { lease, leaseWait, releaseTries } = this.#role;
-    if (!lease.wanted || lease.denied) return;
-    const epoch = lease.drop ?? (lease.leaving === undefined ? undefined : lease.epoch);
+    if (!claims(lease)) return;
+    const epoch = lease.stray ?? (lease.leaving === undefined ? undefined : lease.epoch);
     if (epoch === undefined) return;
     if (releaseTries?.epoch === epoch && releaseTries.unanswered > 0) return;
     if (leaseWait?.call === undefined) this.#set({ leaseWait: undefined });
@@ -485,8 +486,8 @@ class Step {
   #callLease(): void {
     const { up, ending, mail, leaseWait, leaseRest, releaseRest, letGoBy, endsBy, questions } =
       this.#role;
-    const check = this.#role.lease.check || questions.some(({ asked }) => !asked);
-    const lease: Lease = { ...this.#role.lease, check };
+    const readDue = this.#role.lease.readDue || questions.some(({ asked }) => !asked);
+    const lease: Lease = { ...this.#role.lease, readDue };
     const settled = lease.voided || isSettled(this.#role) || this.#now >= letGoBy;
     if (lease.leaving !== undefined && !settled) this.#due.push(letGoBy);
     const { open } = lease;

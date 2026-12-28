@@ -37,7 +37,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The episode ends at the placement rather than at a later `done` because a host that writes a frame long after it placed it was able to take frames all that while.
   The client measures the episode because only it knows why the host refused, and only it sees past that give-up, which ends what the listener can time of one frame.
 
-- `roleHeldBy` and `mayActOnRoleRecord` are the one role rule of every client: a lookup confirms a hold only for this session and for this process, or for a claim that names no process, and a record another process wrote is acted on only while this process holds no role.
+- `roleHeldBy` and `mayActOnRoleRecord` are the one role rule of every client on the listener's path: a lookup confirms a hold only for this session and for this process, or for a claim that names no process, and a record another process wrote is acted on only while this process holds no role.
   The listener frees on a release only the claims of the process that sent it, so a second client on a live session's id can neither renew nor release the first one's claim.
 
 - A session process registers only through its one `registrationLane` (`src/registration-lane.ts`): one registration at a time, in the order asked for, and a session's DELETE after that session's registration in flight.
@@ -56,16 +56,34 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 An actor carries out what `step` (`role.ts`) says, and `step` joins three parts: the lease (who holds the role), the hand-over (what the host has of its mail) and the wait (one open call or pause).
 Each part knows only the ones after it.
 `step` and what it joins get the time and the random numbers as arguments and reach nothing outside, so a test can play any order of events.
-A lint rule in `biome.json` holds that.
+The target `native_lint` refuses them the globals and imports that would, by a rule in `biome.json`; that rule cannot name `Math.random`.
+`native-lease-orders.test.ts` plays every short order of events against the lease and a small role service.
 `RoleWire` is the one way out to the services.
 What stands behind it, the connection with its rights, is not written here yet.
+
+`step` has five duties towards the lease, which the lease does not check:
+
+- It keeps one call open at most, and asks `nextCall` only while none is.
+  `again` says what goes in place of an open call that had no answer.
+
+- It asks `holderBy` at the time that the lease's `holderBy` names, since `nextCall` does not give that time.
+
+- It passes on an answer that names no epoch (`superseded`, `claimAgain`, `notAllowed`) only where the epoch it was asked under is the one that the lease holds now.
+
+- It says in `settled` whether the host has answered its open calls and the service the receipts for them, since a release goes only then.
+
+- It acts on `mail`: at `hold` it reads the mailbox from the start under the epoch of the lease, and at `lose` it gives the host nothing more.
 
 - What is still to be asked about a role stays in its lease until a definite answer ends it.
   So no lost answer, new connection or change of rights can drop it.
   A question of the host asks for a read of its own, since a claim that is granted settles what the library wanted to know and not what the host did.
 
+- Each word of the host is a wish of its own, also the same word again, and only a definite answer to a claim that went out for that wish ends it.
+  Neither the answer to an older claim, nor the word `lost`, nor new rights end it: another session can have taken the role and let it go since the older claim went out, and then nobody would have the role.
+
 - A wait cannot be made without the time that ends it.
   A pause that the service named is never shortened, since it speaks of the service and not of the connection, the rights or the hold.
+  One of more than a day counts as a day, so that no single answer can stop a role for good.
 
 - Each call to the service counts its own time without an answer.
   An answer to another call is no progress for it: the heartbeat's `read` is answered every 90 seconds also while no mail comes and no receipt is taken.
@@ -100,11 +118,9 @@ What stands behind it, the connection with its rights, is not written here yet.
 - A role that the host wants again before a release can have reached the service stays held, with no release at all.
   Else it would be free for a moment, and its messages would come again.
 
-- What the host asked for stays asked until a claim that went for it has a definite answer.
-  Neither the answer to an older claim, nor the word `lost`, nor new rights end it: a claim by force can already have put the holder out, and then nobody would have the role.
-
 - A claim that follows a lost lease keeps a growing distance to the last one, so that nothing goes round without a pause.
   It counts there also where a new connection or new rights make it due at once.
+  The waits for a role that another process of the session still holds have a count of their own, which starts again with each hold and each loss.
 
 - A role that the host was told is lost counts as one that it does not want, until it asks again.
   Else a claim from before the loss, a new connection or new rights would give the session a role that its host knows as lost.
