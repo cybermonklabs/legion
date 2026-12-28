@@ -1705,7 +1705,7 @@ export class DispatchApiClient {
     const answer = await this.read(
       "/api/v1/issues/{key}/asks",
       { key },
-      { order: "activity", ...query }
+      query.order === undefined ? { ...query, order: "activity" } : { order: query.order, ...query }
     );
     if (Array.isArray(answer)) throw notOfferedYetError();
     return answer;
@@ -1801,7 +1801,7 @@ export class DispatchApiClient {
     const answer = await this.read(
       "/api/v1/issues/{key}/comments",
       { key },
-      { order: "activity", ...query },
+      query.order === undefined ? { ...query, order: "activity" } : { order: query.order, ...query },
       { signal }
     );
     if (!Array.isArray(answer)) return answer;

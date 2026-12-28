@@ -140,25 +140,27 @@ export function olderSource(
     : "asks";
 }
 
-export const unconfirmedParentsName = (issueKey: string) =>
-  `dispatch.conversation.unconfirmed-parents.${issueKey}`;
+function unconfirmedParentsName(issueKey: string, login: string): string {
+  return `dispatch.conversation.unconfirmed-parents.${encodeURIComponent(login)}.${issueKey}`;
+}
 
-function unconfirmedParentsRead(issueKey: string): readonly string[] {
+function unconfirmedParentsRead(name: string): readonly string[] {
   const storage = pageStorage();
   if (storage === undefined) return [];
-  const held = readEntry(storage, unconfirmedParentsName(issueKey));
+  const held = readEntry(storage, name);
   return shape.array(shape.string)(held) ? held : [];
 }
 
-function unconfirmedParentsWrite(issueKey: string, ids: readonly string[]): void {
+function unconfirmedParentsWrite(name: string, ids: readonly string[]): void {
   const storage = pageStorage();
   try {
-    if (ids.length === 0) storage?.removeItem(unconfirmedParentsName(issueKey));
-    else storage?.setItem(unconfirmedParentsName(issueKey), JSON.stringify(ids));
+    if (ids.length === 0) storage?.removeItem(name);
+    else storage?.setItem(name, JSON.stringify(ids));
   } catch {}
 }
 
-export function useConversationThreadPages(issueKey: string) {
+export function useConversationThreadPages(issueKey: string, login: string | undefined) {
+  const storageName = login === undefined ? undefined : unconfirmedParentsName(issueKey, login);
   const comments = useInfiniteQuery(conversationCommentsQuery(issueKey));
   const asks = useInfiniteQuery(conversationAsksQuery(issueKey));
   const commentRows = useCommentRows(comments.data);
@@ -190,7 +192,7 @@ export function useConversationThreadPages(issueKey: string) {
   const pages = comments.data;
   const carriedIds = useMemo(() => {
     if (pages === undefined) return new Set<string>();
-    const unconfirmed = new Set(unconfirmedParentsRead(issueKey));
+    const unconfirmed = new Set(storageName === undefined ? [] : unconfirmedParentsRead(storageName));
     const carried = new Set<string>();
     const answered = new Set<string>();
     for (const page of pages?.pages ?? []) {
@@ -204,11 +206,11 @@ export function useConversationThreadPages(issueKey: string) {
       if (comments.hasNextPage || unconfirmed.has(id)) unconfirmed.add(id);
     }
     return unconfirmed;
-  }, [comments.hasNextPage, issueKey, pages]);
+  }, [comments.hasNextPage, pages, storageName]);
   useEffect(() => {
-    if (pages === undefined) return;
-    unconfirmedParentsWrite(issueKey, [...carriedIds].sort());
-  }, [carriedIds, issueKey, pages]);
+    if (pages === undefined || storageName === undefined) return;
+    unconfirmedParentsWrite(storageName, [...carriedIds].sort());
+  }, [carriedIds, pages, storageName]);
   const frontier = newestFrontier(
     comments.isFetchNextPageError ? undefined : commentFrontier,
     asks.isFetchNextPageError ? undefined : askFrontier

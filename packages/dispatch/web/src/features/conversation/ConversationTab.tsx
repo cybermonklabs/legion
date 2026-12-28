@@ -122,6 +122,7 @@ export const ConversationTab = memo(function ConversationTab({
     asksFailed,
     askRows,
     carriedIds,
+    commentsComplete,
     commentsFailed,
     commentRows,
     frontier,
@@ -134,7 +135,7 @@ export const ConversationTab = memo(function ConversationTab({
     olderLeft,
     threadsFetched,
     unreadFrontier,
-  } = useConversationThreadPages(issueKey);
+  } = useConversationThreadPages(issueKey, viewer.data?.login);
   const messages = useQuery({
     queryKey: ["issue-messages", issueKey],
     queryFn: () => api.listIssueMessages(issueKey),
@@ -167,6 +168,8 @@ export const ConversationTab = memo(function ConversationTab({
     [askRows, commentRows, handoffs.data, messages.data]
   );
   const listed = useListedReplies(issueKey, messages.data, commentRows, carriedIds);
+  const listedComplete =
+    messages.isSuccess && commentsComplete && !commentsFailed && carriedIds.size === 0;
   const [filter, setFilter] = useState<ConversationFilter>("all");
   const isPhoneViewport = useMediaQuery(PHONE_VIEWPORT_QUERY);
   const phone = usePhoneThread({
@@ -610,6 +613,7 @@ export const ConversationTab = memo(function ConversationTab({
               docked
               intake={phone.dockedIntake}
               listed={listed}
+              listedComplete={listedComplete}
               mutationKey={sendKey}
               notice={parkedNotice}
               onCancelReply={() => setReplyTo(null)}
@@ -774,6 +778,7 @@ export const ConversationTab = memo(function ConversationTab({
                     frame={`fixed inset-x-0 bottom-0 z-20 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`}
                     intake={phone.threadIntake}
                     listed={listed}
+                    listedComplete={listedComplete}
                     mutationKey={phone.composerKey}
                     onCancelReply={(draft) => {
                       threadComposerClosed.current = true;

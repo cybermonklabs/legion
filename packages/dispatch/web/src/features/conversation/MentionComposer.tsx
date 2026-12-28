@@ -543,6 +543,7 @@ interface MentionComposerProps {
   readonly inline?: boolean;
   readonly kind?: ComposerKind;
   readonly listed?: ListedReplies;
+  readonly listedComplete?: boolean;
   readonly mutationKey?: MutationKey;
   readonly notice?: ReactNode;
   readonly onCancelReply?: (draft: SentDraft) => void;
@@ -581,6 +582,7 @@ export function MentionComposer({
   intake,
   kind = "comment",
   listed,
+  listedComplete = listed !== undefined,
   mutationKey,
   notice,
   onCancelReply,
@@ -876,7 +878,7 @@ export function MentionComposer({
   const { upload } = homes;
   const discardNow = useRef(() => {});
   const listingOf = (reply: ReplyTarget): ReplyListing =>
-    listed === undefined ? "standing" : (listed.get(reply.id) ?? "gone");
+    listed?.get(reply.id) ?? (listedComplete ? "gone" : "standing");
   const {
     awayTakes,
     changed,

@@ -255,7 +255,10 @@ function issueAskListsDecidedByDefault(project: string): RefreshTarget {
       return (
         typeof key === "string" &&
         issueProject(key) === project &&
-        rowsOf<Ask>(data).some(openWithoutExplicitRecipient)
+        (rowsOf<Ask>(data).some(openWithoutExplicitRecipient) ||
+          rowsOf<unknown>(field(data, "pages")).some((page) =>
+            rowsOf<Ask>(field(page, "threads")).some(openWithoutExplicitRecipient)
+          ))
       );
     },
   };
