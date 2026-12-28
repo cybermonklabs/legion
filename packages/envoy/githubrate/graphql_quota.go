@@ -24,7 +24,7 @@ func ObserveGraphQLQuotaResponse(installation string, response *http.Response, a
 	if answer.Resource == "unknown" {
 		answer.Resource = GraphQL
 	}
-	if isRefusalStatus(response.StatusCode) {
+	if response.StatusCode == http.StatusForbidden || response.StatusCode == http.StatusTooManyRequests {
 		observeHTTPQuotaBody(response, answer, true, observe)
 		return
 	}

@@ -56,7 +56,7 @@ func ClassifyLimit(status int, header http.Header, body []byte, now time.Time) (
 
 func limitFromHeaders(status int, header http.Header) LimitKind {
 	switch {
-	case !isRefusalStatus(status):
+	case status != http.StatusForbidden && status != http.StatusTooManyRequests:
 		return NoLimit
 	case header.Get("X-RateLimit-Remaining") == "0":
 		return PrimaryLimit
@@ -89,7 +89,7 @@ func quotaLimitFromHeaders(status int, header http.Header) LimitKind {
 }
 
 func limitWithRefusalWording(status int, kind LimitKind, body []byte) LimitKind {
-	if isRefusalStatus(status) && (NamesSecondaryLimit(body) || kind == NoLimit && containsFold(body, rateLimitPhrase)) {
+	if (status == http.StatusForbidden || status == http.StatusTooManyRequests) && (NamesSecondaryLimit(body) || kind == NoLimit && containsFold(body, rateLimitPhrase)) {
 		return SecondaryLimit
 	}
 	return kind

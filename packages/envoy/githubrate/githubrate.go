@@ -249,7 +249,7 @@ func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, err
 		return response, err
 	}
 	paid := response.StatusCode != http.StatusNotModified && !span.free
-	refusal := isRefusalStatus(response.StatusCode)
+	refusal := isRuleRefusalStatus(response.StatusCode)
 	if !refusal && (span.free || !counted) {
 		return response, nil
 	}
@@ -301,7 +301,7 @@ func (t receiptTransport) RoundTrip(request *http.Request) (*http.Response, erro
 	if span != nil {
 		span.answered = time.Now()
 		if span.quota != nil && err == nil && response != nil && response.StatusCode != http.StatusNotModified &&
-			(!span.free || isRefusalStatus(response.StatusCode)) {
+			(!span.free || isRuleRefusalStatus(response.StatusCode)) {
 			t.counter.captureQuotaArrival(span, request)
 		}
 	}

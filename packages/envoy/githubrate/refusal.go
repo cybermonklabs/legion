@@ -278,7 +278,7 @@ func readRuleAnswer(response *http.Response, query bool, decode func(io.Reader, 
 		finish(ruleReading{quotaBodyResult{NoLimit, true}, NonRateUnauthorized})
 		return
 	}
-	if !isRefusalStatus(status) && !query {
+	if !isRuleRefusalStatus(status) && !query {
 		finish(ruleReading{quotaBodyResult: quotaBodyResult{NoLimit, true}})
 		return
 	}
@@ -381,7 +381,7 @@ func (r *AnswerReading) Class() (class string, gap bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.done {
-		if isRefusalStatus(r.status) {
+		if isRuleRefusalStatus(r.status) {
 			return ruleKind(r.status, r.header, ruleBody{}).RefusalClass(), true
 		}
 		return "", r.status == http.StatusOK

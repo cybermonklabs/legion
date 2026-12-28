@@ -234,9 +234,12 @@ func (q *QuotaObserver) ObserveResponse(installation, path string, response *htt
 }
 
 // isRuleRefusalStatus is whether the refusal rule reads an answer of status as a refusal it may
-// write: a 403's or a 429's for a rate (isRefusalStatus), and a 401's for no rate.
+// write: a 403's or a 429's, for a rate unless a 403's body names a non-rate message, and a 401's,
+// for no rate. It is the rule's one status predicate: each transport that hands GitHub's answers
+// to the rule (the counter's, the quota observer, LogRefusal) asks it, and none keeps a list of
+// its own.
 func isRuleRefusalStatus(status int) bool {
-	return isRefusalStatus(status) || status == http.StatusUnauthorized
+	return status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusTooManyRequests
 }
 
 func (q *QuotaObserver) recorder(answer QuotaResponse, header http.Header) func(ruleReading) {
@@ -259,7 +262,7 @@ func ObserveHTTPQuotaResponse(installation, path string, response *http.Response
 	}
 	answer := quotaResponseHeaders(installation, path, response, at)
 	status := response.StatusCode
-	if !isRefusalStatus(status) {
+	if status != http.StatusForbidden && status != http.StatusTooManyRequests {
 		observe(answer, true)
 		return
 	}
@@ -497,10 +500,6 @@ func (q *QuotaObserver) Snapshot() QuotaSnapshot {
 		snapshot.Gaps = append(snapshot.Gaps, QuotaGap{source, count})
 	}
 	return snapshot
-}
-
-func isRefusalStatus(status int) bool {
-	return status == http.StatusForbidden || status == http.StatusTooManyRequests
 }
 
 func refusalNeedsBody(response *http.Response) bool {
