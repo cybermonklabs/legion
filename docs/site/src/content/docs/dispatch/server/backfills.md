@@ -29,6 +29,7 @@ A write that waits for the row gets it in the pause after the try that it met.
 A row that another transaction holds is no such row: the job tries it again each second, for about a minute, before it does the same.
 The log line lists the tables left out, and the leased job tries them again later.
 `graph_tuples`, the largest table, comes last, so an operator can pause the job once every other table is done and fill this one at another time.
+Before each batch of that table the job waits until no mark in `session_tuple_marks` is left, which a worker of its own works off, and it logs each minute how many there are.
 A walk that found a row to fill is followed by another, and the table is done after a walk that found none.
 Where a row takes keys from another row of its table, as a reply does in a direct thread, the fill carries the keys on to the rows that it has already passed, in transactions of their own, so a long thread needs no walk for each reply.
 What a crash leaves out there, the next walk finds, because it compares each such row with its source.

@@ -29,9 +29,13 @@ type keyFill struct {
 	places    string
 	around    aroundBatch
 	rowLimit  time.Duration
+	// afterMarks holds each batch of the walk back while a session tuple mark is left.
+	afterMarks bool
 }
 
 var errKeyFillFirstUseHeld = errors.New("a session's first use holds a key needed by the fill, or another batch moved its progress")
+
+var errSessionTupleMarkLeft = errors.New("a session tuple mark is left")
 
 func rowSecurityKeyFills() []keyFill { return RowSecurityClasses.keyFills() }
 
@@ -351,11 +355,16 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 			return nil
 		}
 	}
+	var ready func(context.Context) error
+	if fill.afterMarks {
+		ready = s.noSessionTupleMark(log, fill.table)
+	}
 	if err := s.walkBlocks(ctx, blockWalk{
 		over:     fill.over,
 		peek:     peek,
 		prepare:  prepare,
 		around:   fill.around,
+		ready:    ready,
 		rowLimit: fill.rowLimit,
 		load: func(ctx context.Context, tx pgx.Tx) (place blockPlace, err error) {
 			err = tx.QueryRow(ctx, `select next_block, stale, done_at is not null, filled from key_fills where table_name = $1 for update`, progress).
@@ -539,6 +548,7 @@ type blockWalk struct {
 	peek      func(context.Context, pgx.Tx) (blockPlace, error)
 	prepare   func(ctx context.Context, tx pgx.Tx, first, past string) error
 	around    aroundBatch
+	ready     func(context.Context) error
 	load      func(context.Context, pgx.Tx) (blockPlace, error)
 	run       func(ctx context.Context, tx pgx.Tx, first, past string) (int64, error)
 	save      func(context.Context, pgx.Tx, blockPlace) error
@@ -564,7 +574,7 @@ func (s *Store) walkBlocks(ctx context.Context, walk blockWalk) error {
 			step.tries = rowTries{}
 		case ctx.Err() != nil:
 			return ctx.Err()
-		case errors.Is(err, errKeyFillFirstUseHeld):
+		case errors.Is(err, errKeyFillFirstUseHeld), errors.Is(err, errSessionTupleMarkLeft):
 			if err := s.clk().Sleep(ctx, keyFillPause); err != nil {
 				return err
 			}
