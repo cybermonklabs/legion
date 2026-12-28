@@ -33,15 +33,17 @@ An object request that never went out, refused by a recorded rate-limit hold, th
 An object request that went out keeps its claim, and so does a redirect whose follow-up the request cap refuses, since its first request went out.
 
 A claim has a lease of 30 minutes from the time its write ran (`claimed_at`, the database's `clock_timestamp()`).
-Once the broker stores GitHub's answer, unless GitHub answered with a server error (5xx), the lease ends: `claimed_at` becomes `infinity`, and the claim stays while the receipt is kept, so an object GitHub answered with 404 is not read again.
+Once the broker stores GitHub's answer, unless GitHub answered with a server error (5xx), the lease ends: `claimed_at` becomes `infinity`, and the claim stays while the receipt is kept.
+So an object GitHub answered with 404 is not read again, and neither is one whose stored answer was a rate limit (403 or 429) or too large to keep.
 An answer with a server error, or one that proves neither the read's boundary nor its object, keeps the lease.
 Before its reads, each pass looks on the notification stream for the stored answer of each claim whose lease has lapsed: a receipt repair answer of the object, with the claim's boundary and epoch, that is not a server error.
 Where the stream holds it, as when the process stopped after the broker stored the answer, the lease ends and the object is not read again.
-Where it holds none, as when the process stopped after the claim committed or GitHub's answer was lost, the pass releases the claim under the object's lock and moves back each range cursor that passed a released receipt, so that pass reads the object again.
+Where it holds none, as when the process stopped after the claim committed or GitHub's answer was lost, the pass releases the claim under the object's lock, moves back each loss range cursor that passed a released receipt, and gives that range the first turn, so the object can be read again in that pass.
+A range that has finished is not opened again, so a claim whose answer was lost in the last 30 minutes of its range's coverage window is not read again.
 The search starts 5 minutes before the earliest time the claim's answer can have been stored (`answer_after`), or at the subject's first message where that time is unknown.
-For a claim, a pass reads at most 1,000 messages for at most 10 seconds, and the next pass of the same process goes on from where it stopped; a pass starts no search after the first quarter of its time.
+For a claim, a pass reads at most 1,000 messages for at most 10 seconds, and the next pass of the same process goes on from where it stopped; a pass starts no search once a quarter of the time it had left when its searches began has passed.
 A claim an older release took has no time of its own, so the next pass gives it the pass's time and no `answer_after`, and it lapses like any other.
-The claim lease migration gives each claim it finds the migration's time and no `answer_after`.
+The claim lease migration gives each unanswered claim it finds the migration's time and no `answer_after`.
 A receipt that arrives while its object's claim is released takes the object's lock and copies the claim from the object's other receipts, so it does not keep a released claim.
 An answer through a boundary settles each receipt of its object at or before that boundary, whatever claim the receipt holds when the CI intake applies it.
 
@@ -60,15 +62,15 @@ The receipt of a copy on `ENVOY_CI_COPIES` is covered only by a matching answer 
 
 - `dispatch ci loss recovery: receipt remains unread`: a candidate could not produce a usable answer.
   After a request for a lost object may have reached GitHub, the repair asks again only once the claim's lease lapses with no stored answer, or with a stored server error.
-  So after `dispatch ci loss recovery: receipt remains unread`, expect a new read in the next pass where the request was never sent, and once the lease lapses where GitHub's answer was lost, was a server error, or did not prove its object.
+  So after `dispatch ci loss recovery: receipt remains unread`, expect the object to be read again where the request was never sent, and after the lease lapses where GitHub's answer was lost, was a server error, or did not prove its object.
 
-- `dispatch ci loss recovery: released a lapsed claim`: a lapsed claim had no stored answer, so its receipts are owed again.
+- `dispatch ci loss recovery: released a lapsed claim`: the pass released the lapsed receipts of a claim with no stored answer, so they are owed again.
 
 - `dispatch ci loss recovery: a lapsed claim's answer is stored, so the claim stays`: a lapsed claim's answer was found on the notification stream, so its lease ended.
 
-- `dispatch ci loss recovery: a lapsed claim's answer is looked for again in the next pass`: the search reached its 1,000 messages or its 10 seconds before it found the answer or the end of the subject.
+- `dispatch ci loss recovery: a lapsed claim's answer is looked for again in the next pass`: the search reached its 1,000 messages, its 10 seconds or the end of the pass's search time before it found the answer or the end of the subject.
 
-- `dispatch ci loss recovery: lapsed claims wait for the next pass`: the pass reached the end of the first quarter of its time with `claims` lapsed claims not yet searched.
+- `dispatch ci loss recovery: lapsed claims wait for the next pass`: the pass's search time ended with `claims` lapsed claims not yet searched.
 
 - `envoy_dispatch_ci_repair_answers_total{need, result}`: the answers applied by the CI intake.
   Receipt recovery uses need `11` and the `envoy-dispatch-ci-repair` user agent.
