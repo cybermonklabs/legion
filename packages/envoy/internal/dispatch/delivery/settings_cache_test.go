@@ -120,9 +120,17 @@ func TestTheIntakesReadNoSettingsWhileNothingChanges(t *testing.T) {
 	tuning.clock = intakesClock
 
 	runCtx, cancel := context.WithCancel(ctx)
-	stop, err := startIntakes(runCtx, tuning, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, counted, deliveryTestIntakeLeases(t, counted), newFakeGitHub(t).newTestClient(), events.NewBroker(), wake, nil, NewAttributor(), nil, nil, nil)
+	stop, err := startIntakes(runCtx, tuning, IntakeDeps{
+		Connect: func(name string) (*bus.Client, error) {
+			return bus.Connect([]string{natsURL}, bus.WithName(name))
+		},
+		Pool:         counted,
+		Leases:       deliveryTestIntakeLeases(t, counted),
+		GitHub:       newFakeGitHub(t).newTestClient(),
+		Broker:       events.NewBroker(),
+		SettingsWake: wake,
+		Attributor:   NewAttributor(),
+	})
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes: %v", err)
