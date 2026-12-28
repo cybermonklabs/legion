@@ -749,6 +749,10 @@ func (q *taskIssueQueue) applyTaskCloseFactFrom(ctx context.Context, source stri
 
 var errTaskRootAdmissionMoved = errors.New("the current issue is no longer a labeled root at todo")
 
+// errTaskStopOutdated rolls back a stop whose event is older than the readmission that opened the
+// issue's current run.
+var errTaskStopOutdated = errors.New("the stop is older than the issue's current run")
+
 func (q *taskIssueQueue) recoverTaskRootReopen(ctx context.Context, snapshot dispatch.WorkflowSnapshot) (*intake.TaskRootHistoryRead, bool, error) {
 	through := snapshot.Revision
 	issue, err := store.ReadOnly(ctx, q.work.pool, "read the root before recovering its reopen", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
@@ -1128,6 +1132,18 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			}
 		}
 		if stop {
+			// R36: a stop never ends a run that began after it on the issue's own authorized move. Another
+			// worker (the native listing, which does not run on this issue's queue key) can readmit the
+			// issue after this worker read its snapshot and log, so the run is read again here, under the
+			// admission lock that readmission takes, and on the issue's own log: a readmission at a later
+			// sequence than this stop's event outdates the stop.
+			var current *record.Issue
+			if current, err = records.Issue(ctx, tx, hint.Issue); err != nil {
+				return err
+			}
+			if current != nil && current.ReadmittedSeq > fact.Seq {
+				return errTaskStopOutdated
+			}
 			var marking []string
 			if marking, err = stopNotTakenYet(ctx, tx, targets, hint.Issue, fact.Seq); err != nil {
 				return err
@@ -1173,6 +1189,11 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		applyCtx = workflow.WithStopJoinedAfter(applyCtx, hint.Issue, joined)
 	}
 	if _, err := intake.ApplyFact(applyCtx, q.work.pool, "dispatch", event, fact, handlers...); err != nil {
+		if errors.Is(err, errTaskStopOutdated) {
+			q.work.log.Info("issue worker: a stop older than the issue's current run leaves that run", "issue", hint.Issue,
+				"seq", fact.Seq, "event_id", event)
+			return false, nil
+		}
 		return false, err
 	}
 	if len(stoppedBeforeBind) != 0 {
