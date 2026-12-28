@@ -13,7 +13,7 @@ import (
 
 const bucketsCreate = "envoy-infra buckets create"
 
-var missingStore = regexp.MustCompile(`([A-Za-z0-9_-]+) is missing, and `)
+var missingStore = regexp.MustCompile(`([A-Za-z0-9_-]+) is missing\b`)
 
 func copied(store string) bool {
 	return slices.Contains(bus.CopiedBuckets(), strings.TrimPrefix(store, "KV_"))
@@ -29,7 +29,7 @@ func missingStores(line string) []string {
 		}
 	}
 	for _, match := range missingStore.FindAllStringSubmatch(line, -1) {
-		if strings.Contains(line, bus.MissingStore(match[1], true, false, nil).Error()) {
+		if strings.Contains(line, bus.MissingStoreRepair(match[1]).String()) {
 			stores = append(stores, match[1])
 		}
 	}
@@ -470,6 +470,8 @@ func TestALineNamesAMissingStoreOnlyWithItsMakersRepair(t *testing.T) {
 		{"a store of the session listener that the process makes too", line(bus.MissingStore(made, true, true, nil).Error()), []string{made}},
 		{"a copied bucket", line(bus.MissingStore(copied, true, false, nil).Error()), []string{copied}},
 		{"copied buckets that the listener lists", "level=WARN msg=\"listener KV bucket is missing\" buckets=\"[envoy_known_sessions envoy_roles]\" repair=\"make it with `envoy-infra buckets create`\"", []string{copied, "KV_envoy_roles"}},
+		{"a store with no repair", line(made + " is missing, and " + bus.ErrStreamNotMade.Error()), nil},
+		{"a store and its repair in other words", line(made + " is missing: " + bus.MissingStoreRepair(made).String()), []string{made}},
 		{"another maker's repair", line(strings.ReplaceAll(bus.MissingStore(made, true, false, nil).Error(), made, row)), nil},
 		{"a leader waited for", line("envoy nats stream has no leader yet, waiting: " + row), nil},
 		{"a store in passing", line("opened " + copied), nil},
