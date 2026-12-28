@@ -334,8 +334,8 @@ func TestCoverageHelpersReturnNoHiddenIdentityToTheRequestRole(t *testing.T) {
 		Scan(&role, &hidden); err != nil || role != store.RequestRole || hidden != 0 {
 		t.Fatalf("reader=%q hidden rows=%d (%v), want dispatch_app and no hidden row", role, hidden, err)
 	}
-	rows, err := tx.Query(t.Context(), `select row_to_json(f)::text from public.dispatch_search_coverage_facts() f
-		union all select row_to_json(c)::text from public.dispatch_search_coverage($1) c`,
+	rows, err := tx.Query(t.Context(), `select to_jsonb(f)::text from public.dispatch_search_coverage_facts() f
+		union all select to_jsonb(c)::text from public.dispatch_search_coverage($1) c`,
 		configuredIdentity)
 	if err != nil {
 		t.Fatal(err)
