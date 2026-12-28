@@ -2,22 +2,17 @@ package daemon
 
 import (
 	"context"
-	"reflect"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 var idleRigUnpushed = runtime.WorkspaceWork{Head: "f2f134541b30dfa5160a5d1ce5e17b76c967c661", Count: 1,
@@ -28,7 +23,7 @@ const idleRigPasses = 6
 func (r *idleRig) passes(t *testing.T, n int) {
 	t.Helper()
 	for range n {
-		r.w.releaseIdlePods(context.Background())
+		r.w.closeLeftPods(context.Background())
 		r.drain(t)
 	}
 }
@@ -56,180 +51,10 @@ func roleMessages(publisher *outboxPublisher, token string) []string {
 	return messages
 }
 
-func TestADeclinedIdleReleaseAsksThePodOnceUntilATurn(t *testing.T) {
+func TestALeftPodWhoseDeclineNamesUnpushedWorkIsKept(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	declined := func(t *testing.T) (*idleRig, *outboxPublisher, time.Time) {
-		t.Helper()
-		rig := newIdleRig(t)
-		publisher := &outboxPublisher{}
-		rig.runner.notices = publisher
-		rig.rt.ScriptWorkspaceWork(rig.issue.Key, idleRigUnpushed)
-
-		rig.passes(t, 1)
-
-		if read, suspended := rig.rt.reads(); len(read) != 1 || suspended != 0 {
-			t.Fatalf("the first pass read the workspace %d times and took %d pods, want one read and no pod", len(read), suspended)
-		}
-		if rig.marked(t) {
-			t.Fatal("the declined release left its mark behind")
-		}
-		var at time.Time
-		var reason string
-		if err := rig.pool.QueryRow(ctx, `select declined_at, reason from idle_release_declines where issue = $1`,
-			rig.issue.Key).Scan(&at, &reason); err != nil || reason != pods.DeclineUnpushedWork {
-			t.Fatalf("the recorded decline = %q, %v; want %s", reason, err, pods.DeclineUnpushedWork)
-		}
-		holds := rig.records(t).Holds
-		if len(holds) != 1 || holds[0].Reason != workflow.IdleHoldUnpushedWork.String() {
-			t.Fatalf("holds = %+v, want the one %s", holds, workflow.IdleHoldUnpushedWork)
-		}
-		messages := roleMessages(publisher, string(rig.token))
-		if len(messages) != 1 || !strings.Contains(messages[0], idleRigUnpushed.Commits[0]) {
-			t.Fatalf("messages to %s = %q, want one naming the commit %s", rig.token, messages, idleRigUnpushed.Commits[0])
-		}
-		if got := rig.machine.Claim(); got.State == supervise.StateSuspended {
-			t.Fatalf("the claim = %s by %s, want it left running in the pod the decline kept", got.State, got.SuspendedBy)
-		}
-		return rig, publisher, at
-	}
-
-	t.Run("no_turn", func(t *testing.T) {
-		rig, publisher, _ := declined(t)
-		releases, rows := rig.sequenceValue(t, "issue_releases"), rig.sequenceValue(t, "outbox")
-		left := rig.rows(t)
-
-		rig.passes(t, idleRigPasses)
-
-		if read, _ := rig.rt.reads(); len(read) != 1 {
-			t.Fatalf("the workspace was read %d times across %d passes after the decline, want only the first pass's read", len(read), idleRigPasses+1)
-		}
-		if after := rig.sequenceValue(t, "issue_releases"); after != releases || rig.marked(t) {
-			t.Fatalf("the passes after the decline marked a release (the mark sequence moved from %d to %d, marked now %t), want none",
-				releases, after, rig.marked(t))
-		}
-		if after := rig.sequenceValue(t, "outbox"); after != rows {
-			t.Fatalf("the passes after the decline queued outbox rows (the sequence moved from %d to %d), want none", rows, after)
-		}
-		if now := rig.rows(t); strings.Join(now, ",") != strings.Join(left, ",") {
-			t.Fatalf("outbox rows after the passes = %v, want the %v the decline's pass left", now, left)
-		}
-		if messages := roleMessages(publisher, string(rig.token)); len(messages) != 1 {
-			t.Fatalf("messages to %s after the passes = %d, want the decline's one", rig.token, len(messages))
-		}
-		holds := rig.records(t).Holds
-		if len(holds) != 1 || holds[0].Reason != workflow.IdleHoldUnpushedWork.String() || holds[0].Passes < 2 {
-			t.Fatalf("holds = %+v, want one %s streak that the passes after the decline counted on", holds, workflow.IdleHoldUnpushedWork)
-		}
-	})
-
-	t.Run("turn_after_hold", func(t *testing.T) {
-		rig, publisher, at := declined(t)
-		rig.passes(t, 2)
-		if read, _ := rig.rt.reads(); len(read) != 1 {
-			t.Fatalf("the workspace was read %d times before the turn, want only the first pass's read", len(read))
-		}
-
-		turn := at.Add(time.Microsecond)
-		if _, err := rig.pool.Exec(ctx, `update claims set last_turn_start = $2, updated_at = $2 where token = $1`,
-			string(rig.token), turn); err != nil {
-			t.Fatalf("start the role's turn: %v", err)
-		}
-		rig.passes(t, 2)
-		if read, _ := rig.rt.reads(); len(read) != 1 {
-			t.Fatalf("the workspace was read %d times while the pod was not idle, want only the first pass's read", len(read))
-		}
-
-		later := time.Now().Add(rig.w.idlePeriod + 5*time.Minute)
-		rig.w.now = func() time.Time { return later }
-		if _, err := rig.pool.Exec(ctx, `update listener_reports set ready_at = $2 where project = $1`, "legion", later); err != nil {
-			t.Fatalf("move the listener's report on: %v", err)
-		}
-		rig.passes(t, idleRigPasses)
-
-		if read, _ := rig.rt.reads(); len(read) != 2 {
-			t.Fatalf("the workspace was read %d times in all, want the first pass's read and exactly one more after the turn", len(read))
-		}
-		if rig.marked(t) {
-			t.Fatal("the second release's decline left its mark behind")
-		}
-		var again, checked time.Time
-		if err := rig.pool.QueryRow(ctx, `select declined_at, checked_at from idle_release_declines where issue = $1`,
-			rig.issue.Key).Scan(&again, &checked); err != nil || !again.Equal(at) || !checked.After(turn) {
-			t.Fatalf("the decline after the turn reads declined at %s and checked at %s (%v), want the first decline's moment %s kept and a check after the turn at %s",
-				again, checked, err, at, turn)
-		}
-		if messages := roleMessages(publisher, string(rig.token)); len(messages) != 1 {
-			t.Fatalf("messages to %s after the read that found the same work = %d, want the first decline's one and no second", rig.token, len(messages))
-		}
-
-		releases, rows := rig.sequenceValue(t, "issue_releases"), rig.sequenceValue(t, "outbox")
-		rig.passes(t, idleRigPasses)
-		if read, _ := rig.rt.reads(); len(read) != 2 {
-			t.Fatalf("the workspace was read %d times in all after the passes that followed the second read, want 2: the read came back with no turn", len(read))
-		}
-		if r, o := rig.sequenceValue(t, "issue_releases"), rig.sequenceValue(t, "outbox"); r != releases || o != rows {
-			t.Fatalf("the passes after the second read moved the mark sequence %d to %d and the outbox sequence %d to %d, want neither moved",
-				releases, r, rows, o)
-		}
-	})
-}
-
-func TestAnIdleReleaseDeclinesAWorkspaceWithOneUnpushedCommitAndKeepsThePod(t *testing.T) {
-	t.Parallel()
-	rig := newIdleRig(t)
-	publisher := &outboxPublisher{}
-	rig.runner.notices = publisher
-	rig.rt.ScriptWorkspaceWork(rig.issue.Key, idleRigUnpushed)
-	before := rig.machine.Claim()
-	if before.Locator == nil {
-		t.Fatal("the rig's implementer runs no process to keep")
-	}
-	sandbox, present := rig.rt.IssueSandbox(rig.issue.Key)
-	if !present {
-		t.Fatal("the rig's runtime holds no Sandbox for the issue")
-	}
-	launches := len(rig.rt.CallsOf("Spawn")) + len(rig.rt.CallsOf("Resume"))
-
-	rig.passes(t, idleRigPasses)
-
-	if asked := rig.rt.teardownsAsked(); len(asked) != 0 {
-		t.Fatalf("teardowns asked = %v, want none: the pod holds a commit origin does not", asked)
-	}
-	if stops := rig.rt.CallsOf("Release"); len(stops) != 0 {
-		t.Fatalf("the runtime stopped %d role processes, want none: the check declines before any role stops", len(stops))
-	}
-	if read, _ := rig.rt.reads(); len(read) != 1 {
-		t.Fatalf("the workspace was read %d times, want once", len(read))
-	}
-	after := rig.machine.Claim()
-	if after.State == supervise.StateSuspended {
-		t.Fatalf("the claim = %s by %s, want it live in the pod it was in", after.State, after.SuspendedBy)
-	}
-	if after.Locator == nil || !reflect.DeepEqual(*after.Locator, *before.Locator) {
-		t.Fatalf("the claim's process = %+v, want the %+v it had before the release: the role's next turn is in the same pod",
-			after.Locator, before.Locator)
-	}
-	if now, present := rig.rt.IssueSandbox(rig.issue.Key); !present || now != sandbox {
-		t.Fatalf("the issue's Sandbox = %q (present %t), want the %q it had: the pod and its disk stay", now, present, sandbox)
-	}
-	if relaunched := len(rig.rt.CallsOf("Spawn")) + len(rig.rt.CallsOf("Resume")); relaunched != launches {
-		t.Fatalf("launches = %d, want the %d before the release: the role's process was never stopped, so nothing is launched again",
-			relaunched, launches)
-	}
-	if records := rig.records(t); len(records.Releases) != 0 {
-		t.Fatalf("releases recorded = %+v, want none", records.Releases)
-	}
-	messages := roleMessages(publisher, string(rig.token))
-	if len(messages) != 1 || !strings.Contains(messages[0], idleRigUnpushed.Commits[0]) || !strings.Contains(messages[0], "legion/"+rig.issue.Key) {
-		t.Fatalf("messages to %s = %q, want one naming the commit %s and the issue's branch", rig.token, messages, idleRigUnpushed.Commits[0])
-	}
-}
-
-func TestAnUnownedPodWhoseDeclineNamesUnpushedWorkIsKept(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	rig := newIdleRig(t)
+	rig, _ := noRoleRig(t, true)
 	rig.rt.ScriptIssuePod(rig.issue.Key, "pod-a")
 	rig.rt.ScriptWorkspaceWork(rig.issue.Key, idleRigUnpushed)
 	rig.passes(t, 1)
@@ -240,37 +65,27 @@ func TestAnUnownedPodWhoseDeclineNamesUnpushedWorkIsKept(t *testing.T) {
 		t.Fatalf("the decline = start row %d in pod %q (%v), want one for unpushed work read in pod-a", started, pod, err)
 	}
 
-	rig.stoppedImplementer(t, false)
-	unownedPasses := func(n int) {
-		t.Helper()
-		for range n {
-			rig.w.releaseUnownedPods(ctx)
-			rig.drain(t)
-		}
-	}
-	releases := rig.sequenceValue(t, "issue_releases")
-	unownedPasses(idleRigPasses)
+	rows := rig.sequenceValue(t, "outbox")
+	rig.passes(t, idleRigPasses)
 	if asked := rig.rt.teardownsAsked(); len(asked) != 0 {
 		t.Fatalf("teardowns asked = %v, want none: the pod's disk holds work origin does not", asked)
 	}
-	if after := rig.sequenceValue(t, "issue_releases"); after != releases || rig.marked(t) {
-		t.Fatalf("the unowned passes marked a release (the mark sequence moved from %d to %d, marked now %t), want none",
-			releases, after, rig.marked(t))
+	if after := rig.sequenceValue(t, "outbox"); after != rows {
+		t.Fatalf("the passes queued outbox rows (the sequence moved from %d to %d), want none: the decline holds the pod", rows, after)
 	}
-	if read, _ := rig.rt.reads(); len(read) != 1 {
-		t.Fatalf("the workspace was read %d times, want only the declined release's read: no role is left to read through", len(read))
+	if reads := launcherReads(rig); reads != 1 {
+		t.Fatalf("the launcher read the workspace %d times, want only the declined close's read: the decline holds the pod", reads)
 	}
 	if held := holdsOf(t, rig, workflow.IdleHoldUnownedUnpushedWork); len(held) != 1 || held[0].Passes < 2 {
-		t.Fatalf("holds = %+v, want one %s streak the unowned passes counted on", rig.records(t).Holds, workflow.IdleHoldUnownedUnpushedWork)
+		t.Fatalf("holds = %+v, want one %s streak the passes counted on", rig.records(t).Holds, workflow.IdleHoldUnownedUnpushedWork)
 	}
 
-	if _, err := rig.pool.Exec(ctx, `update claims set last_start_row = $2, updated_at = now() - interval '30 minutes'
-		where token = $1`, string(rig.token), started+1); err != nil {
-		t.Fatalf("record a start of the implementer after the decline: %v", err)
+	if _, err := rig.pool.Exec(ctx, `update claims set last_start_row = $2 where token = $1`, string(rig.token), started+1); err != nil {
+		t.Fatalf("record a start of the planner after the decline: %v", err)
 	}
-	unownedPasses(idleRigPasses)
-	if reads := len(rig.rt.CallsOf("PodWorkspaceWork")); reads != 1 {
-		t.Fatalf("the launcher read the workspace %d times over the passes after a start in the same pod, want once: the start ends the decline's hold, and the read's own decline holds the pod again",
+	rig.passes(t, idleRigPasses)
+	if reads := launcherReads(rig); reads != 2 {
+		t.Fatalf("the launcher read the workspace %d times in all after a start in the same pod, want twice: the start ends the decline's hold, and the read's own decline holds the pod again",
 			reads)
 	}
 	if asked := rig.rt.teardownsAsked(); len(asked) != 0 {
@@ -279,63 +94,44 @@ func TestAnUnownedPodWhoseDeclineNamesUnpushedWorkIsKept(t *testing.T) {
 
 	rig.rt.ScriptIssuePod(rig.issue.Key, "pod-b")
 	rig.rt.ScriptWorkspaceWork(rig.issue.Key, runtime.WorkspaceWork{Head: idleRigUnpushed.Head})
-	if queued := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) }); !slices.Equal(queued, []string{"issue_bundle", "issue_release"}) {
-		t.Fatalf("the pass after the pod was made again queued %v, want the unowned release's launcher check and its teardown", queued)
+	if queued := rig.queuedBy(t, func() { rig.w.closeLeftPods(ctx) }); !slices.Equal(queued, []string{"issue_bundle"}) {
+		t.Fatalf("the pass after the pod was made again queued %v, want the close's launcher check", queued)
 	}
 	rig.drain(t)
-	if asked := rig.rt.teardownsAsked(); !slices.Equal(asked, []string{"ReleaseIssue"}) {
-		t.Fatalf("teardowns asked = %v, want the release of the pod no claim owns", asked)
+	if asked := rig.rt.teardownsAsked(); !slices.Equal(asked, []string{"SuspendIssue"}) {
+		t.Fatalf("teardowns asked = %v, want the close of the pod no role runs in", asked)
 	}
 }
 
 func TestACleanReadForgetsTheDecline(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	endedDecline := func(t *testing.T, rig *idleRig, role claim.Role) {
-		t.Helper()
-		if _, err := rig.pool.Exec(ctx, `insert into idle_release_declines
-			(project, issue, declined_at, checked_at, role, reason, head, commits, changed, started_row, pod_uid)
-			values ('legion', $1, now() - interval '2 hours', now() - interval '2 hours', $2, $3, $4, 1, false, 0, '')`,
-			rig.issue.Key, string(role), pods.DeclineUnpushedWork, idleRigUnpushed.Head); err != nil {
-			t.Fatalf("record the decline: %v", err)
-		}
-		if _, err := rig.pool.Exec(ctx, `update claims set last_turn_start = now() - interval '1 hour' where token = $1`,
-			string(rig.token)); err != nil {
-			t.Fatalf("record the role's turn after the decline: %v", err)
-		}
+	rig := newLeftPodRig(t, false)
+	parkChild(t, rig)
+	rig.drain(t)
+	leftPodGone(rig)
+	resumeAsOperator(t, rig)
+	if _, err := rig.pool.Exec(ctx, `insert into idle_release_declines
+		(project, issue, declined_at, checked_at, role, reason, head, commits, changed, started_row, pod_uid)
+		values ('legion', $1, now() - interval '2 hours', now() - interval '2 hours', $2, $3, $4, 1, false, 0, '')`,
+		rig.issue.Key, string(claim.RolePlanner), pods.DeclineUnpushedWork, idleRigUnpushed.Head); err != nil {
+		t.Fatalf("record the decline: %v", err)
 	}
-
-	t.Run("idle_release", func(t *testing.T) {
-		rig := newIdleRig(t)
-		endedDecline(t, rig, claim.RoleImplementer)
-		rig.passes(t, 1)
-		if read, suspended := rig.rt.reads(); len(read) != 1 || suspended != 1 {
-			t.Fatalf("the pass read the workspace %d times and took %d pods, want one clean read and the release", len(read), suspended)
-		}
-		if rig.declined(t) {
-			t.Fatal("the decline stands after a read that found nothing origin does not hold")
-		}
-	})
-
-	t.Run("left_pod", func(t *testing.T) {
-		rig := newLeftPodRig(t, false)
-		parkChild(t, rig)
-		rig.drain(t)
-		leftPodGone(rig)
-		resumeAsOperator(t, rig)
-		endedDecline(t, rig, claim.RolePlanner)
-		idlePasses(rig)
-		rig.drain(t)
-		if read, _ := rig.rt.reads(); !slices.Equal(read, []claim.Role{claim.RolePlanner}) {
-			t.Fatalf("the workspace was read through %v, want one clean read through the planner", read)
-		}
-		if got := rig.machine.Claim(); got.State != supervise.StateSuspended {
-			t.Fatalf("the planner after the clean read = %s, want it stopped by the close", got.State)
-		}
-		if rig.declined(t) {
-			t.Fatal("the decline stands after a read that found nothing origin does not hold")
-		}
-	})
+	if _, err := rig.pool.Exec(ctx, `update claims set last_turn_start = now() - interval '1 hour' where token = $1`,
+		string(rig.token)); err != nil {
+		t.Fatalf("record the role's turn after the decline: %v", err)
+	}
+	idlePasses(rig)
+	rig.drain(t)
+	if read, _ := rig.rt.reads(); !slices.Equal(read, []claim.Role{claim.RolePlanner}) {
+		t.Fatalf("the workspace was read through %v, want one clean read through the planner", read)
+	}
+	if got := rig.machine.Claim(); got.State != supervise.StateQueued {
+		t.Fatalf("the planner after the clean read = %s, want it stopped by the close", got.State)
+	}
+	if rig.declined(t) {
+		t.Fatal("the decline stands after a read that found nothing origin does not hold")
+	}
 }
 
 type readClockRuntime struct {
@@ -350,7 +146,7 @@ func (r *readClockRuntime) WorkspaceWork(ctx context.Context, issue string, toke
 
 func TestADeclineIsStampedWithTheMomentItsReadBegan(t *testing.T) {
 	t.Parallel()
-	rig := newIdleRig(t)
+	rig, _ := noRoleRig(t, true)
 	rig.rt.ScriptWorkspaceWork(rig.issue.Key, idleRigUnpushed)
 	t1 := time.Now().Add(time.Minute).UTC().Truncate(time.Microsecond)
 	t2 := t1.Add(10 * time.Second)
@@ -364,14 +160,17 @@ func TestADeclineIsStampedWithTheMomentItsReadBegan(t *testing.T) {
 		}
 		return t1
 	}
-	rig.sup.deps.Runtime = &readClockRuntime{releaseRuntime: rig.rt, reading: func() {
+	rig.rt.OnWorkspaceWork(func() {
 		mu.Lock()
 		defer mu.Unlock()
 		began = true
-	}}
+	})
 
 	rig.passes(t, 1)
 
+	if reads := launcherReads(rig); reads != 1 {
+		t.Fatalf("the launcher read the workspace %d times, want the close's one read", reads)
+	}
 	var declined, checked time.Time
 	if err := rig.pool.QueryRow(context.Background(), `select declined_at, checked_at from idle_release_declines where issue = $1`,
 		rig.issue.Key).Scan(&declined, &checked); err != nil {
@@ -385,12 +184,12 @@ func TestADeclineIsStampedWithTheMomentItsReadBegan(t *testing.T) {
 
 func TestADeclineInAReplacedPodEndsWithThePod(t *testing.T) {
 	t.Parallel()
-	rig := newIdleRig(t)
+	rig, _ := noRoleRig(t, true)
 	rig.rt.ScriptIssuePod(rig.issue.Key, "pod-a")
 	rig.rt.ScriptWorkspaceWork(rig.issue.Key, idleRigUnpushed)
 	rig.passes(t, 1+idleRigPasses)
-	if read, suspended := rig.rt.reads(); len(read) != 1 || suspended != 0 {
-		t.Fatalf("pod-a was read %d times and %d pods were taken, want one read and the decline keeping the pod", len(read), suspended)
+	if _, suspended := rig.rt.reads(); launcherReads(rig) != 1 || suspended != 0 {
+		t.Fatalf("pod-a was read %d times and %d pods were taken, want one read and the decline keeping the pod", launcherReads(rig), suspended)
 	}
 	if !rig.declined(t) {
 		t.Fatal("the read of pod-a's unpushed commit recorded no decline")
@@ -399,51 +198,11 @@ func TestADeclineInAReplacedPodEndsWithThePod(t *testing.T) {
 	rig.rt.ScriptIssuePod(rig.issue.Key, "pod-b")
 	rig.rt.ScriptWorkspaceWork(rig.issue.Key, runtime.WorkspaceWork{})
 	rig.passes(t, 1)
-	read, suspended := rig.rt.reads()
-	if len(read) != 2 || suspended != 1 {
-		t.Fatalf("after the pod was replaced the workspace was read %d times in all and %d pods were taken, want one more read and the release of pod-b",
-			len(read), suspended)
+	if _, suspended := rig.rt.reads(); launcherReads(rig) != 2 || suspended != 1 {
+		t.Fatalf("after the pod was replaced the workspace was read %d times in all and %d pods were taken, want one more read and the close of pod-b",
+			launcherReads(rig), suspended)
 	}
-	if asked := rig.rt.teardownsAsked(); !slices.Equal(asked, []string{"ReleaseIssue"}) {
-		t.Fatalf("teardowns asked = %v, want the release's", asked)
-	}
-	if got := rig.machine.Claim(); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByReleased {
-		t.Fatalf("the implementer = %s by %s, want it suspended by the release", got.State, got.SuspendedBy)
-	}
-}
-
-func TestAReleasedCleanPodsWakeTaskCarriesWorkspaceText(t *testing.T) {
-	t.Parallel()
-	rig := newIdleRig(t)
-	ctx := context.Background()
-
-	rig.passes(t, 1)
-
-	if read, suspended := rig.rt.reads(); len(read) != 1 || suspended != 1 {
-		t.Fatalf("the release read the workspace %d times and took %d pods, want one read and the pod", len(read), suspended)
-	}
-	if got := rig.machine.Claim(); !got.Released() {
-		t.Fatalf("the claim after the release = %s by %s, want it released", got.State, got.SuspendedBy)
-	}
-	tables, err := rig.st.PodRecordsOf(rig.issue.Project)
-	if err != nil {
-		t.Fatalf("read the pod tables: %v", err)
-	}
-	engine := workflow.New(rig.issues, workflow.Config{Project: rig.issue.Project, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Pods: tables}, quietLogger(), workflowtest.Core)
-	if result, err := intake.ApplyFact(ctx, rig.pool, "wake", "role-message-1", intake.ListenerWake{Kind: intake.ListenerWakeRole,
-		Role: string(rig.token), At: time.Now().UTC(), Report: "role-message-1"}, engine); err != nil || result.Refusal != nil {
-		t.Fatalf("apply the listener's report of a role message = %#v, %v", result, err)
-	}
-	var task string
-	if err := rig.pool.QueryRow(ctx, `select payload->>'task' from outbox where issue = $1 and kind = 'supervise'
-		and payload->>'op' = 'start' and payload->>'role' = 'implementer' order by id desc limit 1`, rig.issue.Key).Scan(&task); err != nil {
-		t.Fatalf("read the wake's start row: %v", err)
-	}
-	if workflow.WorkspaceAfterRelease == "" {
-		t.Fatal("the recreated-workspace notice is empty")
-	}
-	if !strings.Contains(task, workflow.WorkspaceAfterRelease) {
-		t.Fatalf("the wake task %q does not carry the recreated-workspace notice", task)
+	if asked := rig.rt.teardownsAsked(); !slices.Equal(asked, []string{"SuspendIssue"}) {
+		t.Fatalf("teardowns asked = %v, want the close's", asked)
 	}
 }

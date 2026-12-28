@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -171,5 +172,19 @@ func TestThePhaseWorkerRecordReadsEachWorkersOwnTaskAndStepRow(t *testing.T) {
 				return nil
 			})
 		})
+	}
+}
+
+func seedTwoImplementerTasks(t *testing.T, pool *pgxpool.Pool, root record.Issue, implA, implB claim.Token, entryA, entryB string) []record.Run {
+	t.Helper()
+	seedKeyed(t, pool, root.Key, root.Generation,
+		keyedTask{id: "a", steps: []string{"implementer:impl-a", "tester"}, state: record.TaskRunning, place: stepPlace(1)},
+		keyedTask{id: "b", steps: []string{"tester", "implementer:impl-b"}, state: record.TaskRunning, place: stepPlace(2)},
+		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+	return []record.Run{
+		seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1},
+			implA, record.RunEntry{Entry: 1, Task: entryA}, stepClock, true),
+		seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2},
+			implB, record.RunEntry{Entry: 2, Task: entryB}, stepClock.Add(time.Minute), true),
 	}
 }

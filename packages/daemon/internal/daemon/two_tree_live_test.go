@@ -157,6 +157,12 @@ func loadTwoTreeInputs(t *testing.T) *twoTreeInputs {
 		if digest != build.Digests["legion"] {
 			t.Fatalf("tree-identities: %s binary digest %s, declared %s", build.Ref, digest, build.Digests["legion"])
 		}
+		legiond := filepath.Join(filepath.Dir(build.Legion), "legiond")
+		if _, err := os.Stat(legiond); err == nil || build.Digests["legiond"] != "" {
+			if digest := twoTreeDigest(t, legiond); digest != build.Digests["legiond"] {
+				t.Fatalf("tree-identities: %s legiond digest %s, declared %s", build.Ref, digest, build.Digests["legiond"])
+			}
+		}
 		if got := twoTreeDigest(t, build.SourceEvidence); got != build.Digests["source-contracts"] {
 			t.Fatalf("tree-identities: %s source evidence digest %s, declared %s", build.Ref, got, build.Digests["source-contracts"])
 		}
@@ -426,20 +432,24 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	exited := h.exited
 	go func() { _ = cmd.Wait(); close(exited) }()
 	proc := fmt.Sprintf("/proc/%d/exe", cmd.Process.Pid)
+	daemonPath, daemonDigest := path, server.Digests["legion"]
+	if digest := server.Digests["legiond"]; digest != "" {
+		daemonPath, daemonDigest = legiond, digest
+	}
 	h.await("the selected daemon executable", func() bool {
 		got, err := os.Readlink(proc)
-		return err == nil && strings.TrimSuffix(got, " (deleted)") == path
+		return err == nil && strings.TrimSuffix(got, " (deleted)") == daemonPath
 	})
 	actual := twoTreeDigest(h.t, proc)
-	if actual != server.Digests["legion"] {
-		h.t.Fatalf("tree-identities: daemon PID %d digest %s, want server %s", cmd.Process.Pid, actual, server.Digests["legion"])
+	if actual != daemonDigest {
+		h.t.Fatalf("tree-identities: daemon PID %d digest %s, want server %s", cmd.Process.Pid, actual, daemonDigest)
 	}
 	fmt.Printf("   daemon pid=%d commit=%s tree=%s contract=%d /proc/exe-sha256=%s\n", cmd.Process.Pid, server.Commit, server.Tree, server.Contract, actual)
 	h.copyExecutable(helpers.Legion, path+".next")
 	if err := os.Rename(path+".next", path); err != nil {
 		h.t.Fatal(err)
 	}
-	if actual := twoTreeDigest(h.t, proc); actual != server.Digests["legion"] {
+	if actual := twoTreeDigest(h.t, proc); actual != daemonDigest {
 		h.t.Fatalf("tree-identities: swapping helpers changed daemon %s", actual)
 	}
 	h.daemon = &daemon{t: h.t, cfg: h.cfg, base: h.cfg.DaemonURL, client: &http.Client{Timeout: 10 * time.Second}}
@@ -491,19 +501,19 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 
 func (h *twoTreeHarness) await(what string, ready func() bool) {
 	h.t.Helper()
-	until := time.Now().Add(2 * time.Minute)
-	for time.Now().Before(until) {
+	if !testwait.Holds(2*time.Minute, testwait.Poll, func() bool {
 		if ready() {
-			return
+			return true
 		}
 		select {
 		case <-h.exited:
 			h.t.Fatalf("two-tree %s: daemon exited\n%s", what, h.logs.String())
 		default:
 		}
-		time.Sleep(10 * time.Millisecond)
+		return false
+	}) {
+		h.t.Fatalf("two-tree %s: wait expired\n%s", what, h.logs.String())
 	}
-	h.t.Fatalf("two-tree %s: wait expired\n%s", what, h.logs.String())
 }
 
 func (h *twoTreeHarness) copyExecutable(from, to string) {
@@ -679,7 +689,7 @@ func daemonMessages(t *testing.T, logs, msg string) []map[string]any {
 
 func twoTreeClaimEvidence(c api.OperatorClaim) map[string]any {
 	return map[string]any{"token": c.Token, "tree": c.Tree, "issue": c.Issue, "role": c.Role,
-		"generation": c.Generation, "state": c.State, "session": c.Session, "sessionFile": c.SessionFile,
+		"generation": c.Generation, "state": c.State, "inTurn": c.InTurn, "session": c.Session, "sessionFile": c.SessionFile,
 		"pluginContract": c.PluginContract, "locator": c.Locator, "updateRound": c.UpdateRound,
 		"processGone": c.ProcessGone}
 }
@@ -858,7 +868,7 @@ func (r *lateCompletionLive) observeTwoTreeRuntimeBuild() {
 		return slices.ContainsFunc(h.daemon.claims(), func(c api.OperatorClaim) bool {
 			return c.Token == token && c.Session != "" && c.Locator != nil && c.Locator.Tmux != nil &&
 				c.PluginContract == h.helper.Contract &&
-				(c.State == string(supervise.StateIdle) || c.State == string(supervise.StateReady))
+				(twoTreeClaimHeldIn(c, supervise.StateIdle) || twoTreeClaimHeldIn(c, supervise.StateReady))
 		})
 	})
 	before := h.pane(token)
