@@ -245,7 +245,7 @@ func TestPriorityNewestEventAnswersMainsTime(t *testing.T) {
 			t.Errorf("the newest event over %s answers\n%v\nwant main's\n%v", scope.name, got, want)
 		}
 
-		body, _, err := corpus.served.readPriorities(context.Background(), scope.projects, false)
+		body, _, err := corpus.served.readPriorities(withHeldViewer(context.Background(), everyProjectViewer), scope.projects, false)
 		if err != nil {
 			t.Fatalf("read the priorities over %s: %v", scope.name, err)
 		}

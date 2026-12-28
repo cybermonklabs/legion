@@ -62,6 +62,11 @@ func viewerFrom(ctx context.Context) (model.Viewer, bool) {
 func cachedViewerFrom(ctx context.Context, includeWriteScope bool) (model.Viewer, bool) {
 	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
 	if !carried || !lazy.read.Load() {
+		state := "absent"
+		if carried {
+			state = "unread"
+		}
+		recordNoReader(ctx, state)
 		return model.Viewer{}, false
 	}
 	if lazy.err != nil {

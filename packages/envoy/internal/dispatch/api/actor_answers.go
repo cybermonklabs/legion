@@ -59,6 +59,9 @@ func (w *actorAnswer) decide(status int) {
 		return
 	}
 	lazy, carried := w.request.Context().Value(requestViewerKey{}).(*lazyViewer)
+	if !carried {
+		recordNoReader(w.request.Context(), "answer")
+	}
 	if !carried || lazy.hidesNothing() {
 		return
 	}

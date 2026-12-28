@@ -23,7 +23,7 @@ func runParentStatusRepairAtBoot(ctx context.Context, deps Deps) (*server, error
 		return nil, nil
 	}
 	s := &server{deps: deps.systemWork()}
-	return s, s.repairParentStatuses(ctx)
+	return s, s.repairParentStatuses(withHeldViewer(ctx, *model.ServerViewer))
 }
 
 type parentStatusRepair struct {
