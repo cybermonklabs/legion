@@ -1,6 +1,8 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { DeliveryReplyArgs, DispatchDelivery } from "../delivery";
 import {
+  DISPATCH_WRITE_RETRY,
+  type DispatchClientOptions,
   DispatchServiceError,
   DispatchWriteLandedError,
   refusedForGood,
@@ -12,6 +14,15 @@ import { unstoredAnswerNotice, waitingAnswerNotice } from "../lost-answer";
 const FIRST_WAIT_MS = 1_000;
 const LONGEST_WAIT_MS = 60_000;
 const SIGN_IN_NOTICE_MS = 10 * 60_000;
+const ONE_REQUEST: DispatchClientOptions = {
+  retryNoRoute: false,
+  writeRetry: {
+    ...DISPATCH_WRITE_RETRY,
+    pausesMs: [],
+    inFlightWithinMs: DISPATCH_WRITE_RETRY.silenceMs,
+    runWithinMs: 0,
+  },
+};
 
 export interface AnswerNotice {
   readonly id: string;
@@ -22,7 +33,7 @@ export interface AnswerNotice {
 interface DispatchAnswerSend {
   readonly delivery: DispatchDelivery;
   readonly result: DeliveryReplyArgs;
-  readonly post: () => Promise<void>;
+  readonly post: (client: DispatchClientOptions) => Promise<void>;
   readonly signal: AbortSignal;
   readonly tell: (notice: AnswerNotice) => Promise<void> | void;
   readonly log?: ((line: string) => void) | undefined;
@@ -57,7 +68,7 @@ export async function sendDispatchAnswer({
   };
   for (;;) {
     try {
-      await post();
+      await post(ONE_REQUEST);
       return { kind: "stored" };
     } catch (error) {
       const refused = error instanceof DispatchServiceError && refusedForGood(error);

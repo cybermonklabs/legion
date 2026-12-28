@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 import { SignInEndedError } from "@legion/cipher-client/token-errors";
-import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts";
+import { IDEMPOTENCY_KEY_COMMITTED, NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
-import type { DispatchDelivery } from "../delivery";
+import { hang } from "../../test/keyed-layer";
+import { bearerCredential } from "../bearer";
+import { type DispatchDelivery, postDeliveryReply } from "../delivery";
 import {
   AirlockRefusedError,
   AirlockTunnelRefusedError,
@@ -131,6 +133,59 @@ describe("sendDispatchAnswer", () => {
 
     expect(waitsOf(tries).slice(0, 8)).toEqual([1, 2, 4, 8, 16, 32, 60, 60]);
     stop.abort(new Error("the session ended"));
+  });
+
+  test.each([
+    ["is down", { status: 503, code: "UNAVAILABLE", error: "starting" }],
+    [
+      "is being released",
+      { status: 404, code: "NO_ROUTE", error: `${NO_ROUTE_MESSAGE_PREFIX}POST /reply` },
+    ],
+    ["takes the answer and says nothing", undefined],
+  ])("a Dispatch that %s gets one request for each try", async (_, refusal) => {
+    const otherFetch = globalThis.fetch;
+    let requests = 0;
+    globalThis.fetch = Object.assign(
+      async (_url: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === "POST") requests += 1;
+        if (refusal === undefined) return await hang(init?.signal);
+        const { status, ...said } = refusal;
+        return Response.json(said, { status });
+      },
+      { preconnect: otherFetch.preconnect }
+    ) as typeof fetch;
+    const sentBefore: number[] = [];
+    let isStored = false;
+    const end = sendDispatchAnswer({
+      delivery: DELIVERY,
+      result: { body: ANSWER },
+      post: async (client) => {
+        sentBefore.push(requests);
+        if (sentBefore.length === 9) return;
+        await postDeliveryReply(
+          { url: "http://dispatch.test", credential: bearerCredential("reply-token") },
+          "ses_reader",
+          DELIVERY,
+          { body: ANSWER },
+          undefined,
+          client
+        );
+      },
+      signal: new AbortController().signal,
+      tell: () => undefined,
+    }).then(({ kind }) => {
+      isStored = kind === "stored";
+    });
+    try {
+      await turnsUntil("the ninth try to be stored", () => isStored, {
+        each: () => jest.advanceTimersByTime(1_000),
+      });
+      await end;
+    } finally {
+      globalThis.fetch = otherFetch;
+    }
+
+    expect(sentBefore).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
   });
 
   test.each([

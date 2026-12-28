@@ -183,7 +183,8 @@ answer to a person is not stored: the post, the answer's text and the command th
 write that may have landed, it says to read the conversation first. `sendDispatchAnswer`
 (`@legion/envoy-client/host/dispatch-answer`) sends an answer for a host with records and tells the
 session: it waits 1 s after the first failed try, doubles each wait up to one minute, and ends when
-Dispatch stores the answer, refuses it for good, or the session ends. After ten minutes without an
+Dispatch stores the answer, refuses it for good, or the session ends. It gives `post` the options of
+a client that sends one request, for `postDeliveryReply` to take. After ten minutes without an
 accepted sign-in, `waitingAnswerNotice` says once that the answer waits and is sent by itself. Each
 notice has an id made from the attempt. Where `beforeRecord` is set, the host's `tell` ends only once
 the notice is on disk, because the caller records the answer next.

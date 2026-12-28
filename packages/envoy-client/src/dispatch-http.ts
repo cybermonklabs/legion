@@ -532,7 +532,7 @@ export function refusedForGood(error: unknown): boolean {
   return (
     error instanceof DispatchServiceError &&
     error.fromDispatch &&
-    !(error instanceof DispatchNoRouteError) &&
+    !(error instanceof DispatchNoRouteError || isNoRoute(error)) &&
     error.status !== 401 &&
     !outage(error.status)
   );
