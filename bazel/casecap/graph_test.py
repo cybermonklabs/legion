@@ -28,8 +28,9 @@ NEW = '["TestNew"]'
 INNER = "$(rootpath :test_inner)"
 
 
-def wrapped(*args):
-    """The graph of a test, A, that gives args to a wrapper of one Go test binary, INNER."""
+def wrapped(*args, gotags=()):
+    """The graph of a test, A, that gives args to a wrapper of one Go test binary, INNER, whose
+    gotags a flattened query prints as given."""
     inner = json.dumps({
         "type": "RULE",
         "rule": {
@@ -39,6 +40,7 @@ def wrapped(*args):
             "attribute": [
                 {"name": "srcs", "stringListValue": ["//a:a_test.go"]},
                 {"name": "tags", "stringListValue": ["ci-inner", "manual"]},
+                {"name": "gotags", "stringListValue": list(gotags)},
                 {"name": "args", "stringListValue": []},
             ],
         },
@@ -474,6 +476,16 @@ class CaseGraphTests(unittest.TestCase):
             with self.subTest(args=args):
                 req = go_request(wrapped(*args), A, [A, "//a:test_inner"], "amd64")
                 self.assertEqual(req["Run"], run)
+
+    def test_go_census_request_reads_the_tags_of_the_build_outside_a_configuration(self):
+        for printed, built in (
+            (("smoke", "testhooks", "testhooks"), ["testhooks"]),
+            (("smoke", "testhooks"), ["smoke", "testhooks"]),
+            (("smoke",), ["smoke"]),
+        ):
+            with self.subTest(printed=printed):
+                req = go_request(wrapped(INNER, gotags=printed), A, [A, "//a:test_inner"], "amd64")
+                self.assertEqual(req["Tags"], built)
 
 
 if __name__ == "__main__":

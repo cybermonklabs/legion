@@ -60,6 +60,7 @@ go_test(
         "pass_test.go",
         "passes_test.go",
         "replicas_test.go",
+        "rerun_jobs_test.go",
         "skips_test.go",
         "start_spellings_test.go",
         "start_test.go",
