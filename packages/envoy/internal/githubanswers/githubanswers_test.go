@@ -1,0 +1,881 @@
+// Package githubanswers holds the inventory of the places where the module's GitHub components
+// send a request or read an answer, and checks that each GitHub answer among them goes through the
+// shared refusal rule (TestEveryGitHubAnswerGoesThroughTheSharedRule).
+package githubanswers
+
+import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"maps"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// ruleDir is the directory, under the module root, of the shared refusal rule's package
+// (githubrate).
+const ruleDir = "githubrate"
+
+// refusalStatuses are the statuses the shared rule reads as a refusal (githubrate's
+// isRuleRefusalStatus), each as an integer literal and as net/http's constant. An observing item
+// that compares a status with one of them, or has a case of one, decides by a predicate of its own.
+var refusalStatuses = []struct{ literal, constant string }{
+	{"401", "StatusUnauthorized"},
+	{"403", "StatusForbidden"},
+	{"429", "StatusTooManyRequests"},
+}
+
+// ruleEntries are the shared rule's entry points that another package calls through its import of
+// githubrate: ReadAnswer and ReadTextAnswer for a body that streams, LogRefusal for a body
+// already read, and ReadBody for a body already read whole, where that function exists.
+var ruleEntries = []string{"ReadAnswer", "ReadTextAnswer", "LogRefusal", "ReadBody"}
+
+// observerMethod is Dispatch's observer ((*githubrate.QuotaObserver).ObserveResponse), an entry
+// point wherever a method of that name is called.
+const observerMethod = "ObserveResponse"
+
+// ruleInternals are the entry points inside githubrate itself: the rule's own readers (readRefusal,
+// readRuleAnswer), which the counter's observer (observeCounterRefusal) calls, and the exported
+// entry points called by their bare names.
+var ruleInternals = []string{"readRefusal", "readRuleAnswer", "ReadAnswer", "ReadTextAnswer", "LogRefusal", "ReadBody", observerMethod}
+
+// The dispositions a row gives an item.
+const (
+	observes   = "observes"
+	wrapsPre   = "wraps "
+	notGitHub  = "not GitHub: "
+	countingRT = "githubrate/githubrate.go: countingTransport.RoundTrip"
+	boundRT    = "internal/cipher/proxy/bound.go: boundStatusTransport.RoundTrip"
+	ownerCall  = "internal/cipher/proxy/github_owner.go: RoundTrip call in Server.askRepositoryOwner"
+)
+
+// row is the disposition of one item of the inventory: its key, how many of it the key names (1
+// where count is 0), and is: observes, wraps <key> or not GitHub: <reason>.
+type row struct {
+	key   string
+	count int
+	is    string
+}
+
+// gitHubAnswerPaths is the inventory: each item the discovery finds (TestEveryGitHubAnswerGoesThroughTheSharedRule),
+// with its disposition.
+var gitHubAnswerPaths = []row{
+	// Dispatch's ci-backfill builds its githubapp client on this client, and githubapp.New, given the
+	// process's rate counter, puts the counter's transport above its transport (buildREST).
+	{key: "cmd/dispatch/ci_backfill.go: http.Client literal in runCIBackfill", is: wrapsPre + countingRT},
+	{key: "cmd/dispatch/ci_backfill_pace.go: backfillWire.RoundTrip", is: wrapsPre + countingRT},
+	// The counter: each answer it counts is observed by the rule (Counter.count,
+	// QuotaObserver.observeCounterRefusal).
+	{key: countingRT, is: observes},
+	// The counter's receipt transport, beneath countingTransport: it notes the moment the answer
+	// arrived, and countingTransport hands the answer to the rule.
+	{key: "githubrate/githubrate.go: receiptTransport.RoundTrip", is: wrapsPre + countingRT},
+	{key: "internal/cipher/proxy/azure.go: RoundTrip call in Server.exchangeAt", is: notGitHub + "the Azure token exchange, sent to Microsoft's token endpoint"},
+	// The Airlock's carried and cut calls: the one place each of their answers is read.
+	{key: boundRT, is: observes},
+	// Each layer serveBound puts above or beneath boundStatusTransport: every answer it handles
+	// passes boundStatusTransport.
+	{key: "internal/cipher/proxy/dpop.go: mintedTransport.RoundTrip", is: wrapsPre + boundRT},
+	{key: "internal/cipher/proxy/github_calls.go: githubCallTransport.RoundTrip", is: wrapsPre + boundRT},
+	{key: "internal/cipher/proxy/github_conditional.go: githubConditionalTransport.RoundTrip", is: wrapsPre + boundRT},
+	{key: "internal/cipher/proxy/github_events.go: eventSubscriptionTransport.RoundTrip", is: wrapsPre + boundRT},
+	// The Airlock's repository-owner lookup, GET /repositories/{id}: the one place its answer is read.
+	{key: ownerCall, is: observes},
+	{key: "internal/cipher/proxy/intermediate.go: http.Client literal in Pool.create", is: notGitHub + "the CA pool that issues the proxy's intermediate certificate"},
+	{key: "internal/cipher/secrets/githubapp_operation.go: http.Client literal in GitHubApp.withoutRedirects", is: wrapsPre + "internal/cipher/appops: Executor.Do"},
+	{key: "internal/cipher/secrets/kubernetes.go: http.Client literal in KubernetesAPI.connect", is: notGitHub + "the Kubernetes API"},
+	{key: "internal/cipher/secrets/mintcall.go: http.Client literal in var ownClient", is: wrapsPre + "internal/cipher/secrets: GitHubApp.gitHubCall"},
+	// Beneath githubapp's counted transport (buildREST): every answer it handles passes the counter.
+	{key: "internal/dispatch/accesslog/accesslog.go: gitHubTransport.RoundTrip", is: wrapsPre + countingRT},
+	{key: "internal/dispatch/githubapp/artifact.go: RoundTrip call in Client.ArtifactZip", is: wrapsPre + countingRT},
+	{key: "internal/dispatch/githubapp/artifact.go: RoundTrip call in Client.fromStorage", is: notGitHub + "the storage location GitHub's redirect names for an artifact, sent uncounted (githubrate.WithoutCounting)"},
+	{key: "internal/dispatch/githubapp/client.go: http.Client literal in Client.configureREST", is: wrapsPre + countingRT},
+	{key: "internal/dispatch/githubapp/client.go: userAgentTransport.RoundTrip", is: wrapsPre + countingRT},
+	{key: "internal/dispatch/githubapp/conditional.go: RoundTrip call in Client.conditionalRoundTrip", count: 2, is: wrapsPre + countingRT},
+	{key: "internal/dispatch/githubapp/request_counter.go: requestObserverTransport.RoundTrip", is: wrapsPre + countingRT},
+	{key: "internal/dispatch/githubapp/rest.go: restTransport.RoundTrip", is: wrapsPre + countingRT},
+	{key: "internal/dispatch/githubapp/rest.go: RoundTrip call in Client.buildREST", count: 3, is: wrapsPre + countingRT},
+	{key: "internal/dispatch/routes/rum.go: http.Client literal in var rumClient", is: notGitHub + "Datadog's RUM intake"},
+}
+
+// gitHubObservers are the functions, by package directory and name, that read the answers of a
+// client listed above and hand each to the rule, each with why: a row that wraps a client names
+// one of them.
+var gitHubObservers = map[string]string{
+	// The broker's mints: watchedMintCall hands each answer it did not want to the refused
+	// callback, which gitHubCall gives githubrate.LogRefusal.
+	"internal/cipher/secrets: GitHubApp.gitHubCall": "the broker's mint calls to GitHub, through watchedMintCall's refused callback into githubrate.LogRefusal",
+	// App operations: Executor.Do relays each answer GitHubApp.AppOperation gives and writes it by
+	// githubrate.LogRefusal; AppOperation writes the 401 it replaces itself.
+	"internal/cipher/appops: Executor.Do": "the App operations the broker relays, each answer written by githubrate.LogRefusal",
+}
+
+// TestEveryGitHubAnswerGoesThroughTheSharedRule is the inventory of the places the module's GitHub
+// components send a request or read an answer, and it checks that each GitHub answer among them is
+// classified by the one shared refusal rule (githubrate) at arrival, in one place per transport,
+// and that no such place keeps a status predicate of its own.
+//
+// It reads the syntax of every non-test .go file of the module from the runfiles (go/parser, no
+// type loading), leaving out testdata, vendor, node_modules, directories whose name starts with .
+// or _, and each directory that holds a go.mod of its own (another module; a file of another
+// module that the runfiles carry without its go.mod is read like the module's own, which can only
+// widen the inventory).
+//
+// Discovery rule. A package (one directory's non-test files) addresses GitHub when it is the shared
+// rule's own package (githubrate), or when one of its non-test files imports githubrate: each
+// component whose GitHub answers the refusal census counts imports it, and a component cannot hand
+// an answer to the rule without importing it. In those packages, and nowhere else, the discovery
+// finds, with no list of files: (i) each method RoundTrip(*http.Request) (*http.Response, error),
+// keyed "<file>: <Type>.RoundTrip"; (ii) each http.Client composite literal, keyed "<file>:
+// http.Client literal in <function>" (or "var <name>" at package level); (iii) each call of a
+// method named RoundTrip outside a method of (i), keyed "<file>: RoundTrip call in <function>". A
+// GitHub client in a package that imports nothing of githubrate is outside the inventory, as it is
+// outside the census.
+//
+// Each item has a row in gitHubAnswerPaths: observes (its body reaches an entry point of the rule:
+// githubrate.ReadAnswer, ReadTextAnswer, LogRefusal or ReadBody, a method named ObserveResponse,
+// or, inside githubrate, the rule's own readers; through the functions of its package it calls,
+// matched by name, a match that can only make an item look observing; a call of RoundTrip, the
+// transport beneath, is not followed), wraps <item> (it hands the answers it handles on to, or
+// takes them from, a listed item that observes, or a function of gitHubObservers), or not GitHub:
+// <reason>. It fails when an item has no row, when a row names an item the discovery no longer
+// finds or a count it does not find, when an observing item reaches no entry point, and when an
+// observing item breaks the rule in its own body: it calls isRefusalStatus, compares a status with
+// 401, 403 or 429 (or http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests) or
+// has a case of one, or copies the rule's reading piecemeal, calling Class() or NonRate() on it
+// rather than handing the whole reading and the moment its answer arrived to its line.
+//
+// Its controls: the discovery finds the known items (boundStatusTransport, countingTransport and the
+// owner lookup's RoundTrip call) in a walk of at least 1000 files, and, in a fixture module, it
+// finds each kind of item, leaves out a package that does not import the rule, and refuses each
+// break of the rule while it passes the item that keeps it. The named reverts:
+// githubanswers-check-ignores-isrefusalstatus (the check reads no call of isRefusalStatus, which the
+// fixture's control catches), proxy-owner-lookup-copies-the-class-alone and
+// githubrate-counting-transport-403-429-only.
+func TestEveryGitHubAnswerGoesThroughTheSharedRule(t *testing.T) {
+	t.Parallel()
+	root := moduleRoot(t)
+	m, err := loadModule(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.read < 1000 {
+		t.Fatalf("UNKNOWN: the walk of %s read %d Go files, and the module has thousands: the inventory saw too little to say anything", root, m.read)
+	}
+	found := m.discover()
+	table := tableOf(t, gitHubAnswerPaths)
+	t.Run("control: the discovery finds the known answer paths", func(t *testing.T) {
+		if !m.packages[ruleDir].addresses {
+			t.Errorf("the discovery takes the rule's own package, %s, to address no GitHub", ruleDir)
+		}
+		for _, key := range []string{boundRT, countingRT, ownerCall} {
+			if found[key] == nil {
+				t.Errorf("the discovery does not find %s (it found %d items in %d files)", key, len(found), m.read)
+			}
+		}
+	})
+	t.Run("control: the checks refuse each break of the rule in a fixture module", func(t *testing.T) {
+		checkFixture(t)
+	})
+	for _, key := range slices.Sorted(maps.Keys(unionKeys(found, table))) {
+		t.Run(key, func(t *testing.T) {
+			listed, inTable := table[key]
+			for _, problem := range m.problems(key, found[key], listed, inTable, found, table, gitHubObservers) {
+				t.Error(problem)
+			}
+		})
+	}
+	for _, name := range slices.Sorted(maps.Keys(gitHubObservers)) {
+		t.Run("observer "+name, func(t *testing.T) {
+			if problem := m.observerProblem(name); problem != "" {
+				t.Error(problem)
+			}
+		})
+	}
+}
+
+// moduleRoot is the directory of the module's go.mod, above this package's: the module directory
+// under go test, the runfiles' copy of it, which //packages/envoy:go_tree fills, under Bazel.
+func moduleRoot(t *testing.T) string {
+	t.Helper()
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			t.Fatal("no go.mod above the test's directory")
+		}
+		dir = parent
+	}
+}
+
+func tableOf(t *testing.T, rows []row) map[string]row {
+	t.Helper()
+	table := map[string]row{}
+	for _, r := range rows {
+		if _, twice := table[r.key]; twice {
+			t.Fatalf("the inventory lists %s twice", r.key)
+		}
+		if r.count == 0 {
+			r.count = 1
+		}
+		table[r.key] = r
+	}
+	return table
+}
+
+func unionKeys(found map[string]*answerPath, table map[string]row) map[string]bool {
+	keys := map[string]bool{}
+	for key := range found {
+		keys[key] = true
+	}
+	for key := range table {
+		keys[key] = true
+	}
+	return keys
+}
+
+// goFile is one parsed non-test file: its path under the module root, slash-separated, and the
+// names it imports net/http and githubrate under ("" for none, or for a blank or dot import).
+type goFile struct {
+	path   string
+	syntax *ast.File
+	http   string
+	rule   string
+	// imported is every name the file imports a package under, so a call through one of them is
+	// a call into another package.
+	imported map[string]bool
+}
+
+// goPackage is one directory's non-test files, whether the package addresses GitHub, and each of
+// its function and method bodies, by name alone (a method's without its receiver), and by
+// qualified name (Type.Method).
+type goPackage struct {
+	dir       string
+	files     []*goFile
+	addresses bool
+	funcs     map[string][]funcBody
+	qualified map[string]funcBody
+}
+
+type funcBody struct {
+	file *goFile
+	body *ast.BlockStmt
+}
+
+type module struct {
+	path     string
+	fset     *token.FileSet
+	packages map[string]*goPackage
+	read     int
+}
+
+// answerPath is one item the discovery finds: how many places its key names, where each is, and
+// the body its disposition is checked in (the method's own, or the enclosing function's), nil for
+// a literal at package level.
+type answerPath struct {
+	count int
+	at    []string
+	pkg   *goPackage
+	file  *goFile
+	body  *ast.BlockStmt
+}
+
+func loadModule(root string) (*module, error) {
+	mod, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	if err != nil {
+		return nil, err
+	}
+	m := &module{fset: token.NewFileSet(), packages: map[string]*goPackage{}}
+	for line := range strings.Lines(string(mod)) {
+		if written, ok := strings.CutPrefix(strings.TrimSpace(line), "module "); ok {
+			m.path = strings.Trim(strings.TrimSpace(written), `"`)
+			break
+		}
+	}
+	if m.path == "" {
+		return nil, fmt.Errorf("%s names no module", filepath.Join(root, "go.mod"))
+	}
+	ruleImport := m.path + "/" + ruleDir
+	err = filepath.WalkDir(root, func(at string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		name := entry.Name()
+		if entry.IsDir() {
+			if at == root {
+				return nil
+			}
+			if name == "testdata" || name == "vendor" || name == "node_modules" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
+				return filepath.SkipDir
+			}
+			if _, statErr := os.Stat(filepath.Join(at, "go.mod")); statErr == nil {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			return nil
+		}
+		syntax, err := parser.ParseFile(m.fset, at, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, at)
+		if err != nil {
+			return err
+		}
+		f := &goFile{path: filepath.ToSlash(rel), syntax: syntax, http: importName(syntax, "net/http"), rule: importName(syntax, ruleImport), imported: map[string]bool{}}
+		importsRule := false
+		for _, spec := range syntax.Imports {
+			written, err := strconv.Unquote(spec.Path.Value)
+			if err != nil {
+				continue
+			}
+			importsRule = importsRule || written == ruleImport
+			if spec.Name != nil {
+				f.imported[spec.Name.Name] = true
+			} else {
+				f.imported[path.Base(written)] = true
+			}
+		}
+		dir := path.Dir(f.path)
+		p := m.packages[dir]
+		if p == nil {
+			p = &goPackage{dir: dir, funcs: map[string][]funcBody{}, qualified: map[string]funcBody{}}
+			m.packages[dir] = p
+		}
+		p.files = append(p.files, f)
+		p.addresses = p.addresses || dir == ruleDir || importsRule
+		for _, decl := range syntax.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Body != nil {
+				body := funcBody{file: f, body: fn.Body}
+				p.funcs[fn.Name.Name] = append(p.funcs[fn.Name.Name], body)
+				p.qualified[funcName(fn)] = body
+			}
+		}
+		m.read++
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("walk %s: %w", root, err)
+	}
+	return m, nil
+}
+
+// importName is the name syntax imports importPath under, "" where it does not import it or
+// imports it blank or into its own scope.
+func importName(syntax *ast.File, importPath string) string {
+	for _, spec := range syntax.Imports {
+		if written, err := strconv.Unquote(spec.Path.Value); err != nil || written != importPath {
+			continue
+		}
+		if spec.Name == nil {
+			return path.Base(importPath)
+		}
+		if spec.Name.Name == "_" || spec.Name.Name == "." {
+			return ""
+		}
+		return spec.Name.Name
+	}
+	return ""
+}
+
+// funcName is a function's name, or a method's as Type.Method.
+func funcName(fn *ast.FuncDecl) string {
+	if fn.Recv == nil || len(fn.Recv.List) == 0 {
+		return fn.Name.Name
+	}
+	receiver := fn.Recv.List[0].Type
+	for {
+		switch r := receiver.(type) {
+		case *ast.StarExpr:
+			receiver = r.X
+		case *ast.ParenExpr:
+			receiver = r.X
+		case *ast.IndexExpr:
+			receiver = r.X
+		case *ast.IndexListExpr:
+			receiver = r.X
+		case *ast.Ident:
+			return r.Name + "." + fn.Name.Name
+		default:
+			return fn.Name.Name
+		}
+	}
+}
+
+func (m *module) position(pos token.Pos) string {
+	at := m.fset.Position(pos)
+	return fmt.Sprintf("%s:%d", filepath.Base(at.Filename), at.Line)
+}
+
+// discover finds the items of every package that addresses GitHub, by key.
+func (m *module) discover() map[string]*answerPath {
+	found := map[string]*answerPath{}
+	add := func(p *goPackage, f *goFile, key string, body *ast.BlockStmt, pos token.Pos) {
+		item := found[key]
+		if item == nil {
+			item = &answerPath{pkg: p, file: f, body: body}
+			found[key] = item
+		}
+		item.count++
+		item.at = append(item.at, m.position(pos))
+	}
+	for _, p := range m.packages {
+		if !p.addresses {
+			continue
+		}
+		for _, f := range p.files {
+			for _, decl := range f.syntax.Decls {
+				switch d := decl.(type) {
+				case *ast.FuncDecl:
+					name := funcName(d)
+					method := d.Recv != nil && d.Name.Name == "RoundTrip" && roundTripSignature(d.Type, f.http)
+					if method {
+						add(p, f, f.path+": "+name, d.Body, d.Pos())
+					}
+					if d.Body != nil {
+						literalsAndCalls(d.Body, f, name, !method, func(key string, pos token.Pos) { add(p, f, key, d.Body, pos) })
+					}
+				case *ast.GenDecl:
+					for _, spec := range d.Specs {
+						if value, ok := spec.(*ast.ValueSpec); ok {
+							var names []string
+							for _, name := range value.Names {
+								names = append(names, name.Name)
+							}
+							literalsAndCalls(value, f, "var "+strings.Join(names, ", "), true, func(key string, pos token.Pos) { add(p, f, key, nil, pos) })
+						}
+					}
+				}
+			}
+		}
+	}
+	return found
+}
+
+// literalsAndCalls finds each http.Client composite literal in node, and, where calls, each call of
+// a method named RoundTrip, in the function or variable named in.
+func literalsAndCalls(node ast.Node, f *goFile, in string, calls bool, add func(key string, pos token.Pos)) {
+	ast.Inspect(node, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.CompositeLit:
+			if selector, ok := n.Type.(*ast.SelectorExpr); ok && f.http != "" && selector.Sel.Name == "Client" && isIdent(selector.X, f.http) {
+				add(f.path+": http.Client literal in "+in, n.Pos())
+			}
+		case *ast.CallExpr:
+			if selector, ok := n.Fun.(*ast.SelectorExpr); ok && calls && selector.Sel.Name == "RoundTrip" {
+				add(f.path+": RoundTrip call in "+in, n.Pos())
+			}
+		}
+		return true
+	})
+}
+
+// roundTripSignature is whether fn is func(*http.Request) (*http.Response, error), net/http
+// imported as httpName.
+func roundTripSignature(fn *ast.FuncType, httpName string) bool {
+	if httpName == "" || fn.Params == nil || fn.Results == nil {
+		return false
+	}
+	params, results := fieldTypes(fn.Params), fieldTypes(fn.Results)
+	return len(params) == 1 && isHTTPPointer(params[0], httpName, "Request") &&
+		len(results) == 2 && isHTTPPointer(results[0], httpName, "Response") && isIdent(results[1], "error")
+}
+
+func fieldTypes(fields *ast.FieldList) []ast.Expr {
+	var types []ast.Expr
+	for _, field := range fields.List {
+		for range max(len(field.Names), 1) {
+			types = append(types, field.Type)
+		}
+	}
+	return types
+}
+
+func isHTTPPointer(e ast.Expr, httpName, name string) bool {
+	star, ok := e.(*ast.StarExpr)
+	if !ok {
+		return false
+	}
+	selector, ok := star.X.(*ast.SelectorExpr)
+	return ok && selector.Sel.Name == name && isIdent(selector.X, httpName)
+}
+
+func isIdent(e ast.Expr, name string) bool {
+	ident, ok := e.(*ast.Ident)
+	return ok && ident.Name == name
+}
+
+// problems is what is wrong with one key of the inventory: the item the discovery found under it
+// (nil for none) and its row (listed, where inTable).
+func (m *module) problems(key string, item *answerPath, listed row, inTable bool, found map[string]*answerPath, table map[string]row, observers map[string]string) []string {
+	switch {
+	case item == nil:
+		return []string{fmt.Sprintf("the inventory lists %s, which the discovery no longer finds; remove its row", key)}
+	case !inTable:
+		return []string{fmt.Sprintf("%s (%s) is a GitHub answer path the inventory does not list: give it a row, observes, wraps <item> or not GitHub: <reason>", key, strings.Join(item.at, ", "))}
+	}
+	var problems []string
+	if item.count != listed.count {
+		problems = append(problems, fmt.Sprintf("the discovery finds %d of %s (%s); its row says %d", item.count, key, strings.Join(item.at, ", "), listed.count))
+	}
+	if target, wraps := strings.CutPrefix(listed.is, wrapsPre); wraps {
+		if _, observer := observers[target]; !observer && (table[target].is != observes || found[target] == nil) {
+			problems = append(problems, fmt.Sprintf("%s wraps %s, which is no listed item that observes and no function of gitHubObservers", key, target))
+		}
+		return problems
+	}
+	if reason, other := strings.CutPrefix(listed.is, notGitHub); other {
+		if strings.TrimSpace(reason) == "" {
+			problems = append(problems, fmt.Sprintf("%s is not GitHub, and its row gives no reason", key))
+		}
+		return problems
+	}
+	if listed.is != observes {
+		return append(problems, fmt.Sprintf("%s has the disposition %q; want observes, wraps <item> or not GitHub: <reason>", key, listed.is))
+	}
+	if item.body == nil {
+		return append(problems, fmt.Sprintf("%s (%s) observes, but is a literal at package level, with no body to hand the answer to the rule in", key, strings.Join(item.at, ", ")))
+	}
+	if _, reached := m.reaches(item.pkg, funcBody{file: item.file, body: item.body}); !reached {
+		problems = append(problems, fmt.Sprintf("%s (%s) observes, but its body reaches no entry point of the shared rule (githubrate's %s, or a method %s)",
+			key, strings.Join(item.at, ", "), strings.Join(ruleEntries, ", "), observerMethod))
+	}
+	for _, breach := range m.breaches(item) {
+		problems = append(problems, fmt.Sprintf("%s (%s) observes, but %s", key, strings.Join(item.at, ", "), breach))
+	}
+	return problems
+}
+
+// observerProblem is what is wrong with one function of gitHubObservers: that it is not found, or
+// that its body reaches no entry point of the rule.
+func (m *module) observerProblem(name string) string {
+	dir, function, ok := strings.Cut(name, ": ")
+	if !ok {
+		return fmt.Sprintf("the observer %q names no package directory and function as <dir>: <function>", name)
+	}
+	p := m.packages[dir]
+	if p == nil {
+		return fmt.Sprintf("the observer %s names the package %s, which the walk did not read", name, dir)
+	}
+	body, found := p.qualified[function]
+	if !found {
+		return fmt.Sprintf("the observer %s names %s, which %s does not declare", name, function, dir)
+	}
+	if _, reached := m.reaches(p, body); !reached {
+		return fmt.Sprintf("the observer %s reaches no entry point of the shared rule", name)
+	}
+	return ""
+}
+
+// reaches is the first entry point of the rule start's body calls, itself or through the functions
+// of its package it calls, matched by name, and whether there is one. A call of RoundTrip, the
+// transport beneath, is not followed.
+func (m *module) reaches(p *goPackage, start funcBody) (string, bool) {
+	seen := map[*ast.BlockStmt]bool{}
+	queue := []funcBody{start}
+	for len(queue) > 0 {
+		next := queue[0]
+		queue = queue[1:]
+		if seen[next.body] {
+			continue
+		}
+		seen[next.body] = true
+		entry := ""
+		ast.Inspect(next.body, func(n ast.Node) bool {
+			if entry != "" {
+				return false
+			}
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			if name, ok := entryPoint(call, next.file, p.dir == ruleDir); ok {
+				entry = name
+				return false
+			}
+			if name := samePackageCall(call, next.file); name != "" && name != "RoundTrip" {
+				queue = append(queue, p.funcs[name]...)
+			}
+			return true
+		})
+		if entry != "" {
+			return entry, true
+		}
+	}
+	return "", false
+}
+
+// entryPoint is the entry point of the rule call is, if it is one: githubrate's ReadAnswer,
+// ReadTextAnswer, LogRefusal or ReadBody through f's import of githubrate, a method
+// ObserveResponse, or, inside githubrate (inRule), one of ruleInternals.
+func entryPoint(call *ast.CallExpr, f *goFile, inRule bool) (string, bool) {
+	switch fun := call.Fun.(type) {
+	case *ast.SelectorExpr:
+		if f.rule != "" && isIdent(fun.X, f.rule) && slices.Contains(ruleEntries, fun.Sel.Name) {
+			return f.rule + "." + fun.Sel.Name, true
+		}
+		if fun.Sel.Name == observerMethod || inRule && slices.Contains(ruleInternals, fun.Sel.Name) {
+			return fun.Sel.Name, true
+		}
+	case *ast.Ident:
+		if inRule && slices.Contains(ruleInternals, fun.Name) {
+			return fun.Name, true
+		}
+	}
+	return "", false
+}
+
+// samePackageCall is the name call calls, where it may be a function or a method of f's own
+// package: a bare name, or a method of a value; "" for a call through an imported package.
+func samePackageCall(call *ast.CallExpr, f *goFile) string {
+	switch fun := call.Fun.(type) {
+	case *ast.Ident:
+		return fun.Name
+	case *ast.SelectorExpr:
+		if ident, ok := fun.X.(*ast.Ident); ok && f.imported[ident.Name] {
+			return ""
+		}
+		return fun.Sel.Name
+	}
+	return ""
+}
+
+// breaches is each way the body of an observing item decides by a rule of its own: a call of
+// isRefusalStatus, a comparison with a refusal status or a case of one, or a piecemeal copy of
+// the rule's reading (Class(), NonRate()).
+func (m *module) breaches(item *answerPath) []string {
+	var found []string
+	ast.Inspect(item.body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.CallExpr:
+			name := ""
+			switch fun := n.Fun.(type) {
+			case *ast.Ident:
+				name = fun.Name
+			case *ast.SelectorExpr:
+				name = fun.Sel.Name
+				if (name == "Class" || name == "NonRate") && len(n.Args) == 0 {
+					found = append(found, fmt.Sprintf("copies the rule's reading piecemeal: it calls %s() at %s, where it should hand the whole reading and the moment its answer arrived to its line", name, m.position(n.Pos())))
+				}
+			}
+			if name == "isRefusalStatus" {
+				found = append(found, fmt.Sprintf("calls isRefusalStatus at %s, a status predicate of its own", m.position(n.Pos())))
+			}
+		case *ast.BinaryExpr:
+			if n.Op == token.EQL || n.Op == token.NEQ {
+				for _, operand := range []ast.Expr{n.X, n.Y} {
+					if status := refusalStatus(operand, item.file.http); status != "" {
+						found = append(found, fmt.Sprintf("compares a status with %s at %s, a status predicate of its own", status, m.position(n.Pos())))
+					}
+				}
+			}
+		case *ast.CaseClause:
+			for _, value := range n.List {
+				if status := refusalStatus(value, item.file.http); status != "" {
+					found = append(found, fmt.Sprintf("has a case of %s at %s, a status predicate of its own", status, m.position(value.Pos())))
+				}
+			}
+		}
+		return true
+	})
+	return found
+}
+
+// refusalStatus is e written as one of refusalStatuses, "" where it is none.
+func refusalStatus(e ast.Expr, httpName string) string {
+	switch e := e.(type) {
+	case *ast.ParenExpr:
+		return refusalStatus(e.X, httpName)
+	case *ast.BasicLit:
+		for _, status := range refusalStatuses {
+			if e.Kind == token.INT && e.Value == status.literal {
+				return status.literal
+			}
+		}
+	case *ast.SelectorExpr:
+		for _, status := range refusalStatuses {
+			if httpName != "" && isIdent(e.X, httpName) && e.Sel.Name == status.constant {
+				return httpName + "." + status.constant
+			}
+		}
+	}
+	return ""
+}
+
+// fixtureFiles is a module whose rule package is example.com/fixture/githubrate, one package that
+// imports it with an item of each kind and each break of the rule, and one package that does not
+// import it, whose RoundTrip method the discovery leaves out. The files are parsed, never built.
+var fixtureFiles = map[string]string{
+	"go.mod": "module example.com/fixture\n",
+	"githubrate/rule.go": `package githubrate
+
+func ReadAnswer(status int, header any, body any, graphQL bool) (any, any) { return body, nil }
+`,
+	"tap/tap.go": `package tap
+
+import (
+	"net/http"
+
+	rule "example.com/fixture/githubrate"
+)
+
+type predicateTransport struct{ base http.RoundTripper }
+
+func (t predicateTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	answer, err := t.base.RoundTrip(r)
+	if err == nil && isRefusalStatus(answer.StatusCode) {
+		observe(answer)
+	}
+	return answer, err
+}
+
+type comparingTransport struct{ base http.RoundTripper }
+
+func (t comparingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	answer, err := t.base.RoundTrip(r)
+	if err == nil && answer.StatusCode == http.StatusForbidden {
+		observe(answer)
+	}
+	return answer, err
+}
+
+type casedTransport struct{ base http.RoundTripper }
+
+func (t casedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	answer, err := t.base.RoundTrip(r)
+	if err == nil {
+		switch answer.StatusCode {
+		case 429:
+			observe(answer)
+		}
+	}
+	return answer, err
+}
+
+type cleanTransport struct{ base http.RoundTripper }
+
+func (t cleanTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	answer, err := t.base.RoundTrip(r)
+	if err == nil && answer.StatusCode != http.StatusNotModified {
+		observe(answer)
+	}
+	return answer, err
+}
+
+type silentTransport struct{ base http.RoundTripper }
+
+func (t silentTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return t.base.RoundTrip(r)
+}
+
+func observe(answer *http.Response) {
+	answer.Body, _ = rule.ReadAnswer(answer.StatusCode, answer.Header, answer.Body, false)
+}
+
+func piecemeal(base http.RoundTripper, r *http.Request) string {
+	answer, _ := base.RoundTrip(r)
+	_, reading := rule.ReadAnswer(answer.StatusCode, answer.Header, answer.Body, false)
+	class, _ := reading.Class()
+	return class
+}
+
+var client = &http.Client{Transport: cleanTransport{}}
+`,
+	"other/other.go": `package other
+
+import "net/http"
+
+type plainTransport struct{ base http.RoundTripper }
+
+func (t plainTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return t.base.RoundTrip(r)
+}
+
+var client = http.Client{}
+`,
+}
+
+// checkFixture is the control of the discovery and of each check: in fixtureFiles, the discovery
+// finds each item of tap and nothing of other, and the checks refuse each break of the rule, an
+// observing item that reaches no entry point and a row-less item, while they pass the item that
+// keeps the rule and the client that wraps it.
+func checkFixture(t *testing.T) {
+	root := t.TempDir()
+	for name, text := range fixtureFiles {
+		at := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(at), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(at, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, err := loadModule(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := m.discover()
+	want := []string{
+		"tap/tap.go: RoundTrip call in piecemeal",
+		"tap/tap.go: casedTransport.RoundTrip",
+		"tap/tap.go: cleanTransport.RoundTrip",
+		"tap/tap.go: comparingTransport.RoundTrip",
+		"tap/tap.go: http.Client literal in var client",
+		"tap/tap.go: predicateTransport.RoundTrip",
+		"tap/tap.go: silentTransport.RoundTrip",
+	}
+	if got := slices.Sorted(maps.Keys(found)); !slices.Equal(got, want) {
+		t.Errorf("in the fixture, the discovery finds %q; want %q, and nothing of other, which imports no rule", got, want)
+	}
+	table := tableOf(t, []row{
+		{key: "tap/tap.go: RoundTrip call in piecemeal", is: observes},
+		{key: "tap/tap.go: casedTransport.RoundTrip", is: observes},
+		{key: "tap/tap.go: cleanTransport.RoundTrip", is: observes},
+		{key: "tap/tap.go: comparingTransport.RoundTrip", is: observes},
+		{key: "tap/tap.go: http.Client literal in var client", is: wrapsPre + "tap/tap.go: cleanTransport.RoundTrip"},
+		{key: "tap/tap.go: silentTransport.RoundTrip", is: observes},
+		{key: "tap/tap.go: goneTransport.RoundTrip", is: observes},
+	})
+	delete(table, "tap/tap.go: predicateTransport.RoundTrip")
+	refused := map[string]string{
+		"tap/tap.go: predicateTransport.RoundTrip": "the inventory does not list",
+		"tap/tap.go: RoundTrip call in piecemeal":  "calls Class()",
+		"tap/tap.go: casedTransport.RoundTrip":     "has a case of 429",
+		"tap/tap.go: comparingTransport.RoundTrip": "compares a status with http.StatusForbidden",
+		"tap/tap.go: silentTransport.RoundTrip":    "reaches no entry point",
+		"tap/tap.go: goneTransport.RoundTrip":      "no longer finds",
+	}
+	for _, key := range slices.Sorted(maps.Keys(unionKeys(found, table))) {
+		listed, inTable := table[key]
+		problems := m.problems(key, found[key], listed, inTable, found, table, nil)
+		want, refuses := refused[key]
+		switch {
+		case !refuses && len(problems) != 0:
+			t.Errorf("in the fixture, the checks refuse %s, which keeps the rule: %q", key, problems)
+		case refuses && !slices.ContainsFunc(problems, func(problem string) bool { return strings.Contains(problem, want) }):
+			t.Errorf("in the fixture, the checks do not refuse %s for %q: %q", key, want, problems)
+		}
+	}
+	// The row-less predicateTransport is refused for having no row; listed as observing, it is
+	// refused for its own predicate.
+	listed := row{key: "tap/tap.go: predicateTransport.RoundTrip", count: 1, is: observes}
+	problems := m.problems(listed.key, found[listed.key], listed, true, found, table, nil)
+	if !slices.ContainsFunc(problems, func(problem string) bool { return strings.Contains(problem, "calls isRefusalStatus") }) {
+		t.Errorf("in the fixture, the checks do not refuse predicateTransport, which observes, for its call of isRefusalStatus: %q", problems)
+	}
+}
