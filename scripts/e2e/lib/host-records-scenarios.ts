@@ -58,6 +58,7 @@ import {
 } from "./host-records-transitions";
 import {
   chaos,
+  cleared,
   cloneLines,
   copies,
   damaged,
@@ -66,6 +67,7 @@ import {
   type Probe,
   subagentList,
   takeoverScale,
+  twoProcesses,
 } from "./host-records-tester";
 import { unreadLosses } from "./host-records-unread-losses";
 
@@ -714,7 +716,7 @@ export class Scenarios {
     const workload = schedule.case === "receipt-time" ? readReceiptWorkload() : undefined;
     const terminal =
       (schedule.base && schedule.name !== "tester-scale-keeper") ||
-      ["terminal-retained-handle", "side-question", "terminal-save", "outage-line", "tester-chaos-terminal", "tester-list-terminal"].includes(
+      ["terminal-retained-handle", "side-question", "terminal-save", "outage-line", "tester-chaos-terminal", "tester-list-terminal", "tester-clear", "tester-two-processes"].includes(
         schedule.name
       );
     const host = this.host(dir, terminal);
@@ -976,6 +978,12 @@ export class Scenarios {
           );
           break;
         }
+        case "tester-clear":
+          await cleared(this, host, (topic) => follow(this, host, topic));
+          break;
+        case "tester-two-processes":
+          await twoProcesses(this, host);
+          break;
         case "tester-copies":
           await copies(this.probe(host), async () => {
             const busy = await startBusyTurn(this, host);

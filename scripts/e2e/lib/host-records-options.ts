@@ -37,6 +37,8 @@ export const schedules: readonly Schedule[] = [
   { case: "handled", name: "bridge-repeat-echo", placement: ["local"] },
   { case: "handled", name: "outage-line", placement: ["local"] },
   { case: "handled", name: "tester-chaos", placement: ["local"] },
+  { case: "handled", name: "tester-clear", placement: ["local"] },
+  { case: "handled", name: "tester-two-processes", placement: ["local"] },
   { case: "handled", name: "tester-chaos-terminal", placement: ["local"] },
   { case: "handled", name: "tester-copies", placement: ["local"] },
   { case: "handled", name: "tester-damaged", placement: ["local"] },

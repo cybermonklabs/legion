@@ -126,7 +126,7 @@ const raw = `${root}/host-output.log`;
 const stderr = openSync(`${root}/host-stderr.log`, "a", 0o600);
 let output = "";
 const quote = (word: string) => `'${word.replaceAll("'", "'\\''")}'`;
-const tmux = `${root}/tmux`;
+const tmux = `${root}/tmux-${String(launch.run).slice(0, 8)}`;
 if (terminal) {
   const launched = Bun.spawnSync(
     [

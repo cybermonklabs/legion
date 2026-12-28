@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type Json, jsonl, record, text, until } from "./host-records-runtime";
+import { type Json, jsonl, matching, record, text, until } from "./host-records-runtime";
 import type { Host } from "./host-records-host";
 import type { Relay } from "./host-records-relay-wire";
 import type { Scenarios } from "./host-records-scenarios";
@@ -468,4 +468,140 @@ export function cloneLines(
     const at = lines.findIndex(isCard);
     return { raw: [...lines.slice(0, at), ...copies, ...lines.slice(at)].join("\n"), clones };
   };
+}
+
+function transcripts(root: string): Map<string, string> {
+  const found = new Map<string, string>();
+  const projects = join(root, "config", "projects");
+  if (!existsSync(projects)) return found;
+  for (const name of readdirSync(projects))
+    if (statSync(join(projects, name)).isDirectory())
+      for (const file of readdirSync(join(projects, name)))
+        if (file.endsWith(".jsonl")) found.set(file.slice(0, -6), join(projects, name, file));
+  return found;
+}
+
+/** A person's `/clear` in Claude Code's terminal: the new session follows nothing of the old one, and the old one gets its own back. */
+export async function cleared(
+  scenarios: Scenarios,
+  host: Host,
+  follow: (topic: string) => Promise<void>
+): Promise<void> {
+  const { relay } = scenarios;
+  const topic = `notifications.team.host-records-clear-${randomUUID()}`;
+  const topicsOf = async (id: string): Promise<string[]> => {
+    const answer = await fetch(`${scenarios.rig.listener}/v1/interests/${id}`);
+    return answer.ok ? (((await answer.json()) as Json).topics ?? []) : [];
+  };
+  const rowsIn = (id: string, words: string): number => {
+    const path = transcripts(host.root).get(id);
+    return path === undefined ? 0 : matching(readFileSync(path, "utf8"), id, words).length;
+  };
+  const shownIn = (id: string, words: string): Promise<true> =>
+    until<true>(`${words} in ${id}`, () => (rowsIn(id, words) === 1 ? true : undefined), 120_000);
+  const mail = async (id: string, name: string): Promise<{ words: string; delivery: Json }> => {
+    const words = tag(name);
+    const floor = relay.deliveries.length;
+    await relay.publish(id, words);
+    const delivery = await relay.delivery(id, words, floor);
+    await shownIn(id, words);
+    await relay.done(delivery);
+    return { words, delivery };
+  };
+  await follow(topic);
+  const old = await mail(host.id, "clear-before");
+  const known = new Set(transcripts(host.root).keys());
+  await host.prompt("/clear");
+  await Bun.sleep(3_000);
+  await host.prompt("HOST-RECORDS-AFTER-CLEAR");
+  const next = await until(
+    "the new session's transcript after /clear",
+    () => [...transcripts(host.root).keys()].find((id) => !known.has(id)),
+    60_000
+  );
+  await until(
+    "the new session at the listener",
+    async () => (await fetch(`${scenarios.rig.listener}/v1/registry/${next}`)).ok || undefined,
+    60_000
+  );
+  const own = await mail(next, "clear-own-mail");
+  const owed = tag("clear-owed-to-the-old-session");
+  await relay.publish(host.id, owed, {}, topic);
+  const direct = tag("clear-direct-to-the-old-session");
+  await relay.publish(host.id, direct);
+  const again = await mail(next, "clear-own-mail-again");
+  await Bun.sleep(5_000);
+  const seen: Json = {
+    old: host.id,
+    next,
+    nextFollows: await topicsOf(next),
+    oldTopic: topic,
+    owedInNew: rowsIn(next, owed),
+    directInNew: rowsIn(next, direct),
+    records: existsSync(join(host.root, "config", `envoy-host-records-${next}.jsonl`)),
+  };
+  console.log(`LIST clear ${JSON.stringify(seen)}`);
+  record(join(host.dir, "clear.jsonl"), seen);
+  await host.kill();
+
+  const resumedNew = scenarios.host(join(host.dir, "new-session"), true, next, undefined, host.root);
+  await resumedNew.start(true);
+  for (const each of [own, again]) {
+    await relay.done(await relay.deliverDirectly(next, each.delivery.data));
+    assert.equal(rowsIn(next, each.words), 1, "Mail of the session after /clear showed again at its restart");
+  }
+  const later = await mail(next, "clear-own-mail-after-restart");
+  seen.nextFollowsAfterRestart = await topicsOf(next);
+  await resumedNew.kill();
+
+  await host.start(true);
+  await shownIn(host.id, owed);
+  await shownIn(host.id, direct);
+  await relay.done(await relay.deliverDirectly(host.id, old.delivery.data));
+  seen.oldFollowsAfterResume = await topicsOf(host.id);
+  seen.oldRows = rowsIn(host.id, old.words);
+  seen.laterInOld = rowsIn(host.id, later.words);
+  console.log(`LIST clear ${JSON.stringify(seen)}`);
+  record(join(host.dir, "clear.jsonl"), seen);
+  assert(!seen.nextFollows.includes(topic), "The session after /clear follows the old session's topic");
+  assert(!seen.nextFollowsAfterRestart.includes(topic));
+  assert.equal(seen.owedInNew, 0, "The session after /clear got a post of the old session's topic");
+  assert(seen.oldFollowsAfterResume.includes(topic), "The resumed session lost its follow");
+  assert.equal(seen.oldRows, 1, "A message handled before /clear showed again");
+}
+
+/** One session open in two terminals: no message is lost, and what one of them handled stays handled after both end. */
+export async function twoProcesses(scenarios: Scenarios, host: Host): Promise<void> {
+  const { relay } = scenarios;
+  const second = scenarios.host(join(host.dir, "second"), true, host.id, undefined, host.root);
+  await second.start(true, undefined, false);
+  await Bun.sleep(5_000);
+  const sent: { words: string; frame: Json }[] = [];
+  for (let index = 0; index < 8; index += 1) {
+    const words = tag(`two-processes-${index}`);
+    const floor = relay.deliveries.length;
+    if (index % 2 === 0) await relay.publish(host.id, words);
+    else await relay.person(host.id, words, "steer");
+    const frame = await relay.delivery(host.id, words, floor);
+    sent.push({ words, frame });
+    await until(
+      `an answer done for ${words}`,
+      () => (relay.answers(frame).some(({ data }) => data === "done") ? true : undefined),
+      120_000
+    );
+  }
+  const count = async (): Promise<number[]> => {
+    const raw = await host.stored("transcript");
+    return sent.map(({ words }) => matching(raw, host.id, words).length);
+  };
+  const both = await count();
+  await second.kill();
+  await host.kill();
+  await host.start(true);
+  for (const { frame } of sent) await relay.done(await relay.deliverDirectly(host.id, frame.data));
+  const after = await count();
+  console.log(`LIST two-processes ${JSON.stringify({ both, after })}`);
+  record(join(host.dir, "two-processes.jsonl"), { both, after });
+  assert(both.every((rows) => rows >= 1), "Two processes of one session lost a message");
+  assert.deepEqual(after, both, "A message showed again after both processes ended");
 }
