@@ -178,6 +178,8 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.CaptureRead()
 	case config.NATSRoleService:
 		return natsgrant.RoleService()
+	case config.NATSRoleStorage:
+		return natsgrant.RoleStorage()
 	case config.NATSProbe:
 		return natsgrant.HoldProbe()
 	}
@@ -555,7 +557,8 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		return decideOperator(ctx, deps, *entry, req.User, layout, caller.Expiry)
 	}
 	expires := caller.Expiry
-	if longest := began.Add(natsgrant.MailLoginLife); entry.Kind == config.NATSRoleService && expires.After(longest) {
+	handsOutMail := entry.Kind == config.NATSRoleService || entry.Kind == config.NATSRoleStorage
+	if longest := began.Add(natsgrant.MailLoginLife); handsOutMail && expires.After(longest) {
 		expires = longest
 	}
 	decision, err := decideServiceEntry(ctx, deps, *entry, req.User, layout, expires)

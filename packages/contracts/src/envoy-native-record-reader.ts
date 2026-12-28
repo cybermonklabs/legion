@@ -3,6 +3,7 @@ import { utf8Bytes } from "./dispatch-text-rules";
 import { isStreamId, JSON_SEQUENCE_MAX, parseCanonicalTime } from "./envoy-native-frames";
 import { isNativeSessionId } from "./envoy-native-subjects";
 import {
+  compareUtf8,
   isWellFormedText,
   isWholeNumber,
   type NativeJsonSource,
@@ -42,16 +43,6 @@ export function readBody(
   }
 }
 
-function precedesInUtf8(a: string, b: string): boolean {
-  for (let at = 0; at < a.length && at < b.length; ) {
-    const x = a.codePointAt(at) as number;
-    const y = b.codePointAt(at) as number;
-    if (x !== y) return x < y;
-    at += x > 0xffff ? 2 : 1;
-  }
-  return a.length < b.length;
-}
-
 export class RecordReader {
   private constructor(
     readonly what: string,
@@ -82,7 +73,7 @@ export class RecordReader {
     let unknown: string | undefined;
     for (const key of Object.keys(this.fields)) {
       if (required.includes(key) || optional.includes(key)) continue;
-      if (unknown === undefined || precedesInUtf8(key, unknown)) unknown = key;
+      if (unknown === undefined || compareUtf8(key, unknown) < 0) unknown = key;
     }
     if (unknown !== undefined) this.fail(`unknown field ${unknown}`);
     for (const key of required) {

@@ -19,7 +19,7 @@ const earlyFamilyStream = "EARLY_FAMILIES"
 
 func earlyFamilySubjects() map[string][]string {
 	return map[string][]string{
-		"notifications.envoy.mailbox.>":          {"notifications.envoy.mailbox.fence.0", "notifications.envoy.mailbox.session.a.b"},
+		"notifications.envoy.mailbox.>":          {"notifications.envoy.mailbox.fence.0", "notifications.envoy.mailbox.session.a.b", "notifications.envoy.mailbox.role.INFRA.r.c", "notifications.envoy.mailbox.role.hold.barrier"},
 		"notifications.envoy.agentinput.cut":     {"notifications.envoy.agentinput.cut"},
 		"notifications.envoy.context.>":          {"notifications.envoy.context.r.k", "notifications.envoy.context.sync"},
 		"notifications.envoy.retire.>":           {"notifications.envoy.retire.s", "notifications.envoy.retire.a.b"},
@@ -37,6 +37,10 @@ func earlyFamilySubjects() map[string][]string {
 		"notifications.envoy.ownerwake.>":        {"notifications.envoy.ownerwake.o", "notifications.envoy.ownerwake.a.b"},
 		"notifications.envoy.kept.session.>":     {"notifications.envoy.kept.session.s", "notifications.envoy.kept.session.a.b"},
 		"notifications.envoy.kept.daemon.>":      {"notifications.envoy.kept.daemon.k", "notifications.envoy.kept.daemon.a.b"},
+		"$KV.envoy_role_leases.>":                {"$KV.envoy_role_leases.INFRA.r", "$KV.envoy_role_leases.accounts.moved"},
+		"$KV.envoy_role_succession.>":            {"$KV.envoy_role_succession.INFRA.r"},
+		"$KV.envoy_role_groups.>":                {"$KV.envoy_role_groups.group.small"},
+		"$KV.envoy_role_outcomes.>":              {"$KV.envoy_role_outcomes.o"},
 	}
 }
 
@@ -83,7 +87,8 @@ func TestEarlyFamilyServer(t *testing.T) {
 	js, err := admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	_, err = js.AddStream(&nats.StreamConfig{Name: earlyFamilyStream, Storage: nats.MemoryStorage,
-		Subjects: []string{"notifications.envoy.>", "notifications.legion.*.wake", "private.>"}})
+		Subjects: []string{"notifications.envoy.>", "notifications.legion.*.wake", "private.>",
+			"$KV.envoy_role_leases.>", "$KV.envoy_role_succession.>", "$KV.envoy_role_groups.>", "$KV.envoy_role_outcomes.>"}})
 	require.NoError(t, err)
 	stored := func(subject string) bool {
 		_, err := js.GetLastMsg(earlyFamilyStream, subject, nats.Context(testnats.Context(t)))
@@ -160,6 +165,9 @@ func TestEarlyFamilyServer(t *testing.T) {
 			if strings.HasPrefix(name, "Operator") {
 				options = append(options, nats.CustomInboxPrefix(natsgrant.OperatorInbox))
 			}
+			if name == "RoleStorage" {
+				options = append(options, nats.CustomInboxPrefix(natsgrant.RoleStorageInbox))
+			}
 			conn, errs := intakeSeedConnection(t, server.URL(), seeds["exported "+name], options...)
 			publish(conn, errs, "exported "+name, candidates[index])
 			published[name+" "+candidates[index]] = true
@@ -170,11 +178,19 @@ func TestEarlyFamilyServer(t *testing.T) {
 			require.True(t, published[name+" "+subject], "%s, a writer, published no %s", name, subject)
 		}
 	}
-	for name, held := range map[string][]string{
-		"Operator(held)": {"notifications.envoy.agentinput.cut", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"},
+	for name, written := range map[string][]string{
+		"Operator(held)": {
+			"notifications.envoy.agentinput.cut", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier",
+			"notifications.envoy.mailbox.role.hold.barrier", "$KV.envoy_role_leases.accounts.moved",
+		},
 		"OperatorHeldIn": {"notifications.envoy.agentinput.cut", "notifications.envoy.hold.barrier"},
+		"RoleStorage": {
+			"notifications.envoy.mailbox.role.INFRA.r.c", "notifications.envoy.kept.daemon.a.b", notice,
+			"notifications.legion.INFRA.wake", "private.INFRA.notifications.legion.INFRA.wake",
+			"$KV.envoy_role_leases.INFRA.r", "$KV.envoy_role_succession.INFRA.r", "$KV.envoy_role_groups.group.small", "$KV.envoy_role_outcomes.o",
+		},
 	} {
-		for _, subject := range held {
+		for _, subject := range written {
 			require.True(t, published[name+" "+subject], "%s, a writer, published no %s", name, subject)
 		}
 	}

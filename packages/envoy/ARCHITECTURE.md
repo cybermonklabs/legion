@@ -19,8 +19,25 @@ The four share one module, which pins their dependency versions, and one image; 
   It reads bodies against the body budget the listener also uses (`internal/bodybudget`) and boots through Envoy's service settings table (`internal/serviceboot`), and it links no listener, broker, CI store, Dispatch or GitHub client code.
   Its image holds only `envoy-intake-receiver` and its runtime and license files.
 
-- The role service (`cmd/role-service`, `internal/roleservice/server`) takes a role send from a caller that the NATS auth callout proved, and passes it on to a listener.
-  It gives such a caller one address for a role, whichever listener serves it, and one place, the interface `server.Sender`, decides who serves a send.
+- The role service (`cmd/role-service`) decides who holds each role, keeps a role's messages until its holder confirms them, and tells the sender of each message that ends unread.
+  It serves a group of roles once that group's record names it, and until then a listener does: the service passes each send for such a role on.
+  Each package has one job, and the arrows go one way: the program knows the engine and its stores, both know the rules, and the rules know the wire contracts alone.
+
+  - `rolelease` holds the rules: a claim, a release, a send, who may read and confirm, a wake, a suspended role.
+    It gets values and the time, and it returns the next record or a refusal.
+
+  - `internal/rolemailbox` keeps the messages of each role, reads them in order, and ends each by a receipt, a refusal or its age.
+    It asks the engine who may read and confirm, and what to say of an end, so it knows no lease and no project.
+
+  - `internal/roleservice` is the engine: it answers each call and runs a pass each minute, by reading the records, asking the rules and writing the result.
+    It declares the stores that it needs, and its `storetest` holds the fakes and the cases that every store passes.
+
+  - `internal/rolestore` and `internal/rolemailbox/jsstore` are those stores on NATS.
+    Of the engine's packages they alone import the NATS client.
+
+  - `internal/roleservice/server` is the program: the endpoints, the two connections, and the hand-over to a listener.
+
+  A caller is one that the NATS auth callout proved, and it has one address for a role, whichever side serves it: the interface `server.Sender` decides that for each send.
   A request comes in on `envoy.roles.v1.send.<kind>.<identity>[.<context>]`, which the callout lets only that caller publish.
   Its answer goes out only under `_INBOX_envoy.<kind>.<identity>[.<context>].roles.`, a part of the caller's inbox that nothing else uses: Dispatch's outbox counts any message elsewhere in its inbox as the stream's confirmation of a write.
   The hand-over is one NATS request, which the grants let only this service publish and only an all-project listener take.
@@ -32,12 +49,10 @@ The four share one module, which pins their dependency versions, and one image; 
   The service and the listener both read the envelope's members under their exact names (`native.StatedEnvelope`): Go's decoder takes a member in another case too and TypeScript's does not, so one envelope could else name two senders.
   A fault of the authority is a refusal and a fault of the message is an error, because a sender takes an error as final: a wrong setting or an older program is at fault for every message at once, and each of them is good once that is corrected.
   Where a listener sends for a caller that cannot be read, the message has a fault of its own only where it has one from a session and from Dispatch, since a source or a later attempt's id is right from one and wrong from the other.
-  The listener decides everything else as if that caller had called its route, so a message's id, its kept copy, the sender's budget, the refusal for a private project, the notices and the wake have one owner; Dispatch's message alone is stored as Dispatch sent it.
-  The service stores nothing, uses no JetStream and records no send, because the stream already drops a repeat of the same id: where no answer comes, the caller repeats the send under that id, and a second record could only disagree with the stream.
-  So it has nothing to restore, any number of its processes serve side by side, and `bus.HubGate`, which guards readers of a stream, does not apply to it.
-  It is ready once NATS has its subscription, with or without a listener, since a listener and the service can start in either order.
-  Its login at the hub ends after `natsgrant.MailLoginLife`, because the wait after a project turns private counts on the last older login of each service that hands out mail having ended by then.
-  An answer to a send that runs meanwhile waits for the new connection, since a caller that hears nothing cannot tell a send that was stored from one that was not.
+  The listener decides everything else about a send that it is handed as if that caller had called its route, so a message's id, its kept copy, the sender's budget, the refusal for a private project, the notices and the wake have one owner; Dispatch's message alone is stored as Dispatch sent it.
+  Of such a send the service records nothing, because the stream already drops a repeat of the same id: where no answer comes, the caller repeats the send under that id, and a second record could only disagree with the stream.
+  Any number of its processes serve side by side: they share nothing but the stores, where each write names the revision that it was decided on.
+  It is ready once NATS has its subscriptions, with or without a listener or its stores, since each can start in any order.
   `cmd/role-service/README.md` holds its settings, the order of a move to it and back, its answers, metrics, logs and stop.
 
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
@@ -320,6 +335,34 @@ The four share one module, which pins their dependency versions, and one image; 
   The grants are not enough alone, because a consumer of a stream can deliver a stored message onto a subject that its owner may not publish: the listener also ignores a hand-over whose reply address is not in the role service's own inbox.
   A hand-over that names no complete caller, or a kind of caller that the listener does not know, is refused, and never read as a caller with no limits.
 
+- A role's epoch starts at the clock: a new holder gets the epoch above the last one or the time in microseconds, whichever is higher.
+  So the first holder after a loss of the leases is above every one before it, and a recovery restores and raises nothing.
+  It rests on clocks that agree: an act that uses the time stops where the service's clock and the store's are more than 10 seconds apart.
+
+- In the role service, what nobody can know now is unknown, and unknown refuses nothing, grants nothing and ends nothing.
+  Only the leader of a stream can say that a record is absent; a record that cannot be read, a lost answer and a server that lags say nothing.
+
+- Each act of the role service writes its records in an order that a crash can cut anywhere: the link to a replaced session before the lease, the copy of a message before its outcome, and the notice of an end before the outcome and the delete.
+  The next try of the caller, or the next pass, finishes what is missing, so a role message can come twice and never ends in silence.
+
+- Whoever may ask the server something can have its answer stored under a key of the role stores, over the record that stood there.
+  So the leases, the links and the groups keep three values of a key, and a read at the leader writes the last good one again before anybody judges by it; the mailboxes' stream refuses a second message on a subject.
+  The list of held leases comes from a watch, which cannot tell a copied record from the record: it can miss such a role until an act or the holder's next `read` repairs its lease.
+  A record counts as ours by its version alone, of whatever release, so that an older release does not undo a newer one's record.
+
+- The role service serves no role on a connection that the hub ends later than `natsgrant.MailLoginLife` or never.
+  When a project turns private, an answer that was judged before can still wait in a replica that stands still, so everybody else waits until the last older login of each service that hands out mail has ended.
+
+- The stores of the role service ask a stream's leader again each second for five seconds, and send a write once.
+  A leader that is lost never answers what it was asked, and a write whose answer is lost may have landed; deletes can make a stream stand still for two seconds, so a shorter wait would fail calls for nothing.
+
+- A pass lists the suspend marks before the leases, and an act writes in the order that its decision's fields have.
+  The other way round, a role that a session claimed before its mark, or a holder whose leases are lost between two writes, would be missed.
+
+- An engine lives on one NATS connection that never connects again by itself, and so does every answer.
+  A bucket that was deleted and made again starts its revisions anew, so a write decided on the old one could land in the new one; and an answer that was judged before a project turned private may not go out on a later connection.
+  So a new connection gets a new engine, which reads everything again, and it takes the requests before the hub ends the old one.
+
 - A NATS subject Envoy sends has one exported name in its owning package, and `natsgrant` builds every grant from those names, so a client and its grant agree.
 
 - Every grant built from `natsgrant` that the auth service issues or a hub renders denies each protected consumer call its allow reaches unless the owner list keeps that call.
@@ -327,8 +370,8 @@ The four share one module, which pins their dependency versions, and one image; 
   Inventory ids name distinct listener durables, so two spellings of one durable cannot give it two owners.
   The shared listener-id rule refuses a reserved durable on the broker, hub and listener-start paths, even without an inventory.
 
-- A subject family that only named writers publish (`natsgrant.ProtectedFamilies`) is denied where a grant leaves Envoy, by the auth service's answer and the hub's render, to `Host`, `Dispatch` and the four shared-listener grants, unless the grant is one of the family's writers and whatever its builder holds.
-  Some of these denies are in a builder too: `Host` holds both project wake lanes, and `listenerGrant` both stream barriers.
+- A subject family that only named writers publish (`natsgrant.ProtectedFamilies`) is denied where a grant leaves Envoy, by the auth service's answer and the hub's render, to `Host`, `Dispatch` and the four shared-listener grants, unless the grant is one of the family's writers or allows no subject of the family, and whatever its builder holds.
+  Some of these denies are in a builder too: `Host` holds both project wake lanes, and `listenerGrant` the barriers of the notification stream and of the session mailboxes' stream.
   `natsgrant.ProtectedFamilies` states each family and its writers, and `natsgrant.Builders` each grant with these denies, so a deployment's check reads the same rows that make the denies.
   `natsgrant.DeniedFamilies` computes from the two which families every grant but a writer's refuses, for a check outside this repository.
   An entry of `natsgrant.Builders` lacks the protected-consumer denies, which come from a deployment's own lists.
@@ -369,7 +412,8 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - With no layout step, the hub's render and Cipher's placement are the single-account ones: the render declares no account and carries no step tag, and every client but the hold census's user sits in the account `BROKER_NATS_ACCOUNT` names.
 
-- Only the hold census's grant names a `$SYS` subject, and only its user, `hold-census`, sits in `$SYS`, admitted only while the writer hold is held.
+- Only the hold census's user, `hold-census`, sits in `$SYS`, admitted only while the writer hold is held.
+  Outside `$SYS`, only the grants of the role service's two sign-ins name a `$SYS` subject, and only `$SYS.REQ.USER.INFO`, with which a connection asks when its own login ends (`natsgrant.LoginSubject`).
 
 - Every grant `natsgrant` builds refuses each of the three role-lease keys its publish allow overlaps, but the held operator's own held rows on a key under a hold.
   `natsgrant.HeldAPI` does not take the rule: it keeps the denies of the grant it is given and adds none of the keys', so its held grant refuses a key only where that grant does.

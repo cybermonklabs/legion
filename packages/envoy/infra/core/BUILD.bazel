@@ -14,6 +14,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 # gazelle:exclude layout_reader_census_live_test.go
 # gazelle:exclude layout_reader_live_test.go
 # gazelle:exclude layout_role_service_live_test.go
+# gazelle:exclude layout_role_storage_live_test.go
 # gazelle:exclude layout_todays_operations_live_test.go
 # gazelle:exclude live_containment_test.go
 # gazelle:exclude live_control_test.go
@@ -243,6 +244,7 @@ go_test(
         "layout_reader_census_live_test.go",
         "layout_reader_live_test.go",
         "layout_role_service_live_test.go",
+        "layout_role_storage_live_test.go",
         "layout_todays_operations_live_test.go",
         "live_containment_test.go",
         "live_control_test.go",

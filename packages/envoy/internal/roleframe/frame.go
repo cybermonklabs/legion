@@ -1,4 +1,5 @@
-// Package roleframe reads raw role frames without decoding ignored values.
+// Package roleframe reads raw role frames, and single fields of a message by their exact keys,
+// without decoding ignored values.
 package roleframe
 
 import (
@@ -81,17 +82,14 @@ func TrimBOM(data []byte) []byte {
 // EachTopLevelField visits borrowed key tokens and values and refuses trailing text.
 // It scans ignored values at any depth without validating their contents.
 func EachTopLevelField(data []byte, visit func(key, value []byte)) error {
-	end, err := TopLevelJSONFields(data, visit)
+	end, err := topLevelJSONFields(data, visit)
 	if err != nil {
 		return err
 	}
 	return endOfJSONDocument(data, end)
 }
 
-// TopLevelJSONFields visits borrowed key tokens and values through an object's end.
-// It returns the offset after the object and does not examine trailing text.
-// Ignored values are scanned at any depth without validating their contents.
-func TopLevelJSONFields(data []byte, visit func(key, value []byte)) (int, error) {
+func topLevelJSONFields(data []byte, visit func(key, value []byte)) (int, error) {
 	i := skipJSONSpace(data, 0)
 	if i == len(data) || data[i] != '{' {
 		return 0, errors.New("it does not start with {")
@@ -251,8 +249,7 @@ func shown(text []byte) string {
 	return fmt.Sprintf("%s... (%d bytes)", quoted.String(), len(text))
 }
 
-// JSONKey decodes a validated JSON key token.
-func JSONKey(token []byte) string {
+func jsonKey(token []byte) string {
 	if bytes.IndexByte(token, '\\') < 0 {
 		return string(token[1 : len(token)-1])
 	}
@@ -359,7 +356,7 @@ func jsonType(raw json.RawMessage) string {
 // Fields that do not decode retain their zero values.
 func (f Frame) Envelope() contracts.Envelope {
 	fields := map[string]json.RawMessage{}
-	_ = EachTopLevelField(f.Data, func(key, value []byte) { fields[JSONKey(key)] = value })
+	_ = EachTopLevelField(f.Data, func(key, value []byte) { fields[jsonKey(key)] = value })
 	var item contracts.Envelope
 	value := reflect.ValueOf(&item).Elem()
 	for i := range value.NumField() {

@@ -13,16 +13,18 @@ import (
 // client is refused while the hold stands: the publish of the notification stream's barrier
 // (bus.NotificationsHoldBarrier) and of the mailbox stream's (bus.MailboxHoldBarrier), each a
 // message the hold stores to mark where it began, and no other identity may publish
-// (listenerGrant's deny, and FamilyDeny's for Dispatch); the publish of the agent-input cut
-// (native.AgentInputCutSubject), which ends every agent's input at the hold; the notification
-// stream's stored-message get, with which the hold reads the last message of a family it moves and
-// the storage scrub reads the stream; and the put of the role-lease bucket's key
+// (listenerGrant's deny, and FamilyDeny's for Dispatch); the publish of the role mailboxes' barrier
+// (bus.RoleMailboxHoldBarrier), which RoleStorage and FamilyDeny deny; the publish of the
+// agent-input cut (native.AgentInputCutSubject), which ends every agent's input at the hold; the
+// notification stream's stored-message get, with which the hold reads the last message of a family
+// it moves and the storage scrub reads the stream; and the put of the role-lease bucket's key
 // bus.RoleLeaseAccountsMovedKey, which records that a step's stores sit in their new accounts and
 // takes no deny under a hold (operatorGrant). operatorHeld appends them last.
 func operatorHeldRows() []string {
 	return []string{
 		bus.NotificationsHoldBarrier,
 		bus.MailboxHoldBarrier,
+		bus.RoleMailboxHoldBarrier,
 		native.AgentInputCutSubject,
 		jsAPI + "STREAM.MSG.GET." + bus.Stream,
 		bus.RoleLeaseAccountsMovedKey,
@@ -37,6 +39,8 @@ func heldPublishStream(subject string) string {
 		return bus.Stream
 	case bus.MailboxHoldBarrier:
 		return native.MailboxStream
+	case bus.RoleMailboxHoldBarrier:
+		return native.RoleMailboxStream
 	}
 	return ""
 }

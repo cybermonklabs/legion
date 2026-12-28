@@ -10,18 +10,17 @@ import {
 } from "./envoy-native-roles";
 import { type AgentInputRefusalCase, roleMailboxSubject } from "./envoy-native-subjects";
 import {
-  compareBytes,
+  compareUtf8,
   DIGEST_HEX_LENGTH,
   isDigestHex,
   pageTake,
-  textBytes,
   wholeNumberText,
 } from "./envoy-native-text";
 import { SUBJECT_MAX_BYTES } from "./subject";
 
 /**
  * The calls of a role holder on `envoy.roles.v1.<verb>.session.<session>.<context>`
- * (`roleCallSubject`), and Dispatch's read of every holder (`roleHoldersSubject`): one request and
+ * (`roleCallSubject`), and Dispatch's read of the holders (`roleHoldersSubject`): one request and
  * one answer each, as one JSON object. The Go twin is `role_calls.go` of
  * `packages/envoy/listenerwire/native`, and both run `fixtures/envoy-native/role-calls.json`.
  *
@@ -30,6 +29,9 @@ import { SUBJECT_MAX_BYTES } from "./subject";
  * that its decoder refuses.
  */
 export const ROLE_CALL_PROTOCOL = 1;
+/** The header of every call that states what its caller may see, as `encodeRoleRequestAuthority`
+ *  writes it. A call without it is answered `unavailable`, like one that cannot be read. */
+export const ROLE_AUTHORITY_HEADER = "Envoy-Role-Authority";
 export const ROLE_CLAIM_MODES = ["soft", "hard"] as const;
 export type RoleClaimMode = (typeof ROLE_CLAIM_MODES)[number];
 export const ROLE_CLAIM_RESULTS = ["held", "refused", "unavailable"] as const;
@@ -146,7 +148,10 @@ export interface RoleHeldBy extends HeldRole {
 
 /**
  * `holders` stand in the order of their projects and then of their roles, by their bytes. `next` is
- * null on the last page. `listener_serves_all` is false from the first moment of a move of a group.
+ * null on the last page. They are the roles of the groups that the service serves, and those alone:
+ * the listener lists the roles of its own groups, so a reader joins the two lists.
+ * `listener_serves_all` is true while the listener serves both groups, and false from the first moment
+ * of a move of either.
  */
 export type RoleHoldersAnswer =
   | {
@@ -532,10 +537,7 @@ function readHeldBy(reader: RecordReader): RoleHeldBy {
 }
 
 function compareNames(a: RoleName, b: RoleName): number {
-  return (
-    compareBytes(textBytes(a.project), textBytes(b.project)) ||
-    compareBytes(textBytes(a.role), textBytes(b.role))
-  );
+  return compareUtf8(a.project, b.project) || compareUtf8(a.role, b.role);
 }
 
 function heldByText(held: RoleHeldBy): string {

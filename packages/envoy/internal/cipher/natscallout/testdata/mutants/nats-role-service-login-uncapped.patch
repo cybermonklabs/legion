@@ -4,24 +4,12 @@
 # must fail: TestOnlyTheRoleServicesUserAndAccountGetItsGrant
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -522,7 +522,6 @@
- const longestServiceToken = machine.MaxTokenLoginLifetime + ciphertoken.ProofClockSkew
- 
- func decideService(ctx context.Context, deps Deps, services []config.NATSService, req Request, layout natslayout.Layout) (Decision, error) {
--	began := deps.now()
- 	caller, err := deps.ServiceToken(ctx, req.Password)
- 	if err != nil {
- 		if ctx.Err() != nil {
-@@ -554,11 +553,7 @@
- 	if entry.Kind == config.NATSOperator {
+@@ -557,7 +557,7 @@
  		return decideOperator(ctx, deps, *entry, req.User, layout, caller.Expiry)
  	}
--	expires := caller.Expiry
--	if longest := began.Add(natsgrant.MailLoginLife); entry.Kind == config.NATSRoleService && expires.After(longest) {
--		expires = longest
--	}
--	decision, err := decideServiceEntry(ctx, deps, *entry, req.User, layout, expires)
-+	decision, err := decideServiceEntry(ctx, deps, *entry, req.User, layout, caller.Expiry)
- 	if err != nil {
- 		return Decision{}, err
+ 	expires := caller.Expiry
+-	handsOutMail := entry.Kind == config.NATSRoleService || entry.Kind == config.NATSRoleStorage
++	handsOutMail := entry.Kind == config.NATSRoleStorage
+ 	if longest := began.Add(natsgrant.MailLoginLife); handsOutMail && expires.After(longest) {
+ 		expires = longest
  	}

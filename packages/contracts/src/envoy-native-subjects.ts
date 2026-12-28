@@ -318,7 +318,7 @@ export function roleCallSubject(verb: RoleCallVerb, sid: string, ctx: string): s
   return `${ENVOY_ROLE_SERVICE_PREFIX}${verb}${SESSION_SERVICE_TOKEN}${sessionAndContext(sid, ctx)}`;
 }
 
-/** The subject on which Dispatch, signed in as `identity`, reads every held role. */
+/** The subject on which Dispatch, signed in as `identity`, reads the held roles that the service serves. */
 export function roleHoldersSubject(identity: string): string {
   if (!isSubjectToken(identity)) refuse("not an identity of one subject token", identity);
   return bounded(`${ENVOY_ROLE_HOLDERS_PREFIX}${identity}`);

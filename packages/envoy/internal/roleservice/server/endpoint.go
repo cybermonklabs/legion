@@ -7,8 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
-	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -18,29 +16,33 @@ import (
 )
 
 const (
-	maxSends    = 32
-	answerBound = native.RolePassWait + time.Second
-	confirmWait = time.Second
+	maxSends  = 32
+	drainLook = 20 * time.Millisecond
 )
 
 // Endpoint takes role sends from a NATS connection as the micro service native.RoleServiceName. It
 // serves at most 32 at once and answers each further one unavailable. A Sender gets only the sends
 // that it finds no fault in.
 type Endpoint struct {
-	conn        *nats.Conn
-	sender      Sender
-	trusted     TrustedScopes
-	sends       *Sends
-	logger      *slog.Logger
-	service     micro.Service
-	slots       chan struct{}
-	confirmedOn atomic.Uint64
-	refusedOn   atomic.Uint64
+	conn    *nats.Conn
+	sender  Sender
+	trusted TrustedScopes
+	sends   *Sends
+	logger  *slog.Logger
+	service micro.Service
+	slots   chan struct{}
+	places  chan struct{}
+	others  int
 }
 
-// Serve subscribes the endpoint on conn. A connection that is not made yet subscribes once it is.
+// Serve subscribes the endpoint on conn. A connection that is not made yet subscribes once it is. Where the
+// connection makes requests of its own, the first one comes before Serve: its subscription for the answers
+// is not the endpoint's.
 func Serve(conn *nats.Conn, sender Sender, trusted TrustedScopes, sends *Sends, logger *slog.Logger) (*Endpoint, error) {
-	e := &Endpoint{conn: conn, sender: sender, trusted: trusted, sends: sends, logger: logger, slots: make(chan struct{}, maxSends)}
+	e := &Endpoint{
+		conn: conn, sender: sender, trusted: trusted, sends: sends, logger: logger,
+		slots: make(chan struct{}, maxSends), places: make(chan struct{}, maxCalls), others: conn.NumSubscriptions(),
+	}
 	service, err := micro.AddService(conn, micro.Config{
 		Name: native.RoleServiceName, Version: "1.0.0", Description: "Passes a role send on to a listener", QueueGroup: native.RoleServiceName,
 	})
@@ -54,34 +56,19 @@ func Serve(conn *nats.Conn, sender Sender, trusted TrustedScopes, sends *Sends, 
 	return e, nil
 }
 
-func (e *Endpoint) notSubscribed() string {
-	if !e.conn.IsConnected() {
-		return "no NATS connection"
-	}
-	connection := e.conn.Stats().Reconnects + 1
-	if e.confirmedOn.Load() != connection {
-		if e.conn.FlushTimeout(confirmWait) != nil {
-			return "NATS has not confirmed the subscription"
-		}
-		e.confirmedOn.Store(connection)
-	}
-	if last := e.conn.LastError(); errors.Is(last, nats.ErrPermissionViolation) && strings.Contains(last.Error(), "Subscription to ") {
-		e.refusedOn.Store(connection)
-	}
-	if e.refusedOn.Load() == connection {
-		return "NATS refused a subscription of the service"
-	}
-	return ""
-}
-
-// Stop takes no new send and returns once each send that it took is answered, or once ctx ends.
+// Stop takes no new request and returns once each one that it took is answered, or once ctx ends.
 func (e *Endpoint) Stop(ctx context.Context) error {
 	stopped := e.service.Stop()
-	for range cap(e.slots) {
-		select {
-		case e.slots <- struct{}{}:
-		case <-ctx.Done():
-			return errors.Join(stopped, ctx.Err())
+	for e.conn.NumSubscriptions() > e.others && !e.conn.IsClosed() && ctx.Err() == nil {
+		wait(ctx, drainLook)
+	}
+	for _, taken := range []chan struct{}{e.slots, e.places} {
+		for range cap(taken) {
+			select {
+			case taken <- struct{}{}:
+			case <-ctx.Done():
+				return errors.Join(stopped, ctx.Err())
+			}
 		}
 	}
 	return stopped
@@ -98,13 +85,12 @@ func (e *Endpoint) take(message micro.Request) {
 	}
 	select {
 	case e.slots <- struct{}{}:
-		until := time.Now().Add(answerBound)
 		go func() {
 			defer func() { <-e.slots }()
-			e.publish(reply, e.serve(caller, data), until)
+			e.publish(reply, e.serve(caller, data))
 		}()
 	default:
-		e.publish(reply, e.turnAway(caller, data), time.Time{})
+		e.publish(reply, e.turnAway(caller, data))
 	}
 }
 
@@ -186,29 +172,9 @@ func errorAnswer(err error) *nats.Msg {
 	}}
 }
 
-func (e *Endpoint) publish(reply string, answer *nats.Msg, until time.Time) {
+func (e *Endpoint) publish(reply string, answer *nats.Msg) {
 	answer.Subject = reply
-	err := e.conn.PublishMsg(answer)
-	for errors.Is(err, nats.ErrReconnectBufExceeded) && e.connectedBy(until) {
-		err = e.conn.PublishMsg(answer)
-	}
-	if err != nil {
-		e.logger.Error("role send's answer was not sent", "reply", answer.Subject, "error", err)
-	}
-}
-
-func (e *Endpoint) connectedBy(until time.Time) bool {
-	changed := e.conn.StatusChanged(nats.CONNECTED, nats.CLOSED)
-	defer e.conn.RemoveStatusListener(changed)
-	if e.conn.IsConnected() {
-		return true
-	}
-	timer := time.NewTimer(time.Until(until))
-	defer timer.Stop()
-	select {
-	case status := <-changed:
-		return status == nats.CONNECTED
-	case <-timer.C:
-		return false
+	if err := e.conn.PublishMsg(answer); err != nil {
+		e.logger.Error("an answer of the role service was not sent", "reply", reply, "error", err)
 	}
 }

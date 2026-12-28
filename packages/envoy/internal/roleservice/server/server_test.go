@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -137,75 +138,39 @@ func connectTo(t *testing.T, hub *testnatscallout.Hub, token string) *nats.Conn 
 	return conn
 }
 
-func TestASendThatRunsWhileTheServiceConnectsAgainIsAnswered(t *testing.T) {
+func TestASendThatRunsWhileTheNextShiftFollowsIsAnswered(t *testing.T) {
 	t.Parallel()
-	type running struct {
-		conn    *nats.Conn
-		proxy   *testnats.Proxy
-		release func()
-		passed  *nats.Subscription
+	_, url := testnats.Start(t)
+	dials := make(chan *nats.Conn, 64)
+	shifts := noStores(nil)
+	shifts.Left = leaves(4 * time.Second)
+	shifts.Calls = func() (*nats.Conn, error) {
+		conn, err := nats.Connect(url, nats.NoReconnect())
+		if err == nil {
+			dials <- conn
+		}
+		return conn, err
 	}
-	status := func(t *testing.T, conn *nats.Conn, want nats.Status) {
-		t.Helper()
-		testwait.Eventually(t, "the service's connection to be "+want.String(), func() bool { return conn.Status() == want })
-	}
-	for _, row := range []struct {
-		name            string
-		wait            time.Duration
-		meanwhile       func(t *testing.T, r running)
-		outcome, reason string
-	}{
-		{"the service renews its login", 24 * time.Hour, func(t *testing.T, r running) {
-			require.NoError(t, r.conn.ForceReconnect())
-		}, native.RoleSendOutcomeUnavailable, native.RoleUnavailableMaybeStored},
-		{"NATS ends the login and the listener answers after it", 24 * time.Hour, func(t *testing.T, r running) {
-			r.proxy.Cut()
-			status(t, r.conn, nats.RECONNECTING)
-			r.proxy.Restore()
-			status(t, r.conn, nats.CONNECTED)
-			require.NoError(t, r.conn.FlushWithContext(testwait.Context(t)), "NATS has the service's subscriptions again")
-			r.release()
-		}, native.RoleSendOutcomeDelivered, ""},
-		{"NATS ends the login and the listener answers meanwhile", time.Second, func(t *testing.T, r running) {
-			r.proxy.Cut()
-			status(t, r.conn, nats.RECONNECTING)
-			r.release()
-			_, err := r.passed.NextMsgWithContext(testwait.Context(t))
-			require.NoError(t, err, "the listener's answer")
-			r.proxy.Restore()
-		}, native.RoleSendOutcomeUnavailable, native.RoleUnavailableMaybeStored},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			_, url := testnats.Start(t)
-			proxy := testnats.StartProxy(t, url)
-			token := filepath.Join(t.TempDir(), "token")
-			require.NoError(t, os.WriteFile(token, []byte("a token"), 0o600))
-			values, err := ReadSettings([]string{"NATS_URLS=" + proxy.URL(), "NATS_SERVICE_TOKEN_FILE=" + token})
-			require.NoError(t, err)
-			conn, err := dial(values, slog.New(slog.DiscardHandler))
-			require.NoError(t, err)
-			t.Cleanup(conn.Close)
-			status(t, conn, nats.CONNECTED)
-			newRigOn(t, conn, row.wait)
-			held, answer := make(chan struct{}), accepted()
-			release := sync.OnceFunc(func() { close(held) })
-			t.Cleanup(release)
-			listener := newStandIn(t, url, func(request native.RolePassRequest) *native.RolePassAnswer {
-				<-held
-				return answer(request)
-			})
-			observer := testnats.Connect(t, url)
-			passed, err := observer.SubscribeSync(natsgrant.RoleServiceInbox + ".>")
-			require.NoError(t, err)
-			require.NoError(t, observer.Flush())
-			sent := newSession(t, url, sender, named("INFRA")).begin(t, sendOf(t, "publish.running", named("INFRA"), nil))
-			testwait.Receive(t, "the hand-over", listener.passes)
-			row.meanwhile(t, running{conn, proxy, release, passed})
-			got := testwait.Receive(t, "the running send's answer", sent)
-			require.Equal(t, []string{row.outcome, row.reason, ""}, []string{got.Outcome, got.Reason, got.text})
-		})
-	}
+	base, stop, ended := runShifts(t, shifts)
+	awaitReady(t, base, http.StatusOK)
+	held, answer := make(chan struct{}), accepted()
+	release := sync.OnceFunc(func() { close(held) })
+	defer release()
+	listener := newStandIn(t, url, func(request native.RolePassRequest) *native.RolePassAnswer {
+		<-held
+		return answer(request)
+	})
+	first := testwait.Receive(t, "the first connection", dials)
+	running := newSession(t, url, sender, named("INFRA")).begin(t, sendOf(t, "publish.running", named("INFRA"), nil))
+	testwait.Receive(t, "the hand-over", listener.passes)
+	second := testwait.Receive(t, "the next connection", dials)
+	testwait.Eventually(t, "the next shift to take the requests", func() bool { return second.NumSubscriptions() > 1 })
+	require.Equal(t, nats.CONNECTED, first.Status(), "the first connection stays open while a send runs")
+	release()
+	require.Equal(t, native.RoleSendOutcomeDelivered, testwait.Receive(t, "the running send's answer", running).Outcome)
+	testwait.Eventually(t, "the first connection to be closed", first.IsClosed)
+	stop()
+	require.NoError(t, testwait.Receive(t, "the service to stop", ended))
 }
 
 func TestADaemonSendsOnlyWhereTheTrustedScopesNameIt(t *testing.T) {
@@ -291,23 +256,13 @@ func TestAServiceWithNoTrustedScopesTakesDispatchsSends(t *testing.T) {
 	require.Equal(t, native.RoleSendRefusalForbiddenCaller, dispatch.send(t, sendOf(t, "publish.narrow", behind("dispatch:dispatch-a", named("INFRA")), fields)).Reason)
 }
 
-func TestAWriteThatNATSDoesNotTakeEndsWhileItsAnswerCanStillGoOut(t *testing.T) {
-	t.Parallel()
-	values, err := ReadSettings([]string{"NATS_URLS=nats://" + testport.Refused(t), "NATS_SERVICE_TOKEN_FILE=" + filepath.Join(t.TempDir(), "token")})
-	require.NoError(t, err)
-	conn, err := dial(values, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
-	t.Cleanup(conn.Close)
-	require.LessOrEqual(t, conn.Opts.FlusherTimeout, answerBound/2, "half of an answer's time is left to connect again and send it")
-}
-
-func runHere(t *testing.T, conn *nats.Conn) (base string, stop context.CancelFunc, ended <-chan error) {
+func runShifts(t *testing.T, shifts *Shifts) (base string, stop context.CancelFunc, ended <-chan error) {
 	t.Helper()
 	address, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	ctx, stop := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- runOn(ctx, conn, address, nil, slog.New(slog.DiscardHandler)) }()
+	go func() { done <- runOn(ctx, address, shifts, slog.New(slog.DiscardHandler)) }()
 	return "http://" + address.Addr().String(), stop, done
 }
 
@@ -328,23 +283,25 @@ func TestTheServiceIsNotReadyWhereNATSRefusesItsSubscription(t *testing.T) {
 				return testnats.GrantedUsersConfig(testnats.StaticUser{NKey: public, Publish: granted.Publish, Subscribe: subscribe})
 			}
 			hub, url := testnats.StartConfig(t, config(row.subscribe), []string{"-js"}, false)
-			conn, err := nats.Connect(url, testnats.SeedOption(t, seed), nats.CustomInboxPrefix(natsgrant.RoleServiceInbox), nats.ReconnectWait(time.Millisecond), nats.MaxReconnects(-1))
-			require.NoError(t, err)
-			t.Cleanup(conn.Close)
-			reconnect := func() {
-				before := conn.Stats().Reconnects
-				require.NoError(t, conn.ForceReconnect())
-				testwait.Eventually(t, "a new connection", func() bool { return conn.IsConnected() && conn.Stats().Reconnects > before })
+			dials := make(chan *nats.Conn, 64)
+			shifts := noStores(nil)
+			shifts.Calls = func() (*nats.Conn, error) {
+				conn, err := nats.Connect(url, testnats.SeedOption(t, seed), nats.CustomInboxPrefix(natsgrant.RoleServiceInbox), nats.NoReconnect())
+				if err == nil {
+					dials <- conn
+				}
+				return conn, err
 			}
-			base, stop, ended := runHere(t, conn)
-			for range 5 {
-				awaitReady(t, base, http.StatusServiceUnavailable)
-				_, body := health(t, base, "/readyz")
-				require.Equal(t, "NATS refused a subscription of the service", body.Error)
-				reconnect()
+			base, stop, ended := runShifts(t, shifts)
+			for range 3 {
+				testwait.Eventually(t, "the service to say that NATS refused it", func() bool {
+					status, body := health(t, base, "/readyz")
+					return status == http.StatusServiceUnavailable && body.Error == "NATS refused a subscription of the service"
+				})
+				testwait.Receive(t, "a connection", dials).Close()
 			}
 			require.NoError(t, hub.Reload(t, config(granted.Subscribe)))
-			reconnect()
+			testwait.Receive(t, "the last connection with the old rights", dials).Close()
 			awaitReady(t, base, http.StatusOK)
 			stop()
 			require.NoError(t, testwait.Receive(t, "the service to stop", ended))
@@ -356,7 +313,7 @@ func TestTheServiceAnswersASendThatRunsWhenItIsStopped(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	conn := testnats.Connect(t, url)
-	base, stop, ended := runHere(t, conn)
+	base, stop, ended := runShifts(t, noStores(conn))
 	awaitReady(t, base, http.StatusOK)
 	held, answer := make(chan struct{}), accepted()
 	release := sync.OnceFunc(func() { close(held) })
@@ -386,21 +343,26 @@ func TestTheServiceAnswersASendThatRunsWhenItIsStopped(t *testing.T) {
 func TestSettings(t *testing.T) {
 	t.Parallel()
 	const scope = `{"scope":"named","read_only":false,"approve_only":false,"projects":["INFRA"],"binding_generation":0}`
-	urls, token := "NATS_URLS=nats://a:4222, nats://b:4222", "NATS_SERVICE_TOKEN_FILE=/run/token"
+	urls, token := "NATS_URLS=nats://127.0.0.1:4222, nats://localhost:4223", "NATS_SERVICE_TOKEN_FILE=/run/token"
 	trusted := func(rows string) []string { return []string{urls, token, "ENVOY_ROLE_TRUSTED_SCOPES=" + rows} }
 	values, err := ReadSettings(append(trusted(`[{"kind":"daemon","identity":"infra","scope":`+scope+`}]`), "ENVOY_ALLOW_REMOTE_NATS=1", "PATH=/bin"))
 	require.NoError(t, err)
-	require.Equal(t, []string{"nats://a:4222", "nats://b:4222"}, values.NATSURLs)
+	require.Equal(t, []string{"nats://127.0.0.1:4222", "nats://localhost:4223"}, values.NATSURLs)
 	require.Equal(t, ":9040", values.Listen)
 	require.Equal(t, behind("daemon:infra", named("INFRA")), *values.Trusted.scopeOf(native.RoleServiceCaller{Kind: native.RoleCallerDaemon, Identity: "infra"}))
 	require.Nil(t, values.Trusted.scopeOf(native.RoleServiceCaller{Kind: native.RoleCallerOperator, Identity: "infra"}))
-	remote, set := values.lookup("ENVOY_ALLOW_REMOTE_NATS")
-	require.True(t, set)
-	require.Equal(t, "1", remote)
-	_, set = values.lookup("NATS_NKEY_SEED")
-	require.False(t, set)
+	_, err = ReadSettings([]string{"NATS_URLS=nats://a:4222", token, "ENVOY_ALLOW_REMOTE_NATS=1"})
+	require.NoError(t, err)
+	require.Zero(t, values.Limit, "no setting is no limit")
 	_, err = ReadSettings([]string{urls, "NATS_SERVICE_GOOGLE_AUDIENCE=envoy-nats", "ENVOY_ROLE_LISTEN_ADDR=127.0.0.1:1"})
 	require.NoError(t, err)
+	limited := func(settings ...string) []string { return append([]string{urls, token}, settings...) }
+	values, err = ReadSettings(limited("ENVOY_SENDER_MESSAGES_PER_MINUTE=120"))
+	require.NoError(t, err)
+	require.Equal(t, ratelimit.Limit{Every: 500 * time.Millisecond, Burst: 120}, values.Limit)
+	values, err = ReadSettings(limited("ENVOY_SENDER_MESSAGES_PER_MINUTE=120", "ENVOY_SENDER_MESSAGE_BURST=7"))
+	require.NoError(t, err)
+	require.Equal(t, 7, values.Limit.Burst)
 	row := func(kind, identity, scope string) string {
 		return `{"kind":"` + kind + `","identity":"` + identity + `","scope":` + scope + `}`
 	}
@@ -415,10 +377,15 @@ func TestSettings(t *testing.T) {
 		{"no servers", "NATS_URLS", []string{token}},
 		{"blank servers", "NATS_URLS", []string{"NATS_URLS= , ", token}},
 		{"credential in a server", "NATS_URLS", []string{"NATS_URLS=nats://user:secret@a:4222", token}},
+		{"server on another machine", "entry 2 is on another machine, which wants ENVOY_ALLOW_REMOTE_NATS=1", []string{"NATS_URLS=nats://localhost:4222,nats://a:4222", token}},
 		{"no credential", "NATS_SERVICE_TOKEN_FILE", []string{urls}},
 		{"two credentials", "NATS_SERVICE_GOOGLE_AUDIENCE", []string{urls, token, "NATS_SERVICE_GOOGLE_AUDIENCE=envoy-nats"}},
 		{"address with no port", "ENVOY_ROLE_LISTEN_ADDR", []string{urls, token, "ENVOY_ROLE_LISTEN_ADDR=localhost"}},
 		{"port 0", "ENVOY_ROLE_LISTEN_ADDR", []string{urls, token, "ENVOY_ROLE_LISTEN_ADDR=:0"}},
+		{"rate below 0", "ENVOY_SENDER_MESSAGES_PER_MINUTE", limited("ENVOY_SENDER_MESSAGES_PER_MINUTE=-1")},
+		{"rate that the listener refuses", "ENVOY_SENDER_MESSAGES_PER_MINUTE", limited("ENVOY_SENDER_MESSAGES_PER_MINUTE=60001")},
+		{"burst of nothing", "ENVOY_SENDER_MESSAGE_BURST", limited("ENVOY_SENDER_MESSAGES_PER_MINUTE=1", "ENVOY_SENDER_MESSAGE_BURST=0")},
+		{"burst without a rate", "ENVOY_SENDER_MESSAGE_BURST", limited("ENVOY_SENDER_MESSAGE_BURST=5")},
 		{"scopes that are no array", "ENVOY_ROLE_TRUSTED_SCOPES", trusted(`{}`)},
 		{"null scopes", "ENVOY_ROLE_TRUSTED_SCOPES", trusted(`null`)},
 		{"two arrays", "ENVOY_ROLE_TRUSTED_SCOPES", trusted(`[] []`)},

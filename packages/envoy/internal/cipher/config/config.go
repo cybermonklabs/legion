@@ -1135,6 +1135,9 @@ type Config struct {
 	// the entry out before the auth service goes back to one. A dispatch entry sends to a role
 	// under its machine id (natsgrant.RoleDispatch), which two accounts of one Dispatch may both
 	// name;
+	// role-storage, the role service's storage identity (natsgrant.RoleStorage): it takes no
+	// machine id, requires * and uses the CONNECT user role-storage (natscred.RoleStorageUser), so
+	// its account may also hold the entry of the role service's other sign-in;
 	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
 	// and whose token alone writes the hold through /v1/nats-hold; or probe, the hold's one probe;
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which

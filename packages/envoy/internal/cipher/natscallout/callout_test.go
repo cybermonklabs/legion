@@ -580,7 +580,7 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	short := newSession(t, "ses_short", 7*time.Minute)
 	deadline := newSession(t, "ses_deadline", time.Hour)
 	deadline.answer.NotHeldUntil = time.Now().Add(5 * time.Minute).Unix()
-	more, err := config.ParseNATSServices("edge-listener/edge-a/PRIV="+edgeAccount+" role-service/-/*="+roleServiceAccount, boot.Settings{})
+	more, err := config.ParseNATSServices("edge-listener/edge-a/PRIV="+edgeAccount+" role-service/-/*="+roleServiceAccount+" role-storage/-/*="+roleServiceAccount, boot.Settings{})
 	require.NoError(t, err)
 
 	capped := func(decided time.Time) time.Time { return decided.Add(limit) }
@@ -609,6 +609,7 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 		{"probe", natscred.ServiceUser, long(probeAccount), capped},
 		{"operator", natscred.ServiceUser, long(operatorAccount), tenMinutes},
 		{"role-service", natscred.RoleServiceUser, long(roleServiceAccount), tenMinutes},
+		{"role-storage", natscred.RoleStorageUser, long(roleServiceAccount), tenMinutes},
 		{"a role service whose token expires in 7 minutes", natscred.RoleServiceUser,
 			platformToken{account: roleServiceAccount, issued: issued, expiry: issued.Add(7 * time.Minute)}, at(issued.Add(7 * time.Minute))},
 		{"a daemon whose token expires in 12 minutes", natscred.ServiceUser,

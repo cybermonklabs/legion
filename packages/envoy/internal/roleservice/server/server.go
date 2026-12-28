@@ -7,13 +7,14 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -25,44 +26,52 @@ import (
 // send its answer and close.
 const DrainLimit = native.RolePassWait + 2*time.Second
 
-const writeDeadline = answerBound / 2
-
-// Run serves until ctx ends, and then drains. The NATS connection is made in the background and
-// again after each loss, so Run ends early only where a setting or the HTTP address does not serve.
+// Run serves until ctx ends, and then drains. The NATS connections are made in the background and
+// again after each loss, so Run ends early only where the HTTP address does not serve.
 func Run(ctx context.Context, values Values, logger *slog.Logger) error {
 	listener, err := net.Listen("tcp", values.Listen)
 	if err != nil {
 		return err
 	}
 	defer listener.Close()
-	conn, err := dial(values, logger)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	return runOn(ctx, conn, listener, values.Trusted, logger)
+	return runOn(ctx, listener, &Shifts{
+		Trusted: values.Trusted, Left: loginLeft, Options: roleservice.Options{Charge: chargeOf(values.Limit)},
+		Calls: func() (*nats.Conn, error) {
+			option, _ := natscred.RoleService(values.credential)
+			return connect("envoy-role-service", values.NATSURLs, option, natsgrant.RoleServiceInbox, logger)
+		},
+		Stores: func() (*nats.Conn, error) {
+			option, _ := natscred.RoleStorage(values.credential)
+			return connect("envoy-role-service-stores", values.NATSURLs, option, natsgrant.RoleStorageInbox, logger)
+		},
+	}, logger)
 }
 
-func dial(values Values, logger *slog.Logger) (*nats.Conn, error) {
-	option, keeper := natscred.RoleService(values.credential)
-	return bus.Dial("envoy-role-service", values.NATSURLs, values.lookup, bus.WithCredential(option, keeper),
-		bus.WithInboxPrefix(natsgrant.RoleServiceInbox), bus.WithConnectInBackground(), bus.WithSilentCutDetection(),
-		bus.WithWriteDeadline(writeDeadline), bus.WithLogger(logger))
+func connect(name string, urls []string, credential nats.Option, inbox string, logger *slog.Logger) (*nats.Conn, error) {
+	return nats.Connect(strings.Join(urls, ","), nats.Name(name), credential, nats.CustomInboxPrefix(inbox), nats.NoReconnect(),
+		nats.Timeout(5*time.Second), nats.PingInterval(time.Second), nats.MaxPingsOutstanding(2), nats.FlusherTimeout(5*time.Second),
+		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
+			logger.Error("NATS reports an error on a connection", "connection", name, "error", err)
+		}))
 }
 
-func runOn(ctx context.Context, conn *nats.Conn, listener net.Listener, trusted TrustedScopes, logger *slog.Logger) error {
+func runOn(ctx context.Context, listener net.Listener, shifts *Shifts, logger *slog.Logger) error {
 	registry := metrics.New()
-	sends := NewSends(registry)
-	endpoint, err := Serve(conn, NewPass(conn, logger, sends), trusted, sends, logger)
-	if err != nil {
-		return err
-	}
+	shifts.Sends = NewSends(registry)
+	shifts.Options.Now, shifts.Options.Logger, shifts.Options.Signals = time.Now, logger, roleservice.NewSignals(registry)
+	working, endWork := context.WithCancel(context.WithoutCancel(ctx))
+	defer endWork()
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		shifts.Run(working)
+	}()
 	var stopping atomic.Bool
 	server := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: routes(registry, func() string {
 		if stopping.Load() {
 			return "stopping"
 		}
-		return endpoint.notSubscribed()
+		return shifts.NotReady()
 	})}
 	failed := make(chan error, 1)
 	go func() { failed <- server.Serve(listener) }()
@@ -77,30 +86,20 @@ func runOn(ctx context.Context, conn *nats.Conn, listener net.Listener, trusted 
 	}
 	stopped := serviceboot.Run(ctx, DrainLimit, func(ctx context.Context) error {
 		stopping.Store(true)
-		return errors.Join(endpoint.Stop(ctx), drain(ctx, conn), server.Shutdown(ctx))
+		endWork()
+		var answered error
+		select {
+		case <-ended:
+		case <-ctx.Done():
+			answered = ctx.Err()
+		}
+		return errors.Join(answered, server.Shutdown(ctx))
 	})
 	if err := errors.Join(served, stopped); err != nil {
 		return err
 	}
 	logger.Info("role service stopped")
 	return nil
-}
-
-func drain(ctx context.Context, conn *nats.Conn) error {
-	if !conn.IsConnected() {
-		return nil
-	}
-	closed := conn.StatusChanged(nats.CLOSED)
-	defer conn.RemoveStatusListener(closed)
-	if err := conn.Drain(); err != nil {
-		return err
-	}
-	select {
-	case <-closed:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
 }
 
 func routes(registry *metrics.Registry, notReady func() string) http.Handler {
