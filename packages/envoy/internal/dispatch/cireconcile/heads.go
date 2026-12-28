@@ -319,6 +319,9 @@ func actionsSuites(runs []github.CheckRun) []string {
 func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pullHead, items []github.RepoStatus) (changedRecord, ok bool) {
 	ok = true
 	for i := range items {
+		if ctx.Err() != nil {
+			return changedRecord, false
+		}
 		observation, mapped := githubRepoStatusObservation(&items[i], head.owner, head.repo, head.number, head.sha)
 		if !mapped {
 			continue
@@ -359,6 +362,9 @@ func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHea
 func (r *Reconciler) recordSuites(ctx context.Context, writer Writer, head pullHead, items []github.CheckSuite) (changedRecord, ok bool) {
 	ok = true
 	for i := range items {
+		if ctx.Err() != nil {
+			return changedRecord, false
+		}
 		observation, mapped := githubCheckSuiteObservation(&items[i], head.owner, head.repo, head.number)
 		if !mapped || observation.Status != "completed" ||
 			!contracts.GithubSuiteCanHold(observation.AppID) || contracts.VerdictAppsOwnSuite(observation, r.VerdictAppID) {
