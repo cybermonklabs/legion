@@ -361,6 +361,7 @@ describe("event delivery over host-abi", () => {
     await conn1.subscribe();
 
     const delivery1 = server.deliver(session, "evt-replace", { type: "noop" });
+    delivery1.catch(() => {});
 
     conn1.close();
     openGate();
@@ -428,6 +429,7 @@ describe("event delivery over host-abi", () => {
     await conn.subscribe();
 
     const delivery = server2.deliver(session, "evt-stop", { type: "noop" });
+    delivery.catch(() => {});
 
     await server2.stop();
     openGate();
@@ -462,5 +464,145 @@ describe("event delivery over host-abi", () => {
 
     connA.close();
     connB.close();
+  });
+
+  test("stop drains bare bound (non-subscribed) connections", async () => {
+    const socketDir2 = mkdtempSync(join(tmpdir(), "host-abi-bare-"));
+    const server2 = await startHostAbiServer({
+      hostPid: readPpid(),
+      socketDir: socketDir2,
+    });
+    server2.onMethod("ping", async () => "pong");
+    const session = uniqueSession("bare");
+    server2.register({
+      session,
+      major: HOST_ABI_MAJOR,
+      capabilities: [],
+    });
+
+    const client = new HostAbiClient({ socketPath: server2.socketPath });
+    const conn = await client.connect(session);
+    const pong = await conn.call("ping");
+    expect(pong).toBe("pong");
+
+    await server2.stop();
+  });
+
+  test("single-socket rebind retires old session subscription and pending", async () => {
+    const sessionA = registerSession(uniqueSession("dispatch-a"));
+    const sessionB = registerSession(uniqueSession("dispatch-b"));
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+
+    const { promise: connPromise, resolve: resolveConn } =
+      Promise.withResolvers<Socket>();
+    const raw = createConnection(server.socketPath, () => resolveConn(raw));
+    const sock = await connPromise;
+    const conn = new HostAbiConnection(sock);
+
+    await conn.bind(sessionA, HOST_ABI_MAJOR);
+
+    const { promise: gate, resolve: openGate } = Promise.withResolvers<void>();
+    conn.onEvent(async (e) => {
+      await gate;
+      return { id: e.id, accepted: true, result: "a-late" };
+    });
+    await conn.subscribe();
+
+    const deliveryA = server.deliver(sessionA, "evt-rebind", { type: "noop" });
+    deliveryA.catch(() => {});
+
+    await conn.bind(sessionB, HOST_ABI_MAJOR);
+
+    openGate();
+    try {
+      await deliveryA;
+      expect.unreachable("old delivery should have been rejected");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiDeliveryError);
+      expect((err as HostAbiDeliveryError).code).toBe("SUBSCRIBER_DISCONNECTED");
+    }
+
+    conn.onEvent(async (e) => ({ id: e.id, accepted: true, result: "b-handled" }));
+    await conn.subscribe();
+
+    const deliveryB = await server.deliver(sessionB, "evt-rebind-b", { type: "noop" });
+    expect(deliveryB.result).toBe("b-handled");
+
+    try {
+      await server.deliver(sessionA, "evt-after-rebind", { type: "noop" });
+      expect.unreachable("old session should have no subscriber");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiDeliveryError);
+      expect((err as HostAbiDeliveryError).code).toBe("NO_SUBSCRIBER");
+    }
+
+    conn.close();
+  });
+
+  test("unregister clears subscription and rejects pending delivery", async () => {
+    const session = registerSession(uniqueSession("dispatch"));
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+    const conn = await client.connect(session);
+
+    const { promise: gate, resolve: openGate } = Promise.withResolvers<void>();
+    conn.onEvent(async (e) => {
+      await gate;
+      return { id: e.id, accepted: true };
+    });
+    await conn.subscribe();
+
+    const delivery = server.deliver(session, "evt-unreg", { type: "noop" });
+    delivery.catch(() => {});
+
+    server.unregister(session);
+    openGate();
+
+    try {
+      await delivery;
+      expect.unreachable("delivery should have been rejected on unregister");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiDeliveryError);
+      expect((err as HostAbiDeliveryError).code).toBe("SUBSCRIBER_DISCONNECTED");
+    }
+
+    try {
+      await server.deliver(session, "evt-after-unreg", { type: "noop" });
+      expect.unreachable("should have no subscriber after unregister");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiDeliveryError);
+      expect((err as HostAbiDeliveryError).code).toBe("NO_SUBSCRIBER");
+    }
+
+    conn.close();
+  });
+
+  test("unregister blocks event ID reuse from stale socket", async () => {
+    const session = registerSession(uniqueSession("dispatch"));
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+
+    const conn1 = await client.connect(session);
+    conn1.onEvent(async (e) => ({ id: e.id, accepted: true, result: "first" }));
+    await conn1.subscribe();
+
+    const d1 = await server.deliver(session, "reuse-id", { type: "noop" });
+    expect(d1.result).toBe("first");
+
+    server.unregister(session);
+    conn1.close();
+
+    server.register({
+      session,
+      major: HOST_ABI_MAJOR,
+      capabilities: ["subscribe"],
+    });
+
+    const conn2 = await client.connect(session);
+    conn2.onEvent(async (e) => ({ id: e.id, accepted: true, result: "second" }));
+    await conn2.subscribe();
+
+    const d2 = await server.deliver(session, "reuse-id", { type: "noop" });
+    expect(d2.result).toBe("second");
+
+    conn2.close();
   });
 });

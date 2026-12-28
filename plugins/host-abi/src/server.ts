@@ -140,9 +140,9 @@ export async function startHostAbiServer(
 
   const peerCreds = new WeakMap<Socket, PeerCredentials | null>();
   const bindings = new WeakMap<Socket, BoundConnection>();
+  const allConnectedSockets = new Set<Socket>();
 
   const subscribers = new Map<string, Socket>();
-  const allSubscriberSockets = new Set<Socket>();
   const pendingDeliveries = new Map<
     string,
     {
@@ -157,9 +157,9 @@ export async function startHostAbiServer(
     return `${session}\0${id}`;
   }
 
-  function rejectPendingForSocket(socket: Socket, session: string): void {
+  function rejectPendingForSession(session: string): void {
     for (const [key, entry] of pendingDeliveries) {
-      if (entry.socket === socket) {
+      if (entry.session === session) {
         pendingDeliveries.delete(key);
         entry.reject(
           new HostAbiDeliveryError(
@@ -171,7 +171,26 @@ export async function startHostAbiServer(
     }
   }
 
+  function clearSessionSubscription(session: string): void {
+    const sub = subscribers.get(session);
+    if (sub !== undefined) {
+      subscribers.delete(session);
+      rejectPendingForSession(session);
+    }
+  }
+
+  function retireSocketBinding(socket: Socket): void {
+    const old = bindings.get(socket);
+    if (old !== undefined) {
+      const sub = subscribers.get(old.session);
+      if (sub === socket) {
+        clearSessionSubscription(old.session);
+      }
+    }
+  }
+
   function handleConnection(socket: Socket): void {
+    allConnectedSockets.add(socket);
     const fd = socketFd(socket);
     if (fd < 0) {
       peerCreds.set(socket, null);
@@ -193,15 +212,8 @@ export async function startHostAbiServer(
     });
 
     socket.on("close", () => {
-      allSubscriberSockets.delete(socket);
-      const bound = bindings.get(socket);
-      if (bound !== undefined) {
-        const sub = subscribers.get(bound.session);
-        if (sub === socket) {
-          subscribers.delete(bound.session);
-        }
-        rejectPendingForSocket(socket, bound.session);
-      }
+      allConnectedSockets.delete(socket);
+      retireSocketBinding(socket);
     });
   }
 
@@ -259,6 +271,7 @@ export async function startHostAbiServer(
         });
         return;
       }
+      retireSocketBinding(socket);
       bindings.set(socket, { peerPid: creds.pid, session, major });
       respond(socket, { ok: true, result: { bound: session } });
       return;
@@ -320,11 +333,10 @@ export async function startHostAbiServer(
       }
 
       if (existing !== undefined && existing !== socket && existing.destroyed) {
-        rejectPendingForSocket(existing, bound.session);
+        rejectPendingForSession(bound.session);
       }
 
       subscribers.set(bound.session, socket);
-      allSubscriberSockets.add(socket);
       respond(socket, { ok: true, result: { subscribed: true } });
       return;
     }
@@ -378,6 +390,7 @@ export async function startHostAbiServer(
     },
     unregister(session: string) {
       sessions.delete(session);
+      clearSessionSubscription(session);
     },
     onMethod(method: string, handler: HostAbiMethodHandler) {
       methods.set(method, handler);
@@ -409,16 +422,13 @@ export async function startHostAbiServer(
       return promise;
     },
     async stop() {
-      for (const sock of allSubscriberSockets) {
-        const bound = bindings.get(sock);
-        if (bound !== undefined) {
-          rejectPendingForSocket(sock, bound.session);
-        }
+      for (const sock of allConnectedSockets) {
+        retireSocketBinding(sock);
         if (!sock.destroyed) {
           sock.destroy();
         }
       }
-      allSubscriberSockets.clear();
+      allConnectedSockets.clear();
       subscribers.clear();
 
       const { promise, resolve } = Promise.withResolvers<void>();
