@@ -17,10 +17,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"so no upload runs as a script (a browser may still reuse unasked, for up to a year, a copy it stored " +
 			"under a JavaScript type from an earlier release, but not a download=true copy, which it asks for " +
 			"again), with Content-Disposition: attachment naming the artifact's name, " +
-			"-v<number> before the extension for an older version (report-v2.pdf), and Cache-Control: private, " +
-			"max-age=31536000, immutable. download=true answers with Content-Disposition: attachment under that " +
-			"name and Cache-Control: private, no-cache, and a document as its Markdown, text/markdown, its name ending in " +
-			".md when the stored name has no Markdown extension. A version's author carries proven: true only when the " +
+			"-v<number> before the extension for an older version (report-v2.pdf). Successful answers, including 304, " +
+			"carry Cache-Control: private, no-cache so each use revalidates the request's caller. All answers vary on " +
+			"Authorization, Cookie, X-Dispatch-User and X-Goog-IAP-JWT-Assertion, beside their other Vary fields. " +
+			"Caller-bearing errors carry private, no-store unless they already prohibit storage. download=true answers " +
+			"with Content-Disposition: attachment under that name, and a document as its Markdown, text/markdown, " +
+			"its name ending in .md when the stored name has no Markdown extension. A version's author carries proven: true only when the " +
 			"credential of every write that author made to the version proved it. include=blocks adds to a document " +
 			"version's JSON that version's typed blocks, each under the id its opening line writes, with byte ranges into " +
 			"the markdown of the same answer: the version as this build renders it. With include=blocks, " +

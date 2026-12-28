@@ -1478,14 +1478,14 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 			const answerType = "text/markdown; charset=utf-8"
 			if requestAPIVersion(r) == apiV2 {
 				tag := versionETag(markdown, filename, answerType)
-				if versionNotModified(w, r, tag, downloadCacheControl) {
+				if versionNotModified(w, r, tag) {
 					return
 				}
 				w.Header().Set("ETag", tag)
 			}
 			w.Header().Set("Content-Type", answerType)
 			w.Header().Set("Content-Disposition", attachmentDisposition(filename))
-			w.Header().Set("Cache-Control", downloadCacheControl)
+			w.Header().Set("Cache-Control", taggedAnswerCacheControl)
 			w.Header().Set("Content-Length", strconv.Itoa(len(markdown)))
 			w.WriteHeader(http.StatusOK)
 			_, _ = io.WriteString(w, markdown)
@@ -1530,7 +1530,7 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		return
 	}
 	filename := versionFilename(artifact.Name, false, number, newer)
-	s.serveFileVersion(w, r, artifact.ID, filename, number, options.download, content, contentType, sha, size)
+	s.serveFileVersion(w, r, artifact.ID, filename, number, content, contentType, sha, size)
 }
 
 const newerVersionProbe = `(select newer.number from artifact_versions newer where newer.artifact_id = $1 and newer.number > $2 order by newer.number limit 1) is not null`
