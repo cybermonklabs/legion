@@ -449,14 +449,13 @@ class SizeRatchetTest(unittest.TestCase):
         self.base_list.write_text(row(MOVED, **budget))
         self.addCleanup(self.base_list.write_text, row() + row(SHORT, deadline=30))
         approved = native_refill_rule()
+        base = [rule(MOVED, **budget)]
         with patch("bazel_patterns.query_lines", return_value=[approved]):
-            result = self.check(
+            self.check(
                 [approved], row(native, moved_from=MOVED, **budget),
-                base=[rule(MOVED, **budget)], errors=(f"{native}: native refill budget requires",),
+                base=base, errors=(f"{native}: native refill budget requires",),
             )
-        for requirement in ('exactly the tags "manual" and "deadline:3600"', "omit the from column"):
-            with self.subTest(requirement=requirement):
-                self.assertIn(requirement, result.errors[0])
+            self.check([approved], row(native, **budget), base=base)
 
     def test_native_refill_requires_independent_literal_attributes_and_keeps_flat_data(self):
         native = "//packages/envoy/scripts:e2e_refill_native"
@@ -473,6 +472,7 @@ class SizeRatchetTest(unittest.TestCase):
             ("conditional", True), ("conditional", False), ("duplicate", False),
             ("literal", True), ("literal", False), ("empty", True), ("changed args", True),
             ("changed kind", True),
+            ("missing shard count", True), ("foreign exact rule", True),
         ):
             with self.subTest(shape=shape, use_saved=use_saved):
                 raw = json.loads(native_refill_rule())
@@ -497,6 +497,10 @@ class SizeRatchetTest(unittest.TestCase):
                     attrs["args"]["stringListValue"].append("extra")
                 elif shape == "changed kind":
                     raw["rule"]["ruleClass"] = "py_test"
+                elif shape == "missing shard count":
+                    raw["rule"]["attribute"].remove(attrs["shard_count"])
+                elif shape == "foreign exact rule":
+                    raw["rule"]["name"] = "//pkg:other"
 
                 def query(pattern, output, flags, **kwargs):
                     if pattern == "//...":
@@ -513,8 +517,19 @@ class SizeRatchetTest(unittest.TestCase):
                     self.assertEqual(result.errors, [])
                 else:
                     self.assertEqual(len(result.errors), 1, result.errors)
-                    diagnostic = "could not verify the literal native refill attributes" if shape == "empty" else "native refill budget requires"
+                    diagnostic = (
+                        "could not verify the literal native refill attributes"
+                        if shape in ("empty", "foreign exact rule") else "native refill budget requires"
+                    )
                     self.assertIn(diagnostic, result.errors[0])
+
+    def test_native_refill_rejects_a_foreign_flattened_record(self):
+        record = json.loads(native_refill_rule())
+        other = "//pkg:other"
+        record["rule"]["name"] = other
+        flattened = RuleGraph([json.dumps(record)]).rules[other]
+        with patch("bazel_patterns.query_lines", return_value=[native_refill_rule()]):
+            self.assertFalse(size_ratchet.native_refill_literals_match(flattened))
 
     def test_native_refill_requires_typed_literal_environment_in_both_queries(self):
         native = "//packages/envoy/scripts:e2e_refill_native"

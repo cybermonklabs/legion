@@ -503,10 +503,11 @@ class Earlier:
 
 
 def native_refill_literal_attributes(rule, names):
-    attrs = [
-        attr for attr in json.loads(rule.line)["rule"]["attribute"]
-        if attr["name"] in names
-    ]
+    record = json.loads(rule.line)
+    raw = record["rule"]
+    if (record["type"], raw["name"], raw["ruleClass"]) != ("RULE", NATIVE_REFILL, rule.kind):
+        return False
+    attrs = [attr for attr in raw["attribute"] if attr["name"] in names]
     if len(attrs) != len({attr["name"] for attr in attrs}):
         return False
     if any("selectorList" in attr or attr.get("type") == "SELECTOR_LIST" for attr in attrs):
@@ -528,7 +529,20 @@ def native_refill_literal_attributes(rule, names):
 
 
 def native_refill_literals_match(rule):
-    """Verify the native exception with a separate query that preserves selectors."""
+    """Verify the exact declaration against the inventory and a query that preserves selectors."""
+    budget = NATIVE_REFILL_ROW.budget
+    platforms = tuple(platform.lstrip("@") for platform in values(rule.attrs.get("target_compatible_with")))
+    if not (
+        rule.kind == "sh_test"
+        and values(rule.attrs.get("size")) == (budget.size,)
+        and values(rule.attrs.get("timeout")) == (budget.timeout,)
+        and "shard_count" in rule.attrs and shard_count(rule) == 0
+        and set(values(rule.attrs.get("tags"))) == {"manual", f"deadline:{budget.deadline}"}
+        and sorted(platforms) == ["platforms//cpu:aarch64", "platforms//os:linux"]
+        and values(rule.attrs.get("srcs")) == (DEADLINE_RUNNER,)
+        and values(rule.attrs.get("args")) == NATIVE_REFILL_ARGS
+    ):
+        return False
     attributes = ("size", "timeout", "target_compatible_with", "tags", "srcs", "args")
     names = (*attributes, "shard_count", "env", "env_inherit")
     flags = ("--noproto:locations", "--noproto:flatten_selects", "--proto:default_values",
@@ -540,10 +554,25 @@ def native_refill_literals_match(rule):
     native = exact.rules[NATIVE_REFILL]
     return (
         native.kind == rule.kind
+        and "shard_count" in native.attrs
         and shard_count(native) == shard_count(rule)
         and native_refill_literal_attributes(native, names)
         and native_refill_literal_attributes(rule, names)
         and all(values(native.attrs.get(name)) == values(rule.attrs.get(name)) for name in attributes)
+    )
+
+
+def native_refill_problem(rule):
+    try:
+        if native_refill_literals_match(rule):
+            return None
+    except (QueryFailed, AttributeError, KeyError, TypeError, ValueError) as error:
+        return f"{NATIVE_REFILL}: could not verify the literal native refill attributes: {error}"
+    return (
+        f"{NATIVE_REFILL}: native refill budget requires the unsharded manual Linux Arm64 "
+        "e2e-refill.sh invocation under deadline.sh 3600 with --original-fixtures --scenario all, "
+        "the NATS 2.14.10 runfile environment, and no declared inherited environment names. "
+        'Use exactly the tags "manual" and "deadline:3600".'
     )
 
 
@@ -561,28 +590,10 @@ def ledger(graph, budgets, rows, earlier, problems, warnings, inherited):
         shown = ", ".join(budget.fields())
         row = rows.get(label)
         if label == NATIVE_REFILL:
-            rule = graph.rules[label]
-            platforms = tuple(platform.lstrip("@") for platform in graph.values(label, "target_compatible_with"))
-            valid = (
-                budget == NATIVE_REFILL_ROW.budget
-                and rule.kind == "sh_test"
-                and shards == 0
-                and set(graph.values(label, "tags")) == {"manual", "deadline:3600"}
-                and sorted(platforms) == ["platforms//cpu:aarch64", "platforms//os:linux"]
-                and graph.values(label, "srcs") == (DEADLINE_RUNNER,)
-                and graph.values(label, "args") == NATIVE_REFILL_ARGS
-                and (row is None or row.moved_from is None)
-            )
-            try:
-                if not valid or not native_refill_literals_match(rule):
-                    problems.append(
-                        f"{label}: native refill budget requires the unsharded manual Linux Arm64 "
-                        "e2e-refill.sh invocation under deadline.sh 3600 with --original-fixtures --scenario all, "
-                        "the NATS 2.14.10 runfile environment, and no declared inherited environment names. "
-                        'Use exactly the tags "manual" and "deadline:3600" and omit the from column.'
-                    )
-            except (QueryFailed, KeyError, TypeError, ValueError) as error:
-                problems.append(f"{label}: could not verify the literal native refill attributes: {error}")
+            if row and row.moved_from:
+                problems.append(f"{label}: native refill budget requires an exception row without a from column")
+            elif problem := native_refill_problem(graph.rules[label]):
+                problems.append(problem)
         if row is None:
             if budget.exceptional():
                 deadline_fix = (

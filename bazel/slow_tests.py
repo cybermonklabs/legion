@@ -26,6 +26,8 @@ of a --test_timeout value as written in .bazelrc or a workflow; a new or changed
 _shard_<n> part; and a raise of a row's seconds. The one row a change may add is a move: it names,
 in its note, the row or target it replaces, which the same change removes, and each removed row has
 one destination, with no more seconds than the row it replaces.
+The static check also accepts the exact native Envoy refill declaration under its shared
+budget exception. That exception requires no row in this file.
 """
 
 import argparse
@@ -518,27 +520,9 @@ def judge(dirs, rows, bep=None):
 # The static check.
 
 def public_tests(graph):
-    """Each test Bazel selects itself: not an inner test a wrapper runs (tagged manual and ci-inner or
-    ci-service-inner, in a wrapper's data, service or test)."""
-    internal = {"ci-inner", "ci-service-inner"}
-    tags = {label: set(graph.values(label, "tags")) for label in graph.tests()}
-    stack = [label for label, held in tags.items() if not internal & held]
-    inners = set()
-    while stack:
-        label = stack.pop()
-        kind = graph.rules[label].kind
-        links = [] if internal & tags[label] else [("data", "ci-inner")]
-        if kind == "timed_service_test":
-            links.append(("service", "ci-service-inner"))
-        elif kind == "service_test":
-            links.append(("test", "ci-service-inner"))
-        for attr, marker in links:
-            for inner in graph.values(label, attr):
-                if inner not in inners and {"manual", marker} <= tags.get(inner, set()):
-                    inners.add(inner)
-                    if marker == "ci-service-inner":
-                        stack.append(inner)
-    return sorted(tags.keys() - inners)
+    from size_ratchet import public_tests as ratchet_public_tests
+
+    return ratchet_public_tests(graph)
 
 
 def budgets(graph, caps, problems):
@@ -676,6 +660,8 @@ def base_graph_at(base, scratch):
 
 def check(graph, base_graph, head=None, base=None):
     """The problems of the tree against the change base. base_graph None: no base to compare."""
+    from size_ratchet import NATIVE_REFILL, native_refill_problem
+
     head = head or Tree()
     problems = []
     try:
@@ -732,6 +718,9 @@ def check(graph, base_graph, head=None, base=None):
                             f"may add one (cut the {'target' if case == TARGET else 'case'} to {LIMIT} s), "
                             "except a move, whose note reads `moved from <label> <case>` once per removed row")
             continue
+        if path_of(NATIVE_REFILL) in (path_of(label), path_of(source[0])):
+            problems.append(f"{EXCEPTIONS}: {label} {case}: native refill budget cannot be transferred")
+            continue
         moved.add((path_of(source[0]), source[1]))
         if (case == WHOLE) != (source[1] == WHOLE):
             problems.append(f"{EXCEPTIONS}: {label} {case} moves from {' '.join(source)}: a row for a target's "
@@ -750,8 +739,14 @@ def check(graph, base_graph, head=None, base=None):
         elif base_rows[source][0] is None or seconds > base_rows[source][0]:
             problems.append(f"{EXCEPTIONS}: {label} {case} moves with {seconds} s, above the limit of "
                             f"{' '.join(source)}")
-    for label in sorted(now.keys() - before.keys()):
-        if above(now[label]) and ((label, TARGET) not in rows or (label, TARGET) in base_rows):
+    for label in sorted((now.keys() - before.keys()) | (now.keys() & {NATIVE_REFILL})):
+        if not above(now[label]):
+            continue
+        if label == NATIVE_REFILL:
+            problem = native_refill_problem(graph.rules[label])
+            if problem:
+                problems.append(problem)
+        elif (label, TARGET) not in rows or (label, TARGET) in base_rows:
             size, timeout, limit = now[label]
             problems.append(f"{label}: a new test above {LIMIT} s ({size}, {timeout}, {limit} s): make it "
                             f'size = "small" with timeout "short", or move a test\'s limit in {EXCEPTIONS}')
