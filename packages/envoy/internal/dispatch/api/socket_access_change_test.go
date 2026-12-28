@@ -239,11 +239,11 @@ func TestAnOpenSocketReadsNothingOfItsOwnWhileNothingIsPrivate(t *testing.T) {
 }
 
 type heldAccessReads struct {
-	armed          atomic.Bool
-	viewers, rooms atomic.Int32
-	reached        chan struct{}
-	released       chan struct{}
-	let            func()
+	armed                  atomic.Bool
+	viewers, rooms, inputs atomic.Int32
+	reached                chan struct{}
+	released               chan struct{}
+	let                    func()
 }
 
 func newHeldAccessReads() *heldAccessReads {
@@ -254,6 +254,9 @@ func newHeldAccessReads() *heldAccessReads {
 }
 
 func (h *heldAccessReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
+	if query.SQL == deliveryInputsSQL {
+		h.inputs.Add(1)
+	}
 	if !h.armed.Load() {
 		return ctx
 	}
@@ -394,6 +397,9 @@ func testOpenSocketsKeepTheirViewer(t *testing.T, notice func(*testing.T, *notic
 	requireRoomOpen(t, "the document socket behind the held reads", reader)
 	if reads.viewers.Load() == 0 {
 		t.Error("no read of bob's viewer was held, so the sockets had nothing to go on without")
+	}
+	if n := reads.inputs.Load(); n != 0 {
+		t.Errorf("the hub read the inputs of a body %d times while nothing was private, want never", n)
 	}
 	if n := reads.rooms.Load(); n != 0 {
 		t.Errorf("the document socket read its room %d times after the notices, want none", n)

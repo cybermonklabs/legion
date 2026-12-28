@@ -5,27 +5,73 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// deliveryInputs is what decides, beside its reader's own rights, what a scoped body may name. The other rows that a
+// body is made from log a delivery change or an event of their own.
+type deliveryInputs struct {
+	projects string
+	members  string
+	sessions map[string]string
+}
+
+// A group is left out for one hidden member, so each member counts, also of a group that the body does not show. The
+// columns are those that decide who sees a session or its title: the others, such as the projects that the session has
+// used, change with its ordinary work.
+const deliveryInputsSQL = `
+	select coalesce((select string_agg(key, ' ' order by key) from projects), ''),
+		coalesce((select string_agg(group_id::text || ' ' || session_id, ' ' order by group_id, session_id) from delivery_session_group_members), ''),
+		coalesce((
+			select jsonb_object_agg(named.id, jsonb_build_array(
+				held.project_key, held.person, held.owner, held.parties, titled.project_key, titled.owner, titled.parties)::text)
+			from (select unnest($1::text[]) as id union select session_id from delivery_session_group_members) named
+			left join agent_sessions held on held.id = named.id
+			left join session_titles titled on titled.session_id = named.id), '{}')`
+
+func (s *server) readDeliveryInputs(ctx context.Context, sessions []string) (deliveryInputs, error) {
+	var inputs deliveryInputs
+	err := s.deps.Store.Pool.QueryRow(store.WithSystemWork(ctx), deliveryInputsSQL, sessions).Scan(&inputs.projects, &inputs.members, &inputs.sessions)
+	return inputs, err
+}
+
+func (kept deliveryInputs) sameIn(now deliveryInputs) bool {
+	for id, keys := range kept.sessions {
+		if now.sessions[id] != keys {
+			return false
+		}
+	}
+	return kept.projects == now.projects && kept.members == now.members
+}
+
+func (p deliveryPopulation) rowSessions() []string {
+	var sessions []string
+	for _, rows := range [][]delivery.DeliveryPullRequest{p.prs, p.waiting} {
+		for _, row := range rows {
+			sessions = append(sessions, row.Sessions...)
+		}
+	}
+	return sessions
+}
 
 func (s *server) projectDeliveryRows(ctx context.Context, pop *deliveryPopulation) error {
 	viewer, err := s.currentViewer(ctx)
 	if err != nil || viewerSeesEveryRow(viewer) {
 		return err
 	}
-	var issues, sessions []string
+	var issues []string
 	for _, rows := range [][]delivery.DeliveryPullRequest{pop.prs, pop.waiting} {
 		for _, row := range rows {
 			if row.IssueKey != nil {
 				issues = append(issues, *row.IssueKey)
 			}
-			sessions = append(sessions, row.Sessions...)
 		}
 	}
 	hidden, err := hiddenIssueKeys(ctx, s.deps.Store.Pool, issues)
 	if err != nil {
 		return err
 	}
-	visibleSessions, err := s.projectVisibleSessions(ctx, sessions, viewer)
+	visibleSessions, err := s.projectVisibleSessions(ctx, pop.rowSessions(), viewer)
 	if err != nil {
 		return err
 	}

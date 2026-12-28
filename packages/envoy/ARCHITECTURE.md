@@ -276,6 +276,9 @@ The three share one module, which pins their dependency versions, and one image;
   Encoded answers and expiry results belong to the cache keyed by viewer; a freshness frame is projected where it is written.
   The frame writer refuses an access epoch that has ended, and the path of an all-public deployment adds no read for projection.
   Each change of access costs a view at most one recompute, beside the one that it falls in: the hub reads its readers again before it takes another view, and answers a frame that a socket refused from the body that it has already made for the present access.
+  A refresh of access at which nothing changed costs no recompute: the hub keeps with each body the inputs that it was made from, read before the body, and one read for every view must find them the same before a body serves the present access.
+  So an input that logs neither a delivery change nor an event, such as the project of a session, belongs in that read (`deliveryInputsSQL`), as it stood before the projection left anything out.
+  That read looks past row security, so a body made again that says the same keeps its bytes: no frame and no time in it tells a reader of a change that is hidden from them.
   A reader whose access cannot be read waits for its retry, and no other reader waits for it.
 
 - Where `DISPATCH_CLICKHOUSE_URL` is set, Dispatch applies Legion's event store schema to that ClickHouse at boot (`internal/dispatch/telemetry`, whose `REFERENCE.md` lists each table), in the background and under a Postgres advisory key of its own, so a ClickHouse that is down holds neither the boot nor the Postgres migrations.

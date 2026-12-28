@@ -3,7 +3,9 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -130,20 +133,24 @@ func TestScopedDeliveryRecomputeRenewsSocketViewerAfterAnAccessNotice(t *testing
 
 const (
 	epochBob       = "bob@example.com"
+	epochCarol     = "carol@example.com"
 	epochAliceView = `"Person":"alice"`
 )
 
 // deliveryEpochRig holds three scoped views of two readers: alice's "near", and bob's "near" and "far". Each shows
-// pull request 1 of OPEN and pull request 2 of the private VAULT, which bob sees until he loses it.
+// pull request 1 of OPEN and pull request 2 of the private VAULT, which bob sees until he loses it. Nothing hears a
+// notice of a change of access, so the hub learns of one from changeAccess or from the timed refresh.
 type deliveryEpochRig struct {
 	*liveSocketRig
 	hub       *hubRig
 	open      string
 	noon      time.Time
+	refreshed time.Time
 	clients   map[string]*socketClient
 	shown     map[string]map[string]bool
 	last      map[string]DeliveryLiveSnapshot
 	snapshots map[string]int
+	sent      map[string]string
 	atNote    atomic.Pointer[func(deliveryHubNote)]
 	access    atomic.Pointer[<-chan struct{}]
 }
@@ -151,7 +158,7 @@ type deliveryEpochRig struct {
 func newDeliveryEpochRig(t *testing.T, tracer pgx.QueryTracer, listen func(net.Listener) net.Listener) *deliveryEpochRig {
 	t.Helper()
 	database := storetest.Open(t)
-	seedPeople(t, database, "alice", epochBob)
+	seedPeople(t, database, "alice", epochBob, epochCarol)
 	if tracer != nil {
 		database = tracePublicSocketStore(t, database, tracer)
 	}
@@ -161,9 +168,9 @@ func newDeliveryEpochRig(t *testing.T, tracer pgx.QueryTracer, listen func(net.L
 		store: database, clock: clock, liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
 	}, listen)
 	rig := &deliveryEpochRig{
-		liveSocketRig: served, hub: served.hubOnClock(clock), noon: noon,
+		liveSocketRig: served, hub: served.hubOnClock(clock), noon: noon, refreshed: noon,
 		clients: map[string]*socketClient{}, shown: map[string]map[string]bool{},
-		last: map[string]DeliveryLiveSnapshot{}, snapshots: map[string]int{},
+		last: map[string]DeliveryLiveSnapshot{}, snapshots: map[string]int{}, sent: map[string]string{},
 	}
 	record := rig.hub.hub.observe
 	rig.hub.hub.observe = func(note deliveryHubNote) {
@@ -191,25 +198,36 @@ func newDeliveryEpochRig(t *testing.T, tracer pgx.QueryTracer, listen func(net.L
 	return rig
 }
 
+// subscribe opens a page of its own for each name, and "alice again" is a second page of alice's.
 func (rig *deliveryEpochRig) subscribe(t *testing.T, person string, subs ...string) {
 	t.Helper()
-	login := "alice"
-	if person == "bob" {
+	login, _, _ := strings.Cut(person, " ")
+	switch login {
+	case "bob":
 		login = epochBob
+	case "carol":
+		login = epochCarol
 	}
-	client := rig.dialBuild(t, "dev", asUser(login))
-	rig.clients[person] = client
+	rig.clients[person] = rig.dialBuild(t, "dev", asUser(login))
+	rig.follow(t, person, subs...)
+}
+
+func (rig *deliveryEpochRig) follow(t *testing.T, person string, subs ...string) {
+	t.Helper()
 	for _, sub := range subs {
-		client.send(t, deliverySubscribe(sub, rig.view(sub)))
+		rig.clients[person].send(t, deliverySubscribe(sub, rig.view(sub)))
 	}
 }
 
 func (rig *deliveryEpochRig) view(sub string) DeliveryLiveView {
-	days := 2
-	if sub == "far" {
-		days = 3
+	from := rig.noon.Add(-2 * 24 * time.Hour)
+	switch sub {
+	case "far":
+		from = from.Add(-24 * time.Hour)
+	case "measures":
+		return measuresRange(from, rig.noon, "")
 	}
-	return timelineRange(rig.noon.Add(-time.Duration(days)*24*time.Hour), rig.noon, "")
+	return timelineRange(from, rig.noon, "")
 }
 
 func (rig *deliveryEpochRig) awaitAlicesPages(t *testing.T, n int) {
@@ -227,11 +245,18 @@ func (rig *deliveryEpochRig) awaitAlicesPages(t *testing.T, n int) {
 	})
 }
 
-func (rig *deliveryEpochRig) merge(t *testing.T, number int, issue string) {
+func (rig *deliveryEpochRig) merge(t *testing.T, number int, issue string, sessions ...string) {
 	t.Helper()
 	pr := hubPR(number, rig.noon.Add(-time.Duration(number)*time.Hour))
-	pr.IssueKey = &issue
+	pr.IssueKey, pr.Sessions = &issue, sessions
 	upsertPR(t, rig.database, pr)
+}
+
+func (rig *deliveryEpochRig) use(t *testing.T, use store.SessionUse) {
+	t.Helper()
+	if _, err := store.RecordSessionUse(context.Background(), rig.database.Pool, use); err != nil {
+		t.Errorf("record the use %+v: %v", use, err)
+	}
 }
 
 func (rig *deliveryEpochRig) takeBobOff(t *testing.T, project string) {
@@ -291,6 +316,17 @@ func (rig *deliveryEpochRig) changeAccess() {
 	rig.access.Store(new(rig.served.socketAccess.Epoch()))
 }
 
+// refresh moves the clock to the next timed refresh, five seconds after the one before.
+func (rig *deliveryEpochRig) refresh(t *testing.T) {
+	t.Helper()
+	rig.refreshed = rig.refreshed.Add(socketAccessRefreshInterval)
+	rig.hub.clock.AwaitArmedAt(t, "the timed refresh of access", rig.refreshed)
+	epoch := rig.served.socketAccess.Epoch()
+	rig.access.Store(nil)
+	rig.hub.clock.Set(rig.refreshed)
+	testwait.Receive(t, "the end of the epoch at the timed refresh", epoch)
+}
+
 func (rig *deliveryEpochRig) awaitNothingOwed(t *testing.T, since, limit int, without string) int {
 	t.Helper()
 	n := testwait.Until(t, "each view made for the present access, or more recomputes than it may cost", func() (int, bool) {
@@ -329,6 +365,14 @@ func (rig *deliveryEpochRig) drain(t *testing.T) int {
 	frames := 0
 	for person, client := range rig.clients {
 		client.send(t, LiveUnsubscribe{Type: "unsubscribe"})
+		note := func(sub string, frame any) {
+			frames++
+			raw, err := json.Marshal(frame)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rig.sent[person+" "+sub] += string(raw)
+		}
 		for marked := false; !marked; {
 			switch frame := client.next(t, person+"'s frames before the marker").(type) {
 			case LiveError:
@@ -337,8 +381,9 @@ func (rig *deliveryEpochRig) drain(t *testing.T) int {
 				}
 				marked = true
 			case DeliveryLiveFreshness:
+				rig.sent[person+" freshness"] += "a freshness frame "
 			case DeliveryLiveSnapshot:
-				frames++
+				note(frame.Sub, frame)
 				shown := map[string]bool{}
 				for pr := range frame.Revs.Items["prs"] {
 					shown[pr] = true
@@ -347,7 +392,7 @@ func (rig *deliveryEpochRig) drain(t *testing.T) int {
 				rig.shown[page], rig.last[page] = shown, frame
 				rig.snapshots[page]++
 			case DeliveryLiveDelta:
-				frames++
+				note(frame.Sub, givenBy(frame))
 				shown := rig.shown[person+" "+frame.Sub]
 				if shown == nil {
 					t.Fatalf("%s's %s got a delta before any snapshot: %+v", person, frame.Sub, frame)
@@ -364,6 +409,23 @@ func (rig *deliveryEpochRig) drain(t *testing.T) int {
 		}
 	}
 	return frames
+}
+
+// givenBy leaves out each key that a delta takes from the page, since the delta names it to do so.
+func givenBy(delta DeliveryLiveDelta) DeliveryLiveDelta {
+	delta.Revs, delta.Items = DeliveryLiveRevChanges{}, maps.Clone(delta.Items)
+	for list, change := range delta.Items {
+		delta.Items[list] = DeliveryLiveItemChanges{Upsert: change.Upsert}
+	}
+	for _, values := range delta.Maps {
+		maps.DeleteFunc(values, func(_ string, value json.RawMessage) bool { return string(value) == "null" })
+	}
+	for _, facets := range delta.Counts {
+		for _, counts := range facets {
+			maps.DeleteFunc(counts, func(_ string, count *int) bool { return count == nil })
+		}
+	}
+	return delta
 }
 
 func (rig *deliveryEpochRig) requireShown(t *testing.T, when string, want map[string][]int) {
@@ -403,8 +465,13 @@ func TestAnAccessChangeCostsEachScopedDeliveryViewOneRecompute(t *testing.T) {
 				if note.what != tc.at || changes.Load() == int64(tc.changes) {
 					return
 				}
-				if changes.Add(1) == 1 {
+				n := changes.Add(1)
+				if n == 1 {
 					changed.Store(int64(rig.hub.mark()))
+				}
+				if _, err := rig.database.Pool.Exec(context.Background(), `insert into projects (key, name, default_assignee, visibility)
+					values ($1, $1, $2, 'private')`, "HIDDEN"+strconv.Itoa(int(n)), epochCarol); err != nil {
+					t.Errorf("make a project that no reader sees: %v", err)
 				}
 				rig.changeAccess()
 			}
@@ -430,10 +497,9 @@ func TestAnAccessChangeCostsEachScopedDeliveryViewOneRecompute(t *testing.T) {
 	}
 }
 
-func TestADeliveryFrameDiscardedAfterItsViewWasMadeAgainCostsNoRecompute(t *testing.T) {
-	t.Parallel()
-	held := &heldWrites{}
-	rig := newDeliveryEpochRig(t, nil, held.listen)
+// queueDeliveryFrames holds each socket's writes, with a frame in the held write and at least two behind it.
+func (rig *deliveryEpochRig) queueDeliveryFrames(t *testing.T, held *heldWrites) {
+	t.Helper()
 	clear(rig.snapshots)
 	held.hold(t)
 	for _, number := range []int{3, 4, 5} {
@@ -446,14 +512,21 @@ func TestADeliveryFrameDiscardedAfterItsViewWasMadeAgainCostsNoRecompute(t *test
 			t.Fatalf("%d frames wait behind %s's held write, want at least two", len(socket.queue), socket.caller.ID)
 		}
 	}
+}
+
+func TestADeliveryFrameDiscardedAfterItsViewWasMadeAgainCostsNoRecompute(t *testing.T) {
+	t.Parallel()
+	held := &heldWrites{}
+	rig := newDeliveryEpochRig(t, nil, held.listen)
+	rig.queueDeliveryFrames(t, held)
 	rig.takeBobOff(t, "VAULT")
 	changed := rig.hub.mark()
 	rig.changeAccess()
-	if n := rig.awaitNothingOwed(t, changed, 3, ""); n != 3 {
-		t.Fatalf("%d recomputes behind the held writes, want one for each of three views", n)
+	if n := rig.awaitNothingOwed(t, changed, 2, ""); n != 2 {
+		t.Fatalf("%d recomputes behind the held writes, want one for each of bob's two views", n)
 	}
 	held.release()
-	rig.settleAtMost(t, changed, 3, "")
+	rig.settleAtMost(t, changed, 2, "")
 	rig.requireShown(t, "after the change", map[string][]int{"alice near": {1, 2, 3, 4, 5}, "bob near": {1, 3, 4, 5}, "bob far": {1, 3, 4, 5}})
 	for _, page := range []string{"alice near", "bob near", "bob far"} {
 		if n := rig.snapshots[page]; n != 1 {
@@ -727,5 +800,351 @@ func TestAReaderWhoseAccessCannotBeReadHoldsUpNoOtherDeliveryView(t *testing.T) 
 		rig.subscribe(t, "alice again", "near")
 		rig.settleAtMost(t, changed, 7, "")
 		rig.requireShown(t, "once another page was open", map[string][]int{"alice near": {1, 2, 3, 4}, "alice again near": {1, 2, 3, 4}})
+	})
+}
+
+// deliveryInputReads counts the reads of the inputs and fails the next one where a test asks for it. Between has a test
+// act where the later of two reads of one body begins, whichever that is.
+type deliveryInputReads struct {
+	reads    atomic.Int32
+	failNext atomic.Bool
+	between  atomic.Pointer[betweenReads]
+}
+
+type betweenReads struct {
+	other string
+	act   func()
+	mu    sync.Mutex
+	first string
+}
+
+func (b *betweenReads) begins(sql string) {
+	if b == nil {
+		return
+	}
+	read := "inputs"
+	if sql != deliveryInputsSQL {
+		if !strings.Contains(sql, b.other) {
+			return
+		}
+		read = "other"
+	}
+	b.mu.Lock()
+	act := b.act
+	switch b.first {
+	case "":
+		b.first, act = read, nil
+	case read:
+		act = nil
+	default:
+		b.act = nil
+	}
+	b.mu.Unlock()
+	if act != nil {
+		act()
+	}
+}
+
+func (r *deliveryInputReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
+	r.between.Load().begins(query.SQL)
+	if query.SQL != deliveryInputsSQL {
+		return ctx
+	}
+	r.reads.Add(1)
+	if !r.failNext.CompareAndSwap(true, false) {
+		return ctx
+	}
+	failed, cancel := context.WithCancel(ctx)
+	cancel()
+	return failed
+}
+
+func (*deliveryInputReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (r *deliveryInputReads) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, queued := range data.Batch.QueuedQueries {
+		r.between.Load().begins(queued.SQL)
+	}
+	return ctx
+}
+
+func (*deliveryInputReads) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*deliveryInputReads) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+const (
+	nightSession = "session-of-the-night"
+	nightCrew    = "Night crew"
+	nightTitle   = "Night shift"
+)
+
+// titleNightSession returns once the hub has heard the event: heard after a body that hides the title, it would have
+// that body made again.
+func (rig *deliveryEpochRig) titleNightSession(t *testing.T, project string) {
+	t.Helper()
+	since := rig.hub.mark()
+	titled := appendHubEvent(t, rig.hub, projectOwner("OPEN").event("user_state.updated", model.Actor{
+		Kind: "session", ID: nightSession, Project: &project, Origin: &model.ActorOrigin{SessionTitle: nightTitle},
+	}, map[string]any{}))
+	rig.hub.waitForEvent(t, since, "the titled event on the hub's feed", func(note deliveryHubNote) bool {
+		return note.what == "event" && note.eventID == titled.ID
+	})
+}
+
+func TestATimedRefreshAtWhichNothingChangedMakesNoDeliveryBodyAgain(t *testing.T) {
+	t.Parallel()
+	reads := &deliveryInputReads{}
+	rig := newDeliveryEpochRig(t, reads, nil)
+	rig.use(t, store.SessionUse{Session: nightSession, Project: "VAULT", Broker: true, AtEdge: true})
+	rig.titleNightSession(t, "OPEN")
+	createSessionGroup(t, rig.database, nightCrew, nightSession)
+	rig.merge(t, 3, rig.open, nightSession)
+	rig.subscribe(t, "carol", "near", "measures")
+	rig.follow(t, "alice", "measures")
+	rig.follow(t, "bob", "measures")
+	rig.hub.settlePastQuiet(t)
+	rig.settleAtMost(t, 0, 100, "")
+
+	since, before := rig.hub.mark(), reads.reads.Load()
+	for refreshes := range int32(3) {
+		rig.titleNightSession(t, "OPEN")
+		rig.use(t, store.SessionUse{Session: nightSession, Projects: []string{"USED" + strconv.Itoa(int(refreshes))}, Broker: true, AtEdge: true})
+		rig.refresh(t)
+		rig.settleAtMost(t, since, 0, "")
+		if n := reads.reads.Load() - before; n != refreshes+1 {
+			t.Fatalf("%d reads of the inputs of seven views at %d refreshes, want one for each refresh", n, refreshes+1)
+		}
+	}
+	rig.requireShown(t, "after the refreshes", map[string][]int{"alice near": {1, 2, 3}, "bob near": {1, 2, 3}, "carol near": {1, 3}})
+}
+
+func TestAHiddenChangeTellsAnOutsiderNothingAtTheTimedRefresh(t *testing.T) {
+	t.Parallel()
+	rig := newDeliveryEpochRig(t, nil, nil)
+	seedExec(t, rig.database, "the private BUNKER", `insert into projects (key, name, default_assignee, visibility) values ('BUNKER', 'Bunker', 'alice', 'private')`)
+	rig.use(t, store.SessionUse{Session: nightSession, Project: "VAULT", Broker: true, AtEdge: true})
+	rig.merge(t, 3, rig.open, nightSession)
+	rig.subscribe(t, "carol", "near", "measures")
+	rig.hub.settlePastQuiet(t)
+	rig.settleAtMost(t, 0, 100, "")
+	rig.subscribe(t, "carol before", "near", "measures")
+	rig.settleAtMost(t, 0, 100, "")
+	clear(rig.sent)
+
+	since := rig.hub.mark()
+	rig.use(t, store.SessionUse{Session: nightSession, Project: "BUNKER", Broker: true})
+	rig.refresh(t)
+	if n := rig.settleAtMost(t, since, 5, ""); n != 5 {
+		t.Fatalf("the refresh after a hidden session moved cost %d recomputes, want one for each of five views", n)
+	}
+	for page, sent := range rig.sent {
+		if strings.HasPrefix(page, "carol") {
+			t.Errorf("%s got %q for a change that carol cannot see, want nothing", page, sent)
+		}
+	}
+	rig.subscribe(t, "carol after", "near", "measures")
+	rig.settleAtMost(t, since, 5, "")
+	for _, sub := range []string{"near", "measures"} {
+		before, after := rig.last["carol before "+sub], rig.last["carol after "+sub]
+		if len(before.Body) == 0 || !reflect.DeepEqual(before, after) {
+			t.Errorf("a new page of %s got\n%s of change %s, want what a page got before the hidden change:\n%s of change %s",
+				sub, after.Body, after.Seq, before.Body, before.Seq)
+		}
+	}
+}
+
+func TestADeliveryBodyFollowsEachOfItsInputsAtTheTimedRefresh(t *testing.T) {
+	t.Parallel()
+	reportedOfVault := store.SessionUse{Session: nightSession, Project: "VAULT", Broker: true, AtEdge: true}
+	provenOfOpen := store.SessionUse{Session: nightSession, Person: "alice", Project: "OPEN", Broker: true}
+	for _, tc := range []struct {
+		name, person, text string
+		shown              bool
+		before, change     func(*testing.T, *deliveryEpochRig)
+		recomputes         int
+	}{
+		{
+			name: "a session of a pull request, left out until it moves", person: "carol", text: nightSession, recomputes: 4,
+			before: func(t *testing.T, rig *deliveryEpochRig) {
+				rig.use(t, reportedOfVault)
+				rig.merge(t, 3, rig.open, nightSession)
+			},
+			change: func(t *testing.T, rig *deliveryEpochRig) { rig.use(t, provenOfOpen) },
+		},
+		{
+			name: "a group, left out until its hidden member moves", person: "carol", text: nightCrew, recomputes: 4,
+			before: func(t *testing.T, rig *deliveryEpochRig) {
+				rig.use(t, reportedOfVault)
+				createSessionGroup(t, rig.database, nightCrew, nightSession)
+			},
+			change: func(t *testing.T, rig *deliveryEpochRig) { rig.use(t, provenOfOpen) },
+		},
+		{
+			name: "a group that a hidden session joins, though nothing logs the change", person: "carol", text: nightCrew, shown: true, recomputes: 4,
+			before: func(t *testing.T, rig *deliveryEpochRig) {
+				rig.use(t, reportedOfVault)
+				createSessionGroup(t, rig.database, nightCrew, "session-of-the-day")
+			},
+			change: func(t *testing.T, rig *deliveryEpochRig) {
+				seedExec(t, rig.database, "no log of a group's members", `alter table delivery_session_group_members disable trigger delivery_session_group_members_changed`)
+				seedExec(t, rig.database, "the hidden member", `insert into delivery_session_group_members (session_id, group_id)
+					select $1, id from delivery_session_groups where name = $2`, nightSession, nightCrew)
+			},
+		},
+		{
+			name: "a session's title that a credential of a hidden project gives anew", person: "carol", text: nightTitle, shown: true, recomputes: 4,
+			before: func(t *testing.T, rig *deliveryEpochRig) {
+				rig.use(t, provenOfOpen)
+				rig.titleNightSession(t, "OPEN")
+				rig.merge(t, 3, rig.open, nightSession)
+			},
+			change: func(t *testing.T, rig *deliveryEpochRig) { rig.titleNightSession(t, "VAULT") },
+		},
+		{
+			name: "a hidden project whose key a title already names", person: "carol", text: "NIGHT-7", shown: true, recomputes: 4,
+			before: func(t *testing.T, rig *deliveryEpochRig) {
+				pr := hubPR(3, rig.noon.Add(-3*time.Hour))
+				pr.IssueKey, pr.Title = &rig.open, "feat: ready for NIGHT-7"
+				upsertPR(t, rig.database, pr)
+			},
+			change: func(t *testing.T, rig *deliveryEpochRig) {
+				seedExec(t, rig.database, "the private NIGHT", `insert into projects (key, name, default_assignee, visibility) values ('NIGHT', 'Night', 'alice', 'private')`)
+			},
+		},
+		{
+			name: "the reader loses a project", person: "bob", text: "feat: change 2", shown: true, recomputes: 2,
+			before: func(*testing.T, *deliveryEpochRig) {},
+			change: func(t *testing.T, rig *deliveryEpochRig) { rig.takeBobOff(t, "VAULT") },
+		},
+		{
+			name: "the reader gets a project", person: "carol", text: "feat: change 2", recomputes: 1,
+			before: func(*testing.T, *deliveryEpochRig) {},
+			change: func(t *testing.T, rig *deliveryEpochRig) {
+				seedMember(t, rig.database, rig.served.deps, epochCarol, "full", "VAULT")
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newDeliveryEpochRig(t, nil, nil)
+			tc.before(t, rig)
+			rig.subscribe(t, "carol", "near")
+			rig.hub.settlePastQuiet(t)
+			rig.settleAtMost(t, 0, 100, "")
+			open, late := tc.person+" near", tc.person+" again near"
+			if shown := strings.Contains(rig.sent[open], tc.text); shown != tc.shown {
+				t.Fatalf("before the change %s shows %q: %t, want %t; it got %s", open, tc.text, shown, tc.shown, rig.sent[open])
+			}
+			clear(rig.sent)
+
+			since := rig.hub.mark()
+			tc.change(t, rig)
+			rig.refresh(t)
+			if n := rig.settleAtMost(t, since, tc.recomputes, ""); n != tc.recomputes {
+				t.Errorf("the refresh after the change cost %d recomputes, want %d", n, tc.recomputes)
+			}
+			rig.subscribe(t, tc.person+" again", "near")
+			rig.settleAtMost(t, since, tc.recomputes, "")
+			for _, page := range []string{open, late} {
+				if sent := rig.sent[page]; sent == "" || strings.Contains(sent, tc.text) == tc.shown {
+					t.Errorf("one refresh after the change %s got %q, want a frame that shows %q: %t", page, sent, tc.text, !tc.shown)
+				}
+			}
+		})
+	}
+}
+
+func TestAChangeBetweenTheReadsOfOneDeliveryBodyIsFoundAtTheTimedRefresh(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, other, text string }{
+		{name: "the sessions that the reader sees", other: access.RosterSessionsSQL, text: nightSession},
+		{name: "the groups that the reader sees", other: "from delivery_session_groups g", text: nightCrew},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			reads := &deliveryInputReads{}
+			rig := newDeliveryEpochRig(t, reads, nil)
+			rig.use(t, store.SessionUse{Session: nightSession, Person: epochBob, Broker: true})
+			createSessionGroup(t, rig.database, nightCrew, nightSession)
+			rig.merge(t, 3, rig.open, nightSession)
+			rig.subscribe(t, "carol", "near")
+			rig.hub.settlePastQuiet(t)
+			rig.settleAtMost(t, 0, 100, "")
+			if !strings.Contains(rig.sent["carol near"], tc.text) {
+				t.Fatalf("before the change carol's page does not show %q: %s", tc.text, rig.sent["carol near"])
+			}
+
+			var acted atomic.Bool
+			between := &betweenReads{other: tc.other, act: func() {
+				rig.use(t, store.SessionUse{Session: nightSession, Person: "alice", Project: "VAULT", Projects: []string{"VAULT"}, Broker: true})
+				acted.Store(true)
+			}}
+			at := func(note deliveryHubNote) {
+				if !strings.Contains(note.view, epochCarol) {
+					return
+				}
+				switch note.what {
+				case "recompute begin":
+					reads.between.Store(between)
+				case "recompute read":
+					reads.between.Store(nil)
+				}
+			}
+			rig.atNote.Store(&at)
+			rig.merge(t, 4, rig.open)
+			rig.hub.settlePastQuiet(t)
+			rig.settleAtMost(t, 0, 100, "")
+			if !acted.Load() {
+				t.Fatal("the session did not move between the two reads of carol's body")
+			}
+			rig.refresh(t)
+			rig.settleAtMost(t, 0, 100, "")
+			rig.subscribe(t, "carol again", "near")
+			rig.settleAtMost(t, 0, 100, "")
+			if body := rig.sent["carol again near"]; body == "" || strings.Contains(body, tc.text) {
+				t.Errorf("one refresh after the change a new page of carol's got %q, want a body without %q", body, tc.text)
+			}
+		})
+	}
+}
+
+func TestADeliveryBodyWhoseInputsCannotBeReadHoldsUpNoOtherView(t *testing.T) {
+	t.Parallel()
+	open := func(t *testing.T) (rig *deliveryEpochRig, since int) {
+		t.Helper()
+		reads, held := &deliveryInputReads{}, &heldWrites{}
+		rig = newDeliveryEpochRig(t, reads, held.listen)
+		rig.queueDeliveryFrames(t, held)
+		rig.takeBobOff(t, "VAULT")
+		since = rig.hub.mark()
+		reads.failNext.Store(true)
+		rig.refresh(t)
+		testwait.Eventually(t, "a read of the inputs that fails", func() bool { return !reads.failNext.Load() })
+		held.release()
+		rig.settleAtMost(t, since, 2, epochAliceView)
+		rig.requireShown(t, "while the inputs of alice's body are unread",
+			map[string][]int{"alice near": {1, 2, 3}, "bob near": {1, 3, 4, 5}, "bob far": {1, 3, 4, 5}})
+		if n := rig.snapshots["alice near"]; n != 0 {
+			t.Errorf("alice's page got %d snapshots of a body whose inputs are unread, want none", n)
+		}
+		return rig, since
+	}
+	t.Run("until its retry reads them", func(t *testing.T) {
+		t.Parallel()
+		rig, since := open(t)
+		awaitArmedCountAt(t, rig.hub.clock.fake, "the hub's retry beside the next timed refresh", rig.refreshed.Add(deliveryLiveRetry), 2)
+		rig.refresh(t)
+		rig.settleAtMost(t, since, 2, "")
+		rig.requireShown(t, "once the inputs were read", map[string][]int{"alice near": {1, 2, 3, 4, 5}})
+		if n := rig.recomputes(since, epochAliceView); n != 0 {
+			t.Errorf("alice's unchanged view was made %d times, want never", n)
+		}
+	})
+	t.Run("until another page of the reader's opens", func(t *testing.T) {
+		t.Parallel()
+		rig, since := open(t)
+		rig.subscribe(t, "alice again", "near")
+		rig.settleAtMost(t, since, 3, "")
+		rig.requireShown(t, "once another page was open", map[string][]int{"alice near": {1, 2, 3, 4, 5}, "alice again near": {1, 2, 3, 4, 5}})
 	})
 }

@@ -29,6 +29,7 @@ func (h *deliveryHub) work(g *hubGeneration) {
 	for {
 		accessEpoch := h.server.socketAccess.Epoch()
 		h.refreshSocketReaders(g, kept)
+		h.proveBodies(g)
 		for h.runDue(g) {
 		}
 		now := h.clock.Now()
@@ -127,6 +128,9 @@ func (h *deliveryHub) nextWakeLocked(g *hubGeneration, now time.Time) (time.Time
 			}
 		}
 	}
+	if !g.proveAt.IsZero() {
+		consider(g.proveAt)
+	}
 	if g.known && g.fresh.lastReconcileAt != nil {
 		if crossing := g.fresh.lastReconcileAt.Add(deliveryStaleAfter).Add(time.Nanosecond); crossing.After(now) {
 			consider(crossing)
@@ -144,6 +148,7 @@ type deliveryViewRead struct {
 	pipe              pipelinePopulation
 	from, at          time.Time
 	body              deliveryLiveEncoded
+	inputs            deliveryInputs
 	expiry            time.Time
 	issues, ancestors map[string]struct{}
 	sessions          map[string]string
@@ -207,8 +212,17 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 			read.seq, read.wireSeq, read.changedAt = 0, 0, nil
 		}
 		prevUnfetchable, prevHasUnfetchable := view.unfetchable, view.hasUnfetchable
+		body := &read.body
+		if spec.isScopedDelivery() && view.body != nil &&
+			read.unfetchable == view.unfetchable && equalStringPointers(read.settings.LastError, view.settings.LastError) {
+			// The time in a body that says the same would tell its reader, on a new page, of a change hidden from them.
+			if _, changed := diffDeliveryBody(read.body, view.body.revs); !changed {
+				body = view.body
+			}
+		}
 		view.settings, view.pop, view.pipe, view.readFrom = read.settings, read.pop, read.pipe, read.from
-		view.body, view.bodyEpoch, view.seq, view.wireSeq, view.changedAt = &read.body, spec.readerEpoch, read.seq, read.wireSeq, read.changedAt
+		view.body, view.bodyEpoch, view.seq, view.wireSeq, view.changedAt = body, spec.readerEpoch, read.seq, read.wireSeq, read.changedAt
+		view.inputs = read.inputs
 		view.from, view.at, view.expiry = read.from, read.at, read.expiry
 		view.issues, view.ancestors, view.sessions = read.issues, read.ancestors, read.sessions
 		view.unfetchable, view.hasUnfetchable = read.unfetchable, classes.reads == viewReadsDelivery
@@ -350,6 +364,7 @@ func (h *deliveryHub) readPipelineView(ctx context.Context, spec deliveryLiveSpe
 	if read.pipe, err = h.server.readPipelinePopulation(ctx, read.settings, read.at); err != nil {
 		return nil, err
 	}
+	read.inputs = read.pipe.leadTimes.inputs
 	computing := time.Now()
 	body := deliveryPipelineCompute(read.settings, read.pipe, read.at, now)
 	if spec.at == nil {
@@ -375,6 +390,7 @@ func (h *deliveryHub) readDeliveryView(ctx context.Context, spec deliveryLiveSpe
 	if read.pop, err = h.server.readDeliveryPopulation(ctx, read.settings, from, to, spec.query, spec.kind == deliveryLiveTimeline); err != nil {
 		return nil, err
 	}
+	read.inputs = read.pop.inputs
 	read.issues = map[string]struct{}{}
 	read.sessions = map[string]string{}
 	labeled := read.pop.labeled()

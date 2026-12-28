@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
@@ -187,6 +188,7 @@ type deliveryPopulation struct {
 	issues        map[string]deliveryIssue
 	components    map[string]delivery.DeliveryComponentView
 	unfetchable   int
+	inputs        deliveryInputs
 }
 
 func (p deliveryPopulation) labeled() bool {
@@ -233,11 +235,16 @@ func (s *server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 			pop.deployedRepos, err = delivery.ReadDeployedRepositories(ctx, pool)
 			return err
 		},
-		func(ctx context.Context) (err error) {
-			ctx = store.WithOwnerRules(ctx, liveSocketRoute, []store.OwnerRule{delivery.OwnerManagesSessionGroups})
-			pop.groups, err = delivery.ListSessionGroups(ctx, pool)
-			return err
-		},
+	}
+	readGroups := func(ctx context.Context) (err error) {
+		ctx = store.WithOwnerRules(ctx, liveSocketRoute, []store.OwnerRule{delivery.OwnerManagesSessionGroups})
+		pop.groups, err = delivery.ListSessionGroups(ctx, pool)
+		return err
+	}
+	_, keepsInputs := model.SocketReader(ctx)
+	keepsInputs = keepsInputs && viewerHidesRows(ctx)
+	if !keepsInputs {
+		independent = append(independent, readGroups)
 	}
 	if withMeasures {
 		independent = append(independent, func(ctx context.Context) error {
@@ -256,6 +263,16 @@ func (s *server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 	}
 	if err := poolguard.ReadSideBySide(ctx, independent...); err != nil {
 		return deliveryPopulation{}, err
+	}
+	if keepsInputs {
+		// Read before all that rests on them, so that a change in between differs from them at the next refresh.
+		var err error
+		if pop.inputs, err = s.readDeliveryInputs(ctx, pop.rowSessions()); err != nil {
+			return deliveryPopulation{}, err
+		}
+		if err := readGroups(ctx); err != nil {
+			return deliveryPopulation{}, err
+		}
 	}
 	if err := s.projectDeliveryRows(ctx, &pop); err != nil {
 		return deliveryPopulation{}, err

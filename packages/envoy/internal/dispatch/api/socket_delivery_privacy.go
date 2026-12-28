@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"maps"
 	"slices"
 	"time"
@@ -109,6 +110,61 @@ func (h *deliveryHub) refreshSocketReaders(g *hubGeneration, kept map[*deliveryS
 	}
 }
 
+// proveBodies moves a scoped body that was made for an ended epoch to the present one where each input that it was made
+// from is still the same, and has it made again where one is not. One read serves every view. While that read fails,
+// such a body goes to nobody before the next try, and the hub goes on with each view that is dirty.
+func (h *deliveryHub) proveBodies(g *hubGeneration) {
+	h.mu.Lock()
+	if g.proveAt.After(h.clock.Now()) {
+		h.mu.Unlock()
+		return
+	}
+	g.proveAt = time.Time{}
+	unproven, sessions := map[*deliveryView]<-chan struct{}{}, map[string]struct{}{}
+	for _, view := range g.views {
+		if view.body == nil || view.dirty || !view.staleEpoch() {
+			continue
+		}
+		if reader := view.presentReader(); reader != nil && !epochEnded(reader.readerEpoch) {
+			unproven[view] = reader.readerEpoch
+			for id := range view.inputs.sessions {
+				sessions[id] = struct{}{}
+			}
+		}
+	}
+	h.mu.Unlock()
+	if len(unproven) == 0 {
+		return
+	}
+	check, cancel := h.server.socketReadContext(g.readContext())
+	inputs, err := h.server.readDeliveryInputs(check, slices.Collect(maps.Keys(sessions)))
+	cancel()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err != nil {
+		if g.ctx.Err() == nil {
+			slog.Warn("dispatch: delivery live inputs could not be read; retrying", "views", len(unproven), "error", err)
+		}
+		g.proveAt = h.clock.Now().Add(deliveryLiveRetry)
+		return
+	}
+	for view, epoch := range unproven {
+		if view.dirty {
+			continue
+		}
+		if !view.inputs.sameIn(inputs) {
+			h.markDirtyLocked(g, view, h.clock.Now(), deliveryCauseSubscribe)
+			continue
+		}
+		view.bodyEpoch = epoch
+		for sub := range view.subs {
+			if sub.needsSnapshot && !epochEnded(sub.readerEpoch) {
+				h.answerLocked(g, sub)
+			}
+		}
+	}
+}
+
 type queuedDeliveryFrame struct {
 	wire               any
 	epoch              <-chan struct{}
@@ -160,16 +216,18 @@ func (h *deliveryHub) answerOwedLocked(g *hubGeneration, sub *deliverySub) {
 	view := sub.view
 	switch {
 	case view.computing:
-	case view.body != nil && !view.dirty && !view.staleEpoch():
-		h.answerLocked(g, sub)
-	default:
+	case view.body == nil || view.dirty:
 		h.markDirtyLocked(g, view, h.clock.Now(), deliveryCauseSubscribe)
+	case view.staleEpoch():
+		signal(g.wakeWork)
+	default:
+		h.answerLocked(g, sub)
 	}
 }
 
-// resendSnapshot answers a frame that the socket threw away, and costs a recompute only where the view has not been
-// made again since. A snapshot sent under an access that still lasts is behind that frame in the queue, and the socket
-// writes it. A reader whose own access has ended is answered when the worker has read it again.
+// resendSnapshot answers a frame that the socket threw away, from the view's body once that is proven for the present
+// epoch. A snapshot sent under an access that still lasts is behind that frame in the queue, and the socket writes it.
+// A reader whose own access has ended is answered when the worker has read it again.
 func (h *deliveryHub) resendSnapshot(socket *liveSocket, id string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

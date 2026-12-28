@@ -42,6 +42,7 @@ var systemUses = map[string]systemUse{
 	"server.eventLogUnbrokenThrough":      {1, "a position in the whole event log: an id that the caller does not see is no gap in it"},
 	"systemLogRead":                       {1, "reads the whole log's identity, positions and replay bounds; emitted scoped rows are read again under the receiving request viewer"},
 	"server.feedEvents":                   {1, "reads positions of the whole event log, and events that it shows the socket only after its viewer is asked for each"},
+	"server.readDeliveryInputs":           {1, "reads the projects' keys and the keys that decide who sees a session, for every live delivery view at once and also of sessions that a view leaves out: the hub only compares them with those that a body was made from, and sends none of them"},
 	"server.eventSeesUnknownReplySource":  {1, "asks whether the caller sees every project, which a caller that a policy hides a project from could not tell"},
 	"server.socketSeesEveryProject":       {1, "asks whether the socket's viewer sees every project, which a viewer that a policy hides a project from could not tell"},
 	"server.viewerOf":                     {2, "resolves the caller's viewer, under which its statements then run, once its session's tuple keys follow the session"},
