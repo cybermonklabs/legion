@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -112,6 +113,46 @@ func wantsTheSecondStepsStart(t *testing.T, pool *pgxpool.Pool, numbered claim.T
 	starts := reviewerStartsOf(t, pool)
 	if len(starts) != 1 || !strings.HasPrefix(starts[0], fmt.Sprintf("task b, claim %s, entry 5, ", numbered)) || !strings.Contains(starts[0], "Review b.") {
 		t.Fatalf("%s queued the reviewer starts %q, want one: task b's, on %s, at entry 5 with b's run's work", repair, starts, numbered)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestEachRepairStartsTheStepOfItsOwnClaimAndRow(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		second    supervise.ClaimState
+		uncounted bool
+		repair    func(t *testing.T, pool *pgxpool.Pool, own, numbered claim.Token)
+	}{
+		{name: "the open of a run no start counted", second: supervise.StateIdle, uncounted: true,
+			repair: func(t *testing.T, pool *pgxpool.Pool, own, _ claim.Token) {
+				var opened []claim.Token
+				if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+					if _, err := twoStepsEngine().OpenUncountedRuns(ctx, tx); err != nil {
+						return err
+					}
+					open, err := record.NewStore().OpenRuns(ctx, tx, []string{twoStepsKey})
+					for _, run := range open {
+						if run.Ref.Place() == (record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2}) {
+							opened = append(opened, run.Claim)
+						}
+					}
+					return err
+				}); err != nil {
+					t.Fatalf("open the uncounted runs: %v", err)
+				}
+				if len(opened) != 1 || opened[0] != own {
+					t.Fatalf("the open runs of task a's reviewer step name %v, want one on %s, the claim of that step", opened, own)
+				}
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			own, numbered := twoReviewerSteps(t, pool, tc.second, tc.uncounted)
+			tc.repair(t, pool, own, numbered)
+		})
 	}
 }
 
