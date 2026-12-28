@@ -657,7 +657,7 @@ readonly held_port="$repo_root/scripts/e2e/lib/held-port.py"
 . "$repo_root/scripts/e2e/lib/host-tools.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/codex-host.sh
 . "$repo_root/scripts/e2e/lib/codex-host.sh"
-[ -f "$repo_root/scripts/node_modules/nats/package.json" ] || refuse "$repo_root/scripts/node_modules has no nats package: run bun install in the checkout"
+[ -f "$repo_root/scripts/node_modules/@nats-io/transport-node/package.json" ] || refuse "$repo_root/scripts/node_modules has no @nats-io/transport-node package: run bun install in the checkout"
 omp_requested=${SESSION_DELIVERY_OMP:-omp}
 omp_path=$(host_tool "$omp_requested" 2>/dev/null || true)
 if [ -z "$omp_path" ] && [ -z "${SESSION_DELIVERY_OMP:-}" ] && [ -x /opt/omp/bin/omp ]; then
@@ -1853,10 +1853,10 @@ listener_post() {
   fi
 }
 readonly core_publish_js='
-import { connect, StringCodec } from "nats";
+import { connect } from "@nats-io/transport-node";
 const { LIVE_NATS_URL, LIVE_SUBJECT, LIVE_ENVELOPE } = process.env;
 const nc = await connect({ servers: LIVE_NATS_URL, name: "envoy-session-delivery-publisher", timeout: 5000 });
-nc.publish(LIVE_SUBJECT, StringCodec().encode(LIVE_ENVELOPE));
+nc.publish(LIVE_SUBJECT, LIVE_ENVELOPE);
 await nc.flush();
 await nc.close();
 console.log("published");
@@ -1873,14 +1873,15 @@ core_publish() {
 }
 text_for() { printf 'live delivery event %s (disruption %s, %s via %s)' "$marker" "$1" "$2" "$3"; }
 readonly stored_js='
-import { connect, StringCodec } from "nats";
+import { jetstream } from "@nats-io/jetstream";
+import { connect } from "@nats-io/transport-node";
 const { LIVE_NATS_URL, LIVE_SUBJECT } = process.env;
 const nc = await connect({ servers: LIVE_NATS_URL, name: "envoy-session-delivery-reader", timeout: 5000 });
-const consumer = await nc.jetstream().consumers.get("ENVOY_NOTIFICATIONS", { filterSubjects: [LIVE_SUBJECT] });
+const consumer = await jetstream(nc).consumers.get("ENVOY_NOTIFICATIONS", { filter_subjects: [LIVE_SUBJECT] });
 const messages = await consumer.fetch({ max_messages: 1000, expires: 3000 });
 for await (const m of messages) {
-  const marker = (StringCodec().decode(m.data).match(/LDT[0-9a-f]+-[0-9]{3}Z/) ?? [""])[0];
-  const stored = new Date(Math.floor(m.info.timestampNanos / 1e6)).toISOString();
+  const marker = (m.string().match(/LDT[0-9a-f]+-[0-9]{3}Z/) ?? [""])[0];
+  const stored = m.timestamp;
   console.log(JSON.stringify({ seq: m.seq, stored, marker }));
   if (m.info.pending === 0) break;
 }

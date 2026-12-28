@@ -34,7 +34,7 @@
 // exits 2 naming it.
 import { openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 
-import { connect, StringCodec } from "nats";
+import { connect } from "@nats-io/transport-node";
 
 const [dispatchUrl, natsUrl, listenerUrl] = process.argv.slice(2);
 const agentToken = process.env.DELIVERY_INTENTS_E2E_AGENT_TOKEN ?? "";
@@ -162,7 +162,6 @@ function setupFailed(step: string, error: unknown): never {
 // sequence. So the run counts distinct stream messages, not frames; a frame with no sequence
 // counts as a message of its own, so a missing header cannot hide a copy.
 type Frame = { message: string; seq: number; text: string };
-const codec = StringCodec();
 const copies = new Map<string, Frame[]>([
   [sessionA, []],
   [sessionB, []],
@@ -176,19 +175,19 @@ for (const session of [sessionA, sessionB]) {
   void (async () => {
     for await (const message of frames) {
       if (message.headers?.get("Envoy-Probe") === "1") {
-        if (message.reply) message.respond(codec.encode("done"));
+        if (message.reply) message.respond("done");
         continue;
       }
       if (!message.reply) continue;
-      message.respond(codec.encode("received"));
+      message.respond("received");
       const seq = Number.parseInt(message.headers?.get("Envoy-Stream-Seq") ?? "", 10);
       const stream = message.headers?.get("Envoy-Stream-Id") ?? "";
       copies.get(session)?.push({
         message: Number.isNaN(seq) ? `unsequenced-${++unsequenced}` : `${stream}/${seq}`,
         seq: Number.isNaN(seq) ? -1 : seq,
-        text: codec.decode(message.data),
+        text: message.string(),
       });
-      message.respond(codec.encode("done"));
+      message.respond("done");
     }
   })();
 }

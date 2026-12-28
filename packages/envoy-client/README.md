@@ -349,7 +349,11 @@ after each admission (`BrokerNatsCredential.admitted`). A seed or no credential 
 A `wss://` server uses TLS WebSocket with the runtime's trusted certificate authorities; its
 default port is 443. WSS and TCP addresses cannot be mixed in one server list. WSS reconnects to
 the configured addresses, not server-advertised addresses, so a private load balancer remains the
-route after a hub restart. TCP discovery and connection options are unchanged.
+route after a hub restart. A `wss://` address that holds a second `://` is refused: nats.js would
+dial what follows it. A TCP connection learns the server's other addresses from any `INFO` but the
+first one of a TLS connection, which arrives before the handshake, unprotected. `connectNats`
+dials options that hold every dial to WSS (`wssOnly`, which `natsConnectionOptions` sets for a
+`wss://` list) through nats-core's `wsconnect` in place of the `connect` it is handed.
 
 A plugin opens its connection with
 `connectNats(connect, options, plan, hooks)`: one bound around the whole `connect()` (the name
@@ -366,7 +370,8 @@ clock it drives, and so are the waits, the broker-token backoff's included, unle
 `hooks.delay`, which then waits each of them in place of the clock's `sleep`. A server that
 closes a dial during its handshake, as
 nats-server does to a CONNECT that comes more than 2 s after its INFO, fails it at once
-(`patches/nats@2.29.3.patch`). A failed connect is logged as
+(nats.js's `ProtocolHandler.prepare`), naming that dial's own failure and never an earlier
+server's refusal (`patches/@nats-io%2Fnats-core@3.5.0.patch`). A failed connect is logged as
 `natsDialFailure(named, error, presenting)`: `could not connect to NATS at <servers> presenting
 <credential>: <reason>`, built once for every caller (pi-envoy and the channel server). The
 servers are named by the setting that holds them
@@ -377,13 +382,18 @@ reason (`natsFailureReason`, `./errors`) is an allowlist, since nats.js passes t
 errors on and those quote what they were handed, and keeps a server's `-ERR` text whole, which a
 peer that is no nats-server can fill with the CONNECT it was sent: nats-server's fixed words for its
 refusals (`Authorization Violation`, `User Authentication Expired`, `Account Authentication
-Expired`, `Authentication Timeout`) and otherwise that the server's text is withheld, nats.js's code
-for its other errors (`CONNECTION_REFUSED`, `TIMEOUT`), the syscall and code of a runtime error
-(`getaddrinfo EAI_AGAIN`, `ERR_SOCKET_BAD_PORT`, `ERR_INVALID_URL`), the message of a
-`LoggableError` (this package's own reasons and a caller's; it keeps no cause), and for anything
-else its type and `(message withheld)`. `natsDialedAddress(server)` is the host and port nats.js
-itself dials (its own `hostPort`), which a caller that checks where a server leads reads, never a
-log.
+Expired`, `Authentication Timeout`) and otherwise that the server's text is withheld, the text
+nats.js writes in fixed words for its other errors (`connection refused`, `timeout`, `closed
+connection`, `connection disconnected`, its refusal of a websocket server), `no responders` for a
+request no one answers, the syscall and code of a runtime error (`getaddrinfo EAI_AGAIN`,
+`ERR_SOCKET_BAD_PORT`, `ERR_INVALID_URL`), the message of a `LoggableError` (this package's own
+reasons and a caller's; it keeps no cause), and for anything else its type and `(message
+withheld)`. nats.js tells its errors apart by class, read by name (`AuthorizationError`,
+`ConnectionError`, `TimeoutError`, …); a server's refusal of a CONNECT by its text as well
+(`natsRefusal`), since one class holds an authorization violation, an account's expired
+authentication and an authentication timeout. `natsDialedAddress(server)` is the host and port
+nats.js itself dials (the entry its own server list makes with its `hostPort`), which a caller
+that checks where a server leads reads, never a log.
 
 A session's NATS credential (`@legion/envoy-client/nats-credential`) is one of three: the nkey user
 a seed names, the session's broker token, or none. The broker token is the session's own, the one
@@ -412,14 +422,18 @@ sends no nonce runs no auth service, so nothing there checks a broker token:
 the CONNECT fails, naming that and the setting to undo for that hub (`unset NATS_AUTH`, or take
 `natsAuth` out of the file that set it; `noAuthService`), rather than going out with no credential.
 `keepNatsCredential(connection, credential, warn)` renews ahead of each token's expiry and
-reconnects the connection with each new token, so no CONNECT presents a lapsed token; a renewal
+reconnects the connection with each new token, so no CONNECT presents a lapsed token. It reconnects
+once the server has taken what the connection published, or after 5 s (`reconnectAfterFlush`,
+`src/nats-reconnect.ts`), since nats.js destroys the socket of a forced reconnect with all that
+still waits in it; a session switch does the same within a quarter of the time that it has left. It
+flushes at most three times, so what a stream publishes during the last flush can still be lost. A renewal
 that fails is retried at 2 s doubling to a minute, while the token in hand is live no more than
 half of what is left of it apart, and warned about once, then every 30 minutes, never naming the
 token. The auth service answers a session's user with ten minutes at most,
 whatever the token's life, so the server also closes the connection then
-(`AUTHENTICATION_EXPIRED`), and nats.js reconnects, decided again; that close is no refusal of
+(`User Authentication Expired`), and nats.js reconnects, decided again; that close is no refusal of
 the token. The keeper reads the connection's status too: a server that refuses the live token in
-hand (`AUTHORIZATION_VIOLATION`) is warned of at once, and at that token's second refusal the
+hand (`Authorization Violation`) is warned of at once, and at that token's second refusal the
 keeper drops it (`BrokerNatsCredential.refused`, here and in the token client) and trades for
 another. Refusals are counted per token (`tokenGeneration`), and a drop is made once per session
 until the connection is back (`tokenSession`), so a session switched to has its revoked token
@@ -433,21 +447,43 @@ closes that subscription). It takes at most `boundMs`, `FOLLOW_DEADLINE_MS` (28 
 the trade all of it but the connection's share, 8 s or half the bound.
 The module imports nats.js's types alone, since every bundle that reads `envoySettings` imports it.
 
-nats.js 2.29.3, the last 2.x release, leaves a redial's socket open when it gives up on that dial
-at its dial timeout (a TCP connect that hangs, or a server that never sends `INFO`): it closes
-only a transport that finished connecting, so the socket keeps the process alive and a channel
-server never exits on SIGTERM. Its stale-connection close (two unanswered pings) flushes the
-transport before it destroys the socket, and behind data a dead path never acknowledged that flush
-never completes, so the transport never closes and a client that wrote since the path froze never
-redials. `patches/nats@2.29.3.patch` (root `package.json`'s `patchedDependencies`, applied by bun
-at install and so carried by both plugins' bundles) makes `NodeTransport` keep the socket from the
-moment it dials and destroy it when a transport that never connected is closed, and makes the
-stale-connection close skip the flush (`transport.close()` in place of `transport.disconnect()`
-in `ProtocolHandler.disconnect()`, which the stale-connection close after two unanswered pings and
-`handleAuthError` with no `connectError` handler both call, while a client-initiated `reconnect()`
-still flushes); `src/__tests__/nats-stall.test.ts` fails without either. Bun ignores a
-`patchedDependencies` entry for a version that is not installed without a word, so moving nats
-means carrying the patch to the new version.
+The plugins run nats.js 3 (`@nats-io/transport-node` and `@nats-io/nats-core`). The tests and the
+e2e drivers read streams and buckets with `@nats-io/jetstream` and `@nats-io/kv` as well.
+nats.js destroys the socket of a transport that never finished connecting when the dial gives up
+on it at its dial timeout (a TCP connect that hangs, or a server that never sends `INFO`), so no
+such socket keeps a channel server alive past SIGTERM; its stale-connection close (two unanswered
+pings) and every other disconnect close the transport without flushing it, so data a dead path never
+acknowledged cannot hold the close back (`ProtocolHandler.disconnect` marks the transport stale,
+which `NodeTransport._closed` reads); a transport a later dial replaced closes nothing of the
+connection's; and a `close()` during a handshake, a name's lookup or an address's dial leaves the
+client closed, with no further address dialed. `src/__tests__/nats-stall.test.ts` fails where a
+stale close flushes, and `src/__tests__/nats-handshake.test.ts` holds the rest.
+Two patches (root `package.json`'s `patchedDependencies`, applied by bun at install and so carried
+by both plugins' bundles) add what nats.js 3 lacks, each in both of a package's builds (`lib/` and
+`lib/esm/`). `patches/@nats-io%2Fnats-core@3.5.0.patch` makes a dial whose transport closes
+during the handshake fail naming the `-ERR` that dial was told, else the transport's own error,
+never an earlier server's refusal; makes a dial whose caller aborted `abandonSignal` (the option
+`connectNats` passes, `src/nats-connection.ts`) look up no further name and dial no further
+address or server; keeps the server's authentication timeout, which says a CONNECT came late,
+out of the rule that closes a connection for good on a second authorization error, and applies that
+rule only to the same refusal twice in a row; reports the failure of the last address tried as the
+failure of a name with several, which decides whether `connectNats` dials again and whether a
+refusal counts against the broker's token; dials the first server of a list without moving it to the
+end, so that the first redial waits as every later one does; fails only the
+dial at hand when a session's token file is not ready (`NatsTokenFileError`,
+`src/nats-credential.ts`), sending no CONNECT and keeping the connection for the file's next token;
+and makes the reader loop print only an error's name, on stderr, since a parse error's message can
+hold the CONNECT a peer echoed and stdout is the MCP stream in Claude Code's channel server. In the
+WebSocket transport (`ws_transport.js`) it verifies a `wss://` server's certificate whatever
+`NODE_TLS_REJECT_UNAUTHORIZED` says, fails a dial at once when the socket closes before the
+server's INFO, reports a socket's own error (a TLS refusal) as the dial's or the disconnect's, and
+drops a closed socket with Bun's `terminate()`, since a peer that is gone never answers the close
+handshake; sends the bytes of a frame alone, not of the whole buffer behind it; and ends a reader
+that waits for a frame when its transport is discarded.
+`patches/@nats-io%2Ftransport-node@3.5.0.patch` makes the transport's close print only an
+error's name, on stderr, for the same reasons. Bun ignores a `patchedDependencies` entry for a
+version that is not installed without a word, so moving nats.js means carrying the patches to the
+new version.
 
 `@legion/envoy-client/test/stall-proxy`, `@legion/envoy-client/test/envoy-stack` and
 `@legion/envoy-client/test/stall-scenario` (Bun only, not built, in `test/`) are what the stall

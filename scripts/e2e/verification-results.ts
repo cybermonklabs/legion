@@ -6,7 +6,8 @@ import type {
   CheckResultRecorded,
   IssuePullRequestAttributionEventPayload,
 } from "@legion/contracts";
-import { connect } from "nats";
+import { jetstreamManager } from "@nats-io/jetstream";
+import { connect } from "@nats-io/transport-node";
 import {
   awaitDeliveryIntake,
   type DispatchRun,
@@ -359,11 +360,7 @@ async function seedRepositories(
       [repo]: {
         actions: "read",
         branch_commits: {
-          main: [
-            commits.comparedOnMain,
-            commits.mainHead,
-            commits.comparedLandingMerge,
-          ],
+          main: [commits.comparedOnMain, commits.mainHead, commits.comparedLandingMerge],
           [commits.comparedLandingHead]: [commits.comparedMergeCommit],
           [commits.comparedOnMain]: [commits.comparedLandingMerge],
         },
@@ -1575,7 +1572,7 @@ await runCase("k-explicit-trailer-ownership", async () => {
             note(`failed merge GitHub ${response.status} ${await response.text()}`);
           },
           async () => {
-            const manager = await nats.jetstreamManager();
+            const manager = await jetstreamManager(nats);
             const consumer = await manager.consumers.info("ENVOY_NOTIFICATIONS", "delivery-events");
             note(
               `failed merge consumer ${JSON.stringify({

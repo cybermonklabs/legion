@@ -127,9 +127,9 @@ but PONG there as an error, `nats: expected 'PONG', got 'PING'`, so it fails at 
 the timeout. No nats-server 2.15.1 setting delays that first PING past 2 s (a `ping_interval`
 below 2 s moves it earlier). Measured on the hub's image of that time (nats-server 2.15.1, nats.go v1.53.1):
 under an authorization timeout of 5 s, an answer after 3.5 s failed the client at 2.1 s. The
-TypeScript client the plugins use (nats.js 2.29.3) waits that PING out: on nats-server 2.15.1 it
-was admitted on answers at 1.0 s and 1.8 s under the default timeout and at 3.5 s under 5 s, while
-nats.go was admitted at 1.0 s and 1.8 s and failed at 3.5 s. nats.go v1.55.0 and v1.56.0 still
+TypeScript client the plugins use (nats.js 3.5.0) waits that PING out: a stand-in server that sent a
+PING at 2.1 s and its answer at 3.5 s admitted it then, and it was admitted on answers at 1.0 s and
+1.8 s too, while on nats-server 2.15.1 nats.go was admitted at 1.0 s and 1.8 s and failed at 3.5 s. nats.go v1.55.0 and v1.56.0 still
 reject an unexpected first protocol response during connection initialization (v1.55.0
 `nats.go:2942-3306`). The nats.go this repository pins, v1.56.1-0.20261214110948-3817e088bf1f,
 answers a PING that comes before the CONNECT's answer and keeps waiting (nats-io/nats.go#2301),
