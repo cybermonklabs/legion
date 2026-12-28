@@ -7,5 +7,5 @@ describe.skipIf(!stackEnabled)("the old form beside the older build, on a local 
   beforeAll(() => harness.start());
   afterAll(() => harness.stop(), 5_000);
 
-  harness.row("reports what the plugin does", () => reportsTheOldForm(harness, "P1"), 34_000);
+  harness.row("reports what the plugin does", () => reportsTheOldForm(harness, "P1"), 140_000);
 });

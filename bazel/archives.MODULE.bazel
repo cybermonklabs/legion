@@ -129,6 +129,17 @@ filegroup(
     srcs = glob(["**"]),
     visibility = ["//visibility:public"],
 )
+
+http_archive(
+    name = "pi_envoy_33_9_0",
+    build_file_content = """
+exports_files(["package.json"], visibility = ["//visibility:public"])
+
+filegroup(
+    name = "plugin",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
 """,
     integrity = "sha512-WJczOn6JnLW3N5o+W0ZfmC71CkUkgAIk4rlEsLpTAJsj/XOXYQbBu/Sv8u55B1HvQMxqiJoQSS8ZJlb4R3n3Jw==",
     strip_prefix = "package",

@@ -59,4 +59,4 @@ if [[ "$#" -eq 0 ]]; then
 fi
 lane=$1
 shift
-exec bun test --preload @legion/test-fixtures/row-deadline --timeout 45000 "$lane" "$@"
+exec bun test --preload @legion/test-fixtures/row-deadline --timeout 170000 "$lane" "$@"

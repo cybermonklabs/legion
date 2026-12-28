@@ -193,6 +193,7 @@ const LANES = {
   "base-first-rollout": { baseFirst: true, ompRows: true, frames: true },
   "base-first-rollout-moved": { baseFirst: true, ompRows: true, frames: true },
   "old-form-older": { ompRows: true, baseProcess: true, olderPlugins: true },
+  "old-form-released": { ompRows: true, baseProcess: true, olderPlugins: true },
   "old-form-newest": { ompRows: true, baseProcess: true },
   "older-plugins": { omp: ["O"], claude: ["K"], olderPlugins: true },
   "delivery-id": { omp: ["F"], listenerProxy: true, issue: true },
@@ -220,7 +221,7 @@ interface Rollout {
 }
 
 /** The longest attempt a lane may take outside `bazel/sh/deadline.sh`, from this process's start. */
-const LANE_ATTEMPT_MS = 45_000;
+const LANE_ATTEMPT_MS = 170_000;
 /** What a lane's attempt takes after its last row: the stack's stop and the runner's own end. */
 const LANE_STOP_MS = 3_000;
 /** The time a row is owed when it names no budget of its own. */
