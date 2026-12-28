@@ -178,13 +178,7 @@ export function DocumentList({ project }: { project: string }): ReactNode {
         <EmptyState label="Project documents empty state" message="No documents yet." />
       ) : (
         <RowWindow
-          after={queryContinuation(
-            queryClient,
-            query,
-            documentPlaceKey,
-            documents,
-            ONE_POPULATION
-          )}
+          after={queryContinuation(queryClient, query, documentPlaceKey, documents, ONE_POPULATION)}
           estimate={() => DOCUMENT_ROW_PX}
           label={`${total} project documents`}
           rowKey={(document) => document.id}

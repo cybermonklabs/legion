@@ -317,7 +317,8 @@ type HeldFocus =
 export function useWindowFocus(
   listRef: RefObject<HTMLElement | null>,
   keys: readonly string[],
-  focusSelector?: string
+  focusSelector?: string,
+  handOff?: (key: string, lost: Element, list: HTMLElement) => boolean
 ): {
   readonly onBlur: (event: FocusEvent<HTMLElement>) => void;
   readonly onFocus: (event: FocusEvent<HTMLElement>) => void;
@@ -356,6 +357,7 @@ export function useWindowFocus(
     if (noted.element.isConnected || list === null) return;
     held.current = null;
     if (!focusLost() || mountedRow(noted.key) !== null) return;
+    if (handOff?.(noted.key, noted.element, list)) return;
     focusOwnStop(list);
     // A refresh may trim the focused page. Leave a stop on the list even when there
     // is no longer a row to restore, without reclaiming focus if that page returns.
