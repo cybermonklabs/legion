@@ -46,13 +46,21 @@ func TestACutLeavesTheTextForTheNextReader(t *testing.T) {
 
 func TestOnlyADispatchEventLosesTheListenersFields(t *testing.T) {
 	t.Parallel()
-	event := issueEvent("role.undelivered", `"issue_key":"ACME-1",`, `{"event_id":7,"event_projects":["PRIV"],"role":"reviewer"}`)
-	want := stored(t, lane, "dispatch", issueEvent("role.undelivered", `"issue_key":"ACME-1",`, `{"event_id":7,"role":"reviewer"}`))
-	if shown, err := WithoutListenerFields(stored(t, lane, "dispatch", event)); err != nil || !bytes.Equal(shown, want) {
-		t.Errorf("a notice is shown as %s, %v, want %s", shown, err, want)
-	}
-	quoted := stored(t, lane, "agent", event)
-	if shown, err := WithoutListenerFields(quoted); err != nil || !bytes.Equal(shown, quoted) {
-		t.Errorf("an agent's message that quotes a notice is shown as %s, %v, want the text itself", shown, err)
+	for _, event := range []struct{ kind, stored, shown string }{
+		{"role.undelivered", `{"event_id":7,"event_projects":["PRIV"],"role":"reviewer"}`, `{"event_id":7,"role":"reviewer"}`},
+		{"comment.created", `{"body":"See it.","references_changed":[{"kind":"ask","id":"a","project":"ACME"}],"project_key":"ACME"}`,
+			`{"body":"See it.","references_changed":[{"kind":"ask","id":"a"}],"project_key":"ACME"}`},
+		{"comment.created", `{"body":"See it.","references_changed":[{"kind":"issue","id":"ACME-2"}]}`,
+			`{"body":"See it.","references_changed":[{"kind":"issue","id":"ACME-2"}]}`},
+	} {
+		whole := issueEvent(event.kind, `"issue_key":"ACME-1",`, event.stored)
+		want := stored(t, lane, "dispatch", issueEvent(event.kind, `"issue_key":"ACME-1",`, event.shown))
+		if shown, err := WithoutListenerFields(stored(t, lane, "dispatch", whole)); err != nil || !bytes.Equal(shown, want) {
+			t.Errorf("a %s is shown as %s, %v, want %s", event.kind, shown, err, want)
+		}
+		quoted := stored(t, lane, "agent", whole)
+		if shown, err := WithoutListenerFields(quoted); err != nil || !bytes.Equal(shown, quoted) {
+			t.Errorf("an agent's message that quotes a %s is shown as %s, %v, want the text itself", event.kind, shown, err)
+		}
 	}
 }

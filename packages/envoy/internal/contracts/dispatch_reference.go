@@ -81,14 +81,20 @@ const (
 // message that it publishes has one.
 func StoredOnlyFields() []string { return []string{referencesChangedTruncatedProjects} }
 
+var serverFields = append(ListenerFields(), StoredOnlyFields()...)
+
+// MayHoldReferenceProjects reports whether text, a payload or a message that quotes one, names a member that
+// WithoutReferenceProjects takes out or looks into.
+func MayHoldReferenceProjects(text []byte) bool {
+	return bytes.Contains(text, []byte(referencesChanged)) ||
+		slices.ContainsFunc(serverFields, func(name string) bool { return bytes.Contains(text, []byte(name)) })
+}
+
 // WithoutReferenceProjects returns an event's payload without what it stores for the servers that
 // decide who reads it: the project of each references_changed entry, the ListenerFields and the
 // StoredOnlyFields. Every other byte stays.
 func WithoutReferenceProjects(payload json.RawMessage) (json.RawMessage, error) {
-	whole := append(ListenerFields(), StoredOnlyFields()...)
-	holds := func(name string) bool { return bytes.Contains(payload, []byte(`"`+name+`"`)) }
-	if !holds(referencesChanged) && !slices.ContainsFunc(whole, holds) ||
-		!bytes.HasPrefix(bytes.TrimSpace(payload), []byte("{")) {
+	if !MayHoldReferenceProjects(payload) || !bytes.HasPrefix(bytes.TrimSpace(payload), []byte("{")) {
 		return payload, nil
 	}
 	decoder := json.NewDecoder(bytes.NewReader(payload))
@@ -125,7 +131,7 @@ func WithoutReferenceProjects(payload json.RawMessage) (json.RawMessage, error) 
 	err := eachMember(func(name string, start int64, first bool) error {
 		if name != referencesChanged {
 			err := decoder.Decode(&value)
-			if err == nil && slices.Contains(whole, name) {
+			if err == nil && slices.Contains(serverFields, name) {
 				leaveOut(start, first)
 			}
 			return err

@@ -113,13 +113,12 @@ func (t Text) Cut(reader Reader) ([]byte, error) {
 	})
 }
 
-// WithoutListenerFields returns a message without what its Dispatch event stores for the listener
-// alone (contracts.ListenerFields), and the message itself where there is none of it.
+// WithoutListenerFields returns a message without what its Dispatch event holds for the servers alone
+// (contracts.WithoutReferenceProjects), and the message itself where there is none of it.
 //
 // On an error the message is not to be shown: it can hold what no session may read.
 func WithoutListenerFields(data []byte) ([]byte, error) {
-	fields := contracts.ListenerFields()
-	if !slices.ContainsFunc(fields, func(field string) bool { return bytes.Contains(data, []byte(field)) }) {
+	if !contracts.MayHoldReferenceProjects(data) {
 		return data, nil
 	}
 	if source, _, err := roleframe.Field(data, "source"); err == nil && source != "dispatch" {
@@ -132,18 +131,17 @@ func WithoutListenerFields(data []byte) ([]byte, error) {
 	if event == nil {
 		return data, nil
 	}
-	payload, err := roleframe.JSONObject(event["payload"])
-	if err != nil {
+	if _, err := roleframe.JSONObject(event["payload"]); err != nil {
 		return nil, err
 	}
-	held := len(payload)
-	maps.DeleteFunc(payload, func(name string, _ json.RawMessage) bool { return slices.Contains(fields, name) })
-	if len(payload) == held {
-		return data, nil
-	}
-	if event["payload"], err = contracts.EncodeInStoredOrder(event["payload"], payload); err != nil {
+	payload, err := contracts.WithoutReferenceProjects(event["payload"])
+	if err != nil {
 		return nil, ErrDispatchProjectUnread
 	}
+	if len(payload) == len(event["payload"]) {
+		return data, nil
+	}
+	event["payload"] = payload
 	return Text{Data: data, Delivery: delivery}.encode(event, func(map[string]json.RawMessage) {})
 }
 
