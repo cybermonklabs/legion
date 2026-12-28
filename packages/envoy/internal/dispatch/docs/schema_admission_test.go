@@ -40,7 +40,7 @@ func rowDeadline(t *testing.T) time.Time {
 	if !bounded {
 		return time.Time{}
 	}
-	return deadline.Add(-roomWaitMargin)
+	return deadline.Add(-testwait.Margin())
 }
 
 func rowWait(t *testing.T) time.Duration {
