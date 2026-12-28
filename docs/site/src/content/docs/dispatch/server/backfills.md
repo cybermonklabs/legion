@@ -7,7 +7,8 @@ A row of Dispatch belongs to a project or to an owner, which its key columns nam
 A migration adds those columns empty, with a trigger that sets them on each later insert, and one background job of the server fills the rows stored before it (`store.FillKeys`).
 The job starts after boot and holds the lease `key-fill`, so one process fills at a time.
 On a database that already held rows when the job's control row was made, the job starts paused, and an operator starts it with one statement; on a new database it runs at once.
-It keeps to a share of the time and a write-ahead log rate, which `DISPATCH_KEY_FILL_DUTY` and `DISPATCH_KEY_FILL_WAL_BYTES_PER_SECOND` set.
+It keeps to a share of the time and a write-ahead log rate, which `duty` and `wal_bytes_per_second` of the same row (`key_fill_control`) set.
+An operator changes them with one SQL statement, `update key_fill_control set duty = 0.125, wal_bytes_per_second = 1048576;`, and the job keeps to the new pace from its next batch, with no restart.
 The [store documentation](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#key-fill) has the operator's steps, and says what happens while the meaning vector fill runs too.
 It starts each table with batches of 64 blocks.
 A batch has half the connection's current PostgreSQL `deadlock_timeout` to take its progress-row lock, fill its rows and commit.

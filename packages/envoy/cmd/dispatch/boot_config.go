@@ -176,7 +176,6 @@ type bootConfig struct {
 	IssueStreamBound          time.Duration
 	SearchAddedIssues         bool
 	MeaningVectorsFillPacing  api.FillPacing
-	KeyFillPacing             api.FillPacing
 	Embedder                  embedderConfig
 	Decision                  decisionConfig
 	Writing                   writingSettings

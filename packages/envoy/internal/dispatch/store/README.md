@@ -1092,10 +1092,10 @@ Dispatch's own login may run it, since it owns the table.
 One background job of the server (`api.RunKeyFill`) fills the keys of rows stored before their table had key columns.
 The [backfill guide](../../../../../docs/site/src/content/docs/dispatch/server/backfills.md#filling-the-keys-of-stored-rows) describes its batches and the progress that `key_fills` holds.
 
-`key_fill_control` holds one row, whose `paused` says whether that job may run.
+`key_fill_control` holds one row: `paused` says whether that job may run, and `duty` and `wal_bytes_per_second` give its pace.
 Its migration makes the row: paused on a database where `projects`, `issues`, `events` or `agent_sessions` holds a row, and not paused on a new one.
 No server writes the row afterwards, so a restart or a later release keeps what the operator chose.
-The job reads `paused` before each batch, so a pause takes effect at the next batch.
+The job reads the row before each batch, so a pause or a new pace takes effect at the next batch, with no restart.
 While the fill is paused, the job fills no row and reads the row again every five minutes, plus up to 10%; each process that runs it logs `dispatch: the key fill is paused` once for each pause.
 A full member who sees every project reads and writes a row without keys as before, so a paused fill hides nothing while every project is public.
 `store.KeyFillsDone` answers false while the fill is paused, even where every table has its `done_at`.
@@ -1112,7 +1112,7 @@ Session tuple marks are separate from that pause.
 A mark keeps `made_at`, the start of the transaction that first made it, across a repeated session change and every committed step.
 `api.RunSessionTuples` starts independently of the finite embedding and key fills, and checks `session_tuple_marks` every second for the process's lifetime.
 It drains marks while the key fill is paused and after all fills end.
-With no private project, no latest privacy preparation in `preparing` or `committed`, and no limited member, each step uses the key fill's duty and WAL pace.
+With no private project, no latest privacy preparation in `preparing` or `committed`, and no limited member, each step keeps to the key fill's default pace, whatever pace `key_fill_control` holds.
 Otherwise it drains without the pace.
 `KeyFillsDone` also answers false while any mark exists.
 
@@ -1125,7 +1125,9 @@ The step updates by `seq`, waits for concurrent tuple versions, and sets the fil
 A step whose tuples take longer than that tries half as many on the same connection after one second, down to one tuple, which it tries eight times.
 The request-side loop is owned by the session-use path; `SessionTuplesMarkedSQL` is an owner-only primary-key question and is never cached in process memory.
 
-After each batch, one that failed included, the job sleeps under `DISPATCH_KEY_FILL_DUTY` (default `0.25`) and `DISPATCH_KEY_FILL_WAL_BYTES_PER_SECOND` (default `2097152` bytes).
+After each batch, one that failed included, the job sleeps as long as the `duty` and the `wal_bytes_per_second` that it read before the batch ask for.
+`duty` is the share of its own time that the job spends in batches, from 0.001 to 1 (default `0.25`): the job sleeps at least the batch's duration times (1/duty − 1).
+`wal_bytes_per_second` is the write-ahead log (WAL) rate that the job paces to, above 0 (default `2097152`, 2 MiB).
 WAL is measured for the whole cluster, including other writers.
 The [meaning vector fill](#meaning-vectors) has a duty and a rate of its own, and neither fill knows of the other.
 So with both running at their defaults, they can spend up to half of the time in batches and average up to 4 MiB of WAL a second between them.
@@ -1141,10 +1143,13 @@ To run the fill on an existing database, as the tables' owner:
 
 2. If the meaning vector fill is running, pause it with `update meaning_vectors_fill set paused = true;`, which also holds back each partition's first index build.
 
-3. Start the key fill with `update key_fill_control set paused = false;`.
+3. Start the key fill at the pace that the row holds with `update key_fill_control set paused = false;`, or give the pace in the same statement:
+   `update key_fill_control set duty = 0.25, wal_bytes_per_second = 2097152, paused = false;`.
    The first batch can start up to five and a half minutes later, when the job next reads the row.
 
 4. Watch the `dispatch: key fill` log, replication lag and free storage, and read `select table_name, next_block, filled, done_at from key_fills order by table_name;`.
+   To change the pace, for example to half the default, run `update key_fill_control set duty = 0.125, wal_bytes_per_second = 1048576;`.
+   It holds from the next batch; a sleep that has begun keeps its length.
    To pause the fill, run `update key_fill_control set paused = true;`.
    Set `paused = false` to go on from the last committed batch.
 
