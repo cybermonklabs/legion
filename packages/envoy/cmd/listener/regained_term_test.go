@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -206,6 +207,45 @@ func TestALeaseNamesThePodBetweenUntilTheRelaysTakeTheBind(t *testing.T) {
 	l.relayedAfter(resumed.Between)
 	if between := l.Status().Between; between != nil {
 		t.Errorf("the lease still names %+v once the relays took the bind", between)
+	}
+}
+
+func TestATermThatEndsBeforeItsBindKeepsWhatWasMarkedSince(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_term_without_bind"
+	holder := &bindEvidenceHolder{}
+	met := metrics.New()
+	marks := &relayMoveMarks{epoch: holder.holderEpoch}
+	gaps := &gapNotices{epoch: holder.holderEpoch, delivery: &sessionDelivery{outcomes: newDeliveryOutcomes(met)}}
+	term := func(between *leaseBetween) *bindAcquisition {
+		acquisition := holder.acquire()
+		acquisition.underLease(between, func(*natsgo.ConsumerInfo) bool { return false })
+		return acquisition
+	}
+	start := func() string {
+		return judgeMove(marks.take(sessionID, holder.holderEpoch()), holder.evidence(), bus.SessionConsumerStart{}).kind
+	}
+	term(nil).bound("deliver-to-pod-a")
+
+	podB := &leaseBetween{deliverSubject: "deliver-to-pod-b"}
+	unbound := term(podB)
+	marks.cacheChanged(sessionID)
+	gaps.answerFound(sessionID)
+	gaps.answered(sessionID, true, 1)
+	unbound.discard()
+	term(podB).bound("deliver-to-pod-a")
+	if got := start(); got != moveMachine {
+		t.Errorf("a session that came from another machine between the two terms counts a %q move, want %q", got, moveMachine)
+	}
+	gaps.frameSent(sessionID, true)
+	if got := seriesValue(t, met, gapSeries); got != 1 {
+		t.Errorf("a gap that a registration answered between the two terms, and the next frame told, counts %g notices, want 1", got)
+	}
+
+	marks.cacheChanged(sessionID)
+	term(&leaseBetween{deliverSubject: "deliver-to-pod-c"}).bound("deliver-to-pod-a")
+	if got := start(); got != moveBinding {
+		t.Errorf("a session marked before a later pod held the lease counts a %q move, want %q", got, moveBinding)
 	}
 }
 

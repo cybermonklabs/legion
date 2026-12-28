@@ -848,7 +848,7 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_registrations_refused_total` | listener | counter | `cause`: each cause of "Registration refusals", below, and `other` | each refused `POST /v1/interests/subscribe`, once, where its answer is written | sum |
 | `envoy_sessions_without_consumer` | listener | gauge | none | sessions whose relay on this listener found no consumer and that have not registered since ("Consumers and restarts", below) | sum |
 | `envoy_session_consumer_missing_total` | listener | counter | none | each time a relay on this listener finds no consumer for its session | sum |
-| `envoy_session_consumer_restarts_total` | listener | counter | `reason`: `redeliver`, `lost`, `repair`, `other` | each recreation of a session consumer, by its reason | sum |
+| `envoy_session_consumer_restarts_total` | listener | counter | `reason`: `redeliver`, `lost`, `repair`, `other` | each time this listener, relaying a session, finds another consumer there than it last found, by its reason ("Consumers and restarts", below) | sum |
 | `envoy_origin_copies_too_large_total` | listener | counter | `path`: `lane`, `takeover`, `handover`, `relay`, `drain` | each message the listener ends because its copy fits the max payload only without an `Envoy-Origin-Subject` header it may not lose, with an ERROR line, or a WARN line where the path itself sends the sender a dead letter, as every path but `drain` can ("A copy too large for its origin header", above) | sum |
 | `envoy_origin_headers_dropped_total` | listener | counter | `path`: `lane`, `route`, `keep`, `drain`, `late`, `relay`, `takeover`, `handover`; `source`, the source the message claims, `other` for one that no envelope has | each message the listener sends a copy of without its `Envoy-Origin-Subject` header because only that header took the copy past the max payload, counted before the send, with a WARN line ("A copy too large for its origin header", above) | sum |
 | `envoy_listener_durable_outcomes_total` | listener | counter | `delivery_status` (above) | the outcome for each recipient of the machine durable's deliveries and of role sends, not a receipt | sum |
@@ -884,7 +884,7 @@ The per-minute "delivered again" reading is `nak` plus `redelivered`.
 ### Relays, runs and passes
 
 A listener's relay of a session lasts from the run (`relayRun`, `cmd/listener/session_relay.go`) that takes the session until the session is no longer this listener's to relay: it moves to another listener, this process loses the machine's binding, the session is gone, or the listener stops.
-Those are the cancel causes `relayCancelNotOurs`, `relayCancelBindingLost`, `relayCancelSessionGone` and `relayCancelListenerStopping`, and the run's own `wanted` check when it answers one of them and records the run's end first.
+Those are the cancel causes `relayCancelNotOurs`, `relayCancelTermEnded`, `relayCancelSessionGone` and `relayCancelListenerStopping`, and the run's own `wanted` check when it answers one of them and records the run's end first.
 Within a relay, a new run replaces the run only where `sessionRelays.apply` starts one: a registration of a new delivery epoch heard after the run last restarted (`relayRun.restartedBefore`), or a registration that resumes a run that ended or is returning on its own.
 A run that `restartFailed` ended, for a session with no consumer or a refused grant, ends no relay: the next registration's run replaces it.
 A reconnect, a receipt pause or a retry replaces no run: the same run starts a new pass (`relayNATS`), which restarts its pull and can recreate its consumer; a receipt pause first probes its oldest unanswered frame (`probeNATS`), and starts that pass once the probe rewinds.
@@ -1026,7 +1026,7 @@ A new run of the same relay counts none, so a reconnect to the same listener cou
   A registration (`registerPass`) reads the session's previous entry from this listener's session cache before it writes the new one, and an entry that names consumer delivery on another machine id sets a pending mark before the entry's write, since the cache's watch can start the run before the handler answers; once the write has taken effect, the registration stamps its mark with the process's bind epoch, where no later mark replaced it.
   This process's session cache, when it applies a change whose previous entry names consumer delivery on another machine id and whose new entry names this machine, sets a mark stamped at once, so the process that relays the session judges its move also where another process of the machine served the registration, as during a rolling deploy; an entry the cache first loads, with no previous entry, sets none.
   A later mark of a session replaces an earlier one, so one hand-over counts once.
-  The bind epoch starts at 0 and advances on each actual acquisition read that finds another process holding the binding; losing the binding or completing a bind does not change it, and a process stamps with it whether or not it holds the binding.
+  The bind epoch starts at 0 and advances on each actual acquisition read that finds another process holding the binding, and once for each lease record of another process that this process's take replaced; losing the binding or completing a bind does not change it, and a process stamps with it whether or not it holds the binding.
   The relay's first successful start takes the mark: a pending mark, or one stamped with the current epoch, counts the move, and any other is dropped, since another process of the machine may have relayed the session since it was stamped.
   So a mark is kept until a relay start takes it, under a bind of this process none of whose reads found another holder after the mark was made.
   No relay loop pass that finds the session not this process's to relay retires a mark, since the entry write that brings the session here can still be in flight.
@@ -1039,14 +1039,16 @@ A new run of the same relay counts none, so a reconnect to the same listener cou
   At a process's first bind, where it found no holder, a relay counts when the session's consumer was created before the process started, by the server's clock, or has delivered a message, as read from the consumer before the relay starts or recreates it (`PriorCreated`, `PriorSent`).
   At a later rebind of the same process whose read found no other holder, none counts.
   Where a lease decides which process receives, a bind also reads the lease record that it replaces (`leaseBetween`).
-  The listener takes a record of another process to mean that this process held the binding between, except at a first bind that finds the durable not push-bound, which stays a first bind that found no holder; either way it ends the marks made before it.
-  A record of this process says that nobody held the binding between, also where the server still shows this process's own earlier subscription.
+  The listener takes a record of another process to mean that that process held the binding between, except at a first bind that finds the durable not push-bound, which stays a first bind that found no holder; either way it ends the marks made before it.
+  It keeps that until its relays take the bind, also where its own write got no answer or its term ended first.
+  A record of this process says that no process with a lease held the binding between, also where the server still shows this process's own earlier subscription.
+  A record that cannot be read names no process.
   A bind within a term, as after the durable was deleted, publishes new bind evidence and starts no relay, so it counts no move.
 
 - `other`: a kind outside the list.
 
 A `machine` mark takes precedence over a `binding` judgment, so one start counts one kind.
-The bind's read of the durable (`listenerDurable`) found another holder when it answered push-bound with a deliver subject other than the one this process subscribes on.
+The bind's read of the durable (`listenerDurable`) found another holder when it answered push-bound with a deliver subject other than the one this process subscribes on; at the start of a term, before the process subscribes, any push binding is another holder's, unless the lease record that the term replaced was this process's own and the durable has the subject and the settings of its earlier bind.
 An "already bound" refusal alone is no such evidence, since this process's own earlier attempt can cause it, and the first read of one acquisition that found a holder stands through that acquisition's retries.
 The process's start is the timestamp of the stream info answer the listener reads after it connects and before `/v1` opens (`jetstream.StreamInfo.TimeStamp`): the server's clock, never the operating system's.
 
@@ -1204,7 +1206,7 @@ An answered mark records the revision returned by the registration's own entry w
 A pass that finds the session not this listener's to relay retires that mark only for `relayCancelNotOurs` or `relayCancelSessionGone`, and only where the revision the pass read is at least the answer's revision.
 For a missing entry, the pass compares the cache's retained fence revision: the delete or purge marker's, or the lapsed entry's own; a cache with no retained revision supplies 0, which cannot retire a mark of a later write.
 A pass that read an older entry before the registration's write and settles after its gap answer leaves that newer mark alone.
-A `relayCancelBindingLost` pass retires nothing, and pending and frame told marks stay for their registration's answer.
+A `relayCancelTermEnded` pass retires nothing, and pending and frame told marks stay for their registration's answer.
 
 Across a binding hand-over, an answered mark follows the same bind rule as a move mark.
 It remains valid unless an acquisition read after the answer found another process holding the binding; an earlier holder read cannot invalidate it when the bind completes later.
@@ -1441,7 +1443,7 @@ With the setting off, registration start-cause tracking is disabled; delivery id
 
 Each record is one INFO line whose `msg` is `session relay record`, with an `event` field.
 A relay record carries `machine_id`, `process_id`, `session_id`, `relay_id` and `run_id`, and a bind record carries `machine_id`, `process_id` and `bind_id`.
-The process id is the id of the process's lifetime (`metrics.ProcessIdentity`, 32 hexadecimal digits), made once at the process's start, so two processes of one machine have two; a relay id is new at each relay start, a run id at each run's start, and a bind id at each bind or confirmed binding recovery.
+The process id is the id of the process's lifetime (`metrics.ProcessIdentity`, 32 hexadecimal digits), made once at the process's start, so two processes of one machine have two; a relay id is new at each relay start, a run id at each run's start, and a bind id at each bind.
 So the records of sessions whose events interleave split by listener, process, relay and run.
 
 | `event` | Written when | Payload |

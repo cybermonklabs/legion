@@ -23,9 +23,10 @@ import (
 // window, the loss and gain of the first listener's lease, count every message, including new messages,
 // over the union of message names. Each restart of the lifecycle finds an unconfirmed message: the
 // first keeps the consumer, and the others make it again, since another pull request waits on it
-// (leavePullWaiting). The separate ownership row compares tagged head's coalesced loss and gain of
-// the lease with unmodified main's ordered loss: another holder's lease record stands at main until
-// both empty-pull hand-overs finish, and at head it comes and goes while the relay loop is held.
+// (leavePullWaiting). The main build carries the lease too. The separate ownership row compares
+// tagged head's coalesced loss and gain of the lease with that build's ordered loss: another
+// holder's lease record stands at main until both empty-pull hand-overs finish, and at head it
+// comes and goes while the relay loop is held.
 // Neither build may start a rebuild, merge whole and failed hand-over lines, or write a relay log
 // record with the setting off.
 func TestTheRelayLifecycleLogsAsMainWithTheRelayLogOff(t *testing.T) {

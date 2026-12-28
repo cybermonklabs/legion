@@ -582,6 +582,7 @@ func (r *restartRig) sweeps(t *testing.T, sweep *sessionConsumerSweep) {
 
 func (r *restartRig) losesItsLease(t *testing.T) {
 	t.Helper()
+	r.awaitEnded(t)
 	r.relays.setOwned(false)
 	owes := len(r.recreatedRecords())
 	interval := time.Minute

@@ -226,6 +226,7 @@ type bindEvidenceHolder struct {
 	acquisitions uint64
 	bound        bool
 	latest       *bindEvidence
+	judged       *leaseBetween
 }
 
 func (h *bindEvidenceHolder) started(at time.Time) {
@@ -315,7 +316,10 @@ func (a *bindAcquisition) underLease(between *leaseBetween, otherBuild func(*nat
 		}
 		return
 	}
-	h.epoch++
+	if h.judged != between {
+		h.judged = between
+		h.epoch++
+	}
 	a.between = between
 	if h.bound {
 		a.held = &bindRead{found: true, deliverSubject: between.deliverSubject, readAt: between.readAt, source: bindReadLease}
