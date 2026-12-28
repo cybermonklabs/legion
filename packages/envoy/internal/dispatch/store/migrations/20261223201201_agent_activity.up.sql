@@ -58,6 +58,8 @@ begin
 end;
 $$;
 
+-- A distinct over events would read every event of each session to list it, so the walk takes one index
+-- probe for each. It answers the ids in their order, and an order by would run it to the last session.
 create function public.agent_activity_fill_batch(size integer) returns integer language plpgsql as $$
 declare
   passed text;
@@ -71,11 +73,22 @@ begin
     from (
       select listed.session_id
         from (
-          (select distinct e.actor->>'id' as session_id
-             from public.events e
-            where e.actor->>'kind' = 'session' and e.actor->>'id' > passed
-            order by 1
-            limit size)
+          (with recursive walk (session_id) as (
+             (select e.actor->>'id'
+                from public.events e
+               where e.actor->>'kind' = 'session' and e.actor->>'id' > passed
+               order by e.actor->>'id'
+               limit 1)
+             union all
+             select (select e.actor->>'id'
+                       from public.events e
+                      where e.actor->>'kind' = 'session' and e.actor->>'id' > walk.session_id
+                      order by e.actor->>'id'
+                      limit 1)
+               from walk
+              where walk.session_id is not null
+           )
+           select walk.session_id from walk where walk.session_id is not null limit size)
           union
           (select distinct a.author->>'id'
              from public.asks a
