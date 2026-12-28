@@ -2248,8 +2248,10 @@ where no model can be called, and production's embedder does not answer a develo
   production's as deleted. Each block's stored text is checked against the database's own rows
   once the server has run, not read back through it: the card reads those rows, no route serves
   them, and the text route renders the document service's tree, which answers an empty document
-  here. A status, assignee, claim holder, child's status, document text, block text or body that
-  differs from production's read is UNKNOWN.
+  here. That check reads the view `document_block_history`. Where the build's migrations made none,
+  it makes the view from the migration's own file and rolls that back, so a later build can still
+  migrate the database. A status, assignee, claim holder, child's status, document text, block
+  text or body that differs from production's read is UNKNOWN.
 - `ask` first checks that the frozen answers can seed every question as the server takes them: a
   line with no words or no read, a degraded read, a read with no `took_ms` of zero or more, a
   question named twice, and a question with no answer are UNKNOWN before any server starts. It
