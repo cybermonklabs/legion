@@ -22,8 +22,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"include_children moves open issues below with " +
 			"it; unlink_children makes open direct children roots; expected_sequence fences the write on " +
 			"the issue's sequence; dry_run plans without writing. A body equal to the present state from " +
-			"the caller who set it with no relatives moving answers 200 and writes nothing. Answers the " +
-			"issue and changed. 400 STATE_INVALID for an unrecognized state, 409 PARENT_STATUS_CONFLICT " +
+			"the caller who set it with no relatives moving answers 200 and writes nothing. " +
+			childStatusRightsText +
+			"Answers the issue and changed. 400 STATE_INVALID for an unrecognized state, 409 PARENT_STATUS_CONFLICT " +
 			"when a close would leave open issues below, 409 ISSUE_CHANGED when expected_sequence is " +
 			"stale, 404 ISSUE_NOT_FOUND.",
 		Handler:  s.putIssueStateV2,

@@ -565,6 +565,43 @@ func TestIssueStateWaitsForTheDependencyLockOnlyToUnlinkOrCloseUnderTheRule(t *t
 	}
 }
 
+func TestIssueStateIsJudgedByTheProvenSessionsSettingItWaitsFor(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{"backlog", "done"} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			serving := unlistedProject.serving
+			serving.settle = time.Hour
+			rig := newLegionStatusRigOn(t, serving)
+			tree := rig.managedTree(t, workingChild)
+			architect := unprovenArchitect(rig).as
+			before := childStatusSnapshotOf(t, rig, tree.keys()...)
+			setting, err := rig.database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			testcleanup.Add(t, func() { _ = setting.Rollback(context.Background()) })
+			if err := lockProvenSessions(t.Context(), setting, brokerTestProject); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := setting.Exec(t.Context(), `update projects set proven_sessions = true where key = $1`, brokerTestProject); err != nil {
+				t.Fatal(err)
+			}
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				answered <- architect.send(t, http.MethodPut, issueStatePath(tree.child), map[string]any{"state": state})
+			}()
+			awaitLockWaiters(t, rig.database, 1)
+			if err := setting.Commit(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			requireChildStatusRefusal(t, awaitAnswer(t, answered, "the "+state+" once the setting is on"),
+				"STATUS_WRITE_NOT_PERMITTED", "only a person or the project's controller")
+			requireChildStatusUnchanged(t, rig, before, tree.keys()...)
+		})
+	}
+}
+
 func TestIssueStateCloseTakesTheDeploymentLockOnce(t *testing.T) {
 	t.Parallel()
 	statements := &statementCounter{}

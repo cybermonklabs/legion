@@ -242,6 +242,10 @@ func (run *issueStateRun) plan(
 	if err != nil {
 		return nil, nil, issueStateReadError(run.key, err)
 	}
+	provenSessions, err := run.readProvenSessions(ctx, tx, preparation, read.steps(change))
+	if err != nil {
+		return nil, nil, err
+	}
 	dependencies, err := run.lockDependencies(ctx, tx, preparation, read.steps(change))
 	if err != nil {
 		return nil, nil, err
@@ -300,6 +304,13 @@ func (run *issueStateRun) plan(
 	if err != nil {
 		return nil, nil, err
 	}
+	if provenSessions != nil {
+		for _, step := range steps {
+			if _, read := provenSessions[step.project]; !read {
+				return nil, nil, errIssueStatePlanMoved
+			}
+		}
+	}
 	if named.Status == change.status && !slices.ContainsFunc(steps, func(step statusChangeStep) bool {
 		return step.key != run.key && (step.changesParent() || step.changesStatus())
 	}) {
@@ -308,9 +319,6 @@ func (run *issueStateRun) plan(
 			return nil, nil, err
 		}
 		if setter != nil && setter.SameAs(run.writer.actor) {
-			if _, err := s.authorizeChildStatus(ctx, tx, run.writer, writes.steps[0], nil, false); err != nil {
-				return nil, nil, err
-			}
 			return &issueStatePlan{plan: statusChangePlan{named: named}, noOp: true}, nil, nil
 		}
 	}
@@ -327,7 +335,7 @@ func (run *issueStateRun) plan(
 	joined := &issueWriteTransaction{
 		tx: tx, ledger: ledger, documentCtx: documentCtx, plan: writes, chains: chains,
 		projected: make(map[string][]model.Ask), named: run.key, reason: run.reason, reopening: make(map[string]bool),
-		dependencies: dependencies,
+		dependencies: dependencies, provenSessions: provenSessions,
 	}
 	planned := &issueStatePlan{
 		plan: plan, joined: joined, checks: preparation.checks,
@@ -405,6 +413,34 @@ func (run *issueStateRun) dependencyProjects(
 	}
 	slices.Sort(projects)
 	return slices.Compact(projects), nil
+}
+
+func (run *issueStateRun) readProvenSessions(
+	ctx context.Context, tx pgx.Tx, preparation *issueStatePreparation, steps []statusChangeStep,
+) (map[string]bool, error) {
+	if run.change.dryRun || preparation.reading {
+		return nil, nil
+	}
+	keys := make([]string, len(steps))
+	for i, step := range steps {
+		keys[i] = step.key
+	}
+	rows, err := readIssueWriteRows(ctx, tx, keys)
+	if err != nil {
+		return nil, err
+	}
+	projects := make([]string, 0, len(rows))
+	for _, row := range rows {
+		projects = append(projects, row.project)
+	}
+	slices.Sort(projects)
+	settings := make(map[string]bool, 1)
+	for _, project := range slices.Compact(projects) {
+		if settings[project], err = readProvenSessionsShared(ctx, tx, project); err != nil {
+			return nil, err
+		}
+	}
+	return settings, nil
 }
 
 func (run *issueStateRun) lockDependencies(

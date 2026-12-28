@@ -169,8 +169,9 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 
 type statusChangeStep struct {
 	issueWriteStep
-	option  string
-	lastSeq int
+	option         string
+	lastSeq        int
+	provenSessions bool
 }
 
 type statusChangePlan struct {
@@ -393,7 +394,7 @@ func visibleStatusChangeSteps(
 			continue
 		}
 		row := rows[step.key]
-		step.title, step.project, step.lastSeq = row.title, row.project, row.lastSeq
+		step.title, step.project, step.lastSeq, step.provenSessions = row.title, row.project, row.lastSeq, row.provenSessions
 		planned = append(planned, step)
 		writes.steps = append(writes.steps, step.issueWriteStep)
 	}
@@ -404,8 +405,8 @@ func (s *server) judgeStatusChangePlan(
 	ctx context.Context, tx pgx.Tx, named model.Issue, change statusChange, writer issueWriter,
 	steps []statusChangeStep, writes issueWritePlan, resumed *statusChangeRecovery,
 ) (statusChangePlan, error) {
-	for _, write := range writes.steps {
-		if _, err := s.authorizeChildStatus(ctx, tx, writer, write, nil, false); err != nil {
+	for _, step := range steps {
+		if _, err := s.authorizeManagementWrite(ctx, tx, writer, step.issueWriteStep, step.provenSessions, nil, false); err != nil {
 			return statusChangePlan{}, err
 		}
 	}

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -30,7 +31,13 @@ func childStatusRig(t *testing.T) *legionStatusRig {
 
 func childStatusRigOn(t *testing.T, serving testServerOptions) *legionStatusRig {
 	t.Helper()
-	serving.parentStatusRuleProjects, serving.settle = []string{brokerTestProject}, time.Hour
+	serving.parentStatusRuleProjects = []string{brokerTestProject}
+	return provenSessionsRigOn(t, serving)
+}
+
+func provenSessionsRigOn(t *testing.T, serving testServerOptions) *legionStatusRig {
+	t.Helper()
+	serving.settle = time.Hour
 	rig := newLegionStatusRigOn(t, serving)
 	requireTaken(t, "bind the status controller without granting P0", rig.credential(t, legionDaemonToken).send(t, http.MethodPut,
 		controllerAPIPath(brokerTestProject), map[string]any{"session": nil, "status_session": childStatusController, "revision": 1}), http.StatusOK)
@@ -46,7 +53,7 @@ func setChildStatusAsPerson(t *testing.T, rig *legionStatusRig, key, status stri
 
 type childStatusRoute struct {
 	name, method, version, suffix string
-	cascade, marked               bool
+	cascade, marked, state        bool
 }
 
 var childStatusRoutes = []childStatusRoute{
@@ -56,11 +63,20 @@ var childStatusRoutes = []childStatusRoute{
 	{name: "v2 cascade", method: http.MethodPatch, version: "v2", cascade: true},
 	{name: "v1 marked write", method: http.MethodPost, version: "v1", suffix: "/status-writes", marked: true},
 	{name: "v2 marked write", method: http.MethodPost, version: "v2", suffix: "/status-writes", marked: true},
+	{name: "v2 state", method: http.MethodPut, version: "v2", suffix: "/state", state: true},
+	{name: "v2 state cascade", method: http.MethodPut, version: "v2", suffix: "/state", state: true, cascade: true},
+}
+
+func cascadingStatusRoutes() []childStatusRoute {
+	return slices.DeleteFunc(slices.Clone(childStatusRoutes), func(route childStatusRoute) bool { return !route.cascade })
 }
 
 func (route childStatusRoute) write(t *testing.T, rig *legionStatusRig, as legionCredential, key, status string, dryRun bool) *httptest.ResponseRecorder {
 	t.Helper()
 	body := map[string]any{"status": status}
+	if route.state {
+		body = map[string]any{"state": status}
+	}
 	if route.cascade {
 		body["include_children"] = true
 		if dryRun {
@@ -231,7 +247,7 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 	t.Run("a denied child leaves even an allowed earlier cascade step untouched", func(t *testing.T) {
 		target := rig.issue(t, []string{"legion"}, "", "triage")
 		descendant := rig.issue(t, nil, target, "triage")
-		for _, route := range childStatusRoutes[2:4] {
+		for _, route := range cascadingStatusRoutes() {
 			before := childStatusSnapshotOf(t, rig, target, descendant)
 			requireChildStatusRefusal(t, route.write(t, rig, unrelated, target, "todo", false), "STATUS_WRITE_NOT_PERMITTED", "architect")
 			requireChildStatusUnchanged(t, rig, before, target, descendant)
@@ -295,7 +311,7 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 	})
 
 	t.Run("a cascade cannot use a root write to defer its children", func(t *testing.T) {
-		for _, route := range childStatusRoutes[2:4] {
+		for _, route := range cascadingStatusRoutes() {
 			for _, status := range []string{"backlog", "icebox", "triage", "done"} {
 				target := rig.issue(t, []string{"legion"}, "", "in_progress")
 				rig.publishRoles(t, target, architectOf(childStatusArchitect))
@@ -336,7 +352,7 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 			}
 		}
 		for _, move := range []struct{ status, rights string }{
-			{"backlog", "true"}, {"todo", ""}, {"icebox", ""},
+			{"backlog", "true"}, {"todo", ""}, {"icebox", "true"},
 		} {
 			requireTaken(t, "controller sets root to "+move.status, patch.write(t, rig, controller, target, move.status, false), http.StatusOK)
 			expectEvent(target, move.status, "controller", move.rights)
@@ -356,11 +372,13 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 		requireTaken(t, "publish priority authority without status authority", rig.credential(t, legionDaemonToken).send(t, http.MethodPut,
 			controllerAPIPath(brokerTestProject), map[string]any{"session": childStatusArchitect, "status_session": nil, "revision": 2}), http.StatusOK)
 		before := childStatusSnapshotOf(t, rig, target)
-		requireChildStatusRefusal(t, patch.write(t, rig, architect, target, "backlog", false), "STATUS_WRITE_NOT_PERMITTED", "backlog")
-		requireChildStatusUnchanged(t, rig, before, target)
+		for _, status := range []string{"backlog", "icebox"} {
+			requireChildStatusRefusal(t, patch.write(t, rig, architect, target, status, false), "STATUS_WRITE_NOT_PERMITTED", status)
+			requireChildStatusUnchanged(t, rig, before, target)
+		}
 		requireTaken(t, "ordinary session writes a root status outside the rule", architect.send(t, http.MethodPatch,
-			"/api/v1/issues/"+target, map[string]any{"status": "icebox", "status_role": "controller", "status_rights": true}), http.StatusOK)
-		expectEvent(target, "icebox", "", "")
+			"/api/v1/issues/"+target, map[string]any{"status": "in_progress", "status_role": "controller", "status_rights": true}), http.StatusOK)
+		expectEvent(target, "in_progress", "", "")
 	})
 
 	t.Run("the daemon's completion is not a pause", func(t *testing.T) {
@@ -522,8 +540,8 @@ func TestAReplacedManagersStatusWriteCommitsNothing(t *testing.T) {
 
 // TestAMovedControllerBindingRefusesOnlyTheMovesItGranted: a controller's status write reads the
 // status binding before its write phase and again under its row lock there. When the binding moves
-// in between, a move only the binding allowed (a Legion root's backlog) is refused and changes
-// nothing, and a move any agent may make (the root's icebox) commits and names no controller.
+// in between, a move only the binding allowed (a Legion root's backlog or icebox) is refused and
+// changes nothing, and a move any agent may make (the root's todo) commits and names no controller.
 func TestAMovedControllerBindingRefusesOnlyTheMovesItGranted(t *testing.T) {
 	t.Parallel()
 	rig := childStatusRig(t)
@@ -534,7 +552,7 @@ func TestAMovedControllerBindingRefusesOnlyTheMovesItGranted(t *testing.T) {
 	for _, move := range []struct {
 		status  string
 		granted bool
-	}{{"icebox", false}, {"backlog", true}} {
+	}{{"todo", false}, {"icebox", true}, {"backlog", true}} {
 		t.Run(move.status, func(t *testing.T) {
 			root := rig.issue(t, []string{"legion"}, "", "in_progress")
 			if _, err := rig.database.Pool.Exec(t.Context(), `update project_controllers set status_session = $1 where project_key = $2`,
