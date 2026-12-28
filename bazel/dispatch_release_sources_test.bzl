@@ -18,8 +18,8 @@ _CHECKED_IN = {"BASE_COMMIT": _BASE, "PREVIOUS_RELEASE_COMMIT": _PREVIOUS}
 
 _LOCKED = {_BASE: True, _EXPLICIT: True, _PREVIOUS: True}
 
-def _plan(pins, checked_in = _CHECKED_IN):
-    sources, covered = release_sources(_RELEASES, pins, checked_in, _LOCKED)
+def _plan(pins, checked_in = _CHECKED_IN, building_archives = False):
+    sources, covered = release_sources(_RELEASES, pins, checked_in, _LOCKED, building_archives)
     return [(source.name, source.commit, source.include_pi_shared, source.locked) for source in sources], covered
 
 def _release_sources_test_impl(ctx):
@@ -30,6 +30,12 @@ def _release_sources_test_impl(ctx):
         ([("previous", _PREVIOUS, False, True), ("base", _BASE, False, True), ("explicit", _EXPLICIT, True, True)], lock),
         _plan(_CHECKED_IN),
         "the checked-in pins",
+    )
+    asserts.equals(
+        env,
+        ([("previous", _PREVIOUS, False, False), ("base", _BASE, False, False), ("explicit", _EXPLICIT, True, False)], lock),
+        _plan(_CHECKED_IN, building_archives = True),
+        "each published archive carries its own proxy, including releases in the lock",
     )
     asserts.equals(
         env,
