@@ -771,6 +771,8 @@ const (
 	claimAnsweredModelVersion = 20261220022005
 )
 
+const claimNativeTaskStartBindingVersion = 20261228080933
+
 const deliveryPluginContractFloorVersion = 20261223101324
 
 const coreAgentWaitVersion = 20261217084907

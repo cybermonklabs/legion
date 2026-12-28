@@ -7,12 +7,14 @@ import (
 
 const cancelledCloseSeqVersion = 20261226170908
 
-// cancelledCloseSeqKept is the line of the schema that the way back of cancelledCloseSeqVersion leaves
-// on purpose: it keeps cancelled_close_seq and its values beside the release before, and the next upgrade
-// keeps them (TestTheCancelledCloseSeqWayBackKeepsTheColumnAndItsUpgradeRefills). A comparison of the
-// schema after a chain of ways back through it with the release before's takes this line off.
+// cancelledCloseSeqKept is what the way back of cancelledCloseSeqVersion leaves on purpose:
+// dispatch_issues.cancelled_close_seq and its not-null constraint, beside the release before, with
+// their values, for the next upgrade to keep (TestTheCancelledCloseSeqWayBackKeepsTheColumnAndItsUpgradeRefills).
+// A comparison of the schema after a chain of ways back through it with the release before's takes
+// these two lines, and only these, off.
 func cancelledCloseSeqKept(line string) bool {
-	return line == "column dispatch_issues.cancelled_close_seq bigint NO 0"
+	return line == "column dispatch_issues.cancelled_close_seq bigint NO 0" ||
+		line == "constraint dispatch_issues.dispatch_issues_cancelled_close_seq_not_null NOT NULL cancelled_close_seq"
 }
 
 // TestTheCancelledCloseSeqWayBackKeepsTheColumnAndItsUpgradeRefills: the way back of

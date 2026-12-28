@@ -61,6 +61,30 @@ func TestAClaimAdmissionThatTakesTheFactLockCountsAsFacts(t *testing.T) {
 	openLingeringTree(t, store)
 	before := store.PG().ClassCounts()
 	ctx := pg.Track(context.Background(), pg.ClassSupervise)
+	child := supervise.Claim{
+		Token: claim.Token("legion-legion-legion-209-implementer"), Project: "legion",
+		Tree: rootIssue, Issue: childIssue, Role: claim.RoleImplementer, State: supervise.StateQueued,
+	}
+	if _, err := store.AdmitClaim(ctx, child); err != nil {
+		t.Fatal(err)
+	}
+	after := store.PG().ClassCounts()
+	supervision := after[pg.ClassSupervise].Wait.Count - before[pg.ClassSupervise].Wait.Count
+	facts := after[pg.ClassFacts].Wait.Count - before[pg.ClassFacts].Wait.Count
+	if supervision != 0 || facts != 1 {
+		t.Fatalf("child claim admission acquisitions: supervise=%d facts=%d, want 0 and 1", supervision, facts)
+	}
+}
+
+// A root architect's claim admission runs a plain transaction with no fact lock (edcb94e),
+// so it keeps the class of its caller. TestRootArchitectCustodyDoesNotWaitOnUnrelatedLegacyTreeLock
+// pins why: the admission must not wait behind an unrelated tree's lock.
+func TestARootArchitectAdmissionKeepsTheCallersClass(t *testing.T) {
+	t.Parallel()
+	store := migratedStore(t)
+	openLingeringTree(t, store)
+	before := store.PG().ClassCounts()
+	ctx := pg.Track(context.Background(), pg.ClassSupervise)
 	root := supervise.Claim{
 		Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion",
 		Tree: rootIssue, Issue: rootIssue, Role: claim.RoleArchitect, State: supervise.StateQueued,
@@ -71,7 +95,7 @@ func TestAClaimAdmissionThatTakesTheFactLockCountsAsFacts(t *testing.T) {
 	after := store.PG().ClassCounts()
 	supervision := after[pg.ClassSupervise].Wait.Count - before[pg.ClassSupervise].Wait.Count
 	facts := after[pg.ClassFacts].Wait.Count - before[pg.ClassFacts].Wait.Count
-	if supervision != 0 || facts != 1 {
-		t.Fatalf("tree claim admission acquisitions: supervise=%d facts=%d, want 0 and 1", supervision, facts)
+	if supervision != 1 || facts != 0 {
+		t.Fatalf("root architect claim admission acquisitions: supervise=%d facts=%d, want 1 and 0", supervision, facts)
 	}
 }

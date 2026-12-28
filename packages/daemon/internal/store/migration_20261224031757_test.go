@@ -7,6 +7,40 @@ import (
 	"testing"
 )
 
+// TestTheImportsAndLaunchCustodyHoldTheirFenceAndBlockIdentityOnTheCurrentStore checks on the
+// current store what no store below their dependencies can hold (taskWorkflowImportsVersion). Each
+// table that 20261224031757_task_workflow_imports and 20261225032803_task_launch_custody make
+// carries its row and truncate triggers of the tree fence, each calling legion_tree_fence
+// (20261222035058_tree_fence), the row trigger with the issue column. plan_tasks and step_starts
+// hold block_id (20261222161400_attestation_block_identity), which the import capture reads when
+// the imports migration runs it.
+func TestTheImportsAndLaunchCustodyHoldTheirFenceAndBlockIdentityOnTheCurrentStore(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	if _, err := st.Migrate(t.Context()); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	tables := []string{"task_workflow_imports", "task_workflow_import_reports", "task_workflow_continuations",
+		"task_issue_custody", "task_take_requests", "task_agent_launches"}
+	var want []string
+	for _, table := range tables {
+		want = append(want,
+			"CREATE TRIGGER "+table+"_tree_fence AFTER INSERT OR DELETE OR UPDATE ON public."+table+
+				" FOR EACH ROW EXECUTE FUNCTION legion_tree_fence('issue', 'issue')",
+			"CREATE TRIGGER "+table+"_truncate_fence BEFORE TRUNCATE ON public."+table+
+				" FOR EACH STATEMENT EXECUTE FUNCTION legion_tree_fence()")
+	}
+	got := rowsAsText(t, st, `select pg_get_triggerdef(t.oid) from pg_trigger t join pg_class c on c.oid = t.tgrelid
+		where c.relname = any($1) and not t.tgisinternal order by array_position($1, c.relname::text), t.tgname`, tables)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the triggers of the imports' and the launch custody's tables = %q, want %q", got, want)
+	}
+	if got := rowsAsText(t, st, `select table_name || '.' || column_name from information_schema.columns
+		where column_name = 'block_id' and table_name in ('plan_tasks', 'step_starts') order by table_name`); !reflect.DeepEqual(got, []string{"plan_tasks.block_id", "step_starts.block_id"}) {
+		t.Errorf("the block identity columns = %q, want plan_tasks.block_id and step_starts.block_id", got)
+	}
+}
+
 func TestTaskCutoverKeepsAJoinedGroupsOrderAndSource(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
