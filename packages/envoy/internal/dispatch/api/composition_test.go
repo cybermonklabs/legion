@@ -543,6 +543,12 @@ func TestATypedWriteNamesItsRecipientsAsARowDoes(t *testing.T) {
 			}
 			answers[noun] = httptest.NewRecorder()
 			server.ServeHTTP(answers[noun], request)
+			// A caller's key names one write, so each noun has its own, which its answer gives back.
+			header := answers[noun].Header()
+			if echoed := header.Get("Idempotency-Key"); echoed != request.Header.Get("Idempotency-Key") {
+				t.Errorf("sent %s, the write of %s gives back the key %q, want %q", sent.why, noun, echoed, request.Header.Get("Idempotency-Key"))
+			}
+			header.Del("Idempotency-Key")
 		}
 		got, want := answers["paints"], answers["varnishes"]
 		if want.Code != http.StatusCreated || !strings.Contains(want.Body.String(), `"write_recipients":`) ||
