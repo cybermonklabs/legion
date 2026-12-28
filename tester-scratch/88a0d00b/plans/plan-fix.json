@@ -1,0 +1,94 @@
+{
+ "head": "88a0d00be0c04dade5b4805a8463ba51a39d4a63",
+ "tree": "bb4a1deef23820b7e9f96d097764ca6e0ca7aa34",
+ "positive": [
+  {
+   "label": "z0",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestZZAStopDuringAKeepsHandoverKeepsTheOrderAtTheHolder"
+   ],
+   "args": [
+    "-race",
+    "-count=5",
+    "-timeout",
+    "600s"
+   ],
+   "laid": "z0"
+  }
+ ],
+ "controls": [
+  {
+   "label": "z1",
+   "mutant": "z1",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestZZAStopDuringAKeepsHandoverKeepsTheOrderAtTheHolder"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "k1",
+   "mutant": "k1",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "k2",
+   "mutant": "k2",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "k3",
+   "mutant": "k3",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "k4",
+   "mutant": "k4",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "j01",
+   "mutant": "j01",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestAKeptCopyReachesItsHolderInOrderWhileDispatchsSharedConnectionIsCut"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  }
+ ]
+}

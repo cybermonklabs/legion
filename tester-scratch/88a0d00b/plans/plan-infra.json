@@ -1,0 +1,47 @@
+{
+ "head": "88a0d00be0c04dade5b4805a8463ba51a39d4a63",
+ "tree": "bb4a1deef23820b7e9f96d097764ca6e0ca7aa34",
+ "positive": [
+  {
+   "label": "pos-containment",
+   "pkg": "core",
+   "sub": "infra",
+   "roots": [
+    "TestTheContainmentRenderAnswersDispatchsOutboxOnItsInbox",
+    "TestNoPushConsumerReachesDispatchsOutboxInbox"
+   ],
+   "args": [
+    "-timeout",
+    "1200s"
+   ]
+  },
+  {
+   "label": "pos-aws",
+   "pkg": "aws",
+   "sub": "infra",
+   "roots": [
+    "TestDispatchHoldsBackARefusedReleaseOnlyThroughTheTargetGroup",
+    "TestDispatchGetsItsMachineIDOnlyWithItsOwnReplyInbox",
+    "TestDispatchRefusesANameNoMachineIDTakesOnlyWithItsOwnReplyInbox"
+   ],
+   "args": [
+    "-timeout",
+    "1200s"
+   ]
+  },
+  {
+   "label": "pos-gcp",
+   "pkg": "gcp",
+   "sub": "infra",
+   "roots": [
+    "TestDispatchGetsItsMachineIDOnlyWithItsOwnReplyInbox",
+    "TestTheMigrateJobGetsTheMachineIDOnlyWithOwnReplyInbox"
+   ],
+   "args": [
+    "-timeout",
+    "1200s"
+   ]
+  }
+ ],
+ "controls": []
+}

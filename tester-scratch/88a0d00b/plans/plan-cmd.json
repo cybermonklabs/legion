@@ -1,0 +1,50 @@
+{
+ "head": "88a0d00be0c04dade5b4805a8463ba51a39d4a63",
+ "tree": "bb4a1deef23820b7e9f96d097764ca6e0ca7aa34",
+ "positive": [
+  {
+   "label": "pos-cmd-dispatch",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestAControllersClaimWakesItsPendingFeedAfterDispatchsSharedConnectionIsReplaced",
+    "TestAControllersClaimWakesItsPendingFeedOnDispatchsOwnWiring",
+    "TestADispatchStartedWhileNATSIsDownServesAndItsOutboxSendsOnceConfirmed",
+    "TestADispatchWithoutAMachineIDServesUnderAGrantWithoutItsInbox",
+    "TestAGrantWithdrawnFromARunningDispatchStopsItsOutboxAlone",
+    "TestAGrantWithdrawnMidScanStopsTheScanUntilTheReplyPathConnectsAgain",
+    "TestAKeptCopyReachesItsHolderInOrderWhileDispatchsSharedConnectionIsCut",
+    "TestALostOutboxConnectionLeavesDispatchReady",
+    "TestAProcessReportsASilentNATSCutWithinSeconds",
+    "TestAProcessStartedWhileNATSIsDownServesAndConnectsLater",
+    "TestAProcessWhoseOutboxConnectionFailsInAPassGivesThePublisherToTheOther",
+    "TestAServerWhoseBusAnswersLateWithoutTheStreamReportsIt",
+    "TestASessionsForgedCommitAnswerCountsNoOutboxEventPublished",
+    "TestAStartingDispatchWhoseInboxIsRefusedNeverAnswersReady",
+    "TestAnAcknowledgedSendIsObservedInTheSendHistogram",
+    "TestOnlyTheOutboxsConnectionTakesDispatchsInbox",
+    "TestShutdownWaitsForTheOutboxToReleaseThePublisherHold",
+    "TestTheOutboxKeepsItsOrderAcrossProcessesWithAndWithoutAMachineID",
+    "TestTheOutboxSendsNothingWhileItsInboxIsRefused",
+    "TestTheProbesFollowTheReplyPathUntilItsFirstConfirmation"
+   ],
+   "args": [
+    "-timeout",
+    "1200s"
+   ]
+  },
+  {
+   "label": "pos-roles",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestAnAPIProcessIsReadyUnderAGrantWithoutTheOutboxsInbox"
+   ],
+   "args": [
+    "-tags",
+    "multiprocess",
+    "-timeout",
+    "900s"
+   ]
+  }
+ ],
+ "controls": []
+}

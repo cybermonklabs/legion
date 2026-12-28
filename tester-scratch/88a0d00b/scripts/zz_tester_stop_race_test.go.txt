@@ -1,0 +1,109 @@
+package outbox
+
+import (
+	"context"
+	"os"
+	"strconv"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/roles"
+	envoystore "github.com/sjawhar/envoy/internal/store"
+)
+
+type zzSender struct{ bus.Sender }
+
+func (zzSender) PublishAsync(contracts.Envelope) <-chan error { return failedAnswer(nil) }
+func (zzSender) PublishStoredAsync(string, contracts.Envelope, string) <-chan error {
+	return failedAnswer(nil)
+}
+func (zzSender) Stop() {}
+
+type zzHolder struct{ heldRoles }
+
+func (zzHolder) RoleClaim(context.Context, string) (envoystore.RoleClaim, error) {
+	return envoystore.RoleClaim{HolderSessionID: "ses_zz_next"}, nil
+}
+
+type zzLane struct {
+	KeptLaneReader
+	reading chan struct{}
+	late    time.Duration
+}
+
+func (l zzLane) ReadKeptRoleCursor(ctx context.Context, _ string) (bus.StoredKeptRoleCursor, error) {
+	close(l.reading)
+	<-ctx.Done()
+	if l.late > 0 {
+		time.Sleep(l.late)
+	}
+	return bus.StoredKeptRoleCursor{}, ctx.Err()
+}
+
+func zzChain(owner string, dest destination) *chain {
+	event := &batchEvent{pendingEvent: pendingEvent{owner: owner, due: true, event: model.Event{ID: 1}},
+		item: contracts.Envelope{EventID: owner, SourceEventID: "1", DedupeKey: owner, Topic: dest.subject, Payload: `{}`}}
+	send := &chainSend{event: event, dest: dest}
+	event.sends = []*chainSend{send}
+	return &chain{owner: owner, sends: []*chainSend{send}}
+}
+
+func zzRun(t *testing.T, late time.Duration, beside bool) sendState {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	holder := &zzHolder{heldRoles{Windows: roles.Windows{Now: time.Now}}}
+	lane := zzLane{reading: make(chan struct{}), late: late}
+	deps := Deps{KeptLanes: lane, RoleClaims: holder, Sessions: holder}
+	kept := zzChain("T-1", destination{subject: contracts.RoleTopicPrefix + "zz", label: "role", id: "zz", role: "zz",
+		forward: &roleForward{keptFor: "zz", resolvedAt: time.Now()}})
+	chains := []*chain{kept}
+	settled := func(string) {}
+	if beside {
+		chains = append(chains, zzChain("T-2", destination{subject: "notifications.dispatch.issue.T-2.x"}))
+		settled = func(owner string) {
+			if owner == "T-2" {
+				<-lane.reading
+				cancel()
+				synctest.Wait()
+			}
+		}
+	} else {
+		go func() { <-lane.reading; cancel() }()
+	}
+	sendChains(ctx, deps, nil, uuid.New(), zzSender{}, chains, settled)
+	return kept.sends[0].state
+}
+
+func TestZZTheStopWaitsForTheCutHandover(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		if got := zzRun(t, time.Millisecond, false); got == reached {
+			t.Errorf("a keep whose handover the stop cut settled reached, want it given back")
+		}
+	})
+}
+
+func TestZZTheCutHandoverAnswersWhileTheLoopSettlesAnotherOwner(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		if got := zzRun(t, 0, true); got == reached {
+			t.Errorf("a keep whose handover the stop cut settled reached, want it given back")
+		}
+	})
+}
+
+func TestZZHowOftenTheCutHandoverAnswersFirst(t *testing.T) {
+	n, _ := strconv.Atoi(os.Getenv("ZZ_N"))
+	first := 0
+	for range n {
+		if zzRun(t, 0, false) == reached {
+			first++
+		}
+	}
+	t.Logf("reached %d of %d", first, n)
+}
