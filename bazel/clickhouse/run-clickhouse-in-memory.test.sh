@@ -174,6 +174,33 @@ check "a running server of another kind keeps its room" "$(is "$directory" "$wor
 check "and its folder" "$([[ -d $foreign ]] && echo true || echo false)"
 exec {other}<&-
 
+others=0
+for folder in "$shm/legion-test-servers-$UID"/[0-9]*; do
+  name=${folder##*/}
+  flock -n "$folder" true || others=$((others + ${name%%.*}))
+done
+beside() {
+  local name=$1 folder=$2 written=$3 free=$4 own=$5
+  mkdir -- "$shm/legion-test-servers-$UID/$folder"
+  exec {other}<"$shm/legion-test-servers-$UID/$folder"
+  flock "$other"
+  head -c "$((written * 1048576))" /dev/zero >"$shm/legion-test-servers-$UID/$folder/data"
+  echo $((free * 256)) >"$work/free-blocks"
+  start "$name" "$((own - others))"
+  kill -TERM "$launched"
+  wait "$launched" || true
+  echo 25600 >"$work/free-blocks"
+  exec {other}<&-
+}
+beside half-filled 6.other 3 50 47
+check "what a server wrote of its room is not counted twice" "$([[ $directory == "$shm"/* ]] && echo true || echo false)"
+beside half-filled-no-more 6.another 3 50 48
+check "and the rest of its room is counted" "$(is "$directory" "$work/half-filled-no-more/tmp")"
+beside outgrown 1.other 3 50 50
+check "a server that outgrew its room takes no more" "$([[ $directory == "$shm"/* ]] && echo true || echo false)"
+beside outgrown-no-more 1.another 3 50 51
+check "and gives nothing back" "$(is "$directory" "$work/outgrown-no-more/tmp")"
+
 start killed-server 1
 kill -KILL "$server"
 wait "$launched" || true

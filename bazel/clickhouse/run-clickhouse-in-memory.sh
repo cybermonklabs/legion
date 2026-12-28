@@ -10,10 +10,15 @@ memory=
 reason=
 server=
 
-free_mib() { echo $(($(stat -f -c '%a * %S' -- "$shm") / 1048576)); }
+free_kib() { echo $(($(stat -f -c '%a * %S' -- "$shm") / 1024)); }
+filled_kib() {
+  local kib
+  kib=$(du -sk -- "$1" 2>/dev/null | cut -f1) || true
+  echo "${kib:-0}"
+}
 
 take_memory() {
-  local entry name gate lock taken=0 free
+  local entry name gate lock left unfilled=0 free
   if [[ $(stat -f -c %T -- "$shm" 2>/dev/null) != tmpfs ]]; then
     reason="$shm is not tmpfs"
     return
@@ -30,13 +35,14 @@ take_memory() {
     if flock -n "$lock"; then
       rm -rf -- "$entry"
     else
-      taken=$((taken + 10#${name%%.*}))
+      left=$((10#${name%%.*} * 1024 - $(filled_kib "$entry")))
+      ((left <= 0)) || unfilled=$((unfilled + left))
     fi
     exec {lock}<&-
   done
-  free=$(free_mib)
-  if ((taken + room > free)); then
-    reason="$shm has $free MiB free, the servers that run there may use $taken MiB, and this one needs $room MiB"
+  free=$(free_kib)
+  if ((unfilled + room * 1024 > free)); then
+    reason="$shm has $((free / 1024)) MiB free, the servers that run there may still fill $((unfilled / 1024)) MiB, and this one needs $room MiB"
   elif memory=$(mktemp -d "$servers/$room.XXXXXXXX" 2>/dev/null); then
     exec {held}<"$memory"
     flock -n "$held"
@@ -49,10 +55,10 @@ take_memory() {
 finish() {
   local free
   [[ -n $memory ]] || return 0
-  free=$(free_mib)
+  free=$(($(free_kib) / 1024))
   if ((free < 4)); then
-    printf 'ClickHouse: %s is full: %d MiB free, and this server used %s of its %d MiB; a statement that found no space failed for that\n' \
-      "$shm" "$free" "$(du -sm -- "$memory" 2>/dev/null | cut -f1)" "$room" >&2
+    printf 'ClickHouse: %s is full: %d MiB free, and this server used %d of its %d MiB; a statement that found no space failed for that\n' \
+      "$shm" "$free" "$(($(filled_kib "$memory") / 1024))" "$room" >&2
   fi
   rm -rf -- "$memory"
 }
