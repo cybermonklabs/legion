@@ -8,11 +8,13 @@ import (
 )
 
 func (m *sessionRelays) expiryAccessFacts(sessionID string, stored bus.StoredMessage) session.ExpiryAccessFacts {
-	named, unread, issue := privateFrameProjects(sessionID, bus.SessionMessage{Subject: stored.Subject, Data: stored.Data})
-	facts := session.ExpiryAccessFacts{Projects: slices.Compact(slices.Sorted(slices.Values(named))), Unread: unread}
-	var edgeIssue dispatchProjectableFrame
-	facts.EdgeRules, edgeIssue = edgeFrameRules(sessionID, stored.Subject, stored.Data, m.cfg.repositoryRenames.CanonicalTopic)
-	if _, edgeUnread := edgeIssue.references(); edgeUnread != "" {
+	scope := copyScopeOf(sessionID, stored.Subject, stored.Keep.Origin, stored.Data)
+	named, unread, issue := privateFrameProjects(scope)
+	facts := session.ExpiryAccessFacts{
+		Projects: slices.Compact(slices.Sorted(slices.Values(named))), Unread: unread,
+		EdgeRules: edgeFrameRules(scope, m.cfg.repositoryRenames.CanonicalTopic),
+	}
+	if _, edgeUnread := scope.projection().references(); edgeUnread != "" {
 		facts.EdgeRules = append(facts.EdgeRules, session.ExpiryAccessRule{Reason: edgeUnread})
 	}
 	facts.Referenced, facts.ReferencesUnread = issue.references()
@@ -27,15 +29,22 @@ func (m *sessionRelays) expiryVerdict(sessionID string, facts session.ExpiryAcce
 		}
 		return edgeRulesVerdict(m.repositories, projects, facts.EdgeRules)
 	}
-	return m.privateAccessVerdict(sessionID, facts.Projects, facts.Unread, func(private []string, readable bool, scope sessionScope) frameVerdict {
+	if m.private == nil {
+		return framePasses()
+	}
+	held, service := m.privateScope(sessionID)
+	if service {
+		return framePasses()
+	}
+	return privateAccessVerdict(held, m.private.current, facts.Projects, facts.Unread, func(private []string, readable bool) frameVerdict {
 		if facts.ReferencesUnread != "" {
 			return frameDrops(facts.ReferencesUnread)
 		}
 		for _, project := range facts.Referenced {
-			if slices.Contains(scope.projects, project) || (readable && !slices.Contains(private, project)) {
+			if slices.Contains(held.projects, project) || (readable && !slices.Contains(private, project)) {
 				continue
 			}
-			if !readable || !scope.known {
+			if !readable || !held.known {
 				return frameGivesBack()
 			}
 		}

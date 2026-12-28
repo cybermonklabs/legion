@@ -197,7 +197,7 @@ func (m *sessionRelays) readExpirySearch(ctx context.Context, record session.Kno
 	walked, young := m.expiryWalked(stream)
 	reach := expiryReachOf(record)
 	answered := m.answeredExpiry(record.SessionID, stream.StreamID)
-	filters := bus.SessionConsumerFilters(sessionConsumerFilter(record.SessionID, record.Topics))
+	filters := bus.SessionConsumerFilters(bus.SessionOwnSubjects(record.SessionID), sessionConsumerFilter(record.SessionID, record.Topics))
 	reads := make([]*expiryFilterRead, len(filters))
 	for i, filter := range filters {
 		reads[i] = &expiryFilterRead{filter: filter, through: max(from, floor)}

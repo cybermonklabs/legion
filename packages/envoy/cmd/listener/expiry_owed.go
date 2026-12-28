@@ -194,7 +194,7 @@ func (r expiryReach) takes(streamID string, stored bus.StoredMessage) bool {
 			topics = append(topics, topic)
 		}
 	}
-	filters := bus.SessionConsumerFilters(sessionConsumerFilter(r.record.SessionID, topics))
+	filters := bus.SessionConsumerFilters(bus.SessionOwnSubjects(r.record.SessionID), sessionConsumerFilter(r.record.SessionID, topics))
 	return slices.ContainsFunc(filters, func(filter string) bool { return bus.SubjectContains(filter, stored.Subject) })
 }
 
