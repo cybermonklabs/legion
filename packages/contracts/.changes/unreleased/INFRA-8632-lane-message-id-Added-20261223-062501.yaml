@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  The per-session lanes' message ids, in `src/envoy-native-lane-message-id.ts`, exported from
+  `@legion/contracts/envoy-native`: `brokerWakeMessageId(nonce)` (`brokerwake.<nonce>`),
+  `noticeKeptMessageId(nonce)` (`notice.kept.<nonce>`) and `noticeCatchupMessageId(nonce)`
+  (`notice.catchup.<nonce>`), each refusing a nonce that is not exactly 32 lowercase hexadecimal
+  digits; `parseLaneMessageId(msgId)`, which answers an id's form and nonce, or undefined for any
+  other id; and `laneMessageIdAllowed(laneSubject, msgId)`, which takes `brokerwake` only on a
+  subject under `ENVOY_BROKER_WAKE_PREFIX`, and `notice.kept` and `notice.catchup` only under
+  `ENVOY_NOTICE_PREFIX`. `fixtures/envoy-native/lane-message-id.json` holds them and their Go
+  twins to the same answers.
+time: 2026-12-23T06:25:01Z
+custom:
+    Issue: INFRA-8632
