@@ -17,7 +17,6 @@ import {
   timingFileWithoutProject,
   verifiedGithubSpecs,
 } from "./configurations";
-import { supervisedStackVariable } from "./cross-build-channel";
 import { expectTimeout } from "./expect-timeout";
 import { baseUrlOf } from "./harness-ports";
 import { binaryB, harnessProcessCount } from "./harness-processes";
@@ -399,10 +398,9 @@ function shardWeightsFile(): string | undefined {
 }
 
 export default defineConfig({
-  build:
-    process.env[supervisedStackVariable] || process.env.DISPATCH_E2E_LAYOUT_SHARD === "1"
-      ? { external: ["**/packages/contracts/dist/**"] }
-      : undefined,
+  // Every run of this config loads @legion/contracts from its built dist (the hooks and specs
+  // import it), so Playwright loads those files as they are rather than transforming each one.
+  build: { external: ["**/packages/contracts/dist/**"] },
   captureGitInfo: { commit: false, diff: false },
   metadata: process.env.DISPATCH_E2E_LEG_ROWS_DIR ? { ci: {} } : undefined,
   testDir: ".",
