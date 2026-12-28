@@ -10,7 +10,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -38,13 +37,12 @@ func TestTheOutboxReadsDispatchsFormAsItsSessionAndEveryOtherFormAsBefore(t *tes
 	for _, row := range []struct {
 		subject, key, recorded, node string
 		routed                       []model.WriteRecipient
-		ownTopicOfS1                 bool
 	}{
-		{subject: s1, key: s1, recorded: s1, node: "session s1", routed: []model.WriteRecipient{session("s1")}, ownTopicOfS1: true},
+		{subject: s1, key: s1, recorded: s1, node: "session s1", routed: []model.WriteRecipient{session("s1")}},
 		{subject: dispatchForm(t, contracts.NoProject, "s1"), key: s1, recorded: s1, node: "session s1",
-			routed: []model.WriteRecipient{session("s1")}, ownTopicOfS1: true},
+			routed: []model.WriteRecipient{session("s1")}},
 		{subject: dispatchForm(t, "TT", "s1"), key: s1, recorded: s1, node: "session s1",
-			routed: []model.WriteRecipient{session("s1")}, ownTopicOfS1: true},
+			routed: []model.WriteRecipient{session("s1")}},
 		{subject: contracts.AgentSubject("TT", "s1"), key: contracts.AgentSubject("TT", "s1"), recorded: contracts.AgentSubject("TT", "s1"),
 			node: "session TT.s1", routed: []model.WriteRecipient{session("TT.s1")}},
 		{subject: contracts.AgentSubject(contracts.NoProject, "s1"), key: contracts.AgentSubject(contracts.NoProject, "s1"),
@@ -77,10 +75,6 @@ func TestTheOutboxReadsDispatchsFormAsItsSessionAndEveryOtherFormAsBefore(t *tes
 				if !reflect.DeepEqual(answer.Items, row.routed) {
 					t.Errorf("routedTo lists %+v, want %+v", answer.Items, row.routed)
 				}
-			}
-			held := fallbackCopy{destination: row.subject, key: "s1", kind: sessionMentions}
-			if got := held.ofASessionsOwnTopic(); got != row.ownTopicOfS1 {
-				t.Errorf("a row of s1 on it is of s1's own topic: %t, want %t", got, row.ownTopicOfS1)
 			}
 		})
 	}
@@ -124,6 +118,42 @@ func TestAPendingCopyOnDispatchsFormHoldsBackNoOwnersChain(t *testing.T) {
 			sendChains(context.Background(), Deps{}, nil, uuid.Nil, publisher, chains, func(string) {})
 			if got := topicsOf(publisher.all()); !slices.Equal(got, []string{topic}) || later.sends[0].state != reached {
 				t.Fatalf("the batch published %v and left the later event's topic send in state %d, want %s published", got, later.sends[0].state, topic)
+			}
+		})
+	}
+}
+
+// A session's copy is one copy under either of its two subjects: an event that reached the session
+// on one of them plans it no send on the other.
+func TestAnEventPlansNoSecondSendToASessionItReachedUnderEitherSubject(t *testing.T) {
+	t.Parallel()
+	topic := "notifications.dispatch.issue.T-1.message.created"
+	legacy, form := contracts.LegacyAgentSubject("s1"), dispatchForm(t, "TT", "s1")
+	for _, row := range []struct {
+		name     string
+		recorded []string
+		listed   string
+		want     []string
+	}{
+		{name: "reached on the form, listed on it", recorded: []string{form}, listed: form, want: []string{topic}},
+		{name: "reached on the agent subject, listed on the form", recorded: []string{legacy}, listed: form, want: []string{topic}},
+		{name: "reached on the form, listed on the agent subject", recorded: []string{form}, listed: legacy, want: []string{topic}},
+		{name: "control: not reached", listed: form, want: []string{topic, form}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			event := &batchEvent{
+				pendingEvent:   pendingEvent{event: model.Event{ID: 1}, owner: "issue:T-1", due: true},
+				delivered:      recordedSetOf(row.recorded),
+				destinationsOf: []destination{{subject: topic}, {subject: row.listed}},
+			}
+			planChains([]*batchEvent{event})
+			var planned []string
+			for _, send := range event.sends {
+				planned = append(planned, send.dest.subject)
+			}
+			if !slices.Equal(planned, row.want) {
+				t.Fatalf("planned sends to %v, want %v", planned, row.want)
 			}
 		})
 	}
@@ -232,77 +262,6 @@ func TestTheCopyDecisionReadsDispatchsFormAsItsSession(t *testing.T) {
 				t.Fatalf("the copy on %s is decided %v, want %v", row.subject, state, row.want)
 			}
 		})
-	}
-}
-
-type fallbackBeforeRollback struct {
-	Publisher
-	bus.Sender
-	destination string
-	lose        func()
-	sent        bool
-}
-
-func (p *fallbackBeforeRollback) WindowUntil(func() time.Time) bus.Sender { return p }
-
-func (p *fallbackBeforeRollback) PublishAsync(item contracts.Envelope) <-chan error {
-	if item.Topic != "notifications.agent.s1" && item.Topic != p.destination {
-		return p.Sender.PublishAsync(item)
-	}
-	err := <-p.Sender.PublishAsync(item)
-	if err == nil {
-		p.sent = true
-		p.lose()
-	}
-	return answered(err)
-}
-
-// TestADispatchFormFallbackReclaimedAfterRollbackIsStoredOnce holds a fallback row on Dispatch's
-// form of s1's copy to one stored copy: the first pass publishes the copy through the bus client,
-// which names its publication id, and loses its hold before it settles the row; the pass that
-// reclaims the row publishes it again, and the stream holds the copy once, under the publication
-// id of s1's own topic.
-func TestADispatchFormFallbackReclaimedAfterRollbackIsStoredOnce(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	rig := newRoleRig(t)
-	deps := rig.deps()
-	commentID := seedHeldFallbackCopy(ctx, t, deps)
-	const destination = "notifications.dispatch.agent.TT.s1"
-	if _, err := rig.database.Pool.Exec(ctx, `
-			update comment_fallback_copies set destination = $2 where comment_id = $1
-		`, commentID, destination); err != nil {
-		t.Fatalf("record the future writer's fallback destination: %v", err)
-	}
-	next := uuid.New()
-	beforeRollback := &fallbackBeforeRollback{
-		Publisher: rig.client, Sender: rig.client.WindowUntil(nil), destination: destination,
-		lose: func() { holdRow(t, rig.database, next) },
-	}
-	deps.Publisher = beforeRollback
-	bareOutbox(deps, holdingProcess(t, rig.database)).publishFallbackCopies(ctx, unfenced{})
-	if !beforeRollback.sent {
-		t.Fatal("the writer stored no fallback before losing its hold")
-	}
-	if row := readHeldCopy(t, rig.database, commentID, destination); row.settled || row.published {
-		t.Fatalf("the lost hold settled its fallback row: %+v", row)
-	}
-	if _, err := rig.database.Pool.Exec(ctx, `
-			update comment_fallback_copies set next_attempt_at = now() - interval '1 second' where comment_id = $1
-		`, commentID); err != nil {
-		t.Fatalf("expire the lost fallback claim: %v", err)
-	}
-	deps.Publisher = rig.client
-	bareOutbox(deps, next).publishFallbackCopies(ctx, unfenced{})
-	bareOutbox(deps, next).publishFallbackCopies(ctx, unfenced{})
-	if row := readHeldCopy(t, rig.database, commentID, destination); !row.settled || !row.published {
-		t.Fatalf("the reclaimed fallback row was not settled published: %+v", row)
-	}
-	wantID := contracts.AgentSendDedupeKey("s1",
-		model.CommentMentionIdempotencyKey(commentID, "session:s1", "steer")) + ":notifications.agent.s1"
-	ids := append(storedMsgIDs(t, rig.conn, destination), storedMsgIDs(t, rig.conn, "notifications.agent.s1")...)
-	if !slices.Equal(ids, []string{wantID}) {
-		t.Fatalf("the rollback replay stored publication ids %v, want the legacy publication id once: %s", ids, wantID)
 	}
 }
 

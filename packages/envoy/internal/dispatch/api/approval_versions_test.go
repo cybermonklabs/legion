@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -951,7 +952,7 @@ func eventDeliveries(t *testing.T, database *store.Store, eventType, id string) 
 	return deliveries
 }
 
-type acceptingPublisher struct{}
+type acceptingPublisher struct{ bustest.NoBatches }
 
 func (acceptingPublisher) Connected() bool { return true }
 

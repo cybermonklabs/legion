@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -33,6 +34,14 @@ func (r *roleRig) laterEvent(t *testing.T, key string, actor model.Actor) model.
 		IssueKey: new(key), Type: "message.created", Actor: actor,
 		Payload: model.Message{ID: uuid.NewString(), IssueKey: new(key), Body: "the later message"},
 	})
+}
+
+func keysOf(items []contracts.Envelope) []string {
+	var keys []string
+	for _, item := range items {
+		keys = append(keys, item.DedupeKey)
+	}
+	return keys
 }
 
 func TestAnOwnerOfTheStalledHoldersBatchIsReleasedBeforeTheBatchEnds(t *testing.T) {
@@ -188,6 +197,65 @@ func TestAnEventCommittedWhileItsOwnerIsInFlightIsReadWhenThatOwnerIsBack(t *tes
 	}
 }
 
+// replacedConnection leaves each send without an answer until its connection is replaced, which
+// closes replaced and fails the send.
+type replacedConnection struct {
+	publishOnly
+	sending, replaced chan struct{}
+}
+
+func (p *replacedConnection) WindowUntil(deadline func() time.Time) bus.Sender {
+	return deadlineWindow{Sender: p, deadline: deadline}
+}
+
+func (p *replacedConnection) ConnectionChanged() <-chan struct{} { return p.replaced }
+
+func (p *replacedConnection) PublishAsync(contracts.Envelope) <-chan error {
+	answer := make(chan error, 1)
+	go func() {
+		<-p.replaced
+		answer <- fmt.Errorf("bus: %w: the connection was replaced", bus.ErrUnavailable)
+	}()
+	select {
+	case p.sending <- struct{}{}:
+	default:
+	}
+	return answer
+}
+
+// TestAStoppedScanGivesBackTheWakeOfABatchThatReadPastAHeldOwner spends a wake on a second batch
+// while the first waits for its send. The connection is then replaced, so the first batch releases
+// its event and stops the scan. No later wake is due for that event: the scan must give back the one
+// it spent, or the event waits for an unrelated commit.
+func TestAStoppedScanGivesBackTheWakeOfABatchThatReadPastAHeldOwner(t *testing.T) {
+	t.Parallel()
+	publisher := &replacedConnection{sending: make(chan struct{}, 1), replaced: make(chan struct{})}
+	replace := sync.OnceFunc(func() { close(publisher.replaced) })
+	defer replace()
+	tracer := &statementTracer{}
+	outbox := holding(t, Deps{Store: tracedStore(t, messageToSend(t), tracer), Publisher: publisher})
+	ctx := poolguard.WithTransactionTracking(testwait.Context(t))
+	ended := make(chan scanEnd, 1)
+	go func() { ended <- outbox.scan(ctx, unfenced{}) }()
+	testwait.Receive(t, "the first batch to send", publisher.sending)
+
+	outbox.wake <- struct{}{}
+	testwait.Until(t, "the second batch to read beside the first", func() (int, bool) {
+		reads := len(tracer.matching(readBatchSQL))
+		return reads, reads == 2
+	})
+	replace()
+
+	if end := testwait.Receive(t, "the scan to return", ended); end != (scanEnd{}) {
+		t.Fatalf("the scan ended %+v, want nothing lost or failed", end)
+	}
+	select {
+	case <-outbox.wake:
+	default:
+		t.Fatal("the scan kept the wake that its second batch spent, so nothing reads the event its first batch released")
+	}
+}
+
 type answeringTopics struct {
 	publishOnly
 	answers map[string]error
@@ -257,10 +325,11 @@ func TestAnOwnerLeftForTheBatchsEndIsSettledOnce(t *testing.T) {
 	if row := readEventRow(t, database, denied.ID); row.publishedAt != nil || row.nextAttempt == nil {
 		t.Fatalf("event %d has published_at %v and next_attempt_at %v, want it backed off", denied.ID, row.publishedAt, row.nextAttempt)
 	}
-	attempts, failure, _ = eventState(t, database, unreachable.ID)
-	if row := readEventRow(t, database, unreachable.ID); attempts != 0 || failure != nil || row.publishedAt != nil || row.nextAttempt != nil {
-		t.Fatalf("event %d has attempt_count %d, publish_error %s, published_at %v and next_attempt_at %v, want it released with no attempt counted: 0, none, none and none",
-			unreachable.ID, attempts, publishFailure(failure), row.publishedAt, row.nextAttempt)
+	reached = []string{contracts.LegacyDispatchIssueSubject("T-1", unreachable.Type)}
+	attempts, failure, destinations = eventState(t, database, unreachable.ID)
+	if row := readEventRow(t, database, unreachable.ID); attempts != 0 || failure != nil || !slices.Equal(destinations, reached) || row.publishedAt != nil || row.nextAttempt != nil {
+		t.Fatalf("event %d has attempt_count %d, publish_error %s, published_destinations %v, published_at %v and next_attempt_at %v, want it released with no attempt counted and %v reached",
+			unreachable.ID, attempts, publishFailure(failure), destinations, row.publishedAt, row.nextAttempt, reached)
 	}
 	attempts, failure, destinations = eventState(t, database, next.ID)
 	if row := readEventRow(t, database, next.ID); attempts != 0 || failure != nil || len(destinations) != 0 || row.publishedAt != nil || row.nextAttempt != nil {
@@ -269,44 +338,40 @@ func TestAnOwnerLeftForTheBatchsEndIsSettledOnce(t *testing.T) {
 	}
 }
 
-func TestASettleWaitingOnTheOwnerLockDoesNotFailTheBatchBesideIt(t *testing.T) {
+// A batch whose copy decision waits for a lock on the comment's attempts holds the scan's statement
+// gate, so a second batch waits at the gate rather than being refused a second connection
+// (poolguard.ErrNestedAcquire), and both publish once the lock is given back.
+func TestACopyDecisionWaitingOnTheAttemptsDoesNotFailTheBatchBesideIt(t *testing.T) {
 	t.Parallel()
 	ctx := poolguard.WithTransactionTracking(context.Background())
 	database := storetest.Open(t)
-	publisher := &recordingPublisher{}
-	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
+	deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: events.NewBroker()}
 	route := "session:s1"
 	seedIssue(t, database, "T-1", &route)
-	if _, err := database.Pool.Exec(ctx, `
-		insert into issues (key, project_key, number, title, route, created_by, rank)
-		values ('T-2', 'TT', 2, 'Another owner', null, '{"kind":"user","id":"alice"}', 'V')
-	`); err != nil {
-		t.Fatalf("create the other owner's issue: %v", err)
-	}
+	seedSecondIssue(t, database, "T-2")
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	commentID := seedComment(t, database, "T-1", alice, "@s1 are you there?", nil)
+	const body = "@s1 are you there?"
+	commentID := seedComment(t, database, "T-1", alice, body, nil)
 	mentioning := appendEvent(t, database, deps.Broker, model.Event{
 		IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
-		Payload: model.CommentEventPayload{
-			Comment: model.Comment{
-				ID: commentID, IssueKey: new("T-1"), Body: "@s1 are you there?", Mentions: mentionOf("s1"),
-			},
-			SuppressRoute: true, SuppressedRoute: route, SuppressedRouteSessionID: new("s1"),
-		},
+		Payload: model.CommentEventPayload{Comment: model.Comment{
+			ID: commentID, IssueKey: new("T-1"), Body: body, Mentions: mentionOf("s1"),
+		}},
 	})
-	seedMentionDelivery(t, database, commentID, "s1", "abandoned")
+	seedMentionDelivery(t, database, commentID, "s1", "sent")
+	seedIntents(t, database, mentioning, commentID)
 
-	claim, err := database.Pool.Begin(context.Background())
+	lock, err := database.Pool.Begin(context.Background())
 	if err != nil {
-		t.Fatalf("begin the transaction holding the owner's lock: %v", err)
+		t.Fatalf("begin the transaction holding the attempts: %v", err)
 	}
-	defer claim.Rollback(context.Background())
-	if _, err := claim.Exec(context.Background(), `select 1 from issues where key = 'T-1' for no key update`); err != nil {
-		t.Fatalf("take the owner's lock: %v", err)
+	defer lock.Rollback(context.Background())
+	if _, err := lock.Exec(context.Background(), `lock table comment_deliveries in access exclusive mode`); err != nil {
+		t.Fatalf("lock the attempts: %v", err)
 	}
 
-	settle := backendMatching("from issues where key = $1 for no key update")
-	deps.Store = tracedStore(t, database, backendPIDTrace{settle})
+	decision := backendMatching("from comment_deliveries d")
+	deps.Store = tracedStore(t, database, backendPIDTrace{decision})
 	outbox := holding(t, deps)
 	waitingAtGate := make(chan struct{}, 1)
 	outbox.afterGateWait = notify(waitingAtGate)
@@ -314,18 +379,15 @@ func TestASettleWaitingOnTheOwnerLockDoesNotFailTheBatchBesideIt(t *testing.T) {
 	defer cancelScan()
 	ended := make(chan scanEnd, 1)
 	go func() { ended <- outbox.scan(scanCtx, unfenced{}) }()
-	settlePID := testwait.Until(t, "the backend taking the settle's owner lock", func() (uint32, bool) {
-		pid := settle.pid.Load()
+	decisionPID := testwait.Until(t, "the backend reading the comment's attempts", func() (uint32, bool) {
+		pid := decision.pid.Load()
 		return pid, pid != 0
 	})
-	storetest.WaitForQueuedBehind[scanEnd](t, claim, settlePID, nil)
+	storetest.WaitForQueuedBehind[scanEnd](t, lock, decisionPID, nil)
 
-	otherComment := seedComment(t, database, "T-2", alice, "a comment of another owner", nil)
 	other := appendEvent(t, database, deps.Broker, model.Event{
-		IssueKey: new("T-2"), Type: "comment.created", Actor: alice,
-		Payload: model.CommentEventPayload{
-			Comment: model.Comment{ID: otherComment, IssueKey: new("T-2"), Body: "a comment of another owner"},
-		},
+		IssueKey: new("T-2"), Type: "message.created", Actor: alice,
+		Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-2"), Body: "a message of another owner"},
 	})
 	outbox.signal()
 	waitFor(t, "the second batch waiting at the scan's statement gate", func() bool {
@@ -339,8 +401,8 @@ func TestASettleWaitingOnTheOwnerLockDoesNotFailTheBatchBesideIt(t *testing.T) {
 			return false
 		}
 	})
-	if err := claim.Commit(context.Background()); err != nil {
-		t.Fatalf("release the owner's lock: %v", err)
+	if err := lock.Commit(context.Background()); err != nil {
+		t.Fatalf("release the attempts: %v", err)
 	}
 
 	end := testwait.Receive(t, "the scan returning", ended)
@@ -348,12 +410,10 @@ func TestASettleWaitingOnTheOwnerLockDoesNotFailTheBatchBesideIt(t *testing.T) {
 		t.Fatalf("the scan ended %+v, want it to end with nothing failed", end)
 	}
 	for _, event := range []model.Event{other, mentioning} {
-		if publishedAt(t, database, event.ID) == nil {
-			attempts, failure, _ := eventState(t, database, event.ID)
-			t.Fatalf("event %d was not published: attempt_count %d, publish_error %v", event.ID, attempts, failure)
-		}
-		if attempts, failure, _ := eventState(t, database, event.ID); attempts != 0 || failure != nil {
-			t.Fatalf("event %d was published with attempt_count %d and publish_error %v, want neither", event.ID, attempts, failure)
+		attempts, failure, _ := eventState(t, database, event.ID)
+		if publishedAt(t, database, event.ID) == nil || attempts != 0 || failure != nil {
+			t.Fatalf("event %d has published_at %v, attempt_count %d and publish_error %s, want it published with neither",
+				event.ID, publishedAt(t, database, event.ID), attempts, publishFailure(failure))
 		}
 	}
 }
@@ -415,7 +475,7 @@ func TestAnOwnerSettledEarlyOnAReleasedOutcomeBlocksItsBatch(t *testing.T) {
 	holder := holding(t, deps).instance
 	stage := func() []pendingEvent {
 		t.Helper()
-		pending, stopped, _, err := readBatch(ctx, deps)
+		pending, stopped, _, err := readBatch(ctx, deps, holder)
 		if err != nil {
 			t.Fatalf("read the batch: %v", err)
 		}
