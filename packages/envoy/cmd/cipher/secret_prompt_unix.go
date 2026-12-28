@@ -814,6 +814,5 @@ func raiseSignal(sig os.Signal) bool {
 			os.Exit(1)
 		}
 	}
-	_ = syscall.Kill(os.Getpid(), s)
-	return true
+	return sendToSelf(s)
 }
