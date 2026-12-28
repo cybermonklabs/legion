@@ -124,6 +124,7 @@ func (c listCorpus) hold(t *testing.T) {
 
 type listCorpus struct {
 	database   *store.Store
+	shape      listCorpusShape
 	priorities []string
 	gone       string
 	done       int
@@ -141,8 +142,8 @@ func (c listCorpus) String() string {
 		"issues %d heap pages and %d TOAST pages, whole row avg %.0f (p50 %d, p90 %d, p99 %d) B, "+
 		"search avg %.0f (p50 %d, p90 %d, p99 %d, max %d; %d/%d > 2000 B), "+
 		"title_lexemes %.0f, title %.0f, labels %.0f, created_by %.0f, claimed_by %.0f B",
-		listCorpusIssues, listCorpusProjects, c.done, c.parented, listCorpusPriorities,
-		listCorpusAdvancing, c.stating, c.trees, c.depth, listCorpusLargest, c.priorities[0], listCorpusLargestOpen,
+		c.shape.issues, listCorpusProjects, c.done, c.parented, listCorpusPriorities,
+		c.shape.advancing, c.stating, c.trees, c.depth, c.shape.largest, c.priorities[0], c.shape.largestOpen,
 		c.census.primaryArtifacts, c.census.heapPages, c.census.toastPages,
 		c.census.rowAvg, c.census.rowP50, c.census.rowP90, c.census.rowP99,
 		c.census.searchAvg, c.census.searchP50, c.census.searchP90, c.census.searchP99, c.census.searchMax,
@@ -187,13 +188,33 @@ func seedListCorpus(t *testing.T) listCorpus {
 
 const listCorpusAnalyzedAfter = 1000
 
+// listCorpusShape holds the counts writeListCorpusOf cuts a corpus by. productionListCorpus holds
+// production's, which seedListCorpus's template is written to; listCorpusTriggersShape is a smaller
+// one of the same shapes, which TestTheListCorpusWritesWhatItsTriggersWrite writes by the same code.
+type listCorpusShape struct {
+	issues, advancing, largest, largestOpen, largestOwn, stated, largestStated, analyzedAfter int
+}
+
+var productionListCorpus = listCorpusShape{
+	issues: listCorpusIssues, advancing: listCorpusAdvancing, largest: listCorpusLargest,
+	largestOpen: listCorpusLargestOpen, largestOwn: listCorpusLargestOwn, stated: listCorpusStated,
+	largestStated: listCorpusLargestStated, analyzedAfter: listCorpusAnalyzedAfter,
+}
+
 func writeListCorpus(t *testing.T, database *store.Store) error {
+	t.Helper()
+	start := time.Now().UTC().Add(-30 * 24 * time.Hour).Truncate(time.Second)
+	return writeListCorpusOf(t, database, productionListCorpus, start, listCorpusSetBased, &listCorpusBuilt)
+}
+
+// writeListCorpusOf writes a corpus of shape whose first issue was made at start through database,
+// writing the rows the per-row triggers derive as derived says, and leaves its counts in built.
+func writeListCorpusOf(t *testing.T, database *store.Store, shape listCorpusShape, start time.Time, derived listCorpusDerived, built *listCorpus) error {
 	t.Helper()
 	ctx := context.Background()
 	holdSpeedCorpusStill(t, database)
 
-	start := time.Now().UTC().Add(-30 * 24 * time.Hour).Truncate(time.Second)
-	corpus := listCorpus{gone: "priority-gone"}
+	corpus := listCorpus{shape: shape, gone: "priority-gone"}
 	for index := range listCorpusPriorities {
 		corpus.priorities = append(corpus.priorities, fmt.Sprintf("priority-%02d", index+1))
 	}
@@ -203,29 +224,29 @@ func writeListCorpus(t *testing.T, database *store.Store) error {
 	for index := range projects {
 		projects[index] = fmt.Sprintf("PRD%02d", index+1)
 	}
-	keys := make([]string, listCorpusIssues)
+	keys := make([]string, shape.issues)
 	for place := range keys {
 		project := place % listCorpusProjects
 		numbers[project]++
 		keys[place] = seededIssueKey(projects[project], numbers[project])
 	}
 	var advancing, unadvanced []int
-	for place := range listCorpusIssues {
-		if (place+1)*listCorpusAdvancing/listCorpusIssues > place*listCorpusAdvancing/listCorpusIssues {
+	for place := range shape.issues {
+		if (place+1)*shape.advancing/shape.issues > place*shape.advancing/shape.issues {
 			advancing = append(advancing, place)
 		} else {
 			unadvanced = append(unadvanced, place)
 		}
 	}
-	if len(advancing) != listCorpusAdvancing {
-		return fmt.Errorf("the corpus spreads %d issues advancing a priority, want %d", len(advancing), listCorpusAdvancing)
+	if len(advancing) != shape.advancing {
+		return fmt.Errorf("the corpus spreads %d issues advancing a priority, want %d", len(advancing), shape.advancing)
 	}
 
-	parents := make(map[int]int, listCorpusIssues)
+	parents := make(map[int]int, shape.issues)
 	members := make([][]int, listCorpusPriorities)
 	rest := 0
 	for order, place := range advancing {
-		if (order+1)*listCorpusLargestOwn/listCorpusAdvancing > order*listCorpusLargestOwn/listCorpusAdvancing {
+		if (order+1)*shape.largestOwn/shape.advancing > order*shape.largestOwn/shape.advancing {
 			members[0] = append(members[0], place)
 			continue
 		}
@@ -233,22 +254,22 @@ func writeListCorpus(t *testing.T, database *store.Store) error {
 		members[other] = append(members[other], place)
 		rest++
 	}
-	if len(members[0]) != listCorpusLargestOwn {
-		return fmt.Errorf("priority-01 takes %d of the advancing places, want %d", len(members[0]), listCorpusLargestOwn)
+	if len(members[0]) != shape.largestOwn {
+		return fmt.Errorf("priority-01 takes %d of the advancing places, want %d", len(members[0]), shape.largestOwn)
 	}
-	doubled := listCorpusLargest - len(members[0])
-	underLargest := make(map[int]bool, listCorpusLargest)
+	doubled := shape.largest - len(members[0])
+	underLargest := make(map[int]bool, shape.largest)
 	for _, place := range members[0] {
 		underLargest[place] = true
 	}
 	if doubled < 1 || doubled >= listCorpusPriorities {
-		return fmt.Errorf("priority-01 holds %d issues of its own, so %d leaves of other priorities would bring it to %d", len(members[0]), doubled, listCorpusLargest)
+		return fmt.Errorf("priority-01 holds %d issues of its own, so %d leaves of other priorities would bring it to %d", len(members[0]), doubled, shape.largest)
 	}
-	otherRoots := listCorpusStated - listCorpusLargestStated - (listCorpusPriorities - 1)
+	otherRoots := shape.stated - shape.largestStated - (listCorpusPriorities - 1)
 	at := start.Add(-time.Hour)
 	tuples := [][]any{}
 	for priority, group := range members {
-		roots := listCorpusLargestStated - doubled - 1
+		roots := shape.largestStated - doubled - 1
 		if priority > 0 {
 			roots = otherRoots / (listCorpusPriorities - 1)
 			if priority-1 < otherRoots%(listCorpusPriorities-1) {
@@ -296,28 +317,28 @@ func writeListCorpus(t *testing.T, database *store.Store) error {
 			return fmt.Errorf("%s has no tree of %d issues to put a leaf stating %s in", corpus.priorities[priority], listCorpusLeafTree, corpus.priorities[0])
 		}
 	}
-	if len(underLargest) != listCorpusLargest {
-		return fmt.Errorf("%d issues are under %s, want %d", len(underLargest), corpus.priorities[0], listCorpusLargest)
+	if len(underLargest) != shape.largest {
+		return fmt.Errorf("%d issues are under %s, want %d", len(underLargest), corpus.priorities[0], shape.largest)
 	}
-	if corpus.stating != listCorpusStated {
-		return fmt.Errorf("%d issues state a relation of their own, want %d", corpus.stating, listCorpusStated)
+	if corpus.stating != shape.stated {
+		return fmt.Errorf("%d issues state a relation of their own, want %d", corpus.stating, shape.stated)
 	}
 	largestPlaces := make([]int, 0, len(underLargest))
 	for place := range underLargest {
 		largestPlaces = append(largestPlaces, place)
 	}
 	slices.Sort(largestPlaces)
-	openUnderLargest := make(map[int]bool, listCorpusLargestOpen)
+	openUnderLargest := make(map[int]bool, shape.largestOpen)
 	for index, place := range largestPlaces {
-		if (index+1)*listCorpusLargestOpen/listCorpusLargest > index*listCorpusLargestOpen/listCorpusLargest {
+		if (index+1)*shape.largestOpen/shape.largest > index*shape.largestOpen/shape.largest {
 			openUnderLargest[place] = true
 		}
 	}
-	if len(openUnderLargest) != listCorpusLargestOpen {
-		return fmt.Errorf("%d issues under %s are open, want %d", len(openUnderLargest), corpus.priorities[0], listCorpusLargestOpen)
+	if len(openUnderLargest) != shape.largestOpen {
+		return fmt.Errorf("%d issues under %s are open, want %d", len(openUnderLargest), corpus.priorities[0], shape.largestOpen)
 	}
 
-	children := listCorpusIssues*listCorpusParentedPercent/100 - (listCorpusAdvancing - corpus.trees)
+	children := shape.issues*listCorpusParentedPercent/100 - (shape.advancing - corpus.trees)
 	roots := len(unadvanced) - children
 	if children < 1 || roots < 1 {
 		return fmt.Errorf("the issues advancing none are %d, too few for %d of them to hang under the others", len(unadvanced), children)
@@ -332,7 +353,7 @@ func writeListCorpus(t *testing.T, database *store.Store) error {
 			seededAdvancesTuple(retracted, live, at), retractedAdvancesTuple(retracted, live, at))
 	}
 
-	issues := make([][]any, 0, listCorpusIssues)
+	issues := make([][]any, 0, shape.issues)
 	clear(numbers)
 	for place, key := range keys {
 		project := place % listCorpusProjects
@@ -407,74 +428,54 @@ func writeListCorpus(t *testing.T, database *store.Store) error {
 		}
 	}
 
-	for _, stmt := range []string{
-		`alter table issues disable trigger issues_priority_members_insert`,
-		`alter table issues disable trigger issues_issue_resolved_insert`,
-		`alter table priority_tuples disable trigger priority_tuples_priority_members`,
-	} {
-		if _, err := database.Pool.Exec(ctx, stmt); err != nil {
-			return fmt.Errorf("pause the projections' triggers for bulk seed: %w", err)
+	var restore []string
+	if derived == listCorpusSetBased {
+		var err error
+		if restore, err = listCorpusPauseTriggers(ctx, database); err != nil {
+			return fmt.Errorf("stand the per-row triggers down while the corpus is written: %w", err)
 		}
 	}
 	copySeededRows(t, database, "projects", seededProjectColumns, projectRows)
-	copySeededRows(t, database, "issues", listCorpusIssueColumns, issues[:listCorpusAnalyzedAfter])
-	if _, err := database.Pool.Exec(ctx, `analyze embeddings`); err != nil {
-		return fmt.Errorf("analyze embeddings after the first %d issues: %w", listCorpusAnalyzedAfter, err)
-	}
-	copySeededRows(t, database, "issues", listCorpusIssueColumns, issues[listCorpusAnalyzedAfter:])
-	copySeededRows(t, database, "priority_nodes", seededNodeColumns, priorityRows)
-	copySeededRows(t, database, "priority_tuples", seededTupleColumns, tuples)
-	for _, stmt := range []string{
-		`alter table issues enable trigger issues_priority_members_insert`,
-		`alter table issues enable trigger issues_issue_resolved_insert`,
-		`alter table priority_tuples enable trigger priority_tuples_priority_members`,
-	} {
-		if _, err := database.Pool.Exec(ctx, stmt); err != nil {
-			return fmt.Errorf("re-enable the projections' triggers after bulk seed: %w", err)
+	copySeededRows(t, database, "issues", listCorpusIssueColumns, issues[:shape.analyzedAfter])
+	if derived == listCorpusPerRow {
+		// The embeddings the first issues' triggers wrote are analyzed before the later issues'
+		// triggers write theirs. The set-based write has no embedding until every issue is in,
+		// and settleSpeedCorpus analyzes every table once the corpus is whole.
+		if _, err := database.Pool.Exec(ctx, `analyze embeddings`); err != nil {
+			return fmt.Errorf("analyze embeddings after the first %d issues: %w", shape.analyzedAfter, err)
 		}
 	}
-	recomputePriorityProjections(t, database)
+	copySeededRows(t, database, "issues", listCorpusIssueColumns, issues[shape.analyzedAfter:])
+	copySeededRows(t, database, "priority_nodes", seededNodeColumns, priorityRows)
+	copySeededRows(t, database, "priority_tuples", seededTupleColumns, tuples)
+	if derived == listCorpusSetBased {
+		recomputePriorityProjections(t, database)
+	}
 
 	if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+		if derived == listCorpusSetBased {
+			if err := writeListCorpusDerived(ctx, tx, listCorpusIssuesDerived); err != nil {
+				return err
+			}
+		}
 		for _, statement := range []string{
-			`with buckets(lo, hi, lexemes, positions) as (
-				values
-					(2400,  2765,   20, 30),
-					(2765,  4000,   25, 34),
-					(4000,  5000,   30, 40),
-					(5000,  6000,   35, 43),
-					(6000,  7000,   44, 48),
-					(7000,  8000,   54, 57),
-					(8000,  9000,   72, 69),
-					(9000,  9300,   80, 73),
-					(9300,  9600,  100, 96),
-					(9600,  9900, 1788,  2),
-					(9900,  9960, 3052,  2),
-					(9960,  9990, 4738,  2),
-					(9990, 10000, 8114,  2)
-			), vectors as materialized (
-				select b.lo, b.hi, (
-					select string_agg(substr(md5('list-corpus lexeme/' || n), 1, 10) || ':' ||
-						(select string_agg((n + (j - 1) * b.lexemes)::text, ',')
-						 from generate_series(1, b.positions) j), ' ')
-					from generate_series(1, b.lexemes) n
-				)::tsvector as spec
-				from buckets b
-			), assigned as (
-				select i.key,
-				       ((('x' || substr(md5('list-corpus width/' || i.key), 1, 8))::bit(32)::bigint & 2147483647) % 10000) as slot
-				from issues i
-			)
-			update issues i set
-				search = i.search || setweight(v.spec, 'C')
-			from assigned a
-			join vectors v on a.slot >= v.lo and a.slot < v.hi
-			where i.key = a.key`,
+			listCorpusWidths + listCorpusWiden,
 			searchIndex,
 			`drop index list_corpus_search_written`,
 			`insert into artifacts (id, project_key, issue_key, slug, name, kind, is_primary, created_by, created_at)
 				select md5('list-corpus spec/' || key)::uuid, project_key, key, 'spec', 'spec.md', 'doc', true, created_by, created_at
 				from issues`,
+		} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				return err
+			}
+		}
+		if derived == listCorpusSetBased {
+			if err := writeListCorpusDerived(ctx, tx, listCorpusArtifactsDerived); err != nil {
+				return err
+			}
+		}
+		for _, statement := range []string{
 			`insert into user_issue_state (login, issue_key, pinned)
 				select 'alice', key, number % 11 = 0 from issues where number % 11 in (0, 5)`,
 			`insert into issue_links (issue_key, kind, target_key)
@@ -484,6 +485,11 @@ func writeListCorpus(t *testing.T, database *store.Store) error {
 		} {
 			if _, err := tx.Exec(ctx, statement); err != nil {
 				return err
+			}
+		}
+		for _, statement := range restore {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				return fmt.Errorf("turn the per-row triggers on again: %w", err)
 			}
 		}
 		return nil
@@ -532,6 +538,44 @@ func writeListCorpus(t *testing.T, database *store.Store) error {
 	); err != nil {
 		return fmt.Errorf("read the list corpus census: %w", err)
 	}
-	listCorpusBuilt = corpus
+	*built = corpus
 	return nil
 }
+
+// listCorpusWidths assigns each issue a slot and each slot from 2400 a bucket of lexemes that
+// brings the issue's search vector to its production width; listCorpusWiden appends them.
+const listCorpusWidths = `with buckets(lo, hi, lexemes, positions) as (
+		values
+			(2400,  2765,   20, 30),
+			(2765,  4000,   25, 34),
+			(4000,  5000,   30, 40),
+			(5000,  6000,   35, 43),
+			(6000,  7000,   44, 48),
+			(7000,  8000,   54, 57),
+			(8000,  9000,   72, 69),
+			(9000,  9300,   80, 73),
+			(9300,  9600,  100, 96),
+			(9600,  9900, 1788,  2),
+			(9900,  9960, 3052,  2),
+			(9960,  9990, 4738,  2),
+			(9990, 10000, 8114,  2)
+	), vectors as materialized (
+		select b.lo, b.hi, (
+			select string_agg(substr(md5('list-corpus lexeme/' || n), 1, 10) || ':' ||
+				(select string_agg((n + (j - 1) * b.lexemes)::text, ',')
+				 from generate_series(1, b.positions) j), ' ')
+			from generate_series(1, b.lexemes) n
+		)::tsvector as spec
+		from buckets b
+	), assigned as (
+		select i.key,
+		       ((('x' || substr(md5('list-corpus width/' || i.key), 1, 8))::bit(32)::bigint & 2147483647) % 10000) as slot
+		from issues i
+	)
+	`
+
+const listCorpusWiden = `update issues i set
+		search = i.search || setweight(v.spec, 'C')
+	from assigned a
+	join vectors v on a.slot >= v.lo and a.slot < v.hi
+	where i.key = a.key`
