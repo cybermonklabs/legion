@@ -103,8 +103,8 @@ go_vet(
     tag_set_test_tags = ["cpu:2"],
     tag_sources = vet_tag_sources(PACKAGES),
     variants = {"darwin_arm64": [
-        "codex_child_sandbox,e2e,harnesslive,leancopy,legion_move_fixture,legion_prepush_fixture,legion_stagefault,simparts",
-        "codex_child_sandbox,e2e,harnesslive,legion_move_fixture,legion_prepush_fixture",
+        "codex_child_sandbox,e2e,harnesslive,leancopy,legion_move_fixture,legion_prepush_fixture,legion_stagefault,sandbox_retained_role_init,simparts",
+        "codex_child_sandbox,e2e,harnesslive,legion_move_fixture,legion_prepush_fixture,sandbox_retained_role_init",
     ]},
 )
 
@@ -260,7 +260,7 @@ filegroup(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//visibility:private"],
+    visibility = ["//:__pkg__"],
 )
 
 # keep
