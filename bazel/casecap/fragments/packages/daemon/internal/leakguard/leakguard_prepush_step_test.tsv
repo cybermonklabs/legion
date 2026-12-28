@@ -8,7 +8,6 @@
 ["TestPushStepChecksThePushedCommitNotTheCheckout"]	300
 ["TestPushStepEndsADescendantInASessionOfItsOwn"]	300
 ["TestPushStepGivesEachCommitItsMergeBase"]	300
-["TestPushStepGivesTheChecksNoCallerGitContext"]	300
 ["TestPushStepGoesOnWhenItCannotMakeItsDirectory"]	300
 ["TestPushStepGoesOnWhenTheWorkEndsBeforeItsVerdicts"]	300
 ["TestPushStepGoesOnWithNoSetsid"]	300
@@ -19,16 +18,12 @@
 ["TestPushStepPeelsATagToItsCommit"]	300
 ["TestPushStepReadsAFailedPrepareAsIncomplete"]	300
 ["TestPushStepReadsAnEndedCheckAsAFail"]	300
-["TestPushStepRecorderRecordsExecs"]	300
 ["TestPushStepRefusesAFailingCommit"]	300
 ["TestPushStepRefusesEachFailingCommitOfAPush"]	300
 ["TestPushStepRefusesForANativeFailureRecordAKillLeft"]	300
 ["TestPushStepRouteWithoutItsHelperFailsAuthentication"]	300
 ["TestPushStepRunsACommitOnce"]	300
-["TestPushStepRunsNothingForALocalPush"]	300
-["TestPushStepRunsNothingWhenTheLeakCheckRefuses"]	300
 ["TestPushStepSkipsADeletion"]	300
 ["TestPushStepSkipsARefOfNoCommit"]	300
 ["TestPushStepTrustsEachSpellingOfAListedRepository"]	300
-["TestPushStepTrustsNoUnlistedDestination"]	300
 ["TestPushesOutsideTheWrappersReachNoStep"]	300

@@ -11,9 +11,7 @@ package api
 // `bands` row below adds to stateNarrowings), composed with every band of a lower contract,
 // because one built before sjawhar/legion#2788 reads the state with a strict schema and would
 // refuse the whole body for a key it does not name. The record route serves its one issue through
-// the same band. A caller is placed as 193 places every caller: by the contract its
-// `Legion-Plugin-Contract` header states, else by its pod's claims, which count no claim at 193 or
-// above, so a plugin of 193 meets the band by its header alone.
+// the same band. The caller's `Legion-Plugin-Contract` header determines whether this band applies.
 // `packages/contracts/src/legion-api.ts` mirrors the four on `legionIssue`, each optional. A
 // caller at this entry's number is served what one at the contract before it is with the four
 // keys beside it, so this entry's fixture adds the four key paths to the state's records and the
