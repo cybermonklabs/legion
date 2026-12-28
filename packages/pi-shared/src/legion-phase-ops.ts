@@ -144,6 +144,21 @@ const reportPullRequest = z.object({
     .optional(),
 });
 
+type ParsedPullRequest = NonNullable<z.output<typeof reportPullRequest>["pull_request"]>;
+
+// savedPullRequest keeps each member the worker gave and leaves out each one it did not, so the
+// saved submission holds no undefined member and matches the report document's pull_request.
+function savedPullRequest(pull: ParsedPullRequest) {
+  const { repository, number, repository_id, pull_id, merge_commit } = pull;
+  return {
+    repository,
+    number,
+    ...(repository_id === undefined ? {} : { repository_id }),
+    ...(pull_id === undefined ? {} : { pull_id }),
+    ...(merge_commit === undefined ? {} : { merge_commit }),
+  };
+}
+
 const reportedMerge = z.object({ head: z.string().regex(COMMIT_ID_PATTERN) });
 
 function returnTo(op: "handoff_complete" | "request_backward_move") {
@@ -841,7 +856,8 @@ async function completeTaskReport(
       "A result pull request requires a valid repository and number. Any supplied GitHub IDs must be positive integers."
     );
   }
-  const pullRequest = pull.data.pull_request;
+  const pullRequest =
+    pull.data.pull_request === undefined ? undefined : savedPullRequest(pull.data.pull_request);
   const hasMerge = body.pull_request?.merge_commit !== undefined;
   const merger = role === "merger" && phase === "step";
   if (

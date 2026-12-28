@@ -58,9 +58,11 @@ type Facts struct {
 }
 
 type ResultPullRequest struct {
-	Repository  string `json:"repository" required:"true"`
-	Number      int    `json:"number" required:"true" minimum:"1"`
-	MergeCommit string `json:"merge_commit,omitempty"`
+	Repository   string `json:"repository" required:"true"`
+	Number       int    `json:"number" required:"true" minimum:"1"`
+	RepositoryID int64  `json:"repository_id,omitempty" minimum:"1"`
+	PullID       int64  `json:"pull_id,omitempty" minimum:"1"`
+	MergeCommit  string `json:"merge_commit,omitempty"`
 }
 
 func (f Facts) SameAs(other Facts) bool {

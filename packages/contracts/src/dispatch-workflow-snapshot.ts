@@ -82,6 +82,8 @@ const taskBrief = z.looseObject({
 const openingPullRequest = z.object({
   repository: key,
   number: z.number().int().positive(),
+  repository_id: z.number().int().positive().optional(),
+  pull_id: z.number().int().positive().optional(),
   merge_commit: z.string().optional(),
 } satisfies Record<keyof ResultPullRequest, z.ZodType>);
 
