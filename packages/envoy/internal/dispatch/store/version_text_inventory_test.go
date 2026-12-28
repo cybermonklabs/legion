@@ -14,7 +14,7 @@ var versionTextColumns = map[string]bool{"markdown": true, "search": true}
 const versionFormsTable = "artifact_version_forms"
 
 var versionTextAccessorFunctions = map[string]string{
-	"artifact_version_text":           "0b965a52b67fd892934e17c30fd464c1",
+	"artifact_version_text":           "2d00f44852f70d2895f25d386ba3babe",
 	"artifact_version_search":         "1a84c8088adc1535a3c8f5b19fab39e5",
 	"artifact_version_text_sha256":    "0dc6268b8e15037eebe453a20d488d57",
 	"artifact_versions_search":        "6c4473abb0a915466d1f2ce360999da8",
@@ -34,8 +34,16 @@ var versionTextPinnedReaders = map[string]struct{ md5, reason string }{
 		md5:    "5da9d6cb2ff1e9afe31a3d6438ed32d6",
 		reason: "it reads new.search of a whole row, under its trigger's when (new.markdown is not null)",
 	},
+	"artifact_versions_question_revisions": {
+		md5:    "1943aa253bc690295d14dabe346f84de",
+		reason: "it reads markdown's nullness alone, to skip a demotion",
+	},
+	"search_coverage_artifact_versions_refresh": {
+		md5:    "ba2c918c89f6e52eb5564322f5f18d8a",
+		reason: "it reads markdown's nullness alone, to skip a demotion",
+	},
 	"search_upkeep_artifact_versions_mark": {
-		md5: "9a9d23456f2ae90054a0bdff7d0cd4a8",
+		md5: "91fefcbf93386bad5ded12dcf2570ffc",
 		reason: "it keeps an issue_text mark's text from old.markdown and old_rows.markdown before the row changes or goes, " +
 			"where no accessor read could rebuild a deleted row; a mark names its issue's newest version, which every form keeps whole, " +
 			"and the update of markdown that makes a row a delta runs this function, which keeps the whole text then",

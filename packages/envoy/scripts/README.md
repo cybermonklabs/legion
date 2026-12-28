@@ -2113,13 +2113,12 @@ The copy stays in the Job.
 For its own tests, it can also restore a local directory that holds a dump of a seeded database.
 It prints the restored database's `DATABASE_URL`.
 It restores each table that `corpus-copy-tables.txt` lists.
+A night that lacks the file of a listed table is partial: the restore names the missing table and takes the newest whole night, and it fails where `--night` names a partial night or no night is whole.
+So no night without `artifact_version_forms` is restored: a delta row restored without its form row would read as a file and lose its text.
 It refuses, before loading rows, a night whose recorded migrations lack any creating migration of the ten retired one-time fills, and asks for a later night.
 It rebuilds `issue_resolved` and `priority_members` from the restored rows before offering the copy.
 The shipped table list does not restore `priority_tuples`, so the rebuilt `priority_members` is empty rather than a copy of production's priority membership.
 It refuses a night with a vector whose `project_key` is null while `embeddings_owner_project_key(kind, id)` resolves a project; a vector whose owner is gone stays unchanged.
-A table marked `optional` there is restored where the night holds its file, and a night without that file is still whole.
-`artifact_version_forms` is optional, so a restore from an export without it writes each document version with no form row, which reads as a whole version that records no schema version.
-This release writes whole versions only, so such a restore reads each version's text as written; a delta row restored without its form row would read as a file and lose its text.
 
 Run `search-smoke.sh` inside the same Job with `--no-snippets`.
 For each query in `--queries` (for example, `search-smoke-queries.txt`), it prints totals, a `took_ms` line, and one `pos kind owner id` line per hit.
@@ -2396,8 +2395,9 @@ packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
 
 ## dispatch-build-prepare.sh and the two-build scenarios
 
-`dispatch-build-prepare.sh` prepares earlier Dispatch builds from Git history for the browser
-cross-build test. The Go two-build tests described below use Bazel outputs instead.
+`dispatch-build-prepare.sh` prepares earlier Dispatch builds from Git history for
+`version-pass-beside.sh`, which runs Go two-build tests outside Bazel. The Go two-build tests that
+Bazel runs, described below, take their builds as Bazel outputs instead.
 
 ```bash
 packages/envoy/scripts/dispatch-build-prepare.sh resolve <build>
@@ -2474,6 +2474,9 @@ The script exports each build's runfiles path and runs the inner Go test binary 
 `require-one-go-test-pass.sh` checks in `$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`.
 When a tagged test target lists tests in `DISPATCH_TWOBUILD_DEDICATED_TESTS`, each listed test
 runs on its own shard, and the remaining shards exclude those tests.
+With `tools`, names of `bazel/tools/defs.bzl`'s tools, `with-tools.sh` readies each tool before the
+runner and puts its directory first on `PATH`, as `postgresql` gives the read-back test in
+`dispatch_twobuild_same_test` the `pg_dump` and `pg_restore` of the test server's PostgreSQL.
 
 In `//packages/envoy/cmd/dispatch`, `dispatch_twobuild_previous_test` pairs this tree with
 the pinned previous release and includes the protocol-0 refusal rows against the pinned
@@ -2485,6 +2488,51 @@ as `$TMPDIR/base-dispatch`) hold every build, run in the sandbox with a Postgres
 own, and are cacheable.
 On the release route, `TWO_BUILDS_PREVIOUS` selects the full earlier commit in place of
 `PREVIOUS_RELEASE_COMMIT`. A build action fetches that release, before the offline build.
+The version pass's two-build tests use that same previous build for the reading build beside this
+one while the pass writes delta rows, and for the reading build alone after a rollback.
+The previous build must carry the version-form migrations and register that it reads delta rows.
+`dispatch_twobuild_same_test` uses this tree's own build instead.
+`dispatch_twobuild_previous_test` also sets `DISPATCH_TWOBUILD_READ_BACK_RESTORE=off`, so beside the
+previous release the read-back test runs no restore subtest and no control of it, and logs why;
+`dispatch_twobuild_same_test` and `version-pass-beside.sh` run both.
+
+`version-pass-beside.sh <commit> <test pattern>` runs the named tests of `twobuild_versions_test.go`
+(tag `twobuild`) outside Bazel beside a build of `<commit>`, which `dispatch-build-prepare.sh prepare
+previous` builds: the read-back test beside a build of the merge base, and a control beside a release
+before the reading build. `<test pattern>` is `go test`'s `-run`: `^<Test>$` or `^(<Test>|<Test>...)$`,
+naming only tests the script holds a list of subtests for (`subtests`: each test's control subtests,
+and the read-back test's restore subtest), and it refuses any other test before any build.
+`version-pass-beside.test.sh` checks that the list's controls are the `control:` and `restore control:`
+subtests that `twobuild_versions_test.go` names.
+Run it with agent-infra's `legion-remote-test` (`--script packages/envoy/scripts/version-pass-beside.sh
+<commit> '<test pattern>'`) with `--mem 16Gi` and `--work-disk 64Gi`: it builds `<commit>`'s server,
+web app and CLI beside this checkout's, the read-back test runs three servers at once, and it reads
+the test server from `LEGION_TEST_PG_DSN`, which the route sets.
+
+It starts `git`, each build and `go test` under `env -i`, with only the variables of its allow-list
+(`allowed`: `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `PATH`, `TMPDIR`, the route's Go module and
+cache settings `GOPATH`, `GOCACHE`, `GOMODCACHE`, `GOPROXY` and `GOTOOLCHAIN`, and the route's caches
+`XDG_CACHE_HOME`, `BUN_INSTALL_CACHE_DIR` and `BUN_RUNTIME_TRANSPILER_CACHE_PATH`), `GOENV=off`, so go
+reads no Go environment file, and `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`,
+`GIT_ATTR_NOSYSTEM=1` and `core.attributesFile=/dev/null` in the command's scope, so no git that the
+script, `dispatch-build-prepare.sh`'s fetch or a build runs reads the system's or the caller's
+configuration or attributes. The checkout's own `.git/config`, `.git/info/attributes` and replace refs
+(`refs/replace/`) still apply to the archive of `<commit>` that `build-dispatch-build.sh` makes, so run
+the script in a fresh checkout.
+No other variable of the caller (`GOFLAGS`, `GOWORK`, `GOEXPERIMENT`,
+`GOENV`, a `DISPATCH_`, `ENVOY_TEST_` or `TEST_` variable, `LEGION_TEST_CHECKOUT`) reaches a build or
+`go test` but `DISPATCH_BUILD_CACHE`, a cache of builds that the caller is trusted to keep: the caller
+can neither skip the read-back's restore or a control nor put another build, binary, CLI bundle or
+source in place of this checkout's and `<commit>`'s, save through that cache or the checkout's own git
+settings and replace refs. It checks that `bun` is on `PATH`, and that a `pg_dump` and a `pg_restore`
+of the test server's major version or later run:
+`PATH`'s, else those of `@postgresql//:psql`, which it builds and puts first on `PATH`. `--tools` makes
+those checks alone and stops. `dispatch-build-prepare.sh` takes `TWO_BUILDS_PREVIOUS` and the caller's
+`DISPATCH_BUILD_CACHE`, and `go test` takes `DISPATCH_TEST_DATABASE_URL` and `DISPATCH_PREVIOUS_BUILD`. It
+keeps `go test`'s whole output in a file it names, and fails unless `go test` passed, each test the
+pattern names and each subtest on that test's list printed its `--- PASS` line, no `control` or
+`restore_control` subtest ran that the list lacks, and no `--- SKIP` line appears, so a control left
+out by any means, which `go test` passes over with no line, fails the run.
 
 ## capture-stored-formats.sh
 

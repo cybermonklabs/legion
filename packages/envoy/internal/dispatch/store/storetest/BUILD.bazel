@@ -11,6 +11,7 @@ go_library(
         "clones.go",
         "coverage_clock.go",
         "document_storage.go",
+        "dump.go",
         "elsewhere.go",
         "holds.go",
         "judgements.go",
