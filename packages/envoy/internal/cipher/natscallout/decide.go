@@ -174,6 +174,10 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.ConsumerAge()
 	case config.NATSConsumerDrill:
 		return natsgrant.ConsumerDrill()
+	case config.NATSCatchupStore:
+		return natsgrant.CatchupStore()
+	case config.NATSCatchupAnswer:
+		return natsgrant.CatchupAnswer()
 	case config.NATSCaptureRead:
 		return natsgrant.CaptureRead()
 	case config.NATSRoleService:
@@ -555,7 +559,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		return decideOperator(ctx, deps, *entry, req.User, layout, caller.Expiry)
 	}
 	expires := caller.Expiry
-	if longest := began.Add(natsgrant.MailLoginLife); entry.Kind == config.NATSRoleService && expires.After(longest) {
+	if longest := began.Add(natsgrant.MailLoginLife); (entry.Kind == config.NATSRoleService || entry.Kind == config.NATSCatchupStore || entry.Kind == config.NATSCatchupAnswer) && expires.After(longest) {
 		expires = longest
 	}
 	decision, err := decideServiceEntry(ctx, deps, *entry, req.User, layout, expires)

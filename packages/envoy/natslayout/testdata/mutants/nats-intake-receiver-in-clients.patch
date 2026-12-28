@@ -6,9 +6,9 @@
 # must fail: TestTheDeclaredStepsPass
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -511,7 +511,7 @@
+@@ -618,7 +618,7 @@
  		place(natsgrant.KindCatchupCensus, natscred.ServiceUser, ServingAccount),
- 		place(natsgrant.KindCatchupAnswer, natscred.ServiceUser, ServingAccount),
+ 		place(natsgrant.KindCatchupAnswer, natscred.CatchupAnswerUser, ServingAccount),
  		place(natsgrant.KindFanout, natscred.ServiceUser, FanoutAccount),
 -		place(natsgrant.KindIntakeReceiver, natscred.ServiceUser, IntakeAccount),
 +		place(natsgrant.KindIntakeReceiver, natscred.ServiceUser, ClientsAccount),

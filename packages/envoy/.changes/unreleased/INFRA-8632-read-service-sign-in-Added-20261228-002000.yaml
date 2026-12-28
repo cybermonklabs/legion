@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  The NATS auth service admits the read service, which answers the heartbeats of the sessions, by two new
+  kinds of `BROKER_NATS_SERVICES` entry for its one account: `catchup-store/-/*=<account>` and
+  `catchup-answer/-/*=<account>`. One token signs in as both, and the CONNECT user of the kind's name
+  selects the grant (`natscred.CatchupStore`, `natscred.CatchupAnswer`). `catchup-store` writes the keys
+  of the presence bucket and reads one key of it, `_read_service`; `catchup-answer` takes the heartbeats
+  in the queue `envoy-catchup` and answers the sessions, and holds no right on a store. Each login ends
+  600 seconds after the sign-in at the latest (`natsgrant.MailLoginLife`). A broker older than this
+  release refuses to start on either entry, so the broker takes this release before the deployment lists
+  them, and the deployment takes them out before the broker goes back.
+  No session's grant holds the right to send a heartbeat yet, and every session keeps the grant that it
+  had.
+time: 2026-12-28T00:20:00Z
+custom:
+  Issue: INFRA-8632

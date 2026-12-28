@@ -783,9 +783,9 @@ client on the server gets, other listeners' durable push deliveries included. Se
 ## Broker service identities
 
 The auth service handles `operator`, `probe`, `jsread`, `stepdown`, `ossv-find`,
-`ossv-find-consumers`, `topology`, `consumer-age`, `consumer-drill`, `capture-read`, `role-service`
-and `proof-frontier` entries of `BROKER_NATS_SERVICES`; on a hub with the auth callout, none of those
-entries configures a static user. List `operator` and
+`ossv-find-consumers`, `topology`, `consumer-age`, `consumer-drill`, `capture-read`, `role-service`,
+`catchup-store`, `catchup-answer` and `proof-frontier` entries of `BROKER_NATS_SERVICES`; on a hub
+with the auth callout, none of those entries configures a static user. List `operator` and
 `probe` at most once each, as `operator/-/*=<account>` and `probe/-/*=<account>`. List
 `jsread/-/*=<account>` for each account the deployment's Legion pods run under, and
 `stepdown/-/*=<account>` for each account the operator's step-down command runs under. List
@@ -819,7 +819,8 @@ service instead: a `gcp:NatsHub` or `gcp:ClusteredNatsHub` user with `clickHouse
 ([The hub's users](nats-hub.md#the-hubs-users)) holds the same grant, and the reader connects
 by that user's seed. The CONNECT user selects the grant for the account's
 verified token: `stepdown` for a step-down entry, `capture-read` for a capture entry,
-`role-service` for a role service entry, and `service` for the other service entries.
+`role-service` for a role service entry, `catchup-store` and `catchup-answer` for the two entries of
+the read service, and `service` for the other service entries.
 
 ### Operator grant
 
@@ -1069,6 +1070,23 @@ a list of projects at its start, naming the entry. One account is named in one o
 both are asked for by the user `service`, and two entries of one account for that user are
 refused at the broker's start, naming both. A broker older than this release refuses to start on
 either entry, as an entry of an unknown kind.
+
+### Read service grants
+
+The read service answers the heartbeats of the sessions and stores their presences.
+Its one account has two entries, `catchup-store/-/*=<account>` and `catchup-answer/-/*=<account>`, and one token signs in as both: the CONNECT user of each connection, `catchup-store` or `catchup-answer`, selects its entry and its grant.
+So the login that answers the sessions holds no right on a store, and the login that writes answers nobody.
+The auth service ends each connection 600 seconds after its sign-in at the latest (`natsgrant.MailLoginLife`), and the same token signs in again.
+
+- `natsgrant.CatchupStore()` publishes the keys of the presence bucket, `$KV.envoy_presence.>`, and the direct get of the one key that the service keeps of itself, `$JS.API.DIRECT.GET.KV_envoy_presence.$KV.envoy_presence._read_service`.
+  It subscribes its own inbox, `_INBOX_envoy._catchup_store.>`, so the storage connection uses that inbox prefix.
+
+- `natsgrant.CatchupAnswer()` subscribes `envoy.catchup.v1.heartbeat.session.*.*` in the queue `envoy-catchup` alone.
+  It publishes the answers, `_INBOX_envoy.session.*.*.catchup.>`, and `_R_.>`, where the server takes the answer to a request that another account imports.
+
+No static user that Envoy itself makes holds either grant.
+
+To go back to a release from before these kinds, stop the read service and take both entries out of `BROKER_NATS_SERVICES` before the auth service goes back: an earlier release refuses to start on either.
 
 ### Topology provisioning grant
 

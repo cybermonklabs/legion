@@ -1,0 +1,16 @@
+# nats-catchup-login-for-any-account: every listed account may ask for a login of the read service, in place of the one account that its entries name.
+# package: ./internal/cipher/natscallout/
+# must fail: TestOnlyTheReadServicesTokenGetsItsLoginsAndNoOther
+# package: ./internal/cipher/config/
+# must fail: TestParseNATSServicesReadsBothKindsOfTheReadServiceForOneAccount
+--- a/packages/envoy/internal/cipher/config/nats_services.go
++++ b/packages/envoy/internal/cipher/config/nats_services.go
+@@ -109,7 +109,7 @@
+ 	if s.Kind == NATSOperator {
+ 		return user == natscred.ServiceUser || user == natscred.HoldCensusUser || natslayout.IsOperatorUser(user)
+ 	}
+-	return user == s.User()
++	return user == s.User() || user == natscred.CatchupStoreUser || user == natscred.CatchupAnswerUser
+ }
+ 
+ const (

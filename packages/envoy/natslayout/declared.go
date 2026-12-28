@@ -614,9 +614,9 @@ func placements(step Step, storeAccounts []string) []Placement {
 	}
 	p = append(p,
 		place(natsgrant.KindOperator, natscred.HoldCensusUser, SystemAccount),
-		place(natsgrant.KindCatchupStore, natscred.ServiceUser, CatchupStoreAccount),
+		place(natsgrant.KindCatchupStore, natscred.CatchupStoreUser, CatchupStoreAccount),
 		place(natsgrant.KindCatchupCensus, natscred.ServiceUser, ServingAccount),
-		place(natsgrant.KindCatchupAnswer, natscred.ServiceUser, ServingAccount),
+		place(natsgrant.KindCatchupAnswer, natscred.CatchupAnswerUser, ServingAccount),
 		place(natsgrant.KindFanout, natscred.ServiceUser, FanoutAccount),
 		place(natsgrant.KindIntakeReceiver, natscred.ServiceUser, IntakeAccount),
 		place(natsgrant.KindJSRead, natscred.ServiceUser, readers),
