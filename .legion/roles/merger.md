@@ -25,7 +25,7 @@
   The train posts the merge commit on the issue when it merges the pull request: at each end of the wait, read the comments again for it, and while the pull request is not merged, declare a new wait.
   A train base merge whose first parent is the submitted head and whose message starts `Merge main into` needs no new acceptance or submission.
   After you send a head, push nothing to it, not even a merge of `main` for a conflict, until the train or a comment names a conflict or a failed check of it: the train merges each member as its group's run tested it, and takes out of the group a member whose head you move.
-  For a named conflict, merge the base that conflicts into the head, `main` or the stack's lower layer, and resolve it yourself; for a named failed check, follow “Diagnosis” in the merger prompt.
+  For a named conflict, merge into the head whichever base conflicts with it, `main` or the stack's lower layer, and resolve the conflict yourself; for a named failed check, follow “Diagnosis” in the merger prompt.
   Send the new head if you had to change it.
   Rerun none of the train's jobs.
   If the change did not cause the failure, tell the architect once with the train's evidence, then declare the wait above.
