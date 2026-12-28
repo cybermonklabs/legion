@@ -123,7 +123,7 @@ func TestMsgIDClosureControlFirstCallerWins(t *testing.T) {
 		answered := len(fixed.front.exchanges())
 		daemonErr := daemonOutbox.run(held, fixed)
 		daemon := fixed.front.exchanges()[answered:]
-		if daemonErr != nil || len(daemon) == 0 || daemon[len(daemon)-1].credential != "dpop" || daemon[len(daemon)-1].status != http.StatusOK || !daemon[len(daemon)-1].duplicate {
+		if daemonErr != nil || len(daemon) == 0 || daemon[len(daemon)-1].credential != "dpop" || !daemon[len(daemon)-1].duplicateAnswer() {
 			t.Fatalf("the daemon's run of its %s row through the enforcing listener returned %v, exchanges %+v; the control expects a DPoP publish answered 200 as a duplicate", family, daemonErr, daemon)
 		}
 		// Each check below reports on its own.
@@ -172,8 +172,8 @@ func TestMsgIDClosureRefusedCallersLeaveNoFrame(t *testing.T) {
 			t.Fatalf("the daemon's run of its %s row with the key %s: %v, want it stored", family, send.key, err)
 		}
 		daemon := fixed.front.exchanges()[seen:]
-		if len(daemon) == 0 || daemon[len(daemon)-1].credential != "dpop" || daemon[len(daemon)-1].status != http.StatusOK || daemon[len(daemon)-1].duplicate {
-			t.Fatalf("the daemon's publish exchanges %+v, want a DPoP publish answered 200 as no duplicate", daemon)
+		if len(daemon) == 0 || daemon[len(daemon)-1].credential != "dpop" || !daemon[len(daemon)-1].storedAnswer() {
+			t.Fatalf("the daemon's publish exchanges %+v, want a DPoP publish answered 200 with a publish answer, not as a duplicate", daemon)
 		}
 		if sent := publishes(daemon); len(sent) != 1 {
 			t.Errorf("the daemon's run made %d publish requests through the listener's front, want one: %+v", len(sent), sent)
@@ -184,6 +184,9 @@ func TestMsgIDClosureRefusedCallersLeaveNoFrame(t *testing.T) {
 		}
 		step := fmt.Sprintf("the daemon's run of its %s row", family)
 		stored := r.forwardOf(t, step, r.added(t, step), daemonRequest)
+		if answer := daemon[len(daemon)-1]; answer.eventID != stored.eventID {
+			t.Errorf("the listener answered the daemon's publish with the event %q, want the copy it stored, %s at sequence %d", answer.eventID, stored.eventID, stored.seq)
+		}
 		if named := fixed.daemonAnswerCopy(t); named != stored.eventID {
 			t.Errorf("the listener's record of the daemon's publish names the copy %q, want the copy it stored, %s at sequence %d", named, stored.eventID, stored.seq)
 		}
@@ -221,10 +224,10 @@ func TestMsgIDClosureRestartAcksOriginalSequence(t *testing.T) {
 		if len(firstSent) != 1 {
 			t.Fatalf("the first run made %d publishes through its front, want one: %+v", len(firstSent), firstSent)
 		}
-		// The answer the front lost was the listener's success: a DPoP publish answered 200, not as a
-		// duplicate.
-		if lost := firstSent[0]; lost.credential != "dpop" || lost.status != http.StatusOK || lost.duplicate {
-			t.Fatalf("the listener answered the first run's %s publish %d %s, which the front dropped; want 200, not as a duplicate", lost.credential, lost.status, lost.body)
+		// The answer the front lost was the listener's success: a DPoP publish answered 200 with a
+		// publish answer, not as a duplicate.
+		if lost := firstSent[0]; lost.credential != "dpop" || !lost.storedAnswer() {
+			t.Fatalf("the listener answered the first run's %s publish %d %s, which the front dropped; want 200 with a publish answer, not as a duplicate", lost.credential, lost.status, lost.body)
 		}
 		sent := firstSent[0].request
 		if got := readPublish(t, sent); got.key != send.key || got.topic != send.topic {
@@ -232,6 +235,9 @@ func TestMsgIDClosureRestartAcksOriginalSequence(t *testing.T) {
 		}
 		step := fmt.Sprintf("the daemon's first run of its %s row", family)
 		stored := r.forwardOf(t, step, r.added(t, step), sent)
+		if lost := firstSent[0]; lost.eventID != stored.eventID {
+			t.Errorf("the listener answered the daemon's first run with the event %q, which the front dropped; want the copy it stored, %s at sequence %d", lost.eventID, stored.eventID, stored.seq)
+		}
 		if named := first.daemonAnswerCopy(t); named != stored.eventID {
 			t.Errorf("the first listener's record of the daemon's first run names the copy %q, want the copy it stored, %s at sequence %d", named, stored.eventID, stored.seq)
 		}
@@ -264,7 +270,7 @@ func TestMsgIDClosureRestartAcksOriginalSequence(t *testing.T) {
 		// carries no stream sequence, so the copy it is about is read from the listener's record of
 		// that request.
 		answer := retried[len(retried)-1]
-		if retryErr != nil || answer.credential != "dpop" || answer.status != http.StatusOK || !answer.duplicate {
+		if retryErr != nil || answer.credential != "dpop" || !answer.duplicateAnswer() {
 			t.Errorf("the restarted run returned %v; its %s publish was answered %d %s; want a DPoP publish answered 200 as a duplicate", retryErr, answer.credential, answer.status, answer.body)
 		}
 		if answered := fresh.daemonAnswerCopy(t); answered != stored.eventID {
@@ -863,8 +869,9 @@ func (r *msgidRig) ordinary(t *testing.T, l *msgidListener, caller msgidCaller, 
 }
 
 // msgidFront is the listener's public address: it forwards each request to the listener, records
-// the credential class, request bytes, status and body of each exchange, and with dropAnswers set
-// it loses the answer to a POST after the listener has given it.
+// the credential class, request bytes, status and body of each exchange and the publish answer it
+// reads from the body, and with dropAnswers set it loses the answer to a POST after the listener has
+// given it.
 type msgidFront struct {
 	*httptest.Server
 	target      atomic.Pointer[url.URL]
@@ -877,10 +884,27 @@ type msgidFront struct {
 type msgidExchange struct {
 	method, path, credential string
 	// request is the body the front forwarded to the listener.
-	request   []byte
-	status    int
-	body      string
+	request []byte
+	status  int
+	body    string
+	// answered is set when the body reads as a publish answer: a JSON envelope with an event ID.
+	// eventID and duplicate are read from that answer.
+	answered  bool
+	eventID   string
 	duplicate bool
+}
+
+// storedAnswer reports whether the listener answered the exchange as a publish it stored: 200
+// with a publish answer that is not a duplicate. The listener's answer to a publish it stored
+// fresh is the envelope it stored, so its event ID is the stored copy's.
+func (e msgidExchange) storedAnswer() bool {
+	return e.status == http.StatusOK && e.answered && !e.duplicate
+}
+
+// duplicateAnswer reports whether the listener answered the exchange 200 with a publish answer
+// marked duplicate.
+func (e msgidExchange) duplicateAnswer() bool {
+	return e.status == http.StatusOK && e.answered && e.duplicate
 }
 
 type msgidRequestBody struct{}
@@ -900,12 +924,13 @@ func newMsgidFront(t *testing.T) *msgidFront {
 			}
 			response.Body = io.NopCloser(bytes.NewReader(body))
 			var answer struct {
-				Duplicate bool `json:"duplicate"`
+				EventID   string `json:"event_id"`
+				Duplicate bool   `json:"duplicate"`
 			}
-			_ = json.Unmarshal(body, &answer)
+			answered := json.Unmarshal(body, &answer) == nil && answer.EventID != ""
 			sent, _ := response.Request.Context().Value(msgidRequestBody{}).([]byte)
 			f.note(msgidExchange{method: response.Request.Method, path: response.Request.URL.Path, credential: credentialClass(response.Request),
-				request: sent, status: response.StatusCode, body: string(body), duplicate: answer.Duplicate})
+				request: sent, status: response.StatusCode, body: string(body), answered: answered, eventID: answer.EventID, duplicate: answer.Duplicate})
 			if f.dropAnswers.Load() && response.Request.Method == http.MethodPost {
 				return errMsgidDropped
 			}
