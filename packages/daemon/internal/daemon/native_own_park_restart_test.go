@@ -61,15 +61,17 @@ func (b *ownParkBoard) IssueRow(_ context.Context, key string) (dispatch.Issue, 
 // the issue worker must recover the person from the durable asker and hold the root: stopped by
 // itself, with its stop's receipt at 8. The control is the same move whose asker names no person
 // (the architect's write): it stops nothing. A child's asked park holds the child the same way and
-// reads no task-root history.
+// reads no task-root history, and neither does the asked park of a root Dispatch now shows beneath a
+// parent, though its record still reads it as a root.
 func TestAPersonsOwnWriteParkThatDispatchCommittedBeforeTheRestartStillHolds(t *testing.T) {
 	t.Parallel()
 	const root, child = "LEGION-208", "LEGION-209"
 	for _, tc := range []struct {
-		name  string
-		asker record.OwnWriteAsker
-		holds bool
-		child bool
+		name       string
+		asker      record.OwnWriteAsker
+		holds      bool
+		child      bool
+		reparented bool
 	}{
 		{name: "a person asked for the backlog", holds: true,
 			asker: record.OwnWriteAsker{Issue: root, ReadingSeq: 7, Status: "backlog", Requester: record.RequesterPerson, Person: "smoke", Operation: "legion:set_status:" + root + ":person"}},
@@ -77,6 +79,8 @@ func TestAPersonsOwnWriteParkThatDispatchCommittedBeforeTheRestartStillHolds(t *
 			asker: record.OwnWriteAsker{Issue: root, ReadingSeq: 7, Status: "backlog", Requester: claim.RoleArchitect, Operation: "legion:set_status:" + root + ":architect"}},
 		{name: "control: a person asked for the backlog of a child, which reads no task-root history", holds: true, child: true,
 			asker: record.OwnWriteAsker{Issue: child, ReadingSeq: 7, Status: "backlog", Requester: record.RequesterPerson, Person: "smoke", Operation: "legion:set_status:" + child + ":person"}},
+		{name: "control: a person asked for the backlog of a root Dispatch now shows beneath a parent, which reads no task-root history", reparented: true,
+			asker: record.OwnWriteAsker{Issue: root, ReadingSeq: 7, Status: "backlog", Requester: record.RequesterPerson, Person: "smoke", Operation: "legion:set_status:" + root + ":person"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -90,6 +94,10 @@ func TestAPersonsOwnWriteParkThatDispatchCommittedBeforeTheRestartStillHolds(t *
 				Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 7})
 			parked, dispatchParent := root, (*string)(nil)
 			fields := map[string]any(nil)
+			if tc.reparented {
+				parent := "LEGION-200"
+				dispatchParent, fields = &parent, map[string]any{"parent": parent}
+			}
 			if tc.child {
 				parent := root
 				parked, dispatchParent, fields = child, &parent, map[string]any{"parent": root}
@@ -110,6 +118,12 @@ func TestAPersonsOwnWriteParkThatDispatchCommittedBeforeTheRestartStillHolds(t *
 			snapshot := dispatch.WorkflowSnapshot{Issue: parked, Project: "LEGION", Open: true, Labeled: true, Status: "backlog", Revision: 8, Parent: snapshotParent}
 			if _, err := queue.applyLifecycle(ctx, snapshot, nativeLifecycleHint(parked, 8)); err != nil {
 				t.Fatalf("the daemon's own backlog of %s at 8, read after the restart: %v", parked, err)
+			}
+			if tc.reparented {
+				if len(board.historyRead) != 0 {
+					t.Fatalf("the asked park of %s, which Dispatch shows beneath LEGION-200, read the event pages %v; want no task-root history read", root, board.historyRead)
+				}
+				return
 			}
 			got := readIssue(t, pool, parked)
 			var receipt int64
