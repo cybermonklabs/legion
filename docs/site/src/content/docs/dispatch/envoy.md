@@ -1105,9 +1105,10 @@ notice that comes while the daemon is down waits for it.
 
 The subject lies under Envoy's kept lane, `notifications.envoy.kept.>`. So the stream stores it, the
 publish route refuses it, Envoy registers no session's interest in it, and no session's consumer
-takes it. A host user (`natsgrant.Host`) holds `notifications.>`, so a deployment that renders one
-exposes the subject to every session on that host. The notice belongs to the project in the token
-after `daemon.`, whatever project the role's name gives.
+takes it. A host user (`natsgrant.Host`) holds `notifications.>`, so on a host whose deployment
+renders one, every session can read the notices of every project, and none can write one: the user's
+denies name the subject. The notice belongs to the project in the token after `daemon.`, whatever
+project the role's name gives.
 
 A notice's id is its stored message's `Nats-Msg-Id` header. The daemon reads none of its parts and
 applies one id once: it applies the notice in the transaction that marks the id applied, and
@@ -1151,7 +1152,8 @@ acknowledges the notice either way, so the next one goes on.
 
 Legion's daemon reads Dispatch, GitHub and listener events, and Envoy's notices to it, from the
 stream through four durable consumers per project: `legion-go-<project>-dispatch` (filtering
-`notifications.dispatch.issue.>` alone), `legion-go-<project>-github` (filtering each repository
+`notifications.dispatch.issue.>`, and the `project.updated` and `project.access_changed` events of
+each project its issues' ranks depend on), `legion-go-<project>-github` (filtering each repository
 the project works in),
 `legion-go-<project>-wake` (filtering `notifications.legion.wake`, the listener's shared wake
 subject) and
