@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -39,8 +40,17 @@ func TestChildCheckReadUsesTheRequestViewer(t *testing.T) {
 		on conflict (email) do update set member_kind = excluded.member_kind`)
 	seedExec(t, r.database, "grant only the child", `insert into project_access (project_key, principal_kind, principal, added_by)
 		values ('CHD','person','bob','{"kind":"user","id":"alice"}')`)
+	seedExec(t, r.database, "grant the ancestor until after the review", `insert into project_access (project_key,principal_kind,principal,added_by)
+		values ($1,'person','bob','{"kind":"user","id":"alice"}')`, brokerTestProject)
+	saved := takeSpecSnapshot(t, c)
+	history := "/api/v2/issues/" + child.Key + "/requirements?revision=" + strconv.FormatInt(saved.Revision, 10)
+	allowed := dispatchRequest(t, r.handler, http.MethodGet, history, nil, "bob")
+	if allowed.Code != http.StatusOK || !strings.Contains(allowed.Body.String(), private) || !strings.Contains(allowed.Body.String(), parent.Address) {
+		t.Fatalf("saved answer omitted the granted parent: %d %s", allowed.Code, allowed.Body)
+	}
+	seedExec(t, r.database, "withdraw the ancestor after the review", `delete from project_access where principal='bob' and project_key=$1`, brokerTestProject)
 	for _, path := range []string{"/api/v2/issues/" + child.Key + "/checks", "/api/v1/issues/" + child.Key + "/results",
-		"/api/v2/issues/" + child.Key + "/conversation-nodes", "/api/v2/issues/" + child.Key + "/requirements"} {
+		"/api/v2/issues/" + child.Key + "/conversation-nodes", "/api/v2/issues/" + child.Key + "/requirements", history} {
 		for _, login := range []string{"alice", "bob"} {
 			res := dispatchRequest(t, r.handler, http.MethodGet, path, nil, login)
 			body := res.Body.String()
