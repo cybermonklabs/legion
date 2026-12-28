@@ -36,7 +36,6 @@ import {
   again,
   claimAgain,
   claimAnswered,
-  claims,
   claimsOnceConnected,
   connected,
   type Definite,
@@ -47,6 +46,7 @@ import {
   type Lease,
   type LeaseCall,
   type LeaseChange,
+  mayClaim,
   newLease,
   nextCall,
   notAllowed,
@@ -343,8 +343,9 @@ class Step {
         return;
       }
     }
-    const isOfEpoch = lastRead?.call === call && lastRead.epoch === lease.epoch && !lease.stale;
-    if (isOfEpoch && answer.result === "superseded") this.#epochEnded("superseded");
+    if (lastRead?.call !== call || lastRead.epoch !== lease.epoch) return;
+    if (answer.result === "not_allowed") this.#changeLease(notAllowed(lease));
+    if (answer.result === "superseded" && !lease.stale) this.#epochEnded("superseded");
   }
 
   #leaseAnswered(wait: Wait, answer: RoleAnswer): void {
@@ -426,12 +427,14 @@ class Step {
   }
 
   #epochEnded(result: "claim_again" | "superseded"): void {
-    const { lease, inputs } = this.#role;
+    const { lease, leaseWait, inputs } = this.#role;
     this.#changeLease(
       result === "superseded"
         ? superseded(lease, this.#now)
         : claimAgain(lease, this.#now, inputs.random)
     );
+    const isDropped = lease.open?.verb === "claim" && this.#role.lease.open === undefined;
+    if (isDropped && leaseWait) this.#set({ leaseWait: recall(leaseWait, this.#now) });
   }
 
   finish(): RoleStep {
@@ -475,7 +478,7 @@ class Step {
 
   #keepUnreleased(): void {
     const { lease, leaseWait, releaseTries } = this.#role;
-    if (!claims(lease)) return;
+    if (!mayClaim(lease)) return;
     const epoch = lease.stray ?? (lease.leaving === undefined ? undefined : lease.epoch);
     if (epoch === undefined) return;
     if (releaseTries?.epoch === epoch && releaseTries.unanswered > 0) return;
