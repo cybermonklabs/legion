@@ -56,6 +56,7 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   A refusal to create the test's namespaces fails the test.
 
 - `bun_checkout` declares `//:bun_install_inputs` and `@bun_checkout//:install`, an archive of the existing frozen, script-free `@bun_deps` install, with sorted members and fixed mtimes and owners, its member list and SHA-256.
+  Bun exits 0 when an optional package fails to download, so the install then fails if it lacks one that `bun.lock` gives for the machine, and names it.
   After Bun installs into the private `@bun_deps` tree, its creator completes missing bin links of dependencies in a dependency cycle, peers or not, from the resolved package links and their `bin` metadata.
   It preserves existing links and refuses ambiguous providers instead of resolving dependency versions again.
   Archive creation and verification never repair the input tree.
@@ -133,7 +134,7 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   If the test itself invokes `tar`, name it in `tools`.
 
   The `proof_sdk_offline` test reads a Zstandard-compressed tar archive containing its Bun cache and proxy log.
-  Compression keeps repository loading from writing a second uncompressed copy of the cache before the isolated test can start.
+  A build action prepares the archive with network access, and the sandboxed test uses it for both frozen installs.
 
 - `playwright_chromium` declares Playwright's Chromium for the Playwright of `bun.lock`, as `playwright install chromium` lays it out: Chrome for Testing, which `chromium.executablePath()` names, its headless shell, which Playwright launches for a headless page, and ffmpeg, which records a page's video, each at the revision that Playwright names.
   The module extension in `bazel/chromium.bzl` pins both Chromium archives and ffmpeg by SHA-256.
