@@ -1188,7 +1188,7 @@ A cause marked fault-only is one no listener process makes without a fault: a te
 
 - `repositories_unknown` (`edgeTopicHold.answerRepositoryOutage`): an edge listener's read of the projects' repositories gave no whole answer, answered 503.
 
-- `private_projects_unknown` (`edgeTopicHold.answerRepositoryOutage`, `dropRefusedStored`): a shared listener answers a registration `503` with `Retry-After: 1` when its broker token needs the private-project list and the listener has no usable synced listing. A missing bucket or completion marker and a refused read make the list immediately unknown, including at startup. Other read failures keep a successful listing for up to 30 seconds; fault-only
+- `private_projects_unknown` (`edgeTopicHold.answerRepositoryOutage`, `dropRefusedStored`): a shared listener with no usable synced listing of private projects answers `503` with `Retry-After: 1` to a registration whose broker token needs that list, where a missing bucket or completion marker or a refused read leaves no usable listing at once, from its start on, and another read failure leaves a successful listing usable for up to 30 seconds; fault-only
 
 - `known_record_unreadable` (`subscribeHandler`): the session's known-session record could not be read or cleared before the registration (`session.KnownSessions.AdmitRegistration`), answered 503.
 
