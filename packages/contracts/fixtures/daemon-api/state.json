@@ -663,6 +663,9 @@
           "role": "implementer",
           "agent": "implementer",
           "claim": "legion-legion-legion-208-implementer",
+          "workerState": "running",
+          "workerInTurn": true,
+          "lastMovedAt": "2126-09-22T08:58:14Z",
           "phaseEntry": 4,
           "givenEntry": 4,
           "phaseEntryRole": "implementer",
@@ -676,10 +679,7 @@
           },
           "counts": {
             "pass": 3
-          },
-          "lastMovedAt": "2126-09-22T08:58:14Z",
-          "workerState": "running",
-          "workerInTurn": true
+          }
         }
       ],
       "plan": {
@@ -837,13 +837,13 @@
           "role": "implementer",
           "agent": "implementer",
           "claim": "legion-legion-legion-210-implementer",
+          "workerState": "failed to start",
+          "workerInTurn": false,
+          "lastMovedAt": "2126-09-22T06:00:00Z",
           "holdReason": "escalated",
           "counts": {
             "pass": 1
-          },
-          "lastMovedAt": "2126-09-22T06:00:00Z",
-          "workerState": "failed to start",
-          "workerInTurn": false
+          }
         }
       ],
       "plan": {
@@ -947,15 +947,15 @@
           "role": "implementer",
           "agent": "implementer",
           "claim": "legion-legion-legion-211-implementer",
+          "workerState": "queued",
+          "workerInTurn": false,
+          "lastMovedAt": "2126-09-21T09:18:00Z",
           "phaseEntry": 2,
           "givenEntry": 1,
           "phaseEntryRole": "implementer",
           "counts": {
             "pass": 0
-          },
-          "lastMovedAt": "2126-09-21T09:18:00Z",
-          "workerState": "queued",
-          "workerInTurn": false
+          }
         }
       ],
       "plan": {
@@ -1334,6 +1334,9 @@
           "role": "reviewer",
           "agent": "reviewer",
           "claim": "legion-legion-legion-218-reviewer",
+          "workerState": "running",
+          "workerInTurn": false,
+          "lastMovedAt": "2126-09-22T08:58:40Z",
           "phaseEntry": 1,
           "givenEntry": 1,
           "phaseEntryRole": "reviewer",
@@ -1351,10 +1354,7 @@
           },
           "counts": {
             "pass": 1
-          },
-          "lastMovedAt": "2126-09-22T08:58:40Z",
-          "workerState": "running",
-          "workerInTurn": false
+          }
         }
       ],
       "plan": {
@@ -1562,6 +1562,9 @@
           "role": "reviewer",
           "agent": "reviewer",
           "claim": "legion-legion-legion-219-reviewer",
+          "workerState": "running",
+          "workerInTurn": false,
+          "lastMovedAt": "2126-09-20T14:05:33Z",
           "phaseEntry": 2,
           "givenEntry": 2,
           "phaseEntryRole": "reviewer",
@@ -1584,10 +1587,7 @@
           },
           "counts": {
             "pass": 2
-          },
-          "lastMovedAt": "2126-09-20T14:05:33Z",
-          "workerState": "running",
-          "workerInTurn": false
+          }
         }
       ],
       "plan": {
@@ -1742,15 +1742,15 @@
           "role": "implementer",
           "agent": "implementer",
           "claim": "legion-legion-legion-220-implementer",
+          "workerState": "running",
+          "workerInTurn": true,
+          "lastMovedAt": "2126-09-22T08:20:05Z",
           "phaseEntry": 1,
           "givenEntry": 1,
           "phaseEntryRole": "implementer",
           "counts": {
             "pass": 0
-          },
-          "lastMovedAt": "2126-09-22T08:20:05Z",
-          "workerState": "running",
-          "workerInTurn": true
+          }
         }
       ],
       "plan": {
@@ -1810,12 +1810,12 @@
           "position": 2,
           "role": "checker",
           "claim": "legion-legion-legion-240-checker",
+          "lastMovedAt": "2126-09-22T08:36:09Z",
           "phaseEntry": 1,
           "phaseEntryRole": "checker",
           "counts": {
             "pass": 0
-          },
-          "lastMovedAt": "2126-09-22T08:36:09Z"
+          }
         }
       ],
       "plan": {
@@ -1915,13 +1915,13 @@
           "position": 2,
           "role": "checker",
           "claim": "legion-legion-legion-241-checker",
+          "workerState": "failed to start",
+          "workerInTurn": false,
+          "lastMovedAt": "2126-09-22T07:58:30Z",
           "holdReason": "escalated",
           "counts": {
             "pass": 0
-          },
-          "lastMovedAt": "2126-09-22T07:58:30Z",
-          "workerState": "failed to start",
-          "workerInTurn": false
+          }
         }
       ],
       "plan": {
