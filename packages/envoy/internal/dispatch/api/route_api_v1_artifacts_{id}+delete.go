@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-var _ = declareRoute(routeDecl{
+var routeDeleteV1ArtifactsId = declareRoute(routeDecl{
 	Method:      http.MethodDelete,
 	Pattern:     "/api/v1/artifacts/{id}",
 	Caller:      callerRule{Kind: callerPerson},
