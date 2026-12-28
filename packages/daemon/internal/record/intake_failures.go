@@ -468,11 +468,19 @@ func (s *Postgres) ClearIntakeFailure(ctx context.Context, tx pgx.Tx, project, c
 
 // MoveOpenIntakeFailures keeps pending retry records with the consumer that now
 // receives their subjects. Completed give-ups stay under the name that gave up.
+// A message that consumer already holds keeps its record, and the old one goes.
 func (s *Postgres) MoveOpenIntakeFailures(ctx context.Context, tx pgx.Tx, project, from, to, subjectPattern string, created time.Time) error {
-	_, err := tx.Exec(ctx, `update intake_failures set consumer = $3
+	created = created.Truncate(time.Microsecond)
+	if _, err := tx.Exec(ctx, `delete from intake_failures old using intake_failures held
+		where old.project = $1 and old.consumer = $2 and old.given_up_at is null and encode(old.subject, 'escape') ~ $4
+		and old.stream_created = $5
+		and held.consumer = $3 and held.stream_seq = old.stream_seq and held.stored_at = old.stored_at`,
+		project, from, to, subjectPattern, created); err != nil {
+		return fmt.Errorf("drop the open failures of %s that %s already holds: %w", from, to, err)
+	}
+	if _, err := tx.Exec(ctx, `update intake_failures set consumer = $3
 		where project = $1 and consumer = $2 and given_up_at is null and encode(subject, 'escape') ~ $4
-		and stream_created = $5`, project, from, to, subjectPattern, created.Truncate(time.Microsecond))
-	if err != nil {
+		and stream_created = $5`, project, from, to, subjectPattern, created); err != nil {
 		return fmt.Errorf("move open failures from %s to %s: %w", from, to, err)
 	}
 	return nil
