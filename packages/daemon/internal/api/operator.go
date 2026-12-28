@@ -179,7 +179,7 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 		s.log.Info("api: a spawn's prompt was not read; the claim launches on the composed role prompt", "claim", token)
 		w.Header().Set(PromptNotReadHeader, promptNotRead)
 	}
-	s.writeUnparsedAnswer(w, r, status, s.operatorAnswer(ctx, m.Claim()))
+	s.writeOperatorClaim(w, r, status, s.operatorAnswer(ctx, m.Claim()))
 }
 
 func waitsForPodRound(m *supervise.Machine, err error) bool {
@@ -225,7 +225,7 @@ func (s *server) claimRequest(request string, event func(http.ResponseWriter, *h
 			return
 		}
 		s.operatorDone(r, token)
-		s.writeUnparsedAnswer(w, r, status, s.operatorAnswer(r.Context(), m.View().Claim))
+		s.writeOperatorClaim(w, r, status, s.operatorAnswer(r.Context(), m.View().Claim))
 	}
 }
 
@@ -382,7 +382,7 @@ func (s *server) retryClaim(w http.ResponseWriter, r *http.Request) {
 	s.operatorDone(r, token)
 	view := s.operatorAnswer(r.Context(), m.View().Claim)
 	view.PhaseNotRestarted = notRestarted
-	s.writeUnparsedAnswer(w, r, status, view)
+	s.writeOperatorClaim(w, r, status, view)
 }
 
 func (s *server) closeTree(w http.ResponseWriter, r *http.Request) {
@@ -457,7 +457,7 @@ func (s *server) closeTree(w http.ResponseWriter, r *http.Request) {
 		intake.TellCleanupConfirmed(s.handlers...)
 	}
 	s.operatorDone(r, token)
-	s.writeUnparsedAnswer(w, r, http.StatusOK, s.operatorAnswer(ctx, root.Claim()))
+	s.writeOperatorClaim(w, r, http.StatusOK, s.operatorAnswer(ctx, root.Claim()))
 }
 
 func (s *server) operatorDone(r *http.Request, token claim.Token) {
@@ -519,7 +519,9 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 	if s.podUpdateRounds != nil {
 		rounds = s.podUpdateRounds()
 	}
-	s.writeUnparsedAnswer(w, r, http.StatusOK, OperatorClaims{Claims: views, PodUpdateRounds: &rounds, Next: next})
+	s.writeUnparsedAnswer(w, r, http.StatusOK, OperatorClaims{
+		Claims: views, PodUpdateRounds: &rounds, Next: next, legacy: !operatorClaimWords(r),
+	})
 }
 
 type operatorClaimsRequest struct {

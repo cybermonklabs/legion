@@ -52,10 +52,10 @@ func TestASendWaitsOnlyWhileItsSessionIsStopped(t *testing.T) {
 				Sessions:      []ProfileSession{{ID: 0, Topics: 1}, {ID: 1, Topics: 1}, {ID: 2, Topics: 1}},
 				Roles:         []ProfileRole{{ID: 0, Session: 1}},
 				Registrations: []ProfileRegistration{{At: 1500 * time.Millisecond, Session: 2, Topics: 2}},
-				RoleSends:     []ProfileRoleSend{{At: 1600 * time.Millisecond, Role: 0}},
 				Messages: []ProfileMessage{
 					{At: 1200 * time.Millisecond, Family: "agent", Recipients: []ProfileRecipients{{Kind: RecipientSession, IDs: []int{1}}}},
 					{At: 1400 * time.Millisecond, Family: "agent", Recipients: []ProfileRecipients{{Kind: RecipientSession, IDs: []int{2}}}},
+					{At: 1600 * time.Millisecond, Family: "agent", Recipients: []ProfileRecipients{{Kind: RecipientRole, IDs: []int{0}}}},
 				}}
 			if churns {
 				sched.Churn = []ProfileChurn{{At: time.Second, Session: 1}}
@@ -124,14 +124,17 @@ func listenerRefusal(status int) error {
 // no refusal by the system, so it ends the step, unless the event took away that action's right. A
 // revoked credential explains a refusal of its own session alone, and the harness's reload of NATS
 // for it an answer that no responder was there, and a webhook's 503, which names no cause, while it
-// lasts.
+// lasts: a webhook refused for the listener's full body budget names that.
 // Each explained error is kept with the event's name and counted in the event's record.
 func TestAnEventExplainsOnlyTheLoadErrorsItCauses(t *testing.T) {
 	t.Parallel()
 	kill := ScheduledEvent{Name: "kill_nats_server", At: 2 * time.Second, Params: map[string]any{"server": "nats-0", "down_for": "3s"}}
-	revoke := ScheduledEvent{Name: "revoke_credential", At: 2 * time.Second, Params: map[string]any{"sessions": 1}}
+	revoke := ScheduledEvent{Name: "revoke_credential", At: 2*time.Second - revokeLead, Params: map[string]any{"sessions": 1}}
 	noResponder := &listenerclient.Refusal{URL: "http://listener.example/v1/messages/publish", Status: http.StatusServiceUnavailable,
 		Body: []byte(`{"error":"envoy: the message bus did not answer: nats: no responders available for request"}`)}
+	webhook503 := func(body string) error {
+		return &listenerclient.Refusal{URL: "http://listener.example/webhook/github", Status: http.StatusServiceUnavailable, Body: []byte(body)}
+	}
 	webhook := func(at time.Duration) func(*Schedule) {
 		return func(s *Schedule) { s.Webhooks = []ProfileWebhook{{At: at, Route: "github", Event: "push"}} }
 	}
@@ -156,8 +159,9 @@ func TestAnEventExplainsOnlyTheLoadErrorsItCauses(t *testing.T) {
 		{"no answer in time once the server is back", kill, webhook(6 * time.Second), context.DeadlineExceeded, actionWebhook, "timeout", true, false},
 		{"a 503 that found no responder while the harness reloads NATS", revoke, webhook(3 * time.Second), noResponder, actionWebhook, "503", false, false},
 		{"a 503 that found no responder once the reload is over", revoke, webhook(6 * time.Second), noResponder, actionWebhook, "503", true, false},
-		{"a 503 that names no cause while the harness reloads NATS", revoke, webhook(3 * time.Second), listenerRefusal(http.StatusServiceUnavailable), actionWebhook, "503", false, false},
-		{"a 503 that names no cause once the reload is over", revoke, webhook(6 * time.Second), listenerRefusal(http.StatusServiceUnavailable), actionWebhook, "503", true, false},
+		{"a 503 that names no cause while the harness reloads NATS", revoke, webhook(3 * time.Second), webhook503("service unavailable\n"), actionWebhook, "503", false, false},
+		{"a 503 of the listener's full body budget while the harness reloads NATS", revoke, webhook(3 * time.Second), webhook503("webhook body budget full\n"), actionWebhook, "503", true, false},
+		{"a 503 that names no cause once the reload is over", revoke, webhook(6 * time.Second), webhook503("service unavailable\n"), actionWebhook, "503", true, false},
 		{"a 504 while the harness reloads NATS", revoke, webhook(3 * time.Second), listenerRefusal(http.StatusGatewayTimeout), actionWebhook, "504", true, false},
 		{"a 403 of an action on no session while a credential is revoked", revoke, webhook(3 * time.Second), listenerRefusal(http.StatusForbidden), "", "", false, true},
 	} {
@@ -165,7 +169,7 @@ func TestAnEventExplainsOnlyTheLoadErrorsItCauses(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				e, s, _ := newLaneTestContext(t)
-				e.NATSController = eventTestNATS{s}
+				e.NATSController, e.leaderSettle, e.revokedWatch = eventTestNATS{s}, time.Millisecond, time.Millisecond
 				e.RevokeCredential = func(ctx context.Context, id string) ([]EventEvidence, error) {
 					defer e.reloading()()
 					s.log("revoke " + id)
@@ -350,7 +354,7 @@ func TestAChurnAnOutageRefusesBringsItsSessionBack(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		e, s, _ := newLaneTestContext(t)
-		e.NATSController = eventTestNATS{s}
+		e.NATSController, e.leaderSettle = eventTestNATS{s}, time.Millisecond
 		sessions := &refusingSessions{eventTestSessions: s, refuse: func() error {
 			if s.logged("kill-nats nats-0") && !s.logged("serves nats-0") {
 				return listenerRefusal(http.StatusServiceUnavailable)
@@ -403,9 +407,9 @@ func TestAnEventHoldsTheSessionsItChanges(t *testing.T) {
 			t.Fatalf("the event took %s, want 3s", records[0].EndedAt.Sub(records[0].StartedAt))
 		}
 		for i, action := range kept.actions {
-			want, waited := 2*time.Second, waitedForTurn
-			if action.kind == actionQuestionMap {
-				want, waited = 0, ""
+			want, waited := time.Duration(0), ""
+			if action.kind == actionRegistration || action.kind == actionChurn {
+				want, waited = 2*time.Second, waitedForTurn
 			}
 			if got := kept.timings[i]; got.lag != want || got.waited != waited {
 				t.Errorf("the %s ran %s late having waited for %q, want %s and %q", action.kind, got.lag, got.waited, want, waited)
@@ -469,8 +473,8 @@ func TestAnEventHoldExplainsOnlyAKeepClaimWhoseDeadlineItPassed(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				profile := &peakConstruction{lastPublication: exchangeAt + window}
-				sched.resolved.profile = profile
+				profile := sched.resolved.profile
+				profile.lastPublication = exchangeAt + window
 				for i, holder := range row.holders {
 					subject := bus.KeptRoleCursorSubject(scheduleRoleID(holder))
 					profile.keeps = append(profile.keeps, peakKeep{role: holder, holder: holder, exchangeAt: exchangeAt, claimAt: exchangeAt + 10*time.Millisecond, completedBy: exchangeAt + window})
@@ -490,8 +494,6 @@ func TestAnEventHoldExplainsOnlyAKeepClaimWhoseDeadlineItPassed(t *testing.T) {
 				}
 				var kept ScheduleKept
 				records, err := RunScheduleOnSessions(t.Context(), sched, sessions, []ScheduledEvent{row.event}, ScheduleRunOptions{Events: e, Kept: &kept, Acts: acts,
-					message:      func(context.Context, ProfileMessage, resolvedPublication) error { return nil },
-					profileDrain: func(context.Context) error { return nil },
 					profileKeep: func(ctx context.Context, _ int) error {
 						due, _ := ctx.Value(scheduledAtKey{}).(time.Time)
 						bounded, cancel := context.WithDeadline(ctx, due.Add(window))
@@ -580,14 +582,14 @@ func TestARefusedKeepAliveIsExplainedByAnEventOrFailsTheCheck(t *testing.T) {
 		{"a 503 while a server is away", kill, 3 * time.Second, listenerRefusal(http.StatusServiceUnavailable), "503", true},
 		{"a 503 once the server is back", kill, 6 * time.Second, listenerRefusal(http.StatusServiceUnavailable), "503", false},
 		{"a 400 while a server is away", kill, 3 * time.Second, listenerRefusal(http.StatusBadRequest), "400", false},
-		{"a consumer_error while the harness reloads NATS", revoke, 3 * time.Second, consumerError, "503", true},
-		{"a consumer_error once the reload is over", revoke, 6 * time.Second, consumerError, "503", false},
+		{"a consumer_error while the harness reloads NATS", revoke, 4 * time.Second, consumerError, "503", true},
+		{"a consumer_error once the reload is over", revoke, 7 * time.Second, consumerError, "503", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				e, s, _ := newLaneTestContext(t)
-				e.NATSController = eventTestNATS{s}
+				e.NATSController, e.leaderSettle, e.revokedWatch = eventTestNATS{s}, time.Millisecond, time.Millisecond
 				e.RevokeCredential = func(ctx context.Context, id string) ([]EventEvidence, error) {
 					defer e.reloading()()
 					s.log("revoke " + id)

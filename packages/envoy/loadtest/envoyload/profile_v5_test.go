@@ -68,7 +68,7 @@ func TestGitHubArrivalMinuteScalesAndIsObservedIndependently(t *testing.T) {
 		tracker.RecordWebhookDelivery(start.Add(time.Duration(i)*time.Millisecond), "github", "check_run")
 	}
 	tracker.RecordWebhookDelivery(start.Add(time.Minute), "slack", "event_callback")
-	tracker.RecordStored(StoredMessage{StreamSeq: 1, Subject: "notifications.load.other.zero", StoredAt: start})
+	tracker.recordStored(StoredMessage{StreamSeq: 1, Subject: "notifications.load.other.zero", StoredAt: start}, nil, "")
 	got := tracker.MeasureSteadyWindow(start, start.Add(20*time.Minute))
 	if got.GitHubBusiestMinute != 3461 || got.Burst != 1 {
 		t.Fatalf("observed independent peaks = %+v", got)
@@ -86,7 +86,7 @@ func TestPeakConstructionExecutesCausesInsteadOfPublishingTheirEffectsTwice(t *t
 		t.Fatal(err)
 	}
 	families := map[string]int{}
-	if err := schedule.walkPhysical(func(_, _ int, _ time.Duration, p resolvedPublication, _ EligibleResult) error {
+	if err := schedule.walkPhysical(func(_ int, _ time.Duration, p resolvedPublication, _ EligibleResult) error {
 		families[physicalSubjectFamily(p.subject)]++
 		return nil
 	}); err != nil {
@@ -96,9 +96,6 @@ func TestPeakConstructionExecutesCausesInsteadOfPublishingTheirEffectsTwice(t *t
 		if got := families[family]; got != want {
 			t.Errorf("%s physical stores=%d,want %d", family, got, want)
 		}
-	}
-	if schedule.resolved.profile == nil {
-		t.Fatal("accepted construction has no causal execution contract")
 	}
 	if got := schedule.resolved.profile.projects; got != 4 {
 		t.Fatalf("modeled project count=%d,want four", got)
@@ -241,41 +238,41 @@ func checkRampUnderItsWindow(schedule Schedule, ramp time.Duration) error {
 }
 
 func TestEveryCommittedRunHasAFeasibleSchedule(t *testing.T) {
-	profiles := committedTestProfiles(t)
+	t.Parallel()
 	type window struct {
 		version, scale, axes string
 		seed                 int64
 		ramp, steady         time.Duration
 	}
 	built := map[window]error{}
-	check := func(t *testing.T, phase, version, scale string, axes map[string]float64, seed int64, ramp, steady time.Duration) {
+	check := func(t *testing.T, phase string, profile ResolvedProfile, axes map[string]float64, seed int64, ramp, steady time.Duration) {
 		t.Helper()
-		key := window{version, scale, fmt.Sprint(axes), seed, ramp, steady}
+		key := window{profile.Version, profile.Scale, fmt.Sprint(axes), seed, ramp, steady}
 		err, found := built[key]
 		if !found {
-			var profile ResolvedProfile
-			if profile, err = ResolveProfile(profiles, version, scale, axes); err == nil {
-				var schedule Schedule
-				if schedule, err = buildRampedSchedule(profile, seed, ramp, steady); err == nil {
-					var stored []StoredMessage
-					for _, message := range schedule.Messages {
-						if message.At >= ramp {
-							stored = append(stored, StoredMessage{Family: message.Family})
-						}
+			var schedule Schedule
+			if schedule, err = buildRampedSchedule(profile, seed, ramp, steady); err == nil {
+				var stored []StoredMessage
+				for _, message := range schedule.Messages {
+					if message.At >= ramp {
+						stored = append(stored, StoredMessage{Family: message.Family})
 					}
-					if load := stepLoad(ScheduleKept{}, ramp, schedule.Duration, nil, familyStores(profile.Axes, schedule, ramp, false, false, stored)); !load.LoadPoint {
-						err = fmt.Errorf("a stream that stored all of it is short of the profile: %s", load.shortfall())
-					}
-					if err == nil {
-						err = checkRampUnderItsWindow(schedule, ramp)
-					}
+				}
+				if load := stepLoad(ScheduleKept{}, ramp, schedule.Duration, nil, familyStores(profile.Axes, schedule, ramp, false, false, stored)); !load.LoadPoint {
+					err = fmt.Errorf("a stream that stored all of it is short of the profile: %s", load.shortfall())
+				}
+				if err == nil {
+					err = checkRampUnderItsWindow(schedule, ramp)
+				}
+				if questions := len(schedule.QuestionMaps); err == nil && (questions == 0) != (profile.Axes.QuestionMapPerS.Value == 0) {
+					err = fmt.Errorf("%d question maps at a rate of %g/s", questions, profile.Axes.QuestionMapPerS.Value)
 				}
 			}
 			built[key] = err
 			runtime.GC()
 		}
 		if err != nil {
-			t.Errorf("phase %s: %s at scale %s with axes %v, seed %d, ramp %s and steady window %s: %v", phase, version, scale, axes, seed, ramp, steady, err)
+			t.Errorf("phase %s: %s at scale %s with axes %v, seed %d, ramp %s and steady window %s: %v", phase, profile.Version, profile.Scale, axes, seed, ramp, steady, err)
 		}
 	}
 	runs, err := filepath.Glob("runs/*.yaml")
@@ -289,7 +286,11 @@ func TestEveryCommittedRunHasAFeasibleSchedule(t *testing.T) {
 	if len(runs) == 0 || len(controls) == 0 {
 		t.Fatalf("found %d run files and %d control files", len(runs), len(controls))
 	}
-	for _, file := range slices.Concat(runs, controls) {
+	files := slices.Concat(runs, controls)
+	for _, short := range shortRunFiles(t, ".yaml") {
+		files = append(files, filepath.Join(shortRunsDir, filepath.FromSlash(short)))
+	}
+	for _, file := range files {
 		t.Run(file, func(t *testing.T) {
 			data, err := os.ReadFile(file)
 			if err != nil {
@@ -306,10 +307,8 @@ func TestEveryCommittedRunHasAFeasibleSchedule(t *testing.T) {
 				t.Fatal(err)
 			}
 			for i, phase := range run.Phases {
-				axes := maps.Clone(run.Run.Phases[i].Axes)
-				maps.DeleteFunc(axes, func(name string, multiplier float64) bool { return name == questionMapAxis && multiplier == 0 })
 				for _, profile := range phase.Profiles {
-					check(t, phase.Name, profile.Version, profile.Scale, axes, run.Run.Seed, phase.Ramp, cmp.Or(phase.StepDuration, phase.Duration))
+					check(t, phase.Name, profile, run.Run.Phases[i].Axes, run.Run.Seed, phase.Ramp, cmp.Or(phase.StepDuration, phase.Duration))
 				}
 			}
 		})
@@ -317,6 +316,7 @@ func TestEveryCommittedRunHasAFeasibleSchedule(t *testing.T) {
 }
 
 func TestTenTimesAndStressScalesHaveFeasibleSchedules(t *testing.T) {
+	t.Parallel()
 	profiles := committedTestProfiles(t)
 	for _, scale := range []string{"10", "fanout", "topics"} {
 		t.Run(scale, func(t *testing.T) {

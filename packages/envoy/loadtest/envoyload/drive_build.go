@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -34,6 +35,16 @@ func (s BuildSpec) binaryFile() string {
 
 func (s BuildSpec) revision() string { return cmp.Or(s.Digest, s.Commit) }
 
+func (s BuildSpec) requestWaitSet() string {
+	for _, name := range []string{"storeRequestWaitBuild", "sendRequestBudgetBuild"} {
+		_, set := s.Flags[name]
+		if set || slices.ContainsFunc(s.LDFlags, func(flag string) bool { return strings.Contains(flag, "."+name+"=") }) {
+			return name
+		}
+	}
+	return ""
+}
+
 func buildName(program, drive string) string {
 	if drive == "" {
 		return program
@@ -45,6 +56,9 @@ func (w *loadWorkload) driveBuild(program, drive string) (binary string, build B
 	build, ok := buildFor(w.oc.Run.Builds, program, drive)
 	if !ok {
 		return "", build, fmt.Errorf("the run builds no %s for drive %s", program, drive)
+	}
+	if name := build.requestWaitSet(); drive == failedRequestsDrive && name != "" {
+		return "", build, fmt.Errorf("the %s of drive %s sets main.%s: the drive works out when its unanswered read ends from the %s that a build without it waits", program, drive, name, directReadWait)
 	}
 	return filepath.Join(w.oc.WorkDir, "builds", build.binaryFile()), build, nil
 }

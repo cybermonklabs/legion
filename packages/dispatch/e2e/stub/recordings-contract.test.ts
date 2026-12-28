@@ -115,8 +115,11 @@ function schemaPointer(root: string, route: string, method: string, code: string
 }
 
 interface TreeChecks {
+  readonly demandsByContract: readonly {
+    readonly contract: Contract;
+    readonly pairs: readonly string[];
+  }[];
   readonly fieldsByPair: ReadonlyMap<string, string>;
-  readonly pairsByContract: ReadonlyMap<Contract["id"], readonly string[]>;
   readonly storedTextFields: ReadonlySet<string>;
   readonly withTrees: Ajv2020;
 }
@@ -125,11 +128,18 @@ const TREED_WHERE: Readonly<Record<string, Record<string, unknown>>> = {
   "PriorityAct.value": { properties: { field: { const: "description" } }, required: ["field"] },
 };
 
-function demandingTrees(node: unknown, name: string, demanded: Map<string, string>): unknown {
+function demandingTrees(
+  node: unknown,
+  name: string,
+  demanded: Map<string, string>,
+  pairs: string[]
+): unknown {
   if (node === null || typeof node !== "object") return node;
-  if (Array.isArray(node)) return node.map((held) => demandingTrees(held, name, demanded));
+  if (Array.isArray(node)) return node.map((held) => demandingTrees(held, name, demanded, pairs));
   const copied: Record<string, unknown> = {};
-  for (const [key, held] of Object.entries(node)) copied[key] = demandingTrees(held, key, demanded);
+  for (const [key, held] of Object.entries(node)) {
+    copied[key] = demandingTrees(held, key, demanded, pairs);
+  }
   const properties = copied.properties;
   if (properties === null || typeof properties !== "object" || Array.isArray(properties)) {
     return copied;
@@ -145,6 +155,7 @@ function demandingTrees(node: unknown, name: string, demanded: Map<string, strin
     const trees = one ? `${field}_tree` : `${field}_trees`;
     const pair = `${name}.${field}`;
     demanded.set(pair, field);
+    pairs.push(pair);
     const kinds = Object.hasOwn(TREE_PAIR_KINDS, pair) ? TREE_PAIR_KINDS[pair] : undefined;
     const holdsText = {
       properties: {
@@ -179,18 +190,16 @@ function demandingTrees(node: unknown, name: string, demanded: Map<string, strin
 
 function treeChecksFor(active: readonly Contract[]): TreeChecks {
   const fieldsByPair = new Map<string, string>();
-  const pairsByContract = new Map<Contract["id"], readonly string[]>();
   const withTrees = new Ajv2020({ allErrors: false, strict: false, validateFormats: false });
-  for (const contract of active) {
-    const fields = new Map<string, string>();
-    const demanded = demandingTrees(contract.document, "", fields);
+  const demandsByContract = active.map((contract) => {
+    const pairs: string[] = [];
+    const demanded = demandingTrees(contract.document, "", fieldsByPair, pairs);
     withTrees.addSchema({ $id: `trees-${contract.id}`, ...(demanded as Record<string, unknown>) });
-    pairsByContract.set(contract.id, [...fields.keys()].sort());
-    for (const [pair, field] of fields) fieldsByPair.set(pair, field);
-  }
+    return { contract, pairs };
+  });
   return {
+    demandsByContract,
     fieldsByPair,
-    pairsByContract,
     storedTextFields: new Set(fieldsByPair.values()),
     withTrees,
   };
@@ -417,6 +426,35 @@ function holdsContent(tree: unknown): boolean {
   return Array.isArray(tree.content) && tree.content.length > 0;
 }
 
+const treesAsked = { name: "dispatch-trees", value: "1" };
+
+function asksForTrees({ request }: HarEntry): boolean {
+  return request.headers.some(
+    ({ name, value }) => name.toLowerCase() === treesAsked.name && value === treesAsked.value
+  );
+}
+
+function mayAskForNoTrees({ request }: HarEntry): boolean {
+  const { pathname, searchParams } = new URL(request.url);
+  if (request.method !== "GET") return false;
+  const read = /^\/api\/v1\/issues\/[^/]+\/(coverage|results)$/.exec(pathname)?.[1];
+  if (read === "coverage") return true;
+  return (
+    read === "results" &&
+    searchParams.get("results") === "standing" &&
+    searchParams.get("comparisons") === "none"
+  );
+}
+
+function treeFields(node: unknown): string[] {
+  if (node === null || typeof node !== "object") return [];
+  if (Array.isArray(node)) return node.flatMap((held) => treeFields(held));
+  return Object.entries(node).flatMap(([key, held]) => [
+    ...(/(^|_)trees?$/.test(key) ? [key] : []),
+    ...treeFields(held),
+  ]);
+}
+
 function checkTrees(file: string, checks: TreeChecks = treeChecks): number {
   const { storedTextFields, withTrees } = checks;
   let events = 0;
@@ -441,12 +479,19 @@ function checkTrees(file: string, checks: TreeChecks = treeChecks): number {
     ) {
       continue;
     }
+    const where = `${entry.request.method} ${path} in ${file}`;
+    const answered: unknown = JSON.parse(body);
+    if (!asksForTrees(entry) && mayAskForNoTrees(entry)) {
+      expect(
+        treeFields(answered),
+        `${where}: a read that asks for no display trees is answered with some`
+      ).toEqual([]);
+      continue;
+    }
     const validate = withTrees.getSchema(
       schemaPointer(`trees-${contract.id}`, route, method, code)
     );
     if (validate === undefined) continue;
-    const where = `${entry.request.method} ${path} in ${file}`;
-    const answered: unknown = JSON.parse(body);
     expect(
       validate(answered),
       `${where}: a stored text is answered without a display tree that draws it, so the row ` +
@@ -563,18 +608,25 @@ function answered(method: string, url: string, status: number, body: unknown): H
   };
 }
 
+function recordedAnswer(path: string): Record<string, unknown> {
+  for (const file of files) {
+    const har = JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har;
+    const entry = har.log.entries.find(({ request }) => request.url === `${recordedOrigin}${path}`);
+    if (entry?.response.content.text !== undefined) return JSON.parse(entry.response.content.text);
+  }
+  throw new Error(`no recording holds ${path}`);
+}
+
 function checkTreeAnswer(
   directory: string,
   path: string,
   body: unknown,
-  checks: TreeChecks = treeChecks
+  checks: TreeChecks = treeChecks,
+  headers: HarEntry["request"]["headers"] = []
 ): number {
   const file = join(directory, "answer.har");
-  const har: Har = {
-    log: {
-      entries: [answered("GET", `${recordedOrigin}${path}`, 200, body)],
-    },
-  };
+  const entry = answered("GET", `${recordedOrigin}${path}`, 200, body);
+  const har: Har = { log: { entries: [{ ...entry, request: { ...entry.request, headers } }] } };
   writeFileSync(file, JSON.stringify(har));
   return checkTrees(relative(recordings, file), checks);
 }
@@ -914,6 +966,28 @@ describe("recorded v2 texts keep the display-tree boundary", () => {
     }
   });
 
+  test("only an issue's coverage and its standing results without comparisons may be read without display trees", () => {
+    const standing = "/api/v1/issues/CORE-1/results?results=standing&comparisons=none";
+    const plain = recordedAnswer(standing);
+    for (const path of ["/api/v1/issues/CORE-1/coverage", standing]) {
+      expect(checkTreeAnswer(directories(), path, plain)).toBe(0);
+      const withTree = { ...plain, text_tree: { content: [], type: "doc" } };
+      expect(() => checkTreeAnswer(directories(), path, withTree)).toThrow(
+        "a read that asks for no display trees is answered with some"
+      );
+    }
+    for (const [query, headers] of [
+      ["results=standing&comparisons=none", [treesAsked]],
+      ["results=standing", []],
+      ["comparisons=none", []],
+    ] as const) {
+      const path = `/api/v1/issues/CORE-1/results?${query}`;
+      expect(() => checkTreeAnswer(directories(), path, plain, treeChecks, [...headers])).toThrow(
+        "a stored text is answered without a display tree"
+      );
+    }
+  });
+
   test("a field declared only by an active v2 schema reaches recorded event validation", () => {
     const document: OpenApiDocument = {
       ...v2.document,
@@ -957,16 +1031,18 @@ describe("recorded v2 texts keep the display-tree boundary", () => {
 });
 
 describe("every committed recording answers the display tree of every stored text", () => {
-  for (const contract of contracts) {
+  for (const { contract, pairs } of treeChecks.demandsByContract) {
     test(`${contract.prefix} declares which stored texts carry a tree`, () => {
-      expect(treeChecks.pairsByContract.get(contract.id)).toEqual(TREE_PAIRS[contract.id]);
+      expect([...pairs].sort()).toEqual(TREE_PAIRS[contract.id]);
     });
   }
 
   test("every condition on a demand names a pair the contract declares", () => {
-    expect(Object.keys(TREED_WHERE).filter((pair) => !treeChecks.fieldsByPair.has(pair))).toEqual(
-      []
-    );
+    expect(
+      [...Object.keys(TREED_WHERE), ...Object.keys(TREE_PAIR_KINDS)].filter(
+        (pair) => !treeChecks.fieldsByPair.has(pair)
+      )
+    ).toEqual([]);
   });
 
   test("the contract declares which schema an event is", () => {

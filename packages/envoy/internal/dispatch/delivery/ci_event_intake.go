@@ -32,12 +32,23 @@ const ciIntakeDurable = bus.DispatchCIDurable
 // to acquire and release its hold, and one for the renewal goroutine. The server reserves these
 // connections even when NATS is not configured.
 func ReserveCIIntakeLeases(callers *store.LeaseCallers) (DurableLeases, error) {
+	return callers.ForAll(CIIntakeLeaseCallers()...)
+}
+
+func CIIntakeLeaseCallers() []string {
 	var names []string
-	for _, lane := range dedicatedCILanes {
-		name := intakeHoldName(lane.positionKey)
+	for _, name := range CIIntakeDuties() {
 		names = append(names, name, name+" renewal")
 	}
-	return callers.ForAll(names...)
+	return names
+}
+
+func CIIntakeDuties() []string {
+	var names []string
+	for _, lane := range dedicatedCILanes {
+		names = append(names, intakeHoldName(lane.positionKey))
+	}
+	return names
 }
 
 // StartDedicatedCIIntake starts the copy, receipt and repair consumers, each with its own
@@ -480,9 +491,7 @@ func (c *CIIntake) nakWithDelay(msg bus.CIMessage, delay time.Duration) error {
 }
 
 func (c *CIIntake) writeAnswer(msg bus.CIMessage, outcome eventline.AckOutcome) {
-	eventline.NewDurableAck(c.durable, msg.Subject, &nats.MsgMetadata{
-		Sequence: nats.SequencePair{Stream: msg.StreamSeq, Consumer: msg.ConsumerSeq}, NumDelivered: msg.NumDelivered,
-	}, outcome).Write()
+	eventline.NewDurableAck(c.durable, msg.Subject, msg.Metadata(), outcome).Write()
 }
 
 func (c *CIIntake) pause(ctx context.Context) {

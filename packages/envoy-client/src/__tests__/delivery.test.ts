@@ -204,6 +204,40 @@ describe("inbound delivery policy", () => {
 });
 
 describe("renderInbound dispatch events", () => {
+  test("a comment copy sent for following its thread names the command that leaves it", () => {
+    const root = "11111111-1111-4111-8111-111111111111";
+    const why = (followsThread: boolean | undefined): unknown => {
+      const raw = JSON.stringify(
+        envelope({
+          source: "dispatch",
+          payload: JSON.stringify({
+            id: 9,
+            issue_key: "CORE-1",
+            seq: 9,
+            type: "comment.created",
+            actor: { kind: "user", id: "alice" },
+            notify: true,
+            created_at: "2026-09-12T00:00:00Z",
+            payload: {
+              id: "comment-2",
+              issue_key: "CORE-1",
+              body: "Which hour?",
+              reply_to: root,
+            },
+            follows_thread: followsThread,
+          }),
+        })
+      );
+      const card = decode(renderInbound(raw, reader).content) as {
+        envoy: { dispatch: { why?: unknown } };
+      };
+      return card.envoy.dispatch.why;
+    };
+
+    expect(why(true)).toContain(`dispatch unfollow --comment ${root}`);
+    expect(why(undefined)).toBeUndefined();
+  });
+
   test("renders ask.answered as the answer alone: no ask row, no restated owner", () => {
     const rendered = renderInbound(dispatchEvent("ask.answered", answeredAsk), reader);
     const decoded = decode(rendered.content) as { envoy: Record<string, unknown> };
@@ -477,7 +511,7 @@ describe("renderInbound dispatch events", () => {
     expect(decoded.envoy.reply_with).toBeUndefined();
   });
 
-  test("renders a targeted Dispatch message with its reply path", () => {
+  test("renders a targeted Dispatch message with its reply command", () => {
     const rendered = renderInbound(
       JSON.stringify(
         envelope({
@@ -504,14 +538,13 @@ describe("renderInbound dispatch events", () => {
       id: targetedMessageID,
       attempt: 1,
       mode: "btw",
-      replyPath: `/api/v1/messages/${targetedMessageID}/reply`,
       replyFields: {},
       issueKey: "CORE-1",
       body: "Can this ship?",
     });
   });
 
-  test("decodes a targeted comment with its comment reply address and hint", () => {
+  test("decodes a targeted comment with its target and its comment reply hint", () => {
     const rendered = renderInbound(
       JSON.stringify(
         envelope({
@@ -529,13 +562,79 @@ describe("renderInbound dispatch events", () => {
       id: targetedCommentDeliveryID,
       attempt: 1,
       mode: "aside",
-      replyPath: `/api/v1/comments/${targetedCommentDeliveryID}/reply`,
       replyFields: { target: "session:ses_target" },
       issueKey: "CORE-1",
       body: "Please update this.",
     });
     expect(decoded.envoy.reply_with).toEqual({
       command: `dispatch comment --issue CORE-1 --body ... --reply-to ${targetedCommentID}`,
+    });
+  });
+
+  // If this test fails because it is brittle, delete it.
+  test("decodes a direct post with its broadcast and an issue-less hint", () => {
+    const id = targetedCommentDeliveryID;
+    const target = `session:${reader}`;
+    const author = { kind: "user", id: "alice" };
+    const rendered = renderInbound(
+      JSON.stringify(
+        envelope({
+          source: "dispatch",
+          topic: `notifications.agent.${reader}`,
+          payload: JSON.stringify({
+            event: {
+              id: 61,
+              issue_key: null,
+              artifact_id: null,
+              project: "",
+              seq: 2,
+              type: "comment.created",
+              actor: author,
+              notify: true,
+              created_at: "2026-12-21T00:00:01Z",
+              payload: {
+                id,
+                issue_key: null,
+                artifact_id: null,
+                artifact_name: "",
+                direct_session_id: reader,
+                broadcast_id: "66666666-6666-4666-8666-666666666666",
+                author,
+                body: "Look at the build.",
+                reply_to: null,
+                answers: null,
+                ask_id: null,
+                created_at: "2026-12-21T00:00:00Z",
+                edited_at: null,
+                deleted_at: null,
+                deleted_by: null,
+                mentions: [{ target, delivery: "steer", session_id: reader }],
+                deliveries: [],
+                reply_block: null,
+              },
+            },
+            delivery: { attempt: 1, mode: "steer", comment_id: id, target },
+          }),
+        })
+      ),
+      reader
+    );
+    const decoded = decode(rendered.content) as { envoy: Record<string, unknown> };
+
+    expect(rendered.malformedDelivery).toBeUndefined();
+    expect(rendered.delivery).toEqual({
+      resource: "comment",
+      id,
+      attempt: 1,
+      mode: "steer",
+      replyFields: { target },
+      issueKey: null,
+      body: "Look at the build.",
+      direct: true,
+      broadcastId: "66666666-6666-4666-8666-666666666666",
+    });
+    expect(decoded.envoy.reply_with).toEqual({
+      command: `dispatch message --body ... --in-reply-to ${id}`,
     });
   });
 
@@ -647,7 +746,6 @@ describe("renderInbound dispatch events", () => {
         id: "../comments/comment-1",
         attempt: 1,
         mode: "aside",
-        replyPath: "/api/v1/comments/comment-1/reply",
         replyFields: {},
         issueKey: "CORE-1",
         body: "message",
@@ -657,7 +755,6 @@ describe("renderInbound dispatch events", () => {
         id: "../messages/message-1",
         attempt: 1,
         mode: "aside",
-        replyPath: "/api/v1/messages/message-1/reply",
         replyFields: { target: "session:ses_target" },
         issueKey: "CORE-1",
         body: "comment",
@@ -711,7 +808,6 @@ describe("renderInbound dispatch events", () => {
             id: "message-1",
             attempt: 1,
             mode: "btw",
-            replyPath: "/api/v1/messages/message-1/reply",
             replyFields: {},
             issueKey: null,
             body: "status?",
@@ -742,7 +838,7 @@ describe("renderInbound dispatch events", () => {
     }
   );
 
-  test("renders an issue-less targeted BTW with a reply address and an issue-less reply hint", () => {
+  test("renders an issue-less targeted BTW with an issue-less reply hint", () => {
     const frame = JSON.parse(targetedDispatchPayload) as {
       event: { issue_key: string | null; payload: { issue_key: string | null; target: string } };
     };
@@ -767,7 +863,6 @@ describe("renderInbound dispatch events", () => {
       id: targetedMessageID,
       attempt: 1,
       mode: "btw",
-      replyPath: `/api/v1/messages/${targetedMessageID}/reply`,
       replyFields: {},
       issueKey: null,
     });
@@ -1393,6 +1488,7 @@ describe("renderInbound dispatch events", () => {
       owner: "DSP-1",
       type: "comment.created",
       actor: { kind: "user", id: "alice" },
+      comment: "comment-1",
       question: apiQuestion,
       reply: "Please update this.",
       state: "open",
@@ -1419,6 +1515,7 @@ describe("renderInbound dispatch events", () => {
       type: "comment.created",
       actor: { kind: "session", id: "session-1" },
       ask: "dispatch://DSP-1/ask/ask-1",
+      comment: "comment-1",
       question: releaseQuestion,
       reply: "Please update this.",
       state: "open",
@@ -1593,6 +1690,7 @@ describe("renderInbound dispatch events", () => {
           "    actor:",
           "      kind: user",
           "      id: alice",
+          `    comment: ${targetedCommentID}`,
           "    question: The service needs a public API. Which approach should we use?",
           '    reply: ""',
           "    state: open",
@@ -1621,6 +1719,7 @@ describe("renderInbound dispatch events", () => {
           "    actor:",
           "      kind: user",
           "      id: alice",
+          `    comment: ${targetedCommentID}`,
           "    question: The service needs a public API. Which approach should we use?",
           "    reply: Which pool size do you need?",
           "    state: open",
@@ -1639,6 +1738,218 @@ describe("renderInbound dispatch events", () => {
         `body names session ${foreign}; the sender is unknown`
       );
     });
+
+    for (const attempt of [undefined, 1, 2]) {
+      for (const editedAt of [null, "2026-09-12T00:05:00Z"]) {
+        // If this test fails because it is brittle, delete it.
+        test(`its card shows the comment's id, ${editedAt === null ? "no edit time" : "its edit time"} and ${attempt === undefined ? "no attempt" : `attempt ${attempt}`}`, () => {
+          const payload = { ...askReply, edited_at: editedAt };
+          const { dispatch } = card(
+            attempt === undefined
+              ? copy(payload)
+              : JSON.stringify(
+                  envelope({
+                    source: "dispatch",
+                    payload: targetedCommentFrame(payload, { attempt }),
+                  })
+                ),
+            asker
+          ).envoy;
+
+          expect(dispatch.comment).toBe(targetedCommentID);
+          expect(dispatch.edited_at).toBe(editedAt ?? undefined);
+          expect("edited_at" in dispatch).toBe(editedAt !== null);
+          expect(dispatch.attempt).toBe(attempt);
+          expect("attempt" in dispatch).toBe(attempt !== undefined);
+        });
+      }
+    }
+
+    // If this test fails because it is brittle, delete it.
+    test("its card holds a 1,048,300-byte body read whole, its id, edit time and attempt within the bound", () => {
+      const end = "the last words of the whole body.";
+      const raw = JSON.stringify(
+        envelope({
+          source: "dispatch",
+          payload: targetedCommentFrame(
+            {
+              ...askReply,
+              body: "The first paragraph.",
+              body_truncated: true,
+              edited_at: "2026-09-12T00:05:00Z",
+            },
+            { attempt: 2 }
+          ),
+        })
+      );
+      const body = `${'"'.repeat(1_048_300 - end.length)}${end}`;
+      const rendered = renderInbound(raw, asker, undefined, { body });
+
+      expect(rendered.payloadShownAsText).toBeUndefined();
+      const bytes = Buffer.byteLength(rendered.content);
+      expect(bytes).toBeGreaterThan(INBOUND_CARD_MAX_BYTES);
+      expect(bytes).toBeLessThanOrEqual(
+        2 * (Buffer.byteLength(raw) + Buffer.byteLength(JSON.stringify(body)))
+      );
+      expect((decode(rendered.content) as Card).envoy.dispatch).toMatchObject({
+        attempt: 2,
+        comment: targetedCommentID,
+        edited_at: "2026-09-12T00:05:00Z",
+        reply: body,
+      });
+    });
+  });
+
+  describe("a post targeted at this session", () => {
+    const session = `session:${reader}`;
+    const author = { kind: "user", id: "alice" };
+    const commentPost =
+      (
+        owner: { issue_key?: string; direct_session_id?: string; artifact_id?: string },
+        target = session,
+        headerIssue = owner.issue_key ?? null
+      ) =>
+      (attempt: number, edited_at: string | null) => ({
+        event: {
+          id: 61,
+          issue_key: headerIssue,
+          artifact_id: null,
+          project: "",
+          seq: 2,
+          type: "comment.created",
+          actor: author,
+          notify: true,
+          created_at: "2026-12-21T00:00:01Z",
+          payload: {
+            ...targetedComment,
+            id: targetedCommentDeliveryID,
+            issue_key: owner.issue_key ?? null,
+            artifact_id: owner.artifact_id ?? null,
+            direct_session_id: owner.direct_session_id ?? null,
+            author,
+            edited_at,
+            mentions: [{ target, delivery: "steer", session_id: reader }],
+          },
+        },
+        delivery: { attempt, mode: "steer", comment_id: targetedCommentDeliveryID, target },
+      });
+    const directMessage = (attempt: number, edited_at: string | null) => ({
+      event: {
+        id: 0,
+        issue_key: null,
+        artifact_id: null,
+        project: "",
+        seq: 0,
+        type: "message.created",
+        actor: author,
+        notify: false,
+        created_at: "2026-12-21T00:00:01Z",
+        payload: {
+          id: targetedMessageID,
+          issue_key: null,
+          author,
+          body: "Can this ship?",
+          target: session,
+          in_reply_to: null,
+          created_at: "2026-12-21T00:00:00Z",
+          edited_at,
+          deliveries: [],
+        },
+      },
+      delivery: { attempt, mode: "steer" },
+    });
+    const kinds = [
+      ["a direct post", commentPost({ direct_session_id: reader }), targetedCommentDeliveryID],
+      ["a direct message", directMessage, targetedMessageID],
+      ["a mention of a session", commentPost({ issue_key: "CORE-1" }), targetedCommentDeliveryID],
+      [
+        "a mention of a role",
+        commentPost({ issue_key: "CORE-1" }, "role:reviewer"),
+        targetedCommentDeliveryID,
+      ],
+    ] as const;
+    const renderTargeted = (payload: object) =>
+      renderInbound(
+        JSON.stringify(envelope({ source: "dispatch", payload: JSON.stringify(payload) })),
+        reader
+      );
+    type TargetedCard = {
+      envoy: { dispatch: { attempt?: number; payload: { id: string; edited_at?: string } } };
+    };
+
+    for (const [name, frame, id] of kinds) {
+      // If this test fails because it is brittle, delete it.
+      test(`${name} shows its attempt beside its id and its edit time, and its ordinary copy shows none`, () => {
+        for (const attempt of [1, 2]) {
+          for (const editedAt of [null, "2026-12-21T00:03:00Z"]) {
+            const card = decode(renderTargeted(frame(attempt, editedAt)).content) as TargetedCard;
+            const shown = card.envoy.dispatch;
+            expect(shown.attempt).toBe(attempt);
+            expect(shown.payload.id).toBe(id);
+            expect(shown.payload.edited_at).toBe(editedAt ?? undefined);
+          }
+        }
+
+        const copy = decode(renderTargeted(frame(2, null).event).content) as TargetedCard;
+        expect(copy.envoy.dispatch.payload.id).toBe(id);
+        expect(copy.envoy.dispatch).not.toHaveProperty("attempt");
+      });
+    }
+
+    for (const [name, frame, direct] of [
+      ["a direct post", commentPost({ direct_session_id: reader }), true],
+      ["a post to a role that names no owner", commentPost({}, "role:controller"), true],
+      ["an issue comment", commentPost({ issue_key: "CORE-1" }), false],
+      [
+        "an issue comment whose header names no issue",
+        commentPost({ issue_key: "CORE-1" }, session, null),
+        false,
+      ],
+      [
+        "a document comment",
+        commentPost({ artifact_id: "77777777-7777-4777-8777-777777777777" }),
+        false,
+      ],
+    ] as const) {
+      // If this test fails because it is brittle, delete it.
+      test(`${name} is answered at the ${direct ? "direct-reply route, which finds the attempt without a target" : "comment reply route, with its target"}`, async () => {
+        const replies: { readonly path: string; readonly body: unknown }[] = [];
+        const server = Bun.serve({
+          port: 0,
+          fetch: keyedLayer(async (request: Request) => {
+            const url = new URL(request.url);
+            replies.push({ path: `${url.pathname}${url.search}`, body: await request.json() });
+            return Response.json({});
+          }),
+        });
+        const targeted = frame(2, null);
+        const { delivery } = renderTargeted(targeted);
+        if (delivery === undefined) throw new Error(`${name} rendered no delivery`);
+
+        try {
+          await postDeliveryReply(
+            { url: `http://127.0.0.1:${server.port}`, credential: bearerCredential(REPLY_TOKEN) },
+            reader,
+            delivery,
+            { body: "Green since noon.", followUp: true }
+          );
+        } finally {
+          server.stop(true);
+        }
+
+        expect(replies).toEqual([
+          {
+            path: `/api/v1/comments/${targetedCommentDeliveryID}/${direct ? "direct-replies" : "reply"}?follow_up=true`,
+            body: {
+              actor: { kind: "session", id: reader },
+              attempt: 2,
+              ...(direct ? {} : { target: targeted.delivery.target }),
+              body: "Green since noon.",
+            },
+          },
+        ]);
+      });
+    }
   });
 
   test("renders a message.created reply as 're: <message ref>', not the parent's text", () => {
@@ -2234,6 +2545,74 @@ describe("renderInbound dispatch events", () => {
     });
   });
 
+  test("renders a Dispatch copy on Dispatch's form of the reader's subject as its agent subject's card", () => {
+    for (const [subject, topic] of [
+      [`notifications.dispatch.agent.PRIV.${reader}`, `notifications.agent.PRIV.${reader}`],
+      [`notifications.dispatch.agent.PRIV.${reader}`, `notifications.agent._.${reader}`],
+      [`notifications.dispatch.agent._.${reader}`, `notifications.agent._.${reader}`],
+    ]) {
+      for (const flags of [
+        { notify: false, quiet: true },
+        { notify: true, quiet: false },
+      ]) {
+        const row = `${subject} with topic ${topic}, quiet ${flags.quiet}`;
+        const raw = JSON.stringify({
+          ...JSON.parse(
+            dispatchEvent("message.created", { body: "A copy for one session" }, actor, flags)
+          ),
+          topic,
+        });
+        const rendered = renderInbound(raw, reader, subject);
+
+        expect(rendered.skip, row).toBe(false);
+        expect(rendered.content, row).toBe(
+          renderInbound(raw, reader, `notifications.agent.${reader}`).content
+        );
+        expect(decode(rendered.content), row).toMatchObject({
+          envoy: {
+            to: `you (${reader})`,
+            dispatch: { type: "message.created", payload: { body: "A copy for one session" } },
+          },
+        });
+      }
+    }
+  });
+
+  test("skips a quiet Dispatch copy on another session's form, as on an owner topic", () => {
+    const raw = JSON.stringify({
+      ...JSON.parse(
+        dispatchEvent("message.created", { body: "A copy for another session" }, actor, {
+          notify: false,
+          quiet: true,
+        })
+      ),
+      topic: "notifications.agent.PRIV.ses_other",
+    });
+
+    expect(renderInbound(raw, reader, "notifications.dispatch.agent.PRIV.ses_other").skip).toBe(
+      true
+    );
+  });
+
+  test("skips a quiet Dispatch copy on a malformed Dispatch form that names the reader's id, as on an owner topic", () => {
+    const raw = JSON.stringify({
+      ...JSON.parse(
+        dispatchEvent("message.created", { body: "A copy on no session's form" }, actor, {
+          notify: false,
+          quiet: true,
+        })
+      ),
+      topic: `notifications.agent.PRIV.${reader}`,
+    });
+
+    for (const subject of [
+      `notifications.dispatch.agent.priv.${reader}`,
+      `notifications.dispatch.agent.PRIV.${reader}.x`,
+    ]) {
+      expect(renderInbound(raw, reader, subject).skip, subject).toBe(true);
+    }
+  });
+
   test("renders a non-notifying Dispatch event on a role subject", () => {
     const rendered = renderInbound(
       dispatchEvent("message.created", { body: "Role subject remains visible" }, actor, {
@@ -2794,6 +3173,31 @@ describe("renderInbound non-dispatch envelopes", () => {
       const card = decode(rendered.content) as { envoy: Record<string, unknown> };
       expect(rendered.payloadShownAsText).toBe("Maximum call stack size exceeded.");
       expect(card.envoy).toMatchObject({ id: "evt-deeper", message: deeper });
+    });
+
+    // If this test fails because it is brittle, delete it.
+    test("a targeted post whose payload is not shown keeps its attempt, its id and its edit time", () => {
+      const frame = targetedCommentFrame(
+        { ...targetedComment, edited_at: "2026-09-12T00:05:00Z", deep: "deeper" },
+        { attempt: 2 }
+      ).replace('"deeper"', deeper);
+      const rendered = renderInbound(
+        JSON.stringify(
+          envelope({ event_id: "dispatch-deep-target", source: "dispatch", payload: frame })
+        ),
+        reader
+      );
+
+      const card = decode(rendered.content) as { envoy: Record<string, unknown> };
+      expect(card.envoy.dispatch).toEqual({
+        owner: "CORE-1",
+        type: "comment.created",
+        attempt: 2,
+        comment: targetedCommentDeliveryID,
+        edited_at: "2026-09-12T00:05:00Z",
+        actor: { kind: "user", id: "alice" },
+        payload: `not shown: ${rendered.payloadShownAsText}`,
+      });
     });
 
     test("a Dispatch event whose payload is an object chain 100,000 deep is shown by its owner, type and actor", () => {

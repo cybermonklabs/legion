@@ -133,10 +133,11 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // The session takes PinSession's settings: lock_timeout at l's Timeout, which the statement's own
 // lock_timeout then replaces, the text settings (textSettings), and session_authorization, role
 // and search_path at the values that RESET gives them (resetSettings). A drop also runs with
-// statement_timeout at the migration's declared bound or else IndexBuildStatementTimeout
-// (buildStatementTimeout), so it is bounded whatever the session starts with, the role's default
-// in Dispatch's database or none. A build runs with indexBuildSettings instead, each stated with
-// its reason there or at IndexBuildMaintenanceWorkMem, statement_timeout and transaction_timeout at
+// statement_timeout at the migration's declared bound, l's StatementTimeout, or
+// IndexBuildStatementTimeout, in that order (buildStatementTimeout), so it is bounded whatever
+// the session starts with, the role's default in Dispatch's database or none.
+// A build runs with indexBuildSettings instead, each stated with its reason there or at
+// IndexBuildMaintenanceWorkMem, statement_timeout and transaction_timeout at
 // 0 among them, so neither a bound nor the role's default ends it; a drop builds nothing and leaves
 // the others as the session has them. Each takes its value whatever the session, a connection
 // option or a database default set. Each setting it sets is read first and given its value back on
@@ -300,7 +301,7 @@ func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration M
 	}
 	bounds := []setting{{"lock_timeout", l.indexBuildTimeoutSetting()}}
 	if statement.Drop {
-		bounds = append(bounds, setting{"statement_timeout", millisecondsSetting(migration.buildStatementTimeout())})
+		bounds = append(bounds, setting{"statement_timeout", millisecondsSetting(migration.buildStatementTimeout(l.StatementTimeout))})
 	}
 	bound, args := setConfig(false, bounds)
 	if _, err := conn.Exec(ctx, bound, args...); err != nil {
@@ -342,8 +343,8 @@ func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration M
 	return execErr
 }
 
-func (m Migration) buildStatementTimeout() time.Duration {
-	return cmp.Or(m.StatementTimeout, IndexBuildStatementTimeout)
+func (m Migration) buildStatementTimeout(override time.Duration) time.Duration {
+	return cmp.Or(m.StatementTimeout, override, IndexBuildStatementTimeout)
 }
 
 const uniqueViolation = "23505"

@@ -217,9 +217,9 @@ type SessionConsumerRead struct {
 }
 
 // StreamExpiryRead is expired_or_restored_stream's change of the notification stream and its read
-// after it: the stream's MaxAge, duplicate window and first sequence before, the MaxAge and window
-// it set and when, then the first sequence, which of the fault's messages are gone and which
-// remain, and when that read ended.
+// after it: the stream's MaxAge, duplicate window and first sequence before, when it asked for the
+// change, then the MaxAge and window the stream had, its first sequence, which of the fault's
+// messages are gone and which remain, and when that read ended.
 type StreamExpiryRead struct {
 	MaxAgeBefore     time.Duration `json:"max_age_before_ns"`
 	DuplicatesBefore time.Duration `json:"duplicates_before_ns"`
@@ -368,9 +368,10 @@ type faultCut struct {
 	Lost              []LostDelivery
 	Stored            []StoredMessage
 	Eligible          []LostDelivery
+	Forwarded         []ForwardedRoleMessage
 	StreamID          string
 	DropEvidenceErr   error
-	Away              map[string]time.Time
+	Away              sessionAbsences
 	MeasuredFrom      time.Time
 	WorkloadStoppedAt time.Time
 	SettledAt         time.Time
@@ -681,7 +682,7 @@ func (f *countAtSendFault) finalize(_ context.Context, cut faultCut) error {
 	if len(cut.AfterMetrics) > 0 || cut.AfterMetricsErr != nil {
 		f.keepReads("metrics_after", cut.AfterMetrics)
 	}
-	f.e.evidence(&f.rec, "absent_sessions", slices.Sorted(maps.Keys(cut.Away)))
+	f.e.evidence(&f.rec, "absent_sessions", cut.Away.gone())
 	if f.start == nil {
 		return f.incomplete(errors.New("count_at_send has no /metrics reads at the start of its measured window"))
 	}
@@ -833,7 +834,7 @@ func observeStoreFault(name string, act StoreFaultAct, committed StoreFaultCommi
 	o.Sends, o.Unsent = sendEffects(act.Sends, found)
 	switch name {
 	case "lost_publish_answer":
-		o.AnswerWhole = act.ListenerStatus.wholeAnswerOf(publishRoute)
+		o.AnswerWhole = act.ListenerStatus.wholeAnswerOf(publishRoute, o.SenderAt)
 	case "paused_former_holder", "role_transfer_unread_mail":
 		if act.HoldersBefore != nil {
 			o.FormerHolder = act.HoldersBefore.Holder
@@ -1061,7 +1062,7 @@ func compareStoreFault(name string, o StoreFaultObservations) (agree bool, missi
 	case name == "lost_publish_answer" && o.SenderStatus != "unknown":
 		missing = fmt.Sprintf("its sender read %q, not an unknown outcome", o.SenderStatus)
 	case name == "lost_publish_answer" && !o.AnswerWhole:
-		missing = "the hop had no whole answer to " + publishRoute + " before it cut the sender"
+		missing = "the hop had no whole answer to " + publishRoute + " before it cut the sender, or the sender returned before that cut"
 	case name == "paused_former_holder" && !o.FormerHolderPaused:
 		missing = "the former holder was not paused when the role was claimed"
 	case name == "role_transfer_unread_mail" && o.UnreadBefore == 0:

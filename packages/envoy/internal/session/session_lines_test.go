@@ -14,11 +14,10 @@ import (
 
 // A write that creates a session's entry writes one start line, and a write over an entry that
 // stands writes none; a reap at the gone horizon writes one end line, and a second pass that finds
-// no entry writes none. A stop's end line is TestADeleteOfAWritersRegistrationWritesOneEnd's. The
-// Log is the process's and the package's other tests write lines beside this one, so it reads only
-// the lines that name its own session.
+// no entry writes none. A stop's end line is TestADeleteOfAWritersRegistrationWritesOneEnd's.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestEachSessionStartAndEndWritesOneLine(t *testing.T) {
-	t.Parallel()
 	lines := eventlinetest.Install(t, eventline.Listener, "session-lines", time.Hour)
 	now := clocktest.New(time.Now())
 	r := reapingRegistry(t, setupNATS(t), now.Now)

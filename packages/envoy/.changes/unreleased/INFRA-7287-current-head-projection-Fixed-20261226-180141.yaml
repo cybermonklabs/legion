@@ -1,6 +1,8 @@
 kind: Fixed
 body: |-
-  Merge-window snapshots produce the selected CI projection once per query, after restricting raw candidates to this repository's current open heads. Malformed unselected or historical evidence no longer breaks valid heads; malformed selected current evidence still returns its database error. Missing and stale evidence remain unread, without a fallback to legacy checks.
+  The merge window reads the checks of a repository's open pull requests in a fraction of a second.
+  With hundreds of open pull requests the read took over 20 seconds, because it judged the evidence of
+  every check of the repository before it kept those of an open head.
 time: 2026-12-26T18:01:41Z
 custom:
   Issue: INFRA-7369
