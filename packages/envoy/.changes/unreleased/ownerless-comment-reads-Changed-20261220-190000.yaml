@@ -32,8 +32,8 @@ body: |-
   of a post to that session that a later Dispatch build writes as a comment with no issue and no
   document: the post, a reply in its conversation, a broadcast's copy, an Ask Rewrite side question,
   a Define side question and an attempt of a post that build carried over from a direct message.
-  Such a frame must hold each key that build's shape states, null where it writes null. Every other
-  frame that names no project is withheld as before: by an edge listener always, and by any other
+  Such a frame must hold each key that build's shape states, null where it writes null. Any other
+  comment that names no project is withheld as before: by an edge listener always, and by any other
   while a project that the session's token does not name is private.
   A session that takes over another gets the posts handed over to it, on its own agent subject.
 
