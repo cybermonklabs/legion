@@ -1372,6 +1372,7 @@ check "names that subtest under the plain target, and not the race target's skip
 extra=
 
 echo "case: rule 4 counts no part whose build does not compile the test"
+printf '//go:build smoke\n\npackage daemon\n' > "$root/$dir/smoke.go"
 defaults
 smoke_whole="$(RULE_GOTAGS=smoke rule "$pkg:daemon_smoke_whole_test" go_test auto - "$pkg:all_files" -test.skip '^TestSmoke$$/^one$$')"
 extra="$smoke_whole"$'\n'"$(part daemon_smoke_one_test auto '^TestSmoke$$/^one$$')"$'\n'
@@ -1383,6 +1384,7 @@ extra="$smoke_whole"$'\n'"$(RULE_GOTAGS=smoke part daemon_smoke_one_test auto '^
 run_check smoke_tagged_part
 check "the control: a part of the tagged build covers it: exits 0" "$(is "$status:$out" '0:')"
 extra=
+rm "$root/$dir/smoke.go"
 
 for constraint in '!race && testhooks' 'linux && !race && testhooks'; do
   echo "case: $constraint declares a test that only its plain testhooks part covers"
