@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: legion-fill-12926-programs-59fbfe23295f83c31cd86470e1b0241d37b6c1ce
+  group: legion-fill-12926-programs-8a6c8d8a212636f12530680f27bde79f1f24b545
   cancel-in-progress: false
 
 jobs:
@@ -33,7 +33,7 @@ jobs:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 59fbfe23295f83c31cd86470e1b0241d37b6c1ce
+          ref: 8a6c8d8a212636f12530680f27bde79f1f24b545
           # The full worktree needs the head's blobs before it can run CI.
           fetch-depth: 1
           persist-credentials: false
@@ -42,10 +42,10 @@ jobs:
         run: |
           set -euo pipefail
           head=$(git rev-parse HEAD)
-          [[ "$head" == 59fbfe23295f83c31cd86470e1b0241d37b6c1ce ]]
+          [[ "$head" == 8a6c8d8a212636f12530680f27bde79f1f24b545 ]]
           git -c protocol.version=2 fetch --no-tags --unshallow --filter=blob:none origin "$head"
-          base=15d364c4d77f15aa276b3d6786e445871b44853c
-          git merge-base --is-ancestor 15d364c4d77f15aa276b3d6786e445871b44853c "$head"
+          base=78a26e616feb7f0aff9f751ff9d0d439f3d1329f
+          [[ "$(git show -s --format=%P "$head")" == "78a26e616feb7f0aff9f751ff9d0d439f3d1329f b7d50adbb50ef479c699e0324b74014539a6a5e2" ]]
           git update-ref refs/remotes/origin/main "$base"
           {
             printf 'LEGION_BASE_SHA=%s\n' "$base"
@@ -152,6 +152,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/selection"
+          "${BAZEL:-bazel}" query --config=ci 'kind(rule, rdeps(//..., set(//packages/envoy/internal/dispatch/outbox:lane_batch_state_test.go //packages/envoy/internal/dispatch/outbox:role.go //packages/envoy/internal/dispatch/outbox:send_answer.go //packages/envoy/internal/dispatch/outbox:stopped_pass_test.go)))' | sed -E 's/^@@?//' | sort -u > "$RUNNER_TEMP/dependents.txt"
+          sed -E 's/^@@?//' "$RUNNER_TEMP/affected-targets.txt" | sort -u > "$RUNNER_TEMP/selected.txt"
+          if [[ $(<"$RUNNER_TEMP/selected.txt") == '//...' ]]; then cp "$RUNNER_TEMP/dependents.txt" "$RUNNER_TEMP/selected.txt"; fi
+          comm -12 "$RUNNER_TEMP/selected.txt" "$RUNNER_TEMP/dependents.txt" > "$RUNNER_TEMP/affected-targets.txt"
+          echo "Kept $(wc -l < "$RUNNER_TEMP/affected-targets.txt") of $(wc -l < "$RUNNER_TEMP/selected.txt") targets."
+          [[ -s "$RUNNER_TEMP/affected-targets.txt" ]]
           parts=$(python3 .github/scripts/main-cache-parts.py divide "$RUNNER_TEMP/affected-targets.txt" "$RUNNER_TEMP/selection/parts")
           for name in LEGION_BASE_SHA LEGION_BASE_KIND REGISTRY_MODE REGISTRY_BASE_SHA REGISTRY_HEAD_SHA TESTED_SHA LEGION_SELECTION_COMPLETE; do
             printf '%s=%s\n' "$name" "${!name:?}"
@@ -347,10 +353,12 @@ jobs:
           for phase in "${phases[@]}"; do
             status=0
             if [[ $phase == test-build ]]; then
-              # This build has no event file, because bazel test builds a failed part again and reports it.
               ci_bazel_phase=test-build bazel build "${bazel_flags[@]}" "$patterns" --build_tests_only --test_tag_filters=-manual \
                 --test_size_filters=small --config=test-env "${sandbox_line#test }" --config=ci-test-env --keep_going \
-                --execution_log_compact_file="$BEP_DIR/test-build-exec.binpb.zst" || status=$?
+                --execution_log_compact_file="$BEP_DIR/test-build-exec.binpb.zst" \
+                --build_event_json_file="$BEP_DIR/test-build.json" || status=$?
+              # bazel test repeats this build's events, except a failure that does not come back.
+              if [[ $status == 0 ]]; then rm -f -- "$BEP_DIR/test-build.json"; fi
               # An older ci-build-and-test.sh records this build as `build`. Its status must not stand for the last build's.
               rm -f -- "$RUNNER_TEMP/ci-build-and-test/build.exit"
             elif [[ $phase == build ]]; then
@@ -401,6 +409,11 @@ jobs:
         working-directory: .
         run: |
           rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"
+          # Bazel can outlive the step above, and the clean-up below can make it report false failures.
+          # So the record of a stopped command counts only the events that are in its file now.
+          for events in test-build bep build; do
+            stat -c %s "$RUNNER_TEMP/bazel-bep/$events.json" 2> /dev/null > "$RUNNER_TEMP/ci-build-and-test/$events.size" || true
+          done
           df -B1 /
 
       - name: Stop isolated test Docker
@@ -445,7 +458,7 @@ jobs:
           from urllib.parse import unquote, urlsplit
 
           dest = Path(os.environ['BEP_DIR'])
-          testlogs = Path(os.environ['TESTLOGS']).resolve()
+          outputs = Path(os.environ['TESTLOGS']).resolve().parents[1]
           reports = {'test.log', 'test.xml'}
           cache_uri = re.compile(r'bytestream://127\.0\.0\.1:9092/blobs/([0-9a-f]{64})/([0-9]+)')
 
@@ -511,9 +524,7 @@ jobs:
               if (not label.startswith('//') or not sep or not target
                   or relative.is_absolute() or '..' in relative.parts):
                   return
-              logs = (testlogs / relative).resolve()
-              if not logs.is_relative_to(testlogs):
-                  return
+              logs = ('testlogs', *relative.parts)
               failed_attempt = label in failed or result.get('status') != 'PASSED'
               root = dest / ('failed-tests' if failed_attempt else 'test-reports')
               run, shard, attempt = (identity.get(key, 1) for key in ('run', 'shard', 'attempt'))
@@ -534,7 +545,8 @@ jobs:
                   copied = False
                   if parsed.scheme == 'file' and not parsed.netloc:
                       source = Path(unquote(parsed.path)).resolve()
-                      if source.is_relative_to(logs) and source.is_file():
+                      # A test that sets its own build options has its logs in another configuration's folder.
+                      if source.is_relative_to(outputs) and source.relative_to(outputs).parts[1:len(logs) + 1] == logs and source.is_file():
                           report.parent.mkdir(parents=True, exist_ok=True)
                           shutil.copyfile(source, report)
                           copied = True
@@ -550,6 +562,25 @@ jobs:
               xml_index = dict(row for row in workers.map(collect, attempts) if row is not None)
           (dest / 'test-xml-index.json').write_text(json.dumps(xml_index, sort_keys=True) + '\n')
           PY
+
+      - name: Check for slow test cases
+        if: always()
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          if [[ ! -f "$RUNNER_TEMP/bazel-bep/bep.json" ]]; then
+            echo 'No test phase ran, so this step times no case.'
+            exit 0
+          fi
+          # The base's script judges, so a change cannot edit the script that judges it.
+          script=$(git ls-tree "$LEGION_BASE_SHA" -- bazel/slow_tests.py)
+          if [[ -z "$script" ]]; then
+            echo '::notice::The comparison base has no bazel/slow_tests.py, so this step times no case.'
+            exit 0
+          fi
+          git show "$LEGION_BASE_SHA:bazel/slow_tests.py" > "$RUNNER_TEMP/slow_tests.py"
+          python3 -I "$RUNNER_TEMP/slow_tests.py" cases --bep "$RUNNER_TEMP/bazel-bep/bep.json" \
+            --exceptions bazel/slow-tests.tsv "$RUNNER_TEMP/bazel-bep/test-reports" "$RUNNER_TEMP/bazel-bep/failed-tests"
 
       - name: Check for runner out-of-memory kills
         if: always()
@@ -569,7 +600,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 2
         env:
-          CI_TEST_HEAD: 59fbfe23295f83c31cd86470e1b0241d37b6c1ce
+          CI_TEST_HEAD: b7d50adbb50ef479c699e0324b74014539a6a5e2
         run: |
           if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
             bash "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB"
