@@ -132,3 +132,5 @@ func (b *tourSecretsBroker) callsTo(method, path string) int {
 	defer b.mu.Unlock()
 	return b.calls[method+" "+path]
 }
+
+const plannerSessionID = "01a0e090-4848-7473-acc5-fc96e6a646d3"
