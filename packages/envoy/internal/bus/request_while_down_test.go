@@ -63,3 +63,41 @@ func TestARequestWhileTheConnectionIsDownIsNotSentAndIsSentOnceItIsBack(t *testi
 		t.Fatalf("the request made again once the connection was back answered %v after %d sends in all, want an answer after two", err, sends)
 	}
 }
+
+func TestASearchThatWaitsForItsConnectionKeepsNoOtherWaiting(t *testing.T) {
+	t.Parallel()
+	proxy := testnats.StartProxy(t, testnats.URL(t))
+	client, err := ConnectOwningStream([]string{proxy.URL()}, WithReplicas(1), WithKeptSearchesInTurn())
+	if err != nil {
+		t.Fatalf("connect through the proxy: %v", err)
+	}
+	t.Cleanup(client.Close)
+	proxy.Cut()
+	testwait.Until(t, "the client to read its connection down once the proxy was cut", func() (bool, bool) {
+		connected := client.Connected()
+		return connected, !connected
+	})
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	waits := client.reconnectWaits.Load()
+	waiting := make(chan error, 1)
+	go func() {
+		_, err := client.NextStoredMessage(ctx, KeptTopicPrefix+">", 1)
+		waiting <- err
+	}()
+	testwait.Until(t, "the first search to wait for the connection", func() (uint64, bool) {
+		count := client.reconnectWaits.Load()
+		return count, count > waits
+	})
+
+	_, err = client.NextStoredMessage(WithLockHeld(ctx), KeptTopicPrefix+">", 1)
+
+	if !errors.Is(err, ErrRequestLostWithConnection) {
+		t.Errorf("a search that may not wait for the connection ended with %v beside one that waits for it, want ErrRequestLostWithConnection", err)
+	}
+	select {
+	case err := <-waiting:
+		t.Errorf("the first search ended with %v while the connection was down, want it still waiting", err)
+	default:
+	}
+}
