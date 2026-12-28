@@ -19,9 +19,12 @@ type kindTotal struct {
 	Routes   int             `json:"routes"`
 }
 
+// routeKinds counts a route's requests by kind, and names each request header they carried to show
+// that its handler reads it.
 type routeKinds struct {
-	Route string                  `json:"route"`
-	Kinds map[sidebyside.Kind]int `json:"kinds"`
+	Route   string                  `json:"route"`
+	Kinds   map[sidebyside.Kind]int `json:"kinds"`
+	Headers []string                `json:"headers,omitempty"`
 }
 
 // unmadeKind is a kind of request, or one request of it, that the recorder could not make for the
@@ -84,6 +87,7 @@ func (got baseAnswer) is(refusal sidebyside.Refusal) bool {
 func countKinds(requests []sidebyside.Request) ([]kindTotal, []routeKinds) {
 	at := map[sidebyside.Kind]*kindTotal{}
 	routes := map[string]map[sidebyside.Kind]int{}
+	headers := map[string][]string{}
 	for _, request := range requests {
 		if !request.Sent() || request.Kind == "" {
 			continue
@@ -105,6 +109,9 @@ func countKinds(requests []sidebyside.Request) ([]kindTotal, []routeKinds) {
 			total.Routes++
 		}
 		routes[request.Mount][request.Kind]++
+		if request.Kind == sidebyside.KindHeader && request.Detail != "" {
+			headers[request.Mount] = append(headers[request.Mount], request.Detail)
+		}
 	}
 	var totals []kindTotal
 	for _, kind := range slices.Sorted(maps.Keys(at)) {
@@ -112,7 +119,8 @@ func countKinds(requests []sidebyside.Request) ([]kindTotal, []routeKinds) {
 	}
 	var byRoute []routeKinds
 	for _, route := range slices.Sorted(maps.Keys(routes)) {
-		byRoute = append(byRoute, routeKinds{Route: route, Kinds: routes[route]})
+		slices.Sort(headers[route])
+		byRoute = append(byRoute, routeKinds{Route: route, Kinds: routes[route], Headers: slices.Compact(headers[route])})
 	}
 	return totals, byRoute
 }
@@ -207,15 +215,15 @@ func refusalsNoRequestGot(input []sidebyside.Mount, run *runLog, of scope) []unr
 
 // unmadeRefusals are the codes no request and no seed of the run can make, each with why.
 var unmadeRefusals = map[string]string{
-	"INTERNAL_ERROR":           "a server fault: no request makes it on a server that works",
-	"IDENTITY_ERROR":           "a server fault: the identity store fails",
-	"PROOF_STORE_UNAVAILABLE":  "a server fault: the proof store fails",
-	"SIGNIN_UNAVAILABLE":       "an outside service: the sign-in issuer does not answer",
-	"OIDC_ISSUER_UNAVAILABLE":  "an outside service: the token issuer does not answer",
-	"BROKER_UNAVAILABLE":       "an outside service: the token broker does not answer",
+	"INTERNAL_ERROR":            "a server fault: no request makes it on a server that works",
+	"IDENTITY_ERROR":            "a server fault: the identity store fails",
+	"PROOF_STORE_UNAVAILABLE":   "a server fault: the proof store fails",
+	"SIGNIN_UNAVAILABLE":        "an outside service: the sign-in issuer does not answer",
+	"OIDC_ISSUER_UNAVAILABLE":   "an outside service: the token issuer does not answer",
+	"BROKER_UNAVAILABLE":        "an outside service: the token broker does not answer",
 	"BROKER_TOKEN_RATE_LIMITED": "an outside service: the token broker refuses the server's rate",
-	"KEY_IN_FLIGHT":            "a race: the first request of the key is still running",
-	"REQUEST_BODY_UNREADABLE":  "a broken connection: the body ends before its length",
+	"KEY_IN_FLIGHT":             "a race: the first request of the key is still running",
+	"REQUEST_BODY_UNREADABLE":   "a broken connection: the body ends before its length",
 }
 
 func whyNoRequestGets(refusal sidebyside.Refusal) string {
@@ -273,7 +281,11 @@ func (r kindReport) byRoute(line func(format string, args ...any)) {
 	for _, sent := range r.RouteKinds {
 		var counts []string
 		for _, kind := range slices.Sorted(maps.Keys(sent.Kinds)) {
-			counts = append(counts, fmt.Sprintf("%s %d", kind, sent.Kinds[kind]))
+			count := fmt.Sprintf("%s %d", kind, sent.Kinds[kind])
+			if kind == sidebyside.KindHeader && len(sent.Headers) > 0 {
+				count += " (" + strings.Join(sent.Headers, "; ") + ")"
+			}
+			counts = append(counts, count)
 		}
 		line("- %s: %s", sent.Route, strings.Join(counts, "; "))
 	}
