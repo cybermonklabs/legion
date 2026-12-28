@@ -419,6 +419,9 @@ func (z *summarizer) fileLocked(key string, now int64) (cachedRecord, bool) {
 		delete(z.reads, key)
 	case verdictWait:
 		z.queue.set(key, at)
+		if reason == reasonNotReady && st.rerun {
+			z.oweReadLocked(key, st, now)
+		}
 	case verdictStuck:
 		z.oweHeldLocked(key, st)
 		z.oweReadLocked(key, st, now)
