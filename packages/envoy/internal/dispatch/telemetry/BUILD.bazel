@@ -560,6 +560,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_claim_visits_mix_test": ("clickhouse_migrated", 1500),
     "telemetry_containers_claim_visits_tl_test": ("clickhouse_migrated", 1500),
     "telemetry_containers_claim_visits_wide_test": ("clickhouse_migrated", 1500),
+    "telemetry_containers_deliveries_parsed_test": ("clickhouse_before_unknown_intervals", 1500),
     "telemetry_containers_deliveries_projection_test": _TIMELINE_CLICKHOUSE,
     "telemetry_containers_design_gate_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_dispatch_reads_test": _EXPANDED_MIGRATED_CLICKHOUSE,
@@ -793,6 +794,23 @@ _PART_FIXTURES = {
     "telemetry_containers_one_record_test": _ONE_RECORD_AND_REFUSED_CASES,
     "telemetry_containers_visibility_bootstrap_test": _ONE_RECORD_CASES,
 }
+
+[
+    fail("%s names %s, which is no part of this package" % (table, name))
+    for table, names, parts in [
+        ("_PART_BUDGETS", _PART_BUDGETS, CONTAINER_PARTS),
+        ("_RUNS_ALONE", _RUNS_ALONE, CONTAINER_PARTS),
+        ("_CLICKHOUSE_SERVICE", _CLICKHOUSE_SERVICE, CONTAINER_PARTS),
+        ("_PART_FIXTURES", _PART_FIXTURES, CONTAINER_PARTS),
+        (
+            "_PART_CASE_CAPS",
+            _PART_CASE_CAPS,
+            CONTAINER_PARTS | TWO_REPLICA_PARTS,
+        ),
+    ]
+    for name in names
+    if name not in parts
+]
 
 _CONTAINER_BINARY = "telemetry_containers_acceptance_edges_test"
 
