@@ -30,6 +30,12 @@ func (w *workflowRuntime) overMoved(issue string, left bool) {
 	}
 }
 
+func (w *workflowRuntime) slotGiven(issue string) {
+	if sup := w.overSupervisor.Load(); sup != nil {
+		sup.slotGiven(issue)
+	}
+}
+
 func (w *workflowRuntime) enqueueOutbox(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error) {
 	if !claim.KeyOfProject(w.dispatchProject, issue) {
 		return false, nil

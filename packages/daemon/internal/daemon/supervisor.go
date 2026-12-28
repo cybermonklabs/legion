@@ -252,6 +252,15 @@ func (s *supervisor) takeOverMove(ctx context.Context, issue string, left bool) 
 	})
 }
 
+func (s *supervisor) slotGiven(issue string) {
+	s.everyMember(func(token claim.Token, held *member) bool {
+		if held.machine.Published().Issue == issue {
+			s.post(token, supervise.SlotGiven{Claim: token})
+		}
+		return true
+	})
+}
+
 func (s *supervisor) superviseLiveClaimsOf(ctx context.Context, issue string) {
 	claims, err := s.store.IssueClaims(ctx, s.project, issue)
 	if err != nil {

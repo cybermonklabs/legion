@@ -43,6 +43,7 @@ type Admission struct {
 	experiments       []config.Experiment
 	stalledTreeNotice time.Duration
 	taskReader        func(string)
+	slotGiven         func(string)
 	taskWaitFacts     sync.Map
 	taskAdmission     func(context.Context, string) (dispatch.WorkflowSnapshot, error)
 	taskAdmissionOwed func(string)
@@ -106,6 +107,10 @@ func (a *Admission) ReportCapabilities(open func() []string) {
 
 func (a *Admission) UseTaskReader(read func(string)) {
 	a.taskReader = read
+}
+
+func (a *Admission) UseSlotGiven(given func(string)) {
+	a.slotGiven = given
 }
 
 func (a *Admission) UseTaskAdmission(read func(context.Context, string) (dispatch.WorkflowSnapshot, error), owe func(string)) {

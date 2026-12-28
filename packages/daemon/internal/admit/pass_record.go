@@ -46,6 +46,11 @@ func (a *Admission) logPassMoves(ctx context.Context, moves *passMoves) {
 	slots, given, taken, passed := moves.slots, moves.given, moves.taken, moves.passed
 	pg.OnCommit(ctx, func() {
 		a.log.Info(PassMovedSlotsLine, "slots", slots, "cap", a.cap, "given", given, "taken", taken, "passed", passed)
+		if a.slotGiven != nil {
+			for _, slot := range given {
+				a.slotGiven(slot.Issue)
+			}
+		}
 	})
 }
 

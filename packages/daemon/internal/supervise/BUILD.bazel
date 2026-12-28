@@ -221,6 +221,7 @@ go_test(
         "sessionrun_test.go",
         "shim_record_news_test.go",
         "sign_off_queue_test.go",
+        "slot_given_test.go",
         "spawn_agent_test.go",
         "stale_contract_test.go",
         "stale_relaunch_stop_test.go",

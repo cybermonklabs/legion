@@ -4305,6 +4305,8 @@ func claimOf(ev Event) claim.Token {
 		return ev.Claim
 	case OverMoved:
 		return ev.Claim
+	case SlotGiven:
+		return ev.Claim
 	case SignOffMarked:
 		return ev.Claim
 	case PodSessionTaken:

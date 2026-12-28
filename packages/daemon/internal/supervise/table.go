@@ -310,6 +310,10 @@ type OverMoved struct {
 	Claim claim.Token
 }
 
+type SlotGiven struct {
+	Claim claim.Token
+}
+
 type SignOffMarked struct {
 	Claim claim.Token
 	Row   int64
@@ -455,6 +459,7 @@ func (CompactEnded) isEvent()          {}
 func (ResumePause) isEvent()           {}
 func (MessageMarked) isEvent()         {}
 func (OverMoved) isEvent()             {}
+func (SlotGiven) isEvent()             {}
 func (SignOffMarked) isEvent()         {}
 func (PodSessionTaken) isEvent()       {}
 func (SessionConflict) isEvent()       {}
@@ -522,6 +527,7 @@ const (
 
 	onMessageMarked   eventKind = "message_marked"
 	onOverMoved       eventKind = "over_moved"
+	onSlotGiven       eventKind = "slot_given"
 	onSignOffMarked   eventKind = "sign_off_marked"
 	onPodSessionTaken eventKind = "pod_session_taken"
 	onSessionConflict eventKind = "session_conflict"
@@ -617,6 +623,8 @@ func kindOf(ev Event) eventKind {
 		return onMessageMarked
 	case OverMoved:
 		return onOverMoved
+	case SlotGiven:
+		return onSlotGiven
 	case SignOffMarked:
 		return onSignOffMarked
 	case PodSessionTaken:
@@ -985,6 +993,11 @@ func fillTable(t *builder) {
 
 	t.row(onOverMoved, "the claim's issue moved into or out of the workflow: the claim takes the over mark its row holds", overMoved,
 		nil, slices.Concat(live, processless)...)
+
+	t.row(onSlotGiven, "the claim's issue took a slot: a launch that waits on a relaunch timer, not on its failed launches, is tried again now", releaseLaunchWait,
+		nil, StateLaunching)
+	t.ignore(onSlotGiven, "no launch waits in this state", StateQueued, StateShimConnected, StateRegistered,
+		StateReady, StateWorking, StateIdle, StateFailed)
 
 	t.row(onPodSessionTaken, "record the current process's taken pod-session registration", podSessionTaken,
 		nil, slices.Concat(live, processless)...)

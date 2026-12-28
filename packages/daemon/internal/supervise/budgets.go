@@ -339,6 +339,16 @@ func (m *Machine) endLaunchFailureHold() {
 	m.arm(TimerRelaunch, 0, "")
 }
 
+func releaseLaunchWait(m *Machine, ctx context.Context, _ Event) error {
+	if _, waits := m.timers[TimerRelaunch]; !waits || m.relaunch == nil || m.waitsOutLaunchFailures() {
+		return nil
+	}
+	m.log.Info("supervise: the claim's issue took a slot; the launch that waits is tried again now", "kind", m.relaunch.kind)
+	m.disarm(TimerRelaunch)
+	m.arm(TimerRelaunch, 0, "")
+	return m.persist(ctx)
+}
+
 func (m *Machine) PrepareAskedRetry(ctx context.Context, by Asker, fresh bool) (forgot string, err error) {
 	m.mu.Lock()
 	defer m.unlock()
