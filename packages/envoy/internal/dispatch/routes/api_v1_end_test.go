@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -35,7 +36,7 @@ func apiV1EndRouter(t *testing.T, database *store.Store, end time.Time, now *tim
 	}
 	standInEventLog(ctx, 0)
 	ctx.now = func() time.Time { return *now }
-	handler, background := New(ctx)
+	handler, background := New(ctx, roles.All)
 	cleanupRouterBackground(t, background)
 	return handler
 }
@@ -133,6 +134,7 @@ func TestAV1AnswerTheDrainReplacesCarriesItsDeprecationSuccessorAndSunset(t *tes
 	handler := apiV1EndRouter(t, nil, testAPIV1End, &now)
 	request := httptest.NewRequest(http.MethodPost, "http://dispatch.test/api/v1/issues/CORE-1/comments?q=%00", bytes.NewReader(make([]byte, 2<<20)))
 	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Dispatch-User", "alice")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	requireCodedRefusal(t, "a /api/v1 write past its body limit", response, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE")

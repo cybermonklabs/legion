@@ -4,6 +4,9 @@ This Lake project contains the model of the Go `agentsession` core and its wire 
 It does not use the daemon's workflow models.
 `entries/step-agentsession.json` names the comparison, its theorems and the planted faults their witnesses cover.
 
+The pinned `llvm-ar` finds LLVM's shared libraries relative to its own executable.
+Keep that layout in the Bazel archive action's inputs so the action also works on a worker with no Lean installation.
+
 The Go comparison links the model archive with the pinned Lean distribution's `libInit.a`, `libleanrt.a`, `libc++.a`, `libc++abi.a`, `libunwind.a`, `libgmp.a` and `libuv.a`.
 The unwinder follows `libc++abi.a` so the link resolves its exception-handling symbols without the toolchain's default C++ runtime.
 The linker search directory declares the same distribution's `libpthread.so`, `libdl.so` and `librt.so` as sandbox inputs for the runtime archives' dependent-library metadata.
