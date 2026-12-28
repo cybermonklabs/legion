@@ -78,7 +78,7 @@ func TestAFactIsMissingFromTheFirstJudgementOfAnUnbrokenRun(t *testing.T) {
 		{"the bot's facts unread, beside facts a verdict still names", Snapshot{Bot: &BotFacts{Unread: bot}}, lacking(checks, owners),
 			map[string]time.Time{checks: at(0), reviews: at(4), bot: at(10), owners: at(10)}},
 		{"the repository given way, with the bot's facts unread too", Snapshot{Unread: "GitHub", GiveWay: true, Bot: &BotFacts{Unread: bot}}, lacking("GitHub", owners),
-			map[string]time.Time{checks: at(0), reviews: at(4), "GitHub": at(10), bot: at(10), owners: at(10)}},
+			map[string]time.Time{checks: at(0), reviews: at(4), "GitHub": at(10), bot: at(10)}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

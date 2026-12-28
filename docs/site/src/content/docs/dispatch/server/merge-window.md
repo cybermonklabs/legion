@@ -141,7 +141,7 @@ A queue cap alone does not make a pull request wait whose queue move waits for a
 GitHub answers the queue in pages, so a queue that moves between two of them can be read torn: an order that disagrees with GitHub's positions counts as unread.
 
 While each fact that a head's verdict lacks has been missing for less than 15 minutes (`mergewindow.GitHubReadBound`), a pass writes nothing to that head's `merge-window` check run: a posted run stays, and a head with none gets none.
-So a posted `Not judged` means that one of the facts it names stayed unread for 15 minutes, or that a ruleset requires the check.
+So a posted `Not judged` means that no pass saw one of the facts it names read for 15 minutes, or that a ruleset requires the check.
 The time counts for each fact, not for each head: a head whose facts go missing one after another can keep its check run for longer than 15 minutes.
 It stands in the repository's pass row (`merge_window_passes.missing_facts`), because replicas take the passes in turn, and a pass that cannot read the merge bot's facts, or the repository, leaves the times of the other facts as they are.
 Times whose last judgement is more than 30 minutes old are dropped, as after a time with the window off.

@@ -1291,8 +1291,8 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 // name: i is alone at its head, and every fact is read of i, of each layer its merge lands and of
 // each pull request above one of those, which could lend it a higher rank. A conflict question with no
 // answer can only add a holder, and so can any other unread fact but one of the holder: the stack of
-// a layer below the holder, or the issue of a layer above it that lends it its rank, can end its
-// claim. A Held verdict stands beside such a fact too.
+// a layer below the holder, or the holder's own issue where a layer above lends it the rank it holds
+// by, can end its claim. A Held verdict stands beside such a fact too.
 func (w *window) holdStands(i int) bool {
 	if len(w.chain[i]) == 0 || len(w.atHead[w.prs[i].Head]) != 1 {
 		return false

@@ -113,8 +113,10 @@ func (e *Evaluator) waitForFacts(ctx context.Context, lease *pgxpool.Conn, m *me
 
 // missingSince is the time each fact that a verdict of v lacks has been missing from: from prior
 // where a verdict of the judgement before lacked it too, on whichever head, else from now. A
-// judgement without the whole repository's facts or the merge bot's names few of the others
-// (judgeRun), so those it does not name keep their times.
+// judgement without the whole repository's facts or the merge bot's need not name the others, so
+// those it does not name keep their times. One that gives way starts no time but those two: it asks
+// no conflict question, so its verdicts name each as missing, one with a stored answer too (ask),
+// and its heads wait for nothing.
 func missingSince(s Snapshot, v Evaluation, prior map[string]time.Time, now time.Time) map[string]time.Time {
 	missing := map[string]time.Time{}
 	var lacked []string
@@ -127,9 +129,11 @@ func missingSince(s Snapshot, v Evaluation, prior map[string]time.Time, now time
 	if len(lacked) > 0 {
 		maps.Copy(missing, prior)
 	}
-	for _, h := range v.Heads {
-		for _, p := range h.PullRequests {
-			lacked = append(lacked, p.Unread...)
+	if !s.GiveWay {
+		for _, h := range v.Heads {
+			for _, p := range h.PullRequests {
+				lacked = append(lacked, p.Unread...)
+			}
 		}
 	}
 	for _, fact := range lacked {
