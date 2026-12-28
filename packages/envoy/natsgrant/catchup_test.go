@@ -51,12 +51,12 @@ func TestNoAnswerOfTheReadServiceReachesAStore(t *testing.T) {
 	}
 }
 
-func TestTheReadServicesStorageGrantAloneWritesPresences(t *testing.T) {
+func TestTheReadServicesStorageGrantAloneWritesItsRecord(t *testing.T) {
 	t.Parallel()
 	for name, grant := range grantTable(t) {
 		writes := slices.ContainsFunc(grant.Publish, func(entry string) bool {
-			return natsgrant.SubjectsOverlap(entry, "$KV."+native.PresenceBucket+".>")
+			return natsgrant.SubjectsOverlap(entry, "$KV."+native.PresenceBucket+"."+native.ReadServiceKey)
 		})
-		require.Equal(t, name == "CatchupStore()", writes, "%s writes presences", name)
+		require.Equal(t, name == "CatchupStore()", writes, "%s writes the read service's record of itself", name)
 	}
 }
