@@ -673,31 +673,40 @@ describe("claims", () => {
   });
 
   test("K3: a page says superseded while the answer to the library's own claim is lost", async () => {
-    for (const isBreak of [true, false]) {
-      for (const saidAfter of [1, 1_000, 3_000]) {
-        for (const readTakes of [0, 4_000]) {
-          const bench = await held();
-          bench.service.loseLeases();
-          bench.service.plan("claim", { answer: "lost" });
-          bench.service.plan("catchup", { answer: { lateBy: saidAfter } });
-          bench.service.plan("read", { answer: { lateBy: readTakes } });
-          if (isBreak) {
-            bench.program.break();
-            await bench.run(0.5);
-            bench.program.comeBack();
-          } else bench.program.loseConnection();
-          await bench.run(3 * MINUTE);
-          const at = bench.service.asked.filter(({ verb }) => verb === "read")[0]?.at ?? 0;
-          const page = bench.service.asked.find(({ said }) => said?.includes("superseded"));
-          expect(at - (page?.saidAt ?? 0)).toBeLessThan(100);
-          expect(bench.asked("claim", "release")).toEqual([
-            "claim reviewer soft",
-            "claim reviewer soft",
-          ]);
-          expect(isKept(bench)).toBe(true);
-          expect(bench.hears().filter((word) => word.startsWith(LOST))).toEqual([]);
-        }
-      }
+    const lost = [{ answer: "lost" }, { request: "lost" }] as const;
+    const runs = [true, false].flatMap((isBreak) =>
+      [1, 1_000, 3_000].flatMap((saidAfter) =>
+        [0, 4_000].flatMap((readTakes) =>
+          [[], ...lost.flatMap((fault) => [[fault], [fault, fault]])].map((then) => ({
+            isBreak,
+            saidAfter,
+            readTakes,
+            then,
+          }))
+        )
+      )
+    );
+    expect(runs).toHaveLength(60);
+    for (const { isBreak, saidAfter, readTakes, then } of runs) {
+      const bench = await held();
+      bench.service.loseLeases();
+      bench.service.plan("claim", { answer: "lost" }, ...then);
+      bench.service.plan("catchup", { answer: { lateBy: saidAfter } });
+      bench.service.plan("read", { answer: { lateBy: readTakes } });
+      if (isBreak) {
+        bench.program.break();
+        await bench.run(0.5);
+        bench.program.comeBack();
+      } else bench.program.loseConnection();
+      await bench.run(5 * MINUTE);
+      const at = bench.service.asked.filter(({ verb }) => verb === "read")[0]?.at ?? 0;
+      const page = bench.service.asked.find(({ said }) => said?.includes("superseded"));
+      expect(at - (page?.saidAt ?? 0)).toBeLessThan(100);
+      expect(bench.asked("claim", "release")).toEqual(
+        Array.from({ length: 2 + then.length }, () => "claim reviewer soft")
+      );
+      expect(isKept(bench)).toBe(true);
+      expect(bench.hears().filter((word) => word.startsWith(LOST))).toEqual([]);
     }
   });
 
