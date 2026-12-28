@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -343,7 +344,9 @@ func (r *busyRelaunchLive) busyOwnTurn() {
 	from := r.daemon.count()
 	queued := time.Now()
 	r.deliver(pane.token, "Say the word "+marker+" and nothing else.")
-	time.Sleep(busyOwnTurnWatch)
+	early := testwait.Holds(busyOwnTurnWatch, 100*time.Millisecond, func() bool {
+		return len(r.busyDeliveries(pane.token, from)) > 1 || len(pane.stand.promptsCarrying(marker)) > 0
+	})
 	ended := r.daemon.count()
 	own.let()
 	turnEnd := r.awaitLogFrom("the turn of the agent's own to end", ended, 2*time.Minute, streamTurnEnded(pane.token))
@@ -355,7 +358,7 @@ func (r *busyRelaunchLive) busyOwnTurn() {
 	}
 	turns := pane.stand.promptsCarrying(marker)
 	for _, turn := range turns {
-		if !turn.at.After(turnEnd.at) {
+		if early || !turn.at.After(turnEnd.at) {
 			r.fails("sent-after-turn", "the task queued at +0s was put in front of the agent at +%s, inside the turn of its own that ended at +%s",
 				turn.at.Sub(queued).Round(100*time.Millisecond), turnEnd.at.Sub(queued).Round(100*time.Millisecond))
 		}
@@ -541,9 +544,8 @@ func (r *busyRelaunchLive) awaitQuiet(token claim.Token, within time.Duration) {
 
 func (r *busyRelaunchLive) quietWithin(token claim.Token, within time.Duration) bool {
 	r.t.Helper()
-	deadline := time.Now().Add(within)
 	var since time.Time
-	for {
+	return testwait.Holds(within, 50*time.Millisecond, func() bool {
 		held := r.claim(token)
 		if claimHeldIn(held, supervise.StateFailed, nil) {
 			r.t.Fatalf("%s failed; its workers' output is under %s", token, r.rt.paneLogs)
@@ -556,11 +558,8 @@ func (r *busyRelaunchLive) quietWithin(token claim.Token, within time.Duration) 
 		case time.Since(since) >= liveSettle:
 			return true
 		}
-		if time.Now().After(deadline) {
-			return false
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		return false
+	})
 }
 
 func (r *busyRelaunchLive) startsASubagent(pane *busyPane, marker string) {
@@ -621,16 +620,15 @@ func (r *busyRelaunchLive) killAndRelaunch(pane *busyPane) (killed, ready time.T
 
 func (r *busyRelaunchLive) firstPromptAfter(pane *busyPane, killed, ready time.Time) seenRequest {
 	r.t.Helper()
-	deadline := ready.Add(relaunchFirstPromptWithin)
-	for {
-		if prompt, ok := pane.stand.firstPromptAfter(killed); ok {
-			return prompt
-		}
-		if time.Now().After(deadline) {
-			r.fails("sentence", "the relaunched process of %s was sent no prompt in the %s after its ready", pane.token, relaunchFirstPromptWithin)
-		}
-		time.Sleep(50 * time.Millisecond)
+	var prompt seenRequest
+	if !testwait.Holds(time.Until(ready.Add(relaunchFirstPromptWithin)), 50*time.Millisecond, func() bool {
+		var sent bool
+		prompt, sent = pane.stand.firstPromptAfter(killed)
+		return sent
+	}) {
+		r.fails("sentence", "the relaunched process of %s was sent no prompt in the %s after its ready", pane.token, relaunchFirstPromptWithin)
 	}
+	return prompt
 }
 
 func (r *busyRelaunchLive) holdsTheSentence(prompt seenRequest, words ...string) {
@@ -671,24 +669,23 @@ func (r *busyRelaunchLive) claimRowHolds(token claim.Token, want func(endedWorkR
 
 func (r *busyRelaunchLive) awaitListedConfirmed(token claim.Token, marker string) api.OperatorClaim {
 	r.t.Helper()
-	deadline := time.Now().Add(busyConfirmedWithin)
-	for {
+	var held api.OperatorClaim
+	testwait.Holds(busyConfirmedWithin, 500*time.Millisecond, func() bool {
 		var list api.OperatorClaims
 		out := r.legionClaims("list", "--json")
 		if err := json.Unmarshal([]byte(out), &list); err != nil {
 			r.t.Fatalf("decode `legion claims list --json` %s: %v", out, err)
 		}
-		var held api.OperatorClaim
+		held = api.OperatorClaim{}
 		for _, listed := range list.Claims {
 			if listed.Token == token {
 				held = listed
 			}
 		}
-		if p := held.Pending; (p != nil && p.ConfirmedAt != nil && strings.Contains(p.Task, marker)) || time.Now().After(deadline) {
-			return held
-		}
-		time.Sleep(500 * time.Millisecond)
-	}
+		p := held.Pending
+		return p != nil && p.ConfirmedAt != nil && strings.Contains(p.Task, marker)
+	})
+	return held
 }
 
 func (r *busyRelaunchLive) logsFrom(from int, want func(loggedRecord) bool) []loggedRecord {

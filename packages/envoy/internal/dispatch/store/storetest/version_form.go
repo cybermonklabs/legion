@@ -34,7 +34,7 @@ func beforeVersionFormSet() (fs.FS, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list the embedded migrations: %w", err)
 	}
-	leftOut := map[string]bool{}
+	leftOut, readRoleLeftOut := map[string]bool{}, false
 	var covers []string
 	for _, entry := range entries {
 		name := entry.Name()
@@ -48,6 +48,10 @@ func beforeVersionFormSet() (fs.FS, error) {
 			if strings.HasSuffix(name, ".up.sql") {
 				covers = append(covers, "-- pgmigrate:covers "+name+" ")
 			}
+		}
+		if digits >= readRoleColumnsVersion {
+			leftOut[name] = true
+			readRoleLeftOut = readRoleLeftOut || digits == readRoleColumnsVersion
 		}
 	}
 	if len(covers) != len(VersionFormMigrations) {
@@ -67,6 +71,9 @@ func beforeVersionFormSet() (fs.FS, error) {
 			continue
 		}
 		set["migrations/"+name] = &fstest.MapFile{Data: data}
+	}
+	if !readRoleLeftOut {
+		return nil, fmt.Errorf("the embedded migrations hold no file of %s to leave out", readRoleColumnsVersion)
 	}
 	return set, nil
 }
