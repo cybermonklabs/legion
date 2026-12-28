@@ -57,7 +57,13 @@ func writeProblem(w http.ResponseWriter, problem *routing.Problem) {
 // as ctx's version answers it (renderCode), with the code-and-error body. status is the call's
 // status for a code that takes one, and 0 for every other.
 func codeProblem(ctx context.Context, code apicode.Code, status int, message string, header http.Header) *routing.Problem {
-	name, answered := renderCode(contextAPIVersion(ctx), code, status)
+	return versionedProblem(contextAPIVersion(ctx), code, status, message, header)
+}
+
+// versionedProblem is codeProblem at a version given rather than read from a context. It holds
+// the one errorBody literal of the writers, so every refusal's body is built by its version.
+func versionedProblem(version apiVersion, code apicode.Code, status int, message string, header http.Header) *routing.Problem {
+	name, answered := renderCode(version, code, status)
 	return routing.NewProblem(answered, name, message, errorBody{Code: name, Error: message}, header)
 }
 
