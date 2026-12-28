@@ -1,0 +1,32 @@
+--- a/packages/envoy/marks/agent.go
++++ b/packages/envoy/marks/agent.go
+@@ -138,14 +138,14 @@
+ 
+ // JudgeMail judges what the owner found under the key of fan-out's answer. before is what it found in the
+ // look for which it was told ActLookAgain, else nil.
+-func (a Agent) JudgeMail(found Found, before *Found) Act { return a.judgeAnswer(a.Mail, found, before) }
++func (a Agent) JudgeMail(found Found, _ *Found) Act { return a.judgeAnswer(a.Mail, found) }
+ 
+ // JudgeRoles judges the role service's answer as JudgeMail does fan-out's.
+-func (a Agent) JudgeRoles(found Found, before *Found) Act {
+-	return a.judgeAnswer(a.Roles, found, before)
++func (a Agent) JudgeRoles(found Found, _ *Found) Act {
++	return a.judgeAnswer(a.Roles, found)
+ }
+ 
+-func (a Agent) judgeAnswer(kept, found Found, before *Found) Act {
++func (a Agent) judgeAnswer(kept, found Found) Act {
+ 	switch a.State {
+ 	case AgentSuspending:
+ 		answer, err := native.DecodeAnswer(found.Data)
+@@ -162,8 +162,8 @@
+ 		switch {
+ 		case found.equal(kept):
+ 			return ActNone
+-		case isOlder && (before == nil || !found.equal(*before)):
+-			return ActLookAgain
++		case isOlder:
++			return ActNone
+ 		default:
+ 			return ActStart
+ 		}

@@ -1,0 +1,16 @@
+--- a/packages/envoy/marks/markcheck/fanout.go
++++ b/packages/envoy/marks/markcheck/fanout.go
+@@ -539,6 +539,13 @@
+ 		batch = append(batch, gone)
+ 	} else {
+ 		state = change.Answer.State
++		if state == native.AnswerStateWaits {
++			time.AfterFunc(s.w.ages.log-time.Second, func() {
++				gone := nats.NewMsg(key{fanoutStore, mail}.subject())
++				gone.Header.Set("KV-Operation", "DEL")
++				_ = s.conn.PublishMsg(gone)
++			})
++		}
+ 		if answer.Data, err = native.EncodeAnswer(*change.Answer); err != nil {
+ 			return err
+ 		}
