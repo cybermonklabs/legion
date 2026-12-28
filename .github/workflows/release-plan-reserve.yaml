@@ -68,6 +68,8 @@ jobs:
             .created_at | fromdateiso8601 | todateiso8601
           ' <<< "$own_run")
           page=1
+          total=''
+          declare -A seen_runs=()
           while :; do
             runs=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/release.yaml/runs?event=push&branch=main&created=%3E%3D$created&per_page=100&page=$page")
             jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" --arg created "$created" \
@@ -85,9 +87,21 @@ jobs:
                 (.created_at | fromdateiso8601 | todateiso8601) >= $created and
                 (.status | IN("queued", "in_progress", "completed", "waiting", "requested", "pending")))
             ' <<< "$runs" >/dev/null
+            page_total=$(jq -r '.total_count' <<< "$runs")
+            if [[ -n "$total" && "$page_total" != "$total" ]]; then
+              printf '::error::Workflow run count changed from %s to %s on page %s.\n' "$total" "$page_total" "$page" >&2
+              exit 1
+            fi
+            total=$page_total
             records=$(jq -r '.workflow_runs[] | [.id, .head_sha, .status] | @tsv' <<< "$runs")
             while IFS=$'\t' read -r run candidate state; do
-              if [ -z "$run" ] || [ "$run" = "$GITHUB_RUN_ID" ] || [ "$state" = completed ] || [ "$candidate" = "$GITHUB_SHA" ]; then
+              [ -n "$run" ] || continue
+              if [[ -n "${seen_runs[$run]:-}" ]]; then
+                printf '::error::Workflow run %s was listed twice by page %s.\n' "$run" "$page" >&2
+                exit 1
+              fi
+              seen_runs[$run]=1
+              if [ "$run" = "$GITHUB_RUN_ID" ] || [ "$state" = completed ] || [ "$candidate" = "$GITHUB_SHA" ]; then
                 continue
               fi
               comparison=$(gh api --method GET "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$candidate?per_page=1")
@@ -107,8 +121,7 @@ jobs:
                 exit 0
               fi
             done <<< "$records"
-            remaining=$(jq -r --argjson page "$page" '.total_count - $page * 100' <<< "$runs")
-            [ "$remaining" -gt 0 ] || break
+            [ "$((page * 100))" -lt "$total" ] || break
             page=$((page + 1))
           done
           printf 'planned=true\n' >> "$GITHUB_OUTPUT"
