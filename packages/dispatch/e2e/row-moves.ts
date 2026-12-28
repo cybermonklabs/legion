@@ -68,7 +68,7 @@ export const rowMoves: Readonly<Record<string, RowMove>> = {
     },
   "e2e/deep-layout.e2e.ts › step 0 rejects hidden headings and keeps visible boxless, zero-width and empty blocks › chromium-layout › ":
     {
-      caughtBy: "the shallow corpus case that reads nested-empty-items, for its drawn shape",
+      caughtBy: "e2e/deep-layout.e2e.ts › every empty item of nested-empty-items is drawn",
       defectClass: "a fault of the layout check itself, which Dispatch does not hold",
       kind: "deleted",
     },
@@ -109,7 +109,8 @@ export const rowMoves: Readonly<Record<string, RowMove>> = {
     },
   "e2e/shallow-layout.e2e.ts › step 3 reports a task's inline paragraph whose line a box beside it leaves short of twenty zeros in an item wide enough for them › chromium-layout › ":
     {
-      caughtBy: "the shallow corpus case that reads tasks, for the text beside its box",
+      caughtBy:
+        "e2e/task-items.e2e.ts › a document's task items keep each checkbox on its text's line",
       defectClass: "a fault of the layout check itself, which Dispatch does not hold",
       kind: "deleted",
     },

@@ -232,6 +232,22 @@ for (const colorScheme of ["light", "dark"] as const) {
   });
 }
 
+test("a document's task items keep each checkbox on its text's line", async ({ browser }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "- [ ] Book the room\n- [x] Send the notes\n",
+    title: "Meeting",
+  });
+  await withAlice(browser, async (page) => {
+    await page.goto(`/issues/${issue.key}`);
+    const editor = documentEditor(page);
+    await expect(editor.locator("li.proof-task-item")).toHaveCount(2);
+    await expectBoxOnTextLine(itemWith(editor, "Book the room"));
+    await expectBoxOnTextLine(itemWith(editor, "Send the notes"));
+  });
+});
+
 test("a reply under a decision inside a document shows the checkboxes with no bullet", async ({
   browser,
 }, testInfo) => {

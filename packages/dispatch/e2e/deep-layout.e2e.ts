@@ -468,6 +468,25 @@ for (const { deepest, name } of DEEP_DOCUMENTS) {
   }
 }
 
+const EMPTY_ITEMS_TITLE = "every empty item of nested-empty-items is drawn";
+
+// SLOW(>=2s): a corpus document stored through the API and drawn on
+test(EMPTY_ITEMS_TITLE, async ({ browser }) => {
+  test.setTimeout(DEADLINES.draw + 60_000);
+  await seedProject();
+  const { context, page } = await openLayoutPage(browser, WINDOW);
+  try {
+    const { markdown, pm_json } = fixture("nested-empty-items");
+    const version = await seedView("version", markdown, EMPTY_ITEMS_TITLE);
+    await visit(page, version.path);
+    await awaitDrawn(page, "version", DEADLINES.draw);
+    const drawn = await drawnShape(editorOf(page, "version"));
+    expect(shapeDifferences("the page", shapeOf(pm_json), drawn)).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
 const SAME_PX = 1;
 
 interface AskDocument {

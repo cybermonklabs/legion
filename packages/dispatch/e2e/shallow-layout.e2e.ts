@@ -2,7 +2,7 @@
  *  version it draws from the server
  */
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
-import { fixture, type PmdocFixture, pmdocFixtures } from "../web/src/__tests__/pmdoc-fixtures";
+import { type PmdocFixture, pmdocFixtures } from "../web/src/__tests__/pmdoc-fixtures";
 import { measureLayout } from "./layout-measure";
 import {
   attachRecord,
@@ -16,7 +16,6 @@ import {
   breachLines,
   DEEP_DOCUMENTS,
   deadlineStep,
-  drawnShape,
   editorOf,
   editorTree,
   gateProblems,
@@ -35,14 +34,12 @@ import {
   seedView,
   setNestingGates,
   settledBlocks,
-  shapeDifferences,
-  shapeOf,
   treeSignature,
   type Viewport,
   visit,
   WINDOW,
 } from "./nesting-layout";
-import { type Browser, expect, type Locator, type Page, type TestInfo, test } from "./test";
+import { type Browser, expect, type Page, type TestInfo, test } from "./test";
 
 const DEEP_NAMES: readonly string[] = DEEP_DOCUMENTS.map(({ name }) => name);
 const SHALLOW = pmdocFixtures.filter(({ name }) => !DEEP_NAMES.includes(name));
@@ -444,19 +441,6 @@ async function openPages(
   return other === undefined ? { head } : { base: other, head };
 }
 
-const DRAWN: Readonly<Record<string, (editor: Locator) => Promise<string[]>>> = {
-  "nested-empty-items": async (editor) =>
-    shapeDifferences(
-      "the head's drawing",
-      shapeOf(fixture("nested-empty-items").pm_json),
-      await drawnShape(editor)
-    ),
-  tasks: async (editor) =>
-    (await readLevels(editor)).texts
-      .filter(({ layout }) => layout !== "inline")
-      .map(({ text }) => `the task ${JSON.stringify(text)} is not drawn in line with its box`),
-};
-
 type Seeded = { readonly version: SeededVersion } | { readonly error: unknown };
 
 function seedDocument(entry: PmdocFixture): Promise<Seeded> {
@@ -512,15 +496,13 @@ async function readCorpus(
             const outcome = await deadlineStep(steps, entry.name, DOCUMENT_MS, async () => {
               const stored = await version.stored();
               await awaitSeededAsks(version, stored, DRAW_MS);
-              await compareDocument(
+              return compareDocument(
                 head.page,
                 basePage?.page,
                 { ...version, stored: async () => stored },
                 windows,
                 entry.name === "empty" && entry.markdown.length === 0
               );
-              const drawn = await DRAWN[entry.name]?.(editorOf(head.page, "version"));
-              for (const { reading } of windows) reading.problems.push(...(drawn ?? []));
             });
             if (!outcome.ok) {
               for (const { reading } of windows) reading.problems.push(outcome.error);
