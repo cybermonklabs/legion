@@ -1,6 +1,5 @@
 """Fetch each pinned Dispatch release and its offline build inputs as a Bazel repository."""
 
-load("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
 load(":dispatch_inputs.bzl", "DISPATCH_RELEASE_RECIPE_FILES")
 load(":dispatch_pins.bzl", "read_dispatch_pins")
@@ -72,9 +71,6 @@ dispatch_release_fetch(
     visibility = ["//visibility:public"],
 )
 """
-
-# The two releases that ci's small tests run.
-_UNPACKED = ["dispatch_base_release_source", "dispatch_previous_release_source"]
 
 def _is_commit(value):
     return len(value) == 40 and all([char in "0123456789abcdef" for char in value.elems()])
@@ -220,16 +216,12 @@ def _dispatch_release_sources_impl(mctx):
                 sha256 = archive.sha256.get(platform, "")
                 if len(sha256) != 64 or any([char not in "0123456789abcdef" for char in sha256.elems()]):
                     fail("%s: archive requires a full SHA-256 for %s" % (release.name, platform))
-                url = DISPATCH_CI_ARCHIVE_ROOT + "%s-%s-%s-%s.tar.zst" % (release.name, commit, platform, archive.variant)
-                if release.name not in _UNPACKED:
-                    _dispatch_release_archive(name = release.name, commit = commit, sha256 = sha256, url = url)
-                    continue
-                http_archive(
+                filename = "%s-%s-%s-%s.tar.zst" % (release.name, commit, platform, archive.variant)
+                _dispatch_release_archive(
                     name = release.name,
-                    build_file_content = _BUILD.format(commit = repr(commit)),
+                    commit = commit,
                     sha256 = sha256,
-                    type = "tar.zst",
-                    urls = [url],
+                    url = DISPATCH_CI_ARCHIVE_ROOT + filename,
                 )
                 continue
             _dispatch_release_source(

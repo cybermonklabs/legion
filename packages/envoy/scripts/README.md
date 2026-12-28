@@ -2409,9 +2409,8 @@ archive for each release: the commit's tree, its locked Bun dependencies and the
 `dispatch_release_fetch` downloads that archive in a build action and checks its SHA-256.
 `dispatch_release_build` unpacks it in its own work directory, then runs `build-dispatch-build.sh`
 with no registry or Git access. The action cache holds both results, so a runner that finds them
-there stores neither the archive nor the unpacked files. The base and the previous release are
-still unpacked as external repositories.
-Its `cgo_gotags` compiles the server with cgo and those Go build tags, through
+there stores neither the archive nor the unpacked files.
+`cgo_gotags` of `dispatch_release_build` compiles the server with cgo and those Go build tags, through
 `bazel/tools/zig-cc.sh`; without it the server is compiled without cgo. The base release takes
 `pgquery_cgo`: its migration loader parses SQL with `go-pgquery`, which otherwise compiles the parser
 from WebAssembly at each start.
