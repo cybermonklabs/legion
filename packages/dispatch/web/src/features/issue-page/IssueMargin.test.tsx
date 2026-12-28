@@ -2828,6 +2828,44 @@ test("removing the last label draws Add, whose Labels the row's control now answ
   }
 });
 
+test("the Labels row says a Legion label whose setter Dispatch does not know is not handed over, and says nothing of a label a person set or of no label", async () => {
+  const { getIssue, restore } = stubIssueApi();
+  const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
+  const cases: readonly { readonly by: string | null; readonly line: boolean }[] = [
+    { by: "unknown", line: true },
+    { by: "user", line: false },
+    { by: null, line: false },
+  ];
+  try {
+    for (const { by, line } of cases) {
+      getIssue.mockResolvedValue({
+        ...issue,
+        labels: by === null ? ["bug"] : ["bug", "legion"],
+        status: "triage",
+        status_seq: 3,
+        legion_label_seq: by === "user" ? 4 : null,
+        legion_label_by: by,
+      });
+      const view = renderDetails();
+      try {
+        const row = await waitFor(() => rowAt("labels"));
+        const drawn = within(row).queryByText(STATE_LINES.legion_label_unknown);
+        if (line) {
+          expect(drawn, "the row does not say the unknown label is not handed over").not.toBeNull();
+        } else {
+          expect(drawn, `the row says a label set by ${String(by)} is not handed over`).toBeNull();
+        }
+      } finally {
+        view.unmount();
+        getIssue.mockClear();
+      }
+    }
+  } finally {
+    priorities.mockRestore();
+    restore();
+  }
+});
+
 test("Advances opens the priorities' picker with the focus in its search box, and Escape gives the focus back and writes nothing", async () => {
   const user = userEvent.setup();
   const { getIssue, patchIssue, restore } = stubIssueApi();

@@ -71,7 +71,13 @@ import { IssueRouteControl } from "./IssueRouteControl";
 import { useMarginDrawer, useMarginDrawsSlot } from "./margin-slot";
 import { NoTooltips, PAGE_WORDS } from "./NoTooltips";
 import { authorText, pageChrome } from "./page-structure";
-import { CONTROL_LABELS, DUE_DATE_REFUSALS, FILE_WORDS, PROGRESS_NOUNS } from "./page-words";
+import {
+  CONTROL_LABELS,
+  DUE_DATE_REFUSALS,
+  FILE_WORDS,
+  PROGRESS_NOUNS,
+  STATE_LINES,
+} from "./page-words";
 import { PROPERTY_LABELS } from "./property-labels";
 import { ROW_LINK } from "./row-references";
 import { firstUsable } from "./usable-control";
@@ -81,6 +87,10 @@ import { useMarginSections } from "./useMarginSections";
 import { usePriorityHandOffs } from "./usePriorityHandOffs";
 
 export const PARENT_ERROR_ID = "issue-parent-error";
+
+/** The `legion_label_by` an issue read serves where the issue carries the `legion` label and
+ *  Dispatch does not know which event added it (null means the issue carries no such label). */
+export const LEGION_LABEL_BY_UNKNOWN = "unknown";
 
 function closedStoppedNote(
   write: { readonly isClosed: boolean; readonly stopped: boolean },
@@ -368,6 +378,11 @@ export function IssueMarginPanel({
             saving={writes.labels.isPending}
             variant="rail"
           />
+          {issue.legion_label_by === LEGION_LABEL_BY_UNKNOWN ? (
+            <p className={`basis-full text-xs ${pageQuietText}`} data-legion-label-unknown="">
+              {STATE_LINES.legion_label_unknown}
+            </p>
+          ) : null}
         </Row>
         {}
         {advances.length === 0 ? null : (
