@@ -791,6 +791,7 @@ func TestALaterReleasesAttemptEndsNoSessionsCopy(t *testing.T) {
 	}{
 		{"a paired attempt a mention reading would hold the copy back for", pairedOpened(10 * time.Minute), false, false},
 		{"a paired attempt a mention reading would settle as abandoned", pairedOpened(73 * time.Hour), false, false},
+		{"an answer, which has a comment.answered and no comment.created", seedLaterPairedAnswer, false, false},
 		{"a mirror whose comment.created names no intent, its attempt 2 a pair", seedLaterMirroredPair, false, false},
 		{"a pair a comment Retry of an older build made over the mirror of attempt 2", seedLaterRetriedOverItsMirror, false, false},
 		{"an intent of attempt 1 held behind a newer pair of its key", seedLaterHeldBehindAPair, false, false},

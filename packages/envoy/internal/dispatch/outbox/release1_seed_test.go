@@ -372,6 +372,15 @@ func seedLaterPairedReply(t *testing.T, db *store.Store, rig *relayRig, thread, 
 	return reply, event.ID
 }
 
+func seedLaterPairedAnswer(t *testing.T, db *store.Store, rig *relayRig, thread, session string) (string, int64) {
+	t.Helper()
+	post, event := seedLaterPairedReply(t, db, rig, thread, session, 10*time.Minute)
+	laterExec(t, db, "the reply's event as the later release's answer route writes it, with no comment.created", `
+		update events set type = 'comment.answered', actor = $2, payload = jsonb_set(payload, '{author}', $2) where id = $1
+	`, event, laterJSON(t, model.Actor{Kind: "session", ID: laterReplied}))
+	return post, event
+}
+
 func seedLaterMirroredPair(t *testing.T, db *store.Store, rig *relayRig, thread, session string) (string, int64) {
 	t.Helper()
 	post := seedLaterRetriedByBoth(t, db, rig, thread, session,
