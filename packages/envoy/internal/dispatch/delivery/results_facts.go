@@ -655,7 +655,7 @@ func (r *FactReads) Resolve(ctx context.Context, fact MissingFact) error {
 // pull requests') that confirmCommitAbsent showed is the commit's, by a read of the repository
 // GitHub answered. A 404 still tagged ErrRepositoryUnreadable is the repository's refusal.
 func commitNotFound(err error) bool {
-	return (pairFailure(err) || errors.Is(err, githubapp.ErrCommitNotFound)) && !RepositoryUnreadable(err)
+	return pairFailure(err) || errors.Is(err, githubapp.ErrCommitNotFound)
 }
 
 // confirmCommitAbsent settles GitHub's 404 for a commit (a compare's, or a commit's pull
