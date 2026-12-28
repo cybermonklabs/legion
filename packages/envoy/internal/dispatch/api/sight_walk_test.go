@@ -290,11 +290,6 @@ var sightBlindExempt = map[string]string{
 		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
 }
 
-// sightOutsiderSeeded is each row whose answer to sightOutsider holds only the outsider's own
-// rows, and the outsider has rows in HIDDEN only through the walk's seeds (seedHiddenAnswers,
-// seedHiddenReviews). Without them the walk's leak check of the row as the outsider reads nothing
-// it could leak, so the walk makes HIDDEN public after the walk and requires each row's answer to
-// the outsider to hold something of HIDDEN then.
 var sightOutsiderSeeded = []string{"GET /api/v1/me/answers", "GET /api/v2/me/answers", "GET /api/v1/me/agreements", "GET /api/v1/me/reviews"}
 
 func seedEmptyProject(t *testing.T, rig *brokerTokenRig) projectFixture {

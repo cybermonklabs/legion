@@ -326,8 +326,7 @@ func TestTheReviewsReadNamesNoRootOrParentItsCallerDoesNotSee(t *testing.T) {
 
 // A restricted member is refused the four history reads by the sight gate, which serves them to
 // no restricted member: 403 RESTRICTED_MEMBER whose message names the route as served to none, the
-// refusal every sightOpenOnly row gives. Only the message is new; a restricted member was refused
-// these routes before (sightUntilPrivate). The test logs each body, so its run shows the bytes.
+// refusal every sightOpenOnly row gives. The test logs each body, so its run shows the bytes.
 func TestTheHistoryReadsAreServedToNoRestrictedMember(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})

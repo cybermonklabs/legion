@@ -55,9 +55,6 @@ func parseHistoryFilters(r *http.Request) (historyFilters, error) {
 	return filters, nil
 }
 
-// where is the history reads' filters, for the viewer bound at viewer: root= descends only
-// through issues the viewer sees, so an issue under one it may not see is no descendant of it, as
-// historyRoot reads a parent it may not see as none.
 func (filters historyFilters) where(args *[]any, project, issue, act, at, viewer string) string {
 	var predicates []string
 	bind := func(value any) string { *args = append(*args, value); return fmt.Sprintf("$%d", len(*args)) }
@@ -96,17 +93,10 @@ func (filters historyFilters) where(args *[]any, project, issue, act, at, viewer
 	return " and " + strings.Join(predicates, " and ")
 }
 
-// historyViewer binds the viewer of a person's history reads: the visibility argument resolved,
-// in the read's own snapshot, from the request's credential bound at parameter
-// (access.ResolveArgumentSQL); inboxViewer reads it.
 func historyViewer(parameter string) string {
 	return `ask_visibility as materialized (select ` + access.ResolveArgumentSQL(parameter) + ` as arg)`
 }
 
-// historyRoot is the root of issue's tree as the viewer bound at viewer reads it: the walk climbs
-// only to parents the viewer sees, so a parent it may not see reads as no parent, as roots=true
-// reads it on GET /api/v2/issues, and the root is the top of the chain the viewer sees. An issue
-// the viewer may not see, and a loop of parents, have no root.
 func historyRoot(issue, viewer string) string {
 	return `(with recursive ancestors as (
   select seen_issue.key, seen_issue.parent_key from issues seen_issue
