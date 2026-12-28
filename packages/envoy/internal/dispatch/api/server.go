@@ -473,8 +473,8 @@ type Deps struct {
 	// delivery hub's moments and its one timer, which wakes its worker for a view's recompute, a
 	// window's expiry or the freshness verdict's crossing (register's hubClockOf), the bound on
 	// listRouteRoster's read of the listener's session list (routeRosterTimeout, or
-	// rosterCache.timeout where a test sets one), the budget of a broadcast's resolution of its
-	// recipients (resolveBroadcastSessions, broadcastResolveAllowance), the listener client's
+	// rosterCache.timeout where a test sets one), the budget of the resolution of the
+	// sessions a broadcast or a subscriber list names (resolveSessions, sessionResolveAllowance), the listener client's
 	// window, the related-item check's allowance (relatedBounds), an agent view's wait for its
 	// replay (agentStreamReplayTimeout), its re-arm
 	// of the session (agentStreamWatchInterval) and its retry after a failed relay call
@@ -1032,14 +1032,14 @@ type server struct {
 	// ever end the work it bounds; a test passes its own t.Context(). A server a test builds
 	// directly has none unless the test sets it (directServer sets context.Background()).
 	lifetime context.Context
-	// broadcastResolveBudget overrides the budget a broadcast's recipient resolution runs under,
+	// sessionResolveBudget overrides the budget resolveSessions runs under,
 	// on the server's clock (Deps.Clock); zero, which every server the deployment builds leaves it,
-	// means broadcastResolveTimeout. Only a test sets it, for a budget already over when the
+	// means sessionResolveTimeout. Only a test sets it, for a budget already over when the
 	// resolution first looks at it, as
 	// TestBroadcastWhoseBudgetEndsBeforeEverySessionIsReadWritesNothingAndLeavesItsKeyFree needs:
 	// no clock a test moves can give that, since a fake fires a positive budget only once the test
 	// moves it, and the resolution looks before any move can.
-	broadcastResolveBudget time.Duration
+	sessionResolveBudget time.Duration
 	// rosters is how this process reads and refreshes the stored listener answer every process's
 	// issue reads judge routes against and agents lists list (issue_route_status.go). Only
 	// register gives it non-zero TTLs.

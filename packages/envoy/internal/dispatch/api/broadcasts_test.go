@@ -521,7 +521,7 @@ func TestBroadcastWhoseBudgetEndsBeforeEverySessionIsReadWritesNothingAndLeavesI
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, broadcastSessions)
 	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL})
-	expired := &server{deps: deps, lifetime: t.Context(), broadcastResolveBudget: time.Nanosecond}
+	expired := &server{deps: deps, lifetime: t.Context(), sessionResolveBudget: time.Nanosecond}
 	send := func(handler http.Handler) *httptest.ResponseRecorder {
 		t.Helper()
 		return postBroadcastKeyed(t, handler, map[string]any{

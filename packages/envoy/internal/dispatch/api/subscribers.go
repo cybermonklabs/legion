@@ -377,7 +377,7 @@ func (s *server) listedTopics(ctx context.Context, sessionID string, bases ...st
 			return nil, errorf(apicode.SubscriberNotFound, "session is not subscribed")
 		}
 		if err != nil {
-			return nil, err
+			return exactTopics(matched, bases...), err
 		}
 		matched = mergedTopics(matched, interest.Topics)
 	}

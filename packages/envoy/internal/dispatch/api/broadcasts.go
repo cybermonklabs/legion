@@ -27,12 +27,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const broadcastResolveConcurrency = 8
+const sessionResolveConcurrency = 8
 
-const broadcastResolveTimeout = 5 * time.Second
+const sessionResolveTimeout = 5 * time.Second
 
-func (s *server) broadcastResolveAllowance() time.Duration {
-	return cmp.Or(s.broadcastResolveBudget, broadcastResolveTimeout)
+func (s *server) sessionResolveAllowance() time.Duration {
+	return cmp.Or(s.sessionResolveBudget, sessionResolveTimeout)
 }
 
 type broadcast struct {
@@ -119,7 +119,7 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		writeError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
 		return
 	}
-	sessions, err := s.resolveBroadcastSessions(r.Context(), requested)
+	sessions, err := s.resolveSessions(r.Context(), requested)
 	if err != nil {
 		if errors.Is(err, dispatchenvoy.ErrUnavailable) {
 			writeError(w, r, apicode.EnvoyUnavailable, err.Error())
@@ -216,17 +216,17 @@ func (s *server) replayBroadcast(w http.ResponseWriter, r *http.Request, point b
 	WriteJSON(w, http.StatusCreated, broadcastCreated{broadcastRead: read, Excluded: excluded})
 }
 
-func (s *server) resolveBroadcastSessions(
+func (s *server) resolveSessions(
 	ctx context.Context, requested []string,
 ) (map[string]dispatchenvoy.Session, error) {
-	budget := s.broadcastResolveAllowance()
+	budget := s.sessionResolveAllowance()
 	ctx, cancel := s.clock().WithTimeout(ctx, budget)
 	defer cancel()
 	var mu sync.Mutex
 	live := make(map[string]dispatchenvoy.Session, len(requested))
 	decided := 0
 	group, groupCtx := errgroup.WithContext(ctx)
-	group.SetLimit(broadcastResolveConcurrency)
+	group.SetLimit(sessionResolveConcurrency)
 	for _, sessionID := range requested {
 		if groupCtx.Err() != nil {
 			break
@@ -250,7 +250,7 @@ func (s *server) resolveBroadcastSessions(
 	}
 	if decided != len(requested) {
 		return nil, fmt.Errorf(
-			"%w: decided %d of %d selected sessions within the %s resolution budget (%v)",
+			"%w: decided %d of %d sessions within the %s resolution budget (%v)",
 			dispatchenvoy.ErrUnavailable, decided, len(requested), budget, ctx.Err(),
 		)
 	}

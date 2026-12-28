@@ -56,8 +56,6 @@ type fakeListener struct {
 	handedOver      map[string]bool
 	calls           []unsubscribeCall
 	attempts        int
-	interestReads   int
-	registryReads   []string
 	failUnsubscribe bool
 	filters         bool
 	requests        []string
@@ -152,7 +150,6 @@ func newFakeListener(t *testing.T, interests map[string][]string, sessions []map
 			WriteJSON(w, http.StatusOK, rows)
 			return
 		}
-		state.interestReads++
 		if state.refuseInterest != nil {
 			state.refuseInterest(w)
 			return
@@ -194,7 +191,6 @@ func newFakeListener(t *testing.T, interests map[string][]string, sessions []map
 		sessionID := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
 		state.mu.Lock()
 		defer state.mu.Unlock()
-		state.registryReads = append(state.registryReads, sessionID)
 		if state.refuseRegistry {
 			http.Error(w, "listener restarting", http.StatusServiceUnavailable)
 			return
@@ -226,6 +222,17 @@ func (f *fakeListener) requestLines() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.requests)
+}
+
+func (f *fakeListener) idsReadUnder(route string) []string {
+	var ids []string
+	for _, line := range f.requestLines() {
+		target, found := strings.CutPrefix(line, "GET "+route)
+		if id, _, _ := strings.Cut(target, "?"); found && id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 func (f *fakeListener) unsubscribeCalls() []unsubscribeCall {
@@ -759,9 +766,7 @@ func (rig unsubscribeRig) attempts() int {
 }
 
 func (rig unsubscribeRig) asked() int {
-	rig.listener.mu.Lock()
-	defer rig.listener.mu.Unlock()
-	return rig.listener.attempts + rig.listener.interestReads
+	return rig.attempts() + len(rig.listener.idsReadUnder("/v1/interests/"))
 }
 
 func (rig unsubscribeRig) press(t *testing.T, place unsubscribePlace, session string) *httptest.ResponseRecorder {
@@ -1031,6 +1036,38 @@ func TestASecondUnsubscribeIsARequestOfItsOwnWhateverTheListenerAnswers(t *testi
 				}
 			})
 		}
+	}
+}
+
+func TestASecondUnsubscribeNamesWhatTheReadsThatAnsweredShow(t *testing.T) {
+	t.Parallel()
+	rig := newUnsubscribeRig(t, testServerOptions{})
+	for index, place := range rig.places {
+		if place.own.IssueKey == nil {
+			continue
+		}
+		t.Run(place.name, func(t *testing.T) {
+			session := fmt.Sprintf("ses_half_read_%d", index)
+			rig.follow(session, place.second)
+			rig.requireUnsubscribeTaken(t, "the first press", place, session, rig.press(t, place, session))
+			rig.follow(session, place.topic)
+			reads := 0
+			rig.answerInterest(func(w http.ResponseWriter) {
+				if reads++; reads > 1 {
+					http.Error(w, "listener restarting", http.StatusServiceUnavailable)
+					return
+				}
+				WriteJSON(w, http.StatusOK, map[string]any{"session_id": session, "topics": []string{place.topic}})
+			})
+			second := rig.press(t, place, session)
+			rig.answerInterest(nil)
+
+			rig.requireUnsubscribeTaken(t, "the second press", place, session, second)
+			rig.requireRequests(t, place, session, []string{place.second}, []string{place.topic, place.second})
+			if left := rig.follows(session); len(left) != 0 {
+				t.Fatalf("the listener's record of %s still holds %v, want none", session, left)
+			}
+		})
 	}
 }
 
@@ -1344,7 +1381,7 @@ func TestTheSubscriberListAddsTheSessionsWithAnOpenRequestThatTheListenerKnows(t
 	readsOf := func(t *testing.T, place unsubscribePlace) ([]subscriber, []string, [][]string) {
 		t.Helper()
 		rig.listener.mu.Lock()
-		rig.listener.registryReads, rig.listener.requests = nil, nil
+		rig.listener.requests = nil
 		rig.listener.mu.Unlock()
 		rows := rig.rows(t, place)
 		var named [][]string
@@ -1357,10 +1394,7 @@ func TestTheSubscriberListAddsTheSessionsWithAnOpenRequestThatTheListenerKnows(t
 				named = append(named, strings.Split(values.Get("ids"), ","))
 			}
 		}
-		rig.listener.mu.Lock()
-		defer rig.listener.mu.Unlock()
-		slices.Sort(rig.listener.registryReads)
-		return rows, rig.listener.registryReads, named
+		return rows, slices.Sorted(slices.Values(rig.listener.idsReadUnder("/v1/registry/"))), named
 	}
 	listed := []string{"ses_follower", "ses_listed", "ses_wide"}
 	for _, place := range rig.places {
@@ -1543,9 +1577,8 @@ func TestUnsubscribeRefusesABroadWildcardSubscriptionAndLeavesItIntact(t *testin
 // The listener stores a record's topics sorted (store.MergedTopics), and a build that reads the
 // record whole keeps that order, so the removal names and removes topics in the stored order
 // however the route's base subjects are read and merged: the topic a 409 NOT_REMOVABLE names is the
-// first matching one in that order, and the topics of subscription.remove_requested, which
-// pendingSubscriptionRemoval compares by JSON equality with a request another build left pending,
-// and of the listener's unsubscribe are the exact ones in that order. One row's record holds a
+// first matching one in that order, and the topics of subscription.remove_requested and of the
+// listener's unsubscribe are the exact ones in that order. One row's record holds a
 // topic over every Dispatch event and one over every event of the issue's project, which only the
 // issue's project form matches; the other's issue is stored under a project other than its key's
 // prefix, and the session follows both of its exact forms.
@@ -2679,7 +2712,7 @@ func sessionReadSizes(t *testing.T, lines []string) []int {
 // never for the whole lists: no GET /v1/sessions without ids, no GET /v1/interests/ without subject
 // and no GET /v1/interests/{id} without subject, over the four lists and the four removals of
 // TestTheSubscriberAnswerIsTheSameAsBefore's records, whose removals answer as that test's golden
-// holds, recorded at the base. An issue followed by 201 sessions lists all 201, read in two session
+// holds. An issue followed by 201 sessions lists all 201, read in two session
 // reads of 200 ids and of 1, the listener's bound (listenerwire.MaxSessionQueryIDs), and an issue
 // nobody follows lists nobody and makes no session read.
 func TestTheSubscriberRouteAsksForOneTopicAndItsSessionsOnly(t *testing.T) {

@@ -205,7 +205,7 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 				envoyURL: listener.url, clock: clock, tracer: fresh, relay: true,
 			})
-			served.broadcastResolveBudget = pastTheRun
+			served.sessionResolveBudget = pastTheRun
 			issue := createTestIssue(t, handler, "SWEEP", "Swept deliveries")
 			document := createProjectDocument(t, handler, "SWEEP", "Runbook", "# Runbook\n\nStep one.\n").ID
 			path := route.path(issue, document)

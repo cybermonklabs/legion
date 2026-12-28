@@ -123,7 +123,7 @@ func (s *server) withUnsubscribeRequests(ctx context.Context, own owner, subscri
 		_, found := added[sessionID]
 		return found
 	})
-	known, err := s.resolveBroadcastSessions(ctx, unregistered)
+	known, err := s.resolveSessions(ctx, unregistered)
 	if err != nil {
 		return nil, err
 	}
