@@ -222,6 +222,7 @@ var stampUnmoved = map[string]string{
 	"going_run_events.name":                 copiedOnce,
 	"going_runs.continues":                  copiedOnce,
 	"going_runs.issues":                     copiedOnce,
+	"messages.body":                         copiedOnce,
 	"request_key_steps.entry":               copiedOnce,
 }
 
