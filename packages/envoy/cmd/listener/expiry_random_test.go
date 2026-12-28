@@ -401,7 +401,7 @@ func (s *randomSchedule) read(listener *randomListener) {
 		unfinished, floor := 0, uint64(0)
 		for _, mail := range waiting {
 			for s.permits(mail) && !seen[mail.sequence] {
-				frame := standIns[host.id].receive(s.t, 1)[0]
+				frame := s.testerFrame(listener, host, standIns[host.id], mail)
 				seen[frame.seq] = true
 				if frame.msg.Header.Get(bus.RelayHeaderGap) == "" {
 					continue
