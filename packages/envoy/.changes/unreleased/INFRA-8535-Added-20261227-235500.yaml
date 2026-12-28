@@ -6,7 +6,8 @@ body: |-
   and tells the sender of each message that ends unread after 72 hours or that its holder refuses. It
   answers `claim`, `read`, `catchup`, `receipt`, `refuse` and `release` of a session, `holders` of Dispatch,
   and `successors` of a listener. A send for a role of a group whose record names the listener goes to a
-  listener as before.
+  listener as before. On a hub the answer to `successors` reaches nobody yet, since no grant lets the
+  service publish into a listener's inbox.
 
   It needs the stores `envoy_role_leases`, `envoy_role_succession`, `envoy_role_outcomes`,
   `envoy_role_groups` and `ENVOY_ROLE_MAILBOXES`, and creates none of them. A new process takes no request
