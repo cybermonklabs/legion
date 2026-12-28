@@ -35,33 +35,36 @@ if [ "$end" != unset ]; then
 fi
 echo "runner-deadline.test.sh: ok, TEST_TIMEOUT 0 runs the command"
 
+ln -s "$(command -v bash)" "$scratch/process-wrapper"
+
 t0=$(date +%s)
-read -r end budget <<<"$(run setup env TEST_TIMEOUT=60 bash -c '
+read -r end budget <<<"$(run setup env TEST_TIMEOUT=50 bash -c '
   sleep 2
   exec bash "$1" env-bun - pkg -- bun' - "$runner")"
 [[ $end =~ ^[0-9]+$ ]] || fail "a wrapper that ran the runner in its own process got LEGION_DEADLINE_END $end"
-((t0 + 54 <= end && end <= t0 + 55)) ||
-  fail "a wrapper that started at or after $t0, spent 2 s and then ran the runner in its own process got LEGION_DEADLINE_END $end, not 55 s after its start"
-[ "$budget" = 60 ] || fail "LEGION_DEADLINE_BUDGET is $budget, not TEST_TIMEOUT's 60"
+((t0 + 44 <= end && end <= t0 + 45)) ||
+  fail "a wrapper that started at or after $t0, spent 2 s and then ran the runner in its own process got LEGION_DEADLINE_END $end, not 45 s after its start"
+[ "$budget" = 50 ] || fail "LEGION_DEADLINE_BUDGET is $budget, not TEST_TIMEOUT's 50"
 echo "runner-deadline.test.sh: ok, a wrapper's setup before exec counts"
 
 t0=$(date +%s)
-read -r end _ <<<"$(run prefork env TEST_TIMEOUT=60 bash -c '
-  sleep 2
-  bash "$1" env-bun - pkg -- bun
-  exit "$?"' - "$runner")"
-((t0 + 54 <= end && end <= t0 + 55)) ||
-  fail "a test that started at or after $t0 and spent 2 s before it started the runner as a child got LEGION_DEADLINE_END $end, not 55 s after the test's start"
+read -r root end _ <<<"$(run prefork env TEST_TIMEOUT=50 bash -c '
+  sleep 3
+  "$1" -c "printf \"%s \" \"\$(date +%s)\"; sleep 2; bash \"\$1\" env-bun - pkg -- bun; exit \"\$?\"" - "$2"
+  exit "$?"' - "$scratch/process-wrapper" "$runner")"
+((end <= root + 45)) ||
+  fail "a test whose process-wrapper started by $root and spent 2 s before it started the runner as a child got LEGION_DEADLINE_END $end, not 45 s after the process-wrapper's start"
+((t0 + 3 + 45 - 1 <= end)) ||
+  fail "the runner counted from a process above Bazel's process-wrapper: LEGION_DEADLINE_END $end, before $((t0 + 47)), 45 s after the earliest start the process-wrapper could have"
 echo "runner-deadline.test.sh: ok, time the test spent before it started the runner counts"
 
 t0=$(date +%s)
-read -r end _ <<<"$(run child env TEST_TIMEOUT=60 bash -c '
-  sleep 2
-  out=$(TEST_TIMEOUT=58 bash "$1" env-bun - pkg -- bun)
-  echo "$out"' - "$runner")"
+read -r end _ <<<"$(run child env TEST_TIMEOUT=50 "$scratch/process-wrapper" -c '
+  bash -c "sleep 2; out=\$(TEST_TIMEOUT=48 bash \"\$1\" env-bun - pkg -- bun); echo \"\$out\"" - "$1"
+  exit "$?"' - "$runner")"
 done=$(date +%s)
-((t0 + 2 + 53 - 1 <= end && end <= done + 53)) ||
-  fail "a runner that a parent started 2 s late with a TEST_TIMEOUT of 58, as rules_itest does, got LEGION_DEADLINE_END $end, not 53 s after the runner's own start"
+((t0 + 2 + 43 - 1 <= end && end <= done + 43)) ||
+  fail "a runner that a parent started 2 s late with a TEST_TIMEOUT of 48, as rules_itest does, got LEGION_DEADLINE_END $end, not 43 s after the runner's own start"
 echo "runner-deadline.test.sh: ok, a child given its own TEST_TIMEOUT counts from its own start"
 
 [ "$(run preset env TEST_TIMEOUT=60 LEGION_DEADLINE_END=123 bash "$runner" env-bun - pkg -- bun)" = "123 unset" ] ||

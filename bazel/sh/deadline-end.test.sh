@@ -15,9 +15,12 @@ fail() {
   exit 1
 }
 
+ln -s "$(command -v bash)" "$scratch/process-wrapper"
+
 late() {
   mkdir "$scratch/$1"
-  env TEST_TMPDIR="$scratch/$1" TEST_TIMEOUT="$2" bash -c '
+  env TEST_TMPDIR="$scratch/$1" TEST_TIMEOUT="$2" "$scratch/process-wrapper" -c '
+    printf "%s " "$(date +%s)"
     sleep "$1"
     if [ "$2" = exec ]; then exec bash "$3" "$4" "$5"; fi
     bash "$3" "$4" "$5"
@@ -25,44 +28,48 @@ late() {
 }
 
 t0=$(date +%s)
-read -r end budget timeout <<<"$(late exec 10 6 exec 10)"
+read -r root end budget timeout <<<"$(late exec 10 6 exec 10)"
 [[ $end =~ ^[0-9]+$ ]] || fail "a test that spent 6 s before it ran deadline.sh got LEGION_DEADLINE_END $end"
-((end < t0 + 10)) ||
-  fail "a test that started at or after $t0 and spent 6 s before it ran deadline.sh 10 in its own process got LEGION_DEADLINE_END $end, at or after Bazel's TERM"
-((t0 + 4 <= end && end <= t0 + 5)) ||
-  fail "a test that started at or after $t0 and spent 6 s before it ran deadline.sh 10 in its own process got LEGION_DEADLINE_END $end, not 5 s after its start"
+((end < root + 10)) ||
+  fail "a test that started by $root and spent 6 s before it ran deadline.sh 10 in its own process got LEGION_DEADLINE_END $end, at or after Bazel's TERM"
+((t0 + 4 <= end && end <= root + 5)) ||
+  fail "a test that started between $t0 and $root and spent 6 s before it ran deadline.sh 10 in its own process got LEGION_DEADLINE_END $end, not 5 s after its start"
 [ "$budget $timeout" = "5 5" ] || fail "deadline.sh 10 exported LEGION_DEADLINE_BUDGET $budget and TEST_TIMEOUT $timeout, not 5 and 5"
 echo "deadline-end.test.sh: ok, time spent before deadline.sh in its own process counts"
 
 t0=$(date +%s)
-read -r end _ <<<"$(late fork 10 6 child 10)"
-((t0 + 4 <= end && end <= t0 + 5)) ||
-  fail "a test that started at or after $t0 and spent 6 s before it started deadline.sh 10 as a child got LEGION_DEADLINE_END $end, not 5 s after the test's start"
-echo "deadline-end.test.sh: ok, time the test spent before it started deadline.sh counts"
+mkdir "$scratch/fork"
+read -r root end _ <<<"$(env TEST_TMPDIR="$scratch/fork" TEST_TIMEOUT=10 bash -c '
+  sleep 3
+  "$1" -c "printf \"%s \" \"\$(date +%s)\"; sleep 6; bash \"\$1\" 10 \"\$2\"; exit \"\$?\"" - "$2" "$3"
+  exit "$?"' - "$scratch/process-wrapper" "$deadline" "$scratch/env-cmd")"
+((end <= root + 5)) ||
+  fail "a test whose process-wrapper started by $root and spent 6 s before it started deadline.sh 10 as a child got LEGION_DEADLINE_END $end, not 5 s after the process-wrapper's start"
+((t0 + 3 + 5 - 1 <= end)) ||
+  fail "deadline.sh counted from a process above Bazel's process-wrapper: LEGION_DEADLINE_END $end, before $((t0 + 7)), 5 s after the earliest start the process-wrapper could have"
+echo "deadline-end.test.sh: ok, the test's start is its process-wrapper's"
 
 t0=$(date +%s)
-read -r end _ <<<"$(env TEST_TMPDIR="$scratch/fork" TEST_TIMEOUT=10 bash -c '
-  sleep 3
-  out=$(TEST_TIMEOUT=7 bash "$1" 10 "$2")
-  echo "$out"' - "$deadline" "$scratch/env-cmd")"
+read -r end _ <<<"$(env TEST_TMPDIR="$scratch/fork" TEST_TIMEOUT=10 "$scratch/process-wrapper" -c '
+  bash -c "sleep 3; out=\$(TEST_TIMEOUT=7 bash \"\$1\" 10 \"\$2\"); echo \"\$out\"" - "$1" "$2"
+  exit "$?"' - "$deadline" "$scratch/env-cmd")"
 ((t0 + 3 + 2 - 1 <= end && end <= $(date +%s) + 2)) ||
   fail "deadline.sh 10 started 3 s late by a parent that passed it its own TEST_TIMEOUT of 7 got LEGION_DEADLINE_END $end, not 2 s after its own start"
 echo "deadline-end.test.sh: ok, a parent that sets its own TEST_TIMEOUT is not the test's start"
 
 t0=$(date +%s)
-read -r end _ <<<"$(late short 10 0 exec 60)"
-((t0 + 4 <= end && end <= t0 + 5)) ||
-  fail "under a Bazel TEST_TIMEOUT of 10 s, deadline.sh 60 got LEGION_DEADLINE_END $end, not 5 s after the start at or after $t0"
+read -r root end _ <<<"$(late short 10 0 exec 60)"
+((t0 + 4 <= end && end <= root + 5)) ||
+  fail "under a Bazel TEST_TIMEOUT of 10 s, deadline.sh 60 got LEGION_DEADLINE_END $end, not 5 s after the start between $t0 and $root"
 echo "deadline-end.test.sh: ok, a Bazel timeout shorter than the deadline bounds the end"
 
-t0=$(date +%s)
-read -r end _ <<<"$(late spent 60 3 exec 6)"
-((end <= t0 + 1)) ||
-  fail "a test that spent 3 s of deadline.sh 6's 1 s budget before it ran deadline.sh got LEGION_DEADLINE_END $end, after the spent end $((t0 + 1))"
+read -r root end _ <<<"$(late spent 59 3 exec 6)"
+((end <= root + 1)) ||
+  fail "a test that spent 3 s of deadline.sh 6's 1 s budget before it ran deadline.sh got LEGION_DEADLINE_END $end, after the spent end $((root + 1))"
 echo "deadline-end.test.sh: ok, a spent budget stays spent"
 
 got=$(late zero 0 0 exec 60) || fail "deadline.sh refused TEST_TIMEOUT 0"
-read -r end _ <<<"$got"
+read -r _ end _ <<<"$got"
 ((end <= $(date +%s) + 1)) || fail "with TEST_TIMEOUT 0 deadline.sh exported LEGION_DEADLINE_END $end, later than 1 s from now"
 echo "deadline-end.test.sh: ok, TEST_TIMEOUT 0 runs the command"
 

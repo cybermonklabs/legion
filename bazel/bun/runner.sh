@@ -12,16 +12,20 @@ if [ -z "${LEGION_DEADLINE_END:-}" ] && [ -n "${TEST_TIMEOUT:-}" ]; then
       if [ "$key" = btime ]; then btime=$value; break; fi
     done </proc/stat
     hz=$(getconf CLK_TCK 2>/dev/null) || hz=100
+    hops=0
+    root=
     while [[ $btime =~ ^[0-9]+$ && $hz =~ ^[1-9][0-9]*$ ]]; do
       read -ra fields <<<"${stat##*) }"
       [[ ${fields[1]:-} =~ ^[0-9]+$ && ${fields[19]:-} =~ ^[0-9]+$ ]] || break
       started=$((btime + fields[19] / hz))
-      [ -n "${TEST_TMPDIR:-}" ] && [ -n "${TEST_TIMEOUT:-}" ] && ((fields[1] > 1)) || break
-      same=0
-      { while IFS= read -r -d '' kv; do
-        case $kv in "TEST_TMPDIR=$TEST_TMPDIR" | "TEST_TIMEOUT=$TEST_TIMEOUT") same=$((same + 1)) ;; esac
-      done <"/proc/${fields[1]}/environ"; } 2>/dev/null
-      ((same == 2)) && { read -r stat <"/proc/${fields[1]}/stat"; } 2>/dev/null || break
+      parent=${fields[1]}
+      [ -z "$root" ] && [ -n "${TEST_TIMEOUT:-}" ] && ((parent >= 1 && ++hops <= 64)) || break
+      { read -r stat <"/proc/$parent/stat"; } 2>/dev/null || break
+      comm=${stat#*(}
+      case ${comm%)*} in
+        process-wrapper | linux-sandbox*) root=$parent ;;
+        *) ((parent > 1)) && grep -qzxF -- "TEST_TIMEOUT=$TEST_TIMEOUT" "/proc/$parent/environ" 2>/dev/null || break ;;
+      esac
     done
     ((started <= now)) || started=$now
   fi
