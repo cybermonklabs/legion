@@ -48,7 +48,7 @@ func TestAWriteUnderACallersLockAnswersWhileAReconnectsHandshakeIsHeld(t *testin
 			direct, closeDirect := connectNATS(t)
 			t.Cleanup(closeDirect)
 			openStore(t, direct)
-			hold := testnats.StartHandshakeHold(t, testnats.URL(t))
+			hold := testnats.StartHandshakeHold(t, serverURL(t))
 			client := bustest.HeldClient(t, hold.URL())
 			t.Cleanup(hold.Release)
 			conn := client.Connection()
@@ -92,7 +92,7 @@ func TestAHeadReadIsNotHeldByAnotherThatOpensTheBucket(t *testing.T) {
 	direct, closeDirect := connectNATS(t)
 	t.Cleanup(closeDirect)
 	openStore(t, direct)
-	hold := testnats.StartReplyHold(t, testnats.URL(t))
+	hold := testnats.StartReplyHold(t, serverURL(t))
 	t.Cleanup(hold.Restore)
 	reader := NewClientReader(bustest.HeldClient(t, hold.URL(), bus.WithReconnectWait(10*time.Millisecond)), WithReaderClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	read := func() (opening <-chan struct{}, answered chan error) {

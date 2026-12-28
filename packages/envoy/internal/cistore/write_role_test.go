@@ -30,7 +30,7 @@ func TestASameRecordCallerIsNotHeldByAWriteWaitingForItsConnection(t *testing.T)
 		begin func(t *testing.T) outage
 	}{
 		{"a write whose read the cut lost", func(t *testing.T) outage {
-			hold := testnats.StartReplyHold(t, testnats.URL(t))
+			hold := testnats.StartReplyHold(t, serverURL(t))
 			t.Cleanup(hold.Restore)
 			return outage{url: hold.URL(), restore: hold.Restore, meet: func(conn *natsgo.Conn, write func()) {
 				held := hold.Hold(ciGet(key))
@@ -43,7 +43,7 @@ func TestASameRecordCallerIsNotHeldByAWriteWaitingForItsConnection(t *testing.T)
 			}}
 		}},
 		{"a write made while a reconnect's handshake is held", func(t *testing.T) outage {
-			hold := testnats.StartHandshakeHold(t, testnats.URL(t))
+			hold := testnats.StartHandshakeHold(t, serverURL(t))
 			t.Cleanup(hold.Release)
 			return outage{url: hold.URL(), restore: hold.Release, meet: func(conn *natsgo.Conn, write func()) {
 				testnats.OwnConnectTimeout(t, conn)

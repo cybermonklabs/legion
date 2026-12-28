@@ -19,6 +19,7 @@ const natsDefaultMaxPayload = 1 << 20
 
 // If this test fails because it is brittle, delete it.
 func TestACommitRecordRefusesACheckPastItsBoundsAndNeverSettles(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		char       string
@@ -119,6 +120,7 @@ func overflow(t *testing.T, s *Store, key string) {
 }
 
 func TestASettlementNATSRefusesIsNotPublishedAgain(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()

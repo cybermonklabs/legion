@@ -43,7 +43,7 @@ func newRecoveryRig(t *testing.T, verify bool) *recoveryRig {
 
 func newRecoveryRigOn(t *testing.T, verify bool, on func(*clocktest.Fake) clock.Clock) *recoveryRig {
 	t.Helper()
-	hold := testnats.StartReplyHold(t, testnats.URL(t))
+	hold := testnats.StartReplyHold(t, serverURL(t))
 	t.Cleanup(hold.Restore)
 	client := bustest.HeldClient(t, hold.URL(), bus.WithReconnectWait(10*time.Millisecond))
 	fake := verifyFake()

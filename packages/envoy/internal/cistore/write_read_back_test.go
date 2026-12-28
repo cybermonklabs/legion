@@ -23,7 +23,7 @@ func TestAWriteWhoseCreateOrUpdateTheDropLostIsReadBackOnceTheConnectionIsBack(t
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := head{"example-org", "example-repo", "45", "4545454545454545454545454545454545454545"}
-			hold := testnats.StartReplyHold(t, testnats.URL(t))
+			hold := testnats.StartReplyHold(t, serverURL(t))
 			t.Cleanup(hold.Restore)
 			client := bustest.HeldClient(t, hold.URL(), bus.WithReconnectWait(10*time.Millisecond))
 			s := openStore(t, bustest.Fixture(client.Conn))

@@ -32,7 +32,7 @@ func newCILossRig(t *testing.T) *ciLossRig {
 	direct, closeDirect := connectNATS(t)
 	t.Cleanup(closeDirect)
 	store := openStore(t, direct)
-	hold := testnats.StartReplyHold(t, testnats.URL(t))
+	hold := testnats.StartReplyHold(t, serverURL(t))
 	t.Cleanup(hold.Restore)
 	client := bustest.HeldClient(t, hold.URL(), bus.WithReconnectWait(10*time.Millisecond))
 	return &ciLossRig{hold: hold, conn: client.Connection(), ctx: testwait.Context(t), store: store}
