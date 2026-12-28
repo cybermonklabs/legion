@@ -130,8 +130,13 @@ func TestAClaimNamingAnIDNoConsumerCanBeNamedForIsRefused400(t *testing.T) {
 				}
 				return
 			}
-			if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), "no message of "+row.replaced+" is handed over") {
-				t.Errorf("a claim naming %q answered %d %s; want 200 with the rule's refusal as its warning", row.replaced, recorder.Code, recorder.Body.String())
+			var landed roleSetResponse
+			if err := json.Unmarshal(recorder.Body.Bytes(), &landed); recorder.Code != http.StatusOK || err != nil ||
+				!slices.ContainsFunc(landed.Warnings, func(warning string) bool { return strings.Contains(warning, row.replaced) }) {
+				t.Errorf("a claim naming %q answered %d %s; want 200 with the rule's warning naming it", row.replaced, recorder.Code, recorder.Body.String())
+			}
+			if n := rig.handoverRecords(t, handoverRole, row.replaced, handoverNew); n != 1 {
+				t.Errorf("role %s holds %d handover records from %s to %s; want exactly one, pending", handoverRole, n, row.replaced, handoverNew)
 			}
 			if err != nil || claim.HolderSessionID != handoverNew {
 				t.Errorf("role %s's claim names %q (%v); want %s", handoverRole, claim.HolderSessionID, err, handoverNew)
@@ -155,10 +160,10 @@ func TestAHandoverPassTellsAMessageToTheReplacedSessionByEitherFormOfItsTopic(t 
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			data := []byte(`{"event_id":"evt-handover","topic":"` + c.topic + `","message":"m"}`)
-			if _, kind := takenFrame(data, "some-role", "ses_gone", true); kind != c.want {
+			if _, kind := takenFrame(contracts.LegacyAgentSubject("ses_gone"), data, "some-role", "ses_gone", true); kind != c.want {
 				t.Errorf("a handover pass takes a message on %s as %v; want %v", c.topic, kind, c.want)
 			}
-			if _, kind := takenFrame(data, "some-role", "ses_gone", false); kind != takenNone {
+			if _, kind := takenFrame(contracts.LegacyAgentSubject("ses_gone"), data, "some-role", "ses_gone", false); kind != takenNone {
 				t.Errorf("a takeover pass of a record that names no successor takes a message on %s as %v; want it copied nowhere", c.topic, kind)
 			}
 		})
@@ -173,19 +178,20 @@ func TestAHandedOverMessageKeepsOneIdentityAcrossHops(t *testing.T) {
 	}
 	hop := func(t *testing.T, data []byte, previous, successor string, seq uint64) published {
 		t.Helper()
-		frame, kind := takenFrame(data, "some-role", previous, true)
+		frame, kind := takenFrame(contracts.LegacyAgentSubject(previous), data, "some-role", previous, true)
 		if kind != takenDirectCopy {
 			t.Fatalf("a handover pass of %s takes %s as %v; want a direct copy", previous, data, kind)
 		}
 		var got published
 		cfg := listenerDeliveryHandlerConfig{
+			client: &bus.Client{},
 			keepPublish: func(_ context.Context, subject string, item contracts.Envelope, msgID string, _ bus.Keep) (bus.StoredAck, error) {
 				got = published{item: item, msgID: msgID}
 				return bus.StoredAck{Sequence: seq + 100}, nil
 			},
 		}
 		holdDeliveryBounds(&cfg)
-		if err := handOverDirectFrame(t.Context(), cfg, previous, successor, frame, seq); err != nil {
+		if err := handOverDirectFrame(t.Context(), cfg, previous, successor, frame, bus.StoredMessage{Sequence: seq, Keep: bus.Keep{Origin: contracts.LegacyAgentSubject(previous)}}); err != nil {
 			t.Fatalf("hand %s's frame %d over to %s: %v", previous, seq, successor, err)
 		}
 		return got

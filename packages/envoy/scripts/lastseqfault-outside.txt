@@ -1,4 +1,0 @@
-TestLastSeqFaultTheRoleClaim/every-copy/before-reads/envoy
-TestLastSeqFaultTheRoleClaim/every-copy/before-reads/planted-success
-TestLastSeqFaultTheRoleClaimBeforeLanding/every-copy/after-reads/envoy
-TestLastSeqFaultTheRoleClaimBeforeLanding/every-copy/after-reads/planted-success

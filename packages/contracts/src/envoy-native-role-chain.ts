@@ -1,7 +1,7 @@
-import { formatNatsTimeStamp, JSON_SEQUENCE_MAX, parseNatsTimeStamp } from "./envoy-native-frames";
+import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import { RecordReader } from "./envoy-native-record-reader";
 import { isNativeSessionId } from "./envoy-native-subjects";
-import { wholeNumberText } from "./envoy-native-text";
+import { pageTake, wholeNumberText } from "./envoy-native-text";
 
 export const ROLE_CHAIN_PROTOCOL = 1;
 export const ROLE_CHAIN_KINDS = ["chain"] as const;
@@ -39,7 +39,6 @@ export interface RoleChainRequest {
 export interface RoleChainRow {
   readonly successor: string;
   readonly predecessor: string;
-  readonly effective_end: bigint;
   readonly state: RoleChainState;
 }
 
@@ -119,14 +118,9 @@ export function encodeRoleChainRequest(request: RoleChainRequest): string {
 }
 
 function readRow(reader: RecordReader): RoleChainRow {
-  const successor = reader.session("successor");
-  const predecessor = reader.session("predecessor");
-  const end = parseNatsTimeStamp(reader.string("effective_end"));
-  if (end === undefined) reader.fail("effective_end is not a Nats-Time-Stamp");
   return {
-    successor,
-    predecessor,
-    effective_end: end,
+    successor: reader.session("successor"),
+    predecessor: reader.session("predecessor"),
     state: reader.oneOf("state", ROLE_CHAIN_STATES),
   };
 }
@@ -154,10 +148,20 @@ function checkPage(
   });
 }
 
+function checkAnswered(request: RoleChainRequest | null): void {
+  if (request === null) return;
+  try {
+    encodeRoleChainRequest(request);
+  } catch (error) {
+    throw new TypeError(`${ANSWER}: the request it answers: ${(error as Error).message}`);
+  }
+}
+
 export function decodeRoleChainAnswer(
   body: string | Uint8Array,
   request: RoleChainRequest | null
 ): RoleChainAnswer {
+  checkAnswered(request);
   const reader = RecordReader.parse(ANSWER, body, ROLE_CHAIN_ANSWER_MAX_BYTES);
   reader.protocol(ROLE_CHAIN_PROTOCOL);
   const outcome = reader.oneOf("outcome", ROLE_CHAIN_OUTCOMES);
@@ -189,7 +193,7 @@ function rowText(row: RoleChainRow): string {
   if (!ROLE_CHAIN_STATES.includes(row.state)) {
     throw new TypeError(`${ANSWER}: unknown state ${JSON.stringify(row.state)}`);
   }
-  return `{"successor":"${row.successor}","predecessor":"${row.predecessor}","effective_end":"${formatNatsTimeStamp(row.effective_end)}","state":"${row.state}"}`;
+  return `{"successor":"${row.successor}","predecessor":"${row.predecessor}","state":"${row.state}"}`;
 }
 
 export function encodeRoleChainAnswer(
@@ -229,13 +233,5 @@ export function roleChainRowBytes(row: RoleChainRow): number {
 }
 
 export function roleChainPageTake(rowBytes: readonly number[]): number {
-  let used = ROLE_CHAIN_PAGE_METADATA_MAX_BYTES;
-  let taken = 0;
-  for (const bytes of rowBytes) {
-    const next = used + bytes + (taken === 0 ? 0 : 1);
-    if (next > ROLE_CHAIN_ANSWER_MAX_BYTES) break;
-    used = next;
-    taken += 1;
-  }
-  return taken;
+  return pageTake(rowBytes, ROLE_CHAIN_PAGE_METADATA_MAX_BYTES, ROLE_CHAIN_ANSWER_MAX_BYTES);
 }

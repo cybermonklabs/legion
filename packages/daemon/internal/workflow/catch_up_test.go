@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
+const wantGatedCatchUp = "\n\nRegister only missing design-gate steps with `register_gate`. If you register both documents, register Verification before the spec. For a gated step, register the version sent for approval or already approved."
+
 func TestARootArchitectIsToldItsTreeAtEachLaunchsReady(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -33,12 +35,14 @@ func TestARootArchitectIsToldItsTreeAtEachLaunchsReady(t *testing.T) {
 			seedAdmittedTree(t, pool, 1)
 			engine := testEngine(tc.policy, nil)
 			gates := "spec(gated=true,unregistered=true)"
+			guidance := wantGatedCatchUp
 			if tc.policy == config.DesignGateOff {
 				gates = "spec(gated=false,unregistered=true)"
+				guidance = "\n\nRegister the current spec with `register_gate`. Do not request approval for this registration."
 			}
 			told := func(generation, launch int) string {
 				return fmt.Sprintf("gen=%d launch=%d gates=%s issues=LEGION-1,LEGION-2 reason=the tree of LEGION-1 at generation %d as the daemon records it now; start or resume it as your role says",
-					generation, launch, gates, generation)
+					generation, launch, gates, generation) + guidance
 			}
 
 			claimReady(t, pool, engine, "LEGION-1", claim.RoleArchitect, 1)
@@ -259,6 +263,7 @@ func TestACatchUpNamesEveryIssueWaitingForTheArchitectsAcceptance(t *testing.T) 
 			claimReady(t, pool, testEngine(config.DesignGateRootIssues, nil), root.Key, claim.RoleArchitect, 1)
 			got := catchUps(t, pool)
 			want := fmt.Sprintf("gen=1 launch=1 gates=spec(gated=true,unregistered=true) issues=LEGION-1,LEGION-2 reason=%s", tc.want)
+			want += wantGatedCatchUp
 			if len(got) != 1 || got[0] != want {
 				t.Fatalf("catch-ups %v; want [%s]", got, want)
 			}

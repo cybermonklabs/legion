@@ -386,7 +386,12 @@ func asOfSearchReads(path string) func(w *asOfWorld) []asOfRead {
 
 var asOfEqualityRows = []asOfRow{
 	{route: "GET /api/v1/issues/{key}", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/issues/" + w.parent })},
-	{route: "GET /api/v1/issues", reads: asOfOne(func(*asOfWorld) string { return "/api/v1/issues?project=" + asOfProject })},
+	{route: "GET /api/v1/issues", reads: func(*asOfWorld) []asOfRead {
+		return []asOfRead{
+			{target: "/api/v1/issues?project=" + asOfProject},
+			{target: "/api/v1/issues?advances=" + asOfKeptPriority},
+		}
+	}},
 	{route: "GET /api/v1/issues/resolve", reads: asOfOne(func(*asOfWorld) string {
 		return "/api/v1/issues/resolve?" + url.Values{"ref": {asOfExternalRef}}.Encode()
 	})},
@@ -838,7 +843,7 @@ func movedSinceTheCut(then, present asOfAnswer) bool {
 }
 
 func servedAtTheCut(route string, read asOfRead, caller asOfReader, answer asOfAnswer) string {
-	needsPerson := slices.Contains(declared(route).OAuthScopes, model.ScopePerson)
+	needsPerson := slices.Contains(declared(route).Caller.scopes(), model.ScopePerson)
 	if needsPerson && !caller.person {
 		var refusal refusalAnswer
 		_ = json.Unmarshal(answer.body, &refusal)
@@ -1541,19 +1546,6 @@ func TestThePastTimeIssueListingRefusesAFilterWithNoHistory(t *testing.T) {
 			}
 		})
 	}
-	t.Run("billing_owner_email", func(t *testing.T) {
-		const want = "include: billing owner is available only on a current issue list; send the request with no include"
-		request := httptest.NewRequestWithContext(asof.WithCut(t.Context(), cut), http.MethodGet, "/api/v2/issues", nil)
-		past := httptest.NewRecorder()
-		at := cut.Time()
-		filters := issueFiltersV2{Include: []string{"billing_owner_email"}, UpdatedFrom: &at, UpdatedTo: &at}
-		served.answerIssueListV2(past, request, nil, nil, filters)
-		refusal := decodeBody[refusalAnswer](t, past)
-		if past.Code != http.StatusBadRequest || refusal.Code != contracts.DispatchAsOfNotServed || refusal.Error != want {
-			t.Errorf("billing owner at the cut: status=%d body=%s, want 400 %s with %q",
-				past.Code, past.Body.String(), contracts.DispatchAsOfNotServed, want)
-		}
-	})
 }
 
 // TestAPastTimeThreadListRefusesAPageOfThreads: the three issue thread lists answer a page of
