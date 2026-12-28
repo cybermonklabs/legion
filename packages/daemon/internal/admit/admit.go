@@ -1648,7 +1648,7 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	if err := a.engine.WriteIssue(ctx, tx, written); err != nil {
 		return fmt.Errorf("record re-admission %s: %w", stored.Key, err)
 	}
-	if err := a.carryOpenDefects(ctx, tx, stored.Key, stored.Generation); err != nil {
+	if err := a.carryOpenDefects(ctx, tx, stored.Key, oldGeneration, stored.Generation, orphan); err != nil {
 		return err
 	}
 	if err := a.engine.EndOpenRetro(ctx, tx, stored, record.RetroEndTodo); err != nil {
@@ -1741,19 +1741,26 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	return a.engine.ClearTreeGeneration(ctx, tx, stored.Tree, oldGeneration, a.now())
 }
 
-func (a *Admission) carryOpenDefects(ctx context.Context, tx pgx.Tx, key string, generation uint64) error {
+func (a *Admission) carryOpenDefects(ctx context.Context, tx pgx.Tx, key string, from, generation uint64, keepsPlan bool) error {
 	open, err := a.store.OpenDefects(ctx, tx, key)
 	if err != nil {
 		return fmt.Errorf("read the open defects of re-admitted %s: %w", key, err)
 	}
-	ids := make([]int64, 0, len(open))
+	byTask := map[string][]int64{}
 	for _, defect := range open {
-		if defect.Kind == record.DefectKindRequest || defect.Kind == record.DefectKindDefect {
-			ids = append(ids, defect.ID)
+		if defect.Kind != record.DefectKindRequest && defect.Kind != record.DefectKindDefect {
+			continue
 		}
+		task := ""
+		if keepsPlan && defect.CarriedBy == from {
+			task = defect.CarriedTask
+		}
+		byTask[task] = append(byTask[task], defect.ID)
 	}
-	if err := a.store.CarryDefects(ctx, tx, key, generation, "", ids); err != nil {
-		return fmt.Errorf("carry the open requests and defects of re-admitted %s to generation %d: %w", key, generation, err)
+	for _, task := range slices.Sorted(maps.Keys(byTask)) {
+		if err := a.store.CarryDefects(ctx, tx, key, generation, task, byTask[task]); err != nil {
+			return fmt.Errorf("carry the open requests and defects of re-admitted %s to generation %d: %w", key, generation, err)
+		}
 	}
 	return nil
 }
