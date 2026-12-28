@@ -495,6 +495,56 @@ func TestTheListenerActsForNoUnnamedProjectWhileItCannotReadThePrivateProjects(t
 	}
 }
 
+func TestARegistrationRenewsNoClaimOfAnUnnamedProjectWhileItCannotReadThePrivateProjects(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		role    string
+		private bool
+		blind   bool
+		renews  bool
+	}{
+		{"PRIV's role while the list reads PRIV public (control)", privRole, false, false, true},
+		{"PRIV's role made private, past the stale bound", privRole, true, true, false},
+		{"PUB's role past the stale bound", "legion-pub-pub-4-architect", false, true, false},
+		{"INFRA's own role past the stale bound", "legion-infra-infra-3-architect", false, true, true},
+		{"a role of no project past the stale bound", "lead-reviewer", false, true, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var offset atomic.Int64
+			rig := newPrivateRigWith(t, privateRigOptions{now: func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }})
+			token := rig.namedToken(privIntruder, "INFRA")
+			requireStatus(t, rig.subscribe(t, token, privIntruder), http.StatusOK, "the INFRA session's registration")
+			requireStatus(t, rig.claimAs(t, token, privIntruder, row.role), http.StatusOK, "the INFRA session's claim while its project is public")
+			if row.private {
+				rig.makePrivate(t, "PRIV")
+			}
+			if row.blind {
+				offset.Store(int64(privateProjectsStale + time.Minute))
+				if projects, ok := rig.private.current(); ok {
+					t.Fatalf("control: past the stale bound the copy still holds a list it may act on: %v", projects)
+				}
+			}
+			before, err := rig.deps.registry.RoleClaim(t.Context(), row.role)
+			if err != nil {
+				t.Fatalf("read the claim of %s: %v", row.role, err)
+			}
+			requireStatus(t, rig.subscribe(t, token, privIntruder), http.StatusOK, "the INFRA session's heartbeat")
+			after, err := rig.deps.registry.RoleClaim(t.Context(), row.role)
+			if err != nil {
+				t.Fatalf("read the claim of %s after the heartbeat: %v", row.role, err)
+			}
+			if after.HolderSessionID != privIntruder {
+				t.Errorf("the heartbeat left the claim of %s naming %q, want %s: a list the listener cannot read frees no claim", row.role, after.HolderSessionID, privIntruder)
+			}
+			if renewed := after.Revision != before.Revision; renewed != row.renews {
+				t.Errorf("the heartbeat renewed the claim of %s: %t (revision %d to %d), want %t", row.role, renewed, before.Revision, after.Revision, row.renews)
+			}
+		})
+	}
+}
+
 func TestAPrivateProjectsSessionsRolesAndTopicsAreHiddenFromATokenThatDoesNotNameIt(t *testing.T) {
 	t.Parallel()
 	const service = "ses_service_for_priv"
@@ -926,6 +976,40 @@ func TestAPrivateHoldRechecksTheListBeforeEachDecision(t *testing.T) {
 	private.recordRead(nil, "")
 	if refusal := hold.roleRefusal(privRole); refusal != nil {
 		t.Errorf("a hold whose list recovered still refused a public project's role: %+v", refusal)
+	}
+}
+
+func TestAPrivateHoldRenewsOnlyWhatTheListShowsAndFreesOnlyWhatItRefuses(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	private := newPrivateProjects(nil, logging.New("test"))
+	private.now = func() time.Time { return now }
+	private.recordRead([]string{"PRIV"}, "")
+	hold := &privateHold{named: []string{"INFRA"}, source: private}
+	type verdict struct{ keeps, renews bool }
+	judge := func(role string) verdict { return verdict{hold.keepsRole(role), hold.renewsRole(role)} }
+	read := map[string]verdict{
+		privRole:                         {false, false},
+		"legion-pub-pub-4-architect":     {true, true},
+		"legion-infra-infra-3-architect": {true, true},
+		"lead-reviewer":                  {true, true},
+	}
+	for role, want := range read {
+		if got := judge(role); got != want {
+			t.Errorf("with the list read, %s: keeps %t renews %t, want keeps %t renews %t", role, got.keeps, got.renews, want.keeps, want.renews)
+		}
+	}
+	now = now.Add(privateProjectsStale + time.Nanosecond)
+	blind := map[string]verdict{
+		privRole:                         {true, false},
+		"legion-pub-pub-4-architect":     {true, false},
+		"legion-infra-infra-3-architect": {true, true},
+		"lead-reviewer":                  {true, true},
+	}
+	for role, want := range blind {
+		if got := judge(role); got != want {
+			t.Errorf("past the stale bound, %s: keeps %t renews %t, want keeps %t renews %t", role, got.keeps, got.renews, want.keeps, want.renews)
+		}
 	}
 }
 

@@ -328,9 +328,16 @@ func writeEdgeReleaseRefusal(ctx context.Context, w http.ResponseWriter, r *http
 	refusals.writeError(w, r, refusedEdgeReleaseFailed, http.StatusServiceUnavailable, fmt.Sprintf("%s: %s", edgeReleaseFailedPrefix, err))
 }
 
-func (h *edgeTopicHold) holdsRole(role string) bool {
+func (h *edgeTopicHold) keepsRole(role string) bool {
 	if h != nil && h.private != nil {
-		return h.private.holdsRole(role)
+		return h.private.keepsRole(role)
+	}
+	return h == nil || roleOfProjects(role, h.projects)
+}
+
+func (h *edgeTopicHold) renewsRole(role string) bool {
+	if h != nil && h.private != nil {
+		return h.private.renewsRole(role)
 	}
 	return h == nil || roleOfProjects(role, h.projects)
 }
@@ -344,7 +351,7 @@ func (h *edgeTopicHold) releaseRefusedRoles(ctx context.Context, registry *store
 			return nil, nil
 		}
 	}
-	release, err := registry.ReleaseRefusedRoleClaims(ctx, h.sessionID, h.holdsRole)
+	release, err := registry.ReleaseRefusedRoleClaims(ctx, h.sessionID, h.keepsRole)
 	released := release.Released
 	h.scanCause = release.ScanCause
 	line := "edge listener released a role claim of a project the session's token does not list"

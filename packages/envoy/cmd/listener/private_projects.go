@@ -491,10 +491,21 @@ func (h *privateHold) shownAgents(agents []legionagents.Agent) ([]legionagents.A
 	return shown, nil
 }
 
-func (h *privateHold) holdsRole(key string) bool {
+// keepsRole answers whether a registration leaves the session's claim of role standing: it frees
+// only a claim the list shows refused, so a public project's claim outlives a read that failed.
+func (h *privateHold) keepsRole(key string) bool {
 	project, _ := contracts.ParseRoleClaimKey(key)
 	refused, err := h.refuses(project)
 	return err != nil || !refused
+}
+
+// renewsRole answers whether a registration renews the session's claim of role: only where the
+// list shows its project is not refused, so without a list no claim of a project the token does
+// not name is kept live.
+func (h *privateHold) renewsRole(key string) bool {
+	project, _ := contracts.ParseRoleClaimKey(key)
+	refused, err := h.refuses(project)
+	return err == nil && !refused
 }
 
 func (h *privateHold) roleRefusal(role string) *edgeRefusal {
