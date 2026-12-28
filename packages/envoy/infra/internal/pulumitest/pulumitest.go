@@ -97,6 +97,11 @@ func pulumiHome(t testing.TB) string {
 	return home
 }
 
+func Home(t testing.TB) string {
+	t.Helper()
+	return pulumiHome(t)
+}
+
 func newHome() (string, error) {
 	source := os.Getenv(DockerPluginEnv)
 	if source == "" {
@@ -146,7 +151,21 @@ func Plugin(t testing.TB) string {
 }
 
 func runfilePlugin() (string, error) {
-	path := testcheckout.Runfile(pluginRunfile)
+	return pluginAt(pluginRunfile)
+}
+
+func PluginAt(t testing.TB, runfile string) string {
+	t.Helper()
+	requireMain(t)
+	path, err := pluginAt(runfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func pluginAt(runfile string) (string, error) {
+	path := testcheckout.Runfile(runfile)
 	info, err := os.Stat(path)
 	if err != nil {
 		return "", fmt.Errorf("the envoy-infra plugin of the live tests: %w\n%s", err, pluginTarget)

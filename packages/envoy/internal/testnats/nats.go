@@ -365,26 +365,62 @@ func stopBeforeGivingUp(t testing.TB, servers []*Server) {
 type serverStop struct {
 	server *Server
 	began  time.Time
+	shut   chan struct{}
 	down   chan struct{}
 	took   time.Duration
 }
 
 func startStop(server *Server) *serverStop {
-	return startStopOn(server, server.detach(), time.Now())
+	return startStopOn(server, server.detach(), time.Now(), (*natsserver.Server).Shutdown)
 }
 
-func startStopOn(server *Server, srv *natsserver.Server, began time.Time) *serverStop {
+func startStopOn(server *Server, srv *natsserver.Server, began time.Time, shutdown func(*natsserver.Server)) *serverStop {
 	if srv == nil {
 		return nil
 	}
-	stop := &serverStop{server: server, began: began, down: make(chan struct{})}
+	stop := &serverStop{server: server, began: began, shut: make(chan struct{}), down: make(chan struct{})}
 	go func() {
-		srv.Shutdown()
+		shutdownBegan := time.Now()
+		shutdown(srv)
 		srv.WaitForShutdown()
+		took := time.Since(shutdownBegan)
+		close(stop.shut)
+		awaitConsumerSaves(took)
 		stop.took = time.Since(stop.began)
 		close(stop.down)
 	}()
 	return stop
+}
+
+func (s *serverStop) endedBy(end time.Time, bounded bool) bool {
+	var expired <-chan time.Time
+	if bounded {
+		timer := time.NewTimer(time.Until(end))
+		defer timer.Stop()
+		expired = timer.C
+	}
+	select {
+	case <-s.down:
+		return true
+	case <-expired:
+	}
+	select {
+	case <-s.down:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *serverStop) late() string {
+	what := "had not shut down"
+	select {
+	case <-s.shut:
+		what = "had shut down but still saved a consumer's state"
+	default:
+	}
+	return fmt.Sprintf("the NATS server %s (store %s) %s %s after its stop began",
+		s.server.label(), s.server.store, what, time.Since(s.began).Round(time.Millisecond))
 }
 
 func stopInTurn(t testing.TB, servers []*Server, end time.Time, bounded bool, cutoff string, live bool) {
@@ -434,7 +470,7 @@ func stopInTurn(t testing.TB, servers []*Server, end time.Time, bounded bool, cu
 			reportLate(t, nil, stopped, pending, cutoff)
 			return
 		}
-		stop := startStopOn(pending[i], srv, began)
+		stop := startStopOn(pending[i], srv, began, (*natsserver.Server).Shutdown)
 		pending = slices.Delete(pending, i, i+1)
 		if stop == nil {
 			continue
@@ -678,8 +714,7 @@ func reportLate(t testing.TB, current *serverStop, stopped []*serverStop, unbegu
 	if len(waiting) > 0 {
 		others += "; these had not begun their stop: " + strings.Join(waiting, ", ")
 	}
-	t.Errorf("the NATS server %s (store %s) had not shut down %s after its stop began, %s%s",
-		current.server.label(), current.server.store, time.Since(current.began).Round(time.Millisecond), cutoff, others)
+	t.Errorf("%s, %s%s", current.late(), cutoff, others)
 	return true
 }
 
@@ -729,12 +764,13 @@ func (s *Server) admitStop(observed *natsserver.Server, live bool, end time.Time
 }
 
 func (s *Server) LameDuck() error {
-	srv := s.detach()
-	if srv == nil {
+	stop := startStopOn(s, s.detach(), time.Now(), (*natsserver.Server).LameDuckShutdown)
+	if stop == nil {
 		return nil
 	}
-	srv.LameDuckShutdown()
-	srv.WaitForShutdown()
+	if end, bounded := testwait.MainGiveUpAt(); !stop.endedBy(end, bounded) {
+		return fmt.Errorf("%s, when every wait for a fact gives up", stop.late())
+	}
 	return nil
 }
 
@@ -1194,6 +1230,7 @@ func (s *Server) launch(t testing.TB) startTimes {
 
 func (s *Server) begin(t testing.TB, end waitEnd) *launching {
 	t.Helper()
+	requireKnownServer(t)
 	s.mu.Lock()
 	retiring := s.retiring
 	s.mu.Unlock()
@@ -1244,8 +1281,7 @@ func (l *launching) abandon() {
 
 func (l *launching) retire(down chan<- struct{}) {
 	<-l.returned
-	l.srv.Shutdown()
-	l.srv.WaitForShutdown()
+	<-startStopOn(l.server, l.srv, time.Now(), (*natsserver.Server).Shutdown).down
 	close(down)
 }
 
