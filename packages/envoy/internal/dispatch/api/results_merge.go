@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -352,7 +353,7 @@ func (c *comparisonReader) landingsFrom(ctx context.Context, repo, branch, merge
 		return set
 	}
 	pulls, err := c.facts.Landings(ctx, repo, branch, merge)
-	if err != nil {
+	if err != nil && !errors.Is(err, errCloseFactMissing) {
 		slog.Warn("dispatch: read the landing of a branch", "repo", repo, "branch", branch, "error", err)
 	}
 	set := mergeSet{pulls: pulls, read: err == nil}
