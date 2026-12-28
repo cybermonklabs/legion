@@ -329,3 +329,25 @@ func outboxSettled(t testing.TB, database, issue string) (string, error) {
 	}
 	return fmt.Sprintf("the outbox published the comment event after %d failed attempts", attempts), nil
 }
+
+func TestADroppedConnectionNeedsAReconnectLineOfItsOwn(t *testing.T) {
+	const listener, lane = "envoy-listener audit-host-1", "envoy-role-lane"
+	structured := `{"time":"2026-12-24T22:43:57.1Z","level":"INFO","msg":"envoy nats reconnected","name":"` + listener + `","server":"2 of 3"}` + "\n"
+	text := `time=2026-12-24T22:43:57.100Z level=INFO msg="envoy nats reconnected" name=` + lane + ` server="2 of 3"` + "\n"
+	plain := `2026/12/24 22:43:57 INFO envoy nats reconnected name="` + listener + `" server="2 of 3"` + "\n"
+	for _, row := range []struct {
+		name, output     string
+		dropped, missing []string
+	}{
+		{"a line of each", structured + text, []string{listener, lane}, nil},
+		{"one line for two connections of a name", plain, []string{listener, listener}, []string{listener}},
+		{"another connection's line", text, []string{listener}, []string{listener}},
+		{"a line of another message", strings.ReplaceAll(structured, "reconnected", "disconnected"), []string{listener}, []string{listener}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if missing := unreconnected(row.dropped, row.output); !slices.Equal(missing, row.missing) {
+				t.Fatalf("no reconnect line of %q, want %q", missing, row.missing)
+			}
+		})
+	}
+}

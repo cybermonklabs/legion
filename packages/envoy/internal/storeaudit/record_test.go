@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 const (
@@ -197,7 +199,7 @@ func attribute(line, key string) (string, bool) {
 	return value, true
 }
 
-func readOutput(out string, served int, messages []string) ([]naming, map[string]int) {
+func readOutput(out string, served, settled int, p process) ([]naming, map[string]int) {
 	named, logged := map[string]naming{}, map[string]int{}
 	offset := 0
 	for line := range strings.Lines(out) {
@@ -209,10 +211,10 @@ func readOutput(out string, served int, messages []string) ([]naming, map[string
 			}
 			named[store] = n
 		}
-		offset += len(line)
-		if message, ok := attribute(strings.TrimSpace(line), "msg"); ok && slices.Contains(messages, message) {
+		if message, ok := attribute(strings.TrimSpace(line), "msg"); ok && (slices.Contains(p.success, message) || slices.Contains(p.refused, message) && (offset < served || offset >= settled)) {
 			logged[message]++
 		}
+		offset += len(line)
 	}
 	stores := make([]naming, 0, len(named))
 	for _, store := range slices.Sorted(maps.Keys(named)) {
@@ -412,4 +414,92 @@ func keepOutput(t testing.TB, name string, content []byte) {
 func lastLines(out string, n int) string {
 	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
 	return strings.Join(lines[max(0, len(lines)-n):], "\n")
+}
+
+func TestAnAPISubjectNamesItsRequestAndStore(t *testing.T) {
+	for _, row := range []struct {
+		subject, want string
+		known, writes bool
+	}{
+		{"$JS.API.STREAM.CREATE.S", "CREATE S", true, true},
+		{"$JS.API.STREAM.UPDATE.S", "UPDATE S", true, true},
+		{"$JS.API.STREAM.DELETE.S", "DELETE S", true, true},
+		{"$JS.API.STREAM.RESTORE.S", "RESTORE S", true, true},
+		{"$JS.API.STREAM.PURGE.S", "PURGE S", true, false},
+		{"$JS.API.STREAM.INFO.KV_a", "INFO KV_a", true, false},
+		{"$JS.API.STREAM.MSG.GET.S", "MSG.GET S", true, false},
+		{"$JS.API.STREAM.MSG.DELETE.S", "MSG.DELETE S", true, false},
+		{"$JS.API.STREAM.NAMES", "NAMES", true, false},
+		{"$JS.API.STREAM.CREATE.", "", false, false},
+		{"$JS.API.STREAM.CREATE.a.b", "", false, false},
+		{"$JS.API.STREAM.SNAPSHOT.S", "", false, false},
+		{"$JS.API.CONSUMER.INFO.S.d", "CONSUMER.INFO S", true, false},
+		{"$JS.API.CONSUMER.CREATE.S", "CONSUMER.CREATE S", true, false},
+		{"$JS.API.CONSUMER.CREATE.S.d.notifications.>", "CONSUMER.CREATE S", true, false},
+		{"$JS.API.CONSUMER.DURABLE.CREATE.S.d", "CONSUMER.DURABLE.CREATE S", true, false},
+		{"$JS.API.CONSUMER.MSG.NEXT.S.d", "", false, false},
+		{"$JS.API.CONSUMER.DELETE.S.d", "", false, false},
+		{"$JS.API.INFO", "", false, false},
+	} {
+		got, known := requestOf(row.subject)
+		if known != row.known || known && (got.String() != row.want || got.writes() != row.writes) {
+			t.Errorf("%s reads as %q (known %t, a write %t), want %q (%t, %t)", row.subject, got, known, got.writes(), row.want, row.known, row.writes)
+		}
+	}
+}
+
+func TestATraceLineGivesTheClientsRequest(t *testing.T) {
+	const at = "[1] 2026/12/23 01:00:00.000001 [TRC] "
+	for _, row := range []struct {
+		name, line, subject string
+		cid                 uint64
+		bad                 bool
+	}{
+		{"a publish", at + `127.0.0.1:40001 - cid:9 - "v:go:dispatch" - "RUN1/dispatch/machine" - <<- [PUB $JS.API.STREAM.NAMES _INBOX.x 2]`, "$JS.API.STREAM.NAMES", 9, false},
+		{"a publish with a header, over IPv6", at + `[::1]:40001 - cid:12 - <<- [HPUB $JS.API.STREAM.INFO.S _INBOX.x 12 14]`, "$JS.API.STREAM.INFO.S", 12, false},
+		{"a consumer's read", at + `127.0.0.1:40001 - cid:9 - <<- [PUB $JS.API.CONSUMER.INFO.S.d _INBOX.x 0]`, "$JS.API.CONSUMER.INFO.S.d", 9, false},
+		{"a route's forward", at + `127.0.0.1:40001 - rid:9 - <<- [RMSG RUN1 $JS.API.STREAM.NAMES 2]`, "", 0, false},
+		{"the system's own", at + `SYSTEM - <<- [PUB $JS.API.STREAM.NAMES _INBOX.x 2]`, "", 0, false},
+		{"an outgoing message", at + `127.0.0.1:40001 - cid:9 - ->> [MSG $JS.API.STREAM.NAMES 1 2]`, "", 0, false},
+		{"a subscription", at + `127.0.0.1:40001 - cid:9 - <<- [SUB $JS.API.STREAM.> 1]`, "", 0, false},
+		{"another subject", at + `127.0.0.1:40001 - cid:9 - <<- [PUB notifications.x 2]`, "", 0, false},
+		{"a client with no id", at + `127.0.0.1:40001 - <<- [PUB $JS.API.STREAM.NAMES _INBOX.x 2]`, "", 0, true},
+		{"a cut line", at + `127.0.0.1:40001 - cid:9 - <<- [PUB $JS.API.STREAM.NAM`, "", 0, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cid, subject, err := tracedRequest(row.line)
+			if cid != row.cid || subject != row.subject || (err != nil) != row.bad {
+				t.Fatalf("the line reads as %q of client %d, %v; want %q of %d, an error %t", subject, cid, err, row.subject, row.cid, row.bad)
+			}
+		})
+	}
+}
+
+func TestAnOutputGivesEachStoreNamedAndEachWholeMessage(t *testing.T) {
+	const failed = `time=2026-12-25T02:31:55Z level=WARN msg="sweep failed" error=x` + "\n"
+	named := `time=2026-12-25T02:31:51.1Z level=WARN msg="a pass failed" error="` + bus.MissingStore("KV_legion_agents", true, true, nil).Error() + "\"\n"
+	before := named +
+		`{"time":"2026-12-25T02:31:52Z","level":"INFO","msg":"opened"}` + "\n" +
+		`time=2026-12-25T02:31:53Z level=INFO msg="swept got an answer that names no App budget"` + "\n"
+	during := named + `time=2026-12-25T02:31:54Z level=INFO msg=swept hooks=1` + "\n" + failed
+	p := process{success: []string{"opened", "swept"}, refused: []string{"sweep failed"}}
+	for _, row := range []struct {
+		name, output string
+		failures     int
+	}{
+		{"a failure while the rig sends its events", before + during, 0},
+		{"a failure before the events", failed + before + during, 1},
+		{"a failure after the events", before + during + failed, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			served := strings.Index(row.output, during)
+			stores, logged := readOutput(row.output, served, served+len(during), p)
+			if want := []naming{{Store: "KV_legion_agents", Lines: 2, AfterServing: 1}}; !slices.Equal(stores, want) {
+				t.Errorf("the output names %+v, want %+v", stores, want)
+			}
+			if logged["opened"] != 1 || logged["swept"] != 1 || logged["sweep failed"] != row.failures {
+				t.Errorf("the output logs %v, want 1 opened, 1 swept and %d failures", logged, row.failures)
+			}
+		})
+	}
 }

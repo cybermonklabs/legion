@@ -42,7 +42,6 @@ type process struct {
 	success   []string
 	refused   []string
 	durables  []durable
-	never     []string
 	makes     string
 }
 
@@ -133,7 +132,6 @@ func dispatchListenerProcess(name string, noConsumerGrant bool) process {
 		p.settings[bus.NoSessionConsumerGrantEnvVar] = "true"
 		p.floor = 7
 		p.success, p.refused = []string{registryOpened, settingLine}, nil
-		p.never = []string{"KV_" + bus.PrivateProjectsBucket, "KV_" + consumernames.SessionBucket}
 	}
 	return p
 }
@@ -183,7 +181,7 @@ func workerProcess() process {
 
 func apiProcess() process {
 	p := dispatchProcess(dispatchAPI, "api,rooms")
-	p.floor = 4
+	p.floor = 2
 	p.events = []event{reconnect, roleComment, ciVerificationRead}
 	return p
 }

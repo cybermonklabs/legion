@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats-server/v2/server"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -184,26 +186,26 @@ func grantOf(t testing.TB, p process) natsgrant.Permissions {
 	return grant
 }
 
-func beyondTheStart() []string {
-	var stores []string
-	for _, declared := range topology.Declared() {
-		stores = append(stores, declared.Name())
+func storeOf(subject string) string {
+	tokens := strings.Split(subject, ".")
+	if tokens[0] == "$KV" && len(tokens) > 1 {
+		return "KV_" + tokens[1]
 	}
-	for _, bucket := range slices.Concat(bus.CopiedBuckets(), bus.ListenerBuckets()) {
-		stores = append(stores, "KV_"+bucket)
+	for _, token := range tokens {
+		if strings.HasPrefix(token, "KV_") || strings.HasPrefix(token, "ENVOY_") {
+			return token
+		}
 	}
-	slices.Sort(stores)
-	return slices.DeleteFunc(slices.Compact(stores), func(store string) bool { return slices.Contains(startStores, store) })
+	return ""
 }
 
-func less(grant natsgrant.Permissions, stores []string) natsgrant.Permissions {
-	names := func(subject string) bool {
-		return slices.ContainsFunc(strings.Split(subject, "."), func(token string) bool {
-			return slices.Contains(stores, token) || slices.Contains(stores, "KV_"+token)
-		})
+func less(grant natsgrant.Permissions, kept []string) natsgrant.Permissions {
+	ofAnother := func(subject string) bool {
+		store := storeOf(subject)
+		return store != "" && !slices.Contains(kept, store)
 	}
-	grant.Publish = slices.DeleteFunc(slices.Clone(grant.Publish), names)
-	grant.Subscribe = slices.DeleteFunc(slices.Clone(grant.Subscribe), names)
+	grant.Publish = slices.DeleteFunc(slices.Clone(grant.Publish), ofAnother)
+	grant.Subscribe = slices.DeleteFunc(slices.Clone(grant.Subscribe), ofAnother)
 	return grant
 }
 
@@ -221,4 +223,47 @@ func writeGrant(t testing.TB, p process, grant natsgrant.Permissions) string {
 		t.Fatal(err)
 	}
 	return dir
+}
+
+func TestAReducedGrantLosesOnlyItsStores(t *testing.T) {
+	calls := func(store string) []string {
+		return []string{
+			streamRequests + "INFO." + store, streamRequests + "CREATE." + store, streamRequests + "MSG.GET." + store,
+			consumerRequests + "CREATE." + store + ".d", "$JS.API.DIRECT.GET." + store + ".k", "$KV." + strings.TrimPrefix(store, "KV_") + ".k",
+		}
+	}
+	admits := func(subjects []string, subject string) bool {
+		return slices.ContainsFunc(subjects, func(allowed string) bool { return server.SubjectsCollide(allowed, subject) })
+	}
+	lost := []string{"ENVOY_CI_COPIES", "ENVOY_CI_RECEIPTS", "KV_envoy_known_sessions", "KV_envoy_merge_state", "KV_envoy_private_projects", "KV_envoy_webhook_redelivery", "KV_legion_agents"}
+	for _, p := range processes() {
+		grant := grantOf(t, p)
+		reduced := less(grant, startStores)
+		taken := 0
+		for _, store := range lost {
+			for _, subject := range calls(store) {
+				if admits(grant.Publish, subject) {
+					taken++
+				}
+				if admits(reduced.Publish, subject) {
+					t.Errorf("%s: the reduced grant still admits %s", p.name, subject)
+				}
+			}
+		}
+		if taken == 0 {
+			t.Errorf("%s: the grant admits no call on %v, so the reduced grant takes nothing out", p.name, lost)
+		}
+		for _, store := range startStores {
+			for _, subject := range calls(store) {
+				if admits(grant.Publish, subject) && !admits(reduced.Publish, subject) {
+					t.Errorf("%s: the reduced grant lost %s, on a store of the start hub", p.name, subject)
+				}
+			}
+		}
+		for _, subject := range grant.Subscribe {
+			if server.SubjectsCollide(subject, rigInbox+".>") {
+				t.Errorf("%s may subscribe %s, which a reply to the rig matches", p.name, subject)
+			}
+		}
+	}
 }

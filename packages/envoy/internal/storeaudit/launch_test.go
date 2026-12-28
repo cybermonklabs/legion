@@ -290,7 +290,7 @@ func (c *cluster) observe(t testing.TB, l *launch, r run, i int, conn *nats.Conn
 	s := l.start(t, name)
 	got := start{Began: s.began}
 	var served, active, named, sampled time.Time
-	var servedAt, read int
+	var servedAt, settledAt, read int
 	var events []sent
 	var faults []string
 	asked := false
@@ -326,7 +326,7 @@ func (c *cluster) observe(t testing.TB, l *launch, r run, i int, conn *nats.Conn
 			if i == 0 {
 				events = c.send(t, l, s, p.events)
 			}
-			active = time.Now()
+			active, settledAt = time.Now(), len(s.Output.String())
 		}
 		if r.lacks != "" && named.IsZero() {
 			output := s.Output.String()
@@ -350,9 +350,9 @@ func (c *cluster) observe(t testing.TB, l *launch, r run, i int, conn *nats.Conn
 	exited, output := s.stop(t)
 	got.Exited, got.ExitCode = exited, s.Cmd.ProcessState.ExitCode()
 	if !got.Served {
-		servedAt = len(output)
+		servedAt, settledAt = len(output), len(output)
 	}
-	got.Named, got.Logged = readOutput(output, servedAt, slices.Concat(p.success, p.refused))
+	got.Named, got.Logged = readOutput(output, servedAt, settledAt, p)
 	got.Subscribed = slices.Sorted(maps.Keys(subscribed))
 	keepOutput(t, name+".log", []byte(s.Output.String()))
 	t.Logf("%s, its output's last lines:\n%s", name, lastLines(s.Output.String(), 60))
