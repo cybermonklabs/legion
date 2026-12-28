@@ -188,6 +188,7 @@ type Service struct {
 	afterExcerptLock            func(artifactID string)
 	taskProgressTest            *taskProgressTest
 	beforeSettleCommit          func(room string)
+	afterSettleStamp            func(room string)
 	beforeObserveUpdate         func(room string)
 	afterCreditUpdate           func(room string)
 	afterLiveCommit             func(room string)
@@ -1352,6 +1353,7 @@ const (
 	settleRefusedInShutdown
 	settleRoomFailed
 	settleReloaded
+	settleSchemaMoved
 )
 
 type settleOutcome struct {
@@ -1368,6 +1370,9 @@ func (s *Service) followUpSettlement(room string, outcome settleOutcome) {
 	switch outcome.next {
 	case settleRetry:
 		s.retrySettle(room, outcome.generation, outcome.err)
+	case settleSchemaMoved:
+		s.log().Info("dispatch: a block schema install stopped a document settlement before it changed the document; it runs again under the installed schema", "room", room)
+		s.settleRoom(room, outcome.generation)
 	case settleOutOfBudget:
 		s.log().Warn("dispatch: document settlement stopped at the shutdown budget", "room", room, "error", outcome.err)
 	case settleRefusedInShutdown:

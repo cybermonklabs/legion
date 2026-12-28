@@ -32,11 +32,12 @@ func (s *Service) atPoint(room string, live *crdt.Doc, take func(point roomPoint
 		})
 		return point, pointRead{}, false, nil
 	}
+	schema := pmdoc.ServedSchema()
 	live.View(func(view *crdt.ApplyView) {
 		point.seq = rendering.seq
 		read.mark = forkReadMark{roomPoint: point}
-		if rendering.rendering != nil {
-			read.markdown = &rendering.rendering.markdown
+		if held := rendering.heldRendering(); held.madeUnder(schema) {
+			read.markdown = &held.markdown
 		}
 		take(point, view)
 	})

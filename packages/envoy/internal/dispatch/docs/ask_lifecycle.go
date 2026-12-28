@@ -555,6 +555,12 @@ func (s *Service) settleOwedNow(ctx context.Context, room string, deadline time.
 	state.settling++
 	s.unlockState(room, state)
 	outcome := s.settleRoomWithin(ctx, room, generation, false)
+	if outcome.next == settleSchemaMoved {
+		outcome = s.settleRoomWithin(ctx, room, generation, false)
+	}
+	if outcome.next == settleSchemaMoved {
+		outcome.err = ErrSchemaChangedDuringWrite
+	}
 	state.mu.Lock()
 	state.settling--
 	s.unlockState(room, state)

@@ -186,7 +186,13 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	documentCode, documentError := documentErrorCode(err)
 	switch {
 	case documentError && documentCode == apicode.DocServiceUnavailable:
-		writeError(w, r, documentCode, docs.ErrServiceUnavailable.Error())
+		message := docs.ErrServiceUnavailable.Error()
+		for _, changed := range []error{docs.ErrSchemaChangedDuringWrite, docs.ErrSchemaChangedDuringRead} {
+			if errors.Is(err, changed) {
+				message = changed.Error()
+			}
+		}
+		writeError(w, r, documentCode, message)
 		return
 	case documentError && documentCode == apicode.DocumentUnloadable:
 		writeError(w, r, documentCode, docs.ErrDocumentUnloadable.Error())

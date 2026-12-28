@@ -226,7 +226,16 @@ type footnoteParse struct {
 }
 
 func footnoteParseOf(markdown, artifactID string, ranged bool) footnoteParse {
-	sum, schema := pmdoc.TextSum(markdown), pmdoc.SchemaVersion()
+	for range 2 {
+		if parse, kept := footnoteParseUnder(markdown, artifactID, ranged, pmdoc.ServedSchema()); kept {
+			return parse
+		}
+	}
+	return footnoteParse{}
+}
+
+func footnoteParseUnder(markdown, artifactID string, ranged bool, schema pmdoc.Schema) (footnoteParse, bool) {
+	sum := pmdoc.TextSum(markdown)
 	held, ok := footnoteParses.Get(footnoteParseKey{sum: sum, schema: schema, ranged: true})
 	if !ok && !ranged {
 		held, ok = footnoteParses.Get(footnoteParseKey{sum: sum, schema: schema})
@@ -234,7 +243,7 @@ func footnoteParseOf(markdown, artifactID string, ranged bool) footnoteParse {
 	if ok {
 		var parse footnoteParse
 		_ = json.Unmarshal(held, &parse)
-		return parse
+		return parse, true
 	}
 	var parse footnoteParse
 	tree, err := pmdoc.ParseRendering(markdown)
@@ -256,9 +265,12 @@ func footnoteParseOf(markdown, artifactID string, ranged bool) footnoteParse {
 			parse.Nested = nestedBlocks(markdown, tree)
 		}
 	}
+	if pmdoc.ServedSchema() != schema {
+		return footnoteParse{}, false
+	}
 	encoded, _ := json.Marshal(parse)
 	footnoteParses.PutSize(footnoteParseKey{sum: sum, schema: schema, ranged: ranged || !parse.Read}, encoded, int64(len(encoded))+footnoteParseEntryBytes)
-	return parse
+	return parse, true
 }
 
 func nestedBlocks(markdown string, tree *pmdoc.Node) [][2]int {
@@ -281,7 +293,7 @@ const footnoteParsesBytes = 1 << 20
 
 type footnoteParseKey struct {
 	sum    [32]byte
-	schema int
+	schema pmdoc.Schema
 	ranged bool
 }
 

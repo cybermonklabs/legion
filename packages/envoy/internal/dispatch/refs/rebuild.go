@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
@@ -494,11 +495,14 @@ func QueueSettleOwed(b *store.WriteBatch, source Owed) {
 		source.Queue.settleOwedStatement(), source.Kind, source.ID, source.EnqueuedAt)
 }
 
+var afterReindexPlan func()
+
 func ReindexOwed(ctx context.Context, pool Pool, source Owed, origins text.Origins) (bool, error) {
 	if !source.reindexable() {
 		return false, fmt.Errorf("re-index %s %s: a %s row of %s names no text of its own",
 			source.Kind, source.ID, source.Kind, source.Queue.table)
 	}
+	schema := pmdoc.ServedSchema()
 	read, err := sourceRead(source.Kind, source.ID)
 	if err != nil {
 		return false, err
@@ -522,6 +526,14 @@ func ReindexOwed(ctx context.Context, pool Pool, source Owed, origins text.Origi
 	plan, err := planReindex(ctx, tx, source.Kind, source.ID, body, origins, author, writtenAt, found)
 	if err != nil {
 		return false, err
+	}
+	if afterReindexPlan != nil {
+		afterReindexPlan()
+	}
+	// The plan parsed the text's blocks while this schema was served; one an install overtook may
+	// hold blocks of two schemas, so the row stays owed for the next pass.
+	if pmdoc.ServedSchema() != schema {
+		return false, nil
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		QueueSettleOwed(b, source)

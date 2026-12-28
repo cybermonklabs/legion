@@ -28,6 +28,9 @@ type Ledger struct {
 	tx              pgx.Tx
 	writer          pgx.Tx
 	ownTx           bool
+	schema          pmdoc.Schema
+	pinned          bool
+	dependent       bool
 	events          []model.Event
 	live            map[string]*liveWrite
 	order           []string
@@ -701,14 +704,17 @@ type ledgerContextKey struct{}
 
 var errUnjoined = errors.New("docs: the operation needs a transaction joined with Service.Join")
 
+// Join opens a request's write on tx. The write runs under the block schema served now: once an
+// install replaces it, the write is refused before it appends, stores or commits anything
+// (ErrSchemaChangedDuringWrite), and the request sent again runs whole under the installed one.
 func (s *Service) Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
-	ledger := &Ledger{service: s, tx: tx, writer: tx}
+	ledger := &Ledger{service: s, tx: tx, writer: tx, schema: pmdoc.ServedSchema(), pinned: true}
 	return withLedger(ctx, ledger), ledger
 }
 
 // kept for one release: decisions-step
 func (s *Service) joinAtOnce(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
-	ledger := &Ledger{service: s, tx: tx}
+	ledger := &Ledger{service: s, tx: tx, schema: pmdoc.ServedSchema(), pinned: true}
 	return withLedger(ctx, ledger), ledger
 }
 
@@ -768,7 +774,10 @@ func (l *Ledger) commit(ctx context.Context) error {
 }
 
 func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, pgx.Tx) error) error {
-	err := l.runQueue(ctx, l.commitWrites)
+	err := l.refuseMovedSchema()
+	if err == nil {
+		err = l.runQueue(ctx, l.commitWrites)
+	}
 	if err == nil {
 		err = l.runAfterWrites(ctx)
 	}
@@ -819,6 +828,13 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 	l.noteAppended()
 	l.flushes = nil
 	l.creditRooms()
+	return nil
+}
+
+func (l *Ledger) refuseMovedSchema() error {
+	if l.pinned && l.dependent && pmdoc.ServedSchema() != l.schema {
+		return ErrSchemaChangedDuringWrite
+	}
 	return nil
 }
 

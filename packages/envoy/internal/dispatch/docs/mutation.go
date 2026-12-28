@@ -130,6 +130,9 @@ func (op *liveOperation) change(mutate func() error) (*marginWatch, error) {
 }
 
 func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, actor model.Actor, rendered renderedTree, contentChanged bool, rendering publishedRendering) error {
+	if err := refuseMovedSchema(ctx); err != nil {
+		return err
+	}
 	var update []byte
 	var version persistence.Version
 	if refusal := refuseUndecodable(op.fork); refusal != nil {
@@ -239,6 +242,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	if len(op.updates) == 0 {
 		return websocket.ErrNoChanges
 	}
+	schema := pmdoc.ServedSchema()
 	tree, err := s.readForkTree(fork)
 	var markdown string
 	var offsets []pmdoc.BlockOffset
@@ -274,7 +278,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	before, weighedFrom = pmdoc.ValidDocument{}, nil
 	var rendering publishedRendering
 	if op.read.warm() {
-		rendering = publishedRendering{forkReadMark: op.read, rendered: layoutRenderingWith(markdown, offsets, layout), forkVector: fork.StateVector()}
+		rendering = publishedRendering{forkReadMark: op.read, rendered: layoutRenderingWith(schema, markdown, offsets, layout), forkVector: fork.StateVector()}
 	}
 	if err := s.recordLiveOperation(ctx, &op, actor, renderedTree{tree: tree.Node(), markdown: markdown, offsets: offsets}, contentChanged, rendering); err != nil {
 		return err
@@ -646,6 +650,9 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	appendCtx := ctx
 	if !owes {
 		appendCtx = withUnowedAppend(ctx)
+	}
+	if err := refuseMovedSchema(ctx); err != nil {
+		return Stored{}, err
 	}
 	if _, err := s.persistence.AppendUpdateTx(appendCtx, tx, artifactID, update, true); err != nil {
 		return Stored{}, fmt.Errorf("seed live document: %w", err)
@@ -2423,6 +2430,9 @@ type renderedTree struct {
 }
 
 func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID string, rendered renderedTree, actor model.Actor, spec *versionWrite) (versionWriteResult, error) {
+	if err := refuseMovedSchema(ctx); err != nil {
+		return versionWriteResult{}, err
+	}
 	markdown, tree := rendered.markdown, rendered.tree
 	if spec == nil {
 		return versionWriteResult{}, s.refreshAnchors(ctx, tx, artifactID, tree, actor)
@@ -2461,6 +2471,9 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 }
 
 func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown string, authors []model.Actor, named bool, summary *string, docUpdateVersion *int64, stamp RenderStamp, schemaVersion int) (model.Version, error) {
+	if err := refuseMovedSchema(ctx); err != nil {
+		return model.Version{}, err
+	}
 	number, createdAt, err := versionSlot(ctx, tx, artifactID)
 	if err != nil {
 		return model.Version{}, err

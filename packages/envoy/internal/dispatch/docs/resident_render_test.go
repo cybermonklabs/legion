@@ -225,7 +225,7 @@ func prepareResidentColdCacheFill(t *testing.T, service *Service, id, markdown s
 	seed := readColdEntry(id)
 	return func() {
 		t.Helper()
-		if got := service.reads.get(id, seed.stamp); got == nil {
+		if got := service.reads.get(id, seed.stamp, seed.schema); got == nil {
 			t.Fatal("the original cold cache entry was gone before filling the cache")
 		}
 		var fillWeight int64
@@ -234,7 +234,7 @@ func prepareResidentColdCacheFill(t *testing.T, service *Service, id, markdown s
 			seedServiceText(t, service, other, markdown)
 			fillWeight += readColdEntry(other).weight
 		}
-		if fillWeight <= budget || service.reads.get(id, seed.stamp) != nil {
+		if fillWeight <= budget || service.reads.get(id, seed.stamp, seed.schema) != nil {
 			t.Fatalf("cold reads of other documents weighed %d against budget %d; original cold entry present: %t, want eviction", fillWeight, budget, cacheHas(service, id))
 		}
 	}

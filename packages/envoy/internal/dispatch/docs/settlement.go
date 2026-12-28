@@ -89,6 +89,12 @@ func skipUnreadableSettlement(logger *slog.Logger, room string, err error) bool 
 
 func (s *Service) settleRoomWithin(parent context.Context, room string, generation uint64, mayLoad bool) settleOutcome {
 	parent = store.WithRun(parent, "")
+	// The settlement checks this schema before its first change of the open document
+	// (stampBlockIDs) and, where an install replaced it, steps back to run again under the
+	// installed one. Past that change a commit error closes the room (abandon), so an install
+	// then lets it finish under this schema, and a version it stores in this schema's spelling
+	// is respelled by the next settlement.
+	schema := pmdoc.ServedSchema()
 	settle := &settlement{service: s, room: room, generation: generation, started: time.Now()}
 	settle.stoppedShort = func(err error) settleOutcome {
 		if endsOnRefusal(err) {
@@ -161,6 +167,9 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	ctx = withOwnerVerified(ctx)
 	if step, outcome := settle.readLocked(ctx, parent); step != settleOn {
 		return outcome
+	}
+	if moved := schemaMovedFrom(schema); moved != nil {
+		return settleOutcome{next: settleSchemaMoved, err: moved, generation: settle.generation}
 	}
 	switch step, outcome := settle.applyStamp(ctx); step {
 	case settleStampOnly:
@@ -315,6 +324,9 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 			if err := st.stampRead(ctx, read, rendering); err != nil {
 				return settleDone, st.abandon(err)
 			}
+		}
+		if s.afterSettleStamp != nil {
+			s.afterSettleStamp(room)
 		}
 	}
 

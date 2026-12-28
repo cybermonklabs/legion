@@ -101,7 +101,7 @@ func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, co
 				"issue", issue, "touched", len(pass.Done), "dry_run", dryRun)
 			return pass, err
 		}
-		if errors.Is(err, errBlockIndexOwed) {
+		if errors.Is(err, errBlockIndexOwed) || errors.Is(err, ErrSchemaChangedDuringWrite) {
 			s.log().Info("dispatch: decisions step left an issue for a later pass", "issue", issue, "reason", err, "dry_run", dryRun)
 			pass.Left = append(pass.Left, DecisionIssueLeft{Issue: issue, Reason: err})
 			continue

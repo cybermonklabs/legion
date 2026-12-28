@@ -38,14 +38,14 @@ func TestDocumentReadCacheCountsRetainedBlockAttributes(t *testing.T) {
 			read.weight = read.measure()
 			cache := newDocumentReads(8 * tc.heldBytes)
 			cache.put(read)
-			if cache.get(read.artifactID, read.stamp) != nil {
+			if cache.get(read.artifactID, read.stamp, read.schema) != nil {
 				t.Fatalf("cached an entry whose attributes alone hold its %d-byte share", tc.heldBytes)
 			}
 
 			small := &documentRead{artifactID: "small"}
 			small.weight = small.measure()
 			cache.put(small)
-			if cache.get(small.artifactID, small.stamp) != small {
+			if cache.get(small.artifactID, small.stamp, small.schema) != small {
 				t.Fatal("the same budget refused a small document read")
 			}
 		})

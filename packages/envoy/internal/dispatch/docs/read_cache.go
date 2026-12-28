@@ -65,6 +65,7 @@ var coldReadTimeout = 60 * time.Second
 type documentRead struct {
 	artifactID string
 	stamp      DocumentStamp
+	schema     pmdoc.Schema
 	markdown   string
 	token      string
 	blocks     []model.ArtifactBlock
@@ -93,7 +94,7 @@ func (r *documentReads) figures() ReadCacheFigures {
 	return ReadCacheFigures{Bytes: r.bytes, Entries: len(r.entries), Budget: r.budget}
 }
 
-func (r *documentReads) get(artifactID string, stamp DocumentStamp) *documentRead {
+func (r *documentReads) get(artifactID string, stamp DocumentStamp, schema pmdoc.Schema) *documentRead {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	element, ok := r.entries[artifactID]
@@ -101,7 +102,7 @@ func (r *documentReads) get(artifactID string, stamp DocumentStamp) *documentRea
 		return nil
 	}
 	read := element.Value.(*documentRead)
-	if read.stamp != stamp {
+	if read.stamp != stamp || read.schema != schema {
 		return nil
 	}
 	r.order.MoveToFront(element)
@@ -230,12 +231,12 @@ func tablePositionsWeight(positions map[*pmdoc.TablePosition]struct{}) int64 {
 	return weight
 }
 
-func buildDocumentRead(artifactID string, stamp DocumentStamp, tree pmdoc.ValidDocument) (*documentRead, error) {
+func buildDocumentRead(artifactID string, stamp DocumentStamp, schema pmdoc.Schema, tree pmdoc.ValidDocument) (*documentRead, error) {
 	read, err := assembleDocumentRead(tree, nil)
 	if err != nil {
 		return nil, err
 	}
-	read.artifactID, read.stamp = artifactID, stamp
+	read.artifactID, read.stamp, read.schema = artifactID, stamp, schema
 	if read.holdsAsk {
 		read.tree = tree.Node()
 	}
@@ -281,33 +282,42 @@ func (s *Service) coldReadAt(ctx context.Context, artifactID string, stamp Docum
 	if stamp.Version == 0 {
 		return nil, nil, nil
 	}
-	if read := s.reads.get(artifactID, stamp); read != nil {
-		return read, nil, nil
+	fold, err := underOneSchema(ctx, func(ctx context.Context, schema pmdoc.Schema) (coldFold, error) {
+		return s.coldReadUnder(ctx, artifactID, stamp, schema)
+	})
+	if err != nil {
+		return nil, nil, err
 	}
-	key := artifactID + "@" + strconv.FormatInt(stamp.Version, 10) + "/" + stamp.Row
+	return fold.read, fold.tree, fold.treeErr
+}
+
+func (s *Service) coldReadUnder(ctx context.Context, artifactID string, stamp DocumentStamp, schema pmdoc.Schema) (coldFold, error) {
+	if read := s.reads.get(artifactID, stamp, schema); read != nil {
+		return coldFold{read: read}, nil
+	}
+	key := artifactID + "@" + strconv.FormatInt(stamp.Version, 10) + "/" + stamp.Row + "#" + strconv.FormatUint(schema.Serial(), 10)
 	flight := s.reads.flights.DoChan(key, func() (any, error) {
-		fold, err := s.foldDocument(ctx, artifactID)
-		if err != nil {
+		fold, err := s.foldDocument(ctx, artifactID, schema)
+		if err != nil && !errors.Is(err, errSchemaMoved) {
 			s.failRoom(artifactID, err)
 		}
 		return fold, err
 	})
 	select {
 	case <-ctx.Done():
-		return nil, nil, ctx.Err()
+		return coldFold{}, ctx.Err()
 	case result := <-flight:
-		if result.Err != nil {
-			if errors.Is(result.Err, ErrDocumentUnloadable) {
-				return nil, nil, result.Err
-			}
-			return nil, nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, result.Err)
+		switch {
+		case result.Err == nil:
+			return result.Val.(coldFold), nil
+		case errors.Is(result.Err, ErrDocumentUnloadable), errors.Is(result.Err, errSchemaMoved):
+			return coldFold{}, result.Err
 		}
-		fold := result.Val.(coldFold)
-		return fold.read, fold.tree, fold.treeErr
+		return coldFold{}, fmt.Errorf("%w: %w", ErrServiceUnavailable, result.Err)
 	}
 }
 
-func (s *Service) foldDocument(ctx context.Context, artifactID string) (fold coldFold, err error) {
+func (s *Service) foldDocument(ctx context.Context, artifactID string, schema pmdoc.Schema) (fold coldFold, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			err = fmt.Errorf("cold document read panicked: %v\n%s", recovered, debug.Stack())
@@ -323,14 +333,17 @@ func (s *Service) foldDocument(ctx context.Context, artifactID string) (fold col
 		}
 		return coldFold{}, err
 	}
-	fold, _ = foldLoaded(artifactID, loaded)
+	fold, _ = foldLoaded(artifactID, loaded, schema)
+	if moved := schemaMovedFrom(schema); moved != nil {
+		return coldFold{}, moved
+	}
 	if fold.read != nil {
 		s.reads.put(fold.read)
 	}
 	return fold, nil
 }
 
-func foldLoaded(artifactID string, loaded LoadedDocument) (fold coldFold, renderErr error) {
+func foldLoaded(artifactID string, loaded LoadedDocument, schema pmdoc.Schema) (fold coldFold, renderErr error) {
 	if loaded.Doc == nil {
 		return coldFold{}, nil
 	}
@@ -338,7 +351,7 @@ func foldLoaded(artifactID string, loaded LoadedDocument) (fold coldFold, render
 	if err != nil {
 		return coldFold{treeErr: documentSchemaError(err)}, nil
 	}
-	read, err := buildDocumentRead(artifactID, loaded.Stamp, valid)
+	read, err := buildDocumentRead(artifactID, loaded.Stamp, schema, valid)
 	if err != nil {
 		return coldFold{tree: valid.Node()}, err
 	}

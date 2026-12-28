@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -103,6 +104,10 @@ type compiledManifest struct {
 	// json is the manifest as GET /api/v1/schema/blocks serves it (SchemaJSON), held as compiled
 	// so a reader takes the whole manifest in one load rather than encoding it again per request.
 	json []byte
+	// source is the encoding this manifest was compiled from, which json is not for a manifest
+	// UseManifestForTest installs: that one carries the previous manifest's json.
+	source []byte
+	serial uint64
 }
 
 // active holds the installed manifest, the one this process reads and writes by: the embedded
@@ -138,7 +143,9 @@ func (m *compiledManifest) install() {
 // else (asOfVersion), and the process keeps serving, as every build does while two builds serve
 // one database: a document holding an element it does not know answers DOC_NEWER_CONTENT, and a
 // write never adds an element it may not create. A value compileManifest refuses installs
-// nothing, and the process keeps the manifest it has.
+// nothing, and the process keeps the manifest it has. A value whose encoding is the installed
+// manifest's own installs nothing either, so what the process keeps under that manifest
+// (ServedSchema) stays current.
 func Install(value BlockSchema) error {
 	if built := embedded.schema.Version; value.Version > built {
 		value = asOfVersion(value, built)
@@ -149,6 +156,9 @@ func Install(value BlockSchema) error {
 	encoded, err := json.Marshal(value)
 	if err != nil {
 		return fmt.Errorf("encode block schema: %w", err)
+	}
+	if bytes.Equal(active.Load().source, encoded) {
+		return nil
 	}
 	compiled, err := compileManifest(encoded)
 	if err != nil {
@@ -366,6 +376,8 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 		admitted:                 map[string]map[string]bool{},
 		placed:                   map[string]bool{},
 		json:                     raw,
+		source:                   raw,
+		serial:                   manifestSerials.Add(1),
 	}
 	linkKinds := map[string]struct{}{}
 	declare := func(element Element, versions BlockElementVersions) error {

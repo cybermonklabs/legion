@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -41,7 +42,7 @@ func TestAStaleRoomsRenderingAndVerdictAreNotRead(t *testing.T) {
 			}
 			room.requireHeldAcrossTheRestore(t)
 			rendering := room.service.renderingOf(room.service.srv.GetDoc(room.artifactID))
-			if rendering == nil || schemaVerdict(rendering.verdict.Load()) == verdictUnknown {
+			if rendering == nil || rendering.verdictUnder(pmdoc.ServedSchema()) == verdictUnknown {
 				t.Fatal("the stale room has no cached rendering verdict, so the read below proves nothing")
 			}
 			switch reader {

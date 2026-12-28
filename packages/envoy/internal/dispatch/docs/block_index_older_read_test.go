@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -57,7 +58,7 @@ func newOlderRead(t *testing.T, slug, olderText string, control bool) olderRead 
 		if err != nil {
 			t.Fatalf("load the document again: %v", err)
 		}
-		rendered, err := foldLoaded(document, again)
+		rendered, err := foldLoaded(document, again, pmdoc.ServedSchema())
 		if err != nil || rendered.read == nil {
 			t.Fatalf("the captured load renders as %+v (%v)", rendered.read, err)
 		}
