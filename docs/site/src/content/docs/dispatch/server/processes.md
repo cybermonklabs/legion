@@ -819,10 +819,10 @@ So for each surface the two builds share, this is what build N+1 may change whil
 - **Operator commands.**
   A subcommand that an operator runs beside the serving builds neither publishes nor registers: run it from an image at or above the rollback floor.
   No deployment step runs the removed migration census; no-flag `census` exits 2, while `census --store` remains the [graph-store census](/legion/dispatch/server/store-census/).
-  The file-backfill Job remains separate from migration execution.
-  The deployment stack's `declareFileJob` (`theorem-labs/agent-infra`, `dispatch/main.go`) starts `backfill-files` once the server has rolled out, and only when a file move or restore is set.
-  The stack refuses that Job with `replaceUnderHold`, which would skip the rollout wait.
-  The Job uses `pulumi.com/skipAwait=true`, so the apply does not wait for file processing to finish.
+  Run `backfill-files` in a separate Job from schema migration, and only for a file move or restore.
+  Wait for the current server rollout to finish before starting the Job. Do not start it while the rollout is on hold.
+  For a move, all serving processes must have the bucket configured. For a restore, confirm the Job succeeded before rolling out a release that removes the bucket setting.
+  Track Job completion separately from the deployment apply. See [Moving uploaded files to the bucket](/legion/dispatch/server/moving-uploaded-files/) for the required settings and command options.
 
 The two-build test checks this rule (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild ./cmd/dispatch`, in Bazel `//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test`).
 That target is `medium`, and CI runs only `small` tests.

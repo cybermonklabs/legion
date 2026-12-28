@@ -6,11 +6,12 @@ body: |-
   body. The event store reads it: `events.issue_facts` gains a sorted `waits_for` column, and
   `events.stage_visits` keeps a visit open while its hand-offs name waits, with each wait in new
   `wait_at` and `waits_for` columns, until a hand-off that names no wait or the visit's own end
-  record ends it, as agent-infra's `issue-stages-fill.py` reads a hand-off. A hand-off that joins no
-  visit and names a wait makes a visit that its session's next hand-offs of that stage join.
-  `events.stage_visits` also takes two more of the fill's rules: a step run and an overlapping
-  `Stage started` launch of the same stage and session are one visit, and `Stage ended: <launch>,
-  exit ` with no code ends its launch's visit, whose later `Stage ended` comments a return can name.
+  record ends it. A hand-off that names a wait and matches no visit from a stage record creates a
+  visit. Only later unmatched hand-offs from the same session and stage join it. The first of
+  those that names no wait ends it.
+  A step run and an overlapping `Stage started` launch of the same stage and session are one
+  visit. `Stage ended: <launch>, exit ` with no code ends its launch's visit. A return can name
+  that visit's later `Stage ended` comments.
   `events.issue_type_summaries` leaves a waiting visit out of `open_visits` and counts it in a new
   `waiting_visits`. Migration `20261222150034_handoff_waits`, which Dispatch applies at boot, adds
   the column and the stored rows' two new fields and makes the views again; an event stored before

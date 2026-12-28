@@ -1,27 +1,41 @@
 # The model gateway's answers, captured for the model stand-in
 
-These files hold answers of the model gateway as it gave them.
-`TestEachTurnHasTheShapeOfTheGatewaysAnswer` in `../../modelfake_test.go` has one row for each file.
-A row sends the capture's own request to the stand-in (`modelfake.Fake`), which answers it with its turn of the same kind, and compares the two answers.
-It compares the HTTP status and the `Content-Type`; the order of the events of a stream, with their `event:` lines and the type of an Anthropic delta, consecutive deltas of one kind counted once and every other event one by one (on Chat Completions, which names no event, a chunk's kind is its usage, its finish or the members of its delta); the key paths of each event, or of a whole answer, with the JSON type each holds, the value of each `type`, `object`, `role`, `status`, `stop_reason` and `finish_reason`, and the order of the types of an array's elements, a run of one type counted once; and the stop reason.
-It compares no other value: no id, text or time.
-`TestAChangedShapeFailsItsRow` changes the captures twelve ways, each one event, one key, one of those values, the event lines, the order of events or blocks, or an event sent twice, and shows that the comparison fails each, naming what changed.
+These captures document response shapes for the model stand-in (`modelfake.Fake`).
+To compare a stand-in response, send the recorded request and check the HTTP status, `Content-Type` and response shape.
+For streams, check the order of events and their `event:` lines. Count consecutive Anthropic deltas of one kind once and all other events individually. Chat Completions has no event name: classify each chunk by its usage, its finish or the members of its delta.
+For each event or complete response, compare JSON key paths and types. Compare the values of `type`, `object`, `role`, `status`, `stop_reason` and `finish_reason`. In arrays, check the order of element types, counting each consecutive run of the same type once.
+Other values, such as IDs, text and times, are not part of the comparison.
 
-The implementer of INFRA-204's task `t-model-red` captured the answers on 2026-12-18, between 06:46:51Z and 06:47:17Z, with `capture.sh` beside this file; `responses-cut-function-call.sse` at 08:44:45Z, and `anthropic-tool-use-forced.json` and `responses-incomplete.sse` at 09:03:19Z and 09:03:20Z, with the same command, which `capture.sh` now also runs.
-It ran on a Google VM whose service account the gateway accepts, on the tailnet, against the cluster gateway's tailnet door, as `skill://calling-the-model-gateway` says.
-No key was read: each request's credential was the VM's Google identity token, fetched from the metadata server inside that request's own pipe, and never printed, written to a file or passed as an argument.
+## Recapturing the responses
+
+Run `capture.sh` on a Google Compute Engine VM that can reach your gateway.
+Use a VM whose attached service account the gateway authorizes for the fixture requests.
+Get both values from your gateway configuration or its operator:
+
+- Set `gateway_https_url` to the HTTPS base URL that the VM uses to reach the gateway, without a trailing slash or an added `/v1`.
+- Set `gateway_identity_token_audience` to the exact audience the gateway expects in Google VM identity tokens. This can differ from the URL.
+
+The script overwrites the saved responses and `manifest.tsv`.
+Before running it, confirm that your gateway rejects a Google VM identity token with the fixed audience `https://api.anthropic.com`.
+The probe sends that token to the Messages API and must receive HTTP 401.
+
+From this directory, run:
 
 ```sh
-GATEWAY=<the https address of "The cluster gateway's tailnet door"> \
-AUDIENCE=<the audience of a Google service account's identity token, "How a caller signs in"> \
+GATEWAY="$gateway_https_url" \
+AUDIENCE="$gateway_identity_token_audience" \
   ./capture.sh
 ```
 
-Both values are in theorem-labs/agent-infra `model-gateway/README.md`, under those section titles.
+Check that the `anthropic-error-401.json` row in `manifest.tsv` records status `401`. Do not use the new captures if it does not.
+
+The script fetches a fresh identity token from the VM's metadata server for each request.
+It sends the token as a bearer credential without printing it, saving it or passing it as a process argument. It does not use an API key.
+
 Each file holds the body of the answer exactly as the gateway sent it, but for two values.
 The `safety_identifier` of each Responses answer, which names the gateway's account at OpenAI, reads `example-safety-identifier` (`redact_account` in `capture.sh`).
 Each `encrypted_content` and `encrypted_index` of `anthropic-web-search.json` holds, inside its base64, a protobuf header with a UUID in plain text; nobody has said what it names, so it reads `00000000-0000-4000-8000-000000000000`, the same length, and each blob stays well formed (`redact_blob_uuids`).
-The contract tests compare no value of either, and nothing replays a blob.
+Do not compare either redacted value or replay a blob.
 `manifest.tsv` holds each file's status, its `Content-Type` and the request it answered, under `requests/`.
 Every other header was dropped.
 No request carried a key, and no answer holds one.
@@ -61,4 +75,4 @@ So the gateway finalizes a cut call's arguments: an arguments-done event does no
 `chat-text.sse` is a text turn of `gemini-4-neon` on Chat Completions, streamed with `stream_options.include_usage`, with the Gemini thought signature the gateway passes on as `provider_specific_fields.thought_signatures` (`requests/chat-text.json`).
 
 A `computer_call` item of the Responses API has no capture, since the gateway serves no computer use.
-Its members are those of `ComputerToolCall` in OpenAI's published OpenAPI document, `openapi.yaml` of openai/openai-openapi at commit `1c2902a03821b09497e07aac5182d20ab7ea1546`, which `TestAComputerCallHasTheFieldsOfOpenAIsSchema` holds it to.
+Its members are those of `ComputerToolCall` in OpenAI's published `openapi.yaml` at commit `1c2902a03821b09497e07aac5182d20ab7ea1546` of openai/openai-openapi.
