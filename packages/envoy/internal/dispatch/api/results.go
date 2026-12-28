@@ -1279,12 +1279,21 @@ func (s *server) refuseResultScreenshots(ctx context.Context, q queryer, issueKe
 	return nil
 }
 
-// commit is taken to be of: the linked repository refuseUnknownCommit answered before the write
+// readThroughPullRequests reads the pull requests of the recorded result's commit, the one read of
+// GitHub a result write makes after its record (delivery.Attributor.ReadThroughCommitPulls), and
+// stores what it learned in commit_pull_coverage. The commit is taken to be of repo: the linked
+// repository refuseUnknownCommit answered before the write. A head the store already attributes
+// to the issue at the commit covers it with no read. So does a refusal of the read the store
+// already holds for the commit (read_refused): GitHub refused it before, and no write reads it
+// again. GitHub's refusal of the read is stored as FactReads.Resolve stores one
+// (delivery.StoreRefusal), and any other failure as the commit's pull requests unread
+// (read_failed), under the request's log id.
 func (s *server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha string, repo *string) {
 	if repo == nil || s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return
 	}
-	known, err := s.deps.Attributor.HeadAttributedTo(ctx, s.deps.Store.Pool, checkIssueKey, sha)
+	pool := s.deps.Store.Pool
+	known, err := s.deps.Attributor.HeadAttributedTo(ctx, pool, checkIssueKey, sha)
 	if err != nil {
 		slog.Warn("dispatch: read the pull request heads of a recorded result", "issue", checkIssueKey, "error", err)
 		return
@@ -1294,13 +1303,29 @@ func (s *server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha
 		s.recordCommitPullCoverage(ctx, *repo, sha, "stored_head", now)
 		return
 	}
+	covered, err := delivery.StoredCommitPullCoverage(ctx, pool, *repo, []string{sha})
+	if err != nil {
+		slog.Warn("dispatch: read the stored pull request coverage of a recorded result's commit", "repo", *repo, "commit", sha, "error", err)
+		return
+	}
+	if covered[sha].Unread.Reason == delivery.ReadRefused {
+		return
+	}
 	stop, release := s.clock().WithTimeoutCause(ctx, s.gitHubDeadline(), errResultsGitHubDeadline)
 	defer release()
 	read := delivery.WithReadID(delivery.WithGitHubDeadline(delivery.WithHistoryDeadline(ctx, stop, nil), stop), accesslog.LogID(ctx))
-	if _, _, err := s.deps.Attributor.ReadThroughCommitPulls(read, s.deps.Store.Pool, s.deps.resultsGitHub(), s.deps.Events, *repo, sha, now); err != nil {
+	if _, _, err := s.deps.Attributor.ReadThroughCommitPulls(read, pool, s.deps.resultsGitHub(), s.deps.Events, *repo, sha, now); err != nil {
 		slog.Info("dispatch: a recorded result's read-through of its commit's pull requests failed",
 			"repo", *repo, "commit", sha, "error", err)
-		s.storeCommitPullsUnread(ctx, *repo, sha, err)
+		fact := delivery.MissingFact{Kind: delivery.FactCommitPulls, Repo: *repo, Commit: sha}
+		refused, stored := delivery.StoreRefusal(ctx, pool, fact, accesslog.LogID(ctx), err)
+		if stored != nil {
+			slog.Warn("dispatch: store GitHub's refusal of a recorded result's commit's pull requests",
+				"repo", *repo, "commit", sha, "error", stored)
+		}
+		if !refused {
+			s.storeCommitPullsUnread(ctx, *repo, sha, err)
+		}
 		return
 	}
 	s.recordCommitPullCoverage(ctx, *repo, sha, "read", now)

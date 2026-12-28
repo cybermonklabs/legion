@@ -210,7 +210,7 @@ Open pull request heads appear in the order Dispatch last learned them through a
 Opening the Verification tab or running `dispatch results` does not refresh that order.
 
 When GitHub reads are configured, a fact no writer recorded answers `not_recorded`; a writer's stored failure answers `read_failed`.
-A fact GitHub refused a writer answers what the refusal proves: `repository_unreadable` for a 403 or a repository with no installation, `pull_request_or_branch_not_found`, or `commit_not_found` for a comparison's 404, which GitHub also answers for a commit not yet pushed.
+A fact GitHub refused a writer answers what the refusal proves: `repository_unreadable` for a 403 or a repository with no installation, `pull_request_or_branch_not_found`, or `commit_not_found` for a comparison's 404 (which GitHub also answers for a commit not yet pushed) where GitHub then answers a read of the repository itself; where GitHub refuses that read too, the 404 answers `repository_unreadable`, and where that read fails otherwise, `read_failed`.
 With the [continuous integration (CI) record](/legion/dispatch/server/ci-intake/) serving, results reads do not list check runs at GitHub.
 The [legacy CI lane](/legion/dispatch/server/ci-lane/) still lists check runs when it serves.
 In that mode only a writable credential can request a whole CI read for an open current head when a GitHub Actions suite has no run in the listener's CI record.

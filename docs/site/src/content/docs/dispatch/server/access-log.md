@@ -20,7 +20,8 @@ A results GET that sends a fixed-commit comparison also writes `github_compariso
 These calls also count in `github_calls`.
 The request that starts the attempt counts its calls; requests that wait for its answer do not.
 A stored answer or a permit refused before any call was sent leaves `github_comparison_calls` out.
-With the continuous integration (CI) record serving, `github_calls` on either results GET is exactly the comparison count, or zero if that field is absent.
+Where GitHub answers that comparison 404, the same attempt sends one read of the repository (`GET /repos/{owner}/{repo}`), which tells a commit GitHub does not have from a repository the App cannot see. The line counts that read, with any token request it makes, as `github_repository_probes` and not as `github_comparison_calls`; a line that sent none leaves the field out.
+With the continuous integration (CI) record serving, `github_calls` on either results GET is exactly `github_comparison_calls` plus `github_repository_probes`, each zero where its field is absent.
 
 A results read at the present time (`GET /api/v1/issues/{key}/results`, `GET /api/v2/issues/{key}/checks`) writes `log_id`, an id the request makes for the lines of its own work, among the optional fields, once it has read the checks of the issue's Verification document and their results.
 A read of an issue with no Verification document, a read that fails before then and a read at a cut (`as_of`) write none.

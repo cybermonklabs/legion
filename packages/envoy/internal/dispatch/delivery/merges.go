@@ -195,29 +195,39 @@ func StoredCommitHolds(ctx context.Context, q store.Queryer, repo, commit, merge
 }
 
 // ReadCommitHolds answers whether commit's history holds merge, in repo, the repository of the
-// commit. A stored answer answers first (StoredCommitHolds); else GitHub's compare of commit with
-// merge (githubapp.Client.CommitOnBranch with commit as its base side: `behind` and `identical` say
-// the commit holds the merge) is asked, one call after the token mint, which takes no call slot.
-// GitHub's answer is kept for good, a no as a yes is, since two commits never change: one
-// transaction inserts it into commit_holds and deletes the pair's commit_holds_unread row. GitHub's
-// 422 `not_available`, a diff it cannot build, is such a no, which CommitOnBranch answers as it
-// answers `ahead`. The repository is lowercased in the key, since one repository reaches here under
-// GitHub's spelling and under the lowercased one an issue's repository is stored under.
+// commit. A stored answer answers first (StoredCommitHolds) and sends nothing; else it asks GitHub's
+// compare of commit with merge (githubapp.Client.CommitOnBranch with commit as its base side:
+// `behind` and `identical` say the commit holds the merge), one call after the token mint, which
+// takes no call slot, and, only where GitHub answers that compare 404, one read of the repository
+// after it (confirmCommitAbsent, a call of its own). GitHub's answer is kept for good, a no as a yes
+// is, since two commits never change: one transaction inserts it into commit_holds and deletes the
+// pair's commit_holds_unread row. GitHub's 422 `not_available`, a diff it cannot build, is such a
+// no, which CommitOnBranch answers as it answers `ahead`. The repository is lowercased in the key,
+// since one repository reaches here under GitHub's spelling and under the lowercased one an issue's
+// repository is stored under.
 //
-// A read that fails stores nothing and answers HoldUnknown with its error, so the next read asks
-// GitHub again: a 403 or a 404 (the App cannot read the repository, or the repository does not
-// hold one of the commits), a rate limit, a 5xx, a timeout, the token mint's failure, a name
-// GitHub's names do not allow, the GitHub deadline or the caller's end; pairFailure reads from it
-// whether the failure is the pair's. A compare's 404 is read once more as the repository
-// (confirmCommitAbsent), so RefusalOf can tell a commit GitHub does not have from a repository the
-// App cannot see. A store that fails answers GitHub's answer with the store's error, and leaves
-// both tables as they were.
+// A read that fails stores nothing itself and answers HoldUnknown with its error, so the next read
+// asks GitHub again unless its caller stores the failure: a 403 or a 404 (the App cannot read the
+// repository, or the repository does not hold one of the commits), a rate limit, a 5xx, a timeout,
+// the token mint's failure, a name GitHub's names do not allow, the GitHub deadline or the caller's
+// end; pairFailure reads from it whether the failure is the pair's. A compare's 404 answers as
+// confirmCommitAbsent says: commit_not_found where GitHub answers the repository's read,
+// repository_unreadable where it answers that read 403 or 404, and the read's own failure, no
+// refusal, where that read fails otherwise or its permit is refused (RefusalOf). A store that
+// fails answers GitHub's answer with the store's error, and leaves both tables as they were.
 func ReadCommitHolds(ctx context.Context, pool *store.Pool, client *githubapp.Client, repo, commit, merge string, now time.Time) (HoldAnswer, error) {
+	return readCommitHolds(ctx, pool, client, repo, commit, merge, now, true)
+}
+
+// readCommitHolds is ReadCommitHolds, which reads the repository after a compare's 404 only where
+// confirm is true: a caller that settles that 404 by a read of its own (the deploy attribution's
+// read of the deploy's commit) sends no second one.
+func readCommitHolds(ctx context.Context, pool *store.Pool, client *githubapp.Client, repo, commit, merge string, now time.Time, confirm bool) (HoldAnswer, error) {
 	answer, found, err := StoredCommitHolds(ctx, pool, repo, commit, merge)
 	if err != nil || found {
 		return answer, err
 	}
-	holds, err := askHolds(ctx, client, repo, commit, merge)
+	holds, err := askHoldsConfirming(ctx, client, repo, commit, merge, confirm)
 	if err != nil {
 		return HoldUnknown, err
 	}
@@ -225,15 +235,19 @@ func ReadCommitHolds(ctx context.Context, pool *store.Pool, client *githubapp.Cl
 }
 
 func askHolds(ctx context.Context, client *githubapp.Client, repoFull, commit, merge string) (bool, error) {
+	return askHoldsConfirming(ctx, client, repoFull, commit, merge, true)
+}
+
+func askHoldsConfirming(ctx context.Context, client *githubapp.Client, repoFull, commit, merge string, confirm bool) (bool, error) {
 	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
 	if err != nil {
 		return false, err
 	}
 	holds, err := askCommitHolds(ctx, client, token, owner, repo, commit, merge)
-	if err != nil {
+	if err != nil && confirm {
 		return false, confirmCommitAbsent(ctx, client, token, owner, repo, err)
 	}
-	return holds, nil
+	return holds, err
 }
 
 func askCommitHolds(ctx context.Context, client *githubapp.Client, token, owner, repo, commit, merge string) (bool, error) {
