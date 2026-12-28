@@ -139,7 +139,7 @@ func (t *Ticket) End(sent bool) {
 	defer c.mu.Unlock()
 	state := ticketDone
 	if sent {
-		state = ticketPending
+		state = ticketDone
 	}
 	c.completeLocked(t, state, c.now())
 }
