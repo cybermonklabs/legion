@@ -3835,3 +3835,5 @@ func transactionVersionMarkdown(ctx context.Context, tx pgx.Tx, ledger *docs.Led
 	}
 	return stored.Text, err == nil, err
 }
+
+func countProbeOnly() {}
