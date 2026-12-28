@@ -1445,9 +1445,17 @@ test("guard: a keyboard move the reader stopped, drawn made by the read after it
     await user.keyboard("{Shift>}L{/Shift}");
     expect(boardFocus()).toBe("CORE-2 Bravo in in_progress");
     list[1] = { ...keyboardIssues[1], status: "in_progress" } as IssueSummary;
-    await stopTheLateWrite(queryClient);
-    await tick(1_000);
-    expect(boardFocus()).toBe("CORE-2 Bravo in in_progress");
+    const observed = [boardFocus()];
+    const record = () => observed.push(boardFocus());
+    document.addEventListener("focusin", record, true);
+    try {
+      await stopTheLateWrite(queryClient);
+      await tick(1_000);
+      console.info("FOCUS_UNIT", JSON.stringify({ observed, active: boardFocus() }));
+      expect(boardFocus()).toBe("CORE-2 Bravo in in_progress");
+    } finally {
+      document.removeEventListener("focusin", record, true);
+    }
   } finally {
     realClock();
     cleanup();

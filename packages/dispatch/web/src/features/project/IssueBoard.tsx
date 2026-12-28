@@ -733,6 +733,15 @@ export function IssueBoard({
     const ownRedraw = card == null && focusOnDocument() && reading;
     const stands =
       active === claim.held || handedOffTo(claim.held, claim.cell, claim.from) || ownRedraw;
+    if (claim.key === "CORE-2" || claim.key === "WIN-3") {
+      console.info("FOCUS_OWNER", JSON.stringify({
+        key: claim.key, at, standing: stands, ended: claim.ended, reading,
+        card: card?.getAttribute("aria-label"),
+        active: active?.getAttribute("aria-label"), activeTag: active?.tagName,
+        held: claim.held.getAttribute("aria-label"), heldConnected: claim.held.isConnected,
+        cell: claim.cell, from: claim.from,
+      }));
+    }
     if (!stands) {
       cancelCardRequest();
       moveFocus.current = null;
@@ -991,6 +1000,12 @@ export function IssueBoard({
       if (lastPressedKey.current !== key) return;
       const active = document.activeElement;
       const own = claim();
+      if (key === "CORE-2" || key === "WIN-3") {
+        console.info("FOCUS_RESTORED", JSON.stringify({ key, ownsActive: ours(active),
+          cell: own?.cell, from: own?.from, held: own?.held.getAttribute("aria-label"),
+          active: active?.getAttribute("aria-label"), activeTag: active?.tagName,
+        }));
+      }
       if (!ours(active)) {
         if (own !== null) moveFocus.current = null;
         return;
@@ -1012,6 +1027,12 @@ export function IssueBoard({
       const drawn = boardNode(`[data-board-card="${key}"]`) !== null;
       const owed = !drawn && cellOfCard(key) !== null;
       const drawOwed = owed || queryClient.isFetching(projectReads) > 0 || !own.held.isConnected;
+      if (key === "CORE-2" || key === "WIN-3") {
+        console.info("FOCUS_SETTLED", JSON.stringify({ key, drawOwed, drawn, owed,
+          active: document.activeElement?.getAttribute("aria-label"),
+          held: own.held.getAttribute("aria-label"), heldConnected: own.held.isConnected,
+        }));
+      }
       if (drawOwed) own.ended = true;
       else moveFocus.current = null;
     });

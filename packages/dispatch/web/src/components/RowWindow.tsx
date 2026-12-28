@@ -356,6 +356,13 @@ export function useWindowFocus(
     if (noted.element.isConnected || list === null) return;
     held.current = null;
     if (!focusLost() || mountedRow(noted.key) !== null) return;
+    if (noted.key === "CORE-2" || noted.key === "WIN-3") {
+      console.info("FOCUS_WINDOW", JSON.stringify({ key: noted.key,
+        stillLoaded: keys.includes(noted.key), list: list.getAttribute("aria-label"),
+        active: document.activeElement?.getAttribute("aria-label"),
+        activeTag: document.activeElement?.tagName,
+      }));
+    }
     focusOwnStop(list);
     // A refresh may trim the focused page. Leave a stop on the list even when there
     // is no longer a row to restore, without reclaiming focus if that page returns.

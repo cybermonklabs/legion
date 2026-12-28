@@ -335,6 +335,9 @@ test("each Board column mounts one window of its cards, and a column far off scr
     await expectMountedRows(page, { ...column, max: MOST_CELL_CARDS, order });
   }
 
+  page.on("console", (message) => {
+    if (message.text().startsWith("FOCUS_")) console.info(message.text());
+  });
   let refusal: Route | undefined;
   await page.route("**/api/v1/issues/WIN-3", async (route) => {
     if (route.request().method() !== "PATCH") {
@@ -382,6 +385,16 @@ test("each Board column mounts one window of its cards, and a column far off scr
     triage.locator('[data-board-card="WIN-3"]'),
     "the refused card was drawn outside the column it returned to"
   ).toHaveCount(1);
+  const traceBeforeAssertion = await page.evaluate(() => {
+    const active = document.activeElement;
+    return {
+      observed: (window as unknown as BoardFocusWindow).boardFocusSeen,
+      active: active?.getAttribute("aria-label"),
+      tag: active?.tagName,
+      list: active?.hasAttribute("data-board-list"),
+    };
+  });
+  console.info("FOCUS_BROWSER", JSON.stringify(traceBeforeAssertion));
   await expect(restored, "the refused move left the focus off the card").toBeFocused();
   await expect(restored, "the card the focus returned to is off screen").toBeInViewport();
   await page.waitForTimeout(1_000);
