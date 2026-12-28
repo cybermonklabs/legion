@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -783,7 +784,7 @@ func (s *server) relatedKeywordSearch(
 	case len(picked.Terms) == 0:
 		return displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: suggestionSearchDepth}, nil
 	}
-	matches, err := relatedMatchKeywords(ctx, tx, project, viewer, picked)
+	matches, err := relatedMatchKeywords(ctx, tx, project, viewer, picked, excluded)
 	pick.found(matches, err)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
@@ -804,7 +805,7 @@ func (m relatedMatches) arguments() []any {
 }
 
 func relatedMatchKeywords(
-	ctx context.Context, q queryer, project string, viewer model.Viewer, picked relatedTerms,
+	ctx context.Context, q queryer, project string, viewer model.Viewer, picked relatedTerms, excluded []string,
 ) (relatedMatches, error) {
 	if err := requireSearchViewer(viewer); err != nil {
 		return relatedMatches{}, err
@@ -815,23 +816,57 @@ func relatedMatchKeywords(
 		return relatedMatches{}, err
 	}
 	defer rows.Close()
-	matches := relatedMatches{viewer: access.VisibilityArgument(viewer)}
+	var found []relatedMatch
 	for rows.Next() {
-		var (
-			kind, id string
-			written  time.Time
-			rank     float64
-		)
-		if err := rows.Scan(&kind, &id, &written, &rank); err != nil {
+		var match relatedMatch
+		if err := rows.Scan(&match.kind, &match.id, &match.issueKey, &match.writtenAt, &match.rank); err != nil {
 			return relatedMatches{}, err
 		}
-		matches.kinds, matches.ids = append(matches.kinds, kind), append(matches.ids, id)
-		matches.writtenAt, matches.ranks = append(matches.writtenAt, written), append(matches.ranks, rank)
+		found = append(found, match)
 	}
 	if err := rows.Err(); err != nil {
 		return relatedMatches{}, err
 	}
+	matches := relatedMatches{viewer: access.VisibilityArgument(viewer)}
+	for _, match := range reachableMatches(found, excluded, contracts.SearchKindDepth) {
+		matches.kinds, matches.ids = append(matches.kinds, match.kind), append(matches.ids, match.id)
+		matches.writtenAt, matches.ranks = append(matches.writtenAt, match.writtenAt), append(matches.ranks, match.rank)
+	}
 	return matches, nil
+}
+
+type relatedMatch struct {
+	kind, id  string
+	issueKey  *string
+	writtenAt time.Time
+	rank      float64
+}
+
+func reachableMatches(found []relatedMatch, excluded []string, depth int) []relatedMatch {
+	documents, asks := false, 0
+	for _, owner := range excluded {
+		documents = documents || strings.HasPrefix(owner, "document:")
+		if strings.HasPrefix(owner, "ask:") {
+			asks++
+		}
+	}
+	ranks, places := make(map[string][]float64), make(map[string]int)
+	for _, match := range found {
+		ranks[match.kind] = append(ranks[match.kind], match.rank)
+		if match.issueKey == nil && documents || match.issueKey != nil && slices.Contains(excluded, "issue:"+*match.issueKey) {
+			places[match.kind]++
+		}
+	}
+	least := make(map[string]float64)
+	for kind, of := range ranks {
+		if last := depth + places[kind] + asks; len(of) > last {
+			slices.SortFunc(of, func(a, b float64) int { return cmp.Compare(b, a) })
+			least[kind] = of[last-1]
+		} else {
+			least[kind] = math.Inf(-1)
+		}
+	}
+	return slices.DeleteFunc(found, func(match relatedMatch) bool { return match.rank < least[match.kind] })
 }
 
 func relatedMatchArguments(project string, viewer model.Viewer, picked relatedTerms) []any {
@@ -862,7 +897,7 @@ func (s *server) relatedMeaningSearch(
 	case len(matches.ids) > 0 && !bytes.Equal(matches.viewer, access.VisibilityArgument(viewer)):
 		// A status comment matches by the lines its reader sees, so a match made for another view of
 		// the projects can rest on a line that is hidden now.
-		if matches, err = relatedMatchKeywords(ctx, tx, project, viewer, picked); err != nil {
+		if matches, err = relatedMatchKeywords(ctx, tx, project, viewer, picked, excluded); err != nil {
 			return displaymodel.SearchResponse{}, model.Viewer{}, err
 		}
 	}
