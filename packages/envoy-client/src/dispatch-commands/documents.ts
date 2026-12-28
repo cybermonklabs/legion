@@ -7,6 +7,7 @@ import type {
   EditPrecondition,
   UploadPrecondition,
 } from "@legion/contracts";
+import { uploadStoredName } from "@legion/contracts";
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import type { BunFile } from "bun";
 import { commandName } from "../dispatch-command";
@@ -15,6 +16,7 @@ import {
   type DispatchClient,
   type DispatchLimitSet,
   DispatchServiceError,
+  type DocumentArtifact,
 } from "../dispatch-http";
 import { dispatchDocumentRef, documentLabel, issueTopic } from "../dispatch-owner";
 import { PICTURE_UPLOAD_MAX_BYTES, readPictureHead } from "../dispatch-pictures";
@@ -83,7 +85,7 @@ function tablePartId(id: string | undefined, asOf: string | undefined): string {
 
 async function listDocumentBlocks(
   client: DispatchClient,
-  artifact: Artifact,
+  artifact: Pick<Artifact, "id" | "name">,
   read: AsOfRead = {}
 ): Promise<{
   text: string;
@@ -318,8 +320,12 @@ export async function docReadCommand(
           : { issue: resolved.issue?.key },
     };
   }
-  const kind: Artifact["kind"] | undefined = resolved.artifact.kind;
-  const versions = resolved.artifact.versions ?? [];
+  let artifact = resolved.artifact;
+  const kind: Artifact["kind"] | undefined = artifact.kind;
+  if (artifact.versions === undefined && kind === "doc" && version !== undefined) {
+    artifact = await client.getArtifact(artifact.id, cut);
+  }
+  const versions = artifact.versions ?? [];
   const probed =
     version !== undefined
       ? versions.find((entry) => entry.number === version)
@@ -328,10 +334,9 @@ export async function docReadCommand(
         : undefined;
   const storedAsBytes = probed?.sha256 !== undefined;
   if (kind === "file" || kind === "image" || storedAsBytes) {
-    const { artifact } = resolved;
     return readUploadedFile(
       client,
-      artifact,
+      artifact.versions === undefined ? await client.getArtifact(artifact.id, cut) : artifact,
       resolved.owner.kind === "project"
         ? {
             project: artifact.project,
@@ -614,10 +619,11 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
   const held =
     (path !== undefined || !blank) &&
     (!force || (given === undefined && uploadIsDocument(args, input.cwd)))
-      ? artifactUnderName(
+      ? artifactUnderName<DocumentArtifact>(
           artifactOwner.kind === "project"
-            ? // unlinked, as every other read of a project's own documents is: without it the
-              await client.listProjectArtifacts(artifactOwner.project, true)
+            ? await client.listProjectDocuments(artifactOwner.project, {
+                reference: uploadStoredName(name),
+              })
             : await client.listIssueArtifacts(issue()),
           name
         )
@@ -628,7 +634,7 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
     );
     throw new ToolInputError(input.tool, [
       artifactNameExistsProblem(
-        held,
+        held.versions === undefined ? await client.getArtifact(held.id) : held,
         artifactOwner.kind === "project" ? `project ${artifactOwner.project}` : `issue ${issue()}`,
         kind
       ),
