@@ -26,15 +26,18 @@ const writeRecipients = "write_recipients"
 // as JSON at version, and compares the member names of each object in it with the ones that schemas,
 // the component schemas of version's document, state there. Huma leaves the members of an embedded
 // unexported struct out of a schema, and encoding/json writes them, so such a type has no other
-// error. names are the schema names that the document was built with.
+// error. It encodes an empty value of each struct in those types too: where that writes null for a
+// member, the member's schema must allow null, unless its author tags it nullable:"false", which says
+// that no value the server writes leaves it empty. names are the schema names that the document was
+// built with.
 //
 // Each fault names the operation, the type, the place and the member. uncompared names each place
 // where a filled value tells nothing: a type that writes its own JSON and refuses the value, or
 // writes no member of it. A type that refuses its empty value too leaves the whole answer around it
 // uncompared.
 func MemberFaults(version int, operations []routing.OperationFacts, schemas map[string]json.RawMessage, names map[reflect.Type]string) (faults, uncompared []string) {
-	c := &comparison{schemas: schemas, compared: map[string]bool{}}
 	registry := routing.NewRegistry(names)
+	c := &comparison{schemas: schemas, registry: registry, compared: map[string]bool{}, emptied: map[reflect.Type]bool{}}
 	seen := map[reflect.Type]bool{}
 	for _, facts := range operations {
 		if _, served := facts.Registration(version); !served {
@@ -47,7 +50,7 @@ func MemberFaults(version int, operations []routing.OperationFacts, schemas map[
 			}
 			seen[t] = true
 			c.root = facts.Ref.Method + " " + facts.Ref.Path + ": " + routing.GoTypeName(t)
-			c.compareType(t, registry.Schema(t, true, ""))
+			c.compareType(t)
 		}
 	}
 	return slices.Compact(slices.Sorted(slices.Values(c.faults))), slices.Compact(slices.Sorted(slices.Values(c.uncompared)))
@@ -67,34 +70,144 @@ func jsonTypes(facts routing.OperationFacts) []any {
 
 type comparison struct {
 	schemas            map[string]json.RawMessage
+	registry           huma.Registry
 	compared           map[string]bool
 	root               string
+	structs            []reached
+	emptied            map[reflect.Type]bool
 	faults, uncompared []string
 }
 
-func (c *comparison) compareType(t reflect.Type, schema *huma.Schema) {
+// reached is a struct type that a filled value holds, and the first place that holds it.
+type reached struct {
+	t     reflect.Type
+	place string
+}
+
+func (c *comparison) schemaOf(t reflect.Type) (schema map[string]any, err error) {
+	encoded, err := json.Marshal(c.registry.Schema(t, true, ""))
+	if err != nil {
+		return nil, err
+	}
+	return schema, json.Unmarshal(encoded, &schema)
+}
+
+func (c *comparison) compareType(t reflect.Type) {
+	c.structs = nil
 	value := reflect.New(t).Elem()
+	c.reach(t, "")
 	c.fill(value, "", map[reflect.Type]int{})
 	written, err := encode(value)
 	if err != nil {
 		c.leave("", "no member of it is compared, since a type in it refuses its empty value too: "+err.Error())
 		return
 	}
-	stated, err := json.Marshal(schema)
+	schema, err := c.schemaOf(t)
 	if err != nil {
 		c.leave("", "its schema: "+err.Error())
 		return
 	}
-	var read, form any
+	var read any
 	if err := json.Unmarshal(written, &read); err != nil {
 		c.leave("", err.Error())
 		return
 	}
-	if err := json.Unmarshal(stated, &form); err != nil {
-		c.leave("", "its schema: "+err.Error())
+	c.compare(read, schema, "")
+	for _, held := range c.structs {
+		c.compareEmpty(held)
+	}
+}
+
+// reach notes t, where it is a struct that no earlier value held, for its empty value to be compared.
+func (c *comparison) reach(t reflect.Type, place string) {
+	if t.Kind() == reflect.Struct && t != reflect.TypeFor[time.Time]() && !c.emptied[t] {
+		c.emptied[t] = true
+		c.structs = append(c.structs, reached{t: t, place: place})
+	}
+}
+
+func (c *comparison) compareEmpty(held reached) {
+	if held.t.Name() == "" {
+		c.leave(held.place, "an unnamed struct has no schema of its own to find, so its empty value is not compared")
 		return
 	}
-	c.compare(read, form.(map[string]any), "")
+	written, err := encode(reflect.New(held.t).Elem())
+	if err != nil {
+		c.leave(held.place, routing.GoTypeName(held.t)+" refuses its empty value: "+err.Error())
+		return
+	}
+	var members any
+	if err := json.Unmarshal(written, &members); err != nil {
+		c.leave(held.place, err.Error())
+		return
+	}
+	schema, err := c.schemaOf(held.t)
+	if err != nil {
+		c.leave(held.place, "its schema: "+err.Error())
+		return
+	}
+	if object, ok := members.(map[string]any); ok {
+		c.compareNulls(held.t, object, schema, held.place)
+	}
+}
+
+func (c *comparison) compareNulls(t reflect.Type, members, schema map[string]any, place string) {
+	stated := form{properties: map[string]map[string]any{}}
+	c.read(schema, &stated)
+	fields := map[string]reflect.StructField{}
+	for _, field := range reflect.VisibleFields(t) {
+		fields[strings.TrimPrefix(placeOf(field), ".")] = field
+	}
+	for _, name := range slices.Sorted(maps.Keys(members)) {
+		property, ok := stated.properties[name]
+		if !ok {
+			continue
+		}
+		field := fields[name]
+		switch member := members[name].(type) {
+		case nil:
+			if field.Tag.Get("nullable") != "false" && !c.allowsNull(property) {
+				c.faults = append(c.faults, fmt.Sprintf("%s writes null for %s where it is empty, and its schema allows none", c.at(place), name))
+			}
+		case map[string]any:
+			if field.Type != nil && field.Type.Kind() == reflect.Struct && field.Type.Name() == "" {
+				c.compareNulls(field.Type, member, property, place+"."+name)
+			}
+		}
+	}
+}
+
+// allowsNull reports whether every keyword of schema that bounds a value lets null through.
+func (c *comparison) allowsNull(schema map[string]any) bool {
+	allows := func(part any) bool { return c.allowsNull(part.(map[string]any)) }
+	if reference, ok := schema["$ref"].(string); ok {
+		var component map[string]any
+		if json.Unmarshal(c.schemas[strings.TrimPrefix(reference, routing.SchemaPrefix)], &component) != nil || !c.allowsNull(component) {
+			return false
+		}
+	}
+	switch kind := schema["type"].(type) {
+	case string:
+		if kind != "null" {
+			return false
+		}
+	case []any:
+		if !slices.Contains(kind, any("null")) {
+			return false
+		}
+	}
+	if values, ok := schema["enum"].([]any); ok && !slices.Contains(values, nil) {
+		return false
+	}
+	for _, keyword := range []string{"anyOf", "oneOf"} {
+		if arms, ok := schema[keyword].([]any); ok && !slices.ContainsFunc(arms, allows) {
+			return false
+		}
+	}
+	if parts, ok := schema["allOf"].([]any); ok && slices.ContainsFunc(parts, func(part any) bool { return !allows(part) }) {
+		return false
+	}
+	return schema["const"] == nil
 }
 
 func (c *comparison) at(place string) string {
@@ -133,6 +246,7 @@ func (c *comparison) fill(value reflect.Value, place string, open map[reflect.Ty
 			return
 		}
 		value.Set(reflect.New(t.Elem()))
+		c.reach(t.Elem(), place)
 		c.fill(value.Elem(), place, open)
 	case reflect.Slice:
 		if t.Elem().Kind() == reflect.Uint8 {
@@ -144,8 +258,10 @@ func (c *comparison) fill(value reflect.Value, place string, open map[reflect.Ty
 			return
 		}
 		value.Set(reflect.MakeSlice(t, 1, 1))
+		c.reach(t.Elem(), place+"[]")
 		c.fill(value.Index(0), place+"[]", open)
 	case reflect.Array:
+		c.reach(t.Elem(), place+"[]")
 		for index := range value.Len() {
 			c.fill(value.Index(index), place+"[]", open)
 		}
@@ -155,6 +271,7 @@ func (c *comparison) fill(value reflect.Value, place string, open map[reflect.Ty
 		}
 		key, element := reflect.New(t.Key()).Elem(), reflect.New(t.Elem()).Elem()
 		c.fill(key, place, open)
+		c.reach(t.Elem(), place+".*")
 		c.fill(element, place+".*", open)
 		value.Set(reflect.MakeMap(t))
 		value.SetMapIndex(key, element)
@@ -170,7 +287,16 @@ func (c *comparison) fill(value reflect.Value, place string, open map[reflect.Ty
 			case !field.IsExported() && field.Type.Kind() != reflect.Struct:
 				c.leave(place, routing.GoTypeName(t)+" embeds "+routing.GoTypeName(field.Type)+", which no other package can fill")
 			default:
-				c.fill(value.Field(index), place+placeOf(field), open)
+				// An embedded struct's members are its holder's, and an unnamed one is compared in it.
+				member, at := value.Field(index), placeOf(field)
+				switch {
+				case at != "" && field.Type.Name() != "":
+					c.reach(field.Type, place+at)
+				case at == "" && member.Kind() == reflect.Pointer && open[field.Type.Elem()] < 2:
+					member.Set(reflect.New(field.Type.Elem()))
+					member = member.Elem()
+				}
+				c.fill(member, place+at, open)
 			}
 		}
 		open[t]--
