@@ -8,6 +8,7 @@ import { ApiError, api } from "../api/client";
 import type { Agent, IssueDetails, UserAgentState } from "../api/types";
 import { AuthGate } from "../app";
 import { CONTROL } from "../components/control-names";
+import { armHeldControl, pressArmed, pressOfWrite, pressWriteOut } from "../components/focus-place";
 import { controlBar } from "./chips-line";
 import { commentThreadPage } from "./comment-fixture";
 import { jump, onFakeClock } from "./fake-clock";
@@ -23,7 +24,6 @@ import "../features/issue-page/IssueOutlinePage";
 import "../features/margin/Margin";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
-import { appKeymap } from "../features/shell/keymap";
 import { COMPACT_VIEWPORT_QUERY } from "../features/shell/useDialog";
 
 beforeAll(async () => {
@@ -525,34 +525,62 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
   }
 });
 
-test("of the app's shortcuts, only the ones that go to another page leave it: Shift+M, which closes Details, does not", async () => {
-  const user = userEvent.setup();
-  const client = renderShellAt(
-    1440,
-    0,
-    0,
-    [],
-    "/issues/CORE-1?issue_page=new",
-    () => new Promise(() => {})
-  );
-  const reads = stubReads();
-  const leaves = (init: KeyboardEventInit) =>
-    appKeymap.leavesPage(new KeyboardEvent("keydown", init));
-  try {
-    await screen.findByText("Loading issue…");
-    const alone = ["/", "?", "c", "i"].map((key): KeyboardEventInit => ({ key }));
-    const closesDetails = { code: "KeyM", key: "M", shiftKey: true };
-    expect([...alone, closesDetails].map(leaves)).toEqual([false, false, false, false, false]);
-    expect(appKeymap.effectOf(new KeyboardEvent("keydown", closesDetails))).toBe(
-      "moves the reader"
-    );
+function answerInboxAndSettings(): void {
+  api.getInbox = async () => [];
+  api.getCredentialCapabilities = async () => ({
+    dispatch_sign_in: false,
+    machine_code_page: false,
+  });
+  api.getDeliverySettings = async () => null;
+  api.getLegionDaemon = async () => null;
+  api.getPushPublicKey = async () => ({ public_key: null });
+  api.getSignIns = async () => ({ signins: [] });
+  api.listAgentTokens = async () => [];
+  api.listArchitectureSources = async () => [];
+  api.listProjectDefaultAssignees = async () => [];
+}
 
-    await user.keyboard("g");
-    const afterG = ["i", "a", "s", "d", "p"].map((key) => [key, leaves({ key })]);
-    expect(Object.fromEntries(afterG)).toEqual({ a: true, d: true, i: true, p: false, s: true });
-  } finally {
-    cleanup();
-    client.clear();
-    for (const read of reads) read.mockRestore();
-  }
-});
+const GO_TO = [
+  { at: "/", keys: "gi", page: "Inbox", stays: true },
+  { at: "/settings", keys: "gs", page: "Settings", stays: true },
+  { at: "/", keys: "gs", page: "Inbox", stays: false },
+] as const;
+
+for (const { at, keys, page, stays } of GO_TO) {
+  test(`${keys} at ${at}, pressed while a write is out, ${stays ? "leaves the focus to be handed on when the landing takes its control away" : "ends the press before the next page is drawn"}`, async () => {
+    const user = userEvent.setup();
+    answerInboxAndSettings();
+    const client = renderShellAt(1440, 0, 0, [], at);
+    try {
+      await screen.findByRole("heading", { level: 1, name: page });
+      const main = screen.getByRole("main");
+      const line = document.createElement("div");
+      for (const label of ["One", "Two", "Three"]) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = label;
+        line.append(button);
+      }
+      main.append(line);
+      const pressed = within(line).getByRole("button", { name: "Two" });
+      act(() => pressed.focus());
+      expect(pressed).toHaveFocus();
+      armHeldControl(pressed);
+      const landed = pressWriteOut(pressOfWrite());
+
+      await user.keyboard(keys);
+      expect(pressArmed()).toBe(stays);
+
+      await act(async () => {
+        pressed.remove();
+        landed();
+        await nextFrame();
+      });
+      expect(document.activeElement?.textContent === "Three").toBe(stays);
+      line.remove();
+    } finally {
+      cleanup();
+      client.clear();
+    }
+  });
+}

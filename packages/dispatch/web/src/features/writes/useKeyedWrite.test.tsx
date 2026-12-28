@@ -600,7 +600,8 @@ function renderHeldWrite() {
 function drawSave(
   callback: "onError" | "onSettled" | "onSuccess" | "reread",
   client: DispatchQueryClient,
-  queryFn: () => Promise<string>
+  queryFn: () => Promise<string>,
+  holding = false
 ) {
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   client.setQueryData(["things"], "before");
@@ -618,6 +619,7 @@ function drawSave(
     const things = useQuery({ queryFn, queryKey: ["things"] });
     const save = useKeyedWrite<string>({
       [callback]: () => client.invalidateQueries({ queryKey: ["things"] }),
+      ...(holding ? { holds: () => ({ keys: [["things"]] }) } : {}),
       inline: true,
       label: () => "A thing",
       method: "POST",
@@ -698,17 +700,19 @@ test.each(["onSuccess", "onSettled", "reread", "onError"] as const)(
 );
 
 test.each([
-  ["onSuccess", "the reader stays", "Next"],
-  ["onError", "the reader stays", "Next"],
-  ["onSuccess", "the reader has moved the focus and come back", "the page"],
+  ["onSuccess", "a write", "the reader stays", "Next"],
+  ["onError", "a write", "the reader stays", "Next"],
+  ["onSuccess", "a write that holds its query", "the reader stays", "Next"],
+  ["onError", "a write that holds its query", "the reader stays", "Next"],
+  ["onSuccess", "a write", "the reader has moved the focus and come back", "the page"],
 ] as const)(
-  "a press whose %s read got no answer waits past a minute for the next answer, and when %s the focus is then on %s",
-  async (callback, reader, landing) => {
+  "a press whose %s read got no answer, in %s, waits past a minute for the next answer, and when %s the focus is then on %s",
+  async (callback, write, reader, landing) => {
     await onFakeClock(async () => {
       const user = userOnFakeClock();
       let answer: () => Promise<string> = () => Promise.reject(refusal);
       const client = freshThings();
-      const page = drawSave(callback, client, () => answer());
+      const page = drawSave(callback, client, () => answer(), write !== "a write");
       try {
         await user.keyboard("{Enter}");
         await tick(90_000, 5_000);

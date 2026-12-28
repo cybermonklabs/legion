@@ -993,47 +993,6 @@ test("Back to another page ends an armed press before the page changes, and Back
   }
 });
 
-test("a shortcut to another page ends an armed press whose write is out, and one that closes a drawer of this page does not", async () => {
-  const live: Record<string, boolean> = {};
-  const shortcut = (id: string, keys: string) => ({
-    effect: "moves the reader" as const,
-    id,
-    keys,
-    label: id,
-    run: () => {
-      live[id] = pressArmed();
-    },
-  });
-  const keys = renderHook(
-    () =>
-      useKeymap("global", [
-        { ...shortcut("Go to Inbox", "x"), leavesPage: true },
-        shortcut("Close Details", "n"),
-      ]),
-    { wrapper: KeymapProvider }
-  );
-  try {
-    for (const key of ["n", "x"]) {
-      await inMain([], async (main) => {
-        const line = armedLineIn(main, { labels: LINE });
-        try {
-          clickPress(line.button("Two"));
-          const landed = pressWriteOut(pressOfWrite());
-          for (const _ of [0, 1, 2]) await frameAndTasks();
-          fireEvent.keyDown(line.button("Two"), { key });
-          landed();
-          return landing();
-        } finally {
-          line.remove();
-        }
-      });
-    }
-    expect(live).toEqual({ "Close Details": true, "Go to Inbox": false });
-  } finally {
-    keys.unmount();
-  }
-});
-
 test("an armed press whose landing's redraw has settled leaves the focus on the page when another writer then takes the landing away", async () => {
   const landed = await inMain([], async (main) => {
     const line = armedLineIn(main, { labels: LINE });
