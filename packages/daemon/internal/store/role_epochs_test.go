@@ -72,6 +72,7 @@ func TestAClearAtALowerEpochLeavesTheClaimAsItWas(t *testing.T) {
 	want("after the same clear again", "", 6)
 }
 
+// blockedBy waits until the backend waiter waits for a lock that the backend holder has.
 func blockedBy(t *testing.T, st *Store, what string, waiter, holder int32) {
 	t.Helper()
 	testwait.Eventually(t, what, func() bool {
@@ -83,6 +84,7 @@ func blockedBy(t *testing.T, st *Store, what string, waiter, holder int32) {
 	})
 }
 
+// begun runs effect in a transaction of its own, and gives the backend that runs it.
 func begun(t *testing.T, st *Store, what string, effect func(context.Context, pgx.Tx) error) (backend int32, ended chan error) {
 	t.Helper()
 	pids, ended := make(chan int32, 1), make(chan error, 1)

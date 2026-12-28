@@ -607,3 +607,4 @@ func entryGrant(deps Deps, entry config.NATSService, issuer, clientName string) 
 	}
 	return grant, nil
 }
+// counted as changed

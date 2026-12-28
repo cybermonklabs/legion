@@ -46,6 +46,7 @@ Change the source and regenerate; never edit these by hand.
   `listenerwire/legion_project_token_generated.go` (`LegionProjectToken` and
   `ProjectWakeSubject`, from `src/legion-roles.ts` and `src/envoy-native-subjects.ts`) and
   `listenerwire/native/subjects_generated.go`, `records_generated.go`, `frames_generated.go`,
+<<<<<<< fc6605045cdd14af1591bd50e57b9f9c64c1daef
   `role_calls_generated.go`, `role_chain_generated.go`, `marks_generated.go` and
   `roles_generated.go` (the words and bounds of `src/envoy-native-*.ts`, whose vectors are in
   `fixtures/envoy-native/`) and `launcherwire/launcher_generated.go` (the launcher's local
@@ -54,6 +55,13 @@ Change the source and regenerate; never edit these by hand.
   `src/launcher.generated.ts`.
   `listenerwire/native/role_service_generated.go` and `token_generated.go` come from
   `src/envoy-native-*.ts` in the same way.
+=======
+  `role_calls_generated.go`, `role_chain_generated.go`, `role_service_generated.go`,
+  `token_generated.go`, `marks_generated.go` and `roles_generated.go` (the words and bounds of
+  `src/envoy-native-*.ts`, whose vectors are in `fixtures/envoy-native/`), and
+  `rolecaller/question_generated.go` (the header of `src/envoy-native-role-question.ts`),
+  and here `src/block-schema.generated.ts` and `src/envelope.generated.ts`.
+>>>>>>> 507e440f3fa
 
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
