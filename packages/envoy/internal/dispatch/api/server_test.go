@@ -896,7 +896,7 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	t.Helper()
 	ctx := context.Background()
 	rows, err := database.Pool.Query(ctx, `
-		select t.tablename, c.oid::bigint, c.relkind = 'r' from pg_tables t
+		select t.tablename, c.oid::bigint, c.relkind = 'r' and not c.relhassubclass from pg_tables t
 		join pg_class c on c.oid = format('%I.%I', t.schemaname, t.tablename)::regclass
 		where t.schemaname = 'public'
 		  and t.tablename not in ('duty_holds', 'duty_lease_generations')
@@ -1015,6 +1015,31 @@ func TestADatabaseFingerprintHashesEveryTableAndTellsAWriteApart(t *testing.T) {
 		} else if after[table] != before[table] {
 			t.Errorf("fingerprint of %s changed from %q to %q after the insert into projects", table, before[table], after[table])
 		}
+	}
+
+	for _, statement := range []string{
+		`create table fingerprint_parent (id integer)`,
+		`create schema fingerprint_elsewhere`,
+		`create table fingerprint_elsewhere.fingerprint_child () inherits (public.fingerprint_parent)`,
+		`insert into fingerprint_elsewhere.fingerprint_child (id) values (1)`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	var parentBytes int64
+	var inherited string
+	if err := database.Pool.QueryRow(ctx, `
+		select pg_relation_size('public.fingerprint_parent'::regclass),
+		       (select count(*) || ':' || coalesce(sum(hashtextextended(t::text, 0)), 0) from public.fingerprint_parent t)
+	`).Scan(&parentBytes, &inherited); err != nil {
+		t.Fatalf("read the inheriting parent: %v", err)
+	}
+	if parentBytes != 0 || inherited == "0:0" {
+		t.Fatalf("the parent holds %d bytes and reads %q, want an empty main fork whose scan reads its child's row", parentBytes, inherited)
+	}
+	if got := databaseFingerprint(t, database)["fingerprint_parent"]; got != inherited {
+		t.Errorf("fingerprint of a parent with no page of its own and a child's row = %q, want %q, what a scan of it reads", got, inherited)
 	}
 }
 

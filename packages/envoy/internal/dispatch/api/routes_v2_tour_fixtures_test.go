@@ -45,7 +45,6 @@ type routeTour struct {
 	serviceTokens               *serviceTokenIssuer
 	personToken, scopelessToken string
 	rewriteModel                *modeltest.Model
-	statements                  *statementCounter
 	commits                     *tourCommitTracer
 	keys                        atomic.Int32
 	sharedIssueMu               sync.Mutex
@@ -105,8 +104,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		modeltest.Rule{Contains: defineMarker, Reply: modeltest.Reply{Text: `{"definitions":[{"words":"tour","meaning":"The way the tour goes.","links":[]}]}`}},
 	)
 	agentStream := agentstream.NewMemory()
-	statements := &statementCounter{}
-	commits := &tourCommitTracer{statements: statements}
+	commits := &tourCommitTracer{}
 	agentStream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
 	principals := &onePrincipalIdentity{login: tourPrincipalLogin, principal: tourPrincipal}
 	serviceTokens := newServiceTokenIssuer(t)
@@ -141,7 +139,6 @@ func newRouteTour(t *testing.T) *routeTour {
 		personToken:    personalTokenOwnedBy(t, database, "alice", model.ScopePerson),
 		scopelessToken: personalTokenOwnedBy(t, database, "alice"),
 		rewriteModel:   stand,
-		statements:     statements,
 		commits:        commits,
 	}
 	if _, err := database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now() + make_interval(secs => $2) where owner = $1`, "alice", runLeft(t).Seconds()); err != nil {
@@ -237,9 +234,8 @@ func (tour *routeTour) awaitSettled(t *testing.T, document string) {
 }
 
 type tourCommitTracer struct {
-	statements *statementCounter
-	mu         sync.Mutex
-	committed  chan struct{}
+	mu        sync.Mutex
+	committed chan struct{}
 }
 
 func (c *tourCommitTracer) next() <-chan struct{} {
@@ -251,12 +247,11 @@ func (c *tourCommitTracer) next() <-chan struct{} {
 	return c.committed
 }
 
-func (c *tourCommitTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	return c.statements.TraceQueryStart(ctx, conn, data)
+func (c *tourCommitTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
 }
 
-func (c *tourCommitTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
-	c.statements.TraceQueryEnd(ctx, conn, data)
+func (c *tourCommitTracer) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
 	if data.CommandTag.String() != "COMMIT" {
 		return
 	}
