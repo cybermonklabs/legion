@@ -2503,36 +2503,26 @@ async function seedCountZeroRow(
 }
 
 async function openParagraphWriter(
-  browser: Browser,
   context: BrowserContext,
   document: SavedEditDocument,
   text: string,
-  count: number
+  writer: "first" | "restored"
 ): Promise<() => Promise<void>> {
   const page = await context.newPage();
-  const { scope } = await openCurrentPage(page, document);
-  if (scope === "read-write") {
-    await typeAtEnd(page, text);
-    return () => page.close();
-  }
-  await tryReadOnlyInput(page, document, text);
-  await page.close();
-  const probe = await syncedProbe(browser, "a", document.id, {
-    ...capableSocket,
-    delete_count: String(count),
-    schema_creatable: "1",
-  });
-  try {
-    await sendUpdate(probe, document.id, paragraphEdit(probe.state(), text));
-    note(
-      "paragraph writer",
-      `a raw socket with creatable version 1 sent the paragraph at count ${count}`
-    );
-    return () => probe.close();
-  } catch (error) {
-    await probe.close();
-    throw error;
-  }
+  const textName = writer === "first" ? "A" : "C";
+  const { scope } = await openCurrentPage(
+    page,
+    document,
+    ["a"],
+    undefined,
+    `three texts ${writer} writer`,
+    `the page of text ${textName} gets its expected scope`
+  );
+  expect(scope, `the page of text ${textName} writes while build A serves alone`).toBe(
+    "read-write"
+  );
+  await typeAtEnd(page, text);
+  return () => page.close();
 }
 
 async function requireV44ReplayControl(): Promise<void> {
@@ -4072,24 +4062,23 @@ test("safe delete: three texts: restore settles text A, keeps offline text B, an
   const storedA = `${heading}\n${versionedA}\n${unsettledA}`;
   const storedAC = `${storedA}\n${textC}`;
   const newer = await splitContext(browser, "a", "a");
-  const earlier = await splitContext(browser, "b", "a");
+  const earlier = await splitContext(browser, "b", "b");
   let closeWriter: (() => Promise<void>) | undefined;
   try {
-    await startProcess("a", { settleDelayMs: 8_000 });
-    await setDocumentDeleteFlag("a", "on");
+    await stopProcess("a");
     await setHandshake("passthrough");
-    if (restoreReplayControl) await setSafeDeleteSwitches("a", replaySwitches);
     const named = watchCapability(earlier);
     const offline = await earlier.newPage();
     const sockets = watchDocumentSockets(offline, document.id);
     await closeDocumentSocketOnOffline(offline, document.id);
-    const earlierScope = await loadEarlierPage(offline, "a", document, named);
-    if (earlierScope === "readonly" && restoreReplayControl) {
-      throw new Error("the restore replay control needs a writable original socket");
-    }
+    const earlierScope = await loadEarlierPage(offline, "b", document, named, {
+      phase: "three texts offline page",
+      liveBuilds: ["b"],
+    });
+    expect(earlierScope, "the page of text B writes while build B serves alone").toBe("read-write");
     const sameEditor = await originalEditor(offline);
     await earlier.setOffline(true);
-    const rows = await offlineCountZeroRows(offline, document, textB, earlierScope);
+    const rows = await typedRows(offline, document.id, textB);
     const counts = rows.map((row) => ("deletes" in row ? (row.deletes ?? 0) : 0));
     if (counts.some((count) => count !== 0)) unknown(`text B was not saved at count 0: ${counts}`);
     const textBClocks = savedTextClocks(rows, textB);
@@ -4098,7 +4087,12 @@ test("safe delete: three texts: restore settles text A, keeps offline text B, an
     }
     note("text B saved offline", JSON.stringify({ counts, text: insertedText(rows) }));
 
-    closeWriter = await openParagraphWriter(browser, newer, document, unsettledA, 0);
+    await stopProcess("b");
+    await startProcess("a", { settleDelayMs: 8_000 });
+    await setDocumentDeleteFlag("a", "on");
+    await pinContext(earlier, "b", "a");
+    if (restoreReplayControl) await setSafeDeleteSwitches("a", replaySwitches);
+    closeWriter = await openParagraphWriter(newer, document, unsettledA, "first");
     await expect
       .poll(() => checkedStoredText(document, "before the delete"), {
         message: "the unsettled part of text A is in doc_updates before the delete",
@@ -4158,6 +4152,12 @@ test("safe delete: three texts: restore settles text A, keeps offline text B, an
     );
 
     await sameEditor();
+    const returnPrediction = await predictDocumentScope("b", "a", document, ["a"]);
+    if (restoreReplayControl && returnPrediction.scope === "readonly") {
+      const reason = `NORESULT: text B cannot replay on a read-only socket for ${returnPrediction.inputs}`;
+      note("control", reason);
+      throw new Error(reason);
+    }
     const returnedAt = Date.now();
     await earlier.setOffline(false);
     await focusReturnedPage(offline);
@@ -4170,16 +4170,24 @@ test("safe delete: three texts: restore settles text A, keeps offline text B, an
         if (updates.length === 0) return;
         const replayed = insertedText([{ update: [...Y.mergeUpdates(updates)] }]);
         return replayed.includes(textB) ? replayed : undefined;
+      }).catch((error: unknown) => {
+        throw new Error(`NORESULT: ${String(error)}`, { cause: error });
       });
       await sameEditor();
       expectEarlierPage(named);
       await checkedStoredText(document, "after the replay", (text) => text.includes(textB));
       await expectNoStoredTextB(document, storedA, textBClocks, "after the replay");
+    } else {
+      const missing = await checkEarlierRefusal(document.id, returnedAt, {
+        phase: "three texts earlier return",
+        ...returnPrediction.reading,
+      });
+      if (missing !== undefined) unknown(missing);
     }
     expectEarlierPage(named);
     await rowsStay(offline, document.id, rows, "text B stays in the earlier page's saved rows");
 
-    closeWriter = await openParagraphWriter(browser, newer, document, textC, 1);
+    closeWriter = await openParagraphWriter(newer, document, textC, "restored");
     await expect
       .poll(() => checkedStoredText(document, "after the restore"), {
         message: "text C is in doc_updates",
@@ -4210,14 +4218,32 @@ test("safe delete: three texts: restore settles text A, keeps offline text B, an
     }
     await rowsStay(offline, document.id, rows, "text B stays in IndexedDB after C is stored");
     await offline.close();
-    await restoreProcesses();
+    await stopProcess("a");
+    await startProcess("a");
+    const roomPrediction = await predictDocumentScope("a", "a", document, ["a"]);
     const room = await syncedProbe(browser, "a", document.id, {
       ...capableSocket,
       delete_count: "1",
-      schema_creatable: "1",
+      schema_version: String(roomPrediction.reading.page.version),
+      schema_creatable: String(roomPrediction.reading.page.creatable),
     });
     const loaded = new Y.Doc();
     try {
+      const observed = { kind: "authenticated", scope: room.scope() };
+      note(
+        "socket-schema",
+        JSON.stringify({
+          phase: "three texts reloaded room",
+          document: document.id,
+          ...roomPrediction.reading,
+          expected: roomPrediction.scope,
+          observed,
+        })
+      );
+      expect(
+        observed.scope,
+        `the reloaded room socket gets its expected scope for ${roomPrediction.inputs}`
+      ).toBe(roomPrediction.scope);
       Y.applyUpdate(loaded, room.state());
       const text = documentText(loaded);
       for (const marker of [versionedA, unsettledA, textC]) {
@@ -4236,8 +4262,8 @@ test("safe delete: three texts: restore settles text A, keeps offline text B, an
     await closeWriter?.();
     await earlier.close();
     await newer.close();
-    if (restoreReplayControl) await setSafeDeleteSwitches("a", {});
     await restoreProcesses();
+    if (restoreReplayControl) await setSafeDeleteSwitches("a", {});
     await setDocumentDeleteFlag("a", "off");
     await setHandshake("eager");
   }
