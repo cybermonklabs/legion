@@ -156,6 +156,7 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, arm oidc.WaitAr
 		Store: st, Policy: cur, Secrets: local,
 		PendingTTL: 12 * time.Hour,
 		Audience:   srv.URL, Skew: time.Minute, Replay: enr.Replay, Subjects: enr.Subjects, Issuers: enr.Issuers,
+		Clock: clk,
 	}
 	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Policy)
 	providerOptions = append([]ciphertest.ProviderOption{ciphertest.WithKeysWaitArm(arm)}, providerOptions...)

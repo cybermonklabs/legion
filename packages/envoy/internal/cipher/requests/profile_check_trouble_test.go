@@ -5,7 +5,9 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
@@ -34,6 +37,17 @@ func (f failingSecretRead) Read(ctx context.Context, source string, _ secretstor
 		return "", f.err
 	}
 	return f.Reader.Read(ctx, source, secretstore.ReadOptions{})
+}
+
+// secretReadThen is the broker's secrets reader with then called once each read has its answer.
+type secretReadThen struct {
+	secretstore.Reader
+	then func()
+}
+
+func (r secretReadThen) Read(ctx context.Context, source string, options secretstore.ReadOptions) (string, error) {
+	defer r.then()
+	return r.Reader.Read(ctx, source, options)
 }
 
 // storeSourceOf is the Secrets Manager source name the broker reads name's stored value with,
@@ -134,18 +148,28 @@ func TestNarrowingCheckTroubleLetsTheRequestThroughAndTheReleaseRefuses(t *testi
 			trouble: func(t *testing.T, f *profileFixture) {
 				fake := clocktest.New(time.Now())
 				f.onClock(t, fake)
-				f.NarrowingCheckBudget, f.NarrowingCheckMint = 2*time.Minute, time.Minute
+				f.Secrets = secretReadThen{Reader: f.Secrets, then: sync.OnceFunc(func() { fake.Advance(time.Second) })}
 				held := make(chan struct{})
 				t.Cleanup(func() { close(held) })
-				f.stand.answersTokensWith(func(w http.ResponseWriter, _ int) bool {
-					fake.Advance(time.Minute)
+				f.stand.answersTokensWith(func(w http.ResponseWriter, nth int) bool {
+					if nth == 1 {
+						asked, armed := fake.Now(), fake.Armed()
+						for limit, end := range map[string]time.Duration{"one mint": 5 * time.Second, "the whole check": 9 * time.Second} {
+							if !slices.ContainsFunc(armed, asked.Add(end).Equal) {
+								t.Errorf("at the check's first mint, %s, 1 s into the check, the clock holds the ends %s; want %s to end after %s", asked, armed, limit, end)
+								w.WriteHeader(http.StatusInternalServerError)
+								return true
+							}
+						}
+					}
+					fake.Advance(5 * time.Second)
 					<-held
 					w.WriteHeader(http.StatusInternalServerError)
 					return true
 				})
 			},
 			reason:       "the check's time ran out, or its caller went away, before GitHub answered",
-			releaseBound: time.Minute,
+			releaseBound: 5 * time.Second,
 			want:         requests.ErrMintFailed,
 			status:       "502 MINT_FAILED",
 		},
@@ -198,6 +222,7 @@ func TestNarrowingCheckTroubleLetsTheRequestThroughAndTheReleaseRefuses(t *testi
 		{
 			name: "the enrollment has spent its checks of the minute",
 			trouble: func(t *testing.T, f *profileFixture) {
+				f.NarrowingChecks = &ratelimit.Limit{Every: time.Hour, Burst: requests.DefaultNarrowingChecks.Burst}
 				f.stand.Answers(proxyrulestest.GitHubAnswer{Mode: proxyrulestest.GitHubTokensRefusedRepository, Repository: "missing"})
 				for i := range requests.DefaultNarrowingChecks.Burst {
 					if _, err := f.create(t, "OTHER_APP_KEY"); !errors.Is(err, secrets.ErrMintNarrowingRefused) {

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type slackCLITransport func(*http.Request) (*http.Response, error)
@@ -67,7 +68,7 @@ func TestSlackLoginReleasedToItsRequesterAndRefusedToAnother(t *testing.T) {
 	kms := kmssigntest.Start(t)
 	kms.AddSealingKey(keyName)
 	minter := &secrets.SlackLogin{
-		Sealer: kms.Client().Sealer(keyName), AuthTestURL: slack.URL + "/api/auth.test",
+		Sealer: kms.Client().Sealer(keyName), AuthTestURL: slack.URL + "/api/auth.test", WaitArm: testwait.BoundArm(t),
 		HTTP: &http.Client{Transport: slackCLITransport(func(r *http.Request) (*http.Response, error) {
 			clone := r.Clone(r.Context())
 			clone.URL.Scheme, clone.URL.Host = endpoint.Scheme, endpoint.Host
@@ -109,20 +110,21 @@ func TestSlackLoginReleasedToItsRequesterAndRefusedToAnother(t *testing.T) {
 	if after := readValue(); awsSDK.ToString(after.VersionId) != awsSDK.ToString(version) || awsSDK.ToString(after.SecretString) != seed {
 		t.Fatal("malformed seed changed the stored version or value")
 	}
-	binary := buildAgentSecrets(t)
+	binary := buildRecordingBackoff(t)
+	patient := []string{peerPatienceEnv + "=" + chainPeerPatience}
 	requesterDir := os.Getenv("AGENT_SECRETS_KEY_DIR")
 	args := []string{name, "--reason", "t", "--wait", "0s", "--", "sh", "-c", `printf %s "$SLACK_MCP"`}
-	_, stderr, code = runAgentSecrets(t, binary, rig.URL, requesterDir, nil, args...)
+	_, stderr, code = runAgentSecrets(t, binary, rig.URL, requesterDir, patient, args...)
 	if code != 75 || exchanges.Load() != 0 {
 		t.Fatalf("before approval: expected exit 75 and no Slack refresh; exit %d: %s", code, stderr)
 	}
-	stdout, _, code = runAgentSecrets(t, binary, rig.URL, requesterDir, nil, "request", name, "--reason", "t", "--json")
+	stdout, _, code = runAgentSecrets(t, binary, rig.URL, requesterDir, patient, "request", name, "--reason", "t", "--json")
 	var pending RequestResult
 	if code != 75 || json.Unmarshal([]byte(stdout), &pending) != nil || pending.State != "pending" || pending.RecordID == nil || pending.LifetimeSeconds != nil {
 		t.Fatalf("request did not report a pending session grant: status %d", code)
 	}
 	rig.Decide(t, *pending.RecordID, true)
-	stdout, stderr, code = runAgentSecrets(t, binary, rig.URL, requesterDir, nil, args...)
+	stdout, stderr, code = runAgentSecrets(t, binary, rig.URL, requesterDir, patient, args...)
 	if code != 0 || stdout != access {
 		t.Fatalf("approved request did not release the expected token: status %d: %s", code, stderr)
 	}
@@ -131,7 +133,7 @@ func TestSlackLoginReleasedToItsRequesterAndRefusedToAnother(t *testing.T) {
 	}
 	enrollment, key := rig.NewSession(t, other)
 	otherDir := writeKeyDir(t, key, enrollment)
-	stdout, stderr, code = runAgentSecrets(t, binary, rig.URL, otherDir, nil, args...)
+	stdout, stderr, code = runAgentSecrets(t, binary, rig.URL, otherDir, patient, args...)
 	if code != 77 || stdout != "" || !strings.Contains(stderr, name+": requester-not-listed") {
 		t.Fatalf("unlisted requester was not refused: status %d: %s", code, stderr)
 	}

@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -208,6 +209,7 @@ func newProfileFixtureOn(t *testing.T, st *store.Store, installations map[string
 		Audience:   checkAudience,
 		Skew:       time.Minute,
 		Replay:     replayer(st),
+		Clock:      clocktest.TimeoutsAtGiveUp(t, clock.Real()),
 		Minters:    map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: secrets.GitHubApp{Base: stand.service.URL()}.Mint, Metadata: secrets.GitHubApp{Base: stand.service.URL()}.Metadata}},
 	}
 	machine.Chain = requests.NewChainVerifier(st, checkAudience, time.Minute, machine.Policy)

@@ -12,6 +12,7 @@ import (
 	"hash/crc32"
 	"sync"
 	"testing"
+	"time"
 
 	"cloud.google.com/go/kms/apiv1/kmspb"
 	"google.golang.org/api/option"
@@ -88,9 +89,45 @@ func (s *Server) Client() *kmssign.Client {
 		option.WithEndpoint(s.addr),
 		option.WithoutAuthentication(),
 		option.WithGRPCDialOption(grpc.WithTransportCredentials(insecure.NewCredentials())),
+		option.WithGRPCDialOption(grpc.WithChainUnaryInterceptor(untilGiveUp(s.t))),
 	}}
 	s.t.Cleanup(func() { _ = client.Close() })
 	return client
+}
+
+// untilGiveUp ends a call that has no answer at the test's give-up, and fails the test: kmssign
+// gives the test the error it gives for an answer it refused. The call ends with Aborted, since the
+// Cloud KMS client sends one that ended with DeadlineExceeded again until its own context ends.
+func untilGiveUp(t testing.TB) grpc.UnaryClientInterceptor {
+	end, bounded := testwait.GiveUpAt(t)
+	var mu sync.Mutex
+	ended := false
+	t.Cleanup(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		ended = true
+	})
+	fail := func(silent error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !ended {
+			t.Error(silent)
+		}
+	}
+	return func(ctx context.Context, method string, request, reply any, conn *grpc.ClientConn, invoke grpc.UnaryInvoker, options ...grpc.CallOption) error {
+		if !bounded {
+			return invoke(ctx, method, request, reply, conn, options...)
+		}
+		ctx, cancel := context.WithDeadline(ctx, end)
+		defer cancel()
+		err := invoke(ctx, method, request, reply, conn, options...)
+		if err != nil && !time.Now().Before(end) {
+			silent := status.Errorf(codes.Aborted, "%s had no answer when the test gave up: %v", method, err)
+			fail(silent)
+			return silent
+		}
+		return err
+	}
 }
 
 func (s *Server) AddVersion(version string, key *rsa.PrivateKey) {

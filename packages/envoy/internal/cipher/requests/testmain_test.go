@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -23,5 +24,6 @@ func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(requestsTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
+	secrets.DefaultDeadlineForTest(testwait.MainGiveUpAt)
 	os.Exit(testwait.Run(m))
 }

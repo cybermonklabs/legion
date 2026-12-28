@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -96,6 +97,7 @@ func TestMain(m *testing.M) {
 		os.Exit(testwait.Run(m))
 	}
 
+	secrets.DefaultDeadlineForTest(testwait.MainGiveUpAt)
 	code := 0
 	for _, protocol := range protocols {
 		suiteProtocol = protocol

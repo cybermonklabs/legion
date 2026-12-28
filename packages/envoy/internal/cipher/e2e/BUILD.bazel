@@ -7,6 +7,7 @@ go_test(
         "e2e_test.go",
         "groups_e2e_test.go",
         "release_compat_test.go",
+        "testmain_test.go",
     ],
     services = ["postgres"],
     deps = [

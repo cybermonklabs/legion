@@ -41,6 +41,8 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/kmssign/kmssigntest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -290,7 +292,8 @@ func (s identitySource) Token() (*oauth2.Token, error) {
 // of every type, each aimed at the rig's stand-ins, and the two GitHub App give-backs. Its
 // installations listing and its Cloud KMS client's held App token are its own, as each broker
 // process holds its own. It has no airlock proxy of its own: pod gives it one.
-func (r *mintRig) machine() *requests.Machine {
+func (r *mintRig) machine(t *testing.T) *requests.Machine {
+	t.Helper()
 	app := secrets.GitHubApp{
 		Base: r.stand.service.URL(), HTTP: r.standClient, Listings: &secrets.InstallationListings{},
 		KMS: &secrets.KMS{Signers: r.kms.Client()}, KMSKeyVersions: map[string]string{"KMS_APP_KEY": policytest.FixtureKMSKeyVersion},
@@ -315,7 +318,7 @@ func (r *mintRig) machine() *requests.Machine {
 	m := &requests.Machine{
 		Store: r.st, Policy: r.policy, Secrets: r.local,
 		PendingTTL: 12 * time.Hour, Audience: checkAudience, Skew: time.Minute,
-		Replay: replayer(r.st), Log: slog.New(slog.DiscardHandler),
+		Replay: replayer(r.st), Clock: clocktest.TimeoutsAtGiveUp(t, clock.Real()), Log: slog.New(slog.DiscardHandler),
 		Minters: map[string]requests.TypeMinter{
 			policy.TypeGitHubApp:            {Mint: app.Mint, Metadata: app.Metadata},
 			policy.TypeGitHubAppKMS:         {Mint: app.MintKMS, Metadata: app.MetadataKMS},
@@ -355,7 +358,7 @@ func (r *mintRig) pod(t *testing.T) *mintPod {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := r.machine()
+	m := r.machine(t)
 	server := proxy.New(proxy.Options{
 		Grants: m, CA: ca, Log: slog.New(slog.DiscardHandler),
 		Resolve: func(_ context.Context, host string) ([]netip.Addr, error) {
@@ -699,7 +702,7 @@ func TestEveryAirlockValueKindHasAMetadataRow(t *testing.T) {
 		}
 	}
 	r := newMintRig(t)
-	m := r.machine()
+	m := r.machine(t)
 	for _, secretType := range policy.Types {
 		if m.Minters[secretType].Mint == nil || m.Minters[secretType].Metadata == nil {
 			t.Errorf("the rig's broker has no minter or no metadata reader of %s", secretType)
@@ -731,7 +734,7 @@ func TestEveryAirlockValueKindHasAMetadataRow(t *testing.T) {
 func TestASlackLoginReleaseItsMetadataRefusesHandsNothing(t *testing.T) {
 	t.Parallel()
 	r := newMintRig(t)
-	m := r.machine()
+	m := r.machine(t)
 	seed := fmt.Sprintf("%x", sha256.Sum256([]byte("xoxe-1-fixture")))
 	chainState := func(t *testing.T) string {
 		t.Helper()
@@ -784,7 +787,7 @@ func TestASlackLoginReleaseItsMetadataRefusesHandsNothing(t *testing.T) {
 func TestSlotsComeFromEachTypesMetadata(t *testing.T) {
 	t.Parallel()
 	r := newMintRig(t)
-	m := r.machine()
+	m := r.machine(t)
 	for _, row := range metadataRows {
 		t.Run(row.name, func(t *testing.T) {
 			grantID := r.ask(t, m, row.name)
@@ -980,7 +983,7 @@ func TestACheckThatMintsHandsItsTokenToTheProxy(t *testing.T) {
 func TestAHandedValueNamesItsSlotsInstallation(t *testing.T) {
 	t.Parallel()
 	r := newMintRig(t)
-	m := r.machine()
+	m := r.machine(t)
 	pod := &handOffPod{}
 	m.AirlockPod = pod
 	before := r.count()

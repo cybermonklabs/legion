@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -91,6 +93,7 @@ func newTaskFixtureWithGitHub(t *testing.T, tier, file string, github proxyrules
 		Audience:          testAudience,
 		Skew:              time.Minute,
 		Replay:            replayer(st),
+		Clock:             clocktest.TimeoutsAtGiveUp(t, clock.Real()),
 		ServicesByAccount: map[string]string{fixtureSubject: fixtureService},
 		Subjects:          identities(t),
 		Minters:           map[string]TypeMinter{policy.TypeGitHubApp: {Mint: secrets.GitHubApp{Base: service.URL()}.Mint}},

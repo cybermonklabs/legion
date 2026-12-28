@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -62,6 +64,7 @@ func newPrivateProfileCheckFixture(t *testing.T, named ...string) *profileFixtur
 		Audience:   checkAudience,
 		Skew:       time.Minute,
 		Replay:     replayer(st),
+		Clock:      clocktest.TimeoutsAtGiveUp(t, clock.Real()),
 		Minters:    map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: secrets.GitHubApp{Base: stand.service.URL()}.Mint, Metadata: secrets.GitHubApp{Base: stand.service.URL()}.Metadata}},
 		Projects:   projectaccess.New(dispatch.URL, dispatch.Account, nil),
 	}

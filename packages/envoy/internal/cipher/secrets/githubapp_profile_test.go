@@ -781,9 +781,7 @@ func TestGitHubAppMintReadsTheAnswerToAScopeAtTheMaximum(t *testing.T) {
 		}
 		return status, answer
 	})
-	app := secrets.GitHubApp{Base: github.server.URL, HTTP: github.server.Client(), Retry: &secrets.Retry{
-		Bound: func(time.Duration, func()) func() bool { return func() bool { return true } },
-	}}
+	app := secrets.GitHubApp{Base: github.server.URL, HTTP: github.server.Client()}
 	names := make([]string, githubname.MaxNarrowedRepositories)
 	for i := range names {
 		names[i] = fmt.Sprintf("ada/repo-%03d", i)
