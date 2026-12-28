@@ -53,6 +53,7 @@ type pageWalk struct {
 	perPage, maxPages int
 	capped            error
 	consecutive       bool
+	complete          bool
 	items             *int
 }
 
@@ -73,6 +74,8 @@ func (c *Client) walkPages(path string, walk pageWalk, read func(string, int) (*
 	}
 	page := 1
 	q.Set("page", "1")
+	var lastPage int
+	var linked bool
 	for count := 1; ; count++ {
 		target.RawQuery = q.Encode()
 		response, stop, err := read(target.String(), count)
@@ -82,9 +85,33 @@ func (c *Client) walkPages(path string, walk pageWalk, read func(string, int) (*
 		if stop && response == nil {
 			return nil
 		}
-		hasNext, err := c.checkPageRelation(response.Header, "next")
-		if err != nil {
-			return err
+		next := response.NextPage
+		var hasNext bool
+		if walk.complete {
+			var last int
+			next, last, err = c.annotationPageLinks(response.Header)
+			if err != nil {
+				return err
+			}
+			hasNext = next != 0
+			if last != 0 {
+				if last < count || lastPage != 0 && last != lastPage {
+					return fmt.Errorf("inconsistent last page %d on annotation page %d", last, count)
+				}
+				lastPage = last
+			}
+			if lastPage != 0 && hasNext != (count < lastPage) {
+				return fmt.Errorf("next link on annotation page %d disagrees with last page %d", count, lastPage)
+			}
+			if *walk.items == 0 && (linked || hasNext) {
+				return fmt.Errorf("linked annotation page %d is empty", count)
+			}
+			linked = hasNext
+		} else {
+			hasNext, err = c.checkPageRelation(response.Header, "next")
+			if err != nil {
+				return err
+			}
 		}
 		if stop {
 			return nil
@@ -92,17 +119,17 @@ func (c *Client) walkPages(path string, walk pageWalk, read func(string, int) (*
 		switch {
 		case hasNext:
 			if walk.consecutive {
-				if response.NextPage < 2 {
+				if next < 2 {
 					return fmt.Errorf("the next page link names no page after the first")
 				}
-				if response.NextPage != count+1 {
-					return fmt.Errorf("the Link after page %d names page %d", count, response.NextPage)
+				if next != count+1 {
+					return fmt.Errorf("the Link after page %d names page %d", count, next)
 				}
 			}
-			if response.NextPage == 0 {
+			if next == 0 {
 				return errors.New("the next page link names no page number")
 			}
-			page = response.NextPage
+			page = next
 		case walk.items != nil && *walk.items >= walk.perPage && replayedPage(response):
 			page++
 		default:
@@ -167,6 +194,47 @@ func (c *Client) ReadListPages(ctx context.Context, token, path string, perPage,
 }
 
 const nextLinkMaxBytes = 2048
+
+func (c *Client) annotationPageLinks(header http.Header) (next, last int, err error) {
+	for _, field := range header.Values("Link") {
+		for part := range strings.SplitSeq(field, ",") {
+			href, params, _ := strings.Cut(part, ";")
+			target, open := strings.CutPrefix(strings.TrimSpace(href), "<")
+			target, closed := strings.CutSuffix(target, ">")
+			if !open || !closed || len(target) > nextLinkMaxBytes {
+				return 0, 0, errors.New("invalid annotation page link")
+			}
+			u, err := url.Parse(target)
+			if err != nil || !c.isAPIOrigin(u) || u.User != nil || u.Fragment != "" {
+				return 0, 0, errors.New("invalid annotation page URL")
+			}
+			query, err := url.ParseQuery(u.RawQuery)
+			if err != nil || len(query["page"]) != 1 {
+				return 0, 0, errors.New("annotation link must name one page")
+			}
+			page, err := strconv.Atoi(query.Get("page"))
+			if err != nil || page < 1 {
+				return 0, 0, errors.New("invalid annotation page number")
+			}
+			switch strings.TrimSpace(params) {
+			case `rel="next"`, "rel=next":
+				if next != 0 {
+					return 0, 0, errors.New("multiple next links on an annotation page")
+				}
+				next = page
+			case `rel="last"`, "rel=last":
+				if last != 0 {
+					return 0, 0, errors.New("multiple last links on an annotation page")
+				}
+				last = page
+			case `rel="first"`, "rel=first", `rel="prev"`, "rel=prev":
+			default:
+				return 0, 0, errors.New("invalid annotation page relation")
+			}
+		}
+	}
+	return next, last, nil
+}
 
 func (c *Client) checkPageRelation(header http.Header, relation string) (bool, error) {
 	rel := `rel="` + relation + `"`
