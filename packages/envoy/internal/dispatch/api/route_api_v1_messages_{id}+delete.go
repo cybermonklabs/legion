@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var _ = declareRoute(routeDecl{
+var routeDeleteV1MessagesId = declareRoute(routeDecl{
 	OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences},
 	Method:     http.MethodDelete,
 	Pattern:    "/api/v1/messages/{id}",

@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var _ = declareRoute(routeDecl{
+var routeDeleteV1CommentsId = declareRoute(routeDecl{
 	OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
 	Method:     http.MethodDelete,
 	Pattern:    "/api/v1/comments/{id}",

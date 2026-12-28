@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var _ = declareRow(func(s *server) routeRow {
+var routePatchIssuesKey = declareRow(func(s *server) routeRow {
 	return routeRow{
 		OwnerRules: []store.OwnerRule{store.OwnerDerivesIssueEvents, store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerPlacesIssueRanks, store.OwnerRecordsIssueWrites, store.OwnerRefreshesLinkedPullRequests, store.OwnerRepairsIssueTree, store.OwnerStatesDerivedGraph, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
 		Method:     http.MethodPatch,
@@ -133,7 +133,7 @@ var _ = declareRow(func(s *server) routeRow {
 		},
 		Scope:     scopeProject,
 		ProjectOf: projectPathIssue,
-		KeyedFor:  s.patchIssueKeyedRoute,
+		KeyedFor:  s.patchIssueKeyedFor(),
 		Refusals: documentRefusals(issueFieldRefusals(
 			issueMissingRefusal, parentLoopRefusal, dependencyLoopRefusal, issueClosedRefusal,
 			apicode.Refusal{Condition: apicode.IssueChecksUnpassed, Code: apicode.IssueChecksNotPassing},

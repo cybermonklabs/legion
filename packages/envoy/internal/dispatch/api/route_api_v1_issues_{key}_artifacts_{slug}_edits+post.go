@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var _ = declareRoute(routeDecl{
+var routePostV1IssuesKeyArtifactsSlugEdits = declareRoute(routeDecl{
 	OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
 	Method:     http.MethodPost,
 	Pattern:    "/api/v1/issues/{key}/artifacts/{slug}/edits",

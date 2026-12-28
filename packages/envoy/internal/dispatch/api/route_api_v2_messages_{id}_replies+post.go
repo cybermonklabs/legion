@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var _ = declareRow(func(s *server) routeRow {
+var routePostMessagesIdReplies = declareRow(func(s *server) routeRow {
 	return routeRow{
 		OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences},
 		Method:     http.MethodPost, Pattern: "/messages/{id}/replies", Caller: callerRule{Kind: callerBearer, Refusal: apicode.ReplyForbidden}, Versions: onlyV2,

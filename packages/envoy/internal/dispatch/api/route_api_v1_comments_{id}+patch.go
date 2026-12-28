@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var _ = declareRoute(routeDecl{
+var routePatchV1CommentsId = declareRoute(routeDecl{
 	OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences},
 	Method:     http.MethodPatch,
 	Pattern:    "/api/v1/comments/{id}",
@@ -26,6 +26,7 @@ var _ = declareRoute(routeDecl{
 		"holds the edit to no revision: it writes over whatever the comment holds. PUT " +
 		"/api/v2/comments/{id}/body holds the edit to the body its editor read.",
 	Handler:    (*server).editComment,
+	Reread:     (*server).rereadComment,
 	Successor:  successorIs(http.MethodPatch, "/comments/{id}"),
 	WriteClass: scopeProject,
 	ID:         &idRoute{Kind: "comment", NotFound: apicode.NotFound},

@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var _ = declareRow(func(s *server) routeRow {
+var routePatchAsksId = declareRow(func(s *server) routeRow {
 	return routeRow{
 		OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
 		Method:     http.MethodPatch, Pattern: "/asks/{id}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
@@ -41,5 +41,6 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.AskBlockUnrepresentable, Code: apicode.AskBlockText},
 			apicode.Refusal{Condition: apicode.PersonPodDecision, Code: apicode.PersonPodToken},
 		),
+		DecisionBlockExempt: askEditExemption,
 	}
 })

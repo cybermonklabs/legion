@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var _ = declareRow(func(s *server) routeRow {
+var routePutAsksIdState = declareRow(func(s *server) routeRow {
 	return routeRow{
 		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
 		Method:     http.MethodPut, Pattern: "/asks/{id}/state", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
@@ -74,5 +74,6 @@ var _ = declareRow(func(s *server) routeRow {
 			reasonMissingRefusal,
 			specFormBrokenRefusal,
 		),
+		DecisionBlockExempt: "an answer's text and a resolution's reason are left alone, as POST /api/v1/asks/{id}/answer and /resolve leave them",
 	}
 })

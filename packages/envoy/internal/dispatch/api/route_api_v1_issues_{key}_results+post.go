@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var _ = declareRoute(routeDecl{
+var routePostV1IssuesKeyResults = declareRoute(routeDecl{
 	OwnerRules: []store.OwnerRule{store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree},
 	Method:     http.MethodPost,
 	Pattern:    "/api/v1/issues/{key}/results",

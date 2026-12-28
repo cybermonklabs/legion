@@ -642,10 +642,13 @@ func runCheckStatesLoop(t *testing.T, run func(ctx context.Context, wake <-chan 
 		defer close(done)
 		run(ctx, wake)
 	}()
-	stop = sync.OnceFunc(func() {
-		cancel()
-		testwait.Receive(t, "the check states loop to stop", done)
-	})
+	var stopOnce sync.Once
+	stop = func() {
+		stopOnce.Do(func() {
+			cancel()
+			testwait.Receive(t, "the check states loop to stop", done)
+		})
+	}
 	testcleanup.Add(t, stop)
 	return stop
 }

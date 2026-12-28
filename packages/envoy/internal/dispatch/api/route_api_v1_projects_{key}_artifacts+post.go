@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var _ = declareRoute(routeDecl{
+var routePostV1ProjectsKeyArtifacts = declareRoute(routeDecl{
 	OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
 	Method:     http.MethodPost,
 	Pattern:    "/api/v1/projects/{key}/artifacts",
@@ -32,6 +32,8 @@ var _ = declareRoute(routeDecl{
 		"If the configured bucket rejects the file, Dispatch gives 502 FILE_STORE_UNAVAILABLE and writes no " +
 		"version.",
 	Handler:       (*server).uploadProjectArtifact,
+	Replay:        uploadReplayV1,
+	BodyLimit:     uploadBodyLimit,
 	Successor:     successorIs(http.MethodPost, "/projects/{key}/artifacts"),
 	WriteClass:    scopeProject,
 	WritesContent: true,

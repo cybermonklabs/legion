@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var _ = declareRow(func(s *server) routeRow {
+var routePostArtifactsIdAsks = declareRow(func(s *server) routeRow {
 	return routeRow{
 		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
 		Method:     http.MethodPost, Pattern: "/artifacts/{id}/asks", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
@@ -31,5 +31,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathArtifact,
 		IDs:      v2DocumentIDs(),
 		Refusals: askOpenRefusals(projectDocumentRefusals()...),
+
+		DecisionBlockExempt: askExemption,
 	}
 })

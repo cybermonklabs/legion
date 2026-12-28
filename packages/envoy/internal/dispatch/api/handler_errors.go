@@ -393,7 +393,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	if policy {
 		code, noun := apicode.NotFound, "row"
 		if route, mounted := mountedRoute(r.Context()); mounted {
-			code, noun = sightNotFound(*route)
+			code, noun = sightNotFound(route.ProjectOf, route.IDs)
 		}
 		writeError(w, r, code, noun+" not found")
 		return

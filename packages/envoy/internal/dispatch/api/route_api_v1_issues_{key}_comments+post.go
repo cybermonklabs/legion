@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var _ = declareRoute(routeDecl{
+var routePostV1IssuesKeyComments = declareRoute(routeDecl{
 	OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
 	Method:     http.MethodPost,
 	Pattern:    "/api/v1/issues/{key}/comments",
@@ -32,6 +32,7 @@ var _ = declareRoute(routeDecl{
 		"CAP_EXCEEDED with the bound and both sizes. A quote mark returns 413 CAP_EXCEEDED if it increases " +
 		fmt.Sprintf("mark IDs and authors past the document’s %s mark limit.", docs.MaxAnchorSizeText()),
 	Handler:    (*server).createComment,
+	Replay:     commentReplay,
 	Successor:  successorIs(http.MethodPost, "/issues/{key}/comments"),
 	WriteClass: scopeProject,
 	Delegation: delegationIssueComment,

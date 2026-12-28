@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var _ = declareRoute(routeDecl{
+var routePatchV1AsksId = declareRoute(routeDecl{
 	OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
 	Method:     http.MethodPatch,
 	Pattern:    "/api/v1/asks/{id}",
@@ -44,4 +44,6 @@ var _ = declareRoute(routeDecl{
 	WritesContent: true,
 	ID:            &idRoute{Kind: "ask", NotFound: apicode.NotFound},
 	Shape:         routeShape{Status: http.StatusOK, Response: shapedAsk{}, Request: editAskInput{}},
+
+	DecisionBlockExempt: askEditExemption,
 })

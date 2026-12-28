@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var _ = declareRoute(routeDecl{
+var routePostV1CommentsIdResolve = declareRoute(routeDecl{
 	OwnerRules:      []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
 	Method:          http.MethodPost,
 	Pattern:         "/api/v1/comments/{id}/resolve",
@@ -15,6 +15,7 @@ var _ = declareRoute(routeDecl{
 	Sight:           sightPath,
 	Description:     "Resolve a comment thread.",
 	Handler:         (*server).resolveComment,
+	Reread:          (*server).rereadComment,
 	Successor:       successorIs(http.MethodPut, "/comments/{id}/state"),
 	WriteClass:      scopeProject,
 	Delegation:      delegationResolve,

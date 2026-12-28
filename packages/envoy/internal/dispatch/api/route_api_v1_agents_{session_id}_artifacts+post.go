@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var _ = declareRoute(routeDecl{
+var routePostV1AgentsSessionIdArtifacts = declareRoute(routeDecl{
 	OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
 	Method:     http.MethodPost,
 	Pattern:    "/api/v1/agents/{session_id}/artifacts",
@@ -37,6 +37,8 @@ var _ = declareRoute(routeDecl{
 		"session_id's shape; every read of a conversation's files answers such a caller 403 " +
 		"RESTRICTED_MEMBER until a later slice holds its rows to that caller.",
 	Handler:    (*server).uploadAgentArtifact,
+	Replay:     uploadReplayV1,
+	BodyLimit:  uploadBodyLimit,
 	Successor:  successorIs(http.MethodPost, "/agents/{session_id}/artifacts"),
 	WriteClass: scopeSession,
 	Shape: routeShape{

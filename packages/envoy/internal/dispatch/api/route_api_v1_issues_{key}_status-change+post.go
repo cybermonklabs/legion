@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var _ = declareRoute(routeDecl{
+var routePostV1IssuesKeyStatusChange = declareRoute(routeDecl{
 	OwnerRules: []store.OwnerRule{store.OwnerDerivesIssueEvents, store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerPlacesIssueRanks, store.OwnerRecordsIssueWrites, store.OwnerRepairsIssueTree, store.OwnerStatesDerivedGraph, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
 	Method:     http.MethodPost,
 	Pattern:    "/api/v1/issues/{key}/status-change",
@@ -42,9 +42,13 @@ var _ = declareRoute(routeDecl{
 		"would leave. The error text names the visible conflicting issues and " +
 		"their statuses. The planner makes at most " + countInWords(parentLockAttempts, "attempt") + " to lock the affected issues. " +
 		"If every attempt finds that the issues changed, it applies nothing." + closeBasisPreviewText + issueCloseChecksText,
-	Handler:    (*server).changeIssueStatus,
-	Successor:  successorIs(http.MethodPatch, "/issues/{key}"),
-	WriteClass: scopeProject,
+	Handler:          (*server).changeIssueStatus,
+	Replay:           statusChangeReplay,
+	Resumes:          true,
+	RefuseKey:        (*server).refuseStatusChangeKey,
+	StatusChangeForm: true,
+	Successor:        successorIs(http.MethodPatch, "/issues/{key}"),
+	WriteClass:       scopeProject,
 	Shape: routeShape{
 		Status: http.StatusOK, Response: statusChangeAnswer{}, Request: statusChangeInput{},
 		Refusals: []routeAnswer{

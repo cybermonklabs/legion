@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var _ = declareRoute(routeDecl{
+var routePostV1AsksIdResolve = declareRoute(routeDecl{
 	OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
 	Method:     http.MethodPost,
 	Pattern:    "/api/v1/asks/{id}/resolve",
@@ -29,4 +29,6 @@ var _ = declareRoute(routeDecl{
 	WriteClass: scopeProject,
 	ID:         &idRoute{Kind: "ask", NotFound: apicode.NotFound},
 	Shape:      routeShape{Status: http.StatusOK, Response: shapedAsk{}, Request: resolveAskInput{}},
+
+	DecisionBlockExempt: "a resolution's reason is a person's or a session's own wording on an ask that already reached a person",
 })

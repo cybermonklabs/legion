@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var _ = declareRoute(routeDecl{
+var routePostV1Issues = declareRoute(routeDecl{
 	OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerRecordsIssueWrites, store.OwnerStatesDerivedGraph, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
 	Method:     http.MethodPost,
 	Pattern:    "/api/v1/issues",
@@ -62,9 +62,10 @@ var _ = declareRoute(routeDecl{
 		contracts.IssueTitleMax, contracts.MaxIssueAdvances, parentDepthCap,
 		routeDescriptionNumbers.Sprintf("%d", pmdoc.MaxDocumentElements), pmdoc.MaxDocumentBytes>>20,
 	),
-	Handler:    (*server).createIssue,
-	Successor:  successorIs(http.MethodPost, "/issues"),
-	WriteClass: scopeProjectInBody,
+	Handler:               (*server).createIssue,
+	Successor:             successorIs(http.MethodPost, "/issues"),
+	WriteClass:            scopeProjectInBody,
+	AuthorizeStoredAnswer: (*server).authorizeStoredIssueCreate,
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: model.Issue{}, Request: createIssueInput{}, Advice: writeAdvice{},
 		Also: []routeAnswer{{Status: http.StatusOK, Body: model.Issue{}}},
