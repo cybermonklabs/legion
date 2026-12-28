@@ -349,12 +349,13 @@ func markHeadNotStored(err error) error {
 // event-time guard refused changed no row, and a write that stores the issue the row already
 // held moved nothing — none of the three appends anything.
 //
-// An applied upsert batches the event appends with the unpark of the owed link read, and a
-// complete one then writes the head row's issue to the pull request's delivery row
-// (followHeadIssue) in a statement of its own, after that batch and every other write, as the last
-// statement before the commit. An issue PATCH locks its owner before writing that same owed row,
-// and RecordDeployedEvents locks its owner before it writes the delivery row, so the head write
-// takes any owner locks before sending the batch.
+// An applied upsert batches its commit-key/read-input metadata, any attribution-effect claim,
+// sorted primary owner locks, event appends and the unpark of the owed link read. A complete one
+// then writes the head row's issue to the pull request's delivery row (followHeadIssue) in a
+// statement of its own, after that batch and every other write, as the last statement before the
+// commit. An issue PATCH locks its owner before writing that same owed row, and
+// RecordDeployedEvents locks its owner before it writes the delivery row, so the head write
+// takes its sorted primary owner locks before the appends and unpark execute.
 //
 // An event or a results read-through also supplies the attribution inputs it read. After taking
 // the row lock, the write checks those inputs against Dispatch again, with no GitHub call. A
@@ -511,26 +512,10 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 				return headWritten{}, markHeadNotStored(err)
 			}
 		}
-		if keys := head.commitKeys; keys != nil {
-			if _, err := tx.Exec(ctx, storeCommitKeys, head.Repo, head.Number, keys.head, keys.base, keys.keys, keys.trailerKeys, attributiontext.Version); err != nil {
-				return headWritten{}, markHeadNotStored(err)
-			}
-		}
-		if head.keep == nil {
-			inputs := head.readInputs
-			if overtaken {
-				inputs = nil
-			}
-			if _, err := tx.Exec(ctx, storeReadInputs, head.Repo, head.Number, inputs); err != nil {
-				return headWritten{}, markHeadNotStored(err)
-			}
+		if head.keep == nil && overtaken {
+			head.readInputs = nil
 		}
 		recordMove := records && !sameText(left, head.IssueKey)
-		if recordMove {
-			if _, err := claimEffect(ctx, tx, effectAttribution); err != nil {
-				return headWritten{}, markHeadNotStored(err)
-			}
-		}
 		if written.moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, recordMove); err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}
@@ -694,11 +679,20 @@ func writeHeadAttributionAndLinkRead(
 	var changes []model.Event
 	if recordMove {
 		changes = attributionMoveEvents(head.Repo, head.Number, head.URL, left, head.IssueKey, head.AttributionSource, head.AttributionReason)
-		if err := broker.LockOwners(ctx, tx, changes...); err != nil {
-			return nil, fmt.Errorf("record the attribution of %s#%d: %w", head.Repo, head.Number, err)
-		}
 	}
 	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+		if keys := head.commitKeys; keys != nil {
+			batch.Queue("", storeCommitKeys, head.Repo, head.Number, keys.head, keys.base, keys.keys, keys.trailerKeys, attributiontext.Version)
+		}
+		if head.keep == nil {
+			batch.Queue("", storeReadInputs, head.Repo, head.Number, head.readInputs)
+		}
+		if recordMove {
+			queueAttributionEffect(ctx, batch)
+			if err := broker.QueueLockOwners(batch, fmt.Sprintf("record the attribution of %s#%d", head.Repo, head.Number), changes...); err != nil {
+				return fmt.Errorf("record the attribution of %s#%d: %w", head.Repo, head.Number, err)
+			}
+		}
 		for i, event := range changes {
 			if err := broker.QueueAppend(batch, event, func(written model.Event) {
 				changes[i] = written
@@ -860,7 +854,7 @@ const insertHeadForAttribution = `
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $10, $11) on conflict (repo, number) do nothing`
 
 // LockPullRequestHead takes, in tx, the lock every write of repo#number's head row takes
-// (refs.PullRequestHeadLock), held to tx's end: a writer outside this package that must not write
+// (store.PullRequestHeadLock), held to tx's end: a writer outside this package that must not write
 // while the pull request's head moves takes it before it reads the row, and a head write waits for
 // it, so either that writer's read and write come before the move or the move comes before its
 // read.
@@ -872,7 +866,7 @@ func LockPullRequestHead(ctx context.Context, tx pgx.Tx, repo string, number int
 }
 
 func lockHeadLinkReadOf(ctx context.Context, tx pgx.Tx, repo string, number int) error {
-	return store.ExecLockWait(ctx, tx, refs.PullRequestHeadLock, repo, number)
+	return store.ExecLockWait(ctx, tx, store.PullRequestHeadLock, repo, number)
 }
 
 const linkReadHeadState = `h.state in ('open', 'merged')`
@@ -1409,10 +1403,7 @@ func (a HeadAnswers) args() []any {
 	}
 }
 
-var headsAttributedQuery = `
-	select repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, pull_repo, merged_at, attribution_rule,
-		row_number() over (partition by is_open order by ` + NewestMergeFirst + `, pull_repo) as merge_rank,
-		pull_request_head_in_repo(coalesce(nullif(pull_repo, ''), repo), number) as in_repo, coalesce(ci_read_whole_sha, '') from (
+const attributedHeadsRows = `
 		select distinct on (lower(repo), number, head_sha, checked_at, event_at, pull_repo)
 			repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, pull_repo, merged_at, attribution_rule, ci_read_whole_sha
 		from (
@@ -1430,7 +1421,12 @@ var headsAttributedQuery = `
 				and h.read_via is null
 		) arms
 		order by lower(repo), number, head_sha, checked_at, event_at, pull_repo, linked_repo desc
-	) heads
+	`
+
+var headsAttributedQuery = `
+	select repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, pull_repo, merged_at, attribution_rule,
+		row_number() over (partition by is_open order by ` + NewestMergeFirst + `, pull_repo) as merge_rank,
+		pull_request_head_in_repo(coalesce(nullif(pull_repo, ''), repo), number) as in_repo, coalesce(ci_read_whole_sha, '') from (` + attributedHeadsRows + `) heads
 	order by greatest(checked_at, event_at) desc nulls last, number desc, repo, pull_repo`
 
 // HeadWinsItsSpellings is true of the row h that wins among the rows of its pull request under

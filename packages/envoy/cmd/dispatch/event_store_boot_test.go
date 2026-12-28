@@ -193,6 +193,7 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 		}
 	}
 	recorded := store.Query(t, telemetrytest.Admin, versionsQuery+" ORDER BY version")
+	store.AwaitLaterVisibilityWrite(t)
 	second := boot(settings)
 	second.awaitLog(t, eventStoreAppliedLine, "applied=[]")
 	if again := store.Query(t, telemetrytest.Admin, versionsQuery+" ORDER BY version"); again != recorded {

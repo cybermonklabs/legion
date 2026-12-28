@@ -7,8 +7,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// LockWaiter runs a statement.
-type LockWaiter interface {
+// Conn is a pooled connection that holds no transaction.
+type Conn interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgx.CommandTag, error)
 }
 
@@ -16,26 +16,31 @@ type LockWaiter interface {
 // queued after it.
 const LiftDefaultStatementTimeout = `select set_config('statement_timeout', '0', true)`
 
-// QueueLiftDefaultStatementTimeout queues LiftDefaultStatementTimeout.
-func QueueLiftDefaultStatementTimeout(b *pgx.Batch) (restore func()) {
-	b.Queue(LiftDefaultStatementTimeout)
-	return func() {}
-}
-
 // ExecLockWait runs a lock past the role's default.
-func ExecLockWait(ctx context.Context, q LockWaiter, sql string, args ...any) error {
-	_, err := q.Exec(ctx, sql, args...)
+func ExecLockWait(ctx context.Context, tx pgx.Tx, sql string, args ...any) error {
+	_, err := tx.Exec(ctx, sql, args...)
 	return err
 }
 
 // ExecLockWaitTag runs a lock past the role's default and answers its tag.
-func ExecLockWaitTag(ctx context.Context, q LockWaiter, sql string, args ...any) (pgx.CommandTag, error) {
-	return q.Exec(ctx, sql, args...)
+func ExecLockWaitTag(ctx context.Context, tx pgx.Tx, sql string, args ...any) (pgx.CommandTag, error) {
+	return tx.Exec(ctx, sql, args...)
+}
+
+// ExecSessionLockWait takes a session-level lock past the role's default.
+func ExecSessionLockWait(ctx context.Context, conn Conn, sql string, args ...any) error {
+	_, err := conn.Exec(ctx, LiftDefaultStatementTimeout+"; "+sql, args...)
+	return err
+}
+
+// LockBatch is a batch that queues lock waits.
+type LockBatch struct {
+	batch pgx.Batch
 }
 
 // QueueLockWait queues a lock past the role's default.
-func QueueLockWait(b *pgx.Batch, what, sql string, args ...any) {
-	b.Queue(sql, args...)
+func QueueLockWait(b *LockBatch, what, sql string, args ...any) {
+	b.batch.Queue(sql, args...)
 }
 
 // WriteBatch is a write phase's batch.
