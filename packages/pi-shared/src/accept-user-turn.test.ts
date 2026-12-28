@@ -712,14 +712,14 @@ describe("a person's direct post", () => {
     ] as const) {
       for (let lostAt = 0; lostAt < limitMs - 1_000; lostAt += 250) {
         let at = 0;
-        let acceptedAt = Number.POSITIVE_INFINITY;
+        let prefer: string | undefined;
+        let acceptedAt = 0;
         const now = spyOn(performance, "now").mockImplementation(() => at);
         const fetchImpl = (async (_input: string | URL | Request, init?: RequestInit) => {
           at += travelMs;
-          if (acceptedAt === Number.POSITIVE_INFINITY) {
-            const [, seconds] =
-              /^wait=(\d+)$/.exec(new Headers(init?.headers).get("Prefer") ?? "") ?? [];
-            acceptedAt = at + Number(seconds) * 1_000 - 1_000;
+          if (prefer === undefined) {
+            prefer = new Headers(init?.headers).get("Prefer") ?? "";
+            acceptedAt = at + Number(prefer.slice("wait=".length)) * 1_000 - 1_000;
             at = Math.max(at, lostAt);
             return connectionLost();
           }
@@ -763,8 +763,9 @@ describe("a person's direct post", () => {
               }),
             },
           });
-          expect({ lostAt, turn: taken(accepted)?.turn.messageId }).toEqual({
+          expect({ lostAt, prefer, turn: taken(accepted)?.turn.messageId }).toEqual({
             lostAt,
+            prefer: expect.stringMatching(/^wait=\d+$/),
             turn: MESSAGE,
           });
           expect(at).toBeLessThan(limitMs);

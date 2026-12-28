@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/clock"
@@ -1113,7 +1114,10 @@ func testDelayedDirectSend(t *testing.T, row delayedDirectSend) {
 	const sessionID = "ses_delayed_direct_send"
 	const body = "Take this as my next turn."
 	database := migratedDispatchDatabase(t)
-	relay, fake := newRelayRigUnownedOnFakeClock(t, eventPublisherBounds(t)...)
+	relay, fake := newRelayRigUnownedOnFakeClock(t, append(eventPublisherBounds(t),
+		bus.WithKeepInterval(backgroundReadsHeld), bus.WithStreamSubjectsRefresh(backgroundReadsHeld))...)
+	recordTries := clocktest.New(time.Unix(0, 0))
+	relay.relays.cfg.clock = recordTries
 	if row.withholdFirstCopy {
 		relay.relays.nakDelay = 20 * time.Millisecond
 	}
@@ -1164,11 +1168,13 @@ func testDelayedDirectSend(t *testing.T, row delayedDirectSend) {
 	resume := sentAt.Add(backoff)
 	fake.AwaitArmedAt(t, "the relay's first pause backoff", resume)
 
-	takeRecords := func() {}
+	takeRecords := func() (firstHandledTry time.Time) { return time.Time{} }
+	forgeryNeeds := "handled"
 	routeBounds := clocktest.New(time.Unix(0, 0))
 	if row.refuseRecords {
 		relay.deps.clock = clocktest.WithNow(routeBounds, time.Now)
-		takeRecords = refuseDirectSendRecords(t, relay)
+		takeRecords = refuseDirectSendRecords(t, relay, recordTries)
+		forgeryNeeds = "origin"
 	}
 	created := dispatch.asHuman(t, http.MethodPost, "/api/v1/agents/"+sessionID+"/messages", map[string]any{
 		"body": body, "delivery": "steer",
@@ -1178,6 +1184,7 @@ func testDelayedDirectSend(t *testing.T, row delayedDirectSend) {
 	}
 	message := decodeRigBody[model.Message](t, created)
 	if row.refuseRecords {
+		recordTries.AwaitArmedAt(t, "the origin's pause after a refused try", recordTries.Now().Add(directSendRecordPause))
 		routeBounds.AwaitArmedWhere(t, "the Send's wait for its origin's record", func(armed []time.Time) bool {
 			return slices.ContainsFunc(armed, func(end time.Time) bool { return end.Sub(routeBounds.Now()) <= directSendProofWriteBudget })
 		})
@@ -1242,14 +1249,14 @@ func testDelayedDirectSend(t *testing.T, row delayedDirectSend) {
 		t.Fatalf("accept before the paused relay reached the session: got %d %s, want 409 ACCEPT_STALE",
 			premature.Code, premature.Body.String())
 	}
-	looks := countFirstHandlingReads(t, relay.url)
+	looks := countDirectSendReads(t, relay.url, forgeryNeeds)
 	forgeries := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		forgeries <- dispatch.asSessionKeyed(t, http.MethodPost, path, "4a9e7c2e-677f-4244-ac4d-077c607e7ecf", map[string]any{
 			"actor": actor["actor"], "first_handling": "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
 		})
 	}()
-	testwait.UntilBeforeAnswer(t, "Dispatch looked for the forged receipt's first handling again after an answer that there is none", "the forged receipt", forgeries, func() (string, bool) {
+	testwait.UntilBeforeAnswer(t, "Dispatch looked for the "+forgeryNeeds+" record of the forged receipt again after an answer that there is none", "the forged receipt", forgeries, func() (string, bool) {
 		seen := looks.Load()
 		return fmt.Sprintf("%d reads", seen), seen >= 2
 	})
@@ -1319,7 +1326,7 @@ func testDelayedDirectSend(t *testing.T, row delayedDirectSend) {
 			"actor": actor["actor"], "first_handling": replyLastToken(frame.proofSubject()),
 		}, prefer...)
 	}()
-	takeRecords()
+	firstHandledTry := takeRecords()
 	accepted := testwait.Receive(t, "Dispatch to answer the accept", answers)
 	if accepted.Code != http.StatusOK {
 		t.Fatalf("accept the delayed Send: got %d %s, want 200 user_turn; body=%s",
@@ -1334,6 +1341,12 @@ func testDelayedDirectSend(t *testing.T, row delayedDirectSend) {
 		turn.Delivery != "steer" || turn.Body != body || turn.State != wantState {
 		t.Fatalf("accepted Send: %s, want attempt 1 to %s accepted as user_turn with the stored body",
 			accepted.Body.String(), sessionID)
+	}
+	if row.refuseRecords {
+		handledAt, _, err := relay.harness.client.DirectSendReceivedAt(testwait.Context(t), sessionID, message.ID, 1, key, replyLastToken(frame.proofSubject()))
+		if err != nil || handledAt.IsZero() || handledAt.After(firstHandledTry) {
+			t.Fatalf("the first handling's record holds %s (%v), want the time from before its first try at %s", handledAt, err, firstHandledTry)
+		}
 	}
 	unhold()
 	standIn.reply(frame, bus.RelayReplyDone)
@@ -1352,7 +1365,34 @@ func testDelayedDirectSend(t *testing.T, row delayedDirectSend) {
 	}
 }
 
-func refuseDirectSendRecords(t *testing.T, relay *relayRig) (take func()) {
+func TestAStoppedRelayTriesADirectSendsRecordsNoFurther(t *testing.T) {
+	t.Parallel()
+	relay := newRelayRigUnownedWith(t, relayPauseFirst, relayPauseMax, bus.WithKeepInterval(backgroundReadsHeld), bus.WithStreamSubjectsRefresh(backgroundReadsHeld))
+	tries := clocktest.New(time.Unix(0, 0))
+	relay.relays.cfg.clock = tries
+	refuseDirectSendRecords(t, relay, tries)
+	streamID, err := relay.harness.client.StreamID(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("read the stream's identity: %v", err)
+	}
+	attempt := bus.DirectSendAttempt{Session: "ses_stopped_direct_send", Message: uuid.NewString(), Attempt: 1}
+	publication := bus.DirectSendPublication{
+		StreamID: streamID, Sequence: 1, EventID: uuid.NewString(),
+		Epoch: bus.FirstHandlingEpochPrefix + uuid.NewString() + "." + uuid.NewString(),
+	}
+	relay.relays.recordDirectSendOrigin(attempt, publication)
+	relay.relays.framesMu.Lock()
+	relay.relays.recordFirstHandlingLocked(attempt, publication, uuid.NewString(), "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+	relay.relays.framesMu.Unlock()
+	tries.AwaitArmedCountAt(t, "both records' pause after a refused try", tries.Now().Add(directSendRecordPause), 2)
+
+	testwait.Returns(t, "the relays to stop while both records are tried again", func() { relay.relays.stop(testwait.Context(t)) })
+	if left := tries.Armed(); len(left) != 0 {
+		t.Fatalf("the stop left the tries of a direct Send's records waiting until %v", left)
+	}
+}
+
+func refuseDirectSendRecords(t *testing.T, relay *relayRig, tries *clocktest.Fake) (take func() (firstHandledTry time.Time)) {
 	t.Helper()
 	client := relay.harness.client
 	info, err := client.JS().StreamInfo(bus.Stream, natsgo.Context(testwait.Context(t)))
@@ -1370,16 +1410,16 @@ func refuseDirectSendRecords(t *testing.T, relay *relayRig) (take func()) {
 		t.Fatalf("take the records' subjects off the stream: %v", err)
 	}
 	conn := testnats.Connect(t, relay.url)
-	refused := map[string]chan struct{}{"origin": make(chan struct{}), "handled": make(chan struct{})}
+	handled := make(chan time.Time, 1)
 	refusing, err := conn.Subscribe(bus.DirectSendReceiptPrefix+">", func(msg *natsgo.Msg) {
-		kind, _, _ := strings.Cut(strings.TrimPrefix(msg.Subject, bus.DirectSendReceiptPrefix), ".")
-		if err := msg.Respond([]byte(`{"error":{"code":503,"err_code":10077,"description":"the stream could not store the message"}}`)); err != nil {
-			t.Errorf("refuse the %s record: %v", kind, err)
+		if strings.HasPrefix(msg.Subject, bus.DirectSendReceiptPrefix+"handled.") {
+			select {
+			case handled <- time.Now():
+			default:
+			}
 		}
-		select {
-		case <-refused[kind]:
-		default:
-			close(refused[kind])
+		if err := msg.Respond([]byte(`{"error":{"code":503,"err_code":10077,"description":"the stream could not store the message"}}`)); err != nil {
+			t.Errorf("refuse the record on %s: %v", msg.Subject, err)
 		}
 	})
 	if err != nil {
@@ -1388,16 +1428,18 @@ func refuseDirectSendRecords(t *testing.T, relay *relayRig) (take func()) {
 	if err := conn.Flush(); err != nil {
 		t.Fatalf("flush the refusal: %v", err)
 	}
-	return func() {
+	return func() time.Time {
 		t.Helper()
-		testwait.Receive(t, "the listener to try the origin's record", refused["origin"])
-		testwait.Receive(t, "the listener to try the first handling's record", refused["handled"])
+		tries.AwaitArmedCountAt(t, "both records' pause after a refused try", tries.Now().Add(directSendRecordPause), 2)
+		firstHandledTry := testwait.Receive(t, "the first handling's refused try", handled)
 		if err := refusing.Unsubscribe(); err != nil {
 			t.Fatalf("end the refusal: %v", err)
 		}
 		if _, err := client.JS().UpdateStream(&whole, natsgo.Context(testwait.Context(t))); err != nil {
 			t.Fatalf("put the records' subjects back on the stream: %v", err)
 		}
+		tries.Advance(directSendRecordPause)
+		return firstHandledTry
 	}
 }
 
@@ -1639,13 +1681,13 @@ func TestPausedRelayRecordsFirstHandlingFromTheOnlyBufferedDelivery(t *testing.T
 	}
 }
 
-func countFirstHandlingReads(t *testing.T, url string) *atomic.Int32 {
+func countDirectSendReads(t *testing.T, url, record string) *atomic.Int32 {
 	t.Helper()
 	watching := testnats.Connect(t, url)
 	t.Cleanup(watching.Close)
 	reads := &atomic.Int32{}
 	if _, err := watching.Subscribe("$JS.API.STREAM.MSG.GET."+bus.Stream, func(msg *natsgo.Msg) {
-		if bytes.Contains(msg.Data, []byte(bus.DirectSendReceiptPrefix+"handled.")) {
+		if bytes.Contains(msg.Data, []byte(bus.DirectSendReceiptPrefix+record+".")) {
 			reads.Add(1)
 		}
 	}); err != nil {
@@ -1679,7 +1721,7 @@ func TestAFirstHandlingRecordWhoseAnswerNeverComesIsReadBackWithinItsLimits(t *t
 		t.Fatal(err)
 	}
 	unanswered := proxy.WithholdPublishAck(bus.Stream, stream.State.LastSeq+1)
-	looks := countFirstHandlingReads(t, url)
+	looks := countDirectSendReads(t, url, "handled")
 	standIn.claim(frame, claimKey)
 	testwait.Receive(t, "the first handling to be stored with its answer withheld", unanswered.Held())
 	steps.AwaitArmedAt(t, "the relay's limit on its record", steps.Now().Add(500*time.Millisecond))
