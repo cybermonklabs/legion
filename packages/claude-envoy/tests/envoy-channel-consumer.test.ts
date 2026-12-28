@@ -1267,7 +1267,7 @@ test("GitHub topics withheld before or after a deeper outage are told as followe
   }
 })
 
-test("gap receipt requires both host ack and model step; step alone or ack alone does not clear gap_pending", async () => {
+test("host ack of showStatus clears gap_pending; restart after receipt does not retell", async () => {
   const directory = scratchState()
   await writeReplayState(replayStateFile(directory, SESSION), {
     ledger: [],
@@ -1298,36 +1298,21 @@ test("gap receipt requires both host ack and model step; step alone or ack alone
       return s.consumer?.gap_pending === true
     }, "gap_pending set at tell time")
 
+    // Host ack: showStatus resolved → gapDisplayed fires → gap_pending cleared
     held.pending[0]?.resolve()
     await waitFor(async () => {
       const s = await readReplayState(replayStateFile(directory, SESSION))
-      return s.consumer?.gap_floor === 150
-    }, "gap_floor set after host ack")
-
-    const saved = await readReplayState(replayStateFile(directory, SESSION))
-    expect(saved.consumer?.gap_floor).toBe(150)
-    expect(saved.consumer?.gap_pending).toBe(true)
-
-    const turnId = "turn-gap-display"
-    session.observe({ kind: "turn-start", turnId })
-    await waitFor(async () => held.written.length >= 2, "deferred gap notice")
-
-    // Step fires BEFORE host ack of the deferred notice: gap_pending stays
-    session.observe({ kind: "step", turnId })
-    await settled()
-    const afterStepOnly = await readReplayState(replayStateFile(directory, SESSION))
-    expect(afterStepOnly.consumer?.gap_pending).toBe(true)
-
-    // Now ack the deferred notice: receipt fires (ack + step)
-    held.pending[held.pending.length - 1]?.resolve()
-    await waitFor(async () => {
-      const s = await readReplayState(replayStateFile(directory, SESSION))
       return s.consumer?.gap_pending === undefined
-    }, "gap_pending cleared after both ack and step")
+    }, "gap_pending cleared after host ack")
 
-    const afterReceipt = await readReplayState(replayStateFile(directory, SESSION))
-    expect(afterReceipt.consumer?.gap_floor).toBe(150)
-    expect(afterReceipt.consumer?.gap_pending).toBeUndefined()
+    const afterAck = await readReplayState(replayStateFile(directory, SESSION))
+    expect(afterAck.consumer?.gap_floor).toBe(150)
+    expect(afterAck.consumer?.gap_pending).toBeUndefined()
+
+    // No showNotice emitted at turn-start: only the showStatus row exists
+    session.observe({ kind: "turn-start", turnId: "turn-after-ack" })
+    await settled()
+    expect(held.written.filter((w) => !w.status)).toHaveLength(0)
   } finally {
     for (const write of held.pending) write.resolve()
     await session.shutdown()
@@ -1356,18 +1341,20 @@ test("gap receipt requires both host ack and model step; step alone or ack alone
   }
 })
 
-test("ack alone without step does not clear gap_pending", async () => {
+test("higher floor before ack: stale epoch does not clear new gap_pending", async () => {
   const directory = scratchState()
   await writeReplayState(replayStateFile(directory, SESSION), {
     ledger: [],
     consumer: { resume: { stream_id: STREAM, seq: 100 }, follows: {} },
   })
+
+  let gapFloor = 151
   const nats = new FakeNats()
   const held = heldNotifier()
 
   const { client } = listener(() => ({
     ...noInterest(),
-    delivery: { ...CONSUMER, gap: true, consumer_start: 151 },
+    delivery: { ...CONSUMER, gap: true, consumer_start: gapFloor },
   }))
 
   const session = await startChannelSession(
@@ -1378,84 +1365,36 @@ test("ack alone without step does not clear gap_pending", async () => {
     }),
   )
   try {
-    await waitFor(async () => held.written.length >= 1, "the gap status write")
+    await waitFor(async () => held.written.length >= 1, "first gap status write")
     expect(held.written[0]?.status).toBe(true)
+    expect(held.written[0]?.content).toContain("72 hours")
 
     await waitFor(async () => {
       const s = await readReplayState(replayStateFile(directory, SESSION))
       return s.consumer?.gap_pending === true
-    }, "gap_pending set at tell time")
+    }, "gap_pending set for first gap")
+
+    gapFloor = 201
+    session.capabilitiesChanged()
+    await settled()
 
     held.pending[0]?.resolve()
+    await waitFor(async () => held.written.length >= 2, "second gap status write")
+    expect(held.written[1]?.status).toBe(true)
+
+    await settled()
+    const afterStaleAck = await readReplayState(replayStateFile(directory, SESSION))
+    expect(afterStaleAck.consumer?.gap_pending).toBe(true)
+
+    held.pending[1]?.resolve()
     await waitFor(async () => {
       const s = await readReplayState(replayStateFile(directory, SESSION))
-      return s.consumer?.gap_floor === 150
-    }, "gap_floor set after host ack")
+      return s.consumer?.gap_pending === undefined
+    }, "gap_pending cleared after current-epoch ack")
 
-    const turnId = "turn-gap-display"
-    session.observe({ kind: "turn-start", turnId })
-    await waitFor(async () => held.written.length >= 2, "deferred gap notice")
-
-    // Ack the deferred notice WITHOUT any step: gap_pending stays
-    held.pending[held.pending.length - 1]?.resolve()
-    await settled()
-    const afterAckOnly = await readReplayState(replayStateFile(directory, SESSION))
-    expect(afterAckOnly.consumer?.gap_pending).toBe(true)
-  } finally {
-    for (const write of held.pending) write.resolve()
-    await session.shutdown()
-  }
-})
-
-test("unrelated turn step does NOT clear gap_pending", async () => {
-  const directory = scratchState()
-  await writeReplayState(replayStateFile(directory, SESSION), {
-    ledger: [],
-    consumer: { resume: { stream_id: STREAM, seq: 100 }, follows: {} },
-  })
-  const nats = new FakeNats()
-  const held = heldNotifier()
-
-  const { client } = listener(() => ({
-    ...noInterest(),
-    delivery: { ...CONSUMER, gap: true, consumer_start: 151 },
-  }))
-
-  const session = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
-      connection: nats,
-      notifier: held.notifier,
-      client,
-    }),
-  )
-  try {
-    await waitFor(async () => held.written.length >= 1, "the gap status write")
-    expect(held.written[0]?.status).toBe(true)
-
-    await waitFor(async () => {
-      const s = await readReplayState(replayStateFile(directory, SESSION))
-      return s.consumer?.gap_pending === true
-    }, "gap_pending set before ack")
-
-    // Unrelated turn-start + step: different turnId, must not clear
-    session.observe({ kind: "turn-start", turnId: "unrelated-before-gap-turn" } as unknown as Parameters<typeof session.observe>[0])
-    await settled()
-    session.observe({ kind: "step", turnId: "unrelated-before-gap-turn" } as unknown as Parameters<typeof session.observe>[0])
-    await settled()
-
-    const afterUnrelated = await readReplayState(replayStateFile(directory, SESSION))
-    expect(afterUnrelated.consumer?.gap_pending).toBe(true)
-
-    // Host ack sets gap_floor but gap_pending survives
-    held.pending[0]?.resolve()
-    await waitFor(async () => {
-      const s = await readReplayState(replayStateFile(directory, SESSION))
-      return s.consumer?.gap_floor === 150
-    }, "gap_floor set after host ack")
-
-    const afterAck = await readReplayState(replayStateFile(directory, SESSION))
-    expect(afterAck.consumer?.gap_floor).toBe(150)
-    expect(afterAck.consumer?.gap_pending).toBe(true)
+    const afterCurrentAck = await readReplayState(replayStateFile(directory, SESSION))
+    expect(afterCurrentAck.consumer?.gap_pending).toBeUndefined()
+    expect(afterCurrentAck.consumer?.gap_floor).toBe(200)
   } finally {
     for (const write of held.pending) write.resolve()
     await session.shutdown()
@@ -1522,5 +1461,49 @@ test("crash before host ack retells on restart; crash after ack does not", async
   } finally {
     for (const write of held2.pending) write.resolve()
     await session2.shutdown()
+  }
+})
+
+test("no extra showNotice at turn-start: only showStatus rows for retention_gap", async () => {
+  const directory = scratchState()
+  await writeReplayState(replayStateFile(directory, SESSION), {
+    ledger: [],
+    consumer: { resume: { stream_id: STREAM, seq: 100 }, follows: {} },
+  })
+  const nats = new FakeNats()
+  const held = heldNotifier()
+
+  const { client } = listener(() => ({
+    ...noInterest(),
+    delivery: { ...CONSUMER, gap: true, consumer_start: 151 },
+  }))
+
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: held.notifier,
+      client,
+    }),
+  )
+  try {
+    await waitFor(async () => held.written.length >= 1, "the gap status write")
+    expect(held.written[0]?.status).toBe(true)
+
+    // Observe several turns — no additional showNotice should appear
+    session.observe({ kind: "turn-start", turnId: "turn-1" })
+    await settled()
+    session.observe({ kind: "step", turnId: "turn-1" })
+    await settled()
+    session.observe({ kind: "turn-start", turnId: "turn-2" })
+    await settled()
+
+    // Only the original showStatus write exists; no showNotice (non-status) writes
+    const notices = held.written.filter((w) => !w.status)
+    expect(notices).toHaveLength(0)
+    // And still only 1 total write (the showStatus)
+    expect(held.written).toHaveLength(1)
+  } finally {
+    for (const write of held.pending) write.resolve()
+    await session.shutdown()
   }
 })
