@@ -90,7 +90,14 @@ export function buildAdapterPage(
     if (frames.length >= AGENT_STREAM_LIMITS.historyMessages) break;
     const entry = entries[index];
     const built =
-      entry === undefined ? undefined : frameFor(entry, undefined, undefined, false, settling);
+      entry === undefined
+        ? undefined
+        : frameFor(entry, undefined, settling, {
+            page: "earlier",
+            remainingBytes:
+              frames.length === 0 ? undefined : AGENT_STREAM_LIMITS.historyBytes - bytes - 1,
+          });
+    if (built === null) break;
     if (built !== undefined) {
       const { bytes: size, frame } = fitHistoryFrame(built);
       if (size <= MAX_HISTORY_FRAME_BYTES) {

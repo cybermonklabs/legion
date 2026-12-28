@@ -22,6 +22,7 @@ import {
   capAgentStreamText,
   isTypableCommandName,
 } from "@legion/contracts";
+import type { AgentStreamBackgroundJob } from "@legion/contracts/agent-stream";
 import {
   AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamImagePiece,
@@ -43,6 +44,7 @@ import {
   detached,
   detachedEvent,
   type FrameOf,
+  type FramePresentation,
   frameMaker,
   type HostMessage,
   keepHeardStop,
@@ -104,6 +106,7 @@ export interface AgentStreamEvent {
   readonly id: string;
   readonly timestamp: number | undefined;
   readonly origin: string;
+  readonly readBackgroundJobs?: () => readonly AgentStreamBackgroundJob[];
   readonly content?: unknown;
   readonly eventKind?: AgentStreamEventKind;
   readonly subagentIds?: readonly string[];
@@ -550,7 +553,7 @@ export class AgentStreamPublisher {
   #publishHistory(subject: string, after: number): void {
     if (!this.watched) return;
     const sent = new Set<number>();
-    for (const frame of this.#replay("", this.#attachedHistory(subject), []).frames) {
+    for (const frame of this.#replay("", this.#attachedHistory(subject), [], after).frames) {
       if (
         frame.seq > after &&
         (frame.kind === "conversation-cleared" ||
@@ -1044,18 +1047,20 @@ export class AgentStreamPublisher {
       return;
     }
     if (this.#history.has(entry.key)) this.#publishedAt.set(entry.key, now);
-    const frame = this.#frameFor(
-      entry,
-      this.#cleared,
-      undefined,
-      this.#attachedHistory(subject) !== undefined,
-      this.#ringSettling()
-    );
-    if (frame === undefined) return;
-    this.#deps.publish(
-      subject,
-      JSON.stringify(Object.assign(frame, { publishedAt: this.#deps.now() }))
-    );
+    const publishedAt =
+      entry.message.role === "event" && entry.message.host.readBackgroundJobs !== undefined
+        ? this.#deps.now()
+        : undefined;
+    const frame = this.#frameFor(entry, this.#cleared, this.#ringSettling(), {
+      hasHistory: this.#attachedHistory(subject) !== undefined,
+      publishedAt,
+    });
+    if (frame === undefined || frame === null) return;
+    const timed = JSON.stringify({ ...frame, publishedAt: publishedAt ?? this.#deps.now() });
+    const omitStamp =
+      publishedAt !== undefined &&
+      encoder.encode(timed).length + JSON_ARRAY_BYTES > AGENT_STREAM_LIMITS.historyBytes;
+    this.#deps.publish(subject, omitStamp ? JSON.stringify(frame) : timed);
   }
 
   restore<M>(
@@ -1487,7 +1492,8 @@ export class AgentStreamPublisher {
   #replay(
     sessionID: string,
     history: AttachedHistory | undefined,
-    stateFrames: readonly AgentStreamStateFrameName[]
+    stateFrames: readonly AgentStreamStateFrameName[],
+    after?: number
   ): AgentStreamReplay {
     const ordered = [...this.#history.values()].sort(
       history === undefined ? (left, right) => left.at - right.at : compareHistory
@@ -1514,15 +1520,21 @@ export class AgentStreamPublisher {
     for (let index = ordered.length - 1; index >= 0; index -= 1) {
       const entry = ordered[index];
       if (entry === undefined) continue;
-      const frame = this.#frameFor(
-        entry,
-        this.#cleared,
-        replayFrameBytes,
-        history !== undefined,
-        settling
-      );
+      const separator = frames.length > 0 || tail.length > 0 ? 1 : 0;
+      const frame = this.#frameFor(entry, this.#cleared, settling, {
+        after: after ?? 0,
+        byteLimit: replayFrameBytes,
+        hasHistory: history !== undefined,
+        page: history !== undefined && after === undefined ? "replay" : undefined,
+        remainingBytes:
+          first === undefined ? undefined : AGENT_STREAM_LIMITS.historyBytes - used - separator,
+      });
       if (frame === undefined) continue;
-      const cost = jsonBytes(frame) + (frames.length > 0 || tail.length > 0 ? 1 : 0);
+      if (frame === null) {
+        cut = true;
+        break;
+      }
+      const cost = jsonBytes(frame) + separator;
       if (used + cost > AGENT_STREAM_LIMITS.historyBytes) {
         cut = true;
         break;
@@ -1597,8 +1609,12 @@ export class AgentStreamPublisher {
   ): Promise<AgentStreamHistoryPage | undefined> | undefined {
     const selection = selectHistoryPage(this.#history.values(), boundary);
     if (selection === undefined) return undefined;
-    return buildHistoryPage(history.sessionID, history.secret, selection, (entry) =>
-      Promise.resolve(this.#frameFor(entry, this.#cleared, undefined, true, this.#ringSettling()))
+    return buildHistoryPage(history.sessionID, history.secret, selection, (entry, remainingBytes) =>
+      this.#frameFor(entry, this.#cleared, this.#ringSettling(), {
+        hasHistory: true,
+        page: "earlier",
+        remainingBytes,
+      })
     );
   }
 
@@ -1663,14 +1679,23 @@ export class AgentStreamPublisher {
       through: this.#turnEndedThrough,
     };
     return transcript.withMessageBodies((materialize) =>
-      buildHistoryPage(history.sessionID, history.secret, selection, (entry) => {
+      buildHistoryPage(history.sessionID, history.secret, selection, (entry, remainingBytes) => {
+        const presentation = { hasHistory: true, page: "earlier", remainingBytes } as const;
         if (!("position" in entry)) {
-          return Promise.resolve(this.#frameFor(entry, this.#cleared, undefined, true, settling));
+          return this.#frameFor(entry, this.#cleared, settling, presentation);
         }
         const raw = messages[entry.position];
         if (raw === undefined) return Promise.resolve(undefined);
         this.#noteOutsideRing(entry.key);
-        return this.#transcriptFrame(history, transcript, materialize, raw, entry, settling);
+        return this.#transcriptFrame(
+          history,
+          transcript,
+          materialize,
+          raw,
+          entry,
+          settling,
+          presentation
+        );
       })
     );
   }
@@ -1688,8 +1713,9 @@ export class AgentStreamPublisher {
     materialize: (message: M) => Promise<Body>,
     raw: M,
     entry: TranscriptRow,
-    settling: CallSettling
-  ): Promise<AgentStreamFrame | undefined> {
+    settling: CallSettling,
+    presentation: FramePresentation = { hasHistory: true }
+  ): Promise<AgentStreamFrame | null | undefined> {
     const body = await materialize(raw);
     const message = readMessage(body, entry.at);
     if (message === null || this.#attachedHistory() !== history || !this.watched) return undefined;
@@ -1704,9 +1730,8 @@ export class AgentStreamPublisher {
         written: true,
       },
       this.#cleared,
-      undefined,
-      true,
-      settling
+      settling,
+      presentation
     );
   }
 
@@ -1723,8 +1748,9 @@ export class AgentStreamPublisher {
     const row = index?.results.get(toolCallId);
     const raw = row === undefined ? undefined : messages[row.position];
     if (row === undefined || raw === undefined) return undefined;
-    return transcript.withMessageBodies((materialize) =>
+    const result = await transcript.withMessageBodies((materialize) =>
       this.#transcriptFrame(history, transcript, materialize, raw, row, this.#ringSettling())
     );
+    return result ?? undefined;
   }
 }

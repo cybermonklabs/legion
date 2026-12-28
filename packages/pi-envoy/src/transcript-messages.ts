@@ -9,7 +9,8 @@ import { type AgentStreamEvent, failedReplyEvent } from "@legion/pi-shared/agent
 import { readOnce, STORED_SOURCE, storedFacts, storedTag } from "@legion/pi-shared/read-once";
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import type { ReplyIndex } from "./omp-call-records";
-import { asyncResultChildren } from "./omp-jobs";
+import { asyncResultBackgroundJobs, asyncResultChildren } from "./omp-jobs";
+import { ASYNC_RESULT } from "./omp-turn-rules";
 import { discardedEntryId, droppedReply, retryStamps, stampsReplies } from "./retried-replies";
 
 export const DISPATCH_FIRST_ENTRY = "envoy-dispatch-first";
@@ -653,13 +654,15 @@ function typedSkillMessage(entry: Record<string, unknown>, message: Record<strin
   };
 }
 
-function transcriptEvent(entry: Record<string, unknown>): AgentStreamEvent | undefined {
+function transcriptEvent(
+  entry: Record<string, unknown>,
+  message: Record<string, unknown> | undefined
+): AgentStreamEvent | undefined {
   let origin: string;
   let readContent: () => ConversationContent;
   let reports: Record<string, unknown> | undefined;
   switch (entry.type) {
     case "message": {
-      const message = fields(entry.message);
       if (message === undefined) return undefined;
       switch (message.role) {
         case "developer":
@@ -765,13 +768,17 @@ function transcriptEvent(entry: Record<string, unknown>): AgentStreamEvent | und
     timestamp,
     ...(entry.type === "compaction" && { eventKind: "compaction" as const }),
   } as const;
+  const background = reports?.customType === ASYNC_RESULT ? reports : undefined;
   return {
     ...event,
+    ...(background !== undefined && {
+      readBackgroundJobs: () => asyncResultBackgroundJobs(background, entry),
+    }),
     get content(): ConversationContent {
       return readContent();
     },
     get subagentIds(): readonly string[] | undefined {
-      const ids = reports === undefined ? [] : asyncResultChildren(reports);
+      const ids = reports === undefined ? [] : asyncResultChildren(reports, entry);
       if (ids.length === 0) return undefined;
       return capAgentStreamList(ids, AGENT_STREAM_TOOL_LIMITS.subagents).items.map(
         capAgentStreamLine
@@ -792,7 +799,7 @@ export function transcriptMessage(
 ): unknown {
   const entry = fields(raw);
   if (entry === undefined) return undefined;
-  const message = entry.type === "message" ? entry.message : undefined;
+  const message = entry.type === "message" ? fields(entry.message) : undefined;
   if (ordinaryStreamMessage(message) && (legionOrigin === undefined || !nativeUserTurn(message))) {
     return message;
   }
@@ -838,7 +845,7 @@ function projectEntry(
     Object.defineProperty(card, STORED_SOURCE, { value: entry });
     return card;
   }
-  return droppedReply(entry, entryOf) ?? transcriptEvent(entry);
+  return droppedReply(entry, entryOf) ?? transcriptEvent(entry, fields(message));
 }
 
 export function placedByWholeBranch(entry: unknown): boolean {
@@ -864,7 +871,7 @@ export function* transcriptMessageStream(
     const entry = fields(branch[index]);
     if (entry?.type === "reset_boundary") break;
     if (entry?.type !== "custom" || entry.customType !== DISPATCH_FIRST_ENTRY) continue;
-    const marker = transcriptEvent(entry);
+    const marker = transcriptEvent(entry, undefined);
     if (marker === undefined) continue;
     if (index < branch.length - live.length) yield marker;
     hasDispatchFirst = true;

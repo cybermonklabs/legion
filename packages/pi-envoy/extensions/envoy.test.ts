@@ -20829,18 +20829,16 @@ describe("envoy OMP extension", () => {
         }
         return rows;
       };
-      const shownRows = () =>
-        drawn(
-          natsState.published.flatMap((item) => {
-            if (item.subject !== framesSubject && !item.subject.startsWith("inbox-")) return [];
-            const payload = JSON.parse(new TextDecoder().decode(item.data)) as {
-              readonly frames?: AgentStreamFrame[];
-              readonly kind?: string;
-            };
-            if (Array.isArray(payload.frames)) return payload.frames;
-            return payload.kind === undefined ? [] : [payload as AgentStreamFrame];
-          })
-        );
+      const shownFrames = () =>
+        natsState.published.flatMap((item) => {
+          if (item.subject !== framesSubject && !item.subject.startsWith("inbox-")) return [];
+          const payload = JSON.parse(new TextDecoder().decode(item.data)) as {
+            readonly frames?: AgentStreamFrame[];
+            readonly kind?: string;
+          };
+          if (Array.isArray(payload.frames)) return payload.frames;
+          return payload.kind === undefined ? [] : [payload as AgentStreamFrame];
+        });
 
       for (let request = 0; request < 2; request++) {
         for (const entry of branch) writtenCardIdentity(entry);
@@ -20905,7 +20903,8 @@ describe("envoy OMP extension", () => {
         { newLeafId: (moved.at(-1) as { id: string }).id },
         context
       );
-      await twoPages((await armedReplay()).earlier);
+      const replayAfterMove = await armedReplay();
+      await twoPages(replayAfterMove.earlier);
       await request();
 
       expect([...reads].filter(([key, count]) => named(key) && count > 1)).toEqual([]);
@@ -20914,16 +20913,22 @@ describe("envoy OMP extension", () => {
       );
       expect(stamps.length).toBeGreaterThan(0);
       expect(stamps.filter((key) => !reads.has(key))).toEqual([]);
-      const jobCards = new Set(
-        branch.flatMap((entry) =>
-          entry.customType === "async-result" ? [`${String(entry.id)} details`] : []
+      const shownJobs = new Set(
+        shownFrames().flatMap((frame) =>
+          frame.kind === "message" && frame.message.backgroundJobs !== undefined
+            ? [frame.message.id]
+            : []
         )
       );
-      expect(jobCards.size).toBeGreaterThan(0);
-      const shown = shownRows();
-      expect(
-        [...reads.keys()].filter((key) => jobCards.has(key) && !shown.has(bodies.get(key) ?? ""))
-      ).toEqual([]);
+      const jobDetails = [...bodies].filter(([key]) => key.endsWith(" details"));
+      const servedJobDetails = new Set(
+        jobDetails.flatMap(([key, id]) => (shownJobs.has(id) ? [key] : []))
+      );
+      expect(servedJobDetails.size).toBeGreaterThan(0);
+      expect(servedJobDetails.size).toBeLessThan(jobDetails.length);
+      expect(new Set(jobDetails.flatMap(([key]) => (reads.has(key) ? [key] : [])))).toEqual(
+        servedJobDetails
+      );
       await fixture.handlers.get("session_shutdown")?.({}, context);
     });
 
