@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A write that names an issue in its path or body reads that the issue exists before it takes the
+  issue's owner lock. A write naming a key that no issue has yet answers at once, instead of
+  queueing behind the owner lock of the create that is numbering that key. Each route keeps its
+  answer to a missing issue, and the order of its refusals. A PATCH that names a parent no issue
+  has takes no lock on that key, and still answers 400 PARENT_INPUT only after the refusals it
+  gave first before: a caller without the p0 scope who sets priority 0 still gets 403
+  OAUTH_SCOPE_REQUIRED. PUT /api/v1/me/issues/{key}/state answers a missing issue 404 NOT_FOUND,
+  as the other /api/v1 issue writes do, instead of 500. The stale lens sweep leaves a lens whose
+  document's address names no issue, and takes no owner lock of that key.
+time: 2026-12-27T12:05:00Z
+custom:
+  Issue: INFRA-7303

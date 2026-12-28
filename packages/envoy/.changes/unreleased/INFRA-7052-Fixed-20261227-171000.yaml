@@ -10,9 +10,9 @@ body: |-
   request waits on it while messages are unconfirmed or after the relay's own pull ended, and where
   messages are unconfirmed and its filter changed. `envoy_session_consumer_restarts_total` counts
   only those, so its reason `redeliver` falls, and each one logs its cause. With
-  `ENVOY_RELAY_LOG=1` a restart that keeps the consumer and has messages put back writes the record
-  `boundary_raised`, with `last_seq` and `boundary`, in place of `consumer_recreated`; a reader takes
-  the relay's boundary from its `boundary`. A restart no longer
+  `ENVOY_RELAY_LOG=1` a restart that keeps the consumer and raises the relay's boundary writes the
+  record `boundary_raised`, with `last_seq` and `boundary`, in place of `consumer_recreated`; a reader
+  takes the relay's boundary from its `boundary`. A restart no longer
   delivers again a message that was confirmed out of order, nor one that was stored before the
   session followed its topic. The probe of a paused session now compares both forms of a topic, so
   an event on the older form of a followed issue topic no longer ends each probe with a restart.
