@@ -931,6 +931,7 @@ export interface AgentTranscriptProps {
   resetKey: string;
   showRest?: (() => void) | undefined;
   storedPending?: boolean | undefined;
+  testId?: string | undefined;
 }
 
 export function AgentTranscript({
@@ -952,6 +953,7 @@ export function AgentTranscript({
   resetKey,
   showRest,
   storedPending,
+  testId = "agent-thread",
 }: AgentTranscriptProps): ReactNode {
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
   const floorSpacer = useRef<HTMLDivElement>(null);
@@ -1017,7 +1019,7 @@ export function AgentTranscript({
           autoScroll={false}
           className="relative mt-3 min-h-0 flex-1 overflow-y-auto pr-1 pl-1 [overflow-anchor:none]"
           data-live-thread=""
-          data-testid="agent-thread"
+          data-testid={testId}
           onClick={onViewportClick}
           ref={setViewport}
           role="region"
@@ -1062,7 +1064,9 @@ export function AgentTranscript({
           />
         </ThreadPrimitive.Viewport>
         {follow.atEnd ? null : (
+          // biome-ignore lint/plugin/native-control: the design's buttons take no class, so none can float this jump control over the transcript
           <button
+            // biome-ignore lint/plugin/literal-style: this layer lifts the jump control over its own transcript only, below the design's popup and dialog layers
             className={`absolute bottom-3 left-1/2 z-10 min-h-11 -translate-x-1/2 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg ${primaryButtonBg} ${primaryButtonHoverBg}`}
             data-testid="jump-to-latest"
             onClick={follow.jumpToEnd}
