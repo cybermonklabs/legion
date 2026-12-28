@@ -1732,12 +1732,12 @@ function installChannelSetup<Host extends object, Mod>(
   let ledgerBound: string | undefined
 
   let gapEpoch = 0
-  let pendingGapNotice: ConsumerGapNotice | undefined
+  let pendingGap: { notice: ConsumerGapNotice; relay: Relay | undefined } | undefined
 
   const tellGapNotice = (notice: ConsumerGapNotice): Promise<void> => {
     if (notice.kind === "retention_gap") {
       ++gapEpoch
-      pendingGapNotice = notice
+      pendingGap = { notice, relay: vars.relay }
       return Promise.resolve()
     }
     return showNotice(gapNoticeText(notice)).catch((error: unknown) => {
@@ -1749,18 +1749,25 @@ function installChannelSetup<Host extends object, Mod>(
   }
 
   const displayPendingGap = (event: { readonly kind: string }): void => {
-    if (event.kind !== "turn-start" || pendingGapNotice === undefined) return
-    const notice = pendingGapNotice
-    pendingGapNotice = undefined
+    if (event.kind !== "turn-start" || pendingGap === undefined) return
+    const { notice, relay } = pendingGap
+    if (vars.relay !== relay || relay === undefined) {
+      pendingGap = undefined
+      return
+    }
+    pendingGap = undefined
     const epoch = gapEpoch
-    const relay = vars.relay
     showStatus(gapNoticeText(notice)).then(
       () => {
-        if (gapEpoch === epoch && vars.relay === relay && relay !== undefined) {
+        if (gapEpoch === epoch && vars.relay === relay) {
           relay.delivery.gapDisplayed()
         }
       },
-      () => {},
+      () => {
+        if (gapEpoch === epoch) {
+          pendingGap = { notice, relay }
+        }
+      },
     )
   }
 
