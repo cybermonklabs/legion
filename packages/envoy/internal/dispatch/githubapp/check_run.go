@@ -319,7 +319,7 @@ func (c *Client) StatusContextJSON(ctx context.Context, token, owner, repo, sha,
 	})
 	if limited, ok := AsRateLimit(err); ok && !limited.Held && status/100 == 2 &&
 		readGraphQLLimitEvidence(body, false).kind == githubrate.NoLimit && answersStatusContext(body) {
-		return body, status, nil
+		return nil, 0, err
 	}
 	if err != nil {
 		return nil, 0, err
