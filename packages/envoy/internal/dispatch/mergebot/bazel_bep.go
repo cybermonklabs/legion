@@ -28,7 +28,14 @@ type bazelFailedTargetEvent struct {
 		FailureDetail json.RawMessage
 	}
 	Aborted       *struct{}
-	BuildMetadata json.RawMessage
+	BuildMetadata struct {
+		Metadata struct {
+			CommitSHA string `json:"COMMIT_SHA"`
+		}
+	}
+	CommandLine *runner.BazelCommandLine    `json:"structuredCommandLine"`
+	Arguments   *struct{ Args []string }    `json:"unstructuredCommandLine"`
+	Options     *struct{ CmdLine []string } `json:"optionsParsed"`
 }
 
 type configuredBazelTest struct {
@@ -56,11 +63,64 @@ func FailedTargetsFromBEP(r io.Reader) (*FailedTargetsFile, error) {
 // BazelFailureStream describes one invocation. A complete event stream can
 // still report an interrupted command or a failure without target labels.
 type BazelFailureStream struct {
-	Command  string
-	HeadSHA  string
-	Started  time.Time
-	ExitCode int
-	File     *FailedTargetsFile
+	Command        string
+	HeadSHA        string
+	BaseSHA        string
+	BaseKind       string
+	RegistryMode   string
+	BuildTestsOnly bool
+	Started        time.Time
+	ExitCode       int
+	File           *FailedTargetsFile
+}
+
+func (s *BazelFailureStream) repoEnv(option string) {
+	name, value, _ := strings.Cut(option, "=")
+	switch name {
+	case "LEGION_BASE_SHA":
+		s.BaseSHA = value
+	case "LEGION_BASE_KIND":
+		s.BaseKind = value
+	case "REGISTRY_MODE":
+		s.RegistryMode = value
+	}
+}
+
+// The split test and the old combined test both write bep.json. The
+// effective command options distinguish them if the build file was lost.
+func (s *BazelFailureStream) readOptions(event *bazelFailedTargetEvent) {
+	var args []string
+	if event.Arguments != nil {
+		args = event.Arguments.Args
+	} else if event.Options != nil {
+		args = event.Options.CmdLine
+	}
+	for _, arg := range args {
+		switch arg {
+		case "--build_tests_only", "--build_tests_only=1", "--build_tests_only=true":
+			s.BuildTestsOnly = true
+		case "--nobuild_tests_only", "--build_tests_only=0", "--build_tests_only=false":
+			s.BuildTestsOnly = false
+		default:
+			if value, ok := strings.CutPrefix(arg, "--repo_env="); ok {
+				s.repoEnv(value)
+			}
+		}
+	}
+	line := event.CommandLine
+	if line == nil || line.Label != "canonical" {
+		return
+	}
+	for _, section := range line.Sections {
+		for _, option := range section.Options.Options {
+			switch option.Name {
+			case "build_tests_only":
+				s.BuildTestsOnly = option.Value == "1" || option.Value == "true"
+			case "repo_env":
+				s.repoEnv(option.Value)
+			}
+		}
+	}
 }
 
 // ReadBazelFailureStream collects the invocation and its diagnostics in one pass.
@@ -70,7 +130,9 @@ func ReadBazelFailureStream(r io.Reader) (BazelFailureStream, error) {
 	var failedBuilds map[string]FailedTarget
 	var buildFailure bool
 	run, err := runner.ScanBazelBEP[bazelFailedTargetEvent](r, func(event *bazelFailedTargetEvent) error {
+		stream.readOptions(event)
 		if start := event.Started; start != nil {
+			stream.Command = start.Command
 			if json.Unmarshal(start.StartTime, &stream.Started) != nil || stream.Started.IsZero() {
 				millis, err := strconv.ParseInt(strings.Trim(string(start.StartTimeMillis), `"`), 10, 64)
 				if err == nil && millis > 0 {
@@ -78,11 +140,12 @@ func ReadBazelFailureStream(r io.Reader) (BazelFailureStream, error) {
 				}
 			}
 		}
-		if event.BuildMetadata != nil {
-			var data struct{ Metadata map[string]string }
-			if json.Unmarshal(event.BuildMetadata, &data) == nil && data.Metadata["COMMIT_SHA"] != "" {
-				stream.HeadSHA = data.Metadata["COMMIT_SHA"]
+		if sha := event.BuildMetadata.Metadata.CommitSHA; sha != "" {
+			if stream.HeadSHA != "" && stream.HeadSHA != sha {
+				stream.HeadSHA = ""
+				return runner.ErrIncompleteBazelBEP
 			}
+			stream.HeadSHA = sha
 		}
 		if id := event.ID.Summary; id != nil && event.Summary != nil {
 			if key, valid := id.normalized(); valid {
@@ -121,12 +184,12 @@ func ReadBazelFailureStream(r io.Reader) (BazelFailureStream, error) {
 		return nil
 	})
 	if err != nil {
-		return BazelFailureStream{}, err
-	}
-	if !run.Complete {
-		return BazelFailureStream{}, runner.ErrIncompleteBazelBEP
+		return stream, err
 	}
 	stream.Command, stream.ExitCode = run.Command, run.ExitCode
+	if !run.Complete {
+		return stream, runner.ErrIncompleteBazelBEP
+	}
 	file := &FailedTargetsFile{Version: FailedTargetsVersion, TargetsOnly: true}
 	failedToBuild := run.ExitCode == 1 && buildFailure
 	if failedToBuild && (run.Command == "build" || run.Command == "test") {

@@ -171,8 +171,8 @@ func (r Reads) PullRequest(ctx context.Context, repo string, number int) (mergeb
 //
 // A file may cover only the configuration-group step (mergebot.FailedTargetsStep),
 // not other work in the job. It explains the job only when explains says the job
-// failed there alone. A one-job build followed by a failed runner memory check
-// retains diagnostic labels only. Its cause stays unknown and the group splits.
+// failed there alone. When another step failed after the build, keep the
+// diagnostic labels but leave the cause unknown.
 // Other unexplained failures get a nil entry. This includes jobs that failed in
 // other or several steps, had cancelled, timed-out or incomplete steps, had no
 // listed steps, or uploaded no file. A job cancelled while another failed (fail-fast) never ran its tests:
@@ -190,10 +190,19 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 	if err != nil {
 		return mergebot.RunFailures{}, err
 	}
+	var extraFailure string
+	if onlyCIJob(jobs) {
+		extraFailure = failureAfterBuild(jobs[0])
+	}
 	var byName map[string]delivery.FetchedArtifact
 	failures, err := RunFailuresOf(jobs, r.staging, func() (map[string]bool, error) {
 		artifacts, err := delivery.ListWorkflowRunArtifacts(ctx, r.clock, r.client, owner, name, run.ID, "")
 		if err != nil {
+			if extraFailure != "" {
+				// Let RunFailuresOf keep the unexplained job even when we
+				// cannot find out whether it uploaded a diagnostic.
+				return nil, nil
+			}
 			return nil, err
 		}
 		byName = make(map[string]delivery.FetchedArtifact, len(artifacts))
@@ -209,7 +218,7 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 		return names, nil
 	}, func(artifact string) (mergebot.FailedTargetEvidence, error) {
 		if artifact == runner.BazelBEPArtifact {
-			file, err := r.readBEPFailure(ctx, owner, name, run.ID, max(run.Attempt, 1), jobs[0].HeadSHA, byName[artifact])
+			file, err := r.readBEPFailure(ctx, owner, name, run, jobs[0].HeadSHA, byName[artifact])
 			if unusableArtifact(err) {
 				return mergebot.FailedTargetEvidence{}, nil
 			}
@@ -221,23 +230,22 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 		}
 		return mergebot.DecodeFailedTargets(data), nil
 	})
-	if err != nil || !onlyCIJob(jobs) || len(failures.Jobs) != 1 || !failedBuildThenMemoryCheck(jobs[0]) {
+	if err != nil || extraFailure == "" || len(failures.Jobs) != 1 {
 		return failures, err
 	}
 	artifact, ok := byName[runner.BazelBEPArtifact]
 	if !ok {
-		return failures, nil
+		return failures, ctx.Err()
 	}
-	file, err := r.readBEPFailure(ctx, owner, name, run.ID, max(run.Attempt, 1), jobs[0].HeadSHA, artifact)
+	file, err := r.readBEPFailure(ctx, owner, name, run, jobs[0].HeadSHA, artifact)
 	if err != nil {
 		// This job already has an unknown cause. Losing an optional diagnostic
 		// must not prevent recording it. Respect cancellation of the caller.
 		return failures, ctx.Err()
 	}
 	if file != nil && file.TargetsOnly && !file.Complete {
-		// The check also fails on unreadable counts. Even a zero in the
-		// artifact cannot turn two step failures into one explained failure.
-		file.Infrastructure = strings.TrimSpace(file.Infrastructure + " The runner memory check failed.")
+		// Even zero out-of-memory kills cannot explain another failed step.
+		file.Infrastructure = strings.TrimSpace(file.Infrastructure + " " + extraFailure)
 		failures.Jobs[0].Evidence.File = file
 	}
 	return failures, nil
@@ -337,25 +345,35 @@ func failedInSetup(job delivery.FetchedJob, oneJob bool) bool {
 	return first != "" && isSetup(first) && !(workRan && laterFailed)
 }
 
-func failedBuildThenMemoryCheck(job delivery.FetchedJob) bool {
+func failureAfterBuild(job delivery.FetchedJob) string {
 	if job.Status != "completed" || !failedExactly(job.Conclusion) {
-		return false
+		return ""
 	}
-	want := []string{runner.BazelBuildStep, "Check for runner out-of-memory kills"}
+	var buildFailed bool
+	var reason string
 	for _, step := range job.Steps {
 		if step.Status != "completed" || step.Conclusion == nil {
-			return false
+			return ""
 		}
 		switch cievidence.Conclusion(*step.Conclusion).Class() {
 		case cievidence.ClassPass, cievidence.ClassNoResult:
 			continue
 		}
-		if len(want) == 0 || step.Name != want[0] || !failedExactly(step.Conclusion) {
-			return false
+		if !failedExactly(step.Conclusion) {
+			return ""
 		}
-		want = want[1:]
+		switch {
+		case !buildFailed && step.Name == runner.BazelBuildStep:
+			buildFailed = true
+		case !buildFailed || step.Name == runner.BazelBuildStep:
+			return ""
+		case step.Name == "Check for runner out-of-memory kills":
+			reason = "The runner memory check failed."
+		case reason == "":
+			reason = "Another step failed after the build."
+		}
 	}
-	return len(want) == 0
+	return reason
 }
 
 func explains(job delivery.FetchedJob) bool {

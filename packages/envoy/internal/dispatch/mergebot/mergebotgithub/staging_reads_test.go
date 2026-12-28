@@ -87,7 +87,7 @@ func TestOneJobBEPRetainsFailedTargetWithoutNamingAMember(t *testing.T) {
 			reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/repos/" + repo + "/actions/runs/100":
-					_, _ = fmt.Fprint(w, `{"id":100,"run_attempt":1}`)
+					_, _ = fmt.Fprintf(w, `{"id":100,"run_attempt":1,"head_sha":%q,"event":"push"}`, head)
 				case "/repos/" + repo + "/actions/runs/100/attempts/1/jobs":
 					_, _ = fmt.Fprintf(w, `{"total_count":1,"jobs":[{"name":"ci","head_sha":%q,"status":"completed","conclusion":"failure","check_run_url":"https://api.github.com/repos/acme/widgets/check-runs/502","steps":[{"name":"Build and test","status":"completed","conclusion":"failure"}]}]}`, head)
 				case "/repos/" + repo + "/actions/runs/100/artifacts":

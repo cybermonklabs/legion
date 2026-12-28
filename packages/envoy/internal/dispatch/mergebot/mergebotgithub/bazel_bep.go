@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
@@ -17,104 +18,361 @@ import (
 
 const bepZipLimit = 128 << 20
 
-// The recorder can move a build to bep.json and write the test summary
-// before it writes the build summary. Only a record for this job and attempt
-// can establish that a different command ran. Never take labels from it.
-func recordedBazelPeer(archive *zip.Reader, runID, head, command string) bool {
-	var summary struct {
-		Version     int
-		Producer    string
-		RunID       string `json:"run_id"`
-		HeadSHA     string `json:"head_sha"`
-		Command     string
-		Termination string
-	}
-	err := delivery.VisitArtifactEntry(archive, "ci-failed-targets.json", FailedTargetsLimit, func(input io.Reader) error {
-		data, err := io.ReadAll(input)
-		if err != nil {
-			return err
-		}
-		return json.Unmarshal(data, &summary)
-	})
-	if err != nil || summary.Version != 1 || summary.Producer != "github-actions" ||
-		summary.RunID != runID || head == "" || summary.HeadSHA != head {
-		return false
-	}
-	switch summary.Termination {
-	case "exited", "interrupted", "timed_out":
-		return command == "build" && summary.Command == "test" || command == "test" && summary.Command == "build"
-	}
-	return false
+type bazelPhase struct {
+	Phase  string
+	Text   string
+	Label  string
+	Kind   string
+	Status string
 }
 
-// FailedTargetsFromArchive keeps each complete invocation's diagnostics.
-// Neither stream supplies the input graph needed to name or clear a member.
-func FailedTargetsFromArchive(archive *zip.Reader, runID, head string) (*mergebot.FailedTargetsFile, error) {
-	has := func(name string) bool {
-		return slices.ContainsFunc(archive.File, func(f *zip.File) bool { return f.Name == name })
+type bazelSummary struct {
+	Version     int
+	Producer    string
+	RunID       string `json:"run_id"`
+	HeadSHA     string `json:"head_sha"`
+	BaseSHA     string `json:"base_sha"`
+	Command     string
+	Termination string
+	ExitCode    *int   `json:"exit_code"`
+	EventFile   string `json:"event_file"`
+
+	EventsRead    *bool        `json:"events_read"`
+	FirstError    *bazelPhase  `json:"first_error"`
+	FailedTargets []bazelPhase `json:"failed_targets"`
+
+	present bool
+	valid   bool
+	bound   bool
+}
+
+// A test record can cite an earlier preparation failure, even when the test itself passed.
+func (s bazelSummary) phasesMatch(phase string, prepared bool) bool {
+	matches := func(p bazelPhase) bool {
+		return p.Phase == "" || p.Phase == phase || phase == "test" && p.Phase == "test-build" && prepared
 	}
-	read := func(name, command string) (mergebot.BazelFailureStream, error) {
-		var stream mergebot.BazelFailureStream
-		err := delivery.VisitArtifactEntry(archive, name, runner.BazelBEPMaxBytes, func(input io.Reader) error {
-			var err error
-			stream, err = mergebot.ReadBazelFailureStream(input)
-			return err
+	if s.FirstError != nil && !matches(*s.FirstError) {
+		return false
+	}
+	for _, target := range s.FailedTargets {
+		if !matches(target) {
+			return false
+		}
+	}
+	return true
+}
+
+// For stopped commands the recorder read only the bytes present at shutdown.
+// Later events in the same ZIP can describe teardown, even a closed failure.
+func (s bazelSummary) stoppedFile(phase string) *mergebot.FailedTargetsFile {
+	if s.EventsRead == nil || !*s.EventsRead || s.EventFile != "incomplete" {
+		return nil
+	}
+	file := &mergebot.FailedTargetsFile{Version: mergebot.FailedTargetsVersion, TargetsOnly: true}
+	if s.FirstError != nil && s.FirstError.Phase == phase {
+		file.Infrastructure = s.FirstError.Text
+	}
+	for _, target := range s.FailedTargets {
+		if target.Phase != phase || !runner.ValidBazelLabel(target.Label) {
+			continue
+		}
+		build := target.Kind == "build_failure" && target.Status == "FAILED_TO_BUILD"
+		test := phase == "test" && target.Kind == "test_failure" && (target.Status == "FAILED" || target.Status == "TIMEOUT")
+		if build || test {
+			file.Targets = append(file.Targets, mergebot.FailedTarget{Label: target.Label, Status: target.Status, Infrastructure: true})
+		}
+	}
+	if len(file.Targets) == 0 && file.Infrastructure == "" {
+		return nil
+	}
+	return file
+}
+
+type bazelArchive struct {
+	zip          *zip.Reader
+	canonical    bazelSummary
+	buildSummary bazelSummary
+	prepSummary  bazelSummary
+	preparation  mergebot.BazelFailureStream
+	build        mergebot.BazelFailureStream
+	tests        mergebot.BazelFailureStream
+	streamErr    error
+	verifiedBase string
+}
+
+func (a bazelArchive) has(name string) bool {
+	return slices.ContainsFunc(a.zip.File, func(f *zip.File) bool { return f.Name == name })
+}
+
+// The original recorder wrote a single summary for the last command.
+// Newer recorders separate the build and retain a failed PR preparation.
+func readBazelArchive(archive *zip.Reader, runID string) bazelArchive {
+	a := bazelArchive{zip: archive}
+	read := func(name string) bazelSummary {
+		if !a.has(name) {
+			return bazelSummary{}
+		}
+		s := bazelSummary{present: true}
+		err := delivery.VisitArtifactEntry(archive, name, FailedTargetsLimit, func(input io.Reader) error {
+			data, err := io.ReadAll(input)
+			if err != nil {
+				return err
+			}
+			return json.Unmarshal(data, &s)
 		})
-		if err != nil {
-			return mergebot.BazelFailureStream{}, fmt.Errorf("%s: %w", name, err)
-		}
-		if command != "" && stream.Command != command {
-			return mergebot.BazelFailureStream{}, fmt.Errorf("%s: %w", name, runner.ErrIncompleteBazelBEP)
-		}
-		return stream, nil
+		s.valid = err == nil && s.Version == 1 && s.Producer == "github-actions" &&
+			commitid.Valid(s.HeadSHA) && (s.BaseSHA == "" || commitid.Valid(s.BaseSHA)) &&
+			(s.Command == "test" || s.Command == "build")
+		s.bound = s.valid && s.RunID == runID
+		return s
 	}
-	if !has(ownCIBuildFile) {
-		// A lone bep.json can hold either command. The recorder can move a
-		// build here when a test ran without writing its event stream.
-		stream, err := read(runner.BazelBEPFile, "")
-		if err != nil || stream.File == nil {
+	a.canonical = read("ci-failed-targets.json")
+	a.buildSummary = read("ci-failed-targets-build.json")
+	a.prepSummary = read("ci-failed-targets-test-build.json")
+	if a.has("test-build.json") {
+		a.preparation = a.readStream("test-build.json", "build")
+	}
+	if a.has(ownCIBuildFile) {
+		a.build = a.readStream(ownCIBuildFile, "build")
+		a.tests = a.readStream(runner.BazelBEPFile, "test")
+	} else {
+		// The recorder can promote the only build stream to bep.json.
+		stream := a.readStream(runner.BazelBEPFile, "")
+		if stream.Command == "build" {
+			a.build = stream
+		} else {
+			a.tests = stream
+		}
+	}
+	return a
+}
+
+func (a *bazelArchive) readStream(name, command string) mergebot.BazelFailureStream {
+	var stream mergebot.BazelFailureStream
+	var scanErr error
+	err := delivery.VisitArtifactEntry(a.zip, name, runner.BazelBEPMaxBytes, func(input io.Reader) error {
+		stream, scanErr = mergebot.ReadBazelFailureStream(input)
+		if scanErr != nil {
+			// A stopped command can leave a partial JSON line. Check the
+			// ZIP checksum before keeping its identity for the recorder.
+			_, err := io.Copy(io.Discard, input)
+			return err
+		}
+		return nil
+	})
+	if err == nil && command != "" && stream.Command != command {
+		err = runner.ErrIncompleteBazelBEP
+	}
+	if err != nil {
+		a.streamErr = errors.Join(a.streamErr, fmt.Errorf("%s: %w", name, err))
+		return mergebot.BazelFailureStream{}
+	}
+	if scanErr != nil {
+		a.streamErr = errors.Join(a.streamErr, fmt.Errorf("%s: %w", name, scanErr))
+	}
+	return stream
+}
+
+func (a *bazelArchive) phase(s *bazelSummary) (*mergebot.BazelFailureStream, string) {
+	switch {
+	case s == &a.prepSummary:
+		return &a.preparation, "test-build"
+	case s == &a.buildSummary || s.Command == "build":
+		return &a.build, "build"
+	default:
+		return &a.tests, "test"
+	}
+}
+
+// Only complete and consistent commands can explain a staging failure.
+func (a bazelArchive) uncertainty(head string, staging bool) string {
+	build, tests := a.build, a.tests
+	if a.streamErr != nil {
+		return "a Bazel event stream is missing or unusable"
+	}
+	if a.has("ci-failed-targets.part") || a.has("ci-failed-targets-build.part") || a.has("ci-failed-targets-test-build.part") {
+		return "the Bazel recorder left an unfinished summary"
+	}
+	// A successful preparation deletes its event file. An older trusted
+	// helper can leave the failed stream without a separate summary.
+	if a.preparation.Command != "" || a.prepSummary.present {
+		if staging || a.preparation.File == nil || tests.Command == "" || build.Command == "" {
+			return "the pull request preparation does not match the recorded commands"
+		}
+	}
+	if staging && a.has(ownCIEventFile) {
+		return "a push contains a pull request event"
+	}
+	kind, mode := "pull-request", "head"
+	if staging {
+		kind, mode = "merged-range", "merged-range"
+	}
+	base := a.verifiedBase
+	var baseRecorded bool
+	for _, stream := range []mergebot.BazelFailureStream{a.preparation, tests, build} {
+		if stream.BaseKind != "" && stream.BaseKind != kind || stream.RegistryMode != "" && stream.RegistryMode != mode {
+			return "the Bazel command does not match the workflow trigger"
+		}
+		sha := stream.BaseSHA
+		baseRecorded = baseRecorded || sha != ""
+		if base == "" {
+			base = sha
+		} else if sha != "" && sha != base {
+			return "the Bazel commands name different comparison bases"
+		}
+	}
+	for _, s := range []*bazelSummary{&a.canonical, &a.buildSummary, &a.prepSummary} {
+		if !s.present {
+			continue
+		}
+		if !s.valid || s.Termination != "exited" || s.EventFile != "complete" || s.ExitCode == nil || s.EventsRead != nil && !*s.EventsRead {
+			return "the Bazel summary is incomplete or invalid"
+		}
+		if !s.bound {
+			return "the Bazel summary does not belong to this job and attempt"
+		}
+		if s.HeadSHA != head {
+			return "the Bazel summary names a different tested commit"
+		}
+		baseRecorded = baseRecorded || s.BaseSHA != ""
+		if base == "" {
+			base = s.BaseSHA
+		} else if s.BaseSHA != "" && s.BaseSHA != base {
+			return "the Bazel summary names a different comparison base"
+		}
+		stream, phase := a.phase(s)
+		if !s.phasesMatch(phase, a.prepSummary.present) {
+			return "the Bazel summary names an unverified command phase"
+		}
+		if s.Command != stream.Command {
+			return "the recorded Bazel command has no matching event stream"
+		}
+		if *s.ExitCode != stream.ExitCode {
+			return "the Bazel summary does not confirm the command result"
+		}
+	}
+	if staging && a.verifiedBase != "" && !baseRecorded {
+		return "the Bazel archive does not name the staging base"
+	}
+	if a.buildSummary.present && (a.buildSummary.Command != "build" || a.canonical.present && a.canonical.Command != "test") {
+		return "the split Bazel summaries name the wrong commands"
+	}
+	// Staging builds first and stops on failure. Pull requests can run
+	// tests first, then report a second failure from the final build.
+	if build.Command == "" && tests.BuildTestsOnly {
+		return "the split Bazel test has no build result"
+	}
+	if staging && tests.Command != "" {
+		if build.ExitCode != 0 || !build.Started.IsZero() && !tests.Started.IsZero() && tests.Started.Before(build.Started) {
+			return "the staging test did not follow a successful build"
+		}
+	}
+	if build.Command == "" || tests.Command == "" {
+		if a.buildSummary.present ||
+			build.Command == "" && a.has("build-exec.binpb.zst") ||
+			tests.Command == "" && a.has("test-exec.binpb.zst") {
+			return "the other Bazel event stream is missing"
+		}
+	}
+	// A closed stream can report interruption without any target labels.
+	// Exit 4 on a test means no eligible targets.
+	if build.File == nil && build.ExitCode != 0 {
+		return "the build has no usable result"
+	}
+	if tests.File == nil && tests.ExitCode != 0 && tests.ExitCode != 4 {
+		return "the test command has no usable result"
+	}
+	return ""
+}
+
+// BazelArchiveRun identifies a workflow run independently of its downloaded archive.
+type BazelArchiveRun struct {
+	ID, Event   string
+	HeadSHA     string
+	BaseSHA     string
+	PullRequest int
+}
+
+// FailedTargets reads diagnostics against GitHub's run and checkout identity.
+// For a staging push, BaseSHA is the staging record's comparison base.
+func (run BazelArchiveRun) FailedTargets(archive *zip.Reader, pullBase func(int) (string, error), parents func(string) ([]string, error)) (*mergebot.FailedTargetsFile, error) {
+	if !commitid.Valid(run.HeadSHA) {
+		return nil, fmt.Errorf("%w: no workflow run head", delivery.ErrArtifactShape)
+	}
+	a := readBazelArchive(archive, run.ID)
+	switch run.Event {
+	case ownCIEvent:
+		head, err := run.pullRequestTestedSHA(&a, pullBase, parents)
+		if err != nil {
 			return nil, err
 		}
-		// On a pull request the recorder and Bazel name the tested merge
-		// commit, while the Actions job can name the pull request head.
-		if stream.HeadSHA != "" {
-			head = stream.HeadSHA
-		}
-		// Without any trace of a peer the archive is indistinguishable
-		// from a historical single invocation.
-		if has("ci-failed-targets-build.json") || has("ci-failed-targets-build.part") ||
-			stream.Command == "test" && has("build-exec.binpb.zst") ||
-			stream.Command == "build" && has("test-exec.binpb.zst") ||
-			recordedBazelPeer(archive, runID, head, stream.Command) {
-			stream.File.Infrastructure = "the other Bazel event stream is missing"
-		}
-		return stream.File, nil
+		return a.failedTargets(head, false)
+	case mergebot.StagingRunEvent:
+		a.verifiedBase = run.BaseSHA
+		return a.failedTargets(run.HeadSHA, true)
+	default:
+		return nil, fmt.Errorf("%w: unrecognized workflow event %q", delivery.ErrArtifactShape, run.Event)
 	}
-	build, buildErr := read(ownCIBuildFile, "build")
-	tests, testErr := read(runner.BazelBEPFile, "test")
-	if build.File == nil && tests.File == nil {
-		return nil, errors.Join(buildErr, testErr)
-	}
-	// A finished event and lastMessage close the file even on exit 8
-	// (interrupted). Only a successful peer or a test with no eligible
-	// targets (exit 4) can safely have no failure diagnostic.
-	if build.File == nil {
-		if buildErr != nil || build.ExitCode != 0 {
-			tests.File.Infrastructure = "the build has no usable result"
+}
+
+func (a bazelArchive) failedTargets(testedSHA string, staging bool) (*mergebot.FailedTargetsFile, error) {
+	// A foreign stream cannot contribute a label. Preserve its peer and
+	// remember the contradiction even when the foreign command succeeded.
+	for _, stream := range []*mergebot.BazelFailureStream{&a.preparation, &a.build, &a.tests} {
+		if stream.HeadSHA != "" && stream.HeadSHA != testedSHA || stream == &a.preparation && stream.Command != "" && stream.HeadSHA == "" {
+			a.streamErr = errors.Join(a.streamErr, fmt.Errorf("%s: %w: different tested commit", stream.Command, runner.ErrIncompleteBazelBEP))
+			stream.File = nil
 		}
-		return tests.File, nil
 	}
-	if tests.File == nil {
-		if testErr != nil || (tests.ExitCode != 0 && tests.ExitCode != 4) {
-			build.File.Infrastructure = "the test command has no usable result"
+	for _, summary := range []*bazelSummary{&a.prepSummary, &a.canonical, &a.buildSummary} {
+		if !summary.bound || summary.Termination != "interrupted" && summary.Termination != "timed_out" {
+			continue
 		}
-		return build.File, nil
+		stream, phase := a.phase(summary)
+		if summary == &a.canonical && phase == "build" && a.buildSummary.present {
+			// A split archive already has a record for this command. Keep
+			// the event diagnostics while uncertainty reports the conflict.
+			continue
+		}
+		if summary.HeadSHA != testedSHA || stream.HeadSHA != testedSHA || summary.Command != stream.Command ||
+			!summary.phasesMatch(phase, a.prepSummary.present) ||
+			a.verifiedBase != "" && summary.BaseSHA != a.verifiedBase ||
+			stream.BaseSHA != "" && stream.BaseSHA != summary.BaseSHA {
+			continue
+		}
+		stream.File = summary.stoppedFile(phase)
 	}
-	// The recorder writes a separate build summary in either order.
 	// Tied or missing timestamps retain the historical build-first order.
-	first, second := build.File, tests.File
-	if !tests.Started.IsZero() && !build.Started.IsZero() && tests.Started.Before(build.Started) {
-		first, second = tests.File, build.File
+	first, second := a.build.File, a.tests.File
+	if !a.tests.Started.IsZero() && !a.build.Started.IsZero() && a.tests.Started.Before(a.build.Started) {
+		first, second = second, first
+	}
+	file := combineBazelFailures(first, second)
+	if !staging {
+		file = combineBazelFailures(a.preparation.File, file)
+	}
+	why := a.uncertainty(testedSHA, staging)
+	if file == nil && why != "" {
+		return nil, errors.Join(a.streamErr, fmt.Errorf("%w: %s", delivery.ErrArtifactShape, why))
+	}
+	if file == nil {
+		return nil, a.streamErr
+	}
+	if why != "" {
+		if file.Infrastructure != "" {
+			why += ": " + file.Infrastructure
+		}
+		file.Infrastructure = why
+	}
+	return file, nil
+}
+
+func combineBazelFailures(first, second *mergebot.FailedTargetsFile) *mergebot.FailedTargetsFile {
+	if first == nil {
+		return second
+	}
+	if second == nil {
+		return first
 	}
 	// Both commands can report the same failed dependency. Preserve distinct
 	// failures for that label, including a test failure or a later signal.
@@ -129,18 +387,126 @@ func FailedTargetsFromArchive(archive *zip.Reader, runID, head string) (*mergebo
 			first.Targets = append(first.Targets, target)
 		}
 	}
-	return first, nil
+	if first.Infrastructure == "" {
+		first.Infrastructure = second.Infrastructure
+	}
+	return first
 }
 
-func (r Reads) readBEPFailure(ctx context.Context, owner, repo string, run int64, attempt int, head string, a delivery.FetchedArtifact) (*mergebot.FailedTargetsFile, error) {
+// The workflow records the merge's first parent as base. The pull request
+// event's base_sha can differ. GitHub names the branch head on the run.
+func (run BazelArchiveRun) pullRequestTestedSHA(a *bazelArchive, pullBase func(int) (string, error), parents func(string) ([]string, error)) (string, error) {
+	branch := run.HeadSHA
+	if !a.has(ownCIEventFile) {
+		// The pre-event workflow passed the checkout's first parent to
+		// Bazel even when the optional recorder could not write a summary.
+		var merge, base string
+		for _, stream := range []mergebot.BazelFailureStream{a.build, a.tests} {
+			if stream.HeadSHA == "" || stream.HeadSHA == branch {
+				continue
+			}
+			if merge != "" && stream.HeadSHA != merge || base != "" && stream.BaseSHA != "" && stream.BaseSHA != base {
+				return "", fmt.Errorf("%w: inconsistent pull request checkout", delivery.ErrArtifactShape)
+			}
+			merge = stream.HeadSHA
+			if stream.BaseSHA != "" {
+				base = stream.BaseSHA
+			}
+		}
+		if merge == "" {
+			return branch, nil
+		}
+		if s := a.canonical; base == "" && s.bound && s.HeadSHA == merge {
+			base = s.BaseSHA
+		}
+		if !commitid.Valid(merge) || !commitid.Valid(base) {
+			return "", fmt.Errorf("%w: missing pull request checkout identity", delivery.ErrArtifactShape)
+		}
+		return a.verifiedMerge(branch, merge, base, parents)
+	}
+	var event struct {
+		ownCIEventRecord
+		Kind    string
+		Base    string
+		HeadSHA string `json:"head_sha"`
+	}
+	err := delivery.VisitArtifactEntry(a.zip, ownCIEventFile, ownCIEventLimit, func(input io.Reader) error {
+		data, err := io.ReadAll(input)
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(data, &event)
+	})
+	if err != nil || event.Kind != "pull-request" || !commitid.Valid(event.HeadSHA) || event.HeadSHA == branch {
+		return "", fmt.Errorf("%w: no pull request merge commit", delivery.ErrArtifactShape)
+	}
+	if run.PullRequest <= 0 || run.PullRequest != event.PullRequest || event.BaseRef == "" {
+		return "", fmt.Errorf("%w: event does not identify the run's pull request", delivery.ErrArtifactShape)
+	}
+	baseRef, err := pullBase(run.PullRequest)
+	if err != nil {
+		return "", err
+	}
+	if baseRef != event.BaseRef {
+		return "", fmt.Errorf("%w: pull request base ref differs from the event", delivery.ErrArtifactShape)
+	}
+	return a.verifiedMerge(branch, event.HeadSHA, event.Base, parents)
+}
+
+func (a *bazelArchive) verifiedMerge(branch, merge, base string, lookup func(string) ([]string, error)) (string, error) {
+	parents, err := lookup(merge)
+	if err != nil {
+		return "", err
+	}
+	if len(parents) != 2 || parents[0] != base || parents[1] != branch {
+		return "", fmt.Errorf("%w: merge parents disagree with the checkout base or pull request head", delivery.ErrArtifactShape)
+	}
+	a.verifiedBase = parents[0]
+	return merge, nil
+}
+
+func (r Reads) readBEPFailure(ctx context.Context, owner, repo string, group mergebot.GroupRun, head string, a delivery.FetchedArtifact) (*mergebot.FailedTargetsFile, error) {
+	run, attempt := group.ID, max(group.Attempt, 1)
 	if a.ID <= 0 || a.RunID != 0 && a.RunID != run {
 		return nil, fmt.Errorf("%w: no unique %s belonging to run %d", delivery.ErrArtifactNotFound, runner.BazelBEPArtifact, run)
 	}
 	var file *mergebot.FailedTargetsFile
+	var opened bool
 	if err := delivery.VisitArtifactArchive(ctx, r.clock, r.client, owner, repo, a, bepZipLimit, func(archive *zip.Reader) error {
-		var err error
+		opened = true
+		// The artifact listing is run-scoped. Recheck the attempt after
+		// the download and use GitHub's event to select the tested commit.
+		latest, err := delivery.FetchWorkflowRun(ctx, r.clock, r.client, owner, repo, run)
+		if err != nil {
+			return err
+		}
+		if latest.RunID != run || latest.RunAttempt == nil || *latest.RunAttempt != attempt {
+			return fmt.Errorf("%w: no %s bound to run %d attempt %d", delivery.ErrArtifactNotFound, runner.BazelBEPArtifact, run, attempt)
+		}
 		runID := fmt.Sprintf("%s/%s/%d/%d/%s", owner, repo, run, attempt, mergebot.CICheck)
-		file, err = FailedTargetsFromArchive(archive, runID, head)
+		if latest.HeadSHA == "" || latest.Event == nil {
+			return fmt.Errorf("%w: workflow run has no head or event", delivery.ErrArtifactShape)
+		}
+		event := *latest.Event
+		if group.HeadSHA != "" && (event != mergebot.StagingRunEvent || group.HeadSHA != latest.HeadSHA) ||
+			event == mergebot.StagingRunEvent && head != "" && head != latest.HeadSHA {
+			return fmt.Errorf("%w: staging, job and run disagree on the workflow checkout", delivery.ErrArtifactShape)
+		}
+		if a.HeadSHA != "" && a.HeadSHA != latest.HeadSHA {
+			return fmt.Errorf("%w: artifact and run name different commits", delivery.ErrArtifactShape)
+		}
+		scope := BazelArchiveRun{ID: runID, Event: event, HeadSHA: latest.HeadSHA, BaseSHA: group.BaseSHA}
+		if latest.PRNumber != nil {
+			scope.PullRequest = *latest.PRNumber
+		}
+		repository := owner + "/" + repo
+		file, err = scope.FailedTargets(archive, func(number int) (string, error) {
+			pr, err := r.PullRequest(ctx, repository, number)
+			return pr.Base, err
+		}, func(sha string) ([]string, error) {
+			commit, err := r.Commit(ctx, repository, sha)
+			return commit.Parents, err
+		})
 		if err != nil || file == nil {
 			return err
 		}
@@ -159,21 +525,17 @@ func (r Reads) readBEPFailure(ctx context.Context, owner, repo string, run int64
 		}
 		return nil
 	}); err != nil {
+		// A refused download is a terminal artifact failure. A refused run
+		// or checkout lookup inside the visitor is a required read error.
+		if !opened && errors.Is(err, delivery.ErrRunRefused) {
+			return nil, fmt.Errorf("%w: %v", delivery.ErrArtifactNotFound, err)
+		}
 		return nil, err
-	}
-	// GitHub's artifact list is run-scoped, not attempt-scoped. Check after the download so
-	// a rerun's replacement ZIP cannot explain the earlier attempt's jobs.
-	latest, err := delivery.FetchWorkflowRun(ctx, r.clock, r.client, owner, repo, run)
-	if err != nil {
-		return nil, err
-	}
-	if latest.RunID != run || latest.RunAttempt == nil || *latest.RunAttempt != attempt {
-		return nil, fmt.Errorf("%w: no %s bound to run %d attempt %d", delivery.ErrArtifactNotFound, runner.BazelBEPArtifact, run, attempt)
 	}
 	return file, nil
 }
 
 func unusableArtifact(err error) bool {
 	return errors.Is(err, runner.ErrIncompleteBazelBEP) || errors.Is(err, delivery.ErrArtifactNotFound) || errors.Is(err, delivery.ErrArtifactTooLarge) ||
-		errors.Is(err, delivery.ErrArtifactDigestMismatch) || errors.Is(err, delivery.ErrArtifactShape) || errors.Is(err, delivery.ErrRunRefused)
+		errors.Is(err, delivery.ErrArtifactDigestMismatch) || errors.Is(err, delivery.ErrArtifactShape)
 }
