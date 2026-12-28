@@ -226,18 +226,24 @@ export function useFocusPlace(
         : [...walked, fallbackControl];
     const named = stopOf?.(held.container) ?? null;
     const stop = named !== null && present(named) ? named : null;
-    let target =
-      candidates.length === 0 && stop === null
-        ? held.around === null
-          ? null
-          : walkBackInRegion(held.element, held.around)
-        : landFirstInSight(candidates);
-    if (target === null && (candidates.length > 0 || stop !== null)) {
-      const region = stop ?? handOffRegionOf(held);
-      if (region !== null) {
-        focusOwnStop(region);
-        if (document.activeElement === region) target = region;
+    let target: HTMLElement | null;
+    walking = true;
+    try {
+      target =
+        candidates.length === 0 && stop === null
+          ? held.around === null
+            ? null
+            : walkBackInRegion(held.element, held.around)
+          : landFirstInSight(candidates);
+      if (target === null && (candidates.length > 0 || stop !== null)) {
+        const region = stop ?? handOffRegionOf(held);
+        if (region !== null) {
+          focusOwnStop(region);
+          if (document.activeElement === region) target = region;
+        }
       }
+    } finally {
+      walking = false;
     }
     if (target !== null && armed === press) press.keepRedraw(target);
   });
@@ -862,6 +868,7 @@ interface Keepers {
 }
 
 let armed: ArmedPress | null = null;
+let walking = false;
 
 function pressedControl(target: Element): Element {
   return target.matches(ROW_CONTROL) ? target : (target.closest(ROW_CONTROL) ?? target);
@@ -1381,6 +1388,7 @@ function armPress(
       relatedTarget === null &&
       pointed === null &&
       !tabbed &&
+      !walking &&
       lost?.isConnected === false &&
       causedByReader(lost)
     ) {
