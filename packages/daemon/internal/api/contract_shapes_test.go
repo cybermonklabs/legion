@@ -1183,6 +1183,16 @@ var optionalKeysNoLongerWritten = map[answerKeyPath]string{
 	{answer: AnswerState, path: "issues.*.claims.*.claim.updateHead"}:  updateHeadNoLongerWritten,
 	{answer: AnswerIssueRecord, path: "workers.*.claim.updateHead"}:    updateHeadNoLongerWritten,
 	{answer: AnswerIssueRecord, path: "claims.*.claim.updateHead"}:     updateHeadNoLongerWritten,
+	{answer: AnswerState, path: "issues.*.podHold"}:                    podHoldNoLongerWritten,
+	{answer: AnswerState, path: "issues.*.podHold.at"}:                 podHoldNoLongerWritten,
+	{answer: AnswerState, path: "issues.*.podHold.detail"}:             podHoldNoLongerWritten,
+	{answer: AnswerState, path: "issues.*.podHold.firstAt"}:            podHoldNoLongerWritten,
+	{answer: AnswerState, path: "issues.*.podHold.reason"}:             podHoldNoLongerWritten,
+	{answer: AnswerIssueRecord, path: "podHold"}:                       podHoldNoLongerWritten,
+	{answer: AnswerIssueRecord, path: "podHold.at"}:                    podHoldNoLongerWritten,
+	{answer: AnswerIssueRecord, path: "podHold.detail"}:                podHoldNoLongerWritten,
+	{answer: AnswerIssueRecord, path: "podHold.firstAt"}:               podHoldNoLongerWritten,
+	{answer: AnswerIssueRecord, path: "podHold.reason"}:                podHoldNoLongerWritten,
 }
 
 func optionalKeyNoLongerWritten(answer AnswerID, path string) bool {
@@ -1203,6 +1213,10 @@ const heldPodsNoLongerWritten = "idle-release-removed (20261225163405): no pause
 	"(api.PauseFailure's `heldPods,omitempty`), and every reader since projectReleaseContract takes it as optional " +
 	"(heldPods: z.array(legionPauseHeldPod).optional() in the contracts' LegionPauseFailureResponse; the daemon client " +
 	"reads a refusal's code and sentence alone)"
+
+const podHoldNoLongerWritten = "pod-hold-removed (20261225205016): the daemon keeps no pod hold; every state and issue record " +
+	"since podHoldContract wrote podHold only for an issue whose pod a hold held (Issue's `podHold,omitempty`), and every reader " +
+	"takes it as optional (podHold: legionPodHold.optional() in the contracts' issue view until #14099 removed the key)"
 
 const updateHeadNoLongerWritten = "no-sandbox-check (20261224003906): the daemon keeps no head of a ready_for_update answer; " +
 	"every claim view since supervise.PodUpdateContract wrote updateHead only for a worker that reported one " +
