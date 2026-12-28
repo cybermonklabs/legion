@@ -94,6 +94,10 @@ func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor 
 		return
 	}
 	issueKey := r.PathValue("key")
+	if err := s.refuseMissingIssueOnPool(r.Context(), issueKey); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	var people []string
 	input.mentionPeople = &people
 	message, advice, err := s.createStoredMessage(r.Context(), "", &issueKey, input, delivery, false, actor)
@@ -1387,7 +1391,12 @@ const messageReplyChainsRelation = `
 			from messages where in_reply_to = any($1::uuid[])
 			union all
 			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by, r.seed_id
-			from messages m join replies r on m.in_reply_to = r.id
+			from replies r
+			join lateral (
+				select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by
+				from messages m where m.in_reply_to = r.id
+				offset 0
+			) m on true
 		)`
 
 const messageReplyChainsQuery = messageReplyChainsRelation + `
