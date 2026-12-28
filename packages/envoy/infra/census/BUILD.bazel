@@ -46,6 +46,7 @@ go_test(
     name = "census_test",
     size = "small",  # keep
     srcs = [
+        "after_create_hold_test.go",
         "claim_test.go",
         "cli_envelopes_test.go",
         "codec_bound_test.go",

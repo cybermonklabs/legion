@@ -354,6 +354,7 @@ func TestCensusGateEnginePreviewsWithoutReadingAndRepeatsUpdate(t *testing.T) {
 			_, err := stack.Up(t.Context(), optup.Plan(path), optup.ContinueOnError(), optup.Parallel(1))
 			require.ErrorContains(t, err, "censusOutput")
 			require.Equal(t, censusfixturetest.Effects{}, fixture.Effects())
+			require.NotContains(t, string(censusCheckpoint(t, &stack)), "::dependent-drop", "a refused gate's dependent is in the checkpoint")
 			t.Logf("saved-plan update without reading refused: %v", err)
 		}
 	}
@@ -363,6 +364,7 @@ func TestCensusGateEnginePreviewsWithoutReadingAndRepeatsUpdate(t *testing.T) {
 		require.Equal(t, (iteration + 1), fixture.Effects().Jobs)
 		require.Equal(t, 2*(iteration+1), fixture.Effects().Mints)
 		assertCensusCheckpoint(t, &stack, "live")
+		require.Contains(t, string(censusCheckpoint(t, &stack)), "::dependent-drop", "a passed gate's dependent is absent from the checkpoint")
 		requireStoredNowhere(t, &stack, fixture.MintedTokens()...)
 	}
 	before := fixture.Effects()

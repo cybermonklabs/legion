@@ -107,6 +107,7 @@ An operator census applies the same transport rule to its explicit kubeconfig cl
 The loopback HTTP and insecure-TLS exceptions require a direct connection: an explicit `proxy-url` is refused before minting.
 Certificate-verified HTTPS cluster endpoints retain proxy support.
 The credentials file's `credential_source` must be a `file` or a `url` source: a source that reads an ambient cloud credential or runs a program is refused before any exchange.
+The file's `token_url` and a `url` source's address must be `https`, or `http` on a loopback host: any other address, a cloud metadata address over `http` included, receives nothing, and the read gives `token_mint`.
 No ambient kubeconfig, cloud identity, bearer token or hold ID is selected.
 
 Every command outcome exits zero, including a refused read and a failed stdout write.
@@ -114,6 +115,7 @@ Where stdout works, it contains one versioned JSON envelope with either a compre
 An exit of zero is not a usable reading.
 The `envoy-infra:index:CensusGate` resource refuses missing or unusable output, another run's provenance, or a connection of a dropped identity.
 Its preview starts no Job and reads no credential.
+A gate protects only a resource that depends on it (`dependsOn`): with `--continue-on-error`, an update whose gate is refused still applies each resource that does not.
 Its live mode and this command use the same starter and connection evaluator.
 
 A reading requires the versioned census machine record, complete connection-window evidence and an exact patched-build mark for `fix-closed-client-teardown`.

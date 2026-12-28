@@ -913,19 +913,20 @@ func TestStartJudgesEveryDeclaredServerAndGatedPod(t *testing.T) {
 		name, file string
 		edits      []string
 		want       ReasonCode
+		message    string
 	}{
-		{"missing server", "start-no-server.txt", nil, ReasonServerMissing},
-		{"missing before", "", []string{varzBeforeText, `"varzBefore":null`}, ReasonServerMissing},
-		{"missing after", "", []string{varzAfterText, `"varzAfter":null`}, ReasonServerMissing},
-		{"changed server", "", []string{`"now":"2026-12-23T12:00:00Z","start":"2026-12-23T10:00:00Z"`, `"now":"2026-12-23T12:00:00Z","start":"2026-12-23T09:00:00Z"`}, ReasonServerRecentChange},
-		{"recent start", "", []string{`"start":"2026-12-23T10:00:00Z"`, `"start":"2026-12-23T11:59:30Z"`}, ReasonServerRecentChange},
-		{"reloaded during collection", "", []string{`"configLoadTime":"2026-12-23T10:00:00Z","configDigest":"sha256:fixture"},"healthz"`, `"configLoadTime":"2026-12-23T11:59:30Z","configDigest":"sha256:fixture"},"healthz"`}, ReasonServerRecentChange},
-		{"closed overflow", "", []string{`"closedWindow":{"complete":true,"since":"2026-12-23T10:00:00Z"}`, `"closedWindow":{"complete":false,"since":"2026-12-23T11:59:30Z"}`}, ReasonClosedWindow},
-		{"stock build", "", []string{`"gitCommit":"abc1234"`, `"gitCommit":""`}, ReasonServerBuild},
-		{"higher upstream", "", []string{`"version":"2.15.4"`, `"version":"2.99.0"`}, ReasonServerBuild},
-		{"wrong commit", "", []string{`"gitCommit":"abc1234"`, `"gitCommit":"bad1234"`}, ReasonServerBuild},
-		{"old closed row with no readable stop", "", []string{`"stop":"2026-12-23T11:55:00Z"`, `"stop":"unreadable"`}, ReasonCensusOutput},
-		{"old closed row whose user is not its sign-in", "", []string{`"kind":"","user":"dispatch"`, `"kind":"","user":"other"`}, ReasonCensusOutput},
+		{"missing server", "start-no-server.txt", nil, ReasonServerMissing, ""},
+		{"missing before", "", []string{varzBeforeText, `"varzBefore":null`}, ReasonServerMissing, ""},
+		{"missing after", "", []string{varzAfterText, `"varzAfter":null`}, ReasonServerMissing, ""},
+		{"changed server", "", []string{`"now":"2026-12-23T12:00:00Z","start":"2026-12-23T10:00:00Z"`, `"now":"2026-12-23T12:00:00Z","start":"2026-12-23T09:00:00Z"`}, ReasonServerRecentChange, ""},
+		{"recent start", "", []string{`"start":"2026-12-23T10:00:00Z"`, `"start":"2026-12-23T11:59:30Z"`}, ReasonServerRecentChange, ""},
+		{"reloaded during collection", "", []string{`"configLoadTime":"2026-12-23T10:00:00Z","configDigest":"sha256:fixture"},"healthz"`, `"configLoadTime":"2026-12-23T11:59:30Z","configDigest":"sha256:fixture"},"healthz"`}, ReasonServerRecentChange, ""},
+		{"closed overflow", "", []string{`"closedWindow":{"complete":true,"since":"2026-12-23T10:00:00Z"}`, `"closedWindow":{"complete":false,"since":"2026-12-23T11:59:30Z"}`}, ReasonClosedWindow, ""},
+		{"stock build", "", []string{`"gitCommit":"abc1234"`, `"gitCommit":""`}, ReasonServerBuild, ""},
+		{"higher upstream", "", []string{`"version":"2.15.4"`, `"version":"2.99.0"`}, ReasonServerBuild, ""},
+		{"wrong commit", "", []string{`"gitCommit":"abc1234"`, `"gitCommit":"bad1234"`}, ReasonServerBuild, ""},
+		{"old closed row with no readable stop", "", []string{`"stop":"2026-12-23T11:55:00Z"`, `"stop":"unreadable"`}, ReasonCensusOutput, "closed connection carries an invalid stop time"},
+		{"old closed row whose user is not its sign-in", "", []string{`"kind":"","user":"dispatch"`, `"kind":"","user":"other"`}, ReasonCensusOutput, "server hub-2 connection 4 has inconsistent authorized identity"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newStartWorld(t)
@@ -936,6 +937,7 @@ func TestStartJudgesEveryDeclaredServerAndGatedPod(t *testing.T) {
 			w.fixture.SetLog(framed(replaced(t, body, tc.edits...)))
 			result := w.run(t)
 			noReading(t, result, tc.want)
+			require.Contains(t, result.NoReading.Message, tc.message)
 			if tc.file == "" {
 				require.True(t, result.Health["hub-2"].OK)
 			}
