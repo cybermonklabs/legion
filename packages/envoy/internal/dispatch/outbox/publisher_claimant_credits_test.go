@@ -87,7 +87,6 @@ func TestARoleMentionPastItsLeaseLeavesTheCreditsOfAClaimedIssuesDocumentOut(t *
 	claimIssue(t, database, "T-1", claimant)
 	notes := seedDocument(t, database, new("T-1"), "notes", second, []model.Actor{second})
 	head := seedThreadComment(t, database, "T-1", notes, sami, nil)
-	seedDelivery(t, database, head, unheld, "", "resumed")
 	created := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "comment.created", Actor: sami,
 		Payload: model.CommentEventPayload{Comment: model.Comment{
@@ -96,35 +95,21 @@ func TestARoleMentionPastItsLeaseLeavesTheCreditsOfAClaimedIssuesDocumentOut(t *
 			Mentions: []model.Mention{{Target: unheld, Delivery: "steer"}},
 		}},
 	})
+	// The first attempt is still pending beside its Retry's, so the batch relays neither and
+	// decides the comment's copies with the mention unsettled.
+	seedDelivery(t, database, head, unheld, "", "resumed")
+	seedDelivery(t, database, head, unheld, "", "resumed")
+	seedIntents(t, database, created, head)
 
 	publisher := &recordingPublisher{}
-	deps := Deps{Store: database, Publisher: publisher}
+	deps := Deps{Store: database, Publisher: publisher, RoleClaims: unclaimedRoles, Sessions: unclaimedRoles}
 	if _, err := scanBatch(context.Background(), deps, unfenced{}, holding(t, deps).instance); err != nil {
 		t.Fatalf("scan batch: %v", err)
 	}
 
-	owed := agentTopics(readEventRow(t, database, created.ID).destinations)
-	rows, err := database.Pool.Query(context.Background(), `
-		select destination from comment_fallback_copies where comment_id = $1 and session_id is not null
-	`, head)
-	if err != nil {
-		t.Fatalf("read the rows held for the pass that publishes them: %v", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var destination string
-		if err := rows.Scan(&destination); err != nil {
-			t.Fatalf("read a held row: %v", err)
-		}
-		owed = append(owed, destination)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the rows held for the pass that publishes them: %v", err)
-	}
-	slices.Sort(owed)
 	want := []string{contracts.LegacyAgentSubject(claimant.ID)}
-	if !slices.Equal(slices.Compact(owed), want) {
-		t.Fatalf("the comment is owed to %v, want %v: on an issue a session claims a person's comment obliges the claimant alone, and a role mention nobody holds is no reason to deliver it to the document's credits",
-			owed, want)
+	if got := agentTopics(readEventRow(t, database, created.ID).destinations); !slices.Equal(got, want) {
+		t.Fatalf("the comment reached %v, want %v: on an issue a session claims a person's comment obliges the claimant alone, and a role mention nobody holds is no reason to deliver it to the document's credits",
+			got, want)
 	}
 }

@@ -1197,6 +1197,7 @@ var workerTakeovers = []workerTakeover{
 	{name: "webhook-redelivery"},
 	{name: cireconcile.Lease},
 	{name: cireconcile.VerifyLease},
+	{name: mergeStateHold, otherTest: "TestMergeStateHoldHasOneHolder"},
 	{name: "merge-window-reconcile", unitTest: "TestARunOfAHolderThatLostItsLeaseKeepsItsSuccessorsQueue"},
 	{name: "merge-window-github-readiness-repair", unitTest: "TestAReadinessRepairASiblingHoldsRunsOnceTheLeaseIsFree"},
 	{name: "merge-window-github-readiness-sweep", unitTest: "TestAReadinessSweepASiblingHoldsRunsOnceTheLeaseIsFree"},
@@ -1383,15 +1384,20 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 				t.Fatalf("%s: C no longer holds the lock over an unfinished fill", row.name)
 			}
 		case row.durable != "":
-			info := rig.consumer(row.durable)
+			info := testwait.Until(t, row.name+"'s durable to count a pending message", func() (*natsgo.ConsumerInfo, bool) {
+				info := rig.consumer(row.durable)
+				return info, info.NumPending+uint64(info.NumAckPending) > 0
+			})
 			before := rig.bindings[row.durable]
-			if !workerHoldIs(t, database, row.name, before.hold.holder) ||
-				info.Config.DeliverSubject != before.subject || info.NumPending+uint64(info.NumAckPending) == 0 {
+			if !workerHoldIs(t, database, row.name, before.hold.holder) || info.Config.DeliverSubject != before.subject {
 				t.Fatalf("%s: C no longer holds the durable with a pending message: %+v", row.name, info)
 			}
 		case row.pull != "":
-			info := rig.ciCopyConsumer()
-			if !workerHoldIs(t, database, row.name, rig.pulls[row.pull].holder) || info.NumPending == 0 {
+			info := testwait.Until(t, row.name+"'s durable to count an undelivered message", func() (*natsgo.ConsumerInfo, bool) {
+				info := rig.ciCopyConsumer()
+				return info, info.NumPending > 0
+			})
+			if !workerHoldIs(t, database, row.name, rig.pulls[row.pull].holder) {
 				t.Fatalf("%s: C no longer holds the durable with an undelivered message: %+v", row.name, info)
 			}
 		case row.name == outboxPublisherHold:
@@ -3143,15 +3149,15 @@ const workerAloneMergeStateHead = "7777777777777777777777777777777777777777"
 
 func workerAloneMergeStateAnswer(body []byte) (string, bool) {
 	var request struct {
-		Query     string            `json:"query"`
-		Variables map[string]string `json:"variables"`
+		Query     string         `json:"query"`
+		Variables map[string]any `json:"variables"`
 	}
 	p := workerAloneMergeState
-	if json.Unmarshal(body, &request) != nil || request.Variables["owner"] != p.Owner || request.Variables["name"] != p.Repo ||
-		request.Query != mergestate.Query([]string{p.Number}) {
+	query, variables := mergestate.Query([]mergestate.PullRequest{p})
+	if json.Unmarshal(body, &request) != nil || request.Query != query || !maps.Equal(request.Variables, variables) {
 		return "", false
 	}
-	return fmt.Sprintf(`{"data":{"repository":{"p%s":{"number":%s,"state":"OPEN","headRefOid":%q,"baseRefName":"main","mergeable":%q}}}}`,
+	return fmt.Sprintf(`{"data":{"r0":{"p%s":{"number":%s,"state":"OPEN","headRefOid":%q,"baseRefName":"main","mergeable":%q}}}}`,
 		p.Number, p.Number, workerAloneMergeStateHead, mergestate.Conflicting), true
 }
 
