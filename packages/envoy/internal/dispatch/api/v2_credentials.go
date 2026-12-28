@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var (
@@ -270,10 +271,16 @@ type brokerRefusalV2 struct {
 }
 
 func relayBrokerRefusalV2(w http.ResponseWriter, r *http.Request, err error, call brokerCall) {
+	writeProblem(w, brokerRefusalProblem(r.Context(), err, call))
+}
+
+// brokerRefusalProblem is the refusal relayBrokerRefusalV2 relays for the secrets broker's answer
+// to call: the broker's refusal under the code call's table declares for it, or the broker
+// unanswered.
+func brokerRefusalProblem(ctx context.Context, err error, call brokerCall) *routing.Problem {
 	var brokerErr *cipher.Error
 	if !errors.As(err, &brokerErr) {
-		writeBrokerUnanswered(w, r, err)
-		return
+		return brokerUnansweredProblem(ctx, err)
 	}
 	var refusal brokerRefusalV2
 	_ = json.Unmarshal(brokerErr.Body, &refusal)
@@ -286,12 +293,13 @@ func relayBrokerRefusalV2(w http.ResponseWriter, r *http.Request, err error, cal
 		}
 		refusal.Error = message
 	}
-	name, status := refusalPair(r, code)
+	name, status := contextRefusalPair(ctx, code)
 	refusal.Code = name
+	header := http.Header{}
 	if status == http.StatusServiceUnavailable && brokerErr.RetryAfter != "" {
-		w.Header().Set("Retry-After", brokerErr.RetryAfter)
+		header.Set("Retry-After", brokerErr.RetryAfter)
 	}
-	WriteJSON(w, status, refusal)
+	return routing.NewProblem(status, name, refusal.Error, refusal, header)
 }
 
 func writeBrokerPage[Answer, Item any](s *server, w http.ResponseWriter, r *http.Request, body json.RawMessage, err error, call brokerCall, items func(Answer) []Item) {
@@ -414,9 +422,8 @@ func (e *brokerLookupError) Error() string { return e.err.Error() }
 func (e *brokerLookupError) Unwrap() error { return e.err }
 
 func (s *server) writeBrokerLookupError(w http.ResponseWriter, r *http.Request, err error) {
-	var call *brokerLookupError
-	if errors.As(err, &call) {
-		relayBrokerRefusalV2(w, r, call.err, brokerLookupCall)
+	if problem, mapped := brokerLookupProblem(requestContext(r), err); mapped {
+		writeProblem(w, problem)
 		return
 	}
 	s.writeHandlerError(w, r, err)
