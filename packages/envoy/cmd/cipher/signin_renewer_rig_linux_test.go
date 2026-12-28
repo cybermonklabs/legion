@@ -184,13 +184,13 @@ func (r *renewalRig) endGrants() {
 	}
 }
 
-func (r *renewalRig) procFile(pid int, name string) (content []byte, live bool) {
+func (r *renewalRig) procFile(pid int, name string) (content []byte, shown bool) {
 	r.t.Helper()
 	content, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), name))
-	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+	switch {
+	case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ESRCH), errors.Is(err, fs.ErrPermission):
 		return nil, false
-	}
-	if err != nil {
+	case err != nil:
 		r.t.Fatal(err)
 	}
 	return content, true
@@ -342,8 +342,8 @@ func (r *renewalRig) renewerPIDs() []int {
 
 func (r *renewalRig) isRenewer(pid int) bool {
 	r.t.Helper()
-	cmdline, live := r.procFile(pid, "cmdline")
-	if !live {
+	cmdline, shown := r.procFile(pid, "cmdline")
+	if !shown {
 		return false
 	}
 	args := strings.Split(strings.TrimRight(string(cmdline), "\x00"), "\x00")
@@ -355,8 +355,8 @@ func (r *renewalRig) isRenewer(pid int) bool {
 
 func (r *renewalRig) ownsProcess(pid int) bool {
 	r.t.Helper()
-	environ, live := r.procFile(pid, "environ")
-	return live && slices.Contains(strings.Split(string(environ), "\x00"), "HOME="+r.machine.home)
+	environ, shown := r.procFile(pid, "environ")
+	return shown && slices.Contains(strings.Split(string(environ), "\x00"), "HOME="+r.machine.home)
 }
 
 func (r *renewalRig) stopRenewers() {

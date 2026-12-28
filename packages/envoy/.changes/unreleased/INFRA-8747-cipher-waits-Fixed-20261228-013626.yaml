@@ -14,7 +14,9 @@ body: |-
   The rig signals a process only through a pidfd it opened before checking that the process is the
   one it means (a renewer by its command line and `HOME`, a reaped command by its `HOME`), so no
   signal reaches a process that reused the number, and it takes a killed renewer's end from that
-  pidfd. Teardown sends `SIGTERM` and `SIGCONT` for three quarters of the cleanup share, then, for
+  pidfd. A process whose `/proc` file the kernel refuses to the rig, such as a use command that
+  turned its dumpable flag off, read by a user without `CAP_SYS_PTRACE`, is not shown to be the one
+  it means. Teardown sends `SIGTERM` and `SIGCONT` for three quarters of the cleanup share, then, for
   what is left of the share, `SIGKILL` to each renewer and reaped command still alive, a reaped
   command counting until it is gone even when its reaper ended first; it fails the test when it had
   to kill one, when a reaper reported a failure, and when a reaper ended with a nonzero exit status
