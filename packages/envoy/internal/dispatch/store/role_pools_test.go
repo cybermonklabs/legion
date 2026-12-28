@@ -50,10 +50,10 @@ func TestEveryPoolOfThePoolTypeHasARoleRow(t *testing.T) {
 		"display tree fill": "DISPATCH_POOL_SIZE_TEXT_TREES",
 		"lease":             "DISPATCH_POOL_SIZE_LEASES",
 	}
-	wantFixed := map[string]int{"GitHub bulk GraphQL": githubGraphQLLanePoolSize, "GitHub targeted GraphQL": githubGraphQLLanePoolSize, "delivery relay": relayPoolSize}
+	wantFixed := map[string]int{"GitHub bulk GraphQL": githubGraphQLLanePoolSize, "GitHub targeted GraphQL": githubGraphQLLanePoolSize, "delivery relay": relayPoolSize, "background index builds": IndexBuildConnections}
 	rows := PoolTable()
-	if len(rows) != 20 {
-		t.Errorf("pool inventory has %d rows, want 20", len(rows))
+	if len(rows) != 21 {
+		t.Errorf("pool inventory has %d rows, want 21", len(rows))
 	}
 	seen := make(map[string]bool)
 	for _, row := range rows {
@@ -159,6 +159,26 @@ func TestConnectionsForAllIsConnectionsPerProcess(t *testing.T) {
 	}
 }
 
+func TestAWorkerProcessGivesTheBackgroundIndexBuildsPoolOutOfItsSharedDefault(t *testing.T) {
+	t.Parallel()
+	for set := roles.Set(1); set <= roles.All; set++ {
+		t.Run(set.String(), func(t *testing.T) {
+			sizes := (PoolSizes{}).effective(set)
+			wantShared, wantBuilds := sharedPoolSize, 0
+			if set.Has(roles.Worker) {
+				wantShared, wantBuilds = sharedPoolSize-IndexBuildConnections, IndexBuildConnections
+			}
+			if sizes[sharedPool] != wantShared || sizes[indexBuildsPool] != wantBuilds {
+				t.Errorf("shared pool %d and background index builds' pool %d, want %d and %d",
+					sizes[sharedPool], sizes[indexBuildsPool], wantShared, wantBuilds)
+			}
+			if got := sizes[sharedPool] + sizes[indexBuildsPool]; got != sharedPoolSize {
+				t.Errorf("the two pools hold %d connections together, want the %d the shared pool alone held", got, sharedPoolSize)
+			}
+		})
+	}
+}
+
 func TestATestBudgetHoldsEachPoolOfARoleSetToTheLesserSize(t *testing.T) {
 	t.Parallel()
 	scaled, err := ScaledPoolSizes(MinBudget() + 10)
@@ -220,11 +240,6 @@ func TestEachPoolOpensAtTheSizeItsSettingGives(t *testing.T) {
 	}
 }
 
-// TestAPoolSizeBelowItsFloorOrForAPoolTheRolesDoNotOpenIsRefused shows that Check admits each
-// configurable pool at its floor for a role set and refuses one size below it, naming that floor:
-// the shared pool's floor is 3 for a set that includes worker and 2 for api alone. A FloorFor that
-// gave the shared row its 2 for every set admits a worker's shared size of 2, and fails the rows
-// of roles.All and worker.
 func TestAPoolSizeBelowItsFloorOrForAPoolTheRolesDoNotOpenIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -232,8 +247,8 @@ func TestAPoolSizeBelowItsFloorOrForAPoolTheRolesDoNotOpenIsRefused(t *testing.T
 		set   roles.Set
 		floor int
 	}{
-		{sharedPool, roles.All, 3},
-		{sharedPool, roles.Of(roles.Worker), 3},
+		{sharedPool, roles.All, 2},
+		{sharedPool, roles.Of(roles.Worker), 2},
 		{sharedPool, roles.Of(roles.API), 2},
 		{roomsPool, roles.All, 1},
 		{roomAppendsPool, roles.All, 1},
@@ -325,6 +340,8 @@ func TestAPoolOutsideTheProcessesRolesIsRefused(t *testing.T) {
 	checkOutsideRoles(t, err, "display tree fill", api)
 	_, err = apiPool.Outbox()
 	checkOutsideRoles(t, err, "outbox", api)
+	_, err = apiPool.IndexBuilds()
+	checkOutsideRoles(t, err, "background index builds", api)
 	checkListenerOutsideRoles(t, apiPool, OutboxListenerApplicationName, "listener: outbox LISTEN", api)
 	openTestPool(t, apiPool.Rooms)
 	openTestPool(t, apiPool.Horizon)
@@ -513,6 +530,7 @@ func roleTestPools(p *Pool) []testPoolOpener {
 		{horizonPool, "dispatch-horizon", p.Horizon},
 		{outboxPool, "dispatch-outbox", unwrap(p.Outbox)},
 		{textTreesPool, "dispatch-text-trees", unwrap(p.TextTrees)},
+		{indexBuildsPool, "dispatch-background-builds", p.IndexBuilds},
 		{healthPool, "dispatch-health", p.healthPool},
 		{leasesPool, "dispatch-leases", func() (*pgxpool.Pool, error) {
 			callers, err := p.Leases()

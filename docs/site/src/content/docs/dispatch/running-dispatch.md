@@ -1131,9 +1131,9 @@ The [connection budgets for one server and for two servers](/legion/dispatch/ref
 Check the database's connection limit before you start the second server: a limit sized for one server, with whatever else uses that database counted in, is the thing that runs
 out.
 
-A server process that runs `all` at the default pool sizes has a ceiling of `ConnectionsPerProcess` connections, which include its `LeasePoolSize` lease connections and its `HNSWFreezeConnections` direct work connections for the HNSW freeze; the [operating limits](/legion/dispatch/reference/limits/) page gives each value.
+A server process that runs `all` at the default pool sizes has a ceiling of `ConnectionsPerProcess` connections, which include its `LeasePoolSize` lease connections, its `IndexBuildConnections` connections for the background index builds and its `HNSWFreezeConnections` direct work connections for the HNSW freeze; the [operating limits](/legion/dispatch/reference/limits/) page gives each value.
 The HNSW freeze runs in `worker`, and uses one lease reservation and those direct work connections.
-Those direct connections remain unscaled even in a budgeted test process, and the lease pool's test minimum is four.
+Those direct connections and the background index builds' pool remain unscaled even in a budgeted test process, and the lease pool's test minimum is four.
 Count serving, surge and terminating Dispatch processes together when sizing a roll, and with `DISPATCH_MIGRATE_STEP=on` the `envoy-dispatch migrate` process beside them.
 Two kinds of connection are outside `ConnectionsPerProcess`, four at most across the deployment.
 While a process migrates a pending version, the migration runner's lock watch dials one of them beside the migration's own connection; one process migrates at a time.
@@ -1257,11 +1257,12 @@ The legacy CI reconcile and verify count as started in a process that watches th
 
 A process counts each pool and listener once if any of its roles opens it.
 The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
-The shared pool's floor is 3 in a process whose roles include `worker` and 2 in any other: a long owed index build holds two of its connections, its session and its lock watch, and the pool also serves the process's requests and its other work, which at 2 would wait for the build to end.
+In a process whose roles include `worker`, the owed, search and meaning-vector index builds take their sessions and lock watches from a pool of their own, two connections for each build, and the shared pool's default gives those six up, so the two pools together hold the 51 the shared pool alone holds in any other process.
+A process whose roles leave out `worker`, such as `envoy-dispatch migrate` run with `DISPATCH_ROLES=api`, builds the search indexes on the shared pool.
 
 | Pool or listener | Roles | Default connections | Floor | Setting | PostgreSQL `application_name` before prefixing |
 | --- | --- | ---: | ---: | --- | --- |
-| Shared | Every role | 51 | 2, or 3 with `worker` | `DISPATCH_POOL_SIZE_SHARED` | The configured name, if any |
+| Shared | Every role | 51, or 45 with `worker` | 2 | `DISPATCH_POOL_SIZE_SHARED` | The configured name, if any |
 | Health | Every role | 1 | — | — | `dispatch-health` |
 | Health retirement | Every role | 1 | — | — | The `dispatch-health` backend of a failed health connection, still closing beside its replacement |
 | Registry | Every role | 1 | — | — | `dispatch-registry` |
@@ -1276,6 +1277,7 @@ The shared pool's floor is 3 in a process whose roles include `worker` and 2 in 
 | GitHub bulk GraphQL | `worker` | 4 | — | — | `dispatch-github-graphql-bulk` |
 | GitHub targeted GraphQL | `api`, `worker` | 4 | — | — | `dispatch-github-graphql-targeted` |
 | HNSW freeze work connection | `worker` | 1 | — | — | `dispatch-hnsw-freeze`, with no prefix |
+| Background index builds | `worker` | 6 | — | — | `dispatch-background-builds`; the owed index build's session sets `dispatch-index-build`, with no prefix |
 | Shared listener hub | Every role | 1 | — | — | `dispatch-listener <process id>`, with no prefix |
 | Room-sync sender | Every role | 1 | — | — | `dispatch-sender <process id>`, with no prefix |
 | Event relay listener | `api` | 1 | — | — | `dispatch-event-relay` |

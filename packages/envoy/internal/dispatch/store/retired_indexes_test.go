@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -804,5 +805,86 @@ func TestADeferredRetirementRendersAHoldersDiagnosisFilledAfterTheWrap(t *testin
 	}
 	if !strings.Contains(deferred.Error(), "pid 4242 is idle in transaction") {
 		t.Errorf("the deferred retirement froze its message before the holders' diagnosis was filled:\n%s", deferred.Error())
+	}
+}
+
+// A search build defers while the retirement holds its key, so it never waits for a retirement's
+// queued drop: H holds SHARE UPDATE EXCLUSIVE on embeddings, as a vacuum does, and RetireIndexes'
+// drop of embeddings_cosine queues behind it, holding its snapshot; BuildSearchIndexesOn then
+// answers ErrIndexBuildDeferred naming IndexRetirementLockKey and leaves
+// search_items_kind_written_at unbuilt, though that index's table is search_items, and once H
+// commits and the retirement has dropped the graph, the next call builds it. The control is a
+// search build that reads no retirement key: its last wait waits for the queued drop's snapshot
+// until its 2 s lock bound ends it with a LockTimeoutError.
+func TestASearchBuildDefersToARetirementsQueuedDrop(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	store := openTestStore(t)
+	if _, err := store.Pool.Exec(ctx, "drop index search_items_kind_written_at"); err != nil {
+		t.Fatal(err)
+	}
+	requireRetiredGraphStands(t, store, "before the retirement")
+	commit := lockTable(t, store, "embeddings", "share update exclusive")
+	type answer struct {
+		dropped []string
+		err     error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		dropped, err := store.RetireIndexes(ctx)
+		answered <- answer{dropped, err}
+	}()
+	testwait.UntilBeforeAnswer(t, "the retirement's drop of embeddings_cosine to queue behind H", "RetireIndexes", answered, func() (struct{}, bool) {
+		var queued bool
+		err := store.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity
+			where datname = current_database() and query like 'drop index concurrently%embeddings_cosine%' and `+lockwaittest.Waiting+`)`).Scan(&queued)
+		return struct{}{}, err == nil && queued
+	})
+	built, err := store.BuildSearchIndexesOn(ctx, clock.Real(), 2*time.Second, time.Minute)
+	if !errors.Is(err, ErrIndexBuildDeferred) || !strings.Contains(err.Error(), "IndexRetirementLockKey") || len(built) != 0 {
+		t.Fatalf("the search build beside the queued retirement answered %q, %v; want nothing built and ErrIndexBuildDeferred naming IndexRetirementLockKey", built, err)
+	}
+	t.Logf("the deferral: %v", err)
+	if _, _, found := indexValidity(t, store, "search_items_kind_written_at"); found {
+		t.Fatal("search_items_kind_written_at stands after the deferred search build, want no build started")
+	}
+	if err := commit(); err != nil {
+		t.Fatalf("commit H: %v", err)
+	}
+	if got := testwait.Receive(t, "the retirement's drop of embeddings_cosine", answered); got.err != nil || !slices.Equal(got.dropped, []string{retiredGraph}) {
+		t.Fatalf("the retirement once H committed answered %q, %v; want [%s]", got.dropped, got.err, retiredGraph)
+	}
+	if built, err := store.BuildSearchIndexes(ctx); err != nil || !slices.Contains(built, "search_items_kind_written_at") {
+		t.Fatalf("the search build once the retirement ended answered %q, %v; want search_items_kind_written_at built", built, err)
+	}
+}
+
+// The retirement defers while a search build holds its key, so it queues no drop whose snapshot
+// that build's last wait would wait for: the search build's statement of
+// search_items_kind_written_at queues behind H's SHARE UPDATE EXCLUSIVE on search_items, holding
+// SearchIndexLockKey; RetireIndexes then answers ErrIndexRetirementDeferred naming
+// SearchIndexLockKey with nothing dropped and the graph as it was, and once H commits and the
+// search build has built its index, the next retirement drops the graph. The control is a
+// retirement that reads no search key, which drops the graph beside the queued search build.
+func TestRetireIndexesDefersWhileASearchBuildHoldsItsKey(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	store := openTestStore(t)
+	if _, err := store.Pool.Exec(ctx, "drop index search_items_kind_written_at"); err != nil {
+		t.Fatal(err)
+	}
+	graph := requireRetiredGraphStands(t, store, "before the retirement")
+	commit, answered := queueASearchBuild(t, ctx, store)
+	dropped, err := store.RetireIndexes(ctx)
+	if !errors.Is(err, ErrIndexRetirementDeferred) || !strings.Contains(err.Error(), "SearchIndexLockKey") || len(dropped) != 0 {
+		t.Fatalf("RetireIndexes beside the queued search build answered %q, %v; want nothing dropped and ErrIndexRetirementDeferred naming SearchIndexLockKey", dropped, err)
+	}
+	t.Logf("the deferral: %v", err)
+	if still := requireRetiredGraphStands(t, store, "after the deferred retirement"); still != graph {
+		t.Fatalf("after the deferred retirement the graph is %+v; want it as it was, %+v", still, graph)
+	}
+	requireTheSearchBuildBuilt(t, commit, answered)
+	if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, []string{retiredGraph}) {
+		t.Fatalf("RetireIndexes once the search build ended answered %q, %v; want [%s]", dropped, err, retiredGraph)
 	}
 }

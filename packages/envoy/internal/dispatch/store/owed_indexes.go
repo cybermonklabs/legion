@@ -154,18 +154,43 @@ func deferToPartialIndexBuilds(ctx context.Context, conn *pgx.Conn) error {
 }
 
 func advisoryKeyHeldSQL(key string) string {
-	return `exists (select from pg_locks l where l.locktype = 'advisory' and l.granted and l.objsubid = 1
-		and l.database = (select oid from pg_database where datname = current_database())
-		and l.classid = (` + key + `::bigint >> 32)::oid and l.objid = (` + key + `::bigint & 4294967295)::oid)`
+	return `exists (select from pg_locks l where l.database = (select oid from pg_database where datname = current_database())
+		and ` + pgmigrate.AdvisoryKeyHeld("l", key) + `)`
 }
 
-func deferToTheOwedIndexBuild(ctx context.Context, conn *pgx.Conn) error {
-	var held bool
-	if err := conn.QueryRow(ctx, `select `+advisoryKeyHeldSQL("$1"), pgx.QueryExecModeExec, OwedIndexLockKey).Scan(&held); err != nil {
-		return fmt.Errorf("read whether a session holds the owed index build's key: %w", err)
+type indexBuildKey struct {
+	key  int64
+	name string
+}
+
+var (
+	owedIndexBuildKey           = indexBuildKey{OwedIndexLockKey, "the owed index build's key (store.OwedIndexLockKey)"}
+	meaningVectorsIndexBuildKey = indexBuildKey{meaningVectorsIndexLockKey, "the meaning vector index build's key (the advisory key MVECIDXB)"}
+	searchIndexBuildKey         = indexBuildKey{SearchIndexLockKey, "the search index build's key (store.SearchIndexLockKey)"}
+	indexRetirementKey          = indexBuildKey{IndexRetirementLockKey, "the index retirement's key (store.IndexRetirementLockKey)"}
+	deferredIndexBuildKey       = indexBuildKey{deferredIndexKey, "the deferred index builds' key of the release before this one (the advisory key INBOXIDX)"}
+)
+
+var indexBuildKeysHeldSQL = `select coalesce(array_agg(k order by o), '{}') from unnest($1::bigint[]) with ordinality u(k, o)
+	where ` + advisoryKeyHeldSQL("k")
+
+func deferToIndexBuildKeys(ctx context.Context, conn *pgx.Conn, keys ...indexBuildKey) error {
+	values := make([]int64, len(keys))
+	for i, key := range keys {
+		values[i] = key.key
 	}
-	if held {
-		return deferredIndexBuild{reasons: []error{errors.New("a session holds the owed index build's key (store.OwedIndexLockKey), and this build's last wait would wait for the snapshot of that session's build")}}
+	var held []int64
+	if err := conn.QueryRow(ctx, indexBuildKeysHeldSQL, pgx.QueryExecModeExec, values).Scan(&held); err != nil {
+		return fmt.Errorf("read whether a session holds another index build's key: %w", err)
+	}
+	var reasons []error
+	for _, key := range keys {
+		if slices.Contains(held, key.key) {
+			reasons = append(reasons, fmt.Errorf("a session holds %s, and this build's last wait would wait for the snapshot of that session's statement", key.name))
+		}
+	}
+	if len(reasons) != 0 {
+		return deferredIndexBuild{reasons: reasons}
 	}
 	return nil
 }
@@ -281,12 +306,14 @@ type owedOutcome struct {
 // by the name leftAlone and last also use.
 //
 // It reads OwedIndexes; with none owed it answers at once and takes no key. Otherwise it tries
-// OwedIndexLockKey once on a connection of the shared pool (acquireIndexBuildSession), answering
+// OwedIndexLockKey once on a session of its own (acquireIndexBuildSession) - in a store whose roles
+// include worker a connection of the background index builds' pool (Pool.IndexBuilds), which its
+// lock watch reads on too, and in any other a connection of the shared pool - answering
 // ErrOwedIndexBuildHeld where another session holds it, and on that session alone sets
 // application_name to IndexBuildApplication, so a migration run's lock watch gives way to it, and
-// statement_timeout to 0, whatever a role's default. It ends that
-// session as the search build ends its own (finishIndexBuildSession): the key freed, the connection
-// closed and never given back to the pool, so no pooled session carries the name.
+// statement_timeout to 0, whatever a role's default. It ends that session as the search build ends
+// its own (finishIndexBuildSession): the key freed, the connection closed and never given back to
+// the pool, so no pooled session carries the name.
 //
 // It takes the owed indexes in version order, those last names after the others in last's order,
 // so an index whose failure comes back each round holds no later owed index behind it. Before each
@@ -299,9 +326,12 @@ type owedOutcome struct {
 // whose scan the job's last wait would wait on; whether another session builds an index of its
 // table; the index of its name on its table; and the relation the migration's statement names as
 // its table, which it resolves through the session's search_path as the statement does. Either of
-// the first two defers the index; an index leftAlone names, one whose build failed for good in this
-// process, is deferred only by a build of its table, since its drop waits for no other table's
-// partial build. A migration run takes no key
+// the first two defers the index, and so does a build of its table. An index leftAlone names, one
+// whose build failed for good in this process, is deferred by a build of its table alone where it
+// has no INVALID index to drop; the drop of one takes every deferral, since a search build's last
+// wait would wait for the drop's snapshot as for a build's. Only the drop that cleans up after a
+// build that failed in the same round (cleanUpFailedOwedBuild) is deferred by a build of its table
+// alone: that round read the two keys before its build. A migration run takes no key
 // the job reads: the job may start a build between two migrations of one run, and the run's
 // give-way cancels it where a later migration waits for its table. An index the
 // build reads as built (pgmigrate.BuiltIndexSQL) is skipped; a valid one it does not, one that is
@@ -339,7 +369,11 @@ func (s *Store) BuildOwedIndexes(ctx context.Context, leftAlone func(IndexName) 
 	if err != nil {
 		return nil, err
 	}
-	pooled, err := s.acquireIndexBuildSession(ctx, OwedIndexLockKey, ErrOwedIndexBuildHeld)
+	conns, err := s.backgroundBuildConns()
+	if err != nil {
+		return nil, err
+	}
+	pooled, err := s.acquireIndexBuildSession(ctx, conns, OwedIndexLockKey, ErrOwedIndexBuildHeld)
 	if err != nil {
 		return nil, err
 	}
@@ -354,7 +388,7 @@ func (s *Store) BuildOwedIndexes(ctx context.Context, leftAlone func(IndexName) 
 		pgx.QueryExecModeExec, IndexBuildApplication); err != nil {
 		return nil, fmt.Errorf("set the owed index build's session: %w", err)
 	}
-	round.build.WatchConn, round.drop.WatchConn = s.searchIndexWatchConn, s.searchIndexWatchConn
+	round.build.WatchConn, round.drop.WatchConn = s.indexBuildWatchConn(conns), s.indexBuildWatchConn(conns)
 	round.build.IndexBuildTimeout = cmp.Or(s.owedIndexBuildTimeout, owedIndexBuildLockTimeout)
 	round.drop.IndexBuildTimeout = s.owedIndexDropTimeout
 	var deferred []error
@@ -406,14 +440,14 @@ func (s *Store) buildOwedIndex(ctx context.Context, round owedRound, index OwedI
 		if state.built {
 			return owedOutcome{}, nil
 		}
-		if why := state.deferral(index, alone); why != nil {
+		if why := state.deferral(index, alone && state.index != searchIndexLeftover); why != nil {
 			return owedOutcome{deferred: why}, nil
 		}
 		if state.index == searchIndexLeftover {
 			if dropped {
 				return owedOutcome{deferred: owedDeferral{index: name, why: "an INVALID index of its name stands again after its drop, so another session is making it"}}, nil
 			}
-			outcome, err := s.dropOwedLeftover(ctx, round, index, alone)
+			outcome, err := s.dropOwedLeftover(ctx, round, index, alone, false)
 			if err != nil || outcome.deferred != nil || alone {
 				return outcome, err
 			}
@@ -510,7 +544,7 @@ func (s *Store) cleanUpFailedOwedBuild(ctx context.Context, round owedRound, ind
 	if failure.SQLState.Is(pgerrcode.UndefinedTable) {
 		return
 	}
-	outcome, err := s.dropOwedLeftover(ctx, round, index, true)
+	outcome, err := s.dropOwedLeftover(ctx, round, index, true, true)
 	switch {
 	case err != nil:
 		slog.Warn("dispatch: the drop of the INVALID index a failed owed build left failed; a later round drops it",
@@ -537,7 +571,7 @@ func owedIndexError(ctx context.Context, index OwedIndex, err error) error {
 	return &OwedIndexRetry{Index: index.Name(), Err: err}
 }
 
-func (s *Store) dropOwedLeftover(ctx context.Context, round owedRound, index OwedIndex, alone bool) (owedOutcome, error) {
+func (s *Store) dropOwedLeftover(ctx context.Context, round owedRound, index OwedIndex, alone, failedThisRound bool) (owedOutcome, error) {
 	name, table := index.Name().String(), index.qualifiedTable()
 	var refused, deferred, skipped error
 	var started time.Time
@@ -550,7 +584,7 @@ func (s *Store) dropOwedLeftover(ctx context.Context, round owedRound, index Owe
 			if refused = state.refusal(index); refused != nil {
 				return refused
 			}
-			if deferred = state.deferral(index, alone); deferred != nil {
+			if deferred = state.deferral(index, failedThisRound); deferred != nil {
 				return deferred
 			}
 			if state.index != searchIndexLeftover {
@@ -627,12 +661,12 @@ func (state owedIndexState) refusal(index OwedIndex) error {
 	return index.elsewhereRefusal(state.elsewhere)
 }
 
-func (state owedIndexState) deferral(index OwedIndex, alone bool) error {
+func (state owedIndexState) deferral(index OwedIndex, tableBuildsOnly bool) error {
 	name := index.Name().String()
 	switch {
 	case len(state.tableBuilds) != 0:
 		return owedDeferral{index: name, why: fmt.Sprintf("an index build of %s is in progress (%s)", index.qualifiedTable(), strings.Join(state.tableBuilds, "; "))}
-	case alone:
+	case tableBuildsOnly:
 		return nil
 	case state.searchKey:
 		return owedDeferral{index: name, why: "a search index build holds its key (store.SearchIndexLockKey)"}

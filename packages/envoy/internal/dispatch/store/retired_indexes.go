@@ -125,7 +125,7 @@ func (s *Store) RetireIndexes(ctx context.Context) (dropped []string, err error)
 	if err != nil || !owed {
 		return nil, err
 	}
-	pooled, err := s.acquireIndexBuildSession(ctx, IndexRetirementLockKey, ErrIndexRetirementHeld)
+	pooled, err := s.acquireIndexBuildSession(ctx, s.Pool, IndexRetirementLockKey, ErrIndexRetirementHeld)
 	if err != nil {
 		return nil, err
 	}
@@ -178,6 +178,14 @@ func retireIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking,
 		if len(state.builds) != 0 {
 			return dropped, fmt.Errorf("%w: %s wait while an index build of %s is in progress (%s)",
 				ErrIndexRetirementDeferred, strings.Join(qualifiedNames(index, owed), ", "), index.qualifiedTable(), strings.Join(state.builds, "; "))
+		}
+		var searching []int64
+		if err := conn.QueryRow(ctx, indexBuildKeysHeldSQL, pgx.QueryExecModeExec, []int64{searchIndexBuildKey.key}).Scan(&searching); err != nil {
+			return dropped, fmt.Errorf("read whether a session holds %s: %w", searchIndexBuildKey.name, err)
+		}
+		if len(searching) != 0 {
+			return dropped, fmt.Errorf("%w: %s wait while a session holds %s, since that build's last wait would wait for the snapshot of a drop",
+				ErrIndexRetirementDeferred, strings.Join(qualifiedNames(index, owed), ", "), searchIndexBuildKey.name)
 		}
 		next := owed[0]
 		if done[next.name] {

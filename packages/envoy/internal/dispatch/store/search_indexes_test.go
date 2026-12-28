@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -343,6 +344,9 @@ func TestASearchIndexBuildDefersToAPartialIndexBuild(t *testing.T) {
 
 const testOwnConnections = "search-index-budget-test"
 
+// TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool runs the build in a store whose roles do
+// not include worker, a migrate run's or a step-off start's, whose build takes its session and its
+// lock watch from the shared pool.
 func TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool(t *testing.T) {
 	t.Parallel()
 	const budget = 3
@@ -351,6 +355,7 @@ func TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool(t *testing.T) {
 		poolOf(budget)(config)
 		config.ConnConfig.Tracer = builds
 	}))
+	store.Pool.roles = roles.Of(roles.API)
 	start := time.Unix(0, 0).UTC()
 	fake := clocktest.New(start)
 	store.locking.Clock = fake
@@ -456,10 +461,13 @@ func TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool(t *testing.T) {
 	requireSearchIndexesReady(t, store, true, "after the build that outwaited its watch's readings")
 }
 
+// TestBuildSearchIndexesOnKeepsItsWatchOnTheBoundedCopy runs the build in a store whose roles do not
+// include worker, whose lock watch waits for a connection of the shared pool.
 func TestBuildSearchIndexesOnKeepsItsWatchOnTheBoundedCopy(t *testing.T) {
 	t.Parallel()
 	const bound = 2 * pgmigrate.IndexBuildLockTimeout
 	database := dropSearchIndexes(t, openTestStoreWithPool(t, poolOf(3)))
+	database.Pool.roles = roles.Of(roles.API)
 	ctx := testwait.Context(t)
 	start := time.Unix(0, 0).UTC()
 	fake := clocktest.New(start)

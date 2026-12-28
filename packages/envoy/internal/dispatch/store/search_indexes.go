@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -109,8 +110,23 @@ func (s *Store) BuildSearchIndexes(ctx context.Context) ([]string, error) {
 	return s.buildSearchIndexes(ctx, searchIndexes)
 }
 
-func (s *Store) acquireIndexBuildSession(ctx context.Context, key int64, held error) (*pgxpool.Conn, error) {
-	pooled, err := s.Pool.Acquire(ctx)
+type connAcquirer interface {
+	Acquire(context.Context) (*pgxpool.Conn, error)
+}
+
+func (s *Store) backgroundBuildConns() (connAcquirer, error) {
+	if !s.Pool.roles.Has(roles.Worker) {
+		return s.Pool, nil
+	}
+	pool, err := s.Pool.IndexBuilds()
+	if err != nil {
+		return nil, err
+	}
+	return pool, nil
+}
+
+func (s *Store) acquireIndexBuildSession(ctx context.Context, conns connAcquirer, key int64, held error) (*pgxpool.Conn, error) {
+	pooled, err := conns.Acquire(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -144,7 +160,11 @@ func (s *Store) BuildSearchIndexesOn(ctx context.Context, c clock.Clock, lockTim
 }
 
 func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (built []string, err error) {
-	pooled, err := s.acquireIndexBuildSession(ctx, SearchIndexLockKey, ErrSearchIndexBuildHeld)
+	conns, err := s.backgroundBuildConns()
+	if err != nil {
+		return nil, err
+	}
+	pooled, err := s.acquireIndexBuildSession(ctx, conns, SearchIndexLockKey, ErrSearchIndexBuildHeld)
 	if err != nil {
 		return nil, err
 	}
@@ -165,9 +185,9 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 		return nil, err
 	}
 	locking := s.locking
-	locking.WatchConn = s.searchIndexWatchConn
+	locking.WatchConn = s.indexBuildWatchConn(conns)
 	var configLiteral string
-	var heldRows, readRows, readOwedKey bool
+	var heldRows, readRows bool
 	for _, index := range ranking.needs(indexes) {
 		state, err := searchIndexStateOn(ctx, conn, "search_items", index.Name)
 		if err != nil {
@@ -176,11 +196,8 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 		if state == searchIndexValid {
 			continue
 		}
-		if !readOwedKey {
-			if err := deferToTheOwedIndexBuild(ctx, conn); err != nil {
-				return built, err
-			}
-			readOwedKey = true
+		if err := deferToIndexBuildKeys(ctx, conn, owedIndexBuildKey, meaningVectorsIndexBuildKey, indexRetirementKey, deferredIndexBuildKey); err != nil {
+			return built, err
 		}
 		if err := deferToPartialIndexBuilds(ctx, conn); err != nil {
 			return built, err
@@ -284,13 +301,19 @@ func (s *Store) logOutlivedBuildEnd(name, table string, backend uint32, buildErr
 }
 
 func (s *Store) searchIndexWatchConn(ctx context.Context) (*pgx.Conn, func(), error) {
-	waiting, cancel := s.clk().WithTimeout(ctx, s.lockTimeout())
-	defer cancel()
-	pooled, err := s.Pool.Acquire(waiting)
-	if err != nil {
-		return nil, nil, fmt.Errorf("take a connection of the shared pool for the index build's lock watch: %w", err)
+	return s.indexBuildWatchConn(s.Pool)(ctx)
+}
+
+func (s *Store) indexBuildWatchConn(conns connAcquirer) func(context.Context) (*pgx.Conn, func(), error) {
+	return func(ctx context.Context) (*pgx.Conn, func(), error) {
+		waiting, cancel := s.clk().WithTimeout(ctx, s.lockTimeout())
+		defer cancel()
+		pooled, err := conns.Acquire(waiting)
+		if err != nil {
+			return nil, nil, fmt.Errorf("take a connection for the index build's lock watch: %w", err)
+		}
+		return pooled.Conn(), pooled.Release, nil
 	}
-	return pooled.Conn(), pooled.Release, nil
 }
 
 type searchIndexCondition int

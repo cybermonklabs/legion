@@ -187,7 +187,7 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 	if declared {
 		return nil, fmt.Errorf(
 			"%s sets %s, which Dispatch does not honour: the selected pool ceiling is %d. Remove the parameter and use %s (default %d)",
-			DSNSetting, poolSizeParam, sizes[sharedPool], poolTable[sharedPool].Setting, sharedPoolSize)
+			DSNSetting, poolSizeParam, sizes[sharedPool], poolTable[sharedPool].Setting, poolTable[sharedPool].DefaultFor(options.roles))
 	}
 	config, err := PoolConfig(databaseURL)
 	if err != nil {
@@ -645,6 +645,15 @@ func (s *Store) vacuumRewritten(ctx context.Context, locking pgmigrate.Locking, 
 const migrationLockKey int64 = 8150001
 
 const migrationKeyName = "the migration key"
+
+// deferredIndexKey is the advisory key under which a process of the release before this one builds
+// the six index migrations that release defers, in its migrate run or after a step-off process
+// serves: "INBOXIDX" as a 64-bit key. No process of this release takes it. Such a build's CREATE
+// INDEX CONCURRENTLY runs with lock_timeout 0, so it can queue for its table's lock with no bound
+// and no progress row, holding a snapshot that a search index build's last wait would wait for:
+// a search index build reads this key before each build and defers while a session holds it, which
+// a session does only while a process of that release runs.
+const deferredIndexKey int64 = 0x494e424f58494458
 
 const (
 	KeyPollFirstPause = 50 * time.Millisecond

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -25,13 +26,24 @@ const giveWayIndexName = `coalesce(
 						where l.pid = a.pid and l.database = a.datid and l.granted and l.locktype = 'relation'
 							and c.relkind = 'i'))`
 
-func giveWayJobSession(runner, application, key string) string {
+// AdvisoryKeyHeld is the SQL condition that the pg_locks row under alias is a granted session-level
+// advisory key taken with pg_advisory_lock(bigint) of key, a bigint SQL expression such as a
+// placeholder. Postgres stores such a key as its high and low 32 bits in classid and objid, each an
+// unsigned oid, so both halves are masked: a negative key's arithmetic shift is no oid.
+func AdvisoryKeyHeld(alias, key string) string {
+	return alias + `.locktype = 'advisory' and ` + alias + `.granted and ` + alias + `.objsubid = 1
+		and ` + alias + `.classid = ((` + key + `::bigint >> 32) & 4294967295)::oid and ` + alias + `.objid = (` + key + `::bigint & 4294967295)::oid`
+}
+
+func giveWayNamedSession(runner, application string) string {
 	return `a.datid = (select oid from pg_database where datname = current_database())
 				and a.application_name = ` + application + `::text
-				and a.pid <> ` + runner + `
-				and exists (select 1 from pg_locks k
-					where k.pid = a.pid and k.database = a.datid and k.locktype = 'advisory' and k.granted and k.objsubid = 1
-						and k.classid = ((` + key + `::bigint >> 32) & 4294967295)::oid and k.objid = (` + key + `::bigint & 4294967295)::oid)`
+				and a.pid <> ` + runner
+}
+
+func giveWayJobSession(runner, application, key string) string {
+	return giveWayNamedSession(runner, application) + `
+				and exists (select 1 from pg_locks k where k.pid = a.pid and k.database = a.datid and ` + AdvisoryKeyHeld("k", key) + `)`
 }
 
 func giveWayCancel(runner, application, key, blockers string) string {
@@ -61,7 +73,7 @@ var (
 					where h.pid = a.pid and h.database = a.datid and h.locktype = 'relation' and h.relation = to_regclass($1::text))`)
 	giveWaySessionsQuery = `select coalesce(array_agg(a.pid order by a.pid), '{}')
 	from pg_stat_activity a
-	where ` + giveWayJobSession("pg_backend_pid()", "$1", "$2")
+	where ` + giveWayNamedSession("all(array[pg_backend_pid(), $2::int])", "$1")
 	giveWayEndedQuery = `select coalesce(array_agg(p order by p), '{}') from unnest($1::int[]) p
 	where not exists (select 1 from pg_stat_activity a where a.pid = p)`
 )
@@ -160,22 +172,28 @@ func (l Locking) LockTableGivingWay(ctx context.Context, tx pgx.Tx, migration, t
 
 const deadlockDetected = "40P01"
 
-// GiveWayDeadlockError is a marked build's or drop's deadlock under Locking.GiveWayTo where a
-// session of GiveWayTo that holds Locking.GiveWayKey stands in the current database when Postgres
-// ends the statement, holding a relation lock or not, or else where Postgres's detail names a
-// process, other than the runner's, that has ended (giveWayDeadlock); PIDs are those sessions, or
-// the ended processes. A concurrent build of a session that gives way can begin its wait for older
-// snapshots after the runner's build or drop has taken its snapshot and queued behind that build's
-// SHARE UPDATE EXCLUSIVE on the table: Postgres ends the one of the two whose deadlock check runs
-// first, and where that is the runner's, the other runs on to its end, so the next attempt meets it
-// no more. That build's wait for older snapshots is its last, so the build has finished, and freed
-// the table, by the time the runner can read its locks: the session's name and its GiveWayKey
-// decide, not a relation lock it holds. Only Postgres's detail, which the server writes in its
-// lc_messages, names an ended process, and only an English detail is read.
-// RetryLockTimeouts tries it again within the run's retry budget, as it does a lock timeout.
+// GiveWayDeadlockError is a migration attempt's deadlock under Locking.GiveWayTo where a session of
+// GiveWayTo stands in the current database when the runner reads, holding a relation lock or not,
+// or else where Postgres's detail names a process, other than the runner's, that has ended
+// (giveWayDeadlock); PIDs are those sessions, or the ended processes. A concurrent build of a
+// session that gives way can begin its wait for older snapshots after the runner's statement has
+// taken its snapshot and queued behind that build's SHARE UPDATE EXCLUSIVE on the table, whether
+// the statement is a marked build, a drop or a statement of a transactional migration: Postgres
+// ends the one of the two whose deadlock check runs first, and where that is the runner's, the
+// other runs on to its end, so the next attempt meets it no more. That build's wait for older
+// snapshots is its last, so the build has finished, and freed the table, by the time the runner can
+// read its locks: the session's name decides, not a relation lock it holds. Nor does
+// Locking.GiveWayKey: a session that finished its last build frees the key before it closes, so it
+// can stand without the key when the runner reads. A retry cancels nobody, so a role's default
+// application_name costs at most the run's retry budget. A transactional attempt's deadlock aborts
+// its transaction, so the runner reads on a connection it dials as the lock watch does. Only
+// Postgres's detail, which the server writes in its lc_messages, names an ended process, and only
+// an English detail is read. RetryLockTimeouts tries it again within the run's retry budget, as it
+// does a lock timeout; Timeout is the lock bound of the statement that deadlocked.
 type GiveWayDeadlockError struct {
 	Migration string
 	PIDs      []uint32
+	Timeout   time.Duration
 	Err       error
 }
 
@@ -195,20 +213,20 @@ func (e *GiveWayDeadlockError) Unwrap() error { return e.Err }
 
 var deadlockProcess = regexp.MustCompile(`(?i)\bprocess (\d+)`)
 
-func (l Locking) giveWayDeadlock(ctx context.Context, conn *pgx.Conn, migration string, err error) error {
-	var pgErr *pgconn.PgError
-	if l.GiveWayTo == "" || !errors.As(err, &pgErr) || pgErr.Code != deadlockDetected {
+func (l Locking) giveWayDeadlock(ctx context.Context, reader *pgx.Conn, runner uint32, bound LockTimeoutError, err error) error {
+	pgErr, ok := l.giveWayDeadlockCandidate(err)
+	if !ok {
 		return err
 	}
 	var pids []uint32
-	if readErr := conn.QueryRow(ctx, giveWaySessionsQuery, l.GiveWayTo, l.GiveWayKey).Scan(&pids); readErr != nil {
+	if readErr := reader.QueryRow(ctx, giveWaySessionsQuery, l.GiveWayTo, int64(runner)).Scan(&pids); readErr != nil {
 		return err
 	}
 	if len(pids) == 0 {
 		var named []int32
 		for _, match := range deadlockProcess.FindAllStringSubmatch(pgErr.Detail, -1) {
 			pid, parseErr := strconv.ParseUint(match[1], 10, 31)
-			if parseErr != nil || uint32(pid) == conn.PgConn().PID() || slices.Contains(named, int32(pid)) {
+			if parseErr != nil || uint32(pid) == runner || slices.Contains(named, int32(pid)) {
 				continue
 			}
 			named = append(named, int32(pid))
@@ -216,12 +234,42 @@ func (l Locking) giveWayDeadlock(ctx context.Context, conn *pgx.Conn, migration 
 		if len(named) == 0 {
 			return err
 		}
-		if readErr := conn.QueryRow(ctx, giveWayEndedQuery, named).Scan(&pids); readErr != nil {
+		if readErr := reader.QueryRow(ctx, giveWayEndedQuery, named).Scan(&pids); readErr != nil {
 			return err
 		}
 	}
 	if len(pids) == 0 {
 		return err
 	}
-	return &GiveWayDeadlockError{Migration: migration, PIDs: pids, Err: pgErr}
+	return &GiveWayDeadlockError{Migration: bound.Migration, PIDs: pids, Timeout: bound.Timeout, Err: pgErr}
+}
+
+func (l Locking) giveWayDeadlockCandidate(err error) (*pgconn.PgError, bool) {
+	var pgErr *pgconn.PgError
+	if l.GiveWayTo == "" || !errors.As(err, &pgErr) || pgErr.Code != deadlockDetected {
+		return nil, false
+	}
+	return pgErr, true
+}
+
+func (l Locking) dialedGiveWayDeadlock(ctx context.Context, conn *pgx.Conn, signIn func(context.Context, *pgx.ConnConfig) error, bound LockTimeoutError, err error) error {
+	if _, ok := l.giveWayDeadlockCandidate(err); !ok {
+		return err
+	}
+	c, d := l.clock(), l.deadline()
+	readCtx, cancel := d.WithTimeout(c, ctx, LockTimeout)
+	defer cancel()
+	reader, release, dialErr := l.watchDial(conn, signIn)(readCtx)
+	if dialErr != nil {
+		return err
+	}
+	defer func() {
+		cleanupCtx, cancel := d.WithTimeout(c, context.WithoutCancel(ctx), diagnosisCleanupTimeout)
+		defer cancel()
+		_ = reader.Close(cleanupCtx)
+		if release != nil {
+			release()
+		}
+	}()
+	return l.giveWayDeadlock(readCtx, reader, conn.PgConn().PID(), bound, err)
 }

@@ -304,16 +304,18 @@
 // changes the bound for its statements, not the first lock.
 //
 // [RetryLockTimeouts] tries again only on a lock timeout, but under the give-way opt-in
-// ([Locking.GiveWayTo]), where it also tries again a marked build's or drop's deadlock while a
-// session of that application_name that holds the advisory key [Locking.GiveWayKey] stands in the
-// current database, holding a relation lock or not, or with a process that has ended
-// ([GiveWayDeadlockError]). The first reads no text of Postgres's,
-// so it holds under any lc_messages. The second is the one route that depends on lc_messages: an
-// ended process holds no lock and is no session to read, so the runner reads its pid from the
-// error's detail, and only an English detail names one it can read. The lock watch's readings
-// cannot stand in for it: the watch first reads a concurrent build's or drop's wait after
-// IndexBuildLockTimeout / 25, 12 s, and Postgres ends a deadlock after deadlock_timeout, 1 s by
-// default.
+// ([Locking.GiveWayTo]), where it also tries again an attempt's deadlock, a transactional
+// migration's and its first lock's included, while a session of that application_name stands in
+// the current database, holding the advisory key [Locking.GiveWayKey] or a relation lock or
+// neither, since a session frees the key before it closes, or with a process that has ended
+// ([GiveWayDeadlockError]). The first reads no text of Postgres's, so it holds under any
+// lc_messages. The second is the one route that depends on lc_messages: an ended process holds no
+// lock and is no session to read, so the runner reads its pid from the error's detail, and only an
+// English detail names one it can read. The lock watch's readings cannot stand in for it: the
+// watch first reads a concurrent build's or drop's wait after IndexBuildLockTimeout / 25, 12 s,
+// and Postgres ends a deadlock after deadlock_timeout, 1 s by default. A transactional attempt's
+// deadlock aborts its transaction, so the runner reads it on a connection it dials as the lock
+// watch does.
 // [Locking.ForRun] shares one [LockTimeoutRetryBudget] across the run's steps.
 // Dispatch's creation of the extension
 // pg_textsearch, before those steps, has a budget of its own: a boot goes on without the

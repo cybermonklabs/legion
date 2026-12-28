@@ -575,3 +575,101 @@ func TestASmallBuildWithALeftoverIsOwedAtOnceUnderTheBudget(t *testing.T) {
 		t.Errorf("with no budget a_k is oid %d, valid %t, found %t; want a valid index built in place of the leftover %d", oid, valid, found, plainLeftover)
 	}
 }
+
+// A small build that deadlocks with a session other than the job's is recorded as owed, as one the
+// budget ends, and the run goes on: S, a session of no job's application_name, builds u_s on u and
+// waits for W's open write of u, holding SHARE UPDATE EXCLUSIVE on u, and the run's marked build of
+// u_k, under a budget of 20 s, takes its snapshot and queues behind that lock. Once W commits, S's
+// last wait waits for the build's snapshot, and the build's own deadlock check, which runs first
+// since the build waited first, ends it with 40P01. Migrate returns nil within 10 s, half the
+// budget, with u_k's version and the later 0003 recorded, u_k owed, and one budget line naming
+// u_k, and S builds u_s. The control is a runner that records a deadlock as owed only where it is
+// the job's (*pgmigrate.GiveWayDeadlockError), whose Migrate returns the 40P01.
+//
+//nolint:paralleltest // logtest.SetDefault swaps the process logger, and which backend Postgres ends depends on whose deadlock check finds the cycle first, which other tests' load on the server can change.
+func TestASmallBuildThatDeadlocksWithASessionOtherThanTheJobsIsOwed(t *testing.T) {
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	ctx := context.Background()
+	store, _ := openStepTestStore(t)
+	store.budget = 20 * time.Second
+	set := fstest.MapFS{
+		"migrations/0001_u.up.sql":   {Data: []byte("create table u (id integer); insert into u select generate_series(1, 10)")},
+		"migrations/0002_u_k.up.sql": {Data: markedBuildText("u_k", "u (id)")},
+		"migrations/0003_v.up.sql":   {Data: []byte("create table v (id integer)")},
+	}
+	loaded, err := pgmigrate.LoadBuilt(set, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.migrations = loaded
+	if err := store.migrate(ctx, fstest.MapFS{"migrations/0001_u.up.sql": set["migrations/0001_u.up.sql"]}); err != nil {
+		t.Fatalf("migrate through 0001: %v", err)
+	}
+	writer := connectForTest(t, ctx, store)
+	w, err := writer.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	var committed error
+	commit := func() error {
+		once.Do(func() { committed = w.Commit(context.Background()) })
+		return committed
+	}
+	t.Cleanup(func() { _ = commit() })
+	if _, err := w.Exec(ctx, "insert into u values (11)"); err != nil {
+		t.Fatal(err)
+	}
+	s := connectForTest(t, ctx, store)
+	sPID, writerPID := s.PgConn().PID(), writer.PgConn().PID()
+	built := startStatement(t, s, store, "create index concurrently u_s on u (id)")
+	testwait.Until(t, "S's build of u_s to wait for W", func() (struct{}, bool) {
+		var waits bool
+		err := store.Pool.QueryRow(ctx, "select $2::int = any(pg_blocking_pids($1))", sPID, writerPID).Scan(&waits)
+		return struct{}{}, err == nil && waits
+	})
+	bounded, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	migrated := make(chan error, 1)
+	started := time.Now()
+	go func() { migrated <- store.migrate(bounded, set) }()
+	testwait.UntilBeforeAnswer(t, "the run's build of u_k to queue behind S's lock on u", "Migrate", migrated, func() (struct{}, bool) {
+		var queued bool
+		err := store.Pool.QueryRow(ctx, `select exists (select from pg_locks l
+			where l.locktype = 'relation' and not l.granted and l.relation = to_regclass('u') and l.pid <> $1
+				and l.database = (select oid from pg_database where datname = current_database()))`, sPID).Scan(&queued)
+		return struct{}{}, err == nil && queued
+	})
+	if err := commit(); err != nil {
+		t.Fatalf("commit W: %v", err)
+	}
+	err = testwait.Receive(t, "migrate of u_k's build to return", migrated)
+	took := time.Since(started)
+	if err != nil {
+		t.Fatalf("migrate of u_k's build, deadlocked with S, = %v after %v, want nil", err, took)
+	}
+	if took >= 10*time.Second {
+		t.Errorf("migrate of u_k's build returned after %v, want within 10s, half the budget: the deadlock, not the budget, ends the build", took)
+	}
+	if err := testwait.Receive(t, "S's build of u_s to return", built); err != nil {
+		t.Fatalf("S's build of u_s = %v, want nil once the run's build has ended", err)
+	}
+	if _, valid, found := indexValidity(t, store, "u_s"); !found || !valid {
+		t.Errorf("u_s found %t, valid %t; want S's index valid", found, valid)
+	}
+	if got := recordedVersions(t, store); !slices.Equal(got, []int{1, 2, 3}) {
+		t.Errorf("schema_migrations records %v, want [1 2 3]", got)
+	}
+	if oid, valid, found := indexValidity(t, store, "u_k"); found && valid {
+		t.Errorf("u_k is a valid index (oid %d), want it owed", oid)
+	}
+	if got := owedNames(t, store); !slices.Equal(got, []string{"public.u_k"}) {
+		t.Errorf("OwedIndexes = %q, want [public.u_k]", got)
+	}
+	lines := loggedLines(records, owedByTheBudget)
+	if len(lines) != 1 {
+		t.Fatalf("the run logged %d lines reading %q, want one", len(lines), owedByTheBudget)
+	}
+	stepLine(t, lines[0], "0002_u_k", "public.u_k", "public.u")
+}

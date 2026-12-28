@@ -52,6 +52,7 @@ const (
 	githubGraphQLBulkPool
 	githubGraphQLTargetedPool
 	hnswFreezeConnection
+	indexBuildsPool
 	hubListener
 	roomSyncSenderListener
 	relayListener
@@ -76,6 +77,7 @@ var poolTable = [poolKindCount]PoolRow{
 	githubGraphQLBulkPool:     {"GitHub bulk GraphQL", roles.Set(roles.Worker), false, "", githubGraphQLLanePoolSize, 0, "githubGraphQLBulk", "", "dispatch-github-graphql-bulk"},
 	githubGraphQLTargetedPool: {"GitHub targeted GraphQL", roles.Set(roles.API | roles.Worker), false, "", githubGraphQLLanePoolSize, 0, "githubGraphQLTargeted", "", "dispatch-github-graphql-targeted"},
 	hnswFreezeConnection:      {"HNSW freeze", roles.Set(roles.Worker), false, "", HNSWFreezeConnections, 0, "hnswFreeze", "", "dispatch-hnsw-freeze"},
+	indexBuildsPool:           {"background index builds", roles.Set(roles.Worker), false, "", IndexBuildConnections, 0, "indexBuilds", "", "dispatch-background-builds"},
 	hubListener:               {"listener: hub", roles.All, false, "", 1, 0, "listen", "", ListenerApplicationPrefix},
 	roomSyncSenderListener:    {"listener: room-sync sender", roles.All, false, "", 1, 0, "listen", "", RoomSyncSenderApplicationPrefix},
 	relayListener:             {"listener: event relay", roles.Set(roles.API), false, "", 1, 0, "listen", "", RelayListenerApplicationName},
@@ -92,24 +94,25 @@ func (r PoolRow) checkRoles(set roles.Set) error {
 	return nil
 }
 
+// DefaultFor is the size of the row's pool in a process of the roles that sets no size for it. The
+// lease pool's is the lease callers the roles declare. The shared pool's is sharedPoolSize less
+// IndexBuildConnections where the roles include worker, whose process opens the background index
+// builds' pool beside it, so the two hold together what the shared pool alone holds elsewhere.
 func (r PoolRow) DefaultFor(set roles.Set) int {
-	if r.Field == "leases" {
-		return LeaseCallersFor(set)
-	}
-	return r.Default
-}
-
-// FloorFor is the smallest size of the row's pool that a process of the roles accepts. The lease
-// pool's is the lease callers the roles declare. The shared pool's is 3 where the roles include
-// worker: the owed index build holds two of its connections through a long build, its session and
-// its lock watch, and the pool also serves the process's requests and its other work, which at 2
-// would wait for the build to end.
-func (r PoolRow) FloorFor(set roles.Set) int {
 	switch {
 	case r.Field == "leases":
 		return LeaseCallersFor(set)
 	case r.Field == "pool" && set.Has(roles.Worker):
-		return 3
+		return workerSharedPoolSize
+	}
+	return r.Default
+}
+
+// FloorFor is the smallest size of the row's pool that a process of the roles accepts: the lease
+// pool's is the lease callers the roles declare, and every other row's is its Floor.
+func (r PoolRow) FloorFor(set roles.Set) int {
+	if r.Field == "leases" {
+		return LeaseCallersFor(set)
 	}
 	return r.Floor
 }

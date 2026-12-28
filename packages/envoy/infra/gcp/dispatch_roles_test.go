@@ -174,11 +174,6 @@ func TestDispatchFencesTheIngressOfAnEntryThatServesNoAPI(t *testing.T) {
 		policyIngressRules(t, m, roleDispatchName, 2))
 }
 
-// TestDispatchRefusesARolesInputThatBreaksARule shows that the component refuses each roles input
-// that breaks a rule, naming the entry and the rule, and that the shared pool's floor is 3 for an
-// entry whose roles include worker and 2 for the api,rooms entry, which takes a shared pool of 2.
-// A shared floor of 2 for every entry admits the worker entry's 2 and fails its row; one of 3 for
-// every entry refuses the api,rooms entry's 2.
 func TestDispatchRefusesARolesInputThatBreaksARule(t *testing.T) {
 	t.Parallel()
 	seed, _ := testnats.User(t)
@@ -251,11 +246,8 @@ func TestDispatchRefusesARolesInputThatBreaksARule(t *testing.T) {
 		{"below lease callers", `roles[1] "dispatch-worker": pool lease (DISPATCH_POOL_SIZE_LEASES) size ` + strconv.Itoa(workerLeases-1) + ` is below its floor of ` + strconv.Itoa(workerLeases), func(a *gcp.DispatchArgs) {
 			a.Roles[1].PoolSizes = &gcp.DispatchPoolSizesArgs{Leases: pulumi.IntRef(workerLeases - 1)}
 		}},
-		{"shared below the worker floor", `roles[1] "dispatch-worker": pool shared (DISPATCH_POOL_SIZE_SHARED) size 2 is below its floor of 3`, func(a *gcp.DispatchArgs) {
-			a.Roles[1].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(2)}
-		}},
-		{"shared below the floor without worker", `roles[0] "dispatch": pool shared (DISPATCH_POOL_SIZE_SHARED) size 1 is below its floor of 2`, func(a *gcp.DispatchArgs) {
-			a.Roles[0].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(1)}
+		{"shared below the floor", `roles[1] "dispatch-worker": pool shared (DISPATCH_POOL_SIZE_SHARED) size 1 is below its floor of 2`, func(a *gcp.DispatchArgs) {
+			a.Roles[1].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(1)}
 		}},
 		{"above pool maximum", `roles[1] "dispatch-worker": pool shared (DISPATCH_POOL_SIZE_SHARED) size 2147483648 exceeds the maximum of 2147483647`, func(a *gcp.DispatchArgs) {
 			a.Roles[1].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(math.MaxInt32 + 1)}
@@ -278,9 +270,9 @@ func TestDispatchRefusesARolesInputThatBreaksARule(t *testing.T) {
 		})
 	}
 
-	t.Run("an entry without worker takes a shared pool of 2", func(t *testing.T) {
+	t.Run("an entry with worker takes a shared pool of 2", func(t *testing.T) {
 		a := dispatchRoleArgs()
-		a.Roles[0].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(2)}
+		a.Roles[1].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(2)}
 		_, err := gcp.ResolveDispatch(a)
 		require.NoError(t, err)
 	})
@@ -300,7 +292,7 @@ func TestDispatchRefusesARolesInputThatBreaksARule(t *testing.T) {
 			}),
 		}))
 		m, _, err := constructDispatch(t, inputs, true)
-		require.ErrorContains(t, err, `roles[0] "example-dispatch": pool shared (DISPATCH_POOL_SIZE_SHARED) size 0 is below its floor of 3`)
+		require.ErrorContains(t, err, `roles[0] "example-dispatch": pool shared (DISPATCH_POOL_SIZE_SHARED) size 0 is below its floor of 2`)
 		require.Empty(t, m.Types())
 	})
 	t.Run("Construct refuses a nested maxSurge below 1", func(t *testing.T) {

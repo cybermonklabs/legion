@@ -23,7 +23,9 @@ import (
 // A unique build over two rows that share its key fails for good and drops its INVALID index: the
 // call answers an *IndexBuildFailure of public.u_k with SQLSTATE 23505, and no INVALID u_k stands.
 // With a writer holding u until the job's build waits for it, the failure's drop still runs at once
-// once the writer commits. With another session's partial build of u started from
+// once the writer commits. With a search build's key taken from afterOwedBuildFailure, the failure's
+// drop still runs at once: the round read the key before its build, so a search build that took it
+// since finds OwedIndexLockKey held and defers. With another session's partial build of u started from
 // afterOwedBuildFailure and held in its scan, the INVALID u_k stands past the call, and past a later
 // call whose leftAlone names it, which answers ErrIndexBuildDeferred; once that build has ended, a
 // call whose leftAlone names u_k drops it, builds nothing and answers nil. The control is a job
@@ -56,6 +58,18 @@ func TestAUniqueBuildOverSharedKeysFailsForGoodAndDropsItsIndex(t *testing.T) {
 	if _, _, found := indexValidity(t, store, "u_k"); found {
 		t.Fatal("an INVALID u_k stands once the call that waited for the writer answered, want it dropped at once")
 	}
+
+	var freeSearchKey func()
+	store.afterOwedBuildFailure = func(context.Context, IndexName) {
+		freeSearchKey = holdKey(t, store, SearchIndexLockKey, false)
+	}
+	_, err = store.BuildOwedIndexes(ctx, nil, nil)
+	store.afterOwedBuildFailure = nil
+	requireFailure(t, err, IndexName{"public", "u_k"}, "public.u")
+	if _, _, found := indexValidity(t, store, "u_k"); found {
+		t.Fatal("an INVALID u_k stands once the failed call answered under a search build's key taken after the build, want it dropped at once")
+	}
+	freeSearchKey()
 
 	var endScan func()
 	store.afterOwedBuildFailure = func(context.Context, IndexName) {

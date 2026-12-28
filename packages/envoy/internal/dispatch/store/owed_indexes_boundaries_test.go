@@ -3,13 +3,12 @@ package store
 import (
 	"context"
 	"errors"
-	"math"
+	"fmt"
 	"net/url"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
-	"testing/fstest"
 	"time"
 
 	"github.com/jackc/pgerrcode"
@@ -17,10 +16,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // The overdue check's reads and the retirement's delete name public's tables, so tables of the same
@@ -249,27 +246,7 @@ func TestASearchBuildDefersToTheJobsQueuedBuild(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, "drop index search_items_kind_written_at"); err != nil {
 		t.Fatal(err)
 	}
-	set, err := extendedMigrations(fstest.MapFS{
-		"29991231000010_ib_t.up.sql":   {Data: []byte("create table ib_t (k integer); insert into ib_t select generate_series(1, 100)")},
-		"29991231000011_ib_t_k.up.sql": {Data: markedBuildText("ib_t_k", "ib_t (k)")},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	database.migrations = set
-	database.markedBuildBytes = func(context.Context, pgmigrate.Querier, string) (int64, error) { return math.MaxInt64, nil }
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("migrate the extra set, recording ib_t_k owed: %v", err)
-	}
-	commit := lockTable(t, database, "ib_t", "share update exclusive")
-	answered := startBuildOwedIndexes(ctx, database, nil, nil)
-	testwait.UntilBeforeAnswer(t, "the job's build of ib_t_k to queue behind H", "BuildOwedIndexes", answered, func() (struct{}, bool) {
-		var queued bool
-		err := database.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity a
-			where a.datname = current_database() and a.application_name = $1 and a.`+lockwaittest.WaitingOn("relation")+`)`,
-			IndexBuildApplication).Scan(&queued)
-		return struct{}{}, err == nil && queued
-	})
+	commit, answered := queueTheJobsBuild(t, ctx, database)
 	built, err := database.BuildSearchIndexesOn(ctx, clock.Real(), 2*time.Second, time.Minute)
 	if !errors.Is(err, ErrIndexBuildDeferred) || !strings.Contains(err.Error(), "OwedIndexLockKey") || len(built) != 0 {
 		t.Fatalf("the search build beside the queued job answered %q, %v; want nothing built and ErrIndexBuildDeferred naming OwedIndexLockKey", built, err)
@@ -278,18 +255,67 @@ func TestASearchBuildDefersToTheJobsQueuedBuild(t *testing.T) {
 	if _, _, found := indexValidity(t, database, "search_items_kind_written_at"); found {
 		t.Fatal("search_items_kind_written_at stands after the deferred search build, want no build started")
 	}
-	if err := commit(); err != nil {
-		t.Fatalf("commit H: %v", err)
-	}
-	got := testwait.Receive(t, "the job's build of ib_t_k", answered)
-	if got.err != nil || !slices.Contains(got.built, IndexName{Schema: "public", Index: "ib_t_k"}) {
-		t.Fatalf("the job answered %v, %v; want public.ib_t_k built", got.built, got.err)
-	}
+	requireTheJobBuilt(t, commit, answered)
 	if built, err := database.BuildSearchIndexes(ctx); err != nil || !slices.Contains(built, "search_items_kind_written_at") {
 		t.Fatalf("the search build once the job ended answered %q, %v; want search_items_kind_written_at built", built, err)
 	}
 }
 
+// A search build defers while a session holds deferredIndexKey, under which a runner of the release
+// before this one builds the index migrations it defers: that session's build of a plain index,
+// ib_d_k, queues behind H's SHARE UPDATE EXCLUSIVE on ib_d, holding its snapshot with no progress
+// row; BuildSearchIndexesOn then answers ErrIndexBuildDeferred naming INBOXIDX and leaves
+// search_items_kind_written_at unbuilt, and once H commits and that build has ended, the next call
+// builds it. The control is a search build that reads no deferred index key: its last wait waits
+// for the queued statement's snapshot until its 2 s lock bound ends it with a LockTimeoutError.
+func TestASearchBuildDefersToAnEarlierReleasesQueuedDeferredBuild(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := openTestStore(t)
+	if _, err := database.Pool.Exec(ctx, `drop index search_items_kind_written_at;
+		create table ib_d (k integer); insert into ib_d select generate_series(1, 100)`); err != nil {
+		t.Fatal(err)
+	}
+	commit := lockTable(t, database, "ib_d", "share update exclusive")
+	runner := connectForTest(t, ctx, database)
+	if _, err := runner.Exec(ctx, "select pg_advisory_lock($1)", deferredIndexKey); err != nil {
+		t.Fatalf("take the deferred index key on the earlier release's runner: %v", err)
+	}
+	built := startStatement(t, runner, database, "create index concurrently ib_d_k on ib_d (k)")
+	testwait.UntilBeforeAnswer(t, "the earlier release's build of ib_d_k to queue behind H", "the build of ib_d_k", built, func() (struct{}, bool) {
+		var queued bool
+		err := database.Pool.QueryRow(ctx, `select exists (select from pg_locks l
+			where l.pid = $1 and l.locktype = 'relation' and not l.granted and l.relation = to_regclass('ib_d'))`, runner.PgConn().PID()).Scan(&queued)
+		return struct{}{}, err == nil && queued
+	})
+	searched, err := database.BuildSearchIndexesOn(ctx, clock.Real(), 2*time.Second, time.Minute)
+	if !errors.Is(err, ErrIndexBuildDeferred) || !strings.Contains(err.Error(), "INBOXIDX") || len(searched) != 0 {
+		t.Fatalf("the search build beside the queued deferred build answered %q, %v; want nothing built and ErrIndexBuildDeferred naming INBOXIDX", searched, err)
+	}
+	t.Logf("the deferral: %v", err)
+	if _, _, found := indexValidity(t, database, "search_items_kind_written_at"); found {
+		t.Fatal("search_items_kind_written_at stands after the deferred search build, want no build started")
+	}
+	if err := commit(); err != nil {
+		t.Fatalf("commit H: %v", err)
+	}
+	if err := testwait.Receive(t, "the earlier release's build of ib_d_k", built); err != nil {
+		t.Fatalf("the build of ib_d_k once H committed: %v", err)
+	}
+	if _, err := runner.Exec(ctx, "select pg_advisory_unlock($1)", deferredIndexKey); err != nil {
+		t.Fatalf("free the deferred index key: %v", err)
+	}
+	if searched, err := database.BuildSearchIndexes(ctx); err != nil || !slices.Contains(searched, "search_items_kind_written_at") {
+		t.Fatalf("the search build once the deferred build ended answered %q, %v; want search_items_kind_written_at built", searched, err)
+	}
+}
+
+// The drop of an owed index's INVALID leftover reads its state again right before its statement,
+// and a search build's key, a meaning vector build's key or another session's partial build taken
+// after the round's first read defers it, with the leftover preserved; the round after the
+// deferral ends drops it. The drop of an index leftAlone names, in a round after the one whose
+// build failed, takes the same deferrals: a search build's last wait would wait for its snapshot
+// as for a build's. Its round after the deferral drops the leftover and builds nothing.
 func TestOwedDropRechecksOrdinaryDeferralsAtItsFinalRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -299,42 +325,66 @@ func TestOwedDropRechecksOrdinaryDeferralsAtItsFinalRead(t *testing.T) {
 		{"search_build", "SearchIndexLockKey", func(t *testing.T, store *Store) func() {
 			return holdKey(t, store, SearchIndexLockKey, false)
 		}},
+		{"meaning_vector_build", "MVECIDXB", func(t *testing.T, store *Store) func() {
+			return holdKey(t, store, meaningVectorsIndexLockKey, false)
+		}},
 		{"partial_build", "partial or expression index", func(t *testing.T, store *Store) func() {
 			fillScanned(t, store)
 			_, end := startPartialScan(t, store, "scanned", "id")
 			return end
 		}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := testwait.Context(t)
-			database, _ := owedStore(t, map[string]string{
-				"0001_t.up.sql":   "create table t (k integer); insert into t values (1), (2)",
-				"0002_t_k.up.sql": markedSQL("t_k", "t (k)"),
+		for _, leftAlone := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/left_alone=%t", tc.name, leftAlone), func(t *testing.T) {
+				t.Parallel()
+				ctx := testwait.Context(t)
+				database, _ := owedStore(t, map[string]string{
+					"0001_t.up.sql":   "create table t (k integer); insert into t values (1), (2)",
+					"0002_t_k.up.sql": markedSQL("t_k", "t (k)"),
+				})
+				leftover := leaveInvalidIndex(t, database, "t_k", "t", "k")
+				gate := owedFinalDropGate()
+				store := owedStoreAtBoundary(t, database, gate)
+				defer gate.open()
+				var alone func(IndexName) bool
+				want := publicIndexes("t_k")
+				if leftAlone {
+					alone = func(index IndexName) bool { return index == IndexName{"public", "t_k"} }
+					want = nil
+				}
+				answered := startBuildOwedIndexes(ctx, store, alone, nil)
+				testwait.Receive(t, "the explicit drop's final state read", gate.arrived)
+				end := sync.OnceFunc(tc.start(t, database))
+				defer end()
+				gate.open()
+				got := testwait.Receive(t, "the job to defer its drop after the state changed", answered)
+				requireDeferred(t, got.built, got.err, tc.why)
+				if oid, valid, found := indexValidity(t, database, "t_k"); !found || valid || oid != leftover {
+					t.Fatalf("t_k is oid %d, valid %t, found %t; want the INVALID index %d preserved by the final read", oid, valid, found, leftover)
+				}
+				end()
+				if built, err := store.BuildOwedIndexes(ctx, alone, nil); err != nil || !slices.Equal(built, want) {
+					t.Fatalf("the round after the deferral ended = %v, %v; want %v", built, err, want)
+				}
+				if leftAlone {
+					if _, _, found := indexValidity(t, database, "t_k"); found {
+						t.Error("t_k stands after the round once the deferral ended, want its INVALID index dropped")
+					}
+				}
 			})
-			leftover := leaveInvalidIndex(t, database, "t_k", "t", "k")
-			gate := owedFinalDropGate()
-			store := owedStoreAtBoundary(t, database, gate)
-			defer gate.open()
-			answered := startBuildOwedIndexes(ctx, store, nil, nil)
-			testwait.Receive(t, "the explicit drop's final state read", gate.arrived)
-			end := sync.OnceFunc(tc.start(t, database))
-			defer end()
-			gate.open()
-			got := testwait.Receive(t, "the job to defer its drop after the state changed", answered)
-			requireDeferred(t, got.built, got.err, tc.why)
-			if oid, valid, found := indexValidity(t, database, "t_k"); !found || valid || oid != leftover {
-				t.Fatalf("t_k is oid %d, valid %t, found %t; want the INVALID index %d preserved by the final read", oid, valid, found, leftover)
-			}
-			end()
-			if built, err := store.BuildOwedIndexes(ctx, nil, nil); err != nil || !slices.Equal(built, publicIndexes("t_k")) {
-				t.Fatalf("the round after the deferral ended = %v, %v; want [public.t_k]", built, err)
-			}
-		})
+		}
 	}
 }
 
-func TestFailedOwedCleanupStillRechecksBuildProgressAtItsFinalRead(t *testing.T) {
+// A round whose leftAlone names t_k, which failed in an earlier round and left its INVALID index,
+// drops that index only once no build of t is in progress, by its final read too: a partial build
+// of t that starts while the drop waits at its final read (owedFinalDropGate) defers it, with the
+// index preserved. Once that build has ended, a search build's key defers the drop as well, since
+// the search build's last wait would wait for the drop's snapshot; once the key is free, the round
+// drops the index and builds nothing. The control is a drop of a left-alone index that reads only
+// builds of its table, as the cleanup in the round of the failure does, which drops t_k under the
+// search key.
+func TestALeftAloneIndexsDropDefersToABuildOfItsTableAndToTheSearchKey(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database, _ := owedStore(t, map[string]string{
@@ -342,29 +392,35 @@ func TestFailedOwedCleanupStillRechecksBuildProgressAtItsFinalRead(t *testing.T)
 		"0002_t_k.up.sql": markedSQL("t_k", "t (k)"),
 	})
 	leftover := leaveInvalidIndex(t, database, "t_k", "t", "k")
-	free := holdKey(t, database, SearchIndexLockKey, false)
-	defer free()
 	gate := owedFinalDropGate()
 	store := owedStoreAtBoundary(t, database, gate)
 	defer gate.open()
 	alone := func(index IndexName) bool { return index == IndexName{"public", "t_k"} }
 	answered := startBuildOwedIndexes(ctx, store, alone, nil)
-	testwait.Receive(t, "the failed build cleanup's final state read", gate.arrived)
+	testwait.Receive(t, "the left-alone drop's final state read", gate.arrived)
 	_, endBuild := startPartialScan(t, database, "t", "k")
 	end := sync.OnceFunc(endBuild)
 	defer end()
 	gate.open()
-	got := testwait.Receive(t, "the failed build cleanup to defer to the late build", answered)
+	got := testwait.Receive(t, "the left-alone drop to defer to the late build", answered)
 	requireDeferred(t, got.built, got.err, "an index build of public.t is in progress")
 	if oid, valid, found := indexValidity(t, database, "t_k"); !found || valid || oid != leftover {
 		t.Fatalf("t_k is oid %d, valid %t, found %t; want the failed INVALID index %d untouched beside a build", oid, valid, found, leftover)
 	}
 	end()
+	free := sync.OnceFunc(holdKey(t, database, SearchIndexLockKey, false))
+	defer free()
+	built, err := store.BuildOwedIndexes(ctx, alone, nil)
+	requireDeferred(t, built, err, "SearchIndexLockKey")
+	if oid, _, found := indexValidity(t, database, "t_k"); !found || oid != leftover {
+		t.Fatalf("t_k is oid %d, found %t after the round under the search key; want the INVALID index %d standing", oid, found, leftover)
+	}
+	free()
 	if built, err := store.BuildOwedIndexes(ctx, alone, nil); err != nil || len(built) != 0 {
-		t.Fatalf("failed build cleanup with only the search key held = %v, %v; want nothing built and nil", built, err)
+		t.Fatalf("the left-alone round once the search key was free = %v, %v; want nothing built and nil", built, err)
 	}
 	if _, _, found := indexValidity(t, database, "t_k"); found {
-		t.Error("the failed index still stands after the other build ended, want it dropped despite the search key")
+		t.Error("the failed index still stands after the search key was freed, want it dropped")
 	}
 }
 

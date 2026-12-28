@@ -115,11 +115,12 @@ const queryCanceled = "57014"
 // the migration, the index, the table, its pid and the mode waited for. A wait of any other
 // locktype cancels nobody. The watch signs in as the runner does, so the runner's login must be
 // that session's role or a member of pg_signal_backend; where it may not cancel, Postgres refuses
-// the reading and the wait keeps its own bound. A marked build's or drop's deadlock while such a
-// session stands in the current database, or with one that has ended, comes back as a
-// *GiveWayDeadlockError, which RetryLockTimeouts tries again. Only the session that runs a
-// runner's background builds and drops may hold GiveWayKey under that application_name: the watch
-// cancels whatever such a session runs.
+// the reading and the wait keeps its own bound. A migration attempt's deadlock, transactional or
+// not and its first lock's included, while a session of GiveWayTo stands in the current database,
+// holding GiveWayKey or not, or with one that has ended, comes back as a *GiveWayDeadlockError,
+// which RetryLockTimeouts tries again. Only the session that runs a runner's background builds and
+// drops may hold GiveWayKey under that application_name: the watch cancels whatever such a session
+// runs.
 type Locking struct {
 	Timeout           time.Duration
 	IndexBuildTimeout time.Duration
@@ -394,7 +395,7 @@ func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, 
 		case errors.As(err, &lockTimeout):
 			bound = millisecondsSetting(lockTimeout.Timeout)
 		case errors.As(err, &deadlock):
-			bound = l.indexBuildTimeoutSetting()
+			bound = millisecondsSetting(deadlock.Timeout)
 		}
 		giveUp := func(why string) error {
 			slog.Warn("pgmigrate: "+what+" gave up waiting for a lock on its last attempt; "+why+", so the runner fails", key, name, "attempt", n, "spent", spent.Round(time.Millisecond), "budget", budget, "lock_timeout", bound, "reason", err.Error())
@@ -619,12 +620,13 @@ func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migrat
 		}
 	}
 	lock := "lock table " + strings.Join(qualified, ", ") + " in share update exclusive mode"
-	err = l.watchExec(ctx, tx.Conn(), LockTimeoutError{Migration: migration.Name, FirstLock: true, Timeout: firstTimeout}, signIn, false, func(ctx context.Context) error {
+	bound := LockTimeoutError{Migration: migration.Name, FirstLock: true, Timeout: firstTimeout}
+	err = l.watchExec(ctx, tx.Conn(), bound, signIn, false, func(ctx context.Context) error {
 		_, err := tx.Exec(ctx, lock)
 		return err
 	})
 	if err != nil {
-		return err
+		return l.dialedGiveWayDeadlock(ctx, tx.Conn(), signIn, bound, err)
 	}
 	if changedTimeout {
 		restore, args := setConfig(true, []setting{{"lock_timeout", l.timeoutSetting()}})
@@ -640,7 +642,8 @@ func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migr
 	if migration.NonTransactional {
 		timeout = l.indexBuildTimeout()
 	}
-	err := l.watchExec(ctx, conn, LockTimeoutError{Migration: migration.Name, NonTransactional: migration.NonTransactional, Timeout: timeout}, signIn, sent != nil, func(ctx context.Context) error {
+	bound := LockTimeoutError{Migration: migration.Name, NonTransactional: migration.NonTransactional, Timeout: timeout}
+	err := l.watchExec(ctx, conn, bound, signIn, sent != nil, func(ctx context.Context) error {
 		var err error
 		if migration.NonTransactional {
 			statementCtx := ctx
@@ -658,28 +661,32 @@ func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migr
 		return err
 	}, opts...)
 	if migration.NonTransactional {
-		return l.giveWayDeadlock(ctx, conn, migration.Name, err)
+		return l.giveWayDeadlock(ctx, conn, conn.PgConn().PID(), bound, err)
 	}
-	return err
+	return l.dialedGiveWayDeadlock(ctx, conn, signIn, bound, err)
+}
+
+func (l Locking) watchDial(conn *pgx.Conn, signIn func(context.Context, *pgx.ConnConfig) error) func(context.Context) (*pgx.Conn, func(), error) {
+	if l.WatchConn != nil {
+		return l.WatchConn
+	}
+	config := conn.Config()
+	return func(ctx context.Context) (*pgx.Conn, func(), error) {
+		if signIn != nil {
+			if err := signIn(ctx, config); err != nil {
+				return nil, nil, fmt.Errorf("sign the lock watch in: %w", err)
+			}
+		}
+		dialed, err := pgx.ConnectConfig(ctx, config)
+		if err != nil {
+			return nil, nil, fmt.Errorf("connect the lock watch: %w", err)
+		}
+		return dialed, nil, nil
+	}
 }
 
 func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeoutError, signIn func(context.Context, *pgx.ConnConfig) error, outlives bool, fn func(context.Context) error, opts ...watchOption) error {
-	dial := l.WatchConn
-	if dial == nil {
-		config := conn.Config()
-		dial = func(ctx context.Context) (*pgx.Conn, func(), error) {
-			if signIn != nil {
-				if err := signIn(ctx, config); err != nil {
-					return nil, nil, fmt.Errorf("sign the lock watch in: %w", err)
-				}
-			}
-			dialed, err := pgx.ConnectConfig(ctx, config)
-			if err != nil {
-				return nil, nil, fmt.Errorf("connect the lock watch: %w", err)
-			}
-			return dialed, nil, nil
-		}
-	}
+	dial := l.watchDial(conn, signIn)
 	cut, cuts := l.budgetCut()
 	opts = slices.Clip(opts)
 	if l.GiveWayTo != "" {

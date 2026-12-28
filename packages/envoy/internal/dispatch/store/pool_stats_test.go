@@ -6,7 +6,7 @@ import (
 )
 
 // TestStatsNamesEveryPoolOfTheStore holds Pool.Stats to reporting only opened pools and, once
-// every separate pool has been opened, naming all thirteen pools of the store in one fixed order,
+// every separate pool has been opened, naming all fourteen pools of the store in one fixed order,
 // each with its own configured MaxConns.
 func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 	t.Parallel()
@@ -14,8 +14,8 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 	database := openTestStore(t)
 
 	initial := database.Pool.Stats()
-	if len(initial) != 1 || initial[0].Name != "requests" || initial[0].Stat == nil || initial[0].Stat.MaxConns() != sharedPoolSize {
-		t.Fatalf("initial Stats = %+v, want only requests (MaxConns=%d)", initial, sharedPoolSize)
+	if len(initial) != 1 || initial[0].Name != "requests" || initial[0].Stat == nil || initial[0].Stat.MaxConns() != workerSharedPoolSize {
+		t.Fatalf("initial Stats = %+v, want only requests (MaxConns=%d)", initial, workerSharedPoolSize)
 	}
 
 	if _, err := database.Pool.TextTrees(); err != nil {
@@ -23,6 +23,9 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 	}
 	if _, err := database.Pool.Horizon(); err != nil {
 		t.Fatalf("open horizon pool: %v", err)
+	}
+	if _, err := database.Pool.IndexBuilds(); err != nil {
+		t.Fatalf("open index-builds pool: %v", err)
 	}
 	if _, err := database.Pool.Compaction(); err != nil {
 		t.Fatalf("open compaction pool: %v", err)
@@ -69,7 +72,7 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 		name     string
 		maxConns int32
 	}{
-		{"requests", sharedPoolSize},
+		{"requests", workerSharedPoolSize},
 		{"rooms", RoomsPoolSize},
 		{"room-appends", roomAppendsPoolSize},
 		{"health", healthPoolSize},
@@ -80,6 +83,7 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 		{"compaction", compactionPoolSize},
 		{"horizon", horizonPoolSize},
 		{"text-trees", textTreePoolSize},
+		{"index-builds", IndexBuildConnections},
 		{"github-graphql-bulk", githubGraphQLLanePoolSize},
 		{"github-graphql-targeted", githubGraphQLLanePoolSize},
 	}

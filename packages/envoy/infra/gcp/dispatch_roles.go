@@ -189,6 +189,8 @@ const dispatchLeasePoolSetting = "DISPATCH_POOL_SIZE_LEASES"
 
 const dispatchSharedPoolSetting = "DISPATCH_POOL_SIZE_SHARED"
 
+const dispatchIndexBuildConnections = 6
+
 type dispatchPoolRow struct {
 	name         string
 	roles        roles.Set
@@ -215,6 +217,7 @@ var dispatchPoolTable = [...]dispatchPoolRow{
 	{"GitHub bulk GraphQL", roles.Set(roles.Worker), false, "", 4, 0, nil},
 	{"GitHub targeted GraphQL", roles.Set(roles.API | roles.Worker), false, "", 4, 0, nil},
 	{"HNSW freeze", roles.Set(roles.Worker), false, "", 1, 0, nil},
+	{"background index builds", roles.Set(roles.Worker), false, "", dispatchIndexBuildConnections, 0, nil},
 	{"listener: hub", roles.All, false, "", 1, 0, nil},
 	{"listener: room-sync sender", roles.All, false, "", 1, 0, nil},
 	{"listener: event relay", roles.Set(roles.API), false, "", 1, 0, nil},
@@ -240,6 +243,23 @@ func (row dispatchPoolRow) override(sizes *DispatchPoolSizesArgs) *int {
 	return *row.field(sizes)
 }
 
+func (row dispatchPoolRow) floorFor(mask roles.Set) int {
+	if row.setting == dispatchLeasePoolSetting {
+		return leaseCallersFor(mask)
+	}
+	return row.floor
+}
+
+func (row dispatchPoolRow) defaultFor(mask roles.Set) int {
+	switch {
+	case row.setting == dispatchLeasePoolSetting:
+		return leaseCallersFor(mask)
+	case row.setting == dispatchSharedPoolSetting && mask.Has(roles.Worker):
+		return row.defaultSize - dispatchIndexBuildConnections
+	}
+	return row.defaultSize
+}
+
 func dispatchPoolSizes(mask roles.Set, sizes *DispatchPoolSizesArgs, refuse func(string, ...any) error) error {
 	if sizes == nil {
 		return nil
@@ -252,13 +272,7 @@ func dispatchPoolSizes(mask roles.Set, sizes *DispatchPoolSizesArgs, refuse func
 		if mask&row.roles == 0 {
 			return refuse("pool %s (%s) is not open for roles %s", row.name, row.setting, mask)
 		}
-		floor := row.floor
-		switch {
-		case row.setting == dispatchLeasePoolSetting:
-			floor = leaseCallersFor(mask)
-		case row.setting == dispatchSharedPoolSetting && mask.Has(roles.Worker):
-			floor = 3
-		}
+		floor := row.floorFor(mask)
 		if *size < floor {
 			return refuse("pool %s (%s) size %d is below its floor of %d", row.name, row.setting, *size, floor)
 		}
@@ -282,13 +296,10 @@ func dispatchRoleDemand(mask roles.Set, sizes *DispatchPoolSizesArgs) int {
 		if mask&row.roles == 0 {
 			continue
 		}
-		switch size := row.override(sizes); {
-		case size != nil:
+		if size := row.override(sizes); size != nil {
 			total += *size
-		case row.setting == dispatchLeasePoolSetting:
-			total += leaseCallersFor(mask)
-		default:
-			total += row.defaultSize
+		} else {
+			total += row.defaultFor(mask)
 		}
 	}
 	return total

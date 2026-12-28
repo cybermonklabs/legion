@@ -57,7 +57,11 @@ func (s *Store) BuildMeaningVectorIndexes(ctx context.Context) (built []string, 
 	if !ready || !pending {
 		return nil, nil
 	}
-	pooled, err := s.acquireIndexBuildSession(ctx, meaningVectorsIndexLockKey, ErrMeaningVectorIndexBuildHeld)
+	conns, err := s.backgroundBuildConns()
+	if err != nil {
+		return nil, err
+	}
+	pooled, err := s.acquireIndexBuildSession(ctx, conns, meaningVectorsIndexLockKey, ErrMeaningVectorIndexBuildHeld)
 	if err != nil {
 		return nil, err
 	}
@@ -121,7 +125,7 @@ func (s *Store) BuildMeaningVectorIndexes(ctx context.Context) (built []string, 
 		slog.Info("dispatch: meaning vector partitions awaiting indexes", "partitions", missing)
 	}
 	locking := s.locking
-	locking.WatchConn = s.searchIndexWatchConn
+	locking.WatchConn = s.indexBuildWatchConn(conns)
 	for _, part := range partitions {
 		name := part + "_hnsw"
 		result, err := s.createMeaningVectorIndex(ctx, pooled, locking, part, name)
@@ -159,7 +163,7 @@ func (s *Store) createMeaningVectorIndex(ctx context.Context, pooled *pgxpool.Co
 	if !done || paused {
 		return meaningVectorIndexResult{paused: true}, nil
 	}
-	if err := deferToTheOwedIndexBuild(ctx, conn); err != nil {
+	if err := deferToIndexBuildKeys(ctx, conn, owedIndexBuildKey, searchIndexBuildKey); err != nil {
 		return meaningVectorIndexResult{}, err
 	}
 	if err := deferToPartialIndexBuilds(ctx, conn); err != nil {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 const thingsRows = "create table things (id integer, kind text); insert into things select i, 'kind ' || i % 7 from generate_series(1, 100) i"
@@ -236,6 +238,42 @@ func startBuildOwedIndexes(ctx context.Context, store *Store, leftAlone func(Ind
 		answered <- buildAnswer{built, err}
 	}()
 	return answered
+}
+
+func queueTheJobsBuild(t *testing.T, ctx context.Context, database *Store) (commit func() error, answered <-chan buildAnswer) {
+	t.Helper()
+	set, err := extendedMigrations(fstest.MapFS{
+		"29991231000010_ib_t.up.sql":   {Data: []byte("create table ib_t (k integer); insert into ib_t select generate_series(1, 100)")},
+		"29991231000011_ib_t_k.up.sql": {Data: markedBuildText("ib_t_k", "ib_t (k)")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	database.migrations = set
+	database.markedBuildBytes = func(context.Context, pgmigrate.Querier, string) (int64, error) { return math.MaxInt64, nil }
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("migrate the extra set, recording ib_t_k owed: %v", err)
+	}
+	commit = lockTable(t, database, "ib_t", "share update exclusive")
+	answered = startBuildOwedIndexes(ctx, database, nil, nil)
+	testwait.UntilBeforeAnswer(t, "the job's build of ib_t_k to queue behind H", "BuildOwedIndexes", answered, func() (struct{}, bool) {
+		var queued bool
+		err := database.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity a
+			where a.datname = current_database() and a.application_name = $1 and a.`+lockwaittest.WaitingOn("relation")+`)`,
+			IndexBuildApplication).Scan(&queued)
+		return struct{}{}, err == nil && queued
+	})
+	return commit, answered
+}
+
+func requireTheJobBuilt(t *testing.T, commit func() error, answered <-chan buildAnswer) {
+	t.Helper()
+	if err := commit(); err != nil {
+		t.Fatalf("commit H: %v", err)
+	}
+	if got := testwait.Receive(t, "the job's build of ib_t_k", answered); got.err != nil || !slices.Contains(got.built, IndexName{Schema: "public", Index: "ib_t_k"}) {
+		t.Fatalf("the job answered %v, %v; want public.ib_t_k built", got.built, got.err)
+	}
 }
 
 func publicIndexes(names ...string) []IndexName {

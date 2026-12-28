@@ -31,33 +31,17 @@ func buildSearchIndexesWhereSmall(ctx context.Context, database *store.Store, fo
 		return true
 	}
 	started := time.Now()
-	pause := store.KeyPollFirstPause
-	waited := false
-	for {
-		built, err := database.BuildSearchIndexes(ctx)
-		if err == nil {
-			slog.Info(lines.built, "built", len(built), "search_items_bytes", size, "took", time.Since(started).String())
-			return false
-		}
-		if errors.Is(err, store.ErrIndexBuildDeferred) {
-			slog.Info(lines.deferred, "why", err, "built", built)
-			return true
-		}
-		if !errors.Is(err, store.ErrSearchIndexBuildHeld) {
-			slog.Error(lines.buildFailed, "error", err, "built", built)
-			return true
-		}
-		if !waited {
-			waited = true
-			slog.Info("dispatch: another session holds the search index build's advisory lock; waiting for it", "key", store.SearchIndexLockKey)
-		}
-		select {
-		case <-ctx.Done():
-			return true
-		case <-time.After(pause):
-		}
-		pause = store.NextKeyPollPause(pause)
+	built, err := database.BuildSearchIndexes(ctx)
+	switch {
+	case err == nil:
+		slog.Info(lines.built, "built", len(built), "search_items_bytes", size, "took", time.Since(started).String())
+		return false
+	case errors.Is(err, store.ErrIndexBuildDeferred), errors.Is(err, store.ErrSearchIndexBuildHeld):
+		slog.Info(lines.deferred, "why", err, "built", built)
+	default:
+		slog.Error(lines.buildFailed, "error", err, "built", built)
 	}
+	return true
 }
 
 func buildSearchIndexesAtBoot(ctx context.Context, database *store.Store, runner *jobRunner, forceBackground bool) bool {

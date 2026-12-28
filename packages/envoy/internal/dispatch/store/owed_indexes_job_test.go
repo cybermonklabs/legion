@@ -358,9 +358,9 @@ func TestAJobsBuildRunsOnPastItsContext(t *testing.T) {
 // database whose default statement_timeout is 1 s, while the job's drop of t_k's leftover waits for
 // H's lock on t and then while its build of t_k waits for H2's snapshot, the one session of the
 // database that carries IndexBuildApplication is that drop's and that build's; each waits 2 s and
-// succeeds. Once the call has answered, no session of
-// the database carries the name and no idle connection of the store's pool does. The control is a
-// job that sets the name on a pooled connection it gives back.
+// succeeds. Once the call has answered, no session of the database carries the name and no idle
+// connection of the store's shared pool or of its background index builds' pool does. The control
+// is a job that sets the name on a pooled connection it gives back.
 func TestTheJobsApplicationNameLeavesWithItsConnection(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -420,12 +420,16 @@ func TestTheJobsApplicationNameLeavesWithItsConnection(t *testing.T) {
 	testwait.Until(t, "no session of the database to carry "+IndexBuildApplication, func() (struct{}, bool) {
 		return struct{}{}, len(jobSessions(t, store)) == 0
 	})
-	for _, idle := range store.Pool.pool.AcquireAllIdle(ctx) {
+	builds, err := store.Pool.IndexBuilds()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, idle := range append(store.Pool.pool.AcquireAllIdle(ctx), builds.AcquireAllIdle(ctx)...) {
 		var application string
 		err := idle.Conn().QueryRow(ctx, "select current_setting('application_name')").Scan(&application)
 		idle.Release()
 		if err != nil || application == IndexBuildApplication {
-			t.Errorf("an idle connection of the store's pool reads application_name %q, %v", application, err)
+			t.Errorf("an idle connection of the store's pools reads application_name %q, %v", application, err)
 		}
 	}
 }

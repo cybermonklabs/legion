@@ -402,14 +402,13 @@ func (s *Store) buildUnderBudget(ctx context.Context, locking pgmigrate.Locking,
 	}
 	step.spent += took
 	var timedOut *pgmigrate.LockTimeoutError
-	var deadlock *pgmigrate.GiveWayDeadlockError
 	switch {
 	case err == nil:
 		if err := s.afterStatement(ctx, conn); err != nil {
 			return false, err
 		}
 		return recordMarkedBuild(ctx, conn, build, builtInTheStepLine, "took", took.Round(time.Millisecond))
-	case errors.Is(err, errIndexBuildBudgetSpent), errors.As(err, &timedOut), errors.As(err, &deadlock), ReadSQLState(err).Is(pgerrcode.QueryCanceled):
+	case errors.Is(err, errIndexBuildBudgetSpent), errors.As(err, &timedOut), ReadSQLState(err).Is(pgerrcode.QueryCanceled, pgerrcode.DeadlockDetected):
 		step.spent = step.budget
 		return recordOwedByTheBudget(ctx, conn, step, build)
 	}

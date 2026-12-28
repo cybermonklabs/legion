@@ -67,9 +67,9 @@ type Pool struct {
 	poolSizes   effectivePoolSizes
 	baseAppName string
 	// mu guards the separate pools (rooms, roomAppends, health, listen, leases, outbox,
-	// compaction, textTrees, horizon and the GitHub GraphQL lanes) and leaseCallers, so that each
-	// one's creation and this pool's close take one lock and a caller that loses the race is told
-	// the pool is closed rather than opening one nothing will ever close. It also guards
+	// compaction, textTrees, horizon, indexBuilds and the GitHub GraphQL lanes) and leaseCallers,
+	// so that each one's creation and this pool's close take one lock and a caller that loses the
+	// race is told the pool is closed rather than opening one nothing will ever close. It also guards
 	// leaseExit, closed, healthClosed and healthRetirements, and each healthRetirementsDone.Add,
 	// which releaseOrRetireHealthConn makes in the same hold of mu that counts the retirement.
 	mu          sync.Mutex
@@ -93,6 +93,7 @@ type Pool struct {
 	compaction            *pgxpool.Pool
 	textTrees             *pgxpool.Pool
 	horizon               *pgxpool.Pool
+	indexBuilds           *pgxpool.Pool
 	githubGraphQLBulk     *pgxpool.Pool
 	githubGraphQLTargeted *pgxpool.Pool
 	githubGraphQLSlots    map[graphQLSlotKey]chan struct{}
@@ -144,9 +145,11 @@ func (p *Pool) textTreeVersions() *ensuredVersions {
 // The ceiling is picked here rather than derived from the task's CPU allotment or read out of
 // the DSN another repository's URL builder writes. The default is 51: 64, less the delivery
 // relay's pool, the GitHub GraphQL lanes' connections and the health retirement allowance, so that
-// ConnectionsPerProcess holds them without growing for them. A request takes a connection for
-// each statement in turn. At about 240 agent requests a minute, a pool of sixteen runs out of
-// connections and other requests wait seconds for one.
+// ConnectionsPerProcess holds them without growing for them. Where the roles include worker it is
+// 45, less the background index builds' own pool (IndexBuildConnections), for the same reason
+// (PoolRow.DefaultFor). A request takes a connection for each statement in turn. At about 240
+// agent requests a minute, a pool of sixteen runs out of connections and other requests wait
+// seconds for one.
 // The database bounds it from above. Dispatch's database is the gcp:Dispatch
 // component's Cloud SQL Postgres instance, whose default max_connections follows its tier's
 // memory (https://cloud.google.com/sql/docs/postgres/flags, max_connections), and every server
@@ -157,6 +160,8 @@ func (p *Pool) textTreeVersions() *ensuredVersions {
 // or the pod count is checked against it: read SHOW max_connections on the instance before
 // raising either. The pool table counts every pool and every production listener.
 const sharedPoolSize = 64 - healthRetirementAllowance - relayPoolSize - 2*githubGraphQLLanePoolSize
+
+const workerSharedPoolSize = sharedPoolSize - IndexBuildConnections
 
 // Dispatch's github_rate_reading logs show three active installations of its GitHub App.
 // Each lane reserves a connection for each of those installations, plus one spare, from the
@@ -991,25 +996,39 @@ const ListenerConnections = int(poolKindCount - hubListener)
 // opens it (the pool table's row "HNSW freeze").
 const HNSWFreezeConnections = 1
 
+// IndexBuildConnections is the pool the background index builds of a process whose roles include
+// worker take their connections from (the pool table's row "background index builds"): the owed
+// index build (BuildOwedIndexes), the search index build (BuildSearchIndexes) and the
+// meaning-vector index build (BuildMeaningVectorIndexes) each hold two through a build, the session
+// that holds its key and the lock watch that reads what that session waits for, and each takes its
+// session before it takes its key and reads the others', so all three can hold theirs at once. The
+// shared pool's default gives these up in such a process (PoolRow.DefaultFor), and like the HNSW
+// freeze's connection the pool is the same at every test budget. A store whose roles do not
+// include worker opens no such pool: its builds take their session and their lock watch from the
+// shared pool, as the index retirement (RetireIndexes) does in every process.
+const IndexBuildConnections = 6
+
 // HealthRetirementConnections is the health retirement allowance (healthRetirementAllowance) as
 // ConnectionsPerProcess counts it: backends of failed health connections still closing beside the
 // health pool's own, which no pool's size holds, so no pool's gauge carries them.
 const HealthRetirementConnections = healthRetirementAllowance
 
 // ConnectionsPerProcess is the connection budget for a process running all roles at their default
-// sizes, ConnectionsFor of all roles: every pool's size - the shared, rooms, room-appends, health,
-// lease, outbox, delivery relay, compaction, display-tree-fill and GitHub GraphQL pools, the
-// registry's own pool (processes.Register) and the event horizon's (Horizon) - the one-backend
-// health retirement allowance (healthRetirementAllowance) for a retiring health backend
-// overlapping a replacement, the listener connections it may hold at once (ListenerConnections),
-// which the listener pool dials and hands off rather than holds, and the HNSW freeze's direct
-// connection (HNSWFreezeConnections). Transient PostgreSQL cancel sockets are not server backends
-// and are outside this count. A process given larger sizes opens more; ConnectionsFor gives the
-// demand of other role sets and sizes. A test process given DISPATCH_TEST_POOL_BUDGET opens at
-// most that budget instead (ScaledPoolSizes). The server's start check multiplies ConnectionsFor
-// of its roles at its pool sizes by DISPATCH_CONNECTION_PROCESSES and refuses to start when the
-// product passes DISPATCH_CONNECTION_BUDGET (cmd/dispatch, collectConnectionBudget). Two kinds of
-// connection are not in it. While a migration runs, the migration runner's lock watch (pgmigrate's
+// sizes, ConnectionsFor of all roles: every pool's size - the shared pool at its default where the
+// roles include worker, the rooms, room-appends, health, lease, outbox, delivery relay, compaction,
+// display-tree-fill and GitHub GraphQL pools, the background index builds' pool
+// (IndexBuildConnections), the registry's own pool (processes.Register) and the event horizon's
+// (Horizon) - the one-backend health retirement allowance (healthRetirementAllowance) for a
+// retiring health backend overlapping a replacement, the listener connections it may hold at once
+// (ListenerConnections), which the listener pool dials and hands off rather than holds, and the
+// HNSW freeze's direct connection (HNSWFreezeConnections). Transient PostgreSQL cancel sockets are
+// not server backends and are outside this count. A process given larger sizes opens more;
+// ConnectionsFor gives the demand of other role sets and sizes. A test process given
+// DISPATCH_TEST_POOL_BUDGET opens at most that budget instead (ScaledPoolSizes). The server's
+// start check multiplies ConnectionsFor of its roles at its pool sizes by
+// DISPATCH_CONNECTION_PROCESSES and refuses to start when the product passes
+// DISPATCH_CONNECTION_BUDGET (cmd/dispatch, collectConnectionBudget). Two kinds of connection are
+// not in it. While a migration runs, the migration runner's lock watch (pgmigrate's
 // Locking.watchExec) dials a connection of its own beside the migration's, to read what the
 // migration's backend waits for, and closes it when the migration's statement returns. And a
 // concurrent index build that a stopping worker process leaves running keeps its backend past the
@@ -1017,15 +1036,15 @@ const HealthRetirementConnections = healthRetirementAllowance
 // builds, each kept to one at a time by the key the backend holds. So the infra component's
 // connection budget counts each kind as a process kind of its own, beside the server's processes:
 // the lock watch once, since one migration runs at a time, and the outlived builds three times.
-const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + healthRetirementAllowance + LeasePoolSize + outboxPoolSize + relayPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + ListenerConnections + HNSWFreezeConnections + 2*githubGraphQLLanePoolSize
+const ConnectionsPerProcess = workerSharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + healthRetirementAllowance + LeasePoolSize + outboxPoolSize + relayPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + ListenerConnections + HNSWFreezeConnections + IndexBuildConnections + 2*githubGraphQLLanePoolSize
 
 // PoolLimits is how many connections each of a Dispatch process's own pools may hold: the shared
 // pool and the separate pools Pool opens on demand (Pool.Sizes). Only a test process given a
 // connection budget holds them below what its roles and pool-size settings give (WithPoolBudget,
 // ScaledPoolSizes), so that the Dispatch processes a test suite starts fit a test server too small
 // for production's. The health probe's pool and retirement allowance, the registry's pool, the
-// HNSW freeze's direct connection and the listener connections are the same whatever the budget
-// (unscaledConnections), so none of them is here.
+// HNSW freeze's direct connection, the background index builds' pool and the listener connections
+// are the same whatever the budget (unscaledConnections), so none of them is here.
 type PoolLimits struct {
 	Shared                int32
 	Rooms                 int32
@@ -1043,7 +1062,7 @@ type PoolLimits struct {
 // productionPoolSizes is every pool at its default for all roles: what Open gives a process
 // running all roles with no pool-size setting, and the sizes ScaledPoolSizes scales down from.
 var productionPoolSizes = PoolLimits{
-	Shared: sharedPoolSize, Rooms: RoomsPoolSize, RoomAppends: roomAppendsPoolSize, Leases: LeasePoolSize,
+	Shared: workerSharedPoolSize, Rooms: RoomsPoolSize, RoomAppends: roomAppendsPoolSize, Leases: LeasePoolSize,
 	Outbox: outboxPoolSize, Relay: relayPoolSize, Compaction: compactionPoolSize, TextTrees: textTreePoolSize,
 	Horizon:           horizonPoolSize,
 	GitHubGraphQLBulk: githubGraphQLLanePoolSize, GitHubGraphQLTargeted: githubGraphQLLanePoolSize,
@@ -1055,12 +1074,12 @@ var productionPoolSizes = PoolLimits{
 //   - Shared, 2: a caller that holds a connection asks for no second one on the same context
 //     (poolguard.ErrNestedAcquire), except the decisions step, which holds one for its session lock while
 //     its pass's statements and transactions take another, one at a time (docs.DecisionStep,
-//     acquireStepConn), and the three index builds, the search index build, the meaning-vector
-//     index build (BuildMeaningVectorIndexes) and the owed index build (BuildOwedIndexes), whose
-//     lock watch reads on a second while their builds run on the first. The watch runs
-//     independently while a build's statement runs, and a holder's diagnosis after a timed-out wait
-//     acquires the second only within a bound (searchIndexWatchConn, which the three builds use), so
-//     two connections serve every caller.
+//     acquireStepConn), and the index retirement (RetireIndexes) and, in a process whose roles do
+//     not include worker, the background index builds, whose lock watch reads on a second while
+//     their statement runs on the first; in a worker process those builds take both from their own
+//     pool (IndexBuildConnections). The watch runs independently while a statement runs, and a
+//     holder's diagnosis after a timed-out wait acquires the second only within a bound
+//     (searchIndexWatchConn, indexBuildWatchConn), so two connections serve every caller.
 //   - Rooms, 1: a load takes no lock and always finishes (RoomsPoolSize).
 //   - RoomAppends, 1: a batch takes no other connection, and no holder of a document's lock waits
 //     for one of these (roomAppendsPoolSize).
@@ -1100,9 +1119,9 @@ const ConnectionsPerTestProcess = ConnectionsPerProcess + testHooksListenerConne
 
 // unscaledConnections is what a process given a connection budget reserves outside PoolLimits,
 // whatever its budget: the health probe's pool and retirement allowance, the registry's pool, the
-// HNSW freeze's direct connection and one connection per listener it may hold at once, the test
-// hooks' included.
-const unscaledConnections = healthPoolSize + healthRetirementAllowance + registryPoolSize + ListenerConnections + testHooksListenerConnections + HNSWFreezeConnections
+// HNSW freeze's direct connection, the background index builds' pool and one connection per
+// listener it may hold at once, the test hooks' included.
+const unscaledConnections = healthPoolSize + healthRetirementAllowance + registryPoolSize + ListenerConnections + testHooksListenerConnections + HNSWFreezeConnections + IndexBuildConnections
 
 // MinBudget is the fewest connections a test process can be given (WithPoolBudget): every pool at
 // its minimum (minimumPoolSizes) and the connections no budget scales (unscaledConnections).
@@ -1116,7 +1135,12 @@ func MinBudget() int { return unscaledConnections + minimumPoolSizes.total() }
 // pools it took most from, so the sizes use the whole budget. A budget that holds production's
 // sizes gets exactly them. A budget below MinBudget is refused. Open holds each pool to the lesser
 // of this size and the one its roles and pool-size settings give (effectivePoolSizes.within), so a
-// budget never opens a pool its roles do not open, and never grows one.
+// budget never opens a pool its roles do not open, and never grows one. A budget can hold a pool
+// below the floor its setting accepts (PoolRow.FloorFor), since minimumPoolSizes is what a test
+// process needs to make progress, not what a deployment needs to serve: the outbox at 1 below its
+// 2, and the lease pool at 4 below the lease callers its roles declare, whose callers take turns
+// (LeaseCallers.Complete). The shared pool's minimum is its floor, 2, and the background index
+// builds' pool is never scaled (unscaledConnections).
 func ScaledPoolSizes(budget int) (PoolLimits, error) {
 	least := MinBudget()
 	if budget < least {
@@ -1401,6 +1425,18 @@ func (p *Pool) githubGraphQLPool(bulk bool) (*pgxpool.Pool, error) {
 	return p.separate(&p.githubGraphQLTargeted, githubGraphQLTargetedPool, nil)
 }
 
+// IndexBuilds is the pool the background index builds of a process whose roles include worker take
+// their session and their lock watch from (IndexBuildConnections): two connections each for the
+// owed index build, the search index build and the meaning-vector index build, each held for a
+// whole build, which can run for hours. On the shared pool they would hold connections every
+// request reads through for that whole time. It refuses where the roles do not include worker,
+// whose builds take both from the shared pool. Like the rooms pool it is outside the nested-acquire
+// guard: a build holds its session while its lock watch takes a second connection of this pool,
+// and nothing that holds one of these waits for a connection of the shared pool.
+func (p *Pool) IndexBuilds() (*pgxpool.Pool, error) {
+	return p.separate(&p.indexBuilds, indexBuildsPool, nil)
+}
+
 const (
 	graphQLTargetedLane = iota
 	graphQLBulkLane
@@ -1663,7 +1699,7 @@ func (p *Pool) Close() {
 		p.leaseCallers.pool.opened.Store(nil)
 	}
 	p.closed = true
-	separates := []*pgxpool.Pool{p.rooms, p.roomAppends, p.listen, p.leases, p.outbox, p.relay.Load(), p.compaction, p.textTrees, p.horizon, p.githubGraphQLBulk, p.githubGraphQLTargeted}
+	separates := []*pgxpool.Pool{p.rooms, p.roomAppends, p.listen, p.leases, p.outbox, p.relay.Load(), p.compaction, p.textTrees, p.horizon, p.indexBuilds, p.githubGraphQLBulk, p.githubGraphQLTargeted}
 	leaseCallers, leaseExit := p.leaseCallers, p.leaseExit
 	// The registry goes with the pool its reservations were on: a caller after the close is
 	// told the pool is closed rather than handed a reservation on a pool nothing serves.
@@ -1724,6 +1760,7 @@ func (p *Pool) Stats() []PoolStats {
 		{"compaction", p.compaction},
 		{"horizon", p.horizon},
 		{"text-trees", p.textTrees},
+		{"index-builds", p.indexBuilds},
 		{"github-graphql-bulk", p.githubGraphQLBulk},
 		{"github-graphql-targeted", p.githubGraphQLTargeted},
 	}
