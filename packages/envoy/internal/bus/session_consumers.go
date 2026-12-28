@@ -921,12 +921,10 @@ func (s *SessionConsumers) StreamIDAndLastSequence(ctx context.Context) (string,
 // (SessionConsumers.StreamPresence): its identity, the first sequence it still holds, how many
 // messages between that and its last sequence it no longer holds (num_deleted), and whether it runs
 // interest retention (Interest, from its config's retention). Under limits retention the stream
-// discards new messages when full and its age limit removes the oldest first, so only a DeleteMsg
-// of a message inside it makes NumDeleted above 0. Under interest retention
-// (ENVOY_NOTIFICATIONS_RETENTION=interest) a CI copy also leaves from inside the stream, once every
-// consumer that covers it has acknowledged it or with the last deleted consumer that wanted it.
-// The server counts every hole inside the stream in NumDeleted, whatever made it, so under
-// interest retention NumDeleted does not tell a DeleteMsg from an acknowledgement.
+// discards new messages when full and its age limit removes the oldest first. Under interest
+// retention (ENVOY_NOTIFICATIONS_RETENTION=interest) the retention durable covers every subject
+// that the stream carries, so an acknowledgement removes no message. So under both only a DeleteMsg
+// of a message inside the stream, or a purge of a subject, makes NumDeleted above 0.
 type StreamPresence struct {
 	StreamID   string
 	FirstSeq   uint64

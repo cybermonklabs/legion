@@ -867,7 +867,7 @@ A whole token stays unseen until the client's own first answer to it, or until i
 A first answer that opens a new entry, and a whole copy published after such a settlement, make the message owed again (`owedNow`).
 An open client entry keeps a message owed even where no publish of it returned: an answer before a publish's result proves the copy reached the session.
 `envoy_session_delivery_awaiting_receipt` counts the owed messages with no receipt counted, and a removal from the stream counts `stream_removed` only for an owed message the relay has not acknowledged.
-A message that leaves the stream after the relay's `Ack()` left by that acknowledgement's effect, as under interest retention: it counts no `stream_removed`, and its owed gauges still read until its record drops (`removedLocked`).
+A message that leaves the stream after the relay's `Ack()`, by its age, a `DeleteMsg` or a purge, counts no `stream_removed`, and its owed gauges still read until its record drops (`removedLocked`).
 A removal of a message no copy of which counts as sent drops it from the record and counts nothing.
 
 ### What the record holds
@@ -995,7 +995,7 @@ The inactive threshold a session consumer carries deletes that consumer on the s
 An owed message is a stored message the listener framed to a session and saw no completion for.
 Each cycle reads the stream's identity, first sequence, `num_deleted` and retention once, the retention from the stream's own configuration, and then:
 
-1. An owed message below the first sequence was removed: it counts one `stream_removed`, with no message read, unless the relay acknowledged it, which removed it, and then it counts nothing and stays in the record.
+1. An owed message below the first sequence was removed: it counts one `stream_removed`, with no message read, unless the relay acknowledged it, and then it counts nothing and stays in the record.
 
 2. With `num_deleted` at 0, every owed message at or above the first sequence is present, and the cycle reads nothing more.
    Under limits retention the stream discards new messages when it is full and its age limit removes the oldest first, so only a `DeleteMsg` or a purge of a subject makes a hole.

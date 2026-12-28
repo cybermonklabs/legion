@@ -245,13 +245,12 @@ func TestAStreamWithNoHoleCostsNoPresenceRead(t *testing.T) {
 }
 
 // TestInterestRetentionCostsNoPresenceRead counts the observer's reads of single owed messages
-// under interest retention, where acknowledgements leave holes inside the stream and num_deleted
-// changes from one cycle to the next: no cycle reads one, though 300 are owed and the fake says the
-// one at 8 is gone. The owed message a DeleteMsg removed (8) counts stream_removed only once the
-// first sequence passes it, as the one below the first sequence (5) does at the first cycle, with
-// no read. Its control is the observer that reads under interest
-// retention as under limits retention: it reads presenceReadLimit owed messages at every cycle
-// whose num_deleted or first sequence changed.
+// under interest retention, where num_deleted changes from one cycle to the next: no cycle reads
+// one, though 300 are owed and the fake says the one at 8 is gone. The owed message a DeleteMsg
+// removed (8) counts stream_removed only once the first sequence passes it, as the one below the
+// first sequence (5) does at the first cycle, with no read. Its control is the observer that reads
+// under interest retention as under limits retention: it reads presenceReadLimit owed messages at
+// every cycle whose num_deleted or first sequence changed.
 func TestInterestRetentionCostsNoPresenceRead(t *testing.T) {
 	t.Parallel()
 	rig := newPresenceRig(t, bus.StreamPresence{StreamID: presenceStream, FirstSeq: 7, NumDeleted: 40, Interest: true})
