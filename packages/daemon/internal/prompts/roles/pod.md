@@ -65,48 +65,59 @@
   A subagent reports the batch's count and reason to its caller before it starts the batch.
   An answer with HTTP 429 starts a wait.
   An answer with HTTP 403 and a `Retry-After` header starts a wait.
-  An error with the words `rate limit`, `rate-limit`, `abuse detection` or `try again later`, in any letter case, starts a wait.
+  An error message with the words `rate limit`, `rate-limit`, `abuse detection` or `try again later`, in any letter case, starts a wait.
+  These words start no wait when the message only quotes them, for example in a name, as in `Resource not accessible by integration for 'secondary rate limit'`.
+  A GraphQL answer starts a wait if any entry of its top-level `errors` array has the type `RATE_LIMITED`, also beside other errors.
   An answer with `x-ratelimit-remaining: 0` starts a wait, also when the call succeeded.
-  Until the wait ends, send no GitHub call.
+  A wait holds the calls to one owner: the owner whose token sent the refused call.
+  A call goes with the token of the owner that it names, if `$LEGION_GH_OWNERS_DIR/<owner>`, with `<owner>` in lower case, exists.
+  A `gh api graphql` call names an owner only in an `owner`, `org`, `organization` or `login` field, not in its query text.
+  A call that names no owner, or names it as `{owner}` or `:owner`, takes the owner of the GitHub repository that the git remotes of its working directory name.
+  In every other case, the call goes with the issue owner's token.
+  The issue owner is the last part of `$GH_CONFIG_DIR`.
+  Until the wait ends, send no GitHub call with that owner's token.
   Only the agent whose call GitHub refused may make one `gh api rate_limit` read in the wait.
   Other agents in the pod make no `gh api rate_limit` read for that wait.
-  A wait holds for every agent in your pod.
-  As soon as a wait starts, write its end time, in Unix seconds, to a new file in `${TMPDIR:-/tmp}/gh-$(id -u)/wait-until.d/`.
-  Write a new file again when the end moves later.
-  Run `mkdir -p ${TMPDIR:-/tmp}/gh-$(id -u)/wait-until.d` first.
-  Make each file with `mktemp` in `${TMPDIR:-/tmp}/gh-$(id -u)/`, write the time to it, then move it into `wait-until.d/` under the same name.
-  The wait lasts until the largest time in the files of `wait-until.d/`, not the time in the newest file.
-  An empty or missing `wait-until.d/` means no wait.
-  Before each GitHub call other than the one `gh api rate_limit` read, read the largest time in `wait-until.d/`.
-  While that time has not passed, wait until it, then read `wait-until.d/` again.
   The wait lasts at least 60 s from the answer.
   If the answer has a `Retry-After` header, the wait also lasts until that time.
   If a budget shows 0 remaining, in the answer or in `gh api rate_limit`, the wait also lasts until its reset.
   `gh api --include` prints the status and headers of an answer.
   `gh api rate_limit` prints each budget's remaining calls and reset.
   It shows only the budgets of the issue owner's installation.
+  Run it exactly as `gh api rate_limit`, with no other option.
   It spends no hourly budget, but GitHub can count it toward a secondary limit.
-  After a call to another owner's repository, an error can have the words `API rate limit` and `exceeded`.
+  After a call sent with another owner's token, an error can have the words `API rate limit` and `exceeded`.
   If that answer shows no reset, the wait lasts at least 60 min.
   After an error with the words `API rate limit` and `exceeded`, read `gh api rate_limit` at once, also when no resend follows.
-  Skip that read after a call to another owner's repository.
+  Skip that read after a call sent with another owner's token.
   Make at most one `gh api rate_limit` read for a refused call, also if that read starts a wait.
+  The wait holds for every agent in your pod.
+  When you know the wait's end, after that `gh api rate_limit` read if you make one, write the end time once.
+  Write it, in Unix seconds, to a new file in `${TMPDIR:-/tmp}/gh-$(id -u)/wait-until.d/<owner>/`, with `<owner>` in lower case.
+  Run `mkdir -p ${TMPDIR:-/tmp}/gh-$(id -u)/wait-until.d/<owner>` first.
+  Make the file with `mktemp` in `${TMPDIR:-/tmp}/gh-$(id -u)/`, write the time to it, then move it into `wait-until.d/<owner>/` under the same name.
+  The wait for an owner lasts until the largest time in the files of `wait-until.d/<owner>/`, not the time in the newest file.
+  An empty or missing `wait-until.d/<owner>/` means no wait for that owner.
+  Before each GitHub call other than the one `gh api rate_limit` read, read the largest time in `wait-until.d/<owner>/` for the owner whose token sends the call, in lower case.
+  While that time has not passed, wait until it, then read that directory again.
   During the wait, do other work.
   If no work is left, sleep in the shell until the wait ends.
   As a phase worker, you can declare a wait with `wake_at` at that time instead.
   A wake before that time does not end the wait.
   A phase worker then declares the same wait again.
   After the wait, resend the refused call.
+  If the call that started the wait got its data (a 2xx answer with no `errors` entry), keep its result, resend nothing, and go on with the next call after the wait.
   Make at most 2 resends of a call.
   If GitHub refuses the first resend, a new wait starts, and it lasts at least twice as long as the first wait.
   Send the second resend after that wait.
-  If GitHub refuses the second resend, stop, and report that call as unread.
-  A subagent does not resend a refused CI read, and reports it as unread.
+  If GitHub refuses the second resend, write the hold for that wait, stop, and report that call as unread.
   A script sends its GitHub calls with `gh api --include`.
+  A script never uses `--paginate`, and gets one page with each call.
+  Before it asks for the next page, it checks the status, headers and body of the last page.
   A script stops at the first answer that starts a wait, and never resends a call by itself.
-  Before each call, a script reads the largest time in `wait-until.d/`, and stops if it has not passed.
-  A script that stops at an answer that starts a wait first writes the wait's end time to a new file in `wait-until.d/`, in the same way.
-  The role then follows the wait.
+  Before each call, a script reads the largest time in `wait-until.d/<owner>/` for the owner whose token sends the call, in lower case, and stops if it has not passed.
+  A script that stops at an answer that starts a wait prints the status, headers and body of that answer.
+  The role then writes the wait's end time and follows the wait.
 - **CI reads.** Read runs, attempts, jobs and conclusions from the event store, and read them from GitHub only where the GitHub App budget above allows.
   `tq sql "SELECT job_id, name, status, conclusion FROM events.ci_jobs_public WHERE run_id = <run id> AND run_attempt = <attempt> ORDER BY action_rank DESC LIMIT 1 BY job_id"` lists an attempt's jobs, and `events.ci_runs_public` holds the attempt's own status and conclusion.
   Read each completed job's log and each artifact from GitHub at most once per pod, into `${TMPDIR:-/tmp}/gh-$(id -u)/<owner>/<repo>/` as `job-<job id>.log` or `artifact-<artifact id>.zip`; read that copy if it exists.

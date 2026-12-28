@@ -6,17 +6,20 @@ body: |-
   A role fetches the commits it needs into its clone with one `git fetch`, and finds git objects there with `git cat-file` or `git rev-parse`, never through GitHub's API.
   Toward the 200-call threshold of a batch, a role counts a page of a list, each call of the batch's subagents, and each aliased field and `nodes(ids:)` ID of a GraphQL query as one call.
   A batch runs at most 3 of its REST calls in parallel.
-  An answer with HTTP 429, an answer with HTTP 403 and `Retry-After`, an error that names a rate limit or abuse detection or says to try again later, and an answer with `x-ratelimit-remaining: 0` each start a wait.
-  During a wait, the agent with the refused call may make one `gh api rate_limit` read, and no other GitHub call goes out.
-  A wait holds every agent in the pod.
-  Its end time goes into a new file in `${TMPDIR:-/tmp}/gh-$(id -u)/wait-until.d/` at once, and into another new file when the end moves later.
-  Each agent and script reads the largest time there before a GitHub call, and reads it again after it waits.
+  An answer with HTTP 429, an answer with HTTP 403 and `Retry-After`, an error message that names a rate limit or abuse detection or says to try again later, a GraphQL `errors` entry of type `RATE_LIMITED`, and an answer with `x-ratelimit-remaining: 0` each start a wait.
+  Rate-limit words that a message only quotes, for example in a repository name, start no wait.
+  A wait holds every agent's calls with the token that sent the refused call: the token of the owner that the call names, or else of the owner of its working directory's GitHub remote, if the pod has that owner's token, and otherwise the issue owner's token.
+  During a wait, the agent with the refused call may make one `gh api rate_limit` read, and no other call with that owner's token goes out.
   The wait lasts at least 60 s, and also until the `Retry-After` time and the reset of every budget that shows 0.
-  After an error with the words `API rate limit` and `exceeded`, except for another owner's repository, the role reads `gh api rate_limit` at once.
-  If an error says an API rate limit is exceeded for a call to another owner's repository, and the answer shows no reset, the wait lasts at least 60 min, because `gh api rate_limit` shows only the issue owner's budgets.
+  After an error with the words `API rate limit` and `exceeded`, except after a call sent with another owner's token, the role reads `gh api rate_limit` at once.
+  If an error says an API rate limit is exceeded for a call sent with another owner's token, and the answer shows no reset, the wait for that owner lasts at least 60 min, because `gh api rate_limit` shows only the issue owner's budgets.
+  When the role knows the wait's end, it writes the end time once, to a new file in `${TMPDIR:-/tmp}/gh-$(id -u)/wait-until.d/<owner>/`.
+  Each agent and script reads the largest time there before a call with that owner's token, and reads it again after it waits.
   The role does other work or sleeps in the shell, then resends the refused call at most 2 times, the second after a wait at least twice as long as the first, and reports the call as unread if GitHub refuses the second resend.
-  A script sends its calls with `gh api --include`, reads the wait directory before each call, writes the end time and stops at the first answer that starts a wait, and never resends a call by itself.
-  A subagent does not resend a refused CI read, and reports it as unread.
+  If the call that started the wait got its data (a 2xx answer with no `errors` entry), the role keeps its result, resends nothing, and goes on with the next call after the wait.
+  A subagent CI read follows the same wait and resends.
+  A script sends its calls with `gh api --include`, never uses `--paginate`, reads the wait directory before each call, stops at the first answer that starts a wait, and never resends a call by itself.
+  The subagent CI instructions in `common.md` read the wait directory before each GitHub call and point to this procedure.
   The GitHub-call lines move from "CI reads" to "GitHub App budget".
 time: 2026-12-28T16:49:57Z
 custom:
