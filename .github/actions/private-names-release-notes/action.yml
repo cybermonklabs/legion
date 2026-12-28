@@ -1,6 +1,6 @@
 name: Check a release's changelog entries for private names
 description: >-
-  The private-name check of the changelog entries a release's planning job rendered with
+  The private-name check of the changelog entries a release's build job rendered with
   `release-plan.sh` and uploaded as an artifact: downloads that artifact and runs
   .github/scripts/check-private-names.sh, with the deployment's term list, over the one file in it,
   release-notes.md, which is the file the publish job writes into the GitHub release's body. A

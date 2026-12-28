@@ -60,7 +60,7 @@ A clone made with `--depth 1` lacks the base commit; `git fetch --depth=1 origin
 
 ## Where it runs
 
-Run it in a Linux build Job that requests at least 4 CPU, never in an issue pod.
+Run it in a `builds-linux` Job that requests at least 4 CPU, never in an issue pod.
 Step (4) bounds each title at 5 s after the held reads are released, and on 1 CPU that bound measures the machine more than the build.
 Run both modes in the same Job, the base first.
 The script records the CPU the run had (`nproc` and the cgroup's `cpu.max`), not the Job's request: record the Job and its CPU request beside `summary.json`.

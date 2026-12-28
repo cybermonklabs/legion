@@ -233,9 +233,7 @@ Set these inputs beside the existing database, production-dashboard and Oh My Pi
 - `LIVE_STOP_CLAUDE_KIND`: `bridge` or `tmux` for `claude-delayed-browser-stop`.
   Defaults to `bridge`.
 
-For `claude-released-plugin`, the launcher selects the newest stable remote `claude-envoy-vX.Y.Z` tag with a public GitHub release before setup clears its environment.
-It skips absent releases, drafts and prereleases, and stops on any other failed read.
-That read uses the caller's `gh` credentials, which no build or service receives.
+The launcher selects the newest stable remote `claude-envoy-vX.Y.Z` tag during setup.
 It downloads that release's published `sjawhar-claude-envoy-X.Y.Z.tgz` asset, not a source archive.
 `claude-release.txt` records the exact tag, source commit and download URL.
 `claude-released-package.sha256` records the SHA-256 of the downloaded archive.

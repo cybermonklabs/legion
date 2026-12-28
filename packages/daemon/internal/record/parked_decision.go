@@ -135,11 +135,6 @@ const KeptToldSource = "kept-told"
 
 const KeptApprovalWithheldSource = "kept-approval-withheld"
 
-type Withholding struct {
-	Key      string
-	Withheld bool
-}
-
 func (k KeptDecisions) validate() error {
 	for _, decision := range k.Decisions {
 		if decision.Ref == "" || decision.At.IsZero() {

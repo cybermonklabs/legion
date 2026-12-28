@@ -71,8 +71,9 @@ type gitHubSnippetLines struct {
 
 func (s *server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
-	caller, human, ok := s.admittedCaller(w, r)
-	if !ok {
+	caller, human, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	owner, name, err := githubRepoPath(r)

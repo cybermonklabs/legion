@@ -90,7 +90,7 @@ func testArchiveRDSBundle(t *testing.T) {
 	}
 
 	probe := testimage.Runfile(t, "ENVOY_SMOKE_SYSTEMROOTS")
-	testimage.AssertStatic(t, probe, runtime.GOARCH)
+	testimage.AssertStatic(t, probe)
 	env := archiveEnv(t, image, slices.Clone(image.Config.Env))
 	systemRoots := func(path string) systemRootsReport {
 		t.Helper()

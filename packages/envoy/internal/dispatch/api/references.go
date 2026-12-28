@@ -50,8 +50,9 @@ func (s *server) queueAskParts(
 const referencesSinceWait = time.Second
 
 func (s *server) getReferences(w http.ResponseWriter, r *http.Request) {
-	actor, human, ok := s.admittedCaller(w, r)
-	if !ok {
+	actor, human, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	values, undecodable := url.ParseQuery(r.URL.RawQuery)
@@ -412,8 +413,9 @@ const sourceQuestionsCacheControl = "private, max-age=60"
 const sourceQuestionsVary = "Cookie"
 
 func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
-	actor, human, ok := s.admittedCaller(w, r)
-	if !ok {
+	actor, human, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	who := actor.Recorded()

@@ -19,10 +19,7 @@ import (
 
 const receiverEntrypoint = "/usr/local/bin/envoy-intake-receiver"
 
-var (
-	intakeImageArchive = flag.String("intake-image-archive", "", "receiver image archive built by the release job")
-	intakeImageArch    = flag.String("intake-image-arch", runtime.GOARCH, "architecture the receiver image and its executable must have")
-)
+var intakeImageArchive = flag.String("intake-image-archive", "", "receiver image archive built by the release job")
 
 func TestIntakeImageInventoryExcludesTheListener(t *testing.T) {
 	const listener = "/usr/local/bin/envoy-listener"
@@ -54,7 +51,7 @@ func TestIntakeImageInventory(t *testing.T) {
 	if !entry.Mode().IsRegular() || entry.Mode().Perm()&0o111 == 0 {
 		t.Fatalf("image entrypoint must be an executable file: %s, mode %s", receiverEntrypoint, entry.Mode())
 	}
-	testimage.AssertStatic(t, binary, *intakeImageArch)
+	testimage.AssertStatic(t, binary)
 }
 
 func intakeImage(t *testing.T) *testimage.Image {
@@ -65,7 +62,7 @@ func intakeImage(t *testing.T) *testimage.Image {
 	}
 	image := testimage.Open(t, archive)
 	cfg := image.Config
-	if !slices.Equal(cfg.Entrypoint, []string{receiverEntrypoint}) || cfg.User != "10001:10001" || cfg.Architecture != *intakeImageArch {
+	if !slices.Equal(cfg.Entrypoint, []string{receiverEntrypoint}) || cfg.User != "10001:10001" || cfg.Architecture != runtime.GOARCH {
 		t.Fatalf("unexpected image entrypoint, user or architecture: %v %q %q", cfg.Entrypoint, cfg.User, cfg.Architecture)
 	}
 	return image

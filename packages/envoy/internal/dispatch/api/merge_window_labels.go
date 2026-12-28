@@ -20,6 +20,9 @@ type mergeWindowLabelWriteV2 struct {
 }
 
 func (s *server) getMergeWindowLabels(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
 	repo, day, ok := parseMergeBotDay(w, r)
 	if !ok {
 		return

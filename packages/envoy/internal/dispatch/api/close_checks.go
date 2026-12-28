@@ -228,7 +228,7 @@ type closeCheckRead struct {
 	refusal      error
 }
 
-func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBasisEdit, readOnly bool) (*closeCheckRead, error) {
+func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBasisEdit) (*closeCheckRead, error) {
 	pool, err := s.readyPool()
 	if err != nil {
 		return nil, err
@@ -254,7 +254,7 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 		return read, nil
 	}
 	ctx = store.WithoutBeforeCommit(ctx)
-	results, reader, err := s.discoverIssueChecksView(ctx, key, noCommitNamed, readOnly, nil, nil, resultsView{})
+	results, reader, err := s.discoverIssueChecksView(ctx, key, noCommitNamed, nil, nil, resultsView{})
 	if reader != nil && len(reader.wholeReads) > 0 {
 		flushErr := func() error {
 			tx, beginErr := pool.Begin(ctx)
@@ -405,6 +405,9 @@ func closeCheckReason(check displaymodel.CheckBlock) string {
 }
 
 func (run *statusChangeRun) readClosingChecks(ctx context.Context, steps []statusChangeStep) error {
+	if run.change.dryRun {
+		ctx = context.WithValue(ctx, readOnlyCheckDiscoveryKey{}, true)
+	}
 	for _, step := range steps {
 		if !step.changesStatus() || *step.statusAfter != "done" {
 			continue
@@ -413,7 +416,7 @@ func (run *statusChangeRun) readClosingChecks(ctx context.Context, steps []statu
 		if step.key == run.key {
 			edit = run.change.closeEdit
 		}
-		read, err := run.server.readCloseChecks(ctx, step.key, edit, run.change.dryRun)
+		read, err := run.server.readCloseChecks(ctx, step.key, edit)
 		if err != nil {
 			return err
 		}
@@ -449,7 +452,7 @@ func (run *statusChangeRun) settleClosingChecks(ctx context.Context, steps []sta
 		}
 		_, err := s.confirmCloseCheckRead(ctx, pool, step.key, read)
 		if errors.Is(err, errStaleCloseChecks) {
-			read, err = s.readCloseChecks(ctx, step.key, read.edit, false)
+			read, err = s.readCloseChecks(ctx, step.key, read.edit)
 			if err == nil && read != nil {
 				err = read.refusal
 			}

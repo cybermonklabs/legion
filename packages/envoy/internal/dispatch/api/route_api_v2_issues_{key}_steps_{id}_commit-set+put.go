@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/commit-set", Caller: callerRule{Kind: callerStepWriter, Record: "a step record"},
+		Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/commit-set", Auth: authAny,
 		Sight: sightPath,
 		Description: "Write the commits of one run of one step {actor, start_commit?, end_commit?, fix_check?, task?, " +
 			"step?, kind?, role?, type?, agent?, generation?}, one declaration that /api/v1 and /api/v2 serve and " +

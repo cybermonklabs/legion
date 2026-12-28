@@ -221,14 +221,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		},
 		"20261225163003_delivery_views_security_invoker": {},
 		"20261225163004_request_projection_owners":       {},
-		"20261225163005_role_for_build_function":         {},
 		"20261225194950_issue_row_security": {
 			"issues": {"AccessExclusiveLock"},
 		},
-		"20261225194951_session_content_groups":             {},
-		"20261225194952_issue_inheritance_function":         {},
-		"20261225194953_issue_search_function":              {},
-		"20261227193000_priority_members_lock_shared_grant": {},
+		"20261225194951_session_content_groups":     {},
+		"20261225194952_issue_inheritance_function": {},
+		"20261225194953_issue_search_function":      {},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))
@@ -360,7 +358,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Helper()
 		name := m.Name
 		const positionColumnChecksum = "1cc5ca3b9cdfd7d59a57eee9ab50ecd1d69cf307fb531ea6bc84c845bb559fc2"
-		const issueRowSecurityChecksum = "6073ea8a426cd35aa825d625ed36fca3e1c458a222fa462c23a8073a509ac581"
+		const issueRowSecurityChecksum = "ead63ff315686108566331b67f6f97de6b040ec795e96bff35649525e8ba2327"
 		aboveRead := map[string][]string{}
 		rels := make([]string, 0, len(locks))
 		for rel := range locks {

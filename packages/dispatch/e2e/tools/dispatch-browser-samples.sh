@@ -24,7 +24,7 @@ case "$mode" in
     : > "$cpu"
     while :; do
       awk '/^MemAvailable:/ { print $2 }' /proc/meminfo >> "$memory"
-      { ps -eo pid=,args=; echo; cat /proc/[0-9]*/stat 2>/dev/null || :; } | awk '
+      ps -eo pid=,args= | awk '
         function group(args, program) {
           if (args ~ /ms-playwright/)     return "browser"
           if (args ~ /(^|\/)bun( |$)/)    return "bun"
@@ -34,9 +34,10 @@ case "$mode" in
           return ""
         }
         BEGIN { while ((getline l < "/proc/stat") > 0) if (l ~ /^cpu /) { split(l, c); print "machine", c[2]+c[3]+c[4]+c[7]+c[8]+c[9]; break } }
-        !listed && !NF { listed = 1; next }
-        !listed { g = group($0, $2); if (g != "") named[$1] = g; next }
-        $1 in named { pid = $1; sub(/^[^ ]+ \(.*\) /, ""); split($0, s); print pid, s[12] + s[13], named[pid]; delete named[pid] }' >> "$cpu"
+        { g = group($0, $2); if (g == "") next
+          if ((getline l < ("/proc/" $1 "/stat")) <= 0) next
+          close("/proc/" $1 "/stat"); sub(/^[^ ]+ \(.*\) /, "", l); split(l, s)
+          print $1, s[12] + s[13], g }' >> "$cpu"
       sleep 5
     done
     ;;

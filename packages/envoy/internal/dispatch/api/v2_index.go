@@ -14,7 +14,7 @@ type routeIndexV2Query struct {
 type routeIndexV2Entry struct {
 	Method       string              `json:"method"`
 	Path         string              `json:"path"`
-	Auth         string              `json:"auth"`
+	Auth         routeAuth           `json:"auth"`
 	Scopes       []string            `json:"scopes"`
 	Description  string              `json:"description"`
 	Resource     string              `json:"resource"`
@@ -48,8 +48,8 @@ func routeIndexV2Entries(routes []apiRoute) []routeIndexV2Entry {
 		entry := routeIndexV2Entry{
 			Method:       route.Method,
 			Path:         route.Pattern,
-			Auth:         route.Caller.auth(),
-			Scopes:       append([]string{}, route.Caller.scopes()...),
+			Auth:         route.Auth,
+			Scopes:       append([]string{}, route.OAuthScopes...),
 			Description:  route.Description,
 			Resource:     route.Resource,
 			Kind:         string(route.Kind),

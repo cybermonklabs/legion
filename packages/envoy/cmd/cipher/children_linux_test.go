@@ -23,7 +23,6 @@ import (
 const childSignalHelper = "AGENT_SECRETS_CHILD_SIGNAL_HELPER"
 
 func init() {
-	runtime.LockOSThread()
 	if pidFile := os.Getenv(childSignalHelper); pidFile != "" {
 		os.Exit(runChildSignalHelper(pidFile))
 	}
@@ -89,14 +88,28 @@ func TestASignalKillsAnyRunningChildsGroup(t *testing.T) {
 // with one processor so the scheduler hands the starting thread to whatever runs next, then ends
 // threads (goroutines that lock their thread and return) until each is gone, and only then lets
 // the run go on: without that hold the first such goroutine runs on the starting thread, its end
-// sends the signal, and the child is killed before it can answer. The runtime parks the process's
-// main thread instead of ending it, so a start there could not show this: init locks the main
-// goroutine to that thread for the binary's life, and no test's goroutine runs on it.
+// sends the signal, and the child is killed before it can answer. A start on the process's main
+// thread, which the runtime parks instead of ending, could not show this, so the row starts the
+// run again until it starts elsewhere.
 func TestAChildLivesWhileOtherThreadsEndDuringItsRun(t *testing.T) {
 	// Not parallel: it sets the process's processor count (runtime.GOMAXPROCS); it sets a package variable the package's other tests read (onChildStep).
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	restore := onChildStep
 	t.Cleanup(func() { onChildStep = restore })
+	for attempt := 1; ; attempt++ {
+		if childLivedWhileThreadsEnded(t) {
+			return
+		}
+		if attempt == 5 {
+			t.Fatal("each of 5 runs started the child from the process's main thread, so none could show the hold")
+		}
+	}
+}
+
+// childLivedWhileThreadsEnded runs one run of TestAChildLivesWhileOtherThreadsEndDuringItsRun. It
+// answers false, having let the run end, where the run started on the main thread.
+func childLivedWhileThreadsEnded(t *testing.T) bool {
+	t.Helper()
 	dir := t.TempDir()
 	goAhead, answered := filepath.Join(dir, "go"), filepath.Join(dir, "answered")
 	// A stub with no child: where it is killed before it answers, nothing of it is left. It waits
@@ -142,18 +155,21 @@ func TestAChildLivesWhileOtherThreadsEndDuringItsRun(t *testing.T) {
 	starter := testwait.Receive(t, "the run to start its child", startedOn)
 	if starter == os.Getpid() {
 		_ = letItEnd()
-		t.Fatal("the run started its child from the process's main thread, which init locks to the main goroutine: a run there cannot show the hold")
+		return false
 	}
 	ended := endThreads(t, 8)
 	err := letItEnd()
 	if _, statErr := os.Stat(answered); statErr != nil {
 		t.Fatalf("the child was killed before it could answer (%v; the run answered %v): the thread that started it, %d, was among the threads that ended while the run waited (%t), and the parent-death signal went with it", statErr, err, starter, slices.Contains(ended, starter))
 	}
+	return true
 }
 
 // endThreads ends n threads of this process, one after another: each is a goroutine that locks its
 // thread and returns locked, which the runtime ends the thread for. It answers their thread ids,
-// once /proc no longer lists any of them. None is the main thread, which init locks.
+// once /proc no longer lists any of them. One that lands on the process's main thread unlocks it
+// before it returns: the runtime would park that thread rather than end it, and lose it for the
+// rest of the test binary's run.
 func endThreads(t *testing.T, n int) []int {
 	t.Helper()
 	ids := make([]int, 0, n)
@@ -161,9 +177,16 @@ func endThreads(t *testing.T, n int) []int {
 		id := make(chan int)
 		go func() {
 			runtime.LockOSThread()
-			id <- unix.Gettid()
+			tid := unix.Gettid()
+			if tid == os.Getpid() {
+				runtime.UnlockOSThread()
+				tid = 0
+			}
+			id <- tid
 		}()
-		ids = append(ids, <-id)
+		if tid := <-id; tid != 0 {
+			ids = append(ids, tid)
+		}
 	}
 	testwait.Until(t, "the ended threads to leave /proc (the first still listed)", func() (int, bool) {
 		for _, tid := range ids {

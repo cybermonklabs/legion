@@ -168,6 +168,9 @@ func sqlDirection(sort querySort) string {
 }
 
 func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
 	query := v2Query[eventLogV2Query](r)
 	positions, err := integerPositions(query.After, query.Before, eventIDPosition.Field, s.highestEventID(r.Context()))
 	if err != nil {
@@ -377,6 +380,9 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
 	artifact, owner, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r, readsDeleted)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -411,8 +417,9 @@ func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
-	actor, human, ok := s.admittedCaller(w, r)
-	if !ok {
+	actor, human, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	query := v2Query[referencesV2Query](r)

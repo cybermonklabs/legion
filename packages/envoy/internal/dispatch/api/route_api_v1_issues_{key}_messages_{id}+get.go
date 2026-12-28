@@ -9,7 +9,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/issues/{key}/messages/{id}",
-	Caller:      callerRule{Kind: callerSignedIn},
+	Auth:        authAny,
 	Sight:       sightPath,
 	Description: "Read one message with its deliveries and replies.",
 	Handler:     (*server).getMessage,

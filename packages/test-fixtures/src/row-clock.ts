@@ -61,7 +61,7 @@ export async function onRowClock<T>(limitMs: number, run: () => T | Promise<T>):
   }
 }
 
-export async function onHookClock<T>(run: () => Promise<T>): Promise<T> {
+export function onHookClock<T>(run: () => T): T {
   const parent = callbackClocks.getStore();
   const limitMs = stated.get(Bun.main);
   const scope: ClockScope =
@@ -76,7 +76,7 @@ export async function onHookClock<T>(run: () => Promise<T>): Promise<T> {
           ended: false,
         };
   try {
-    return await callbackClocks.run(scope, run);
+    return callbackClocks.run(scope, run);
   } finally {
     scope.ended = true;
   }

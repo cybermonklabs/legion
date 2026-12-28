@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -711,6 +710,8 @@ type volumeGuardProcess struct {
 	Marker string
 }
 
+const guardHold = 5 * time.Minute
+
 var guardHeldFile *os.File
 
 func TestThePodsProcessesAreVisibleThroughEveryProcEntry(t *testing.T) {
@@ -756,9 +757,6 @@ func TestThePodsProcessesAreVisibleThroughEveryProcEntry(t *testing.T) {
 	child.Env = append(os.Environ(), volumeGuardNamespaceEnv+"="+string(plan))
 	child.SysProcAttr = attr
 	child.Stdout, child.Stderr = output, output
-	if _, err := child.StdinPipe(); err != nil {
-		t.Fatal(err)
-	}
 	if err := child.Start(); err != nil {
 		t.Fatalf("the child in the role's namespaces: %v", err)
 	}
@@ -848,7 +846,6 @@ func TestVolumeGuardNamespaceHelper(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "volume-guard namespace child:", err)
 		os.Exit(2)
 	}
-	var pipes []io.WriteCloser
 	for _, process := range []volumeGuardProcess{
 		{Kind: "opener", Open: tree.Open, Cwd: tree.Cwd, Marker: filepath.Join(tree.Ready, "opener")},
 		{Kind: "runner", Marker: filepath.Join(tree.Ready, "runner")},
@@ -868,19 +865,12 @@ func TestVolumeGuardNamespaceHelper(t *testing.T) {
 		started.Dir = "/"
 		started.Env = append(os.Environ(), volumeGuardProcessEnv+"="+string(plan))
 		started.Stdout, started.Stderr = os.Stdout, os.Stderr
-		stdin, err := started.StdinPipe()
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "volume-guard namespace child:", process.Kind, err)
-			os.Exit(2)
-		}
-		pipes = append(pipes, stdin)
 		if err := started.Start(); err != nil {
 			fmt.Fprintln(os.Stderr, "volume-guard namespace child:", process.Kind, err)
 			os.Exit(2)
 		}
 	}
-	_, _ = io.Copy(io.Discard, os.Stdin)
-	runtime.KeepAlive(pipes)
+	time.Sleep(guardHold)
 	exitHelper(t)
 }
 
@@ -935,7 +925,7 @@ func TestVolumeGuardProcessHelper(t *testing.T) {
 	if err := os.WriteFile(plan.Marker, nil, 0o644); err != nil {
 		fail(err)
 	}
-	_, _ = io.Copy(io.Discard, os.Stdin)
+	time.Sleep(guardHold)
 	exitHelper(t)
 }
 

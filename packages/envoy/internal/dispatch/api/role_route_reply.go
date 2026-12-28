@@ -42,22 +42,15 @@ func (s *server) roleHolderReplyOf(r *http.Request, actor model.Actor, id, query
 	if err != nil {
 		return roleHolderReply{}, fmt.Errorf("read the route and the attempt that the reply to %s answers: %w", id, err)
 	}
-	principal, err := s.callerPrincipal(r)
-	if err != nil {
-		return roleHolderReply{}, err
-	}
-	return s.lookUpRoleHolderReply(r.Context(), route, attemptSession, actor, principal)
+	return s.lookUpRoleHolderReply(r.Context(), route, attemptSession, actor, s.callerPrincipal(r))
 }
 
-func (s *server) callerPrincipal(r *http.Request) (string, error) {
-	actor, resolved, err := s.brokerCredentialActor(r)
-	if err != nil {
-		return "", err
-	}
+func (s *server) callerPrincipal(r *http.Request) string {
+	actor, resolved := s.brokerCredentialActor(r)
 	if !resolved || actor.Credential == nil {
-		return "", nil
+		return ""
 	}
-	return actor.Credential.Principal, nil
+	return actor.Credential.Principal
 }
 
 func (s *server) lookUpRoleHolderReply(ctx context.Context, route string, attemptSession *string, actor model.Actor, actsFor string) (roleHolderReply, error) {

@@ -185,15 +185,14 @@ const json = (value: unknown): string => {
 const same = (a: Binding | undefined, b: Binding | undefined): boolean =>
   a === b || json(a ?? null) === json(b ?? null);
 
-/** What `read` answers for a syntax node, or for a unit that holds a tree, kept with it: no reader
- *  changes a tree, and each asks for the same readings many times. */
-export function once<T, K extends object = Node>(read: (of: K) => T): (of: K) => T {
-  const known = new WeakMap<K, { answer: T }>();
-  return (of) => {
-    let kept = known.get(of);
+/** What `read` answers for a syntax node, kept with the node, whose tree never changes. */
+function once<T>(read: (node: Node) => T): (node: Node) => T {
+  const known = new WeakMap<Node, { answer: T }>();
+  return (node) => {
+    let kept = known.get(node);
     if (kept === undefined) {
-      kept = { answer: read(of) };
-      known.set(of, kept);
+      kept = { answer: read(node) };
+      known.set(node, kept);
     }
     return kept.answer;
   };
@@ -391,16 +390,12 @@ function parseTexts(texts: readonly string[]): void {
     encoding: "utf8",
     maxBuffer: 1 << 30,
   });
-  const answers = run.stdout?.split("\n") ?? [];
-  const unfinished = answers.pop();
-  if (run.status !== 0 || unfinished || answers.length !== unread.length) {
-    const cut = unfinished ? ", and its output ends inside another answer" : "";
-    const failed = run.signal ?? (run.status ? `exit ${run.status}` : "");
-    const said = (run.stderr || (run.error ? String(run.error) : "")).trim();
+  const lines = run.stdout?.split("\n") ?? [];
+  const answers = lines.at(-1) === "" ? lines.slice(0, -1) : lines;
+  if (run.status !== 0 || answers.length !== unread.length)
     throw new Error(
-      `the source scan cannot parse shell: shelltree answered ${answers.length} of ${unread.length} texts${cut}${failed && `, and ended with ${failed}`}${said && `: ${said}`}`
+      `the source scan cannot parse shell: shelltree answered ${answers.length} of ${unread.length} texts: ${(run.stderr || String(run.error)).trim()}`
     );
-  }
   unread.forEach((text, at) => {
     const answer = JSON.parse(answers[at] as string) as { tree: Node } | { error: string };
     parsedTexts.set(
@@ -1601,6 +1596,7 @@ function runTrap(
   }
 }
 
+/** Where trap's action stands among its arguments, given the first of them. */
 function trapActionAt(first: string | undefined): number {
   return first === "--" ? 1 : 0;
 }
@@ -2121,11 +2117,10 @@ function evaluateSubstitution(
   return unknown("a command substitution this scan does not run");
 }
 
-/** Walks each script of `scripts`, read in the checkout `tree`. A script whose text begins with `#!`
+/** Walks each script of `scripts`, read in the checkout `tree`. A script that is executable
  *  runs: its `$0` and `${BASH_SOURCE[0]}` are itself, and nothing outside it is known but what
- *  `assumptions` says. Its mode is not read, since a remote build gives every file the executable
- *  bit. A script without `#!` that no source of the walk reaches is a library with a caller the
- *  scan cannot see, so nothing is known in it, its `$0` and working
+ *  `assumptions` says. A script that is not executable and that no source of the walk reaches is
+ *  a library with a caller the scan cannot see, so nothing is known in it, its `$0` and working
  *  directory included. At the end of each script, each trap it set runs (`Trap`). A function is
  *  walked only where something calls it: by name, through a value the scan knows, or from a
  *  trap's text. */
@@ -2188,12 +2183,9 @@ export function scanSources(
       run(walk, trap.key, trap.text, list(trap.tree, "Stmts"), when);
     }
   };
-  const runs = (path: string): boolean => {
-    const script = parse(path);
-    return "tree" in script && script.text.startsWith("#!");
-  };
-  for (const path of scripts) if (runs(path)) start(path, true);
-  for (const path of scripts) if (!walk.read.has(path)) start(path, false);
+  const executable = (path: string): boolean => ((fileAt(walk, path)?.mode ?? 0) & 0o111) !== 0;
+  for (const path of scripts) if (executable(path)) start(path, true);
+  for (const path of scripts) if (!executable(path) && !walk.read.has(path)) start(path, false);
   return {
     read: [...walk.read],
     refused: [...walk.refused].map(([at, why]) => `${at}: ${why}`),

@@ -32,12 +32,9 @@ func WithOwnerRules(ctx context.Context, route string, rules []OwnerRule) contex
 	return context.WithValue(ctx, ownerRulesKey{}, &declaredRules{route: route, rules: rules})
 }
 
-var undeclaredRuleObserver func(ctx context.Context, route string, rule OwnerRule)
-
-// ObserveUndeclaredRulesForTest has observe hear each refusal of a rule that a route does not declare. A
-// test binary sets it before its tests run.
-func ObserveUndeclaredRulesForTest(observe func(ctx context.Context, route string, rule OwnerRule)) {
-	undeclaredRuleObserver = observe
+// RequireOwnerRule checks a route's declaration without changing the database role.
+func RequireOwnerRule(ctx context.Context, rule OwnerRule) error {
+	return checkOwnerRule(ctx, rule)
 }
 
 func checkOwnerRule(ctx context.Context, rule OwnerRule) error {
@@ -45,12 +42,11 @@ func checkOwnerRule(ctx context.Context, rule OwnerRule) error {
 	if declared == nil || slices.Contains(declared.rules, rule) {
 		return nil
 	}
-	if undeclaredRuleObserver != nil {
-		undeclaredRuleObserver(ctx, declared.route, rule)
-	}
 	return fmt.Errorf("%s: owner rule %q: %w", declared.route, rule, ErrOwnerRuleNotDeclared)
 }
 
+// requireStatementRules refuses a request's statement that calls a function which reads hidden rows
+// under a rule its route does not declare.
 func requireStatementRules(ctx context.Context, sql string) error {
 	if !strings.Contains(sql, "dispatch_issue_inherited_values(") {
 		return nil
@@ -69,7 +65,7 @@ func requireBatchRules(ctx context.Context, batch *pgx.Batch) error {
 
 const (
 	switchToOwnerSQL = `select set_config('role', 'none', true)`
-	switchBackSQL    = `select ` + requestRoleSQL
+	switchBackSQL    = `select set_config('role', '` + RequestRole + `', true)`
 )
 
 // AsOwner runs a declared operation on the same transaction and restores RequestRole before returning.

@@ -199,6 +199,9 @@ func scanNearCopyCheck(row pgx.Row, check *model.NearCopyCheck) error {
 }
 
 func (s *server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
 	query := r.URL.Query()
 	page := model.NearCopyChecksPage{
 		Project: strings.TrimSpace(query.Get("project")),
@@ -280,6 +283,9 @@ func (s *server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) getNearCopyCheck(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
 	if !requireUUIDPath(w, r, "near_copy_check", apicode.NearCopyCheckIDInput) {
 		return
 	}

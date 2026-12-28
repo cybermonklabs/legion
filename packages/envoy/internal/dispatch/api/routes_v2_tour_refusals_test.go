@@ -24,9 +24,10 @@ import (
 )
 
 type tourRefusal struct {
-	Name             string
-	Change           func(t *testing.T, tour *routeTour, request tourRequest) tourRequest
-	Code             apicode.Code
+	Name   string
+	Change func(t *testing.T, tour *routeTour, request tourRequest) tourRequest
+	Code   apicode.Code
+	// ExplicitResponse requires a response at Code's status, not the operation's default.
 	ExplicitResponse bool
 }
 
@@ -262,11 +263,13 @@ func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 			})
 			for _, missing := range step.Missing {
 				t.Run("{"+missing.Param+"} naming no stored object", func(t *testing.T) {
-					request := missing.naming(route, setup)
+					request := setup
+					request.Path = maps.Clone(request.Path)
+					request.Path[missing.Param] = missing.Value
 					contract.holdRefusal(t, route, tour, request, missing.Code)
 				})
 			}
-			if route.Caller.Kind != callerNone {
+			if route.Auth != authPublic {
 				t.Run("no credential", func(t *testing.T) {
 					request := setup
 					request.As = tourCaller{}

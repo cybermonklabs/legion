@@ -2,7 +2,7 @@ import { existsSync, fstatSync, statSync } from "node:fs";
 import { basename, extname, join, normalize } from "node:path";
 
 import { webDistOf } from "../harness-processes";
-import { stubListening } from "./origin";
+import { stubPort } from "./origin";
 
 const dist = webDistOf("a");
 
@@ -48,7 +48,7 @@ const recordedRoutes = /^\/(api|auth)(\/|$)/;
 
 const server = Bun.serve({
   hostname: "127.0.0.1",
-  port: 0,
+  port: stubPort(),
   fetch(request) {
     const path = new URL(request.url).pathname;
     if (recordedRoutes.test(path)) {
@@ -81,9 +81,7 @@ const server = Bun.serve({
   },
 });
 
-const listening = `dispatch stub static server: listening ${server.url} over ${dist}`;
-if (!stubListening.test(listening)) throw new Error(`stubListening does not match: ${listening}`);
-console.log(listening);
+console.log(`dispatch stub static server: listening ${server.url} over ${dist}`);
 
 const stdin = fstatSync(0);
 if (stdin.isFIFO() || stdin.isSocket()) {

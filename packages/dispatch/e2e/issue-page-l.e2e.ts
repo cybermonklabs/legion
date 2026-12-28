@@ -328,7 +328,6 @@ test("a reply is drawn under the entry it answers, and every node takes a reply 
 
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
-    await expectOpeningLanded(page);
     const folds = nodeRows(page).getByRole("button", { exact: true, name: CONTROL_LABELS.unfold });
     for (let pressed = 0; pressed < 20 && (await folds.count()) > 0; pressed += 1) {
       await folds.first().click();
@@ -459,7 +458,6 @@ test("a reply typed at once after the mention the box writes for an agent is sto
     );
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
-    await expectOpeningLanded(page);
     await unfoldEveryBranch(page);
     await openEveryDeeperBranch(page);
     const row = await focusRow(page, agents.id);

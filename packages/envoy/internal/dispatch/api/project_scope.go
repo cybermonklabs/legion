@@ -19,37 +19,31 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (s *server) brokerCredentialActor(r *http.Request) (model.Actor, bool, error) {
-	actor, _, ok := admittedCallerOf(r)
-	if !ok {
-		return model.Actor{}, false, errNoAdmittedCaller
-	}
+func (s *server) brokerCredentialActor(r *http.Request) (model.Actor, bool) {
 	if _, presented := ciphertoken.Presented(r); !presented {
-		return model.Actor{}, false, nil
+		return model.Actor{}, false
 	}
-	return actor, true, nil
+	actor, _, err := s.optionalActor(r)
+	if err != nil {
+		return model.Actor{}, false
+	}
+	return actor, true
 }
 
-func (s *server) callerProject(r *http.Request) (string, bool, error) {
-	actor, broker, err := s.brokerCredentialActor(r)
-	if err != nil {
-		return "", false, err
+func (s *server) callerProject(r *http.Request) (string, bool) {
+	actor, resolved := s.brokerCredentialActor(r)
+	if !resolved || actor.Project == nil || *actor.Project == "" {
+		return "", false
 	}
-	if !broker || actor.Project == nil || *actor.Project == "" {
-		return "", false, nil
-	}
-	return *actor.Project, true, nil
+	return *actor.Project, true
 }
 
-func (s *server) callerSession(r *http.Request) (string, bool, error) {
-	actor, broker, err := s.brokerCredentialActor(r)
-	if err != nil {
-		return "", false, err
+func (s *server) callerSession(r *http.Request) (string, bool) {
+	actor, resolved := s.brokerCredentialActor(r)
+	if !resolved || actor.Kind != "session" || actor.ID == "" {
+		return "", false
 	}
-	if !broker || actor.Kind != "session" || actor.ID == "" {
-		return "", false, nil
-	}
-	return actor.ID, true, nil
+	return actor.ID, true
 }
 
 type projectResolver func(ctx context.Context, q store.Queryer, r *http.Request) (project string, private bool, err error)
@@ -294,6 +288,8 @@ func unaddressed(err error) bool {
 	return errors.Is(err, pgx.ErrNoRows) || store.ReadSQLState(err).Is(pgerrcode.InvalidTextRepresentation)
 }
 
+// withinProjectScope runs the project check in front of one mutating route's handler. The row's
+// class is decided once here, at mount, as withinSessionScope decides its own: a class this
 func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	switch route.Scope {
 	case scopeProject:
@@ -302,11 +298,7 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 		namesDocumentByID := readsDocumentByID(route, documentRowOf(route))
 		if !addressed {
 			return func(w http.ResponseWriter, r *http.Request) {
-				covers, scoped, err := s.callerProject(r)
-				if err != nil {
-					s.writeHandlerError(w, r, err)
-					return
-				}
+				covers, scoped := s.callerProject(r)
 				if !scoped {
 					handler(w, r)
 					return
@@ -315,25 +307,19 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 			}
 		}
 		return func(w http.ResponseWriter, r *http.Request) {
-			caller, broker, err := s.brokerCredentialActor(r)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			if !broker || caller.Project == nil || *caller.Project == "" {
+			covers, scoped := s.callerProject(r)
+			if !scoped {
 				handler(w, r)
 				return
 			}
-			covers := *caller.Project
+			caller, _ := s.brokerCredentialActor(r)
 			r = requestWithViewer(r, caller)
 			viewer, err := s.requestViewer(r.Context())
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			resultsOnly := caller.Credential != nil && caller.Credential.ResultsOnly
-			delegated := caller.Credential != nil && caller.Credential.Delegated && !route.DelegationRead
-			credential := access.Credential{Listed: []string{covers}, Restricted: resultsOnly || viewer.Restricted || delegated || route.OwnProjectOnly}
+			credential := access.Credential{Listed: []string{covers}, Restricted: resultsOnlyRequest(r) || viewer.Restricted || (delegatedRequest(r) && !route.DelegationRead)}
 			belongsTo, private, err := resolveProjectScope(r.Context(), s.deps.Store.Pool, r, resolve)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
@@ -362,11 +348,7 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 		}
 	case scopeDeployment:
 		return func(w http.ResponseWriter, r *http.Request) {
-			covers, scoped, err := s.callerProject(r)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
+			covers, scoped := s.callerProject(r)
 			if !scoped {
 				handler(w, r)
 				return
@@ -385,18 +367,31 @@ func outsideProjectScopeError(covers string) *apiError {
 		"this request's credential names project %s, and this write resolves to no project", covers)
 }
 
-func (s *server) refusesSessionOtherThanProved(w http.ResponseWriter, r *http.Request, method, pattern, addressed string) bool {
-	proved, provedOne, err := s.callerSession(r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return true
+func (s *server) withinSessionScope(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	if !addressesOneSession(route) {
+		return handler
 	}
+	mounted := route
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.refusesAnotherSession(w, r, mounted, r.PathValue(mounted.SessionPath)) {
+			return
+		}
+		handler(w, r)
+	}
+}
+
+func (s *server) refusesAnotherSession(w http.ResponseWriter, r *http.Request, route apiRoute, addressed string) bool {
+	return len(route.OAuthScopes) == 0 && s.refusesSessionOtherThanProved(w, r, route, addressed)
+}
+
+func (s *server) refusesSessionOtherThanProved(w http.ResponseWriter, r *http.Request, route apiRoute, addressed string) bool {
+	proved, provedOne := s.callerSession(r)
 	if !provedOne || addressed == proved {
 		return false
 	}
 	writeError(w, r, apicode.SessionScope, fmt.Sprintf(
 		"this request's credential acts for a session of its own. %s %s writes into session %s. GET /api/v1/whoami names the credential's session",
-		method, pattern, addressed))
+		route.Method, route.Pattern, addressed))
 	return true
 }
 
@@ -404,22 +399,15 @@ func addressesOneSession(route apiRoute) bool {
 	return route.Scope == scopeSession && route.SessionPath != ""
 }
 
+// check on writes other than a caller-introspection POST (refuseLimitedToken). On such a
 func (s *server) writeNeedsASignedInPerson(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	deploysScope := route.DeploysScope
 	return func(w http.ResponseWriter, r *http.Request) {
-		caller, _, ok := s.admittedCaller(w, r)
-		if !ok {
-			return
-		}
-		if !deploysScope && caller.Credential != nil && caller.Credential.DeploysOnly {
+		if !deploysScope && deploysOnlyRequest(r) {
 			writeError(w, r, apicode.DeploysOnlyToken, s.deploysRefusal)
 			return
 		}
-		service, required, err := s.signInRequired(r)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
+		service, required := s.signInRequired(r)
 		if !required {
 			handler(w, r)
 			return
@@ -431,15 +419,12 @@ func (s *server) writeNeedsASignedInPerson(route apiRoute, handler http.HandlerF
 	}
 }
 
-func (s *server) signInRequired(r *http.Request) (string, bool, error) {
-	actor, broker, err := s.brokerCredentialActor(r)
-	if err != nil {
-		return "", false, err
+func (s *server) signInRequired(r *http.Request) (string, bool) {
+	actor, resolved := s.brokerCredentialActor(r)
+	if !resolved || actor.Owner != nil || actor.Service == nil || writesAsItsService(actor.Credential) || (actor.Credential != nil && actor.Credential.ReadOnly) {
+		return "", false
 	}
-	if !broker || actor.Owner != nil || actor.Service == nil || writesAsItsService(actor.Credential) || (actor.Credential != nil && actor.Credential.ReadOnly) {
-		return "", false, nil
-	}
-	return *actor.Service, true, nil
+	return *actor.Service, true
 }
 
 var writingServiceScopes = []string{ciphertoken.ProjectScopeNamed, ciphertoken.ProjectScopePublic, ciphertoken.ProjectScopeDeploys}
@@ -448,6 +433,7 @@ func writesAsItsService(credential *model.Credential) bool {
 	return credential != nil && slices.Contains(writingServiceScopes, credential.ProjectScope)
 }
 
+// withinSessionScope and the handlers behind it, and scopeNoWrite by writing nothing at all.
 func (s *server) undecidableWrites(routes []apiRoute) []string {
 	var undecidable []string
 	for _, route := range routes {

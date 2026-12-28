@@ -725,7 +725,6 @@ func (r *contractProofRow) quietAfterFailure() {
 			return false
 		}
 		req.Header.Set("Authorization", "Bearer "+testOperatorToken)
-		req.Header.Set("Legion-Plugin-Contract", strconv.Itoa(api.DaemonAPIVersion()))
 		response, err := r.api.client.Do(req)
 		if err != nil {
 			return false

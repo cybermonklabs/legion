@@ -156,12 +156,8 @@ func (s *server) preflightIssueWriteTargets(ctx context.Context, call issueWrite
 	if err != nil {
 		return err
 	}
-	adds, _, err := normalizeNeedsChange(input.NeedsAdd, input.NeedsRemove, call.seenBlockers)
-	if err != nil {
-		return err
-	}
 	if input.NeedsAdd != nil {
-		waits = needsAddWaits(adds)
+		waits = needsAddWaits(*input.NeedsAdd)
 	}
 	parentKey := ""
 	if parent != nil {

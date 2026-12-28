@@ -82,8 +82,9 @@ func (s *server) getDesignGateChanges(w http.ResponseWriter, r *http.Request) {
 }
 
 func readVisibleDay[T any](s *server, w http.ResponseWriter, r *http.Request, dayText, statement string) (rows []T, ok bool) {
-	caller, _, ok := s.admittedCaller(w, r)
-	if !ok {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return nil, false
 	}
 	day, err := time.Parse(time.DateOnly, dayText)

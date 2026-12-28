@@ -6,9 +6,9 @@ import { LegionWaitNewsRequest, LegionWaitRequest } from "@legion/contracts/legi
 import { bearerCredential } from "@legion/envoy-client/bearer"
 import { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
-import { memoryRoot } from "@legion/test-fixtures/memory-root"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import {
   type TemporaryDirectoryMaker,
@@ -60,18 +60,12 @@ export const registration = {
   promptAgents: [],
 }
 
-const STATE_NEED = 8 * 1024 * 1024
-
 export function codexRoleFixture() {
-  const root = memoryRoot({ need: STATE_NEED })
-  const queueSocketRefusal = (parent: string) =>
-    socketPathRefusal(join(parent, "codex-phase-XXXXXX", "launch-3", "queue.sock"))
-  const scratch = temporaryDirectories("codex-role-server-", { root })
+  const scratch = temporaryDirectories("codex-role-server-")
   const socketScratch = temporaryDirectories("codex-phase-", {
-    root:
-      queueSocketRefusal(root) === undefined
-        ? root
-        : socketRoot("the native queue socket", queueSocketRefusal),
+    root: socketRoot("the native queue socket", (parent) =>
+      socketPathRefusal(join(parent, "codex-phase-XXXXXX", "launch-3", "queue.sock")),
+    ),
   })
   return { scratch, socketScratch, checkNativePhaseWait: checkNativePhaseWait.bind(null, socketScratch) }
 }
@@ -82,7 +76,6 @@ export async function startPhaseFixture(options: {
   readonly generation: number
   readonly thread?: string
   readonly env?: Readonly<Record<string, string>>
-  readonly holdQueue?: boolean
   readonly initialWait?: { readonly waitingOn: string; readonly id: string }
   readonly lifecyclePreload?: string
 }) {
@@ -104,13 +97,7 @@ export async function startPhaseFixture(options: {
     JSON.stringify({ threadId: thread, transcriptPath }),
     { mode: 0o600 },
   )
-  const queueHold = `${codex}.held`
-  if (options.holdQueue === true) await writeFile(queueHold, "")
-  await writeFile(
-    codex,
-    '#!/bin/sh\nprintf "%s" "$6" > "$0.queued"\nwhile [ -e "$0.held" ]; do sleep 0.02; done\n',
-    { mode: 0o700 },
-  )
+  await writeFile(codex, '#!/bin/sh\nprintf "%s" "$6" > "$0.queued"\n', { mode: 0o700 })
   const child = {
     cwd: home,
     env: {
@@ -200,7 +187,6 @@ export async function startPhaseFixture(options: {
   return {
     queueSocket,
     queuedReminder: `${codex}.queued`,
-    releaseQueue: () => unlink(queueHold),
     transcriptPath,
     updateDirectory: `${marker}.update`,
     env: child.env,
@@ -344,6 +330,7 @@ async function checkNativePhaseWait(
   const competingReplacement =
     control === "uncommitted replacement" || control === "committed replacement"
   const crashedHookConfirmation = control === "crashed hook confirmation"
+  useRowGuard(competingReplacement || crashedHookConfirmation ? 10_000 : 7_000)
   const home = socketScratch()
   const reports: z.output<typeof LegionWaitNewsRequest>[] = []
   const replacementCommitted = control === "committed replacement"

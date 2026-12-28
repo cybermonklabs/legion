@@ -5,7 +5,6 @@ import (
 	"strconv"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -29,26 +28,19 @@ func (s *server) disconnectGitHubAccount(w http.ResponseWriter, r *http.Request)
 	s.githubAccount(w, r, true)
 }
 
-func (s *server) browserPrincipal(r *http.Request, person string) (principal auth.Principal, verified, served bool, err error) {
-	principals, served := s.deps.Identity.(identity.PrincipalIdentity)
-	if !served {
-		return auth.Principal{}, false, false, nil
-	}
-	principal, verified, err = principals.Principal(r, person)
-	return principal, verified, true, err
-}
-
 func (s *server) githubAccount(w http.ResponseWriter, r *http.Request, disconnect bool) {
-	caller, _, ok := s.admittedCaller(w, r)
-	if !ok {
+	caller, human, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	principal, verified, served, err := s.browserPrincipal(r, caller.ID)
-	if !served {
+	principals, browser := s.deps.Identity.(identity.PrincipalIdentity)
+	if !human || !browser {
 		writeError(w, r, apicode.BrowserSignInRequired,
 			"a GitHub account is linked to a person's verified browser sign-in, and this request's credential is no verified browser sign-in")
 		return
 	}
+	principal, verified, err := principals.Principal(r, caller.ID)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return

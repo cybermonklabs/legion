@@ -16,6 +16,9 @@ type serverProcessesQuery struct {
 }
 
 func (s *server) listServerProcesses(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
 	live, err := processes.Live(r.Context(), s.deps.Store.Pool)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

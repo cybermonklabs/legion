@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func init() { addTourSteps("misc", miscTourSteps) }
@@ -296,7 +298,13 @@ func miscTourSteps() []tourStep {
 		{
 			Method: http.MethodGet, Pattern: "/request-keys/{key}/received", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				key := receivingRequestKey(t, tour.served, "tour-")
+				key := "tour-" + uuid.NewString()
+				body, stop := tour.served.receiving.start(model.CanonicalLogin("alice"), key,
+					io.NopCloser(strings.NewReader("arriving")), int64(len("arriving")))
+				testcleanup.Add(t, stop)
+				if _, err := io.CopyN(io.Discard, body, 3); err != nil {
+					t.Fatal(err)
+				}
 				return tourRequest{Path: map[string]string{"key": key}, As: alice}
 			},
 		},

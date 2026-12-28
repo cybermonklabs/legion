@@ -1,4 +1,4 @@
-# shellcheck shell=bash
+#!/usr/bin/env bash
 daemon_rig_plugin() {
   local root=$1 home_dir=$2 omp=$3 token=$4 project=$5 contract=$6 plugins
   mkdir -p "$home_dir"

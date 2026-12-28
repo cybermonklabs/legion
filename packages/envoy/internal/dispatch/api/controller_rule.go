@@ -72,10 +72,7 @@ func (s *server) admitController(r *http.Request, route apiRoute, caller model.A
 	if err != nil || project == "" {
 		return r, false, err
 	}
-	callerProject, _, err := s.callerProject(r)
-	if err != nil {
-		return r, false, err
-	}
+	callerProject, _ := s.callerProject(r)
 	role, err := controllerRole(r.Context(), pool, issueWriter{actor: caller, credential: caller.Credential, callerProject: callerProject}, project)
 	if err != nil || role == "" {
 		return r, false, err
@@ -89,17 +86,17 @@ func (s *server) admitController(r *http.Request, route apiRoute, caller model.A
 }
 
 func (s *server) gateControllerRule(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	if route.Caller.alternative() != controllerRule {
+	if route.OAuthAlternative != controllerRule {
 		return handler
 	}
-	scopes := route.Caller.scopes()
 	return func(w http.ResponseWriter, r *http.Request) {
-		caller, _, ok := s.admittedCaller(w, r)
-		if !ok {
+		caller, _, err := s.optionalActor(r)
+		if err != nil {
+			s.writeAuthenticationError(w, r, err)
 			return
 		}
 		missing := ""
-		for _, scope := range scopes {
+		for _, scope := range route.OAuthScopes {
 			if !caller.Credential.Holds(scope) {
 				missing = scope
 				break
@@ -152,8 +149,8 @@ func controllerRuleFaults(routes []apiRoute) []string {
 	}
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
-		if route.Caller.alternative() == controllerRule {
-			if fault := placed(route, route.Caller.scopes()); fault != "" {
+		if route.OAuthAlternative == controllerRule {
+			if fault := placed(route, route.OAuthScopes); fault != "" {
 				faults = append(faults, name+": "+fault)
 			}
 		}

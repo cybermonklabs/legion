@@ -31,8 +31,6 @@ var ErrNoHolder = errors.New("no live session holds the role")
 
 var ErrHolderUnresponsive = errors.New("the role's holder is unresponsive")
 
-var ErrPublishRefused = errors.New("the listener refused the publish")
-
 const (
 	ReasonHolderLapsed = roleholder.HolderLapsed
 	StateLive          = "live"
@@ -153,9 +151,6 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 		return published{kept: true}, nil
 	}
 	answered, cut, readErr := redact.ReadBounded(response.Body, refusalBodyLimit)
-	if readErr == nil && cut {
-		_, readErr = io.Copy(io.Discard, response.Body)
-	}
 	if readErr != nil {
 		return published{}, unreadAnswer("publish notice to "+topic, response.Status, readErr)
 	}
@@ -177,14 +172,6 @@ func storedFor(body io.Reader) string {
 
 func publishRefusal(op fault.Op, status int, body []byte, refusal error) error {
 	failure := fault.EnvoyPublishFailure(op, status, body, refusal)
-	err := typedPublishError(failure, status, refusal)
-	if failure.Refused {
-		return refusedPublish{err}
-	}
-	return err
-}
-
-func typedPublishError(failure fault.EnvoyDelivery, status int, refusal error) error {
 	switch failure.Class {
 	case fault.Gone:
 		return fmt.Errorf("%w: %w", refusal, ErrNoHolder)
@@ -205,12 +192,6 @@ func typedPublishError(failure fault.EnvoyDelivery, status int, refusal error) e
 	}
 	return refusal
 }
-
-type refusedPublish struct{ error }
-
-func (r refusedPublish) Unwrap() error { return r.error }
-
-func (refusedPublish) Is(target error) bool { return target == ErrPublishRefused }
 
 type SessionDeleted struct {
 	Deleted bool

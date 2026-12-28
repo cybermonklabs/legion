@@ -7,7 +7,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodDelete,
 	Pattern:     "/api/v1/artifacts/{id}/_test/write-pauses/{point}",
-	Caller:      callerRule{Kind: callerSignedIn},
+	Auth:        authAny,
 	Sight:       sightPath,
 	Description: "Test hook: release the write of caller content parked at the pause and disarm it.",
 	Handler:     (*server).releaseWritePause,

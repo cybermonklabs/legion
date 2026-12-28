@@ -7,7 +7,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/artifacts/_test/quiesce",
-	Caller:      callerRule{Kind: callerSignedIn},
+	Auth:        authAny,
 	Sight:       sightDeployment,
 	Description: "Test hook: close every live document on every process and finish the settlements in flight.",
 	Handler:     (*server).quiesceDocuments,

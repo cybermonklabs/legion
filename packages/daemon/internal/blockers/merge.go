@@ -20,10 +20,7 @@ func (row Row) currentMerge() *record.BlockerMerge {
 }
 
 func UnfinishedStarted(rows map[string]Row, key string) []string {
-	return unfinishedStarted(rows, key, rows[key])
-}
-
-func unfinishedStarted(rows map[string]Row, key string, row Row) []string {
+	row := rows[key]
 	unfinished := []string{}
 	for _, blocker := range row.Blockers {
 		if row.Accepted[blocker] != "" || finished(rows, blocker) {
@@ -35,14 +32,4 @@ func unfinishedStarted(rows map[string]Row, key string, row Row) []string {
 		}
 	}
 	return unfinished
-}
-
-// Blocking is what holds a declared wait of a started issue: the blockers UnfinishedStarted
-// names under the acceptances of the issue's own generation, as JudgeLine reads them.
-func Blocking(rows map[string]Row, issue record.Issue) []string {
-	row := rows[issue.Key]
-	if row.acceptedGeneration != issue.Generation {
-		row.Accepted = nil
-	}
-	return unfinishedStarted(rows, issue.Key, row)
 }

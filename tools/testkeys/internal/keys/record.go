@@ -3,7 +3,6 @@ package keys
 import (
 	"bytes"
 	"compress/gzip"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -13,60 +12,25 @@ import (
 	"github.com/sjawhar/legion/tools/testkeys/internal/summary"
 )
 
-var packageFormat = fmt.Sprint("package/v", summary.Format)
+const recordFormat = 4
 
 type record struct {
-	Format  string           `json:"format"`
+	Format  int              `json:"format"`
 	Shape   string           `json:"shape"`
 	Summary *summary.Summary `json:"summary"`
 }
 
-const exportsFormat = "exports/v1"
-
 type exportsRecord struct {
-	Format string `json:"format"`
+	Format int    `json:"format"`
 	Path   string `json:"path"`
 	Data   []byte `json:"data,omitempty"`
 	Failed string `json:"failed,omitempty"`
 }
 
-const keysetFormat = "binary/v4"
-
 type keysetRecord struct {
-	Format string    `json:"format"`
+	Format int       `json:"format"`
 	Tests  []TestKey `json:"tests"`
 	Groups []Group   `json:"groups,omitempty"`
-}
-
-type envelope struct {
-	Key    string `json:"key"`
-	Record any    `json:"record"`
-}
-
-func (r *run) keepRecord(ctx context.Context, key string, v any) {
-	if r.e.Fresh {
-		return
-	}
-	b, err := encode(envelope{Key: key, Record: v})
-	if err == nil {
-		err = r.e.Store.Put(ctx, key, b)
-	}
-	if err != nil {
-		r.errs.Add(1)
-	}
-}
-
-func (r *run) readRecord(ctx context.Context, key string, v any) bool {
-	if r.e.Fresh {
-		return false
-	}
-	b, ok, err := r.e.Store.Get(ctx, key)
-	if err != nil {
-		r.errs.Add(1)
-		return false
-	}
-	env := envelope{Record: v}
-	return ok && decode(b, &env) == nil && env.Key == key
 }
 
 func encode(v any) ([]byte, error) {
@@ -93,9 +57,15 @@ func decode(b []byte, v any) error {
 	return json.Unmarshal(raw, v)
 }
 
-func soundRecord(rec *record, path string) bool {
-	return rec.Format == packageFormat && rec.Shape != "" && rec.Summary != nil &&
-		rec.Summary.Format == summary.Format && rec.Summary.Path == path
+func decodeRecord(b []byte, path string) (*record, error) {
+	var r record
+	if err := decode(b, &r); err != nil {
+		return nil, err
+	}
+	if r.Format != recordFormat || r.Shape == "" || r.Summary == nil || r.Summary.Format != summary.Format || r.Summary.Path != path {
+		return nil, fmt.Errorf("record of %s has another format or package", path)
+	}
+	return &r, nil
 }
 
 func hashBytes(b []byte) string {

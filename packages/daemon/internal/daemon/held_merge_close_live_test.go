@@ -544,12 +544,12 @@ func (r *heldMergeCloseLive) statusRowsRan(c *heldMergeChild) {
 
 func (r *heldMergeCloseLive) staysFor(assertion string, c *heldMergeChild, stands func(api.Issue) string) {
 	r.t.Helper()
-	var why string
-	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
-		why = stands(r.issue(c.key))
-		return why != ""
-	}) {
-		r.fails(assertion, "within %s: %s", liveSettle, why)
+	deadline := time.Now().Add(liveSettle)
+	for time.Now().Before(deadline) {
+		if why := stands(r.issue(c.key)); why != "" {
+			r.fails(assertion, "within %s: %s", liveSettle, why)
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }
 

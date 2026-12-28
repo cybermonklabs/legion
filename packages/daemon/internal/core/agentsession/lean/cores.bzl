@@ -170,10 +170,7 @@ _lean_object_aspect = aspect(
 
 def _lean_archive_impl(ctx):
     archive = ctx.actions.declare_file(ctx.label.name + ".a")
-    toolchain = ctx.attr.toolchain[DefaultInfo].files.to_list()
-    llvm_ar = _toolchain_file(toolchain, "/bin/llvm-ar")
-    lib_dir = llvm_ar.dirname[:-len("/bin")] + "/lib"
-    shared_libraries = [f for f in toolchain if f.dirname == lib_dir and ".so" in f.basename]
+    llvm_ar = _toolchain_file(ctx.attr.toolchain[DefaultInfo].files.to_list(), "/bin/llvm-ar")
     objects = ctx.attr.module[LeanObjectsInfo].objects
     args = ctx.actions.args()
     args.add("rcs", archive)
@@ -182,7 +179,7 @@ def _lean_archive_impl(ctx):
     ctx.actions.run(
         executable = llvm_ar,
         arguments = [args],
-        inputs = depset(shared_libraries, transitive = [objects]),
+        inputs = objects,
         outputs = [archive],
         mnemonic = "LeanArchive",
         progress_message = "Archiving %{label}",

@@ -20,7 +20,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -40,7 +39,6 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	envoystore "github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestMain(m *testing.M) {
@@ -127,11 +125,11 @@ type rig struct {
 	broker   *events.Broker
 	sent     *recorder
 	// relay is the API server's relay of the delivery intents its writes commit
-	// (api.Background.RelayIntent), which this rig's outbox is given as cmd/dispatch gives it.
+	// (api.Background.RelayIntent, dispatch://INFRA-7343), which this rig's outbox is given as
+	// cmd/dispatch gives it: a comment's mention is a destination of its event, and the event is
+	// published only once the relay has settled it.
 	relay model.RelayFunc
 }
-
-const leaseNoRunOutlasts = "1 hour"
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
@@ -164,9 +162,7 @@ func newRig(t *testing.T) *rig {
 	}))
 	t.Cleanup(listener.Close)
 
-	database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
-		config.ConnConfig.RuntimeParams[model.DeliveryClaimLapseSetting] = leaseNoRunOutlasts
-	})
+	database := storetest.Open(t)
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
 	t.Cleanup(func() {
@@ -273,9 +269,7 @@ func (r *rig) comment(t *testing.T, target, login, actor string, body map[string
 	return r.call(t, http.MethodPost, target, login, actor, body, http.StatusCreated)["id"].(string)
 }
 
-// publishAll runs the real outbox until every event is published and every delivery intent is
-// settled. The events alone do not say so: an attempt that waited behind a newer one settles after
-// its event is published.
+// publishAll runs the real outbox until every event is published.
 func (r *rig) publishAll(t *testing.T) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -292,17 +286,23 @@ func (r *rig) publishAll(t *testing.T) {
 		cancel()
 		<-stopped
 	}()
-	testwait.Until(t, "the outbox to publish every event and settle every delivery intent (unpublished, pending)", func() ([2]int, bool) {
-		var unpublished, pending int
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		var unpublished int
 		if err := r.database.Pool.QueryRow(context.Background(), `
-			select (select count(*) from events
-			        where published_at is null and coalesce(payload ->> 'pending', 'false') <> 'true'),
-			       (select count(*) from delivery_intents where state = 'pending')
-		`).Scan(&unpublished, &pending); err != nil {
-			t.Fatalf("count unpublished events and pending delivery intents: %v", err)
+			select count(*) from events
+			where published_at is null and coalesce(payload ->> 'pending', 'false') <> 'true'
+		`).Scan(&unpublished); err != nil {
+			t.Fatalf("count unpublished events: %v", err)
 		}
-		return [2]int{unpublished, pending}, unpublished == 0 && pending == 0
-	})
+		if unpublished == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the outbox left %d events unpublished", unpublished)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // query runs one statement and returns its column names and its rows, every column read as text.

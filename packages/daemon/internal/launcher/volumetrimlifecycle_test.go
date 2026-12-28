@@ -158,13 +158,12 @@ func (g *roleConn) awaitVolumeReport() shimwire.LauncherVolumeReport {
 
 func (g *roleConn) refuseVolumeReport(bound time.Duration) {
 	g.t.Helper()
-	reader := g.raw()
 	if err := g.conn.SetReadDeadline(time.Now().Add(bound)); err != nil {
 		g.t.Fatal(err)
 	}
 	defer func() { _ = g.conn.SetReadDeadline(time.Time{}) }()
 	for {
-		line, err := reader.ReadBytes('\n')
+		line, err := g.reader.ReadBytes('\n')
 		if os.IsTimeout(err) {
 			return
 		}

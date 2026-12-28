@@ -34,7 +34,7 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 		t.Helper()
 		request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+issue.Key+"/lenses", nil)
 		request.Header.Set(header, value)
-		proving, human, err := served.optionalActor(request)
+		proving, _, err := served.optionalActor(request)
 		if err != nil {
 			t.Fatalf("resolve the caller: %v", err)
 		}
@@ -42,7 +42,7 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 		if session != "" {
 			supplied = &model.Actor{Kind: "session", ID: session}
 		}
-		recorded, err = recordedActor(request, proving, human, supplied)
+		recorded, err = served.actorFrom(request, supplied)
 		if err != nil {
 			t.Fatalf("resolve the recorded actor: %v", err)
 		}

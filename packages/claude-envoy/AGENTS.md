@@ -9,7 +9,7 @@
 
 - Nothing commits `dist/` or `legion/`; the release builds them.
 
-- A change that makes `scripts/build.ts` or `scripts/verify-build.sh` read a new file adds it to `scripts/build-inputs.txt` and to the `claude_envoy` entry of `.github/release-version-args.json`.
+- A change that makes `scripts/build.ts` or `scripts/verify-build.sh` read a new file adds it to `scripts/build-inputs.txt` and to `$CLAUDE_ENVOY_VERSION_ARGS` in `.github/workflows/release.yaml`.
 
 - Subscribe the session's relay subject before any registration under its id, and read the id from the shared `SessionIdentity` at each use:
   a `/clear` moves the session to a new id.

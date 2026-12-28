@@ -500,6 +500,7 @@ const advancesLiveNow = `priority_nodes n on n.kind = '` + prioritystore.KindPri
 
 const advancesLiveAtCut = `priorities_live_at_cut n on n.id = newest.to_id`
 
+// Bounded by parentDepthCap, which no chain passes (refuseParentTooDeep).
 func issueAdvancesFilterTermsWalking(live string, atCut bool, seen func(alias string) string, limited bool) string {
 	seedJoin, seedSeen, childSeen := "", "", ""
 	narrow := `and (cardinality($11::text[]) > 0 or $12::boolean or $13::boolean)`
@@ -911,11 +912,13 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	pinned := query.Get("pinned") == "true"
 	login := ""
 	if pinned {
-		actor, ok := s.actingPersonWithCredential(w, r)
+		actor, ok := s.actingPerson(w, r)
 		if !ok {
 			return
 		}
 		login = actor.ID
+	} else if !s.requireAuthenticated(w, r) {
+		return
 	}
 	project := strings.TrimSpace(query.Get("project"))
 	statuses := parseStatusFilter(query["status"])

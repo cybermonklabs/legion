@@ -24,7 +24,7 @@ import { binaryB, harnessProcessCount } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
 import { measuring } from "./measure";
 import { plainHttpHost, plainHttpOrigin } from "./plain-http-origin";
-import { stubListening, stubOrigin } from "./stub/origin";
+import { stubOrigin } from "./stub/origin";
 import { stubSelection } from "./stub/selection";
 
 const plainHttpSpecs = /\/plain-http-origin\.e2e\.ts$/;
@@ -463,9 +463,10 @@ export default defineConfig({
       : {
           command: "bun e2e/stub/static-server.ts",
           cwd: fileURLToPath(new URL("..", import.meta.url)),
+          reuseExistingServer: false,
           stdout: "pipe",
           timeout: 60_000,
-          wait: { stdout: stubListening },
+          url: `${stubOrigin()}/index.html`,
         },
   projects: heldFromHostNetwork(
     harnessProcessCount === 2

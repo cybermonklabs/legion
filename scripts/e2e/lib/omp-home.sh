@@ -1,4 +1,4 @@
-# shellcheck shell=bash
+#!/usr/bin/env bash
 omp_natives_dir() {
   if [ -n "${XDG_CACHE_HOME:-}" ] && [ -e "$XDG_CACHE_HOME/omp" ]; then
     printf '%s\n' "$XDG_CACHE_HOME/omp/natives"

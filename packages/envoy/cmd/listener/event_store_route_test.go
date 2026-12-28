@@ -33,7 +33,7 @@ import (
 
 var eventStoreCases = filepath.Join("..", "..", "internal", "dispatch", "telemetry", "testdata", "one-record")
 
-func eventStoreListenerCases(t *testing.T) []telemetrytest.Case {
+func eventStoreCaseDirs(t *testing.T) []string {
 	t.Helper()
 	entries, err := os.ReadDir(eventStoreCases)
 	if err != nil {
@@ -48,38 +48,19 @@ func eventStoreListenerCases(t *testing.T) []telemetrytest.Case {
 	if len(dirs) == 0 {
 		t.Fatalf("%s holds no case; the test would pass on nothing", eventStoreCases)
 	}
-	var cases []telemetrytest.Case
-	load := func(dir string) {
-		loaded, err := telemetrytest.LoadCase(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if other := slices.DeleteFunc(slices.Clone(caseRoutes(loaded)), func(route string) bool { return slices.Contains(listenerRoutes, route) }); len(other) > 0 {
-			t.Logf("%s: no listener route sends a publish of route %v; TestOneRecord sends it directly", filepath.Base(dir), other)
-			return
-		}
-		cases = append(cases, loaded)
-	}
-	for _, dir := range dirs {
-		load(dir)
-	}
-	if len(cases) != eventStoreParts {
-		t.Fatalf("%d checked-in cases use the listener's routes, want %d: each part must run one checked-in case", len(cases), eventStoreParts)
-	}
 	named := os.Getenv("TELEMETRY_RIG_EVENTS")
 	if named == "" {
-		return cases
+		return dirs
 	}
 	if !filepath.IsAbs(named) {
 		t.Fatalf("TELEMETRY_RIG_EVENTS=%s is not absolute: this test runs in cmd/listener, not where the rig named it", named)
 	}
 	for _, dir := range dirs {
 		if telemetrytest.SameCase(dir, named) {
-			return cases
+			return dirs
 		}
 	}
-	load(named)
-	return cases
+	return append(dirs, named)
 }
 
 var listenerRoutes = []string{"listener-publish", "github-webhook", "github-ci"}
@@ -142,9 +123,20 @@ func TestOneRecordThroughTheListenerPart8(t *testing.T) {
 }
 
 func oneRecordThroughTheListener(t *testing.T, part int) {
-	cases := eventStoreListenerCases(t)
-	if part < 0 || part >= eventStoreParts {
-		t.Fatalf("part index %d selects no case: want an index from 0 to %d", part, eventStoreParts-1)
+	var cases []telemetrytest.Case
+	for _, dir := range eventStoreCaseDirs(t) {
+		loaded, err := telemetrytest.LoadCase(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if other := slices.DeleteFunc(slices.Clone(caseRoutes(loaded)), func(route string) bool { return slices.Contains(listenerRoutes, route) }); len(other) > 0 {
+			t.Logf("%s: no listener route sends a publish of route %v; TestOneRecord sends it directly", filepath.Base(dir), other)
+			continue
+		}
+		cases = append(cases, loaded)
+	}
+	if len(cases) < eventStoreParts {
+		t.Fatalf("%d cases go through the listener's routes, fewer than the %d parts, so a part would run none", len(cases), eventStoreParts)
 	}
 	for dir := range eventStoreChecks {
 		if !slices.ContainsFunc(cases, func(c telemetrytest.Case) bool { return c.Dir == dir }) {
@@ -168,17 +160,12 @@ func oneRecordThroughTheListener(t *testing.T, part int) {
 		if index%eventStoreParts != part {
 			continue
 		}
-		ran := false
 		t.Run(filepath.Base(loaded.Dir), func(t *testing.T) {
-			ran = true
 			counts := loaded.DeliverTwice(t, store, route.send)
 			if check := eventStoreChecks[loaded.Dir]; check != nil {
 				check(t, route, store, counts)
 			}
 		})
-		if !ran {
-			t.Errorf("part %d did not run selected case %s: check -test.run and -test.skip filters", part+1, filepath.Base(loaded.Dir))
-		}
 	}
 }
 

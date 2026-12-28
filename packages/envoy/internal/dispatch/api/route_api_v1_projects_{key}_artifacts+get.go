@@ -7,7 +7,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/projects/{key}/artifacts",
-	Caller:  callerRule{Kind: callerSignedIn},
+	Auth:    authAny,
 	Sight:   sightPath,
 	Description: "List a project's documents." +
 		"\n\n" +

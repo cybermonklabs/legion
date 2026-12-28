@@ -134,10 +134,6 @@ const viewerSettingsSQL = `set_config('dispatch.viewer_sees', $1, true), set_con
 	`set_config('dispatch.viewer_session', $3, true), set_config('dispatch.viewer_project', $4, true), ` +
 	`set_config('dispatch.viewer_open', $5, true)`
 
-const buildStep = "1"
-
-const requestRoleSQL = `set_config('role', coalesce(public.dispatch_role_for_build(` + buildStep + `), '` + RequestRole + `'), true)`
-
 type settingsForm int
 
 const (
@@ -147,7 +143,7 @@ const (
 )
 
 var settingsSQL = [...]string{
-	asRequestRole:  `select ` + viewerSettingsSQL + `, ` + requestRoleSQL,
+	asRequestRole:  `select set_config('role', '` + RequestRole + `', true), ` + viewerSettingsSQL,
 	asOwner:        `select set_config('role', 'none', true), ` + viewerSettingsSQL,
 	asOwnerForTest: `select ` + viewerSettingsSQL,
 }

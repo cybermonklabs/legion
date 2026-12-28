@@ -61,11 +61,9 @@ func (s *server) retractCheckResultAs(
 	unchanged func(model.CheckResultRetracted) bool,
 ) (model.CheckResultRetraction, bool) {
 	person := s.callerHoldsScope(r, model.ScopePerson)
-	callerProject, _, err := s.callerProject(r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.CheckResultRetraction{}, false
-	}
+	// (withinProjectScope, projectOfRetractedCheck), so a check of a private project that the
+	// takes the owner lock of the check's issue (refuseRetractionOfUncoveredCheck).
+	callerProject, _ := s.callerProject(r)
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)

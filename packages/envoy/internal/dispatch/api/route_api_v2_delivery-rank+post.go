@@ -14,7 +14,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/delivery-rank", Caller: callerRule{Kind: callerSignedIn},
+		Method: http.MethodPost, Pattern: "/delivery-rank", Auth: authAny,
 		Sight:    sightFiltered,
 		Resource: "delivery-rank", Kind: kindComputation, DelegationRead: true,
 		NoRequestKey: true,
@@ -47,8 +47,9 @@ type deliveryRankOrderUnread struct {
 }
 
 func (s *server) postDeliveryRankOrder(w http.ResponseWriter, r *http.Request) {
-	actor, _, ok := s.admittedCaller(w, r)
-	if !ok {
+	actor, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	request := v2Body[deliveryRankOrderRequest](r)

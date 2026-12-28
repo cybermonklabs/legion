@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  Release jobs reserve their exact source tags before builds without an extra
-  credential. Proven workflow drift defers automatic-version publication;
-  other refusals fail. Previous-release tools ignore unpublished reservations.
-time: 2026-12-27T07:12:00Z
-custom:
-  Issue: INFRA-9590

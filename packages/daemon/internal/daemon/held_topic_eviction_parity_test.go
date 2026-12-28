@@ -7,7 +7,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -70,16 +69,17 @@ func overHeldTopicOutcome(t *testing.T, keep bool, scenario, operation string) h
 	publisher := &holderPublisher{}
 	publisher.holdBy(func() string { return "ses-listener" })
 	runner := &outbox{supervisor: sup, project: "legion", log: log, notices: publisher}
-	row := mustOutboxRow(t, "LEGION-209", record.RoleMessage{Role: string(token), Body: "message"}, time.Time{})
-	row.FirstPublish = &record.FirstPublish{Message: "message", Payload: `"payload"`, DedupeKey: record.OutboxPublishKey(row.ID, row.CreatedAt)}
+	row := record.OutboxRow{FirstPublish: &record.FirstPublish{
+		Message: "message", Payload: `"payload"`, DedupeKey: "dedupe",
+	}}
 	topic := notify.RoleTopicPrefix + string(token)
 	message := ""
 	var err error
 	for attempt := range 2 {
 		if operation == "publish" {
-			_, err = runner.publishTo(ctx, row, topic, "message", "payload")
+			_, err = runner.publishTo(ctx, row, topic, "message", "payload", "dedupe")
 		} else {
-			_, err = runner.publishKept(ctx, row, topic, "message", "payload")
+			_, err = runner.publishKept(ctx, row, topic, "message", "payload", "dedupe")
 		}
 		current := ""
 		if err != nil {

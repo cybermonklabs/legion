@@ -42,8 +42,9 @@ func (s *server) lockedCommentAllowingClosed(ctx context.Context, tx pgx.Tx, id 
 }
 
 func (s *server) correctionActor(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
-	caller, _, ok := s.admittedCaller(w, r)
-	if !ok {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return model.Actor{}, false
 	}
 	if !credentialProvesSession(caller) && !actorNamesWriter(supplied) && caller.Credential.Holds(model.ScopePerson) {
@@ -478,10 +479,7 @@ func (s *server) commentAction(w http.ResponseWriter, r *http.Request, action st
 
 func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor model.Actor, action string) {
 	if action == "accept" {
-		var ok bool
-		if r, ok = s.withDocumentWriter(w, r); !ok {
-			return
-		}
+		r = s.withDocumentWriter(r)
 	}
 	tx, err := s.begin(r.Context())
 	if err != nil {

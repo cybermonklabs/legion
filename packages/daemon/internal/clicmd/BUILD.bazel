@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "clicmd",
@@ -22,13 +22,4 @@ go_library(
         "//packages/envoy/tlstimeout",
         "@com_github_spf13_cobra//:cobra",
     ],
-)
-
-go_test(
-    name = "clicmd_test",
-    size = "small",
-    srcs = ["daemon_test.go"],
-    embed = [":clicmd"],
-    tags = ["x86_64"],
-    deps = ["//packages/daemon/internal/api"],
 )

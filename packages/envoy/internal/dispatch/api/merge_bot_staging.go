@@ -80,6 +80,9 @@ type mergeBotStagingQuery struct {
 }
 
 func (s *server) mergeBotDayViewer(w http.ResponseWriter, r *http.Request, query mergeBotDayQuery) (repo string, day time.Time, viewer model.Viewer, ok bool) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
 	if s.deps.MergeBot == nil {
 		writeError(w, r, apicode.FeatureOff, "this Dispatch holds no merge bot records")
 		return
@@ -88,13 +91,13 @@ func (s *server) mergeBotDayViewer(w http.ResponseWriter, r *http.Request, query
 	if !ok {
 		return
 	}
-	caller, _, ok := s.admittedCaller(w, r)
-	if !ok {
+	ok = false
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	ok = false
-	var err error
-	if _, err = s.readyPool(); err != nil {
+	if _, err := s.readyPool(); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -109,11 +112,7 @@ func (s *server) mergeBotDayViewer(w http.ResponseWriter, r *http.Request, query
 
 func (s *server) getMergeBotStaging(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[mergeBotStagingQuery](r)
-	caller, _, ok := s.admittedCaller(w, r)
-	if !ok {
-		return
-	}
-	if legionPublisher(caller) && (query.Repo != "cybermonklabs/legion" || query.By != "started") {
+	if legionPublisherRequest(r) && (query.Repo != "cybermonklabs/legion" || query.By != "started") {
 		writeError(w, r, apicode.ReadOnlyToken, legionPublisherReadRefusal)
 		return
 	}

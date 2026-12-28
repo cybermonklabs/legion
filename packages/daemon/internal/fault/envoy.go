@@ -89,7 +89,6 @@ const (
 type EnvoyDelivery struct {
 	Error
 	Holder, EventID, Message string
-	Refused                  bool
 }
 
 func EnvoyPublishFailure(op Op, status int, body []byte, err error) EnvoyDelivery {
@@ -104,17 +103,7 @@ func EnvoyPublishFailure(op Op, status int, body []byte, err error) EnvoyDeliver
 	case EnvoyPublishDeniedCode, EnvoyMessageRefusedCode:
 		result.Message = input.apiError.Error
 	}
-	result.Refused = slices.ContainsFunc(envoyPublishRows[:], func(row ruleRow[envoyPublishInput]) bool { return row.op == op }) &&
-		envoyRefusalStatus(status)
 	return result
-}
-
-func envoyRefusalStatus(status int) bool {
-	switch status {
-	case http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusRequestEntityTooLarge:
-		return true
-	}
-	return false
 }
 
 type envoyPublishInput struct {

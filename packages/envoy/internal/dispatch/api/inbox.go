@@ -150,9 +150,6 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	if ctx, _, err = snapshotViewerOf(ctx, tx); err != nil {
-		return nil, err
-	}
 	rows, err := tx.Query(ctx, priorityStatement(ctx, `
 		with recursive ask_visibility as materialized (select `+access.ResolveArgumentSQL("$4")+` as arg), subjects as (
 			select distinct i.key

@@ -74,13 +74,25 @@ func TestEveryUploadAtTheCapStaysWithinTheMemoryBound(t *testing.T) {
 
 func appendColdReadMemoryUpdates(t *testing.T, memory *memoryHarness, artifactID string, count int) {
 	t.Helper()
-	memory.appendUpdates(t, artifactID, count, func(document *crdt.Doc, index int) error {
-		meta := document.GetMap("cold-read-memory")
+	versioned := docs.NewPgVersioned(memory.database)
+	loaded, err := versioned.Load(context.Background(), artifactID)
+	if err != nil {
+		t.Fatalf("load compacted source for extra updates: %v", err)
+	}
+	document := crdt.New()
+	if err := crdt.ApplyUpdateV1(document, loaded.Update, nil); err != nil {
+		t.Fatalf("decode compacted source for extra updates: %v", err)
+	}
+	meta := document.GetMap("cold-read-memory")
+	for index := range count {
+		before := document.StateVector()
 		document.Transact(func(txn *crdt.Transaction) {
 			meta.Set(txn, fmt.Sprintf("update-%d", index), "x")
 		})
-		return nil
-	})
+		if _, err := versioned.AppendUpdate(context.Background(), artifactID, crdt.EncodeStateAsUpdateV1(document, before)); err != nil {
+			t.Fatalf("append cold-read memory update %d: %v", index, err)
+		}
+	}
 	if _, err := memory.database.Pool.Exec(context.Background(), `delete from doc_settlements_pending where artifact_id = $1`, artifactID); err != nil {
 		t.Fatalf("clear synthetic updates' settlement marker: %v", err)
 	}
@@ -92,7 +104,10 @@ func TestAColdReadOfAHeavyMultiUpdateHistoryStaysWithinTheMemoryBound(t *testing
 	shape := admittedShape{name: `\)\_`, markdown: heaviestAdmittedNamed(t, `\)\_`)}
 	memory, artifactID := storedCopyForConsumer(t, shape).open(t)
 	appendColdReadMemoryUpdates(t, memory, artifactID, 4)
-	updates, _ := memory.storedLog(t, artifactID)
+	var updates int
+	if err := memory.database.Pool.QueryRow(context.Background(), `select count(*) from doc_updates where artifact_id = $1`, artifactID).Scan(&updates); err != nil {
+		t.Fatalf("count multi-update history: %v", err)
+	}
 	if updates < 2 {
 		t.Fatalf("multi-update history has %d row, want at least 2", updates)
 	}

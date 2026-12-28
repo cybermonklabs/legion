@@ -184,6 +184,7 @@ export interface UserTurnRouterOptions {
   readonly sessionId: () => string
   readonly taken: (take: TakenMessage) => Promise<void>
   readonly state: UserTurnState
+  readonly session: ModSession
   readonly dispatch: (ms: number) => Promise<DispatchClient | undefined>
   readonly reply: (
     delivery: DispatchDelivery,
@@ -192,29 +193,9 @@ export interface UserTurnRouterOptions {
   ) => Promise<void>
   readonly inbox?: (input: ChannelNotification) => Promise<ChannelNotificationOutcome>
   readonly refreshSettings: () => void
+  readonly effortPicked: (effort: ModEffort) => void
   readonly warn: (text: string) => void
   readonly commandWaitingMs?: number
-}
-
-export interface UserTurnMod<Effort> {
-  readonly connected: () => boolean
-  readonly deliver: (turn: {
-    readonly text: string
-    readonly messageId: string
-    readonly content: readonly ModContentBlock[]
-    readonly eventId?: string
-    readonly failed: (error: unknown) => void
-    readonly recordRecovered: (uuid: string) => Promise<void>
-  }) => Promise<string | undefined>
-  readonly turnRefused: (error: unknown) => error is Error
-  readonly fork: (question: string) => Promise<string>
-  readonly pickModel: (value: string, inPane: boolean) => Promise<string>
-  readonly effort: (value: string) => Effort | undefined
-  readonly setEffort: (effort: Effort) => Promise<Effort | null>
-  readonly effortSet: (effort: Effort) => string
-  readonly runCommand: (name: string, value: string, body: string) => Promise<string>
-  readonly commandRefused: (name: string, output: string) => boolean
-  readonly errorOutcome: (error: unknown) => DeliveryReplyArgs["command_outcome"]
 }
 
 type PersonWriteOutcome = ChannelNotificationOutcome | "withdrawn" | "refused"
@@ -322,11 +303,8 @@ function pickedEffort(value: string): ModEffort | undefined {
   return value !== "" && Number.isFinite(number) ? number : undefined
 }
 
-export function createModUserTurnRouter<Effort>(
-  options: UserTurnRouterOptions,
-  mod: UserTurnMod<Effort>,
-): UserTurnRouter {
-  const { reply, state, warn } = options
+export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRouter {
+  const { reply, session, state, warn } = options
   const rowRecipient = options.sessionId()
   const inPane = options.inbox !== undefined
   const waitingMs = options.commandWaitingMs ?? COMMAND_WAITING_MS
@@ -419,7 +397,7 @@ export function createModUserTurnRouter<Effort>(
       if (!inPane) {
         let row: string | undefined
         try {
-          row = await mod.deliver({
+          row = await session.deliver({
             content: blocks,
             ...(eventId === undefined ? {} : { eventId }),
             messageId: turn.messageId,
@@ -442,7 +420,7 @@ export function createModUserTurnRouter<Effort>(
           })
         } catch (error) {
           forgetRow(expected)
-          if (!mod.turnRefused(error)) throw error
+          if (!(error instanceof ComposerSendRefused)) throw error
           try {
             await post(delivery, { error: error.message })
           } catch (replyError) {
@@ -511,6 +489,31 @@ export function createModUserTurnRouter<Effort>(
     }
   }
 
+  const pickModel = async (value: string): Promise<string> => {
+    const model = value.startsWith(`${CLAUDE_PROVIDER}/`)
+      ? value.slice(CLAUDE_PROVIDER.length + 1)
+      : value
+    let refused: string
+    if (inPane) {
+      const printed = (await session.runCommand("model", model)).trim()
+      const lines = printed.split("\n")
+      const successAt = CLAUDE_MODEL_SUBSTITUTED.test(lines[0] ?? "") ? 1 : 0
+      if (lines[successAt]?.startsWith(CLAUDE_MODEL_SET) === true) {
+        return lines.length === 1 ? modelPicked(`${CLAUDE_PROVIDER}/${model}`) : printed
+      }
+      refused = printed
+    } else {
+      const set = await session.setModel(model)
+      if (set.deny === undefined) return modelPicked(`${CLAUDE_PROVIDER}/${String(set.value)}`)
+      refused = set.deny
+    }
+    const offered = await session
+      .listConfig(AGENT_STREAM_CALL_TIMEOUT_MS)
+      .then(listedModels)
+      .catch((error: unknown) => ({ error: messageFor(error) }))
+    throw new Error(modelNotSet(`${CLAUDE_PROVIDER}/${model}`, refused, offered))
+  }
+
   const runTyped = async (
     delivery: DispatchDelivery,
     body: string,
@@ -519,8 +522,8 @@ export function createModUserTurnRouter<Effort>(
     const typed = /^\/(\S+)/.exec(body)
     const name = typed?.[1] ?? ""
     const value = body.slice(typed?.[0].length ?? 0).trim()
-    const effort = name === "effort" ? mod.effort(value) : undefined
-    if (!mod.connected()) {
+    const effort = name === "effort" ? pickedEffort(value) : undefined
+    if (!session.connected()) {
       await answer(
         delivery,
         typedInputReply(body, { error: "this session has no link to Claude Code" }),
@@ -543,13 +546,17 @@ export function createModUserTurnRouter<Effort>(
     let said: string | undefined
     let outcome: DeliveryReplyArgs["command_outcome"] = "ran"
     try {
-      if (name === "model" && value !== "") said = await mod.pickModel(value, inPane)
+      if (name === "model" && value !== "") said = await pickModel(value)
       else if (effort !== undefined) {
-        const inForce = (await mod.setEffort(effort)) ?? effort
-        said = mod.effortSet(inForce)
+        const inForce = (await session.setEffort(effort)) ?? effort
+        options.effortPicked(inForce)
+        said = thinkingPicked(inForce)
       } else {
-        const output = await mod.runCommand(name, value, body)
-        if (mod.commandRefused(name, output)) {
+        const output = await session.runCommand(name, value, body)
+        if (
+          name === "effort" &&
+          /^Invalid argument: [^\r\n]+\. Valid options are: [^\r\n]+$/.test(output)
+        ) {
           outcome = "refused"
         }
         const printed = typedInputReply(body, { handled: "command", output })
@@ -557,7 +564,12 @@ export function createModUserTurnRouter<Effort>(
       }
     } catch (error) {
       said = typedInputReply(body, { error: messageFor(error) })
-      outcome = mod.errorOutcome(error)
+      outcome =
+        error instanceof ModRequestNotSentError
+          ? "not_sent"
+          : error instanceof ModRequestUnansweredError
+            ? undefined
+            : "refused"
     } finally {
       running = false
       clearTimeout(waiting)
@@ -570,8 +582,8 @@ export function createModUserTurnRouter<Effort>(
     answerBtw(
       delivery,
       async (question) => {
-        if (!mod.connected()) throw new Error("this session has no link to Claude Code")
-        return mod.fork(question)
+        if (!session.connected()) throw new Error("this session has no link to Claude Code")
+        return session.fork(question)
       },
       (target, result) => reply(target, result, acceptingSessionId),
       warn,
@@ -640,69 +652,4 @@ export function createModUserTurnRouter<Effort>(
       record(event.uuid, row.messageId)
     },
   }
-}
-
-async function pickClaudeModel(
-  session: ModSession,
-  inPane: boolean,
-  value: string,
-): Promise<string> {
-  const model = value.startsWith(`${CLAUDE_PROVIDER}/`)
-    ? value.slice(CLAUDE_PROVIDER.length + 1)
-    : value
-  let refused: string
-  if (inPane) {
-    const printed = (await session.runCommand("model", model)).trim()
-    const lines = printed.split("\n")
-    const successAt = CLAUDE_MODEL_SUBSTITUTED.test(lines[0] ?? "") ? 1 : 0
-    if (lines[successAt]?.startsWith(CLAUDE_MODEL_SET) === true) {
-      return lines.length === 1 ? modelPicked(`${CLAUDE_PROVIDER}/${model}`) : printed
-    }
-    refused = printed
-  } else {
-    const set = await session.setModel(model)
-    if (set.deny === undefined) return modelPicked(`${CLAUDE_PROVIDER}/${String(set.value)}`)
-    refused = set.deny
-  }
-  const offered = await session
-    .listConfig(AGENT_STREAM_CALL_TIMEOUT_MS)
-    .then(listedModels)
-    .catch((error: unknown) => ({ error: messageFor(error) }))
-  throw new Error(modelNotSet(`${CLAUDE_PROVIDER}/${model}`, refused, offered))
-}
-
-export interface ClaudeUserTurnRouterOptions extends UserTurnRouterOptions {
-  readonly session: ModSession
-  readonly effortPicked: (effort: ModEffort) => void
-}
-
-function claudeUserTurnMod(options: ClaudeUserTurnRouterOptions): UserTurnMod<ModEffort> {
-  const { session } = options
-  return {
-    connected: () => session.connected(),
-    deliver: (turn) => session.deliver(turn),
-    turnRefused: (error): error is ComposerSendRefused => error instanceof ComposerSendRefused,
-    fork: (question) => session.fork(question),
-    pickModel: (value, inPane) => pickClaudeModel(session, inPane, value),
-    effort: pickedEffort,
-    setEffort: (effort) => session.setEffort(effort),
-    effortSet: (effort) => {
-      options.effortPicked(effort)
-      return thinkingPicked(effort)
-    },
-    runCommand: (name, value, body) => session.runCommand(name, value, body),
-    commandRefused: (name, output) =>
-      name === "effort" &&
-      /^Invalid argument: [^\r\n]+\. Valid options are: [^\r\n]+$/.test(output),
-    errorOutcome: (error) =>
-      error instanceof ModRequestNotSentError
-        ? "not_sent"
-        : error instanceof ModRequestUnansweredError
-          ? undefined
-          : "refused",
-  }
-}
-
-export function createUserTurnRouter(options: ClaudeUserTurnRouterOptions): UserTurnRouter {
-  return createModUserTurnRouter(options, claudeUserTurnMod(options))
 }

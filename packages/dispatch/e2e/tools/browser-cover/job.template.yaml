@@ -1,11 +1,11 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  generateName: legion-browser-cover-
-  namespace: "@NAMESPACE@"
+  generateName: infra-legion-browser-cover-
+  namespace: @NAMESPACE@
   labels:
-    owner: &owner "@OWNER@"
-    project: &project "@PROJECT@"
+    owner: &owner sjawhar
+    project: &project infra
     @LABEL_DOMAIN@/omp-session: &omp-session "@SESSION@"
   annotations:
     @LABEL_DOMAIN@/omp-session-title: &omp-session-title '@TITLE@'
@@ -28,10 +28,11 @@ spec:
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false
-      runtimeClassName: "@RUNTIME@"
+      runtimeClassName: gvisor
       activeDeadlineSeconds: @DEADLINE@
       terminationGracePeriodSeconds: 30
-      nodeSelector: @NODE_SELECTOR@
+      nodeSelector:
+        cloud.google.com/compute-class: spot
       securityContext:
         runAsUser: 1001
         runAsGroup: 1001
@@ -42,7 +43,7 @@ spec:
           volumeClaimTemplate:
             spec:
               accessModes: ["ReadWriteOnce"]
-              storageClassName: "@STORAGE_CLASS@"
+              storageClassName: @STORAGE_CLASS@
               resources:
                 requests:
                   storage: 80Gi

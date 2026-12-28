@@ -194,9 +194,6 @@ const (
 	AdvisoryLock StatementKind = 1 << iota
 	PendingRow
 	EventInsert
-	// SearchItemsWrite is a write of search_items (SearchItemsWriteStatement), or a pgx.Identifier
-	// that names it as the table a copy goes into (CopiesIntoSearchItems).
-	SearchItemsWrite
 )
 
 type Statement struct {

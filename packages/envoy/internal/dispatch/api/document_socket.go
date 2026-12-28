@@ -27,7 +27,7 @@ func (s *server) documentSocketHandler(socket documentSocket) http.Handler {
 		s.seenDocumentSocket(socket))
 	checks := s.whileCallerResolves(s.documentSocketStillResolves, s.documentSocketStillReadsRoom, room)
 	caller := s.decideDocumentSocketCaller(s.refuseUnstorableParameters(documentSocketPattern, observeUpgradeAuth(checks)))
-	decide := s.decideBrokerToken(s.trackTransactions(s.socketGate(documentSocketPattern, caller)))
+	decide := s.decideBrokerToken(s.trackTransactions(s.refuseDocumentSocketCredential(caller)))
 	serve := s.trackBrokerSocketKept(s.timeAuth(decide))
 	return accesslog.HandlerOn(documentSocketPattern, nameDocumentSocketProcess(process, serve), s.clock(), s.deps.Logger, s.deps.Shares)
 }
@@ -98,31 +98,12 @@ func nameDocumentSocketProcess(process string, next http.HandlerFunc) http.Handl
 	}
 }
 
+// refuseDocumentSocketCredential applies the limited-token gate for the credential the upgrade
 func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.HandlerFunc {
-	rule := declaredSocket(documentSocketPattern).Caller
-	admit := func(w http.ResponseWriter, r *http.Request) {
-		var caller resolvedCaller
-		if _, presented := ciphertoken.Presented(r); presented {
-			actor, human, err := s.optionalActor(r)
-			if err != nil {
-				s.writeAuthenticationError(w, r, err)
-				return
-			}
-			caller = resolvedCaller{actor: actor, human: human}
-		} else {
-			page, err := s.pageCallerOf(r)
-			if err != nil {
-				s.writeAuthenticationError(w, r, err)
-				return
-			}
-			caller = resolvedCaller{actor: page.caller, human: page.human}
-		}
-		next(w, admitCaller(r, caller))
-	}
-	broker := s.refuseLimitedToken(documentSocketRoute, apiRoute{}, admit)
+	broker := s.refuseLimitedToken(documentSocketRoute, apiRoute{}, next)
 	personal := s.refuseLimitedToken(documentSocketRoute, apiRoute{routeRow: routeRow{
 		Read: readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	}}, admit)
+	}}, next)
 	return func(w http.ResponseWriter, r *http.Request) {
 		kind, _ := s.credentialOf(r)
 		switch kind {
@@ -131,32 +112,40 @@ func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.Hand
 		case credentialPersonalToken:
 			personal(w, r)
 		case credentialSharedToken, credentialServiceToken:
-			s.refuseCaller(w, r, rule)
+			writeError(w, r, apicode.DocSocketCredentialRefused, docSocketCredentialRefusal)
 		default:
-			admit(w, r)
+			next(w, r)
 		}
 	}
 }
 
 func (s *server) decideDocumentSocketCaller(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		caller, human, ok := s.admittedCaller(w, r)
-		if !ok {
-			return
-		}
 		var socket docs.SocketCaller
+		var reader model.Actor
 		if _, presented := ciphertoken.Presented(r); !presented {
-			page := pageCaller{caller: caller, human: human}
-			socket = docs.SocketCaller{Actor: page.person(), ReadOnly: caller.Credential.ReadOnly}
+			page, err := s.pageCallerOf(r)
+			if err != nil {
+				s.writeAuthenticationError(w, r, err)
+				return
+			}
+			socket = docs.SocketCaller{Actor: page.person(), ReadOnly: page.caller.Credential.ReadOnly}
+			reader = page.caller
 		} else {
+			caller, _, err := s.optionalActor(r)
+			if err != nil {
+				s.writeAuthenticationError(w, r, err)
+				return
+			}
 			recorded, err := bearerSessionActor(r, caller, nil)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
 			socket = docs.SocketCaller{Actor: recorded, ReadOnly: true}
+			reader = caller
 		}
-		ctx, err := withDocumentSocketCaller(r.Context(), socket, caller)
+		ctx, err := withDocumentSocketCaller(r.Context(), socket, reader)
 		if err != nil {
 			s.writeAuthenticationError(w, r, err)
 			return

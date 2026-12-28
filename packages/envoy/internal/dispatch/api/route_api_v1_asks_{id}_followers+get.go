@@ -9,7 +9,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/asks/{id}/followers",
-	Caller:      callerRule{Kind: callerSignedIn},
+	Auth:        authAny,
 	Sight:       sightPath,
 	Description: "List the sessions an ask's answer and replies reach.",
 	Handler:     (*server).listAskFollowers,

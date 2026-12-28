@@ -100,7 +100,7 @@ func (image *Image) Path(t testing.TB, imagePath string) string {
 func (image *Image) Command(t testing.TB, executable string, args ...string) *exec.Cmd {
 	t.Helper()
 	binary := image.Path(t, executable)
-	AssertStatic(t, binary, runtime.GOARCH)
+	AssertStatic(t, binary)
 	cmd := exec.CommandContext(t.Context(), binary, args...)
 	cmd.Dir = image.root
 	if image.Config.WorkingDir != "" {
@@ -110,7 +110,7 @@ func (image *Image) Command(t testing.TB, executable string, args ...string) *ex
 	return cmd
 }
 
-func AssertStatic(t testing.TB, binary, architecture string) {
+func AssertStatic(t testing.TB, binary string) {
 	t.Helper()
 	image, err := elf.Open(binary)
 	if err != nil {
@@ -118,7 +118,7 @@ func AssertStatic(t testing.TB, binary, architecture string) {
 	}
 	defer image.Close()
 	want := elf.EM_X86_64
-	if architecture == "arm64" {
+	if runtime.GOARCH == "arm64" {
 		want = elf.EM_AARCH64
 	}
 	if image.Machine != want || (image.Type != elf.ET_EXEC && image.Type != elf.ET_DYN) {

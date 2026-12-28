@@ -7,8 +7,9 @@ import (
 )
 
 func (s *server) getMergeBotGroups(w http.ResponseWriter, r *http.Request) {
-	caller, _, ok := s.admittedCaller(w, r)
-	if !ok {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	if s.deps.MergeBot == nil {

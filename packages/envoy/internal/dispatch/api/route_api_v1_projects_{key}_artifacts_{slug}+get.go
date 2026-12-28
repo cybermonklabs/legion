@@ -7,7 +7,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/projects/{key}/artifacts/{slug}",
-	Caller:  callerRule{Kind: callerSignedIn},
+	Auth:    authAny,
 	Sight:   sightPath,
 	Description: "Read a project document by slug or unambiguous filename. " + documentRetiredText +
 		" A retired document is read here by its slug; a filename finds only a document the project still lists." +

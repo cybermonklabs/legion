@@ -126,8 +126,9 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	caller, _, ok := s.admittedCaller(w, r)
-	if !ok {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	input := v2Body[defineInput](r)
@@ -289,6 +290,8 @@ func sideQuestionFrame(id, writer, question string) systemFrame {
 	}
 }
 
+// The claim outlives its listener call. A stopped process leaves a claim that
+// the sweep can take again, using the same delivery key.
 const sideQuestionClaimBound = 2 * dispatchenvoy.CallWindow
 
 const sideQuestionClaimable = `(question_owed or

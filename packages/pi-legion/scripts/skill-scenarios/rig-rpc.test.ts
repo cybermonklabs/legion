@@ -1,9 +1,9 @@
-import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { beforeAll, describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { hostTool } from "@legion/test-fixtures/host-tools";
-import { hostToolsBin } from "@legion/test-fixtures/host-tools-bin";
 import { fileLimit } from "@legion/test-fixtures/row-clock";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { bunBinLine, natsWithToken, useRigShell } from "./rig-test-fixtures";
@@ -70,14 +70,16 @@ report() {
       body: {at: $at, backgroundWork: {running: $r.running, kinds: ($r.kinds // [])}, phase: {nextReminderAt: ($r.next // null)}}}' >>"$evidence/daemon.log"
   if jq -e '.malformedActivity' "$plan" >/dev/null; then printf '{bad}\n{' >>"$evidence/daemon.log"; fi
 }
-begin_turn_and_await_its_record() {
+# The rig stamps a start when it reads it, and counts only the reports stamped after that. So a turn
+# goes on once the rig has this start on record.
+begin_turn() {
   local start="\"type\":\"agent_start\",\"turn\":\"$BASHPID-$EPOCHREALTIME\""
   : >"$run/fake-omp.streaming"
   echo "{$start}"
   until grep -qF "$start" "$run/rpc-events.jsonl" || ! kill -0 $$ 2>/dev/null; do sleep 0.02; done
 }
 turn() {
-  begin_turn_and_await_its_record
+  begin_turn
   sleep "$(jq -r '.turnSeconds // 0.2' "$plan")"
   report 0
   rm -f "$run/fake-omp.streaming"
@@ -86,7 +88,7 @@ turn() {
 notice() {
   local acts ends i=0
   acts=$(jq -r '.notice.acts // -1' "$plan") ends=$(jq -r '.notice.ends // "abort"' "$plan")
-  begin_turn_and_await_its_record
+  begin_turn
   while { [ "$ends" = abort ] || [ "$i" -lt "$ends" ]; } && [ ! -e "$run/fake-omp.aborted" ] && kill -0 $$ 2>/dev/null; do
     [ "$i" != "$acts" ] || : >"$run/acts-made"
     sleep 0.1
@@ -98,7 +100,7 @@ notice() {
 }
 wake_turn() {
   printf '{"woke":1}\n' >>"$ENVOY_CARD_WAKE_RECORD_FILE"
-  begin_turn_and_await_its_record
+  begin_turn
   echo '{"type":"message_end","message":{"role":"custom","customType":"envoy-message","content":"1 Envoy message above arrived with no turn to read it: read it and act on it.","details":{"localNotice":true}}}'
   sleep 0.2
   rm -f "$run/fake-omp.streaming"
@@ -163,8 +165,11 @@ interface FakeOmpPlan {
 
 let fakeOmpRelease: FakeRelease | undefined;
 
+const paneTools = temporaryDirectory("rig-pane-tools");
 const realJq = hostTool("jq");
-const paneTools = hostToolsBin("rig-pane-tools", { jq: realJq });
+beforeAll(() => {
+  if (realJq !== null) symlinkSync(realJq, path.join(paneTools, "jq"));
+});
 
 function rpcRun(
   name: string,

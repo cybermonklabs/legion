@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -58,79 +59,44 @@ type goingGrant struct {
 	token      *string
 }
 
-func (s *server) goingGrantOf(r *http.Request, actor model.Actor, human bool) (goingGrant, bool) {
+func (s *server) goingGrantOf(r *http.Request) (goingGrant, error) {
+	actor, human, err := s.optionalActor(r)
+	if err != nil {
+		return goingGrant{}, err
+	}
+	return s.goingGrantFor(r, actor, human)
+}
+
+func (s *server) goingGrantFor(r *http.Request, actor model.Actor, human bool) (goingGrant, error) {
 	if actor.Act != nil && actor.Act.Agent == model.ActAgentCommandBar {
-		return goingGrant{}, false
+		return goingGrant{}, errRunNeedsPersonCredential()
 	}
 	if !human {
 		if actor.Credential == nil || actor.Credential.TokenID == "" || actor.Owner == nil {
-			return goingGrant{}, false
+			return goingGrant{}, errRunNeedsPersonCredential()
 		}
 		token := actor.Credential.TokenID
-		return goingGrant{kind: goingGrantToken, login: model.CanonicalLogin(*actor.Owner), token: &token}, true
+		return goingGrant{kind: goingGrantToken, login: model.CanonicalLogin(*actor.Owner), token: &token}, nil
 	}
 	login := model.CanonicalLogin(actor.ID)
 	switch people := s.deps.Identity.(type) {
 	case identity.CookieIdentity:
 		session, signed := auth.SessionFromRequest(r, people.SigningKey)
 		if !signed || model.CanonicalLogin(session.Login) != login {
-			return goingGrant{}, false
+			return goingGrant{}, errRunNeedsPersonCredential()
 		}
-		return goingGrant{kind: goingGrantSignIn, login: login, generation: &session.Generation, expires: &session.Expires}, true
+		return goingGrant{kind: goingGrantSignIn, login: login, generation: &session.Generation, expires: &session.Expires}, nil
 	case identity.IAPIdentity:
-		return goingGrant{kind: goingGrantIAP, login: login}, true
+		return goingGrant{kind: goingGrantIAP, login: login}, nil
 	case identity.HeaderIdentity:
-		return goingGrant{kind: goingGrantHeader, login: login}, true
+		return goingGrant{kind: goingGrantHeader, login: login}, nil
 	}
-	return goingGrant{}, false
+	return goingGrant{}, errRunNeedsPersonCredential()
 }
 
-func (s *server) gateRunGrant(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	rule := route.Caller
-	return func(w http.ResponseWriter, r *http.Request) {
-		actor, human, ok := s.admittedCaller(w, r)
-		if !ok {
-			return
-		}
-		grant, named := s.goingGrantOf(r, actor, human)
-		if !named {
-			s.refuseCaller(w, r, rule)
-			return
-		}
-		if !actor.Credential.Holds(model.ScopePerson) {
-			refuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(
-				"this request's credential does not hold the %s scope, which this route requires", model.ScopePerson))
-			return
-		}
-		next(w, r.WithContext(context.WithValue(r.Context(), runGrantKey{}, grant)))
-	}
-}
-
-func (s *server) gateSignedRunGrant(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		actor, human, ok := s.admittedCaller(w, r)
-		if !ok {
-			return
-		}
-		grant, named := s.goingGrantOf(r, actor, human)
-		if !named || grant.kind == goingGrantToken {
-			s.refuseCaller(w, r, route.Caller)
-			return
-		}
-		next(w, r.WithContext(context.WithValue(r.Context(), runGrantKey{}, grant)))
-	}
-}
-
-type runGrantKey struct{}
-
-var errNoRunGrant = errors.New("api: a command-bar route was reached with no grant its caller rule built")
-
-func grantedRun(r *http.Request) (goingGrant, error) {
-	grant, ok := r.Context().Value(runGrantKey{}).(goingGrant)
-	if !ok {
-		return goingGrant{}, errNoRunGrant
-	}
-	return grant, nil
+func errRunNeedsPersonCredential() *apiError {
+	return errorf(apicode.RunNeedsPersonCredential,
+		"start a run with your own sign-in or personal agent token")
 }
 
 func (s *server) goingGrantCaller(ctx context.Context, run string, budgetEnds time.Time) (resolvedCaller, error) {

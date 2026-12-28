@@ -31,12 +31,6 @@ func successorValue(r *http.Request, name, value string) {
 	}
 }
 
-func dropSuccessorValues(r *http.Request) {
-	if holder, held := r.Context().Value(successorValuesKey{}).(*successorValues); held {
-		clear(holder.values)
-	}
-}
-
 const storedSuccessorValue = "successor value "
 
 func withSuccessorValues(r *http.Request, headers http.Header) http.Header {

@@ -566,6 +566,8 @@ func TestIssueOwnerOperationsPreserveHiddenChecksAndEffects(t *testing.T) {
 	}
 }
 
+// requireIssueSideTables holds the tables that triggers keep beside issues to what the issues and
+// their events say, whoever wrote them.
 func requireIssueSideTables(t *testing.T, database *store.Store) {
 	t.Helper()
 	var stale string
@@ -822,20 +824,20 @@ func TestAParentTooDeepRefusalCountsNoUnseenIssue(t *testing.T) {
 	scenarios := []struct {
 		name, method, path string
 		body               map[string]any
-		everyIssue         string
+		everyIssue, unseen string
 	}{
-		{"create below an unseen root", http.MethodPost, "/api/v1/issues", map[string]any{"project": "PUB", "title": "Too deep", "parent": underUnseen, "force": true}, withheld},
-		{"create below seen issues", http.MethodPost, "/api/v1/issues", map[string]any{"project": "PUB", "title": "Too deep", "parent": underSeen, "force": true}, withheld},
-		{"move below an unseen root", http.MethodPatch, "/api/v1/issues/PUB-400", map[string]any{"parent": "PUB-131"}, counted},
-		{"move with an unseen child", http.MethodPatch, "/api/v1/issues/PUB-300", map[string]any{"parent": "PUB-231"}, counted},
-		{"move below seen issues", http.MethodPatch, "/api/v1/issues/PUB-400", map[string]any{"parent": "PUB-231"}, counted},
+		{"create below an unseen root", http.MethodPost, "/api/v1/issues", map[string]any{"project": "PUB", "title": "Too deep", "parent": underUnseen, "force": true}, withheld, withheld},
+		{"create below seen issues", http.MethodPost, "/api/v1/issues", map[string]any{"project": "PUB", "title": "Too deep", "parent": underSeen, "force": true}, withheld, withheld},
+		{"move below an unseen root", http.MethodPatch, "/api/v1/issues/PUB-400", map[string]any{"parent": "PUB-131"}, counted, withheld},
+		{"move with an unseen child", http.MethodPatch, "/api/v1/issues/PUB-300", map[string]any{"parent": "PUB-231"}, counted, withheld},
+		{"move below seen issues", http.MethodPatch, "/api/v1/issues/PUB-400", map[string]any{"parent": "PUB-231"}, counted, counted},
 	}
-	requireRefusals := func(stage, person string, seesEveryRow bool) {
+	requireRefusals := func(stage, person string, seesEveryIssue bool) {
 		t.Helper()
 		for _, scenario := range scenarios {
 			text := scenario.everyIssue
-			if !seesEveryRow {
-				text = withheld
+			if !seesEveryIssue {
+				text = scenario.unseen
 			}
 			refused := issueWriteRequest(t, mounted, person, scenario.method, scenario.path, scenario.body)
 			if refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), "PARENT_INPUT") || !strings.Contains(refused.Body.String(), text) {
@@ -846,5 +848,5 @@ func TestAParentTooDeepRefusalCountsNoUnseenIssue(t *testing.T) {
 	requireRefusals("while public", "bob", true)
 	takeProjectFromTheReader(t, database, mounted.served.deps.Events, "PRIV")
 	requireRefusals("once private", "bob", false)
-	requireRefusals("once private", "alice", false)
+	requireRefusals("once private", "alice", true)
 }

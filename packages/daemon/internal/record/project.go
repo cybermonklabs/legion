@@ -402,7 +402,6 @@ type LineFacts struct {
 	Waits               map[string]StartedWait
 	DeclaredWaits       map[string]RunWait
 	DeclaredWaitReturns map[string]struct{}
-	BlockerWaiters      []string
 	Rule                SlotRule
 	StartedParentWaits  map[string]ChildWait
 	childrenFirst       map[string]ChildWait
@@ -569,7 +568,7 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 		}
 	}
 	facts := LineFacts{Lifecycles: lifecycles, Gates: gates, Parents: parents, Roots: roots, Owed: owed, OwedRows: rows}
-	if err := facts.readDeclaredWaits(ctx, tx, store, project, issues); err != nil {
+	if facts.DeclaredWaits, facts.DeclaredWaitReturns, err = readDeclaredWaits(ctx, tx, store, project, issues); err != nil {
 		return LineFacts{}, err
 	}
 	pass := &passChain{issues: issues, above: facts.Parents}

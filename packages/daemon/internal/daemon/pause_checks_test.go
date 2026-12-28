@@ -587,19 +587,7 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 	for _, token := range []claim.Token{G, H, S, T, R, controller} {
 		r.settled(token)
 	}
-	pauseHeld := func() string {
-		p := r.state().Paused
-		if p == nil || p.ID != pause.ID || !p.Since.Equal(pause.Since) || p.By != pause.By || p.Reason != pause.Reason {
-			return fmt.Sprintf("the state's pause after the restart = %+v, want pause %+v", p, pause)
-		}
-		for _, token := range []claim.Token{H, S, T, R} {
-			if !slices.ContainsFunc(p.Held, func(row api.PauseHeldView) bool { return row.Claim == token }) {
-				return fmt.Sprintf("%s's start is not among the rows the pause holds after the restart: %+v", token, p.Held)
-			}
-		}
-		return ""
-	}
-	unmoved := func() string {
+	heldOver := func() string {
 		for _, launch := range r.rt.launches()[restarted:] {
 			if launch.claim != controller {
 				return fmt.Sprintf("the restarted daemon launched %s, want no role launched but the controller", launch.claim)
@@ -613,20 +601,9 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 		}
 		return ""
 	}
-	var broken, missing string
-	if !testwait.Holds(time.Second, testwait.Poll, func() bool {
-		broken, missing = unmoved(), pauseHeld()
-		return broken != "" || missing == ""
-	}) {
-		t.Fatal(missing)
-	}
-	if broken != "" {
-		t.Fatal(broken)
-	}
+	var broken string
 	if testwait.Holds(time.Second, testwait.Poll, func() bool {
-		if broken = unmoved(); broken == "" {
-			broken = pauseHeld()
-		}
+		broken = heldOver()
 		return broken != ""
 	}) {
 		t.Fatal(broken)

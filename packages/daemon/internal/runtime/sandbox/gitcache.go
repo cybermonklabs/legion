@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
+const DefaultGitCache = "https://git-cache-serving.git-cache.svc.cluster.local"
+
 func gitCacheRepository(base string, repo ghrepo.Repository) string {
 	return strings.TrimSuffix(base, "/") + "/" + repo.String()
 }

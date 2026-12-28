@@ -281,7 +281,6 @@ type OutboxRow struct {
 	LeaseUntil     *time.Time
 	HeldByPause    int64
 	AwaitsPodSince *time.Time
-	Refusals       int
 	StateSeq       int64
 	StateAt        time.Time
 	StateTx        int64

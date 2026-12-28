@@ -23,8 +23,10 @@ func (s *server) withinSeenTarget(route apiRoute, handler http.HandlerFunc) http
 		return handler
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		caller, _, ok := s.admittedCaller(w, r)
-		if !ok {
+		r = s.withResolvedCaller(r)
+		caller, _, err := s.optionalActor(r)
+		if err != nil {
+			handler(w, r)
 			return
 		}
 		r = requestWithViewer(r, caller)
@@ -171,9 +173,9 @@ func (s *server) markHiddenTargets(r *http.Request, documents, asks []string) (*
 	if len(documents) == 0 && len(asks) == 0 {
 		return r, nil
 	}
-	caller, _, ok := admittedCallerOf(r)
-	if !ok {
-		return r, errNoAdmittedCaller
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		return r, err
 	}
 	r = requestWithViewer(r, caller)
 	hiddenDocuments, err := s.hiddenFromCaller(r.Context(), documentProjectsByID, documents)

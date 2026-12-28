@@ -7,7 +7,6 @@ load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")  # keep
 tool_harness_test(
     name = "loopback_dsn_test",
     size = "small",
-    timeout = "short",
     src = "//bazel/sh:python-unittest.sh",
     args = [
         "scripts/e2e/lib",
@@ -15,8 +14,8 @@ tool_harness_test(
     ],
     data = [
         "delivery-intents-db.py",
+        "loopback-dsn.py",
         "loopback_dsn_test.py",
-        ":credential_guard",
     ],
     tools = ["postgresql"],
 )
@@ -48,11 +47,11 @@ _DAEMON_GO_JOB_FIXTURE_DATA = [
 bun_test(
     name = "bun_test_daemon_go_job_wrappers_fixtures",
     size = "small",
-    srcs = ["daemon-go-job-wrappers-fixtures.test.ts"],
+    srcs = ["daemon-go-job-wrappers.test.ts"],
     bun_args = [
         "--preload",
         "@legion/test-fixtures/row-deadline",
-        "scripts/e2e/lib/daemon-go-job-wrappers-fixtures.test.ts",
+        "scripts/e2e/lib/daemon-go-job-wrappers.test.ts",
     ],
     data = _DAEMON_GO_JOB_FIXTURE_DATA,
     directory = "",
@@ -82,9 +81,9 @@ bun_test(
         script = None,
     )
     for name, test_file, timeout in [
-        ("bun_test_daemon_go_job_steps", "daemon-go-job-steps.test.ts", "15000"),
-        ("bun_test_daemon_go_job_fixture_failures", "daemon-go-job-fixture-failures.test.ts", "10000"),
-        ("bun_test_daemon_go_job_fixture_overrides", "daemon-go-job-fixture-overrides.test.ts", "10000"),
+        ("bun_test_daemon_go_job_wrappers_steps", "daemon-go-job-steps.test.ts", "15000"),
+        ("bun_test_daemon_go_job_wrappers_fixture_failures", "daemon-go-job-fixture-failures.test.ts", "10000"),
+        ("bun_test_daemon_go_job_wrappers_fixture_overrides", "daemon-go-job-fixture-overrides.test.ts", "10000"),
     ]
 ]
 
@@ -317,21 +316,6 @@ tool_harness_test(
 )
 
 tool_harness_test(
-    name = "daemon_go_job_script_out_namespace_test",
-    size = "small",
-    src = "daemon-go-job-script-out-namespace.test.sh",
-    data = [
-        "daemon-go-job-out-fakes.sh",
-        ":daemon_go_job_client_fakes",
-    ],
-    tags = ["requires-userns"],
-    tools = [
-        "jq",
-        "tar",
-    ],
-)
-
-tool_harness_test(
     name = "daemon_go_job_script_out_sweep_test",
     size = "small",
     src = "daemon-go-job-script-out-sweep.test.sh",
@@ -339,6 +323,7 @@ tool_harness_test(
         "daemon-go-job-out-fakes.sh",
         ":daemon_go_job_client_fakes",
     ],
+    tags = ["requires-userns"],
     tools = [
         "jq",
         "tar",
@@ -581,24 +566,6 @@ with_tools_test(
     ],
 )
 
-filegroup(
-    name = "credential_guard",
-    srcs = [
-        "loopback-dsn.py",
-        "loopback-dsn.sh",
-    ],
-    visibility = [
-        "//packages/envoy/scripts:__pkg__",
-        "//scripts:__pkg__",
-    ],
-)
-
-filegroup(
-    name = "dispatch_credential_settings",
-    srcs = ["dispatch-compose-credential.sh"],
-    visibility = ["//scripts:__pkg__"],
-)
-
 # keep
 filegroup(
     name = "reads_stage1_skeleton",
@@ -631,7 +598,6 @@ filegroup(
         "codex-host.sh",
         "held-port.py",
         "host-tools.sh",
-        ":credential_guard",
     ],
     visibility = ["//scripts:__pkg__"],
 )
@@ -717,7 +683,10 @@ filegroup(
 
 filegroup(
     name = "reads_delivery_rank",
-    srcs = [":credential_guard"],
+    srcs = [
+        "loopback-dsn.py",
+        "loopback-dsn.sh",
+    ],
     visibility = ["//scripts:__pkg__"],
 )
 
@@ -783,14 +752,4 @@ exports_files(
 exports_files(
     ["process-tree.sh"],
     visibility = ["//packages/dispatch:__pkg__"],
-)
-
-filegroup(
-    name = "release_readers",
-    testonly = True,
-    srcs = [
-        "host-tools.sh",
-        "omp-home.sh",
-    ],
-    visibility = ["//packages/envoy/scripts:__pkg__"],
 )

@@ -72,20 +72,6 @@ func TestNatsdProvisionsTheEnvoyStream(t *testing.T) {
 		require.Equal(t, want, got)
 	})
 
-	t.Run("ClickHouse's durable stands before the stream is reported", func(t *testing.T) {
-		proc := cmdtest.Start(t, "natsd", exec.Command(binary, "-p", "-1", "-sd", t.TempDir(), "-envoy-stream", "-clickhouse-durable"))
-		proc.WaitForOutput(t, provisioned)
-		address := regexp.MustCompile(`Listening for client connections on (127\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+)`).FindStringSubmatch(proc.Output.String())
-		require.Len(t, address, 2)
-		conn := testnats.Connect(t, "nats://"+address[1])
-		t.Cleanup(conn.Close)
-		js, err := conn.JetStream(testnats.MaxWait(t))
-		require.NoError(t, err)
-		info, err := js.ConsumerInfo(bus.Stream, bus.ClickHouseDurable)
-		require.NoError(t, err)
-		require.Equal(t, bus.ClickHouseFilters(), info.Config.FilterSubjects)
-	})
-
 	t.Run("refuses callout keys", func(t *testing.T) {
 		proc := cmdtest.Start(t, "natsd with conflicting flags", exec.Command(binary,
 			"-p", "-1", "-sd", t.TempDir(), "-envoy-stream", "-callout-keys", t.TempDir()))

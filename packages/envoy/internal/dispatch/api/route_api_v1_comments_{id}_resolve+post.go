@@ -8,10 +8,8 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	OwnerRules:      []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
-	Method:          http.MethodPost,
-	Pattern:         "/api/v1/comments/{id}/resolve",
-	Caller:          callerRule{Kind: callerSignedIn},
+	OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
+	Method:     http.MethodPost, Pattern: "/api/v1/comments/{id}/resolve", Auth: authAny,
 	Sight:           sightPath,
 	Description:     "Resolve a comment thread.",
 	Handler:         (*server).resolveComment,

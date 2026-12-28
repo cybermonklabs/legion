@@ -72,21 +72,24 @@ func runReportLaunchNumber(r *http.Request) (int64, error) {
 	return number, nil
 }
 
-const (
-	reportSessionRefusal = "the report requires the launch's exact worker session, proven by its credential, or forwarding by the issue's own proven daemon"
-	reportDaemonRefusal  = "only the issue's own proven daemon can change its launch or a receipt's disposition"
-)
-
 var (
-	errReportSession = errorf(apicode.RunReportForbidden, reportSessionRefusal)
+	errReportSession = errorf(apicode.RunReportForbidden, "the report requires the launch's exact worker session, proven by its credential, or forwarding by the issue's own proven daemon")
+	errReportDaemon  = errorf(apicode.RunReportForbidden, "only the issue's own proven daemon can change its launch or a receipt's disposition")
 	errReportMissing = errorf(apicode.RunReportMissing, "this issue and run hold no matching launch or report receipt")
 	errReportStale   = errorf(apicode.RunReportConflict, "the run or launch is not current")
 	errReportHeld    = errorf(apicode.RunReportConflict, "the run already holds a report that has not been returned")
 )
 
-func (writer issueWriter) provesReportSession() bool {
-	return writer.credential != nil && !writer.credential.Delegated && writer.caller.Proven &&
-		credentialProvesSession(writer.caller) && writer.credential.Session == writer.caller.ID
+func (s *server) runReportWriter(r *http.Request) (issueWriter, error) {
+	writer, err := s.requestWriter(r, nil)
+	if err != nil {
+		return issueWriter{}, err
+	}
+	if writer.credential == nil || writer.credential.Delegated || !writer.caller.Proven ||
+		!credentialProvesSession(writer.caller) || writer.credential.Session != writer.caller.ID {
+		return issueWriter{}, errReportSession
+	}
+	return writer, nil
 }
 
 type runReportWrite struct {
@@ -99,8 +102,8 @@ type runReportWrite struct {
 	events  []model.Event
 }
 
-func (s *server) mutateRunReport(w http.ResponseWriter, r *http.Request, run func(*runReportWrite) (any, error)) {
-	writer, err := s.requestWriter(r, nil)
+func (s *server) mutateRunReport(w http.ResponseWriter, r *http.Request, daemonOnly bool, run func(*runReportWrite) (any, error)) {
+	writer, err := s.runReportWriter(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
@@ -129,6 +132,10 @@ func (s *server) mutateRunReport(w http.ResponseWriter, r *http.Request, run fun
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	if daemonOnly && !writer.provesProjectDaemon(write.project) {
+		s.writeHandlerError(w, r, errReportDaemon)
 		return
 	}
 	answer, err := run(&write)
@@ -174,7 +181,7 @@ func (write *runReportWrite) currentRun(startOrdinal int64) (workflowstore.Repor
 }
 
 func (s *server) putRunLaunch(w http.ResponseWriter, r *http.Request) {
-	s.mutateRunReport(w, r, bindReportLaunch)
+	s.mutateRunReport(w, r, true, bindReportLaunch)
 }
 
 func bindReportLaunch(write *runReportWrite) (any, error) {
@@ -257,7 +264,7 @@ func bindReportLaunch(write *runReportWrite) (any, error) {
 }
 
 func (s *server) deleteRunLaunch(w http.ResponseWriter, r *http.Request) {
-	s.mutateRunReport(w, r, retireReportLaunch)
+	s.mutateRunReport(w, r, true, retireReportLaunch)
 }
 
 func retireReportLaunch(write *runReportWrite) (any, error) {
@@ -362,7 +369,7 @@ func reportSubmitter(r *http.Request, writer issueWriter, project string, input 
 }
 
 func (s *server) putRunReport(w http.ResponseWriter, r *http.Request) {
-	s.mutateRunReport(w, r, s.acceptRunReport)
+	s.mutateRunReport(w, r, false, s.acceptRunReport)
 }
 
 func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
@@ -492,7 +499,7 @@ func (s *server) replayRunReport(w http.ResponseWriter, r *http.Request, point r
 }
 
 func (s *server) readRunReport(w http.ResponseWriter, r *http.Request, replayID string, replay bool) {
-	writer, err := s.requestWriter(r, nil)
+	writer, err := s.runReportWriter(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
@@ -569,7 +576,7 @@ func checkReportReplayBinding(ctx context.Context, pool *store.Pool, input repor
 }
 
 func (s *server) putRunReportReturn(w http.ResponseWriter, r *http.Request) {
-	s.mutateRunReport(w, r, func(write *runReportWrite) (any, error) {
+	s.mutateRunReport(w, r, true, func(write *runReportWrite) (any, error) {
 		reason := pmdoc.LineFeeds(v2Body[runReportReturnInput](r).Reason)
 		if strings.TrimSpace(reason) == "" {
 			return nil, errorf(apicode.RunReportInput, "reason is required")
@@ -579,7 +586,7 @@ func (s *server) putRunReportReturn(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) putRunReportApplication(w http.ResponseWriter, r *http.Request) {
-	s.mutateRunReport(w, r, func(write *runReportWrite) (any, error) {
+	s.mutateRunReport(w, r, true, func(write *runReportWrite) (any, error) {
 		return write.disposition(report.Applied, "")
 	})
 }

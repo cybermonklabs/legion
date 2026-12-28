@@ -81,6 +81,20 @@ type textModelSetting struct {
 	ModelConfigured bool `json:"model_configured"`
 }
 
+func (s *server) goingAsker(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return model.Actor{}, false
+	}
+	if !graphstore.ProvesAuthor(caller.Recorded()) {
+		writeError(w, r, apicode.GoingAskerNamesNobody,
+			"this credential names nobody, so the run it asked for would be nobody's to read: ask under a credential that names a session, a person or a workload")
+		return model.Actor{}, false
+	}
+	return caller, true
+}
+
 func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, caller model.Actor, input createGoingRequestInput) {
 	words := strings.TrimSpace(pmdoc.LineFeeds(input.Words))
 	if words == "" {
@@ -97,12 +111,7 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	// scopeProjectInBody and withinProjectScope leaves the check here, as it leaves createIssueFrom's
-	covers, scoped, err := s.callerProject(r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if scoped && project != "" {
+	if covers, scoped := s.callerProject(r); scoped && project != "" {
 		private, found, err := projectVisibility(r.Context(), s.deps.Store.Pool, project)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -297,8 +306,9 @@ func (s *server) goingBodies(requestID string) func(context.Context, []going.Hit
 }
 
 func (s *server) readCallersGoingRequest(w http.ResponseWriter, r *http.Request) (goingRequest, model.Actor, bool) {
-	actor, _, ok := s.admittedCaller(w, r)
-	if !ok {
+	actor, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return goingRequest{}, model.Actor{}, false
 	}
 	id, err := uuid.Parse(r.PathValue("id"))
@@ -436,6 +446,9 @@ func goingRunIsTheCallers(author, caller model.Actor) bool {
 }
 
 func (s *server) getGoingCapability(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
 	configured := s.deps.Answerer != nil
 	WriteJSON(w, http.StatusOK, goingCapability{
 		ModelConfigured: configured,
@@ -443,6 +456,9 @@ func (s *server) getGoingCapability(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *server) getTextModelSetting(w http.ResponseWriter, _ *http.Request) {
+func (s *server) getTextModelSetting(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
 	WriteJSON(w, http.StatusOK, textModelSetting{ModelConfigured: s.deps.Answerer != nil})
 }

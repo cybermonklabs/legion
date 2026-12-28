@@ -78,11 +78,10 @@ func newKeyedRigWith(t *testing.T, options testServerOptions, pattern string, an
 	_, database, _, served := newRegisteredTestServer(t, options)
 	rig := &keyedRig{database: database, server: served}
 	mux := http.NewServeMux()
-	route := v1Route(served, routeDecl{Method: http.MethodPost, Pattern: pattern, Caller: callerRule{Kind: callerSignedIn}}, nil)
-	mux.HandleFunc(http.MethodPost+" "+pattern, served.routeContext(served.gateCallerScopes(route, served.keyedWrites(
-		route,
+	mux.HandleFunc(http.MethodPost+" "+pattern, served.routeContext(served.keyedWrites(
+		v1Route(served, routeDecl{Method: http.MethodPost, Pattern: pattern}, nil),
 		func(w http.ResponseWriter, r *http.Request) { answer(rig.runs.Add(1), w, r) },
-	))))
+	)))
 	rig.handler = mux
 	return rig
 }
@@ -1169,12 +1168,12 @@ func TestAReadErrorAfterCIDiscoveryKeepsTheRefresh(t *testing.T) {
 			ctx := t.Context()
 			switch route {
 			case "results":
-				_, _, err := served.readIssueChecks(ctx, issue, noCommitNamed, false, nil, nil)
+				_, _, err := served.readIssueChecks(ctx, issue, noCommitNamed, nil, nil)
 				if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "read recorded text of block") {
 					t.Fatalf("results read returned %v, want the original block-text query error", err)
 				}
 			case "close preflight":
-				read, err := served.readCloseChecks(ctx, issue, nil, false)
+				read, err := served.readCloseChecks(ctx, issue, nil)
 				if err != nil || read == nil || !errors.Is(read.refusal, context.Canceled) ||
 					!strings.Contains(read.refusal.Error(), "read recorded text of block") {
 					t.Fatalf("close preflight returned %+v, %v, want the original block-text query error", read, err)

@@ -3,13 +3,13 @@
 require_loopback_dsn() {
   local -
   set +x
-  _loopback_dsn "$@"
+  _loopback_dsn "$1" "$2" "$3" "$4"
 }
 
 require_loopback_env() {
   local -
   set +x
-  require_loopback_dsn "$1" "$2" "${!2-}" "$3" "${@:4}"
+  require_loopback_dsn "$1" "$2" "${!2-}" "$3"
 }
 
 run_database_url() {

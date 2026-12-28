@@ -30,16 +30,18 @@ func requireSearchViewer(viewer model.Viewer) error {
 }
 
 func (s *server) actingReader(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
-	actor, _, ok := s.admittedCaller(w, r)
-	if !ok {
+	actor, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return model.Actor{}, false
 	}
 	return actor, true
 }
 
 func (s *server) actingViewer(w http.ResponseWriter, r *http.Request) (model.Actor, model.Viewer, bool) {
-	actor, _, ok := s.admittedCaller(w, r)
-	if !ok {
+	actor, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return model.Actor{}, model.Viewer{}, false
 	}
 	viewer, err := s.viewerAt(r.Context(), actor)
@@ -68,8 +70,10 @@ func (s *server) readsProjectOf(w http.ResponseWriter, r *http.Request, resolve 
 }
 
 func (s *server) readsDocumentProjectOf(w http.ResponseWriter, r *http.Request, resolve projectResolver, hidden http.HandlerFunc) (*http.Request, bool) {
-	caller, _, ok := s.admittedCaller(w, r)
-	if !ok {
+	r = s.withResolvedCaller(r)
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return r, false
 	}
 	project, _, err := resolve(asof.WithoutCut(r.Context()), s.deps.Store.Pool, r)
@@ -98,17 +102,17 @@ func viewerReads(viewer model.Viewer, project string) bool {
 }
 
 func (s *server) callerViewer(r *http.Request) (model.Viewer, error) {
-	caller, _, ok := admittedCallerOf(r)
-	if !ok {
-		return model.Viewer{}, errNoAdmittedCaller
+	caller, _, err := s.optionalActor(r.WithContext(accesslog.Detached(r.Context())))
+	if err != nil {
+		return model.Viewer{}, err
 	}
 	return s.viewerAt(r.Context(), caller)
 }
 
 func (s *server) requestCredentialArgument(r *http.Request) ([]byte, error) {
-	caller, _, ok := admittedCallerOf(r)
-	if !ok {
-		return nil, errNoAdmittedCaller
+	caller, _, err := s.optionalActor(r.WithContext(accesslog.Detached(r.Context())))
+	if err != nil {
+		return nil, err
 	}
 	return access.CredentialArgument(caller)
 }
@@ -303,11 +307,6 @@ func (s *server) transactionViewer(ctx context.Context, tx pgx.Tx, options pgx.T
 		if err != nil {
 			return ctx, nil, err
 		}
-		if lazy.read.Load() {
-			if err := refuseChangedGrants(ctx, lazy.viewer, read); err != nil {
-				return ctx, nil, err
-			}
-		}
 	}
 	fresh := &lazyViewer{caller: lazy.caller, viewer: read, held: lazy.held, snapshot: true}
 	prepared, err := fresh.forStore()
@@ -323,7 +322,10 @@ func (s *server) requestContext(ctx context.Context) context.Context {
 
 func (s *server) viewRequest(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if caller, _, admitted := admittedCallerOf(r); admitted && caller.Credential != nil {
+		if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
+			r = s.withResolvedCaller(r)
+		}
+		if caller, _, err := s.optionalActor(r); err == nil && caller.Credential != nil {
 			r = requestWithViewer(r, caller)
 		}
 		next(w, r)
@@ -331,7 +333,10 @@ func (s *server) viewRequest(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func (s *server) requestReader(r *http.Request) model.Actor {
-	actor, _, _ := admittedCallerOf(r)
+	actor, _, err := s.optionalActor(r)
+	if err != nil {
+		return model.Actor{}
+	}
 	return actor
 }
 

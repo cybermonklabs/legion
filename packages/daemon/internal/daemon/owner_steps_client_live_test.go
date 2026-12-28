@@ -517,21 +517,15 @@ func (l *ownerStepsClientLive) hostChecks(host, issue string) {
 			issue, host, declared.ID, declared.WaitingOn, declared.WakeAt.Format(time.RFC3339), issue)
 	})
 	l.check("control-"+host+"-ci-unsettled-keeps-the-wait", func() {
-		var told []listenerPublish
-		var stands *api.WaitView
-		var slot error
-		testwait.Holds(liveSettle, testwait.Poll, func() bool {
-			told, stands, slot = l.settlementTold(tester, number), l.standingWait(issue), l.holdsNoSlot(issue)
-			return len(told) != 0 || stands == nil || stands.ID != declared.ID || slot != nil || !time.Now().Before(declared.WakeAt)
-		})
-		if len(told) != 0 {
+		time.Sleep(liveSettle)
+		if told := l.settlementTold(tester, number); len(told) != 0 {
 			t.Fatalf("control: %s's tester was told %v while its CI has not settled, want nothing", issue, told)
 		}
-		if stands == nil || stands.ID != declared.ID {
+		if stands := l.standingWait(issue); stands == nil || stands.ID != declared.ID {
 			t.Fatalf("control: the wait of %s reads %+v, want %s standing while its CI has not settled", issue, stands, declared.ID)
 		}
-		if slot != nil {
-			t.Fatalf("control: %s holds an admission slot while its worker's wait stands: %v", issue, slot)
+		if err := l.holdsNoSlot(issue); err != nil {
+			t.Fatalf("control: %s holds an admission slot while its worker's wait stands: %v", issue, err)
 		}
 		if !time.Now().Before(declared.WakeAt) {
 			t.Fatalf("control: the run reached the wake time %s of %s's wait, so the case says nothing of a worker woken before it", declared.WakeAt.Format(time.RFC3339), issue)

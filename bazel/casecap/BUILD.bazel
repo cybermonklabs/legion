@@ -54,7 +54,6 @@ harness_test(
         "graph_test.py",
         "stale.py",
         "//bazel:bazel_patterns.py",
-        "//bazel:ratchet_moves.py",
     ],
 )
 
@@ -72,7 +71,6 @@ tool_harness_test(
         "bun_timeouts.py",
         "graph.py",
         "//bazel:bazel_patterns.py",
-        "//bazel:ratchet_moves.py",
     ],
     tools = ["bun"],
 )
@@ -92,7 +90,6 @@ tool_harness_test(
         "bun_timeouts_test.py",
         "graph.py",
         "//bazel:bazel_patterns.py",
-        "//bazel:ratchet_moves.py",
         "//bazel/bun:typescript",
     ],
     env = {

@@ -70,10 +70,6 @@ var RequestOutcomeForTest = requestOutcome
 
 var ExpectedStreamMismatch = expectedStreamMismatch
 
-var UnreadableCount = unreadableCount
-
-const UnreadableSubjectLine = unreadableSubjectLine
-
 func WithBeforeRequestFlush(before func()) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.beforeRequestFlush = before })
 }

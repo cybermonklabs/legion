@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -2290,6 +2289,8 @@ func TestTheTrimmerCarriesTwentyFiveRefusedReadsAndCountsTheTwentySixth(t *testi
 	}
 }
 
+const trimHandleHold = 2 * time.Minute
+
 func startHandleHelper(t *testing.T, path string) int {
 	t.Helper()
 	self, err := os.Executable()
@@ -2300,17 +2301,12 @@ func startHandleHelper(t *testing.T, path string) int {
 	child := exec.Command(self, reentry(t, "TestVolumeTrimHandleHelper")...)
 	child.Env = append(os.Environ(), volumeTrimHandleEnv+"="+path+"\n"+marker)
 	child.Stdout, child.Stderr = os.Stdout, os.Stderr
-	stdin, err := child.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := child.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
 		_ = child.Process.Kill()
 		_, _ = child.Process.Wait()
-		_ = stdin.Close()
 	})
 	testwait.WithinPolling(t, waitBound(t), testwait.Poll, "the helper to hold "+path+" open", func() bool {
 		_, err := os.Lstat(marker)
@@ -2355,7 +2351,7 @@ func TestVolumeTrimHandleHelper(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "volume-trim handle:", err)
 		os.Exit(2)
 	}
-	_, _ = io.Copy(io.Discard, os.Stdin)
+	time.Sleep(trimHandleHold)
 	runtime.KeepAlive(handle)
 	exitHelper(t)
 }

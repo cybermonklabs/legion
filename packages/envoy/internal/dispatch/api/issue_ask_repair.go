@@ -279,6 +279,9 @@ type askRepairHookAnswer struct {
 }
 
 func (s *server) repairIssueAsksHook(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
 	var opened []string
 	if _, err := s.repairIssueAsksOf(r.Context(), r.PathValue("key"), &opened); err != nil {
 		s.writeHandlerError(w, r, err)

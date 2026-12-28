@@ -181,8 +181,9 @@ func positionRefusalCode(r *http.Request) apicode.Code {
 }
 
 func (s *server) listSearchRecords(w http.ResponseWriter, r *http.Request) {
-	caller, _, ok := s.admittedCaller(w, r)
-	if !ok {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	query := v2Query[searchRecordsQuery](r)

@@ -7,7 +7,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/artifacts/_test/rooms",
-	Caller:      callerRule{Kind: callerSignedIn},
+	Auth:        authAny,
 	Sight:       sightDeployment,
 	Description: "Test hook: list the documents this process holds a room of.",
 	Handler:     (*server).listResidentRooms,
