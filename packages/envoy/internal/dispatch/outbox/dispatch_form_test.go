@@ -259,7 +259,7 @@ func TestTheCopyDecisionReadsDispatchsFormAsItsSession(t *testing.T) {
 		{subject: contracts.AgentSubject("TT", "s1"), want: unsent},
 	} {
 		t.Run(row.subject, func(t *testing.T) {
-			send := &chainSend{dest: destination{subject: row.subject, postIntentComment: comment, postIntentTargets: []string{"session:s1"}}}
+			send := &chainSend{event: &batchEvent{}, dest: destination{subject: row.subject, postIntentComment: comment, postIntentTargets: []string{"session:s1"}}}
 			state, err := decideIntentCopy(ctx, deps, send)
 			if err != nil {
 				t.Fatalf("decide the copy on %s: %v", row.subject, err)
@@ -335,7 +335,7 @@ func TestADispatchFormFallbackReclaimedAfterRollbackIsStoredOnce(t *testing.T) {
 		t.Fatalf("the reclaimed fallback row was not settled published: %+v", row)
 	}
 	wantID := contracts.AgentSendDedupeKey("s1",
-		model.CommentMentionIdempotencyKey(commentID, "session:s1", "steer")) + ":notifications.agent.s1"
+		model.CommentMentionIdempotencyKey(commentID, "session:s1", "steer", 1)) + ":notifications.agent.s1"
 	ids := append(storedMsgIDs(t, rig.conn, destination), storedMsgIDs(t, rig.conn, "notifications.agent.s1")...)
 	if !slices.Equal(ids, []string{wantID}) {
 		t.Fatalf("the rollback replay stored publication ids %v, want the legacy publication id once: %s", ids, wantID)

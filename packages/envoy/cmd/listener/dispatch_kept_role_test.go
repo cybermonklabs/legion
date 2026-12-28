@@ -347,7 +347,7 @@ func outboxHeldRoleComment(t *testing.T, database *dispatchstore.Store, broker *
 			SuppressRoute: true, SuppressedRoute: "role:" + role, SuppressedRouteSessionID: new(sessionID),
 		},
 	})
-	return commentID, event, contracts.AgentSendDedupeKey(sessionID, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
+	return commentID, event, contracts.AgentSendDedupeKey(sessionID, model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))
 }
 
 func heldFallbackCopies(t *testing.T, database *dispatchstore.Store, commentID, destination string) int {

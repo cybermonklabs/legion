@@ -296,10 +296,6 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			s.refuseKeyed(w, r, route, mounted.BodyLimit.TooLarge, nil)
 			return
 		}
-		if err := checkCommentAfterBody(r); err != nil {
-			s.refuseKeyed(w, r, route, err, nil)
-			return
-		}
 		if err := prepared.restoreBody(r); err != nil {
 			w.Header().Set(contracts.IdempotencyKeyHeader, key)
 			s.refuseKeyed(w, r, route, err, nil)
@@ -633,7 +629,14 @@ func (s *server) prepareKeyedBody(
 		prepared.body, prepared.err = readKeyedBody(r.Body, digest, r.Header.Get("Content-Type"), mounted.BodyLimit.Bytes)
 		prepared.digest, prepared.size = hex.EncodeToString(digest.Sum(nil)), prepared.body.size
 	}
-	if inspect == nil || prepared.err != nil || prepared.size > mounted.BodyLimit.Bytes {
+	if prepared.err != nil || prepared.size > mounted.BodyLimit.Bytes {
+		return r, prepared, true
+	}
+	if err := checkCommentAfterBody(r); err != nil {
+		s.refuseKeyed(w, r, route, err, nil)
+		return r, prepared, false
+	}
+	if inspect == nil {
 		return r, prepared, true
 	}
 	if prepared.body != nil {
@@ -1149,10 +1152,6 @@ func (s *server) answerFromKeyAlone(
 		return
 	case prepared.size > mounted.BodyLimit.Bytes:
 		s.refuseKeyed(w, r, route, mounted.BodyLimit.TooLarge, nil)
-		return
-	}
-	if err := checkCommentAfterBody(r); err != nil {
-		s.refuseKeyed(w, r, route, err, nil)
 		return
 	}
 	w.Header().Set(contracts.IdempotencyKeyHeader, key)

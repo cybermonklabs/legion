@@ -22,9 +22,7 @@ import (
 // build's paths take nothing - those paths are the model package's predicates, which this issue
 // leaves as they were, so reading them here reads what the older build reads:
 //   - the sweep's selection (model.OwedMentionAttemptSQL, owedMessageAttempt) selects nothing;
-//   - the claim of a Retry and of a keyed repeat (model.DeliveryClaimFreeSQL, which
-//     claimCommentDeliveryAttempt, owedCommentMentions and recordPendingMessageDelivery read)
-//     takes nothing;
+//   - the claim of a Retry and of a keyed repeat (model.DeliveryClaimFreeSQL) takes nothing;
 //   - the outbox's reading of the mention (mentionDeliveryQuery's columns, model.MentionAbandonedSQL
 //     among them, named as mentionStateOf names them) is never abandoned and reads sent once the
 //     relay settled it, which is a reading its fallback pass publishes no copy beside;
