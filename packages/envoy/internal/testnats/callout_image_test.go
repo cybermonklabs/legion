@@ -39,8 +39,7 @@ func TestImageCalloutLogsTheTestedCheckout(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("TESTED_SHA", tt.tested)
 			t.Setenv("GITHUB_SHA", tt.github)
-			t.Setenv("TEST_SRCDIR", "image-callout-test")
-			t.Setenv("LEGION_TEST_NATS_IMAGE_2_15_4", "")
+			t.Setenv("TESTNATS_HUB_IMAGE_SERVER", "")
 			recorder := &imageCalloutRecorder{TB: t}
 			func() {
 				defer func() {
@@ -50,10 +49,10 @@ func TestImageCalloutLogsTheTestedCheckout(t *testing.T) {
 						}
 					}
 				}()
-				testnats.StartImageWithCallout(recorder, testnats.CalloutKeys{})
+				testnats.StartHubImageServerWithCallout(recorder, testnats.CalloutKeys{})
 			}()
 			if !recorder.stopped {
-				t.Fatal("image helper did not refuse the missing Bazel image setting")
+				t.Fatal("image helper did not refuse the missing server setting")
 			}
 			if want := "candidate_revision=" + tt.want; len(recorder.logs) != 1 || recorder.logs[0] != want {
 				t.Fatalf("image helper logs before refusal = %q, want only %q", recorder.logs, want)
@@ -72,7 +71,7 @@ func (r *imageCalloutRecorder) Logf(format string, args ...any) {
 	r.logs = append(r.logs, fmt.Sprintf(format, args...))
 }
 
-func (r *imageCalloutRecorder) Fatal(...any) {
+func (r *imageCalloutRecorder) Fatalf(string, ...any) {
 	r.stopped = true
 	panic(imageCalloutFatal{})
 }

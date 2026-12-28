@@ -111,7 +111,7 @@ func (h *heldBuckets) run(args ...string) (int, string, string) {
 	if !slices.Contains(full, "--hold") {
 		full = append(full, "--probe-token-file", "/dev/null")
 	}
-	code, stdout, stderr := runCommandWaiting(h.t, h.waits, h.d, full...)
+	code, stdout, stderr := runCommandWaiting(h.t, h.waits, os.LookupEnv, h.d, nil, full...)
 	h.t.Logf("envoy-infra buckets %s: exit %d\n%s%s", strings.Join(args, " "), code, stdout, stderr)
 	return code, stdout, stderr
 }

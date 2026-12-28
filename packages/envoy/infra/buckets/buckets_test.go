@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -44,18 +45,18 @@ func noHold(t *testing.T) writerhold.Deps {
 // runCommand runs the command on d with args and returns its exit code and output.
 func runCommand(t *testing.T, d writerhold.Deps, args ...string) (int, string, string) {
 	t.Helper()
-	return runCommandOn(t, clock.Real(), d, args...)
+	return runCommandOn(t, clock.Real(), os.LookupEnv, d, args...)
 }
 
-func runCommandOn(t *testing.T, clk clock.Clock, d writerhold.Deps, args ...string) (int, string, string) {
+func runCommandOn(t *testing.T, clk clock.Clock, env func(string) (string, bool), d writerhold.Deps, args ...string) (int, string, string) {
 	t.Helper()
-	return runCommandWaiting(t, productionWaits(clk), d, args...)
+	return runCommandWaiting(t, productionWaits(clk), env, d, nil, args...)
 }
 
-func runCommandWaiting(t *testing.T, w waits, d writerhold.Deps, args ...string) (int, string, string) {
+func runCommandWaiting(t *testing.T, w waits, env func(string) (string, bool), d writerhold.Deps, createOptions []bus.ConnectOption, args ...string) (int, string, string) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
-	code := command(t.Context(), w, args, &stdout, &stderr, d)
+	code := command(t.Context(), w, env, args, &stdout, &stderr, d, createOptions...)
 	return code, stdout.String(), stderr.String()
 }
 
@@ -64,6 +65,16 @@ func server(t *testing.T) (string, natsgo.JetStreamContext) {
 	_, uri := testnats.Start(t)
 	_, js := jetStream(t, uri)
 	return uri, js
+}
+
+func testEnv(replicas, seed string) func(string) (string, bool) {
+	seeded := testnats.SeedOnly(seed)
+	return func(name string) (string, bool) {
+		if name == bus.ReplicasEnvVar {
+			return replicas, true
+		}
+		return seeded(name)
+	}
 }
 
 // created is when bucket's stream was made.
@@ -108,7 +119,7 @@ func jetStream(t *testing.T, uri string) (*natsgo.Conn, natsgo.JetStreamContext)
 	t.Helper()
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -308,9 +319,30 @@ func TestTheCommandReachesAServerOnAnotherMachine(t *testing.T) {
 	}
 	fake := clocktest.New(time.Time{})
 	fake.MoveAtEachArm(t)
-	code, stdout, stderr := runCommandOn(t, fake, noHold(t), "create", "--nats", remote, "--bucket", bus.SessionBucket)
+	code, stdout, stderr := runCommandOn(t, fake, os.LookupEnv, noHold(t), "create", "--nats", remote, "--bucket", bus.SessionBucket)
 	if code != 1 || fake.Arms() == 0 || strings.Contains(stderr, bus.ErrRemoteNATS.Error()) || !strings.Contains(stderr, "connect to "+remote) {
 		t.Fatalf("create against a server on another machine = %d, want a connect attempt, not the remote refusal\n%s%s", code, stdout, stderr)
+	}
+}
+
+func TestCommandReadsTheOperatorsReplicaCount(t *testing.T) {
+	t.Setenv(bus.ReplicasEnvVar, "6")
+	var stdout, stderr bytes.Buffer
+	code := Command(t.Context(), []string{"create", "--nats", "nats://127.0.0.1:1"}, &stdout, &stderr, noHold(t))
+	if code != 2 || !strings.Contains(stderr.String(), bus.ReplicasEnvVar+` "6"`) {
+		t.Fatalf("Command with %s=6 = %d, want the usage error that names it\n%s%s", bus.ReplicasEnvVar, code, &stdout, &stderr)
+	}
+}
+
+func TestCommandConnectsWithTheOperatorsSeed(t *testing.T) {
+	seed, public := testnats.User(t)
+	_, uri := testnats.StartConfig(t, testnats.SubscribeGrantConfig(public, natsgo.InboxPrefix+">"), []string{"-js"}, false)
+	t.Setenv(bus.ReplicasEnvVar, "")
+	t.Setenv(bus.NkeySeedEnvVar, seed)
+	var stdout, stderr bytes.Buffer
+	code := Command(t.Context(), []string{"create", "--nats", uri, "--bucket", bus.KnownSessionBucket}, &stdout, &stderr, noHold(t))
+	if want := "created " + bus.KnownSessionBucket + " (1 copies)" + uncertainCreateSuffix; code != 0 || stdout.String() != want {
+		t.Fatalf("Command as the one user of the server = %d, want 0 and %q\n%s%s", code, want, &stdout, &stderr)
 	}
 }
 
@@ -337,7 +369,7 @@ func TestNoLineTheCommandWritesCarriesTheURLsCredential(t *testing.T) {
 		{"a refused credential", "user:" + secret + "@" + refusing, "connect to nats://" + refusing + ":"},
 		{"a service user in the user info", natscred.ServiceUser + ":" + secret + "@" + hub, "refused: the user info of --nats nats://" + hub + " names a service user"},
 	} {
-		code, stdout, stderr := runCommandOn(t, fake, noHold(t), "create", "--bucket", bus.SessionBucket, "--nats", c.url)
+		code, stdout, stderr := runCommandOn(t, fake, os.LookupEnv, noHold(t), "create", "--bucket", bus.SessionBucket, "--nats", c.url)
 		if code != 1 || !strings.Contains(stderr, c.says) {
 			t.Fatalf("create with %s = %d, want 1 and %q\n%s%s", c.name, code, c.says, stdout, stderr)
 		}
@@ -526,7 +558,7 @@ func TestABucketNamedTwiceIsOneBucket(t *testing.T) {
 }
 
 func TestCreateMakesTheCopiedBucketsAtTheDeploymentsCopies(t *testing.T) {
-	t.Setenv(bus.ReplicasEnvVar, "")
+	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	uri := cluster.Servers[0].URL()
 	_, js := jetStream(t, uri)
@@ -543,8 +575,7 @@ func TestCreateMakesTheCopiedBucketsAtTheDeploymentsCopies(t *testing.T) {
 		{"ENVOY_NATS_REPLICAS=3", "3", []string{"create", "--bucket", bus.KnownSessionBucket, "--bucket", bus.CIStateBucket},
 			[]string{bus.KnownSessionBucket, bus.CIStateBucket}, 3},
 	} {
-		t.Setenv(bus.ReplicasEnvVar, step.replicas)
-		if code, stdout, stderr := runCreate(t, append(step.args, "--nats", uri)...); code != 0 {
+		if code, stdout, stderr := runCreateWithEnv(t, testEnv(step.replicas, ""), append(step.args, "--nats", uri)...); code != 0 {
 			t.Fatalf("%s: %v = %d\n%s%s", step.name, step.args, code, stdout, stderr)
 		}
 		for _, bucket := range step.buckets {

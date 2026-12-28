@@ -36,8 +36,6 @@ packages/envoy/infra/scripts/
 packages/envoy/infra/writerhold/README.md
 packages/envoy/infra/writerhold/holdnative/README.md
 packages/envoy/infra/writerhold/race2153/
-packages/envoy/infra/host/heldportwrapper/Dockerfile
-packages/envoy/infra/host/heldportwrapper/Dockerfile.dockerignore
 packages/envoy/infra/frontdoor-tailscale/
 packages/envoy/infra/internal/natschart/LICENSE
 packages/envoy/infra/internal/natschart/nats-2.15.1.tgz

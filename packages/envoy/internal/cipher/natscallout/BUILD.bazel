@@ -1,10 +1,8 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
-load("//bazel/images:tags.bzl", "IMAGE_TAGS")
+load("//bazel/images:oci_files.bzl", "oci_file")
 
 # gazelle:build_tags natslive
-
-_NATS_IMAGE = "//bazel/images:ci_nats_2_15_4_alpine"
 
 # keep
 GO_LIST = ["TestTheGrantPackagesLinkNoNatsServer"]
@@ -657,20 +655,24 @@ go_srcs(
 )
 
 # keep
+oci_file(
+    name = "hub_image_nats_server",
+    image = "@ci_nats_2_15_4_alpine",
+    path = "/usr/local/bin/nats-server",
+)
+
+# keep
 go_tagged_test(
     name = "natscallout_natslive_test",
     of = "natscallout_test",
+    data = [":hub_image_nats_server"],
     deadline = 60,
-    env = {
-        "LEGION_TEST_NATS_IMAGE_2_15_4": IMAGE_TAGS[_NATS_IMAGE],
-        "TESTCONTAINERS_RYUK_DISABLED": "true",
-    },
+    env = {"TESTNATS_HUB_IMAGE_SERVER": "$(rlocationpath :hub_image_nats_server)"},
     env_inherit = [
         "GITHUB_SHA",
         "TESTED_SHA",
     ],
-    images = [_NATS_IMAGE],
     services = [],
     tag = "natslive",
-    tags = ["requires-docker"],
+    target_compatible_with = ["@platforms//os:linux"],
 )

@@ -101,11 +101,13 @@ var backupWorkflows = map[string]holdrecord.Workflow{
 	"restore":  holdrecord.WorkflowBucketsRestore,
 }
 
-func operatorEnvironment(name string) (string, bool) {
-	if name == bus.AllowRemoteEnvVar {
-		return "1", true
+func remoteAllowed(env func(string) (string, bool)) func(string) (string, bool) {
+	return func(name string) (string, bool) {
+		if name == bus.AllowRemoteEnvVar {
+			return "1", true
+		}
+		return env(name)
 	}
-	return os.LookupEnv(name)
 }
 
 const connectionName = "envoy-infra-buckets"
@@ -175,10 +177,10 @@ type options struct {
 }
 
 func Command(ctx context.Context, args []string, stdout, stderr io.Writer, deps writerhold.Deps) int {
-	return command(ctx, productionWaits(clock.Real()), args, stdout, stderr, deps)
+	return command(ctx, productionWaits(clock.Real()), os.LookupEnv, args, stdout, stderr, deps)
 }
 
-func command(ctx context.Context, w waits, args []string, stdout, stderr io.Writer, deps writerhold.Deps) int {
+func command(ctx context.Context, w waits, env func(string) (string, bool), args []string, stdout, stderr io.Writer, deps writerhold.Deps, createOptions ...bus.ConnectOption) int {
 	actions := []string{"create", "recreate", "restore", "backup"}
 	if len(args) == 0 || !slices.Contains(actions, args[0]) {
 		fmt.Fprint(stderr, usage)
@@ -191,7 +193,7 @@ func command(ctx context.Context, w waits, args []string, stdout, stderr io.Writ
 		fmt.Fprint(stderr, recreateRefusal)
 		return 1
 	}
-	o, code := parse(args, stderr)
+	o, code := parse(args, env, stderr)
 	if code >= 0 {
 		return code
 	}
@@ -199,7 +201,7 @@ func command(ctx context.Context, w waits, args []string, stdout, stderr io.Writ
 		return 1
 	}
 	if o.action == "create" {
-		return createCommand(ctx, w.clock, stdout, stderr, o)
+		return createCommand(ctx, w.clock, remoteAllowed(env), stdout, stderr, o, createOptions)
 	}
 	return writerhold.ExitCode(stderr, "envoy-infra buckets "+o.action, run(ctx, w, o, stdout, deps))
 }
@@ -221,7 +223,7 @@ func namesHold(args []string) bool {
 
 // parse reads args into options, or answers the exit code of a usage error or of --help. create
 // takes its own flags and no flag of the hold; the hold's commands take the hold's.
-func parse(args []string, stderr io.Writer) (options, int) {
+func parse(args []string, env func(string) (string, bool), stderr io.Writer) (options, int) {
 	o := options{action: args[0]}
 	flags := flag.NewFlagSet("envoy-infra buckets "+o.action, flag.ContinueOnError)
 	if o.action == "create" {
@@ -276,7 +278,8 @@ func parse(args []string, stderr io.Writer) (options, int) {
 		}
 	} else {
 		var err error
-		if o.replicas, err = bus.ParseNATSReplicas(os.Getenv(bus.ReplicasEnvVar)); err != nil {
+		replicasText, _ := env(bus.ReplicasEnvVar)
+		if o.replicas, err = bus.ParseNATSReplicas(replicasText); err != nil {
 			fmt.Fprintf(stderr, "envoy-infra buckets: %v\n", err)
 			return o, 2
 		}
@@ -478,9 +481,9 @@ func inboxOption(prefix string) ([]bus.ConnectOption, bool) {
 	return []bus.ConnectOption{bus.WithInboxPrefix(prefix)}, true
 }
 
-func createCommand(ctx context.Context, clk clock.Clock, stdout, stderr io.Writer, o options) int {
+func createCommand(ctx context.Context, clk clock.Clock, env func(string) (string, bool), stdout, stderr io.Writer, o options, connectOptions []bus.ConnectOption) int {
 	natsURL := o.NATS[0]
-	variables, positions := bus.ServiceCredentialSources(operatorEnvironment, o.NATS)
+	variables, positions := bus.ServiceCredentialSources(env, o.NATS)
 	var presents []string
 	if len(variables) > 0 {
 		presents = append(presents, "the environment sets "+strings.Join(variables, " and "))
@@ -493,7 +496,7 @@ func createCommand(ctx context.Context, clk clock.Clock, stdout, stderr io.Write
 		return 1
 	}
 	inbox, _ := inboxOption(o.inboxPrefix)
-	nc := connect(stderr, natsURL, append([]bus.ConnectOption{bus.WithName(connectionName), bus.WithEnvironment(operatorEnvironment), bus.WithDialClock(clk), bus.WithPublishRefusalsUnlogged()}, inbox...)...)
+	nc := connect(stderr, natsURL, slices.Concat(connectOptions, []bus.ConnectOption{bus.WithName(connectionName), bus.WithEnvironment(env), bus.WithDialClock(clk), bus.WithPublishRefusalsUnlogged()}, inbox)...)
 	if nc == nil {
 		return 1
 	}
