@@ -2603,7 +2603,7 @@ minutes. When GitHub's rate limit names a longer wait, the daemon waits that lon
 writes one warning, which carries the failure's `error`, the wait (`retry_in`), JetStream's count
 of the message's deliveries (`delivered`), and the message's `subject` and `stream_seq`. Search for
 `retry_in` and `delivered` together to find every one of them, because the warning's message is
-the step that failed. Eleven name a step of the handling. A Dispatch event takes the first four
+the step that failed. Ten name a step of the handling. A Dispatch event takes the first four
 before every other step, for its read-back
 ([A Dispatch event that Dispatch does not store](#a-dispatch-event-that-dispatch-does-not-store)):
 
@@ -2627,12 +2627,6 @@ transaction, and the fifth is that transaction:
 - `read the reviewer's repository permission`
 - `retryable intake processing failure`
 
-A hand-off, a message for a stopped agent that the listener gives to its daemon, has one step of its
-own:
-
-- `hand-off not recorded; it is delivered again`: the daemon did not record what it did with the
-  message.
-
 A message that changes nothing takes the last step, such as an event that Dispatch does not store or
 one of a repository that the daemon does not follow:
 
@@ -2644,7 +2638,7 @@ delivery rather than being given up: `record the give-up of a message that does 
 `a message that does not decode has no metadata to record it under` and `give up a message whose
 delivery did not end`. A record write that fails after a failed handling writes the warning
 `intake: the give-up record of a delivery was not written; the delivery goes on without it`, then
-that handling's own line from the eleven above.
+that handling's own line from the ten above.
 
 From the first failure the daemon keeps the whole message in its database, with the error of the
 last failure.
