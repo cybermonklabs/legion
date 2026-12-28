@@ -25,8 +25,18 @@
 -- last_sync_at, so a failure this release recorded stops counting once that release writes the
 -- source, and the pass reads a source that release wrote as it did before.
 -- An image rollback leaves these additive columns in place; no down migration is needed.
+-- dispatch_reader reads the four columns, since none holds a credential.
 alter table architecture_sources
     add column failed_tree_sha text,
     add column failed_tree_kind text,
     add column failed_tree_build text,
     add column failed_tree_at timestamptz;
+do $$
+begin
+  if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    return;
+  end if;
+  grant select (failed_tree_at, failed_tree_build, failed_tree_kind, failed_tree_sha)
+    on public.architecture_sources to dispatch_reader;
+end
+$$;
