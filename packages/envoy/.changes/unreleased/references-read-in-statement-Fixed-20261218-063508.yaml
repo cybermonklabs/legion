@@ -12,7 +12,10 @@ body: |-
   about 800 rows, and the block loader keeps its probe of each block's row. A comment's and an
   ask's document is joined by its uuid, so it is read once for the list; and a read of a block or
   two of each of many documents reads them by node id rather than every block of those documents.
-  The answer does not change. On production, the in statement held 36,339 own
+  The comment, ask and message loaders read the document each text, and the text it replies to,
+  resolves against for the caller (`question_document`) for their whole list in the same
+  statement, up each reply chain once, rather than reading documents and visibility again for each
+  node. The answer does not change. On production, the in statement held 36,339 own
   rows, 33,098 of them blocks, for the issue with the 3rd most 503s, and the comment loader's
   probes of the store were 125,190 of its 194,759 buffers for the issue with the 2nd most. The
   read's transaction now runs its statements under PostgreSQL's generic plan, which it plans once

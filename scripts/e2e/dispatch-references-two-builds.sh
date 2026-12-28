@@ -490,6 +490,10 @@ call_alice POST "/api/v1/issues/$pub2_key/comments" \
   "$(jq -n --arg b "Back to dispatch://$pub1_key/comment/$citing_id, dispatch://$pub1_key/message/$cited_msg_id, dispatch://$pub1_key/ask/$asked_id and dispatch://PUB/component/web." '{body:$b}')" >/dev/null ||
   fail "the base build refused back-citing comment"
 
+call_alice POST "/api/v1/issues/$pub2_key/lenses" \
+  "$(jq -n --arg on "dispatch://$pub2_key" '{kind:"pre-mortem",on:$on,visibility:"author"}')" >/dev/null ||
+  fail "the base build refused the lens alice reserves on $pub2_key"
+
 priv1_key=$(call_alice POST /api/v1/issues \
   "$(jq -n --arg s "The private spec cites dispatch://$pub2_key."$'\n' '{project:"PRIV",title:"A private issue",spec:$s,force:true}')" | json_field key) ||
   fail "the base build refused PRIV-1"
@@ -509,7 +513,7 @@ grant_private_access PRIV
 
 pub2_spec_id=$(sql_value "select id::text from artifacts where ref_key = 'PUB-2/spec'")
 priv1_spec_id=$(sql_value "select id::text from artifacts where ref_key = 'PRIV-1/spec'")
-note "seeded PUB-1, PUB-2, PUB-3, PRIV-1, 6 documents, comments, messages, asks and typed pointers"
+note "seeded PUB-1, PUB-2, PUB-3, PRIV-1, 6 documents, comments, messages, asks, typed pointers and a lens on PUB-2 alice reserves"
 pass
 
 head_build_stage

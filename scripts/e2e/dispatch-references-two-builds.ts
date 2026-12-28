@@ -336,8 +336,8 @@ if (initial && !sample) {
   }
   if (!(nonVacuous.alicePub2In > nonVacuous.bobPub2In)) {
     console.error(
-      `stage=${cfg.stage}: the private project's nodes not visible to its owner alice (${nonVacuous.alicePub2In}) ` +
-        `above bob, who is not on its access list (${nonVacuous.bobPub2In})`
+      `stage=${cfg.stage}: alice reads ${nonVacuous.alicePub2In} edges into PUB-2 and bob ${nonVacuous.bobPub2In}; ` +
+        `the lens alice reserves on PUB-2 should give her at least one edge more than him`
     );
     process.exit(1);
   }

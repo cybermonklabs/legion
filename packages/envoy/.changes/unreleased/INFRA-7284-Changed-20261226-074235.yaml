@@ -1,7 +1,0 @@
-kind: Changed
-body: |-
-  Stub recordings derive display-tree requirements from both active API contracts and validate
-  their conditional rules against that inventory. Count-filter checks declare their Design inputs.
-time: 2026-12-26T07:42:35Z
-custom:
-    Issue: INFRA-7284

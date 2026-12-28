@@ -5,22 +5,24 @@ body: |-
   draws it: `to` names the issue (any other target is `400 INVALID_REFERENCE`), `surface` is
   `header` (today's issue page) or `details` (the new page, which leaves out the issue's own
   conversation), and `kind` and `node_kind`, each a required comma list, name the edge kinds and
-  citing node kinds the page draws. The rows are the edges `GET /api/v1/references?to=<the issue>`
-  answers, grouped by source, each source in the place of its newest edge, each row in that read's
-  shape, with its excerpt's tree and the same footnotes for a caller that sends
-  `Dispatch-Trees: 1`; the page is `{items, total, limit, offset}` with `total` null, `limit` 1 to
-  200 (default 20), and beside it `node`, `sources` and `more`. `GET /api/v2/reference-row-count`
-  (and `GET /api/v1/reference-row-count`) answers `{count}`, the rows the pages hold joined, in one
-  statement that reads no node. Both leave out each row whose source is an issue, a document, a
-  comment or an ask, or a block of one, in a project the caller may not read, or a message, or a
-  block of one, of an issue in such a project, and a lens, a lens's finding, a risk, a constraint
-  or an interaction its author reserved, for every caller but its author. Each read uses the
-  caller's grants in the same snapshot as its rows, and both answer `404 NOT_FOUND` for an issue
-  whose project the caller may not read, as for one that does not exist. Every graph and node read
-  now names an issue's parent only to a caller who may read the parent's project, answers a check
-  result only to a caller who may read both issues it names, and names the issue key a lens, a
-  lens's finding or a risk reaches through a check result only to such a caller. Other fields keep
-  their existing rules.
+  citing node kinds the page draws; a member named again counts once, and a member this build does
+  not read matches no row, so a tab of another build keeps its list during a rolling release. The
+  rows are the edges `GET /api/v1/references?to=<the issue>` answers, grouped by source, each
+  source in the place of its newest edge, each row in that read's shape, with its excerpt's tree
+  and the same footnotes for a caller that sends `Dispatch-Trees: 1`; the page is
+  `{items, total, limit, offset}` with `total` null, `limit` 1 to 200 (default 20), and beside it
+  `node`, `sources`, each `{key, nodes, rows}` with the source's distinct citing nodes and the rows
+  of the whole source the caller may read, and `more`. `GET /api/v2/reference-row-count` (and
+  `GET /api/v1/reference-row-count`) answers `{count}`, the rows the pages hold joined: it tests
+  the issue's own row, then counts the rows in one statement that reads no node. Both leave out
+  each row whose source is an issue, a document, a comment or an ask, or a block of one, in a
+  project the caller may not read, or a message, or a block of one, of an issue in such a project,
+  and a lens, a lens's finding, a risk, a constraint or an interaction its author reserved, for
+  every caller but its author. Each read uses the caller's grants in the same snapshot as its rows,
+  and both answer `404 NOT_FOUND` for an issue whose project the caller may not read, as for one
+  that does not exist. A credential that proves a session and names another session in `session`
+  gets `403 ACTOR_SESSION_MISMATCH` from both. A page names an issue's parent only to a caller who
+  may read the parent's project.
   A failed next-page read preserves the drawn rows and remaining count through Retry and reopening.
   A delayed page answer draws its rows without reclaiming focus after the reader leaves the control.
 time: 2026-12-18T22:05:00Z
