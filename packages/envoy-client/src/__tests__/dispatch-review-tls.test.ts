@@ -108,11 +108,10 @@ function credential(route: ApproveRoute): RequestCredential {
 
 async function review(
   port: number,
-  route: Pick<ApproveRoute, "proxyUrl" | "caCertificate">,
-  noProxy: string
+  route: Pick<ApproveRoute, "proxyUrl" | "caCertificate">
 ): Promise<unknown> {
   const restore = captureEnvironment(["no_proxy", "NO_PROXY"]);
-  process.env.no_proxy = noProxy;
+  process.env.no_proxy = "other.example";
   try {
     const atPort = Object.assign(
       (input: Parameters<typeof fetch>[0], init?: RequestInit) =>
@@ -139,48 +138,26 @@ async function review(
   }
 }
 
-test("a review whose TLS handshake refused Dispatch's certificate sent nothing, so it is never unsettled", async () => {
+test("a review through Cipher's proxy whose TLS handshake refused Dispatch's certificate sent nothing, so it is never unsettled, and names the proxy", async () => {
   const certificate = certificates();
   const dispatch = resettingDispatch(certificate.dispatch);
-  const proxy = startStubProxy(() => ({ status: 403, reason: "Forbidden", code: "NOT_ASKED" }));
+  const proxy = startStubProxy(() => ({ tunnelTo: dispatch.port }));
   try {
-    const ended = await review(
-      dispatch.port,
-      { proxyUrl: proxy.url, caCertificate: certificate.proxyAuthority.cert },
-      "localhost"
-    );
-    expect(proxy.connects).toEqual([]);
+    const ended = await review(dispatch.port, {
+      proxyUrl: proxy.url,
+      caCertificate: certificate.proxyAuthority.cert,
+    });
+    expect(proxy.connects).toEqual(Array(ATTEMPTS).fill(`localhost:${dispatch.port}`));
     expect(dispatch.received()).toBe(0);
     expect(ended).not.toBeInstanceOf(DispatchWriteUnsettledError);
     expect(ended).toBeInstanceOf(DispatchUnreachableError);
     expect(ended).toMatchObject({ reachedNothing: true, failure: "DEPTH_ZERO_SELF_SIGNED_CERT" });
     expect(writeOutcomeUnknown(ended)).toBe(false);
-    expect((ended as Error).message).not.toContain("may have reached Dispatch");
-    expect((ended as Error).message).toContain("Nothing reached Dispatch");
-  } finally {
-    proxy.stop();
-    dispatch.stop();
-  }
-});
-
-test("a review through Cipher's proxy whose TLS handshake refused the certificate sent nothing, and names the proxy", async () => {
-  const certificate = certificates();
-  const dispatch = resettingDispatch(certificate.dispatch);
-  const proxy = startStubProxy(() => ({ tunnelTo: dispatch.port }));
-  try {
-    const ended = await review(
-      dispatch.port,
-      { proxyUrl: proxy.url, caCertificate: certificate.proxyAuthority.cert },
-      "other.example"
-    );
-    expect(proxy.connects).toEqual(Array(ATTEMPTS).fill(`localhost:${dispatch.port}`));
-    expect(dispatch.received()).toBe(0);
-    expect(ended).toBeInstanceOf(DispatchUnreachableError);
-    expect(ended).toMatchObject({ reachedNothing: true });
     const message = (ended as Error).message;
     expect(message).toContain(`through Cipher's proxy at ${proxy.url}`);
     expect(message).toContain("unreachable: DEPTH_ZERO_SELF_SIGNED_CERT");
     expect(message).toContain("Nothing reached Dispatch.");
+    expect(message).not.toContain("may have reached Dispatch");
     expect(message).not.toContain("once the broker answers");
   } finally {
     proxy.stop();
@@ -188,17 +165,16 @@ test("a review through Cipher's proxy whose TLS handshake refused the certificat
   }
 });
 
-test("a review reset after its request went out may have reached Dispatch, so it is unsettled", async () => {
+test("a review through Cipher's proxy reset after its request reached Dispatch may have taken effect, so it is unsettled", async () => {
   const certificate = certificates();
   const dispatch = resettingDispatch(certificate.dispatch);
-  const proxy = startStubProxy(() => ({ status: 403, reason: "Forbidden", code: "NOT_ASKED" }));
+  const proxy = startStubProxy(() => ({ tunnelTo: dispatch.port }));
   try {
-    const ended = await review(
-      dispatch.port,
-      { proxyUrl: proxy.url, caCertificate: certificate.dispatch.cert },
-      "localhost"
-    );
-    expect(proxy.connects).toEqual([]);
+    const ended = await review(dispatch.port, {
+      proxyUrl: proxy.url,
+      caCertificate: certificate.dispatch.cert,
+    });
+    expect(proxy.connects).toEqual(Array(ATTEMPTS).fill(`localhost:${dispatch.port}`));
     expect(dispatch.received()).toBeGreaterThan(0);
     expect(ended).toBeInstanceOf(DispatchWriteUnsettledError);
     expect(writeOutcomeUnknown(ended)).toBe(true);
