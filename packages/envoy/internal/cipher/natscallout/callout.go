@@ -141,6 +141,24 @@ func StartDeciding(ctx context.Context, settings Settings, deps Deps, decide Dec
 }
 
 func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (*Service, error) {
+	prepared, err := prepare(settings, deps, decide)
+	if err != nil {
+		return nil, err
+	}
+	return prepared.Answer()
+}
+
+// Prepared is an auth service that has read its keys and opened its connection, and that the hub asks
+// nothing.
+type Prepared struct{ service *Service }
+
+// Prepare is every step of Start that a wrong setting can fail. It does not subscribe, so a process
+// that may not serve yet can run it: the hub asks that process about no connection until Answer.
+func Prepare(settings Settings, deps Deps) (*Prepared, error) {
+	return prepare(settings, deps, Decide)
+}
+
+func prepare(settings Settings, deps Deps, decide DecideFunc) (*Prepared, error) {
 	if settings.Protected == nil {
 		return nil, errors.New("natscallout: BROKER_NATS_LEGION_PROJECTS and BROKER_NATS_LISTENER_MACHINE_IDS must build the protected-consumer inventory before the auth service starts")
 	}
@@ -199,7 +217,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		}
 		return nil, fmt.Errorf("natscallout: connect to the hub's %s: %w", entries, err)
 	}
-	s := &Service{
+	return &Prepared{&Service{
 		conn:  conn,
 		clock: clk,
 		answer: &answerer{issuer: issuer, xkey: xkey, account: account, protected: settings.Protected, deps: deps, services: settings.Services, decide: decide,
@@ -213,16 +231,22 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		stopReport: make(chan struct{}),
 		reported:   make(chan struct{}),
 		settings:   rs,
-	}
+	}}, nil
+}
+
+// Answer subscribes. The hub asks this process about connections from here on, until the Service that
+// it answers is closed.
+func (p *Prepared) Answer() (*Service, error) {
+	s := p.service
 	s.beat.Store(s.clock.Now().UnixNano())
-	s.sub, err = conn.QueueSubscribe(authSubject, queueGroup, s.deliver)
-	if err != nil {
-		conn.Close()
+	var err error
+	if s.sub, err = s.conn.QueueSubscribe(authSubject, queueGroup, s.deliver); err != nil {
+		s.conn.Close()
 		return nil, fmt.Errorf("natscallout: subscribe %s: %w", authSubject, err)
 	}
 	s.sub.SetClosedHandler(func(string) { close(s.delivered) })
 	if err := s.sub.SetPendingLimits(s.settings.maxWaiting+s.settings.maxRefusing+1, pendingBytes); err != nil {
-		conn.Close()
+		s.conn.Close()
 		return nil, fmt.Errorf("natscallout: bound the requests held for %s: %w", authSubject, err)
 	}
 	go s.beatWhileTurning()
@@ -406,6 +430,7 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 	var decision Decision
 	var refused *Refusal
 	var anchor time.Time
+	a.mayServe()
 	switch {
 	case serverXKey == "":
 		refused = refuse(labelUnsealed, "the authorization request was not sealed to the service's key")
@@ -416,8 +441,10 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 		}
 		return
 	default:
-		anchor = a.deps.now()
-		decision, refused = settle(req)
+		for waited := true; waited; waited = a.mayServe() {
+			anchor = a.deps.now()
+			decision, refused = settle(req)
+		}
 	}
 	user, refused := admit(a.account, a.protected, req, anchor, decision, refused)
 	if refused != nil && a.refusalWork != nil {
@@ -435,6 +462,9 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 		})
 	}
 }
+
+// mayServe is Deps.MayServe.
+func (a *answerer) mayServe() (waited bool) { return a.deps.MayServe != nil && a.deps.MayServe() }
 
 func (a *answerer) send(msg *nats.Msg, req Request, user *jwt.UserClaims, refused *Refusal, serverXKey string) {
 	encoded, err := sign(a.issuer, req, user, refused)

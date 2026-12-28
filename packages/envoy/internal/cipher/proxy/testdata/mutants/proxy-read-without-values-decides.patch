@@ -1,0 +1,17 @@
+# proxy-read-without-values-decides: a read of a grant that finds it live under the new policy decides
+# its open calls, though the read of its values failed and so nothing says a release is allowed.
+# must fail: TestAReadThatGetsNoValuesDecidesNoOpenCall
+# must fail: TestAnOpenCallWhoseReleaseCannotBeCheckedEndsUndecided
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -635,7 +635,7 @@
+ 	w.mu.Lock()
+ 	defer w.mu.Unlock()
+ 	for _, c := range carried {
+-		if !c.presented.answered() || !c.handled.answered() || !c.handled.released {
++		if !c.presented.answered() || !c.handled.answered() { // MUTANT: whether or not a release is allowed.
+ 			continue
+ 		}
+ 		decidedBy := c.presented

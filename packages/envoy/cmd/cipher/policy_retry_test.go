@@ -149,3 +149,61 @@ func TestPolicyStaleAgentCommandRunsItsChild(t *testing.T) {
 		t.Fatalf("expected one retry and one log per operation, got %d creates, %d releases, stderr %q", creates.Load(), releases.Load(), stderr)
 	}
 }
+
+// A probe that must see each refusal runs with a budget of 0: one POLICY_STALE ends the command, with an
+// exit status no other end has, and the broker is not asked again. Any other refusal keeps exit 1.
+func TestPolicyStaleEndsTheCommandAtOnceWithoutABudget(t *testing.T) {
+	t.Parallel()
+	binary := buildStampedAgentSecrets(t)
+	run := []string{"PROFILE", "--", "sh", "-c", "echo ran"}
+	for _, tc := range []struct {
+		name, refused, code string
+		args                []string
+		creates, releases   int32
+		exit                int
+	}{
+		{"the request form", "/v1/requests", "POLICY_STALE", []string{"request", "PROFILE"}, 1, 0, exitPolicyStale},
+		{"the run form's request", "/v1/requests", "POLICY_STALE", run, 1, 0, exitPolicyStale},
+		{"the run form's release", "/v1/grants/grant/values", "POLICY_STALE", run, 1, 1, exitPolicyStale},
+		{"another refusal of the request", "/v1/requests", "REQUEST_ENDED", run, 1, 0, 1},
+		{"another refusal of the release", "/v1/grants/grant/values", "REQUEST_ENDED", run, 1, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			key := newProofKey(t)
+			var creates, releases atomic.Int32
+			broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var response string
+				switch r.Method + " " + r.URL.Path {
+				case "GET /v1/settings":
+					fmt.Fprint(w, `{"store":"memory"}`)
+					return
+				case "POST /v1/requests":
+					creates.Add(1)
+					response = `{"request_id":"request","state":"granted","grant_id":"grant"}`
+				case "POST /v1/grants/grant/values":
+					releases.Add(1)
+					response = `{"values":{"PROFILE":"fixture-value"}}`
+				default:
+					t.Errorf("unexpected broker call %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				if r.URL.Path == tc.refused {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					response = fmt.Sprintf(`{"code":%q,"error":"fixture refusal"}`, tc.code)
+				}
+				fmt.Fprint(w, response)
+			}))
+			t.Cleanup(broker.Close)
+			stdout, stderr, exit := runAgentSecrets(t, binary, broker.URL, key.keyDir,
+				[]string{"CIPHER_POLICY_STALE_RETRY_BUDGET=0"}, tc.args...)
+			if exit != tc.exit || stdout != "" {
+				t.Errorf("agent-secrets exited %d, stdout %q, stderr %q; want exit %d and nothing run", exit, stdout, stderr, tc.exit)
+			}
+			if creates.Load() != tc.creates || releases.Load() != tc.releases || strings.Contains(stderr, "retrying after") {
+				t.Errorf("got %d creates and %d releases, want %d and %d with no retry; stderr %q", creates.Load(), releases.Load(), tc.creates, tc.releases, stderr)
+			}
+		})
+	}
+}

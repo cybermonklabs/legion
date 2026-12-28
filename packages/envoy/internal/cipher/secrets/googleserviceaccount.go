@@ -40,7 +40,6 @@ type GoogleServiceAccount struct {
 	HTTP    *http.Client
 	Source  oauth2.TokenSource
 
-	Accounts    map[string]string
 	MintSources map[string]string
 
 	Retry *Retry
@@ -109,15 +108,17 @@ type GenerateAccessTokenRequest struct {
 	Lifetime string   `json:"lifetime"`
 }
 
-func boundAccount(accounts map[string]string, req MintRequest, stored string) (string, error) {
-	bound, ok := accounts[req.Source]
-	if !ok {
+// boundAccount is the account the deployment binds to the stored secret req reads
+// (MintRequest.BoundAccount), refused where it binds none, or another than stored, the one the
+// stored value names.
+func boundAccount(req MintRequest, stored string) (string, error) {
+	if req.BoundAccount == "" {
 		return "", fmt.Errorf("%w: secret %s: the deployment binds no Google service account to %s", ErrMintNotBound, req.named(), req.Source)
 	}
-	if bound != stored {
-		return "", fmt.Errorf("%w: secret %s: the deployment binds %s to %s, which its stored value does not name", ErrMintNotBound, req.named(), req.Source, bound)
+	if req.BoundAccount != stored {
+		return "", fmt.Errorf("%w: secret %s: the deployment binds %s to %s, which its stored value does not name", ErrMintNotBound, req.named(), req.Source, req.BoundAccount)
 	}
-	return bound, nil
+	return req.BoundAccount, nil
 }
 
 func (m *GoogleServiceAccount) Mint(ctx context.Context, req MintRequest) (Minted, error) {
@@ -196,10 +197,10 @@ func (m *GoogleServiceAccount) serviceAccount(req MintRequest) (GoogleServiceAcc
 	if err != nil {
 		return GoogleServiceAccountValue{}, err
 	}
-	if _, err := boundAccount(m.Accounts, req, parsed.GoogleServiceAccount.ServiceAccount); err != nil {
+	if _, err := boundAccount(req, parsed.GoogleServiceAccount.ServiceAccount); err != nil {
 		return GoogleServiceAccountValue{}, err
 	}
-	if m.MintSources[req.Name] != "" && m.Accounts[req.Name] != parsed.GoogleServiceAccount.ServiceAccount {
+	if m.MintSources[req.Name] != "" && req.NameAccount != parsed.GoogleServiceAccount.ServiceAccount {
 		return GoogleServiceAccountValue{}, fmt.Errorf("%w: the profile's minting source is not configured for its target", ErrMintNotBound)
 	}
 	return parsed.GoogleServiceAccount, nil

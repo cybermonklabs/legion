@@ -33,6 +33,10 @@ type Deps struct {
 	Metrics          *Metrics
 	Hold             *HoldView
 	ClickHouseIssuer string
+	// MayServe returns once this process may answer the hub, and reports whether it had to wait for that.
+	// It is asked before each decision and before its answer, and a wait between the two has the request
+	// decided again. Nil is one that always may.
+	MayServe func() (waited bool)
 }
 
 func (d Deps) now() time.Time {

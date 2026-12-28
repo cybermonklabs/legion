@@ -63,8 +63,15 @@ var readOnlyPermissions = []string{"actions", "checks", "contents", "metadata", 
 // sends: {"owner", "repositories", "read_only"}, a GitHub login, from 1 to
 // githubname.MaxNarrowedRepositories repository names where it names any, and nothing else. Every
 // refusal is ErrGitHubAppFieldRefused, which with BROKER_GITHUB_APP_FIELD=off is the whole answer.
-func (m *Machine) GitHubAppNarrowing(raw json.RawMessage) (GitHubAppNarrowing, error) {
-	if m.GitHubAppFieldOff {
+// It reads that setting of the committed policy (airlockSet), and answers policy.ErrPolicyStale
+// where this process cannot reach it; the request or release that follows holds the field to the set
+// it captures (createDeciding, valuesUnder).
+func (m *Machine) GitHubAppNarrowing(ctx context.Context, raw json.RawMessage) (GitHubAppNarrowing, error) {
+	set, err := m.airlockSet(ctx)
+	switch {
+	case err != nil:
+		return GitHubAppNarrowing{}, err
+	case set.Configuration().GitHubAppFieldOff:
 		return GitHubAppNarrowing{}, ErrGitHubAppFieldRefused
 	}
 	var sent GitHubAppNarrowing
@@ -101,9 +108,6 @@ func (m *Machine) GitHubAppNarrowing(raw json.RawMessage) (GitHubAppNarrowing, e
 // profile nor the target. With replaces, it is a successor request of that grant
 // (CreateReplacing).
 func (m *Machine) CreateNarrowed(ctx context.Context, principal SessionPrincipal, compactRequest, sessionID string, narrowing GitHubAppNarrowing, replaces string) (Request, error) {
-	if m.GitHubAppFieldOff {
-		return Request{}, ErrGitHubAppFieldRefused
-	}
 	return m.create(ctx, principal, compactRequest, sessionID, &narrowing, replaces)
 }
 
@@ -125,14 +129,14 @@ func checkNarrowedObject(obj record.RequestObject, names []string) error {
 // caller, and that caller would be handed a real token outside the airlock, where its own
 // --target request gets a placeholder behind the airlock or nothing. So the field is answered
 // only for the callers the deployment names in BROKER_GITHUB_APP_FIELD_REQUESTERS
-// (Machine.GitHubAppFieldRequesters: a registered service's name or a person's login), and for a
-// person asking for their own App, which owner, the stored secret's owner tag as its profiles
-// carry it, names. Unset or empty, the list answers no service and no person but that one.
-func (m *Machine) gitHubAppFieldServes(requester policy.Requester, owner string) bool {
+// (policy.Configuration.GitHubAppFieldRequesters: a registered service's name or a person's login),
+// and for a person asking for their own App, which owner, the stored secret's owner tag as its
+// profiles carry it, names. Unset or empty, the list answers no service and no person but that one.
+func gitHubAppFieldServes(set *policy.Set, requester policy.Requester, owner string) bool {
 	if owner != "" && requester.Operator != "" && owner == record.CanonicalLogin(requester.Operator) {
 		return true
 	}
-	for _, entry := range m.GitHubAppFieldRequesters {
+	for _, entry := range set.Configuration().GitHubAppFieldRequesters {
 		if requester.Service != "" && entry == requester.Service ||
 			requester.Operator != "" && record.CanonicalLogin(entry) == record.CanonicalLogin(requester.Operator) {
 			return true
@@ -143,12 +147,12 @@ func (m *Machine) gitHubAppFieldServes(requester policy.Requester, owner string)
 
 // gitHubAppFieldSecret reports whether name, a stored github-app secret, is one the deployment
 // lets the field hand over outside the airlock (BROKER_GITHUB_APP_FIELD_SECRETS,
-// Machine.GitHubAppFieldSecrets), unset naming none. legion-envoy-v33.7.0 refused a narrowed
-// release of a name its airlock held (its ErrNarrowingBehindAirlock), and this answer hands the
-// token past the proxy, so the Apps that may leave it are named one by one rather than taken
+// policy.Configuration.GitHubAppFieldSecrets), unset naming none. legion-envoy-v33.7.0 refused a
+// narrowed release of a name its airlock held (its ErrNarrowingBehindAirlock), and this answer hands
+// the token past the proxy, so the Apps that may leave it are named one by one rather than taken
 // from the requester list, which bounds who asks and not which App.
-func (m *Machine) gitHubAppFieldSecret(name string) bool {
-	return slices.Contains(m.GitHubAppFieldSecrets, name)
+func gitHubAppFieldSecret(set *policy.Set, name string) bool {
+	return slices.Contains(set.Configuration().GitHubAppFieldSecrets, name)
 }
 
 // gitHubAppServable reports whether served, a name of the policy snapshot set, is one the old
@@ -190,15 +194,15 @@ func gitHubAppCandidates(set *policy.Set, name string) (candidates []string, own
 // profile (gitHubAppCandidates, over gitHubAppServable), and the caller is
 // one the field is answered for. It answers the candidates the choice reads, and the refusal
 // (ErrGitHubAppFieldRefused) both routes answer, so neither admits what the other refuses.
-func (m *Machine) checkGitHubAppField(set *policy.Set, name string, requester policy.Requester) ([]string, error) {
-	if !m.gitHubAppFieldSecret(name) {
+func checkGitHubAppField(set *policy.Set, name string, requester policy.Requester) ([]string, error) {
+	if !gitHubAppFieldSecret(set, name) {
 		return nil, gitHubAppFieldRefused("BROKER_GITHUB_APP_FIELD_SECRETS does not name " + name + ", so no release of it is handed over outside the airlock")
 	}
 	candidates, owner := gitHubAppCandidates(set, name)
 	if len(candidates) == 0 {
 		return nil, gitHubAppFieldRefused(name + " is no github-app profile the field may narrow")
 	}
-	if !m.gitHubAppFieldServes(requester, owner) {
+	if !gitHubAppFieldServes(set, requester, owner) {
 		return nil, gitHubAppFieldRefused("this requester is served no github_app field: BROKER_GITHUB_APP_FIELD_REQUESTERS does not name it and it does not own " + name)
 	}
 	return candidates, nil
@@ -209,11 +213,11 @@ func (m *Machine) gitHubAppProfile(ctx context.Context, principal SessionPrincip
 	if served, ok := set.Secrets[name]; ok && served.Profile != nil && served.Profile.Source != name {
 		return "", gitHubAppFieldRefused(name + " is a profile of " + served.Profile.Source + ", and the field narrows a stored github-app secret")
 	}
-	requester, err := m.requesterFor(ctx, m.Store.Pool, principal, enr, facts)
+	requester, err := m.requesterFor(ctx, m.Store.Pool, set, principal, enr, facts)
 	if err != nil {
 		return "", err
 	}
-	candidates, err := m.checkGitHubAppField(set, name, requester)
+	candidates, err := checkGitHubAppField(set, name, requester)
 	if err != nil {
 		return "", err
 	}
@@ -277,9 +281,6 @@ func narrowedServed(served policy.Secret, narrowing GitHubAppNarrowing) policy.S
 // client asked for. A grant of another shape, or of another target, is refused
 // ErrGitHubAppFieldRefused and releases nothing.
 func (m *Machine) ValuesNarrowed(ctx context.Context, grantID, enrollmentID string, call ReleaseCall, narrowing GitHubAppNarrowing) (Release, error) {
-	if m.GitHubAppFieldOff {
-		return Release{}, ErrGitHubAppFieldRefused
-	}
 	return m.values(ctx, grantID, enrollmentID, call, &narrowing)
 }
 
@@ -312,11 +313,11 @@ func (m *Machine) narrowedRelease(ctx context.Context, checked grantRelease, nar
 	if !g.target.Equal(narrowing.target()) {
 		return "", gitHubAppFieldRefused("the grant is narrowed to " + cmp.Or(g.target.String(), "no target") + ", not to " + narrowing.target().String())
 	}
-	requester, err := m.requester(ctx, m.Store.Pool, checked.enr, checked.facts)
+	requester, err := m.requester(ctx, m.Store.Pool, checked.set, checked.enr, checked.facts)
 	if err != nil {
 		return "", err
 	}
-	candidates, err := m.checkGitHubAppField(checked.set, source, requester)
+	candidates, err := checkGitHubAppField(checked.set, source, requester)
 	if err != nil {
 		return "", err
 	}

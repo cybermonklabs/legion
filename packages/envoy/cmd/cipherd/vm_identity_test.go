@@ -17,7 +17,11 @@ import (
 	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/judge"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -68,9 +72,9 @@ func TestTheEnrollmentServiceReadsTheMachineServicesFromThePolicy(t *testing.T) 
 	if listing, listed := openIdentities(t, cfg).Policy().Listed("google:" + exampleVMAccount); !listed || listing.Service != "example-fleet" {
 		t.Fatalf("the policy's listing of %s = %+v, %t; want it listed for example-fleet", exampleVMAccount, listing, listed)
 	}
-	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil)
-	if want := map[string]string{"system:serviceaccount:example:example-sa": "example-service"}; !maps.Equal(m.ServicesByAccount, want) {
-		t.Fatalf("request Machine's ServicesByAccount = %v, want %v", m.ServicesByAccount, want)
+	loader := policyLoader(cfg, nil, memory.New(), policy.Profiles{}, metrics.New(), nil, secrets.GitHubApp{})
+	if got, want := loader.Attribution.ServicesByAccount, map[string]string{"system:serviceaccount:example:example-sa": "example-service"}; !maps.Equal(got, want) {
+		t.Fatalf("the policy the request Machine decides under attributes the accounts %v, want %v", got, want)
 	}
 }
 
@@ -104,13 +108,13 @@ func TestTheRequestMachineCarriesWhoIsResponsible(t *testing.T) {
 	if err != nil || off == nil || off.reader != nil {
 		t.Fatalf("judgeDispatch = %#v, %v with no BROKER_JUDGE_DISPATCH_URL; want a holder with no reader", off, err)
 	}
-	policy := openIdentities(t, cfg).Policy()
+	listed := openIdentities(t, cfg).Policy()
 	for account, want := range map[string]string{exampleVMAccount: "ada@example.com", otherAccount: ""} {
-		if person, _, _ := policy.MappedProjects("google:" + account); person != want {
+		if person, _, _ := listed.MappedProjects("google:" + account); person != want {
 			t.Fatalf("the policy's person of %s = %q, want %q", account, person, want)
 		}
 	}
-	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, off.reader, nil)
+	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, off.reader, nil)
 	if m.Assignees != nil {
 		t.Fatalf("request Machine's Assignees = %#v with no BROKER_JUDGE_DISPATCH_URL; want none", m.Assignees)
 	}
@@ -124,7 +128,7 @@ func TestTheRequestMachineCarriesWhoIsResponsible(t *testing.T) {
 	if err != nil || dispatch == nil || dispatch.reader == nil || dispatch.reader.BaseURL != cfg.JudgeDispatchURL || dispatch.reader.HTTP == nil {
 		t.Fatalf("judgeDispatch = %#v, %v; want a read of Dispatch at %s", dispatch, err, cfg.JudgeDispatchURL)
 	}
-	m = newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, dispatch.reader, nil)
+	m = newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, dispatch.reader, nil)
 	if got, ok := m.Assignees.(*judge.Dispatch); !ok || got != dispatch.reader {
 		t.Fatalf("request Machine's Assignees = %#v; want the one read of Dispatch judgeDispatch built, %p", m.Assignees, dispatch.reader)
 	}

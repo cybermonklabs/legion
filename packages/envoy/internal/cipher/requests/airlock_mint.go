@@ -52,8 +52,8 @@ type AirlockPod interface {
 type HandedValues struct {
 	m       *Machine
 	grantID string
-	// version is the policy version the release that minted them was checked under, and expires
-	// the earliest expiry among them, zero where none names one.
+	// version is the version (policy.Set.ValuesVersion) of the policy the release that minted them
+	// was checked under, and expires the earliest expiry among them, zero where none names one.
 	version string
 	expires time.Time
 
@@ -131,7 +131,7 @@ func (m *Machine) handOff(grantID string, checked grantRelease, read []releasedN
 	if len(names) == 0 {
 		return
 	}
-	handed := &HandedValues{m: m, grantID: grantID, version: checked.set.Version, expires: expires, names: names}
+	handed := &HandedValues{m: m, grantID: grantID, version: checked.set.ValuesVersion(), expires: expires, names: names}
 	if m.AirlockPod == nil || !m.AirlockPod.HandOff(grantID, checked.expires, handed) {
 		handed.GiveBack()
 	}
@@ -157,11 +157,11 @@ func (m *Machine) handOff(grantID string, checked grantRelease, read []releasedN
 // every refusal of its answer (secrets.GitHubApp.Mint's heldBy among them) and its MintMessage
 // lines; a value whose split fails is answered with the error, so the caller gives it back.
 func (m *Machine) airlockSlots(ctx context.Context, grantID string, checked grantRelease, g requestedSecret, served policy.Secret, way, person string) (released releasedName, handled bool, err error) {
-	secretType, source, minted, err := m.readSource(g, served)
+	secretType, source, minted, err := readSource(sourceRuleOf(checked.set), g, served)
 	if err != nil || !minted {
 		return releasedName{}, false, nil
 	}
-	if err := m.azureApproval(g, served, secretType); err != nil {
+	if err := azureApproval(checked.set, g, served, secretType); err != nil {
 		return releasedName{}, true, m.readFailed(grantID, checked.enrollmentID, g.name, err)
 	}
 	reader := m.Minters[secretType].Metadata
@@ -169,13 +169,13 @@ func (m *Machine) airlockSlots(ctx context.Context, grantID string, checked gran
 		return releasedName{}, true, m.readFailed(grantID, checked.enrollmentID, g.name,
 			fmt.Errorf("secret %s is a minted type %q, but this broker has no metadata reader for it", g.name, secretType))
 	}
-	request, scope, version, err := m.typeRequest(ctx, g, served, secretType, source, person)
+	request, scope, version, err := m.typeRequest(ctx, checked.set, g, served, secretType, source, person)
 	if err != nil {
 		return releasedName{}, true, m.readFailed(grantID, checked.enrollmentID, g.name, err)
 	}
 	metadata, err := reader(ctx, request)
 	if err != nil {
-		return releasedName{}, true, m.readFailed(grantID, checked.enrollmentID, g.name, m.typeRefused(ctx, g.name, secretType, version, err))
+		return releasedName{}, true, m.readFailed(grantID, checked.enrollmentID, g.name, m.typeRefused(ctx, checked.set, g.name, secretType, version, err))
 	}
 	released = releasedName{name: g.name, secretType: served.Type(), gitHubValue: gitHubValueOf(served)}
 	if metadata.CheckMints && (m.AirlockPod == nil || !m.AirlockPod.HoldsValues(grantID)) {
@@ -203,7 +203,7 @@ func (m *Machine) mintForCheck(ctx context.Context, grantID string, checked gran
 	if err != nil {
 		return releasedName{}, m.readFailed(grantID, checked.enrollmentID, released.name, err)
 	}
-	token, from, err := m.mintWith(ctx, mint, released.name, request, scope, version, true)
+	token, from, err := m.mintWith(ctx, checked.set, mint, released.name, request, scope, version, true)
 	if err != nil {
 		return releasedName{}, m.readFailed(grantID, checked.enrollmentID, released.name, err)
 	}

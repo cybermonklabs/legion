@@ -35,6 +35,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/proxy"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
@@ -44,6 +46,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -329,14 +332,15 @@ func TestTheRequestMachineCarriesTheServicesByAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	want := map[string]string{
 		"system:serviceaccount:example:example-sa": "example-service",
 		"system:serviceaccount:example:another-sa": "example-service",
 	}
-	if !maps.Equal(m.ServicesByAccount, want) {
-		t.Fatalf("request Machine's ServicesByAccount = %v, want %v", m.ServicesByAccount, want)
+	loader := policyLoader(cfg, nil, memory.New(), policy.Profiles{}, metrics.New(), nil, secrets.GitHubApp{})
+	if got := loader.Attribution.ServicesByAccount; !maps.Equal(got, want) {
+		t.Fatalf("the policy the request Machine decides under attributes the accounts %v, want %v", got, want)
 	}
+	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, nil)
 	for _, secretType := range policy.Types {
 		if m.Minters[secretType].Mint == nil {
 			t.Errorf("request Machine has no minter for type %q, which the policy serves", secretType)
@@ -396,9 +400,10 @@ func TestTheAnthropicMinterMintsAtTheLocalStacksStandIns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, nil)
 	minted, err := m.Minters[policy.TypeAnthropicFederation].Mint(t.Context(), secrets.MintRequest{
 		Name: secret, Source: secret, Type: policy.TypeAnthropicFederation, HumanTier: true, Value: storedVal,
+		BoundAccount: cfg.PolicyConfiguration.ServiceAccounts[secret],
 	})
 	if err != nil || minted.Value != standIn {
 		t.Fatalf("the anthropic-federation minter answered a value of %d bytes, %v; want the stand-in exchange's token", len(minted.Value), err)
@@ -687,6 +692,128 @@ const metricsListenEnv = "BROKER_METRICS_LISTEN_ADDR=127.0.0.1:0"
 
 const drainEnv = "BROKER_DRAIN_SECONDS=0"
 
+func brokerEnv(t *testing.T, env []string) []string {
+	t.Helper()
+	return append(append(append(os.Environ(), productionEnv(t, env)...), metricsListenEnv, drainEnv), env...)
+}
+
+// settingsOf reads env as a process does: the last value of a name is the one it has.
+func settingsOf(env []string) map[string]string {
+	settings := map[string]string{}
+	for _, setting := range env {
+		name, value, _ := strings.Cut(setting, "=")
+		settings[name] = value
+	}
+	return settings
+}
+
+// rollout is a deployment's change to another policy, as the files its apply mounts. Env mounts
+// them in a broker that goes on serving its own policy: the candidate's profiles file and policy
+// settings, and the activation request, which is absent until publish writes it.
+type rollout struct {
+	Env     []string
+	request policyrev.ActivationRequest
+	file    string
+}
+
+// newRollout is the rollout to the policy a broker started with env serves, at the address of each
+// of publicURLs, or at env's own for none. The request's identity is computed from the inputs, as
+// an apply computes it, and not read from a process.
+func newRollout(t *testing.T, env []string, publicURLs ...string) *rollout {
+	t.Helper()
+	settings := settingsOf(brokerEnv(t, env))
+	if len(publicURLs) == 0 {
+		publicURLs = []string{settings["BROKER_PUBLIC_URL"]}
+	}
+	addresses := make([]string, len(publicURLs))
+	for i, publicURL := range publicURLs {
+		var err error
+		if addresses[i], err = servingAddress(publicURL); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inputs, err := config.LoadPolicyInputs(func(name string) string { return settings[name] })
+	if err != nil {
+		t.Fatalf("read the candidate's policy settings: %v", err)
+	}
+	_, configuration, err := inputs.Configuration.Descriptor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(settings["BROKER_PROFILES_FILE"])
+	if err != nil {
+		t.Fatalf("read the candidate's profiles file: %v", err)
+	}
+	profiles, err := policy.ParseProfiles(data)
+	if err != nil {
+		t.Fatalf("parse the candidate's profiles file: %v", err)
+	}
+	listed := map[string]string{}
+	for _, name := range config.PolicySettings() {
+		listed[name] = settings[name]
+	}
+	candidateSettings, err := json.Marshal(listed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &rollout{
+		request: policytest.ActivationRequest(policyrev.Candidate{ProfileGeneration: profiles.Generation(), ProfileFileDigest: profiles.FileDigest(), ConfigurationDigest: configuration}, addresses...),
+		file:    filepath.Join(t.TempDir(), "activation-request.json"),
+	}
+	r.Env = []string{
+		"BROKER_CANDIDATE_PROFILES_FILE=" + settings["BROKER_PROFILES_FILE"],
+		"BROKER_CANDIDATE_POLICY_SETTINGS_FILE=" + writeTempFile(t, "candidate-policy-settings.json", candidateSettings),
+		"BROKER_POLICY_ACTIVATION_FILE=" + r.file,
+	}
+	return r
+}
+
+// publish writes the activation request where every broker of the rollout reads it at each beat.
+func (r *rollout) publish(t *testing.T) {
+	t.Helper()
+	data, err := json.Marshal(r.request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeWhole(t, r.file, string(data))
+}
+
+// raiseGeneration takes the database of a deployment whose brokers, all started with from, have
+// stopped to the policy of a broker started with to, which then starts at the head. It does so as a
+// deployment does: one broker serves from's policy, holds to's as its candidate, commits the
+// published activation request and stops. That broker has every runtime setting that either policy
+// uses, to's value where both set one, and extra over them, for a setting whose one value must
+// serve both.
+func raiseGeneration(t *testing.T, binary string, from, to []string, extra ...string) {
+	t.Helper()
+	next := newRollout(t, to)
+	next.publish(t)
+	was, is := settingsOf(brokerEnv(t, from)), settingsOf(brokerEnv(t, to))
+	ofPolicy := append(config.PolicySettings(), "BROKER_PROFILES_FILE")
+	names := maps.Clone(was)
+	maps.Copy(names, is)
+	var env []string
+	for _, name := range slices.Sorted(maps.Keys(names)) {
+		value := is[name]
+		if value == "" || slices.Contains(ofPolicy, name) {
+			value = was[name]
+		}
+		env = append(env, name+"="+value)
+	}
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: slices.Concat(env, next.Env, extra)})
+	broker.AwaitRecord(t, policyActivationCommittedMessage, map[string]any{"request_id": next.request.ID})
+	broker.stop(t)
+}
+
+// stop ends p as its deployment does, which takes its row off the inventory of an activation.
+func (p *brokerProcess) stop(t *testing.T) {
+	t.Helper()
+	p.Terminate(t)
+	if err := p.AwaitExit(t); err != nil {
+		t.Fatalf("the broker at %s exited %v after its SIGTERM; want 0:\n%s", p.Addr, err, p.Log())
+	}
+}
+
 func startBroker(t *testing.T, options brokerOptions) *brokerProcess {
 	t.Helper()
 	binary := options.Binary
@@ -694,7 +821,7 @@ func startBroker(t *testing.T, options brokerOptions) *brokerProcess {
 		binary = buildBroker(t)
 	}
 	cmd := exec.Command(binary)
-	cmd.Env = append(append(append(os.Environ(), productionEnv(t, options.Env)...), metricsListenEnv, drainEnv), options.Env...)
+	cmd.Env = brokerEnv(t, options.Env)
 	p := &brokerProcess{Process: cmdtest.Start(t, "broker", cmd)}
 	t.Cleanup(func() {
 		_ = cmd.Process.Signal(syscall.SIGTERM)

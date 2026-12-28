@@ -173,7 +173,11 @@ func newMintRig(t *testing.T) *mintRig {
 		policytest.Proxied(policytest.TypeSecret("AZURE_KEY", checkOperator, policy.TierHuman, policy.TypeAzureLogin, policytest.TypeValue(policy.TypeAzureLogin)), "example"),
 		policytest.Proxied(policytest.Secret("AWS_PAIR", checkOperator, policy.TierAgent, mintRigPair), "aws"),
 	)
-	r.policy = policytest.BoundProfiled(t, r.local, r.st, mintRigProfiles)
+	loader := policytest.Loader(r.local)
+	loader.Profiles = policytest.Profiles(t, mintRigProfiles)
+	loader.Configuration.ServiceAccounts = map[string]string{"SA_KEY": boundServiceAccount, "FED_KEY": boundServiceAccount, "DATA_KEY": boundServiceAccount}
+	loader.Configuration.AzureLoginSecret = "AZURE_KEY"
+	r.policy = policytest.Bound(t, loader, r.st, nil)
 	r.enrollmentID, r.key = newEnrollment(t, r.st)
 	appKey := mintRigAppKey(t)
 	r.kms = kmssigntest.Start(t)
@@ -297,9 +301,8 @@ func (r *mintRig) machine() *requests.Machine {
 	}
 	installations := secrets.GitHubInstallations{}
 	login := secrets.GoogleLogin{TokenURL: r.elsewhere.URL}
-	serviceAccount := &secrets.GoogleServiceAccount{BaseURL: r.elsewhere.URL, Accounts: map[string]string{"SA_KEY": boundServiceAccount}}
+	serviceAccount := &secrets.GoogleServiceAccount{BaseURL: r.elsewhere.URL}
 	federation := &secrets.AnthropicFederation{
-		Accounts: map[string]string{"FED_KEY": boundServiceAccount},
 		IdentityToken: func(string) (string, error) {
 			r.identities.Add(1)
 			return "", errors.New("this rig mints no identity token")
@@ -308,10 +311,9 @@ func (r *mintRig) machine() *requests.Machine {
 	}
 	userData := &secrets.UserData{
 		IAMBaseURL: r.elsewhere.URL, STSURL: r.elsewhere.URL, Source: identitySource{&r.identities},
-		Accounts: map[string]string{"DATA_KEY": boundServiceAccount},
 	}
 	slack := &secrets.SlackLogin{Chains: r.st.SecretStoreDatabase(), Sealer: openSealer{}}
-	azure := secrets.AzureLogin{TokenFile: r.tokenFile, SecretName: "AZURE_KEY"}
+	azure := secrets.AzureLogin{TokenFile: r.tokenFile}
 	m := &requests.Machine{
 		Store: r.st, Policy: r.policy, Secrets: r.local,
 		PendingTTL: 12 * time.Hour, Audience: checkAudience, Skew: time.Minute,
@@ -351,11 +353,12 @@ type mintPod struct {
 // stand-in's authority alone, and stops it when t ends.
 func (r *mintRig) pod(t *testing.T) *mintPod {
 	t.Helper()
-	ca, err := proxy.NewAuthority(r.caCert, r.caKey, proxy.AuthorityOptions{})
+	m := r.machine()
+	generation := m.Policy.Get().Head.ProfileGeneration
+	ca, err := proxy.NewAuthorities(map[int64]proxy.MountedPair{generation: {CertFile: r.caCert, KeyFile: r.caKey}}, proxy.AuthorityOptions{}, map[int64][]string{generation: {githubname.APIHost}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := r.machine()
 	server := proxy.New(proxy.Options{
 		Grants: m, CA: ca, Log: slog.New(slog.DiscardHandler),
 		Resolve: func(_ context.Context, host string) ([]netip.Addr, error) {

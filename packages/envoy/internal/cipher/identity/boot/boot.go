@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 
@@ -240,6 +241,34 @@ func (s Settings) Services() []string {
 	}
 	slices.Sort(services)
 	return slices.Compact(services)
+}
+
+// MachineServices is the service each machine's account proves under these settings, by the
+// account's address, and empty where none does.
+func (s Settings) MachineServices() map[string]string {
+	services := map[string]string{}
+	for _, e := range entries {
+		if registers, ok := s.configOf(e.kind).(identity.ServicingConfig); ok {
+			maps.Copy(services, registers.MachineServices())
+		}
+	}
+	return services
+}
+
+// WithMachinesOf is s with the machines that only next lists, and the accounts of those it cannot
+// add (identity.ServicingConfig.WithMachinesOf).
+func (s Settings) WithMachinesOf(next Settings) (merged Settings, left []string) {
+	configs := maps.Clone(s.configs)
+	for kind, cfg := range configs {
+		registers, ok := cfg.(identity.ServicingConfig)
+		if !ok {
+			continue
+		}
+		added, out := registers.WithMachinesOf(next.configs[kind])
+		configs[kind], left = added, append(left, out...)
+	}
+	s.configs = configs
+	return s, left
 }
 
 // SingleIssuerPodAccounts lists the pod accounts whose exchange entries take one issuer.

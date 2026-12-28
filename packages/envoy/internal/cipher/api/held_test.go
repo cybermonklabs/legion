@@ -22,8 +22,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -559,4 +562,31 @@ func TestHeldIntrospectionReportsHeld(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestTheHoldGateFollowsTheCommittedPolicysProjectChecks: Dispatch holds ada, and the broker asks it
+// only under a policy that checks projects. Her request is served while the policy checks none,
+// refused by the first call after one that checks them activates, and served again by the first call
+// after one that does not, though nothing else has switched the process.
+//
+// Control: read the live policy's checks in holdGate, and the call after the first activation is
+// served. Ask the gate under every policy, and she is refused throughout.
+func TestTheHoldGateFollowsTheCommittedPolicysProjectChecks(t *testing.T) {
+	t.Parallel()
+	b := newHoldBroker(t, func(d *api.Deps) { d.Machine.ProjectsUnder = requests.ProjectsByPolicy })
+	ada, key := b.newSessionEnrollment(t, "session-"+t.Name(), heldAda)
+	b.hold()
+	checks := func(on bool) {
+		t.Helper()
+		b.holdNext(t, policytest.ProfilesFile(), b.Secrets, func(c *policy.Configuration) { c.ProjectChecks = on })()
+	}
+
+	status, body := b.ask(t, ada, key)
+	expectServed(t, "held ada's request under a policy that checks no project", status, body)
+	checks(true)
+	status, body = b.ask(t, ada, key)
+	expectRefused(t, "held ada's request once a policy that checks projects activated", heldAda, status, body)
+	checks(false)
+	status, body = b.ask(t, ada, key)
+	expectServed(t, "held ada's request once a policy that checks no project activated", status, body)
 }

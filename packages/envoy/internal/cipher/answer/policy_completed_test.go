@@ -1,0 +1,237 @@
+package answer_test
+
+import (
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"regexp"
+	"strconv"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
+)
+
+const policyRoute = "POST /v1/requests"
+
+// policyStarted is when every answer of these tests starts, in a zone other than the UTC its line
+// names it in, startedAt.
+var policyStarted = time.Date(2026, time.November, 8, 3, 4, 5, 60, time.FixedZone("CET", 3600))
+
+const startedAt = "2026-11-08T02:04:05.00000006Z"
+
+// answerIDMember is the id the recorder adds to a refusal's body, which differs between any two
+// answers.
+var answerIDMember = regexp.MustCompile(`,"answer_id":"[0-9a-f]{32}"`)
+
+func (r *rig) policyLines(t *testing.T) []map[string]any {
+	t.Helper()
+	var lines []map[string]any
+	for _, record := range r.log.Records() {
+		if record.Message != answer.PolicyCompletedMessage {
+			continue
+		}
+		if record.Level != slog.LevelInfo {
+			t.Errorf("a completion line is at %v, want INFO", record.Level)
+		}
+		line := map[string]any{}
+		record.Attrs(func(a slog.Attr) bool { line[a.Key] = a.Value.Any(); return true })
+		lines = append(lines, line)
+	}
+	return lines
+}
+
+// TestAPolicyAnswerWritesOneCompletionLine compares each line whole, so a field added, renamed or
+// left out fails it: the production check reads these names. Each row's answer is also read back,
+// since writing the line must change nothing of it.
+// If this test fails because it is brittle, delete it.
+func TestAPolicyAnswerWritesOneCompletionLine(t *testing.T) {
+	line := func(outcome, code, revision, generation string) map[string]any {
+		return map[string]any{"route": policyRoute, "outcome": outcome, "code": code, "policy_revision": revision,
+			"generation": generation, "process": "process-1", "pod": "broker-1", "started_at": startedAt, "started_policy_revision": "7"}
+	}
+	withRequest := func(line map[string]any) map[string]any {
+		line["request_id"] = "request-1"
+		return line
+	}
+	const stale = `{"code":"POLICY_STALE","error":"behind"}`
+	for _, row := range []struct {
+		name   string
+		serve  func(w http.ResponseWriter, move func())
+		status int
+		want   map[string]any
+	}{
+		{"an answer that names its request", func(w http.ResponseWriter, _ func()) {
+			answer.PolicyAnswerOf(w).NoteRequest("request-1")
+			writeJSON(w, http.StatusOK, `{"request_id":"request-1"}`)
+		}, http.StatusOK, withRequest(line("answered", "", "7", "3"))},
+		{"a handler that writes nothing", func(http.ResponseWriter, func()) {}, http.StatusOK, line("answered", "", "7", "3")},
+		{"a refusal the policy decided", func(w http.ResponseWriter, _ func()) {
+			writeJSON(w, http.StatusForbidden, `{"code":"PROFILE_REFUSED","error":"no"}`)
+		}, http.StatusForbidden, line("refused", "PROFILE_REFUSED", "7", "3")},
+		{"a stale policy, which decided under no revision", func(w http.ResponseWriter, _ func()) {
+			writeJSON(w, http.StatusServiceUnavailable, stale)
+		}, http.StatusServiceUnavailable, line("refused", "POLICY_STALE", "", "")},
+		{"a page, whose code only the recorder holds", func(w http.ResponseWriter, _ func()) {
+			answer.FromWriter(w).NoteCode("POLICY_STALE")
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, "<p>Policy behind</p>")
+		}, http.StatusServiceUnavailable, line("refused", "POLICY_STALE", "", "")},
+		{"a refusal that names no code", func(w http.ResponseWriter, _ func()) {
+			writeJSON(w, http.StatusServiceUnavailable, `{"error":"words a caller reads"}`)
+		}, http.StatusServiceUnavailable, line("refused", "HTTP_503", "7", "3")},
+		{"an upstream's own refusal, carried", func(w http.ResponseWriter, _ func()) {
+			answer.FromWriter(w).NoteCarried()
+			writeJSON(w, http.StatusNotFound, `{"code":"theirs"}`)
+		}, http.StatusNotFound, line("answered", "", "7", "3")},
+		{"a policy that moved while the answer was decided", func(w http.ResponseWriter, move func()) {
+			move()
+			writeJSON(w, http.StatusOK, `{}`)
+		}, http.StatusOK, line("answered", "", "", "")},
+		{"a policy that moved once the answer was written", func(w http.ResponseWriter, move func()) {
+			writeJSON(w, http.StatusOK, `{}`)
+			move()
+		}, http.StatusOK, line("answered", "", "7", "3")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			head := policyrev.Head{Revision: 7, ProfileGeneration: 3}
+			completions := answer.PolicyCompletions{Process: "process-1", Pod: "broker-1", Head: func() policyrev.Head { return head }, Clock: clocktest.New(policyStarted)}
+			handler := func(w http.ResponseWriter, _ *http.Request) {
+				answer.PolicyAnswerOf(w).Deciding()
+				row.serve(w, func() { head = policyrev.Head{Revision: 8, ProfileGeneration: 4} })
+			}
+			recorded := newRig(t, completions.Record(policyRoute, handler))
+			got := recorded.serve(httptest.NewRequest(http.MethodPost, "/v1/requests", nil))
+			if lines := recorded.policyLines(t); len(lines) != 1 || !reflect.DeepEqual(lines[0], row.want) {
+				t.Errorf("the lines are %v, want one: %v", lines, row.want)
+			}
+			head = policyrev.Head{Revision: 7, ProfileGeneration: 3}
+			bare := newRig(t, http.HandlerFunc(handler)).serve(httptest.NewRequest(http.MethodPost, "/v1/requests", nil))
+			body, bareBody := answerIDMember.ReplaceAllString(got.Body.String(), ""), answerIDMember.ReplaceAllString(bare.Body.String(), "")
+			if got.Code != row.status || got.Code != bare.Code || got.Header().Get("Content-Type") != bare.Header().Get("Content-Type") || body != bareBody {
+				t.Errorf("the answer is %d %q, want the %d %q it is without its line", got.Code, body, bare.Code, bareBody)
+			}
+		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAPolicyAnswerRefusedBeforeItsHandlerNamesOnlyTheRevisionItStartedUnder(t *testing.T) {
+	completions := answer.PolicyCompletions{Clock: clocktest.New(policyStarted),
+		Head: func() policyrev.Head { return policyrev.Head{Revision: 7, ProfileGeneration: 3} }}
+	r := newRig(t, completions.Record(policyRoute, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusUnauthorized, `{"code":"PROOF_INVALID","error":"no"}`)
+	}))
+	r.serve(httptest.NewRequest(http.MethodPost, "/v1/requests", nil))
+	want := map[string]any{"route": policyRoute, "outcome": "refused", "code": "PROOF_INVALID", "policy_revision": "",
+		"generation": "", "process": "", "pod": "", "started_at": startedAt, "started_policy_revision": "7"}
+	if lines := r.policyLines(t); len(lines) != 1 || !reflect.DeepEqual(lines[0], want) {
+		t.Errorf("the lines are %v, want one: %v", lines, want)
+	}
+}
+
+// A process that has published no revision names none as the one it started under, and the start is
+// still a time, read on the real clock.
+// If this test fails because it is brittle, delete it.
+func TestAPolicyAnswerOfAProcessThatPublishedNothingNamesNoRevision(t *testing.T) {
+	r := newRig(t, answer.PolicyCompletions{}.Record(policyRoute, func(w http.ResponseWriter, _ *http.Request) {
+		answer.PolicyAnswerOf(w).Deciding()
+		writeJSON(w, http.StatusOK, `{}`)
+	}))
+	before := time.Now()
+	r.serve(httptest.NewRequest(http.MethodPost, "/v1/requests", nil))
+	after := time.Now()
+	lines := r.policyLines(t)
+	if len(lines) != 1 || lines[0]["policy_revision"] != "" || lines[0]["started_policy_revision"] != "" {
+		t.Fatalf("the lines are %v, want one that names no revision", lines)
+	}
+	text, _ := lines[0]["started_at"].(string)
+	started, err := time.Parse(time.RFC3339Nano, text)
+	if err != nil || started.Before(before) || started.After(after) {
+		t.Errorf("started_at is %q (%v), want a time from %v to %v", text, err, before, after)
+	}
+}
+
+// A handler that panics has answered nobody, and still writes its line, as it is still counted.
+// If this test fails because it is brittle, delete it.
+func TestAPolicyAnswerWhoseHandlerPanicsWritesItsLine(t *testing.T) {
+	r := newRig(t, answer.PolicyCompletions{}.Record(policyRoute, func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("the panic did not reach the server")
+			}
+		}()
+		r.serve(httptest.NewRequest(http.MethodPost, "/v1/requests", nil))
+	}()
+	if lines := r.policyLines(t); len(lines) != 1 || lines[0]["outcome"] != "refused" || lines[0]["code"] != "HTTP_500" {
+		t.Errorf("the lines are %v, want one refused HTTP_500", lines)
+	}
+}
+
+// TestTheLinesOfAProcessAreNumberedOverBothPorts: every line of one process takes the next number,
+// whichever port writes it, one the broker cut among them, and so does the line of an end that comes
+// after its call's completion line. The process's last line says which number was the last, so a check
+// can tell that it has read them all.
+func TestTheLinesOfAProcessAreNumberedOverBothPorts(t *testing.T) {
+	completions := answer.PolicyCompletions{Process: "process-1", Pod: "broker-1", Numbers: new(atomic.Int64)}
+	api := newRig(t, completions.Record(policyRoute, func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, `{}`) }))
+	proxy := slog.Default()
+	api.serve(httptest.NewRequest(http.MethodPost, "/v1/requests", nil))
+	cut := completions.Answer("airlock/call")
+	cut.NoteCut("GRANT_NOT_LIVE")
+	cut.LogAnswered(proxy)
+	api.serve(httptest.NewRequest(http.MethodPost, "/v1/requests", nil))
+	if end, want := completions.EndFields(), []any{"process", "process-1", "number", "4"}; !reflect.DeepEqual(end, want) {
+		t.Errorf("the line of an end names %v, want %v", end, want)
+	}
+	completions.LogEnded(slog.Default(), true)
+
+	lines := api.policyLines(t)
+	if len(lines) != 3 {
+		t.Fatalf("the lines are %v, want three", lines)
+	}
+	for i, line := range lines {
+		if want := strconv.Itoa(i + 1); line["number"] != want {
+			t.Errorf("line %d has the number %v, want %s", i+1, line["number"], want)
+		}
+		if code, isCut := line["cut"]; isCut != (i == 1) || isCut && (code != "GRANT_NOT_LIVE" || line["outcome"] != "answered") {
+			t.Errorf("line %d is %v; want the second alone answered and cut GRANT_NOT_LIVE", i+1, line)
+		}
+	}
+	records := api.log.Records()
+	last := map[string]any{}
+	records[len(records)-1].Attrs(func(a slog.Attr) bool { last[a.Key] = a.Value.Any(); return true })
+	want := map[string]any{"process": "process-1", "pod": "broker-1", "last_number": "4", "all_ended": true}
+	if records[len(records)-1].Message != answer.PolicyEndedMessage || !reflect.DeepEqual(last, want) {
+		t.Errorf("the last line is %q %v, want %q %v", records[len(records)-1].Message, last, answer.PolicyEndedMessage, want)
+	}
+}
+
+// Every handler notes its answer without asking whether its route writes a line.
+// If this test fails because it is brittle, delete it.
+func TestAnAnswerThatIsNoPolicyAnswerWritesNoCompletionLine(t *testing.T) {
+	r := newRig(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		a := answer.PolicyAnswerOf(w)
+		if a != nil {
+			t.Error("a writer Record did not make holds a policy answer")
+		}
+		a.Deciding()
+		a.NoteRequest("request-1")
+		a.NoteCut("POLICY_STALE")
+		a.Decided()
+		a.LogAnswered(slog.Default())
+		a.LogRefused(slog.Default(), http.StatusServiceUnavailable, "POLICY_STALE")
+		writeJSON(w, http.StatusServiceUnavailable, `{"code":"POLICY_STALE","error":"behind"}`)
+	}))
+	r.serve(httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if lines := r.policyLines(t); len(lines) != 0 {
+		t.Errorf("an answer that is no policy answer wrote %v", lines)
+	}
+}

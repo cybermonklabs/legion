@@ -31,7 +31,9 @@ func newFieldFixture(t *testing.T, taskRequester string) *taskFixture {
 	}
 	f.m.Exchange = set
 	f.enr, f.key = newServiceEnrollment(t, f.m.Store, fixtureService, fixtureSubject, "pod-field-"+t.Name())
-	f.m.GitHubAppFieldRequesters, f.m.GitHubAppFieldSecrets = []string{fixtureService}, []string{"TASK_APP"}
+	configure(t, f.m, fieldProfiles(taskRequester), func(c *policy.Configuration) {
+		c.GitHubAppFieldRequesters, c.GitHubAppFieldSecrets = []string{fixtureService}, []string{"TASK_APP"}
+	})
 	return f
 }
 
@@ -41,7 +43,7 @@ func (f *taskFixture) fieldNarrowing(t *testing.T, repository string) GitHubAppN
 	if err != nil {
 		t.Fatal(err)
 	}
-	narrowing, err := f.m.GitHubAppNarrowing(raw)
+	narrowing, err := f.m.GitHubAppNarrowing(t.Context(), raw)
 	if err != nil {
 		t.Fatalf("GitHubAppNarrowing: %v", err)
 	}

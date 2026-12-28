@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
@@ -24,14 +25,88 @@ import (
 )
 
 // AirlockRules is the airlock's rules as the live policy holds them (policy.Set.ProxyRules): the
-// profiles file's kinds, and the binding of each name whose secret's proxy tag names one. A tag
-// changes at runtime, so the proxy reads them on each request rather than once at boot, and the
-// zero Rules answer a Machine with no policy, which holds nothing back.
-func (m *Machine) AirlockRules() proxyrules.Rules {
-	if m.Policy == nil {
-		return proxyrules.Rules{}
+// profiles file's kinds, and the binding of each name whose secret's proxy tag names one. The
+// proxy reads them only where no grant was read; a request is decided by the rules of the policy
+// its connection read answered (AirlockConnection.Policy). The zero Rules answer a Machine with
+// no policy, which holds nothing back.
+func (m *Machine) AirlockRules() proxyrules.Rules { return m.airlockPolicyOf(m.live()).Rules }
+
+// AirlockPolicy is the policy one proxied request is decided under: the rules of the set its
+// connection read captured, and the committed head that set is of. The proxy decides the whole
+// request by it, and asks whether it still holds before the request leaves (HoldsPolicy).
+type AirlockPolicy struct {
+	Rules proxyrules.Rules
+	Head  policyrev.Head
+	// Passed is closed once this process learns that the committed head moved to another policy
+	// (policy.Set.Passed): a stream still carried under this one is decided again then, before
+	// another byte of it goes either way. It is nil, which never closes, for the zero policy.
+	Passed <-chan struct{}
+	// ChecksProjects is whether the policy checks projects (Machine.ProjectsUnder), under which
+	// alone the proxy asks what Dispatch says of the request's person. It is true for a Machine that
+	// asks under every policy.
+	ChecksProjects bool
+}
+
+// airlockPolicyOf is set as the proxy decides by it, with no rules and no head for no set.
+func (m *Machine) airlockPolicyOf(set *policy.Set) AirlockPolicy {
+	checks := m.ProjectsUnder == nil || m.ProjectsUnder(set, nil) != nil
+	if set == nil {
+		return AirlockPolicy{ChecksProjects: checks}
 	}
-	return m.Policy.Get().ProxyRules()
+	return AirlockPolicy{Rules: set.ProxyRules(), Head: set.Head, Passed: set.Passed(), ChecksProjects: checks}
+}
+
+// airlockSet is the set one airlock read decides under (policy.Current.AtHeadGeneration): the
+// committed head's profile generation, profile file and configuration, at the revision this
+// process publishes, or policy.ErrPolicyStale. It holds no read to a later revision of the same
+// generation, since a load for each proxied call after every reread is no cost a call may carry:
+// until this process rereads, a name narrowed or removed at that revision keeps its connection.
+// AirlockValues fences each read of the values to the revision, and a value the proxy already
+// holds is spent without one until this process publishes another (PolicyVersion).
+//
+// It is also the set of an operation that decides something for its caller and is no fenced one, or
+// is fenced by generation alone: a person's revoke, a dismissal and a session's cancel (beginHeld),
+// and the github_app setting (GitHubAppNarrowing).
+func (m *Machine) airlockSet(ctx context.Context) (*policy.Set, error) {
+	if m.Policy == nil {
+		return nil, nil
+	}
+	return m.Policy.AtHeadGeneration(ctx)
+}
+
+// HeadPolicy is the policy at the committed head, which this process switches to first where it
+// holds it prepared (airlockSet), or policy.ErrPolicyStale: what the proxy decides an open tunnel
+// by again once a policy has passed, since the grant the tunnel was opened with can have ended and
+// no connection read then answers one.
+func (m *Machine) HeadPolicy(ctx context.Context) (AirlockPolicy, error) {
+	set, err := m.airlockSet(ctx)
+	if err != nil {
+		return AirlockPolicy{}, err
+	}
+	return m.airlockPolicyOf(set), nil
+}
+
+// ChecksProjects reports whether the policy at the committed head checks projects
+// (AirlockPolicy.ChecksProjects). The API and the approval page ask it before they ask the hold
+// gate, which a process can hold for its other policy alone. It answers true where this process
+// cannot reach that policy, since a gate asked too often can only refuse more, and, reading no
+// head, for a Machine that asks under every policy.
+func (m *Machine) ChecksProjects(ctx context.Context) bool {
+	if m.ProjectsUnder == nil {
+		return true
+	}
+	at, err := m.HeadPolicy(ctx)
+	return err != nil || at.ChecksProjects
+}
+
+// HoldsPolicy reports whether the committed head still admits decided, the policy a proxied
+// request was decided under (policy.Current.HoldsGeneration): the proxy asks it once the
+// connection the request will leave on is open, immediately before it sends the request.
+func (m *Machine) HoldsPolicy(ctx context.Context, decided AirlockPolicy) (bool, error) {
+	if m.Policy == nil {
+		return true, nil
+	}
+	return m.Policy.HoldsGeneration(ctx, decided.Head)
 }
 
 // ErrAirlockNoNames is AirlockConnection's refusal of a placeholder whose grant is live and holds
@@ -615,6 +690,9 @@ type AirlockConnection struct {
 	// pod's own, or a machine's own session. It costs nothing either: the read below joins the
 	// enrollment row already.
 	Operator string
+	// Policy is the policy the connection was read under, which every decision of the request that
+	// read it is made by.
+	Policy AirlockPolicy
 }
 
 // AirlockGrantName is one name a connection may carry: the placeholder of each of its slots, and
@@ -752,27 +830,42 @@ func endedGrantOf(conn AirlockConnection, ends grantEnds) error {
 // release makes besides — the approval chain, the policy re-evaluation, the max-grant and the
 // profile fingerprint — are AirlockValues's, once per grant per pod.
 //
-// Its two ends, the restricted member's and the project rule's, are written only under the policy
-// set the connection captured at its start, in a fenced transaction of their own (endFenced),
-// which reads the head for share and compares it with that set before it writes: a process behind
-// the committed head takes its one catch-up load and checks the connection again under the set
-// that publishes (fenced), and still behind refuses policy.ErrPolicyStale, ending nothing. A
-// connection that ends nothing reads no head: a cache hit's admission costs what it did.
+// It is read under a set of the committed head's profile generation, profile file and
+// configuration (airlockSet), captured before the grant is read, a minted capability's grant
+// included: a process that has not switched yet when a generation activates publishes the one it
+// holds prepared first, and one that cannot reach the head answers policy.ErrPolicyStale. That is
+// one read of the head for each connection read.
+//
+// Its two ends, the restricted member's and the project rule's, are written in a fenced
+// transaction of their own (endFenced), which reads the head for share and compares it with that
+// set before it writes: a process behind the committed head takes its one catch-up load and checks
+// the connection again under the set that publishes (fenced), and still behind refuses
+// policy.ErrPolicyStale, ending nothing.
 func (m *Machine) AirlockConnection(ctx context.Context, presented string) (AirlockConnection, error) {
-	if word, tail := placeholder.MintedFromProxyPassword(presented); word != "" {
-		return m.mintedConnection(ctx, m.mintedKind(word), presented, tail)
+	word, tail := placeholder.MintedFromProxyPassword(presented)
+	kind, minted := m.mintedKind(word), word != ""
+	if !minted {
+		kind, minted = m.mintedKindOfPlaceholder(presented)
 	}
-	if kind, minted := m.mintedKindOfPlaceholder(presented); minted {
-		return m.mintedConnection(ctx, kind, presented, "")
+	if minted {
+		set, err := m.airlockSet(ctx)
+		if err != nil {
+			return AirlockConnection{}, err
+		}
+		return m.mintedConnection(ctx, set, kind, presented, tail)
 	}
 	return fenced(ctx, m, func(ctx context.Context) (AirlockConnection, error) {
-		return m.airlockConnection(ctx, m.Policy.Get(), presented)
+		set, err := m.airlockSet(ctx)
+		if err != nil {
+			return AirlockConnection{}, err
+		}
+		return m.airlockConnection(ctx, set, presented)
 	})
 }
 
 // airlockConnection is one run of AirlockConnection under set, the set it captured.
 func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presented string) (AirlockConnection, error) {
-	var conn AirlockConnection
+	conn := AirlockConnection{Policy: m.airlockPolicyOf(set)}
 	var reason, decidedBy string
 	var live bool
 	var enr enrollmentRow
@@ -801,18 +894,18 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 		return AirlockConnection{}, &EndedGrantError{GrantID: conn.GrantID, Reason: endedGrantOf(conn, ends)}
 	}
 	enr.ID = conn.EnrollmentID
-	enr.roster = m.rosterRead(enr)
-	restricted, err := m.restrictedOperator(ctx, enr)
+	enr.roster = m.rosterRead(set, enr)
+	restricted, err := m.restrictedOperator(ctx, set, enr)
 	if err != nil {
 		return AirlockConnection{}, err
 	}
 	if restricted {
 		return AirlockConnection{}, asEndedGrant(conn.GrantID, m.endFenced(ctx, set, projectFacts{}, conn.GrantID, restrictedMember()))
 	}
-	if m.rolePodRosterStale(enr) {
+	if m.rolePodRosterStale(set, enr) {
 		return AirlockConnection{}, rolePodRosterUnavailable()
 	}
-	if m.rolePodActsForNobody(enr) {
+	if m.rolePodActsForNobody(set, enr) {
 		return AirlockConnection{}, personPodActsForNobody()
 	}
 	conn.Issue = record.IssueKeyInReason(reason)
@@ -915,7 +1008,11 @@ func (m *Machine) ProxyGrantsOfEnrollment(ctx context.Context, enrollmentID, exc
 		return nil, nil
 	}
 	return fenced(ctx, m, func(ctx context.Context) ([]AirlockConnection, error) {
-		return m.proxyGrantsOfEnrollment(ctx, m.Policy.Get(), enrollmentID, exceptGrantID, names)
+		set, err := m.airlockSet(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return m.proxyGrantsOfEnrollment(ctx, set, enrollmentID, exceptGrantID, names)
 	})
 }
 
@@ -942,7 +1039,7 @@ func (m *Machine) proxyGrantsOfEnrollment(ctx context.Context, set *policy.Set, 
 			return nil, err
 		}
 		if len(grants) == 0 || grants[len(grants)-1].conn.GrantID != row.conn.GrantID {
-			row.conn.EnrollmentID = enrollmentID
+			row.conn.EnrollmentID, row.conn.Policy = enrollmentID, m.airlockPolicyOf(set)
 			row.held = map[string]map[string]string{}
 			grants = append(grants, &row)
 		}
@@ -955,8 +1052,8 @@ func (m *Machine) proxyGrantsOfEnrollment(ctx context.Context, set *policy.Set, 
 	if err := rows.Err(); err != nil || len(grants) == 0 {
 		return nil, err
 	}
-	enr.roster = m.rosterRead(enr)
-	restricted, err := m.restrictedOperator(ctx, enr)
+	enr.roster = m.rosterRead(set, enr)
+	restricted, err := m.restrictedOperator(ctx, set, enr)
 	if err != nil {
 		return nil, err
 	}
@@ -973,10 +1070,10 @@ func (m *Machine) proxyGrantsOfEnrollment(ctx context.Context, set *policy.Set, 
 		}
 		return nil, tx.finish(ctx, restrictedMember())
 	}
-	if m.rolePodRosterStale(enr) {
+	if m.rolePodRosterStale(set, enr) {
 		return nil, rolePodRosterUnavailable()
 	}
-	if m.rolePodActsForNobody(enr) {
+	if m.rolePodActsForNobody(set, enr) {
 		return nil, personPodActsForNobody()
 	}
 	withheld, err := m.withheldOf(ctx, enrollmentID)
@@ -1006,8 +1103,8 @@ func (m *Machine) proxyGrantsOfEnrollment(ctx context.Context, set *policy.Set, 
 // which no setting gives a right of its own, so such a pod holds nothing the airlock may carry. A
 // pod of an account BROKER_POD_OPERATORS maps keeps its account's own grants once unmapped, as its
 // release paths keep them.
-func (m *Machine) rolePodActsForNobody(enr enrollmentRow) bool {
-	return deref(enr.Service) == podperson.LoginService && m.unmappedPersonPod(enr)
+func (m *Machine) rolePodActsForNobody(set *policy.Set, enr enrollmentRow) bool {
+	return deref(enr.Service) == podperson.LoginService && m.unmappedPersonPod(set, enr)
 }
 
 // rolePodRosterStale reports whether enr is a person's pod of a role namespace whose roster group
@@ -1017,8 +1114,8 @@ func (m *Machine) rolePodActsForNobody(enr enrollmentRow) bool {
 // unavailable (rolePodRosterUnavailable), not a grant that is not live, and the grant stays as it
 // is for the read that recovers. It and rolePodActsForNobody read that one reading, so a group
 // read afresh between them cannot answer a stale roster as a pod that acts for nobody.
-func (m *Machine) rolePodRosterStale(enr enrollmentRow) bool {
-	snapshot, rostered := m.rosterOf(enr)
+func (m *Machine) rolePodRosterStale(set *policy.Set, enr enrollmentRow) bool {
+	snapshot, rostered := m.rosterOf(set, enr)
 	return rostered && errors.Is(snapshot.Err(), podperson.ErrRosterUnavailable)
 }
 
@@ -1043,7 +1140,7 @@ func rolePodRosterUnavailable() error {
 //     under another digest, or for a kind this broker does not serve.
 func (m *Machine) ProxyPlaceholderGrant(ctx context.Context, presented string) (string, error) {
 	if kind, minted := m.mintedKindOfPlaceholder(presented); minted {
-		conn, err := m.mintedConnection(ctx, kind, presented, "")
+		conn, err := m.mintedConnection(ctx, m.live(), kind, presented, "")
 		if errors.Is(err, ErrGrantNotLive) {
 			return "", nil
 		}
@@ -1171,14 +1268,18 @@ func (m *Machine) AirlockValues(ctx context.Context, grantID string) (map[string
 func (m *Machine) airlockValues(ctx context.Context, grantID string, handed *HandedValues) (map[string]AirlockSecret, string, error) {
 	defer handed.GiveBack()
 	if kind, id, minted := m.mintedKindOfGrant(grantID); minted {
-		return m.mintedValues(ctx, kind, id)
+		set, err := m.airlockSet(ctx)
+		if err != nil {
+			return nil, "", err
+		}
+		return m.mintedValues(ctx, set, kind, id)
 	}
 	type held struct {
 		values  map[string]AirlockSecret
 		version string
 	}
 	got, err := fenced(ctx, m, func(ctx context.Context) (held, error) {
-		values, version, err := m.airlockValuesUnder(ctx, m.Policy.Get(), grantID, handed)
+		values, version, err := m.airlockValuesUnder(ctx, m.live(), grantID, handed)
 		return held{values, version}, err
 	})
 	return got.values, got.version, err
@@ -1226,7 +1327,25 @@ func (m *Machine) airlockValuesUnder(ctx context.Context, set *policy.Set, grant
 		m.giveBack(ctx, read)
 		return nil, "", err
 	}
-	return values, checked.set.Version, nil
+	return values, checked.set.ValuesVersion(), nil
+}
+
+// AirlockReleasable runs the release checks AirlockValues runs before it reads a value (preflight),
+// at the head's revision as they do, and answers their refusal, nil where a release of the grant is
+// allowed now. It reads and mints no value, so a provider that is slow or down holds it up nowhere, and
+// it ends a grant the checks end, as every release does. It releases nothing, so unlike a release it
+// needs no full validation of the head: after a reread of one name it would else wait for a listing of
+// the whole store, and an open call would end for that wait. The proxy asks it of the grant of a call
+// that is open when a policy activates. A minted grant has no such checks: its connection read answers
+// for it.
+func (m *Machine) AirlockReleasable(ctx context.Context, grantID string) error {
+	if _, _, minted := m.mintedKindOfGrant(grantID); minted {
+		return nil
+	}
+	_, err := fenced(ctx, m, func(ctx context.Context) (grantRelease, error) {
+		return m.releaseChecks(ctx, m.live(), grantID, "", "airlock", false)
+	})
+	return err
 }
 
 // gitHubScopesBySlot is, by slot, the installation each slot of a GitHub name's value is of
@@ -1257,13 +1376,15 @@ func gitHubScopesBySlot(gitHubValue string, scopes map[string]secrets.TokenScope
 	return nil
 }
 
-// PolicyVersion is the version of the policy snapshot this broker holds now: policy.Set.Version,
-// which is the one statement of what the version covers, beside each served secret's airlock
-// fingerprint. The proxy holds the version AirlockValues answered beside the values it answered,
-// and reads this to tell whether that snapshot is still the live one.
+// PolicyVersion is the version of what the policy this broker publishes now releases:
+// policy.Set.ValuesVersion, which covers the served secrets and the generation, profiles file and
+// configuration they are served under. The proxy holds the version AirlockValues answered beside
+// the values it answered, and reads this to tell whether they are still what a release would hand
+// over.
 //
 // The type tag is in it so that a retag of the type - which changes what the broker hands over
 // for the same stored value, not who may have it - reaches a pod holding values the proxy read
 // before the retag, since the proxy rereads them on no event but a name's own reread or this
-// version moving.
-func (m *Machine) PolicyVersion() string { return m.Policy.Get().Version }
+// version moving. So is the configuration, which binds what a minted type mints: a switch to a
+// policy that takes a binding away leaves the served secrets, and policy.Set.Version, as they were.
+func (m *Machine) PolicyVersion() string { return m.live().ValuesVersion() }

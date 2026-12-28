@@ -209,7 +209,7 @@ func (p *Provider) withHold(ctx context.Context, answer oauthwire.Introspection,
 	if person == "" {
 		return answer, nil
 	}
-	return HoldAnswer(answer, p.exchange.Hold.Decide(ctx, person))
+	return HoldAnswer(answer, p.holdOf(ctx, person))
 }
 
 func HoldAnswer(answer oauthwire.Introspection, v hold.Verdict) (oauthwire.Introspection, error) {

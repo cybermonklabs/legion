@@ -761,6 +761,9 @@ type h2Conn struct {
 	block   bytes.Buffer
 	encoder *hpack.Encoder
 	next    uint32
+	// closes is set by a row whose next stream is refused with the end of the connection, and goneAway
+	// once the proxy has said so. A GOAWAY fails every other row.
+	closes, goneAway bool
 }
 
 // h2Through opens that connection: a CONNECT with the grant's password, a TLS handshake offering
@@ -840,7 +843,10 @@ func (c *h2Conn) stream(fields []hpack.HeaderField) h2Answer {
 				}
 			}
 		case *http2.GoAwayFrame:
-			c.t.Fatalf("the proxy closed the connection (GOAWAY %v %q) on stream %d; want each stream answered on its own", f.ErrCode, f.DebugData(), id)
+			if !c.closes || f.ErrCode != http2.ErrCodeNo {
+				c.t.Fatalf("the proxy closed the connection (GOAWAY %v %q) on stream %d; want each stream answered on its own", f.ErrCode, f.DebugData(), id)
+			}
+			c.goneAway = true
 		case *http2.MetaHeadersFrame:
 			if f.StreamID == id {
 				got.status = f.PseudoValue("status")
@@ -890,9 +896,10 @@ func h2Fields(method, scheme, authority, path string, rest ...hpack.HeaderField)
 // CONNECT target over TLS, as every stream is - net/http's server reads such a stream as one of
 // https, and the proxy forwards every stream to the target it decrypted for, so the value never
 // leaves in the clear; a stream to the bound host after all of those is still carried; and once
-// the operator withholds the name, and then once the grant ends, the next stream on the same
-// connection is refused. The kind allows every method and path, so what refuses the CONNECT is
-// the proxy's own refusal of one, not the kind's methods.
+// the grant ends, and then once it is live again and the operator withholds the name, the next
+// stream on the same connection is refused. The last of those refusals ends the connection, by a
+// GOAWAY beside the stream's own answer. The kind allows every method and path, so what refuses the
+// CONNECT is the proxy's own refusal of one, not the kind's methods.
 //
 // The named reverts: http/1.1 alone in connectBound's NextProtos, which fails the handshake; the
 // CONNECT refusal taken out of serveBound, which carries the CONNECT stream to the service; and the
@@ -908,6 +915,10 @@ func TestEachStreamOfOneH2ConnectionIsDecidedOnItsOwn(t *testing.T) {
 	authorization := hpack.HeaderField{Name: "authorization", Value: "Bearer " + workerPlaceholder}
 	withheld := testConnection()
 	withheld.Names = map[string]requests.AirlockGrantName{"OTHER_TOKEN": {Slots: map[string]string{requests.SlotValue: placeholder.Prefix + "ZzYyXxWwVvUuTtSsRrQqPpOoNnMmLlKk"}}}
+	withhold := func() {
+		r.grants.setConnection(workerPlaceholder, withheld)
+		r.grants.liveAgain(workerPlaceholder)
+	}
 	for _, row := range []struct {
 		name   string
 		before func()
@@ -917,6 +928,8 @@ func TestEachStreamOfOneH2ConnectionIsDecidedOnItsOwn(t *testing.T) {
 		status  string
 		reason  string
 		carried bool
+		// closes is whether the refusal ends the connection.
+		closes bool
 	}{
 		{name: "a stream to the bound host", fields: h2Fields(http.MethodGet, "https", boundHost, "/v1/things", authorization),
 			status: "200", carried: true},
@@ -933,15 +946,16 @@ func TestEachStreamOfOneH2ConnectionIsDecidedOnItsOwn(t *testing.T) {
 			status: "200", carried: true},
 		{name: "a stream to the bound host after those", fields: h2Fields(http.MethodGet, "https", boundHost, "/v1/things", authorization),
 			status: "200", carried: true},
-		{name: "a stream once the operator withheld the name", before: func() { r.grants.setConnection(workerPlaceholder, withheld) },
-			fields: h2Fields(http.MethodGet, "https", boundHost, "/v1/things", authorization), status: "403", reason: "no name of a live grant of this session is bound to " + boundHost},
 		{name: "a stream once the grant ended", before: func() { r.grants.refuseConnection(workerPlaceholder, requests.ErrGrantNotLive) },
 			fields: h2Fields(http.MethodGet, "https", boundHost, "/v1/things", authorization), status: "407", reason: requests.ErrGrantNotLive.Error()},
+		{name: "a stream once the operator withheld the name", before: withhold,
+			fields: h2Fields(http.MethodGet, "https", boundHost, "/v1/things", authorization), status: "403", reason: "no name of a live grant of this session is bound to " + boundHost, closes: true},
 	} {
 		if row.before != nil {
 			row.before()
 		}
 		before := len(r.requests())
+		c.closes = row.closes
 		got := c.stream(row.fields)
 		switch {
 		case row.status == "" && !got.reset:
@@ -959,6 +973,18 @@ func TestEachStreamOfOneH2ConnectionIsDecidedOnItsOwn(t *testing.T) {
 			}
 		case len(seen) != before:
 			t.Errorf("%s: the service received %v, want nothing of a stream the proxy refused", row.name, seen[before:])
+		}
+	}
+	for !c.goneAway {
+		frame, err := c.framer.ReadFrame()
+		if err != nil {
+			t.Fatalf("read the connection for the GOAWAY after the last refusal: %v", err)
+		}
+		if away, ok := frame.(*http2.GoAwayFrame); ok {
+			if away.ErrCode != http2.ErrCodeNo {
+				t.Fatalf("the last refusal ended the connection with GOAWAY %v %q; want no error", away.ErrCode, away.DebugData())
+			}
+			c.goneAway = true
 		}
 	}
 }

@@ -1,0 +1,16 @@
+# proxy-candidate-sets-the-root: every generation asks its pool at once, so a candidate whose pool
+# has another root and answers first sets the root, and the generation that serves is refused.
+# must fail: TestACandidatesPoolOfAnotherRootIsRefusedAndTheLiveOneIsNot
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/authorities.go
++++ b/packages/envoy/internal/cipher/proxy/authorities.go
+@@ -80,7 +80,7 @@
+ 		}
+ 	}
+ 	renew(serving)
+-	if a.of[serving] != nil {
++	if false && a.of[serving] != nil {
+ 		select {
+ 		case <-a.roots.set:
+ 		case <-ctx.Done():

@@ -7,7 +7,6 @@ import (
 	"slices"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -191,7 +190,7 @@ func staleEndRows() []staleEndRow {
 						return
 					}
 					loader.Profiles = profiles
-					_, rolled = policy.NewCurrentOn(ctx, policytest.Bind(loader, m.Store), 24*time.Hour, nil)
+					rolled = policytest.ActivateGeneration(ctx, loader, m.Store, nil)
 				})
 			}}
 			return m, grantID, func(ctx context.Context) error {

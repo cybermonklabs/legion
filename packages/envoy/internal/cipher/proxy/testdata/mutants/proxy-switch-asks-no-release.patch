@@ -1,0 +1,18 @@
+# proxy-switch-asks-no-release: a call open at a switch is decided with its release taken as allowed, so
+# one the new policy's release checks refuse goes on until a read of its values answers.
+# must fail: TestAnOpenCallTheNewPolicyReleasesNothingForEndsAtTheSwitch
+# must fail: TestAStalledValueReadHoldsUpNoDecisionOfAnOpenCall
+# must fail: TestAnOpenCallWhoseReleaseCannotBeCheckedEndsUndecided
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -544,7 +544,7 @@
+ 		return
+ 	case askAllowed:
+ 		read = "release"
+-		err = s.grants.AirlockReleasable(ctx, grant.GrantID)
++		// MUTANT: the release checks are not asked.
+ 	case askValues:
+ 		reading.values, err = s.valuesFor(ctx, grant)
+ 	}

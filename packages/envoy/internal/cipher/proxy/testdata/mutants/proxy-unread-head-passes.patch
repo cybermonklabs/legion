@@ -1,0 +1,15 @@
+# proxy-unread-head-passes: a last check whose read of the head failed lets the request go.
+# must fail: TestAHeadThatCannotBeReadSendsNothing
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/send.go
++++ b/packages/envoy/internal/cipher/proxy/send.go
+@@ -56,7 +56,7 @@
+ 	holds, err := s.grants.HoldsPolicy(reads, decided)
+ 	switch {
+ 	case err != nil:
+-		return err
++		return nil
+ 	case !holds:
+ 		return errPolicyMoved
+ 	}

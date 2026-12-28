@@ -1,0 +1,16 @@
+# proxy-read-in-flight-skips-new-calls: a read of a grant's watch decides nothing of a call that joined while
+# it ran, so a call of a grant it finds ended goes on until the next interval's read.
+# must fail: TestACallIsHeldToAReadThatBeganBeforeItJoined
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -529,7 +529,7 @@
+ 	lasting := reading.lasting()
+ 	checks := make([]callCheck, 0, len(g.members))
+ 	for call := range g.members {
+-		if call.asked > reading.began || call.cut {
++		if call.joined > reading.began || call.cut { // MUTANT: only the calls that had joined.
+ 			continue
+ 		}
+ 		says := reading

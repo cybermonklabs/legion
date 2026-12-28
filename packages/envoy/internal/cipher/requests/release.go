@@ -315,7 +315,7 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 		}
 	}()
 	rules := checked.set.ProxyRules()
-	person := m.releasePerson(checked.enr)
+	person := m.releasePerson(checked.set, checked.enr)
 	for _, g := range checked.granted {
 		// The name's binding, nil for a name whose secret's proxy tag names no kind. Every kind
 		// binds at least one host (proxyrules.Validate), so a binding is a name the airlock holds
@@ -347,7 +347,7 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 			// The value a session's release minted for its check and handed this pod's proxy:
 			// this read of the generation it is spends it, while the policy it was minted under
 			// is the live one.
-			if handed, ok := want.handed.take(g.name, checked.set.Version); ok {
+			if handed, ok := want.handed.take(g.name, checked.set.ValuesVersion()); ok {
 				read = append(read, handed)
 				continue
 			}
@@ -364,7 +364,7 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 				continue
 			}
 		}
-		minted, from, err := m.readValue(ctx, grantID, checked.enrollmentID, g, served, entry != nil, person)
+		minted, from, err := m.readValue(ctx, checked.set, grantID, checked.enrollmentID, g, served, entry != nil, person)
 		if err != nil {
 			return nil, err
 		}
@@ -527,15 +527,20 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	if _, err := tx.Exec(ctx, `select 1 from grants where id=$1 for share`, grantID); err != nil {
 		return err
 	}
-	var live bool
-	err = tx.QueryRow(ctx, `select g.enrollment_id=e.id and g.revoked_at is null and (g.expires_at is null or g.expires_at > clock_timestamp())
+	var moved, live bool
+	err = tx.QueryRow(ctx, `select g.enrollment_id<>e.id, g.revoked_at is null and (g.expires_at is null or g.expires_at > clock_timestamp())
 			and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)
-		from grants g, enrollments e where g.id=$1 and e.id=$2`, grantID, checked.enrollmentID).Scan(&live)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !live {
+		from grants g, enrollments e where g.id=$1 and e.id=$2`, grantID, checked.enrollmentID).Scan(&moved, &live)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
 		return ErrGrantNotLive
-	}
-	if err != nil {
+	case err != nil:
 		return err
+	case moved:
+		// Before live, since what moves a grant also ends the enrollment it leaves.
+		return errGrantMoved
+	case !live:
+		return ErrGrantNotLive
 	}
 	if err := audit(ctx, tx.Tx, "grant.used", checked.enrollmentID, checked.requestID, &grantID, sessionActor(checked.enrollmentID), detail); err != nil {
 		return err

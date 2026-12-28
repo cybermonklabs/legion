@@ -1,0 +1,19 @@
+# requests-refusal-of-the-passed-policy: a refusal made before the first fence is answered without asking whether the head still
+# has the policy that made it, so the old policy goes on refusing until something else switches the process.
+# Applied with patch -p1 from a copy; its tests need the Postgres BROKER_TEST_DATABASE_URL names.
+# must fail: TestACreateOnlyTheOldPolicyRefusesIsGranted
+# must fail: TestADecisionIsMadeWhereTheNewPolicySignsIn
+
+--- a/packages/envoy/internal/cipher/requests/policy_fence.go
++++ b/packages/envoy/internal/cipher/requests/policy_fence.go
+@@ -202,7 +202,9 @@
+ 		case err == nil:
+ 			return nil
+ 		case !errors.Is(err, policy.ErrPolicyStale):
+-			return m.refusedAtHead(ctx, before, err)
++			// MUTANT: the refusal is not asked for at the head.
++			_ = before
++			return err
+ 		case !errors.As(err, &ahead):
+ 			return err
+ 		}

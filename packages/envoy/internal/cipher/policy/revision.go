@@ -28,18 +28,20 @@ type Revisions interface {
 	// validation pair alone.
 	PolicyIdentity(context.Context) (policyrev.Head, error)
 	// CommitPolicyRevision commits candidate over the head it names as Base, or refuses it
-	// (policyrev.ErrHeadMoved, ErrConfiguration, ErrIncomplete), and answers the head it left.
+	// (policyrev.ErrHeadMoved, ErrConfiguration, ErrIncomplete, and ErrActivationRequired for a
+	// generation higher than the head's), and answers the head it left.
 	CommitPolicyRevision(context.Context, policyrev.Candidate) (policyrev.Head, error)
 }
 
 // Activation is how a process takes part in activating a profile generation higher than the
 // head's. Two deployments of the broker can serve one database at two addresses and roll on their
 // own schedules, and a process behind a head of a higher generation refuses every decision
-// (requests' fence), so the store commits such a generation only once every address it records has
-// a live process ready to serve that very snapshot (policyrev.ErrActivationWaiting): until then
-// the old processes go on deciding under the head they reach, and from then on each address has a
-// process that commits or adopts the head without another read of the secret store.
-// Current.Activate calls it.
+// (requests' fence), so no load raises the generation (policyrev.ErrActivationRequired) and the
+// one transaction that does, driven by the deployment's own activation request, raises it only
+// once every registered process holds that very snapshot and one at each address the request names
+// serves (store.ActivatePolicy, policyrev.ErrActivationIncomplete): until then the old processes go on
+// deciding under the head they reach, and from then on each address has a process that adopts the
+// head without another read of the secret store. Current.Activate calls it.
 type Activation interface {
 	// Announce records candidacy as this process's: everything of its start that can fail has
 	// succeeded, and it holds the complete load of the candidacy's snapshot ready to publish. A
@@ -49,10 +51,9 @@ type Activation interface {
 	// the offer any more, and a commit that counted it has landed. A staged process runs it before
 	// it replaces the load it offers.
 	Withdraw(ctx context.Context) error
-	// Wait answers nil once a commit of candidacy's snapshot would no longer wait, or the head is
-	// no longer the revision the candidacy's load read over; ErrPrepareAgain once the addresses it
-	// waits at offer another snapshot of the candidacy's generation, profile file and
-	// configuration; and ctx's error once ctx ends. Any other error refuses the start.
+	// Wait answers nil only once the committed head is no longer the revision the candidacy's load
+	// read over (Candidacy.Base), and ctx's error once ctx ends. It does not answer that every
+	// address is ready: store.ActivatePolicy alone decides that. Any other error refuses the start.
 	Wait(ctx context.Context, candidacy Candidacy) error
 }
 
@@ -140,17 +141,20 @@ type revisionSnapshot struct {
 	Audited    map[string]policyrev.Fields `json:"audited"`
 }
 
-func revisionCandidate(loader Loader, set *Set, descriptor []byte, configurationDigest string) (policyrev.Candidate, error) {
+// revisionCandidate is the candidate a commit of set under in names: the snapshot digest over
+// in's generation, profile file and configuration digest and set's observed sources, and the
+// snapshot those inputs make of set (Profiles.apply).
+func revisionCandidate(in *inputs, set *Set) (policyrev.Candidate, error) {
 	_, digest, err := CanonicalDigest(struct {
 		Generation    string                     `json:"profile_generation"`
 		File          string                     `json:"profile_file_digest"`
 		Configuration string                     `json:"configuration_digest"`
 		Sources       map[string]*sourceMetadata `json:"sources"`
-	}{strconv.FormatInt(loader.Profiles.Generation(), 10), loader.Profiles.FileDigest(), configurationDigest, set.observed})
+	}{strconv.FormatInt(in.profiles.Generation(), 10), in.profiles.FileDigest(), in.configurationDigest, set.observed})
 	if err != nil {
 		return policyrev.Candidate{}, err
 	}
-	effective := loader.Profiles.apply(set, loader.Configuration.Prefix, loader.Configuration.UppercaseNamesOff)
+	effective := in.profiles.apply(set, in.configuration.Prefix, in.configuration.UppercaseNamesOff)
 	fields := make(map[string]policyrev.Fields, len(effective.Secrets))
 	for name, secret := range effective.Secrets {
 		fields[name] = policyrev.Fields{Owner: secret.Owner, Tier: secret.Tier, Requesters: secret.Requesters, MaxGrant: secret.MaxGrant.String(), Judge: secret.Judge}
@@ -160,11 +164,11 @@ func revisionCandidate(loader Loader, set *Set, descriptor []byte, configuration
 		kinds[i] = kind.CanonicalScope()
 	}
 	slices.SortFunc(kinds, func(a, b proxyrules.Kind) int { return strings.Compare(a.Name, b.Name) })
-	snapshot, err := json.Marshal(revisionSnapshot{Sources: set.observed, Descriptor: descriptor, Kinds: kinds, Secrets: effective.Secrets, Refused: effective.Refused, Pending: effective.Pending, Audited: fields})
+	snapshot, err := json.Marshal(revisionSnapshot{Sources: set.observed, Descriptor: in.descriptor, Kinds: kinds, Secrets: effective.Secrets, Refused: effective.Refused, Pending: effective.Pending, Audited: fields})
 	if err != nil {
 		return policyrev.Candidate{}, err
 	}
-	return policyrev.Candidate{SnapshotDigest: digest, ProfileGeneration: loader.Profiles.Generation(), ProfileFileDigest: loader.Profiles.FileDigest(), ConfigurationDigest: configurationDigest, DescriptorVersion: DescriptorVersion, Snapshot: snapshot}, nil
+	return policyrev.Candidate{SnapshotDigest: digest, ProfileGeneration: in.profiles.Generation(), ProfileFileDigest: in.profiles.FileDigest(), ConfigurationDigest: in.configurationDigest, DescriptorVersion: DescriptorVersion, Snapshot: snapshot}, nil
 }
 
 func sourcesIn(head policyrev.Head) (map[string]*sourceMetadata, error) {
@@ -179,17 +183,21 @@ func sourcesIn(head policyrev.Head) (map[string]*sourceMetadata, error) {
 
 func sameSource(a, b *sourceMetadata) bool { return reflect.DeepEqual(a, b) }
 
-func (c *Current) sameConfiguration(head policyrev.Head) bool {
-	return c.loader.Profiles.Generation() == head.ProfileGeneration && c.loader.Profiles.FileDigest() == head.ProfileFileDigest && c.configurationDigest == head.ConfigurationDigest
-}
+// sameConfiguration reports whether head names the generation, profile file and configuration
+// this process serves under now (Current.inputs), a head of no revision included. The caller
+// holds mu.
+func (c *Current) sameConfiguration(head policyrev.Head) bool { return c.inputs.Load().of(head) }
 
 // reaches reports whether a full load of this process can commit over head or adopt it: an empty
 // head, a head of a lower generation, which this process's complete load activates, or a head of
 // this process's own generation, profile file and configuration. A head of a higher generation,
 // or of the same generation with another file or configuration digest, is one no load of this
-// process's immutable profile file and configuration reaches (policyrev.ErrConfiguration).
+// process's profile file and configuration reaches (policyrev.ErrConfiguration). It reads the
+// inputs this process serves under now, which a process that has adopted its candidate reaches
+// the candidate's generation by (SelectPrepared).
 func (c *Current) reaches(head policyrev.Head) bool {
-	return head.Revision == 0 || head.Admits(c.loader.Profiles.Generation(), c.loader.Profiles.FileDigest(), c.configurationDigest)
+	in := c.inputs.Load()
+	return head.Revision == 0 || head.Admits(in.profiles.Generation(), in.profiles.FileDigest(), in.configurationDigest)
 }
 
 // older reports whether head is older than the revision this process has published, which no
@@ -207,8 +215,8 @@ func (c *Current) older(head policyrev.Head) bool {
 // or commits the head and validates it at start. A load whose List the store answered from its
 // last result (listAnswer.held) is not, since that answer is no listing of the store as it is now:
 // it may commit a difference its describes read fresh, and validates nothing.
-func (c *Current) candidateOf(set *Set, base int64, start time.Time, full bool) (policyrev.Candidate, error) {
-	candidate, err := revisionCandidate(c.loader, set, c.descriptor, c.configurationDigest)
+func (c *Current) candidateOf(in *inputs, set *Set, base int64, start time.Time, full bool) (policyrev.Candidate, error) {
+	candidate, err := revisionCandidate(in, set)
 	if err != nil {
 		return policyrev.Candidate{}, err
 	}

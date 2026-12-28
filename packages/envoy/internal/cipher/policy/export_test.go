@@ -6,6 +6,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
+// CandidateLook is how often a held candidate looks at whether it must be prepared again.
+const CandidateLook = candidateLook
+
 // SetNow makes now the clock c dates its rereads by and expires them against.
 func SetNow(c *Current, now func() time.Time) {
 	c.mu <- struct{}{}
@@ -40,11 +43,11 @@ func GrantAndType(s *Secret, tags map[string]string, typeOf func() string) (secr
 
 // RevisionDigestForTest exposes the complete raw-metadata identity to input-inventory tests.
 func RevisionDigestForTest(loader Loader, set *Set) (string, error) {
-	descriptor, digest, err := loader.Configuration.Descriptor()
+	in, err := newInputs(loader)
 	if err != nil {
 		return "", err
 	}
-	candidate, err := revisionCandidate(loader, set, descriptor, digest)
+	candidate, err := revisionCandidate(in, set)
 	return candidate.SnapshotDigest, err
 }
 
@@ -52,13 +55,12 @@ func RevisionDigestForTest(loader Loader, set *Set) (string, error) {
 // bypassing startup's conflict check in production. The fixture models an already-running pod
 // with a different immutable image/file; no revision or published snapshot is changed here.
 func SetPublicationConfigurationForTest(c *Current, profiles Profiles, configuration Configuration) error {
-	descriptor, digest, err := configuration.Descriptor()
+	in, err := newInputs(Loader{Profiles: profiles, Configuration: configuration, Store: c.inputs.Load().store})
 	if err != nil {
 		return err
 	}
 	c.mu <- struct{}{}
 	defer c.unlock()
-	c.loader.Profiles, c.loader.Configuration = profiles, configuration
-	c.descriptor, c.configurationDigest = descriptor, digest
+	c.inputs.Store(in)
 	return nil
 }

@@ -62,12 +62,6 @@ k7_consumer_add_fixtures() {
 	done
 }
 
-k7_consumer_ca_policy() {
-	local policy
-	policy="$(jq -c -f "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/ca-policy.jq" "${K7_CONSUMER_WORK_DIR:?}/profiles.json")" || return 1
-	curl -sS -f -o /dev/null -X POST -H 'Content-Type: application/json' --data "$policy" "${PROXY_CA_URL:?}/policy"
-}
-
 k7_consumer_write_pulumi() {
 	local d="${K7_CONSUMER_WORK_DIR:?}/pulumi"
 	mkdir -p "$d/state"

@@ -108,6 +108,7 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 	reader.Start(ctx)
 	loader := policytest.Loader(local)
 	loader.Groups = reader
+	loader.Configuration.ServiceAccounts = o.serviceAccounts
 	if o.profiles != "" {
 		loader.Profiles = policytest.Profiles(t, o.profiles)
 	}
@@ -119,7 +120,6 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 	}
 
 	federation := &secrets.AnthropicFederation{
-		Accounts:      o.serviceAccounts,
 		IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: o.iamURL}).Read,
 		TokenURL:      o.anthropicURL, Now: o.now,
 	}

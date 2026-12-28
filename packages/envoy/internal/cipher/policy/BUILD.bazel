@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "policy",
     srcs = [
+        "candidate.go",
         "canonical.go",
         "configuration.go",
         "containers.go",
@@ -88,6 +89,7 @@ go_test(
         "rollback_guard_test.go",
         "scopes_digest_test.go",
         "stores_test.go",
+        "switch_test.go",
         "type_test.go",
         "userdata_test.go",
         "value_test.go",
@@ -97,6 +99,7 @@ go_test(
     embed = [":policy"],
     services = ["postgres"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/config",

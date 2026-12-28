@@ -54,7 +54,8 @@ func TestAScopesTagChangeEndsTheGrantsDecidedUnderTheOldScopes(t *testing.T) {
 			source := policytest.TypeSecret("GCP_FLEET", fixtureOperator, policy.TierAgent, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
 			source.Tags[policy.TagScopes] = c.sourceScopes
 			fixtureStore(machine).Put(source)
-			machine.Policy = policytest.Roll(t, machine.Policy, fixtureStore(machine), machine.Store, policytest.ProfilesFile(c.profiles), fixtureService)
+			configure(t, machine, policytest.ProfilesFile(c.profiles),
+				func(settings *policy.Configuration) { settings.ServiceAccounts = map[string]string{"GCP_FLEET": account} })
 			var mu sync.Mutex
 			var asked [][]string
 			iam := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -71,7 +72,6 @@ func TestAScopesTagChangeEndsTheGrantsDecidedUnderTheOldScopes(t *testing.T) {
 			t.Cleanup(iam.Close)
 			minter := &secrets.GoogleServiceAccount{
 				BaseURL: iam.URL, HTTP: iam.Client(), Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "broker-own-not-a-secret"}),
-				Accounts: map[string]string{"GCP_FLEET": account},
 			}
 			machine.Minters = map[string]TypeMinter{policy.TypeGoogleServiceAccount: {Mint: minter.Mint, Metadata: minter.Metadata}}
 			hour := 3600

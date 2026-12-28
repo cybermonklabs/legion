@@ -4,30 +4,32 @@ import (
 	"context"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
 // restrictedPerson reports whether Dispatch calls person a restricted member
-// (projectaccess.Restricted), asked through m.Projects on no transaction: false, asking nothing,
-// for a machine with no client of Dispatch and for no person. A failure to ask is the
+// (projectaccess.Restricted), asked on no transaction through the client a decision under set asks
+// (projects): false, asking nothing, where there is none and for no person. A failure to ask is the
 // *projectaccess.MemberKindUncheckable projectaccess.Restricted returns.
-func (m *Machine) restrictedPerson(ctx context.Context, person string) (bool, error) {
-	if m.Projects == nil || person == "" {
+func (m *Machine) restrictedPerson(ctx context.Context, set *policy.Set, person string) (bool, error) {
+	access := m.projects(set)
+	if access == nil || person == "" {
 		return false, nil
 	}
-	return projectaccess.Restricted(ctx, m.Projects, person)
+	return projectaccess.Restricted(ctx, access, person)
 }
 
 // approvesSecrets reports whether login, the person a route Dispatch relays acts for, may stand as
-// a secret's approver: false for a person Dispatch calls a restricted member, and the
+// a secret's approver under set: false for a person Dispatch calls a restricted member, and the
 // *projectaccess.MemberKindUncheckable restrictedPerson returns when that cannot be asked. The read
 // runs within projectaccess.RelayedReadBound on the machine's clock (Machine.Clock), and one it
 // cuts short is one Dispatch did not answer.
-func (m *Machine) approvesSecrets(ctx context.Context, login string) (bool, error) {
+func (m *Machine) approvesSecrets(ctx context.Context, set *policy.Set, login string) (bool, error) {
 	ctx, cancel := m.clock().WithTimeout(ctx, projectaccess.RelayedReadBound)
 	defer cancel()
-	restricted, err := m.restrictedPerson(ctx, record.CanonicalLogin(login))
+	restricted, err := m.restrictedPerson(ctx, set, record.CanonicalLogin(login))
 	if err != nil {
 		return false, err
 	}
@@ -95,9 +97,10 @@ var errRestrictedRevoker = projectaccess.NoApprover(ErrNotApprover, "a secret, s
 // returns when that cannot be asked. It reads as the page's decision does (ApplyDecision): not
 // asked afresh, from the client's cache while its answer is young, so the page and the decision
 // it offers read one answer; the page bounds the read (projectaccess.RelayedReadBound). A machine
-// with no client of Dispatch asks nothing, and answers true for everyone.
+// with no client of Dispatch asks nothing, and answers true for everyone. Whether Dispatch is asked
+// at all is the committed policy's to say (shownSet), as it is for the decision.
 func (m *Machine) DecidesSecrets(ctx context.Context, login string) (bool, error) {
-	restricted, err := m.restrictedPerson(ctx, record.CanonicalLogin(login))
+	restricted, err := m.restrictedPerson(ctx, m.shownSet(ctx), record.CanonicalLogin(login))
 	return err == nil && !restricted, err
 }
 
@@ -112,8 +115,8 @@ const approverKindUnreadMessage = "an approver's list leaves out every row it ho
 // read alone, when Dispatch could not be asked, which it logs once per person per
 // projectaccess.CacheTTL however often the list is read (approverKindUnreadMessage). A read whose
 // caller went away is read by nobody, so it logs nothing.
-func (m *Machine) listApprovesSecrets(ctx context.Context, login, list string) bool {
-	approves, err := m.approvesSecrets(ctx, login)
+func (m *Machine) listApprovesSecrets(ctx context.Context, set *policy.Set, login, list string) bool {
+	approves, err := m.approvesSecrets(ctx, set, login)
 	if err == nil {
 		return approves
 	}

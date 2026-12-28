@@ -150,5 +150,5 @@ func (p *Provider) decideHold(ctx context.Context, person string) (verdict hold.
 			verdict = hold.Verdict{Kind: hold.Uncheckable, Person: person, Err: err}
 		}
 	}()
-	return p.exchange.Hold.Decide(ctx, person)
+	return p.holdOf(ctx, person)
 }

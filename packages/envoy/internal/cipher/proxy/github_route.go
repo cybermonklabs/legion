@@ -19,7 +19,8 @@ const githubGraphQLPath = "/graphql"
 // graphQLCapture is the body of a GraphQL call the proxy did not read before it sent it on
 // (readGitHubGraphQL), as it streams to GitHub: the proxy dials before the command has finished
 // writing it, and keeps the bytes it sends, up to the bound readGitHubGraphQL reads
-// (maxGraphQLBody), so the call line names the route GitHub ran once the call is made (call). A
+// (maxGraphQLBody), so the call line names the route GitHub ran once the call is made (call), and a
+// policy that activates while the call is open can hold it to rows of an operation (serveBound). A
 // body past the bound keeps nothing, and its route names graphql alone. The transport reads it on a
 // goroutine of its own, which may outlive the answer, so its reads and its call are held apart.
 type graphQLCapture struct {

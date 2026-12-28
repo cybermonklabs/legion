@@ -30,10 +30,9 @@ func newResultsFixture(t *testing.T, adjust func(*oauth.Config)) *exchangeFixtur
 	t.Helper()
 	return newExchangeFixture(t, func(c *oauth.Config) {
 		c.Airlock = &oauth.AirlockSettings{
-			ProxyURL:    airlockProxyURL,
-			ProxyRoots:  func() string { return airlockRoots },
-			ResultHosts: []string{resultsHost},
-			EntryDigest: resultsEntryDigest,
+			ProxyURL:   airlockProxyURL,
+			ProxyRoots: func() string { return airlockRoots },
+			Entry:      servedAt(resultsEntryDigest, resultsHost),
 		}
 		adjust(c)
 	})
@@ -147,7 +146,7 @@ func TestAResultGrantRecordsTheEntryItWasGrantedUnder(t *testing.T) {
 	const another = "2222222222222222222222222222222222222222222222222222222222222222"
 	for _, digest := range []string{resultsEntryDigest, another} {
 		t.Run(digest[:4], func(t *testing.T) {
-			f := newResultsFixture(t, func(c *oauth.Config) { c.Airlock.EntryDigest = digest })
+			f := newResultsFixture(t, func(c *oauth.Config) { c.Airlock.Entry = servedAt(digest, resultsHost) })
 			held := f.exchanged(t, askingForThePlaceholder(f.resultRunForm(t, "7")), newKey(t))
 			var stored string
 			if err := f.pool.QueryRow(context.Background(), `select entry_digest from result_grants where placeholder_sha256 = $1`, sha256Hex(held)).Scan(&stored); err != nil {

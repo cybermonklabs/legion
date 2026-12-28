@@ -1,0 +1,17 @@
+# proxy-held-value-outlives-its-policy: a value this pod holds is spent whatever policy version it was
+# read under, so one minted by a binding the new policy took away still goes out after the switch.
+# must fail: TestAValueHeldUnderAPolicyIsNotSpentUnderTheNext
+# must fail: TestAPolicyChangeTheReloadTookReachesTheValuesThisPodHolds
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/value_cache.go
++++ b/packages/envoy/internal/cipher/proxy/value_cache.go
+@@ -154,7 +154,7 @@
+ 	if keep {
+ 		return true
+ 	}
+-	if g.keptAt != g.drops || g.version != version {
++	if g.keptAt != g.drops {
+ 		return false
+ 	}
+ 	for _, secret := range g.values {

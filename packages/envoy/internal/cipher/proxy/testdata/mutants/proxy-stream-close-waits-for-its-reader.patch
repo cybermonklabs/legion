@@ -1,0 +1,17 @@
+# proxy-stream-close-waits-for-its-reader: the end of an HTTP/1.1 call that is not an upgrade leaves its
+# socket to net/http's own close, which waits five seconds on a command that reads nothing.
+# must fail: TestAStreamedAnswerNobodyReadsIsClosedWithinFifteenSecondsOfTheCommit
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/bound.go
++++ b/packages/envoy/internal/cipher/proxy/bound.go
+@@ -692,9 +692,6 @@
+ 	// call at the service, and neither the command's upload nor a write of the service's answer
+ 	// to the command is ended by it (commandSide).
+ 	toCommand := &commandSide{w: served}
+-	if r.ProtoMajor == 1 {
+-		toCommand.hangUp = func() { s.clock.AfterFunc(closeWithin, func() { _ = info.cut.Conn.Close() }) }
+-	}
+ 	defer toCommand.finish()
+ 	end, message := func(why *cutCall) { cut(why); toCommand.stop() }, cutMessage
+ 	if decrypted, ok := r.Context().Value(decryptedKey{}).(net.Conn); ok && upgrading(r) {

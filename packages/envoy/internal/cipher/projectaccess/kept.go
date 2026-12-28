@@ -67,7 +67,26 @@ func (c *Client) Keep(keeper Keeper, log *slog.Logger, registry *metrics.Registr
 	if log == nil {
 		log = slog.Default()
 	}
-	kept := &keeping{
+	kept := newKeeping(keeper, log)
+	if registry != nil {
+		kept.kindUnchecked = registry.NewCounter("broker_member_kind_unchecked_total",
+			"Member-kind reads the broker answered from the kind it kept for the person because Dispatch could not be asked, at most one a minute per person, by that kind: full, served; restricted, none, unreadable or stale (older than the serving bound), refused.")
+		kept.projectUnchecked = registry.NewCounter("broker_project_visibility_unchecked_total",
+			"Project reads of the request machine's person rule the broker answered from the answer it kept for the person and project because Dispatch could not be asked, at most one a minute per person and project, by that answer: public, visible or missing, served; not_visible, none, unreadable or stale (older than the serving bound), refused.")
+	}
+	c.kept = kept
+}
+
+// KeepAs has c keep its answers where first does and count them in first's counters: a registry
+// renders a counter as often as it was made, and a scrape refuses one it finds twice.
+func (c *Client) KeepAs(first *Client) {
+	kept := newKeeping(first.kept.keeper, first.kept.log)
+	kept.kindUnchecked, kept.projectUnchecked = first.kept.kindUnchecked, first.kept.projectUnchecked
+	c.kept = kept
+}
+
+func newKeeping(keeper Keeper, log *slog.Logger) *keeping {
+	return &keeping{
 		keeper:         keeper,
 		log:            log,
 		unkept:         map[string]unkeptKind{},
@@ -78,13 +97,6 @@ func (c *Client) Keep(keeper Keeper, log *slog.Logger, registry *metrics.Registr
 		kindNoted:      map[string]keptNote{},
 		projectNoted:   map[accessKey]keptNote{},
 	}
-	if registry != nil {
-		kept.kindUnchecked = registry.NewCounter("broker_member_kind_unchecked_total",
-			"Member-kind reads the broker answered from the kind it kept for the person because Dispatch could not be asked, at most one a minute per person, by that kind: full, served; restricted, none, unreadable or stale (older than the serving bound), refused.")
-		kept.projectUnchecked = registry.NewCounter("broker_project_visibility_unchecked_total",
-			"Project reads of the request machine's person rule the broker answered from the answer it kept for the person and project because Dispatch could not be asked, at most one a minute per person and project, by that answer: public, visible or missing, served; not_visible, none, unreadable or stale (older than the serving bound), refused.")
-	}
-	c.kept = kept
 }
 
 func noted[K comparable](c *Client, notes map[K]keptNote, key K, kept string) bool {

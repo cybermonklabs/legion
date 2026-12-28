@@ -193,7 +193,7 @@ func newAppOpsRig(t *testing.T, setup appOpsSetup) *appOpsRig {
 		},
 		Callers:       []identity.CallerVerifier{kubernetesCaller(t, issuer.URL(), appAudience)},
 		Proof:         &proof.Verifier{Skew: time.Minute},
-		AppOperations: &appops.Executor{Policy: current, Store: store, GitHub: githubApp, Bindings: bindings},
+		AppOperations: &appops.Executor{Policy: current, GitHub: githubApp, Bindings: bindings},
 	})
 	return &appOpsRig{url: server.URL, issuer: issuer, key: signing, github: github, kms: kms}
 }

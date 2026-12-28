@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -98,6 +99,12 @@ type Deps struct {
 	// 202, for the stop sequence to wait on (Detached.Wait); nil counts nothing, for a mux nothing
 	// stops.
 	Detached *Detached
+	// StoreOf is what the routes read of the secret store set was loaded from: GET /v1/settings
+	// answers it, and PUT /v1/operator/containers/{name} writes a container there. cmd/cipherd sets
+	// it, since this process can switch to a policy of another store. nil is a broker of one store,
+	// a test's, which SecretsPrefix, SecretsStore, SettingsFields and PersonContainers.Writer
+	// describe.
+	StoreOf func(set *policy.Set) StoreSettings
 	// SecretsPrefix is BROKER_SECRETS_PREFIX, the namespace GET /v1/settings answers.
 	SecretsPrefix string
 	// SecretsStore is BROKER_SECRETS_STORE, the store GET /v1/settings names (its registry
@@ -108,7 +115,7 @@ type Deps struct {
 	// with its account and region, the GCP store's key name and project, the memory store's file)
 	// and the identity providers' (identity/boot's Boot.SettingsFields: the google provider's
 	// google_exchange_audience, the audience a machine's `agent-secrets` mints its identity token
-	// for). A key equal to a fixed field's name panics Register.
+	// for). A key equal to a fixed field's name panics Register (CheckSettingsFields).
 	SettingsFields map[string]string
 	// PersonContainers is what PUT /v1/operator/containers/{name} writes a person's container by:
 	// BROKER_PERSON_DOMAIN, BROKER_PERSON_CONTAINERS and the broker's own writer of its store. Its
@@ -163,14 +170,16 @@ type Deps struct {
 	// TokenHooks are the broker's steps around each token the provider issues.
 	TokenHooks oauth.TokenHooks
 	// Approval is the broker's own approval page and its sign-in (internal/cipher/approval),
-	// which cmd/cipherd builds from BROKER_SIGNIN_* unless BROKER_SIGNIN=off, when it builds none.
-	// Its routes, every one under /approve and /signin/, are mounted only when it is set, so a
-	// broker that signs nobody in, and a test rig that wires no page, answer each of them 404.
+	// which cmd/cipherd builds from BROKER_SIGNIN_* where a policy it can serve signs people in.
+	// Its routes, every one under /approve and /signin/, are mounted only when it is set, and each
+	// request to one is served only while the live policy has sign-in on (signsIn): a broker that
+	// signs nobody in, and a test rig that wires no page, answer each of them 404.
 	Approval *approval.Page
 	// Hold is the check of whether Dispatch holds a person's credentials until they sign in
-	// again (hold.Gate.Decide), which cmd/cipherd builds where BROKER_PROJECT_ACCESS_URL is set, on
-	// the Dispatch client the token exchange asks. Nil is a broker with no Dispatch to ask, which
-	// holds nobody.
+	// again (hold.Gate.Decide), which cmd/cipherd builds where a policy it can serve has
+	// BROKER_PROJECT_ACCESS_URL set, on the Dispatch client the token exchange asks. It is asked
+	// only under a policy that checks projects (holdGate). Nil is a broker with no Dispatch to ask,
+	// which holds nobody.
 	Hold *hold.Gate
 	// Draining reports whether this process has begun stopping, which GET /healthz answers 503
 	// SHUTTING_DOWN for while every other route goes on being served; nil means it never does.
@@ -199,8 +208,8 @@ type Deps struct {
 	// address yet, and an error once the head is of a profile generation, profile file or
 	// configuration its own cannot reach and such a pod serves there. While it errs GET /healthz
 	// answers 503 POLICY_STALE, so readiness hands the pod's traffic, the edge's included, to a
-	// pod that can decide; until then the pod answers each decision 503 POLICY_STALE, which
-	// callers retry, rather than leave its address with no ready pod, which they would not. It is
+	// pod that can decide; until then the pod refuses each decision, which callers
+	// retry, rather than leave its address with no ready pod, which they would not. It is
 	// read on every health request, so it reads nothing itself: cmd/cipherd's answers what its
 	// last beat read. Nil is a broker that never falls behind a head of that kind.
 	PolicyReady func() error
@@ -225,12 +234,81 @@ type Deps struct {
 	// as the App BROKER_GITHUB_APP_OPERATIONS binds its caller to (appops.Executor). Nil binds no
 	// caller, so that route refuses every operation 503 APP_OPERATIONS_UNBOUND.
 	AppOperations *appops.Executor
+	// PolicyCompletions is what the line of each answer of a policy-sensitive route (policyRoutes)
+	// names this process by, the value the airlock's proxy is given too (proxy.Options). The zero
+	// value writes each line with those fields empty.
+	PolicyCompletions answer.PolicyCompletions
 	// Clock is the clock the server arms its request timers on. The server's clock and the answer
 	// recorder's (answer.MiddlewareOn) are one clock; nil is clock.Real().
 	Clock clock.Clock
 	// Tests change the enrollment after authentication and the summary read, so an earlier
 	// liveness check cannot stand in for the listing statement's own judgement.
 	beforeLiveGrants func(context.Context, string)
+}
+
+// StoreSettings is the secret store of one policy as the routes use it: its registry entry's Name
+// (BROKER_SECRETS_STORE), its Prefix (BROKER_SECRETS_PREFIX), the contributors' own Fields of GET
+// /v1/settings (Deps.SettingsFields), and the broker's own Writer of it, nil for a store the broker
+// does not write.
+type StoreSettings struct {
+	Name, Prefix string
+	Fields       map[string]string
+	Writer       secretstore.BrokerWriter
+}
+
+// storeOf is the store a route answers or writes by under set.
+func (d Deps) storeOf(set *policy.Set) StoreSettings {
+	if d.StoreOf != nil {
+		return d.StoreOf(set)
+	}
+	return StoreSettings{Name: d.SecretsStore, Prefix: d.SecretsPrefix, Fields: d.SettingsFields, Writer: d.PersonContainers.Writer}
+}
+
+// policy is the policy the routes answer by, nil for a mux with none.
+func (d Deps) policy() *policy.Current {
+	if d.Machine != nil && d.Machine.Policy != nil {
+		return d.Machine.Policy
+	}
+	return d.Policy
+}
+
+// livePolicy is the set this process publishes now, nil for a mux with no policy.
+func (s *server) livePolicy() *policy.Set {
+	if current := s.deps.policy(); current != nil {
+		return current.Get()
+	}
+	return nil
+}
+
+// shownPolicy is the set at the committed policy head's profile generation, which this process
+// switches to first where it holds it prepared (policy.Current.AtHeadGeneration), and the live set
+// where it cannot read or reach that head: what a route refuses by before anything it does is held
+// to the head. A refusal of the live set alone would be the old policy's for as long as this process
+// has not met an activation that has committed.
+func (s *server) shownPolicy(ctx context.Context) *policy.Set {
+	current := s.deps.policy()
+	if current == nil {
+		return nil
+	}
+	if set, err := current.AtHeadGeneration(ctx); err == nil {
+		return set
+	}
+	return current.Get()
+}
+
+// signsIn reports whether the live policy signs people in to the approval page, on a broker that
+// has one.
+func (s *server) signsIn() bool {
+	return s.deps.Approval != nil && !s.livePolicy().Configuration().SignInOff
+}
+
+// holdGate is the gate a request's person is asked of: none under a policy that checks no project
+// (requests.Machine.ChecksProjects), though this process can hold one for its other policy.
+func (s *server) holdGate(ctx context.Context) *hold.Gate {
+	if m := s.deps.Machine; s.deps.Hold == nil || m == nil || m.ChecksProjects(ctx) {
+		return s.deps.Hold
+	}
+	return nil
 }
 
 // pingDatabase pings Postgres: DatabasePing when set, and the store's pool otherwise.
@@ -317,10 +395,8 @@ func Register(mux *http.ServeMux, deps Deps) {
 		(deps.NATSHold.Store.Pool == nil || deps.NATSHold.Store.Schema == "") {
 		panic("api: Deps.NATSHold needs Store.Pool and Store.Schema of the hold's tables")
 	}
-	for key := range deps.SettingsFields {
-		if slices.Contains(fixedSettingsFields, key) {
-			panic("api: Deps.SettingsFields holds " + key + ", a fixed field of GET /v1/settings")
-		}
+	if err := CheckSettingsFields(deps.SettingsFields); err != nil {
+		panic("api: Deps.SettingsFields " + err.Error())
 	}
 	limits := DefaultLauncherLimits
 	if deps.LauncherLimits != nil {
@@ -382,7 +458,7 @@ func Register(mux *http.ServeMux, deps Deps) {
 		if deps.OAuth != nil && !deps.OAuth.DeviceGrant() && route.Pattern == deviceAuthorizationPath {
 			continue
 		}
-		if deps.Approval == nil && (strings.HasPrefix(route.Pattern, approvalRoutes) || strings.HasPrefix(route.Pattern, signInRoutes)) {
+		if deps.Approval == nil && approvalRoute(route) {
 			continue
 		}
 		mux.HandleFunc(route.Method+" "+route.Pattern, s.handle(route))
@@ -396,9 +472,24 @@ func Register(mux *http.ServeMux, deps Deps) {
 // (routeHandler.bound, bounded) runs all three on a request whose context ends that long after
 // handle starts, so every read they make and the answer's record see the one bound: a store that
 // outlasts it ends the request as context.DeadlineExceeded, the broker's own failure, and a
-// caller that leaves first still ends it as context.Canceled.
+// caller that leaves first still ends it as context.Canceled. A policy-sensitive route's answers
+// (policyRoutes) each write their completion line here, where every such answer passes, and no
+// handler writes one: a refusal of authenticate or of the hold step rests on no policy revision, so
+// the policy's reads are marked from the handler's start.
+//
+// A route of the approval page is a 404 under a policy that signs nobody in, and its line, where it
+// is policy-sensitive, names no revision: the setting is the policy generation's, whatever its
+// revision. The setting is read at the committed head, and a head that cannot be read leaves the
+// live policy's answer (shownPolicy). That is safe either way. A page served then decides nothing,
+// since each decision is held to the head in its own transaction (requests.Machine.ApplyDecision),
+// and a 404 then refuses what the page could not have decided.
 func (s *server) handle(route apiRoute) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
+	page := approvalRoute(route)
+	serve := func(w http.ResponseWriter, r *http.Request) {
+		if page && s.shownPolicy(r.Context()).Configuration().SignInOff {
+			writeUnrouted(w, r)
+			return
+		}
 		if route.Handler.bound > 0 {
 			ctx, cancel := s.clock.WithTimeout(r.Context(), route.Handler.bound)
 			defer cancel()
@@ -414,20 +505,35 @@ func (s *server) handle(route apiRoute) http.HandlerFunc {
 		if route.Handler.hold != nil && route.Handler.hold(s, w, r, who) {
 			return
 		}
+		answer.PolicyAnswerOf(w).Deciding()
 		route.Handler.serve(s, w, r, who)
 	}
+	if name := route.Method + " " + route.Pattern; slices.Contains(policyRoutes, name) {
+		return s.deps.PolicyCompletions.Record(name, serve)
+	}
+	return serve
+}
+
+// writeUnrouted answers r as the mux answers, and records, a path it holds no route for.
+func writeUnrouted(w http.ResponseWriter, r *http.Request) {
+	r.Pattern = ""
+	http.NotFound(w, r)
 }
 
 // oauthRoutes prefixes the routes the OAuth provider serves, which Register mounts only with one.
 const oauthRoutes = "/v1/oauth/"
 
 // approvalRoutes and signInRoutes prefix the approval page's routes, which Register mounts only
-// with the page: a broker with BROKER_SIGNIN=off has none, nor does a rig that wires none, and
-// either serves those paths not at all.
+// with the page, and handle serves only while the committed policy signs people in: a broker with
+// BROKER_SIGNIN=off answers those paths 404, as does a rig that wires no page.
 const (
 	approvalRoutes = "/approve"
 	signInRoutes   = "/signin/"
 )
+
+func approvalRoute(route apiRoute) bool {
+	return strings.HasPrefix(route.Pattern, approvalRoutes) || strings.HasPrefix(route.Pattern, signInRoutes)
+}
 
 // authenticate proves who r comes from, as route's authentication requires, or writes the
 // refusal. A bad or missing credential is a 401; a store that cannot answer is a 503 naming it,
@@ -544,6 +650,8 @@ func (s *server) launcherCaller(w http.ResponseWriter, r *http.Request) (caller,
 		return caller{}, false
 	case rosterUnavailable(w, "verify launcher proof", err):
 		return caller{}, false
+	case writePolicyUnusable(w, "verify launcher proof", err):
+		return caller{}, false
 	case err != nil:
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "verify launcher proof", err)
 		return caller{}, false
@@ -629,7 +737,7 @@ func (s *server) refuseHeld(w http.ResponseWriter, r *http.Request, person strin
 	if person == "" {
 		return false
 	}
-	switch v := s.deps.Hold.Decide(r.Context(), person); v.Kind {
+	switch v := s.holdGate(r.Context()).Decide(r.Context(), person); v.Kind {
 	case hold.Served:
 		return false
 	case hold.Held:
@@ -849,6 +957,8 @@ func (s *server) serviceCaller(w http.ResponseWriter, r *http.Request) (caller, 
 	case errors.Is(err, oidc.ErrIssuerUnavailable):
 		refuseIssuerUnavailable(w, "verify the caller's ServiceAccount token", err)
 		return caller{}, false
+	case writePolicyUnusable(w, "verify the caller's ServiceAccount token", err):
+		return caller{}, false
 	case err != nil:
 		writeError(w, http.StatusUnauthorized, "ACCOUNT_TOKEN_INVALID", "the ServiceAccount token does not verify")
 		return caller{}, false
@@ -859,6 +969,27 @@ func (s *server) serviceCaller(w http.ResponseWriter, r *http.Request) (caller, 
 		return caller{}, false
 	}
 	return caller{service: account}, true
+}
+
+// whileListed runs register, which writes a registration for registrar, the service caller r was
+// authenticated as, and answers its error. A registration that finds the policy moved since that
+// check wrote nothing (oauth.ErrRegistrationOvertaken), so the caller is then checked again, whole,
+// under the next policy, before register runs again for the registrar it now is. It reports false
+// where that second check refuses the caller, which has then been answered. The answer's record names
+// the registrar as the last check found it, since the new policy can give its account another service.
+func (s *server) whileListed(w http.ResponseWriter, r *http.Request, registrar *machine.ServiceAccount, register func() error) (listed bool, err error) {
+	for tries := (policy.Tries{}); tries.Under(registrar.Under); {
+		if err = register(); !errors.Is(err, oauth.ErrRegistrationOvertaken) {
+			return true, err
+		}
+		again, ok := s.serviceCaller(w, r)
+		if !ok {
+			return false, nil
+		}
+		*registrar = again.service
+		answer.FromWriter(w).NoteCaller(again.principal(authService).record())
+	}
+	return true, err
 }
 
 // proofSubject verifies r's Proof header and returns who it authenticates, unwrapped: authLauncher
@@ -970,11 +1101,11 @@ func writePageRefusal(w http.ResponseWriter, status int, code, msg, approveURL s
 
 // approveURL is recordID's page on the broker's own approval page (GET /approve/{record}), on the
 // public URL the broker resolved at boot: the one place a person signed in to the broker decides
-// a secret request, which every answer naming a pending one links. A broker with
-// BROKER_SIGNIN=off builds no page (Deps.Approval nil), where that path is a 404, so it answers
-// "" and every answer leaves approve_url out.
+// a secret request, which every answer naming a pending one links. Under a policy with
+// BROKER_SIGNIN=off that path is a 404 (signsIn), so it answers "" and every answer leaves
+// approve_url out.
 func (s *server) approveURL(recordID string) string {
-	if s.deps.Approval == nil {
+	if !s.signsIn() {
 		return ""
 	}
 	return s.deps.PublicURL + "/approve/" + recordID
@@ -996,6 +1127,19 @@ func (s *server) pendingApproveURL(req requests.Request) string {
 func writeInternal(w http.ResponseWriter, op string, err error) {
 	slog.Error("broker: "+op+" failed", "error", err)
 	writeError(w, http.StatusInternalServerError, "INTERNAL", op+" failed")
+}
+
+// writeUnwritten answers a registration, or the end of an actor's binding, that err stopped with no
+// refusal of its own, as writeInternal does. A caller that left first, as one can while an activation
+// holds the policy's head, says nothing of the broker: writeUnwritten then writes no ERROR line, and the
+// answer is counted cancelled (answer.Recorder.NoteCallerEnded).
+func writeUnwritten(w http.ResponseWriter, op string, err error) {
+	if errors.Is(err, context.Canceled) {
+		answer.FromWriter(w).NoteCallerEnded()
+		writeError(w, http.StatusInternalServerError, "INTERNAL", op+" failed")
+		return
+	}
+	writeInternal(w, op, err)
 }
 
 // writeUnavailable logs a dependency that could not answer (logUnavailable) and answers 503 with

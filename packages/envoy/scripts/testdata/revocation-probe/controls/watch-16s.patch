@@ -1,9 +1,9 @@
 --- a/packages/envoy/internal/cipher/proxy/proxy.go
 +++ b/packages/envoy/internal/cipher/proxy/proxy.go
-@@ -90,7 +90,9 @@
- // the three indexed reads AirlockConnection makes, whatever the count of its calls, and beside it
+@@ -70,7 +70,9 @@
  // a read of the policy version, which is a pointer: the values a pod holds are read again only
- // once that version has moved.
+ // once that version has moved. A policy generation that activates is another matter, with a bound of
+ // its own that a slow read does not move (decideWithin).
 -const watchInterval = 13 * time.Second
 +// revocation-check's watch-16s control: phased just after a watch read, the next read comes more
 +// than 15 s after a revocation.

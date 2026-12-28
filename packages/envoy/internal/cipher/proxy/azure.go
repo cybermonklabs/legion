@@ -31,6 +31,7 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -227,9 +228,10 @@ type accessHeld struct {
 	mu      sync.Mutex
 	value   string
 	expires time.Time // zero when the endpoint named no lifetime, which no clock then ends
-	// gone is whether the token has left its entry: at its expiry, at a reread of its name, or
-	// with the whole entry. keep holds nothing in it after that, so an exchange that ran across the
-	// leaving answers its own request with its token and holds it for no later one.
+	// gone is whether the token has left its entry: at its expiry, at a reread of its name, at the
+	// first read of the grant's values under another policy version, or with the whole entry. keep
+	// holds nothing in it after that, so an exchange that ran across the leaving answers its own
+	// request with its token and holds it for no later one.
 	gone bool
 }
 
@@ -291,13 +293,16 @@ func (h *accessHeld) clear() {
 // reaches the endpoint as the command wrote it - the form is the exchange's own
 // (azureExchange.form), taking only the scope and the resource from the command's - and nothing
 // of it reaches the endpoint at all unless it is made at the token authority and as
-// secret.Azure, the application and tenant the name's document names.
-func (s *Server) exchangeToken(w http.ResponseWriter, info connInfo, r *http.Request, chosen pair, secret requests.AirlockSecret) {
+// secret.Azure, the application and tenant the name's document names. It answers whether the request
+// is to be decided again: the policy moved before the exchange was sent, and nothing has been
+// answered. An exchange that was made is made once, whatever the policy does after it.
+func (s *Server) exchangeToken(w http.ResponseWriter, info connInfo, r *http.Request, chosen pair, secret requests.AirlockSecret) (again bool) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxTokenRequest))
 	if err != nil {
 		s.refuse(w, r, info.callFor(chosen), http.StatusBadRequest, codeTokenRequest, "reading this token request's form: "+err.Error())
 		return
 	}
+	r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
 	form, err := url.ParseQuery(string(body))
 	if err != nil {
 		s.refuse(w, r, info.callFor(chosen), http.StatusBadRequest, codeTokenRequest, "this token request's body is no application/x-www-form-urlencoded form")
@@ -335,7 +340,14 @@ func (s *Server) exchangeToken(w http.ResponseWriter, info connInfo, r *http.Req
 	slot := azureAccessSlot(x)
 	held := s.values.accessFor(info.grant.GrantID, chosen.name, slot)
 	defer s.values.releaseAccess(held)
-	status, answer, err := s.exchangeAt(r.Context(), x.Endpoint, x.form(secret.Slots[requests.SlotAzureFederated]))
+	status, answer, err := s.exchangeAt(r.Context(), x.Endpoint, x.form(secret.Slots[requests.SlotAzureFederated]), info.decided.policy)
+	if errors.Is(err, errUnsent) {
+		moved, status, code, why := s.unsentAnswer(r.Context(), err)
+		if !moved {
+			s.refuse(w, r, info.callFor(chosen), status, code, why)
+		}
+		return moved
+	}
 	if err != nil {
 		s.refuse(w, r, info.callFor(chosen), http.StatusBadGateway, codeExchangeFailed, "the exchange of this grant's federated token could not be made at "+x.Endpoint+": "+err.Error())
 		return
@@ -378,6 +390,7 @@ func (s *Server) exchangeToken(w http.ResponseWriter, info connInfo, r *http.Req
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(document)
 	s.log.Info(callMessage, s.callFields(answerOf(w).ID(), info.callFor(chosen), r, http.StatusOK, "")...)
+	return
 }
 
 // azureAccess is the real access token behind an azure-access slot: the one this pod holds for
@@ -385,15 +398,10 @@ func (s *Server) exchangeToken(w http.ResponseWriter, info connInfo, r *http.Req
 // that minted no placeholder of this slot still serves it, which is what the slot's own
 // contents are for: the proxy runs in several pods, a command's connections are spread over
 // them, and a pod that could not exchange would have to refuse a placeholder the command was
-// rightly given.
+// rightly given. A token this pod holds was exchanged under the policy version this request's values
+// were read under (valueCache.keep), and is spent only where this request's policy would let the pod
+// make that exchange now.
 func (s *Server) azureAccess(ctx context.Context, info connInfo, chosen pair, secret requests.AirlockSecret) (string, error) {
-	held := s.values.accessFor(info.grant.GrantID, chosen.name, chosen.slot)
-	defer s.values.releaseAccess(held)
-	held.exchange.Lock()
-	defer held.exchange.Unlock()
-	if token, ok := held.held(s.clock.Now()); ok {
-		return token, nil
-	}
 	x, ok := azureExchangeOf(chosen.slot)
 	if !ok {
 		return "", errors.New("this request carries a placeholder of a slot that names no exchange this broker made")
@@ -402,7 +410,7 @@ func (s *Server) azureAccess(ctx context.Context, info connInfo, chosen pair, se
 	if err != nil || endpoint.Scheme != "https" {
 		return "", errors.New("the slot of this placeholder names no https token endpoint")
 	}
-	if !proxyrules.HostBound(s.grants.AirlockRules().HostsOf(chosen.name), fold.ASCII(endpoint.Hostname())) {
+	if !proxyrules.HostBound(info.decided.policy.Rules.HostsOf(chosen.name), fold.ASCII(endpoint.Hostname())) {
 		// The exchange is a call the broker makes with the real federated token, so where it
 		// is made is held to the same hosts as every other call of this name: its kind's.
 		return "", errors.New("the token endpoint this slot names is no host " + chosen.name + " is bound to")
@@ -412,12 +420,22 @@ func (s *Server) azureAccess(ctx context.Context, info connInfo, chosen pair, se
 		// written before the check existed is held to it all the same.
 		return "", err
 	}
+	held := s.values.accessFor(info.grant.GrantID, chosen.name, chosen.slot)
+	defer s.values.releaseAccess(held)
+	held.exchange.Lock()
+	defer held.exchange.Unlock()
+	if token, ok := held.held(s.clock.Now()); ok {
+		return token, nil
+	}
 	federated := secret.Slots[requests.SlotAzureFederated]
 	if federated == "" {
 		return "", errors.New("the broker released no federated token for " + chosen.name + ", so no access token can be exchanged for it")
 	}
 	// The same form the exchange that minted this slot sent, built from what the slot carries.
-	status, answer, err := s.exchangeAt(ctx, x.Endpoint, x.form(federated))
+	status, answer, err := s.exchangeAt(ctx, x.Endpoint, x.form(federated), info.decided.policy)
+	if errors.Is(err, errUnsent) {
+		return "", err
+	}
 	if err != nil {
 		return "", errors.New("the exchange of this grant's federated token could not be made at " + x.Endpoint + ": " + err.Error())
 	}
@@ -448,15 +466,22 @@ func (s *Server) logExchanged(info connInfo, name, slot, secretType, token strin
 // endpoint was sent the real federated token, and the transport's error can quote what it sent
 // back or list the names its certificate holds, so an error is answered as upstreamReason writes
 // it, as an upstream failure's is: the refusal line and the answer the command is given repeat
-// it.
-func (s *Server) exchangeAt(ctx context.Context, endpoint string, form url.Values) (int, []byte, error) {
+// it. It is a send like any other, made under decided: an exchange its last check refused was not
+// made, and answers errUnsent.
+func (s *Server) exchangeAt(ctx context.Context, endpoint string, form url.Values, decided requests.AirlockPolicy) (int, []byte, error) {
+	ctx, end := context.WithCancel(ctx)
+	defer end()
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
 		return 0, nil, errors.New(upstreamReason(err))
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request, last := s.beforeSend(nil, request, decided)
 	answer, err := s.upstream.RoundTrip(request)
 	if err != nil {
+		if refused := unsent(last); refused != nil {
+			return 0, nil, refused
+		}
 		return 0, nil, errors.New(upstreamReason(err))
 	}
 	defer answer.Body.Close()

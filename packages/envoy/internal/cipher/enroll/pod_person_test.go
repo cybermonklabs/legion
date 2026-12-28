@@ -544,11 +544,11 @@ func TestAnAccountASettingNamesIsNoPersonsPod(t *testing.T) {
 			r := newPodPersonRig(t)
 			cred := r.login(t, adaPerson, "agent-0", "pod-uid-one")
 			row.name_(r.svc)
-			r.svc.Persons.Named = map[string]string{podPersonAccount: row.name + " names it"}
+			r.svc.Persons.Named = podperson.NamedBy(map[string]string{podPersonAccount: row.name + " names it"})
 			if r.svc.Persons.Rostered(podPersonIssuer, podPersonAccount) {
 				t.Fatalf("Rostered(%s) with %s naming it = true, want false", podPersonAccount, row.name)
 			}
-			if got := r.svc.PersonOf(podPersonIssuer, podperson.LoginService, podPersonAccount, adaPerson); got != row.person {
+			if got := r.svc.PersonOf(nil, podPersonIssuer, podperson.LoginService, podPersonAccount, adaPerson); got != row.person {
 				t.Fatalf("PersonOf(the person login of %s, recording ada) with %s naming it = %q, want %q", podPersonAccount, row.name, got, row.person)
 			}
 			if listed, person := r.listed(t, adaPerson, true, cred.ID); listed && person == adaPerson {

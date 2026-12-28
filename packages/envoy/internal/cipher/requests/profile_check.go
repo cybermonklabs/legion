@@ -127,7 +127,7 @@ func (m *Machine) checkProfiles(ctx context.Context, principal SessionPrincipal,
 	if !profiled {
 		return false, nil
 	}
-	requester, err := m.requesterFor(ctx, m.Store.Pool, principal, enr, facts)
+	requester, err := m.requesterFor(ctx, m.Store.Pool, set, principal, enr, facts)
 	if err != nil {
 		m.skippedNarrowingCheck(enr.ID, "", "the requester could not be read", err)
 		return false, nil
@@ -158,7 +158,7 @@ func (m *Machine) checkProfiles(ctx context.Context, principal SessionPrincipal,
 			m.skippedNarrowingCheck(enr.ID, d.Name, "this broker has no "+secretType+" minter", nil)
 			return false, nil
 		}
-		checked, refusal := m.checkProfile(budget, mint, enr.ID, d.Name, source, served, target)
+		checked, refusal := m.checkProfile(budget, set, mint, enr.ID, d.Name, source, served, target)
 		if !checked {
 			return false, nil
 		}
@@ -190,18 +190,18 @@ func (m *Machine) checkProfiles(ctx context.Context, principal SessionPrincipal,
 // the App's JWT, a 403 of some other kind and a 404 on the token route each say nothing about the
 // scope. Refusing the request for one of those would tell the caller to fix a profile that is not
 // at fault and would hide a broken App key behind it.
-func (m *Machine) checkProfile(ctx context.Context, mint Minter, enrollmentID, name, source string, served policy.Secret, target record.Target) (checked bool, refusal error) {
+func (m *Machine) checkProfile(ctx context.Context, set *policy.Set, mint Minter, enrollmentID, name, source string, served policy.Secret, target record.Target) (checked bool, refusal error) {
 	scope, err := gitHubScope(name, served, target)
 	if err != nil {
 		return true, err
 	}
-	stored, err := m.Secrets.Read(ctx, source, secretstore.ReadOptions{})
+	stored, err := m.storeOf(set).Read(ctx, source, secretstore.ReadOptions{})
 	if err != nil {
 		m.skippedNarrowingCheck(enrollmentID, name, "the stored value could not be read", err)
 		return false, nil
 	}
 	value, _ := policy.TrimLineEnding(stored)
-	switch err := m.checkMint(ctx, mint, name, served, value, scope); {
+	switch err := m.checkMint(ctx, set, mint, name, served, value, scope); {
 	case err == nil:
 		return true, nil
 	case errors.Is(err, secrets.ErrMintNarrowingRefused):
@@ -209,7 +209,7 @@ func (m *Machine) checkProfile(ctx context.Context, mint Minter, enrollmentID, n
 			served.Type() == policy.TypeGitHubInstallations {
 			return true, fmt.Errorf("%s: %w", name, err)
 		}
-		return true, m.narrowingCause(ctx, mint, name, served, value, scope)
+		return true, m.narrowingCause(ctx, set, mint, name, served, value, scope)
 	case errors.Is(err, secrets.ErrMintNoInstallation):
 		return true, fmt.Errorf("%s: %w", name, err)
 	case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
@@ -250,13 +250,13 @@ func (m *Machine) checkProfile(ctx context.Context, mint Minter, enrollmentID, n
 // mint could not use runs to a detached bound of its own instead (DefaultNarrowingCheckBudget's
 // comment). A budget already spent is answered without asking GitHub anything, and reads as
 // trouble to the caller, which lets the request through.
-func (m *Machine) checkMint(ctx context.Context, mint Minter, name string, served policy.Secret, value string, scope *secrets.GitHubScope) error {
+func (m *Machine) checkMint(ctx context.Context, set *policy.Set, mint Minter, name string, served policy.Secret, value string, scope *secrets.GitHubScope) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	bounded, cancel := m.clock().WithTimeout(ctx, m.narrowingCheckMintBound())
 	defer cancel()
-	request := mintRequest(name, served.Type(), served, value, scope, "")
+	request := mintRequest(set, name, served.Type(), served, value, scope, "")
 	request.Check = true
 	_, err := mint(bounded, request)
 	if err != nil && bounded.Err() != nil {
@@ -279,7 +279,7 @@ func (m *Machine) checkMint(ctx context.Context, mint Minter, name string, serve
 // ends the search, as does a search that finds no repository GitHub refuses, and the refusal then
 // says the cause was not found and names the whole scope. The request is refused either way:
 // GitHub's verdict mint already said so, and only the reason the caller reads was left to find.
-func (m *Machine) narrowingCause(ctx context.Context, mint Minter, name string, served policy.Secret, value string, scope *secrets.GitHubScope) error {
+func (m *Machine) narrowingCause(ctx context.Context, set *policy.Set, mint Minter, name string, served policy.Secret, value string, scope *secrets.GitHubScope) error {
 	if len(scope.Repositories) == 1 {
 		return narrowingRepositoryRefusal(name, scope.Repositories[0], scope.Accounts[0])
 	}
@@ -289,7 +289,7 @@ func (m *Machine) narrowingCause(ctx context.Context, mint Minter, name string, 
 		}
 		probe := *scope
 		probe.Repositories = []string{repository}
-		switch err := m.checkMint(ctx, mint, name, served, value, &probe); {
+		switch err := m.checkMint(ctx, set, mint, name, served, value, &probe); {
 		case errors.Is(err, secrets.ErrMintNarrowingRefused):
 			return narrowingRepositoryRefusal(name, repository, scope.Accounts[0])
 		case err != nil:

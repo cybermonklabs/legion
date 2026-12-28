@@ -36,8 +36,14 @@ const logEvery = time.Minute
 
 const maxRemembered = 4096
 
+// Access is what a gate asks: Dispatch's answer of a person, and the hold kept from an earlier one.
+type Access interface {
+	Person(ctx context.Context, person string) (projectaccess.PersonAnswer, error)
+	KeptHold(ctx context.Context, person string) (standing projectaccess.KeptStanding, found bool, err error)
+}
+
 type Config struct {
-	Access          *projectaccess.Client
+	Access          Access
 	Log             *slog.Logger
 	Metrics         *metrics.Registry
 	Now             func() time.Time
@@ -49,7 +55,7 @@ type Config struct {
 }
 
 type Gate struct {
-	access          *projectaccess.Client
+	access          Access
 	log             *slog.Logger
 	unchecked       *metrics.Counter
 	now             func() time.Time

@@ -173,8 +173,9 @@ func (p *Provider) ReleasePaneSession(ctx context.Context, machine, session stri
 // presented. It is admitted only when M's live, unreleased pane registration of S is bound to K
 // (oauthstore.Store.PaneSessionRegistered), which only M's daemon, presenting M's own machine
 // token, can have written (POST /v1/oauth/exchange/pane-sessions), and only while an exchange
-// entry lists M, names a person, gives no job list and fixes a session other than S. Its claims are
-// a sandbox session's, built from that entry as the entry's own decision grants it
+// entry lists M, names a person, gives no job list and fixes a session other than S, and the policy
+// the trade is held to still lists M, for whichever service (machineListed). Its claims are a
+// sandbox session's, built from that entry as the entry's own decision grants it
 // (exchange.Claims.Grant): the session S, held under M's principal, the entry's person, the named
 // scope and the entry's project, and never LegionStatus or IssueCreate, which only M's own
 // session carries, nor an Instance or a launcher credential. So a pane holds neither M's machine
@@ -208,8 +209,12 @@ func (p *Provider) paneDecision(ctx context.Context, request oauth2.Requester, p
 			"machine", machine, "session", session, "bound_thumbprint", bound, "presented_thumbprint", presented)
 		return exchange.Claims{}, refused
 	}
+	set, err := p.policySet(ctx)
+	if err != nil {
+		return exchange.Claims{}, err
+	}
 	listing, listed := p.exchange.Registry.Policy().Listed(machine)
-	if !paneEntry(listing, listed) || listing.Session == session {
+	if !paneEntry(listing, listed) || listing.Session == session || !machineListed(set, listing) {
 		return exchange.Claims{}, refused
 	}
 	claims := exchange.Claims{Session: session, Principal: machine}
