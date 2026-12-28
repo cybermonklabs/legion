@@ -598,6 +598,32 @@ func TestAClaimWhoseCursorTheStreamLostTakesEachCopyTheLaneHolds(t *testing.T) {
 	requireBothKeptCopiesForwarded(t, lane, client, role, holder, ended)
 }
 
+func TestAWalkedCopyThatIsGoneStopsNoSearchWhereTheNewestKeptMessageCannotBeRead(t *testing.T) {
+	t.Parallel()
+	reads, harness := unreadableHarness(t)
+	direct := setupPublishTestClient(t)
+	ctx := testwait.Context(t)
+	lane := keptLane{role: "kept-stale-walk"}
+	waiting := keepUnendedOn(t, direct, lane)
+	end, leader, err := harness.client.NewestKeptPosition(ctx)
+	if err != nil {
+		t.Fatalf("read the newest kept message: %v", err)
+	}
+	gone := bus.KeptPosition{Sequence: end.Sequence + 1000, Stored: end.Stored}
+	harness.config.roleKeepDrains.walked.Store(&keptCopyWalk{
+		lanes:  map[string]map[time.Duration][]walkedKeptCopy{lane.role: {lane.keepFor: {{KeptPosition: gone}}}},
+		end:    gone,
+		leader: leader,
+	})
+	reads.Fail(bustest.LastRead, bus.KeptTopicPrefix+">", -1)
+
+	stored, _, err := nextKeptCopyOn(ctx, harness.config, lane, 0, bus.KeptSearch{})
+
+	if err != nil || stored.Sequence != waiting {
+		t.Fatalf("the search found the copy at %d (%v), want the one at %d", stored.Sequence, err, waiting)
+	}
+}
+
 func TestASearchOfARestoredStreamGoesOnPastItsFirstSlice(t *testing.T) {
 	t.Parallel()
 	reads, harness := unreadableHarness(t)

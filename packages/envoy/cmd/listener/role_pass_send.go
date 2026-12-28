@@ -94,10 +94,11 @@ func readPassedSend(pass native.RolePassRequest) (listenerwire.PublishRequest, *
 	refuse := func(format string, args ...any) (listenerwire.PublishRequest, *vouchedSend, error) {
 		return listenerwire.PublishRequest{}, nil, fmt.Errorf(format, args...)
 	}
-	var envelope contracts.Envelope
-	if err := json.Unmarshal(native.StatedEnvelope(pass.Envelope), &envelope); err != nil {
+	envelope, err := listenerwire.DecodeEnvelope(pass.Envelope)
+	if err != nil {
 		return refuse("the envelope cannot be read: %w", err)
 	}
+	envelope.Format = 0
 	lane, isRole := strings.CutPrefix(envelope.Topic, contracts.RoleTopicPrefix)
 	if !isRole {
 		return refuse("only a message to a role's topic (%s<role>) is handed over, not one to %q", contracts.RoleTopicPrefix, envelope.Topic)

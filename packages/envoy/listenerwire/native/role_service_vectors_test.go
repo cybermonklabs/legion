@@ -61,6 +61,13 @@ type roleServiceVectors struct {
 		Ceiling   native.CanonicalScope `json:"ceiling"`
 		ContextID string                `json:"context_id"`
 	} `json:"listener_contexts"`
+	RefusedListenerContexts []struct {
+		Name              string                `json:"name"`
+		Identity          string                `json:"identity"`
+		Ceiling           native.CanonicalScope `json:"ceiling"`
+		GeneratedProjects int                   `json:"generated_projects"`
+		Refusal           string                `json:"refusal"`
+	} `json:"refused_listener_contexts"`
 	ServiceOnBehalfOf []struct {
 		Kind       string `json:"kind"`
 		Identity   string `json:"identity"`
@@ -323,6 +330,14 @@ func TestRoleServiceListenerContexts(t *testing.T) {
 	}
 	_, err := native.ListenerContextID("edge.a", vectors.ListenerContexts[0].Ceiling)
 	require.Error(t, err)
+	require.NotEmpty(t, vectors.RefusedListenerContexts)
+	for _, row := range vectors.RefusedListenerContexts {
+		for i := range row.GeneratedProjects {
+			row.Ceiling.Projects = append(row.Ceiling.Projects, fmt.Sprintf("PROJ%04d", i))
+		}
+		_, err := native.ListenerContextID(row.Identity, row.Ceiling)
+		require.ErrorContains(t, err, row.Refusal, row.Name)
+	}
 	contextID, err := native.ListenerContextID("listener-a", native.CanonicalScope{Scope: native.RoleScopeAll, OnBehalfOf: native.RoleServiceOnBehalfOf(native.RoleCallerListener, "listener-a")})
 	require.NoError(t, err)
 	require.Equal(t, vectors.ListenerContexts[1].ContextID, contextID, "nil projects are no projects")
@@ -369,34 +384,6 @@ func TestRoleServiceSendRights(t *testing.T) {
 	t.Parallel()
 	for _, row := range readRoleServiceVectors(t).MaySend {
 		require.Equal(t, row.MaySend, row.Scope.MaySend(), "%+v", row.Scope)
-	}
-}
-
-func TestAStatedEnvelopeHoldsItsOwnMembersUnderTheirExactNames(t *testing.T) {
-	t.Parallel()
-	const (
-		rest = `"event_id":"event-a","source_event_id":"source-a","topic":"notifications.role.INFRA.controller","dedupe_key":"publish.a","issued_at":1,"payload_summary":"a <b> & c","trace_id":"trace-a"`
-		own  = `"source":"agent",` + rest
-	)
-	for _, row := range []struct{ name, envelope, want string }{
-		{"its own members alone", `{` + own + `}`, `{` + own + `}`},
-		{"another spelling after its own", `{` + own + `,"Source":"dispatch"}`, `{` + own + `}`},
-		{"another spelling before its own", `{"SOURCE":"dispatch",` + own + `}`, `{` + own + `}`},
-		{"a member of another spelling alone", `{` + own + `,"Source_session":"ses_b"}`, `{` + own + `}`},
-		{"a member twice", `{` + own + `,"source":"human"}`, `{"source":"human",` + rest + `}`},
-		{"an unknown member", `{` + own + `,"later":{"source":"dispatch"}}`, `{` + own + `}`},
-		{"another spelling in the sender", `{` + own + `,"sender":{"session_id":"ses_a","Session_id":"ses_b","later":1}}`, `{` + own + `,"sender":{"session_id":"ses_a"}}`},
-		{"a session's own mention key", `{` + own + `,"mention_dedupe_keys":{"ses_a":"key-a","SES_A":"key-b"}}`, `{` + own + `,"mention_dedupe_keys":{"ses_a":"key-a","SES_A":"key-b"}}`},
-	} {
-		require.JSONEq(t, row.want, string(native.StatedEnvelope([]byte(row.envelope))), row.name)
-	}
-	for name, body := range map[string]string{
-		"no JSON": `{`, "no object": `[]`, "null": `null`, "no source": `{` + rest + `}`,
-		"a source of another spelling alone": `{"Source":"agent",` + rest + `}`,
-		"an unknown source":                  `{"source":"nobody",` + rest + `}`,
-		"text that is not UTF-8":             `{` + own + `,"payload":"` + "\xff" + `"}`,
-	} {
-		require.Nil(t, native.StatedEnvelope([]byte(body)), name)
 	}
 }
 

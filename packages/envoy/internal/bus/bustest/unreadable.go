@@ -44,6 +44,7 @@ type UnreadableReads struct {
 	relay  *testnats.UnansweredRelay
 	mu     sync.Mutex
 	faults map[unreadableRead]int
+	lost   map[uint64]bool
 	reads  []StoredRead
 	before func(StoredRead)
 }
@@ -62,7 +63,7 @@ var afterEveryTime = time.Date(2200, time.January, 1, 0, 0, 0, 0, time.UTC)
 
 func StartUnreadableReads(t testing.TB, target string) *UnreadableReads {
 	t.Helper()
-	u := &UnreadableReads{faults: map[unreadableRead]int{}}
+	u := &UnreadableReads{faults: map[unreadableRead]int{}, lost: map[uint64]bool{}}
 	u.relay = testnats.StartPublishRewriteRelayOn(t, target, "$JS.API.STREAM.MSG.GET."+bus.Stream, u.rewrite)
 	return u
 }
@@ -76,10 +77,22 @@ func (u *UnreadableReads) Fail(kind ReadKind, subject string, reads int) {
 	u.faults[unreadableRead{kind, subject}] = reads
 }
 
+// FailAt makes each read of the next message from one of sequences on answer "no message found",
+// on every subject, until Heal: the server lists a message there, and can read neither it nor one
+// after it.
+func (u *UnreadableReads) FailAt(sequences ...uint64) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for _, sequence := range sequences {
+		u.lost[sequence] = true
+	}
+}
+
 func (u *UnreadableReads) Heal() {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	clear(u.faults)
+	clear(u.lost)
 }
 
 func (u *UnreadableReads) Before(hook func(StoredRead)) {
@@ -122,6 +135,7 @@ func (u *UnreadableReads) rewrite(data []byte) ([]byte, error) {
 			u.faults[key] = left - 1
 		}
 	}
+	read.Unread = read.Unread || read.Kind == NextRead && u.lost[read.Seq]
 	u.reads = append(u.reads, read)
 	before := u.before
 	u.mu.Unlock()

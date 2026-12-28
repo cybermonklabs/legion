@@ -246,7 +246,7 @@ func nextKeptCopyOn(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane
 		switch {
 		case next >= 0:
 			stored, stands, err := cfg.client.KeptMessageAt(owned, copies[next].KeptPosition)
-			if err != nil {
+			if err != nil && !errors.Is(err, bus.ErrUnreadableSubject) {
 				return bus.StoredMessage{}, searched, err
 			}
 			if stands && (stored.Sequence == walk.end.Sequence || walk.endStands(owned, cfg.client)) && walk.leads(ctx, cfg.client) {

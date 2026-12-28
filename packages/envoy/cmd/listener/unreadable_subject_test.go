@@ -348,19 +348,22 @@ func TestTwoListenersHandOverAHealthyLaneBesideOneThatNATSCannotRead(t *testing.
 	t.Parallel()
 	const role, holder, keepFor = "two-lanes-role", "ses_two_lanes_holder", 3 * time.Hour
 	reads, harness := unreadableHarness(t)
-	keep := func(name string, keep bus.Keep) (events []string) {
+	keep := func(name string, keep bus.Keep) (events []string, sequences []uint64) {
 		for i := range 3 {
 			item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, fmt.Sprintf("%s-%d-%s", name, i, id.New()))
-			if _, err := keepRoleMessage(harness.config, role, item, keep); err != nil {
+			kept, err := keepRoleMessage(harness.config, role, item, keep)
+			if err != nil {
 				t.Fatalf("keep a message on the %s lane: %v", name, err)
 			}
-			events = append(events, item.EventID)
+			events, sequences = append(events, item.EventID), append(sequences, kept.sequence)
 		}
-		return events
+		return events, sequences
 	}
-	healthy, damaged := keep("healthy", bus.Keep{}), keep("damaged", bus.Keep{For: keepFor, Key: "damaged"})
+	healthy, _ := keep("healthy", bus.Keep{})
+	damaged, unreadable := keep("damaged", bus.Keep{For: keepFor, Key: "damaged"})
 	claimRoleWith(t, harness, holder, role, liveRoleActEntry)
 	reads.Fail(bustest.NextRead, (keptLane{role: role, keepFor: keepFor}).subject(), -1)
+	reads.FailAt(unreadable...)
 
 	var mu sync.Mutex
 	var sent []string

@@ -454,7 +454,9 @@ func TestAPublicationIDNamesTheEnvelopesOneMessage(t *testing.T) {
 			}
 			request := sendOf(t, key, everyProject(), map[string]any{"source": source, "source_session": nil})
 			request.PublicationID = row.id
-			_, refusal := checkMessage(kind, request)
+			stated, err := listenerwire.DecodeEnvelope(request.Envelope)
+			require.NoError(t, err)
+			refusal := checkMessage(kind, request, stated)
 			var takes bool
 			for _, taken := range row.takes {
 				takes = takes || taken == kind

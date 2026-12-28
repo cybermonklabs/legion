@@ -54,7 +54,6 @@ func TestAHandOverAnswersAndStoresAsThePublishRouteDoesForItsCaller(t *testing.T
 		projects  []string
 		source    string
 		session   string
-		message   string
 		key       string
 		payload   string
 		connected bool
@@ -109,9 +108,6 @@ func TestAHandOverAnswersAndStoresAsThePublishRouteDoesForItsCaller(t *testing.T
 			case "-":
 				row.session = ""
 			}
-			if row.message == "" {
-				row.message = "both ways"
-			}
 			if row.key == "" {
 				row.key = bus.PublishDedupePrefix
 			}
@@ -128,7 +124,7 @@ func TestAHandOverAnswersAndStoresAsThePublishRouteDoesForItsCaller(t *testing.T
 			caller.Scope.Scope = answer.ProjectScope
 
 			item := func() contracts.Envelope {
-				item := passEnvelope(row.role, row.source, row.session, row.key+id.New(), row.message)
+				item := passEnvelope(row.role, row.source, row.session, row.key+id.New(), "both ways")
 				item.Payload = row.payload
 				return item
 			}
