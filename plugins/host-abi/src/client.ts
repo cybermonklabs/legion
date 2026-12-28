@@ -11,10 +11,14 @@ export interface HostAbiClientOptions {
 
 export class HostAbiConnection {
   private readonly socket: Socket;
-  private readonly pending: Array<{
-    resolve: (resp: HostAbiResponse) => void;
-    reject: (err: Error) => void;
-  }> = [];
+  private readonly pending = new Map<
+    number,
+    {
+      resolve: (resp: HostAbiResponse) => void;
+      reject: (err: Error) => void;
+    }
+  >();
+  private nextId = 1;
   private buffer = "";
   private closed = false;
   private eventHandler: HostAbiEventHandler | undefined;
@@ -32,10 +36,6 @@ export class HostAbiConnection {
         try {
           parsed = JSON.parse(line);
         } catch {
-          const entry = this.pending.shift();
-          if (entry !== undefined) {
-            entry.reject(new Error("invalid JSON from server"));
-          }
           continue;
         }
 
@@ -44,16 +44,22 @@ export class HostAbiConnection {
           continue;
         }
 
-        const entry = this.pending.shift();
-        if (entry === undefined) continue;
-        entry.resolve(parsed as HostAbiResponse);
+        const resp = parsed as HostAbiResponse & { id?: number };
+        if (typeof resp.id === "number") {
+          const entry = this.pending.get(resp.id);
+          if (entry !== undefined) {
+            this.pending.delete(resp.id);
+            entry.resolve(resp);
+          }
+        }
       }
     });
     socket.on("error", (err) => {
       this.closed = true;
-      for (const entry of this.pending.splice(0)) {
+      for (const entry of this.pending.values()) {
         entry.reject(err);
       }
+      this.pending.clear();
     });
     socket.on("close", () => {
       this.closed = true;
@@ -61,9 +67,10 @@ export class HostAbiConnection {
         "connection closed",
         "NOT_CONNECTED",
       );
-      for (const entry of this.pending.splice(0)) {
+      for (const entry of this.pending.values()) {
         entry.reject(closeErr);
       }
+      this.pending.clear();
     });
   }
 
@@ -91,16 +98,17 @@ export class HostAbiConnection {
     this.eventHandler = handler;
   }
 
-  private send(msg: unknown): Promise<HostAbiResponse> {
+  private send(msg: Record<string, unknown>): Promise<HostAbiResponse> {
     if (this.closed) {
       return Promise.reject(
         new HostAbiError("connection closed", "NOT_CONNECTED"),
       );
     }
+    const id = this.nextId++;
     const { promise, resolve, reject } =
       Promise.withResolvers<HostAbiResponse>();
-    this.pending.push({ resolve, reject });
-    this.socket.write(`${JSON.stringify(msg)}\n`);
+    this.pending.set(id, { resolve, reject });
+    this.socket.write(`${JSON.stringify({ ...msg, id })}\n`);
     return promise;
   }
 

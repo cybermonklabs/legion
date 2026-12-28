@@ -605,4 +605,100 @@ describe("event delivery over host-abi", () => {
 
     conn2.close();
   });
+
+  test("call and subscribe fail after unregister; re-register does not resurrect stale subscription", async () => {
+    const session = registerSession(uniqueSession("dispatch"));
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+    const conn = await client.connect(session);
+
+    conn.onEvent(async (e) => ({ id: e.id, accepted: true, result: "stale" }));
+    await conn.subscribe();
+
+    server.unregister(session);
+
+    try {
+      await conn.call("echo", "after-unregister");
+      expect.unreachable("call should fail after unregister");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiError);
+      expect((err as HostAbiError).code).toBe("UNKNOWN_SESSION");
+    }
+
+    try {
+      await conn.subscribe();
+      expect.unreachable("subscribe should fail after unregister");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiError);
+      expect((err as HostAbiError).code).toBe("UNKNOWN_SESSION");
+    }
+
+    server.register({
+      session,
+      major: HOST_ABI_MAJOR,
+      capabilities: ["subscribe"],
+    });
+
+    try {
+      await server.deliver(session, "ghost-evt", { type: "noop" });
+      expect.unreachable("stale subscription should not receive events after re-register");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiDeliveryError);
+      expect((err as HostAbiDeliveryError).code).toBe("NO_SUBSCRIBER");
+    }
+
+    const conn2 = await client.connect(session);
+    conn2.onEvent(async (e) => ({ id: e.id, accepted: true, result: "fresh" }));
+    await conn2.subscribe();
+
+    const d = await server.deliver(session, "fresh-evt", { type: "noop" });
+    expect(d.result).toBe("fresh");
+
+    conn.close();
+    conn2.close();
+  });
+
+  test("out-of-order server responses are attributed to the correct request", async () => {
+    const session = registerSession(uniqueSession("dispatch"));
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+    const conn = await client.connect(session);
+
+    const { promise: gate, resolve: openGate } = Promise.withResolvers<void>();
+
+    server.onMethod("slow-echo", async (_session, params) => {
+      await gate;
+      return params;
+    });
+
+    const slow = conn.call("slow-echo", "control1");
+    const fast = conn.call("echo", "control2");
+
+    const fastResult = await fast;
+    expect(fastResult).toBe("control2");
+
+    openGate();
+    const slowResult = await slow;
+    expect(slowResult).toBe("control1");
+
+    conn.close();
+  });
+
+  test("event handler can call host method reentrantly without deadlock", async () => {
+    const session = registerSession(uniqueSession("dispatch"));
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+    const conn = await client.connect(session);
+
+    let reentrantResult: unknown;
+    conn.onEvent(async (event) => {
+      reentrantResult = await conn.call("echo", "from-handler");
+      return { id: event.id, accepted: true, result: "event-done" };
+    });
+    await conn.subscribe();
+
+    const disposition = await server.deliver(session, "reentrant-evt", { type: "noop" });
+    expect(disposition.accepted).toBe(true);
+    expect(disposition.result).toBe("event-done");
+    expect(reentrantResult).toBe("from-handler");
+
+    conn.close();
+  });
 });

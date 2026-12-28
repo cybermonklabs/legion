@@ -225,7 +225,7 @@ export async function startHostAbiServer(
     try {
       msg = JSON.parse(line);
     } catch {
-      respond(socket, {
+      respond(socket, undefined, {
         ok: false,
         error: "invalid JSON",
         code: "INVALID_REQUEST",
@@ -233,10 +233,18 @@ export async function startHostAbiServer(
       return;
     }
 
+    const requestId =
+      typeof msg === "object" &&
+      msg !== null &&
+      "id" in msg &&
+      typeof (msg as Record<string, unknown>).id === "number"
+        ? ((msg as Record<string, unknown>).id as number)
+        : undefined;
+
     if (isBindRequest(msg)) {
       const creds = peerCreds.get(socket);
       if (creds === null || creds === undefined) {
-        respond(socket, {
+        respond(socket, requestId, {
           ok: false,
           error: "cannot read peer credentials: no socket fd or getsockopt failed",
           code: "UNAUTHORIZED_CALLER",
@@ -245,7 +253,7 @@ export async function startHostAbiServer(
       }
 
       if (!isDescendantOf(creds.pid, hostPid)) {
-        respond(socket, {
+        respond(socket, requestId, {
           ok: false,
           error: `caller pid ${creds.pid} is not a descendant of host pid ${hostPid}`,
           code: "UNAUTHORIZED_CALLER",
@@ -256,7 +264,7 @@ export async function startHostAbiServer(
       const { session, major } = msg.bind;
       const record = sessions.get(session);
       if (record === undefined) {
-        respond(socket, {
+        respond(socket, requestId, {
           ok: false,
           error: `session ${JSON.stringify(session)} is not registered`,
           code: "UNKNOWN_SESSION",
@@ -264,7 +272,7 @@ export async function startHostAbiServer(
         return;
       }
       if (record.registration.major !== major) {
-        respond(socket, {
+        respond(socket, requestId, {
           ok: false,
           error: `major mismatch: server registered ${record.registration.major}, caller sent ${major}`,
           code: "MAJOR_MISMATCH",
@@ -273,14 +281,14 @@ export async function startHostAbiServer(
       }
       retireSocketBinding(socket);
       bindings.set(socket, { peerPid: creds.pid, session, major });
-      respond(socket, { ok: true, result: { bound: session } });
+      respond(socket, requestId, { ok: true, result: { bound: session } });
       return;
     }
 
     if (isCallRequest(msg)) {
       const bound = bindings.get(socket);
       if (bound === undefined) {
-        respond(socket, {
+        respond(socket, requestId, {
           ok: false,
           error: "connection not bound to a session; send a bind message first",
           code: "NOT_CONNECTED",
@@ -288,9 +296,18 @@ export async function startHostAbiServer(
         return;
       }
 
+      if (!sessions.has(bound.session)) {
+        respond(socket, requestId, {
+          ok: false,
+          error: `session ${JSON.stringify(bound.session)} is no longer registered`,
+          code: "UNKNOWN_SESSION",
+        });
+        return;
+      }
+
       const handler = methods.get(msg.call.method);
       if (handler === undefined) {
-        respond(socket, {
+        respond(socket, requestId, {
           ok: false,
           error: `unknown method ${JSON.stringify(msg.call.method)}`,
           code: "INVALID_REQUEST",
@@ -300,9 +317,9 @@ export async function startHostAbiServer(
 
       try {
         const result = await handler(bound.session, msg.call.params);
-        respond(socket, { ok: true, result });
+        respond(socket, requestId, { ok: true, result });
       } catch (error) {
-        respond(socket, {
+        respond(socket, requestId, {
           ok: false,
           error: error instanceof Error ? error.message : String(error),
           code: "INVALID_REQUEST",
@@ -314,7 +331,7 @@ export async function startHostAbiServer(
     if (isSubscribeRequest(msg)) {
       const bound = bindings.get(socket);
       if (bound === undefined) {
-        respond(socket, {
+        respond(socket, requestId, {
           ok: false,
           error: "connection not bound to a session; send a bind message first",
           code: "NOT_CONNECTED",
@@ -322,9 +339,18 @@ export async function startHostAbiServer(
         return;
       }
 
+      if (!sessions.has(bound.session)) {
+        respond(socket, requestId, {
+          ok: false,
+          error: `session ${JSON.stringify(bound.session)} is no longer registered`,
+          code: "UNKNOWN_SESSION",
+        });
+        return;
+      }
+
       const existing = subscribers.get(bound.session);
       if (existing !== undefined && existing !== socket && !existing.destroyed) {
-        respond(socket, {
+        respond(socket, requestId, {
           ok: false,
           error: `session ${JSON.stringify(bound.session)} already has a subscriber`,
           code: "INVALID_REQUEST",
@@ -337,7 +363,7 @@ export async function startHostAbiServer(
       }
 
       subscribers.set(bound.session, socket);
-      respond(socket, { ok: true, result: { subscribed: true } });
+      respond(socket, requestId, { ok: true, result: { subscribed: true } });
       return;
     }
 
@@ -360,7 +386,7 @@ export async function startHostAbiServer(
       return;
     }
 
-    respond(socket, {
+    respond(socket, requestId, {
       ok: false,
       error: "message must be a bind, call, subscribe, or dispose request",
       code: "INVALID_REQUEST",
@@ -443,6 +469,12 @@ export async function startHostAbiServer(
   return server;
 }
 
-function respond(socket: Socket, response: HostAbiResponse): void {
-  socket.write(`${JSON.stringify(response)}\n`);
+function respond(
+  socket: Socket,
+  requestId: number | undefined,
+  response: HostAbiResponse,
+): void {
+  const frame =
+    requestId !== undefined ? { ...response, id: requestId } : response;
+  socket.write(`${JSON.stringify(frame)}\n`);
 }
