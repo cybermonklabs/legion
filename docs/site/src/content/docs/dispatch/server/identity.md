@@ -34,7 +34,7 @@ title: Identity
   any other value is false), named by that `email`, lowercased; the token's `hd` decides, never the email's own domain.
   Anyone else gets a 403 page with the reason: not in the domain, email not verified, or no email.
   The code flow reads those claims from the verified token in domain mode alone;
-  the shared verifier, which Cognito tokens, pods' tokens and the listener go through, reads none of them.
+  the shared verifier, for Cognito tokens, pods' tokens and the listener, reads none of them.
   A refusal logs `msg="dispatch: sign-in refused" email=<email> hd=<hd> reason=<reason>`, where a pool refusal logs `username=<username>`.
 
   Either way, Dispatch keeps the issuer's refresh token and confirms the person with it at least hourly, the hour measured on the database's clock (`people.confirmed_at`), so processes whose clocks differ agree on when it lapses.
