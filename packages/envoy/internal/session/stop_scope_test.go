@@ -104,7 +104,9 @@ func TestAStopAndAClaimOfAnOlderRegistrationLeaveANewerRegistrationsScope(t *tes
 func (s stopScopeRig) stopsPausing(t *testing.T, pause func()) (touch func()) {
 	t.Helper()
 	paused := false
+	var stopped SessionEntry
 	copyScope := func(ctx context.Context, stopping Stopping) error {
+		stopped = stopping.Entry
 		if err := s.known.RecordStopScopeWithin(ctx, stopScopeSession, stopping, nil); err != nil {
 			return err
 		}
@@ -120,7 +122,7 @@ func (s stopScopeRig) stopsPausing(t *testing.T, pause func()) (touch func()) {
 	}
 	return func() {
 		t.Helper()
-		if err := s.known.TouchWithin(testwait.Context(t), stopScopeSession, nil); err != nil {
+		if err := s.known.TouchWithin(testwait.Context(t), stopScopeSession, stopped, nil); err != nil {
 			t.Fatalf("touch the known-session record: %v", err)
 		}
 	}
@@ -151,7 +153,9 @@ func TestAStopDeletesOnlyTheRevisionWhoseScopeItCopied(t *testing.T) {
 func (s stopScopeRig) stopsPausingBeforeCopy(t *testing.T, pause func()) (touch func()) {
 	t.Helper()
 	paused := false
+	var stopped SessionEntry
 	copyScope := func(ctx context.Context, stopping Stopping) error {
+		stopped = stopping.Entry
 		if !paused {
 			paused = true
 			pause()
@@ -164,7 +168,7 @@ func (s stopScopeRig) stopsPausingBeforeCopy(t *testing.T, pause func()) (touch 
 	}
 	return func() {
 		t.Helper()
-		if err := s.known.TouchWithin(testwait.Context(t), stopScopeSession, nil); err != nil {
+		if err := s.known.TouchWithin(testwait.Context(t), stopScopeSession, stopped, nil); err != nil {
 			t.Fatalf("touch the known-session record: %v", err)
 		}
 	}
