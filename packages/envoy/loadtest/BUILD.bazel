@@ -2047,6 +2047,7 @@ go_test(
         "shapes_report_fixture_test.go",
     ],
     embed = [":loadtest_lib"],
+    shard_count = 4,
     deps = [
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testpg/testdb",
@@ -2139,6 +2140,7 @@ go_test(
         "campaign_records_fixture_test.go",
     ],
     embed = [":loadtest_lib"],
+    shard_count = 4,
 )
 
 # gazelle:exclude campaign_recall_retention_test.go

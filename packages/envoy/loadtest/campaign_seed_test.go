@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,26 +16,6 @@ func testSeedStart(t *testing.T, tc *testCampaign) (string, []string) {
 	start = withCampaignArgs(t, start, "-up-args", "--github-fake", "sample", "--github-fake-image", "example.invalid/github-fake"+testDigest)
 	start = withCampaignArgs(t, start, "-replay-args", "--merges-per-day", "1450")
 	return seed.manifest, append(start, "-seed-manifest", seed.manifest, "-seed-issue", restoreTestSeedIssue)
-}
-
-func withCampaignArgs(t *testing.T, start []string, flag string, extra ...string) []string {
-	t.Helper()
-	b, err := os.ReadFile(argAfter(start, flag))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var args []string
-	if err := json.Unmarshal(b, &args); err != nil {
-		t.Fatal(err)
-	}
-	if b, err = json.Marshal(append(args, extra...)); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), strings.TrimPrefix(flag, "-")+".json")
-	if err := os.WriteFile(path, b, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return append(dropFlags(start, flag), flag, path)
 }
 
 func testSeedCopyJobs(st *campaignState) []string {

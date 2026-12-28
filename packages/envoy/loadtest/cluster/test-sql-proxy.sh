@@ -74,7 +74,7 @@ shape_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-sql-proxy-shape
 connection=example-project:us-west1:$inst
-FAKE_MIGRATE=carries run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --neighbour-profile "$nprofile" "${sql_proxy_args[@]}" --sql-proxy-cpu 4
+FAKE_MIGRATE=carries FAKE_DRIVING_SAMPLED="dispatch-sql-proxy runner-sql-proxy" run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --neighbour-profile "$nprofile" "${sql_proxy_args[@]}" --sql-proxy-cpu 4
 ((RC == 0)) || fail "shape through the Auth Proxy exited $RC: $(cat "$tmp/out")"
 run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)
 

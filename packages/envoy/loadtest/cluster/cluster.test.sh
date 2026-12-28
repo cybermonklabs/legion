@@ -1356,8 +1356,15 @@ case $verb in
         echo 'loadgen neighbour-seed: made loadtest_neighbour_broker and loadtest_neighbour_daemons'
         ;;
       # loadgen neighbour-drive's line once its schedule starts, which the replay waits for, and the
-      # time in it that both warm-ups count from.
-      "grep -qF neighbour-drive: driving"*) ;;
+      # time in it that both warm-ups count from. FAKE_DRIVING_SAMPLED names the roles whose first sample
+      # it comes after, so that a run on a busy machine does not end before its sampler wrote a line.
+      "grep -qF neighbour-drive: driving"*)
+        for sampled in ${FAKE_DRIVING_SAMPLED:-}; do
+          while [ -d "$FAKE_DIR" ] && ! grep -qsF "\"role\":\"$sampled\"" "$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$lockf")/cgroup.jsonl"; do
+            read -r -t 0.1 || :
+          done <>"$FAKE_DIR/sample-hold"
+        done
+        ;;
       "sed -n s/.*neighbour-drive: driving .*"*) printf '%s\n' "${FAKE_DRIVING_FROM-$(date -u -d "@$(fake_clock)" +%Y-%m-%dT%H:%M:%S.123456789Z)}" | tee "$FAKE_DIR/driving-from" ;;
       "cat /work/copy/copy.json") jq -cn --argjson m "${FAKE_COPY_MULTIPLE:-10}" '{schema: 1, copy_id: "copy-20261219T030000Z", multiple: $m}' ;;
       "cat /work/copy/hnsw-m10.json") cat -- "$FAKE_DIR/runner/work/copy/hnsw-m10.json" ;;
@@ -3257,7 +3264,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_FAST_SLEEP FAKE_TYPING_RC \
   FAKE_PG_DF_SEQ FAKE_PG_DF_DELAY FAKE_RC_UNTIL_STOP FAKE_RC_UNTIL_KILL \
   FAKE_RUNNER_EXEC_FAIL FAKE_RUNNER_EXEC_FAIL_AT_STOP FAKE_RUNNER_EXEC_FAIL_AT_KILL FAKE_RUNNER_EXEC_FAIL_AT_START \
-  FAKE_SLEEP_GATE FAKE_SLEEP_GATE_SECONDS FAKE_SLEEP_GATE_FROM FAKE_SLEEP_HOLD FAKE_SAMPLER_LOOKUP_GATE \
+  FAKE_SLEEP_GATE FAKE_SLEEP_GATE_SECONDS FAKE_SLEEP_GATE_FROM FAKE_SLEEP_HOLD FAKE_SAMPLER_LOOKUP_GATE FAKE_DRIVING_SAMPLED \
   FAKE_IDENTITY_ANSWER FAKE_LISTENER_NO_PRINCIPAL FAKE_MINT_TOKEN FAKE_LOADGEN_NO_MINT FAKE_DAEMON_START_NAPS \
   FAKE_DRIVE_HOLD FAKE_DRIVE_SAMPLED FAKE_DRIVE_UNTIL_TERM FAKE_DRIVE_NO_HOLD FAKE_DRIVE_RC FAKE_DRIVE_LOST FAKE_DRIVE_LOST_ON FAKE_JUDGE_RC FAKE_METADATA_FAIL \
   FAKE_DRIVE_POD_WAIT_POLLS FAKE_REPLAY_NULL_DEFAULT FAKE_UV_FETCH \

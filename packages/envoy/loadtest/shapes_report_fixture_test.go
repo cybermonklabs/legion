@@ -42,6 +42,8 @@ type testRun struct {
 	sqlProxy           any
 }
 
+var testDigest = "@sha256:" + strings.Repeat("0", 64)
+
 // testSQLProxy is run.json's sql_proxy of a run whose servers and driver connect through the Auth
 // Proxy of version.
 func testSQLProxy(version string) map[string]any {
@@ -894,4 +896,16 @@ func readShapesSummary(t *testing.T, out string) shapesSummary {
 		t.Fatal(err)
 	}
 	return sum
+}
+
+func dropFlags(args []string, flags ...string) []string {
+	var out []string
+	for k := 0; k < len(args); k++ {
+		if slices.Contains(flags, args[k]) {
+			k++
+			continue
+		}
+		out = append(out, args[k])
+	}
+	return out
 }

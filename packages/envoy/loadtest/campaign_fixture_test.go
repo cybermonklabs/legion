@@ -249,8 +249,6 @@ const testStepOneRate = 1.125e9
 
 const testHubGrowth = 20 << 30
 
-var testDigest = "@sha256:" + strings.Repeat("0", 64)
-
 func testMeasure(id string, value float64) measure {
 	return measure{ID: id, Value: &value, State: measurePass}
 }
@@ -1861,18 +1859,6 @@ func testStoreCampaign(t *testing.T, table map[string]any) *campaign {
 		PrewarmSessionMiBps: campaignSessionMiBps, PrewarmProbeMs: campaignProbeMs, Hub: &hub}}}
 }
 
-func dropFlags(args []string, flags ...string) []string {
-	var out []string
-	for k := 0; k < len(args); k++ {
-		if slices.Contains(flags, args[k]) {
-			k++
-			continue
-		}
-		out = append(out, args[k])
-	}
-	return out
-}
-
 func checkArgs(args []string, flag string) []string {
 	var out []string
 	for k := range len(args) - 1 {
@@ -2151,4 +2137,24 @@ func (n neighbourPostTools) Loadgen(ctx context.Context, args []string) (int, er
 		err = os.WriteFile(strings.TrimSuffix(out, ".json")+".md", []byte(md), 0o644)
 	}
 	return code, err
+}
+
+func withCampaignArgs(t *testing.T, start []string, flag string, extra ...string) []string {
+	t.Helper()
+	b, err := os.ReadFile(argAfter(start, flag))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var args []string
+	if err := json.Unmarshal(b, &args); err != nil {
+		t.Fatal(err)
+	}
+	if b, err = json.Marshal(append(args, extra...)); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), strings.TrimPrefix(flag, "-")+".json")
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return append(dropFlags(start, flag), flag, path)
 }
