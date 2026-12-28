@@ -3539,7 +3539,7 @@ test(`safe delete: flag and capability: other callers: a page of ${builds.a} and
     const pageEdits = await watchRoutedAnswers(page, "POST", editsPath);
     const held = await outage(page, `**${editsPath}`, "POST");
     const key = await seedQueuedWrite(page, editsPath, editBatch(written.pageAt0, 0));
-    const { scope } = await openCurrentPage(
+    const { scope, inputs } = await openCurrentPage(
       page,
       document,
       ["a"],
@@ -3547,17 +3547,17 @@ test(`safe delete: flag and capability: other callers: a page of ${builds.a} and
       "other callers count 1",
       "the Other callers socket gets its expected scope"
     );
-    if (scope === "read-write") {
-      await typeAtEnd(page, written.pageAt1);
-      await expect
-        .poll(() => storedText(document.id), {
-          message: `doc_updates holds what ${builds.a}'s page typed at count 1`,
-          timeout: 14_000,
-        })
-        .toContain(written.pageAt1);
-    } else {
-      await tryReadOnlyInput(page, document, written.pageAt1);
-    }
+    expect(
+      scope,
+      `build A's page must write while A serves alone (computed ${scope} from ${inputs})`
+    ).toBe("read-write");
+    await typeAtEnd(page, written.pageAt1);
+    await expect
+      .poll(() => storedText(document.id), {
+        message: `doc_updates holds what ${builds.a}'s page typed at count 1`,
+        timeout: 14_000,
+      })
+      .toContain(written.pageAt1);
     held.end();
     const pageAnswer = pollReading(
       () => pageEdits.find((answer) => answer.key === key && answer.status > 0),
@@ -3605,7 +3605,7 @@ test(`safe delete: flag and capability: other callers: a page of ${builds.a} and
     );
     const expected = `${heading}\n${document.shows} ${written.requestAt1}`;
     expect(stored, "doc_updates holds only the original text and the admitted count-1 edits").toBe(
-      scope === "read-write" ? `${expected}\n${written.pageAt1}` : expected
+      `${expected}\n${written.pageAt1}`
     );
   } finally {
     await context.close();
