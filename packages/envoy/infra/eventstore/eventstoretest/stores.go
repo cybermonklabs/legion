@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -53,7 +54,7 @@ const CreateDatabase = "CREATE DATABASE IF NOT EXISTS events ENGINE = Replicated
 // files and its data directory, data.
 const SourceDir = "source"
 
-// AppliedFile, under the stores' root, holds the versions each migration of Build applied.
+// AppliedFile, under the stores' root, holds what Build applied and recorded (Applied).
 const AppliedFile = "applied.json"
 
 // KeeperDir is the directory of Keeper server id under the stores' root.
@@ -62,9 +63,11 @@ func KeeperDir(id int) string { return fmt.Sprintf("keeper-%d", id) }
 // ReplicaDir is the directory of the destination's replica i under the stores' root.
 func ReplicaDir(i int) string { return fmt.Sprintf("replica-%d", i) }
 
-// Applied is the versions each migration of Build applied.
+// Applied is the versions each migration of Build applied, and the snapshots the source held whole
+// just before Build stopped it for the last time (WholeSnapshots).
 type Applied struct {
 	Source, Destination []int
+	Snapshots           map[string]map[string]int
 }
 
 // ServerFiles is what one ClickHouse server of the test reads, beside the store's own files: its
@@ -133,23 +136,26 @@ func (f ServerFiles) URL() string {
 // NativePort is the server's native port.
 func (f ServerFiles) NativePort() int { return eventstore.NativePort + f.Offset }
 
-// noMerges stops each server's selection of merges. The stores are migrated at build time, and
-// Bazel keeps the archive while the build's inputs stay the same, so a test may start from rows the
-// migrations stored hours or days before. Three of the migrations' tables expire a row an hour
-// after its snapshot_at (tree_fact_rows, issue_blocker_wait_rows, issue_blocked_by_edge_rows: TTL
-// 1 HOUR), and any merge of a part with an expired row drops that row, a TTL merge or an ordinary
-// one (ClickHouse MergeTask.cpp, need_remove_expired_values). At main the migrations ran in the
-// test, so no row was an hour old while it ran. Every table of the store is replicated, and a
-// replicated table selects no merge while its queue holds max_replicated_merges_in_queue merges
-// and mutations (StorageReplicatedMergeTree::mergeSelectingTask), so with 0 no row expires while
-// the test counts, backs up and restores rows. No check of the test needs a merge: after the
-// restore it compares the rows each replica of the destination counts in each table, and in each
-// first snapshot, with the rows it counted on the source and those it wrote since, not with a
-// number of keys, and it reads legion_schema_versions, which those counts leave out, with FINAL,
+// noMerges stops each server's selection of merges and mutations. The stores are migrated at build
+// time, and Bazel keeps the archive while the build's inputs stay the same, so a test may start
+// from rows the migrations stored hours or days before. Three of the migrations' tables expire a row
+// an hour after its snapshot_at (tree_fact_rows, issue_blocker_wait_rows,
+// issue_blocked_by_edge_rows: TTL 1 HOUR), and any merge of a part with an expired row drops that
+// row, a TTL merge or an ordinary one (ClickHouse MergeTask.cpp, need_remove_expired_values). At
+// main the migrations ran in the test, so no row was an hour old while it ran. Every MergeTree
+// table of the store is replicated (the ingestion tables are ENGINE = Null and hold no rows), and a
+// replicated table selects no merge or mutation while its queue holds max_replicated_merges_in_queue
+// of them (StorageReplicatedMergeTree::mergeSelectingTask), so with 0 it selects none. A merge or
+// mutation already in a table's queue still runs (StorageReplicatedMergeTree::processQueueEntry), so
+// Build archives the stores only once none is queued (settle). No check of the test needs a merge:
+// after the restore it compares the rows each replica of the destination counts in each table, and
+// in each whole snapshot, with the rows it counted on the source and those it wrote since, not with
+// a number of keys, and it reads legion_schema_versions, which those counts leave out, with FINAL,
 // which replaces rows as it reads them.
 const noMerges = "<merge_tree><max_replicated_merges_in_queue>0</max_replicated_merges_in_queue></merge_tree>"
 
-// WithoutMerges is f with noMerges, for a server the test starts from the built stores.
+// WithoutMerges is f with noMerges, for a server on stores an archive holds: Build's last start of
+// each store it makes for an archive, and each server the test starts from one.
 func (f ServerFiles) WithoutMerges() ServerFiles {
 	f.Override += "\n    " + noMerges
 	return f
@@ -472,24 +478,30 @@ func answers(ctx context.Context, endpoint string) bool {
 }
 
 func execAsDefault(ctx context.Context, endpoint, statement string) error {
+	_, err := queryAsDefault(ctx, endpoint, statement)
+	return err
+}
+
+// queryAsDefault runs statement as the default login at endpoint and returns its answer, trimmed.
+func queryAsDefault(ctx context.Context, endpoint, statement string) (string, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/?"+url.Values{"wait_end_of_query": {"1"}}.Encode(), strings.NewReader(statement))
 	if err != nil {
-		return err
+		return "", err
 	}
 	request.Header.Set("X-ClickHouse-User", "default")
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer response.Body.Close()
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s: %s", statement, body)
+		return "", fmt.Errorf("%s: %s", statement, body)
 	}
-	return nil
+	return strings.TrimSpace(string(body)), nil
 }
 
 // TakesDDL reports whether the events database at endpoint takes DDL. A server started again from a
@@ -513,10 +525,13 @@ func TakesDDL(ctx context.Context, endpoint string) (bool, error) {
 }
 
 // Build makes the stores under root: it starts the source and the destination's Keeper servers
-// and first replica from the store's files, migrates the source and that replica at once, stops
-// each server with SIGTERM, so Keeper holds no session of a server that is gone, and writes the
-// versions each migration applied to AppliedFile.
-func Build(ctx context.Context, binary, root string) (Applied, error) {
+// and first replica from the store's files and migrates the source and that replica at once. With
+// forArchive, for stores a test may start from long after (noMerges), it then stops each server
+// with SIGTERM, so Keeper holds no session of a server that is gone, and starts it again
+// WithoutMerges until none of its tables' queues holds a merge or mutation (settle). It records the
+// source's whole snapshots, stops each server with SIGTERM, and writes what it applied and
+// recorded to AppliedFile.
+func Build(ctx context.Context, binary, root string, forArchive bool) (Applied, error) {
 	var applied Applied
 	release, err := ClaimKeeperHosts(ctx, testport.ClaimDir(), os.Getpid(), nil)
 	if err != nil {
@@ -604,31 +619,82 @@ func Build(ctx context.Context, binary, root string) (Applied, error) {
 	if err := errors.Join(errs...); err != nil {
 		return applied, err
 	}
+	ddl := func(files ServerFiles, p *process) error {
+		var failed error
+		if err := await(ctx, p, files.Name+"'s events database to take DDL", func(ctx context.Context) bool {
+			ready, err := TakesDDL(ctx, files.URL())
+			failed = err
+			return ready || err != nil
+		}); err != nil {
+			return err
+		}
+		if failed != nil {
+			return fmt.Errorf("%s's events database: %w", files.Name, failed)
+		}
+		return nil
+	}
 	for _, s := range []struct {
 		files   ServerFiles
 		process *process
 	}{{source, sourceProcess}, {writer, writerProcess}} {
-		var failed error
-		if err := await(ctx, s.process, s.files.Name+"'s events database to take DDL", func(ctx context.Context) bool {
-			ready, err := TakesDDL(ctx, s.files.URL())
-			failed = err
-			return ready || err != nil
-		}); err != nil {
+		if err := ddl(s.files, s.process); err != nil {
 			return applied, err
 		}
-		if failed != nil {
-			return applied, fmt.Errorf("%s's events database: %w", s.files.Name, failed)
+	}
+	if forArchive {
+		// Each store starts once more, with merges off, and is archived once none of its tables'
+		// queues holds a merge or mutation (noMerges, settle).
+		var tables [][]string
+		for _, files := range []ServerFiles{source, writer} {
+			names, err := queryAsDefault(ctx, files.URL(), "SELECT name FROM system.tables WHERE database = 'events' AND engine LIKE 'Replicated%' ORDER BY name")
+			if err != nil {
+				return applied, err
+			}
+			tables = append(tables, strings.Fields(names))
+		}
+		keepers := started[:eventstore.KeeperReplicas]
+		for _, p := range started[eventstore.KeeperReplicas:] {
+			if err := p.stop(); err != nil {
+				return applied, err
+			}
+		}
+		started = keepers
+		for i, s := range []struct {
+			dir   string
+			files ServerFiles
+		}{{filepath.Join(root, SourceDir), source.WithoutMerges()}, {filepath.Join(root, ReplicaDir(1)), writer.WithoutMerges()}} {
+			p, err := startServer(s.dir, s.files)
+			if err != nil {
+				return applied, err
+			}
+			if err := ddl(s.files, p); err != nil {
+				return applied, err
+			}
+			if err := settle(ctx, p, s.files.URL(), tables[i]); err != nil {
+				return applied, err
+			}
 		}
 	}
-	stopped = true
-	servers, keepers := started[eventstore.KeeperReplicas:], started[:eventstore.KeeperReplicas]
-	for _, p := range append(servers, keepers...) {
-		if stopErr := p.stop(); stopErr != nil {
-			err = errors.Join(err, stopErr)
-		}
-	}
+	snapshots, err := WholeSnapshots(ctx, source.URL())
 	if err != nil {
-		return applied, err
+		return applied, fmt.Errorf("the source's snapshots: %w", err)
+	}
+	if len(snapshots) == 0 {
+		return applied, errors.New("the source holds no table of snapshots")
+	}
+	for table, whole := range snapshots {
+		if len(whole) == 0 {
+			return applied, fmt.Errorf("the source's %s holds no whole snapshot, though its migration stores a first one", table)
+		}
+	}
+	applied.Snapshots = snapshots
+	stopped = true
+	var stopErrs error
+	for _, p := range slices.Concat(started[eventstore.KeeperReplicas:], started[:eventstore.KeeperReplicas]) {
+		stopErrs = errors.Join(stopErrs, p.stop())
+	}
+	if stopErrs != nil {
+		return applied, stopErrs
 	}
 	encoded, err := json.Marshal(applied)
 	if err != nil {
@@ -637,7 +703,74 @@ func Build(ctx context.Context, binary, root string) (Applied, error) {
 	return applied, os.WriteFile(filepath.Join(root, AppliedFile), encoded, 0o644)
 }
 
-// ReadApplied reads the versions each migration of Build applied from the stores under root.
+// WholeSnapshots reads, for each table of the events database at endpoint with a snapshot_id
+// column, the snapshots it holds whole, those with as many rows as their header row gives
+// (snapshot_rows), with the rows of each, by snapshot ID. A table with no whole snapshot maps to an
+// empty map.
+func WholeSnapshots(ctx context.Context, endpoint string) (map[string]map[string]int, error) {
+	tables, err := queryAsDefault(ctx, endpoint, "SELECT table FROM system.columns WHERE database = 'events' AND name = 'snapshot_id' "+
+		"AND table IN (SELECT name FROM system.tables WHERE database = 'events' AND engine LIKE '%MergeTree') ORDER BY table")
+	if err != nil {
+		return nil, err
+	}
+	snapshots := map[string]map[string]int{}
+	for _, table := range strings.Fields(tables) {
+		answer, err := queryAsDefault(ctx, endpoint, "SELECT toString(snapshot_id), count() FROM events.`"+table+"` GROUP BY snapshot_id HAVING count() = max(snapshot_rows) FORMAT TSV")
+		if err != nil {
+			return nil, err
+		}
+		whole := map[string]int{}
+		for line := range strings.Lines(answer) {
+			id, counted, ok := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
+			rows, err := strconv.Atoi(counted)
+			if !ok || err != nil {
+				return nil, fmt.Errorf("events.%s's whole snapshots: a line that is not an ID and a count: %q", table, line)
+			}
+			whole[id] = rows
+		}
+		snapshots["events."+table] = whole
+	}
+	return snapshots, nil
+}
+
+// settle waits, at most two minutes, until each of tables, the replicated tables of the events
+// database at endpoint, is active, none holds a merge or mutation in its queue, and no mutation is
+// unfinished. The server runs WithoutMerges, so it adds no merge or mutation to a queue
+// (mergeSelectingTask) and runs those its queues hold, and each table has this one replica, so no
+// other server adds one. Each poll first pulls each table's log into its queue (SYSTEM SYNC REPLICA
+// ... PULL), so an entry an earlier start left in the log is counted too.
+func settle(ctx context.Context, p *process, endpoint string, tables []string) error {
+	if len(tables) == 0 {
+		return errors.New("the events database holds no replicated table")
+	}
+	const left = "SELECT (SELECT count() FROM system.replicas WHERE database = 'events' AND NOT is_readonly), " +
+		"(SELECT count() FROM system.replication_queue WHERE database = 'events' AND type IN ('MERGE_PARTS', 'MUTATE_PART')), " +
+		"(SELECT count() FROM system.mutations WHERE database = 'events' AND NOT is_done) FORMAT TSV"
+	settled := fmt.Sprintf("%d\t0\t0", len(tables))
+	last := ""
+	if err := await(ctx, p, "no queued merge or mutation in "+p.name+"'s events database", func(ctx context.Context) bool {
+		for _, table := range tables {
+			if err := execAsDefault(ctx, endpoint, "SYSTEM SYNC REPLICA events.`"+table+"` PULL"); err != nil {
+				last = err.Error()
+				return false
+			}
+		}
+		answer, err := queryAsDefault(ctx, endpoint, left)
+		if err != nil {
+			answer = err.Error()
+		}
+		last = answer
+		return answer == settled
+	}); err != nil {
+		diagnose, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		queue, queueErr := queryAsDefault(diagnose, endpoint, "SELECT table, type, new_part_name, postpone_reason FROM system.replication_queue WHERE database = 'events' FORMAT TSV")
+		return fmt.Errorf("%w; of %d replicated tables, active, queued merges and mutations, unfinished mutations: %s; the queues: %s %v", err, len(tables), last, queue, queueErr)
+	}
+	return nil
+}
+
+// ReadApplied reads what Build applied and recorded from the stores under root.
 func ReadApplied(root string) (Applied, error) {
 	var applied Applied
 	encoded, err := os.ReadFile(filepath.Join(root, AppliedFile))

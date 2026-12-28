@@ -70,25 +70,44 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 
 	stores := t.TempDir()
 	built := takeStores(t, binary, storesArchive, stores)
+	// The servers this test starts on the archived stores select no merge (WithoutMerges). replica-0
+	// starts with an empty directory, but it joins the archived ensemble: a merge that any replica of
+	// a table selects goes into the table's log in Keeper, and the writer runs it too
+	// (StorageReplicatedMergeTree::createLogEntryToMergeParts), and the RESTORE puts the archived
+	// source's rows into replica-0's parts. Stores that Build makes in place (no archive) hold rows
+	// stored a minute before, which no TTL has expired, so Build and the servers here keep merges on
+	// them.
+	onStores := func(f eventstoretest.ServerFiles) eventstoretest.ServerFiles {
+		if storesArchive == "" {
+			return f
+		}
+		return f.WithoutMerges()
+	}
 	claimKeeperHosts(t)
 	for id := 1; id <= eventstore.KeeperReplicas; id++ {
 		startKeeper(t, binary, filepath.Join(stores, eventstoretest.KeeperDir(id)), id)
 	}
-	source := launchServer(t, binary, filepath.Join(stores, eventstoretest.SourceDir), eventstoretest.SourceFiles(backup, backupUsers).WithoutMerges())
+	// The production wait has two minutes from the Keepers' start, as at main.
+	quorumCtx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	source := launchServer(t, binary, filepath.Join(stores, eventstoretest.SourceDir), onStores(eventstoretest.SourceFiles(backup, backupUsers)))
 	source.ready(t)
 	source.exec(t, "default", "", eventstoretest.CreateDatabase)
 	caughtUp(t, source)
-	quorumCtx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
-	defer cancel()
-	testwait.Until(t, "the ensemble this test started to hold the Keeper addresses and join its quorum", func() (struct{}, bool) {
-		require.NoError(t, quorumCtx.Err(), "a member of the ensemble joins its quorum within two minutes")
+	keeperWait := eventstore.KeeperWaitCommand(eventstoretest.KeeperHosts)
+	out, err := exec.CommandContext(quorumCtx, keeperWait[0], keeperWait[1:]...).CombinedOutput()
+	require.NoError(t, err, "a member of the ensemble joins its quorum: %s", out)
+	// The store's wait takes the answer of any Keeper at the addresses; each must also be the Keeper
+	// this test started there, not one of another run.
+	testwait.Until(t, "each Keeper address to answer as the Keeper this test started there", func() (struct{}, bool) {
+		require.NoError(t, quorumCtx.Err(), "the ensemble this test started answers within two minutes")
 		quorum, err := eventstoretest.InQuorum(quorumCtx, stores)
 		require.NoError(t, err)
 		return struct{}{}, quorum
 	})
 	// A replica's server exits when no Keeper answers it at start (its replicated access storage), so
 	// each replica starts after the quorum.
-	writer := launchServer(t, binary, filepath.Join(stores, eventstoretest.ReplicaDir(1)), eventstoretest.ReplicaFiles(1, backup, backupUsers).WithoutMerges())
+	writer := launchServer(t, binary, filepath.Join(stores, eventstoretest.ReplicaDir(1)), onStores(eventstoretest.ReplicaFiles(1, backup, backupUsers)))
 	writer.ready(t)
 	writer.exec(t, "default", "", eventstoretest.CreateDatabase)
 	caughtUp(t, writer)
@@ -110,11 +129,21 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	// The second replica starts now and joins the destination while the backups run on the source.
 	// It keeps its name, replica-0, and takes the ports at offset 2, since the source, at offset 0,
 	// still runs (main started it at offset 0 once the source had stopped).
-	restorerFiles := eventstoretest.ReplicaFiles(0, backup, backupUsers).WithoutMerges()
+	restorerFiles := onStores(eventstoretest.ReplicaFiles(0, backup, backupUsers))
 	restorerFiles.Offset = 2
 	restorer := launchServer(t, binary, filepath.Join(stores, eventstoretest.ReplicaDir(0)), restorerFiles)
 	source.exec(t, "default", "", "SYSTEM RELOAD USERS")
 	insertRows(t, source, passwords.BusWriter)
+	// Each snapshot the build recorded as whole when it last stopped the source is whole here, with
+	// as many rows, so the archive kept it as the build left it.
+	whole, err := eventstoretest.WholeSnapshots(t.Context(), source.url)
+	require.NoError(t, err)
+	for table, recorded := range built.Snapshots {
+		for id, rows := range recorded {
+			require.Equal(t, rows, whole[table][id], "the source holds whole snapshot %s of %s, which its build stored", id, table)
+		}
+	}
+	require.Equal(t, slices.Sorted(maps.Keys(built.Snapshots)), slices.Sorted(maps.Keys(whole)), "the build stored a first snapshot in each table of snapshots")
 	snapshots := source.snapshots(t)
 	want := source.counts(t)
 	maps.Copy(want, source.snapshotRows(t, snapshots))
@@ -195,7 +224,7 @@ func takeStores(t *testing.T, binary, archive, root string) eventstoretest.Appli
 	t.Helper()
 	started := time.Now()
 	if archive == "" {
-		built, err := eventstoretest.Build(testwait.Context(t), binary, root)
+		built, err := eventstoretest.Build(testwait.Context(t), binary, root, false)
 		require.NoError(t, err)
 		t.Logf("migrating the source and the destination took %s", time.Since(started))
 		return built

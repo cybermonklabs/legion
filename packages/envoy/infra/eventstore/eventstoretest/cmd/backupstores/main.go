@@ -36,7 +36,7 @@ func run() error {
 		return err
 	}
 	defer func() { _ = os.RemoveAll(root) }()
-	if _, err := eventstoretest.Build(context.Background(), binary, root); err != nil {
+	if _, err := eventstoretest.Build(context.Background(), binary, root, true); err != nil {
 		return err
 	}
 	file, err := os.Create(*out)
