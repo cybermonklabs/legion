@@ -5,7 +5,7 @@
 | Any change | Use `skill://requesting-code-review` to prepare each review subagent's brief. |
 | A change to a role prompt, a skill or a task agent definition (such as a file in `packages/pi-legion/agents/`) | `skill://writing-skills` |
 
-- **CI lanes.** A pull request's run builds selected affected targets without the `manual` tag but runs only the `small` tests among them, so a green run is not evidence that medium or larger tests passed. No pull request label changes these filters.
+- **CI lanes.** A pull request's run executes only the `small` tests among the affected targets without the `manual` tag and builds only what those tests need, so a green run is not evidence that medium or larger tests passed or that every affected target compiles. No pull request label changes these filters.
   See `docs/testing/running-tests-with-bazel.md` for selection and exclusions. The `private-names` job runs in a separate workflow. `merge-window:held` pauses pull request builds and tests.
   - Find a test's result by its Bazel label in the run's `bazel-bep-*` artifacts.
   - In Dispatch Verification, a `before_merge` `ci_check` names neither a test job nor a test leg such as `test-arm64 (3)`. It also names neither `private-names` nor `ci-ok`.

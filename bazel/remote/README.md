@@ -27,7 +27,8 @@ Keep the file outside this checkout: every file of the checkout is an input of t
 
 ## GitHub Actions
 
-The GitHub Actions workflow builds affected targets and runs their small tests on GitHub's runners, using the repository owner's Cloudflare cache.
+The GitHub Actions workflow runs affected small tests on GitHub's runners, using the repository owner's Cloudflare cache.
+On a pull request it builds only what those tests need; on a staging push and on `main` it first builds every affected target.
 The merge bot runs the full suite on the deployment's runners. Configure the build service in the deployment, not in this repository's GitHub workflow.
 
 ## The platforms and the property sets

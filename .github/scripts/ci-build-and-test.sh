@@ -31,7 +31,7 @@ ci_bazel_run() {
 
 record() {
   local build_bep=$BEP_DIR/build.json test_bep=$BEP_DIR/bep.json
-  if [[ ! -f "$test_bep" && -f "$build_bep" ]]; then
+  if [[ ! -f "$test_bep" && -f "$build_bep" && $(<"$state/command") == build ]]; then
     mv -- "$build_bep" "$test_bep"
     build_bep=$BEP_DIR/bep.json
     test_bep=$BEP_DIR/build.json

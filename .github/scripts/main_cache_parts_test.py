@@ -130,7 +130,7 @@ class MainCacheWorkflowTest(unittest.TestCase):
             (origin / path).mkdir(parents=True)
         for path in ("BUILD.bazel", "lint/BUILD.bazel", "packages/daemon/BUILD.bazel"):
             (origin / path).touch()
-        for name in ("main-cache-parts.py", "ci-build-and-test.sh", "ci-oom-kills.sh"):
+        for name in ("main-cache-parts.py", "ci-build-and-test.sh", "ci-failed-targets.py", "ci-oom-kills.sh"):
             (origin / ".github/scripts" / name).write_bytes(SCRIPT.with_name(name).read_bytes())
             (origin / ".github/scripts" / name).chmod(0o755)
         identity = {f"GIT_{who}_{what}": "test" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
@@ -147,8 +147,13 @@ class MainCacheWorkflowTest(unittest.TestCase):
         bazel = cls.bin / "bazel"
         bazel.write_text(
             "#!/usr/bin/env bash\n"
-            'for arg in "$@"; do case $arg in --target_pattern_file=*) cp "${arg#*=}" "$BAZEL_SAW/$PART.$1" ;; esac; done\n'
-            'echo "$1" >> "$RUNNER_TEMP/commands"\n[[ $1 == test ]] && exit "$BAZEL_TEST_EXIT"\nexit 0\n'
+            'size=every events=/dev/null status=$BAZEL_BUILD_EXIT\n[[ $1 == build ]] || status=$BAZEL_TEST_EXIT\n'
+            'for arg in "$@"; do case $arg in\n'
+            '--target_pattern_file=*) cp "${arg#*=}" "$BAZEL_SAW/$PART.$1" ;;\n'
+            '--test_size_filters=*) size=${arg#*=} ;;\n--jobs=*) jobs=${arg#*=} ;;\n'
+            '--build_event_json_file=*) events=${arg#*=} ;;\nesac; done\n'
+            'echo "$1 $size $jobs" >> "$RUNNER_TEMP/commands"\n'
+            '[[ $status == 37 ]] || echo "{}" > "$events"\nexit "$status"\n'
         )
         bazel.chmod(0o755)
 
@@ -181,7 +186,11 @@ class MainCacheWorkflowTest(unittest.TestCase):
     def step(self, job, name, environment):
         (step,) = (step for step in JOBS[job]["steps"] if step.get("name") == name)
         Path(environment["GITHUB_ENV"]).touch()
-        ran = subprocess.run(["bash", "-c", step["run"]], cwd=self.tree, env=environment, capture_output=True, text=True)
+        run = step["run"]
+        if environment.get("BAZEL_BUILD_EXIT") == "124":
+            # timeout exits with 124 only after the deadline.
+            run = run.replace('ci_bazel_run "$@"', 'ci_bazel_run "$@" || { ci_bazel_deadline=0; return 124; }')
+        ran = subprocess.run(["bash", "-c", run], cwd=self.tree, env=environment, capture_output=True, text=True)
         environment.update(line.split("=", 1) for line in Path(environment["GITHUB_ENV"]).read_text().splitlines())
         return ran
 
@@ -206,16 +215,16 @@ class MainCacheWorkflowTest(unittest.TestCase):
         self.assertEqual(JOBS["main-cache"]["strategy"]["matrix"]["part"], "${{ fromJSON(needs.select.outputs.parts) }}")
         return temp / "selection", json.loads(parts)
 
-    def take(self, selection, part, test_exit=0, event=None):
+    def take(self, selection, part, test_exit=0, event=None, build_exit=0):
         self.git(self.tree, "fetch", "-q", "--depth=1", "origin")
         given = {"GITHUB_EVENT_NAME": event} if event else {}
-        given |= JOBS["main-cache"]["env"]
-        machine = self.machine(f"{part}-{test_exit}-{event}", PART=part, BAZEL_TEST_EXIT=str(test_exit), **given)
+        given |= {"BAZEL_BUILD_EXIT": str(build_exit), "BAZEL_TEST_EXIT": str(test_exit), **JOBS["main-cache"]["env"]}
+        machine = self.machine(f"{part}-{build_exit}-{test_exit}-{event}", PART=part, **given)
         (Path(machine["RUNNER_TEMP"]) / "selection").symlink_to(selection)
         return self.step("main-cache", "Take this part of the selection", machine), machine
 
-    def build(self, selection, part, test_exit=0, event=None):
-        taken, machine = self.take(selection, part, test_exit, event)
+    def build(self, selection, part, test_exit=0, event=None, build_exit=0):
+        taken, machine = self.take(selection, part, test_exit, event, build_exit)
         self.assertEqual(taken.returncode, 0, taken.stderr)
         self.assertEqual(machine["LEGION_BASE_SHA"], self.commits[0])
         self.assertEqual(self.git(self.tree, "rev-parse", "refs/remotes/origin/main^"), self.commits[0])
@@ -238,17 +247,38 @@ class MainCacheWorkflowTest(unittest.TestCase):
                 self.assertEqual(self.build(selection, "rest", test_exit), want)
                 self.assertEqual((self.saw / "rest.test").read_text(), "")
 
-    def test_only_a_pull_request_skips_the_build_of_every_target(self):
+    def test_a_pull_request_builds_only_what_its_small_tests_need(self):
         selection, _ = self.select()
-        for event, test_exit, commands in (
-            ("pull_request", 0, ["test"]),
-            ("pull_request", 3, ["test"]),
-            ("push", 0, ["build", "test"]),
-            (None, 0, ["build", "test"]),
+        small, every, tests = "build small 64", "build every 64", "test small 8"
+        for event, build_exit, test_exit, want, commands in (
+            ("pull_request", 0, 0, 0, [small, tests]),
+            ("pull_request", 1, 3, 3, [small, tests]),
+            ("pull_request", 124, 0, 124, [small]),
+            ("push", 0, 0, 0, [every, tests]),
+            ("push", 1, 0, 1, [every]),
+            (None, 0, 0, 0, [every, tests]),
         ):
-            with self.subTest(event=event, test_exit=test_exit):
-                self.assertEqual(self.build(selection, "rest", test_exit, event), test_exit)
-                self.assertEqual((self.work / f"rest-{test_exit}-{event}" / "commands").read_text().split(), commands)
+            with self.subTest(event=event, build_exit=build_exit, test_exit=test_exit):
+                self.assertEqual(self.build(selection, "rest", test_exit, event, build_exit), want)
+                ran = self.work / f"rest-{build_exit}-{test_exit}-{event}" / "commands"
+                self.assertEqual(ran.read_text().splitlines(), commands)
+
+    def test_the_record_names_the_last_command_and_only_its_events(self):
+        selection, _ = self.select()
+        for event, build_exit, test_exit, want, files in (
+            ("push", 0, 37, ("test", "exited", 37), {"build.json"}),
+            ("push", 1, 0, ("build", "exited", 1), {"bep.json"}),
+            ("pull_request", 124, 0, ("build", "timed_out", 124), set()),
+        ):
+            with self.subTest(event=event, build_exit=build_exit, test_exit=test_exit):
+                _, machine = self.take(selection, "rest", test_exit, event, build_exit)
+                self.step("main-cache", "Build and test", machine)
+                ran = self.step("main-cache", "Record failed targets and how Bazel ended", machine)
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+                held = Path(machine["RUNNER_TEMP"], "bazel-bep")
+                record = json.loads((held / "ci-failed-targets.json").read_text())
+                self.assertEqual((record["command"], record["termination"], record["exit_code"]), want)
+                self.assertEqual({file.name for file in held.iterdir()} - {"ci-failed-targets.json"}, files)
 
     def test_a_part_refuses_the_selection_of_another_commit(self):
         selection, _ = self.select("//lint:x")

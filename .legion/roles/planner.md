@@ -18,7 +18,7 @@
 - **Live proof:** For launch, pod or daemon run changes, give the task a full check from `scripts/e2e/`. Use the script that exercises the changed behavior.
 
 - **CI lanes:**
-  A pull request's run builds selected affected targets without the `manual` tag but runs only the `small` tests among them, so a green run is not evidence that medium or larger tests passed. No pull request label changes these filters.
+  A pull request's run executes only the `small` tests among the affected targets without the `manual` tag and builds only what those tests need, so a green run is not evidence that medium or larger tests passed or that every affected target compiles. No pull request label changes these filters.
   For a step that needs a test result, specify `bazel test` with the test's Bazel label and configuration from `CONTRIBUTING.md`. Specify the step's commit as the revision to test.
   Give the step the [pod bounds](../../docs/testing/running-tests-with-bazel.md#bazel-in-a-legion-pod). If the pod cannot run the test, specify `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with the full pushed commit ID and test label.
 
