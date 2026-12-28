@@ -1,0 +1,313 @@
+diff --git a/packages/dispatch/BUILD.bazel b/packages/dispatch/BUILD.bazel
+--- a/packages/dispatch/BUILD.bazel
++++ b/packages/dispatch/BUILD.bazel
+@@ -6,7 +6,7 @@
+ load(":e2e/browser-reads.bzl", "E2E_READS")
+ load(":e2e/browser-step-specs.bzl", "E2E_CLOCK_SPECS", "E2E_LAYOUT_SPECS", "E2E_OTHER_STEP_SPECS")
+ load(":e2e/import-closure.bzl", "e2e_import_closure")
+-load(":e2e/population.bzl", "FULL_STUB_PROJECTS")
++load(":e2e/population.bzl", "FULL_STUB_PROJECTS", "browser_runners", "e2e_population")
+ load(":e2e/spec-targets.bzl", "spec_id", "spec_targets")
+ load(":e2e/visual-runtime.bzl", "visual_runtime")
+ load(":web-dist.bzl", "image_web_dist")
+@@ -1686,6 +1686,26 @@
+     )],
+ )
+ 
++e2e_population(
++    name = "e2e_population",
++    on_demand = {
++        "e2e/rewrite-instructions-pictures.e2e.ts": "it compares Rewrite's screens with the approved preview file that DISPATCH_E2E_REWRITE_INSTRUCTIONS_PREVIEW names, and each row skips without it (#10360)",
++    },
++    specs = glob(["e2e/**/*.e2e.ts"]),
++)
++
++bun_test(
++    name = "spec_targets_test",
++    size = "small",
++    srcs = ["e2e/spec-targets.test.ts"],
++    bun_args = ["e2e/spec-targets.test.ts"],
++    data = [":e2e_population"],
++    env = {"BROWSER_RUNNERS": " ".join(browser_runners())},
++    install = False,
++    script = None,
++    tools = ["tar"],
++)
++
+ filegroup(
+     name = "e2e_files",
+     srcs = glob(
+diff --git a/packages/dispatch/e2e/population.bzl b/packages/dispatch/e2e/population.bzl
+--- a/packages/dispatch/e2e/population.bzl
++++ b/packages/dispatch/e2e/population.bzl
+@@ -1,4 +1,220 @@
++"""The index of every target of this package that runs a browser spec, and of every spec file.
++
++`e2e_population()` reads the rules the BUILD file has already made (`native.existing_rules()`), so
++a target's spec files come from its data, its browser import closure and its args. It writes `<name>.json`:
++
++    {"targets": [{"label", "tags", "stack", "projects", "specs"}],
++     "specs":   [{"spec", "targets", "reason"}]}
++
++`tags` are the identity tags (`e2e-lane:`, `e2e-shard:`, `e2e-project:`); `stack` is `real` or
++`stub`; `projects` are the Playwright projects the target's command selects; `specs` and `spec`
++are paths under this package. A spec file that no target runs carries the reason, and no target.
++`spec_targets_test` fails on a spec with neither, so a spec dropped from every target is named.
++"""
++
++_BROWSER_DATA = [
++    "e2e_group_command",
++    "e2e_harness_data",
++    "e2e_stub_command",
++]
++
++_REAL_STACK_DATA = [
++    "dispatch_e2e_binaries",
++    "dispatch_e2e_verified_github_binaries",
++]
++
++_IDENTITY_TAGS = [
++    "e2e-lane:",
++    "e2e-project:",
++    "e2e-shard:",
++]
++
+ FULL_STUB_PROJECTS = [
+     "stub",
+     "stub-phone",
+ ]
++
++_LANE_PROJECTS = {
++    "full": {
++        "real": [
++            "chromium",
++            "iphone",
++            "webkit",
++            "webkit-iphone",
++            "firefox",
++            "firefox-download-navigation",
++            "chromium-plain-http",
++            "chromium-plain-http-sign-out",
++        ],
++        "stub": FULL_STUB_PROJECTS,
++    },
++}
++
++_RUNNER_PROJECTS = {
++    "e2e/cross-build-run.sh": ["chromium"],
++    "e2e/going-card-ci.sh": ["chromium"],
++    "e2e/multiprocess-run.sh": ["chromium"],
++    "e2e/multiprocess-witness-run.sh": ["chromium"],
++    "e2e/sealed-browser-run.sh": ["chromium"],
++    "e2e/verified-github-run.sh": ["chromium"],
++    "e2e/visual-sandbox.sh": [
++        "visual",
++        "visual-phone",
++    ],
++}
++
++_SEQUENCES = [
++    "list",
++    "tuple",
++]
++
++def _name(label):
++    return str(label).split(":")[-1]
++
++def _words(args):
++    """Every word of args, each shell quote dropped."""
++    words = []
++    for arg in args:
++        for word in arg.replace("'", " ").replace("\"", " ").split(" "):
++            if word:
++                words.append(word)
++    return words
++
++def _index_file_impl(ctx):
++    out = ctx.actions.declare_file(ctx.label.name + ".json")
++    ctx.actions.write(out, ctx.attr.index + "\n")
++    return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles(files = [out]))]
++
++_index_file = rule(
++    implementation = _index_file_impl,
++    attrs = {"index": attr.string(mandatory = True)},
++    doc = "Writes the population index that e2e_population computed at load time.",
++)
++
++def _projects_of(name, tags, words):
++    """The Playwright projects the target's command selects: its `e2e-project:` tag, the lane of
++    its `e2e-lane:` tag with the stack its command names, the `--project=` words of its command, or
++    its runner's entry in _RUNNER_PROJECTS. A target that none of these gives fails loading."""
++    for tag in tags:
++        if tag.startswith("e2e-project:"):
++            return [tag[len("e2e-project:"):]]
++    lanes = [tag[len("e2e-lane:"):] for tag in tags if tag.startswith("e2e-lane:")]
++    stacks = [word for word in words if word in ["real", "stub"]]
++    if lanes and stacks:
++        if lanes[0] not in _LANE_PROJECTS:
++            fail("//%s:%s carries e2e-lane:%s, a lane _LANE_PROJECTS in e2e/population.bzl does not hold" %
++                 (native.package_name(), name, lanes[0]))
++        return _LANE_PROJECTS[lanes[0]][stacks[0]]
++    named = [word[len("--project="):] for word in words if word.startswith("--project=")]
++    if named:
++        return list({project: True for project in named}.keys())
++    for word in words:
++        if word in _RUNNER_PROJECTS:
++            return _RUNNER_PROJECTS[word]
++    fail(("//%s:%s runs browser specs and names no Playwright project: give it an e2e-project: " +
++          "tag, or add its runner to _RUNNER_PROJECTS in e2e/population.bzl") %
++         (native.package_name(), name))
++
++def browser_runners():
++    """Tests identified by their browser tag or launch command, independently of the data index."""
++    runners = []
++    for name, rule in native.existing_rules().items():
++        args = rule.get("args") or []
++        if "browser" in (rule.get("tags") or []) or (
++            type(args) in _SEQUENCES and "e2e/tools/dispatch-browser-built-inputs.sh" in args
++        ):
++            runners.append("//%s:%s" % (native.package_name(), name))
++    return sorted(runners)
++
++def _entry(name, attributes, closures):
++    data = attributes.get("data")
++    if data == None:
++        return None
++    if type(data) not in _SEQUENCES:
++        if [entry for entry in _BROWSER_DATA + closures.keys() if entry in str(data)]:
++            fail("//%s:%s takes its browser data inside a select(), where the population index cannot read it" %
++                 (native.package_name(), name))
++        return None
++    names = [_name(entry) for entry in data]
++    overlays = [entry for entry in names if entry in closures]
++    if not overlays and not [entry for entry in names if entry in _BROWSER_DATA]:
++        return None
++    args = attributes.get("args") or []
++    if type(args) not in _SEQUENCES:
++        fail("//%s:%s runs browser specs with its args inside a select(), where the population index cannot read them" %
++             (native.package_name(), name))
++    words = _words(args)
++    specs = {entry: True for entry in names + words if entry.endswith(".e2e.ts")}
++    for overlay in overlays:
++        for spec in closures[overlay]:
++            specs[_name(spec)] = True
++    tags = [
++        tag
++        for tag in (attributes.get("tags") or [])
++        if [prefix for prefix in _IDENTITY_TAGS if tag.startswith(prefix)]
++    ]
++    return {
++        "label": "//%s:%s" % (native.package_name(), name),
++        "projects": _projects_of(name, tags, words),
++        "specs": sorted(specs.keys()),
++        "stack": "real" if [entry for entry in names if entry in _REAL_STACK_DATA] else "stub",
++        "tags": sorted(tags),
++    }
++
++def e2e_population(name, specs, on_demand):
++    """The population index of this package, and :e2e_all over every target in it.
++
++    Call it after every browser target of the package: it reads the rules made so far.
++
++    Args:
++      name: the index target; it writes <name>.json.
++      specs: every browser spec file of the package, as paths under it.
++      on_demand: for each spec file no target runs, the reason it runs on demand.
++    """
++    entries = []
++    rules = native.existing_rules()
++    closures = {
++        target: attributes["specs"]
++        for target, attributes in rules.items()
++        if attributes["kind"] == "e2e_import_closure" and attributes["stack"] in ["real", "stub"]
++    }
++    for target, attributes in rules.items():
++        entry = _entry(target, attributes, closures)
++        if entry:
++            entries.append(entry)
++    entries = sorted(entries, key = lambda entry: entry["label"])
++    targets_of = {spec: [] for spec in specs}
++    for entry in entries:
++        for spec in entry["specs"]:
++            if spec not in targets_of:
++                fail("%s runs %s, which is no spec file of //%s" % (entry["label"], spec, native.package_name()))
++            targets_of[spec].append(entry["label"])
++    for spec in on_demand:
++        if spec not in targets_of:
++            fail("e2e_population names %s on demand, which is no spec file of //%s" % (spec, native.package_name()))
++        if targets_of[spec]:
++            fail("%s runs in %s and e2e_population also names it on demand: drop its reason" %
++                 (spec, ", ".join(targets_of[spec])))
++    _index_file(
++        name = name,
++        index = json.encode_indent(
++            {
++                "specs": [
++                    {
++                        "reason": on_demand.get(spec),
++                        "spec": spec,
++                        "targets": targets_of[spec],
++                    }
++                    for spec in sorted(specs)
++                ],
++                "targets": entries,
++            },
++            indent = "  ",
++        ),
++        testonly = True,
++        visibility = ["//visibility:public"],
++    )
++    native.test_suite(
++        name = "e2e_all",
++        tests = [entry["label"] for entry in entries],
++    )
+diff --git a/packages/dispatch/e2e/spec-targets.test.ts b/packages/dispatch/e2e/spec-targets.test.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/dispatch/e2e/spec-targets.test.ts
+@@ -0,0 +1,45 @@
++import { expect, test } from "bun:test";
++import { readFileSync } from "node:fs";
++import { join } from "node:path";
++
++interface Target {
++  readonly label: string;
++  readonly projects: readonly string[];
++  readonly specs: readonly string[];
++}
++
++interface Spec {
++  readonly reason: string | null;
++  readonly spec: string;
++  readonly targets: readonly string[];
++}
++
++interface Index {
++  readonly specs: readonly Spec[];
++  readonly targets: readonly Target[];
++}
++
++const path = join(import.meta.dir, "..", "e2e_population.json");
++const index = JSON.parse(readFileSync(path, "utf8")) as Index;
++
++test("the index holds targets and spec files", () => {
++  expect(index.targets.length).toBeGreaterThan(0);
++  expect(index.specs.length).toBeGreaterThan(0);
++});
++
++test("the index covers each browser runner even when another target runs its spec", () => {
++  const runners = process.env.BROWSER_RUNNERS?.split(" ").filter(Boolean) ?? [];
++  expect(runners.length).toBeGreaterThan(0);
++  const indexed = new Set(index.targets.map((target) => target.label));
++  expect(runners.filter((label) => !indexed.has(label))).toEqual([]);
++});
++
++test("each spec file runs in a target or names why none runs it", () => {
++  const unrun = index.specs.filter((spec) => spec.targets.length === 0 && !spec.reason);
++  expect(unrun.map((spec) => spec.spec)).toEqual([]);
++});
++
++test("each target runs a spec file in a project", () => {
++  const empty = index.targets.filter((target) => !target.specs.length || !target.projects.length);
++  expect(empty.map((target) => target.label)).toEqual([]);
++});

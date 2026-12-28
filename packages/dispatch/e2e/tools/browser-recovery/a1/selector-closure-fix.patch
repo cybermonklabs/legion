@@ -1,0 +1,16 @@
+diff --git a/packages/dispatch/e2e/population.bzl b/packages/dispatch/e2e/population.bzl
+--- a/packages/dispatch/e2e/population.bzl
++++ b/packages/dispatch/e2e/population.bzl
+@@ -146,8 +146,10 @@
+     words = _words(args)
+     specs = {entry: True for entry in names + words if entry.endswith(".e2e.ts")}
+     for overlay in overlays:
+-        for spec in closures[overlay]:
+-            specs[_name(spec)] = True
++        for root in closures[overlay]:
++            path = _name(root)
++            if path.endswith(".e2e.ts"):
++                specs[path] = True
+     tags = [
+         tag
+         for tag in (attributes.get("tags") or [])

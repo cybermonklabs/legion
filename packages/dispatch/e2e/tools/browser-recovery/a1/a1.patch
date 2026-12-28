@@ -1,0 +1,2120 @@
+diff --git a/bazel/test-size-exceptions.tsv b/bazel/test-size-exceptions.tsv
+index aaab670c21d882c33d9dc6c319b1d903715b9dff..a4df69356ddcc6c01b9bb2c97e262e230331290a 100644
+--- a/bazel/test-size-exceptions.tsv
++++ b/bazel/test-size-exceptions.tsv
+@@ -324,230 +324,32 @@
+ //packages/dispatch:bun_test_web_wide	medium	moderate	-	//packages/dispatch:bun_test_web_main_shell
+ //packages/dispatch:e2e_chromium_alone	medium	long	-
+ //packages/dispatch:e2e_firefox_alone	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1001	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1002	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1003	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1004	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1005	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1006	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1007	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1008	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1009	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1010	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1011	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1012	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1013	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1014	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1015	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1016	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1017	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1018	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1019	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1020	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1021	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1022	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1023	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1024	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1025	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1026	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1027	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1028	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1029	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1030	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1031	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1032	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1033	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1034	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1035	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1036	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1037	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1038	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1039	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1040	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1041	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1042	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1043	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1044	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1045	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1046	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1047	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1048	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1049	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1050	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1051	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1052	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1053	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1054	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1055	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1056	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1057	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1058	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1059	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1060	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1061	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1062	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1063	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1064	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1065	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1066	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1067	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1068	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1069	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1070	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1071	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1072	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1073	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1074	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1075	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1076	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1077	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1078	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1079	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1080	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1081	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1082	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_1083	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2001	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2002	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2003	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2004	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2005	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2006	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2007	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2008	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2009	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2010	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2011	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2012	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2013	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2014	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2015	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2016	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2017	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2018	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2019	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2020	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2042	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2043	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2044	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2045	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2046	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2047	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2048	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2049	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2050	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2051	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2052	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2053	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2054	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2055	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2056	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2057	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2058	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2059	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2060	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2061	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2062	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2063	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2064	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2065	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2066	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2067	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2068	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2069	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2070	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2071	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2072	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2073	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2074	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2075	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2076	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2077	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2078	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2079	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2080	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2081	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2082	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2083	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2084	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2085	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2086	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2087	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2088	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2089	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2090	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2091	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2092	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2093	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2094	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2095	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2096	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2097	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2098	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2099	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2100	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2101	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2128	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2129	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2130	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2133	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2134	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2135	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2136	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2137	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2138	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2139	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2140	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2141	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2142	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2143	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2144	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2145	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2146	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2147	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2148	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2149	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2150	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2151	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2152	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2153	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2154	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2155	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2156	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2157	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2158	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2159	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2160	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2161	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2162	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2163	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2164	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2165	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2166	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2167	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2168	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2170	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2171	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2172	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2173	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2174	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2175	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2176	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2177	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2178	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2179	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2180	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2181	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2182	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2183	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2184	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_2185	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_3001	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_3002	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_3003	medium	moderate	-
+-//packages/dispatch:e2e_full_shard_3004	medium	moderate	-
+ //packages/dispatch:e2e_github_bodies	medium	moderate	59
+ //packages/dispatch:e2e_multiprocess_witness	medium	eternal	-
++//packages/dispatch:e2e_spec_agent_tokens	medium	moderate	-	//packages/dispatch:e2e_full_shard_1016
++//packages/dispatch:e2e_spec_agent_workspace	medium	moderate	-	//packages/dispatch:e2e_full_shard_1019
++//packages/dispatch:e2e_spec_approval	medium	moderate	-	//packages/dispatch:e2e_full_shard_1026
++//packages/dispatch:e2e_spec_ask_card_define_ends	medium	moderate	-	//packages/dispatch:e2e_full_shard_1032
++//packages/dispatch:e2e_spec_ask_card_quote	medium	moderate	-	//packages/dispatch:e2e_full_shard_1010
++//packages/dispatch:e2e_spec_ask_card_rewrite_instructions	medium	moderate	-	//packages/dispatch:e2e_full_shard_1001
++//packages/dispatch:e2e_spec_board	medium	moderate	-	//packages/dispatch:e2e_full_shard_1043
++//packages/dispatch:e2e_spec_compose_wait	medium	moderate	-	//packages/dispatch:e2e_full_shard_1034
++//packages/dispatch:e2e_spec_conversation	medium	moderate	-	//packages/dispatch:e2e_full_shard_1049
++//packages/dispatch:e2e_spec_document_table_edit	medium	moderate	-	//packages/dispatch:e2e_full_shard_1041
++//packages/dispatch:e2e_spec_done	medium	moderate	-	//packages/dispatch:e2e_full_shard_1004
++//packages/dispatch:e2e_spec_inbox_reading_pane	medium	moderate	-	//packages/dispatch:e2e_full_shard_1064
++//packages/dispatch:e2e_spec_insert_menu_items	medium	moderate	-	//packages/dispatch:e2e_full_shard_1061
++//packages/dispatch:e2e_spec_issue	medium	moderate	-	//packages/dispatch:e2e_full_shard_1056
++//packages/dispatch:e2e_spec_issue_page_q	medium	moderate	-	//packages/dispatch:e2e_full_shard_1060
++//packages/dispatch:e2e_spec_kept_edits	medium	moderate	-	//packages/dispatch:e2e_full_shard_1048
++//packages/dispatch:e2e_spec_keyed_writes_part_2	medium	moderate	-	//packages/dispatch:e2e_full_shard_2100
++//packages/dispatch:e2e_spec_refetch_budget	medium	moderate	-	//packages/dispatch:e2e_full_shard_1077
++//packages/dispatch:e2e_spec_search	medium	moderate	-	//packages/dispatch:e2e_full_shard_1027
++//packages/dispatch:e2e_spec_spec_form	medium	moderate	-	//packages/dispatch:e2e_full_shard_1076
++//packages/dispatch:e2e_spec_task_comment_drawing	medium	moderate	-	//packages/dispatch:e2e_full_shard_1078
++//packages/dispatch:e2e_spec_task_form	medium	moderate	-	//packages/dispatch:e2e_full_shard_1079
++//packages/dispatch:e2e_spec_textarea_list_continue	medium	moderate	-	//packages/dispatch:e2e_full_shard_1051
++//packages/dispatch:e2e_spec_whole_text_input	medium	moderate	-	//packages/dispatch:e2e_full_shard_1081
+ //packages/dispatch:e2e_visual	medium	moderate	210
+ //packages/dispatch:e2e_webkit_alone	medium	moderate	-
+ //packages/dispatch:typecheck_e2e	medium	moderate	-
+diff --git a/packages/dispatch/BUILD.bazel b/packages/dispatch/BUILD.bazel
+index d6970386ca70d58a8232011eeb7b39990fec3db6..75a0daff3866e02621c6e9e15aa89989b9fc82c4 100644
+--- a/packages/dispatch/BUILD.bazel
++++ b/packages/dispatch/BUILD.bazel
+@@ -3,12 +3,11 @@ load("@dispatch_build_pins//:pins.bzl", "PINS")
+ load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test")
+ load("//bazel/go:defs.bzl", "all_files")  # keep
+ load("//bazel/tools:defs.bzl", "tool_harness_test")
+-load(":browser-groups.bzl", "BROWSER_REAL_GROUPS", "BROWSER_SPLIT_SPECS", "BROWSER_STUB_GROUPS")
+-load(":browser-legs.bzl", "browser_legs")
+ load(":e2e/browser-reads.bzl", "E2E_READS")
+ load(":e2e/browser-step-specs.bzl", "E2E_CLOCK_SPECS", "E2E_LAYOUT_SPECS", "E2E_OTHER_STEP_SPECS")
+ load(":e2e/import-closure.bzl", "e2e_import_closure")
+ load(":e2e/population.bzl", "FULL_STUB_PROJECTS")
++load(":e2e/spec-targets.bzl", "spec_id", "spec_targets")
+ load(":e2e/visual-runtime.bzl", "visual_runtime")
+ load(":web-dist.bzl", "image_web_dist")
+ load(":web-test-shards.bzl", "web_test_shard", "web_test_shards")
+@@ -685,86 +684,7 @@ _ALL_BROWSER_SPECS = glob(
+     ],
+ )
+ 
+-_STUB_BROWSER_SPECS = [
+-    spec
+-    for spec in _ALL_BROWSER_SPECS
+-    if spec.endswith(".stub.e2e.ts") and spec not in BROWSER_SPLIT_SPECS
+-]
+-
+-_REAL_BROWSER_SPECS = [
+-    spec
+-    for spec in _ALL_BROWSER_SPECS
+-    if not spec.endswith(".stub.e2e.ts") and spec not in BROWSER_SPLIT_SPECS
+-]
+-
+-_REAL_GROUP_OF = {
+-    spec: index
+-    for index, group in enumerate(BROWSER_REAL_GROUPS)
+-    for spec in group["specs"]
+-}
+-
+-_STUB_GROUP_OF = {
+-    spec: index
+-    for index, group in enumerate(BROWSER_STUB_GROUPS)
+-    for spec in group["specs"]
+-}
+-
+-_FULL_SHARD_WORKERS = 4
+-
+-_BROWSER_GROUPS = [
+-    {
+-        "id": "real_%d" % (1001 + index),
+-        "mode": "real",
+-        "number": 1001 + index,
+-        "seconds": group["seconds"],
+-        "specs": [
+-            spec
+-            for spec in _REAL_BROWSER_SPECS
+-            if _REAL_GROUP_OF.get(
+-                spec,
+-                hash(spec) % len(BROWSER_REAL_GROUPS),
+-            ) == index
+-        ],
+-        "split": None,
+-    }
+-    for index, group in enumerate(BROWSER_REAL_GROUPS)
+-] + [
+-    {
+-        "id": "stub_%d" % (3001 + index),
+-        "mode": "stub",
+-        "number": 3001 + index,
+-        "seconds": group["seconds"],
+-        "specs": [
+-            spec
+-            for spec in _STUB_BROWSER_SPECS
+-            if _STUB_GROUP_OF.get(
+-                spec,
+-                hash(spec) % len(BROWSER_STUB_GROUPS),
+-            ) == index
+-        ],
+-        "split": None,
+-    }
+-    for index, group in enumerate(BROWSER_STUB_GROUPS)
+-] + [
+-    {
+-        "id": "split_%d" % number,
+-        "mode": "stub" if spec.endswith(".stub.e2e.ts") else "real",
+-        "number": number,
+-        "seconds": BROWSER_SPLIT_SPECS[spec]["seconds"] // len(BROWSER_SPLIT_SPECS[spec]["shards"]),
+-        "size": BROWSER_SPLIT_SPECS[spec].get("size", "medium"),
+-        "specs": [spec],
+-        "split": "%d/%d" % (
+-            index + 1,
+-            len(BROWSER_SPLIT_SPECS[spec]["shards"]),
+-        ),
+-        "workers": BROWSER_SPLIT_SPECS[spec].get("workers", _FULL_SHARD_WORKERS),
+-    }
+-    for spec in sorted(BROWSER_SPLIT_SPECS)
+-    if spec in _ALL_BROWSER_SPECS
+-    for index, number in enumerate(BROWSER_SPLIT_SPECS[spec]["shards"])
+-]
+-
+-_BROWSER_GROUPS_RUN = [group for group in _BROWSER_GROUPS if group["specs"]]
++_SPEC_TARGETS = spec_targets(_ALL_BROWSER_SPECS)
+ 
+ _E2E_READ_INPUTS = {
+     module: [
+@@ -782,31 +702,14 @@ _E2E_READERS = {
+ 
+ [
+     e2e_import_closure(
+-        name = "e2e_%s_closure" % group["id"],
++        name = "e2e_spec_%s_closure" % spec_id(spec),
+         testonly = True,
+         srcs = [":e2e_closure_srcs"],
+         reads = _E2E_READERS,
+-        specs = group["specs"],
+-        stack = group["mode"],
+-    )
+-    for group in _BROWSER_GROUPS_RUN
+-]
+-
+-_NIGHTLY_LEGS = 6
+-
+-_NIGHTLY_LEG = browser_legs(
+-    {group["id"]: group["seconds"] for group in _BROWSER_GROUPS_RUN},
+-    [group["id"] for group in _BROWSER_GROUPS_RUN],
+-    _NIGHTLY_LEGS,
+-)
+-
+-[
+-    fail("nightly leg %d holds no browser group: _NIGHTLY_LEGS is more than the groups" % leg)
+-    for leg in range(
+-        1,
+-        _NIGHTLY_LEGS + 1,
++        specs = [spec],
++        stack = "stub" if spec.endswith(".stub.e2e.ts") else "real",
+     )
+-    if leg not in _NIGHTLY_LEG.values()
++    for spec in _ALL_BROWSER_SPECS
+ ]
+ 
+ filegroup(
+@@ -844,93 +747,90 @@ _BROWSER_BUILT_RUNFILES = {
+     "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
+ }
+ 
++_PARALLEL_REAL_DATA = _BUILT_DATA + _REAL_BROWSER_DATA + [":layout_postgres_template"]
++
++_PG_TEMPLATE_RUNFILE = {
++    "BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE": "$(rlocationpath :layout_postgres_template)",
++}
++
++_SEALED_TEMPLATE_RUNFILES = _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE
++
+ [
+     bun_script_test(
+-        name = "e2e_full_shard_%d" % group["number"],
+-        size = group.get("size", "medium"),
++        name = target["name"],
++        size = target["size"],
++        timeout = target["timeout"],
+         command = [
+             "e2e/run-browser-shard.sh",
+-        ] + (_BUILT if group["mode"] == "real" else []) + [
++        ] + (_BUILT if target["mode"] == "real" else []) + [
+             "e2e/tools/dispatch-browser-shard-suite.sh",
+             "--target",
+-            str(group["number"]),
+-            group["mode"],
++            str(target["number"]),
++            target["mode"],
+         ] + ([
+             "--web-dist",
+             "$(rlocationpath :web_dist)",
+-        ] if group["mode"] == "stub" else []) + ([
++        ] if target["mode"] == "stub" else []) + ([
+             "--split",
+-            group["split"],
+-        ] if group["split"] else []) + ["--"] + group["specs"],
++            target["split"],
++        ] if target["split"] else []) + [
++            "--",
++            target["spec"],
++        ],
+         data = [":e2e_group_command"] + (
+             glob(
+                 [
+                     "e2e/__recordings__/%s/%s/**" % (
+                         project,
+-                        spec[4:-len(".stub.e2e.ts")],
++                        target["spec"][4:-len(".stub.e2e.ts")],
+                     )
+                     for project in FULL_STUB_PROJECTS
+-                    for spec in group["specs"]
+                 ],
+                 allow_empty = True,
+-            ) if group["mode"] == "stub" else []
++            ) if target["mode"] == "stub" else []
+         ) + (
+-            (_BUILT_DATA + _REAL_BROWSER_DATA) if group["mode"] == "real" else [":web_dist"]
++            _PARALLEL_REAL_DATA if target["mode"] == "real" else [":web_dist"]
+         ) + (
+-            ["e2e/shard-weights.json"] if group["split"] else []
++            ["e2e/shard-weights.json"] if target["split"] else []
+         ) + (
+-            ["legacy-web-dist.tgz"] if "e2e/live-socket.e2e.ts" in group["specs"] else []
++            ["legacy-web-dist.tgz"] if target["spec"] == "e2e/live-socket.e2e.ts" else []
+         ),
+         env = {
++            "DISPATCH_E2E_CPU_BUDGET": str(target["workers"]),
++        } | (_SEALED_TEMPLATE_RUNFILES if target["mode"] == "real" else {
+             "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
+-            "DISPATCH_E2E_CPU_BUDGET": str(group.get("workers", _FULL_SHARD_WORKERS)),
+-        } | ({
+-            "BUN_RUNNER_RUNFILE_ONLY_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+-        } if group["mode"] == "real" else {}),
++        }),
+         env_inherit = [
+             "DISPATCH_E2E_FILE_STORE_ENDPOINT",
+             "DISPATCH_E2E_PG_CONNECTIONS",
+             "LANG",
+             "LC_ALL",
+         ],
+-        overlay = ":e2e_%s_closure" % group["id"],
++        overlay = ":e2e_spec_%s_closure" % spec_id(target["spec"]),
+         tags = [
++            "block-network",
+             "browser",
+-            "cpu:%d" % group.get("workers", _FULL_SHARD_WORKERS),
++            "cpu:%d" % (target["workers"] + (1 if target["mode"] == "real" else 0)),
+             "e2e-lane:full",
+-            "e2e-shard:%d" % group["number"],
++            "e2e-shard:%d" % target["number"],
+             "x86_64",
+         ],
+         tools = ["node"] + ([
+             "playwright_all",
+             "postgresql_server",
++            "tar",
+             "weed",
+             "wget",
+-        ] if group["mode"] == "real" else ["playwright_chromium"]),
++        ] if target["mode"] == "real" else ["playwright_chromium"]),
+     )
+-    for group in _BROWSER_GROUPS_RUN
++    for target in _SPEC_TARGETS
+ ]
+ 
+ test_suite(
+     name = "e2e_full_suite",
+-    tests = [":e2e_full_shard_%d" % group["number"] for group in _BROWSER_GROUPS_RUN],
++    tests = [":" + target["name"] for target in _SPEC_TARGETS],
+ )
+ 
+-[
+-    test_suite(
+-        name = "e2e_full_leg_%d" % leg,
+-        tests = [
+-            ":e2e_full_shard_%d" % group["number"]
+-            for group in _BROWSER_GROUPS_RUN
+-            if _NIGHTLY_LEG[group["id"]] == leg
+-        ],
+-    )
+-    for leg in range(
+-        1,
+-        _NIGHTLY_LEGS + 1,
+-    )
+-]
+-
+ _STUB_ENGINE_SPECS = {
+     "stub-firefox": [_STUB_ENGINE_SPEC],
+     "stub-webkit": [_STUB_ENGINE_SPEC],
+@@ -1025,12 +925,6 @@ _SEALED_BROWSER_ENV = [
+     "LC_ALL",
+ ]
+ 
+-_PG_TEMPLATE_RUNFILE = {
+-    "BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE": "$(rlocationpath :layout_postgres_template)",
+-}
+-
+-_SEALED_TEMPLATE_RUNFILES = _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE
+-
+ _SEALED_BROWSER_BEFORE = "date +'startup phase %s.%N workspace copied' >&2\n" + _HOST_BROWSER_BEFORE
+ 
+ bun_script_test(
+diff --git a/packages/dispatch/browser-groups.bzl b/packages/dispatch/browser-groups.bzl
+deleted file mode 100644
+index f3891b77662de4432644f292d146d55909a02989..0000000000000000000000000000000000000000
+--- a/packages/dispatch/browser-groups.bzl
++++ /dev/null
+@@ -1,1106 +0,0 @@
+-"""The browser spec groups of packages/dispatch/BUILD.bazel."""
+-
+-BROWSER_REAL_GROUPS = [
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/activity.e2e.ts",
+-            "e2e/ask-card-rewrite-instructions.e2e.ts",
+-            "e2e/reference-picker.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/address-links.e2e.ts",
+-            "e2e/list-item-heading.e2e.ts",
+-            "e2e/load-settled.e2e.ts",
+-            "e2e/margin-card-stack.e2e.ts",
+-            "e2e/poll-cut-role-states.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/agent-attach-file.e2e.ts",
+-            "e2e/install.e2e.ts",
+-            "e2e/issue-map.e2e.ts",
+-            "e2e/unread-caret-redraws.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/agent-codex-kinds.e2e.ts",
+-            "e2e/done.e2e.ts",
+-            "e2e/threads-order.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/agent-context-ring.e2e.ts",
+-            "e2e/inbox-drawer.e2e.ts",
+-            "e2e/issue-due-date.e2e.ts",
+-            "e2e/issue-page-n-waiting.e2e.ts",
+-            "e2e/keyboard-issue.e2e.ts",
+-            "e2e/mention-reference.e2e.ts",
+-            "e2e/project-default-assignee.e2e.ts",
+-            "e2e/resolved-priority.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/agent-list-refilling.e2e.ts",
+-            "e2e/prefix-links.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/agent-live-box.e2e.ts",
+-            "e2e/close-withdraws-asks.e2e.ts",
+-            "e2e/document.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/agent-live-layout.e2e.ts",
+-            "e2e/broadcast.e2e.ts",
+-            "e2e/outliner.e2e.ts",
+-            "e2e/poll-cut-count.e2e.ts",
+-            "e2e/poll-cut-drawn-read.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/agent-live-views.e2e.ts",
+-            "e2e/reference-cards.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/agent-name-band.e2e.ts",
+-            "e2e/ask-card-quote.e2e.ts",
+-            "e2e/build-typing.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/agent-name.e2e.ts",
+-            "e2e/architecture.e2e.ts",
+-            "e2e/inbox-threads.e2e.ts",
+-            "e2e/shell.e2e.ts",
+-            "e2e/text-typed-blocks.e2e.ts",
+-            "e2e/unread-caret-keys.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/agent-native-question.e2e.ts",
+-            "e2e/live.e2e.ts",
+-            "e2e/tester-dashboard-handoff-probe.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/agent-rail.e2e.ts",
+-            "e2e/authored-input-rules.e2e.ts",
+-            "e2e/autolink-backslash.e2e.ts",
+-            "e2e/block-places.e2e.ts",
+-            "e2e/inbox-view.e2e.ts",
+-            "e2e/reading-inbox-asks.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/agent-shell-command.e2e.ts",
+-            "e2e/keyed-send.e2e.ts",
+-            "e2e/reference-kinds.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/agent-skill-completion.e2e.ts",
+-            "e2e/composer-body-cap.e2e.ts",
+-            "e2e/coverage.e2e.ts",
+-            "e2e/create-issue-related.e2e.ts",
+-            "e2e/delivery-queued.e2e.ts",
+-            "e2e/going-new-issue.e2e.ts",
+-            "e2e/inbox-thread-type.e2e.ts",
+-            "e2e/labels.e2e.ts",
+-            "e2e/recipients-claim.e2e.ts",
+-            "e2e/stored-text-reading.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/agent-tokens.e2e.ts",
+-            "e2e/code-line-replace.e2e.ts",
+-            "e2e/inbox-cli.e2e.ts",
+-            "e2e/references.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/agent-view-settings.e2e.ts",
+-            "e2e/issue-page-k.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/agent-workspace-state.e2e.ts",
+-            "e2e/issue-page-g.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/agent-workspace.e2e.ts",
+-            "e2e/going-bar.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/agents-groups.e2e.ts",
+-            "e2e/live-socket.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/agents-search.e2e.ts",
+-            "e2e/claim-refilling.e2e.ts",
+-            "e2e/collaborators.e2e.ts",
+-            "e2e/decision-records.e2e.ts",
+-            "e2e/going-handoff.e2e.ts",
+-            "e2e/held-sends.e2e.ts",
+-            "e2e/pinned-review-events.e2e.ts",
+-            "e2e/reading-answers.e2e.ts",
+-            "e2e/reading-pages.e2e.ts",
+-            "e2e/reference-copy.e2e.ts",
+-            "e2e/signins.e2e.ts",
+-            "e2e/smoke.e2e.ts",
+-            "e2e/task-items.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/agents-window.e2e.ts",
+-            "e2e/broker-approval.e2e.ts",
+-            "e2e/btw.e2e.ts",
+-            "e2e/create-document-refusals.e2e.ts",
+-            "e2e/create-document.e2e.ts",
+-            "e2e/github-checks.e2e.ts",
+-            "e2e/inbox-quoted-range.e2e.ts",
+-            "e2e/inbox-turn-heads.e2e.ts",
+-            "e2e/keyboard-document.e2e.ts",
+-            "e2e/machine-logins-person-pod.e2e.ts",
+-            "e2e/message-agent.e2e.ts",
+-            "e2e/nav.e2e.ts",
+-            "e2e/pipeline.e2e.ts",
+-            "e2e/reading-broadcasts.e2e.ts",
+-            "e2e/reference-citations.e2e.ts",
+-            "e2e/reference-link-marks.e2e.ts",
+-            "e2e/typed-blocks.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/agents.e2e.ts",
+-            "e2e/reading-agents.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 30,
+-        "specs": [
+-            "e2e/anchors.e2e.ts",
+-            "e2e/architecture-sources.e2e.ts",
+-            "e2e/ask-part-references.e2e.ts",
+-            "e2e/credential-expired.e2e.ts",
+-            "e2e/going-key-forms.e2e.ts",
+-            "e2e/going-operators.e2e.ts",
+-            "e2e/handoffs.e2e.ts",
+-            "e2e/hover-preview.e2e.ts",
+-            "e2e/issue-page-n-dialog-return.e2e.ts",
+-            "e2e/machines.e2e.ts",
+-            "e2e/margin-order.e2e.ts",
+-            "e2e/picture-link-click.e2e.ts",
+-            "e2e/plain-http-origin.e2e.ts",
+-            "e2e/polish.e2e.ts",
+-            "e2e/popover-escape.e2e.ts",
+-            "e2e/typed-block-content-rule.e2e.ts",
+-            "e2e/unread-caret-remote.e2e.ts",
+-            "e2e/workspace.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/answers.e2e.ts",
+-            "e2e/parent-status-choice.e2e.ts",
+-            "e2e/pictures.e2e.ts",
+-            "e2e/textarea-undo-reveal.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/approval.e2e.ts",
+-            "e2e/result-commit.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/artifacts.e2e.ts",
+-            "e2e/reading-inbox-threads.e2e.ts",
+-            "e2e/search.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/ask-answer-area.e2e.ts",
+-            "e2e/inbox-stability.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/ask-back-one-press.e2e.ts",
+-            "e2e/issue-page-g-view.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/ask-blocks-paste.e2e.ts",
+-            "e2e/heavy-streamed-turn.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/ask-blocks.e2e.ts",
+-            "e2e/poll-cut-quiet-tab.e2e.ts",
+-            "e2e/settings.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/ask-card-define-ends.e2e.ts",
+-            "e2e/keyboard.e2e.ts",
+-            "e2e/table-paste-undo.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/ask-card-define.e2e.ts",
+-            "e2e/phone-landing.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/ask-card-hidden-refresh.e2e.ts",
+-            "e2e/compose-wait.e2e.ts",
+-            "e2e/reset.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/ask-card-menu.e2e.ts",
+-            "e2e/inbox-thread-order.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/ask-concurrent-edit.e2e.ts",
+-            "e2e/textarea-list-controls.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/asked-of-cli.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/asked-of.e2e.ts",
+-            "e2e/editor-paste.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/attention.e2e.ts",
+-            "e2e/failed-room.e2e.ts",
+-            "e2e/keyboard-agents-pin.e2e.ts",
+-            "e2e/reference-status.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/attribution-move.e2e.ts",
+-            "e2e/inbox-pane-scroll.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/block-references.e2e.ts",
+-            "e2e/document-table-edit.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/board-roots.e2e.ts",
+-            "e2e/capture-editor-frames.e2e.ts",
+-            "e2e/check-state-line.e2e.ts",
+-            "e2e/comment-edit-changed.e2e.ts",
+-            "e2e/conversation-page-boundary.e2e.ts",
+-            "e2e/spec-suggestion-decoration.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/board.e2e.ts",
+-            "e2e/issue-page-switch.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/claim-unresponsive.e2e.ts",
+-            "e2e/issue-dashboard-today.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/claim.e2e.ts",
+-            "e2e/closed-issue-posting.e2e.ts",
+-            "e2e/margin-composer-hold.e2e.ts",
+-            "e2e/poll-cut-fresh.e2e.ts",
+-            "e2e/textarea-list-tab-selection.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/code-highlighting.e2e.ts",
+-            "e2e/inbox-thread-error.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/collab-cursor.e2e.ts",
+-            "e2e/mermaid.e2e.ts",
+-            "e2e/threads.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/conversation-refresh-retention.e2e.ts",
+-            "e2e/copy-selected-cells.e2e.ts",
+-            "e2e/create-issue-decision-claim.e2e.ts",
+-            "e2e/decision-change-key.e2e.ts",
+-            "e2e/inbox-dismissed-scale.e2e.ts",
+-            "e2e/kept-edits.e2e.ts",
+-            "e2e/labels-escape-focus.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/conversation.e2e.ts",
+-            "e2e/emptied-task-item.e2e.ts",
+-            "e2e/inbox-compose.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/decisions-view-defect-one.e2e.ts",
+-            "e2e/doc.e2e.ts",
+-            "e2e/project.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/define-fold-anchor-key.e2e.ts",
+-            "e2e/define-press.e2e.ts",
+-            "e2e/delivery-kept-role.e2e.ts",
+-            "e2e/tester-shell-more-probe.e2e.ts",
+-            "e2e/textarea-list-continue.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/dialog-owned-panel-focus.e2e.ts",
+-            "e2e/directive-like-text.e2e.ts",
+-            "e2e/doc-links.e2e.ts",
+-            "e2e/doc-reload-line.e2e.ts",
+-            "e2e/post-corrections.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/document-and-comment-read-alike.e2e.ts",
+-            "e2e/document-delete-refused-typing.e2e.ts",
+-            "e2e/document-delete.e2e.ts",
+-            "e2e/inbox-decline.e2e.ts",
+-            "e2e/refresh-freshness.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/document-picture.e2e.ts",
+-            "e2e/document-way-back.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/download-names.e2e.ts",
+-            "e2e/machine-login.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/email-links.e2e.ts",
+-            "e2e/issue.e2e.ts",
+-            "e2e/verification.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/file-views-base.e2e.ts",
+-            "e2e/writes.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/followers.e2e.ts",
+-            "e2e/tester-details-history-chord-probe.e2e.ts",
+-            "e2e/tester-details-subscribers-probe.e2e.ts",
+-            "e2e/tester-held-compose-reveal-probe.e2e.ts",
+-            "e2e/tester-held-reply-preference-probe.e2e.ts",
+-            "e2e/tester-late-cross-issue-probe.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/gated-step-approvals.e2e.ts",
+-            "e2e/offline-edits.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/graph-store.e2e.ts",
+-            "e2e/issue-page-q.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/header-only-table.e2e.ts",
+-            "e2e/inbox-reply-focus.e2e.ts",
+-            "e2e/insert-menu-items.e2e.ts",
+-            "e2e/paste-recovery.e2e.ts",
+-            "e2e/served-addresses.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/inbox-answer-dismisses.e2e.ts",
+-            "e2e/inbox-thread-pane.e2e.ts",
+-            "e2e/keyboard-inbox.e2e.ts",
+-            "e2e/keyboard-palette.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/inbox-answer-stays.e2e.ts",
+-            "e2e/keyboard-session-pickers.e2e.ts",
+-            "e2e/progress.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/inbox-approval-message.e2e.ts",
+-            "e2e/inbox-reading-pane.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/inbox-dismiss.e2e.ts",
+-            "e2e/inbox-range-select.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/inbox-dismissed-window.e2e.ts",
+-            "e2e/reading-conversation.e2e.ts",
+-            "e2e/reference-naming.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/inbox-mark-all.e2e.ts",
+-            "e2e/reference-titles.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/inbox-read-state.e2e.ts",
+-            "e2e/poll-cut-roster.e2e.ts",
+-            "e2e/poll-cut-session-counts.e2e.ts",
+-            "e2e/priority-description.e2e.ts",
+-            "e2e/selection-in-view-boxes.e2e.ts",
+-            "e2e/signin-next.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/issue-page-v.e2e.ts",
+-            "e2e/margin-thread-reply.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/judged-grant.e2e.ts",
+-            "e2e/steps.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/keyboard-agents.e2e.ts",
+-            "e2e/layout.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/legion.e2e.ts",
+-            "e2e/span-escape.e2e.ts",
+-            "e2e/subject-extent.e2e.ts",
+-            "e2e/sublist-kept.e2e.ts",
+-            "e2e/table-alignment-loaders.e2e.ts",
+-            "e2e/tester-details-collaborators-address-probe.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/list-tab.e2e.ts",
+-            "e2e/reading-documents.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/margin-kind-switch.e2e.ts",
+-            "e2e/margin.e2e.ts",
+-            "e2e/writer-spelling.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/mention-composer.e2e.ts",
+-            "e2e/reading-references.e2e.ts",
+-            "e2e/rich-list-tab.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/overlapping-marks.e2e.ts",
+-            "e2e/spec-form.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/phone.e2e.ts",
+-            "e2e/refetch-budget.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/task-comment-drawing.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/task-form.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/tester-askback-remount-probe.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/whole-text-input.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 8,
+-        "specs": [
+-            "e2e/push-replay.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/search-tiers.e2e.ts",
+-        ],
+-    },
+-]
+-
+-BROWSER_STUB_GROUPS = [
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/agent-name.stub.e2e.ts",
+-            "e2e/hover-preview.stub.e2e.ts",
+-            "e2e/inbox-threads.stub.e2e.ts",
+-            "e2e/keyboard-issue.stub.e2e.ts",
+-            "e2e/keyboard.stub.e2e.ts",
+-            "e2e/machines.stub.e2e.ts",
+-            "e2e/nav.stub.e2e.ts",
+-            "e2e/plan-tab.stub.e2e.ts",
+-            "e2e/project.stub.e2e.ts",
+-            "e2e/search.stub.e2e.ts",
+-            "e2e/shell.stub.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 12,
+-        "specs": [
+-            "e2e/external-links.stub.e2e.ts",
+-            "e2e/inbox-approval-layout.stub.e2e.ts",
+-            "e2e/inbox-drawer.stub.e2e.ts",
+-            "e2e/layout.stub.e2e.ts",
+-            "e2e/text-typed-blocks.stub.e2e.ts",
+-            "e2e/threads-order.stub.e2e.ts",
+-            "e2e/unknown-directive.stub.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/inbox-grouping.stub.e2e.ts",
+-            "e2e/inbox-reading-pane.stub.e2e.ts",
+-            "e2e/inbox-view.stub.e2e.ts",
+-            "e2e/priority-description.stub.e2e.ts",
+-            "e2e/priority-work-many.stub.e2e.ts",
+-            "e2e/smoke.stub.e2e.ts",
+-        ],
+-    },
+-    {
+-        "seconds": 35,
+-        "specs": [
+-            "e2e/inbox-search.stub.e2e.ts",
+-            "e2e/issue-header-layout.stub.e2e.ts",
+-            "e2e/keyboard-inbox.stub.e2e.ts",
+-            "e2e/keyboard-palette.stub.e2e.ts",
+-            "e2e/spec-primary.stub.e2e.ts",
+-        ],
+-    },
+-]
+-
+-BROWSER_SPLIT_SPECS = {
+-    "e2e/accessibility.e2e.ts": {
+-        "seconds": 105,
+-        "shards": [
+-            2001,
+-            2002,
+-            2003,
+-        ],
+-    },
+-    "e2e/agent-view-history.e2e.ts": {
+-        "seconds": 57,
+-        "shards": [
+-            2004,
+-            2005,
+-        ],
+-    },
+-    "e2e/agent-view.e2e.ts": {
+-        "seconds": 39,
+-        "shards": [
+-            2006,
+-            2007,
+-        ],
+-    },
+-    "e2e/artifact-dry-run.e2e.ts": {
+-        "seconds": 70,
+-        "shards": [
+-            2008,
+-            2009,
+-        ],
+-    },
+-    "e2e/ask-body-today.e2e.ts": {
+-        "seconds": 96,
+-        "shards": [
+-            2010,
+-            2011,
+-            2012,
+-        ],
+-    },
+-    "e2e/ask-card-rewrite.e2e.ts": {
+-        "seconds": 48,
+-        "shards": [
+-            2013,
+-            2014,
+-        ],
+-    },
+-    "e2e/ask-header-sweep.e2e.ts": {
+-        "seconds": 112,
+-        "shards": [
+-            2015,
+-            2016,
+-            2017,
+-            2018,
+-        ],
+-    },
+-    "e2e/bare-references.e2e.ts": {
+-        "seconds": 70,
+-        "shards": [
+-            2019,
+-            2020,
+-        ],
+-    },
+-    "e2e/csp.e2e.ts": {
+-        "seconds": 51,
+-        "shards": [
+-            2042,
+-            2043,
+-        ],
+-    },
+-    "e2e/deep-links.e2e.ts": {
+-        "seconds": 92,
+-        "shards": [
+-            2044,
+-            2045,
+-            2046,
+-        ],
+-    },
+-    "e2e/foot-sweep.e2e.ts": {
+-        "seconds": 178,
+-        "shards": [
+-            2047,
+-            2048,
+-            2049,
+-            2050,
+-            2051,
+-            2052,
+-        ],
+-    },
+-    "e2e/inbox-phone.e2e.ts": {
+-        "seconds": 43,
+-        "shards": [
+-            2053,
+-            2054,
+-        ],
+-    },
+-    "e2e/inbox.e2e.ts": {
+-        "seconds": 37,
+-        "shards": [
+-            2055,
+-            2056,
+-        ],
+-    },
+-    "e2e/issue-page-d.e2e.ts": {
+-        "seconds": 57,
+-        "shards": [
+-            2057,
+-            2058,
+-        ],
+-    },
+-    "e2e/issue-page-dashboard.e2e.ts": {
+-        "seconds": 37,
+-        "shards": [
+-            2059,
+-            2060,
+-        ],
+-    },
+-    "e2e/issue-page-h.e2e.ts": {
+-        "seconds": 56,
+-        "shards": [
+-            2061,
+-            2062,
+-        ],
+-    },
+-    "e2e/issue-page-i.e2e.ts": {
+-        "seconds": 215,
+-        "shards": [
+-            2063,
+-            2064,
+-            2065,
+-            2066,
+-            2067,
+-            2068,
+-            2069,
+-        ],
+-    },
+-    "e2e/issue-page-j.e2e.ts": {
+-        "seconds": 62,
+-        "shards": [
+-            2070,
+-            2071,
+-        ],
+-    },
+-    "e2e/issue-page-l.e2e.ts": {
+-        "seconds": 133,
+-        "shards": [
+-            2072,
+-            2073,
+-            2074,
+-            2075,
+-        ],
+-    },
+-    "e2e/issue-page-m.e2e.ts": {
+-        "seconds": 247,
+-        "shards": [
+-            2076,
+-            2077,
+-            2078,
+-            2079,
+-            2080,
+-            2081,
+-            2082,
+-            2083,
+-        ],
+-    },
+-    "e2e/issue-page-n-header.e2e.ts": {
+-        "seconds": 39,
+-        "shards": [
+-            2084,
+-            2085,
+-        ],
+-    },
+-    "e2e/issue-page-p.e2e.ts": {
+-        "seconds": 139,
+-        "shards": [
+-            2086,
+-            2087,
+-            2088,
+-            2089,
+-        ],
+-    },
+-    "e2e/issue-page-threads.e2e.ts": {
+-        "seconds": 150,
+-        "shards": [
+-            2090,
+-            2091,
+-            2092,
+-            2093,
+-            2094,
+-        ],
+-    },
+-    "e2e/issue-reference-count.e2e.ts": {
+-        "seconds": 10,
+-        "size": "small",
+-        "workers": 2,
+-        "shards": [
+-            2195,
+-        ],
+-    },
+-    "e2e/issues-table.e2e.ts": {
+-        "seconds": 94,
+-        "shards": [
+-            2095,
+-            2096,
+-            2097,
+-        ],
+-    },
+-    "e2e/keyboard-agents-picker.e2e.ts": {
+-        "seconds": 36,
+-        "shards": [
+-            2098,
+-            2099,
+-        ],
+-    },
+-    "e2e/keyed-writes.e2e.ts": {
+-        "seconds": 60,
+-        "shards": [
+-            2100,
+-            2101,
+-        ],
+-    },
+-    "e2e/markdown-table-width.e2e.ts": {
+-        "seconds": 156,
+-        "shards": [
+-            2128,
+-            2129,
+-            2130,
+-        ],
+-    },
+-    "e2e/phone-conversation.e2e.ts": {
+-        "seconds": 49,
+-        "shards": [
+-            2133,
+-            2134,
+-        ],
+-    },
+-    "e2e/priorities.e2e.ts": {
+-        "seconds": 148,
+-        "shards": [
+-            2135,
+-            2136,
+-            2137,
+-            2138,
+-            2139,
+-        ],
+-    },
+-    "e2e/push-device.e2e.ts": {
+-        "seconds": 45,
+-        "size": "small",
+-        "shards": [
+-            2188,
+-            2189,
+-            2190,
+-        ],
+-    },
+-    "e2e/scroll-box-names.e2e.ts": {
+-        "seconds": 110,
+-        "size": "small",
+-        "shards": [
+-            2186,
+-            2187,
+-            2191,
+-            2192,
+-            2193,
+-            2194,
+-        ],
+-    },
+-    "e2e/table-controls-interactions.e2e.ts": {
+-        "seconds": 455,
+-        "shards": [
+-            2140,
+-            2141,
+-            2142,
+-            2143,
+-            2144,
+-            2145,
+-            2146,
+-            2147,
+-            2148,
+-            2149,
+-            2150,
+-            2151,
+-            2152,
+-        ],
+-    },
+-    "e2e/table-controls.e2e.ts": {
+-        "seconds": 429,
+-        "shards": [
+-            2153,
+-            2154,
+-            2155,
+-            2156,
+-            2157,
+-            2158,
+-            2159,
+-            2160,
+-            2161,
+-            2162,
+-            2163,
+-            2164,
+-            2165,
+-        ],
+-    },
+-    "e2e/table-controls.stub.e2e.ts": {
+-        "seconds": 113,
+-        "shards": [
+-            2166,
+-            2167,
+-            2168,
+-        ],
+-    },
+-    "e2e/textarea-list-tab.e2e.ts": {
+-        "seconds": 43,
+-        "shards": [
+-            2170,
+-            2171,
+-        ],
+-    },
+-    "e2e/textarea-undo.e2e.ts": {
+-        "seconds": 379,
+-        "shards": [
+-            2172,
+-            2173,
+-            2174,
+-            2175,
+-            2176,
+-            2177,
+-            2178,
+-            2179,
+-            2180,
+-            2181,
+-            2182,
+-        ],
+-    },
+-    "e2e/writing-surfaces.e2e.ts": {
+-        "seconds": 76,
+-        "shards": [
+-            2183,
+-            2184,
+-            2185,
+-        ],
+-    },
+-}
+diff --git a/packages/dispatch/browser-legs.bzl b/packages/dispatch/browser-legs.bzl
+deleted file mode 100644
+index b631b8562aec658fad1578d06524f03df2cc2205..0000000000000000000000000000000000000000
+--- a/packages/dispatch/browser-legs.bzl
++++ /dev/null
+@@ -1,32 +0,0 @@
+-"""Which leg of the nightly's shard job each full-lane browser group runs on."""
+-
+-def browser_legs(seconds, names, legs):
+-    """Places the groups on the legs so that the legs end close together.
+-
+-    Longest group first, each onto the leg with the least seconds so far, the lower
+-    leg on a tie. The e2e_full_leg_<k> target runs the groups for leg k.
+-
+-    Args:
+-      seconds: each group's seconds: browser-groups.bzl's packing estimates, its specs' measured
+-        full-lane seconds summed. A group with none counts as the mean of the others.
+-      names: the groups' names.
+-      legs: how many legs the shard job runs.
+-
+-    Returns:
+-      A dict from each name to its leg, 1 to legs.
+-    """
+-    known = [seconds[name] for name in names if name in seconds]
+-    total = 0
+-    for value in known:
+-        total += value
+-    default = total // len(known) if known else 1
+-    seconds_on = [0] * legs
+-    placed = {}
+-    for _, name in sorted([(-seconds.get(name, default), name) for name in names]):
+-        best = 0
+-        for leg in range(1, legs):
+-            if seconds_on[leg] < seconds_on[best]:
+-                best = leg
+-        seconds_on[best] += seconds.get(name, default)
+-        placed[name] = best + 1
+-    return placed
+diff --git a/packages/dispatch/e2e/README.md b/packages/dispatch/e2e/README.md
+index b55b48442d54f79b58cef625573dcd62f645a4f8..f16c1ae3a6a34d52f099cbba4cedaa55c571b179 100644
+--- a/packages/dispatch/e2e/README.md
++++ b/packages/dispatch/e2e/README.md
+@@ -247,27 +247,27 @@ not claim those checks ran.
+ 
+ For a spec you add or change, run the Bazel target that owns it at the proposed head.
+ 
+-Each spec group target takes its inputs from a build action, `:e2e_<group>_closure`
+-(`e2e/import-closure.bzl`): the group's specs, their import closure, and what the closure's modules
+-read by path (`e2e/browser-reads.bzl`), which `e2e/browser-imports.ts` walks over the package's
+-modules (`:e2e_closure_srcs`) in the tree being built. It resolves each import with TypeScript's
++The parallel projects run one spec file per target. For example, run
++`bazel test //packages/dispatch:e2e_spec_inbox_threads` for `e2e/inbox-threads.e2e.ts`.
++Its `:e2e_spec_inbox_threads_closure` action stages the spec, its imports and the files they
++read by path (`e2e/browser-reads.bzl`). `e2e/browser-imports.ts` follows imports through
++the modules in `:e2e_closure_srcs`. It resolves each import with TypeScript's
+ resolver, under the options of the program that holds the module: `e2e/tsconfig.json` or a
+ program it references. A spec you add, remove or rename, or a module whose imports you change,
+ needs no file written again. An import of a file outside `:e2e_closure_srcs` fails that build, as
+ does a computed import outside a callback Playwright runs in the browser (`page.evaluate`,
+ `evaluateHandle`). The served web build provides modules for those callbacks.
+ 
+-`bazel test //packages/dispatch:e2e_full_suite` runs the numbered real and stub groups.
+-Their assignments are in `browser-groups.bzl`; standalone targets such as
+-`//packages/dispatch:e2e_chromium_bus` are declared separately in `BUILD.bazel`.
+-Only groups split across multiple targets declare `e2e/shard-weights.json` as runtime data.
+-The runner stages the tracked table beside `e2e/shard-reporter.ts`, without copying it into the generated import closure.
+-
+-Bazel runs the browser targets side by side, and none runs alone. Each full shard keeps its
+-writable files in its own test directory and holds its loopback ports until its services stop.
+-A target's `cpu:N` tag reserves the CPUs it uses at its busiest: a full shard runs one Playwright
+-worker, with its own Dispatch stack, for each CPU it reserves (`_FULL_SHARD_WORKERS`, or the
+-group's own `workers`, passed as `DISPATCH_E2E_CPU_BUDGET`), `e2e_chromium_alone` reserves the
++`bazel test //packages/dispatch:e2e_full_suite` runs every parallel real and stub target.
++`E2E_SPEC_PARTS` in `e2e/spec-targets.bzl` divides long files into numbered targets such as
++`e2e_spec_accessibility_part_1`. The parts share the file's closure. Only split targets read
++`e2e/shard-weights.json` to place rows. Standalone targets such as `e2e_chromium_bus` run separately.
++
++Each target owns its writable files and holds its loopback ports until its services stop.
++An ordinary spec runs one Playwright worker. Split parts and the issue reference count spec
++run two. Each real worker has its own Dispatch stack. `DISPATCH_E2E_CPU_BUDGET` sets the
++worker count. The `cpu:N` tag reserves one CPU per worker plus one per real target to run
++its services. `e2e_chromium_alone` reserves the
+ four CPUs of a CI test runner (its clock tests count main-thread time, which a test beside it
+ would add to), and every other target reserves the 90th percentile of the cores it used alone,
+ read once a second. Because no target uses much more than it reserves, the clock targets' bounds
+@@ -395,8 +395,8 @@ server's `migrate` (`e2e/migrate-database.sh`), so a stack's server boots on a
+ migrated database instead of migrating its own; a run with Dispatch B of another
+ build, or an IAP pair, migrates at each server's boot as before. Where `DISPATCH_E2E_PG_TEMPLATE`
+ names the archive of a prebuilt, migrated cluster (`:layout_postgres_template`), each stack unpacks that
+-archive into its own directory, so a run neither creates a cluster nor migrates one: the layout shards, `e2e_embedder`,
+-`e2e_firefox_alone` and the verified GitHub targets start so. Either way the server runs with
++archive into its own directory. The parallel real targets, layout shards, `e2e_embedder`,
++`e2e_firefox_alone` and the verified GitHub targets start this way. Either way the server runs with
+ crash safety off (`fsync`, `full_page_writes`, `synchronous_commit`), so no
+ commit waits for the disk: a database you name in `DATABASE_URL` keeps its
+ own settings, and where its commits wait for a disk that stalls, a write a
+@@ -753,7 +753,7 @@ A target fails when the rows it selects differ from its lane's list, so a spec t
+ It also fails when a row placed on its shard ends in any way but passed, a skip included: the profile runs one browser, and none of its specs declares a skip.
+ It keeps the names of the rows it selected and passed under `rows/` in its undeclared outputs, and `e2e/tools/leg-rows.ts` checks from the lists of a lane's targets that each row passed on exactly one.
+ When a target comes near its 60 s, read the row times again from the targets' `playwright-report.json` files, or raise the lane's `shards` in `_VERIFIED_GITHUB_LANES` (`packages/dispatch/BUILD.bazel`).
+-The specs and the modules they import come from the lane's `:e2e_verified_github_<lane>_closure`, as for a spec group, so an edit of a file the lane never reads leaves its results cached.
++The specs and the modules they import come from the lane's `:e2e_verified_github_<lane>_closure`, as for a parallel spec, so an edit of a file the lane never reads leaves its results cached.
+ A program that the harness starts by path is no import: name it in the lane's `programs`, or in the targets' `data` when both lanes start it.
+ 
+ Each command starts with `packages/dispatch/e2e/tools/dispatch-browser-built-inputs.sh`, which exports the paths of the built programs in the target's runfiles, and then runs `e2e/multiprocess-run.sh`.
+@@ -2053,7 +2053,7 @@ another tab's sign-out on the lease that tab renews (`SIGN_OUT_RENEW_MS`,
+ `nestingLayoutProject`:
+ `chromium-layout`, the one project of `e2e/deep-layout.e2e.ts` and `e2e/shallow-layout.e2e.ts`
+ (`nestingLayoutSpecs`, e2e/configurations.ts), which `chromium`, `iphone`, `webkit` and `firefox` ignore.
+-Each layout target runs a separate Playwright shard with four workers. The other spec groups do not select this project.
++Each layout target runs a separate Playwright shard with four workers. The parallel projects skip these files.
+ It stays in the default selection, unlike the `-alone` and bus projects.
+ `retries: 0`, so a layout check that fails once fails the target rather than passing on a retry,
+ and the target's deadline, read from one attempt per row, holds each run.
+diff --git a/packages/dispatch/e2e/browser-step-specs.bzl b/packages/dispatch/e2e/browser-step-specs.bzl
+index 24373759e430276574f5e19a2911e6345485c5e2..5aa5554d397e220d52b23eee3e4a17081008f2fe 100644
+--- a/packages/dispatch/e2e/browser-step-specs.bzl
++++ b/packages/dispatch/e2e/browser-step-specs.bzl
+@@ -1,4 +1,4 @@
+-"""The spec files no browser spec group runs, which the step targets of the BUILD file run."""
++"""Specs that run in separate steps outside the parallel browser projects."""
+ 
+ E2E_CLOCK_SPECS = [
+     "e2e/agent-workspace-budget.e2e.ts",
+diff --git a/packages/dispatch/e2e/harness-pool.ts b/packages/dispatch/e2e/harness-pool.ts
+index 9703e29db4fb75c19c444bb8be3991c4ced05a9b..f54bc5ed241fba31ef4b64c96f9f46e47a3bb0f8 100644
+--- a/packages/dispatch/e2e/harness-pool.ts
++++ b/packages/dispatch/e2e/harness-pool.ts
+@@ -469,7 +469,10 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
+         ? stackBus({ dir: runDir, env })
+         : undefined;
+     const startStack = async (index: number): Promise<void> => {
+-      const logDir = count === 1 ? undefined : join(runDir, `worker-${index}`, "log");
++      const logDir =
++        count > 1 || env.DISPATCH_E2E_LEG_NAME?.startsWith("full-shard-")
++          ? join(runDir, `worker-${index}`, "log")
++          : undefined;
+       const processLogDir =
+         harnessProcessCount === 2 ? join(runDir, `worker-${index}`, "processes") : undefined;
+       const database =
+diff --git a/packages/dispatch/e2e/run-browser-shard.sh b/packages/dispatch/e2e/run-browser-shard.sh
+index e3a14bffd9491069f42d56c80c7c7babd0bf7d39..b1799245bfdda5de25a5fcb478340df9bb2bbf92 100755
+--- a/packages/dispatch/e2e/run-browser-shard.sh
++++ b/packages/dispatch/e2e/run-browser-shard.sh
+@@ -23,5 +23,8 @@ fi
+ if [[ -n ${PGBIN:-} ]]; then
+   export DISPATCH_E2E_PG_BIN=$PGBIN
+ fi
++if [[ -n ${BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE:-} ]]; then
++  export DISPATCH_E2E_PG_TEMPLATE="${TEST_SRCDIR:?}/$BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE"
++fi
+ export GIO_USE_NETWORK_MONITOR=base
+ exec "$@"
+diff --git a/packages/dispatch/e2e/shard-weights.json b/packages/dispatch/e2e/shard-weights.json
+index 9d23da882155f906e1844e608e7822e91e19e91c..db1c70abbb8e36d8dbf01f3e89157e564128881e 100644
+--- a/packages/dispatch/e2e/shard-weights.json
++++ b/packages/dispatch/e2e/shard-weights.json
+@@ -1597,6 +1597,27 @@
+         "each Download version link names the download address and each picture the version address @webkit @firefox": 3.34,
+         "the spec saves as spec.md holding its Markdown @webkit @firefox": 2.42
+       },
++      "editor-flush.e2e.ts": {
++        "safe delete: flush: Reload button: an input-method composition or a character typed in the press's task is in the document or a saved row after the reload (character)": 1.06,
++        "safe delete: flush: Reload button: an input-method composition or a character typed in the press's task is in the document or a saved row after the reload (composition)": 1.05,
++        "safe delete: flush: an input-method composition or a character meets a 4409 close and ends in a saved row the panel shows (character)": 2.88,
++        "safe delete: flush: an input-method composition or a character meets a 4409 close and ends in a saved row the panel shows (composition)": 2.11,
++        "safe delete: flush: an input-method composition or a character meets a 4410 close and ends in a saved row the panel shows (character)": 1.04,
++        "safe delete: flush: an input-method composition or a character meets a 4410 close and ends in a saved row the panel shows (composition)": 1.16,
++        "safe delete: flush: an input-method composition or a character meets the switch to the deleted-document page and ends in a saved row the panel shows (character)": 1.06,
++        "safe delete: flush: an input-method composition or a character meets the switch to the deleted-document page and ends in a saved row the panel shows (composition)": 1.1,
++        "safe delete: flush: browser reload: an input-method composition or a character typed as the page goes is in the document or a saved row after it (character)": 1.13,
++        "safe delete: flush: browser reload: an input-method composition or a character typed as the page goes is in the document or a saved row after it (composition)": 0.93,
++        "safe delete: flush: chunk failure: a chunk that fails to download while the page holds unsaved input reloads only once the input is a saved row": 2.14,
++        "safe delete: flush: chunk failure: a chunk that fails to download while the page's input is saved reloads at once": 0.78,
++        "safe delete: flush: navigation to another site and back: an input-method composition or a character typed as the page goes is in the document or a saved row after it (character)": 1.25,
++        "safe delete: flush: navigation to another site and back: an input-method composition or a character typed as the page goes is in the document or a saved row after it (composition)": 1.02,
++        "safe delete: flush: refused save: input IndexedDB refuses meets a 4410 close, shows as not saved and never as saved, and Copy text returns it": 1.14,
++        "safe delete: flush: tab close and a new tab: an input-method composition or a character typed as the page goes is in the document or a saved row after it (character)": 1.34,
++        "safe delete: flush: tab close and a new tab: an input-method composition or a character typed as the page goes is in the document or a saved row after it (composition)": 1.13,
++        "safe delete: flush: two tabs of one document that load together with kept input store each edit once": 46.31,
++        "safe delete: flush: unload commit: the run records whether Chromium commits a row's write the page starts in pagehide, and the page writes its localStorage copy as the build ships": 21.32
++      },
+       "editor-paste.e2e.ts": {
+         "a pipe after two backslashes ends a table cell in Go as in the editor": 4.18,
+         "a table whose first row is empty, pasted into a callout, keeps its cells": 3.87,
+@@ -1617,6 +1638,61 @@
+         "Backspace over a task's words, then Tab, stores the plain item and the document loads": 5.01,
+         "a document whose stored tree already holds an emptied task over a list loads with no edit": 4.11
+       },
++      "focus-after-landing.e2e.ts": {
++        "Answer by Ctrl+Enter (Cmd+Enter on macOS) in the answer box at 1024 px as the last item hands the focus on once its write lands": 0.85,
++        "Answer by Ctrl+Enter (Cmd+Enter on macOS) in the answer box at 1024 px with another ask left hands the focus on once its write lands": 0.9,
++        "Answer by Ctrl+Enter (Cmd+Enter on macOS) in the answer box at 1280 px as the last item hands the focus on once its write lands": 0.88,
++        "Answer by Ctrl+Enter (Cmd+Enter on macOS) in the answer box at 1280 px with another ask left hands the focus on once its write lands": 0.92,
++        "Answer by Enter in an option at 1024 px as the last item hands the focus on once its write lands": 0.85,
++        "Answer by Enter in an option at 1024 px with another ask left hands the focus on once its write lands": 0.9,
++        "Answer by Enter in an option at 1280 px as the last item hands the focus on once its write lands": 0.84,
++        "Answer by Enter in an option at 1280 px with another ask left hands the focus on once its write lands": 0.9,
++        "Answer pressed from the keyboard at 1024 px as the last item hands the focus on once its write lands": 0.85,
++        "Answer pressed from the keyboard at 1024 px with another ask left hands the focus on once its write lands": 0.97,
++        "Answer pressed from the keyboard at 1280 px as the last item hands the focus on once its write lands": 0.9,
++        "Answer pressed from the keyboard at 1280 px with another ask left hands the focus on once its write lands": 1.0,
++        "Approve on an approval at 1024 px as the last item hands the focus on once its review lands": 1.07,
++        "Approve on an approval at 1024 px with another ask left hands the focus on once its review lands": 1.09,
++        "Approve on an approval at 1280 px as the last item hands the focus on once its review lands": 0.97,
++        "Approve on an approval at 1280 px with another ask left hands the focus on once its review lands": 1.06,
++        "Assign to me at 1024 px as the last item hands the focus on once its write lands": 0.78,
++        "Assign to me at 1024 px with another ask left hands the focus on once its write lands": 0.94,
++        "Assign to me at 1280 px as the last item hands the focus on once its write lands": 0.79,
++        "Assign to me at 1280 px with another ask left hands the focus on once its write lands": 0.97,
++        "Assign to me in the Unassigned view hands the focus on once its write lands": 1.12,
++        "Cancel of Change answer pressed from the keyboard in a listed Done row whose thread stays dismissed hands the focus on": 0.82,
++        "Cancel of Change answer pressed from the keyboard in a row the column keeps after the list dropped it hands the focus on": 0.98,
++        "Decline to answer through its confirmation at 1024 px as the last item hands the focus on once its write lands": 0.79,
++        "Decline to answer through its confirmation at 1024 px with another ask left hands the focus on once its write lands": 0.85,
++        "Decline to answer through its confirmation at 1280 px as the last item hands the focus on once its write lands": 0.82,
++        "Decline to answer through its confirmation at 1280 px with another ask left hands the focus on once its write lands": 0.83,
++        "Discard draft of a stopped Send pressed from the keyboard in a listed Inbox comment thread at 1280 px hands the focus to the thread box's field": 10.43,
++        "Hand to at 1024 px as the last item hands the focus on once its write lands": 0.78,
++        "Hand to at 1024 px with another ask left hands the focus on once its write lands": 0.86,
++        "Hand to at 1280 px as the last item hands the focus on once its write lands": 0.79,
++        "Hand to at 1280 px with another ask left hands the focus on once its write lands": 0.83,
++        "Request changes on an approval at 1024 px as the last item hands the focus on once its review lands": 1.18,
++        "Request changes on an approval at 1024 px with another ask left hands the focus on once its review lands": 1.16,
++        "Request changes on an approval at 1280 px as the last item hands the focus on once its review lands": 1.04,
++        "Request changes on an approval at 1280 px with another ask left hands the focus on once its review lands": 1.1,
++        "Retry of a kept Save answer pressed from the keyboard in a Done row the column keeps after the list dropped it hands the focus on once its write lands": 1.66,
++        "Save answer of Change answer focused once the row is kept and pressed from the keyboard in an Inbox ask row the column keeps after the list dropped it hands the focus on once its write lands": 1.84,
++        "Save answer of Change answer focused while its row was listed and pressed from the keyboard in an Inbox ask row the column keeps after the list dropped it hands the focus on once its write lands": 1.91,
++        "Save answer of Change answer pressed from the keyboard in a Done row the column keeps after the list dropped it hands the focus on once Dispatch refuses it for an answer changed elsewhere": 2.31,
++        "Save answer of Change answer pressed from the keyboard in a Done row the column keeps after the list dropped it hands the focus on once its write lands": 1.14,
++        "Save answer of Change answer pressed from the keyboard in an Inbox ask row the column keeps for its unsent answer after the list dropped it hands the focus to the row's scroller once its write lands": 2.19,
++        "Save answer of Change answer pressed from the keyboard in an Inbox thread row the column keeps after the list dropped it hands the focus on once its write lands": 1.34,
++        "Snooze selected from the keyboard with Later folded at 1024 px as the last item hands the focus on once its write lands": 0.79,
++        "Snooze selected from the keyboard with Later folded at 1024 px with another ask left hands the focus on once its write lands": 0.85,
++        "Snooze selected from the keyboard with Later folded at 1280 px as the last item hands the focus on once its write lands": 0.8,
++        "Snooze selected from the keyboard with Later folded at 1280 px with another ask left hands the focus on once its write lands": 0.83,
++        "Un-snooze hands the focus on once its write lands": 1.01,
++        "at 1280 px the reader's own Priority pick that takes the open last row out of the priority filter while the pointer rests on it hands the focus to the Inbox list once the pointer leaves after the pick landed": 0.75,
++        "below 1280 px Cancel of Change answer pressed from the keyboard in a Done row the reading view keeps after the list dropped it moves the view to the next row and hands the focus to its scroller": 0.93,
++        "below 1280 px Save answer of Change answer pressed from the keyboard in a Done row the reading view keeps after the list dropped it moves the view to the next row and hands the focus to its scroller once its write lands": 1.07,
++        "below 1280 px the reader's own Priority pick that takes the open row out of the priority filter moves the view to the next row and hands the focus to its scroller": 0.88,
++        "below 1280 px the reader's own question back from the keyboard in Blocked on you moves the view to the next row and hands the focus to its scroller": 1.03
++      },
+       "followers.e2e.ts": {
+         "the ask card lists every session that wrote to the ask and a human can unfollow one": 2.79,
+         "the ask card lists the issue's subscribers and removing one cuts the issue subscription": 2.24
+@@ -1717,6 +1793,56 @@
+         "a long streamed turn still ends formatted when the parse worker's chunk cannot load": 2.17,
+         "a reader who opens the live view while a long turn streams is never shown a frame's text in front of the body @webkit @firefox": 10.07
+       },
++      "held-focus.e2e.ts": {
++        "Approval Reason box keeps keyboard focus while requesting changes": 0.94,
++        "Approval Request changes opener keeps keyboard focus while requesting changes": 0.92,
++        "Architecture Refresh keeps keyboard focus while syncing": 0.57,
++        "Assign to me keeps keyboard focus during assignment": 0.74,
++        "Close issue keeps keyboard focus during its issue write": 0.8,
++        "Create issue Create anyway keeps keyboard focus during creation": 0.66,
++        "Create issue Spec box keeps keyboard focus during creation": 0.62,
++        "Create issue Title box keeps keyboard focus during creation": 0.62,
++        "Decision Keep keeps keyboard focus during its write": 0.72,
++        "Decision Kept Send change keeps keyboard focus during its write": 1.38,
++        "Decision Send change keeps keyboard focus during its write": 0.93,
++        "Decline keeps keyboard focus while declining an ask": 0.81,
++        "Dismissed Show more keeps keyboard focus while loading the next page": 0.97,
++        "Expired credential Dismiss keeps keyboard focus during dismissal": 0.57,
++        "Inbox Ask back instead keeps keyboard focus during its write": 0.79,
++        "Inbox Other option keeps keyboard focus during its write": 0.83,
++        "Inbox Ship option keeps keyboard focus during its write": 0.79,
++        "Inbox answer box keeps keyboard focus during its write": 0.83,
++        "Issue thread Send keeps keyboard focus while sending": 0.82,
++        "Issue thread message box keeps keyboard focus while sending": 0.81,
++        "Issue-page Kept Retry hands focus to its decision row": 2.25,
++        "Issue-page Kept Send change keeps focus through removal": 1.76,
++        "Machine login Approve keeps keyboard focus during its request": 1.28,
++        "Machine login Deny keeps keyboard focus during its request": 1.27,
++        "Machine login Look up keeps keyboard focus during its request": 1.31,
++        "Mention delivery Retry keeps keyboard focus while retrying": 2.14,
++        "New token Act as you scope keeps keyboard focus while minting": 0.6,
++        "New token Approve and control credentials scope keeps keyboard focus while minting": 0.59,
++        "New token Read only scope keeps keyboard focus while minting": 0.59,
++        "New token Set P0 scope keeps keyboard focus while minting": 0.57,
++        "Parent status choice Move them with it keeps keyboard focus during the move": 1.11,
++        "Parent status choice Unlink them keeps keyboard focus during the move": 0.99,
++        "Pin keeps keyboard focus during its issue write": 0.76,
++        "Rebuild from the latest version keeps keyboard focus while rebuilding": 0.83,
++        "Referenced by Retry keeps keyboard focus while reading references again": 2.23,
++        "Release keeps keyboard focus during its issue write": 0.78,
++        "Reopen issue keeps keyboard focus during its issue write": 0.81,
++        "Reply box keeps keyboard focus while replying to a settled ask": 0.76,
++        "Sign out keeps keyboard focus while signing out": 0.82,
++        "Status select keeps keyboard focus during its issue write": 0.81,
++        "Thread card Mark read keeps keyboard focus during its write": 0.83,
++        "Un-snooze keeps keyboard focus during its write": 0.8,
++        "Unfollow keeps keyboard focus while its confirmation writes": 0.86,
++        "Unsubscribe keeps keyboard focus while its confirmation writes": 0.86,
++        "Version Name toolbar opener keeps keyboard focus while naming a version": 0.85,
++        "Version Save keeps keyboard focus while naming a version": 0.83,
++        "Version What changed? keeps keyboard focus while naming a version": 0.87,
++        "decline note box keeps keyboard focus while declining an ask": 0.8
++      },
+       "held-sends.e2e.ts": {
+         "a docked Conversation send refused while the reader is on the Inbox is there on the return": 2.09,
+         "a docked Reply on a different comment redirects onto the one whose refusal it holds": 2.1,
+@@ -4574,7 +4700,7 @@
+     }
+   },
+   "source": {
+-    "command": "bun e2e/tools/shard-weights.ts --main 28; weights for renamed rows come from their old titles in the same runs",
++    "command": "bun e2e/tools/shard-weights.ts --main 28; weights for renamed rows come from their old titles in the same runs\nChromium weights for editor-flush, focus-after-landing and held-focus use the measured test.xml rows from 63a22c4d3e61124329f58b89aae02c167f70bcb9 (Build Service 20261224T202313Z-28802f2307dd-7890 and its companion runs).",
+     "read": "2026-12-08T15:26:50.907Z",
+     "runs": [
+       {
+diff --git a/packages/dispatch/e2e/spec-targets.bzl b/packages/dispatch/e2e/spec-targets.bzl
+new file mode 100644
+index 0000000000000000000000000000000000000000..64fffd041f51a1c917bc9cff7de8e7970943e211
+--- /dev/null
++++ b/packages/dispatch/e2e/spec-targets.bzl
+@@ -0,0 +1,130 @@
++"""The names and identity numbers of the per-spec browser targets of packages/dispatch/BUILD.bazel.
++
++A spec file `e2e/<path>.e2e.ts` runs in `//packages/dispatch:e2e_spec_<id>`, where `<id>` is
++`<path>` with every character other than `a-z` and `0-9` changed to `_`. A spec of
++E2E_SPEC_PARTS runs in that many targets, `e2e_spec_<id>_part_<k>`, each Playwright's `--shard`
++of its rows. Each target's `e2e-shard:` tag and its records' name carry spec_number.
++"""
++
++_ID_CHARACTERS = "abcdefghijklmnopqrstuvwxyz0123456789"
++
++_SPEC_NUMBER_SALT = {}
++
++E2E_SPEC_PARTS = {
++    "e2e/accessibility.e2e.ts": 3,
++    "e2e/agent-view-history.e2e.ts": 2,
++    "e2e/agent-view.e2e.ts": 2,
++    "e2e/artifact-dry-run.e2e.ts": 2,
++    "e2e/ask-body-today.e2e.ts": 3,
++    "e2e/ask-card-rewrite.e2e.ts": 2,
++    "e2e/ask-header-sweep.e2e.ts": 4,
++    "e2e/bare-references.e2e.ts": 2,
++    "e2e/csp.e2e.ts": 2,
++    "e2e/deep-links.e2e.ts": 3,
++    "e2e/editor-flush.e2e.ts": 3,
++    "e2e/focus-after-landing.e2e.ts": 2,
++    "e2e/foot-sweep.e2e.ts": 6,
++    "e2e/held-focus.e2e.ts": 2,
++    "e2e/inbox-phone.e2e.ts": 2,
++    "e2e/inbox.e2e.ts": 2,
++    "e2e/issue-page-d.e2e.ts": 2,
++    "e2e/issue-page-dashboard.e2e.ts": 2,
++    "e2e/issue-page-h.e2e.ts": 2,
++    "e2e/issue-page-i.e2e.ts": 7,
++    "e2e/issue-page-j.e2e.ts": 2,
++    "e2e/issue-page-l.e2e.ts": 4,
++    "e2e/issue-page-m.e2e.ts": 8,
++    "e2e/issue-page-n-header.e2e.ts": 2,
++    "e2e/issue-page-p.e2e.ts": 4,
++    "e2e/issue-page-threads.e2e.ts": 5,
++    "e2e/issues-table.e2e.ts": 3,
++    "e2e/keyboard-agents-picker.e2e.ts": 2,
++    "e2e/keyed-writes.e2e.ts": 2,
++    "e2e/markdown-table-width.e2e.ts": 3,
++    "e2e/phone-conversation.e2e.ts": 2,
++    "e2e/priorities.e2e.ts": 5,
++    "e2e/push-device.e2e.ts": 3,
++    "e2e/reference-picker.e2e.ts": 2,
++    "e2e/scroll-box-names.e2e.ts": 6,
++    "e2e/table-controls-interactions.e2e.ts": 13,
++    "e2e/table-controls.e2e.ts": 13,
++    "e2e/table-controls.stub.e2e.ts": 3,
++    "e2e/textarea-list-tab.e2e.ts": 2,
++    "e2e/textarea-undo.e2e.ts": 11,
++    "e2e/writing-surfaces.e2e.ts": 3,
++}
++
++_MEDIUM_TARGETS = {
++    "e2e_spec_agent_tokens": True,
++    "e2e_spec_agent_workspace": True,
++    "e2e_spec_approval": True,
++    "e2e_spec_ask_card_define_ends": True,
++    "e2e_spec_ask_card_quote": True,
++    "e2e_spec_ask_card_rewrite_instructions": True,
++    "e2e_spec_board": True,
++    "e2e_spec_compose_wait": True,
++    "e2e_spec_conversation": True,
++    "e2e_spec_document_table_edit": True,
++    "e2e_spec_done": True,
++    "e2e_spec_inbox_reading_pane": True,
++    "e2e_spec_insert_menu_items": True,
++    "e2e_spec_issue": True,
++    "e2e_spec_issue_page_q": True,
++    "e2e_spec_kept_edits": True,
++    "e2e_spec_keyed_writes_part_2": True,
++    "e2e_spec_refetch_budget": True,
++    "e2e_spec_search": True,
++    "e2e_spec_spec_form": True,
++    "e2e_spec_task_comment_drawing": True,
++    "e2e_spec_task_form": True,
++    "e2e_spec_textarea_list_continue": True,
++    "e2e_spec_whole_text_input": True,
++}
++
++def spec_id(path):
++    """Turn the path under e2e/ into the common stem for all parts of a spec."""
++    if not path.startswith("e2e/") or not path.endswith(".e2e.ts"):
++        fail("%s is no spec file under e2e/" % path)
++    name = path[len("e2e/"):-len(".e2e.ts")]
++    return "".join([character if character in _ID_CHARACTERS else "_" for character in name.elems()])
++
++def spec_number(path, suffix):
++    """A target's identity number, 1000000 to 9999999, from its spec file and its suffix."""
++    key = path + suffix
++    return 1000000 + hash(key + _SPEC_NUMBER_SALT.get(key, "")) % 9000000
++
++def spec_targets(specs):
++    """Assign a unique Bazel label and browser record number to each part."""
++    targets = []
++    names = {}
++    holders = {}
++    for spec in sorted(specs):
++        parts = E2E_SPEC_PARTS.get(spec, 1)
++        if spec in E2E_SPEC_PARTS and parts < 2:
++            fail("%s needs at least two parts in E2E_SPEC_PARTS" % spec)
++        for part in range(1, parts + 1):
++            suffix = "_part_%d" % part if parts > 1 else ""
++            name = "e2e_spec_" + spec_id(spec) + suffix
++            if name in names:
++                fail("Specs %s and %s both map to %s" % (names[name], spec, name))
++            names[name] = spec
++            number = spec_number(spec, suffix)
++            if number in holders:
++                fail("%s and %s both take number %d. Add a salt in _SPEC_NUMBER_SALT." %
++                     (holders[number], name, number))
++            holders[number] = name
++            medium = name in _MEDIUM_TARGETS
++            targets.append({
++                "mode": "stub" if spec.endswith(".stub.e2e.ts") else "real",
++                "name": name,
++                "size": "medium" if medium else "small",
++                "timeout": "moderate" if medium else "short",
++                "number": number,
++                "spec": spec,
++                "workers": 2 if parts > 1 or spec == "e2e/issue-reference-count.e2e.ts" else 1,
++                "split": "%d/%d" % (part, parts) if parts > 1 else None,
++            })
++    for spec in E2E_SPEC_PARTS:
++        if spec not in specs:
++            fail("E2E_SPEC_PARTS names %s, which no per-spec target runs" % spec)
++    return targets
+diff --git a/packages/dispatch/e2e/tools/dispatch-browser-target-rows.ts b/packages/dispatch/e2e/tools/dispatch-browser-target-rows.ts
+index 6cb3cc0b98348b79364435935ff83d1538ab0878..6d0d32f01667f51e183406cc02622e633deef50a 100644
+--- a/packages/dispatch/e2e/tools/dispatch-browser-target-rows.ts
++++ b/packages/dispatch/e2e/tools/dispatch-browser-target-rows.ts
+@@ -227,8 +227,8 @@ export function targetRowFaults(
+       }
+       if (Number(seconds) > GROUP_SECONDS) {
+         slow.push(
+-          `${shown(target)} took ${seconds} s, more than the ${GROUP_SECONDS} s a spec group ` +
+-            "may take: move specs from its list in packages/dispatch/browser-groups.bzl to a shorter group"
++          `${shown(target)} took ${seconds} s, more than the ${GROUP_SECONDS} s a browser target ` +
++            "may take. Check its split in E2E_SPEC_PARTS in packages/dispatch/e2e/spec-targets.bzl"
+         );
+       }
+     }

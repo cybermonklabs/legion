@@ -1,0 +1,164 @@
+diff --git a/packages/dispatch/e2e/editor-flush.e2e.ts b/packages/dispatch/e2e/editor-flush.e2e.ts
+index bd3f44cd5..34d4a3a1c 100644
+--- a/packages/dispatch/e2e/editor-flush.e2e.ts
++++ b/packages/dispatch/e2e/editor-flush.e2e.ts
+@@ -755,7 +755,9 @@ test("safe delete: flush: two tabs of one document that load together with kept
+   browser,
+ }) => {
+   test.setTimeout(300_000);
++  console.log(`browser phase ${Date.now() / 1000} two-tab callback starts`);
+   const document = await flushDocument("Flush two tabs notes");
++  console.log(`browser phase ${Date.now() / 1000} two-tab document fixture ready`);
+   const alice = await asUser(browser, "alice");
+   let heldUntil = 0;
+   try {
+@@ -813,8 +815,10 @@ test("safe delete: flush: two tabs of one document that load together with kept
+     );
+     const second = await alice.newPage();
+     const holdMs = 45_000;
++    console.log(`browser phase ${Date.now() / 1000} request the 45-second hold`);
+     await holdPersistence(document.id, holdMs);
+     const heldAt = Date.now();
++    console.log(`browser phase ${heldAt / 1000} the hold request returned`);
+     heldUntil = heldAt + holdMs;
+     await Promise.all([going.reload(), second.goto(document.path)]);
+     expect(waiting, "both loads asked for the entry chunk").toHaveLength(2);
+diff --git a/packages/dispatch/e2e/run-browser-shard.sh b/packages/dispatch/e2e/run-browser-shard.sh
+index b1799245b..89d1173aa 100755
+--- a/packages/dispatch/e2e/run-browser-shard.sh
++++ b/packages/dispatch/e2e/run-browser-shard.sh
+@@ -1,5 +1,6 @@
+ #!/usr/bin/env bash
+ set -euo pipefail
++printf 'browser phase %s runner entry\n' "$EPOCHREALTIME"
+ unset GITHUB_WORKSPACE
+ scratch=${TMPDIR:?the Bun runner must supply a short private temporary directory}/browser
+ mkdir -p "${TEST_TMPDIR:?Bazel must supply a private test directory}/browser"
+diff --git a/packages/dispatch/e2e/tools/dispatch-browser-built-inputs.sh b/packages/dispatch/e2e/tools/dispatch-browser-built-inputs.sh
+index ad159c9f9..164d10f06 100755
+--- a/packages/dispatch/e2e/tools/dispatch-browser-built-inputs.sh
++++ b/packages/dispatch/e2e/tools/dispatch-browser-built-inputs.sh
+@@ -8,6 +8,7 @@ usage() {
+   exit 2
+ }
+ 
++printf 'browser phase %s resolve built inputs\n' "$EPOCHREALTIME"
+ runfiles=${TEST_SRCDIR:-${RUNFILES_DIR:-}}
+ [ -n "$runfiles" ] || { echo "dispatch-browser-built-inputs.sh: neither TEST_SRCDIR nor RUNFILES_DIR names the runfiles" >&2; exit 2; }
+ resolve() {
+diff --git a/packages/dispatch/e2e/tools/dispatch-browser-shard-suite.sh b/packages/dispatch/e2e/tools/dispatch-browser-shard-suite.sh
+index 6ddbe306c..e5e1d412d 100755
+--- a/packages/dispatch/e2e/tools/dispatch-browser-shard-suite.sh
++++ b/packages/dispatch/e2e/tools/dispatch-browser-shard-suite.sh
+@@ -99,6 +99,8 @@ collection="$GITHUB_WORKSPACE/packages/envoy/internal/tests3/one-collection.sh"
+ source "$GITHUB_WORKSPACE/scripts/e2e/lib/process-tree.sh"
+ sampler=
+ store=
++store_filer=
++store_s3=
+ readiness=
+ ready_bound=
+ browser=
+@@ -166,7 +168,8 @@ finish() {
+     if [ "$#" -gt 0 ]; then
+       check_step=check-log
+       echo "file-store no-growth check: a stop signal (exit $status) ended the run and reaches the store too, so the check reads the store's log alone"
+-    elif [ -z "$(proc_start "$store")" ]; then
++    elif [ -z "$(proc_start "$store")" ] || [ -z "$(proc_start "$store_filer")" ] ||
++      [ -z "$(proc_start "$store_s3")" ]; then
+       echo "::error::the target's file store stopped during the browser run"
+       cleanup_status=1
+     fi
+@@ -244,6 +247,7 @@ workers=${DISPATCH_E2E_CPU_BUDGET:-}
+ 
+ if [ "$stack" = real ]; then
+ 
++printf 'browser phase %s reserve store ports\n' "$EPOCHREALTIME"
+ coproc BROWSER_PORTS { exec python3 "$GITHUB_WORKSPACE/packages/dispatch/e2e/dispatch-browser-ports.py"; }
+ port_keeper=${BROWSER_PORTS_PID:-}
+ port_fd=${BROWSER_PORTS[0]:-}
+@@ -259,10 +263,6 @@ done
+ [ -z "${extra:-}" ] || { echo "::error::port allocator returned extra values: $ports" >&2; exit 1; }
+ export SEAWEED_MASTER_PORT=$master SEAWEED_MASTER_GRPC_PORT=$master_grpc
+ export SEAWEED_FILER_PORT=$filer SEAWEED_FILER_GRPC_PORT=$filer_grpc
+-store_ports=(-master.port="$master" -master.port.grpc="$master_grpc"
+-  -filer.port="$filer" -filer.port.grpc="$filer_grpc"
+-  -volume.port="$volume" -volume.port.grpc="$volume_grpc"
+-  -s3.port="$s3" -s3.port.grpc="$s3_grpc")
+ 
+ export DISPATCH_E2E_FILE_STORE_ENDPOINT="http://127.0.0.1:$s3"
+ export DISPATCH_E2E_FILE_STORE_BUCKET=dispatch-e2e-files
+@@ -274,12 +274,40 @@ done
+ export DISPATCH_E2E_FILE_STORE_STACK_BUCKETS=$stack_buckets
+ store_collections=$filer_collection,$DISPATCH_E2E_FILE_STORE_BUCKET,$stack_buckets
+ mkdir -p "$RUNNER_TEMP/weed"
+-weed server -s3 -dir="$RUNNER_TEMP/weed" -ip=127.0.0.1 "${store_ports[@]}" \
+-  -filer.localSocket="$RUNNER_TEMP/filer.sock" -s3.localSocket="$RUNNER_TEMP/s3.sock" \
+-  -volume.max=0 -master.volumeSizeLimitMB=128 \
+-  -master.raftHashicorp -master.raftBootstrap -filer.collection="$filer_collection" \
+-  > "$RUNNER_TEMP/weed.log" 2>&1 &
++printf 'browser phase %s start SeaweedFS\n' "$EPOCHREALTIME"
++weed server -dir="$RUNNER_TEMP/weed" -ip=127.0.0.1 \
++  -master.port="$master" -master.port.grpc="$master_grpc" \
++  -volume.port="$volume" -volume.port.grpc="$volume_grpc" -volume.max=0 \
++  -master.volumeSizeLimitMB=128 -master.raftHashicorp -master.raftBootstrap \
++  >> "$RUNNER_TEMP/weed.log" 2>&1 &
+ store=$!
++
++store_deadline=$((SECONDS + 180))
++wait_for_store_part() {
++  local pid=$1 phase=$2 url=$3
++  until wget --no-proxy --timeout=1 --tries=1 -q -O /dev/null "$url"; do
++    if [ -z "$(proc_start "$pid")" ] || ((SECONDS >= store_deadline)); then
++      printf '::error::SeaweedFS %s did not become ready\n' "$phase"
++      cat "$RUNNER_TEMP/weed.log"
++      return 1
++    fi
++    sleep 0.05
++  done
++  printf 'browser phase %s SeaweedFS %s ready\n' "$EPOCHREALTIME" "$phase"
++}
++
++# The filer sleeps seven seconds if its first master configuration request is refused.
++wait_for_store_part "$store" master "http://127.0.0.1:$master/cluster/healthz"
++weed filer -ip=127.0.0.1 -master="127.0.0.1:$master.$master_grpc" \
++  -port="$filer" -port.grpc="$filer_grpc" -localSocket="$RUNNER_TEMP/filer.sock" \
++  -defaultStoreDir="$RUNNER_TEMP/weed" -collection="$filer_collection" \
++  -dirListLimit=1000 -concurrentUploadLimitMB=64 >>"$RUNNER_TEMP/weed.log" 2>&1 &
++store_filer=$!
++wait_for_store_part "$store_filer" filer "http://127.0.0.1:$filer/healthz"
++weed s3 -ip.bind=127.0.0.1 -filer="127.0.0.1:$filer.$filer_grpc" \
++  -port="$s3" -port.grpc="$s3_grpc" -localSocket="$RUNNER_TEMP/s3.sock" \
++  -localFilerSocket="$RUNNER_TEMP/filer.sock" >>"$RUNNER_TEMP/weed.log" 2>&1 &
++store_s3=$!
+ start_of "$store" store_start
+ printf '%s %s\n' "$store" "${store_start:-gone}" > "$RUNNER_TEMP/weed.pid.tmp"
+ mv -f "$RUNNER_TEMP/weed.pid.tmp" "$RUNNER_TEMP/weed.pid"
+@@ -289,7 +317,7 @@ ready_status=0
+   readiness=$!
+   sleep 180 &
+   ready_bound=$!
+-  wait -n -p ready_ended "$readiness" "$ready_bound" || ready_status=$?
++  wait -n -p ready_ended "$readiness" "$ready_bound" "$store" "$store_filer" "$store_s3" || ready_status=$?
+ }
+ if [ "${ready_ended-}" = "$ready_bound" ]; then
+   ready_status=124
+@@ -298,6 +326,10 @@ if [ "${ready_ended-}" = "$ready_bound" ]; then
+   readiness=
+ elif [ "${ready_ended-}" = "$readiness" ]; then
+   readiness=
++else
++  echo "::error::a SeaweedFS process exited during file-store readiness"
++  cat "$RUNNER_TEMP/weed.log"
++  exit 1
+ fi
+ end_child TERM "$ready_bound" || true
+ ready_bound=
+@@ -307,6 +339,7 @@ if [ "$ready_status" -ne 0 ]; then
+   exit "$ready_status"
+ fi
+ fi
++printf 'browser phase %s readiness done; prepare Playwright\n' "$EPOCHREALTIME"
+ mkfifo "$RUNNER_TEMP/playwright.pipe"
+ tee "$RUNNER_TEMP/playwright-log.txt" < "$RUNNER_TEMP/playwright.pipe" &
+ reporter=$!
