@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/search_bm25.go
++++ b/packages/envoy/internal/dispatch/api/search_bm25.go
+@@ -283,7 +283,7 @@
+    from search_items s
+   where %[1]s and %[2]s%[3]s
+   order by %[5]s <@> to_bm25query($1, %[4]s)
+-  limit %[7]d`, kindTest, anyWord, filters, store.QuoteLiteral(index), ordered, columns, contracts.SearchKindDepth)
++  limit %[7]d`, kindTest, anyWord, filters, store.QuoteLiteral(index), ordered, columns, map[bool]int{true: 99, false: contracts.SearchKindDepth}[kind == "message"])
+ 	}
+ 	if !searchBM25ReadsKindIndex(path, missing) {
+ 		return searchBM25RescoredScan(scan(searchBM25Index, "(s.text || '')", "bm25_get_current_score() as score, s.text",
