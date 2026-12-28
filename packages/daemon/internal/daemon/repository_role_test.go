@@ -353,6 +353,41 @@ func TestAFailedRoleFileReadKeepsTheLastGoodCopy(t *testing.T) {
 	}
 }
 
+func TestNoSuchCommitForTheFileAtAHeadReadsCommitIsAFailedRead(t *testing.T) {
+	t.Parallel()
+	const path = "/repos/acme/widgets/contents/.legion/roles/tester.md"
+	const before, after = "Test the original behavior.\n", "Test the changed behavior.\n"
+	github := newRoleFileGitHub(t, map[string]string{path + "@" + mainHead: before, path + "@" + movedHead: after})
+	files, logs, waits := recordingRoleFiles(github)
+	repo := ghrepo.MustParse("acme/widgets")
+	ctx := t.Context()
+
+	if role, err := files.read(ctx, repo, "main", claim.RoleTester); err != nil || role.Text != before {
+		t.Fatalf("initial role = %q, %v, want %q", role.Text, err, before)
+	}
+	github.moveBranch("main", movedHead)
+	github.serveLater(movedHead, 2)
+	if role, err := files.read(ctx, repo, "main", claim.RoleTester); err != nil || role.Text != before {
+		t.Fatalf("role when GitHub cannot read the new commit = %q, %v, want the earlier file", role.Text, err)
+	}
+	if !slices.Equal(*waits, []time.Duration{roleFileRecheckWait}) {
+		t.Errorf("waits = %v, want one delay of %s before retrying the same commit", *waits, roleFileRecheckWait)
+	}
+	assertRoleFileLines(t, roleLogLines(logs, "WARN"), roleFileLine{
+		role: claim.RoleTester, commit: mainHead, also: []string{"no such commit"},
+	})
+	if role, err := files.read(ctx, repo, "main", claim.RoleTester); err != nil || role.Text != after {
+		t.Fatalf("role after GitHub can read the new commit = %q, %v, want %q", role.Text, err, after)
+	}
+	var refs []string
+	for _, read := range github.contentsReads() {
+		refs = append(refs, read.ref)
+	}
+	if want := []string{mainHead, movedHead, movedHead, movedHead}; !slices.Equal(refs, want) {
+		t.Fatalf("role file refs = %v, want %v", refs, want)
+	}
+}
+
 func TestTheControllersRoleFileIsItsProjectsDefaultRepositorys(t *testing.T) {
 	t.Parallel()
 	const controller = "Answer requests in the thread.\n"
