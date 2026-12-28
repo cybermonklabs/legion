@@ -13,7 +13,7 @@ func TestTheMoveOutOfTheOwnersAcceptanceStartsOnItsEmptyReport(t *testing.T) {
 	t.Parallel()
 	moveOut := func(t *testing.T, report workflow.Handoff) (*rig, int64, error) {
 		t.Helper()
-		r := newRig(t, phase.Accepting, nil)
+		r := newRig(t, phase.Accepting)
 		task := r.load(workflow.Event{}).Tasks[0]
 		accepting := slicesIndexPhase(task.Line, workflow.Accepting)
 		if accepting < 0 || accepting+1 >= len(task.Line) {

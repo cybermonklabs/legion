@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
@@ -181,7 +181,7 @@ func TestConsumerLagNamesWhatNATSDidNotAnswer(t *testing.T) {
 }
 
 //nolint:paralleltest // its reading holds only while the answering filter's read beats consumerOldestBound, 1 s, a wall-clock bound the load of tests beside it can cross.
-func TestConsumerLagKnowsTheOldestWhileAFilterThatHoldsNothingDoesNotAnswer(t *testing.T) {
+func TestTheGitHubCatchUpKnowsTheFirstMessageWhileAFilterThatHoldsNothingDoesNotAnswer(t *testing.T) {
 	ctx := context.Background()
 	served, stream := testJetStream(t)
 	standIn := &lagStandIn{JetStream: served}
@@ -191,7 +191,7 @@ func TestConsumerLagKnowsTheOldestWhileAFilterThatHoldsNothingDoesNotAnswer(t *t
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
-	stored := publishStored(t, served, stream, "notifications.github.sjawhar.legion.pr.1", pullRequestOpenedEnvelope(t, 1))
+	sent := publish(t, served, "notifications.github.sjawhar.legion.pr.1", pullRequestOpenedEnvelope(t, 1))
 	awaitWaiting(t, stream, github, 1)
 	info, err := stream.Consumer(ctx, github)
 	if err != nil {
@@ -201,9 +201,11 @@ func TestConsumerLagKnowsTheOldestWhileAFilterThatHoldsNothingDoesNotAnswer(t *t
 		t.Fatalf("control: the GitHub consumer's filters are %q, want several, the first not the pull request's, so a read of one filter after another reads one that holds nothing first", filters)
 	}
 	standIn.slowFirstNone = true
-	got := lagNamed(t, consumers.Lag(ctx), github)
-	if got.Unavailable != "" || !got.OldestAt.Equal(stored) {
-		t.Fatalf("GitHub consumer with one filter that holds nothing not answering = %+v, want the oldest at %s and nothing unavailable", got, stored)
+	if got, err := consumers.GitHubCaughtUp(ctx, int64(sent.Sequence)); err != nil || got.CaughtUp || got.Waiting != 1 {
+		t.Fatalf("GitHubCaughtUp(%d) with one filter that holds nothing not answering = %+v, %v; want the message waiting and no error", sent.Sequence, got, err)
+	}
+	if !standIn.slowed.Load() {
+		t.Fatal("control: no filter's read went unanswered")
 	}
 }
 

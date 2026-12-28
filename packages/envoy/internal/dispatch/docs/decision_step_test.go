@@ -251,8 +251,8 @@ func TestABootWaitsForNoPassOfTheThirdPhase(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // the waiting boot runs on a pool at the 200 ms role default atRoleDefault sets (storetest.SetRoleDefault), a wall-clock bound parallel tests' load could push one of its statements past.
 func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
-	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	conn, err := database.Pool.Dedicated(ctx, "test-stalled-decision-step")
@@ -286,8 +286,8 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	defer cancelOwed()
 	owedDeadline, _ := owedCtx.Deadline()
 	bounds := &waitBounds{}
-	traced := storetest.TracedStore(t, database, bounds)
-	requireNoSessionTimeouts(t, traced.Pool, "a session of the step's pool")
+	traced := storetest.TracedStore(t, atRoleDefault(t, database, storetest.LockWaitRoleDefault), bounds)
+	requireSessionTimeouts(t, traced.Pool, "a session of the step's pool", storetest.LockWaitRoleDefault)
 	since := bounds.mark()
 	booted := make(chan error, 1)
 	go func() { booted <- NewDecisionStep(traced, catchUpCommit, nil).Boot(owedCtx) }()
@@ -297,7 +297,7 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 		if waiting, err = storetest.LockWaiters(ctx, holder); err != nil {
 			t.Fatalf("count the backends queued behind the step's lock: %v", err)
 		}
-		if bound := bounds.earlyEnd(since, owedDeadline); bound != "" {
+		if bound := bounds.earlyEnd(since, owedDeadline); waiting > 0 && bound != "" {
 			t.Fatalf("a boot with phase 1 owed %s while another session held the step's lock: that can end its wait for the lock before its own context does; want it to wait for the lock", bound)
 		}
 		select {
@@ -309,6 +309,13 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	})
 	if waiting != 1 {
 		t.Fatalf("%d backends wait behind the session that holds the step's lock, want the boot's", waiting)
+	}
+	storetest.HoldPastTheDefault(t)
+	select {
+	case err := <-booted:
+		t.Fatalf("a boot with phase 1 owed answered %v while another session held the step's lock %s past the role's default of %s, want it to wait for the lock: the wait lifts that default",
+			err, storetest.LockWaitPastTheDefault, storetest.LockWaitRoleDefault)
+	default:
 	}
 	var released bool
 	if err := holder.QueryRow(ctx, `select pg_advisory_unlock($1)`, decisionStepLock).Scan(&released); err != nil || !released {

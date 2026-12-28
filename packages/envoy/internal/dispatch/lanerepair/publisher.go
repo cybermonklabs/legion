@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -26,6 +27,9 @@ type Publisher struct {
 	Bus     *bus.Client
 	Readers map[string]Reader
 	Now     func() time.Time
+	// RawStream selects the read boundary, not the transport for published answers.
+	// Receipt recovery defaults to the dedicated copy stream.
+	RawStream string
 }
 
 func (p *Publisher) now() time.Time {
@@ -35,60 +39,53 @@ func (p *Publisher) now() time.Time {
 	return time.Now().UTC()
 }
 
+// CopyStream names the stream whose positions receipt recovery uses.
+func (p *Publisher) CopyStream() string {
+	if p.RawStream != "" {
+		return p.RawStream
+	}
+	return cievidence.CopiesStream
+}
+
 // Pending is how many messages Dispatch's CI durable (bus.DispatchCIDurable) holds that it has not
 // delivered yet, its num_pending, and whether the hub holds the durable: what the repair's cutoff
 // reads before a pass (plan D7).
 func (p *Publisher) Pending(ctx context.Context) (pending uint64, exists bool, err error) {
-	state, err := p.Bus.CIConsumerInfo(ctx, bus.DispatchCIDurable)
+	state, err := p.Bus.CIConsumerInfoOn(ctx, p.CopyStream(), bus.DispatchCIDurable)
 	if err != nil {
 		return 0, false, fmt.Errorf("lanerepair: read %s: %w", bus.DispatchCIDurable, err)
 	}
 	return state.NumPending, state.Exists, nil
 }
 
-// MissingCopies checks exact sequence numbers only in the receipt's stream incarnation.
-func (p *Publisher) MissingCopies(ctx context.Context, epoch int64, seqs []uint64) (map[uint64]bool, uint64, error) {
-	start, err := p.Bus.NotificationStreamInfo(ctx)
-	if err != nil || start.Epoch != epoch {
-		return nil, 0, err
-	}
-	missing := make(map[uint64]bool)
-	for _, seq := range seqs {
-		if seq > start.LastSeq {
-			continue
-		}
-		gone, err := p.Bus.NotificationSequenceMissing(ctx, seq)
-		if err != nil {
-			return nil, 0, err
-		}
-		if gone {
-			missing[seq] = true
-		}
-	}
-	end, err := p.Bus.NotificationStreamInfo(ctx)
-	if err != nil || end.Epoch != epoch {
-		return nil, 0, err
-	}
-	return missing, end.LastSeq, nil
-}
-
 var publishWaits = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
 
 // Read reads o once, its calls to GitHub counted under callerKind (githubrate.WithCaller): it
-// mints o's repository's installation token, reads the notification stream's last sequence and epoch
-// as the read's boundary, and reads o with Readers[o.Kind]. It publishes nothing, and keeps each
-// answer as GitHub gave it: Publish removes a check run's output.text when it publishes it. A
+// mints o's repository's installation token, reads the selected stream's last sequence and epoch
+// as the read's boundary (the notification stream if RawStream is unset), and reads o with
+// Readers[o.Kind]. It publishes nothing and keeps each answer as GitHub gave it: Publish removes a
+// check run's output.text when it publishes it. A
 // token GitHub refused to mint answers one Answer of phase contracts.RepairPhaseToken with
 // GitHub's status and no body. An error is a read with no answer to publish: no reader for o's
 // kind, the stream's info unread, or no answer from GitHub.
 func (p *Publisher) Read(ctx context.Context, o Object, callerKind string) (Read, error) {
-	r, _, err := p.ReadInEpoch(ctx, o, callerKind, 0, nil)
+	stream := p.RawStream
+	if stream == "" {
+		stream = bus.Stream
+	}
+	r, _, err := p.readInStream(ctx, o, callerKind, stream, 0, nil)
 	return r, err
 }
 
-// ReadInEpoch lets the caller claim a recovery after credentials are ready and before its object
-// request. It reports whether that request may have reached GitHub, independent of token requests.
+// ReadInEpoch snapshots the copy stream and lets the caller claim a recovery after credentials
+// are ready and before its object request. It reports whether that request may have reached GitHub,
+// independent of token requests.
 func (p *Publisher) ReadInEpoch(ctx context.Context, o Object, callerKind string, epoch int64,
+	claim func(uint64) (bool, error)) (Read, bool, error) {
+	return p.readInStream(ctx, o, callerKind, p.CopyStream(), epoch, claim)
+}
+
+func (p *Publisher) readInStream(ctx context.Context, o Object, callerKind, streamName string, epoch int64,
 	claim func(uint64) (bool, error)) (Read, bool, error) {
 	reader, ok := p.Readers[o.Kind]
 	if !ok {
@@ -100,12 +97,12 @@ func (p *Publisher) ReadInEpoch(ctx context.Context, o Object, callerKind string
 	}
 	ctx = githubrate.WithCaller(ctx, callerKind)
 	token, mintErr := p.GitHub.RepositoryToken(ctx, owner, repo)
-	stream, err := p.Bus.NotificationStreamInfo(ctx)
+	stream, err := p.Bus.CIStreamInfo(ctx, streamName)
 	if err != nil {
 		return Read{}, false, fmt.Errorf("lanerepair: read the boundary of %s %d of %s: %w", o.Kind, o.ID, o.Repo, err)
 	}
 	if epoch != 0 && stream.Epoch != epoch {
-		return Read{}, false, fmt.Errorf("lanerepair: notification stream changed before the object read")
+		return Read{}, false, fmt.Errorf("lanerepair: %s changed before the object read", streamName)
 	}
 	r := Read{Object: o, Boundary: stream.LastSeq, BoundaryEpoch: stream.Epoch, ReadAt: p.now()}
 	if mintErr != nil {

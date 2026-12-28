@@ -5,15 +5,16 @@ go_library(
     srcs = ["draftstream.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/draftstream",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/clock"],
+    deps = ["//packages/envoy/clock"],
 )
 
 go_test(
     name = "draftstream_test",
     srcs = ["draftstream_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/draftstream/draftstream_test.tsv",
     deps = [
         ":draftstream",
-        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/testwait",
     ],
 )

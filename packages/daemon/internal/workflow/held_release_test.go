@@ -23,11 +23,10 @@ func TestAHeldStartWhoseAgentAReadyTaskHeldIsStartedWhenTheAgentIsFree(t *testin
 		name       string
 		uNeeds     []string
 		pointSpent bool
-		joinEnds   bool
 	}{
-		{name: "u starts with no join in the settle, a's work point spent", pointSpent: true},
-		{name: "u waits for its join, a's work point spent", uNeeds: []string{"n"}, pointSpent: true, joinEnds: true},
-		{name: "control: u starts with no join in the settle, a's work point still due"},
+		{name: "u needs nothing, a's work point spent", pointSpent: true},
+		{name: "u needs n, a's work point spent", uNeeds: []string{"n"}, pointSpent: true},
+		{name: "control: u needs nothing, a's work point still due"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -117,20 +116,13 @@ func TestAHeldStartWhoseAgentAReadyTaskHeldIsStartedWhenTheAgentIsFree(t *testin
 				t.Fatalf("the scenario is not built: the fact's settle left n %s at %+v waiting for %q, want n passed: %s", n.State, n.Place, n.StepWait,
 					heldReleaseRows(t, f, tasks))
 			}
-			if u := tasks["u"]; u.State != record.TaskRunning || u.Place != stepPlace(1) || len(tc.uNeeds) == 0 && u.StepWait == record.StepWaitJoin {
-				t.Fatalf("the scenario is not built: the fact's settle left u %s at %+v waiting for %q, want it at its first step, past every join where it needs nothing: %s",
+			if u := tasks["u"]; u.State != record.TaskRunning || u.Place != stepPlace(1) || u.StepWait == record.StepWaitJoin {
+				t.Fatalf("the fact's settle left u %s at %+v waiting for %q, want its first step without branch preparation: %s",
 					u.State, u.Place, u.StepWait, heldReleaseRows(t, f, tasks))
 			}
 			t.Logf("after the fact's settle: %s", heldReleaseRows(t, f, tasks))
 			t.Logf("the fact's log:\n%s", logged.String())
 			logged.Reset()
-
-			if tc.joinEnds {
-				joinsEnd(t, f.pool, f.engine, key)
-				t.Logf("after u's join ended: %s", heldReleaseRows(t, f, tasksOf(t, f.pool, f.engine, key)))
-				t.Logf("the join's log:\n%s", logged.String())
-				logged.Reset()
-			}
 
 			tick = tick.Add(4000 * time.Second)
 			t.Logf("points run %s after the fact (%s after a's hold): %v", 4000*time.Second, tick.Sub(heldAt), heldReleaseDuePoints(t, f.pool, f.engine, key))

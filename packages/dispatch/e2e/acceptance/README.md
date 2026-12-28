@@ -233,8 +233,9 @@ the run's own, and posts each head whole, signed: each run's `check_run`, its ch
 `workflow_run` and, once its runs completed, the suite's completed `check_suite`. Each `check_run`
 and `check_suite` carries the suite's `created_at`, the start of its workflow run's first attempt,
 as GitHub's do. A re-run adds the next attempt's `workflow_run` and each run's `workflow_job`. It
-waits until the server's CI intake has bound `dispatch-ci` (`ci_event_positions`) before the first
-post, and after each head until the intake has applied each delivery (`applied_deliveries`).
+waits until the server's CI intake has recorded its position `dispatch-ci-copies` in
+`ci_event_positions` before the first post, and after each head until the intake has applied each
+delivery (`applied_deliveries`).
 
 Before the first post, the script seeds an already-serving generation in a test database with no
 CI lane controls. It sets the activation before the recorded GitHub times in the fixtures. This
@@ -440,7 +441,8 @@ it measures in production the server's time for the read the priority page draws
 from, the page's own first request for its table's rows, which it sends itself through the API,
 as `priority-list-production.sh` above sends its forms. On the live priority with the most open
 issues it sends `GET /api/v1/issues?advances=<id>&open=true&limit=<rows>&offset=0`, its parameters
-in the page's order, with the `Dispatch-Trees: 1` header the web app sends, as the fixture beside
+in the page's order, with the headers the web app sends, `Dispatch-Trees: 1` and
+`Dispatch-Web-Capabilities: document-delete`, as the fixture beside
 it, `priority-page-request.json`, holds them: its rows per page, its path and query with
 `{priority}` and `{rows}` in place, and its headers. This directory imports nothing of the web
 package; `packages/dispatch/web/src/api/issue-pages.test.ts` holds the fixture equal to

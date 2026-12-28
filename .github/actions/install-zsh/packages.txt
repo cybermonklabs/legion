@@ -1,3 +1,0 @@
-# <file> <sha256>, each from Ubuntu's signed noble release index (main/binary-arm64/Packages.gz).
-zsh-common_5.9-6ubuntu2_all.deb 56d160585b417af0cc04d7372f74a3b734609d7cc43ef8ea6e92bfdfc27f77c3
-zsh_5.9-6ubuntu2_arm64.deb 3793dc77fa48800593cbef52339c6b3259faa845b0c2220bd64ea84861e548f6

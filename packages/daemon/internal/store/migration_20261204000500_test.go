@@ -95,8 +95,8 @@ func TestStackedMergeSnapshotsUpgradeClearsStackedSnapshots(t *testing.T) {
 		if err != nil || issue == nil {
 			t.Fatalf("read ACME-1: %v, %v", issue, err)
 		}
-		if branch := record.IssueBranchOf(*issue); branch.From != nil {
-			t.Errorf("IssueBranchOf(ACME-1).From = %+v, want nil (must not take legion/ACME-0 as base)", branch.From)
+		if issue.NextChangeStart != (record.Merge{}) {
+			t.Errorf("ACME-1's next-change start = %+v, want no merge (must not take legion/ACME-0 as base)", issue.NextChangeStart)
 		}
 
 		controlHistory, err := records.MergeHistoryOf(ctx, tx, "ACME-2")
@@ -110,8 +110,8 @@ func TestStackedMergeSnapshotsUpgradeClearsStackedSnapshots(t *testing.T) {
 		if err != nil || controlIssue == nil {
 			t.Fatalf("read ACME-2: %v, %v", controlIssue, err)
 		}
-		if branch := record.IssueBranchOf(*controlIssue); branch.From == nil || branch.From.Base != "main" || branch.From.MergedHead != "head-12" {
-			t.Errorf("IssueBranchOf(ACME-2).From = %+v, want Base=main MergedHead=head-12", branch.From)
+		if want := (record.Merge{Number: 12, Base: "main", Head: "head-12"}); controlIssue.NextChangeStart != want {
+			t.Errorf("ACME-2's next-change start = %+v, want %+v", controlIssue.NextChangeStart, want)
 		}
 		return nil
 	}); err != nil {

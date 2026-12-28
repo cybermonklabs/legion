@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -114,4 +115,78 @@ func TestTheProductionPlanInventoryBuildsAndDriftsTheOtherRoleOfASharedKey(t *te
 			}
 		})
 	}
+}
+
+func TestStoredPlanSlotCountDoesNotGrowRoleContainerMounts(t *testing.T) {
+	t.Parallel()
+	mounts := func(extra int) (total, credentials int) {
+		st := keptPodStore(t)
+		g := newRig(t, nil, withProjectTokensOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, nil))
+		g.r.store = inventoryStore{Store: g.r.store, plans: st}
+		steps := make([]record.PlanStep, 0, extra+1)
+		want := slices.Clone(claim.Roles)
+		var numbered []claim.Role
+		for i := 1; i <= extra+1; i++ {
+			steps = append(steps, record.PlanStep{
+				Issue: testTree, Generation: 1, Task: "build", Position: i,
+				Role: "implementer", Type: plan.TypeImplementation, AgentKey: fmt.Sprintf("build-%d", i),
+			})
+			if i > 1 {
+				numbered = append(numbered, claim.Role(fmt.Sprintf("implementer-%d", i)))
+			}
+		}
+		slices.Sort(numbered)
+		want = append(want, numbered...)
+		if err := store.Transact(g.ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			return record.NewStore().PutPlan(ctx, tx,
+				record.PlanVersion{Issue: testTree, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
+					Source: record.PlanSourceOwner, GivenBy: rootToken, GivenAt: rigNow},
+				[]record.PlanTask{{Issue: testTree, Generation: 1, Task: "build", PlanVersion: 1,
+					BlockText: "Build.", State: record.TaskWaiting}}, record.NameAgents(nil, nil, nil, steps))
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
+		pod := g.pod(loc.Sandbox.Name)
+		if len(pod.Spec.Containers) != 1 || pod.Spec.Containers[0].Name != "roles" {
+			t.Fatalf("the issue pod runs %d containers, want one named roles", len(pod.Spec.Containers))
+		}
+		if got := builtRoles(pod.Spec); !slices.Equal(got, want) {
+			t.Fatalf("the roles container names %v, want %v", got, want)
+		}
+		hostBacked := make(map[string]bool)
+		for _, v := range pod.Spec.Volumes {
+			hostBacked[v.Name] = v.Secret != nil || v.Projected != nil
+		}
+		roleMounts := pod.Spec.Containers[0].VolumeMounts
+		for _, m := range roleMounts {
+			if hostBacked[m.Name] {
+				credentials++
+			}
+		}
+		for _, slot := range want {
+			secret := g.secret(roleSecretName(loc.Sandbox.Name, slot))
+			if secret == nil {
+				t.Fatalf("%s has no slot Secret", slot)
+			}
+			owner := string(secret.Data[GitHubDefaultKey])
+			if token, err := ghconfig.TokenFromHosts(secret.Data[GitHubHostsKey(owner)]); err != nil || token == "" {
+				t.Fatalf("%s has no usable GitHub credential for %q: %v", slot, owner, err)
+			}
+		}
+		return len(roleMounts), credentials
+	}
+
+	small, smallCredentials := mounts(0)
+	large, largeCredentials := mounts(50)
+	if smallCredentials == 0 {
+		t.Fatal("the roles container mounts no Secret or projected volume")
+	}
+	if large != small || largeCredentials != smallCredentials {
+		t.Fatalf("roles container mounts: 6 slots %d total (%d Secret/projected), 56 slots %d total (%d Secret/projected); want the same counts",
+			small, smallCredentials, large, largeCredentials)
+	}
+	t.Logf("roles container mounts: 6 slots %d total (%d Secret/projected), 56 slots %d total (%d Secret/projected)",
+		small, smallCredentials, large, largeCredentials)
 }

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,6 +14,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -260,6 +264,111 @@ func TestAMarkWrittenBeforeTheSettlerStartsIsSettledByItsPassAtStart(t *testing.
 	}
 }
 
+func TestApprovingAVerificationChangeWakesCheckSettlementAtTheSameHead(t *testing.T) {
+	t.Parallel()
+	const check = "receipt"
+	rig := newCheckStatesRig(t, checkStatesBlock(check, ciCheckOrdinary, "The command exits successfully."))
+	publishGatedSteps(t, rig.handler, ciJobProject, []string{model.GatedStepSpec})
+	approveVersion(t, rig.handler, rig.verification, "alice", 1)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	eachHeadResult(t, rig.handler, rig.issue, check, "tester", "pass", eachHeadH1)
+	wantEvents(t, "the approved v1 pass", settleOwed(t, rig), stateWant{check, eachHeadH1, "yes", ""})
+
+	rig.upload(t, rig.issue, checkStatesBlock(check, ciCheckOrdinary, "The command exits successfully and prints a receipt."))
+	if draft := settleOwed(t, rig); len(draft) != 0 {
+		t.Errorf("the unapproved draft published %v, want no change to the standing pass", eventLines(draft))
+	}
+	if left := marksOf(t, rig.database, rig.issue); left != 0 {
+		t.Fatalf("the draft settle left %d marks; approval must be the only new cause of settlement", left)
+	}
+	hub := startCheckStatesHub(t, rig.database)
+	testwait.Receive(t, "the first LISTEN's wake", hub.wake)
+
+	approveVersion(t, rig.handler, rig.verification, "alice", 2)
+	if due := dueMarksHeld(t, rig.database, rig.issue); due == 0 {
+		t.Fatal("approving Verification v2 left no due check-state mark")
+	}
+	testwait.Receive(t, "the wake from approving Verification v2", hub.wake)
+	events := settleOwed(t, rig)
+	wantEvents(t, "approval at the unchanged head", events, stateWant{check, eachHeadH1, "no", "no_result"})
+	event := events[0]
+	if version := event.Payload.CheckVersion; version == nil || *version != 2 ||
+		!slices.Equal(event.Payload.PullRequests, []int{70}) || len(event.Payload.Results) != 0 {
+		t.Fatalf("approval published %+v, want version 2 of the check for the same pull request, with no result that counts", event.Payload)
+	}
+	wantQuiet(t, "approval made the pass stale", events, false)
+}
+
+func TestRequestingChangesToApprovedVerificationRestoresThePriorApproval(t *testing.T) {
+	t.Parallel()
+	const check = "receipt"
+	rig := newCheckStatesRig(t, checkStatesBlock(check, ciCheckOrdinary, "The command exits successfully."))
+	publishGatedSteps(t, rig.handler, ciJobProject, []string{model.GatedStepSpec})
+	approveVersion(t, rig.handler, rig.verification, "alice", 1)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	eachHeadResult(t, rig.handler, rig.issue, check, "tester", "pass", eachHeadH1)
+	wantEvents(t, "the approved v1 pass", settleOwed(t, rig), stateWant{check, eachHeadH1, "yes", ""})
+
+	rig.upload(t, rig.issue, checkStatesBlock(check, ciCheckOrdinary, "The command exits successfully and prints a receipt."))
+	approveVersion(t, rig.handler, rig.verification, "alice", 2)
+	wantEvents(t, "the approved v2 check", settleOwed(t, rig), stateWant{check, eachHeadH1, "no", "no_result"})
+	if left := marksOf(t, rig.database, rig.issue); left != 0 {
+		t.Fatalf("settling the approval of v2 left %d marks; requesting changes must supply the next mark", left)
+	}
+
+	review := reviewDocument(t, rig.handler, rig.verification, "alice", "changes_requested", "Keep the receipt optional.")
+	if review.Version != 2 || review.State != "changes_requested" {
+		t.Fatalf("review = %+v, want changes requested on v2", review)
+	}
+	t.Run("settle", func(t *testing.T) {
+		if due := dueMarksHeld(t, rig.database, rig.issue); due == 0 {
+			t.Fatal("requesting changes to approved Verification v2 left no due check-state mark")
+		}
+		wantEvents(t, "the pass of v1 restored at the same head", settleOwed(t, rig), stateWant{check, eachHeadH1, "yes", ""})
+	})
+	t.Run("read", func(t *testing.T) {
+		got := checkOf(t, readResults(t, rig.handler, rig.issue), check)
+		if got.Version != 1 || got.PassStands.Answer != model.PassStandsYes {
+			t.Errorf("current check version = %d, pass = %s; want v1 with its pass restored", got.Version, got.PassStands.Answer)
+		}
+	})
+	t.Run("record", func(t *testing.T) {
+		response := recordResult(t, rig.handler, rig.issue, resultBody(check, "pass", eachHeadH1, nil))
+		if response.Code != http.StatusCreated {
+			t.Fatalf("record a pass after requesting changes to v2: status=%d body=%s", response.Code, response.Body.String())
+		}
+		if got := decodeBody[recordedResult](t, response).Result.CheckVersion; got != 1 {
+			t.Errorf("recorded check version = %d, want 1", got)
+		}
+	})
+}
+
+func TestChangingAProjectsApprovalRequirementOwesCheckSettlement(t *testing.T) {
+	t.Parallel()
+	const check = "receipt"
+	rig := newCheckStatesRig(t, checkStatesBlock(check, ciCheckOrdinary, "The command exits successfully."))
+	publishGatedSteps(t, rig.handler, ciJobProject, []string{model.GatedStepSpec})
+	approveVersion(t, rig.handler, rig.verification, "alice", 1)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	eachHeadResult(t, rig.handler, rig.issue, check, "tester", "pass", eachHeadH1)
+	wantEvents(t, "the original pass", settleOwed(t, rig), stateWant{check, eachHeadH1, "yes", ""})
+
+	rig.upload(t, rig.issue, checkStatesBlock(check, ciCheckOrdinary, "The command exits successfully and prints a receipt."))
+	if draft := settleOwed(t, rig); len(draft) != 0 {
+		t.Fatalf("the draft published %v instead of keeping the approved result", eventLines(draft))
+	}
+	publishGatedSteps(t, rig.handler, ciJobProject, []string{model.GatedStepCriteria})
+	if marks := marksOf(t, rig.database, rig.issue); marks != 0 {
+		t.Fatalf("changing the named step without changing the approval requirement left %d marks", marks)
+	}
+
+	publishGatedSteps(t, rig.handler, ciJobProject, []string{})
+	wantEvents(t, "stopping approval at the same head", settleOwed(t, rig), stateWant{check, eachHeadH1, "no", "no_result"})
+
+	publishGatedSteps(t, rig.handler, ciJobProject, []string{model.GatedStepSpec})
+	wantEvents(t, "requiring approval again at the same head", settleOwed(t, rig), stateWant{check, eachHeadH1, "yes", ""})
+}
+
 func TestAMarkWrittenWhileTheHubHasNoConnectionIsSettledByThePassAfterItsNextLISTEN(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
@@ -463,6 +572,165 @@ func TestTheSettlerReadsNoCIRecordWithoutAMark(t *testing.T) {
 	rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJob, 901, "completed", "success", ciRunCompletedAt)
 	counting := &countingCIReader{reader: cievents.StoreReader{Queryer: rig.database.Pool}}
 	rig.settler.evidence = counting
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	wantEventSet(t, "#70 at H1", settleOwed(t, rig),
+		stateWant{"k1", eachHeadH1, "no", "no_result"}, stateWant{"k2", eachHeadH1, "no", "no_result"}, stateWant{"k3", eachHeadH1, "yes", ""})
+	if reads := counting.reads.Load(); reads == 0 {
+		t.Fatal("the settle of #70 read no CI record, want the record of H1")
+	}
+	counting.reads.Store(0)
+	ctx := poolguard.WithTransactionTracking(t.Context())
+	for range 10 {
+		rig.settler.pass(ctx)
+	}
+	if reads := counting.reads.Load(); reads != 0 {
+		t.Fatalf("ten passes with no mark read %d CI records, want none", reads)
+	}
+}
+
+func TestASettleOfAHolderThatLostItsLeaseStoresNothing(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                string
+		noMark              bool
+		endState, endReason string
+	}{
+		{"a round with a mark", false, "no", "no_result"},
+		{"a round with no mark", true, "yes", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCheckStatesRig(t, checkStatesTwoChecks)
+			a, b := rig.settler, rig.newSettler(t, "check states of a second process")
+			settleOwedBy(t, rig.database, b)
+			ctx := poolguard.WithTransactionTracking(t.Context())
+			writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+			settleBy(t, rig, b)
+			wantK1 := func(step, state, reason string) {
+				t.Helper()
+				if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, "k1"); !held || row.state != state || row.reason != reason {
+					t.Fatalf("%s: k1 at H1 is %s/%s (held %v), want %s/%s", step, row.state, row.reason, held, state, reason)
+				}
+			}
+
+			var change string
+			if row.noMark {
+				rig.exec(t, `update check_states set event_seq = 0 where issue_key = $1 and check_block_id = 'k1'`, rig.issue)
+			} else {
+				change = eachHeadResult(t, rig.handler, rig.issue, "k1", "implementer", "pass", eachHeadH1)
+			}
+			holdA := newHoldOnce(t)
+			a.hooks.afterCompute = holdA.hook
+			a.schedule.rounds = 1
+			settled := make(chan [3]bool, 1)
+			go func() {
+				ran, failed, owed := a.settle(ctx, rig.issue)
+				settled <- [3]bool{ran, failed, owed}
+			}()
+			holdA.await(t, "A's settle")
+			dutytest.LoseLease(t, rig.database.Pool, checkStatesLeasePrefix+rig.issue)
+			if row.noMark {
+				eachHeadResult(t, rig.handler, rig.issue, "k1", "implementer", "pass", eachHeadH1)
+			} else if retracted := retractAsPerson(t, rig.handler, change, "Writer 2 retracts the pass."); retracted.Code != http.StatusCreated {
+				t.Fatalf("writer 2's retraction: status=%d body=%s", retracted.Code, retracted.Body.String())
+			}
+			settleBy(t, rig, b)
+			wantK1("after B's settle", row.endState, row.endReason)
+
+			after := lastEventID(t, rig.database)
+			serial, err := checkStatesSerial(ctx, rig.database.Pool, rig.issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			holdA.release()
+			if outcome := testwait.Receive(t, "A's settle", settled); outcome != [3]bool{false, true, false} {
+				t.Fatalf("A's settle answered ran, failed, owed = %v, want a settle its refused commit ended", outcome)
+			}
+			if events := checkStateEventsAfter(t, rig.database, after); len(events) != 0 {
+				t.Fatalf("A's refused settle published %v, want nothing", eventLines(events))
+			}
+			if now, err := checkStatesSerial(ctx, rig.database.Pool, rig.issue); err != nil || now != serial {
+				t.Fatalf("A's refused settle left the serial at %d (%v), want %d", now, err, serial)
+			}
+			wantK1("at the end", row.endState, row.endReason)
+			if marks := marksHeld(t, rig.database, rig.issue); len(marks) != 0 {
+				t.Fatalf("%d marks of %s are left, want none", len(marks), rig.issue)
+			}
+		})
+	}
+}
+
+func TestASettleThatLosesItsLeaseWritesNothingMoreOfAHeadsRow(t *testing.T) {
+	t.Parallel()
+	const headAsked = `update pull_request_heads set ci_read_whole_sha = head_sha where repo = $1 and number = 70`
+	for _, row := range []struct {
+		name, column     string
+		suiteFacts       bool
+		asked            bool
+		lostAfterCompute bool
+	}{
+		{"when its CI record expires", "ci_record_expires_at", true, false, true},
+		{"a request for a whole read", "ci_read_whole_sha", false, false, false},
+		{"the clear of a request", "ci_read_whole_sha", true, true, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCheckStatesRigWith(t, checkStatesWithCI, checkStatesRigOptions{})
+			owner, name := ciSettlementOwner, ciSettlementName
+			rig.listener.actionsRun(owner, name, 70, eachHeadH1, checkStatesJob, 901, 501, "completed", "success", ciRunStartedAt, ciRunCompletedAt)
+			if row.suiteFacts {
+				rig.listener.workflowRun(owner, name, 70, eachHeadH1, 501, ciWorkflowPath, "pull_request", 7501, 1, ciAttemptStartedAt)
+			}
+			writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+			if row.asked {
+				rig.exec(t, headAsked, ciJobRepository)
+			}
+			held := func() string {
+				t.Helper()
+				var value string
+				if err := rig.database.Pool.QueryRow(t.Context(), `select coalesce(`+row.column+`::text, '') from pull_request_heads
+					where repo = $1 and number = 70`, ciJobRepository).Scan(&value); err != nil {
+					t.Fatal(err)
+				}
+				return value
+			}
+			before, lease := held(), checkStatesLeasePrefix+rig.issue
+			if row.lostAfterCompute {
+				rig.settler.hooks.afterCompute = func(string) {
+					if _, err := duty.AdvanceGeneration(t.Context(), rig.database.Pool, lease); err != nil {
+						t.Error(err)
+					}
+				}
+			} else {
+				rig.exec(t, `create function lose_lease() returns trigger language plpgsql as $$ begin
+					update duty_lease_generations set generation = generation + 1 where name = tg_argv[0]; return null; end $$`)
+				rig.exec(t, `create trigger lose_lease after update of ci_record_expires_at on pull_request_heads
+					for each row execute function lose_lease('`+lease+`')`)
+			}
+			if _, failed, _ := rig.settler.settle(poolguard.WithTransactionTracking(t.Context()), rig.issue); !failed {
+				t.Fatal("the settle that lost its lease did not fail")
+			}
+			if after := held(); after != before {
+				t.Fatalf("the settle that lost its lease moved %s from %q to %q", row.column, before, after)
+			}
+
+			rig.exec(t, `drop trigger if exists lose_lease on pull_request_heads`)
+			rig.owe(t, rig.issue)
+			settleBy(t, rig, rig.newSettler(t, "check states of a second process"))
+			if after := held(); after == before {
+				t.Fatalf("the next holder's settle left %s at %q, want it moved", row.column, before)
+			}
+		})
+	}
+}
+
+func TestTheSettlerReadsNoCIRecordWithoutAMarkInLegacyMode(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRigWith(t, checkStatesWithCI, checkStatesRigOptions{})
+	owner, name, _ := strings.Cut(ciJobRepository, "/")
+	rig.listener.webhook(owner, name, 70, eachHeadH1, checkStatesJob, 901, "completed", "success", time.Now().UTC().Format(time.RFC3339))
+	counting := &countingCIRecords{records: rig.listener.reader}
+	rig.settler.ciRecords = counting
 	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
 	wantEventSet(t, "#70 at H1", settleOwed(t, rig),
 		stateWant{"k1", eachHeadH1, "no", "no_result"}, stateWant{"k2", eachHeadH1, "no", "no_result"}, stateWant{"k3", eachHeadH1, "yes", ""})

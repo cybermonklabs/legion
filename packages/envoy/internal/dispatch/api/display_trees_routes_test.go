@@ -194,6 +194,7 @@ var storedTextRegistry = []storedTextField{
 	{lensKindSourceRead{}, "Standard", treeSibling, nil, "the block schema reads", nil},
 	{lensKindSourceRead{}, "Reference", treeSibling, nil, "the block schema reads", nil},
 	{displaymodel.ReferenceTarget{}, "Name", treeSibling, kindMode, "the reference targets reads", nameTreeTarget},
+	{displaymodel.ReferenceTargetPin{}, "Text", treeSibling, nil, "a document block's historical text in the reference targets reads", nil},
 	{model.Event{}, "Payload", treeEventEnvelope, nil, "the event logs", nil},
 }
 
@@ -432,19 +433,21 @@ var storedTextReads = map[string]storedTextRead{
 		why: "the drive names a corrected comment whose kept body holds no HTML, which reads alike in both modes"},
 	"GET /api/v1/asks/{id}": {also: []string{"/api/v1/asks/$resolvedAsk"}, why: "the drive names an answered ask, which carries no resolution"},
 	"GET /api/v2/asks/{id}": {also: []string{"/api/v2/asks/$resolvedAsk?include=thread"}, why: "the drive names an answered ask, which carries no resolution"},
+	"GET /api/v1/issues/{key}/references": {also: []string{"/api/v1/issues/$issue/references?direction=out", "/api/v1/issues/$issue/references?direction=in"},
+		why: "the drive reads the whole closure, and a page of one direction alone answers its rows as items"},
 	"GET /api/v2/artifacts/{id}/references": {also: []string{"/api/v2/artifacts/$spec/references"},
 		why: "the drive reads direction=out, whose rows are cited items and carry no excerpt"},
 	"GET /api/v1/issues": {also: []string{"/api/v1/issues?advances=$priority"},
 		why: "the drive reads the listing of a project, and a listing of one priority's issues is answered by a read of its own"},
 	"GET /api/v2/issues": {also: []string{"/api/v2/issues?advances=$priority&limit=50"},
-		why: "the drive reads the listing of a project, and a page of one priority's issues is answered by a read of its own"},
+		why: "the drive reads the listing of a project, and a page of one priority's issues takes its keys from the stored membership"},
 	"GET /api/v1/lenses": {also: []string{"/api/v1/lenses?on=$specRef", "/api/v1/lenses?on=$lensRef", "/api/v1/lenses?on=$premortemRef"},
 		why: "the drive reads the lenses on the issue, and the seed's stand on the spec"},
 	"GET /api/v2/lenses": {also: []string{"/api/v2/lenses?on=$specRef", "/api/v2/lenses?on=$lensRef", "/api/v2/lenses?on=$premortemRef", "/api/v2/lenses?chain=$lensRef"},
 		why: "the drive reads the lenses on the issue, and the seed's stand on the spec"},
-	"GET /api/v1/reference-targets": {also: []string{"/api/v1/reference-targets?ref=$lensRef&ref=$riskRef&ref=$constraintRef"},
+	"GET /api/v1/reference-targets": {also: []string{"/api/v1/reference-targets?ref=$lensRef&ref=$riskRef&ref=$constraintRef&ref=$specRef%23b-r1%40v1"},
 		why: "the drive names an issue and a document, whose names carry no tree"},
-	"GET /api/v2/reference-targets": {also: []string{"/api/v2/reference-targets?ref=$lensRef&ref=$riskRef&ref=$constraintRef"},
+	"GET /api/v2/reference-targets": {also: []string{"/api/v2/reference-targets?ref=$lensRef&ref=$riskRef&ref=$constraintRef&ref=$specRef%23b-r1%40v1"},
 		why: "the drive names an issue and a document, whose names carry no tree"},
 }
 
@@ -452,6 +455,10 @@ var variantKeys = []string{"include", "order", "thread", "blocks"}
 
 var shapeVariants = map[string][]readVariant{
 	"GET /api/v1/issues": {{name: "limit=50", query: "limit=50"}},
+	"GET /api/v1/issues/{key}/references": {
+		{name: "direction=out", query: "direction=out"},
+		{name: "direction=in", query: "direction=in"},
+	},
 }
 
 type readVariant struct {
@@ -813,7 +820,8 @@ type pieceField struct {
 }
 
 var pieceFields = map[reflect.Type]pieceField{
-	reflect.TypeOf(displaymodel.ItemBlock{}): {"Text", func(map[string]any) bool { return true }},
+	reflect.TypeOf(displaymodel.ItemBlock{}):          {"Text", func(map[string]any) bool { return true }},
+	reflect.TypeOf(displaymodel.ReferenceTargetPin{}): {"Text", func(map[string]any) bool { return true }},
 	reflect.TypeOf(model.ReplyBlock{}): {"Text", func(holder map[string]any) bool {
 		return itemBodyBlock(replyBlockOwner(memberString(holder, "node")))
 	}},

@@ -23,9 +23,6 @@ func renewedAt(token *cipherclient.Token) time.Time {
 	return landedAt.Add(token.Expiry.Sub(landedAt) / 2)
 }
 
-// The renewal loop trades on its first pass (cipherclient.Client.Run) just after the connection
-// presented a token, so while the presented token outlives the first token's renewal a reconnect
-// on the first would cut the connection for nothing.
 func TestTheSessionKeeperSkipsTheFirstTokenAndReconnectsOnEachLater(t *testing.T) {
 	t.Parallel()
 	presented := &cipherclient.Token{AccessToken: "presented-not-a-secret", Expiry: landedAt.Add(15 * time.Minute)}
@@ -46,9 +43,6 @@ func TestTheSessionKeeperSkipsTheFirstTokenAndReconnectsOnEachLater(t *testing.T
 	require.EqualValues(t, 2, conn, "the keeper reconnected on the token the connection presented")
 }
 
-// A presented token that lapses before the loop's first token is renewed (Client.RenewalAt) would
-// be dropped by the server at its own expiry before any later token landed, so the keeper moves
-// off it on the first token.
 func TestTheSessionKeeperMovesOffAPresentedTokenThatLapsesFirst(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

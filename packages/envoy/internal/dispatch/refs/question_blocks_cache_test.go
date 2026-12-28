@@ -94,6 +94,12 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 	sent := &storetest.SentStatements{}
 	watched := storetest.SentStore(t, database, sent)
 
+	mapConnection, err := watched.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire the question-map connection: %v", err)
+	}
+	defer mapConnection.Release()
+
 	readMap := func(c *QuestionBlocksCache, q store.Queryer, docID string) (QuestionMapMeta, int64, int64, []storetest.SentStatement) {
 		t.Helper()
 		beforeMD := c.MarkdownReads()
@@ -136,7 +142,7 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 		return stamp
 	}
 
-	m1, md1, p1, stmts1 := readMap(cache, watched.Pool, doc)
+	m1, md1, p1, stmts1 := readMap(cache, mapConnection, doc)
 	if md1 != 1 || p1 != 1 {
 		t.Fatalf("first read: markdown=%d parses=%d, want 1, 1", md1, p1)
 	}
@@ -148,7 +154,7 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 	}
 	assertMatchesCold("v1 first read", m1.Questions)
 
-	rec := &statementRecorder{Queryer: watched.Pool}
+	rec := &statementRecorder{Queryer: mapConnection}
 	m2, md2, p2, stmts2 := readMap(cache, rec, doc)
 	if md2 != 0 || p2 != 0 {
 		t.Fatalf("second read at v1: markdown=%d parses=%d, want 0, 0", md2, p2)
@@ -174,6 +180,7 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 	if !okNums || !okStamps || !slices.Equal(boundNums, []int32{1}) || !slices.Equal(boundStamps, []int64{wantStamp1}) {
 		t.Fatalf("second read bound cached versions (%#v, %#v), want ([1], [%d])", rec.statements[0].args[1], rec.statements[0].args[2], wantStamp1)
 	}
+	mapConnection.Release()
 
 	mustExec(`insert into artifact_versions (artifact_id, number, markdown) values ($1::uuid, 2, $2)`, doc, block("q1"))
 	mV2, mdV2, pV2, _ := readMap(cache, watched.Pool, doc)
@@ -364,34 +371,28 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 	}
 
 	const otherDocs = 10_000
-	rows, err := pool.Query(ctx, `
-		with ins as (
-			insert into artifacts (project_key, slug, name, kind, created_by)
-			select 'CACHE', 'bulk-' || g, 'bulk-' || g || '.md', 'doc', '{"kind":"user","id":"alice"}'
-			from generate_series(1, $1) g
-			returning id
-		), vers as (
-			insert into artifact_versions (artifact_id, number, markdown)
-			select id, 1, '# Bulk' from ins
-			returning artifact_id
-		)
-		select artifact_id::text from vers
-	`, otherDocs)
-	if err != nil {
-		t.Fatalf("seed %d other documents: %v", otherDocs, err)
-	}
-	bulkIDs := make([]string, 0, otherDocs)
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			t.Fatalf("scan bulk id: %v", err)
+	var bulkIDs []string
+	if err := storetest.WithoutStatementTimeout(ctx, pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			with ins as (
+				insert into artifacts (project_key, slug, name, kind, created_by)
+				select 'CACHE', 'bulk-' || g, 'bulk-' || g || '.md', 'doc', '{"kind":"user","id":"alice"}'
+				from generate_series(1, $1) g
+				returning id
+			), vers as (
+				insert into artifact_versions (artifact_id, number, markdown)
+				select id, 1, '# Bulk' from ins
+				returning artifact_id
+			)
+			select artifact_id::text from vers
+		`, otherDocs)
+		if err != nil {
+			return err
 		}
-		bulkIDs = append(bulkIDs, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate bulk ids: %v", err)
+		bulkIDs, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	}); err != nil {
+		t.Fatalf("seed %d other documents: %v", otherDocs, err)
 	}
 	if len(bulkIDs) != otherDocs {
 		t.Fatalf("seeded %d bulk docs, want %d", len(bulkIDs), otherDocs)

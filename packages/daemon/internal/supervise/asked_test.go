@@ -1,7 +1,11 @@
 package supervise
 
 import (
+	"context"
+	"errors"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -23,19 +27,6 @@ func promptNoTurnTook(t *testing.T) (*harness, string) {
 	return h, sent.Message
 }
 
-// The task an acknowledged prompt delivered and no turn took is answered to the claim's own
-// session when its plugin asks between turns (AskTask, dispatch://INFRA-3570): the text the prompt
-// carried, with the task's delivery id. The answer is the same attempt: the turn the plugin says
-// carries the answered text (AskCarried) is taken as the task's, in no doubt, with the task's run
-// and entry as the run and entry the claim serves; the task is retired at that turn's end with no
-// prompt result to wait for; and no prompt of it goes meanwhile, not even at the sweep's finding of
-// the process alive, which sends a task left waiting. Both of the plugin's orders are cases: its
-// word before the stream's start of the turn (the text queued while idle), and in the turn (the
-// text steered into a turn that had started).
-//
-// Its control (red-run.sh, the asked basis taken out of turnAnswers and sendPending): the sweep's
-// finding sends the task again, and the turn's end leaves the task held for the result of the
-// prompt no turn took, which never comes.
 func TestAnAskedTaskIsTheSessionsNextTurnAndIsSentNoMore(t *testing.T) {
 	for _, order := range []string{"word before the turn", "word in the turn"} {
 		t.Run(order, func(t *testing.T) {
@@ -87,15 +78,6 @@ func askedTurnRetiresTheTask(t *testing.T, h *harness) {
 	h.wantPrompts(1)
 }
 
-// An asked turn whose end's retirement did not land (a broken connection: the retirement is owed,
-// owedWrite.retire) and whose refusal report then takes the task back ends that owed retirement.
-// The store still fails the retirement while the report is decided, so the repair at the head of
-// that decision leaves it owed, and only the take-back can end it. The restored task is then
-// pending and unconfirmed, and once the store takes writes again the next decision's repair writes
-// it rather than retiring it. The task is on the provider-error ladder (providerErrorClears), so
-// the ladder's timer sends it again. Its control, in the same test: before the report the owed
-// retirement names the delivery. Its plant (prs1-plant-ask-owedretire.patch, run off-box): the
-// take-back leaves the owed retirement, under which it is still owed after the report.
 func TestARefusedAskedTurnEndsTheOwedRetirementOfTheTaskItTakesBack(t *testing.T) {
 	h, _ := promptNoTurnTook(t)
 	if asked, err := h.m.AskTask(h.ctx, h.claim(), askedDelivery.Generation, askedDelivery.Phase, nil); err != nil || asked.DeliveryID != askedDelivery.ID {
@@ -144,18 +126,6 @@ func TestARefusedAskedTurnEndsTheOwedRetirementOfTheTaskItTakesBack(t *testing.T
 	}
 }
 
-// A turn that carried an answered task (an asked turn) runs no prompt of the daemon's, so only its
-// turn-outcome report tells that the provider refused it, before the turn's end or after it. The
-// report names the delivery its turn carried (Carried), and that report takes the task back, as a
-// refused prompt's result does: the task is pending and unconfirmed after the turn's end, and it
-// goes on the provider-error ladder with its note (providerErrorClears), whose timer sends it
-// again. A late refusal of another turn, which names no delivery, takes nothing back, in the turn
-// or after its end; nor does a refused report numbered before the asked turn's own clean report,
-// already held (beforeClean): the task is retired at the asked turn's end and sent no more. Its
-// plants (run off-box): prs1-plant-ask-refused.patch, no refused report takes anything back, under
-// which the asked turn's own refusal leaves the task retired; prs1-plant-ask-match.patch, any
-// refused report takes the task back, under which an unrelated refusal does; and
-// prs1-plant-ask-beforeclean.patch, beforeClean not read, under which the earlier refusal does.
 func TestARefusedAskedTurnTakesItsTaskBack(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -230,13 +200,402 @@ func TestARefusedAskedTurnTakesItsTaskBack(t *testing.T) {
 	}
 }
 
-// The mark of an answered ask binds only the turn whose input is the answered text, on the
-// plugin's word naming the delivery (AskCarried). A turn that starts after the answer and that the
-// plugin says nothing of is another input's: it confirms nothing, the mark stands through it, so
-// the daemon's own sends of the task stay held, and the mark ends at its end, so they go on. The
-// recovered turn is the one the plugin says carries the text of the next answer: it confirms the
-// task, and its end retires it. Red at 5fc5b482, where the unrelated turn confirms the task. Its
-// plant (prs1-plant-ask-idbind.patch, run off-box): an unnamed turn taken for the ask again.
+func carriedTaskEnded(t *testing.T, backend runtime.Backend) *harness {
+	t.Helper()
+	c := fixture(StateReady)
+	c.Pending = nil
+	c.SessionRun.Backend = backend
+	h := newHarnessOf(t, c)
+	h.conns.Register(h.token, h.conn)
+	h.must(askedDelivery)
+	h.wantPrompts(1)
+	h.advance(testRPC)
+	asked, err := h.m.AskTask(h.ctx, h.claim(), askedDelivery.Generation, askedDelivery.Phase, nil)
+	if err != nil || asked.DeliveryID != askedDelivery.ID {
+		t.Fatalf("AskTask = %+v, %v; want %s", asked, err, askedDelivery.ID)
+	}
+	h.must(StreamTurnStart{Claim: h.token})
+	if err := h.m.AskCarried(h.ctx, h.claim(), asked.DeliveryID); err != nil {
+		t.Fatalf("AskCarried: %v", err)
+	}
+	askedTurnRetiresTheTask(t, h)
+	return h
+}
+
+func TestLateCodexCarriedRefusalRecoversTheTaskAfterTheNextStart(t *testing.T) {
+	h := carriedTaskEnded(t, runtime.BackendCodex)
+	h.must(StreamTurnStart{Claim: h.token})
+	h.wantState(StateWorking)
+
+	refusal := RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 1,
+		Unprompted: true, Carried: askedDelivery.ID, Refused: true, HTTPStatus: 429}
+	h.must(refusal)
+	h.must(refusal)
+
+	if p := h.store.load(h.token).Pending; p == nil || p.ID != askedDelivery.ID ||
+		!p.ConfirmedAt.IsZero() || p.ProviderErrorRetries != 1 || p.ProviderErrorNote == "" {
+		t.Fatalf("after the late 429 and its replay the store holds %+v, want %s unconfirmed and queued for one retry", p, askedDelivery.ID)
+	}
+	if c := h.claim(); c.ProviderErrorRun != 1 || !h.armed(TimerPromptRetry) {
+		t.Fatalf("the run of provider errors is %d and the retry is armed %t, want one error and an armed retry",
+			c.ProviderErrorRun, h.armed(TimerPromptRetry))
+	}
+	h.wantState(StateWorking)
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.wantPrompts(1)
+	h.advance(promptRetryFirst)
+	if got := h.wantPrompts(2)[1].DeliveryID; got != askedDelivery.ID {
+		t.Fatalf("the retry sends %s, want %s", got, askedDelivery.ID)
+	}
+}
+
+func TestLateCodexCarriedRefusalAfterNewsRecoversTheExactTask(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		wake RequestDeliver
+	}{
+		{"design news", newsAloneTask(testToken, 8, askedDelivery.Generation, askedDelivery.Phase)},
+		{"wait expiry", RequestDeliver{Claim: testToken, ID: "outbox:8", Row: 8, Generation: askedDelivery.Generation,
+			Task: "Your declared wait has elapsed.", WaitID: "wait-1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := carriedTaskEnded(t, runtime.BackendCodex)
+			wakeErr := h.handle(tc.wake)
+			if wakeErr != nil && !errors.Is(wakeErr, ErrDeliveryPending) {
+				t.Fatalf("deliver %s: %v", tc.wake.ID, wakeErr)
+			}
+
+			refusal := RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 2,
+				Unprompted: true, Carried: askedDelivery.ID, Refused: true, HTTPStatus: 429}
+			for range 2 {
+				answer, err := h.m.HandleTurnOutcome(h.ctx, refusal)
+				if err != nil || answer.Failed || answer.RefusedRun != 1 {
+					t.Fatalf("the numbered 429 and its replay: %+v, %v; want one refused turn and no failure", answer, err)
+				}
+			}
+			p := h.store.load(h.token).Pending
+			if p == nil || p.ID != askedDelivery.ID || p.Task != askedDelivery.Task || p.Entry != askedDelivery.Entry ||
+				p.Generation != askedDelivery.Generation || p.Phase != askedDelivery.Phase || !p.ConfirmedAt.IsZero() ||
+				p.Ran || p.ProviderErrorRetries != 1 || p.ProviderErrorNote == "" {
+				t.Fatalf("after the late 429 and its replay the store holds %+v, want the carried assignment recovered under %s with one retry", p, askedDelivery.ID)
+			}
+			if !errors.Is(wakeErr, ErrDeliveryPending) {
+				t.Fatalf("initial delivery of %s returned %v, want it deferred", tc.wake.ID, wakeErr)
+			}
+			if err := h.handle(tc.wake); !errors.Is(err, ErrDeliveryPending) {
+				t.Fatalf("delivery of %s during backoff returned %v, want it deferred", tc.wake.ID, err)
+			}
+			h.wantNoFailure()
+			h.wantBudgets(Budgets{})
+			h.advance(29 * time.Second)
+			h.wantPrompts(1)
+			h.advance(time.Second)
+			sent := h.wantPrompts(2)[1]
+			if sent.DeliveryID != askedDelivery.ID || !strings.Contains(sent.Message, askedDelivery.Task) {
+				t.Fatalf("the timer sent %+v, want the carried assignment %s", sent, askedDelivery.ID)
+			}
+			h.must(StreamTurnStart{Claim: h.token, DeliveryID: sent.DeliveryID})
+			h.must(StreamTurnEnd{Claim: h.token})
+			h.must(tc.wake)
+			if sent := h.wantPrompts(3)[2]; sent.DeliveryID != tc.wake.ID {
+				t.Fatalf("after the retry's turn the prompt names %s, want deferred delivery %s", sent.DeliveryID, tc.wake.ID)
+			}
+		})
+	}
+}
+
+func TestCodexNewsCanProceedAfterCarriedRecoveryEnds(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		settle func(*harness, RequestTurnOutcome) int
+	}{
+		{"the exact clean outcome", func(h *harness, r RequestTurnOutcome) int {
+			h.must(RequestTurnOutcome{Claim: h.token, Generation: r.Generation, Sequence: 1,
+				Unprompted: true, Carried: r.Carried})
+			return 1
+		}},
+		{"a later clean outcome before the 429", func(h *harness, r RequestTurnOutcome) int {
+			h.must(RequestTurnOutcome{Claim: h.token, Generation: r.Generation, Sequence: r.Sequence + 1, Unprompted: true})
+			h.must(r)
+			return 1
+		}},
+		{"genuine newer assignment", func(h *harness, _ RequestTurnOutcome) int {
+			replacement := askedDelivery
+			replacement.ID, replacement.Task, replacement.Entry = "outbox:9", "Implement the revised change.", askedDelivery.Entry+1
+			h.must(replacement)
+			if sent := h.wantPrompts(2)[1]; sent.DeliveryID != replacement.ID {
+				h.t.Fatalf("the second prompt names %s, want the newer assignment %s", sent.DeliveryID, replacement.ID)
+			}
+			h.must(StreamTurnStart{Claim: h.token, DeliveryID: replacement.ID})
+			h.must(StreamTurnEnd{Claim: h.token})
+			return 2
+		}},
+		{"the live phase ended", func(h *harness, _ RequestTurnOutcome) int {
+			h.m.deps.StepStands = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
+				return d.ID != askedDelivery.ID, nil
+			}
+			return 1
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := carriedTaskEnded(t, runtime.BackendCodex)
+			news := newsAloneTask(h.token, 8, askedDelivery.Generation, askedDelivery.Phase)
+			if err := h.handle(news); !errors.Is(err, ErrDeliveryPending) {
+				t.Fatalf("initial news delivery returned %v, want it deferred until the carried task settles", err)
+			}
+			r := RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 2,
+				Unprompted: true, Carried: askedDelivery.ID, Refused: true, HTTPStatus: 429}
+			sent := tc.settle(h, r)
+			h.must(r)
+			if h.armed(TimerPromptRetry) || h.claim().Pending != nil {
+				t.Fatalf("after %s and the late 429 the claim holds %+v, retry armed %t; want no revived assignment",
+					tc.name, h.claim().Pending, h.armed(TimerPromptRetry))
+			}
+			h.must(news)
+			if got := h.wantPrompts(sent + 1)[sent].DeliveryID; got != news.ID {
+				t.Fatalf("news went as %s, want %s", got, news.ID)
+			}
+		})
+	}
+}
+
+func TestCodexNewsProceedsWhenTheCarriedOutcomeNeverArrives(t *testing.T) {
+	h := carriedTaskEnded(t, runtime.BackendCodex)
+	news := newsAloneTask(h.token, 8, askedDelivery.Generation, askedDelivery.Phase)
+	if err := h.handle(news); !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("initial news delivery returned %v, want it deferred", err)
+	}
+	h.advance(29 * time.Second)
+	if err := h.handle(news); !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("news at 29 seconds returned %v, want the carried outcome still awaited", err)
+	}
+	h.wantPrompts(1)
+	h.advance(time.Second)
+	h.must(news)
+	if got := h.wantPrompts(2)[1].DeliveryID; got != news.ID {
+		t.Fatalf("after 30 seconds the second prompt names %s, want the news %s", got, news.ID)
+	}
+	h.must(RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 2,
+		Unprompted: true, Carried: askedDelivery.ID, Refused: true, HTTPStatus: 429})
+	if p := h.pending(); p.ID != news.ID || h.armed(TimerPromptRetry) {
+		t.Fatalf("after the expired 429 the claim holds %s, retry armed %t; want the news and no retry", p.ID, h.armed(TimerPromptRetry))
+	}
+}
+
+func TestCodexCarriedRefusalKeepsEligibilityThroughThePhaseRead(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		arrival   time.Duration
+		phaseRead time.Duration
+		phaseLive bool
+		wantReads int
+		wantRetry bool
+	}{
+		{"read finishes before expiry", 28 * time.Second, time.Second, true, 1, true},
+		{"live phase read crosses expiry", 29 * time.Second, 2 * time.Second, true, 1, true},
+		{"phase ends during a read that crosses expiry", 29 * time.Second, 2 * time.Second, false, 1, false},
+		{"report arrives at expiry", 30 * time.Second, 0, true, 0, false},
+		{"report arrives after expiry", 31 * time.Second, 0, true, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := carriedTaskEnded(t, runtime.BackendCodex)
+			h.advance(tc.arrival)
+			enteredAt := h.clock.Now()
+			reads := 0
+			h.m.deps.StepStands = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
+				if d.ID != askedDelivery.ID || d.Phase != askedDelivery.Phase || d.Generation != askedDelivery.Generation || d.Entry != askedDelivery.Entry {
+					t.Errorf("live phase read for %+v, want the exact carried assignment %s", d, askedDelivery.ID)
+				}
+				reads++
+				if reads == 1 {
+					h.clock.setNow(h.clock.Now().Add(tc.phaseRead))
+				}
+				return tc.phaseLive, nil
+			}
+			refusal := RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 1,
+				Unprompted: true, Carried: askedDelivery.ID, Refused: true, HTTPStatus: 429}
+			report := func() {
+				answer, err := h.m.HandleTurnOutcome(h.ctx, refusal)
+				if err != nil || answer != (TurnOutcomeAnswer{RefusedRun: 1}) {
+					t.Fatalf("numbered 429 report = %+v, %v; want one refusal and no claim failure", answer, err)
+				}
+			}
+			report()
+			if elapsed := h.clock.Now().Sub(enteredAt); reads != tc.wantReads || elapsed != tc.phaseRead {
+				t.Fatalf("the report made %d phase reads in %s, want %d in %s", reads, elapsed, tc.wantReads, tc.phaseRead)
+			}
+			p := h.store.load(h.token).Pending
+			if !tc.wantRetry {
+				if p != nil || h.armed(TimerPromptRetry) {
+					t.Fatalf("the refusal restored %+v, retry armed %t; want neither", p, h.armed(TimerPromptRetry))
+				}
+				h.advance(30 * time.Second)
+				h.wantPrompts(1)
+				return
+			}
+			if p == nil || p.ID != askedDelivery.ID || p.Task != askedDelivery.Task || p.Phase != askedDelivery.Phase ||
+				p.Generation != askedDelivery.Generation || p.Entry != askedDelivery.Entry || !p.ConfirmedAt.IsZero() ||
+				p.Ran || p.ProviderErrorRetries != 1 || p.ProviderErrorNote == "" {
+				t.Fatalf("after the phase read the store holds %+v, want carried assignment %s with one retry", p, askedDelivery.ID)
+			}
+
+			h.advance(10 * time.Second)
+			report()
+			if c := h.store.load(h.token); reads != tc.wantReads || c.ProviderErrorRun != 1 || c.Pending == nil || c.Pending.ProviderErrorRetries != 1 {
+				t.Fatalf("replay left %d phase reads, provider error run %d and %+v pending; want one read, one error and one retry", reads, c.ProviderErrorRun, c.Pending)
+			}
+			h.advance(19 * time.Second)
+			h.wantPrompts(1)
+			h.advance(time.Second)
+			sent := h.wantPrompts(2)[1]
+			if sent.DeliveryID != askedDelivery.ID || !strings.Contains(sent.Message, askedDelivery.Task) {
+				t.Fatalf("the timer sent %+v, want carried assignment %s", sent, askedDelivery.ID)
+			}
+		})
+	}
+}
+
+func TestACodexCarriedRefusalCanRetryAfterTheLivePhaseReadFails(t *testing.T) {
+	h := carriedTaskEnded(t, runtime.BackendCodex)
+	readErr := errBoom
+	h.m.deps.StepStands = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
+		if d.ID != askedDelivery.ID {
+			t.Fatalf("the live phase was checked for %s, want %s", d.ID, askedDelivery.ID)
+		}
+		return readErr == nil, readErr
+	}
+	r := RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 2,
+		Unprompted: true, Carried: askedDelivery.ID, Refused: true, HTTPStatus: 429}
+	if _, err := h.m.HandleTurnOutcome(h.ctx, r); !errors.Is(err, errBoom) {
+		t.Fatalf("the first outcome report returned %v, want the live phase read error", err)
+	}
+	if c := h.claim(); c.Pending != nil || c.RefusedRun() != 0 || c.ProviderErrorRun != 0 {
+		t.Fatalf("the report with a failed phase read left %+v, refusal run %d, provider error run %d; want nothing applied",
+			c.Pending, c.RefusedRun(), c.ProviderErrorRun)
+	}
+	readErr = nil
+	h.must(r)
+	h.must(r)
+	if c := h.store.load(h.token); c.Pending == nil || c.Pending.ID != askedDelivery.ID || c.Pending.ProviderErrorRetries != 1 ||
+		c.RefusedRun() != 1 || c.ProviderErrorRun != 1 {
+		t.Fatalf("the retried report left %+v, refusal run %d, provider error run %d; want %s recovered once",
+			c.Pending, c.RefusedRun(), c.ProviderErrorRun, askedDelivery.ID)
+	}
+}
+
+func TestACodexCarriedRefusalKeepsItsBackoffWhenTheDeliveryWriteFails(t *testing.T) {
+	h := carriedTaskEnded(t, runtime.BackendCodex)
+	refusal := RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 2,
+		Unprompted: true, Carried: askedDelivery.ID, Refused: true, HTTPStatus: 429}
+
+	cut := brokenConnection()
+	h.store.fail("PutDelivery", cut)
+	for range 2 {
+		if _, err := h.m.HandleTurnOutcome(h.ctx, refusal); !errors.Is(err, cut) {
+			t.Fatalf("a report with the delivery write still failing returned %v, want %v", err, cut)
+		}
+		if c := h.store.load(h.token); c.Pending != nil || c.RefusedRun() != 0 {
+			t.Fatalf("the failed write left %+v and refusal run %d, want neither stored", c.Pending, c.RefusedRun())
+		}
+	}
+	h.store.fail("PutDelivery", nil)
+	h.must(refusal)
+	h.must(refusal)
+	if c := h.store.load(h.token); c.Pending == nil || c.Pending.ID != askedDelivery.ID || c.Pending.ProviderErrorRetries != 1 ||
+		c.RefusedRun() != 1 || c.ProviderErrorRun != 1 {
+		t.Fatalf("after the write recovered the store holds %+v, refusal run %d, provider error run %d; want %s recovered once",
+			c.Pending, c.RefusedRun(), c.ProviderErrorRun, askedDelivery.ID)
+	}
+	h.advance(29 * time.Second)
+	h.wantPrompts(1)
+	h.advance(time.Second)
+	if got := h.wantPrompts(2)[1].DeliveryID; got != askedDelivery.ID {
+		t.Fatalf("the timer sent %s, want %s", got, askedDelivery.ID)
+	}
+}
+
+func TestAnOhMyPiCarriedAssignmentDoesNotDeferNewsAfterItsTurn(t *testing.T) {
+	h := carriedTaskEnded(t, runtime.BackendOmp)
+	news := newsAloneTask(h.token, 8, askedDelivery.Generation, askedDelivery.Phase)
+	h.must(news)
+	if got := h.wantPrompts(2)[1].DeliveryID; got != news.ID {
+		t.Fatalf("the second prompt names %s, want news %s", got, news.ID)
+	}
+}
+
+func TestLateCarriedRefusalAfterTheNextStartCannotRestoreSupersededWork(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		backend runtime.Backend
+		before  func(*harness, *RequestTurnOutcome)
+	}{
+		{"later clean outcome", runtime.BackendCodex, func(h *harness, _ *RequestTurnOutcome) {
+			h.mustQuiet(StreamTurnEnd{Claim: h.token})
+			h.must(RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 2, Unprompted: true})
+		}},
+		{"the carried outcome already settled", runtime.BackendCodex, func(h *harness, r *RequestTurnOutcome) {
+			h.must(RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 1,
+				Unprompted: true, Carried: askedDelivery.ID})
+			r.Sequence = 2
+		}},
+		{"stopped phase", runtime.BackendCodex, func(h *harness, _ *RequestTurnOutcome) {
+			if retired, err := h.m.RetireStoppedTask(h.ctx, askedDelivery.Phase, askedDelivery.Generation, askedDelivery.Entry); retired || err != nil {
+				t.Fatalf("RetireStoppedTask = %t, %v; want no pending task to retire", retired, err)
+			}
+		}},
+		{"wrong delivery", runtime.BackendCodex, func(_ *harness, r *RequestTurnOutcome) {
+			r.Carried = "outbox:other"
+		}},
+		{"old generation", runtime.BackendCodex, func(_ *harness, r *RequestTurnOutcome) {
+			r.Generation--
+		}},
+		{"replacement launch", runtime.BackendCodex, func(h *harness, r *RequestTurnOutcome) {
+			h.mustQuiet(StreamTurnEnd{Claim: h.token})
+			h.must(RequestEnd{Claim: h.token})
+			h.m.deps.Specs = &profileSpecs{testSpecs: h.specs, backend: runtime.BackendCodex}
+			h.launch()
+			if c := h.claim(); c.Generation != r.Generation+1 || c.RecordedSessionBackend() != runtime.BackendCodex {
+				h.t.Fatalf("replacement launch is generation %d on %q, want generation %d on Codex",
+					c.Generation, c.RecordedSessionBackend(), r.Generation+1)
+			}
+			r.Generation = h.generation()
+		}},
+		{"duplicate sequence", runtime.BackendCodex, func(h *harness, r *RequestTurnOutcome) {
+			first := *r
+			first.Carried = ""
+			h.must(first)
+		}},
+		{"new delivery", runtime.BackendCodex, func(h *harness, _ *RequestTurnOutcome) {
+			newTask := askedDelivery
+			newTask.ID, newTask.Entry = "outbox:8", askedDelivery.Entry+1
+			h.must(newTask)
+			h.mustQuiet(StreamTurnEnd{Claim: h.token})
+			h.wantPrompts(2)
+			h.must(StreamTurnStart{Claim: h.token, DeliveryID: newTask.ID})
+			h.must(StreamTurnEnd{Claim: h.token})
+		}},
+		{"Oh My Pi", runtime.BackendOmp, func(_ *harness, _ *RequestTurnOutcome) {}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := carriedTaskEnded(t, tc.backend)
+			h.must(StreamTurnStart{Claim: h.token})
+			refusal := RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 1,
+				Unprompted: true, Carried: askedDelivery.ID, Refused: true, HTTPStatus: 429}
+			tc.before(h, &refusal)
+			if p := h.claim().Pending; p != nil {
+				t.Fatalf("before the 429 the claim holds %+v, want no pending task", p)
+			}
+
+			h.must(refusal)
+
+			if p := h.store.load(h.token).Pending; p != nil || h.armed(TimerPromptRetry) {
+				t.Fatalf("after the 429 the store holds %+v and the retry is armed %t, want neither", p, h.armed(TimerPromptRetry))
+			}
+			h.wantNoFailure()
+		})
+	}
+}
+
 func TestAnAskedTaskIsConfirmedByTheTurnItsAnswerCarriesAndNotByAnUnrelatedTurn(t *testing.T) {
 	h, text := promptNoTurnTook(t)
 	if asked, err := h.m.AskTask(h.ctx, h.claim(), askedDelivery.Generation, askedDelivery.Phase, nil); err != nil || asked.DeliveryID != askedDelivery.ID {
@@ -278,11 +637,6 @@ func TestAnAskedTaskIsConfirmedByTheTurnItsAnswerCarriesAndNotByAnUnrelatedTurn(
 	}
 }
 
-// A carried word is fenced to the claim the route authenticated it against, as an ask is
-// (askerMoved): a word of an earlier launch, of another session or of a rotated capability, in a
-// turn or before it, confirms nothing, and the turn that follows names nothing, so the task stays
-// pending and unconfirmed. Its control is TestAnAskedTaskIsTheSessionsNextTurnAndIsSentNoMore,
-// where the live claim's own word confirms it.
 func TestACarriedWordOfAClaimThatHasMovedSinceConfirmsNothing(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -311,10 +665,6 @@ func TestACarriedWordOfAClaimThatHasMovedSinceConfirmsNothing(t *testing.T) {
 	}
 }
 
-// A forget is fenced to the claim the route authenticated it against, as an ask and a carried word
-// are (askerMoved): a late forget of an earlier launch ends no mark of the process the claim runs
-// now, so the daemon's own sends of the answered task stay held. The control: the live claim's own
-// forget ends the mark.
 func TestAForgetOfAClaimThatHasMovedSinceEndsNoMark(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -344,12 +694,6 @@ func TestAForgetOfAClaimThatHasMovedSinceEndsNoMark(t *testing.T) {
 	}
 }
 
-// A task whose delivery starts the role's working copy at the issue's branch (Delivery.StartAt) is
-// answered, once its prompt went and no turn took it, with the head the delivery records that start
-// names (AskedTask.Head, StartAt.MergedHead), beside the text the prompt carried, which opens with
-// the `legion working-copy` line (workingCopyLine), so the turn the plugin starts runs the same
-// start a prompt would. A task that starts nothing is answered no head
-// (TestAnAskedTaskIsTheSessionsNextTurnAndIsSentNoMore): no other delivery records one.
 func TestAnAskedTaskThatStartsTheWorkingCopyNamesTheHeadItsStartNames(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateReady)
@@ -367,10 +711,6 @@ func TestAnAskedTaskThatStartsTheWorkingCopyNamesTheHeadItsStartNames(t *testing
 	}
 }
 
-// An ask is answered no task where the daemon would not send the task now, or the task is none
-// of the issue's run and phase: while the wait for the acknowledged prompt's turn is armed, the
-// prompt's turn still to come; while the claim is in a turn; and for a task of another run or of
-// another phase. None of these asks holds a later send.
 func TestAnAskIsAnsweredNothingWhereTheDaemonWouldNotSendTheTaskNow(t *testing.T) {
 	t.Run("the wait for the prompt's turn is armed", func(t *testing.T) {
 		h := newHarness(t)
@@ -408,14 +748,6 @@ func TestAnAskIsAnsweredNothingWhereTheDaemonWouldNotSendTheTaskNow(t *testing.T
 	}
 }
 
-// AskTask answers only the claim the route authenticated the ask against, as it stands in the
-// locked section that would leave the mark: an ask authenticated against a snapshot of an earlier
-// launch, of a session other than the one the live claim records, or of a capability a
-// re-registration has since rotated is answered nothing and leaves no mark, so no prompt of the
-// task is held back for it and the sweep's finding of the process alive sends the task again. Its
-// control is TestAnAskedTaskIsTheSessionsNextTurnAndIsSentNoMore, where the live claim's own
-// snapshot is answered and the finding sends nothing. Its plant (prs1-plant-ask-fence.patch, run
-// off-box): the fence taken out, under which each stale snapshot is answered the task.
 func TestAnAskOfAClaimThatHasMovedSinceIsAnsweredNothingAndLeavesNoMark(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -440,15 +772,6 @@ func TestAnAskOfAClaimThatHasMovedSinceIsAnsweredNothingAndLeavesNoMark(t *testi
 	}
 }
 
-// An ask whose asking request has ended by the time the mark would be left is answered nothing
-// and leaves no mark (AskTask's askerGone): the answer reaches nobody, so the session's next turn
-// is not taken for the task by it. The task stays as an unanswered ask leaves it: the sweep's
-// finding of the process alive sends it again, and a turn that names no delivery is the
-// outstanding prompt's, whose end does not retire the task (it waits for that prompt's result),
-// where the turn an answered ask binds retires it at its end
-// (TestAnAskedTaskIsTheSessionsNextTurnAndIsSentNoMore, the control). Its plant
-// (prs1-plant-ask-cancel.patch, run off-box): the check taken out, under which the ask is answered
-// the task and the turn's end retires it.
 func TestAnAskWhoseRequestIsDoneIsAnsweredNothingAndLeavesNoMark(t *testing.T) {
 	t.Run("the turn that names no delivery", func(t *testing.T) {
 		h, _ := promptNoTurnTook(t)

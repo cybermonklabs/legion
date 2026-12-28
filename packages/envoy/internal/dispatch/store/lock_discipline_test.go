@@ -11,11 +11,13 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 const shortLockTimeout = 100 * time.Millisecond
@@ -69,17 +71,17 @@ func everyAttemptTimesOut(t *testing.T, store *Store, fake *clocktest.Fake, rela
 func lockWaitBegan(t *testing.T, store *Store, locktype string, ended func() bool) time.Time {
 	t.Helper()
 	ctx := context.Background()
-	return testwait.Until(t, fmt.Sprintf("a backend of this database to wait for a %s lock, with the moment its wait began", locktype), func() (time.Time, bool) {
+	return testwait.Until(t, fmt.Sprintf("the runner's backend to wait for a %s lock, with the moment its wait began", locktype), func() (time.Time, bool) {
 		var began *time.Time
-		if err := store.Pool.QueryRow(ctx, `select min(l.waitstart) from pg_locks l join pg_stat_activity a on a.pid = l.pid
-			where a.datname = current_database() and l.locktype = $1 and not l.granted`, locktype).Scan(&began); err != nil {
-			t.Fatalf("read when a wait for a %s lock began: %v", locktype, err)
+		if err := store.Pool.QueryRow(ctx, `select min(l.waitstart) from pg_locks l
+			where l.locktype = $2 and not l.granted and l.pid in (`+runnerBackend+`)`, migrationLockKey, locktype).Scan(&began); err != nil {
+			t.Fatalf("read when the runner's backend began to wait for a %s lock: %v", locktype, err)
 		}
 		if began != nil {
 			return *began, true
 		}
 		if ended() {
-			t.Fatalf("the wait for a %s lock ended before a reading of pg_locks saw it, far short of the lock_timeout it was to wait out", locktype)
+			t.Fatalf("the runner's wait for a %s lock ended before a reading of pg_locks saw it, far short of the lock_timeout it was to wait out", locktype)
 		}
 		return time.Time{}, false
 	})
@@ -183,9 +185,6 @@ func TestAStoreOpenReturnsRunsProductionsLockDiscipline(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
-	if store.locking.Timeout != 0 {
-		t.Errorf("the Timeout of a Store Open returned = %v, want zero, which pgmigrate reads as LockTimeout (%v)", store.locking.Timeout, pgmigrate.LockTimeout)
-	}
 	if store.locking.IndexBuildTimeout != 0 {
 		t.Errorf("the IndexBuildTimeout of a Store Open returned = %v, want zero, which pgmigrate reads as IndexBuildLockTimeout (%v)", store.locking.IndexBuildTimeout, pgmigrate.IndexBuildLockTimeout)
 	}
@@ -199,17 +198,52 @@ func TestAStoreOpenReturnsRunsProductionsLockDiscipline(t *testing.T) {
 		t.Errorf("the runner's discipline is LockTimeout %v, a retry budget of %v and a first pause of %v that doubles up to %v, want production's 5s, 3m0s, 2s and 10s", pgmigrate.LockTimeout, pgmigrate.LockTimeoutRetryBudget, pgmigrate.LockTimeoutRetryPause, pgmigrate.LockTimeoutRetryPauseMax)
 	}
 	set := fstest.MapFS{
-		"migrations/0001_seen.up.sql": {Data: []byte("create table seen as select current_setting('lock_timeout') as lock_timeout")},
+		"migrations/0001_seen.up.sql": {Data: []byte(`create table seen as select
+			current_setting('lock_timeout') as lock_timeout,
+			(select setting::bigint from pg_settings where name = 'statement_timeout') as statement_ms`)},
 	}
 	if err := store.migrateThrough(ctx, set, 1); err != nil {
 		t.Fatalf("migrate through 0001: %v", err)
 	}
 	var seen string
-	if err := store.Pool.QueryRow(ctx, "select lock_timeout from seen").Scan(&seen); err != nil {
-		t.Fatalf("read the lock_timeout 0001 ran under: %v", err)
+	var statementMillis int64
+	if err := store.Pool.QueryRow(ctx, "select lock_timeout, statement_ms from seen").Scan(&seen, &statementMillis); err != nil {
+		t.Fatalf("read the lock_timeout and statement_timeout 0001 ran under: %v", err)
 	}
 	if seen != "5s" {
 		t.Errorf("a migration of a Store Open returned ran under lock_timeout %q, want 5s", seen)
+	}
+	if statementMillis != pgmigrate.MigrationStatementTimeout.Milliseconds() {
+		t.Errorf("a migration of a Store Open returned ran under statement_timeout %d ms, want %d ms", statementMillis, pgmigrate.MigrationStatementTimeout.Milliseconds())
+	}
+}
+
+func TestOnBoundsStatementTimeoutEndsAMigrationStatement(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := openEmptyTestStore(t)
+	conn := connectForTest(t, ctx, database)
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the planted migration: %v", err)
+	}
+	defer tx.Rollback(context.Background())
+
+	giveUp := time.Now().Add(time.Second - testwait.CleanupShare())
+	lockTimeout := testdb.LockTimeoutUntil(giveUp, true)
+	statementTimeout := testdb.LockTimeoutUntil(giveUp.Add(testwait.CleanupShare()), true)
+	fake := clocktest.New(time.Unix(0, 0).UTC())
+	locking := database.onBounds(fake, lockTimeout, statementTimeout).locking
+	migration := pgmigrate.Migration{Version: 1, Name: "0001_sleep.up.sql", SQL: "select pg_sleep(30)"}
+	err = locking.Exec(ctx, tx, migration, nil)
+	returned := time.Now()
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "57014" ||
+		!strings.Contains(pgErr.Message, "statement timeout") || !strings.Contains(err.Error(), migration.Name) {
+		t.Fatalf("the planted migration returned %v; want Postgres's statement timeout (SQLSTATE 57014) naming %s", err, migration.Name)
+	}
+	if at := giveUp.Add(testwait.CleanupShare()); returned.Before(at) {
+		t.Errorf("the migration ended %v before CleanupShare past the give-up", at.Sub(returned))
 	}
 }
 
@@ -239,11 +273,7 @@ func TestACancelAfterTheRunnersLockWaitEndedIsNoLockTimeout(t *testing.T) {
 	migrated := make(chan error, 1)
 	go func() { migrated <- store.migrate(cut, set) }()
 
-	waitForQueuedLock(t, store, "things", "AccessExclusiveLock")
-	var runner uint32
-	if err := store.Pool.QueryRow(ctx, "select pid from pg_stat_activity where datname = current_database() and "+lockwaittest.Waiting).Scan(&runner); err != nil {
-		t.Fatalf("read the runner's backend, which waits on the holder's lock: %v", err)
-	}
+	runner := waitForQueuedLock(t, store, "things", "AccessExclusiveLock")
 	t.Cleanup(func() {
 		_, _ = store.Pool.Exec(context.Background(), "select pg_terminate_backend($1)", runner)
 	})

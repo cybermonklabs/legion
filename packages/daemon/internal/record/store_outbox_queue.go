@@ -61,11 +61,13 @@ func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish De
 }
 
 const outboxColumns = `id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
-	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, state_seq, state_at, state_tx, first_publish, write_mark`
+	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, refusals, state_seq, state_at, state_tx, first_publish`
 
 const (
 	enqueueOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
 		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9)`
+	enqueueRefusedOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, refusals)
+		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9, $10)`
 	enqueueGatewayClassConflictSQL = `
 		on conflict (issue, payload) where kind = 'gateway_class'
 		do update set next_at = least(outbox.next_at, excluded.next_at), lease_token = ` + queueAgainLeaseSQL
@@ -76,6 +78,7 @@ func (s *Postgres) Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error 
 	return err
 }
 
+// row to noticelog.Queued, which logs a notice once tx's transaction commits.
 func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error) {
 	var createdAt *time.Time
 	if !row.CreatedAt.IsZero() {
@@ -84,31 +87,20 @@ func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int
 	if !json.Valid(row.Payload) {
 		return 0, fmt.Errorf("enqueue %s for %s: payload is not JSON", row.Kind, row.Issue)
 	}
-	if row.Kind == OutboxKindTaskBranch {
-		if err := supersedeTaskBranchHeads(ctx, tx, row); err != nil {
-			return 0, err
-		}
-	}
 	statement := enqueueOutboxSQL
+	args := []any{string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, createdAt, row.LeaseToken, row.LeaseUntil}
+	if row.Refusals != 0 {
+		statement, args = enqueueRefusedOutboxSQL, append(args, row.Refusals)
+	}
 	if row.Kind == OutboxKindGatewayClass {
 		statement += enqueueGatewayClassConflictSQL
 	}
 	var id int64
-	if err := tx.QueryRow(ctx, statement+" returning id",
-		string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, createdAt, row.LeaseToken, row.LeaseUntil).Scan(&id); err != nil {
+	if err := tx.QueryRow(ctx, statement+" returning id", args...).Scan(&id); err != nil {
 		return 0, fmt.Errorf("enqueue %s for %s: %w", row.Kind, row.Issue, err)
 	}
 	noticelog.Queued(ctx, id, string(row.Kind), row.Issue, row.Payload)
 	return id, nil
-}
-
-func supersedeTaskBranchHeads(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
-	if _, err := tx.Exec(ctx, `update outbox set payload = payload - 'heads'
-		where kind = $1 and issue = $2 and payload->'task' = $3::jsonb->'task' and payload->'generation' = $3::jsonb->'generation'`,
-		string(OutboxKindTaskBranch), row.Issue, string(row.Payload)); err != nil {
-		return fmt.Errorf("enqueue %s for %s: take the kept heads off its task's older rows: %w", row.Kind, row.Issue, err)
-	}
-	return nil
 }
 
 const pendingPhaseStart = `issue = $1 and ` + phaseStartRow
@@ -116,12 +108,13 @@ const pendingPhaseStart = `issue = $1 and ` + phaseStartRow
 const phaseStartRow = `kind = 'supervise'
 	and payload->>'op' = 'start' and payload ? 'task' and payload ? 'phase'`
 
-// boot's resume and the merger cutover repair), and the outbox tells the core a start was delivered only
 func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
 	if !json.Valid(row.Payload) {
 		return fmt.Errorf("enqueue the start of %s: payload is not JSON", row.Issue)
 	}
-	if _, err := tx.Exec(ctx, `with owed as (
+	if _, err := tx.Exec(ctx, `with issue_claims as materialized (
+			select token, project, issue, state, release_stopped from claims where issue = $1),
+		owed as (
 			delete from outbox where id = (select id from outbox
 				where `+pendingPhaseStart+`
 					and coalesce(payload->>'needsSlot', 'false') = coalesce(($2::jsonb)->>'needsSlot', 'false')
@@ -142,7 +135,7 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 			select 'supervise', $1,
 					jsonb_build_object('op', 'start', 'tree', issues.tree, 'role', owed.payload->'role',
 						'generation', case
-							when owed.payload->>'role' = $9 and issues.key = issues.tree and issues.tree_generation <> 0
+							when owed.payload->>'role' = $8 and issues.key = issues.tree and issues.tree_generation <> 0
 								then issues.tree_generation
 							else issues.generation end,
 						'ruleResume', true)
@@ -151,10 +144,10 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 			from owed join issues on issues.key = $1
 			where (owed.payload->>'role', coalesce(owed.payload->>'claim', ''))
 					is distinct from (($2::jsonb)->>'role', coalesce(($2::jsonb)->>'claim', ''))
-				and exists (select 1 from claims where claims.issue = $1
-					and claims.token = case when owed.payload ? 'claim' then owed.payload->>'claim'
-						else 'legion-' || claims.project || '-' || lower(claims.issue) || '-' || (owed.payload->>'role') end
-					and claims.state = $7 and claims.suspended_by = $8))
+				and exists (select 1 from issue_claims
+					where issue_claims.token = case when owed.payload ? 'claim' then owed.payload->>'claim'
+						else 'legion-' || issue_claims.project || '-' || lower(issue_claims.issue) || '-' || (owed.payload->>'role') end
+					and issue_claims.state = $7 and issue_claims.release_stopped))
 		insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
 		select 'supervise', $1,
 			case when owed.payload ? 'startAt' and not (($2::jsonb) ? 'startAt')
@@ -174,19 +167,10 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 			coalesce(owed.created_at, now()), '', null
 		from (values (1)) as caller(one) left join owed on true`,
 		row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError, joinRoles,
-		string(supervise.StateSuspended), string(supervise.SuspendedByProjectRelease), string(claim.RoleArchitect)); err != nil {
+		string(supervise.StateQueued), string(claim.RoleArchitect)); err != nil {
 		return fmt.Errorf("enqueue the start of %s: %w", row.Issue, err)
 	}
 	return nil
-}
-
-func (s *Postgres) StartPredatesRetirement(ctx context.Context, tx pgx.Tx, id int64, token claim.Token) (bool, error) {
-	var stopped bool
-	err := tx.QueryRow(ctx, `select exists (
-		select 1 from outbox o join claims c on c.token = $2
-		where o.id = $1 and c.state = $3 and o.write_mark <= c.retired_at_write_mark
-	)`, id, string(token), string(supervise.StateRetired)).Scan(&stopped)
-	return stopped, err
 }
 
 func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([]OwedStart, error) {
@@ -201,7 +185,7 @@ func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([
 	var owed []OwedStart
 	for rows.Next() {
 		var start OwedStart
-		if err := rows.Scan(&start.Issue, &start.CreatedAt, &start.ID, &start.WriteMark, &start.Role, &start.Phase,
+		if err := rows.Scan(&start.Issue, &start.CreatedAt, &start.ID, &start.Role, &start.Phase,
 			&start.Generation, &start.LeaseToken, &start.Claim, &start.Stands, &start.OwedEffect); err != nil {
 			return nil, fmt.Errorf("list the starts %s owes its workers: %w", project, err)
 		}

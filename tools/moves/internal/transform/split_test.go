@@ -36,7 +36,7 @@ func TestSplitTransform(t *testing.T) {
 	t.Run("split", func(t *testing.T) {
 		t.Parallel()
 		r, dir, tree := repo(t, map[string]string{"docs/guide.md": splitGuide, "README.md": "readme\n"})
-		tree, m := splittest.WithRegistry(t, r, tree, splitMap())
+		tree, m := splittest.WithRegistry(t, r, tree, splittest.SourceMap("20261201120000-guide", "docs/guide.md", "docs/guide", "^entry "))
 		got, err := transform.Apply(ctx, r, tree, m)
 		if err != nil {
 			t.Fatal(err)

@@ -342,8 +342,6 @@ func addressedTo(issue string, role claim.Role, token claim.Token) func(pathRow)
 			return payload.Role == string(token)
 		case record.SuperviseRequest:
 			return row.issue == issue && payload.Role == role
-		case record.MergeForwardMessage:
-			return row.issue == issue && payload.Role == role
 		case record.HookPrompt:
 			return row.issue == issue && payload.Role == role
 		}

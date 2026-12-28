@@ -24,6 +24,40 @@ func githubFixtureBody(t *testing.T, name string) ([]byte, map[string]any) {
 	return raw, body
 }
 
+func TestGitHubCICopyReceiptRequiresDedicatedStreamEpoch(t *testing.T) {
+	_, body := githubFixtureBody(t, "recorded/workflow_job-completed.json")
+	input := GithubEnvelopeInput{Event: GithubWorkflowJob, Delivery: "receipt-test", Body: body}
+	const epoch int64 = 1797856935123456
+	item, err := GitHubCIReceiptForCopy(input, 17, epoch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const subject = "envoy.ci.receipts.scrubbed-login-2.Hello-World.workflow_job.completed"
+	dedicated := GitHubCIReceiptForDispatch(Envelope{Topic: "envoy.ci.copies.scrubbed-login-2.Hello-World.workflow_job.completed"}, item)
+	receipt, err := DecodeGitHubCIReceipt(subject, dedicated)
+	if err != nil || receipt.RawStream != "ENVOY_CI_COPIES" || receipt.RawEpoch != epoch || receipt.RawSequence != 17 {
+		t.Fatalf("decoded dedicated receipt = %+v, %v", receipt, err)
+	}
+	for _, invalid := range []int64{0, -1} {
+		if _, err := GitHubCIReceiptForCopy(input, 17, invalid); err == nil {
+			t.Errorf("copy constructor accepted epoch %d", invalid)
+		}
+	}
+
+	untagged := strings.Replace(item.Payload, `,"raw_epoch":1797856935123456`, "", 1)
+	if untagged == item.Payload {
+		t.Fatalf("receipt has no integer raw_epoch field: %s", item.Payload)
+	}
+	dedicated.Payload = untagged
+	if _, err := DecodeGitHubCIReceipt(subject, dedicated); err == nil {
+		t.Error("dedicated decoder accepted a receipt without an epoch")
+	}
+	item.Payload = untagged
+	if receipt, err := DecodeGitHubCIReceipt(item.Topic, item); err != nil || receipt.RawEpoch != 0 || receipt.RawSequence != 17 {
+		t.Errorf("legacy notification receipt = %+v, %v", receipt, err)
+	}
+}
+
 func TestEachCIDeliveryHasOneCopyOnItsGitHubLaneSubject(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

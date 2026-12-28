@@ -56,7 +56,7 @@ func newAttemptGitHub(t *testing.T, attempt int) *attemptGitHub {
 	fake := &attemptGitHub{fakeGitHub: newFakeGitHub(t)}
 	fake.attempt.Store(int32(attempt))
 	answerGitHub(t, fake.fakeGitHub, map[string]http.HandlerFunc{
-		deployRunsRoute: func(w http.ResponseWriter, _ *http.Request) {
+		prChecksRunsRoute: func(w http.ResponseWriter, _ *http.Request) {
 			attempt := int(fake.attempt.Load())
 			run := attemptRun(attempt, true)
 			mustEncode(t, w, map[string]any{"total_count": 1, "workflow_runs": []map[string]any{{

@@ -52,7 +52,12 @@ export const STATEMENT_WORDS = "The page draws **one** box.\n\nIt sits at the fo
 export const STATEMENT_QUOTE = "The page draws one box. It sits at the foot.";
 export const STATEMENT_REWRITTEN = "The page draws **one** box, at the foot.";
 
-export const SPEC_SOURCE = { id: "artifact-spec", issue: KEY, kind: "artifact" } as const;
+export const SPEC_SOURCE = {
+  document: "artifact-spec",
+  id: "artifact-spec",
+  issue: KEY,
+  kind: "artifact",
+} as const;
 
 export interface BoxReads {
   asks: IssueAskRow[];
@@ -113,7 +118,6 @@ export function commentRecord(
   };
 }
 
-/** A node of the outline's tree, with nothing on it but what `partial` gives. */
 export function node(partial: Partial<TreeNode> & { id: string; type: NodeType }): TreeNode {
   return {
     alsoUnder: [],
@@ -131,7 +135,6 @@ export function node(partial: Partial<TreeNode> & { id: string; type: NodeType }
   };
 }
 
-/** The row of question `id` in the outline. */
 export function askNode(id: string, state: "answered" | "open"): TreeNode {
   return node({
     author: { id: "carol", kind: "user" },

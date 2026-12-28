@@ -30,6 +30,7 @@ go_test(
         "units16_cases_test.go",
         "windows_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/itemblocks/itemblocks_test.tsv",
     data = [
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep

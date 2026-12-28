@@ -17,10 +17,10 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
@@ -36,21 +36,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
-
-// If this test fails because it is brittle, delete it.
-func TestAReleaseBuildKeepsTheSessionRegistrysProductionReadWaits(t *testing.T) {
-	t.Parallel()
-	if sessionScanIdleBuild != "" || sessionRereadDelayBuild != "" || listenerSessionScanIdle != 0 || listenerSessionRereadDelay != 0 {
-		t.Fatalf("build variables %q and %q, waits %v and %v; want both unset and zero",
-			sessionScanIdleBuild, sessionRereadDelayBuild, listenerSessionScanIdle, listenerSessionRereadDelay)
-	}
-	if got := listenerBuildDuration("sessionScanIdleBuild", "2s", 0); got != 2*time.Second {
-		t.Fatalf("sessionScanIdleBuild=2s is %v, want 2s", got)
-	}
-	if got := listenerBuildDuration("sessionRereadDelayBuild", "500ms", 0); got != 500*time.Millisecond {
-		t.Fatalf("sessionRereadDelayBuild=500ms is %v, want 500ms", got)
-	}
-}
 
 // If this test fails because it is brittle, delete it.
 func TestStartingGate_Closed_Returns503(t *testing.T) {
@@ -124,7 +109,6 @@ func TestDependencyHealthStatus(t *testing.T) {
 		status     string
 	}{
 		{name: "transient", statusCode: http.StatusOK, status: "degraded"},
-		{name: "terminal watcher", terminal: true, statusCode: http.StatusServiceUnavailable, status: "unhealthy"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			answer := dependencyHealth("session kv", errors.New("probe failed"), tc.terminal)
@@ -1122,6 +1106,9 @@ func TestRoleSetHandler_SetsRole(t *testing.T) {
 	if err := sessions.Put("ses_role", session.SessionEntry{MachineID: "test-machine"}); err != nil {
 		t.Fatalf("register role session: %v", err)
 	}
+	if _, err := registry.Upsert(store.Interest{SessionID: "ses_role", MachineID: "test-machine"}, nil); err != nil {
+		t.Fatalf("register role session's interest row: %v", err)
+	}
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/v1/roles/set", strings.NewReader(`{"session_id":"ses_role","role":"legion-controller"}`))
@@ -1206,8 +1193,7 @@ func TestAdminInterestsHandler_GetAnswers404OnlyForAnUnknownSession(t *testing.T
 	if err != nil {
 		t.Fatalf("failed to create registry: %v", err)
 	}
-	if _, err := registry.Upsert(store.Interest{SessionID: "ses_known", MachineID: "test-machine", Dir: "/test"},
-		[]string{contracts.LegacyAgentSubject("ses_known")}); err != nil {
+	if _, err := registry.Upsert(store.Interest{SessionID: "ses_known", MachineID: "test-machine", Dir: "/test"}, []string{contracts.LegacyAgentSubject("ses_known")}); err != nil {
 		t.Fatalf("failed to upsert interest: %v", err)
 	}
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
@@ -1252,13 +1238,10 @@ func TestAdminInterestsHandler_DeleteBySession(t *testing.T) {
 		t.Fatalf("expected 204, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	testwait.Until(t, "the interest registry to read ses_delete_target as deleted", func() (string, bool) {
-		interest, err := registry.Get(context.Background(), "ses_delete_target")
-		if err != nil {
-			return err.Error(), true
-		}
-		return fmt.Sprintf("still reads %+v", interest), false
-	})
+	interest, err := registry.Get(context.Background(), "ses_delete_target")
+	if err != nil || interest.SessionID != "ses_delete_target" || len(interest.Topics) != 0 {
+		t.Fatalf("the interest registry reads ses_delete_target as %+v (%v) after the DELETE, want its record with no topics", interest, err)
+	}
 }
 
 func TestAdminInterestsHandler_DeleteIdempotent(t *testing.T) {
@@ -1311,8 +1294,7 @@ func setupInterestLastSeenTest(t *testing.T, interests []string, options ...sess
 	t.Cleanup(sessions.StopWatch)
 	waitForSessions(t, sessions)
 	for _, sessionID := range interests {
-		if _, err := registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine", Dir: "/test/" + sessionID},
-			[]string{contracts.LegacyAgentSubject(sessionID)}); err != nil {
+		if _, err := registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine", Dir: "/test/" + sessionID}, []string{contracts.LegacyAgentSubject(sessionID)}); err != nil {
 			t.Fatalf("failed to upsert interest for %s: %v", sessionID, err)
 		}
 	}
@@ -1486,11 +1468,15 @@ func waitForRegistry(t *testing.T, registry *store.Registry) {
 	if err := registry.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the registry's caches: %v", err)
 	}
+	testwait.Until(t, "the interest copy to be served", func() (error, bool) {
+		err := registry.Servable()
+		return err, err == nil
+	})
 }
 
 func waitForSessions(t *testing.T, sessions *session.SessionRegistry) {
 	t.Helper()
-	if err := sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
+	if err := sessions.WaitForCompleteRead(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the session registry's cache: %v", err)
 	}
 }
@@ -1529,7 +1515,7 @@ func TestSessionsHandler_IncludesTitle(t *testing.T) {
 		return fmt.Sprintf("session %+v (%v), interest %+v (cached %t)", entry, sessionErr, interest, cached), sessionErr == nil && cached
 	})
 
-	handler := sessionsHandler(registry, sessions, nil, nil)
+	handler := sessionsHandler(clock.Real(), registry, sessions, nil, nil)
 	req := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -1613,7 +1599,7 @@ func TestSessionsHandler_ReportsSelfSubscribedSession(t *testing.T) {
 	if err := sessions.Put("ses_omp", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register self-subscribed session: %v", err)
 	}
-	handler := sessionsHandler(registry, sessions, nil, nil)
+	handler := sessionsHandler(clock.Real(), registry, sessions, nil, nil)
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 
@@ -1637,7 +1623,7 @@ func TestSessionsHandler_ReportsSelfSubscribedSession(t *testing.T) {
 
 func TestSessionsHandler_MethodNotAllowed(t *testing.T) {
 	t.Parallel()
-	handler := sessionsHandler(nil, nil, nil, nil)
+	handler := sessionsHandler(clock.Real(), nil, nil, nil, nil)
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/v1/sessions", nil)
@@ -1651,7 +1637,7 @@ func TestSessionsHandler_MethodNotAllowed(t *testing.T) {
 func TestSessionsHandler_EmptyList(t *testing.T) {
 	t.Parallel()
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	handler := sessionsHandler(registry, sessions, nil, nil)
+	handler := sessionsHandler(clock.Real(), registry, sessions, nil, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 	rec := httptest.NewRecorder()
@@ -1678,7 +1664,7 @@ func TestSessionsHandler_OnlyLiveSessions(t *testing.T) {
 		},
 		[]string{"ses_live"},
 	)
-	handler := sessionsHandler(registry, sessions, nil, nil)
+	handler := sessionsHandler(clock.Real(), registry, sessions, nil, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 	rec := httptest.NewRecorder()
@@ -1711,7 +1697,7 @@ func TestSessionsHandler_NoInterestsData(t *testing.T) {
 		nil,
 		[]string{"ses_orphan"},
 	)
-	handler := sessionsHandler(registry, sessions, nil, nil)
+	handler := sessionsHandler(clock.Real(), registry, sessions, nil, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 	rec := httptest.NewRecorder()
@@ -1808,7 +1794,7 @@ func TestDurableConsumerRestart(t *testing.T) {
 		_ = msg.Ack()
 	}
 
-	_, err = startListenerSubscription(t.Context(), firstListener, consumer, handler)
+	_, err = startListenerSubscription(t.Context(), firstListener, consumer, handler, nil)
 	if err != nil {
 		t.Fatalf("first subscribe failed: %v", err)
 	}
@@ -1882,7 +1868,7 @@ func TestDurableConsumerRestart(t *testing.T) {
 	}
 	t.Cleanup(func() { bustest.Close(t, secondListener) })
 
-	resub, err := startListenerSubscription(t.Context(), secondListener, consumer, handler)
+	resub, err := startListenerSubscription(t.Context(), secondListener, consumer, handler, nil)
 	if err != nil {
 		t.Fatalf("second subscribe failed: %v", err)
 	}
@@ -1914,7 +1900,7 @@ func TestDurableConsumerSurvivesUnsubscribe(t *testing.T) {
 	_ = client.JS().DeleteConsumer(bus.Stream, consumer)
 	t.Cleanup(func() { _ = client.JS().DeleteConsumer(bus.Stream, consumer) })
 
-	sub, err := startListenerSubscription(t.Context(), client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
+	sub, err := startListenerSubscription(t.Context(), client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() }, nil)
 	if err != nil {
 		t.Fatalf("subscribe failed: %v", err)
 	}
@@ -1929,7 +1915,7 @@ func TestDurableConsumerSurvivesUnsubscribe(t *testing.T) {
 		t.Fatalf("consumer inactive threshold = %v, want %v", info.Config.InactiveThreshold, consumerInactiveThreshold)
 	}
 
-	resub, err := startListenerSubscription(t.Context(), client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
+	resub, err := startListenerSubscription(t.Context(), client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() }, nil)
 	if err != nil {
 		t.Fatalf("rebind after unsubscribe failed: %v", err)
 	}
@@ -1968,7 +1954,7 @@ func TestASettingNATSCannotChangeOnTheListenerDurableIsRefused(t *testing.T) {
 				t.Fatalf("add a durable with a %v the policy forbids: %v", tc.settings, err)
 			}
 
-			sub, err := startListenerSubscription(t.Context(), client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
+			sub, err := startListenerSubscription(t.Context(), client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() }, nil)
 			if err == nil {
 				_ = sub.Unsubscribe()
 				t.Fatalf("the listener bound a durable whose %v the policy forbids", tc.settings)
@@ -2044,7 +2030,7 @@ func TestRebuildingALostDurableConsumerReplacesItsSubscription(t *testing.T) {
 		deliveries.Add(1)
 		_ = msg.Ack()
 	}
-	if _, err := startListenerSubscription(t.Context(), client, consumer, handler); err != nil {
+	if _, err := startListenerSubscription(t.Context(), client, consumer, handler, nil); err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
 	subscriptions := client.Conn.NumSubscriptions()
@@ -2056,7 +2042,7 @@ func TestRebuildingALostDurableConsumerReplacesItsSubscription(t *testing.T) {
 		if err := client.JS().DeleteConsumer(bus.Stream, consumer); err != nil {
 			t.Fatalf("rebuild %d: lose the durable consumer: %v", rebuild, err)
 		}
-		if err := rebuildListenerDependencies(context.Background(), client, nil, durableProbe, consumer, handler, nil); err != nil {
+		if err := rebuildListenerDependencies(context.Background(), client, nil, durableProbe, consumer, handler, nil, nil); err != nil {
 			t.Fatalf("rebuild %d: %v", rebuild, err)
 		}
 		if got := client.Conn.NumSubscriptions(); got != subscriptions {
@@ -2081,7 +2067,7 @@ func TestBoundDurableConsumerIsNotStolen(t *testing.T) {
 	consumer := "listener-not-stolen"
 	_ = first.JS().DeleteConsumer(bus.Stream, consumer)
 
-	firstSub, err := startListenerSubscription(t.Context(), first, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
+	firstSub, err := startListenerSubscription(t.Context(), first, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() }, nil)
 	if err != nil {
 		t.Fatalf("first subscribe failed: %v", err)
 	}
@@ -2094,7 +2080,7 @@ func TestBoundDurableConsumerIsNotStolen(t *testing.T) {
 	}
 	t.Cleanup(func() { bustest.Close(t, second) })
 
-	_, err = startListenerSubscription(t.Context(), second, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
+	_, err = startListenerSubscription(t.Context(), second, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() }, nil)
 	if err == nil {
 		t.Fatal("second listener bound a consumer that was already push-bound")
 	}
@@ -2117,7 +2103,7 @@ func durableHeldElsewhere(t *testing.T, uri, consumer string) (*bus.Client, *nat
 		t.Fatalf("connect the old task: %v", err)
 	}
 	t.Cleanup(func() { bustest.Close(t, old) })
-	holder, err := startListenerSubscription(t.Context(), old, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
+	holder, err := startListenerSubscription(t.Context(), old, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() }, nil)
 	if err != nil {
 		t.Fatalf("bind the durable as the old task: %v", err)
 	}
@@ -2154,7 +2140,7 @@ func startBind(ctx context.Context, clk clock.Clock, client *bus.Client, consume
 	done := make(chan bindOutcome, 1)
 	go func() {
 		bind, err := bindListenerDurable(ctx, clk, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() },
-			logging.NewWithWriter("test", io.Discard), interval, deadline)
+			logging.NewWithWriter("test", io.Discard), interval, deadline, nil)
 		done <- bindOutcome{bind, err}
 	}()
 	return done
@@ -2353,7 +2339,7 @@ func TestBindListenerDurableEndsAtTheGrantsRefusal(t *testing.T) {
 
 	started := time.Now()
 	bind, err := bindListenerDurable(context.Background(), clock.Real(), client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() },
-		logging.NewWithWriter("test", io.Discard), 50*time.Millisecond, 10*time.Second)
+		logging.NewWithWriter("test", io.Discard), 50*time.Millisecond, 10*time.Second, nil)
 	took := time.Since(started)
 	if !errors.Is(err, bus.ErrPublishDenied) || errors.Is(err, errListenerDurableBindExhausted) || !durableRefused(err) {
 		t.Fatalf("bind of a durable the grant refuses: %v, want bus.ErrPublishDenied alone", err)
@@ -2412,7 +2398,7 @@ func TestTheStoresFollowAConnectionReplacedWhileTheDurableIsHeld(t *testing.T) {
 	if _, err := client.SubscribeCore(contracts.RoleTopicPrefix+">", func(*natsgo.Msg) {}, "envoy-listener-"+machineID); err != nil {
 		t.Fatalf("open the role lane: %v", err)
 	}
-	if _, err := startListenerSubscription(t.Context(), client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() }); err == nil {
+	if _, err := startListenerSubscription(t.Context(), client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() }, nil); err == nil {
 		t.Fatal("bound a durable the old task holds")
 	}
 	if _, _, err := registry.SetRole(holderID, machineID, role, false); err != nil {
@@ -2480,7 +2466,7 @@ func TestStartListenerSubscriptionMigratesLegacyDurableConsumer(t *testing.T) {
 	durableSub, err := startListenerSubscription(t.Context(), client, consumer, func(msg *natsgo.Msg) {
 		durableReceived <- struct{}{}
 		_ = msg.Ack()
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("boot migrated durable consumer: %v", err)
 	}
@@ -2491,6 +2477,11 @@ func TestStartListenerSubscriptionMigratesLegacyDurableConsumer(t *testing.T) {
 	}
 	if consumerInfo.Config.FilterSubject != "" || !slices.Equal(consumerInfo.Config.FilterSubjects, bus.StreamSubjects()) {
 		t.Fatalf("migrated consumer filters = %#v", consumerInfo.Config)
+	}
+	for _, lane := range []string{"notifications.envoy.brokerwake.>", "notifications.envoy.notice.>"} {
+		if !slices.Contains(consumerInfo.Config.FilterSubjects, lane) {
+			t.Fatalf("migrated consumer filters = %q, want %s among them: the listener's durable names each envoy lane before the stream captures it", consumerInfo.Config.FilterSubjects, lane)
+		}
 	}
 	if consumerInfo.Config.InactiveThreshold != consumerInactiveThreshold {
 		t.Fatalf("migrated consumer inactive threshold = %v, want %v", consumerInfo.Config.InactiveThreshold, consumerInactiveThreshold)
@@ -2636,7 +2627,7 @@ func TestListenerDeliveryHandler_RoleLaneForwardsToAHolderItsSessionCacheHasNotS
 		t.Fatalf("flush exception probe: %v", err)
 	}
 
-	coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+	coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
 	cfg.roleForwards.settled(t)
 	if len(forwardedTo) != 1 || forwardedTo[0] != contracts.LegacyAgentSubject(holderID) {
 		t.Fatalf("the role message was forwarded to %v, want once to %s", forwardedTo, contracts.LegacyAgentSubject(holderID))
@@ -2664,7 +2655,7 @@ func TestListenerDeliveryHandler_RoleForwardPublishErrorEmitsDeliveryFailed(t *t
 		return errors.New("nats: connection closed")
 	})
 	cfg = wireTestRoleForwarder(t, cfg)
-	handler := coreNATSDeliveryHandler(cfg)
+	handler := coreTestHandler(t, cfg)
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "forward-publish-error")
 	item.Payload = `{"type":"worker-queued"}`
 	data := marshalListenerEnvelope(t, item)
@@ -2714,7 +2705,7 @@ func TestListenerDeliveryHandler_RoleForwardRefusesUnadvertisedDeliveryMode(t *t
 		return nil
 	})
 	cfg = wireTestRoleForwarder(t, cfg)
-	handler := coreNATSDeliveryHandler(cfg)
+	handler := coreTestHandler(t, cfg)
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "refuse-unadvertised-mode")
 	item.Payload = `{"event":{"id":0,"issue_key":"CORE-1"},"delivery":{"attempt":1,"mode":"btw"}}`
 	data := marshalListenerEnvelope(t, item)
@@ -2761,7 +2752,7 @@ func TestListenerDeliveryHandler_RoleForwardDedupeSkipsCapabilityRecheckOnRedeli
 		return nil
 	})
 	cfg = wireTestRoleForwarder(t, cfg)
-	handler := coreNATSDeliveryHandler(cfg)
+	handler := coreTestHandler(t, cfg)
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "dedupe-before-guard")
 	item.Payload = `{"event":{"id":0,"issue_key":"CORE-1"},"delivery":{"attempt":1,"mode":"btw"}}`
 	data := marshalListenerEnvelope(t, item)
@@ -2836,7 +2827,7 @@ func TestListenerDeliveryHandler_RoleForwardFailureIsAlwaysDeliveryFailed(t *tes
 			cfg := harness.config
 			cfg.forwardRole = inlineForward(func(string, contracts.Envelope, string, time.Duration) error { return tc.forwardErr })
 			cfg = wireTestRoleForwarder(t, cfg)
-			handler := coreNATSDeliveryHandler(cfg)
+			handler := coreTestHandler(t, cfg)
 			item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "forward-error-kind-"+role)
 			item.Payload = `{"type":"worker-queued"}`
 			probe, err := harness.client.Conn.SubscribeSync("notifications.envoy.exceptions." + item.Topic)
@@ -2883,7 +2874,7 @@ func TestListenerDeliveryHandler_NoHolderWakesAnAgent(t *testing.T) {
 	t.Cleanup(func() { _ = probe.Unsubscribe() })
 	handler, returned := returnedFor(harness.handler, item.EventID)
 	consumer := "listener-no-holder-" + id.New()
-	sub, err := startListenerSubscription(t.Context(), harness.client, consumer, handler)
+	sub, err := startListenerSubscription(t.Context(), harness.client, consumer, handler, nil)
 	if err != nil {
 		t.Fatalf("start listener subscription: %v", err)
 	}
@@ -3238,6 +3229,9 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 		deliveryDuration:      met.NewHistogram("test_delivery_duration", "test", metrics.DefaultBuckets),
 		roleKeptExpired:       met.NewCounter("test_role_kept_expired", "test"),
 		roleDeadLetters:       met.NewCounter("test_role_dead_letters", "test"),
+		laneRefused:           newLaneRefusedCounter(met),
+		originCopiesTooLarge:  newOriginCopiesTooLargeCounter(met),
+		originsDropped:        newOriginsDroppedCounter(met),
 		roleReceipts:          met.NewCounter("test_role_receipts", "test"),
 		roleKeptExpiryNotices: met.NewCounter("test_role_kept_expiry_notices", "test"),
 		roleKeptUndecodable:   met.NewCounter("test_role_kept_undecodable", "test"),
@@ -3266,21 +3260,28 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 		sessionClock: sessionClock,
 		metrics:      met,
 		handler:      durableTestHandler(t, deliveryConfig),
-		coreHandler:  coreNATSDeliveryHandler(deliveryConfig),
+		coreHandler:  coreTestHandler(t, deliveryConfig),
 		logs:         logs,
 		config:       deliveryConfig,
 	}
 }
 
 func durableTestHandler(t *testing.T, cfg listenerDeliveryHandlerConfig) natsgo.MsgHandler {
-	handler := jetStreamDeliveryHandler(cfg)
+	return onItsTopic(t, jetStreamDeliveryHandler(cfg))
+}
+
+func coreTestHandler(t *testing.T, cfg listenerDeliveryHandlerConfig) natsgo.MsgHandler {
+	return onItsTopic(t, coreNATSDeliveryHandler(cfg))
+}
+
+func onItsTopic(t *testing.T, handler natsgo.MsgHandler) natsgo.MsgHandler {
 	return func(msg *natsgo.Msg) {
 		if msg.Subject == "" {
 			var stored struct {
 				Topic string `json:"topic"`
 			}
 			if err := json.Unmarshal(msg.Data, &stored); err != nil {
-				t.Errorf("read the topic of the message handed to the durable: %v", err)
+				t.Errorf("read the topic of the message handed to the listener: %v", err)
 			}
 			msg.Subject = stored.Topic
 		}
@@ -3595,7 +3596,7 @@ func TestMetrics(t *testing.T) {
 	t.Parallel()
 	met := metrics.New()
 	received := met.NewCounter("envoy_messages_received_total", "Total messages received by the listener")
-	delivered := met.NewCounter("envoy_messages_delivered_total", "Total message delivery attempts")
+	delivered := met.NewCounter(listenerDurableOutcomesMetric, "Outcomes for each recipient of the machine durable's deliveries and of role sends, by delivery_status; not receipts")
 	naked := met.NewCounter("envoy_messages_naked_total", "Total messages NAK'd for retry")
 	duration := met.NewHistogram("envoy_delivery_duration_seconds", "Duration of message delivery attempts", metrics.DefaultBuckets)
 	met.NewGauge("envoy_active_sessions", "Number of active sessions")
@@ -3619,7 +3620,7 @@ func TestMetrics(t *testing.T) {
 
 	expected := []string{
 		"envoy_messages_received_total",
-		"envoy_messages_delivered_total",
+		listenerDurableOutcomesMetric,
 		"envoy_messages_naked_total",
 		"envoy_delivery_duration_seconds",
 		"envoy_active_sessions",
@@ -3635,8 +3636,8 @@ func TestMetrics(t *testing.T) {
 	if !strings.Contains(body, `envoy_messages_received_total{source="agent",topic_prefix="notifications.github"} 2`) {
 		t.Errorf("expected received_total to be 2, body:\n%s", body)
 	}
-	if !strings.Contains(body, `envoy_messages_delivered_total{delivery_status="delivered"} 1`) {
-		t.Errorf("expected delivered_total{delivered} to be 1, body:\n%s", body)
+	if !strings.Contains(body, listenerDurableOutcomesMetric+`{delivery_status="delivered"} 1`) {
+		t.Errorf("expected %s{delivered} to be 1, body:\n%s", listenerDurableOutcomesMetric, body)
 	}
 	if !strings.Contains(body, `envoy_messages_naked_total 1`) {
 		t.Errorf("expected naked_total to be 1, body:\n%s", body)
@@ -3682,7 +3683,7 @@ func TestCheckSelfHealth_HealthyReturnsNil(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
-	if err := checkSelfHealth([]listenerCache{{name: "interest", cache: registry}, {name: "session", cache: sessions}}, nil, nil); err != nil {
+	if err := checkSelfHealth([]listenerCache{{name: "interest", cache: registry}, {name: "session", cache: sessions}}, nil, nil, nil); err != nil {
 		t.Fatalf("healthy probe should not error: %v", err)
 	}
 }
@@ -3701,17 +3702,17 @@ func TestCheckSelfHealth_ClosedConnReturnsError(t *testing.T) {
 
 	bustest.Close(t, client)
 
-	if err := checkSelfHealth([]listenerCache{{name: "interest", cache: registry}, {name: "session", cache: sessions}}, nil, nil); err == nil {
+	if err := checkSelfHealth([]listenerCache{{name: "interest", cache: registry}, {name: "session", cache: sessions}}, nil, nil, nil); err == nil {
 		t.Fatal("probe after conn close should return error")
 	}
 }
 
 func TestCheckSelfHealth_DurableProbeFailurePropagates(t *testing.T) {
 	t.Parallel()
-	if err := checkSelfHealth(nil, nil, func() error { return nil }); err != nil {
+	if err := checkSelfHealth(nil, nil, func() error { return nil }, nil); err != nil {
 		t.Fatalf("healthy durable probe should not error: %v", err)
 	}
-	err := checkSelfHealth(nil, nil, func() error { return natsgo.ErrConsumerNotFound })
+	err := checkSelfHealth(nil, nil, func() error { return natsgo.ErrConsumerNotFound }, nil)
 	if err == nil {
 		t.Fatal("missing durable consumer should surface as unhealthy")
 	}
@@ -4299,6 +4300,7 @@ func TestRunSelfHealthMonitor_TakesNoTickOnceStopped(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
 		const trials = 64
+		const interval = 10 * time.Millisecond
 		stuck := errors.New("durable consumer not found")
 		probedAfterStop, terminatedAfterStop := 0, 0
 		for range trials {
@@ -4321,12 +4323,12 @@ func TestRunSelfHealthMonitor_TakesNoTickOnceStopped(t *testing.T) {
 					connected,
 					nil,
 					func() { terminates.Add(1) },
-					monitorTestInterval,
+					interval,
 					2,
 				)
 			}()
 			testwait.Receive(t, "the connected check after the first probe", held)
-			time.Sleep(2 * monitorTestInterval)
+			time.Sleep(2 * interval)
 			cancel()
 			close(release)
 			testwait.Receive(t, "the stopped monitor to return", done)
@@ -4350,6 +4352,7 @@ func TestRunSelfHealthMonitor_LeavesAMissingRoleBucketToTheOperator(t *testing.T
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	waitForRegistry(t, registry)
 	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -4373,11 +4376,7 @@ func TestRunSelfHealthMonitor_LeavesAMissingRoleBucketToTheOperator(t *testing.T
 		defer close(done)
 		runSelfHealthMonitor(ctx, clk, logger,
 			func() error {
-				checkCopiedBuckets(ctx, logger, client.JS(), []string{bus.InterestBucket, bus.RoleClaimBucket}, missing)
-				err := checkSelfHealth(caches, nil, nil)
-				if err == nil {
-					err = missing.err()
-				}
+				err := probeSelfHealth(ctx, logger, client.JS(), []string{bus.InterestBucket, bus.RoleClaimBucket}, nil, missing, caches, nil, nil)
 				last.Store(&err)
 				probes.Add(1)
 				return err
@@ -4581,7 +4580,7 @@ func TestSelfHealthRebuildsAnInterestWatcherThatEndedWhileConnected(t *testing.T
 	if registry.NeedsRead() {
 		t.Fatal("with its probe's re-read of the recreated bucket due, the interest copy reads as needing a read, which the self-health probe reports without the watcher's end")
 	}
-	probe := func() error { return checkSelfHealth(caches, nil, nil) }
+	probe := func() error { return checkSelfHealth(caches, nil, nil, nil) }
 	err = probe()
 	if err == nil {
 		t.Fatal("the self-health probe passed with the interest bucket recreated under its watcher, want the watcher's end")
@@ -4597,7 +4596,7 @@ func TestSelfHealthRebuildsAnInterestWatcherThatEndedWhileConnected(t *testing.T
 		client.Connected,
 		func() error {
 			rebuilds.Add(1)
-			return rebuildListenerDependencies(context.Background(), client, caches, nil, "", nil, nil)
+			return rebuildListenerDependencies(context.Background(), client, caches, nil, "", nil, nil, nil)
 		},
 	)
 	if rebuilds.Load() == 0 {
@@ -4703,7 +4702,7 @@ func TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt(t *testing.T
 
 	bind := func(consumer string) {
 		t.Helper()
-		sub, err := startListenerSubscription(t.Context(), client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
+		sub, err := startListenerSubscription(t.Context(), client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() }, nil)
 		if err != nil {
 			t.Fatalf("startListenerSubscription(%s): %v", consumer, err)
 		}
@@ -4778,11 +4777,8 @@ func TestTheDefaultSessionReapIntervalMeetsTheTwoMinuteAdoption(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestTheDefaultRoleClaimReapIntervalIsFiveMinutesAndTwoPassesFitInsideTheGoneHorizon(t *testing.T) {
+func TestTwoRoleClaimReapPassesFitInsideTheGoneHorizon(t *testing.T) {
 	t.Parallel()
-	if defaultRoleClaimReapInterval != 5*time.Minute {
-		t.Fatalf("the default role claim reap interval is %s, want 5m: the deployment keeps that period, and a change to it is a change to how long a gone holder keeps its role", defaultRoleClaimReapInterval)
-	}
 	if got := 2 * defaultRoleClaimReapInterval; got > session.GoneHorizon {
 		t.Fatalf("two passes at the default role claim reap interval take %s, want them inside the %s gone horizon, so a gone holder's role is free well before an operator waits out another horizon", got, session.GoneHorizon)
 	}

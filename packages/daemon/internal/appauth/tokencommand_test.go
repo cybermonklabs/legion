@@ -340,21 +340,6 @@ func TestTokenModeAnOwnerWithoutAnInstallationIsNotInstalled(t *testing.T) {
 	}
 }
 
-// A launch reads the failure of its mint (LaunchFailure) as one of the two answers the supervisor
-// acts on. GitHub's refusal about the owner's installation is runtime.CredentialRefused, which
-// holds the launch: the broker's refusal of an owner it holds no installation on, a narrowing it
-// cannot serve, an App installed on no account, and a code the broker calls final (a profile its
-// policy refuses, a secret it does not know, a source it serves only as profiles). GitHub's own
-// trouble is runtime.CredentialWaits, carrying the wait a rate limit asked for, whether the
-// daemon's own read met it (a 403's Retry-After, GraphQL's RATE_LIMITED answered 200) or the
-// broker's token request did (`; retry after <N>s`, or a minute from a broker that names none). A
-// token_command that fails without saying which of the two it met (exit 3, "broker: refused")
-// waits too: its answer cannot tell an out-of-reach broker from a refusal. A request a person or
-// the broker's policy denied (exit 77) is no wait, since asking again asks for the grant again,
-// and nor is `agent-secrets`' usage error (exit 2), which the same run meets again; each is
-// neither, as a release of another App's token is, and the launch is charged for it. An owner the
-// last release of every installation left out changes none of these answers: only the broker's
-// refusal of a target outside the profile reads that release.
 func TestALaunchHoldsOnGitHubsRefusalOfItsMintAndWaitsOnTrouble(t *testing.T) {
 	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
 	brokerSays := func(stderr, exit string) func(*testing.T, fakeBroker, *fakeTokenGitHub) {
@@ -1175,11 +1160,6 @@ func TestTokenModeAWaiterOutlivesTheInitiatorsDeadline(t *testing.T) {
 	}
 }
 
-// A caller whose own deadline ends while it waits on another caller's mint still running is told
-// GitHub's trouble (TransientError) with that deadline inside it, as a caller whose deadline ends
-// while its own token_command runs is told (ErrCommandPending): a launch that bounds its call,
-// as the Sandbox runtime bounds each mint, then waits rather than being charged for a GitHub that
-// has not answered yet.
 func TestTokenModeAWaiterWhoseDeadlineEndsIsToldGitHubsTrouble(t *testing.T) {
 	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
 	dir := t.TempDir()

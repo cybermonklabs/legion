@@ -26,6 +26,7 @@ let documents: Document[] = [];
 let requests: string[] = [];
 let stateDir = "";
 let refuseDeletedList = false;
+let deleteAnswer: (() => Response) | undefined;
 
 beforeEach(() => {
   documents = [
@@ -49,6 +50,7 @@ beforeEach(() => {
   ];
   requests = [];
   refuseDeletedList = false;
+  deleteAnswer = undefined;
   stateDir = makeDirectory();
   resetAdviceMemory();
 });
@@ -140,6 +142,7 @@ const stubDispatch = keyedLayer(async (input: string | URL | Request, init?: Req
         : deletedAnswer({ ...document, deleted: document.deleted });
     }
     if (request.method === "DELETE" && byId[2] === undefined) {
+      if (deleteAnswer !== undefined) return deleteAnswer();
       if (document.primary) {
         return Response.json(
           {
@@ -322,6 +325,56 @@ describe("dispatch artifact-delete", () => {
 
     expect(code).not.toBe(0);
     expect(stdout).toContain("ARTIFACT_NOT_UNTOUCHED: artifact spec (spec.md) is not untouched");
+  });
+
+  test("a delete stopped before its commit prints Dispatch's refusal and is sent once", async () => {
+    const stopped =
+      "the request ran past the 5s bound of one server transaction and was stopped before its commit, so nothing was written, and sending it again is safe";
+    deleteAnswer = () =>
+      Response.json({ code: "TRANSACTION_TIMEOUT", error: stopped }, { status: 503 });
+
+    const { code, stdout } = await run([
+      "artifact-delete",
+      "--issue",
+      "DSP-1",
+      "--artifact",
+      "design.md",
+    ]);
+
+    expect(code).not.toBe(0);
+    expect(stdout).toContain(`TRANSACTION_TIMEOUT: ${stopped}`);
+    expect(stdout).not.toContain("may or may not have taken effect");
+    expect(requests.filter((request) => request.startsWith("DELETE "))).toEqual([
+      "DELETE /api/v1/artifacts/design-2",
+    ]);
+  });
+
+  test("a delete whose commit's answer was lost says the outcome is unknown and that sending it again is safe", async () => {
+    deleteAnswer = () =>
+      Response.json(
+        {
+          code: "TRANSACTION_OUTCOME_UNKNOWN",
+          error: "the 5s bound of one server transaction ended while the request's commit ran",
+        },
+        { status: 503 }
+      );
+
+    const { code, stdout } = await run([
+      "artifact-delete",
+      "--issue",
+      "DSP-1",
+      "--artifact",
+      "design.md",
+    ]);
+
+    expect(code).not.toBe(0);
+    expect(stdout).toContain("TRANSACTION_OUTCOME_UNKNOWN: ");
+    expect(stdout).toContain("outcome is unknown");
+    expect(stdout).toContain("sending it again is safe");
+    expect(stdout).not.toContain("may or may not have taken effect");
+    expect(requests.filter((request) => request.startsWith("DELETE "))).toEqual([
+      "DELETE /api/v1/artifacts/design-2",
+    ]);
   });
 });
 

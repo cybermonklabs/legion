@@ -7,6 +7,16 @@ test("a launcher that recreated the workspace earns a notice naming the issue's 
   expect(notice?.id).toMatch(/^[0-9a-f-]{36}$/);
 });
 
+test("the notice never says that work which was not pushed was kept, nor that none was lost", () => {
+  const notice = workspaceRecreatedNotice({ [WORKSPACE_RECREATED_VARIABLE]: "true" }, "LEGION-43");
+  const content = notice?.content ?? "";
+  expect(content).not.toContain("put back");
+  expect(content).not.toContain("saved");
+  expect(content).not.toContain("as you left them");
+  expect(content).not.toContain("holds nothing that was not pushed");
+  expect(content).toContain("work you had not pushed is gone");
+});
+
 test("each notice carries an id of its own", () => {
   const environment = { [WORKSPACE_RECREATED_VARIABLE]: "true" };
   const first = workspaceRecreatedNotice(environment, "LEGION-43");

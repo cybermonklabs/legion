@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -14,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -28,6 +31,9 @@ func prepareStartup() *startupState {
 		slog.Error("dispatch: resolve boot config", "error", err)
 		os.Exit(1)
 	}
+	runner, leaseCallers, leases, declaredCallers := reserveLeases(boot)
+	logConnectionBudget(boot.ConnectionBudget)
+
 	if boot.EnvoyGoogleAudience != "" {
 		if err := dispatchenvoy.CheckGoogleIdentity(context.Background()); err != nil {
 			slog.Error("dispatch: Envoy listener identity", "error", err)
@@ -41,7 +47,7 @@ func prepareStartup() *startupState {
 
 	envoyConfig, err := loadEnvoyConfig(env, config.LoadOptions{})
 	if err != nil {
-		slog.Error("dispatch: load envoy config", "error", err)
+		logEnvoyConfigRefusal(err)
 		os.Exit(1)
 	}
 	serverURL := ""
@@ -75,7 +81,7 @@ func prepareStartup() *startupState {
 	} else {
 		slog.Info("dispatch: loaded github app", "slug", appCfg.Slug, "client_id", appCfg.ClientID, "source", appSource.String())
 	}
-	if boot.DevSignIn {
+	if boot.DevSignIn && boot.Roles.Has(dispatchroles.API) {
 		cookies := "cookies are valid on this process only"
 		if boot.DevSignInSharedKey != "" {
 			cookies = "cookies are valid on every process given this DISPATCH_DEV_SIGNIN_SHARED_KEY"
@@ -86,17 +92,21 @@ func prepareStartup() *startupState {
 	signals, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	ctx, cancel := context.WithCancel(signals)
 	return &startupState{
-		env:         env,
-		boot:        boot,
-		envoyConfig: envoyConfig,
-		serverURL:   serverURL,
-		dataDir:     dataDir,
-		appCfg:      appCfg,
-		signals:     signals,
-		stopSignals: stopSignals,
-		ctx:         ctx,
-		cancel:      cancel,
-		met:         metrics.New(),
+		env:             env,
+		boot:            boot,
+		envoyConfig:     envoyConfig,
+		serverURL:       serverURL,
+		dataDir:         dataDir,
+		appCfg:          appCfg,
+		signals:         signals,
+		stopSignals:     stopSignals,
+		ctx:             ctx,
+		cancel:          cancel,
+		runner:          runner,
+		leaseCallers:    leaseCallers,
+		leases:          leases,
+		declaredCallers: declaredCallers,
+		met:             metrics.New(),
 	}
 }
 
@@ -137,16 +147,34 @@ func loadAppCredentials(env settingValues, dataDir string) (*auth.AppConfig, app
 }
 
 func loadEnvoyConfig(env settingValues, options config.LoadOptions) (*config.EnvoyConfig, error) {
-	return loadEnvoyConfigLogged(env.lookup, options, slog.Default())
+	return loadEnvoyConfigLogged(env.lookup, options, slog.Default(), os.Stderr)
 }
 
-func loadEnvoyConfigLogged(lookup func(string) (string, bool), options config.LoadOptions, logger *slog.Logger) (*config.EnvoyConfig, error) {
+func loadEnvoyConfigLogged(lookup func(string) (string, bool), options config.LoadOptions, logger *slog.Logger, stderr io.Writer) (*config.EnvoyConfig, error) {
 	cfg, err := config.Load(lookup, options)
 	if err != nil {
 		return nil, err
 	}
 	for _, warning := range cfg.Warnings {
-		logger.Warn(warning.Message, "path", warning.Path, "fix", warning.Fix)
+		if warning.Command == "" {
+			logger.Warn(warning.Message, "path", warning.Path, "fix", warning.Fix)
+		} else {
+			logThenCommand(logger, stderr, slog.LevelWarn, warning.Command, warning.Message, "path", warning.Path)
+		}
 	}
 	return cfg, nil
+}
+
+func logEnvoyConfigRefusal(err error) {
+	var unread *config.UnreadFileError
+	if errors.As(err, &unread) && unread.Command != "" {
+		logThenCommand(slog.Default(), os.Stderr, slog.LevelError, unread.Command, "dispatch: load envoy config", "error", unread.Notice)
+		return
+	}
+	slog.Error("dispatch: load envoy config", "error", err)
+}
+
+func logThenCommand(logger *slog.Logger, stderr io.Writer, level slog.Level, command, msg string, args ...any) {
+	logger.Log(context.Background(), level, msg, append(args, "fix", "run the command on the next line")...)
+	fmt.Fprintln(stderr, command)
 }

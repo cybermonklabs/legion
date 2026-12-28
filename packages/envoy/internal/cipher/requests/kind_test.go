@@ -273,16 +273,27 @@ func TestEveryTypeSecretReleasesItsMintedValueAndNeverItsStoredOne(t *testing.T)
 			types = append(types, secretType)
 		}
 	}
-	for _, secretType := range types {
+	names := make([]string, len(types))
+	typed := make([]memory.Secret, len(types))
+	var apps []string
+	for i, secretType := range types {
+		names[i] = "TYPED_KEY_" + strings.ToUpper(strings.ReplaceAll(secretType, "-", "_"))
+		typed[i] = requestTypeSecret(names[i], secretType, policy.TierHuman, "")
+		if policy.ServesGitHubTokens(secretType) {
+			apps = append(apps, names[i])
+		}
+	}
+	machine, firstEnrollment, firstKey, approver := newAppFixture(t, apps...)
+	retag(t, machine, typed...)
+	for i, secretType := range types {
 		t.Run(secretType, func(t *testing.T) {
-			const name = "TYPED_KEY"
-			var apps []string
-			if policy.ServesGitHubTokens(secretType) {
-				apps = []string{name}
+			name := names[i]
+			enrollmentID, key := firstEnrollment, firstKey
+			if i > 0 {
+				enrollmentID, key = newEnrollment(t, machine.Store, "session", "box-a-"+t.Name(), new(fixtureOperator), nil)
 			}
-			machine, enrollmentID, key, approver := newAppFixture(t, apps...)
-			retag(t, machine, requestTypeSecret(name, secretType, policy.TierHuman, ""))
-			stored := policytest.TypeValue(secretType)
+			t.Cleanup(func() { machine.Minters = nil })
+			stored := typed[i].Value
 			minted := "minted-" + secretType + "-token"
 			request, err := machine.Create(t.Context(), fixturePrincipal(t, machine, enrollmentID), signRequestFor(t, machine, key, 60*60, name), "")
 			if err != nil || request.State != "pending" || request.RecordID == nil || request.GrantID != nil {
@@ -292,8 +303,8 @@ func TestEveryTypeSecretReleasesItsMintedValueAndNeverItsStoredOne(t *testing.T)
 			if err != nil || decision.GrantID == "" {
 				t.Fatalf("ApplyDecision(%s) = %+v, %v; want a grant", secretType, decision, err)
 			}
-			if release, err := machine.Values(t.Context(), decision.GrantID, enrollmentID, ReleaseCall{}); err == nil || release.Values != nil {
-				t.Fatalf("Values with no %s minter = %v, %v; want an error and nothing released", secretType, release.Values, err)
+			if release, err := machine.Values(t.Context(), decision.GrantID, enrollmentID, ReleaseCall{}); err == nil || release.Values != nil || release.Airlock != nil {
+				t.Fatalf("Values with no %s minter: values present=%t, airlock present=%t, error=%v; want an error and nothing released", secretType, release.Values != nil, release.Airlock != nil, err)
 			}
 			machine.Minters = map[string]TypeMinter{secretType: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 				return secrets.Minted{Value: minted}, nil
