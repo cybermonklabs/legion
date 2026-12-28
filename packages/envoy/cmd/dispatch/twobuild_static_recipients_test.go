@@ -14,7 +14,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -48,7 +48,7 @@ type sessionCopies struct {
 }
 
 func (c *sessionCopies) receive(msg *natsgo.Msg) {
-	session, ok := store.SessionOfSubject(msg.Subject)
+	session, ok := subjectnames.SessionOfSubject(msg.Subject)
 	if !ok {
 		return
 	}
