@@ -67,6 +67,25 @@ func TestAMoveIsReadFromItsRecordAlone(t *testing.T) {
 				}
 			}
 			requireRead(true, "before the build")
+			migrations, err := EmbeddedMigrations()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var newest int
+			for _, migration := range migrations {
+				if migration.Baseline != nil {
+					newest = migration.Version
+				}
+			}
+			seedSearchItemsExec(t, store, "the removal of the newest baseline's record", `delete from schema_migrations where version = $1`, newest)
+			if err := store.MigrateDeferredIndexes(ctx); err != nil {
+				t.Fatalf("record baseline %d as a serving process does in the background: %v", newest, err)
+			}
+			var recorded bool
+			if err := store.Pool.QueryRow(ctx, `select exists (select from schema_migrations where version = $1)`, newest).Scan(&recorded); err != nil || !recorded {
+				t.Fatalf("baseline %d is recorded: %t, %v; want it recorded", newest, recorded, err)
+			}
+			requireRead(true, "after the background recorded the baseline")
 			if _, ended, err := store.EndSearchMove(ctx); err != nil || ended {
 				t.Errorf("EndSearchMove before the build answered ended %t, %v; want false", ended, err)
 			}

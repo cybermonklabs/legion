@@ -1,0 +1,119 @@
+# A template that only a scratch branch whose name ends in -cold-migration-calibration puts in place.
+#
+# It is the workflow of the cold migration's calibration (main.go's --calibrate, beside this file).
+# A scratch branch so named copies it to .github/workflows/cold-migration-calibration.yaml and
+# pushes; the push runs three jobs, each on an ubuntu-24.04-arm runner of its own. Each builds the
+# command as store_test is built, with the race detector, and runs it against the PostgreSQL 18
+# server of //bazel/postgres:server, which the store's tests get. Of the three runs, the one whose
+# 20 s figure is the lowest sets the bound (coldMigrationBound, cold_migration_time_test.go). The
+# text stays here, outside .github/, so the next cut repeats the calibration from it; the scratch
+# branch and its copy never merge. No route of ci.yaml runs on such a branch: its push trigger is
+# the merge bot's branches alone.
+#
+# Its name is not CI: quality-report-post.yaml and release.yaml run on the completion of the
+# workflow named CI.
+name: Cold migration calibration
+
+on:
+  push:
+    branches: ['**-cold-migration-calibration']
+
+# The jobs clone the repository and upload an artifact of their own run. Neither needs more.
+permissions:
+  contents: read
+
+jobs:
+  calibrate:
+    name: calibration ${{ matrix.run }}
+    runs-on: ubuntu-24.04-arm
+    # A hang guard only: the race build, from the remote cache or from nothing, and two migrations.
+    timeout-minutes: 60
+    strategy:
+      # Each run reports its own figures, whatever another's does.
+      fail-fast: false
+      matrix:
+        run: [1, 2, 3]
+    env:
+      # The port the calibration's server listens on: no other PostgreSQL runs on the runner.
+      SERVER_PORT: "15432"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+          export-go-env: 'true'
+          host-go: 'true'
+      - name: Build the command with the race detector, and the store's tests' server
+        run: bazel build --config=ci --@rules_go//go/config:race //packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration //bazel/postgres:server
+      # .bazelrc's --symlink_prefix=/ leaves no bazel-bin in the checkout, so the paths come from
+      # Bazel, under the race build's own configuration.
+      - name: Find the command and the server's runfiles
+        id: built
+        run: |
+          set -euo pipefail
+          race=(--config=ci --@rules_go//go/config:race)
+          root=$(bazel info --config=ci execution_root)
+          binary=$(bazel cquery "${race[@]}" --output=files //packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration)
+          server=$(bazel cquery "${race[@]}" --output=files //bazel/postgres:server)
+          {
+            echo "binary=$root/$binary"
+            echo "runfiles=$root/$server.runfiles"
+            echo "specs=$root/$server.service_specs.json"
+          } >> "$GITHUB_OUTPUT"
+      # pg_server.sh in the environment svcinit gives it: the env of //bazel/postgres:server's
+      # itest_service, as its service specs carry it (bazel/postgres/defs.bzl), the runfiles, a
+      # scratch directory and an outputs directory, so the server runs with the settings,
+      # extensions and preloaded pg_textsearch the store's tests get.
+      - name: Start //bazel/postgres:server's PostgreSQL
+        env:
+          RUNFILES_DIR: ${{ steps.built.outputs.runfiles }}
+          SPECS: ${{ steps.built.outputs.specs }}
+        run: |
+          set -euo pipefail
+          service=$(jq -ce '.[] | select(.label | endswith("//bazel/postgres:server")) | .env' "$SPECS")
+          POSTGRES=$(jq -er .POSTGRES <<<"$service")
+          LOCALE_CTYPE=$(jq -er .LOCALE_CTYPE <<<"$service")
+          SCRAM_ITERATIONS=$(jq -er .SCRAM_ITERATIONS <<<"$service")
+          export PORT=$SERVER_PORT POSTGRES LOCALE_CTYPE SCRAM_ITERATIONS RUNFILES_DIR
+          export TEST_TMPDIR="$RUNNER_TEMP/postgres" TEST_UNDECLARED_OUTPUTS_DIR="$RUNNER_TEMP/calibration/postgres"
+          mkdir -p "$TEST_UNDECLARED_OUTPUTS_DIR"
+          nohup bash bazel/postgres/pg_server.sh > "$TEST_UNDECLARED_OUTPUTS_DIR/pg_server.out" 2>&1 &
+          pid=$!
+          isready="$(dirname "$RUNFILES_DIR/$POSTGRES")/pg_isready"
+          for _ in $(seq 60); do
+            if "$isready" -h 127.0.0.1 -p "$PORT" -U postgres; then
+              exit 0
+            fi
+            if ! kill -0 "$pid" 2>/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          echo "::error:://bazel/postgres:server's PostgreSQL accepted no connection on port $PORT within 60 s"
+          tail -n 50 "$TEST_UNDECLARED_OUTPUTS_DIR"/*
+          exit 1
+      - name: Calibrate
+        env:
+          BINARY: ${{ steps.built.outputs.binary }}
+          JOB_ID: ${{ job.check_run_id }}
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/calibration/calibration.log"
+          mkdir -p "${log%/*}"
+          printf 'runner: %s\njob: %s (run %s, attempt %s)\n' "$RUNNER_NAME" "$JOB_ID" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" | tee "$log"
+          # The password reaches the binary in PGPASSWORD, which pgx reads where the URL gives none.
+          PGPASSWORD=ci "$BINARY" --calibrate --database-url "postgres://postgres@127.0.0.1:$SERVER_PORT/postgres?sslmode=disable" 2>&1 | tee -a "$log"
+      - name: Keep the calibration's log and the server's
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: cold-migration-calibration-${{ matrix.run }}
+          path: ${{ runner.temp }}/calibration
+          if-no-files-found: warn
+          retention-days: 90
