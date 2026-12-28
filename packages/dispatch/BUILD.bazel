@@ -1249,8 +1249,11 @@ _RELEASE_BROWSER_DATA = [
     ":cross-build-chromium-netlink.so",
 ]
 
-_RELEASE_BROWSER_ENV = {
+_CHROMIUM_NETLINK_ENV = {
     "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :cross-build-chromium-netlink.so)",
+}
+
+_RELEASE_BROWSER_ENV = _CHROMIUM_NETLINK_ENV | {
     "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
 }
 
@@ -1394,9 +1397,7 @@ _MULTIPROCESS_PHASES = [
             ":cross-build-chromium-netlink.so",
         ]) + ["e2e/multiprocess-run.sh"] + inputs,
         directory = "packages/dispatch",
-        env = _BUILT_RUNFILES | (_RELEASE_BROWSER_ENV if phase.startswith("two_builds_") else {
-            "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :cross-build-chromium-netlink.so)",
-        }),
+        env = _BUILT_RUNFILES | (_RELEASE_BROWSER_ENV if phase.startswith("two_builds_") else _CHROMIUM_NETLINK_ENV),
         env_inherit = _SEALED_BROWSER_ENV,
         overlay = ":e2e_release_web_closure" if phase.startswith("two_builds_") else API_GENERATED,
         tags = [
@@ -1457,6 +1458,8 @@ bun_script_test(
 )
 
 _CROSS_BUILD_RELEASE_PINS = {
+    "before_comment_body": "BEFORE_COMMENT_BODY_COMMIT",
+    "before_kept_edits": "BEFORE_KEPT_EDITS_COMMIT",
     "earlier_page": "EARLIER_PAGE_COMMIT",
     "previous": "PREVIOUS_RELEASE_COMMIT",
 }
@@ -1536,9 +1539,13 @@ e2e_import_closure(
     stack = "real",
 )
 
-_CROSS_BUILD_ROLLBACK = "a rollback:|saved edits \\(c-pages|saved edits \\(rollback\\):|safe delete: (pages|rollback|unknown event type)\\b"
+_CROSS_BUILD_ROLLBACK = "a rollback:|safe delete: (pages|rollback|unknown event type)\\b"
 
-_CROSS_BUILD_COMPATIBILITY = "an already-loaded page|a document holding newer content|a comment edit |sends a comment naming a session and a role|reads its references as their targets' names|saved edits \\((c-text-404|hidden project|login)\\):|residual R-[12]:"
+_CROSS_BUILD_SAVED_EDITS = "saved edits \\((c-pages[),]|(rollback|c-text-404|hidden project|login)\\))|residual R-[12]:"
+
+_CROSS_BUILD_OLD_COMMENTS = "a comment edit \\([a-d]\\):"
+
+_CROSS_BUILD_DASHBOARD_ONLY = "a document holding newer content shows that state and no replace drop zone"
 
 _CROSS_BUILD_EARLIER_FLAGS = "(?:returning tab|deleted on return|count 0):"
 
@@ -1560,16 +1567,18 @@ _CROSS_BUILD_MOVED = [
     (
         suffix,
         "^(?!.*(?:" + _CROSS_BUILD_ROLLBACK + ")).*(?:" + pattern + ")",
+        build,
     )
-    for suffix, pattern in [
-        ("_compatibility", _CROSS_BUILD_COMPATIBILITY),
-        ("_safe_delete", _CROSS_BUILD_SAFE_DELETE),
-        ("_returning_tab", _CROSS_BUILD_RETURNING_TAB),
-        ("_earlier_input", _CROSS_BUILD_EARLIER_INPUT),
-        ("_stale_reconnect", _CROSS_BUILD_STALE_RECONNECT),
-        ("_transport", _CROSS_BUILD_TRANSPORT),
-        ("_store", _CROSS_BUILD_STORE),
-        ("_reload", _CROSS_BUILD_RELOAD),
+    for suffix, pattern, build in [
+        ("_compatibility", _CROSS_BUILD_SAVED_EDITS, "before_kept_edits"),
+        ("_before_comment_body", _CROSS_BUILD_OLD_COMMENTS, "before_comment_body"),
+        ("_safe_delete", _CROSS_BUILD_SAFE_DELETE, "previous"),
+        ("_returning_tab", _CROSS_BUILD_RETURNING_TAB, "previous"),
+        ("_earlier_input", _CROSS_BUILD_EARLIER_INPUT, "previous"),
+        ("_stale_reconnect", _CROSS_BUILD_STALE_RECONNECT, "previous"),
+        ("_transport", _CROSS_BUILD_TRANSPORT, "previous"),
+        ("_store", _CROSS_BUILD_STORE, "previous"),
+        ("_reload", _CROSS_BUILD_RELOAD, "previous"),
     ]
 ]
 
@@ -1583,7 +1592,7 @@ _CROSS_BUILD_PHASES = [
     (
         "",
         "--grep-invert",
-        "|".join([pattern for _, pattern in _CROSS_BUILD_MOVED]),
+        "|".join([pattern for _, pattern, _ in _CROSS_BUILD_MOVED] + [_CROSS_BUILD_DASHBOARD_ONLY]),
         "previous",
     ),
 ] + [
@@ -1591,9 +1600,9 @@ _CROSS_BUILD_PHASES = [
         suffix,
         "--grep",
         pattern,
-        "earlier_page" if suffix in _CROSS_BUILD_EARLIER_PAGE and not PREVIOUS_RELEASE_OVERRIDDEN else "previous",
+        "earlier_page" if suffix in _CROSS_BUILD_EARLIER_PAGE and not PREVIOUS_RELEASE_OVERRIDDEN else build,
     )
-    for suffix, pattern in _CROSS_BUILD_MOVED
+    for suffix, pattern, build in _CROSS_BUILD_MOVED
 ]
 
 # If this test fails because it is brittle, delete it.
@@ -1616,12 +1625,12 @@ _CROSS_BUILD_PHASES = [
             "//packages/contracts:dist",
         ],
         directory = "packages/dispatch",
-        env = _BUILT_RUNFILES | _RELEASE_BROWSER_ENV | {
+        env = _BUILT_RUNFILES | _CHROMIUM_NETLINK_ENV | {
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_DIGEST": "$(rlocationpath :cross-build-%s-pg.sha256)" % build,
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_KEY": "$(rlocationpath :cross_build_%s_pg_key)" % build,
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_TEMPLATE": "$(rlocationpath :cross-build-%s-pg.tar.gz)" % build,
-            "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS[_CROSS_BUILD_RELEASE_PINS[build]],
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath //packages/envoy/scripts:dispatch_%s_release)" % build,
+            "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS[_CROSS_BUILD_RELEASE_PINS[build]],
         } | ({
             "DISPATCH_E2E_REQUIRE_ALL_CASES": "1",
         } if suffix in _CROSS_BUILD_EARLIER_PAGE or suffix == "_safe_delete" else {}),
@@ -1636,6 +1645,38 @@ _CROSS_BUILD_PHASES = [
     )
     for suffix, filter_flag, pattern, build in _CROSS_BUILD_PHASES
 ]
+
+bun_script_test(
+    name = "e2e_cross_build_roster",
+    size = "small",
+    command = [
+        "bun",
+        "e2e/cross-build-roster.ts",
+    ],
+    data = [
+        "e2e/cross-build-roster.ts",
+        ":e2e_group_inputs",
+        "//packages/contracts:dist",
+    ],
+    directory = "packages/dispatch",
+    env = {
+        "DISPATCH_E2E_CROSS_BUILD_PHASES": json.encode([
+            (
+                "e2e_cross_build_previous" + suffix,
+                flag,
+                pattern,
+            )
+            for suffix, flag, pattern, _ in _CROSS_BUILD_PHASES
+        ]),
+        "DISPATCH_E2E_DASHBOARD_ONLY": _CROSS_BUILD_DASHBOARD_ONLY,
+    },
+    overlay = ":e2e_cross_build_closure",
+    tags = [
+        "cpu:2",
+        "x86_64",
+    ],
+    tools = ["node"],
+)
 
 bun_script_test(
     name = "e2e_github_bodies",
