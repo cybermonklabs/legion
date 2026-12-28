@@ -584,6 +584,105 @@ func TestALossThatAFailedPurgeRowHoldsMovesTheGapEnd(t *testing.T) {
 	}
 }
 
+// ci-purge and the intake can split one row at once: a run whose purge succeeded marks the part of
+// an earlier run's row below its cutoff (MarkCIPurged) while the intake finds the same copies gone.
+// Both lock the intake's position row before any gap row, and the split rechecks the mark on the
+// row it updates, so one of them splits and the other finds the split done: one marked part, one
+// unmarked part, and the row's copies counted once. The test holds the row against writes until
+// both wait on a lock.
+//
+// Mutant: the split takes no position lock and does not recheck the mark (both write the rest; fails).
+func TestCIPurgeAndTheIntakeSplitOneRowOnce(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	reading := ciStreamReading{epoch: 101, consumerCreated: 101, metadataOnly: true, quiet: true, ackFloor: 10, firstSeq: 11, lastSeq: 15, now: now}
+	watch := func(at time.Time) ([]ciGap, error) {
+		_, counted, err := watchCIPosition(ctx, pool, bus.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
+			return reading, nil
+		}, at)
+		return counted, err
+	}
+	if counted, err := watch(now); err != nil || len(counted) != 0 {
+		t.Fatalf("the first bind counted %+v, err=%v; want nothing", counted, err)
+	}
+	var id int64
+	if err := pool.QueryRow(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, reason)
+		values (101, 11, 14, $1, $2, $2, $3) returning id`, now, now.Add(time.Minute), CIGapPurged).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	counts := 0
+	counted, err := watch(now.Add(2 * time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts += len(counted)
+	holder, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if _, err := holder.Exec(ctx, `select 1 from ci_event_gaps where id = $1 for update`, id); err != nil {
+		t.Fatal(err)
+	}
+	reading.firstSeq = 13
+	purged := make(chan error, 1)
+	go func() { purged <- MarkCIPurged(ctx, pool, 101, 13, now.Add(3*time.Minute)) }()
+	type watched struct {
+		counted []ciGap
+		err     error
+	}
+	found := make(chan watched, 1)
+	go func() {
+		counted, err := watch(now.Add(3 * time.Minute))
+		found <- watched{counted, err}
+	}()
+	testwait.Until(t, "MarkCIPurged and the watch to wait on locks", func() (string, bool) {
+		var waiting int
+		err := pool.QueryRow(ctx, `select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`).Scan(&waiting)
+		return fmt.Sprintf("sessions waiting on a lock: %d, err=%v", waiting, err), err == nil && waiting == 2
+	})
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-purged; err != nil {
+		t.Fatalf("MarkCIPurged: %v", err)
+	}
+	w := <-found
+	if w.err != nil {
+		t.Fatalf("the watch: %v", w.err)
+	}
+	counts += len(w.counted)
+	if counted, err = watch(now.Add(4 * time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	counts += len(counted)
+	type part struct {
+		first, last int64
+		marked      bool
+	}
+	rows, err := pool.Query(ctx, `select first_seq, last_seq, operator_purge from ci_event_gaps order by first_seq, id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []part
+	for rows.Next() {
+		var p part
+		if err := rows.Scan(&p.first, &p.last, &p.marked); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, p)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if want := []part{{11, 12, true}, {13, 14, false}}; !slices.Equal(got, want) || counts != 1 {
+		t.Fatalf("after MarkCIPurged at 13 and the watch of the loss of 11..12 at once, ci_event_gaps holds %+v and the watches counted %d; "+
+			"want %+v, counted once", got, counts, want)
+	}
+}
+
 func TestOnlyTheCopyLaneRecordsCIGaps(t *testing.T) {
 	t.Parallel()
 	for _, lane := range []struct {
