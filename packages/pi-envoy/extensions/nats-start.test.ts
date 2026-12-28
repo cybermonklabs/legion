@@ -256,8 +256,10 @@ describe("envoy OMP extension", () => {
       );
       natsState.failConnects = 99;
       const infos: string[] = [];
+      const warnings: string[] = [];
       const stopSink = rowLogSink((entry) => {
         if (entry.level === "info") infos.push(entry.message);
+        if (entry.level === "warn") warnings.push(entry.message);
       });
       try {
         const notifications: string[] = [];
@@ -293,7 +295,7 @@ describe("envoy OMP extension", () => {
           "the outage notice",
           rowProbe(() => {
             intervals.at(-1)?.();
-            return notifications.some((m) => m.includes("inbound messages are unavailable"));
+            return warnings.some((m) => m.includes("this session receives nothing"));
           })
         );
 
@@ -302,13 +304,13 @@ describe("envoy OMP extension", () => {
           "the restored notice",
           rowProbe(() => {
             intervals.at(-1)?.();
-            return notifications.some((m) => m.includes("inbound messages are back"));
+            return infos.some((m) => m.includes("this session receives again"));
           })
         );
         expect(infos.filter((m) => m.includes("this session receives again"))).toHaveLength(1);
         expect(
           transcript().filter((content) => content.includes("Envoy inbound restored"))
-        ).toHaveLength(1);
+        ).toHaveLength(0);
       } finally {
         setSystemTime();
         stopSink();
@@ -377,11 +379,9 @@ describe("envoy OMP extension", () => {
 
             const told = () => ({
               logged: warnings.filter((m) => m.includes("this session receives nothing")),
-              shown: notifications.filter((m) => m.includes("inbound messages are unavailable")),
-              written: transcript().filter((content) =>
-                content.includes("Envoy inbound unavailable")
-              ),
             });
+            const shown = () =>
+              notifications.filter((m) => m.includes("inbound messages are unavailable"));
             const subscribe = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
             if (subscribe === undefined) throw new Error("envoy_subscribe was not registered");
             const followed = await clock.run(
@@ -393,6 +393,7 @@ describe("envoy OMP extension", () => {
               expect(part).toHaveLength(1);
               expect(part[0]).toContain(reason);
             }
+            expect(shown()).toHaveLength(0);
 
             const beforeHeartbeat = natsState.failConnects;
             heartbeat();
@@ -411,7 +412,7 @@ describe("envoy OMP extension", () => {
             natsState.failConnects = 0;
             heartbeat();
             await clock.hold("the restored notice", () =>
-              notifications.some((m) => m.includes("inbound messages are back"))
+              infos.some((m) => m.includes("this session receives again"))
             );
             await settle();
             expect(natsState.connectedNames).toHaveLength(2);
@@ -420,7 +421,7 @@ describe("envoy OMP extension", () => {
             expect(infos.filter((m) => m.includes("this session receives again"))).toHaveLength(1);
             expect(
               transcript().filter((content) => content.includes("Envoy inbound restored"))
-            ).toHaveLength(1);
+            ).toHaveLength(0);
 
             natsState.controls
               .get(`notifications.agent.${id}`)
@@ -525,13 +526,9 @@ describe("envoy OMP extension", () => {
       fixture,
       outage: () => ({
         logged: warnings.filter((m) => m.includes("this session receives nothing")),
-        shown: notifications.filter((m) => m.includes("inbound messages are unavailable")),
-        written: written("Envoy inbound unavailable"),
       }),
       restored: () => ({
         logged: infos.filter((m) => m.includes("this session receives again")),
-        shown: notifications.filter((m) => m.includes("inbound messages are back")),
-        written: written("Envoy inbound restored"),
       }),
       heartbeat: () => {
         stillOn(ownRow, "ticking the relay-loss session's heartbeat");
@@ -693,8 +690,8 @@ describe("envoy OMP extension", () => {
               natsState.controls.get(relay)?.active() === true;
             await clock.hold("the heartbeat's reopening of the relay subject", reopened);
             await clock.hold(
-              "the transcript's note that inbound is restored",
-              () => session.restored().written.length === 1
+              "the log's note that inbound is restored",
+              () => session.restored().logged.length === 1
             );
             for (const part of Object.values(session.restored())) expect(part).toHaveLength(1);
             expect(natsState.connectedNames).toHaveLength(1);
@@ -895,28 +892,17 @@ describe("envoy OMP extension", () => {
             "the outage notice",
             rowProbe(() => {
               intervals.at(-1)?.();
-              return notifications.some((m) => m.includes("inbound messages are unavailable"));
+              return warnings.some((m) => m.includes("this session receives nothing"));
             })
           );
 
+          expect(
+            notifications.filter((m) => m.includes("inbound messages are unavailable"))
+          ).toEqual([]);
           const parts = {
             "the session_start notice": notifications.find((m) =>
               m.includes("this session is not registered")
             ),
-            "the UI notice": notifications.find((m) =>
-              m.includes("inbound messages are unavailable")
-            ),
-            "the transcript notice": fixture.entries
-              .map((entry) => ("data" in entry ? entry.data : undefined))
-              .map((data) =>
-                typeof data === "object" &&
-                data !== null &&
-                "content" in data &&
-                typeof data.content === "string"
-                  ? data.content
-                  : ""
-              )
-              .find((content) => content.includes("Envoy inbound unavailable")),
             "the log line": warnings.find((m) => m.includes("this session receives nothing")),
           };
           for (const [part, text] of Object.entries(parts)) {

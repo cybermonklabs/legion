@@ -442,8 +442,7 @@ describe("envoy OMP extension", () => {
               host.notes.map(({ message }) => message).filter((message) => message.includes(text));
             const promise =
               "; the session registers again within 15 s until a registration is accepted";
-            expect(lines("inbound messages are unavailable")).toHaveLength(1);
-            expect(lines("inbound messages are unavailable")[0]?.endsWith(promise)).toBe(true);
+            expect(lines("inbound messages are unavailable")).toHaveLength(0);
             expect(lines("registry heartbeat failed")).toHaveLength(1);
             expect(lines("registry heartbeat failed")[0]?.endsWith(promise)).toBe(true);
             expect(lines("every heartbeat")).toEqual([]);
@@ -1329,9 +1328,7 @@ describe("envoy OMP extension", () => {
         const outages = host.notes
           .map(({ message }) => message)
           .filter((message) => message.includes("inbound messages are unavailable"));
-        expect(outages).toHaveLength(1);
-        expect(outages[0]).toContain("; retrying once in 20 s, then every heartbeat");
-        expect(outages[0]).not.toContain("within 15 s");
+        expect(outages).toHaveLength(0);
         expect(host.sent.filter((each) => each.atMs > 1_100 && each.atMs < 21_000)).toEqual([]);
       })
     );

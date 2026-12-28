@@ -12983,7 +12983,7 @@ describe("envoy OMP extension", () => {
     ).toHaveLength(1);
     expect(
       notifications.filter((message) => message.includes("inbound messages are unavailable"))
-    ).toHaveLength(1);
+    ).toHaveLength(0);
   });
 
   test("a role a session event ended and the model claims again before the pass stays held", async () => {
@@ -25942,10 +25942,10 @@ describe("envoy OMP extension", () => {
     expect(delayMs).toBeLessThanOrEqual(40_000);
     expect(notifications).toEqual([
       expect.stringContaining(
-        "inbound messages are unavailable (POST http://envoy.test/v1/interests/subscribe got no answer: TimeoutError (message withheld))"
+        "registry heartbeat failed (POST http://envoy.test/v1/interests/subscribe got no answer: TimeoutError (message withheld))"
       ),
-      expect.stringContaining(`retrying once in ${Math.round(delayMs / 1000)} s`),
     ]);
+    expect(notifications[0]).toContain(`retrying once in ${Math.round(delayMs / 1000)} s`);
 
     const beforeRetry = attempted;
     await scheduled[0]?.run();
@@ -25962,7 +25962,7 @@ describe("envoy OMP extension", () => {
     expect(scheduled).toHaveLength(1);
     expect(
       notifications.filter((message) => message.includes("inbound messages are back"))
-    ).toHaveLength(1);
+    ).toHaveLength(0);
 
     registryDown = true;
     intervals[0]?.();
