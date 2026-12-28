@@ -26,7 +26,7 @@ Supplemental vets read findings from their library and test archive inputs. File
 on a binary, such as the daemon's pre-push fixture, are vetted when Bazel builds that binary.
 """
 
-load("@rules_go//go:def.bzl", "go_context", "go_rule", "go_test_nogo_rule", "new_go_info")
+load("@rules_go//go:def.bzl", "GoArchive", "go_context", "go_rule", "go_test_nogo_rule", "new_go_info")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
@@ -365,6 +365,7 @@ nogo_findings = go_rule(
     attrs = {
         "gotags": attr.string_list(doc = "The build tags the package is linted under."),
         "srcs": attr.label_list(allow_files = [".go"], doc = "The package's Go files, whatever their build constraints."),
+        "deps": attr.label_list(providers = [GoArchive], doc = "The packages it imports, built under the same tags."),
         "importpath": attr.string(mandatory = True),
         "_go_context_data": attr.label(default = "@rules_go//:go_context_data"),
         "_nogo": attr.label(default = "//bazel/go:nogo", cfg = "exec"),
