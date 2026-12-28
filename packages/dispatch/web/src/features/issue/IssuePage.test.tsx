@@ -859,7 +859,12 @@ test("IssuePage disables Unsubscribe and explains why for a subscriber reachable
     const subscribed = await openSubscribedAgents(1);
     expect(within(subscribed).getByText("via notifications.dispatch.>")).toBeDefined();
     const unsubscribeButton = within(subscribed).getByRole("button", { name: "Unsubscribe" });
-    expect(unsubscribeButton).toHaveProperty("disabled", true);
+    expect(unsubscribeButton).toHaveAttribute("aria-disabled", "true");
+    expect(unsubscribeButton).toHaveAccessibleDescription(
+      "Subscribed only via notifications.dispatch.>, which also covers other issues and documents — cannot unsubscribe just this one"
+    );
+    await userEvent.click(unsubscribeButton);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   } finally {
     view.unmount();
     restore();

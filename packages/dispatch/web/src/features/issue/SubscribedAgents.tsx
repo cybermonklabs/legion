@@ -1,8 +1,8 @@
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 
 import type { Subscriber } from "../../api/types";
-import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
+import { RefusableButton } from "../../components/RefusableButton";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { pageLabelChip } from "../../theme/classes";
 import {
@@ -11,7 +11,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { AgentName, useAgentText } from "../refs/AgentName";
-import { sessionChipClassName, sessionRemoveButtonClassName } from "../refs/SessionChip";
+import { sessionChipClassName } from "../refs/SessionChip";
 import { UnsubscribeDialog } from "./UnsubscribeDialog";
 import {
   UNSUBSCRIBE,
@@ -24,7 +24,6 @@ import {
 } from "./unsubscribe-words";
 
 const PAGE_SESSION_CHIP = `flex items-center gap-2 rounded-full px-3 py-1 text-sm ${pageLabelChip}`;
-const PAGE_SESSION_REMOVE = `font-medium ${pageMutedText} hover:text-page-failed refused:cursor-not-allowed refused:opacity-50 disabled:cursor-not-allowed disabled:opacity-50`;
 
 export function subscriberProperty(sessionId: string): string {
   return `subscriber:${sessionId}`;
@@ -54,6 +53,7 @@ export function SubscribedAgents({
   const text = useAgentText(confirming?.session_id, subscribers.length === 0);
   const tooltips = useTooltips();
   const page = usePageWords();
+  const widerId = useId();
   const confirmingLabel =
     confirming === undefined ? "" : text.sessionShown(confirming.session_id, confirming.title);
 
@@ -83,7 +83,11 @@ export function SubscribedAgents({
             {subscriber.removable ? null : page === null ? (
               <span className="text-xs italic">via {subscriber.via}</span>
             ) : (
-              <span className="text-xs italic" {...page.pageChrome}>
+              <span
+                className="text-xs italic"
+                id={`${widerId}-${subscriber.session_id}`}
+                {...page.pageChrome}
+              >
                 {UNSUBSCRIBE_WIDER}
               </span>
             )}
@@ -92,19 +96,15 @@ export function SubscribedAgents({
                 {UNSUBSCRIBE_REQUESTED}
               </span>
             ) : (
-              <button
-                className={page === null ? sessionRemoveButtonClassName : PAGE_SESSION_REMOVE}
-                disabled={!subscriber.removable}
-                {...heldPress(unsubscribing !== undefined, () => setConfirming(subscriber))}
-                title={
-                  subscriber.removable || !tooltips
-                    ? undefined
-                    : unsubscribeWiderTooltip(subscriber.via)
-                }
-                type="button"
+              <RefusableButton
+                held={unsubscribing !== undefined}
+                look="chip-remove"
+                onPress={() => setConfirming(subscriber)}
+                refusal={subscriber.removable ? null : unsubscribeWiderTooltip(subscriber.via)}
+                refusalShownBy={page === null ? undefined : `${widerId}-${subscriber.session_id}`}
               >
                 {unsubscribing === subscriber.session_id ? UNSUBSCRIBE_SENDING : UNSUBSCRIBE}
-              </button>
+              </RefusableButton>
             )}
           </li>
         ))}

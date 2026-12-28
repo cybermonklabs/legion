@@ -245,6 +245,7 @@ export function AskRecipients({
 
   const followerLabel = (sessionId: string): string =>
     text.cached.sessionText(sessionId, undefined);
+  const viaLabel = subscription === undefined ? "" : `via ${subscription.noun} subscription`;
   const issueReach = (sessionId: string): string | undefined => {
     if (sessionId === claimant) {
       return "A person's answer and replies still reach them through the claim.";
@@ -325,9 +326,7 @@ export function AskRecipients({
       )}
       {subscription === undefined || subscribers.length === 0 ? null : (
         <>
-          <p className={`mt-1.5 text-xs italic ${textMutedOnSurface}`}>
-            via {subscription.noun} subscription
-          </p>
+          <p className={`mt-1.5 text-xs italic ${textMutedOnSurface}`}>{viaLabel}</p>
           <ul
             aria-label={`Via ${subscription.noun} subscription`}
             className="mt-1 flex flex-wrap gap-2"
