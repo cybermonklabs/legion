@@ -462,6 +462,59 @@ func decodeTaskIssueLifecycle(event dispatchEvent) (TaskIssueLifecycle, Dispatch
 	return change, issue, nil
 }
 
+// TaskStopEvent is one stored event of an issue whose lifecycle can stop it: a park or the removal
+// of the legion label, with the event's identity and its issue fact.
+type TaskStopEvent struct {
+	Hint   IssueHint
+	Change TaskIssueLifecycle
+	Issue  DispatchIssue
+}
+
+// TaskStopNotice is one stored issue.stopped event of an issue: another issue's stop reaching it, at
+// the issue's own sequence (StopReached.Seq).
+type TaskStopNotice struct {
+	Event int64
+	Fact  StopReached
+}
+
+// ReadTaskMissedStops reads the issue's stored events after `after` through `through`. It answers, in
+// sequence order, each park and each label removal since the last move to todo that resumes the issue
+// (TaskIssueLifecycle.Resumed), and each issue.stopped notice since the last such move that resumes a
+// stop (a person's todo, or any resuming todo of a child). The issue worker takes them at their own
+// events where it missed those events and only a later one reached it; a stop that the issue's own
+// authorized move has resumed since holds nothing more.
+func ReadTaskMissedStops(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) ([]TaskStopEvent, []TaskStopNotice, error) {
+	var stops []TaskStopEvent
+	var notices []TaskStopNotice
+	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
+		switch event.Type {
+		case StopReachedEventType:
+			fact, err := decodeStopReached(event)
+			if err != nil {
+				return fmt.Errorf("decode the stop of %s at revision %d: %w", issue, event.Seq, err)
+			}
+			notices = append(notices, TaskStopNotice{Event: event.ID, Fact: fact.(StopReached)})
+		case "issue.updated":
+			change, fact, err := decodeTaskIssueLifecycle(event)
+			if err != nil {
+				return err
+			}
+			switch {
+			case change.Resumed:
+				stops = nil
+				if fact.Parent != "" || fact.DispatchUser() != "" {
+					notices = nil
+				}
+			case change.Parked || change.RemovedLabel:
+				stops = append(stops, TaskStopEvent{Hint: IssueHint{Issue: issue, Kind: event.Type, Event: event.ID, Revision: event.Seq, Lifecycle: true},
+					Change: change, Issue: fact})
+			}
+		}
+		return nil
+	})
+	return stops, notices, err
+}
+
 // TaskReopenRecovery holds the stored authorized event and the failures in its preceding verified closed period.
 type TaskReopenRecovery struct {
 	Hint          IssueHint
