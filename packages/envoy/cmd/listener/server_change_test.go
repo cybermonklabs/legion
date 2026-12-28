@@ -742,7 +742,6 @@ func (s *serverChangeSoak) assert(t *testing.T) {
 	frames := slices.Clone(s.frames)
 	strays := slices.Clone(s.strays)
 	disruptions := slices.Clone(s.disruptions)
-	outages := slices.Clone(s.outages)
 	quiet := slices.Clone(s.quiet)
 	t.Logf("heartbeats H refused %d %v, frame answers that did not go out %d %v",
 		len(s.heartbeatFailures), s.heartbeatFailures, len(s.replyFailures), s.replyFailures)
@@ -821,40 +820,43 @@ func (s *serverChangeSoak) assert(t *testing.T) {
 			t.Errorf("assertion 3 (the run did what it claims): %d disruptions by %s, want at least %d", kinds[kind], kind, serverChangeDisruptionsOfEachKind)
 		}
 	}
-	for kind := range kindCount {
-		var during []string
+	sentBetween := func(kind int, from, to time.Time) []*soakMessage {
+		var sent []*soakMessage
 		for _, message := range messages {
-			if message.kind == kind && slices.ContainsFunc(outages, func(outage soakOutage) bool {
-				return !message.sentAt.Before(outage.dropped) && (outage.reconnected.IsZero() || message.sentAt.Before(outage.reconnected))
-			}) {
-				during = append(during, strconv.Itoa(message.number))
+			if message.kind == kind && !message.sentAt.Before(from) && message.sentAt.Before(to) {
+				sent = append(sent, message)
 			}
 		}
-		if len(during) == 0 {
-			t.Errorf("assertion 3 (the run did what it claims): no %s message was sent while the stand-in was disconnected", serverChangeKinds[kind].name)
-		} else {
-			t.Logf("%s messages sent while the stand-in was disconnected: %s", serverChangeKinds[kind].name, strings.Join(during, ", "))
+		return sent
+	}
+	for _, disruption := range disruptions {
+		for kind := range kindCount {
+			sent := sentBetween(kind, disruption.outage.dropped, disruption.outage.reconnected)
+			t.Logf("%d %s messages sent while the %s of %s kept the stand-in disconnected", len(sent), serverChangeKinds[kind].name, disruption.kind, disruption.target)
+			if len(sent) == 0 {
+				t.Errorf("assertion 3 (the run did what it claims): no %s message was sent while the %s of %s kept the stand-in disconnected", serverChangeKinds[kind].name, disruption.kind, disruption.target)
+			}
 		}
 	}
 
-	for kind := range kindCount {
-		var dead []string
-		for _, message := range messages {
-			inQuiet := slices.ContainsFunc(quiet, func(window [2]time.Time) bool {
-				return !message.sentAt.Before(window[0]) && message.sentAt.Before(window[1])
-			})
-			if message.kind != kind || !inQuiet {
-				continue
+	for n, window := range quiet {
+		for kind := range kindCount {
+			sent := sentBetween(kind, window[0], window[1])
+			if len(sent) == 0 {
+				t.Errorf("assertion 4 (liveness): no %s message was sent in quiet window %d", serverChangeKinds[kind].name, n+1)
 			}
-			switch {
-			case message.failure != "":
-				dead = append(dead, fmt.Sprintf("%d (%s)", message.number, message.failure))
-			case !received(message):
-				dead = append(dead, fmt.Sprintf("%d (answered 200, never received)", message.number))
+			var dead []string
+			for _, message := range sent {
+				switch {
+				case message.failure != "":
+					dead = append(dead, fmt.Sprintf("%d (%s)", message.number, message.failure))
+				case !received(message):
+					dead = append(dead, fmt.Sprintf("%d (answered 200, never received)", message.number))
+				}
 			}
-		}
-		if len(dead) > 0 {
-			t.Errorf("assertion 4 (liveness): %s messages sent in a quiet window were not answered 200 and received: %s", serverChangeKinds[kind].name, strings.Join(dead, "; "))
+			if len(dead) > 0 {
+				t.Errorf("assertion 4 (liveness): %s messages sent in quiet window %d were not answered 200 and received: %s", serverChangeKinds[kind].name, n+1, strings.Join(dead, "; "))
+			}
 		}
 	}
 }
