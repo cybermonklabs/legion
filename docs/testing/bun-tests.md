@@ -11,7 +11,7 @@ Its planted-removal rows keep the import, shell-path and computed-read checks fr
 
 `@legion/test-fixtures` holds the shared pieces, and nine packages depend on it:
 cipher-client, claude-envoy, contracts, dispatch, envoy-client, pi-envoy, pi-legion, pi-shared and proof-editor.
-The one Bun package that does not is the fixture package itself, whose tests import its sources by relative path.
+The one Bun package that does not is the fixture package itself, which holds no test of its own.
 
 - Take a temporary directory from `@legion/test-fixtures/temporary-directories`, never from an `mkdtemp` with a cleanup of your own.
   One directory for a whole file or `describe` is `temporaryDirectory(prefix)`:
