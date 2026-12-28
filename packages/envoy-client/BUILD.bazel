@@ -296,7 +296,10 @@ envoy_bun_test(
         "45000",
     ] + ["./" + file for file in _NATIVE_ROLES_HUB],
     candidates = _TEST_SUPPORT,
-    data = _SETTINGS + _WORKSPACE_DATA + ["//packages/contracts:fixtures/role-grants.json"],
+    data = _SETTINGS + _WORKSPACE_DATA + [
+        "//packages/contracts:fixtures/role-grants.json",
+        "//packages/contracts:fixtures/session-grant.json",
+    ],
     env = {"LEGION_E2E": "1"},
     reads = _RUNTIME_READS,
     script = None,

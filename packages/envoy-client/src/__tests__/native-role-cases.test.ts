@@ -1136,7 +1136,7 @@ describe("the connection", () => {
 
   test("P9", async () => {
     const bench = newBench();
-    bench.service.plan("heartbeat", { answer: { refusal: "bad_request" } });
+    bench.service.plan("heartbeat", { answer: { refusal: { code: "bad_request" } } });
     bench.start();
     await bench.run(100);
     expect(bench.askedAt("heartbeat")).toEqual([0, 90].map((at) => expect.closeTo(at, 1)));
@@ -1218,10 +1218,11 @@ describe("the connection", () => {
 
 describe("the end", () => {
   test("E1", async () => {
-    for (const [within, wordAt] of [
-      [undefined, 2],
-      [undefined, undefined],
-      [1_000, undefined],
+    for (const [within, wordAt, firstEndIs] of [
+      [undefined, 2, "lost"],
+      [undefined, undefined, "lost"],
+      [1_000, undefined, "lost"],
+      [1_000, undefined, { refusal: { code: "unavailable", retry_after_ms: 20_000 } }],
     ] as const) {
       const bench = newBench();
       bench.host = () => "open";
@@ -1229,7 +1230,7 @@ describe("the end", () => {
       await bench.run(1);
       bench.service.store("m1");
       await bench.run(87);
-      bench.forgetAsked().service.plan("end", { answer: "lost" });
+      bench.forgetAsked().service.plan("end", { answer: firstEndIs });
       const start = bench.now;
       const closed = bench.program.mail.close(within);
       if (wordAt !== undefined) {
@@ -1239,8 +1240,8 @@ describe("the end", () => {
       await bench.run(10);
       await closed;
       const asked = bench.asked();
-      const [firstEnd = Number.POSITIVE_INFINITY] = bench.askedAt("end");
-      expect(firstEnd - start).toBeLessThan((within ?? 5_000) / 1_000);
+      const lastEnd = Math.max(...bench.askedAt("end"));
+      expect(lastEnd - start).toBeLessThan((within ?? 5_000) / 1_000);
       expect(asked.slice(asked.indexOf("end"))).toEqual(["end", "end"]);
       expect(bench.asked("release")).toEqual([]);
       expect(bench.asked("receipt")).toHaveLength(wordAt === undefined ? 0 : 1);

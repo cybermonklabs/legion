@@ -1,5 +1,6 @@
 import {
   type CanonicalScope,
+  type HeartbeatRefusal,
   decodeHeartbeatRequest,
   decodeRoleCatchupRequest,
   decodeRoleClaimRequest,
@@ -56,7 +57,7 @@ export interface Fault {
     | "lost"
     | { readonly lateBy: number }
     | { readonly raw: string }
-    | { readonly refusal: string };
+    | { readonly refusal: HeartbeatRefusal };
 }
 
 export interface Holder {
@@ -403,9 +404,8 @@ export class StandInRoleService {
   }
 }
 
-function refusalOf(message: Msg, code: string): string {
+function refusalOf(message: Msg, refusal: HeartbeatRefusal): string {
   const { request_id } = decodeHeartbeatRequest(message.data, callerOf(message).sid);
-  const refusal = code === "unavailable" ? { code, retry_after_ms: 60_000 } : { code };
   return encodeHeartbeatAnswer({ request_id, refusal });
 }
 
