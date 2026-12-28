@@ -18,6 +18,7 @@ _BUILD_SOURCES = _PACKAGE + [
     "//packages/envoy-client:srcs",
     "//packages/pi-legion:reads_claude_envoy",
     "//packages/pi-shared:srcs",
+    "//scripts:plugin-skills.ts",
     "//scripts:third-party-notices.ts",
     "//skills:tree",
 ]
@@ -206,7 +207,6 @@ _RECORD_TURN_TESTS = [
 ]
 
 _CODEX_RECORD_DELIVERY_TESTS = [
-    "tests/codex-daemon-records.test.ts",
     "tests/codex-record-delivery.test.ts",
 ]
 
@@ -512,6 +512,7 @@ filegroup(
         "//:bun_install_inputs",
         "//packages/contracts:daemon_api_fixtures",
         "//packages/envoy-client:dispatch_cli",
+        "//scripts:plugin-skills.ts",
         "//scripts:third-party-notices.ts",
     ],
     visibility = ["//scripts:__pkg__"],

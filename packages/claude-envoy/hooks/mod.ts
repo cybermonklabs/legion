@@ -205,6 +205,7 @@ function createLink(): SessionLink {
   let admittedCommand: ArmedComposer | undefined
   let submitting: string | undefined
   let currentSessionId: string | undefined
+  let claudeVersion: string | undefined
   let effort: ModEffort | null = null
   const queued: ModEvent[] = []
   let wakeEvents: (() => void) | undefined
@@ -318,6 +319,7 @@ function createLink(): SessionLink {
   }
 
   const writer = createMessageWriter({
+    claudeVersion: () => claudeVersion,
     engine: () => host,
     send,
     sleep,
@@ -664,11 +666,13 @@ function createLink(): SessionLink {
         finished = true
         return
       }
+      claudeVersion = version.version
       const sessionId = await engine.sessionId()
       currentSessionId = sessionId
+      const configDir = await engine.configDirectory()
       const resolved = resolveModSocketPath(sessionId, {
         XDG_RUNTIME_DIR: await engine.runtimeDirectory(),
-        CLAUDE_CONFIG_DIR: await engine.configDirectory(),
+        CLAUDE_CONFIG_DIR: configDir,
         HOME: await engine.homeDirectory(),
       })
       if (resolved.path === undefined) {
@@ -702,10 +706,11 @@ function createLink(): SessionLink {
   }
 
   const claimAppended = (arrived: AppendedRow): AppendClaim | undefined => {
-    if (arrived.door !== "prompt") return undefined
+    if (arrived.door !== "prompt" && arrived.door !== "delivery") return undefined
     if (arrived.origin.kind !== "composer") {
       return writer.claimRow(arrived.message.content, arrived.origin)
     }
+    if (arrived.door !== "prompt") return undefined
     const armed = composer
     const recovery = armed?.recovery
     if (
@@ -747,8 +752,12 @@ function createLink(): SessionLink {
     if (claim?.armed !== undefined) {
       send({ kind: "append", at: Date.now(), ...arrived, ...claim.stamp })
       const { recovery, result } = claim.armed
-      if (recovery.kind === "prompt") writer.rememberPrompt(recovery)
-      result.resolve({ kind: "prompt", uuid: arrived.uuid })
+      const engine = host
+      const remembered =
+        engine === undefined || recovery.kind !== "prompt"
+          ? Promise.resolve()
+          : writer.rememberPrompt(engine, recovery)
+      void remembered.then(() => result.resolve({ kind: "prompt", uuid: arrived.uuid }))
       return
     }
     const submitted =
@@ -886,6 +895,9 @@ export function register(on: On): void {
         setConfig: (args) => $.config.set(args),
         listConfig: () => $.config.list(),
         storeGet: (key) => $.store.get(key),
+        storeSet: (key, value) => $.store.set(key, value),
+        storeDelete: (key) => $.store.delete(key),
+        storeKeys: () => $.store.keys(),
       },
       e.isInteractive,
     )

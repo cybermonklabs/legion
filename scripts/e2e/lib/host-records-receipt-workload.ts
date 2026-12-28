@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { jetstream } from "@nats-io/jetstream";
 import type { Host } from "./host-records-host";
 import type { Model } from "./host-records-model";
 import type { ReceiptObserver, Relay } from "./host-records-relay-wire";
@@ -665,7 +666,7 @@ export async function measureReceipts(
   for (const topic of replay.topics) await follow(topic);
 
   const arrivals = new Arrivals(host.id, replay.events);
-  const stream = relay.connection.jetstream();
+  const stream = jetstream(relay.connection);
   const detailed = model.summarize(),
     stopObserve = relay.observeReceipts(arrivals),
     stopWatch = relay.watchTurns(host.id);

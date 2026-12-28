@@ -429,7 +429,7 @@ it.each(
       await resumed.shutdown()
     }
   },
-  150_000,
+  60_000,
 )
 
 test("a short registry key without a replay-file follow is not adopted", async (optionsOn) => {

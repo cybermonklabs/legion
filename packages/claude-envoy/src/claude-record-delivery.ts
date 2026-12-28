@@ -472,7 +472,8 @@ export function createClaudeRecordRuntime(
       }
     },
     observe(event) {
-      if (event.kind !== "append" || event.message.type !== "user") return
+      if (event.kind !== "append") return
+      if (event.message.type !== "user" && event.message.role !== "user") return
       if (event.dispatchMessageId !== undefined) {
         rememberBoundedEntry(tags, event.uuid, event.dispatchMessageId, ROW_TAGS_MAX)
       }
@@ -825,7 +826,7 @@ export function createClaudeRecordDelivery(
           return await queued
         })
         admit()
-        if (written === "withdrawn" || typeof written === "object") {
+        if (written === "withdrawn" || (typeof written === "object" && "outcome" in written)) {
           if (candidate === undefined) {
             throw new Error(
               `the Legion inbox gave back ${eventId ?? "a line"}, which carries no person's message`,
@@ -1216,6 +1217,13 @@ export function claudeRecordTurnState(
     },
     settleCommand: async () => {
       throw new Error("Claude commands must use HostRecords")
+    },
+    waiting: () => undefined,
+    wait: async () => {
+      throw new Error("A waiting Claude message must use HostRecords")
+    },
+    endWait: async () => {
+      throw new Error("A waiting Claude message must use HostRecords")
     },
     messageOf: runtime.messageOf,
     delivered: async () => {

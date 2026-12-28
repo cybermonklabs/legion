@@ -310,18 +310,18 @@ func TestKeeperReadsManyRangesInAsManyQueriesAsOneAndChecksEachByItself(t *testi
 	}
 }
 
-func TestKeeperOwnershipIsNoSessionTitle(t *testing.T) {
+func TestKeeperOwnershipIsNoListedSession(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	conn, _ := connectWithTables(t)
 	acquire(t, conn, opening(1, "opening"), keeperFiles)
-	titles, err := Titles(ctx, conn)
+	listed, err := List(ctx, conn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, title := range titles {
-		if strings.HasPrefix(title.Path, KeeperMetadataPrefix) {
-			t.Errorf("the keeper's ownership is listed as the session %+v", title)
+	for _, session := range listed {
+		if strings.HasPrefix(session.Path, KeeperMetadataPrefix) {
+			t.Errorf("the keeper's ownership is listed as the session %+v", session)
 		}
 	}
 }

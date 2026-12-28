@@ -26,6 +26,7 @@ import {
 } from "@legion/envoy-client/host/records"
 import { followChange, relayPosition, savedFollows } from "@legion/envoy-client/host/saved-follows"
 import { rememberedTopics } from "@legion/envoy-client/stream-topics"
+import type { ClaudeHostRecords } from "./claude-host-records"
 import type { ClaudeKeeper, ClaudeKeeperCapability, ClaudeKeeperFailure } from "./claude-keeper"
 import type { ClaudeRecordRuntime } from "./claude-record-delivery"
 import type { HostFileRecords } from "./host-file-records"
@@ -95,14 +96,15 @@ export function personIdentity(
 export type TakeoverRecords = Pick<
   HostFileRecords,
   "read" | "append" | "confirmRows" | "recoverLegacyRecords"
-> & {
-  listLegacyRows(
-    olderPosts: ReadonlyMap<string, string>,
-  ): Promise<
-    HostRead<readonly { readonly row: RowReference; readonly identity: HandledIdentity }[]>
-  >
-  keeperCapability?(): Promise<ClaudeKeeperCapability | ClaudeKeeperFailure>
-}
+> &
+  Partial<Pick<ClaudeHostRecords, "listEnteredRows">> & {
+    listLegacyRows(
+      olderPosts: ReadonlyMap<string, string>,
+    ): Promise<
+      HostRead<readonly { readonly row: RowReference; readonly identity: HandledIdentity }[]>
+    >
+    keeperCapability?(): Promise<ClaudeKeeperCapability | ClaudeKeeperFailure>
+  }
 
 export async function takeOverClaudeRecords(options: {
   readonly binding: Binding
@@ -130,6 +132,16 @@ export async function takeOverClaudeRecords(options: {
       replaySource === undefined ? { ledger: [] } : await readReplayState(replayPath)
     const olderTurns = turnsFile === undefined ? undefined : await readOlderUserTurnState(turnsPath)
     const turns: UserTurnStateFile = olderTurns ?? { handled: [], commands: [], rows: [] }
+    if (turns.waiting !== undefined) {
+      const noted = new Set(turns.rows.map(({ row }) => row))
+      const entered = await records.listEnteredRows?.(turns.waiting, noted)
+      if (entered?.kind === "unavailable") return entered
+      if (entered?.kind === "found") turns.rows = [...turns.rows, ...entered.value]
+    }
+    const shown = new Set(turns.rows.map(({ message_id }) => message_id))
+    const waiting = new Set(
+      turns.waiting?.flatMap(({ attempt, message_id }) => (shown.has(message_id) ? [] : [attempt])),
+    )
     const turnsSource: LegacySourcePosition | undefined =
       olderTurns === undefined
         ? undefined
@@ -245,7 +257,7 @@ export async function takeOverClaudeRecords(options: {
         for (const resource of ["message", "comment"] as const) {
           people.push({
             identity: personIdentity(binding, id, attempt, mode, resource),
-            ...(taken.has(id)
+            ...(taken.has(id) && !waiting.has(key)
               ? {
                   evidence: {
                     kind: "take",
@@ -291,17 +303,17 @@ export async function takeOverClaudeRecords(options: {
       rows: [],
     })
     if (computed.kind !== "found") return computed
-    const shown = (historical.kind === "found" ? historical.value : []).filter(
+    const unhandled = (historical.kind === "found" ? historical.value : []).filter(
       ({ identity }) => decideDelivery(view, identity, undefined, now).kind !== "handled",
     )
     const confirmed = await records.confirmRows(
       binding,
-      shown.map(({ row }) => row),
+      unhandled.map(({ row }) => row),
     )
     if (confirmed.kind === "unavailable") return confirmed
     const effects = confirmed.kind === "found" ? confirmed.value : []
     const imports: HostRecord[] = []
-    for (const [index, { identity }] of shown.entries()) {
+    for (const [index, { identity }] of unhandled.entries()) {
       const effect = effects[index]
       if (effect === undefined)
         return {

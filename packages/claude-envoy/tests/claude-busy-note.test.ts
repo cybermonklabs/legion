@@ -1,15 +1,21 @@
 import { afterEach, expect, test } from "bun:test"
-import { appendFile, readFile, writeFile } from "node:fs/promises"
-import { join } from "node:path"
+import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises"
+import { dirname, join } from "node:path"
 import type { DeliveryReplyArgs } from "@legion/envoy-client/delivery"
-import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
+import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
 import { readCardMarks } from "@legion/envoy-client/host/card-correlation"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
-import type {
-  ModCallArguments,
-  ModRowAttribution,
-  ModRowAttributionAnswer,
+import type { PromptSubmitResult } from "claude-code"
+import {
+  MOD_MIN_CLAUDE_VERSION,
+  MOD_NOTED_ROW_CLAUDE_VERSION,
+  MOD_PLUGIN_NAME,
+  MOD_TURN_PROMPT_CLAUDE_VERSION,
+  type ModCallArguments,
+  type ModRowAttribution,
+  type ModRowAttributionAnswer,
+  personRow,
 } from "../hooks/mod-protocol"
 import { createMessageWriter, type WriterHost } from "../hooks/mod-writer"
 import { type ClaudeHostRecords, createClaudeHostRecords } from "../src/claude-host-records"
@@ -18,6 +24,7 @@ import {
   createClaudeRecordDelivery,
   createClaudeRecordRuntime,
 } from "../src/claude-record-delivery"
+import { takeOverClaudeRecords } from "../src/claude-record-takeover"
 import { claudeRowText } from "../src/claude-rows"
 import { createClaudeStop } from "../src/claude-stop"
 import { attributeModRow, terminalNotifier } from "../src/envoy-channel-server"
@@ -25,8 +32,9 @@ import { ModRequestUnansweredError } from "../src/mod-link"
 import { modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import { createUserTurnRouter } from "../src/user-turn-router"
-import { userTurnState } from "../src/user-turn-state"
+import { userTurnState, userTurnStateFile } from "../src/user-turn-state"
 import { openDelivery, settled } from "./channel-session-harness"
+import { type StoredVersion, storedRow } from "./claude-stored-rows"
 import { personSendFrame } from "./dispatch-frames"
 
 const temp = temporaryDirectories("busy-note-")
@@ -37,6 +45,14 @@ const TURN = "busy"
 const FIRST = "44444444-4444-4444-8444-444444444444"
 const SECOND = "55555555-5555-4555-8555-555555555555"
 const WORDS = "ship the release   \n\n\tthen tell me when it is out  \n"
+const ACCEPTED_AT = "2026-12-28T00:00:00Z"
+
+const OWN = { kind: "plugin", name: MOD_PLUGIN_NAME, asUser: true } as const
+
+const STORED: Readonly<Record<string, StoredVersion>> = {
+  [MOD_NOTED_ROW_CLAUDE_VERSION]: "2.1.332",
+  [MOD_TURN_PROMPT_CLAUDE_VERSION]: "2.1.358",
+}
 
 const runtimes = new Set<ClaudeRecordRuntime>()
 afterEach(async () => {
@@ -46,12 +62,13 @@ afterEach(async () => {
 
 interface StoredRow {
   readonly uuid: string
-  readonly message: { readonly content: unknown }
+  readonly text: string
 }
 
 interface Conversation {
   readonly configDir: string
   readonly transcriptPath: string
+  readonly accepted: Map<string, string>
   showing(words: string): Promise<readonly StoredRow[]>
 }
 
@@ -62,19 +79,32 @@ async function conversation(): Promise<Conversation> {
   return {
     configDir,
     transcriptPath,
+    accepted: new Map(),
     async showing(words) {
       const said = words.trim().split("\n")[0]?.trim() ?? ""
       return (await readFile(transcriptPath, "utf8"))
         .split("\n")
         .filter((line) => line !== "")
-        .map((line) => JSON.parse(line) as StoredRow)
-        .filter((row) => claudeRowText(row.message.content).includes(said))
+        .map((line) => {
+          const { attachment, message, uuid } = JSON.parse(line)
+          return {
+            uuid,
+            text: claudeRowText(message?.content ?? attachment.content ?? attachment.prompt),
+          }
+        })
+        .filter(({ text }) => text.includes(said))
     },
   }
 }
 
 type Attribute = (row: ModRowAttribution) => Promise<ModRowAttributionAnswer>
+interface WaitingPrompt {
+  readonly text: string
+  enter(): Promise<void>
+  drop(): void
+}
 interface ProcessOptions {
+  readonly claudeVersion?: string
   readonly attribute?: (host: Attribute) => Attribute
   readonly records?: (records: ClaudeHostRecords) => Partial<ClaudeHostRecords>
   readonly append?: (store: () => Promise<string>) => Promise<string>
@@ -97,29 +127,62 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
     rowPollMs: 5,
   })
   runtimes.add(runtime)
+  const claudeVersion = options.claudeVersion ?? MOD_MIN_CLAUDE_VERSION
   let appends = 0
+  const prompts: WaitingPrompt[] = []
+  const sleeping: (() => void)[] = []
   const engine: WriterHost = {
     async append({ message }) {
       appends += 1
       const store = async (): Promise<string> => {
         const uuid = crypto.randomUUID()
-        const row = {
-          type: "user",
+        const row = storedRow(STORED[claudeVersion] ?? "2.1.311", "card", {
           sessionId,
           uuid,
-          timestamp: new Date().toISOString(),
-          isMeta: true,
-          origin: { kind: "plugin", name: "claude-envoy" },
-          message: { role: "user", content: message.content },
-        }
+          text: claudeRowText(message.content),
+        })
         await appendFile(at.transcriptPath, `${JSON.stringify(row)}\n`)
         return uuid
       }
       const uuid = await (options.append?.(store) ?? store())
       return { uuid, message: { ...message, isMeta: true, role: "user" } }
     },
-    submit: async ({ text }) => ({ text }),
+    submit({ text, wait }) {
+      if (wait !== false) return Promise.resolve({ text })
+      const { promise, resolve } = Promise.withResolvers<PromptSubmitResult>()
+      prompts.push({
+        text,
+        drop: () => resolve({ drop: "the prompt was removed from the queue before it ran" }),
+        async enter() {
+          const uuid = crypto.randomUUID()
+          const claim = writer.claimRow([{ type: "text", text }], OWN)
+          const token = claim?.attributionToken
+          if (claim === undefined || token === undefined) {
+            throw new Error("the plugin awaits no row with these words")
+          }
+          const { saved } = await ask({
+            token,
+            uuid,
+            door: "delivery",
+            submitted: true,
+            phase: "before-next",
+          })
+          if (saved) {
+            const entered = storedRow("2.1.358", "post", { sessionId, uuid, text })
+            await appendFile(at.transcriptPath, `${JSON.stringify(entered)}\n`)
+            resolve({ text })
+            return
+          }
+          writer.rowRefused(claim)
+          resolve({ drop: "a hook refused the row" })
+        },
+      })
+      return promise
+    },
     storeGet: async () => undefined,
+    storeSet: async () => undefined,
+    storeDelete: async () => undefined,
+    storeKeys: async () => [],
   }
   const asked: ModRowAttribution[] = []
   const host: Attribute = (row) =>
@@ -131,15 +194,17 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
       stopping: () => false,
     })
   const attribute = options.attribute?.(host) ?? host
+  const ask: Attribute = (row) => {
+    asked.push(row)
+    return attribute(row)
+  }
   const writer = createMessageWriter({
+    claudeVersion: () => claudeVersion,
     engine: () => engine,
     send: () => undefined,
-    sleep: () => Promise.withResolvers<void>().promise,
+    sleep: () => new Promise((resolve) => sleeping.push(resolve)),
     sessionId: () => sessionId,
-    attribute: (row) => {
-      asked.push(row)
-      return attribute(row)
-    },
+    attribute: ask,
   })
   writer.turnStarted(TURN)
   const session = modSession({
@@ -189,12 +254,23 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
     session,
     dispatch: async () =>
       ({
-        acceptMessageDelivery: async (message_id: string) => ({
-          message_id,
-          body: bodies.get(message_id),
-          delivery: "steer",
+        acceptMessageDelivery: async (message_id: string) => {
+          const body = bodies.get(message_id) ?? ""
+          if (at.accepted.has(message_id)) {
+            throw new DispatchServiceError("ACCEPT_ALREADY_ACCEPTED", 409, "accepted before")
+          }
+          at.accepted.set(message_id, body)
+          return { message_id, body, delivery: "steer" }
+        },
+        getMessageThread: async (id: string) => ({
+          message: {
+            id,
+            body: at.accepted.get(id) ?? "",
+            deliveries: at.accepted.has(id)
+              ? [{ attempt: 1, session_id: sessionId, state: "sent", accepted_at: ACCEPTED_AT }]
+              : [],
+          },
         }),
-        getMessageThread: async (id: string) => ({ message: { id, deliveries: [] } }),
       }) as unknown as DispatchClient,
     reply: async (_target, result) => {
       told.push(result)
@@ -221,7 +297,11 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
   const bodies = new Map<string, string>()
   return {
     asked,
+    prompts,
     appends: () => appends,
+    pass() {
+      for (const wake of sleeping.splice(0)) wake()
+    },
     told,
     delivery,
     writer,
@@ -284,6 +364,7 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
             async key(_, { ready, current, beforeWrite }) {
               if (!(await ready()) || !current()) return false
               beforeWrite()
+              for (const prompt of prompts) prompt.drop()
               void writer.turnEnded(TURN, "aborted").then((stop) =>
                 session.observe({
                   kind: "turn-complete",
@@ -394,11 +475,10 @@ test("of two equal messages, a row whose UUID was not saved goes to the one that
   await Promise.all([second.send(SECOND).settled, second.send(FIRST).settled])
   const rows = await at.showing(WORDS)
   expect(rows).toHaveLength(2)
-  expect(rows.map(({ message }) => readCardMarks(claudeRowText(message.content)))).toEqual([
-    undefined,
-    expect.any(Array),
-  ])
-  expect(await second.named(FIRST)).toBe(rows[0]?.uuid)
+  expect(rows.map(({ text }) => readCardMarks(text))).toEqual([undefined, undefined])
+  expect([await second.named(FIRST), await second.named(SECOND)]).toEqual(
+    rows.map(({ uuid }) => uuid),
+  )
   expect(await second.outcomes()).toEqual(["conversation", "conversation"])
 })
 
@@ -629,4 +709,211 @@ test("a card to a busy terminal is found by its mark, with no save around its wr
   expect(await at.showing("the migration is approved")).toHaveLength(1)
   expect(running.asked).toEqual([])
   expect(await running.outcomes()).toEqual(["conversation"])
+})
+
+const ENTERS = { claudeVersion: MOD_TURN_PROMPT_CLAUDE_VERSION } as const
+
+test("a message that waited when a release without records ended shows once after the upgrade, as the person's own words", async () => {
+  const at = await conversation()
+  at.accepted.set(FIRST, WORDS)
+  const stateDirectory = temp()
+  const turns = userTurnStateFile(stateDirectory, sessionId)
+  const attempt = `${FIRST}#1`
+  await mkdir(dirname(turns), { recursive: true })
+  await writeFile(
+    turns,
+    JSON.stringify({
+      handled: [attempt],
+      commands: [],
+      rows: [],
+      waiting: [{ attempt, message_id: FIRST, body: WORDS, mode: "steer" }],
+    }),
+  )
+  const { configDir, transcriptPath } = at
+  const records = createClaudeHostRecords({ binding, configDir, transcriptPath })
+  expect((await takeOverClaudeRecords({ binding, records, stateDirectory })).kind).toBe("found")
+
+  const running = busyProcess(at, ENTERS)
+  const sent = running.send(FIRST)
+  await until("the message to wait for the turn", () => running.prompts.length === 1)
+  expect(running.prompts[0]?.text).toBe(WORDS)
+  await running.prompts[0]?.enter()
+  await sent.settled
+  expect(await at.showing(WORDS)).toHaveLength(1)
+  await running.send(FIRST).settled
+  expect(running.prompts).toHaveLength(1)
+})
+
+test("a message that waits for the running turn is not handled before its row, and holds back no later card", async () => {
+  const at = await conversation()
+  const running = busyProcess(at, ENTERS)
+  const sent = running.send(FIRST)
+  await until("the message to wait for the turn", () => running.prompts.length === 1)
+  expect(running.prompts[0]?.text).toBe(WORDS)
+  await running.card("the migration is approved")
+  await settled()
+  expect(sent.state).toEqual({ done: false, failed: false })
+  expect(await running.outcomes()).toEqual(["conversation"])
+  expect(await running.named(FIRST)).toBeUndefined()
+
+  await running.prompts[0]?.enter()
+  await sent.settled
+  expect(sent.state.done).toBe(true)
+  const rows = await at.showing(WORDS)
+  expect(rows).toHaveLength(1)
+  expect(await running.named(FIRST)).toBe(rows[0]?.uuid)
+  expect(running.asked.map(({ phase }) => phase)).toEqual(["before-next"])
+  expect(await running.outcomes()).toEqual(["conversation", "conversation"])
+})
+
+test("a process that ends while the message waits shows it once after the restart, as the person's own words", async () => {
+  const at = await conversation()
+  const first = busyProcess(at, ENTERS)
+  first.send(FIRST)
+  await until("the message to wait for the turn", () => first.prompts.length === 1)
+  await first.end()
+  expect(await at.showing(WORDS)).toEqual([])
+
+  const second = busyProcess(at, ENTERS)
+  const again = second.send(FIRST)
+  await until("the message to wait again", () => second.prompts.length === 1)
+  expect(second.prompts[0]?.text).toBe(WORDS)
+  await second.prompts[0]?.enter()
+  await again.settled
+  expect(again.state.done).toBe(true)
+  expect(await at.showing(WORDS)).toHaveLength(1)
+  expect(await second.outcomes()).toEqual(["conversation"])
+  await second.end()
+
+  const third = busyProcess(at, ENTERS)
+  await third.send(FIRST).settled
+  expect(third.prompts).toEqual([])
+  expect(await at.showing(WORDS)).toHaveLength(1)
+})
+
+test("a process that ends between an entered message's row and its record does not show it again", async () => {
+  const at = await conversation()
+  const first = busyProcess(at, {
+    ...ENTERS,
+    records: (records) => ({
+      append: async (address, batch) =>
+        batch.some(({ kind }) => kind === "completion")
+          ? { kind: "unavailable", reason: "the process ends before this record" }
+          : await records.append(address, batch),
+    }),
+  })
+  first.send(FIRST)
+  await until("the message to wait for the turn", () => first.prompts.length === 1)
+  await first.prompts[0]?.enter()
+  expect(await at.showing(WORDS)).toHaveLength(1)
+
+  const second = busyProcess(at, ENTERS)
+  const again = second.send(FIRST)
+  await again.settled
+  expect(again.state.done).toBe(true)
+  expect(second.prompts).toEqual([])
+  expect(await second.outcomes()).toEqual(["conversation"])
+  expect(await at.showing(WORDS)).toHaveLength(1)
+})
+
+test("a process that ends once the UUID is saved, but not the row, still shows the message as the person's own words", async () => {
+  const at = await conversation()
+  const cut = Promise.withResolvers<void>()
+  const first = busyProcess(at, {
+    ...ENTERS,
+    attribute: (host) => async (row) => {
+      await host(row)
+      cut.resolve()
+      return await never()
+    },
+  })
+  first.send(FIRST)
+  await until("the message to wait for the turn", () => first.prompts.length === 1)
+  void first.prompts[0]?.enter()
+  await cut.promise
+  await first.end()
+
+  const second = busyProcess(at, ENTERS)
+  const again = second.send(FIRST)
+  await until("the message to wait again", () => second.prompts.length === 1)
+  await second.prompts[0]?.enter()
+  await again.settled
+  const rows = await at.showing(WORDS)
+  expect(rows).toHaveLength(1)
+  expect(await second.named(FIRST)).toBe(rows[0]?.uuid)
+  expect(await second.outcomes()).toEqual(["conversation"])
+})
+
+test("a Stop takes back a message that waits for the turn, also after a restart", async () => {
+  const at = await conversation()
+  const first = busyProcess(at, ENTERS)
+  const sent = first.send(FIRST)
+  await until("the message to wait for the turn", () => first.prompts.length === 1)
+  expect(await first.stop()).toEqual({ withdrawn: [FIRST], named: [FIRST] })
+  await sent.settled
+  expect(sent.state.done).toBe(true)
+  expect(first.told).toEqual([])
+  expect(await first.outcomes()).toEqual(["withdrawn"])
+  await first.end()
+
+  const second = busyProcess(at, ENTERS)
+  await second.send(FIRST).settled
+  expect(second.prompts).toEqual([])
+  expect(await at.showing(WORDS)).toEqual([])
+})
+
+test("a waiting message that an Escape drops becomes one row that names the user, and is handled by that row", async () => {
+  const at = await conversation()
+  const running = busyProcess(at, ENTERS)
+  const sent = running.send(FIRST)
+  await until("the message to wait for the turn", () => running.prompts.length === 1)
+  running.prompts[0]?.drop()
+  expect(await running.writer.turnEnded(TURN, "aborted")).toBeUndefined()
+  await sent.settled
+  expect(sent.state.done).toBe(true)
+  const rows = await at.showing(WORDS)
+  expect(rows.map(({ text }) => text)).toEqual([personRow(WORDS)])
+  expect(await running.named(FIRST)).toBe(rows[0]?.uuid)
+  expect(await running.outcomes()).toEqual(["conversation"])
+  await running.end()
+
+  const second = busyProcess(at, ENTERS)
+  await second.send(FIRST).settled
+  expect(await at.showing(WORDS)).toHaveLength(1)
+})
+
+test("an entered message whose UUID the store cannot save becomes a row once the store answers", async () => {
+  const at = await conversation()
+  let refuses = true
+  const running = busyProcess(at, {
+    ...ENTERS,
+    attribute: (host) => async (row) => (refuses ? { saved: false } : await host(row)),
+  })
+  const sent = running.send(FIRST)
+  await until("the message to wait for the turn", () => running.prompts.length === 1)
+  await running.prompts[0]?.enter()
+  await settled()
+  expect(await at.showing(WORDS)).toEqual([])
+  refuses = false
+  running.pass()
+  await sent.settled
+  expect(sent.state.done).toBe(true)
+  expect(await at.showing(WORDS)).toHaveLength(1)
+  expect(await running.outcomes()).toEqual(["conversation"])
+})
+
+test("a row that Claude Code heads as no user's says that the user wrote it, and is still known as the message", async () => {
+  const at = await conversation()
+  const running = busyProcess(at, { claudeVersion: MOD_NOTED_ROW_CLAUDE_VERSION })
+  const sent = running.send(FIRST)
+  await sent.settled
+  expect(sent.state.done).toBe(true)
+  const rows = await at.showing(WORDS)
+  expect(rows.map(({ text }) => text)).toEqual([personRow(WORDS)])
+  expect(await running.outcomes()).toEqual(["conversation"])
+  await running.end()
+
+  const second = busyProcess(at, { claudeVersion: MOD_NOTED_ROW_CLAUDE_VERSION })
+  await second.send(FIRST).settled
+  expect(second.appends()).toBe(0)
 })

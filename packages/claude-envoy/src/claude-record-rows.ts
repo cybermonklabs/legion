@@ -13,8 +13,13 @@ import {
   type RowReference,
   sameBinding,
 } from "@legion/envoy-client/host/records"
-import { MOD_PLUGIN_NAME, type QuotedMessage, quotedMessages } from "../hooks/mod-protocol"
-import { claudeMidTurnMessage, claudeRowText } from "./claude-rows"
+import {
+  MOD_PLUGIN_NAME,
+  personRowWords,
+  type QuotedMessage,
+  quotedMessages,
+} from "../hooks/mod-protocol"
+import { writtenRow } from "./claude-rows"
 import { type HostFileSteps, withHostFileLock } from "./host-file-records"
 import { type ByteLocation, holdsRows } from "./row-bytes"
 
@@ -31,6 +36,7 @@ export interface ParsedClaudeRecordRow {
   readonly marks?: readonly string[]
   readonly at?: number
   readonly noteAt?: number
+  readonly isPost?: true
   readonly quotes?: readonly QuotedMessage[]
 }
 
@@ -49,51 +55,32 @@ export function parseClaudeRecordRow(
   )
     return undefined
   const uuid = value["uuid"]
-  let inputUuid = uuid
-  let text: string
-  if (value["type"] === "user") {
-    const message = value["message"]
-    if (!object(message) || message["role"] !== "user") return undefined
-    const content = message["content"]
-    if (
-      Array.isArray(content) &&
-      content.some((block) => object(block) && block["type"] === "tool_result")
-    )
-      return undefined
-    text = claudeRowText(content)
-    if (/^<(?:bash-|local-command-|command-name>)/.test(text.trimStart())) return undefined
-    text = claudeMidTurnMessage(text) ?? text
-  } else if (value["type"] === "attachment") {
-    const attachment = value["attachment"]
-    if (!object(attachment) || attachment["type"] !== "queued_command") return undefined
-    const rendered = value["rendered"]
-    const first: unknown = Array.isArray(rendered) ? rendered[0] : undefined
-    const words = claudeMidTurnMessage(object(first) ? claudeRowText(first["content"]) : "")
-    if (words === undefined) return undefined
-    text = words
-    const sourceUuid = attachment["source_uuid"]
-    inputUuid = typeof sourceUuid === "string" ? sourceUuid : ""
-  } else return undefined
+  const written = writtenRow(value)
+  if (written === undefined || written.isHeld) return undefined
+  const isOwn = written.plugin === MOD_PLUGIN_NAME
+  if (written.plugin !== undefined && !isOwn) return undefined
+  const { attachment } = value
+  const isQueued = object(attachment) && attachment["type"] === "queued_command"
+  const source = isQueued ? attachment["source_uuid"] : uuid
+  const inputUuid = typeof source === "string" ? source : ""
+  const postWords = personRowWords(written.text)
+  const text = postWords ?? written.text
   const prefix = `The ${MOD_PLUGIN_NAME} plugin sent a message:\n`
   const content = text.startsWith(prefix) ? text.slice(prefix.length) : text
-  const { origin, timestamp } = value
-  const isOfPerson = [value, value["attachment"]].some(
-    (holder) =>
-      object(holder) &&
-      object(holder["origin"]) &&
-      (holder["origin"]["kind"] === "human" || holder["origin"]["asUser"] === true),
+  const { timestamp } = value
+  const origins = [value, attachment].flatMap((holder) =>
+    object(holder) && object(holder["origin"]) ? [holder["origin"]] : [],
   )
+  const isAsUser = origins.some((origin) => origin["asUser"] === true)
+  const isOfPerson =
+    postWords !== undefined || isAsUser || origins.some((origin) => origin["kind"] === "human")
   const identity = isOfPerson
     ? undefined
     : identityFromCard({ sessionId, journalId: sessionId }, content)
   const marks = isOfPerson ? undefined : readCardMarks(content)
   const at = typeof timestamp === "string" ? Date.parse(timestamp) : Number.NaN
-  const isOwn =
-    value["type"] === "user" &&
-    object(origin) &&
-    origin["kind"] === "plugin" &&
-    origin["name"] === MOD_PLUGIN_NAME
-  const isOwnNote = isOwn && value["isMeta"] === true && Number.isFinite(at)
+  const isOwnNote = isOwn && written.isNote && Number.isFinite(at)
+  const isPost = postWords !== undefined || (isOwn && isAsUser)
   const quotes = isOwn && content !== text ? quotedMessages(content) : []
   return {
     uuid,
@@ -103,6 +90,7 @@ export function parseClaudeRecordRow(
     ...(marks === undefined ? {} : { marks }),
     ...(Number.isFinite(at) ? { at } : {}),
     ...(isOwnNote ? { noteAt: at } : {}),
+    ...(isPost ? { isPost } : {}),
     ...(quotes.length === 0 ? {} : { quotes }),
   }
 }
@@ -110,6 +98,14 @@ export function parseClaudeRecordRow(
 export interface ClaudeRecordRow extends ParsedClaudeRecordRow {
   readonly reference: RowReference
 }
+
+export function isRowOf(
+  row: Pick<ParsedClaudeRecordRow, "uuid" | "inputUuid">,
+  uuid: string,
+): boolean {
+  return row.uuid === uuid || row.inputUuid === uuid
+}
+
 export interface ClaudeRecordSnapshot {
   readonly journal: JournalIdentity
   readonly fileId: string

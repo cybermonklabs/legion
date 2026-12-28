@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { Kvm } from "@nats-io/kv";
 import {
   copyFileSync,
   existsSync,
@@ -559,9 +560,7 @@ export class CodexHost {
       },
       60_000
     );
-    const sessions = await this.relay.connection
-      .jetstream()
-      .views.kv("envoy_sessions", { bindOnly: true });
+    const sessions = await new Kvm(this.relay.connection).open("envoy_sessions");
     const registration = await until(
       `the listener to record the broker token of ${this.id}`,
       async () => {

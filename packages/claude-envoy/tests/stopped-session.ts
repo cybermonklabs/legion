@@ -15,7 +15,11 @@ import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
-import type { ModCallArguments, ModRowAttribution } from "../hooks/mod-protocol"
+import {
+  MOD_MIN_CLAUDE_VERSION,
+  type ModCallArguments,
+  type ModRowAttribution,
+} from "../hooks/mod-protocol"
 import { createMessageWriter, type WriterHost } from "../hooks/mod-writer"
 import { claudeHostRecordsFile, createClaudeHostRecords } from "../src/claude-host-records"
 import {
@@ -454,6 +458,9 @@ function terminal(around: Around): Claude {
       return { text }
     },
     storeGet: async () => undefined,
+    storeSet: async () => undefined,
+    storeDelete: async () => undefined,
+    storeKeys: async () => [],
   }
   const attribute = async (row: ModRowAttribution) => {
     if (row.phase === "after-write" && around.harness() === "wrote it and has not named its row") {
@@ -477,6 +484,7 @@ function terminal(around: Around): Claude {
     return answer
   }
   const writer = createMessageWriter({
+    claudeVersion: () => MOD_MIN_CLAUDE_VERSION,
     engine: () => engine,
     send: () => undefined,
     sleep: () => Promise.withResolvers<void>().promise,
