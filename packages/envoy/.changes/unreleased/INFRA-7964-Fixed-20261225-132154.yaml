@@ -2,29 +2,31 @@ kind: Fixed
 body: |-
   `merge-bot-check verdict-time` holds every decision of the day to the label its verdict needs, as
   INFRA-7964's `c-verdict-time` states. A decision that found `merge-window:held` in need of repair,
-  such as after another writer's label-only change, now needs its own label write by App 5341240,
-  even when its verdict did not change; before, only a changed verdict was checked, so an unrepaired
-  label passed. One label write answers at most one decision, the latest one before it that has
-  none; before, a single later write answered every decision before it. GitHub gives a label
-  event's time only to the second, so a write answers a decision only where its GitHub second starts
-  at or after the decision. Dispatch journals a write after GitHub answers it, so a journalled time
-  only puts the write before a later decision, never after one. A write listed before another
-  writer's change in the same second no longer repairs that change, and a decision that GitHub's
-  order cannot place against the label events of its second, such as one whose repair GitHub stamps
-  in the decision's own second, reads UNKNOWN. A decision comes after its own label event, but the
+  such as after another writer's label-only change, now needs a label write by App 5341240, even
+  when its verdict did not change; before, only a changed verdict was checked, so an unrepaired
+  label passed. GitHub gives a label event's time only to the second and lists the events of a
+  second in order, so a write is after a decision only where its GitHub second starts at or after the
+  decision. Dispatch journals a write after GitHub answers it, so a journalled time only puts the
+  write before a later decision, never after one. A decision comes after its own label event, but the
   journal names only that event's verb and a webhook time, so the event can be any label event, of
   any label, that the timing join accepts for the row: same verb and head, within 2 seconds, on the
   day. The decision now comes after only the events GitHub lists no later than its rows' events in
   every distinct assignment of them; before, it came after the first events of the row's verb and
   exact second, so another label's event, or a second's skew, could stand for a `merge-window:held`
-  event and hide a missing write. A label event with no label name can be the held label's and now
-  leaves the decision it can affect UNKNOWN; before, it was left out. A write that GitHub lists
-  before a decision's own label event no longer repairs that decision. A day on which the labels
-  route answers with no write is checked too; before, it passed with no look at the timeline. An
-  `unread` decision before its `peer_read_until`, in a gap in another pull request's facts, needs no
-  write and keeps the label: before, the check demanded its removal; now a write of App 5341240
-  that GitHub shows inside the gap, and that no other decision needs, fails, even where another write
-  in the gap cannot be ordered.
+  event and hide a missing write. A write that GitHub lists before a decision's own label event no
+  longer repairs that decision. These orders leave each decision one or more places among the label
+  events. A decision is met in a place where the label already matches it, or where a write of the
+  needed kind by App 5341240 follows that place before the pull request's next decision that wants
+  the other state, is in a gap in another pull request's facts, or is on another head. It passes when
+  met in every place, fails when met in none, and reads UNKNOWN otherwise; before, any later write
+  answered every decision before it, however late. One write can meet several decisions, and a later
+  decision whose head is not read can close the window.
+  A label event with no label name can be the held label's and now leaves the decision it can affect
+  UNKNOWN; before, it was left out. A day on which the labels route answers with no write is checked
+  too; before, it passed with no look at the timeline. An `unread` decision before its
+  `peer_read_until`, in a gap in another pull request's facts, needs no write and keeps the label:
+  before, the check demanded its removal; now a write of App 5341240 that GitHub shows inside the gap
+  fails, even where another write in the gap cannot be ordered.
 time: 2026-12-25T13:21:54Z
 custom:
     Issue: INFRA-7964

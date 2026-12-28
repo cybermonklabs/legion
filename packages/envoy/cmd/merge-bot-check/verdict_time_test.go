@@ -49,29 +49,29 @@ func TestVerdictTimeFromFile(t *testing.T) {
 		{"peer-gap-label-rewritten", 1, "#12 read unread at 2026-12-07T14:00:01Z in a gap in another pull request's facts"},
 		{"peer-gap-ended-label-kept", 1, "#12 changed to unread at 2026-12-07T14:00:01Z"},
 		{"label-write-two-decisions", 1, "#12 changed to free at 2026-12-07T14:00:01Z"},
-		{"label-write-before-tamper", 1, "#12 stayed held at 2026-12-07T00:00:00.7Z while merge-window:held did not match it"},
+		{"label-write-before-tamper", 1, "#12 stayed held at 2026-12-07T00:00:00.7Z while merge-window:held did not match it, and no merge-window:held labeled by App 5341240 follows it in its timeline before its held decision at 2026-12-07T10:00:04Z on another head, h12b"},
 		{"repair-in-the-decisions-second", 0, "PASS: verdict-time"},
 		{"peer-gap-opening-second-rewritten", 3, "#12's unread decision at 2026-12-07T14:00:01.1Z in a gap in another pull request's facts cannot be ordered against App 5341240's merge-window:held unlabeled at 2026-12-07T14:00:01Z"},
 		{"write-before-tamper-in-one-second", 0, "PASS: verdict-time"},
-		{"write-before-tamper-unjournalled", 3, "#12's held decision at 2026-12-07T10:00:06.3Z cannot be ordered"},
+		{"write-before-tamper-unjournalled", 0, "PASS: verdict-time"},
 		{"queue-move-no-row", 0, "events on 2026-12-07: 11 from GitHub, 7 from Dispatch"},
-		{"label-unrelated-removal-in-its-second", 3, "#12's free decision at 2026-12-07T17:20:05.2Z cannot be ordered against the merge-window:held events GitHub lists in its second"},
-		{"label-unrelated-addition-in-its-second", 3, "#12's free decision at 2026-12-07T17:20:05.2Z cannot be ordered against the merge-window:held events GitHub lists in its second"},
+		{"label-unrelated-removal-in-its-second", 0, "PASS: verdict-time"},
+		{"label-unrelated-addition-in-its-second", 0, "PASS: verdict-time"},
 		{"label-journal-empty-unrepaired", 1, "#12 stayed held at 2026-12-07T17:10:02Z while merge-window:held did not match it"},
 		{"label-journal-failed-unrepaired", 1, "#12 stayed held at 2026-12-07T17:10:02Z while merge-window:held did not match it"},
-		{"label-journal-time-after-tamper", 1, "#12 stayed held at 2026-12-07T00:00:00.7Z while merge-window:held did not match it"},
+		{"label-journal-time-after-tamper", 1, "#12 stayed held at 2026-12-07T00:00:00.7Z while merge-window:held did not match it, and no merge-window:held labeled by App 5341240 follows it in its timeline before its held decision at 2026-12-07T10:00:04Z on another head, h12b"},
 		{"peer-gap-placed-write-after-unplaced", 3, "#12's unread decision at 2026-12-07T14:00:01.1Z in a gap in another pull request's facts cannot be ordered against App 5341240's merge-window:held unlabeled at 2026-12-07T14:00:01Z"},
-		{"label-skewed-trigger-after-tamper", 1, "#12 stayed held at 2026-12-07T00:00:01.7Z while merge-window:held did not match it"},
-		{"label-aligned-trigger-after-tamper", 1, "#12 stayed held at 2026-12-07T00:00:01.7Z while merge-window:held did not match it"},
-		{"label-unrelated-removal-distinct-rows", 3, "#12's free decision at 2026-12-07T17:20:05.2Z cannot be ordered against the merge-window:held events GitHub lists in its second"},
+		{"label-skewed-trigger-after-tamper", 1, "#12 stayed held at 2026-12-07T00:00:01.7Z while merge-window:held did not match it, and no merge-window:held labeled by App 5341240 follows it in its timeline before its held decision at 2026-12-07T10:00:04Z on another head, h12b"},
+		{"label-aligned-trigger-after-tamper", 1, "#12 stayed held at 2026-12-07T00:00:01.7Z while merge-window:held did not match it, and no merge-window:held labeled by App 5341240 follows it in its timeline before its held decision at 2026-12-07T10:00:04Z on another head, h12b"},
+		{"label-unrelated-removal-distinct-rows", 0, "PASS: verdict-time"},
 		{"label-unnamed-removal-in-its-second", 3, "unlabeled event at 2026-12-07T17:20:05Z with no label name"},
-		{"label-unrelated-removal-second-before", 3, "#12's free decision at 2026-12-07T17:20:05.2Z cannot be ordered against the merge-window:held events GitHub lists in its second"},
-		{"label-unrelated-removal-second-before-aligned", 3, "#12's free decision at 2026-12-07T17:20:05.2Z cannot be ordered against the merge-window:held events GitHub lists in its second"},
-		{"label-competing-events-insert-after-decision", 3, "#12's held decision at 2026-12-07T00:00:01.7Z cannot be ordered against the merge-window:held events GitHub lists in its second"},
-		{"label-competing-events-insert-before-decision", 3, "#12's held decision at 2026-12-07T00:00:01.7Z cannot be ordered against the merge-window:held events GitHub lists in its second"},
+		{"label-unrelated-removal-second-before", 0, "PASS: verdict-time"},
+		{"label-unrelated-removal-second-before-aligned", 0, "PASS: verdict-time"},
+		{"label-competing-events-insert-after-decision", 0, "PASS: verdict-time"},
+		{"label-competing-events-insert-before-decision", 0, "PASS: verdict-time"},
 		{"label-write-in-the-decisions-second", 0, "PASS: verdict-time"},
 		{"label-write-in-the-next-second", 0, "PASS: verdict-time"},
-		{"label-write-after-opposite-decision", 1, "#12 changed to held at 2026-12-07T10:00:06.3Z, and no merge-window:held labeled by App 5341240 follows it in its timeline"},
+		{"label-write-after-opposite-decision", 1, "#12 changed to held at 2026-12-07T10:00:06.3Z, and no merge-window:held labeled by App 5341240 follows it in its timeline before its free decision at 2026-12-07T10:40:05Z"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -824,6 +824,27 @@ func TestVerdictTimeBounds(t *testing.T) {
 	unnamedRepair := repairWith(unnamedAdd)
 	sameSecondRepair := repairWith(labelEvent("labeled", tampered, labelWriterAppID),
 		labelWrite{Number: 12, Action: "add", Outcome: "written", WrittenAt: tampered.Add(800 * time.Millisecond)})
+	boundDecided, boundGapEnds := tampered.Add(5500*time.Millisecond), tampered.Add(15*time.Minute)
+	boundedBy := func(add time.Duration, verdict string, until *time.Time, heads ...string) result {
+		var out result
+		heads = append(heads, "h1", "h1")
+		(&verdictTimeRecord{Decisions: []journalRow{
+			{Source: "github", Kind: "unlabeled", Number: 12, Head: heads[0], EventAt: tampered, DecidedAt: &tamperRead, Verdict: "held"},
+			{Source: "dispatch", Kind: "rank", Number: 12, Head: heads[1], EventAt: tampered.Add(5 * time.Second), DecidedAt: &boundDecided, Verdict: verdict, PeerReadUntil: until},
+		}}).checkLabelWrites(day, end, map[int]*dayPull{12: {Number: 12, Head: "h1", IssueEvents: []issueEvent{
+			labelEvent("labeled", tampered.Add(-10*time.Second), labelWriterAppID), labelEvent("unlabeled", tampered, 0),
+			labelEvent("labeled", tampered.Add(add), labelWriterAppID), labelEvent("unlabeled", tampered.Add(8*time.Second), labelWriterAppID),
+		}}}, nil, &out)
+		return out
+	}
+	names := func(out result, text string) bool {
+		return slices.ContainsFunc(slices.Concat(out.failures, out.unknown), func(line string) bool { return strings.Contains(line, text) })
+	}
+	addBeforeFree, addInFreeSecond, addAfterFree := boundedBy(4*time.Second, "free", nil), boundedBy(5*time.Second, "free", nil), boundedBy(6*time.Second, "free", nil)
+	addAfterGap, addAfterHeld := boundedBy(6*time.Second, "unread", &boundGapEnds), boundedBy(6*time.Second, "held", nil)
+	addAfterHeadChange, addAfterUnreadHead := boundedBy(6*time.Second, "held", nil, "h1", "h2"), boundedBy(6*time.Second, "held", nil, "h1", "")
+	addBeforeHeadChange := boundedBy(4*time.Second, "held", nil, "h1", "h2")
+	removalOnly := repairWith(labelEvent("unlabeled", tampered.Add(2*time.Second), labelWriterAppID))
 	gapOpened, gapEnds, nextDecided := day.Add(14*time.Hour+1100*time.Millisecond), day.Add(14*time.Hour+5*time.Minute), day.Add(14*time.Hour+5*time.Second)
 	var gapScan result
 	(&verdictTimeRecord{Decisions: []journalRow{
@@ -875,7 +896,16 @@ func TestVerdictTimeBounds(t *testing.T) {
 		{"an event of the day before is not a timing candidate, so a row at midnight orders nothing against it", previousDay[0].side(midnightDecided) == 0, true},
 		{"an App label event with no label name after a decision answers no needed write, so the decision reads UNKNOWN", len(unnamedRepair.unknown) == 1 && len(unnamedRepair.failures) == 0, true},
 		{"the same App add of the held label answers it", len(namedRepair.unknown)+len(namedRepair.failures) == 0, true},
-		{"an App add in the decision's second, journalled after it, is not shown after it: the decision reads UNKNOWN", len(sameSecondRepair.unknown) == 1 && len(sameSecondRepair.failures) == 0, true},
+		{"an App add that GitHub lists after the tamper a decision follows, in that decision's second, meets it in each place: before the add the add follows it, after the add the label matches", len(sameSecondRepair.unknown)+len(sameSecondRepair.failures) == 0, true},
+		{"an App add before the next decision that wants the label off meets the held decision", len(addBeforeFree.unknown)+len(addBeforeFree.failures) == 0, true},
+		{"an App add in that decision's second may come after it, so the held decision reads UNKNOWN", len(addInFreeSecond.failures) == 0 && len(addInFreeSecond.unknown) == 1 && names(addInFreeSecond, "cannot tell whether App 5341240's merge-window:held labeled"), true},
+		{"an App add after that decision does not meet the held decision", len(addAfterFree.unknown) == 0 && len(addAfterFree.failures) == 1 && names(addAfterFree, "follows it in its timeline before its free decision at"), true},
+		{"a decision in a gap in another pull request's facts also closes the held decision's window", names(addAfterGap, "follows it in its timeline before its unread decision at"), true},
+		{"a later held decision does not close it: one App add meets both", len(addAfterHeld.unknown)+len(addAfterHeld.failures) == 0, true},
+		{"a decision on another head closes it: an App add after it does not meet the held decision", len(addAfterHeadChange.unknown) == 0 && len(addAfterHeadChange.failures) == 1 && names(addAfterHeadChange, "before its held decision at 2026-12-07T20:00:05.5Z on another head, h2"), true},
+		{"an App add before that decision meets the held decision", len(addBeforeHeadChange.unknown)+len(addBeforeHeadChange.failures) == 0, true},
+		{"a later decision whose head is not read may close it, so an add after it leaves the held decision UNKNOWN", len(addAfterUnreadHead.failures) == 0 && len(addAfterUnreadHead.unknown) == 1 && names(addAfterUnreadHead, "whose head is not read"), true},
+		{"an App removal does not meet a held decision that needs the label added", len(removalOnly.unknown) == 0 && len(removalOnly.failures) == 1, true},
 		{"in a gap, an App write GitHub puts after the decision fails though one in the decision's second cannot be ordered", len(gapScan.failures) == 1 && len(gapScan.unknown) == 0, true},
 	} {
 		if tc.got != tc.want {

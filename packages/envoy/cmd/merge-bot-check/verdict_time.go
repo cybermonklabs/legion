@@ -6,7 +6,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -91,6 +90,18 @@ type journalRow struct {
 
 func (row journalRow) inPeerGap() bool {
 	return row.Verdict == "unread" && row.PeerReadUntil != nil && row.DecidedAt != nil && row.DecidedAt.Before(*row.PeerReadUntil)
+}
+
+func closes(row, next journalRow) (text string, sure bool) {
+	switch {
+	case next.inPeerGap() || (next.Verdict == "held") != (row.Verdict == "held"):
+		return fmt.Sprintf(" before its %s decision at %s", next.Verdict, next.DecidedAt.Format(time.RFC3339Nano)), true
+	case row.Head == "" || next.Head == "":
+		return fmt.Sprintf(" before its %s decision at %s, whose head is not read", next.Verdict, next.DecidedAt.Format(time.RFC3339Nano)), false
+	case next.Head != row.Head:
+		return fmt.Sprintf(" before its %s decision at %s on another head, %s", next.Verdict, next.DecidedAt.Format(time.RFC3339Nano), next.Head), true
+	}
+	return "", false
 }
 
 type pullHead struct {
@@ -678,11 +689,6 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 		number int
 		at     time.Time
 	}
-	type need struct {
-		row   journalRow
-		write string
-		at    heldAt
-	}
 	var due, gaps []journalRow
 	decisions := map[int][]time.Time{}
 	for _, row := range r.Decisions {
@@ -701,7 +707,14 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 	byDecision := func(a, b journalRow) int { return a.DecidedAt.Compare(*b.DecidedAt) }
 	slices.SortStableFunc(due, byDecision)
 	slices.SortStableFunc(gaps, byDecision)
-	seen, checked, needs := map[pass]bool{}, map[pass]bool{}, map[int][]need{}
+	ordered := map[int][]journalRow{}
+	for _, row := range slices.Concat(due, gaps) {
+		ordered[row.Number] = append(ordered[row.Number], row)
+	}
+	for _, rows := range ordered {
+		slices.SortStableFunc(rows, byDecision)
+	}
+	seen, checked := map[pass]bool{}, map[pass]bool{}
 	own := map[int][]journalRow{}
 	for _, row := range r.Decisions {
 		if row.DecidedAt != nil && within(row.EventAt, day, end) && row.Source == "github" && (row.Kind == "labeled" || row.Kind == "unlabeled") {
@@ -714,6 +727,14 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 			labels[number] = r.placedLabels(pulls[number], pushes[number], own[number], day, end)
 		}
 		return labels[number]
+	}
+	places := map[pass]heldAt{}
+	placeOf := func(number int, t time.Time) heldAt {
+		key := pass{number, t}
+		if _, ok := places[key]; !ok {
+			places[key] = placeAt(placed(number), t)
+		}
+		return places[key]
 	}
 	for _, row := range due {
 		decided := pass{row.Number, *row.DecidedAt}
@@ -729,59 +750,57 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 			continue
 		}
 		held := row.Verdict == "held"
-		at := placeAt(placed(row.Number), decided.at)
-		labeled, known, unnamed := at.labeled()
-		switch {
-		case !known && unnamed >= 0:
+		at := placeOf(row.Number, decided.at)
+		_, known, unnamed := at.labeled()
+		if !known && unnamed >= 0 {
 			l := at.labels[unnamed]
 			out.unread("#%d's %s decision at %s cannot read %s: GitHub lists its %s event at %s with no label name",
 				row.Number, row.Verdict, decided.at.Format(time.RFC3339Nano), heldLabel, l.event(), l.second.Format(time.RFC3339))
 			continue
-		case !known:
-			out.unread("#%d's %s decision at %s cannot be ordered against the %s events GitHub lists in its second",
-				row.Number, row.Verdict, decided.at.Format(time.RFC3339Nano), heldLabel)
-			continue
-		case labeled == held:
-			continue
+		}
+		stop := heldAt{labels: at.labels, lo: len(at.labels), hi: len(at.labels)}
+		soon, closed, early := stop, "", ""
+		rows := ordered[row.Number]
+		from, _ := slices.BinarySearchFunc(rows, decided.at, func(r journalRow, t time.Time) int { return r.DecidedAt.Compare(t) })
+		for _, next := range rows[from:] {
+			if !next.DecidedAt.After(decided.at) {
+				continue
+			}
+			text, sure := closes(row, next)
+			if text == "" {
+				continue
+			}
+			h := placeOf(row.Number, *next.DecidedAt)
+			if early == "" {
+				soon, early = h, text
+			}
+			if sure {
+				stop, closed = h, text
+				break
+			}
 		}
 		write := "unlabeled"
 		if held {
 			write = "labeled"
 		}
-		needs[row.Number] = append(needs[row.Number], need{row, write, at})
-	}
-	answered := map[int]map[int]bool{}
-	for _, number := range slices.Sorted(maps.Keys(needs)) {
-		open, met := needs[number], make([]bool, len(needs[number]))
-		answered[number] = map[int]bool{}
-		writes := placed(number)
-		for w, l := range writes {
-			for k := len(open) - 1; l.app && !l.unnamed && k >= 0; k-- {
-				if !met[k] && open[k].write == l.event() && open[k].at.side(w) > 0 {
-					met[k], answered[number][w] = true, true
-					break
-				}
-			}
-		}
-		for k, n := range open {
-			unplaced := -1
-			for w, l := range writes {
-				if side := n.at.side(w); unplaced < 0 && l.app && !answered[number][w] && l.event() == n.write && (side == 0 || l.unnamed && side > 0) {
-					unplaced = w
-				}
-			}
-			switch {
-			case met[k]:
-			case unplaced >= 0:
-				out.unread("#%d's %s decision at %s cannot be ordered against App %d's %s",
-					number, n.row.Verdict, n.row.DecidedAt.Format(time.RFC3339Nano), labelWriterAppID, writes[unplaced].what())
-			case n.row.Changed:
-				out.fail("#%d changed to %s at %s, and no %s %s by App %d follows it in its timeline",
-					number, n.row.Verdict, n.row.DecidedAt.Format(time.RFC3339Nano), heldLabel, n.write, labelWriterAppID)
-			default:
-				out.fail("#%d stayed %s at %s while %s did not match it, and no %s %s by App %d follows it in its timeline",
-					number, n.row.Verdict, n.row.DecidedAt.Format(time.RFC3339Nano), heldLabel, heldLabel, n.write, labelWriterAppID)
-			}
+		met, missed, unsure := at.answered(soon, stop, held)
+		switch {
+		case met && !missed:
+		case missed && !met && row.Changed:
+			out.fail("#%d changed to %s at %s, and no %s %s by App %d follows it in its timeline%s",
+				row.Number, row.Verdict, decided.at.Format(time.RFC3339Nano), heldLabel, write, labelWriterAppID, closed)
+		case missed && !met:
+			out.fail("#%d stayed %s at %s while %s did not match it, and no %s %s by App %d follows it in its timeline%s",
+				row.Number, row.Verdict, decided.at.Format(time.RFC3339Nano), heldLabel, heldLabel, write, labelWriterAppID, closed)
+		case !known || unsure < 0:
+			out.unread("#%d's %s decision at %s cannot be ordered against the %s events GitHub lists in its second",
+				row.Number, row.Verdict, decided.at.Format(time.RFC3339Nano), heldLabel)
+		case unsure < at.hi || at.labels[unsure].unnamed:
+			out.unread("#%d's %s decision at %s cannot be ordered against App %d's %s",
+				row.Number, row.Verdict, decided.at.Format(time.RFC3339Nano), labelWriterAppID, at.labels[unsure].what())
+		default:
+			out.unread("#%d's %s decision at %s cannot tell whether App %d's %s came%s",
+				row.Number, row.Verdict, decided.at.Format(time.RFC3339Nano), labelWriterAppID, at.labels[unsure].what(), early)
 		}
 	}
 	for _, row := range gaps {
@@ -805,7 +824,7 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 		unsure, failed := -1, false
 		for w, l := range events {
 			from, to := start.side(w), stop.side(w)
-			if !l.app || answered[row.Number][w] || from < 0 || to > 0 {
+			if !l.app || from < 0 || to > 0 {
 				continue
 			}
 			if from == 0 || to == 0 || l.unnamed {
@@ -1025,9 +1044,8 @@ func (h heldAt) side(w int) int {
 	return h.labels[w].side(h.t)
 }
 
-func (h heldAt) labeled() (labeled, known bool, unnamed int) {
-	state, seen, cause := 1, 0, -1
-	unnamed = -1
+func (h heldAt) walk(at func(c, state, cause int)) {
+	state, cause := 1, -1
 	for c := 0; c <= h.hi; c++ {
 		if c > 0 {
 			bit, l := 1, h.labels[c-1]
@@ -1042,11 +1060,50 @@ func (h heldAt) labeled() (labeled, known bool, unnamed int) {
 			}
 		}
 		if c >= h.lo {
-			seen |= state
-			if state == 3 {
-				unnamed = cause
-			}
+			at(c, state, cause)
 		}
 	}
+}
+
+func (h heldAt) labeled() (labeled, known bool, unnamed int) {
+	seen := 0
+	unnamed = -1
+	h.walk(func(_, state, cause int) {
+		seen |= state
+		if state == 3 {
+			unnamed = cause
+		}
+	})
 	return seen == 2, seen != 3, unnamed
+}
+
+func (h heldAt) answered(soon, stop heldAt, held bool) (met, missed bool, unsure int) {
+	want := 1
+	if held {
+		want = 2
+	}
+	met, missed, unsure = true, true, -1
+	h.walk(func(c, state, _ int) {
+		if state == want {
+			missed = false
+			return
+		}
+		late := -1
+		for i := c; i < max(c, stop.hi); i++ {
+			if l := h.labels[i]; l.app && l.labeled == held {
+				missed = false
+				if !l.unnamed && i < max(c, soon.lo) {
+					return
+				}
+				if late < 0 {
+					late = i
+				}
+			}
+		}
+		met = false
+		if unsure < 0 {
+			unsure = late
+		}
+	})
+	return met, missed, unsure
 }
