@@ -317,6 +317,7 @@ def _go_vet_suite_test_impl(ctx):
         output = executable,
         substitutions = {
             "@@NOGO@@": ctx.executable.nogo.short_path,
+            "@@NOGO_RACE@@": ctx.executable.nogo_race.short_path,
             "@@SDK_VET@@": vet[0].short_path,
         },
         is_executable = True,
@@ -324,7 +325,7 @@ def _go_vet_suite_test_impl(ctx):
     return [DefaultInfo(
         executable = executable,
         runfiles = ctx.runfiles(
-            files = [vet[0], ctx.executable.nogo] + ctx.files.data,
+            files = [vet[0], ctx.executable.nogo, ctx.executable.nogo_race] + ctx.files.data,
         ),
     )]
 
@@ -333,11 +334,12 @@ go_vet_suite_test = rule(
     attrs = {
         "data": attr.label_list(allow_files = True),
         "nogo": attr.label(mandatory = True, cfg = "exec", executable = True),
+        "nogo_race": attr.label(mandatory = True, cfg = "exec", executable = True),
         "_check": attr.label(default = ":vet-suite-check.sh", allow_single_file = True),
     },
     test = True,
     toolchains = ["@rules_go//go:toolchain"],
-    doc = "Compares the analyzers in the built nogo tool with cmd/vet's and this repository's.",
+    doc = "Compares the analyzers in the built nogo tools with cmd/vet's and this repository's.",
 )
 
 nogo_test_findings = go_test_nogo_rule()
