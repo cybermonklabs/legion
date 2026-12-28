@@ -88,7 +88,7 @@ func (i *Importer) Granted(ctx context.Context, installationID int64, account st
 			installationID, githubapp.ShownBody(account), err)
 	}
 	for _, source := range granted {
-		i.recordEvent(EnabledSource{Project: source.Project, Repo: source.Repo}, source.Branch, eventGrant)
+		_ = source
 	}
 	return nil
 }
