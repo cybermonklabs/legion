@@ -56,6 +56,23 @@ REPORT = re.compile(r"test\.xml|attempt_\d+\.xml")
 LOG = re.compile(r"test\.log|attempt_\d+\.log")  # its path shows the layout too
 MISSING_LOG = "test.log is missing, so it is read as paused: the longest case of its suite"
 SHARD_PART = r"_shard_\d+$"
+APPROVAL = "dispatch://INFRA-8473/ask/babeb8d4-4316-46c1-84b7-4004cdd5516a#b-b6"
+# The one test above 60 s its owner approved by name (APPROVAL), and the declaration it was approved with:
+# a new or existing test of this label that declares anything else above 60 s is refused, and no row
+# may move its limit to another label.
+APPROVED = {
+    "//packages/envoy/scripts:e2e_refill_native": (APPROVAL, 3600, {
+        "kind": "sh_test", "size": ("small",), "timeout": ("eternal",), "shard_count": 1,
+        "tags": ("deadline:3600", "manual"),
+        "target_compatible_with": ("platforms//cpu:aarch64", "platforms//os:linux"),
+        "srcs": ("//bazel/sh:deadline.sh",),
+        "env": (("REFILL_LEGACY_NATS_RUNFILE", "$(rlocationpath //bazel/tools:nats_server_2_14_10)"),),
+        "env_inherit": (),
+        "args": ("3600", "$(rootpath //bazel/sh:harness.sh)", "packages/envoy/scripts/e2e-refill.sh", "--binaries",
+                 "$(rootpath :e2e_refill_binaries)", "--listener-bin",
+                 "$(rootpath //packages/envoy/cmd/listener:listener)", "--original-fixtures", "--scenario", "all"),
+    }),
+}
 CACHED = " (a cached result: this job did not run it; the time is its earlier run's)"
 
 
@@ -545,18 +562,23 @@ def judge(dirs, rows, bep=None):
             if known:  # a known time over the limit is refused even when another attempt's time is unknown
                 target_timed += 1
                 took, limit = max(known) / 1000, limits.get((row_label, WHOLE))
+                approved = APPROVED.get(re.sub(r"^@@?", "", label))  # its own label: a _shard_<n> part is another test
+                if limit is None and approved:
+                    limit = approved[1]
                 allowed = LIMIT if limit is None else limit
-                listed = f", listed in {EXCEPTIONS} for {limit} s" if limit is not None else ""
+                listed = (f", listed in {EXCEPTIONS} for {limit} s" if (row_label, WHOLE) in limits else
+                          f", approved for {limit} s by {approved[0]}" if limit is not None else "")
                 if took <= allowed:
-                    if not lacking and not all(reason.endswith(OWN_REPORT) for found_reasons in by_time.values()
-                                               for reason in found_reasons):  # one line for each sh_test is noise
+                    if not lacking and (took > LIMIT or not all(reason.endswith(OWN_REPORT) for found_reasons in by_time.values()
+                                                                for reason in found_reasons)):  # one line for each sh_test is noise
                         print(f"slow tests: {label}: {reasons}; judged by its attempt time: {took:.1f} s{listed}")
                 elif limit is None:
                     refused.append(f"{label} took {took:.1f} s in one attempt ({reasons}): over {LIMIT} s, and "
                                    f"{EXCEPTIONS} has no row `{label} {WHOLE}`: cut it to {LIMIT} s or less")
                 else:
                     refused.append(f"{label} took {took:.1f} s in one attempt ({reasons}): over the {limit} s its "
-                                   f"row `{label} {WHOLE}` gives: cut it to {limit} s or less")
+                                   f"{'row `' + label + ' ' + WHOLE + '`' if (row_label, WHOLE) in limits else 'approval ' + approved[0]} "
+                                   f"gives: cut it to {limit} s or less")
         for case, (took, how, cached) in sorted(slowest.items()):
             timed += 1
             unknown += how == MISSING_LOG
@@ -660,6 +682,38 @@ def deadline_limits(graph, labels, problems):
 def above(budget):
     size, timeout, limit = budget
     return size != "small" or timeout != "short" or limit > LIMIT
+
+
+def declared(graph, label):
+    """What APPROVED compares of a test's declaration, as the flattened query prints it."""
+    rule = graph.rules[label]
+    return {"kind": rule.kind, "size": graph.values(label, "size"), "timeout": graph.values(label, "timeout"),
+            "shard_count": max(1, rule.attrs.get("shard_count", {}).get("intValue") or 0),
+            "tags": tuple(sorted(graph.values(label, "tags"))),
+            "target_compatible_with": tuple(sorted(p.lstrip("@") for p in graph.values(label, "target_compatible_with"))),
+            "srcs": graph.values(label, "srcs"), "args": graph.values(label, "args"),
+            "env": tuple((e["key"], e["value"]) for e in rule.attrs.get("env", {}).get("stringDictValue", ())),
+            "env_inherit": graph.values(label, "env_inherit")}
+
+
+def approvals(graph, now, problems):
+    """The labels above 60 s that APPROVED names and that declare exactly what was approved; a problem for
+    each that is above 60 s and declares anything else, a wrapper's inner test too."""
+    admitted = set()
+    for label, (source, _, shape) in APPROVED.items():
+        if label not in graph.rules:
+            continue
+        found = declared(graph, label)
+        changed = sorted(name for name in shape if found.get(name) != shape[name])
+        if label in now and not above(now[label]):
+            continue
+        if changed:
+            problems.append(f"{label}: approved above {LIMIT} s only as declared in APPROVED ({source}); it now "
+                            f"declares another {', '.join(changed)}")
+        elif label in now:
+            admitted.add(label)
+            print(f"slow tests: {label} is above {LIMIT} s by its owner's approval {source}")
+    return admitted
 
 
 def shard_counts(graph, labels, problems):
@@ -800,6 +854,7 @@ def check(graph, base_graph, head=None, base=None):
     for label in sorted(deadlines.keys() & old_deadlines.keys()):
         if deadlines[label] > old_deadlines[label] and TIMEOUTS.index(now[label][1]) <= TIMEOUTS.index(before[label][1]):
             problems.append(f"{label}: its limit rose from {old_deadlines[label]} s to {deadlines[label]} s (deadline: tag)")
+    admitted = approvals(graph, now, problems)
     shards, old_shards = shard_counts(graph, now, problems), shard_counts(base_graph, before, problems)
     for label, count in sorted(shards.items()):
         if count > old_shards.get(label, 1):
@@ -824,6 +879,9 @@ def check(graph, base_graph, head=None, base=None):
         if (case == WHOLE) != (source[1] == WHOLE):
             problems.append(f"{EXCEPTIONS}: {label} {case} moves from {' '.join(source)}: a row for a target's "
                             f"time ({WHOLE}) moves only from another such row")
+        elif case == TARGET and unshard(source[0]) in APPROVED:
+            problems.append(f"{EXCEPTIONS}: {label} moves from {source[0]}, whose limit its owner approved for that "
+                            f"label alone ({APPROVED[unshard(source[0])][0]})")
         elif case == TARGET:
             old = before.get(source[0])
             if old is None or not above(old) or (source[0] in now and above(now[source[0]])):
@@ -839,7 +897,7 @@ def check(graph, base_graph, head=None, base=None):
             problems.append(f"{EXCEPTIONS}: {label} {case} moves with {seconds} s, above the limit of "
                             f"{' '.join(source)}")
     for label in sorted(now.keys() - before.keys()):
-        if above(now[label]) and ((label, TARGET) not in rows or (label, TARGET) in base_rows):
+        if above(now[label]) and label not in admitted and ((label, TARGET) not in rows or (label, TARGET) in base_rows):
             size, timeout, limit = now[label]
             problems.append(f"{label}: a new test above {LIMIT} s ({size}, {timeout}, {limit} s): make it "
                             f'size = "small" with timeout "short", or move a test\'s limit in {EXCEPTIONS}')
