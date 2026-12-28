@@ -72,8 +72,8 @@ record() {
   if [[ -f "$BEP_DIR/test-build.json" || $(cat "$state/test-build.exit" 2> /dev/null || echo 0) != 0 ]]; then
     record_phase test-build "$BEP_DIR/test-build.json" "$BEP_DIR/ci-failed-targets-test-build.json" "$@" || status=$?
   fi
-  # Keep the record saved before the build when the test command's exit status is missing.
-  if [[ ${GITHUB_EVENT_NAME:-} != pull_request || -s "$state/test.exit" || ! -s "$test_record" ]]; then
+  # Keep the record saved before the build when the test event file or exit status is missing.
+  if [[ ${GITHUB_EVENT_NAME:-} != pull_request || ( -s "$test_bep" && -s "$state/test.exit" ) || ! -s "$test_record" ]]; then
     record_phase test "$test_bep" "$test_record" "$@" || status=$?
   fi
   record_phase build "$build_bep" "$BEP_DIR/ci-failed-targets-build.json" "$@" || status=$?

@@ -447,6 +447,9 @@ exit "$status"
         early_record = events / "ci-failed-targets.json"
         saved = early_record.read_bytes()
         (events / "bep.json").unlink()
+        records = self.records(machine)
+        self.assertEqual(early_record.read_bytes(), saved)
+        self.assertEqual([row["label"] for row in records["ci-failed-targets"]["failed_targets"]], ["//:small"])
         (Path(machine["RUNNER_TEMP"]) / "ci-build-and-test/test.exit").unlink()
         records = self.records(machine)
         self.assertEqual(early_record.read_bytes(), saved)
