@@ -1512,7 +1512,7 @@ Each role send has one `envoy.role_send` line, written once where the send enter
 - `outbox`: Dispatch's outbox (`internal/dispatch/outbox`), for each role route it works out for an event.
 
 The line names the role, the caller class and the caller.
-On the publish route and the core lane, the role is the one that the message's topic names; a topic that is malformed or holds a wildcard names none, and the line holds the topic's text after `notifications.role.`.
+On the publish route and the core lane, the role is the one that the message's topic names; a topic that is malformed or holds a wildcard names none, and the line holds the topic's text after `notifications.role.`, less the default project's `_.`, which a role's own name leaves out too.
 The listener takes the class from the credential (`roleSendCaller`): a Legion daemon's broker token is `daemon` and any other broker token `session`, each naming its session; Dispatch's verified principal is `dispatch` and any other verified principal `service`, each naming itself; the shared token is `shared_token`; any other credential is `other`; and a send on the core lane, which proves no caller, is `core_unverified`.
 Where the class is `shared_token`, `core_unverified` or `other`, the caller is the envelope's unverified source session.
 A request that the route refuses before it reads a topic, such as an unreadable body or a wrong method, is no role send, and neither is a marked send to the role's holder, which goes on as an ordinary send.
@@ -1786,7 +1786,7 @@ A session's consumer, one whose metadata holds `envoy.session_id` or whose name 
 
 A durable that writes no line, ClickHouse's reader among them, counts its eligible messages from the stream read and its filters in the consumer list: it is a recipient of a message its filters match only where some consumer-list read of the window shows its delivered stream sequence at or above that message's sequence.
 So a durable that nothing reads is left out: the retention durable, `keep-to-max-age-g<gen>`, by its name, and any other durable whose reads never show that sequence, as one whose reader runs at no replica.
-A message with a role line is stored on one of its holder's own subjects, its agent subjects and its four per-session forms (`bus.SessionOwnSubjects`), and the role line counts its delivery, so the consumer of the session that owns that subject is left out, whichever of its filters matches: a filter on a followed topic that covers a form stands in for the form's own (`joinedSessionFilters`).
+Where a message with a role line is stored on one of a session's own subjects, its agent subjects and its four per-session forms (`bus.SessionOwnSubjects`), the role line counts its delivery, so the consumer of the session that owns that subject is left out, whichever of its filters matches: a filter on a followed topic that covers a form stands in for the form's own (`joinedSessionFilters`).
 Any other consumer that matches the message and has no line for it is still a recipient.
 The file reports each consumer left out for a message on a `left_out` row of its own, with its reason (`retention_durable`, `never_delivered` or `role_holder`) and the number of messages it is left out for.
 
