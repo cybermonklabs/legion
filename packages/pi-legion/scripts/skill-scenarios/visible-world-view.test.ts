@@ -25,8 +25,6 @@ import {
   flagsFor,
   MEMORY,
   OWN_LABEL,
-  parentBinds,
-  runBinds,
   runIn,
   search,
   viewArgs,
@@ -52,6 +50,9 @@ const works = {
   chained: temporaryDirectory("visible-world-chained", { real: true }),
   overmount: temporaryDirectory("visible-world-overmount", { real: true }),
 };
+
+const runBinds = temporaryDirectory("visible-world-run-binds", { real: true });
+const parentBinds = temporaryDirectory("visible-world-parent-binds", { real: true });
 
 if (asRoot)
   console.warn(

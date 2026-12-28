@@ -13,12 +13,8 @@ import path from "node:path";
 import { hostGate } from "@legion/test-fixtures/host-gate";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
-import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { worldIssueKey } from "./rig-world";
 import { SCRIPT_RUN } from "./test-limit";
-
-export const runBinds = temporaryDirectory("visible-world-run-binds", { real: true });
-export const parentBinds = temporaryDirectory("visible-world-parent-binds", { real: true });
 
 export const git = hostTool("git");
 const refusedView =
