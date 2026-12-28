@@ -110,7 +110,9 @@ body: |-
   consumer that this listener's repair made counts `repair`. A session's first consumer no longer counts
   where a restart creates it. `docs/architecture.md` lists the cases in which the count is wrong.
   With fresh consumer names, a relay whose consumer another process replaces between two of its
-  reads takes the new consumer, and no longer pauses as if the session had none.
+  reads takes the new consumer, and no longer pauses as if the session had none. With fixed names, a
+  restart that keeps a session's consumer begins again where another process made that consumer
+  again under the same name meanwhile, so a message that the session completed is not counted twice.
   The first frame after a consumer is created below the stream's first message carries `Envoy-Gap`
   where the relay's pull failed or ended before it.
   A stream read that ends after its relay moved to another stream no longer replaces the floor the

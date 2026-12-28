@@ -145,6 +145,42 @@ func (r *restartRig) startsWhile(t *testing.T, second bool, does func()) {
 	}
 }
 
+func (r *restartRig) follows(t *testing.T, topic string) {
+	t.Helper()
+	if _, err := r.harness.registry.Upsert(store.Interest{SessionID: landedCreateSession}, []string{topic}); err != nil {
+		t.Fatalf("store another topic for the session: %v", err)
+	}
+}
+
+func (r *restartRig) startsAtFilterUpdate(t *testing.T, does func()) {
+	t.Helper()
+	consumers, did := r.deps.consumers.consumers, false
+	consumers.SetUpdateFault(func(string) error {
+		consumers.SetUpdateFault(nil)
+		does()
+		did = true
+		return nil
+	})
+	r.starts(t)
+	if !did {
+		t.Fatal("the plant did not take: the restart did not update its consumer's filter")
+	}
+}
+
+func (r *restartRig) madeAgainElsewhere(t *testing.T) {
+	t.Helper()
+	before := r.info(t)
+	r.vanishes(t)
+	r.makesElsewhere(t, before)
+}
+
+func (r *restartRig) makesElsewhere(t *testing.T, before *jetstream.ConsumerInfo) {
+	t.Helper()
+	if start, err := r.otherProcess(t, r.mode).Ensure(testwait.Context(t), landedCreateSession, before.Config.FilterSubjects, before.Config.OptStartSeq); err != nil || !start.Created {
+		t.Fatalf("the plant did not take: the other process's create = %+v, %v", start, err)
+	}
+}
+
 func (r *restartRig) requireCounted(t *testing.T, what string, want []countedRestart, readings []uint64) {
 	t.Helper()
 	counts := map[string]float64{}
@@ -987,17 +1023,39 @@ func restartUpdateRows() []restartRow {
 		{name: "the consumer goes between the two updates of the relay's restart", want: []countedRestart{{reason: lost, raises: true}}, play: func(t *testing.T, r *restartRig) {
 			r.startsWhile(t, true, func() { r.vanishes(t) })
 		}},
-		{name: "another process makes the consumer again between the two updates of the relay's restart", only: consumernames.ModeFixed, want: []countedRestart{{reason: other, raises: true}}, play: func(t *testing.T, r *restartRig) {
+		{name: "another process makes the consumer again between the two updates of the relay's restart", only: consumernames.ModeFixed, want: []countedRestart{{reason: other}}, play: func(t *testing.T, r *restartRig) {
 			raises := r.raises()
-			r.startsWhile(t, true, func() {
-				before := r.info(t)
-				r.vanishes(t)
-				if start, err := r.otherProcess(t, r.mode).Ensure(testwait.Context(t), landedCreateSession, before.Config.FilterSubjects, before.AckFloor.Stream+1); err != nil || !start.Created {
-					t.Fatalf("the plant did not take: the other process's create = %+v, %v", start, err)
-				}
-			})
+			r.startsWhile(t, true, func() { r.madeAgainElsewhere(t) })
 			requireNow(t, r, other)
-			r.requireRaised(t, raises)
+			if raised := r.raises() - raises; raised != 0 {
+				t.Errorf("the start on another process's consumer, which had nothing to put back, wrote %d raises, want none", raised)
+			}
+		}},
+		{name: "another process makes the consumer again before the relay's restart updates its filter", only: consumernames.ModeFixed, want: []countedRestart{{reason: other}}, play: func(t *testing.T, r *restartRig) {
+			r.follows(t, heldAdded)
+			r.startsAtFilterUpdate(t, func() { r.madeAgainElsewhere(t) })
+			requireNow(t, r, other)
+		}},
+		{name: "the consumer is gone at an update of the relay's restart, which then loses its connection, and another process makes the consumer", only: consumernames.ModeFixed, want: []countedRestart{{reason: lost}}, play: func(t *testing.T, r *restartRig) {
+			r.follows(t, heldAdded)
+			r.starts(t)
+			gone, consumers := r.info(t), r.deps.consumers.consumers
+			if _, err := r.harness.registry.Remove(testwait.Context(t), landedCreateSession, []string{heldAdded}, store.RoleReleaseAuthority{}, nil); err != nil {
+				t.Fatalf("drop the added topic: %v", err)
+			}
+			consumers.SetUpdateFault(func(string) error {
+				consumers.SetUpdateFault(nil)
+				r.vanishes(t)
+				consumers.SetCreateFault(func(string) error { return bus.ErrRequestLostWithConnection })
+				return nil
+			})
+			if failed := r.restart(t); failed.pull != nil || !failed.start.CreatedAt.IsZero() {
+				t.Fatalf("the plant did not take: the restart that lost its connection = %+v", failed)
+			}
+			consumers.SetCreateFault(nil)
+			r.makesElsewhere(t, gone)
+			r.starts(t)
+			requireNow(t, r, lost)
 		}},
 		{name: "another process replaces the consumer between the two updates of the relay's restart", only: consumernames.ModeFresh, want: []countedRestart{{reason: other}}, play: func(t *testing.T, r *restartRig) {
 			r.startsWhile(t, true, func() { r.replaceElsewhere(t, r.mode) })

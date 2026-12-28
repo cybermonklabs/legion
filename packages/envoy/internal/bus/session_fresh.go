@@ -308,8 +308,8 @@ func (s *SessionConsumers) published(ctx context.Context, sel consumernames.Sele
 	start.CreatedAt = sel.Info.Created
 	start.StartSeq = sel.Info.Config.OptStartSeq
 	start.AckFloor = ackFloor(sel.Info)
-	changed, err := s.update(ctx, sel.Logical, sel.Record.Current, sel.Info, filters)
-	start.Updated = changed
+	updated, err := s.update(ctx, sel.Logical, sel.Record.Current, sel.Info, filters)
+	start.Updated = updated != nil
 	return start, err
 }
 
@@ -331,8 +331,8 @@ func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, su
 	if created {
 		return s.published(ctx, sel, result, filters)
 	}
-	changed, err := s.update(ctx, sessionID, sel.Record.Current, sel.Info, filters)
-	return SessionConsumerStart{Name: sel.Record.Current, StartSeq: sel.Info.Config.OptStartSeq, AckFloor: ackFloor(sel.Info), Updated: changed, CreatedAt: sel.Info.Created}.withPrior(sel.Info), err
+	updated, err := s.update(ctx, sessionID, sel.Record.Current, sel.Info, filters)
+	return SessionConsumerStart{Name: sel.Record.Current, StartSeq: sel.Info.Config.OptStartSeq, AckFloor: ackFloor(sel.Info), Updated: updated != nil, CreatedAt: sel.Info.Created}.withPrior(sel.Info), err
 }
 
 func (s *SessionConsumers) freshCurrent(ctx context.Context, sessionID string) (consumernames.Selection, error) {
@@ -376,14 +376,15 @@ func (s *SessionConsumers) freshInfo(ctx context.Context, sessionID string) (*je
 // fresh consumer at the sequence after its floor, which Names saves before anything is deleted, and
 // the predecessor is deleted only after the replacement is published, its waiting pull requests with
 // it (RestartAtFloorDroppingRequests). A current that is gone at one of keepAtFloor's updates is
-// reported missing only once the record shows that no other process replaced it. A session whose record selects no current, or whose current
-// the server no longer holds, is ErrSessionConsumerNotFound, and the restart creates nothing: the
-// session's next registration creates it (freshEnsure), as the fixed mode's restart leaves a
-// consumer it finds missing with no pending start. The fresh mode's pending start is an open
-// operation in the record, such as a replace whose candidate's create failed or was lost, its
-// start saved: Step 0 settles it with this restart's create (consumernames Names.SelectExisting),
-// adopting the candidate where the server holds it and else creating a fresh one at that start,
-// whether or not the server still holds the current.
+// reported missing once the replace sends its create or fails, unless it fails by a conflict: the
+// record then changed, as where another process replaced the current. A session whose record selects
+// no current, or whose current the server no longer holds, is ErrSessionConsumerNotFound, and the
+// restart creates nothing: the session's next registration creates it (freshEnsure), as the fixed
+// mode's restart leaves a consumer it finds missing with no pending start. The fresh mode's pending
+// start is an open operation in the record, such as a replace whose candidate's create failed or was
+// lost, its start saved: Step 0 settles it with this restart's create (consumernames
+// Names.SelectExisting), adopting the candidate where the server holds it and else creating a fresh
+// one at that start, whether or not the server still holds the current.
 //
 // A replacement whose filter drops a subject with messages waiting on it from the sequence after
 // the predecessor's floor passes them over, as the fixed mode's restart does: they are counted from
@@ -427,6 +428,11 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 		cause := s.recreateBeforeKeep(info, filters, dropRequests)
 		if cause == "" {
 			start, why, past, err := s.keepAtFloor(ctx, sessionID, name, info, filters, stream)
+			if errors.Is(err, errConsumerMadeAgain) {
+				if conflicts++; conflicts <= consumernames.MaxConflicts {
+					continue
+				}
+			}
 			if err != nil || why == "" {
 				start.Name = name
 				return start, err

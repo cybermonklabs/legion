@@ -390,8 +390,9 @@ type walkRestart struct {
 type walkUpdate string
 
 const (
-	updateGone      walkUpdate = "is gone at an update"
-	updateMadeAgain walkUpdate = "is another process's new one at the second update"
+	updateGone          walkUpdate = "is gone at an update"
+	updateMadeAgain     walkUpdate = "is another process's new one at an update"
+	updateGoneMadeAgain walkUpdate = "is gone at an update and another process's new one at the next"
 )
 
 func (w *walkWorld) recreatesGone(a *walkAnswer, call walkCall, deletes walkDelete, end walkEnd) {
@@ -404,6 +405,10 @@ func (w *walkWorld) recreatesGone(a *walkAnswer, call walkCall, deletes walkDele
 		return
 	}
 	a.none(w.pending)
+	if deletes == deleteUnread {
+		w.current = nil
+		return
+	}
 	if w.mode == walkFixed {
 		w.pending, w.current = true, nil
 	}
@@ -453,7 +458,10 @@ func (w *walkWorld) restarts(pass *walkPass, how walkRestart) (a walkAnswer) {
 	case updateGone:
 		w.recreatesGone(&a, call, deletes, end)
 		return a
-	case updateMadeAgain:
+	case updateMadeAgain, updateGoneMadeAgain:
+		if how.updates == updateGoneMadeAgain {
+			a.none(w.pending)
+		}
 		w.publish(w.consumer(w.current.name, nil))
 		a.found(w.current)
 	}
@@ -502,6 +510,7 @@ const (
 	deleteUnanswered walkDelete = "lands and gets no answer"
 	deleteAdrift     walkDelete = "gets no answer and has not landed"
 	deleteFails      walkDelete = "is not made"
+	deleteUnread     walkDelete = "is not reached, since a read before it fails"
 	deleteUnreserved walkDelete = "never comes, since the reservation got no answer"
 	deleteOutraced   walkDelete = "never comes, since another process reserved the name first"
 )
