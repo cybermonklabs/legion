@@ -94,7 +94,7 @@ func prepareUnderLift(ctx context.Context, conn *pgx.Conn, statements []*pgx.Que
 	if !preparesApart(conn) {
 		return nil
 	}
-	cold := unprepared(conn, statements)
+	cold := unprepared(ctx, conn, statements)
 	if len(cold) == 0 {
 		return nil
 	}
@@ -132,13 +132,20 @@ func execSimple(ctx context.Context, conn *pgx.Conn, sql string) error {
 	return err
 }
 
-var ended = func() context.Context {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	return ctx
+type endedContext struct{ context.Context }
+
+func (endedContext) Done() <-chan struct{} { return closedDone }
+
+func (endedContext) Err() error { return context.Canceled }
+
+var closedDone = func() chan struct{} {
+	done := make(chan struct{})
+	close(done)
+	return done
 }()
 
-func unprepared(conn *pgx.Conn, statements []*pgx.QueuedQuery) []string {
+func unprepared(ctx context.Context, conn *pgx.Conn, statements []*pgx.QueuedQuery) []string {
+	ended := endedContext{ctx}
 	var cold []string
 	for _, q := range statements {
 		if slices.Contains(cold, q.SQL) {
