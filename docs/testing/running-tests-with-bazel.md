@@ -30,7 +30,7 @@ The daemon's SQL checker imports the native parser directly.
 
 A test runs under its own `HOME`.
 With `--config=ci`, a test starts with a fixed `PATH` by default and declares the managed programs it runs in `tools`.
-The launcher reserves managed program names so that a missing declaration fails even when the runner has that program installed.
+The launcher shadows the names listed in `bazel/sh/test-path.sh` when it finds them on the system path.
 The test wrapper then puts the declared runfiles first on `PATH`.
 `LEGION_PLATFORM` keys the system programs permitted outside the declared tools.
 In a developer run, the launcher removes directories of mise shims because the shims would read the caller's configuration from the sandbox and refuse it.

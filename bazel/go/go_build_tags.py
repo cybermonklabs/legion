@@ -28,8 +28,9 @@ the fewer sets there are, the fewer times a change's importers compile. Whether 
 is never decided here: `go list -find`, run with the module's own toolchain for the target
 platform and the set, says so, so Go's own constraint grammar, file-name suffixes and
 toolchain names decide every answer. This script only reads which names a constraint uses
-(constraint_names) and which of those are tags (is_tag). The derived tag-set check in
-`bazel/go/vet.bzl` compares this output with the sets declared by `go_vet` for the variant.
+(constraint_names) and which of those are tags (is_tag). The tag-set check in `bazel/go/vet.bzl`
+uses `--covers` to check that the variant's tag sets build every file some tag choice builds.
+It also rejects tags absent from the module's constraints.
 """
 
 import itertools
