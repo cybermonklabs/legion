@@ -15,7 +15,8 @@ Keep `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` consistent across proce
 **A release keeps the previous build working on the surfaces in [Two builds at once](#two-builds-at-once), except where that section or a stop-first migration needs the earlier build stopped.**
 Cross a stop-first migration, which the store's rules call stop-the-world, only with every server of the earlier release stopped ([store upgrade rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 
-Do not roll Dispatch back past `legion-envoy-v51.5.9`, the deployment's rollback floor, except to finish the one-time fills of an older database ([Migrations](/legion/dispatch/running-dispatch/#migrations)); fix forward instead.
+Do not roll Dispatch back past `legion-envoy-v51.5.9`, the deployment's rollback floor: an earlier release reads tables that migration `20261228100954_drop_finished_fill_tables` drops, so on this schema it does not start or never becomes ready.
+Fix forward instead.
 It is the first release that runs none of the ten one-time fills.
 A build whose keyed layer lets an unresolved caller reach the handler can run a write without recording its key, so retrying a lost answer can write twice.
 A priority change of an existing issue must take the dependency lock as well as its owner lock, because another writer can change the dependency graph while the priority write decides.
