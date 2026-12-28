@@ -1,6 +1,7 @@
 package natsgrant_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -55,8 +56,30 @@ func TestARoleDispatchIsBoundToItsMachineID(t *testing.T) {
 	}
 }
 
+func TestAScopedDaemonHasTheRoleServiceRightsOfItsProjectsAlone(t *testing.T) {
+	rights := func(grant natsgrant.Permissions) (found []string) {
+		for _, entry := range append(slices.Clone(grant.Publish), grant.Subscribe...) {
+			if natsgrant.SubjectsOverlap(entry, "envoy.roles.v1.>") || strings.HasPrefix(entry, natsgrant.ReplyRoot+".") {
+				found = append(found, entry)
+			}
+		}
+		return found
+	}
+	scoped, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"LEGION", "CAPTURE"}, scopedAccount)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{
+		"envoy.roles.v1.send.daemon.capture", "envoy.roles.v1.read.daemon.capture", "_INBOX_envoy.daemon.capture.roles.>",
+		"envoy.roles.v1.send.daemon.legion", "envoy.roles.v1.read.daemon.legion", "_INBOX_envoy.daemon.legion.roles.>",
+	}, rights(scoped))
+	require.Empty(t, rights(natsgrant.Daemon()))
+}
+
 func TestOnlyACallersOwnGrantPublishesItsSend(t *testing.T) {
-	kinds := map[string]string{"RoleSession": "session", "RoleDispatch": "dispatch"}
+	kinds := map[string]string{"RoleSession": "session", "RoleDispatch": "dispatch", "WithinProjects": "daemon"}
+	var ofProjects []string
+	for _, project := range tableProjects {
+		ofProjects = append(ofProjects, strings.ToLower(project))
+	}
 	callers := map[string]bool{}
 	for name, grant := range grantTable(t) {
 		for _, entry := range grant.Publish {
@@ -65,7 +88,11 @@ func TestOnlyACallersOwnGrantPublishesItsSend(t *testing.T) {
 			}
 			builder, caller, _ := strings.Cut(strings.TrimSuffix(name, ")"), "(")
 			require.Contains(t, kinds, builder, "%s publishes a role send by %q", name, entry)
-			require.Equal(t, "envoy.roles.v1.send."+kinds[builder]+"."+strings.ReplaceAll(caller, ", ", "."), entry, name)
+			own := []string{strings.ReplaceAll(caller, ", ", ".")}
+			if builder == "WithinProjects" {
+				own = ofProjects
+			}
+			require.Contains(t, own, strings.TrimPrefix(entry, "envoy.roles.v1.send."+kinds[builder]+"."), name)
 			callers[builder] = true
 		}
 	}
