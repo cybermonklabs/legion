@@ -3438,9 +3438,6 @@ func (a *Attributor) ReadThroughCommitPulls(
 	repoFull, sha string, now time.Time,
 ) (written int, atHead bool, err error) {
 	pulls, readErr := a.readCommitPulls(ctx, pool, client, nil, true, repoFull, sha, now)
-	if pulls.cut != nil {
-		return 0, pulls.AtHead, cmp.Or(readErr, pulls.cut)
-	}
 	written, err = StoreCommitPulls(ctx, pool, broker, pulls, nil)
 	if err == nil {
 		err = readErr
