@@ -497,10 +497,9 @@ func TestRunSearchRefusesTheZeroOriginAndStoresNoRecord(t *testing.T) {
 // is the 300-byte User-Agent and whose caller is a broker token of the 300-byte caller id; the
 // first row's filters, with the longest issue status; an answer of 50 results, each with a kind, a
 // uuid id, a long title and a long snippet; and every other column at the largest value it takes
-// (each step, the cold-budget drops at their full sample, a filtered_pass step of each kind at its
-// longest outcome and largest time, the longest shape and fallback reason, a vector set, a route's
-// status). Its client and caller id are stored as the access log cuts them, its words whole and
-// marked whole, and its row holds no title and no snippet.
+// (each step, the longest shape and fallback reason, a vector set, a route's status). Its client
+// and caller id are stored as the access log cuts them, its words whole and marked whole, and its
+// row holds no title and no snippet.
 //
 // The third is an answerer search, whose words no route bounds, of 2,000 such characters, its
 // question's client 300 bytes: its record keeps the first 1,000 UTF-16 units of the words, marks
