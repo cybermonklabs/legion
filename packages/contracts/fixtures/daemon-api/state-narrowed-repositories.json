@@ -43,6 +43,9 @@
         "issue": "LEGION-209"
       },
       {
+        "issue": "LEGION-211"
+      },
+      {
         "issue": "LEGION-216"
       }
     ],
@@ -465,12 +468,12 @@
         "holdsSlot": false,
         "ownRank": "00011",
         "rootKey": "LEGION-211",
-        "reason": "It has not started. It is 1st of 2 issues that have not started, in Dispatch's delivery rank, and 1 issue whose work came back stands ahead of all of them.",
+        "reason": "It has not started. It is 1st of 2 issues that have not started, in Dispatch's delivery rank, and 1 issue whose work came back stands ahead of it.",
         "rootRank": "00011"
       },
       "why": {
         "state": "waiting",
-        "reason": "It has not started. It is 1st of 2 issues that have not started, in Dispatch's delivery rank, and 1 issue whose work came back stands ahead of all of them."
+        "reason": "It has not started. It is 1st of 2 issues that have not started, in Dispatch's delivery rank, and 1 issue whose work came back stands ahead of it. It waits on blockers Dispatch reports unfinished."
       },
       "phaseEntry": 2,
       "givenEntry": 1,
@@ -613,12 +616,12 @@
         "holdsSlot": false,
         "ownRank": "00016",
         "rootKey": "LEGION-216",
-        "reason": "It has not started. It is 2nd of 2 issues that have not started, in Dispatch's delivery rank, and 1 issue whose work came back stands ahead of all of them.",
+        "reason": "It has not started. It is 2nd of 2 issues that have not started, in Dispatch's delivery rank, and 1 issue whose work came back stands ahead of it.",
         "rootRank": "00016"
       },
       "why": {
         "state": "waiting",
-        "reason": "It has not started. It is 2nd of 2 issues that have not started, in Dispatch's delivery rank, and 1 issue whose work came back stands ahead of all of them. It waits on blockers Dispatch reports unfinished."
+        "reason": "It has not started. It is 2nd of 2 issues that have not started, in Dispatch's delivery rank, and 1 issue whose work came back stands ahead of it. It waits on blockers Dispatch reports unfinished."
       },
       "treeMovedAt": "2126-09-22T08:30:00Z",
       "quietHours": 0.8
