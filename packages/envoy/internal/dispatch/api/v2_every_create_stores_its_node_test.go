@@ -109,6 +109,13 @@ var v2CreateCalls = map[string]v2CreateCall{
 	"POST /api/v2/agents/{session_id}/artifacts":    {postCall: postCalls["POST /api/v1/agents/{session_id}/artifacts"]},
 	"POST /api/v2/artifacts/{id}/edits":             {postCall: postCalls["POST /api/v1/artifacts/{id}/edits"]},
 	"POST /api/v2/artifacts/{id}/versions":          {postCall: postCalls["POST /api/v1/artifacts/{id}/versions"]},
+	"POST /api/v2/issues/{key}/notice-comments": {
+		postCall: postCall{succeeds: true, body: map[string]any{
+			"body":  "A notice whose node names its project.\n\n<!-- legion-outbox:7 -->",
+			"actor": map[string]string{"kind": "session", "id": "legion-daemon:LOCK"},
+		}},
+		daemon: true,
+	},
 	"POST /api/v2/artifacts/{id}/rebuilds": {
 		postCall: postCalls["POST /api/v1/artifacts/{id}/rebuild"],
 		id:       func(f everyKindFixture) string { return f.unloadable },
