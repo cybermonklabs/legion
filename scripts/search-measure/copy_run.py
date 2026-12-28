@@ -41,7 +41,6 @@ from quality_set import REFERENCE_SET_ISSUE, SetRefused, item_key
 
 HERE = Path(__file__).resolve().parent
 TREE = HERE.parents[1]
-NO_IDENTITY = "build-no-identity"
 CONTAINER = "copy-run"
 SET_PART_SIZE = 100_000
 ENVIRONMENT_LIMIT = 1_000_000
@@ -64,6 +63,9 @@ TOKEN_FILES = {
 }
 SUBSTITUTION = re.compile(r"\$\{(profile|env)\.([^{}]+)\}")
 SHA = re.compile(r"[0-9a-fA-F]{40}")
+DNS_LABEL = r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?"
+ANNOTATION_PREFIX = re.compile(rf"{DNS_LABEL}(?:\.{DNS_LABEL})*")
+ANNOTATION_NAME = re.compile(r"[a-z0-9](?:[-a-z0-9_.]{0,61}[a-z0-9])?")
 _CLUSTER_NAME_URL = "http://metadata.google.internal/computeMetadata/v1/instance/attributes/cluster-name"
 
 
@@ -98,7 +100,7 @@ def _string(value, field, *, empty=False):
 
 
 def _check_profile(value, rule, field):
-    # Only the types and constraints used by the profile schema are needed here.
+
     if rule["type"] == "string":
         _string(value, field, empty="minLength" not in rule)
         if "maxLength" in rule and len(value) > rule["maxLength"]:
@@ -118,12 +120,31 @@ def _check_profile(value, rule, field):
             _check_profile(value[key], check, f"{field}.{key}")
 
 
+def _decode_profile(data):
+    def unique_fields(pairs):
+        fields = {}
+        for key, value in pairs:
+            if key in fields:
+                raise Refused(f"duplicate profile key {key!r}")
+            fields[key] = value
+        return fields
+
+    return _validate_profile(json.loads(data, object_pairs_hook=unique_fields))
+
+
 def load_profile(path):
-    return _validate_profile(_json(path))
+    return _decode_profile(Path(path).read_bytes())
 
 
 def _validate_profile(profile):
     _check_profile(profile, _json(HERE / "copy_run_profile.schema.json"), "profile")
+    key = profile["placement_annotation_key"]
+    prefix, slash, name = key.rpartition("/")
+    if not ANNOTATION_NAME.fullmatch(name) or (
+            slash and (len(prefix) > 253 or not ANNOTATION_PREFIX.fullmatch(prefix))):
+        raise Refused("profile.placement_annotation_key: expected a lowercase ASCII Kubernetes annotation key")
+    if key == profile["session_title_annotation"]:
+        raise Refused("profile.placement_annotation_key: must differ from profile.session_title_annotation")
     token_path = PurePosixPath(profile["azure"]["token_path"])
     if not token_path.name or ".." in token_path.parts or token_path.parent == PurePosixPath("/"):
         raise Refused("profile.azure.token_path: expected a file under a token directory")
@@ -203,7 +224,7 @@ def _read_script_file(path, field):
     not_regular = f"{field}: expected a readable regular file"
     too_large = f"{field}: file exceeds {SCRIPT_FILE_LIMIT:,} bytes"
     try:
-        # Opening nonblocking lets us check the opened file type without waiting on a FIFO.
+
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
         try:
             info = os.fstat(fd)
@@ -435,21 +456,27 @@ def _uses_azure(spec):
 
 
 def _uses_metadata_token(spec):
-    # The test setting token_source swaps the metadata server for a fake source, so such a run
-    # asks the evaluation account for no token and reaches no gateway.
+
+
     return _uses_gateway(spec) and not spec["test"].get("token_source")
 
 
 def service_account(profile, spec):
+    no_identity = profile["no_identity_service_account"]
+    if no_identity == "default":
+        raise Refused("profile.no_identity_service_account: cannot use the default account")
+    evaluation = profile["service_account"]
     models = _uses_azure(spec) or _uses_metadata_token(spec) or spec["cache"] is not None or any(
         copy_rates.embedder_kind(build["rows"]) in ("vertex", "vertex-endpoint")
         for build in spec["builds"])
     if spec["source"]["kind"] == "export" or models:
-        name = profile["service_account"]
-        if name in (NO_IDENTITY, "default"):
-            raise Refused(f"profile.service_account: {name} cannot serve an export or model-service run")
-        return name
-    return NO_IDENTITY
+        if evaluation in (no_identity, "default"):
+            raise Refused("profile.service_account: cannot use the no-identity or default account "
+                          "for an export or model-service run")
+        return evaluation
+    if no_identity == evaluation:
+        raise Refused("profile.no_identity_service_account: must differ from profile.service_account")
+    return no_identity
 
 
 def _git(runner, tree, *args, check=True):
@@ -468,8 +495,8 @@ def _ensure_commit(runner, tree, commit):
     """Whether the tool tree holds the commit, fetching it from origin first when it does not."""
     if _holds_commit(runner, tree, commit):
         return True
-    # A clone of one branch lacks the other build commits, main's head among them, and the
-    # per-path check would then call every script of such a commit absent.
+
+
     _git(runner, tree, "fetch", "--no-tags", "--quiet", "origin", commit, check=False)
     return _holds_commit(runner, tree, commit)
 
@@ -512,7 +539,7 @@ def order_builds(builds, main_commit):
         try:
             key = copy_rates.vector_set(build["rows"])
         except ValueError:
-            # The estimator prints the identity refusal with the rest of the estimate.
+
             invalid.append(build)
             continue
         if build["production_model"]:
@@ -629,7 +656,7 @@ def build_manifest(profile, spec, plan, estimate, *, environment, entry_script, 
         raise Refused("encoded run plan is too large for one container argument")
     container = {
         "name": CONTAINER, "image": profile["image"],
-        # Kubernetes consumes the first dollar of each pair, leaving shell expansion to bash.
+
         "command": ["/bin/bash", "-c", entry_script.replace("$", "$$"), CONTAINER],
         "args": [argument], "env": environment, "volumeMounts": mounts,
         "securityContext": {"allowPrivilegeEscalation": False, "capabilities": {"drop": ["ALL"]}},
@@ -643,7 +670,8 @@ def build_manifest(profile, spec, plan, estimate, *, environment, entry_script, 
         "activeDeadlineSeconds": deadline, "backoffLimit": 0, "podReplacementPolicy": "Failed",
         "ttlSecondsAfterFinished": 3600,
         "template": {"metadata": {
-            "labels": pod_labels, "annotations": annotations | {"theorem.dev/cluster": profile["cluster"]},
+            "labels": pod_labels,
+            "annotations": annotations | {profile["placement_annotation_key"]: profile["cluster"]},
         }, "spec": {
             "restartPolicy": "Never", "serviceAccountName": account, "automountServiceAccountToken": False,
             "enableServiceLinks": False,
@@ -720,7 +748,7 @@ def run_job(profile, manifest, runner, *, manager_kubeconfig, out=print, started
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
                 if failures == max_attempts:
                     stderr = exc.stderr
-                    # TimeoutExpired can hold bytes even with text=True.
+
                     if isinstance(stderr, bytes):
                         stderr = stderr.decode(errors="replace")
                     line = _last_stderr_line(stderr) or "none"
@@ -821,7 +849,7 @@ def select_set(spec, builds, main_commit, read_dispatch):
             raise Refused(f"comparison build {comparison['main']} must serve the main commit")
     artifacts = SetArtifacts(selection["issue"], client=read_dispatch())
     version = selection.get("version")
-    # The scorer's gate command always reads the newest frozen set.
+
     query_set = artifacts.read(None if comparisons else version)
     if comparisons and version is not None and version != query_set.version:
         raise Refused(f"gate or dry run requires the newest frozen set (version {query_set.version})")
@@ -886,8 +914,8 @@ def _score(argv, runner, out):
         out(stdout)
     if result.returncode == 0:
         return 0
-    # A recorded negative verdict is not a scorer error. A dry run in the same Job
-    # must still run after that verdict has been recorded.
+
+
     verdict = "Dry run" if "--dry-run" in argv else "Gate"
     if (argv[0] == "gate" and result.returncode == 1
             and stdout.splitlines()[-1:] == [f"{verdict} verdict: fail"]):
@@ -957,7 +985,7 @@ def bucket_report(records, prefix):
         if not match or match[2] not in TABLES:
             return False
         created = _timestamp(row["timeCreated"])
-        # An older folder is not the export of the day this object was created.
+
         return match[1] == created.date().isoformat() and created >= _export_hour(match[1])
 
     start = {(row["name"], row["generation"]) for row in inventories["start"]}
@@ -1163,7 +1191,7 @@ def _profile_input(args, read_dispatch):
         issue, slug, version = match.groups()
         data = read_dispatch().get_bytes(f"/api/v1/issues/{issue}/artifacts/{slug}/versions/{version}")
         source = {"issue": issue, "artifact": slug, "version": int(version)}
-    return _validate_profile(json.loads(data)), source
+    return _decode_profile(data), source
 
 
 def run_command(args, *, tree=TREE, runner=None, client=None, env=None, out=print, entry_path=None,
@@ -1257,7 +1285,7 @@ def main(argv=None, **options):
             records = copy_frames.check_log(args.log)
             out = options.get("out", print)
             out(f"Verified {len(records)} records")
-            # A probe's log holds thousands of chunk records: count each kind, and print each error.
+
             for kind, count in Counter(record["kind"] for record in records).items():
                 out(f"{kind}: {count}")
             for record in records:
@@ -1279,7 +1307,7 @@ def main(argv=None, **options):
         print("copy_run: interrupted", file=sys.stderr)
         return 130
     except subprocess.CalledProcessError as exc:
-        # Never print the command's input or environment, which can contain run data.
+
         tool = " ".join(exc.cmd[:2]) if exc.cmd[0] != "kubectl" else "kubectl"
         message = f"copy_run: {tool} failed (exit {exc.returncode})"
         if tool == "kubectl" and (line := _last_stderr_line(exc.stderr)):

@@ -6,9 +6,12 @@ order".
 
 --- a/packages/dispatch/web/src/features/inbox/Inbox.tsx
 +++ b/packages/dispatch/web/src/features/inbox/Inbox.tsx
-@@ -2192,3 +2192,4 @@
+@@ -1790,7 +1790,7 @@
+       true,
+       (into) => fromRow?.contains(into) === true || paneRef.current?.contains(into) === true
      );
 -    keepPlace(answered);
-+    // Planted fault (INFRA-8839 B5): a press by key (a click with no pointer) keeps no place.
 +    if ((window.event as MouseEvent | undefined)?.detail !== 0) keepPlace(answered);
      setChanging((current) => ({
+       askId: answered.id,
+       open: true,

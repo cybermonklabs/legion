@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 )
 
-// programCheck is one entry of the JSON that checks prints, in the field order Results from CI
-// reads: the check's id, its test part, and its digest, which each result of the check carries.
 type programCheck struct {
 	ID              string `json:"id"`
 	Runner          string `json:"runner"`
@@ -17,11 +15,6 @@ type programCheck struct {
 	ProcedureSHA256 string `json:"procedure_sha256"`
 }
 
-// runChecks is "spec-check checks --dir <dir> --job <job>": it prints the program checks whose
-// test part names the job as one line of JSON, [] when none, and answers 0; 2 when the tree has a
-// problem, with the problems on stderr, or for a directory it cannot read or arguments it does not
-// take. A directory that does not exist is the empty tree (judgeOrEmpty), so it prints []. It
-// writes the line with printJSON.
 func runChecks(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("checks", flag.ContinueOnError)
 	dirFlag := flags.String("dir", "", "the directory of spec files")

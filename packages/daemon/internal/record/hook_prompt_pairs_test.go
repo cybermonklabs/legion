@@ -10,12 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// A task in another order than today's moves back by its own order, so a hook fires on a move
-// back that is a forward pair of phase.Order: the tester of `implementer reviewer tester` sends
-// the work back from testing to reviewing. The outbox takes that hook prompt, its row decodes to
-// the same prompt, every field whole, and its message lists the count of that move. The twin: a
-// move back of today's line is taken. outbox_test's refusals hold the prompt of a phase to itself.
 func TestAHookPromptOfAMoveOfAnyOrderIsWritten(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)
 	for _, prompt := range []HookPrompt{
 		{Hook: "work-back", Role: claim.RoleTester, From: phase.Testing, To: phase.Reviewing, Count: 1,

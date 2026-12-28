@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// TestGithub: Github accepts only a signature its secret made. An empty secret checks nothing, so
-// it answers false for every signature, the one made with the empty key too.
 func TestGithub(t *testing.T) {
 	body := []byte(`{"hello":"world"}`)
 	sign := func(secret string) string {

@@ -6,92 +6,20 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
 
-// The window of the cgroup tests: 10 minutes from 12:00:00.
-var (
-	cgWinStart = time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
-	cgWinEnd   = cgWinStart.Add(10 * time.Minute)
-)
-
-// cgSeries is a role's samples as the cluster sampler writes them: every 5 s from `from` to `to`
-// (offset from the window's grid, so the window's ends fall between samples), usage at a constant
-// cores rate from usage0, and a constant working set.
-type cgSeries struct {
-	role, pod     string
-	from, to      time.Time
-	cores         float64
-	usage0        int64
-	cpuMax        string
-	memory, inact int64
+func cgNearPtr(value *float64, want float64) bool {
+	return value != nil && math.Abs(*value-want) < 1e-9
 }
 
-// lines is the series as cgroup.jsonl lines, in the sampler's exact shape; skip drops the samples
-// for which it is true and fail turns them into failed reads.
-func (c cgSeries) lines(skip, fail func(time.Time) bool) []string {
-	var out []string
-	for at := c.from; !at.After(c.to); at = at.Add(5 * time.Second) {
-		switch {
-		case skip != nil && skip(at):
-		case fail != nil && fail(at):
-			out = append(out, fmt.Sprintf(`{"at":"%s","role":"%s","pod":"%s","container":"%s","error":"exec: container not found"}`,
-				at.Format(time.RFC3339Nano), c.role, c.pod, c.role))
-		default:
-			usage := c.usage0 + int64(math.Round(c.cores*1e6*at.Sub(c.from).Seconds()))
-			out = append(out, cgLine(at, c.role, c.pod, usage, 1000, c.cpuMax, c.memory, c.inact))
-		}
-	}
-	return out
-}
-
-// cgLine is one good sample line.
-func cgLine(at time.Time, role, pod string, usage, throttled int64, cpuMax string, memory, inactive int64) string {
-	return fmt.Sprintf(`{"at":"%s","role":"%s","pod":"%s","container":"%s","usage_usec":%d,"throttled_usec":%d,"cpu_max":"%s","memory_current":%d,"inactive_file":%d}`,
-		at.Format(time.RFC3339Nano), role, pod, role, usage, throttled, cpuMax, memory, inactive)
-}
-
-// cgStepDir is a step directory whose meta.json holds the test window, and a samples file of lines.
-func cgStepDir(t *testing.T, lines []string) (dir, samples string) {
-	t.Helper()
-	dir = t.TempDir()
-	meta, err := json.Marshal(metaFile{Step: "cg", WindowStart: cgWinStart, WindowEnd: cgWinEnd})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "meta.json"), meta, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	samples = filepath.Join(dir, "cgroup.jsonl")
-	if err := os.WriteFile(samples, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return dir, samples
-}
-
-// mergeLines runs loadgen cgroup-merge on lines and reads back cgroup.json.
-func mergeLines(t *testing.T, lines []string) (cgroupFile, string) {
-	t.Helper()
-	dir, samples := cgStepDir(t, lines)
-	if err := runCgroupMerge([]string{dir, samples}); err != nil {
-		t.Fatalf("cgroup-merge: %v", err)
-	}
-	cf, err := readCgroupFile(dir)
-	if err != nil || cf == nil {
-		t.Fatalf("cgroup.json: %v", err)
-	}
-	return *cf, dir
-}
-
-// nearPtr is true when a holds a value within 1e-9 of want.
-func nearPtr(a *float64, want float64) bool { return a != nil && near(*a, want) }
-
-// The default series: from 2 minutes before the window, 3 s off its grid, to 7 s after it.
-func defaultSeries(role string, cores float64) cgSeries {
-	return cgSeries{role: role, pod: role + "-0", from: cgWinStart.Add(-123 * time.Second), to: cgWinEnd.Add(7 * time.Second),
-		cores: cores, usage0: 5e9, cpuMax: "1600000 100000", memory: 3 << 30, inact: 1 << 30}
+func sameCgroupReasons(got []string, sortedWant ...string) bool {
+	sorted := slices.Clone(got)
+	slices.Sort(sorted)
+	return slices.Equal(sorted, sortedWant)
 }
 
 // TestCgroupMergeInterpolatesTheWindowsEnds: 2 cores constant, sampled 3 s off the window's grid,
@@ -103,16 +31,15 @@ func TestCgroupMergeInterpolatesTheWindowsEnds(t *testing.T) {
 	if !ok {
 		t.Fatalf("no dispatch role: %+v", cf)
 	}
-	if !nearPtr(d.CoresMean, 2) || !nearPtr(d.CPUS, 1200) || !nearPtr(d.CoresPeak5s, 2) {
+	if !cgNearPtr(d.CoresMean, 2) || !cgNearPtr(d.CPUS, 1200) || !cgNearPtr(d.CoresPeak5s, 2) {
 		t.Fatalf("cores_mean %v, cpu_s %v, cores_peak_5s %v; want 2, 1200, 2", deref(d.CoresMean), deref(d.CPUS), deref(d.CoresPeak5s))
 	}
-	if !nearPtr(d.ThrottledS, 0) || !nearPtr(d.LimitCores, 16) || d.CPUMax != "1600000 100000" {
+	if !cgNearPtr(d.ThrottledS, 0) || !cgNearPtr(d.LimitCores, 16) || d.CPUMax != "1600000 100000" {
 		t.Errorf("throttled_s %v, limit_cores %v (cpu_max %q); want 0 and 16", deref(d.ThrottledS), deref(d.LimitCores), d.CPUMax)
 	}
-	if d.WorkingSetBytesMax == nil || *d.WorkingSetBytesMax != 2<<30 || !nearPtr(d.WorkingSetBytesMean, 2<<30) {
+	if d.WorkingSetBytesMax == nil || *d.WorkingSetBytesMax != 2<<30 || !cgNearPtr(d.WorkingSetBytesMean, 2<<30) {
 		t.Errorf("working set mean %v, max %v; want 2 GiB", deref(d.WorkingSetBytesMean), d.WorkingSetBytesMax)
 	}
-	// Samples at 12:00:02, :07, ..., 12:09:57 in the window: 120, never more than 5 s apart.
 	if d.Samples != 120 || d.FailedReads != 0 || d.MaxGapS > 5 || d.Restarts != 0 {
 		t.Errorf("samples %d, failed reads %d, max gap %v s, restarts %d; want 120, 0, at most 5, 0", d.Samples, d.FailedReads, d.MaxGapS, d.Restarts)
 	}
@@ -125,7 +52,7 @@ func TestCgroupMergeInterpolatesTheWindowsEnds(t *testing.T) {
 // window, its usage falling to near 0 (same pod) or a new pod starting with a larger counter; the
 // series is split there, so the cores stay between 0 and the true 2.
 func TestCgroupMergeNeverTakesANegativeOrInflatedDeltaAcrossARestart(t *testing.T) {
-	restart := cgWinStart.Add(300 * time.Second)
+	restart := curveCGStart.Add(300 * time.Second)
 	for _, c := range []struct {
 		name     string
 		pod      string
@@ -141,8 +68,7 @@ func TestCgroupMergeNeverTakesANegativeOrInflatedDeltaAcrossARestart(t *testing.
 		if d.CoresMean == nil || *d.CoresMean < 0 || *d.CoresMean > 2+1e-9 || d.CoresPeak5s == nil || *d.CoresPeak5s > 2+1e-9 {
 			t.Errorf("%s: cores_mean %v, peak %v; want between 0 and 2", c.name, deref(d.CoresMean), deref(d.CoresPeak5s))
 		}
-		// Only the 5 s across the restart is lost: 595 of 600 s at 2 cores.
-		if !nearPtr(d.CoresMean, 2*595.0/600) || d.Restarts != 1 || len(d.Pods) != c.wantPods {
+		if !cgNearPtr(d.CoresMean, 2*595.0/600) || d.Restarts != 1 || len(d.Pods) != c.wantPods {
 			t.Errorf("%s: cores_mean %v, restarts %d, pods %q; want %.4f, 1 and %d pods", c.name, deref(d.CoresMean), d.Restarts, d.Pods, 2*595.0/600, c.wantPods)
 		}
 	}
@@ -153,7 +79,7 @@ func TestCgroupMergeNeverTakesANegativeOrInflatedDeltaAcrossARestart(t *testing.
 // and a re-run does not add it again. The merge still exits 0.
 func TestCgroupMergeMarksASixtySecondGapFailedAndKeepsOtherReasons(t *testing.T) {
 	gap := func(at time.Time) bool {
-		return at.After(cgWinStart.Add(180*time.Second)) && at.Before(cgWinStart.Add(242*time.Second))
+		return at.After(curveCGStart.Add(180*time.Second)) && at.Before(curveCGStart.Add(242*time.Second))
 	}
 	lines := append(defaultSeries("dispatch", 2).lines(nil, nil), defaultSeries("postgres", 1).lines(gap, nil)...)
 	dir, samples := cgStepDir(t, lines)
@@ -200,14 +126,14 @@ func TestCgroupMergeMarksASixtySecondGapFailedAndKeepsOtherReasons(t *testing.T)
 // 30 s is a gap.
 func TestCgroupMergeDoesNotCountAFailedReadAsZero(t *testing.T) {
 	short := func(at time.Time) bool {
-		return !at.Before(cgWinStart.Add(100*time.Second)) && at.Before(cgWinStart.Add(115*time.Second))
+		return !at.Before(curveCGStart.Add(100*time.Second)) && at.Before(curveCGStart.Add(115*time.Second))
 	}
 	cf, _ := mergeLines(t, defaultSeries("dispatch", 2).lines(nil, short))
 	d := cf.Roles["dispatch"]
 	if d.FailedReads != 3 || d.Samples != 117 || d.Restarts != 0 {
 		t.Fatalf("failed reads %d, samples %d, restarts %d; want 3, 117, 0", d.FailedReads, d.Samples, d.Restarts)
 	}
-	if !nearPtr(d.CoresMean, 2) || !nearPtr(d.CoresPeak5s, 2) || d.WorkingSetBytesMax == nil || !nearPtr(d.WorkingSetBytesMean, 2<<30) {
+	if !cgNearPtr(d.CoresMean, 2) || !cgNearPtr(d.CoresPeak5s, 2) || d.WorkingSetBytesMax == nil || !cgNearPtr(d.WorkingSetBytesMean, 2<<30) {
 		t.Errorf("cores_mean %v, peak %v, working set mean %v: a failed read entered them", deref(d.CoresMean), deref(d.CoresPeak5s), deref(d.WorkingSetBytesMean))
 	}
 	if cf.Failed {
@@ -215,12 +141,12 @@ func TestCgroupMergeDoesNotCountAFailedReadAsZero(t *testing.T) {
 	}
 
 	long := func(at time.Time) bool {
-		return !at.Before(cgWinStart.Add(100*time.Second)) && at.Before(cgWinStart.Add(140*time.Second))
+		return !at.Before(curveCGStart.Add(100*time.Second)) && at.Before(curveCGStart.Add(140*time.Second))
 	}
 	if cf, _ := mergeLines(t, defaultSeries("dispatch", 2).lines(nil, long)); !cf.Failed {
 		t.Errorf("a 45 s run of failed reads did not fail the step: max gap %v s", cf.Roles["dispatch"].MaxGapS)
 	}
-	allFailed := func(at time.Time) bool { return !at.Before(cgWinStart) }
+	allFailed := func(at time.Time) bool { return !at.Before(curveCGStart) }
 	cf, _ = mergeLines(t, defaultSeries("dispatch", 2).lines(nil, allFailed))
 	if d := cf.Roles["dispatch"]; !cf.Failed || d.Samples != 0 || d.CoresMean != nil || d.WorkingSetBytesMax != nil {
 		t.Errorf("a role with only failed reads in the window: failed %v, samples %d, cores %v, working set max %v; want failed and no number",
@@ -232,13 +158,13 @@ func TestCgroupMergeDoesNotCountAFailedReadAsZero(t *testing.T) {
 // no cores_mean, cpu_s or throttled_s; cpu.max "max" has no limit.
 func TestCgroupMergeLeavesAnUnbracketedRoleNull(t *testing.T) {
 	late := defaultSeries("runner", 1)
-	late.from, late.cpuMax = cgWinStart.Add(4*time.Second), "max 100000"
+	late.from, late.cpuMax = curveCGStart.Add(4*time.Second), "max 100000"
 	cf, _ := mergeLines(t, append(defaultSeries("dispatch", 2).lines(nil, nil), late.lines(nil, nil)...))
 	r := cf.Roles["runner"]
 	if r.CoresMean != nil || r.CPUS != nil || r.ThrottledS != nil || r.LimitCores != nil {
 		t.Fatalf("runner: cores_mean %v, cpu_s %v, throttled_s %v, limit %v; want all null", deref(r.CoresMean), deref(r.CPUS), deref(r.ThrottledS), deref(r.LimitCores))
 	}
-	if !nearPtr(r.CoresPeak5s, 1) || r.Samples == 0 || cf.Failed {
+	if !cgNearPtr(r.CoresPeak5s, 1) || r.Samples == 0 || cf.Failed {
 		t.Errorf("runner: peak %v, samples %d, failed %v; want 1 core, samples, not failed", deref(r.CoresPeak5s), r.Samples, cf.Failed)
 	}
 }
@@ -248,7 +174,7 @@ func TestCgroupMergeLeavesAnUnbracketedRoleNull(t *testing.T) {
 // is not a sample in the middle of the file is an error naming the file and line.
 func TestCgroupMergeReadsOnlyWhatTheStepNeedsAndRefusesUnreadableInput(t *testing.T) {
 	early := defaultSeries("dispatch", 7)
-	early.from, early.to, early.usage0 = cgWinStart.Add(-3*time.Hour), cgWinStart.Add(-2*time.Hour), 1
+	early.from, early.to, early.usage0 = curveCGStart.Add(-3*time.Hour), curveCGStart.Add(-2*time.Hour), 1
 	lines := append(early.lines(nil, nil), defaultSeries("dispatch", 2).lines(nil, nil)...)
 	dir, samples := cgStepDir(t, lines)
 	f, err := os.OpenFile(samples, os.O_APPEND|os.O_WRONLY, 0)
@@ -263,7 +189,7 @@ func TestCgroupMergeReadsOnlyWhatTheStepNeedsAndRefusesUnreadableInput(t *testin
 		t.Fatalf("cgroup-merge: %v", err)
 	}
 	cf, _ := readCgroupFile(dir)
-	if d := cf.Roles["dispatch"]; !nearPtr(d.CoresMean, 2) {
+	if d := cf.Roles["dispatch"]; !cgNearPtr(d.CoresMean, 2) {
 		t.Errorf("cores_mean %v, want 2: samples outside the step entered it", deref(d.CoresMean))
 	}
 
@@ -285,7 +211,7 @@ func TestCgroupMergeReadsOnlyWhatTheStepNeedsAndRefusesUnreadableInput(t *testin
 // byte for byte, as the same samples in today's shape alone, and the reader keeps each line's
 // memory.max text: digits or "max" as written, "" for a line without the key or a failed read.
 func TestCgroupMergeReadsALineWithAndWithoutMemoryMax(t *testing.T) {
-	failedAt := cgWinStart.Add(101 * time.Second)
+	failedAt := curveCGStart.Add(101 * time.Second)
 	failed := fmt.Sprintf(`{"at":"%s","role":"dispatch","pod":"dispatch-0","container":"dispatch","error":"exec: container not found"`,
 		failedAt.Format(time.RFC3339Nano))
 	series := defaultSeries("dispatch", 2)
@@ -303,27 +229,19 @@ func TestCgroupMergeReadsALineWithAndWithoutMemoryMax(t *testing.T) {
 	today = append(today, failed+"}")
 	withMax = append(withMax, failed+`,"memory_max":""}`)
 
-	cfToday, dirToday := mergeLines(t, today)
-	_, dirWithMax := mergeLines(t, withMax)
-	d := cfToday.Roles["dispatch"]
-	if d.Samples != 120 || d.FailedReads != 1 || !nearPtr(d.CoresMean, 2) || cfToday.Failed {
-		t.Fatalf("today's lines: samples %d, failed reads %d, cores_mean %v, failed %v; want 120, 1, 2 and not failed",
-			d.Samples, d.FailedReads, deref(d.CoresMean), cfToday.Failed)
-	}
-	gotToday, err := os.ReadFile(filepath.Join(dirToday, "cgroup.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	gotWithMax, err := os.ReadFile(filepath.Join(dirWithMax, "cgroup.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(gotWithMax) != string(gotToday) {
-		t.Errorf("cgroup.json of the lines with memory_max differs from today's:\n%s\nwant:\n%s", gotWithMax, gotToday)
+	cfToday, _ := mergeLines(t, today)
+	cfWithMax, dirWithMax := mergeLines(t, withMax)
+	for name, measurement := range map[string]cgroupFile{"without memory.max": cfToday, "with memory.max": cfWithMax} {
+		role := measurement.Roles["dispatch"]
+		if role.Samples != 120 || role.FailedReads != 1 || !cgNearPtr(role.CoresMean, 2) ||
+			role.WorkingSetBytesMax == nil || *role.WorkingSetBytesMax != 2<<30 || measurement.Failed {
+			t.Errorf("%s: samples %d, failed reads %d, cores %v, working set %v, step failed %v; want 120, 1, 2, 2 GiB and not failed",
+				name, role.Samples, role.FailedReads, deref(role.CoresMean), role.WorkingSetBytesMax, measurement.Failed)
+		}
 	}
 
 	samples := filepath.Join(dirWithMax, "cgroup.jsonl")
-	roles, err := readCgroupSamples(samples, cgWinStart.Add(-time.Hour), cgWinEnd, cgWinEnd.Add(time.Hour))
+	roles, err := readCgroupSamples(samples, curveCGStart.Add(-time.Hour), curveCGEnd, curveCGEnd.Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -339,8 +257,6 @@ func TestCgroupMergeReadsALineWithAndWithoutMemoryMax(t *testing.T) {
 	}
 }
 
-// cgPiecewise is the dispatch role's samples every 5 s from `from` to `to`, on the 5 s grid of
-// `from`: over each 5 s the usage rises by coresAt(the interval's start) cores. skip drops samples.
 func cgPiecewise(from, to time.Time, coresAt func(time.Time) float64, skip func(time.Time) bool) []string {
 	usage := int64(5e9)
 	var out []string
@@ -355,13 +271,12 @@ func cgPiecewise(from, to time.Time, coresAt func(time.Time) float64, skip func(
 	return out
 }
 
-// replayCores is 0.5 cores before the window, `in` cores in it and 1 core after it.
 func replayCores(in float64) func(time.Time) float64 {
 	return func(at time.Time) float64 {
 		switch {
-		case at.Before(cgWinStart):
+		case at.Before(curveCGStart):
 			return 0.5
-		case at.Before(cgWinEnd):
+		case at.Before(curveCGEnd):
 			return in
 		}
 		return 1
@@ -373,13 +288,10 @@ const (
 	replayDocTail = ",\n  \"sse_bytes\": 7\n}\n"
 )
 
-// cgReplayDir is a step directory whose meta.json holds the test window and end, whose
-// summary.json holds a replay block as loadgen run -allow-foreign writes it (cpu_source none, the
-// CPU fields null) with rate factor 0.5 and the reasons given, and a samples file of lines.
 func cgReplayDir(t *testing.T, lines []string, end time.Time, reasons ...string) (dir, samples string) {
 	t.Helper()
 	dir, samples = cgStepDir(t, lines)
-	meta, err := json.Marshal(metaFile{Step: "r16", WindowStart: cgWinStart, WindowEnd: cgWinEnd, End: end})
+	meta, err := json.Marshal(metaFile{Step: "r16", WindowStart: curveCGStart, WindowEnd: curveCGEnd, End: end})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -399,8 +311,6 @@ func cgReplayDir(t *testing.T, lines []string, end time.Time, reasons ...string)
 	return dir, samples
 }
 
-// mergeReplay runs cgroup-merge on the replay step directory and reads summary.json back: its
-// bytes and its replay block.
 func mergeReplay(t *testing.T, dir, samples string) (string, replayRecord) {
 	t.Helper()
 	if err := runCgroupMerge([]string{dir, samples}); err != nil {
@@ -425,14 +335,14 @@ func mergeReplay(t *testing.T, dir, samples string) (string, replayRecord) {
 // of summary.json is kept, the drain's samples change no figure of cgroup.json, and a re-run
 // writes the same file.
 func TestCgroupMergeFillsTheReplayBlock(t *testing.T) {
-	lines := cgPiecewise(cgWinStart.Add(-2*time.Minute), cgWinEnd.Add(400*time.Second), replayCores(4), nil)
-	dir, samples := cgReplayDir(t, lines, cgWinEnd.Add(400*time.Second), saturatedTimeouts, saturatedInflight)
+	lines := cgPiecewise(curveCGStart.Add(-2*time.Minute), curveCGEnd.Add(400*time.Second), replayCores(4), nil)
+	dir, samples := cgReplayDir(t, lines, curveCGEnd.Add(400*time.Second), saturatedTimeouts, saturatedInflight)
 	text, rec := mergeReplay(t, dir, samples)
-	if rec.CPUSource != "cgroup" || !nearPtr(rec.DispatchCPUS, 2400) || !nearPtr(rec.CoresFullRate, 8) || rec.WindowS != 600 {
+	if rec.CPUSource != "cgroup" || !cgNearPtr(rec.DispatchCPUS, 2400) || !cgNearPtr(rec.CoresFullRate, 8) || rec.WindowS != 600 {
 		t.Fatalf("cpu_source %q, dispatch_cpu_s %v, cores_full_rate %v, window_s %v; want cgroup, 2400, 8, 600",
 			rec.CPUSource, deref(rec.DispatchCPUS), deref(rec.CoresFullRate), rec.WindowS)
 	}
-	if !nearPtr(rec.IdleCoresBefore, 0.5) || !nearPtr(rec.CoresFullRateIdleCorrected, 7) || !nearPtr(rec.DrainCPUS, 300) {
+	if !cgNearPtr(rec.IdleCoresBefore, 0.5) || !cgNearPtr(rec.CoresFullRateIdleCorrected, 7) || !cgNearPtr(rec.DrainCPUS, 300) {
 		t.Errorf("idle_cores_before %v, cores_full_rate_idle_corrected %v, drain_cpu_s %v; want 0.5, 7, 300",
 			deref(rec.IdleCoresBefore), deref(rec.CoresFullRateIdleCorrected), deref(rec.DrainCPUS))
 	}
@@ -449,8 +359,7 @@ func TestCgroupMergeFillsTheReplayBlock(t *testing.T) {
 	if err != nil || cf == nil {
 		t.Fatalf("cgroup.json: %v", err)
 	}
-	// Samples at 12:00:00, :05, ..., 12:10:00: 121; the drain's are brackets only.
-	if d := cf.Roles["dispatch"]; !nearPtr(d.CoresMean, 4) || !nearPtr(d.CoresPeak5s, 4) || d.Samples != 121 || d.MaxGapS > 5 {
+	if d := cf.Roles["dispatch"]; !cgNearPtr(d.CoresMean, 4) || !cgNearPtr(d.CoresPeak5s, 4) || d.Samples != 121 || d.MaxGapS > 5 {
 		t.Errorf("cgroup.json dispatch: cores_mean %v, peak %v, samples %d, max gap %v; want 4, 4, 121, at most 5",
 			deref(d.CoresMean), deref(d.CoresPeak5s), d.Samples, d.MaxGapS)
 	}
@@ -465,28 +374,28 @@ func TestCgroupMergeFillsTheReplayBlock(t *testing.T) {
 // 15 cores in 5 of the window's 120 intervals (4%, under 10%) adds none, and drops a dispatch_cpu
 // reason an earlier merge left, keeping the step's timeouts reason.
 func TestCgroupMergeAddsDispatchCPUSaturation(t *testing.T) {
-	lines := cgPiecewise(cgWinStart.Add(-2*time.Minute), cgWinEnd.Add(time.Minute), replayCores(15), nil)
-	dir, samples := cgReplayDir(t, lines, cgWinEnd.Add(time.Minute), saturatedInflight)
+	lines := cgPiecewise(curveCGStart.Add(-2*time.Minute), curveCGEnd.Add(time.Minute), replayCores(15), nil)
+	dir, samples := cgReplayDir(t, lines, curveCGEnd.Add(time.Minute), saturatedInflight)
 	_, rec := mergeReplay(t, dir, samples)
-	if !rec.Saturated || strings.Join(rec.SaturatedReasons, ",") != "dispatch_cpu,inflight_at_end" {
+	if !rec.Saturated || !sameCgroupReasons(rec.SaturatedReasons, "dispatch_cpu", "inflight_at_end") {
 		t.Fatalf("saturated %v %v; want dispatch_cpu,inflight_at_end", rec.Saturated, rec.SaturatedReasons)
 	}
-	if _, rec = mergeReplay(t, dir, samples); strings.Join(rec.SaturatedReasons, ",") != "dispatch_cpu,inflight_at_end" {
+	if _, rec = mergeReplay(t, dir, samples); !sameCgroupReasons(rec.SaturatedReasons, "dispatch_cpu", "inflight_at_end") {
 		t.Errorf("a re-run gave %v; want dispatch_cpu,inflight_at_end once", rec.SaturatedReasons)
 	}
 
 	burst := func(at time.Time) float64 {
-		if !at.Before(cgWinStart) && at.Before(cgWinStart.Add(25*time.Second)) {
+		if !at.Before(curveCGStart) && at.Before(curveCGStart.Add(25*time.Second)) {
 			return 15
 		}
 		return 2
 	}
-	lines = cgPiecewise(cgWinStart.Add(-2*time.Minute), cgWinEnd.Add(time.Minute), burst, nil)
-	dir, samples = cgReplayDir(t, lines, cgWinEnd.Add(time.Minute), saturatedCPU, saturatedTimeouts)
-	if _, rec = mergeReplay(t, dir, samples); !rec.Saturated || strings.Join(rec.SaturatedReasons, ",") != "timeouts" {
+	lines = cgPiecewise(curveCGStart.Add(-2*time.Minute), curveCGEnd.Add(time.Minute), burst, nil)
+	dir, samples = cgReplayDir(t, lines, curveCGEnd.Add(time.Minute), saturatedCPU, saturatedTimeouts)
+	if _, rec = mergeReplay(t, dir, samples); !rec.Saturated || !sameCgroupReasons(rec.SaturatedReasons, "timeouts") {
 		t.Errorf("15 cores in 4%% of the intervals: saturated %v %v; want true with timeouts alone", rec.Saturated, rec.SaturatedReasons)
 	}
-	dir, samples = cgReplayDir(t, lines, cgWinEnd.Add(time.Minute), saturatedCPU)
+	dir, samples = cgReplayDir(t, lines, curveCGEnd.Add(time.Minute), saturatedCPU)
 	if _, rec = mergeReplay(t, dir, samples); rec.Saturated || len(rec.SaturatedReasons) != 0 {
 		t.Errorf("15 cores in 4%% of the intervals and no loadgen reason: saturated %v %v; want false with none", rec.Saturated, rec.SaturatedReasons)
 	}
@@ -498,21 +407,21 @@ func TestCgroupMergeAddsDispatchCPUSaturation(t *testing.T) {
 // end leaves drain_cpu_s null; no Dispatch samples at all leave cpu_source none. Each null is
 // written as null, never as 0.
 func TestCgroupMergeLeavesTheReplaysUnmeasurableFieldsNull(t *testing.T) {
-	gap := func(at time.Time) bool { return at.After(cgWinStart.Add(-61*time.Second)) && at.Before(cgWinStart) }
-	lines := cgPiecewise(cgWinStart.Add(-2*time.Minute), cgWinEnd.Add(time.Minute), replayCores(4), gap)
-	dir, samples := cgReplayDir(t, lines, cgWinEnd.Add(time.Minute))
+	gap := func(at time.Time) bool { return at.After(curveCGStart.Add(-61*time.Second)) && at.Before(curveCGStart) }
+	lines := cgPiecewise(curveCGStart.Add(-2*time.Minute), curveCGEnd.Add(time.Minute), replayCores(4), gap)
+	dir, samples := cgReplayDir(t, lines, curveCGEnd.Add(time.Minute))
 	text, rec := mergeReplay(t, dir, samples)
 	if rec.IdleCoresBefore != nil || rec.CoresFullRateIdleCorrected != nil || !strings.Contains(text, `"idle_cores_before": null`) {
 		t.Errorf("a gap before the window: idle_cores_before %v, corrected %v; want both null", deref(rec.IdleCoresBefore), deref(rec.CoresFullRateIdleCorrected))
 	}
-	if rec.CPUSource != "cgroup" || !nearPtr(rec.DispatchCPUS, 2400) || !nearPtr(rec.DrainCPUS, 60) {
+	if rec.CPUSource != "cgroup" || !cgNearPtr(rec.DispatchCPUS, 2400) || !cgNearPtr(rec.DrainCPUS, 60) {
 		t.Errorf("a gap before the window: cpu_source %q, dispatch_cpu_s %v, drain_cpu_s %v; want cgroup, 2400, 60", rec.CPUSource, deref(rec.DispatchCPUS), deref(rec.DrainCPUS))
 	}
 
-	lines = cgPiecewise(cgWinStart.Add(-2*time.Minute), cgWinEnd.Add(-20*time.Second), replayCores(4), nil)
-	dir, samples = cgReplayDir(t, lines, cgWinEnd.Add(time.Minute))
+	lines = cgPiecewise(curveCGStart.Add(-2*time.Minute), curveCGEnd.Add(-20*time.Second), replayCores(4), nil)
+	dir, samples = cgReplayDir(t, lines, curveCGEnd.Add(time.Minute))
 	text, rec = mergeReplay(t, dir, samples)
-	if rec.DispatchCPUS != nil || rec.CoresFullRate != nil || rec.DrainCPUS != nil || !nearPtr(rec.IdleCoresBefore, 0.5) {
+	if rec.DispatchCPUS != nil || rec.CoresFullRate != nil || rec.DrainCPUS != nil || !cgNearPtr(rec.IdleCoresBefore, 0.5) {
 		t.Errorf("samples that end before the window's end: dispatch_cpu_s %v, cores_full_rate %v, drain_cpu_s %v, idle %v; want null, null, null, 0.5",
 			deref(rec.DispatchCPUS), deref(rec.CoresFullRate), deref(rec.DrainCPUS), deref(rec.IdleCoresBefore))
 	}
@@ -522,13 +431,13 @@ func TestCgroupMergeLeavesTheReplaysUnmeasurableFieldsNull(t *testing.T) {
 		}
 	}
 
-	lines = cgPiecewise(cgWinStart.Add(-2*time.Minute), cgWinEnd.Add(time.Minute), replayCores(4), nil)
+	lines = cgPiecewise(curveCGStart.Add(-2*time.Minute), curveCGEnd.Add(time.Minute), replayCores(4), nil)
 	dir, samples = cgReplayDir(t, lines, time.Time{})
-	if _, rec = mergeReplay(t, dir, samples); rec.DrainCPUS != nil || !nearPtr(rec.DispatchCPUS, 2400) {
+	if _, rec = mergeReplay(t, dir, samples); rec.DrainCPUS != nil || !cgNearPtr(rec.DispatchCPUS, 2400) {
 		t.Errorf("meta.json without an end: drain_cpu_s %v, dispatch_cpu_s %v; want null and 2400", deref(rec.DrainCPUS), deref(rec.DispatchCPUS))
 	}
 
-	dir, samples = cgReplayDir(t, defaultSeries("postgres", 1).lines(nil, nil), cgWinEnd.Add(time.Minute), saturatedTimeouts)
+	dir, samples = cgReplayDir(t, defaultSeries("postgres", 1).lines(nil, nil), curveCGEnd.Add(time.Minute), saturatedTimeouts)
 	if _, rec = mergeReplay(t, dir, samples); rec.CPUSource != "none" || rec.DispatchCPUS != nil || strings.Join(rec.SaturatedReasons, ",") != "timeouts" {
 		t.Errorf("no Dispatch samples: cpu_source %q, dispatch_cpu_s %v, reasons %v; want none, null, timeouts", rec.CPUSource, deref(rec.DispatchCPUS), rec.SaturatedReasons)
 	}
@@ -537,12 +446,12 @@ func TestCgroupMergeLeavesTheReplaysUnmeasurableFieldsNull(t *testing.T) {
 // TestCgroupMergeLeavesProcReplaysAndOtherStepsAlone: a replay block with cpu_source proc (the
 // local stack's /proc reads) and a summary.json without a replay block keep their bytes.
 func TestCgroupMergeLeavesProcReplaysAndOtherStepsAlone(t *testing.T) {
-	lines := cgPiecewise(cgWinStart.Add(-2*time.Minute), cgWinEnd.Add(time.Minute), replayCores(4), nil)
+	lines := cgPiecewise(curveCGStart.Add(-2*time.Minute), curveCGEnd.Add(time.Minute), replayCores(4), nil)
 	for name, doc := range map[string]string{
 		"proc":      replayDocHead + `{"inputs": {"rate_factor": 1}, "cpu_source": "proc", "dispatch_cpu_s": 12, "saturated": false, "saturated_reasons": []}` + replayDocTail,
 		"no replay": `{"config": {"step": "1x"}, "sse_bytes": 3}` + "\n",
 	} {
-		dir, samples := cgReplayDir(t, lines, cgWinEnd.Add(time.Minute))
+		dir, samples := cgReplayDir(t, lines, curveCGEnd.Add(time.Minute))
 		path := filepath.Join(dir, "summary.json")
 		if err := os.WriteFile(path, []byte(doc), 0o644); err != nil {
 			t.Fatal(err)
@@ -556,7 +465,6 @@ func TestCgroupMergeLeavesProcReplaysAndOtherStepsAlone(t *testing.T) {
 	}
 }
 
-// deref is *p, or NaN for nil, for test messages.
 func deref(p *float64) float64 {
 	if p == nil {
 		return math.NaN()

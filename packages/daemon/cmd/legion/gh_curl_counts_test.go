@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
@@ -108,13 +109,11 @@ func TestDirectCurlReadsKeepTheirProcessOwnerAndSession(t *testing.T) {
 				_, wait := ghShim(t, t.TempDir(), "", env, forkRequest("outside-author/sample-project.git"), "auth", "git-credential", "get")
 				run = wait()
 			case "direct credential helper":
-				// A git child of gh runs its !legion helper itself, in the environment gh hands that
-				// git (ghChildEnviron), so the helper's fork read has no enclosing call's record.
 				environ := make([]string, 0, len(env))
 				for name, value := range env {
 					environ = append(environ, name+"="+value)
 				}
-				child := environmentOf(ghChildEnviron(environ, map[string]string{"GH_CONFIG_DIR": env["GH_CONFIG_DIR"]}))
+				child := clicmd.EnvironmentOf(ghChildEnviron(environ, map[string]string{"GH_CONFIG_DIR": env["GH_CONFIG_DIR"]}))
 				child[ghRoutedDirVar], child["GH_CONFIG_DIR"] = env["GH_CONFIG_DIR"], t.TempDir()
 				child[testCurlEnv] = env[testCurlEnv]
 				child["LEGION_TEST_SHIM_CREDENTIAL"] = "1"

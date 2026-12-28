@@ -8,11 +8,8 @@ import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
 import { itemWords, type MarkdownNode } from "../../__tests__/markdown-list-items";
 import { listTabEdit } from "./textarea-list-tab";
 
-/** List items in order, each with its own words (its first paragraph's text, "" when it opens with
- *  none) and its sub-items. */
 type Tree = readonly (readonly [string, Tree])[];
 
-/** A Proof document's JSON, as far as this test reads and changes it. */
 interface Json {
   type: string;
   text?: string;
@@ -21,7 +18,6 @@ interface Json {
 
 const engine = createHeadlessProof();
 
-/** The item tree CommonMark reads in `markdown`; a task's box is no words. */
 function markdownTree(markdown: string): Tree {
   const items = (node: MarkdownNode): Tree =>
     (node.children ?? []).flatMap(
@@ -36,7 +32,6 @@ function markdownTree(markdown: string): Tree {
   );
 }
 
-/** The item tree of a Proof document; a task's box is an attribute, so no words either. */
 function proofTree(node: ProseMirrorNode): Tree {
   const items: (readonly [string, Tree])[] = [];
   node.forEach((child) => {
@@ -49,12 +44,10 @@ function proofTree(node: ProseMirrorNode): Tree {
   return items;
 }
 
-/** `tree` with the caret mark in its words replaced by `typed`. */
 function typedTree(tree: Tree, typed: string): Tree {
   return tree.map(([words, items]) => [words.replaceAll("|", typed), typedTree(items, typed)]);
 }
 
-/** The last list item in document order: the deepest item at the document's end. */
 function lastItem(node: Json): Json | undefined {
   for (const child of [...(node.content ?? [])].reverse()) {
     const item = lastItem(child);
@@ -63,12 +56,6 @@ function lastItem(node: Json): Json | undefined {
   return node.type === "list_item" ? node : undefined;
 }
 
-// Tab nests the item the caret ends, and each writing box keeps Markdown that CommonMark reads
-// with that nesting: the textarea's text, and the Markdown the Proof engine writes for that
-// document. The Proof editor must also reopen what it saved with the same nesting. A bare marker
-// under words is no list item to CommonMark until something is typed in it, so the textarea's
-// text is read after the person types `T` in the nested item. The Proof editor saves an empty
-// item without that typing, so its half removes the `T` before it saves.
 for (const [before, tree] of [
   ["- A\n- B|", [["A", [["B|", []]]]]],
   ["- A\n- |", [["A", [["|", []]]]]],

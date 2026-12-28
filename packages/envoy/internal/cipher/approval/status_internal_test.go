@@ -10,12 +10,6 @@ import (
 	"golang.org/x/oauth2"
 )
 
-// TestSignInFailureCodeReadsATokenEndpointCodeOnlyFromARefusal pins signInFailureCode on the
-// token endpoint's raw answer, as an exchange that is no outage returns it: the code is written
-// only from a refusal, a 4xx that is no 408 or 429, and only when it is one of the four the status
-// names. A 5xx, a 408 or a 429 naming one of the four, a 2xx naming one, a refusal naming another
-// code and one naming none write nothing, and so does an exchange whose caller left mid-answer,
-// which oidc returns as its context's error (TestCodeFlowExchangeReadsACallerWhoLeavesMidBodyAsGone).
 func TestSignInFailureCodeReadsATokenEndpointCodeOnlyFromARefusal(t *testing.T) {
 	answered := func(status int, code string) error {
 		return &oauth2.RetrieveError{Response: &http.Response{StatusCode: status}, ErrorCode: code}

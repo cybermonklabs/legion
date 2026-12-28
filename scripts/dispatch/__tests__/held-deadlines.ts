@@ -5,15 +5,6 @@ import {
 } from "../../../packages/envoy-client/src/bearer.ts";
 import { DISPATCH_TOOL_DEADLINE_MS } from "../../../packages/envoy-client/src/dispatch-http.ts";
 
-/**
- * Each deadline a script's reads make, and where each went. A broker credential waiting on a
- * pod's missing registration stops at the signal it is handed, so a read must hand it the very
- * deadline that bounds the request: any other signal, one that never ends included, still passes
- * a check that the credential received an AbortSignal. So `AbortSignal.timeout` answers a signal
- * the test holds, the credential records the signal each call hands it, and `fetch` is spied to
- * read each request's signal back: in place of sending it when `answer` is given, and around the
- * real one otherwise.
- */
 export interface HeldDeadlines {
   readonly credential: RequestCredential;
   expectEachRequestBoundByItsDeadline(reads: string): void;

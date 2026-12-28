@@ -11,16 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 )
 
-// The names of a run's steps that are no tool call: a tool call's step is named by its tool
-// (answerStep).
 const (
 	seedingSearchStep = "search"
 	modelStep         = "model"
 	pacerStep         = "pacer"
 )
 
-// How a run ended, as its log line says it (answerSteps.log): through the filter, on a fault, on a
-// store read that failed, or on the stream writer's failure, which Run hands back.
 const (
 	endedAnswered     = "answered"
 	endedFault        = "fault"
@@ -28,84 +24,47 @@ const (
 	endedWriterFailed = "writer failed"
 )
 
-// runEnding is how a run ended, one of the endings above, with the code the reader was told where
-// that is a fault or a store read that failed. It is the one record of the ending, which
-// Run keeps (answerRun.ended) and the run's log line says.
 type runEnding struct {
 	how, code string
 }
 
-// answerCallRoom is how many of a run's model calls leave a step at most, each settled once as it
-// ends (answerRun.settle): contracts.GoingModelCallMax, which both of the run's attempts share
-// (Run).
 const answerCallRoom = contracts.GoingModelCallMax
 
-// answerStepRoom is how many steps a run keeps before its slice grows: its model calls and its
-// one search.
 const answerStepRoom = answerCallRoom + contracts.GoingSearchMax
 
-// answerStep is one step of a run, with its start and end from the run's start: the seeding
-// search, a model call, or the pacer's wait before an HTTP attempt.
 type answerStep struct {
-	name       string
-	start, end time.Duration
-	// askedAgain marks the model call that carries check's sentence, and noReply one that left
-	// no step: the attempt ended while it was out, or its service refused it.
+	name                string
+	start, end          time.Duration
 	askedAgain, noReply bool
-	// drawn is what the pacer drew for a model call that left no step, whose reservations settle
-	// never settles, so they keep their charge.
-	drawn int
+	drawn               int
 }
 
-// callCharge is what the pacer drew for one model call's HTTP attempts and what the call spent
-// (answerRun.settle).
 type callCharge struct {
 	drawn, spent int
 }
 
-// answerSteps is a run's steps as its one log line says them as Run returns (log): each step as it
-// ended, the charge of each model call that left a step, and whether check asked again. agentloop
-// calls the tools, OnStep and the pacer from goroutines of its own, so every field but started is
-// read and written under mu.
 type answerSteps struct {
-	mu sync.Mutex
-	// started is when the run began, from which every step's times are counted.
-	started time.Time
-	// steps is each step of the run as it ended, and mark the end of the last of them, where the
-	// next model call starts.
-	steps []answerStep
-	mark  time.Duration
-	// charges is, for each model call that left a step, what the pacer drew for it and what it
-	// spent, in the order they were settled (settled).
-	charges []callCharge
-	// called counts the model calls of the attempt in flight among steps, and stepped the steps
-	// OnStep was given.
-	called, stepped int
-	// out says a model call of the attempt is out: from the attempt's start, the end of a tool
-	// call that returned while the run's calls go on, the pacer's hold of one of its HTTP
-	// attempts, or check's refusal, which the next call answers, to the end of that call
-	// (modelCall).
-	out bool
-	// askAgain says check refused the last reply, so the next model call carries its sentence,
-	// and askedAgain that check did so in this run, which Run reads too (askedAgainInRun).
+	mu                   sync.Mutex
+	started              time.Time
+	steps                []answerStep
+	mark                 time.Duration
+	charges              []callCharge
+	called, stepped      int
+	out                  bool
 	askAgain, askedAgain bool
 }
 
-// add appends step under mu and moves the mark to its end.
 func (s *answerSteps) add(step answerStep) {
 	s.steps = append(s.steps, step)
 	s.mark = step.end
 }
 
-// seedingSearch adds the run's own seeding search, from begun to ended.
 func (s *answerSteps) seedingSearch(begun, ended time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.add(answerStep{name: seedingSearchStep, start: begun.Sub(s.started), end: ended.Sub(s.started)})
 }
 
-// paced adds the pacer's hold of an HTTP attempt of the model call that is out, held long and
-// ending at ended, so that call starts after it.
 func (s *answerSteps) paced(held time.Duration, ended time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -113,10 +72,6 @@ func (s *answerSteps) paced(held time.Duration, ended time.Time) {
 	s.out = true
 }
 
-// modelCall adds, under mu, the attempt's next model call, from the mark to ended: the end of what
-// came before it, the run's seeding search, the pacer's wait or the call before it.
-// It is the call that asks again where check refused the reply before it. It answers the step it
-// added, which a call that left no step marks so (attemptEnded).
 func (s *answerSteps) modelCall(ended time.Time) *answerStep {
 	s.add(answerStep{name: modelStep, start: s.mark, end: ended.Sub(s.started), askedAgain: s.askAgain})
 	s.askAgain, s.out = false, false
@@ -124,26 +79,18 @@ func (s *answerSteps) modelCall(ended time.Time) *answerStep {
 	return &s.steps[len(s.steps)-1]
 }
 
-// callEnds adds, under mu, the model call of the step agentloop is on, ending at ended, unless it
-// is among steps already.
 func (s *answerSteps) callEnds(ended time.Time) {
 	if s.called == s.stepped {
 		s.modelCall(ended)
 	}
 }
 
-// beginAttempt starts the counts of an attempt's model calls (called), whose first call is out
-// from here.
 func (s *answerSteps) beginAttempt() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.called, s.stepped, s.out = 0, 0, true
 }
 
-// stepGiven is OnStep given a model call's step at ended, which ends that call. A step that ended
-// in tool calls - the card is offered none, so agentloop answers each as a tool it does not have -
-// is followed by the attempt's next model call, which is out from here (more), so a refusal of
-// that call, which leaves no step, still counts among the run's calls (attemptEnded).
 func (s *answerSteps) stepGiven(ended time.Time, more bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -152,43 +99,30 @@ func (s *answerSteps) stepGiven(ended time.Time, more bool) {
 	s.out = s.out || more
 }
 
-// settled keeps the charge of a model call that left a step, in the order the calls were settled
-// (answerRun.settle).
 func (s *answerSteps) settled(charge callCharge) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.charges = append(s.charges, charge)
 }
 
-// refused marks the next model call as the one that asks again, after check refused the reply
-// before it: agentloop calls Check only where it can ask again, so that call is out from here.
 func (s *answerSteps) refused() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.askAgain, s.askedAgain, s.out = true, true, true
 }
 
-// askedAgainInRun reports, under mu, whether check refused a reply of this run, so the model was
-// asked again (refused).
 func (s *answerSteps) askedAgainInRun() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.askedAgain
 }
 
-// callsMade reports, under mu, the model calls the attempt that ended made (attemptEnded): those
-// that left a step and the call still out as it ended short of an answer, such as a structured
-// request the service refused with a 400, which leaves no step.
 func (s *answerSteps) callsMade() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.called
 }
 
-// attemptEnded ends, at ended, as agentloop returns, each model call of the attempt whose step
-// OnStep was not given, and the call still out where the attempt ended short of an answer with
-// one, which left no step and keeps drawn, what the pacer drew for it. An attempt that spent its
-// calls ended on a tool call, with no call after it.
 func (s *answerSteps) attemptEnded(result agentloop.Result, err error, ended time.Time, drawn int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -202,14 +136,6 @@ func (s *answerSteps) attemptEnded(result agentloop.Result, err error, ended tim
 	call.noReply, call.drawn = true, drawn
 }
 
-// log says the run's steps in one line as Run returns, however it ended: each step in order, with
-// its start and end in milliseconds from the run's start, each model call with what the pacer drew
-// for it and, where it left a step, what it spent, and the model call that asks again and one that
-// left no step marked; the run's total; its model calls; what the pacer drew and the calls spent
-// in all, and the share of tokens a minute of pacer, nil where the run is not paced; whether it
-// asked again; and how it ended (ending). The line carries no credential and none of the
-// question's or the answer's words. The model calls that left a step are settled in the order
-// they ended (answerRun.settle), so the n-th of them is given the n-th charge.
 func (s *answerSteps) log(ending runEnding, pacer *modelpace.Caller) {
 	total := time.Since(s.started).Milliseconds()
 	s.mu.Lock()

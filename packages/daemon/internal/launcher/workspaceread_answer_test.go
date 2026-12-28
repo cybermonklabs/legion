@@ -5,10 +5,6 @@ import (
 	"testing"
 )
 
-// The launcher keeps no more of its read's output than an answer holds and one byte more, however
-// much the read's process writes: a program jj runs there writes into the read's standard error,
-// and the launcher is the pod's PID 1. The buffer counts what it was given, so an answer past the
-// limit is refused by its whole size. The control is a write within the limit, which is kept whole.
 func TestTheReadsOutputIsKeptOnlyUpToTheAnswersLimit(t *testing.T) {
 	t.Parallel()
 	const limit = 16

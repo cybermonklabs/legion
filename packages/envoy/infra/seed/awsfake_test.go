@@ -4,25 +4,39 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/smithy-go/logging"
 	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/fixtureenv"
+	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
-	awsSecret  = "example/envoy/nats-nkey-seed-example-host-a"
-	awsAccount = "000000000000"
-	awsRegion  = "us-east-1"
-	awsRoleARN = "arn:aws:iam::" + awsAccount + ":role/example"
+	awsSecret     = "example/envoy/nats-nkey-seed-example-host-a"
+	awsAccount    = "000000000000"
+	awsRegion     = "us-east-1"
+	awsRoleARN    = "arn:aws:iam::" + awsAccount + ":role/example"
+	awsAccessKey  = "AKIDEXAMPLE"
+	awsSigningKey = "example-signing-key"
 )
 
 type awsVersion struct {
@@ -32,44 +46,34 @@ type awsVersion struct {
 
 type awsFailure struct{ code, message string }
 
-// fakeAWS is Secrets Manager (JSON 1.1, X-Amz-Target) and STS (query) on one endpoint, holding the
-// one secret awsSecret. It answers only the requests the store makes, each checked field by field:
-// any other request, or a field it does not expect, is recorded and fails the test that made it.
 type fakeAWS struct {
 	t  *testing.T
 	mu sync.Mutex
 
 	account   string
 	exists    bool
-	deletedAt float64 // seconds since the epoch; 0 for a secret not scheduled for deletion
+	deletedAt float64
 	versions  []awsVersion
 
-	calls      []string // each call's name, in order
-	tokens     []string // each PutSecretValue's ClientRequestToken
+	endpoint         string
+	retryMaxAttempts int
+
+	calls      []string
+	tokens     []string
+	paths      []string
 	unexpected []string
 
-	failures     map[string]awsFailure // the error a call answers, by its name
-	failAfterPut map[string]awsFailure // the error a call answers once a version was written
-	pageSize     int                   // versions per ListSecretVersionIds page; 0 for all at once
-	repeatToken  bool                  // every ListSecretVersionIds page names the same NextToken
-	putStages    []string              // the stages PutSecretValue answers; nil for AWSCURRENT
-	loseAnswers  int                   // how many PutSecretValue answers are lost after the write
-	racing       *awsVersion           // another writer's version, landing with the put
-	echoRequests bool                  // every error message quotes the request body
-	// generating is set for a generate run, the one mode that lists versions: check and verify make
-	// only DescribeSecret and GetSecretValue, and a listing from either is a request the fake does
-	// not expect.
-	generating bool
-	// Eventual consistency: after the write, the next staleLists listings leave out the written
-	// version, and the next staleGets reads find no AWSCURRENT version, as a read just after a
-	// write may.
-	staleLists, staleGets int
-	// staleViews makes the next staleViews DescribeSecret and ListSecretVersionIds answers show no
-	// version, as a run whose checks were answered before another run's first write landed sees.
-	staleViews int
-	// The ARN every Secrets Manager answer gives the secret: secretARN when set (a test that wants
-	// none sets it to " " and the field is left out), otherwise one in secretAccount and
-	// secretRegion, by default awsAccount and awsRegion, whatever account STS answers.
+	failures                               map[string]awsFailure
+	failAfterPut                           map[string]awsFailure
+	pageSize                               int
+	repeatToken                            bool
+	putStages                              []string
+	loseAnswers                            int
+	racing                                 *awsVersion
+	echoRequests                           bool
+	generating                             bool
+	staleLists, staleGets                  int
+	staleViews                             int
 	secretARN, secretAccount, secretRegion string
 }
 
@@ -101,6 +105,7 @@ func (f *fakeAWS) written() bool { return len(f.tokens) > 0 }
 func (f *fakeAWS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.paths = append(f.paths, r.URL.Path)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		f.reject(w, "unreadable body: "+err.Error())
@@ -109,7 +114,7 @@ func (f *fakeAWS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method != http.MethodPost || r.URL.Path != "/":
 		f.reject(w, r.Method+" "+r.URL.Path)
-	case !strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/"):
+	case !strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 Credential="+awsAccessKey+"/"):
 		f.reject(w, "a request not signed with the test's credentials")
 	case r.Header.Get("X-Amz-Target") != "":
 		target, ok := strings.CutPrefix(r.Header.Get("X-Amz-Target"), "secretsmanager.")
@@ -125,7 +130,6 @@ func (f *fakeAWS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// reject records a request the store should never make and answers it with an error.
 func (f *fakeAWS) reject(w http.ResponseWriter, what string) {
 	f.unexpected = append(f.unexpected, what)
 	f.jsonError(w, awsFailure{"UnexpectedRequest", "the fake does not answer this request"}, nil)
@@ -146,7 +150,6 @@ func (f *fakeAWS) answer(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// decode reads body into v, refusing any field v does not declare.
 func decode(body []byte, v any) error {
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
@@ -266,8 +269,6 @@ func (f *fakeAWS) secretsManager(w http.ResponseWriter, call string, body []byte
 			return
 		}
 		f.tokens = append(f.tokens, in.ClientRequestToken)
-		// Secrets Manager names the version by the token, and a retry with the token and the same
-		// value writes nothing more.
 		known := slices.IndexFunc(f.versions, func(v awsVersion) bool { return v.id == in.ClientRequestToken })
 		if known >= 0 && f.versions[known].value != in.SecretString {
 			f.jsonError(w, awsFailure{"ResourceExistsException", "a version with this token holds another value"}, body)
@@ -331,8 +332,6 @@ func (f *fakeAWS) sts(w http.ResponseWriter, body []byte) {
 		f.reject(w, fmt.Sprintf("STS %s (%v)", body, err))
 		return
 	}
-	// AssumeRole is a profile's credential source, which the fake only ever refuses, with the
-	// failure the test names: a test never needs a role's credentials.
 	call := form.Get("Action")
 	switch {
 	case form.Encode() == "Action=GetCallerIdentity&Version=2011-06-15":
@@ -346,18 +345,17 @@ func (f *fakeAWS) sts(w http.ResponseWriter, body []byte) {
 	w.Header().Set("Content-Type", "text/xml")
 	if failure, ok := f.failures[call]; ok {
 		w.WriteHeader(http.StatusForbidden)
-		fmt.Fprintf(w, `<ErrorResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><Error><Type>Sender</Type>`+
+		_, _ = fmt.Fprintf(w, `<ErrorResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><Error><Type>Sender</Type>`+
 			`<Code>%s</Code><Message>%s</Message></Error><RequestId>00000000-0000-0000-0000-000000000000</RequestId></ErrorResponse>`,
 			failure.code, failure.message)
 		return
 	}
-	fmt.Fprintf(w, `<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><GetCallerIdentityResult>`+
+	_, _ = fmt.Fprintf(w, `<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><GetCallerIdentityResult>`+
 		`<Arn>arn:aws:iam::%[1]s:user/example</Arn><UserId>AIDAEXAMPLE</UserId><Account>%[1]s</Account>`+
 		`</GetCallerIdentityResult><ResponseMetadata><RequestId>00000000-0000-0000-0000-000000000000</RequestId>`+
 		`</ResponseMetadata></GetCallerIdentityResponse>`, f.account)
 }
 
-// values is every secret value the fake holds or was sent: none may reach an output.
 func (f *fakeAWS) values() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -377,102 +375,114 @@ func (f *fakeAWS) recorded() []string {
 	return slices.Clone(f.calls)
 }
 
-// requests counts every request that reached f, expected or not.
 func (f *fakeAWS) requests() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.calls) + len(f.unexpected)
 }
 
-// forgetUnexpected drops the requests f did not expect, for a control run whose request is the
-// point rather than a failure.
 func (f *fakeAWS) forgetUnexpected() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.unexpected = nil
 }
 
-// serve starts f and points the AWS configuration of the process at it, as an operator's
-// environment does: AWS_ENDPOINT_URL, which the SDK takes as every client's BaseEndpoint, and
-// static credentials, with no profile, no shared file and no instance metadata.
+func (f *fakeAWS) sawPath(path string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Contains(f.paths, path)
+}
+
 func serve(t *testing.T, f *fakeAWS) *httptest.Server {
 	t.Helper()
-	server := httptest.NewServer(f)
+	listener, err := testport.ListenLoopback()
+	require.NoError(t, err)
+	server := &httptest.Server{Listener: listener, Config: &http.Server{Handler: f}}
+	server.Start()
 	t.Cleanup(server.Close)
-	dir := t.TempDir()
-	for key, value := range map[string]string{
-		"AWS_ENDPOINT_URL":                    server.URL,
-		"AWS_ENDPOINT_URL_SECRETS_MANAGER":    "",
-		"AWS_ENDPOINT_URL_STS":                "",
-		"AWS_IGNORE_CONFIGURED_ENDPOINT_URLS": "",
-		"AWS_ACCESS_KEY_ID":                   "AKIDEXAMPLE",
-		"AWS_SECRET_ACCESS_KEY":               "example-signing-key",
-		"AWS_SESSION_TOKEN":                   "",
-		"AWS_PROFILE":                         "",
-		"AWS_DEFAULT_PROFILE":                 "",
-		"AWS_CONFIG_FILE":                     filepath.Join(dir, "config"),
-		"AWS_SHARED_CREDENTIALS_FILE":         filepath.Join(dir, "credentials"),
-		"AWS_REGION":                          "",
-		"AWS_DEFAULT_REGION":                  "",
-		"AWS_EC2_METADATA_DISABLED":           "true",
-		"AWS_MAX_ATTEMPTS":                    "",
-		"AWS_RETRY_MODE":                      "",
-	} {
-		t.Setenv(key, value)
-	}
+	f.endpoint = server.URL
 	return server
 }
 
-// runAWS runs the command with the AWS store, against f, in the test's region.
+func (f *fakeAWS) httpClient() aws.HTTPClient {
+	host := strings.TrimPrefix(f.endpoint, "http://")
+	return awshttp.NewBuildableClient().WithDialerOptions(func(dialer *net.Dialer) {
+		dialer.ControlContext = func(_ context.Context, _, address string, _ syscall.RawConn) error {
+			if address != host {
+				return errors.New("AWS fixture refused a request outside its test server")
+			}
+			return nil
+		}
+	}).WithTransportOptions(func(transport *http.Transport) {
+		transport.Proxy = nil
+	})
+}
+
+func (f *fakeAWS) open(ctx context.Context, region, account string) (Store, error) {
+	return openAWS(ctx, region, account, func(_ context.Context, region string) (aws.Config, error) {
+		return aws.Config{
+			Region:           region,
+			BaseEndpoint:     aws.String(f.endpoint),
+			HTTPClient:       f.httpClient(),
+			Credentials:      credentials.NewStaticCredentialsProvider(awsAccessKey, awsSigningKey, ""),
+			RetryMaxAttempts: f.retryMaxAttempts,
+			Logger:           logging.Nop{},
+		}, nil
+	})
+}
+
+func (f *fakeAWS) storeType() StoreType {
+	store := AWS
+	store.Open = f.open
+	return store
+}
+
+func (f *fakeAWS) storeFromEnv() StoreType {
+	store := AWS
+	store.Open = func(ctx context.Context, region, account string) (Store, error) {
+		return openAWS(ctx, region, account, func(ctx context.Context, region string) (aws.Config, error) {
+			return checkedAWSConfig(ctx, region, f.httpClient())
+		})
+	}
+	return store
+}
+
+func setAWSEnv(t *testing.T, endpoint string) string {
+	t.Helper()
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(name, "AWS_") || name == "_X_AMZN_TRACE_ID" {
+			fixtureenv.Unset(t, name)
+		}
+	}
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(dir, "config"))
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(dir, "credentials"))
+	t.Setenv("AWS_ENDPOINT_URL", endpoint)
+	t.Setenv("AWS_ACCESS_KEY_ID", awsAccessKey)
+	t.Setenv("AWS_SECRET_ACCESS_KEY", awsSigningKey)
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	t.Setenv("AWS_EC2_METADATA_SERVICE_ENDPOINT", endpoint)
+	return dir
+}
+
 func runAWS(t *testing.T, f *fakeAWS, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
+	return runAWSWithStore(t, f, f.storeType(), args...)
+}
+
+func runAWSWithStore(t *testing.T, f *fakeAWS, store StoreType, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	var out, errs bytes.Buffer
 	f.mu.Lock()
 	f.generating = len(args) > 0 && args[0] == "generate"
 	f.mu.Unlock()
-	code = Command(context.Background(), append(args, "--store", AWSSecretsManager, "--name", awsSecret, "--region", awsRegion),
-		&out, &errs, Stores{AWSSecretsManager: AWS})
+	code = Command(testwait.Context(t), append(args, "--store", AWSSecretsManager, "--name", awsSecret, "--region", awsRegion),
+		&out, &errs, Stores{AWSSecretsManager: store})
 	stdout, stderr = out.String(), errs.String()
 	for _, value := range f.values() {
 		require.NotContains(t, stdout+stderr, value, "a seed reached an output")
 	}
 	return code, stdout, stderr
-}
-
-// The fake fails a test on any request the store does not make: an operation it does not answer, a
-// field it does not expect, an unsigned request, or a version listing outside generate.
-func TestTheFakeRecordsEveryRequestItDoesNotExpect(t *testing.T) {
-	listing := func() *http.Request {
-		return signed(httptest.NewRequest(http.MethodPost, "/",
-			strings.NewReader(`{"SecretId":"`+awsSecret+`","IncludeDeprecated":true}`)), "secretsmanager.ListSecretVersionIds")
-	}
-	f := &fakeAWS{t: t, account: awsAccount, exists: true}
-	for _, request := range []*http.Request{
-		signed(httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"SecretId":"`+awsSecret+`"}`)), "secretsmanager.DeleteSecret"),
-		signed(httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"SecretId":"`+awsSecret+`","VersionStage":"AWSPREVIOUS"}`)),
-			"secretsmanager.GetSecretValue"),
-		signed(httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"SecretId":"`+awsSecret+`"}`)), "secretsmanager.ListSecretVersionIds"),
-		httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"SecretId":"`+awsSecret+`"}`)),
-		listing(), // well formed, but no generate is running
-	} {
-		recorder := httptest.NewRecorder()
-		f.ServeHTTP(recorder, request)
-		require.Equal(t, http.StatusBadRequest, recorder.Code)
-	}
-	require.Len(t, f.unexpected, 5)
-	require.Contains(t, f.unexpected[4], "ListSecretVersionIds from check or verify")
-
-	// The same listing during a generate is answered.
-	f.unexpected, f.generating = nil, true
-	recorder := httptest.NewRecorder()
-	f.ServeHTTP(recorder, listing())
-	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
-	require.Empty(t, f.unexpected)
-}
-
-func signed(r *http.Request, target string) *http.Request {
-	r.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20261014/us-east-1/secretsmanager/aws4_request")
-	r.Header.Set("X-Amz-Target", target)
-	r.Header.Set("Content-Type", "application/x-amz-json-1.1")
-	return r
 }

@@ -7,9 +7,6 @@ import (
 	"testing"
 )
 
-// OpenLatestMigratedTestStore returns a store on a fresh database carrying every embedded
-// migration, cloned from the package's template cache. External store_test tests call this
-// because package store's TestMain manages migratedTemplates rather than storetest.Main.
 func OpenLatestMigratedTestStore(t *testing.T) *Store {
 	t.Helper()
 	entries, err := fs.ReadDir(migrationFiles, "migrations")

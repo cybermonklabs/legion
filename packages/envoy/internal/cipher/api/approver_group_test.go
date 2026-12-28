@@ -9,11 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
-// TestARouteRefusesAGroupAsItsApprover: every UI route names the person it acts for, and a login
-// spelled as a group (group:<address>), in any case and with any space around it, is no person:
-// the list routes, the revoke and the dismissal refuse it 400 APPROVER_IS_GROUP, so no caller
-// lists a group's records or grants, or revokes or dismisses one, by naming the group, however
-// stale its members are.
 func TestARouteRefusesAGroupAsItsApprover(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)

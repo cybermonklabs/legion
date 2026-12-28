@@ -1,12 +1,5 @@
 //go:build !race
 
-// This file holds the rebuild of an upload past the decode cap, which the race build does not
-// compile. The rebuild runs only past maxUpdateItems, a constant 1 << 20 items, so the history this
-// test builds cannot be smaller. The test starts no goroutine of its own: the refusal and the
-// rebuild run on its goroutine. The rebuild's concurrent paths stay under the detector in the
-// parallel tests of upload_rebuild_test.go. docs_norace_test, a plain build (BUILD.bazel), runs it
-// at full size.
-
 package docs
 
 import (
@@ -36,10 +29,9 @@ import (
 // its anchor mark and its margin record, the kept paragraph keeps its block id, every version stays,
 // the upload's version stands at the rebuilt head, and the replaced history's client is stored as
 // retired, outside the document.
+//
+//nolint:paralleltest // it holds a history of a million items, and run with the other tests of upload_rebuild_test.go, no race detector, it peaked at 535 MiB resident, and at 1.6 GiB under the race detector (a build Job).
 func TestAnUploadPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
-	// Not parallel: it holds a history of a million items, and run with the other tests of
-	// upload_rebuild_test.go, no race detector, it peaked at 535 MiB resident, and at 1.6 GiB under
-	// the race detector (a build Job).
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	ctx := context.Background()
@@ -70,8 +62,6 @@ func TestAnUploadPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 	keptID := before.Children[0].Attrs.BlockID
 	before = nil
 
-	// Twice the paragraphs, so the upload's own items take the live state past the cap whatever
-	// part of the margin the history left.
 	upload := kept + "\n\n" + strings.Repeat("z\n\n", 8192)
 	uploadIt := func() (WrittenText, error) {
 		precondition := liveDocumentToken(t, service, artifactID)

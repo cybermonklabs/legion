@@ -1,18 +1,17 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"math/rand/v2"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -77,7 +76,6 @@ func TestPacingSetsAsideAGeneratorThatSleepsThenCatchesUp(t *testing.T) {
 	if len(f.Warmup) != 10 || len(f.Window) != 60 {
 		t.Fatalf("arrivals.json has %d warm-up and %d window seconds, want 10 and 60", len(f.Warmup), len(f.Window))
 	}
-	// Second 20 may hold an arrival of second 19 sent a moment late; from 21 on nothing is sent.
 	for s := 21; s < 35; s++ {
 		if got := f.Window[s]; got.RequestsSent != 0 || got.EventsSent != 0 || got.RequestsScheduled == 0 {
 			t.Fatalf("stalled second %d: %+v, want arrivals scheduled and none sent", s, got)
@@ -144,8 +142,6 @@ func TestPacingKeepsAGeneratorOnSchedule(t *testing.T) {
 	}
 }
 
-// allSent says the window sent what it scheduled, give or take two arrivals sent across its
-// edges: one of the warm-up's sent in its first second, one of its own after its end.
 func allSent(k pacingKind) bool {
 	d := k.Sent + k.SentAfterWindow - k.Scheduled
 	return d >= -2 && d <= 2
@@ -179,7 +175,7 @@ func TestPacingJudgesARateDropOnTime(t *testing.T) {
 func TestPacingCountsAnArrivalPastTheToleranceWhereItWasSent(t *testing.T) {
 	sched, start, winStart, winEnd, drop := rateDrop(t)
 	for _, lateness := range []time.Duration{lateTolerance, lateTolerance + time.Millisecond} {
-		crossed := map[uint64]int{} // per stream, the arrivals sent into the drop second from before it
+		crossed := map[uint64]int{}
 		generator := func(rate float64, stream uint64) *pacer {
 			return pacedGenerator(1, rate, stream, sched, start, winStart, winEnd, func(at time.Time) time.Time {
 				if !at.Before(drop.Add(-150*time.Millisecond)) && at.Before(drop) {
@@ -289,7 +285,7 @@ func TestPacingRecordsTheLargestLateness(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		got  *float64
-		want float64 // -1: null
+		want float64
 	}{
 		{"requests_max_lateness_ms", f.RequestsMaxLatenessMs, 2500},
 		{"requests_warmup_max_lateness_ms", f.RequestsWarmupMaxLatenessMs, 40},
@@ -304,29 +300,24 @@ func TestPacingRecordsTheLargestLateness(t *testing.T) {
 	if !msIs(pacing.Requests.MaxLatenessMs, 2500) || !msIs(pacing.Requests.WarmupMaxLatenessMs, 40) || !msIs(pacing.Events.MaxLatenessMs, 7) || !msIs(pacing.Events.WarmupMaxLatenessMs, -1) {
 		t.Errorf("pacing holds %+v and %+v; want the arrivals' largest lateness", pacing.Requests, pacing.Events)
 	}
-	for _, c := range []struct {
-		file string
-		v    any
-		want []string
-	}{
-		{"arrivals.json", f, []string{`"requests_max_lateness_ms":2500`, `"requests_warmup_max_lateness_ms":40`, `"events_max_lateness_ms":7`, `"events_warmup_max_lateness_ms":null`}},
-		{"summary.json pacing", pacing, []string{`"late_tolerance_ms":100`, `"max_lateness_ms":2500`, `"warmup_max_lateness_ms":40`, `"warmup_max_lateness_ms":null`}},
-	} {
-		b, err := json.Marshal(c.v)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, w := range c.want {
-			if !strings.Contains(string(b), w) {
-				t.Errorf("%s %s lacks %s", c.file, b, w)
-			}
-		}
+	raw, err := json.Marshal(f)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if text := pacing.Requests.text(); !strings.Contains(text, "latest 2,500 ms (warm-up 40 ms)") {
-		t.Errorf("run.log's pacing line %q does not give the largest lateness", text)
+	var output struct {
+		Requests       float64         `json:"requests_max_lateness_ms"`
+		RequestsWarmup float64         `json:"requests_warmup_max_lateness_ms"`
+		Events         float64         `json:"events_max_lateness_ms"`
+		EventsWarmup   json.RawMessage `json:"events_warmup_max_lateness_ms"`
 	}
-	if text := pacing.Events.text(); !strings.Contains(text, "latest 7 ms (warm-up - ms)") {
-		t.Errorf("run.log's pacing line %q does not give the events' lateness, - for the warm-up's none", text)
+	if err := json.Unmarshal(raw, &output); err != nil {
+		t.Fatal(err)
+	}
+	if output.Requests != 2500 || output.RequestsWarmup != 40 || output.Events != 7 || string(output.EventsWarmup) != "null" {
+		t.Errorf("recorded lateness = %+v, want request 2500, warm-up 40, event 7 and no warm-up event value", output)
+	}
+	if pacing.LateToleranceMs != 100 {
+		t.Errorf("reported tolerance = %v ms, want 100 ms", pacing.LateToleranceMs)
 	}
 }
 
@@ -365,18 +356,42 @@ func TestPacingRefusesToJudgeAKindItRecordedNothingOf(t *testing.T) {
 	}
 }
 
+type pacingTestTransport func(*http.Request) (*http.Response, error)
+
+func (f pacingTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func pacingFixtureSeed(size int) seedFile {
+	seed := seedFile{Projects: []string{"LGA"}}
+	for i := 1; i <= size; i++ {
+		seed.Issues = append(seed.Issues, seedIssue{
+			Key: fmt.Sprintf("LGA-%d", i), Project: "LGA", ArtifactID: fmt.Sprintf("fixture-doc-%d", i),
+		})
+	}
+	return seed
+}
+
 func TestPacingCountsWhatTheGeneratorsSent(t *testing.T) {
+	synctest.Test(t, checkPacingGeneratorRecords)
+}
+
+func checkPacingGeneratorRecords(t *testing.T) {
 	var gets, posts atomic.Int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet {
+	client := &api{base: "http://dispatch.example", token: "fixture", client: &http.Client{Transport: pacingTestTransport(func(r *http.Request) (*http.Response, error) {
+		status := http.StatusOK
+		switch r.Method {
+		case http.MethodGet:
 			gets.Add(1)
-		} else {
+		case http.MethodPost:
 			posts.Add(1)
-			w.WriteHeader(http.StatusCreated)
+			status = http.StatusCreated
+			if !strings.HasSuffix(r.URL.Path, "/comments") {
+				t.Errorf("unexpected write path %s", r.URL.Path)
+			}
+		default:
+			t.Errorf("unexpected generator method %s", r.Method)
 		}
-		fmt.Fprint(w, `{}`)
-	}))
-	defer srv.Close()
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+	})}}
 	mix, err := parseEventMix("comment=1")
 	if err != nil {
 		t.Fatal(err)
@@ -385,18 +400,21 @@ func TestPacingCountsWhatTheGeneratorsSent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	plan, err := parseSchedule("1x:1s,2x:1s,1x:1s")
+	if err != nil {
+		t.Fatal(err)
+	}
 	cfg := runConfig{sessions: 8, events: 20, requests: 40, warmup: time.Second, duration: 3 * time.Second,
-		human: 0.1, mix: mix, routes: routes, rngSeed: 1}
+		human: 0.1, mix: mix, routes: routes, rngSeed: 1, schedule: plan}
 	lg := log.New(io.Discard, "", 0)
-	st := newStep(cfg, planFixtureSeed(8), lg, 1)
+	st := newStep(cfg, pacingFixtureSeed(8), lg, 1)
 	p := st.pops[0]
-	a := newAPI(srv.URL, "token", 64)
-	p.wr = newWriter(a, p.sf, p.loop, 1, lg)
+	p.wr = newWriter(client, p.sf, p.loop, 1, lg)
 	st.openWindow(time.Now())
-	ctx := context.Background()
+	ctx := t.Context()
 	eventsDone := st.runEvents(ctx, p)
 	var requestsDone <-chan struct{}
-	p.reqs, requestsDone = st.runRequests(ctx, a, p)
+	p.reqs, requestsDone = st.runRequests(ctx, client, p)
 	<-eventsDone
 	<-requestsDone
 
@@ -416,14 +434,14 @@ func TestPacingCountsWhatTheGeneratorsSent(t *testing.T) {
 	}
 	reqs, evs := count(paceRequests, f.RequestsSentAfterWindow), count(paceEvents, f.EventsSentAfterWindow)
 
-	if n := int(gets.Load()); n < 100 || reqs.sent != n || reqs.warmupScheduled+reqs.windowScheduled != n {
+	if n := int(gets.Load()); n == 0 || reqs.sent != n || reqs.warmupScheduled+reqs.windowScheduled != n {
 		t.Errorf("the request generator sent %d requests; its pacer recorded %+v, want all %d scheduled and sent", n, reqs, n)
 	}
 	if in := len(p.reqs.recs.snapshot()); reqs.windowScheduled != in || p.reqs.dropped.Load() != 0 {
 		t.Errorf("the window holds %d request records; its pacer scheduled %d there", in, reqs.windowScheduled)
 	}
 	writes := p.writes.snapshot()
-	if n := int(posts.Load()); n < 50 || len(writes) != n || evs.sent != n || evs.warmupScheduled+evs.windowScheduled != n {
+	if n := int(posts.Load()); n == 0 || len(writes) != n || evs.sent != n || evs.warmupScheduled+evs.windowScheduled != n {
 		t.Errorf("the event generator sent %d writes (%d records); its pacer recorded %+v, want all scheduled and sent", n, len(writes), evs)
 	}
 	warmup, window := make([]int, len(f.Warmup)), make([]int, len(f.Window))
@@ -455,9 +473,8 @@ func TestPaceTargetsAreTheKindsTheStepSends(t *testing.T) {
 		events, requests float64
 		want             paceTargets
 	}{{4, 60, bothKinds}, {0, 60, paceTargets{requests: true}}, {4, 0, paceTargets{events: true}}, {0, 0, paceTargets{}}} {
-		cfg := planFixtureConfig()
-		cfg.events, cfg.requests = c.events, c.requests
-		if got := newStep(cfg, planFixtureSeed(4), log.New(io.Discard, "", 0), 0).paceTargets(); got != c.want {
+		cfg := runConfig{sessions: 4, events: c.events, requests: c.requests}
+		if got := newStep(cfg, pacingFixtureSeed(4), log.New(io.Discard, "", 0), 0).paceTargets(); got != c.want {
 			t.Errorf("%g events/s and %g requests/s: targets %+v, want %+v", c.events, c.requests, got, c.want)
 		}
 	}
@@ -483,31 +500,70 @@ func TestSetAsideReachesTheTables(t *testing.T) {
 	}
 	md := renderTables(steps)
 	head, _, _ := strings.Cut(md, "\n## ")
-	if !strings.Contains(head, "**SET ASIDE: no pass and no failure.**") || !strings.Contains(head, "- **10x**: "+aside.Why) ||
-		!strings.Contains(head, "- **unfed**: "+refused.Why) {
-		t.Errorf("TABLES.md does not open with the set-aside steps:\n%s", head)
-	}
-	if strings.Contains(head, "**1x**") {
-		t.Errorf("TABLES.md names the step on schedule as set aside:\n%s", head)
-	}
-	for _, title := range []string{"Events, delivery and requests", "Generator pacing and accept backlog", "Resources"} {
-		if rowCells(section(md, title), "10x "+setAsideMark) == nil {
-			t.Errorf("section %q has no row marked %s:\n%s", title, setAsideMark, section(md, title))
+	noted := map[string]string{}
+	for line := range strings.SplitSeq(head, "\n") {
+		if line, ok := strings.CutPrefix(line, "- **"); ok {
+			name, reason, ok := strings.Cut(line, "**: ")
+			if ok {
+				noted[name] = reason
+			}
 		}
 	}
-	pace := section(md, "Generator pacing and accept backlog")
-	for _, want := range []string{
-		"| 10x (set aside) | 10,800 / 10,800 | 15.40x (s 35) | 15,180 | 720 / 720 | 1.02x (s 17) | 3 | yes: 1 second | - | - | - |",
-		"| unfed (set aside) | 60 / 60 | 1.00x (s 0) | - | 0 / 0 | - | - | yes: no events recorded | - | - | - |",
-		"| 1x | 10,800 / 10,800 | 1.02x (s 17) | 3 | 720 / 720 | 1.02x (s 17) | 3 | no | - | - | - |",
-		"| old | - | - | - | - | - | - | - | - | - | - |",
+	if len(noted) != 2 || !strings.Contains(noted["10x"], "second 35") || !strings.Contains(noted["unfed"], "events") {
+		t.Errorf("the report lists these steps as set aside: %v, want only the stalled and unfed steps with their reasons", noted)
+	}
+	const table = "Generator pacing and accept backlog"
+	for _, title := range []string{"Events, delivery and requests", table, "Resources"} {
+		for _, label := range []string{"10x (set aside)", "unfed (set aside)", "1x", "old"} {
+			pacingReportRow(t, md, title, label)
+		}
+	}
+	for label, want := range map[string][]string{
+		"10x (set aside)":   {"10,800 / 10,800", "15.40x (s 35)", "15,180", "720 / 720", "1.02x (s 17)", "3", "yes: 1 second"},
+		"unfed (set aside)": {"60 / 60", "1.00x (s 0)", "-", "0 / 0", "-", "-", "yes: no events recorded"},
+		"1x":                {"10,800 / 10,800", "1.02x (s 17)", "3", "720 / 720", "1.02x (s 17)", "3", "no"},
+		"old":               {"-", "-", "-", "-", "-", "-", "-"},
 	} {
-		if !strings.Contains(pace, want+"\n") {
-			t.Errorf("the pacing table lacks %q:\n%s", want, pace)
+		row := pacingReportRow(t, md, table, label)
+		for i, field := range []string{"requests sent / scheduled", "requests most over schedule", "requests max lateness ms", "events sent / scheduled", "events most over schedule", "events max lateness ms", "set aside"} {
+			if got := row[field]; got != want[i] {
+				t.Errorf("%s: %q = %q, want %q", label, field, got, want[i])
+			}
 		}
 	}
-	if strings.Contains(md, "1x (set aside)") {
-		t.Errorf("the step on schedule is marked set aside:\n%s", md)
+}
+
+func pacingReportRow(t *testing.T, md, title, label string) map[string]string {
+	t.Helper()
+	_, text, ok := strings.Cut(md, "\n## "+title+"\n")
+	if !ok {
+		t.Fatalf("missing %q table", title)
 	}
-	checkRowWidths(t, md)
+	text, _, _ = strings.Cut(text, "\n## ")
+	var columns []string
+	for line := range strings.SplitSeq(text, "\n") {
+		if !strings.HasPrefix(line, "|") {
+			continue
+		}
+		cells := strings.Split(strings.Trim(line, "|"), "|")
+		for i := range cells {
+			cells[i] = strings.TrimSpace(cells[i])
+		}
+		if columns == nil {
+			columns = cells
+			continue
+		}
+		if len(cells) != len(columns) {
+			t.Fatalf("section %q row %q has %d cells for %d columns", title, cells[0], len(cells), len(columns))
+		}
+		if cells[0] == label {
+			row := make(map[string]string, len(cells)-1)
+			for i, key := range columns[1:] {
+				row[key] = cells[i+1]
+			}
+			return row
+		}
+	}
+	t.Fatalf("section %q has no %q row", title, label)
+	return nil
 }

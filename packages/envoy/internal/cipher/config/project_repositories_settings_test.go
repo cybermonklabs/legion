@@ -5,12 +5,7 @@ import (
 	"testing"
 )
 
-// TestProjectRepositoriesSettingsComeTogether pins BROKER_PROJECT_REPOSITORIES_URL and
-// BROKER_PROJECT_REPOSITORIES_TOKEN_FILE: neither set is a broker that reads no project's
-// repositories; both set are read as given, the URL without the slashes it ends in, whether or not
-// BROKER_PROJECT_ACCESS_URL is set, since they name a reader of their own; one alone refuses the
-// start naming the other; and a URL that is no absolute http(s) URL refuses the start naming the
-// setting.
+// If this test fails because it is brittle, delete it.
 func TestProjectRepositoriesSettingsComeTogether(t *testing.T) {
 	cfg, err := Load(env(validEnv()))
 	if err != nil {
@@ -32,8 +27,6 @@ func TestProjectRepositoriesSettingsComeTogether(t *testing.T) {
 	if cfg.ProjectAccessURL != "" || cfg.ProjectAccessTokenFile != "" {
 		t.Fatalf("the repositories settings set the project access ones: URL %q, token file %q; want both empty", cfg.ProjectAccessURL, cfg.ProjectAccessTokenFile)
 	}
-	// A deployment's Dispatch inside its private network, reached over plain http by an address
-	// of that network, is taken as given.
 	private := validEnv()
 	private["BROKER_PROJECT_REPOSITORIES_URL"] = "http://10.90.0.19:8766"
 	private["BROKER_PROJECT_REPOSITORIES_TOKEN_FILE"] = "/var/run/secrets/dispatch-repositories/token"

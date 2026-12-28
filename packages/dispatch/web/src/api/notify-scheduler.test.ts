@@ -2,8 +2,6 @@ import { expect, test } from "bun:test";
 
 import { oneTaskNotifications } from "./notify-scheduler";
 
-/** A scheduler whose runs wait in `runs` until the row starts one, and which keeps each error a
- *  notification threw in `reported`. */
 function heldScheduler() {
   const runs: (() => void)[] = [];
   const reported: unknown[] = [];
@@ -32,8 +30,17 @@ test("notifications queued together ask for one run, which tells them all in que
   expect(runs).toHaveLength(1);
 });
 
-// The notification queued by the first one is queued before the run tells the second, and still
-// waits for a run of its own.
+test("queued counts the notifications waiting for a run, and a run that tells them leaves none", () => {
+  const { runs, schedule } = heldScheduler();
+  expect(schedule.queued()).toBe(0);
+  schedule(() => undefined);
+  schedule(() => undefined);
+  expect(schedule.queued()).toBe(2);
+
+  runs[0]();
+  expect(schedule.queued()).toBe(0);
+});
+
 test("a notification queued while a run tells is not told by it, and asks for a second run that tells it", () => {
   const { runs, schedule } = heldScheduler();
   const told: string[] = [];
@@ -68,9 +75,6 @@ test("a notification that throws is reported, and the ones after it in its run a
   expect(reported[0]).toBe(failure);
 });
 
-// The row reads the real event loop, since what it proves is where the default `later` puts a
-// run: in a task of its own after the queuing one. The zero-delay timer it waits for was set after
-// the run's, so it fires after it, and the row waits for no time to pass.
 test("with the default timer, notifications are told in a later task, not in the queuing task or its microtasks", async () => {
   const told: string[] = [];
   const schedule = oneTaskNotifications();

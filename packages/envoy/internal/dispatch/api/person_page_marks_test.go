@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// personNodesMarksRead is GET /api/v1/people/{login}/nodes as this file reads it: each row's
-// title and the marks an edit and a delete leave on it, under the JSON names every other read of
-// a post answers them by.
 type personNodesMarksRead struct {
 	Rows []struct {
 		ID        string       `json:"id"`
@@ -22,11 +19,6 @@ type personNodesMarksRead struct {
 	Total int `json:"total"`
 }
 
-// TestAPersonPageMarksAnEditedCommentAndADeletedOne holds the person page to R2 and R3 of
-// dispatch://INFRA-1523: alice writes two comments, edits the first and deletes the second, each
-// as their author, and bob reads her page. The edited comment's row carries the edit's time and
-// its new first line; the deleted comment keeps its row, with the delete's time and actor and an
-// empty title, which gives no part of the body the delete cleared.
 func TestAPersonPageMarksAnEditedCommentAndADeletedOne(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

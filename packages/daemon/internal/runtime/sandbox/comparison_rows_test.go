@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 )
 
-// The image probe's settings hold a contract below one to be none: the probe refuses 0 and a
-// negative number before it creates any Sandbox, as it refuses a budget or a retry wait that is not
-// positive (ProbeImage's `p.Contract < 1`), and it runs for a contract of one, the control that
-// shows where the line is. internal/api's test of this name drives the daemon's two other readings
-// of a number below one.
 func TestANumberBelowOneIsNoContract(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -49,13 +44,6 @@ func TestANumberBelowOneIsNoContract(t *testing.T) {
 	}
 }
 
-// The install a stale-plugin relaunch renders into a kept pod holds the installed pi-legion to
-// this daemon's contract by equality (pluginCheckScript): a manifest declaring the contract below
-// the daemon's, or the one above it, ends the start wrapper with the line that names the package
-// and both numbers, and the agent never starts on it. The manifest of the daemon's own contract is
-// the control, and starts the agent, so the absent agent of the other two is not a harness that
-// ran nothing. Each run is the wrapper the daemon renders (runStart), with a stand-in bun that
-// leaves the manifest where `bun add` installs pi-legion, and the real node running the check.
 func TestTheKeptPodPluginCheckRefusesAManifestOfAnotherContract(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("node"); err != nil {

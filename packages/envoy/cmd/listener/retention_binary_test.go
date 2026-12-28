@@ -1,23 +1,17 @@
 package main
 
 import (
-	"errors"
 	"os/exec"
 	"testing"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The envoy-listener binary, started as the session listener with ENVOY_NOTIFICATIONS_RETENTION,
-// holds the stream's retention durable either way, and switches the stream to interest retention
-// only when the setting asks for it. The same listener holds clickhouse-notifications, which
-// covers notifications.github.>: under interest retention a GitHub CI copy stays while that
-// durable has not acknowledged it and leaves once it has, while a review stays (the retention
-// durable holds it). Under limits retention the CI copy stays after the acknowledgement.
 func TestTheListenerBinaryHoldsTheRetentionDurableAndSwitchesWhenAsked(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -31,7 +25,7 @@ func TestTheListenerBinaryHoldsTheRetentionDurableAndSwitchesWhenAsked(t *testin
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			uri := testnats.URL(t)
-			provisionListenerServer(t, uri, nil)
+			listenertest.Provision(t, uri, nil)
 			cmd := exec.Command(cmdtest.Build(t, "envoy-listener"))
 			cmd.Env = []string{
 				"PORT=0",
@@ -60,7 +54,7 @@ func TestTheListenerBinaryHoldsTheRetentionDurableAndSwitchesWhenAsked(t *testin
 				}
 				return info.Config.Retention.String(), info.Config.Retention == row.want
 			})
-			ci, err := js.Publish("notifications.github.example.repo.ci.workflow_job.completed", []byte("ci"))
+			ci, err := js.Publish("notifications.github.example.repo.ci.receipt", []byte("receipt"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -72,7 +66,7 @@ func TestTheListenerBinaryHoldsTheRetentionDurableAndSwitchesWhenAsked(t *testin
 				t.Fatalf("the review is not stored: %v", err)
 			}
 			if _, err := js.GetMsg(bus.Stream, ci.Sequence); err != nil {
-				t.Fatalf("the CI copy before %s acknowledged it: %v; want it stored", bus.ClickHouseDurable, err)
+				t.Fatalf("the CI receipt before %s acknowledged it: %v; want it stored", bus.ClickHouseDurable, err)
 			}
 			sub, err := js.PullSubscribe("", bus.ClickHouseDurable, nats.Bind(bus.Stream, bus.ClickHouseDurable))
 			if err != nil {
@@ -96,13 +90,8 @@ func TestTheListenerBinaryHoldsTheRetentionDurableAndSwitchesWhenAsked(t *testin
 					acked = acked || meta.Sequence.Stream >= ci.Sequence
 				}
 			}
-			if row.want == nats.InterestPolicy {
-				testwait.Eventually(t, "the CI copy to leave once "+bus.ClickHouseDurable+" acknowledged it", func() bool {
-					_, err := js.GetMsg(bus.Stream, ci.Sequence)
-					return errors.Is(err, nats.ErrMsgNotFound)
-				})
-			} else if _, err := js.GetMsg(bus.Stream, ci.Sequence); err != nil {
-				t.Fatalf("the CI copy under limits retention after %s acknowledged it: %v; want it stored", bus.ClickHouseDurable, err)
+			if _, err := js.GetMsg(bus.Stream, ci.Sequence); err != nil {
+				t.Fatalf("the CI receipt after %s acknowledged it: %v; want it kept by %s", bus.ClickHouseDurable, err, bus.RetentionDurable)
 			}
 			if _, err := js.GetMsg(bus.Stream, review.Sequence); err != nil {
 				t.Fatalf("the review after %s acknowledged it: %v; want it kept by %s", bus.ClickHouseDurable, err, bus.RetentionDurable)
@@ -111,7 +100,6 @@ func TestTheListenerBinaryHoldsTheRetentionDurableAndSwitchesWhenAsked(t *testin
 	}
 }
 
-// A value other than limits or interest refuses the listener's start and names the variable.
 func TestTheListenerBinaryRefusesAnUnknownRetention(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)

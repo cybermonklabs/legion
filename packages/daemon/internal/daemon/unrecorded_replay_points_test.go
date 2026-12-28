@@ -8,22 +8,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 )
 
-// The recording point of a read is the stream's last sequence when that read begins (spec v21 R6),
-// and each pull request a boot reads keeps its own, two of one number in two repositories included
-// (the deep audit's finding 1, https://github.com/cybermonklabs/legion/pull/9402#issuecomment-7697108860).
-// CAPTURE-1 links acme/widgets#86, its own pull request, and acme/gadgets#86, on a branch of no
-// task, and the daemon records neither; the boot reads widgets#86 at stream sequence 11 and
-// gadgets#86 at 20, and each is recorded at its own read's point. A synchronize of widgets#86 stored
-// at 15 is newer than widgets#86's recording:
-//   - kept, reads widgets first: it is kept, and the boot records widgets#86 at 11 and applies it;
-//   - kept, reads gadgets first: the same, with the boot's reads the other way round;
-//   - live, reads widgets first: it is delivered after the boot, and applies.
-//
-// Control: key the recording points by the number alone (intake's pointKey without the repository),
-// and every run fails: in the two that read widgets first, widgets#86 is recorded at 20 and the
-// synchronize does nothing; in the other, gadgets#86 is recorded at 11.
+//nolint:paralleltest // a test that holds the hooks of #86 would reach these facts of #86.
 func TestRuntimeEachPullRequestABootReadsIsRecordedAtItsOwnRead(t *testing.T) {
-	// Not parallel: a test that holds the hooks of #86 would reach these facts of #86.
 	for _, tc := range []struct {
 		name         string
 		kept         bool

@@ -1,59 +1,4 @@
 #!/usr/bin/env bash
-# Kubernetes' answers to the writes of the gateway-class mark, captured from a real API server on a
-# throwaway kind cluster. Legion's daemon writes the pod-template label
-# `legion.dev/gateway-class: high` and its counter annotation `legion.dev/gateway-class-seq` on an
-# Agent Sandbox Sandbox with JSON patches that test the Sandbox's uid and the counter it read (or
-# its resourceVersion), and it branches on what the API server answers. The daemon's mark-write
-# tests read these answers, so they hold the daemon to what a real API server sends, not to what a
-# test's author expects it to send.
-#
-# On lib/kind-sandbox.sh's cluster, with Agent Sandbox v1.0.3 and no gVisor, it creates the Sandbox
-# of packages/daemon/internal/runtime/sandbox/testdata/patch-answers/root-marked-sandbox.json in the
-# legion namespace: the golden `root` manifest, marked `high` at counter "1" and Suspended, so no
-# pod runs. Then it captures these answers, each one request that curl sends through
-# `kubectl proxy`:
-#   stored-template              a GET of the Sandbox after its create: the Sandbox as the API
-#                                server stores it
-#   test-failed-seq              a JSON patch whose first op tests the counter annotation at a
-#                                stale "0"
-#   test-failed-uid              a JSON patch whose first op tests /metadata/uid at another uid
-#   test-failed-resourceversion  a JSON patch whose first op tests /metadata/resourceVersion at an
-#                                earlier version of the Sandbox
-#   admission-denied             a patch that takes the label off, which a
-#                                ValidatingAdmissionPolicy and its binding deny
-#   forbidden                    a patch sent as the ServiceAccount legion/no-grant, which no grant
-#                                lets patch a Sandbox, so RBAC refuses it
-#   not-found                    a patch of a Sandbox name the API server does not hold
-#   already-exists               a create of the Sandbox again, whose name the API server holds
-#   too-many-requests            a GET that API Priority and Fairness rejects
-# Before each refused write it checks that the write's preconditions hold (the Sandbox is the one
-# it created, its counter reads "1"), and after it that the Sandbox is unchanged. Each check prints
-# `== <name>`, what it observed and `ok <name> (<s>s)`; the first that fails ends the run non-zero,
-# naming it, and a capture answered with another status than its own names that status and the
-# body.
-#
-# Each answer is SANDBOX_PATCH_ANSWERS_EVIDENCE_DIR/<name>.json:
-#   {"code": <the HTTP status>, "headers": {<Retry-After and Content-Type, where sent>},
-#    "body": <the body parsed as JSON, or the string sent where it is no JSON>}
-# The directory also gets root-marked-sandbox.json, versions.txt (kind, the node's kubelet, the API
-# server and Agent Sandbox) and the run's transcript. SANDBOX_PATCH_ANSWERS_EVIDENCE_DIR must be
-# set, since the run is a capture whose files a person commits.
-#
-# e2e.yaml runs it on a GitHub-hosted runner, on
-#   gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=sandbox-patch-answers-kind
-# and .github/e2e-scripts.json marks it dispatch_only: a person runs it when the answers must be
-# refreshed, and a label run or the nightly would prove nothing by it. Take its evidence with
-# `gh run download <run> -R cybermonklabs/legion`, copy the input and the answers over
-# packages/daemon/internal/runtime/sandbox/testdata/patch-answers/, and name the run in that
-# directory's README.md, which is where the answers are committed. Or run it from a checkout on an
-# amd64 (x86_64) Linux host, which kind's binary needs, with docker, kubectl, jq and curl 7.68 or
-# later, as
-#   SANDBOX_PATCH_ANSWERS_EVIDENCE_DIR=<dir> bash scripts/e2e/sandbox-patch-answers-kind.sh
-# It always installs kind v0.33.0 by sha256 and makes the cluster on kindest/node:v1.37.0 as
-# .github/ci-images.yaml copies it by digest (lib/kind-sandbox.sh's kind_sandbox_install_kind), so
-# the answers come from the versions that README names, whatever kind the host carries. Every
-# kubectl call names the cluster's kubeconfig and context, so the caller's kubeconfig is never
-# read, and the cluster and every `kubectl proxy` of the run go on any exit.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -73,10 +18,8 @@ transcript_to "$evidence/transcript.log"
 
 fixture=$root/packages/daemon/internal/runtime/sandbox/testdata/patch-answers/root-marked-sandbox.json
 sandboxes=/apis/agents.x-k8s.io/v1beta1/namespaces/legion/sandboxes
-# The mark's two keys as a JSON patch's paths, where RFC 6901 writes the `/` of a key as `~1`.
 class_path=/spec/podTemplate/metadata/labels/legion.dev~1gateway-class
 seq_path=/spec/podTemplate/metadata/annotations/legion.dev~1gateway-class-seq
-# The uid test-failed-uid tests: no Sandbox's, so the answer is the same on every run.
 other_uid=00000000-0000-0000-0000-000000000000
 policy=legion-patch-answers-gateway-class
 apf_level=legion-patch-answers-reject
@@ -94,8 +37,6 @@ note() { echo "   $*"; }
 pass() { echo "ok $check ($((SECONDS - check_started))s)"; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
-# cleanup stops each kubectl proxy, tears the run down and prints its last line through
-# lib/run-verdict.sh: PASS only for a run that reached run_end, the script's last statement.
 cleanup() {
   local status=$? pid
   for pid in "${proxies[@]}"; do
@@ -109,10 +50,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# proxy NAME [KUBECTL FLAG…] starts `kubectl proxy`, with kind_k's kubeconfig and context and each
-# FLAG, on a port of 127.0.0.1 the kernel picks, and sets port to it. kubectl is started itself
-# rather than through kind_k: a function sent to the background runs in a subshell, and the EXIT
-# trap's kill of that subshell would leave its kubectl serving.
 proxy() {
   local name=$1 log=$work/proxy-$1.log pid
   shift
@@ -130,8 +67,6 @@ proxy() {
   note "kubectl proxy $name${*:+ ($*)} serves on 127.0.0.1:$port"
 }
 
-# header FILE NAME prints the value of the header NAME, in any case, of the last answer in FILE, a
-# curl -D file, or nothing where that answer has none.
 header() {
   awk -v want="${2,,}" '
     { sub(/\r$/, "") }
@@ -141,10 +76,6 @@ header() {
     END { print value }' "$1"
 }
 
-# answer NAME CODE HEADERS BODY writes $work/answers/NAME.json: the answer whose status is CODE,
-# whose headers are those of the last answer in HEADERS, a curl -D file, and whose body is the file
-# BODY, as {"code", "headers" (Retry-After and Content-Type, where sent), "body" (parsed as JSON,
-# or the string sent where it is no JSON)}.
 answer() {
   jq -n --argjson code "$2" --rawfile headers "$3" --rawfile body "$4" '
     ($headers | gsub("\r"; "") | split("\n\n") | map(select(test("\\S"))) | last // "" | split("\n")[1:]) as $lines
@@ -154,8 +85,6 @@ answer() {
      body: (try ($body | fromjson) catch $body)}' >"$work/answers/$1.json"
 }
 
-# send NAME BASE METHOD PATH [CONTENT-TYPE FILE] sends one request to BASE, a proxy's address,
-# with the file FILE as its body, writes its answer as answer does and sets code to its status.
 send() {
   local name=$1 base=$2 method=$3 path=$4 type=${5:-} data=${6:-} args
   args=(-sS -X "$method" -D "$work/answers/$name.headers" -o "$work/answers/$name.body" -w '%{http_code}')
@@ -167,9 +96,6 @@ send() {
   answer "$name" "$code" "$work/answers/$name.headers" "$work/answers/$name.body"
 }
 
-# capture NAME WANT BASE METHOD PATH [CONTENT-TYPE FILE] sends the request as send does and keeps
-# its answer as NAME.json of the evidence directory; it fails, naming the status and the body,
-# unless the status is WANT.
 capture() {
   local name=$1 want=$2
   shift 2
@@ -179,15 +105,10 @@ capture() {
   note "$2 $3 → $code, headers $(jq -c .headers "$evidence/$name.json"), body $(jq -c '.body | if type == "object" and .kind == "Status" then {reason, message} elif type == "object" then {kind, name: .metadata.name, uid: .metadata.uid} else . end' "$evidence/$name.json")"
 }
 
-# read_sandbox FILE writes the Sandbox as the API server holds it now to FILE, read through the
-# admin proxy.
 read_sandbox() {
   curl -fsS -o "$1" "$admin$sandboxes/$name" || fail "GET $sandboxes/$name: curl exited $?"
 }
 
-# marked FILE fails unless the Sandbox read into FILE is the one the run created (its uid), marked
-# `high` at counter "1", which a refused write's own tests rely on, and sets now_version to its
-# resourceVersion.
 marked() {
   local got now_uid now_class now_seq
   got=$(jq -r '[.metadata.uid, (.spec.podTemplate.metadata.labels["legion.dev/gateway-class"] // "none"), (.spec.podTemplate.metadata.annotations["legion.dev/gateway-class-seq"] // "none"), .metadata.resourceVersion] | join(" ")' "$1") ||
@@ -199,9 +120,6 @@ marked() {
   note "the Sandbox: uid $now_uid, resourceVersion $now_version, label $now_class, counter $now_seq"
 }
 
-# unchanged BEFORE fails unless the Sandbox read now has the uid, generation and spec of BEFORE, a
-# read made before a refused write, so the refusal changed nothing. A write of the Sandbox's status
-# by Agent Sandbox's controller moves its resourceVersion and none of the three.
 unchanged() {
   local state='{uid: .metadata.uid, generation: .metadata.generation, label: .spec.podTemplate.metadata.labels["legion.dev/gateway-class"], counter: .spec.podTemplate.metadata.annotations["legion.dev/gateway-class-seq"]}'
   read_sandbox "$work/after.json"
@@ -210,10 +128,6 @@ unchanged() {
   note "the Sandbox is unchanged: $(jq -c "$state" "$work/after.json")"
 }
 
-# level_manifest SHARES prints the PriorityLevelConfiguration the requests of legion/apf-limited go
-# to: Limited, rejecting what it cannot seat rather than queueing it, with SHARES nominal concurrency
-# shares, none lent and none borrowed. flowcontrol v1 takes zero shares: such a level has no seat
-# of its own.
 level_manifest() {
   cat <<EOF
 apiVersion: flowcontrol.apiserver.k8s.io/v1
@@ -231,10 +145,6 @@ spec:
 EOF
 }
 
-# burst URL N sends N GETs of URL at once, as the parallel transfers of one curl, each on a
-# connection of its own, and sets refused to the first one answered 429, the path of its headers
-# and body without their .headers and .body, or to nothing. $work/burst/codes holds a line
-# "<n> <status>" for each GET.
 burst() {
   local url=$1 n=$2 at args=()
   rm -rf "$work/burst"
@@ -286,7 +196,6 @@ note "kubelet $kubelet, API server $server, Agent Sandbox $agent_sandbox_version
 pass
 
 begin create
-# no-grant has no grant at all; apf-limited gets its grant to read Sandboxes in too-many-requests.
 kind_k -n legion create serviceaccount no-grant
 kind_k -n legion create serviceaccount apf-limited
 proxy admin
@@ -324,8 +233,6 @@ unchanged "$work/before.json"
 pass
 
 begin test-failed-resourceversion
-# An earlier version of the Sandbox: the one read before a write of the Sandbox's own metadata,
-# which moves its resourceVersion and leaves its spec, its template and its generation as they were.
 read_sandbox "$work/before.json"
 marked "$work/before.json"
 stale=$now_version
@@ -344,9 +251,6 @@ pass
 begin admission-denied
 read_sandbox "$work/before.json"
 marked "$work/before.json"
-# The mark taken off, the label and the counter in one patch that tests the uid and the counter:
-# its tests hold on this Sandbox (marked checked them), so only admission can refuse it.
-# admission-denied, forbidden and not-found send it.
 jq -n --arg uid "$uid" --arg class "$class_path" --arg seq "$seq_path" \
   '[{op: "test", path: "/metadata/uid", value: $uid}, {op: "test", path: $seq, value: "1"}, {op: "remove", path: $class}, {op: "remove", path: $seq}]' >"$work/remove.json"
 note "sent: $(jq -c . "$work/remove.json")"
@@ -384,8 +288,6 @@ spec:
       matchLabels:
         kubernetes.io/metadata.name: legion
 EOF
-# In force once a dry run of the removal is refused: a dry run goes through admission and stores
-# nothing, so a try the policy does not refuse yet leaves the Sandbox as it was.
 for try in $(seq 1 60); do
   send admission-probe "$admin" PATCH "$sandboxes/$name?dryRun=All" application/json-patch+json "$work/remove.json"
   [ "$code" = 200 ] || break
@@ -411,11 +313,6 @@ marked "$work/before.json"
 can=$(kind_k auth can-i patch sandboxes.agents.x-k8s.io -n legion --as=system:serviceaccount:legion:no-grant) || true
 [ "$can" = no ] || fail "kubectl auth can-i patch sandboxes as legion/no-grant answers $can, want no"
 note "kubectl auth can-i patch sandboxes.agents.x-k8s.io -n legion --as=system:serviceaccount:legion:no-grant → $can"
-# As the account through a kubectl proxy of its own that impersonates it (kubectl's --as): the
-# API server takes the impersonation from the run's admin and authorizes the request as
-# system:serviceaccount:legion:no-grant, with a ServiceAccount's groups, as it would the account's
-# own token. A token from `kubectl create token` would need a request outside the proxies, whose
-# own credential is the admin's client certificate, so --as keeps every request on the one path.
 proxy no-grant --as=system:serviceaccount:legion:no-grant
 capture forbidden 403 "http://127.0.0.1:$port" PATCH "$sandboxes/$name" application/json-patch+json "$work/remove.json"
 unchanged "$work/before.json"
@@ -439,9 +336,6 @@ unchanged "$work/before.json"
 pass
 
 begin too-many-requests
-# legion/apf-limited may read Sandboxes, so RBAC does not refuse the GETs that APF seats. The grant
-# is read before the FlowSchema exists: `kubectl auth can-i --as` asks as the account, and the
-# schema would send that question to the level too.
 kind_k create -f - <<'EOF'
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -474,9 +368,6 @@ for _ in $(seq 1 30); do
 done
 [ "$can" = yes ] || fail "kubectl auth can-i get sandboxes as legion/apf-limited answers $can within 30s, want yes"
 note "kubectl auth can-i get sandboxes.agents.x-k8s.io -n legion --as=system:serviceaccount:legion:apf-limited → $can"
-# The account's requests go to a level that seats none of them, by a FlowSchema whose
-# matchingPrecedence, 50, comes before every default schema that takes a ServiceAccount's
-# (service-accounts' is 9000).
 shares=0
 if ! made=$(level_manifest 0 | kind_k create -f - 2>&1); then
   note "the API server refuses a level of zero shares ($made); the level takes one"
@@ -509,8 +400,6 @@ schema_uid=$(kind_k get flowschema "$apf_level" -o jsonpath='{.metadata.uid}')
 level_uid=$(kind_k get prioritylevelconfiguration "$apf_level" -o jsonpath='{.metadata.uid}')
 proxy apf-limited --as=system:serviceaccount:legion:apf-limited
 limited=http://127.0.0.1:$port
-# In force once APF puts a GET as the account in the schema, which every answer it classifies
-# names in X-Kubernetes-PF-FlowSchema-UID, and RBAC lets it read (200) or APF refuses it (429).
 in_force() { [ "$schema" = "$schema_uid" ] && { [ "$code" = 200 ] || [ "$code" = 429 ]; }; }
 for try in $(seq 1 60); do
   send apf-probe "$limited" GET "$sandboxes/$name"
@@ -523,9 +412,6 @@ in_force ||
 note "the schema is in force: GET $try as legion/apf-limited answered $code at $shares shares"
 refused=
 [ "$code" != 429 ] || refused=$work/answers/apf-probe
-# APF may seat a request wider than its level's limit while the level runs none, so a lone GET at
-# zero shares can pass; GETs sent at once meet one running. Where zero shares refuse none of ten
-# bursts, the level takes one share and ten more bursts are sent.
 round=0
 while [ -z "$refused" ]; do
   round=$((round + 1))

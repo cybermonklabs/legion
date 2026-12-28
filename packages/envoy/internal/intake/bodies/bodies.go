@@ -1,13 +1,3 @@
-// Package bodies puts and deletes webhook body objects.
-// A put is the whole body, with nats.go's PutBytes, so each chunk but the last holds
-// nats.go's default 128 KiB, and with no description, headers or metadata, under a name whose
-// attempt id is at most MaxAttemptID bytes: so each meta record stays under 1,024 bytes,
-// which the stores' sizes count. A delete is two purges and writes nothing: first the object's
-// chunks, under the NUID its meta record names, then its meta subject below the sequence after
-// the meta record it read, so a meta record a later put wrote under the same name stays. Neither
-// program calls nats.go's Delete, which writes a delete marker first: a store with no age limit
-// keeps each marker for good, a full store refuses the marker, and a crash between its two steps
-// leaves the marker with the chunks gone.
 package bodies
 
 import (
@@ -21,24 +11,18 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-// MaxAttemptID is the longest attempt ID in an object's name, in bytes.
 const MaxAttemptID = 22
 
-// attemptSegment is the attempt's position in <route>.<token>.<digest>.<attempt>.
 const attemptSegment = 3
 
-// ErrName is wrapped by Put's refusal of a name that holds no attempt id, or one longer than
-// MaxAttemptID.
 var ErrName = errors.New("intake bodies: not an object name of a body store")
 
-// Store is one body store, opened, never made.
 type Store struct {
 	js      nats.JetStreamContext
 	bucket  string
 	objects nats.ObjectStore
 }
 
-// Open binds the body store bucket that js reaches; it makes nothing.
 func Open(js nats.JetStreamContext, bucket string) (*Store, error) {
 	objects, err := js.ObjectStore(bucket)
 	if err != nil {
@@ -47,14 +31,8 @@ func Open(js nats.JetStreamContext, bucket string) (*Store, error) {
 	return &Store{js: js, bucket: bucket, objects: objects}, nil
 }
 
-// Objects is the store as nats.go reads and lists it, as a stored delivery's read takes it
-// (delivery.Read).
 func (s *Store) Objects() nats.ObjectStore { return s.objects }
 
-// Put puts body whole as the object name, with no description, headers or metadata, and returns
-// once the store has acknowledged it. It refuses a name whose attempt id is absent or longer than
-// MaxAttemptID (ErrName). A store's refusal is returned as nats.go answers it, a full store's
-// among them.
 func (s *Store) Put(ctx context.Context, name string, body []byte) error {
 	segments := strings.Split(name, ".")
 	if len(segments) <= attemptSegment || segments[attemptSegment] == "" || len(segments[attemptSegment]) > MaxAttemptID {
@@ -64,12 +42,6 @@ func (s *Store) Put(ctx context.Context, name string, body []byte) error {
 	return err
 }
 
-// Delete deletes the object name with two purges and no write: first its chunks
-// ($O.<bucket>.C.<nuid>, the NUID of the meta record it reads), then its meta subject below the
-// sequence after that meta record (a purge with a sequence), so a meta record a later put wrote
-// under the same name stays, with its chunks. A delete stopped between its two purges leaves a
-// meta record whose chunks are gone, which a later Delete of the name removes. An object already
-// gone is deleted. A purge writes nothing, so a full store takes it.
 func (s *Store) Delete(ctx context.Context, name string) error {
 	stream := "OBJ_" + s.bucket
 	meta := "$O." + s.bucket + ".M." + base64.URLEncoding.EncodeToString([]byte(name))
@@ -95,9 +67,6 @@ func (s *Store) Delete(ctx context.Context, name string) error {
 	return nil
 }
 
-// purge sends request, a purge of stream, unless ctx has ended. nats.go v1.55.0's PurgeStream
-// reads no context among its options (only the request), so the purge is bounded by the JetStream
-// context's own wait, and ctx is read before it is sent.
 func (s *Store) purge(ctx context.Context, stream string, request *nats.StreamPurgeRequest) error {
 	if err := ctx.Err(); err != nil {
 		return err

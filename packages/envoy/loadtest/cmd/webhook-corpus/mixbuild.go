@@ -15,7 +15,6 @@ import (
 	"time"
 )
 
-// promAnswer is the Prometheus HTTP API's answer to an instant query.
 type promAnswer struct {
 	Status string `json:"status"`
 	Data   struct {
@@ -27,7 +26,6 @@ type promAnswer struct {
 	} `json:"data"`
 }
 
-// seriesText writes a series' labels as Prometheus writes them, sorted.
 func seriesText(labels map[string]string) string {
 	var parts []string
 	for _, name := range slices.Sorted(maps.Keys(labels)) {
@@ -36,19 +34,6 @@ func seriesText(labels map[string]string) string {
 	return "{" + strings.Join(parts, ", ") + "}"
 }
 
-// buildMix makes a mix file from a traffic read: one instant query's answer, a vector, of
-//
-//	sum by (route, event, action, hook) (increase(envoy_webhook_deliveries_total[<span>]))
-//	or
-//	sum by (route, le) (increase(envoy_webhook_body_bytes_bucket[<span>]))
-//
-// A sample with an le label is a route's body-size bucket; any other is a delivery count. Hooks
-// are summed, and event and action keep the listener's metric labels, including action none.
-// GitHub pairs the listener counted as other or with no upstream schema, and Slack kinds with
-// no generator body, are excluded with their share of the original read; retained shares are
-// normalized over retained deliveries. A route's histogram holds all its deliveries, excluded
-// pairs' included, since its buckets carry no event or action. Deliveries above a route's largest
-// finite bound are counted at that bound.
 func buildMix(read []byte, readName, reading string) (*mixFile, error) {
 	var answer promAnswer
 	if err := json.Unmarshal(read, &answer); err != nil {
@@ -70,7 +55,6 @@ func buildMix(read []byte, readName, reading string) (*mixFile, error) {
 	hooks := map[string]bool{}
 	var problems []string
 	evaluated := 0.0
-	// Count totals in input order so fractional sums are reproducible.
 	total, originalTotal := 0.0, 0.0
 	for _, sample := range answer.Data.Result {
 		labels := sample.Metric
@@ -133,8 +117,6 @@ func buildMix(read []byte, readName, reading string) (*mixFile, error) {
 			}
 			continue
 		}
-		// The listener serves a zero-valued cell for each action of an event that had a delivery,
-		// Slack's other included, though it counts each Slack delivery with the action none.
 		if v == 0 {
 			continue
 		}
@@ -230,7 +212,6 @@ func buildMix(read []byte, readName, reading string) (*mixFile, error) {
 	return mix, nil
 }
 
-// encodeMix is a mix file's text.
 func encodeMix(mix *mixFile) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)

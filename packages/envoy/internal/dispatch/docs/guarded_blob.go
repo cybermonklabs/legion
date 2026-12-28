@@ -7,9 +7,6 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
-// splitGuardedBlob cuts the ranges a blob's own read returned in the same snapshot. Single-blob
-// readers aggregate the bigint triples as JSON in their one statement, so neither a landing nor
-// a refusal can remove a marker between the read of its blob and the read of its markers.
 func splitGuardedBlob(update, markers []byte) (kept, guarded []byte, err error) {
 	if len(markers) == 0 || string(markers) == "null" {
 		return update, nil, nil
@@ -25,9 +22,6 @@ func splitGuardedBlob(update, markers []byte) (kept, guarded []byte, err error) 
 	return cutRanges(update, ranges)
 }
 
-// incrementalWithGuarded preserves GetUpdate's incremental bytes, including ordinary pending
-// structs. Only a guarded landing's committed diff is added; encoding the scratch document would
-// instead discard an incomplete guarded group and could change the incremental update's shape.
 func incrementalWithGuarded(kept, guarded []byte, maxPending int) ([]byte, error) {
 	if len(guarded) == 0 {
 		return kept, nil

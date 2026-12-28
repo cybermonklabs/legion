@@ -9,14 +9,8 @@ import (
 	"strings"
 )
 
-// LintPackagesDir is the directory in PackageDir that holds the lint's package patterns, one marker
-// file for each, so that two changes that each add a package each add a file and edit none.
 const LintPackagesDir = "lint-packages"
 
-// LintMarker is the name of the marker file of a lint pattern in LintPackagesDir: the pattern
-// without its leading ./ and its trailing /..., each / written as --, so that ./cmd/dispatch-grant/...
-// is cmd--dispatch-grant. The marker holds the pattern, and a reader takes the pattern from the
-// file, never from its name.
 func LintMarker(pattern string) (string, error) {
 	dir, ok := strings.CutPrefix(pattern, "./")
 	if ok {
@@ -28,10 +22,6 @@ func LintMarker(pattern string) (string, error) {
 	return strings.ReplaceAll(dir, "/", "--"), nil
 }
 
-// ReadLintPackages reads the lint's package patterns from the markers of LintPackagesDir in repo,
-// the repository's tree: the pattern that each marker holds, sorted. An absent directory holds no
-// marker, as git keeps no empty directory. A marker that holds no pattern or more than one, and a
-// directory among the markers, are errors.
 func ReadLintPackages(repo fs.FS) ([]string, error) {
 	dir := path.Join(PackageDir, LintPackagesDir)
 	entries, err := fs.ReadDir(repo, dir)

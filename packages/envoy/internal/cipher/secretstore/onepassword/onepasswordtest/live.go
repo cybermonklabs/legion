@@ -15,12 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
 )
 
-// What the runs against a real vault share, under -tags onepasswordlive: the store's own live
-// tests (onepassword/live_test.go) and cmd/cipher's e2e forms on the test vault.
-
-// VaultTitle resolves a vault ID to its title with the SDK, signed in with token: it lists the
-// vaults the token can see, a read-only call that touches no item, and answers the title of the
-// one whose ID is id, or an error where the token sees none. GuardLiveVault takes it as resolve.
 func VaultTitle(token string) func(ctx context.Context, id string) (string, error) {
 	return func(ctx context.Context, id string) (string, error) {
 		client, err := sdk.NewClient(ctx, sdk.WithServiceAccountToken(token), sdk.WithIntegrationInfo("cipher live test", "1"))
@@ -40,7 +34,6 @@ func VaultTitle(token string) func(ctx context.Context, id string) (string, erro
 	}
 }
 
-// LivePrefix is a title prefix of this run's own, so two runs never meet.
 func LivePrefix(tb testing.TB) string {
 	tb.Helper()
 	var nonce [4]byte
@@ -50,9 +43,6 @@ func LivePrefix(tb testing.TB) string {
 	return "cipher-live-" + hex.EncodeToString(nonce[:]) + "-"
 }
 
-// ArchiveUnder archives every active item of the vault whose title holds prefix, a prefix of this
-// run's own (LivePrefix): the items a run made, an outside one ("x" before the prefix) among them,
-// and every item the writer under test made, which the run cannot know by id.
 func ArchiveUnder(tb testing.TB, client onepassword.Client, prefix string) {
 	tb.Helper()
 	overviews, err := client.List(context.Background())

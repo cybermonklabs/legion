@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A follower row an earlier build wrote names no node. Once the ask's node stands, a follow by the
-// same session marks the row with that node (queueFollow's `on conflict ... do update`) and states
-// the ask node's followed_by to the session once, dated by the row's own since; a second follow
-// finds the row marked and states nothing more. root-deletes.txt lists that mark as
-// follower-row-mark.
 func TestAFollowMarksTheFollowerRowAnEarlierBuildWroteWithNoNode(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -72,11 +67,6 @@ func TestAFollowMarksTheFollowerRowAnEarlierBuildWroteWithNoNode(t *testing.T) {
 	}
 }
 
-// A planned follow whose statement does not mark the follower row as the plan read it stops the
-// write, and the refusal names the ask and not the following session. The plan reads no follower
-// row, so it plans to mark a new one; a follow by the same session marks that row in the same
-// transaction before the plan is queued, so the planned statement finds the row marked already and
-// marks nothing.
 func TestAFollowWhoseStatementDisagreesWithItsPlanIsRefusedWithoutTheSession(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)

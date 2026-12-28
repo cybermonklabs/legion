@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// blockChange is a change to a document's top-level blocks, of a kind the test tallies, with the
-// runs Layout.Splice reads it as and what spliceGuardOf reads of it: for each new block the old
-// block it keeps or changes, -1 for one inserted, whether it changed, and each old block deleted.
 type blockChange struct {
 	kind, name string
 	next       *Node
@@ -21,8 +18,6 @@ type blockChange struct {
 	deleted    []int
 }
 
-// blockChanger makes a blockChange to old one step at a time, in document order: at is the next old
-// block the change has not taken.
 type blockChanger struct {
 	old    *Node
 	at     int
@@ -39,7 +34,6 @@ func (c *blockChanger) add(block *Node, from int, changed bool) {
 	c.change.changed = append(c.change.changed, changed)
 }
 
-// keep keeps the next blocks old blocks.
 func (c *blockChanger) keep(blocks int) *blockChanger {
 	if blocks == 0 {
 		return c
@@ -52,7 +46,6 @@ func (c *blockChanger) keep(blocks int) *blockChanger {
 	return c
 }
 
-// replace changes the next old block into block.
 func (c *blockChanger) replace(block *Node) *blockChanger {
 	c.add(block, c.at, true)
 	c.at++
@@ -60,14 +53,12 @@ func (c *blockChanger) replace(block *Node) *blockChanger {
 	return c
 }
 
-// insert inserts block before the next old block.
 func (c *blockChanger) insert(block *Node) *blockChanger {
 	c.add(block, -1, true)
 	c.change.runs = AppendBlockRun(c.change.runs, BlockInserted, 1)
 	return c
 }
 
-// remove deletes the next old block.
 func (c *blockChanger) remove() *blockChanger {
 	c.change.deleted = append(c.change.deleted, c.at)
 	c.at++
@@ -75,13 +66,11 @@ func (c *blockChanger) remove() *blockChanger {
 	return c
 }
 
-// done keeps every old block left.
 func (c *blockChanger) done() blockChange {
 	c.keep(len(c.old.Children) - c.at)
 	return c.change
 }
 
-// edited is block with " edited" appended to its last text, or nil where it holds no text.
 func edited(block *Node) *Node {
 	changed := cloneNode(block)
 	texts := collect(changed, func(n *Node) bool { return n.Type == "text" && n.Text != "" })
@@ -92,11 +81,6 @@ func edited(block *Node) *Node {
 	return changed
 }
 
-// insertedBlocks are the blocks the test inserts into doc, each identified, so the offsets a
-// splice answers include theirs: a paragraph whose text is shaped like a reference to each footnote
-// label doc defines, which escapes only where the splice reads the labels the whole render reads; a
-// bullet list and an ordered list, which take the other marker beside a list of their kind; and a
-// callout, a typed block whose offsets carry its attributes.
 func insertedBlocks(t *testing.T, doc *Node, mint func() string) []*Node {
 	t.Helper()
 	text := "Inserted text naming [^x]"
@@ -117,9 +101,6 @@ func insertedBlocks(t *testing.T, doc *Node, mint func() string) []*Node {
 	return blocks
 }
 
-// blockChangesOf is every change the test splices into doc: each block changed, each inserted
-// block before, between and after doc's blocks, each block deleted, a block moved to the end, and
-// one change that inserts, deletes and changes at once.
 func blockChangesOf(t *testing.T, doc *Node, mint func() string) []blockChange {
 	t.Helper()
 	blocks := len(doc.Children)
@@ -149,12 +130,6 @@ func blockChangesOf(t *testing.T, doc *Node, mint func() string) []blockChange {
 	return changes
 }
 
-// spliceGuardOf names the guard of Layout.Splice that covers change, a change to old whose whole
-// rendering layout records, or "" where none does. It reads the documents themselves, not what
-// Splice reads of them: the whole render of the old document, with the bytes each kept block
-// starts with, which blocks hold a footnote definition, the list markers of each whole document
-// (otherListMarkers over it as written), and the whole render of the new document, with the blocks
-// whose tables that render records as charging span cells.
 func spliceGuardOf(old *Node, layout *Layout, change blockChange) string {
 	next := change.next
 	switch {
@@ -170,8 +145,6 @@ func spliceGuardOf(old *Node, layout *Layout, change blockChange) string {
 			if from < 0 || change.changed[index] || (index == 0) == (from == 0) {
 				continue
 			}
-			// A U+FEFF of the text that starts the kept block is written as the reference in the
-			// first place and as itself elsewhere.
 			mark := text.ByteOrderMark
 			if from == 0 {
 				mark = leadingMarkReference
@@ -230,13 +203,6 @@ func spliceGuardOf(old *Node, layout *Layout, change blockChange) string {
 	return ""
 }
 
-// TestSpliceOfInsertedAndDeletedBlocksEqualsTheWholeRender splices changes that insert and delete
-// top-level blocks into the rendering of every document of testdata/corpus: each block changed, a
-// block inserted before, between and after its blocks, each block deleted, a block moved, and a
-// change that inserts, deletes and changes at once (blockChangesOf). Layout.Splice answers the
-// markdown, the layout and the block offsets RenderWithLayout answers for the new document
-// (assertSpliceIsWhole), or declines, and it declines only where one of its guards names the case
-// (spliceGuardOf).
 func TestSpliceOfInsertedAndDeletedBlocksEqualsTheWholeRender(t *testing.T) {
 	t.Parallel()
 	minted := 0
@@ -280,13 +246,6 @@ func TestSpliceOfInsertedAndDeletedBlocksEqualsTheWholeRender(t *testing.T) {
 	}
 }
 
-// TestSpliceDeclinesADeletionThatChangesAKeptBlockOrTheSpanTotal deletes a block whose deletion
-// changes what a whole render of the new document writes or records outside that block: the
-// definition of a footnote label, beside a kept paragraph whose text is shaped like a reference to
-// it, which the whole render then writes unescaped; and a table that charged span cells, whose
-// charge the whole render then no longer records. The corpus holds neither shape, so
-// TestSpliceOfInsertedAndDeletedBlocksEqualsTheWholeRender passes with the deleted-block half of G4
-// or of G6 taken away. Splice declines each, and spliceGuardOf names the guard.
 func TestSpliceDeclinesADeletionThatChangesAKeptBlockOrTheSpanTotal(t *testing.T) {
 	t.Parallel()
 	defined, err := Parse("Text shaped like \\[^a] here.\n\n[^a]: Note.\n\nAnother paragraph.\n")
@@ -297,8 +256,6 @@ func TestSpliceDeclinesADeletionThatChangesAKeptBlockOrTheSpanTotal(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Markdown carries no span: the first body cell spans two columns, as a table pasted from HTML
-	// holds.
 	body := spanned.Children[1].Children[1]
 	cell, ok := body.Children[0].Attrs.Core.(TableCellAttrs)
 	if !ok {

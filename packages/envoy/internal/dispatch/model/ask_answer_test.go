@@ -7,12 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model/answercases"
 )
 
-// TestAnAnswerReadsAsOneLineByTheSharedCases reads the shared answer cases
-// (testdata/cases/ask-answer-lines.json) through AskAnswer.Line: the labels and the text of each
-// row read as the row's line. Each row is read twice: as the answer a Go caller builds, whose
-// null selected is nil and whose null text is nil, and as the answer decoded from the row
-// (UnmarshalJSON), as an ask's row and an event's payload are decoded, whose null selected is an
-// empty list.
 func TestAnAnswerReadsAsOneLineByTheSharedCases(t *testing.T) {
 	for _, c := range answercases.Read(t, "testdata/cases/ask-answer-lines.json") {
 		built := AskAnswer{Selected: c.Labels, Text: c.Written}

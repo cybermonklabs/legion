@@ -26,9 +26,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// Both binds are blocked in the first row: even a process that tries to listen and then exits
-// cannot pass by never answering a probe. The second row can serve, so the old server's owning
-// start is also distinguishable from a refusal caused by the fixture's held ports.
 func TestAServerWhoseBusHoldsNoStreamExitsNamingIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -45,7 +42,13 @@ func TestAServerWhoseBusHoldsNoStreamExitsNamingIt(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		held bool
-	}{{"cannot bind either port", true}, {"can serve if it does not refuse", false}} {
+		step string
+	}{
+		{"cannot bind either port", true, "off"},
+		{"can serve if it does not refuse", false, "off"},
+		{"cannot bind either port with the step on", true, "on"},
+		{"can serve if it does not refuse with the step on", false, "on"},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, url := testnats.Start(t)
 			conn, js := streamCheckBus(t, url)
@@ -61,6 +64,7 @@ func TestAServerWhoseBusHoldsNoStreamExitsNamingIt(t *testing.T) {
 			t.Cleanup(github.Close)
 			opts := dispatchOptions{NATSURL: url, SkipProvision: true, Env: githubAppEnv(t, github.URL)}
 			opts.Env["DISPATCH_PPROF_PORT"] = "0"
+			opts.Env["DISPATCH_MIGRATE_STEP"] = tc.step
 			if tc.held {
 				opts.BindPort = refusedDispatchPort(t)
 				opts.Env["DISPATCH_PPROF_PORT"] = strconv.Itoa(refusedDispatchPort(t))
@@ -160,8 +164,6 @@ func TestAServerWhoseBusAnswersLateWithoutTheStreamReportsIt(t *testing.T) {
 	p.call(t, http.MethodGet, "/api/v1/projects", "", http.StatusOK)
 }
 
-// The missing stream leaves a publish owed, not a failed probe or a published event. The
-// priority and the durable subscription command exercise the two kinds of event that owe no send.
 func TestALostStreamShowsByNameAndItsEventWaitsInTheOutbox(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -191,8 +193,6 @@ func TestALostStreamShowsByNameAndItsEventWaitsInTheOutbox(t *testing.T) {
 
 	key, _ := p.createIssue(t)
 	issue := waitForStreamCheckBackoff(t, database, key, "no responders")
-	// Begin observing only after the issue publish has counted "no responders": a core
-	// subscription would otherwise keep NATS from returning that error.
 	observed, err := conn.SubscribeSync("notifications.>")
 	if err != nil {
 		t.Fatal(err)
@@ -253,8 +253,6 @@ func TestAnEventAnotherStreamWouldStoreStaysPending(t *testing.T) {
 	p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{NATSURL: url})
 	p.waitHealthy(t)
 	bustest.RemoveStream(t, js)
-	// Deleting the account's last stream leaves a goroutine removing its empty directories.
-	// The next create must not race that removal.
 	testnats.AwaitStreamDeleteCleanups(t)
 	const other = "OTHER_DISPATCH_ISSUES"
 	bustest.TakeSubjectsInto(t, conn, other, []string{"notifications.dispatch.issue.>"})
@@ -282,7 +280,6 @@ func streamCheckBus(t *testing.T, url string) (*natsgo.Conn, natsgo.JetStreamCon
 	return conn, js
 }
 
-// The health and metric reads share one 15-second bound, the follow interval plus one read.
 func waitForStreamHealthAndMetric(t *testing.T, p *dispatchProcess, missing []string, gauge int) {
 	t.Helper()
 	line := fmt.Sprintf("envoy_dispatch_nats_stream_missing{stream=%q} %d\n", bus.Stream, gauge)

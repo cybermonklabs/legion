@@ -12,26 +12,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/googleidentity"
 )
 
-// An agent-secrets built with the tag cipher_test_backoff is the exec tests' hooked build
-// (exec_wait_test.go, buildRecordingBackoff): only tests make that build, and no other build has
-// this file. Its init locks the main goroutine to the process's main thread (runtime.LockOSThread
-// in an init function runs main on that thread), so the exec form's loop, which reads each status
-// answer and sends the release, runs on that one thread, whose run delay the tests' fake broker
-// reads. The variables it reads are the tests' waitLimitEnv, backoffVirtualEnv, helperPatienceEnv,
-// backoffLogEnv and backoffClockEnv. Where AGENT_SECRETS_TEST_WAIT_LIMIT is set, it sets
-// pollWaitLimit to it, or, for a value that is not a whole number of seconds from 1 to
-// record.MaxRequestWaitSeconds, names the variable on stderr and exits 2 before the program asks
-// anything. It reads AGENT_SECRETS_TEST_BACKOFF_VIRTUAL and AGENT_SECRETS_TEST_HELPER_PATIENCE the
-// same way before it looks at AGENT_SECRETS_TEST_BACKOFF_LOG, and sets helperConnectPatience to the
-// latter, so a row that records no backoff still takes the patience. And where
-// AGENT_SECRETS_TEST_BACKOFF_LOG is set, it makes pollBackoff record each requested sleep, the exec
-// form's and machine login's. A row on a fake clock replaces that sleep with a POST to
-// AGENT_SECRETS_TEST_BACKOFF_CLOCK's URL (the virtual-clock row's broker moves its clock there, and
-// tracedMachineLogin's server adds the sleep to its trace), and a row that sets
-// AGENT_SECRETS_TEST_BACKOFF_VIRTUAL with a move of the build's own clock (pollNow); without either,
-// the build sleeps each backoff on the real clock.
 func init() {
 	runtime.LockOSThread()
 	if limit, set := os.LookupEnv("AGENT_SECRETS_TEST_WAIT_LIMIT"); set {
@@ -61,6 +45,18 @@ func init() {
 			os.Exit(2)
 		}
 		helperConnectPatience = patience
+	}
+	if value, set := os.LookupEnv("AGENT_SECRETS_TEST_PEER_PATIENCE"); set {
+		patience, err := time.ParseDuration(value)
+		if err != nil || patience <= 0 {
+			fmt.Fprintf(os.Stderr, "AGENT_SECRETS_TEST_PEER_PATIENCE=%q: want a Go duration above 0\n", value)
+			os.Exit(2)
+		}
+		identityDeadline = max(identityDeadline, patience)
+		clientTimeout = max(clientTimeout, patience)
+		sourceSettingsTimeout = max(sourceSettingsTimeout, patience)
+		googleidentity.StretchBoundsForTest(patience)
+		cipherclient.StretchTimeoutsForTest(patience)
 	}
 	path := os.Getenv("AGENT_SECRETS_TEST_BACKOFF_LOG")
 	if path == "" {

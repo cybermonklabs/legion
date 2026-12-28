@@ -8,8 +8,9 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/plans", Auth: authAny, Versions: onlyV2,
-		Read: s.declaredRead("GET /api/v1/projects/{key}/plans"),
+		Method: http.MethodGet, Pattern: "/projects/{key}/plans", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+		Sight: sightPath,
+		Read:  s.declaredRead("GET /api/v1/projects/{key}/plans"),
 		Description: "The finished issues of the project, those whose status is done and whose closed_at is set, " +
 			"newest close first, their close within from and to on closed_at, RFC3339, from inclusive and to exclusive " +
 			"(400 INVALID_QUERY when from is not before to): each {issue, title, closed_at, plan, ratings, " +

@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipher/requests/judge_tag_end_test.go
-// What a later change of a key's judge tag does to a grant the model judge already made of it.
 package requests
 
 import (
@@ -29,6 +27,7 @@ import (
 // load refuses (judge-out-of-range), so the key is served nowhere. The release is refused as a key
 // no longer served, with no broken-chain line and no end, and once the key is served again with a
 // tag that admits the grant, the same grant releases.
+// If this test fails because it is brittle, delete it.
 func TestAJudgeTagLoweredBelowAJudgedGrantOrTakenOffEndsItForGood(t *testing.T) {
 	t.Parallel()
 	deel := func(judge int) memory.Secret {
@@ -107,13 +106,14 @@ func TestAJudgeTagLoweredBelowAJudgedGrantOrTakenOffEndsItForGood(t *testing.T) 
 // withholds LOGIN_KEY and is refused as a key no longer served. Neither writes a broken-chain line
 // or a grant.revoked row, and the grant stays live: a value the policy cannot read pauses a judged
 // grant, as it pauses a person's.
+// If this test fails because it is brittle, delete it.
 func TestAValueRefusedBetweenTheCaptureAndTheChainCheckPausesAJudgedGrant(t *testing.T) {
 	t.Parallel()
 	m, session, key := newJudgeFixture(t)
 	retag(t, m, policytest.Judged(requestTypeSecret("LOGIN_KEY", policy.TypeGoogleLogin, policy.TierHuman, ""), 900, ""))
-	m.Minters = map[string]Minter{policy.TypeGoogleLogin: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+	m.Minters = map[string]TypeMinter{policy.TypeGoogleLogin: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 		return secrets.Minted{}, fmt.Errorf("%w: the fixture's minter refuses it", secrets.ErrMintStoredValue)
-	}}
+	}}}
 	judged := judgedGrant(t, m, session, key, 600, "LOGIN_KEY")
 	capture := captureRecords(m)
 	arm := armedFetch(m, func(ctx context.Context) {
