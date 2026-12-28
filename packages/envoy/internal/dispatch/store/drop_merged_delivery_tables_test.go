@@ -99,7 +99,7 @@ func TestTheMergedDeliveryTablesGoOnceTheirRowsStandInTheNewPlaces(t *testing.T)
 		changeRow(t, database, insertMergedStaging, mergedStagingStarted)
 		var found int
 		if err := database.Pool.QueryRow(t.Context(), `select count(*) from merge_bot_stagings where repo = 'acme/merged' and sha is not null
-			and merge_bot_member_keys(members) @> array['[[7, "first"]]']`).Scan(&found); err != nil || found != 2 {
+			and merge_bot_member_keys(members) @> merge_bot_member_keys('[{"number":7,"head":"first"}]')`).Scan(&found); err != nil || found != 2 {
 			t.Fatalf("after %d a prefix finds %d stagings (%v), want 2", version, found, err)
 		}
 		changeRow(t, database, `delete from merge_bot_stagings where id = $1`, mergedStagingStarted)

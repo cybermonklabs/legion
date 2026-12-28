@@ -80,7 +80,9 @@ begin
         where not exists (
             select from public.merge_bot_stagings staging
             where staging.repo = held.repo and staging.id = held.staging and staging.sha is not null
-                and (public.merge_bot_member_keys(staging.members))[held.prefix_length] = held.prefix_key
+                and (select jsonb_agg(jsonb_build_array((m->>'number')::int, m->>'head') order by ord)
+                    from jsonb_array_elements(staging.members) with ordinality as entries(m, ord)
+                    where ord <= held.prefix_length)::text = held.prefix_key
                 and (held.prefix_length = jsonb_array_length(staging.members)) = held.is_whole)
     loop
         if compared.missing > 0 then
