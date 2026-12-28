@@ -166,13 +166,13 @@ func (s *server) createAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) requireAgentTokenV2(w http.ResponseWriter, r *http.Request, owner, id string) bool {
 	stop := authTimeOf(r.Context()).span()
-	held, err := s.holdsV2(r.Context(), id, "agent token", `select exists (
+	read := s.readHeldV2(r.Context(), id, "agent token", `select exists (
 		select 1 from agent_tokens where id = $1 and owner = $2
 		union all
 		select 1 from agent_read_tokens where id = $1 and owner = $2
 	)`, owner)
 	stop()
-	return s.refuseUnlessHeld(w, r, held, err, errorf(apicode.AgentTokenNotFound, "you hold no agent token %s", id))
+	return s.requireHeldV2(w, r, read, errorf(apicode.AgentTokenNotFound, "you hold no agent token %s", id))
 }
 
 func (s *server) revokeAgentTokenV2(w http.ResponseWriter, r *http.Request) {
@@ -344,11 +344,11 @@ func markTargetID(kind, id string) string {
 }
 
 func (s *server) requireThreadV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "thread", `
+	return s.requireHeldV2(w, r, s.readHeldV2(r.Context(), id, "thread", `
 		select exists (select 1 from asks where id = $1)
 		    or exists (select 1 from comments where id = $1 and ask_id is null and reply_to is null)
 		    or exists (select 1 from messages where id = $1 and in_reply_to is null)
-	`, errorf(apicode.ThreadNotFound, "no ask, root comment or root message has the id %s", id))
+	`), errorf(apicode.ThreadNotFound, "no ask, root comment or root message has the id %s", id))
 }
 
 func (s *server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind, id string) bool {

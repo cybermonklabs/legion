@@ -213,7 +213,7 @@ var namedByTheirCaller = []string{
 	"api.queryProjectControllerMatch", "api.projectControllerMatches",
 	"api.(*server).goingSignInStands", "api.goingSignInCurrent", "api.(*server).goingMembershipStands",
 	"api.currentGoingMembership", "identity.(*Membership).ConfirmCurrent",
-	"api.closureBudget.Query", "refs.taggedQueryer.Query", "refs.taggedQueryer.QueryRow", "api.(*server).holdsV2", "api.(*server).requireHeldV2", "api.projectNamedPeople", "goingrun.Read",
+	"api.closureBudget.Query", "refs.taggedQueryer.Query", "refs.taggedQueryer.QueryRow", "api.(*server).readHeldV2", "api.projectNamedPeople", "goingrun.Read",
 	"identity.CookieIdentity.Principal", "graphstore.ScopeOf", "specresults.IsProjectsDefaultRepository",
 }
 
@@ -503,7 +503,7 @@ func planGateRows(t *testing.T, gates *gateReads) []gateRow {
 		{"a person's read of the GitHub account their sign-in linked", "api.TimePrincipal", http.StatusOK, func() *httptest.ResponseRecorder {
 			return dispatchRequest(t, w.alice, http.MethodGet, "/api/v2/me/github-account", nil, "")
 		}},
-		{"a person's read of a run's plan", "api.(*planBackend).project", http.StatusOK, func() *httptest.ResponseRecorder {
+		{"a person's read of a run's plan", "api.(*planBackend).issue", http.StatusOK, func() *httptest.ResponseRecorder {
 			response := dispatchRequest(t, w.alice, http.MethodGet, path+"/plan", nil, "")
 			plan = decodeBody[goingplan.Plan](t, response)
 			return response
@@ -543,6 +543,7 @@ func snippetGateRows(t *testing.T, gates *gateReads) []gateRow {
 		store: storetest.TracedStore(t, database, gates), metrics: metrics.New(), serve: gates.serve,
 		identity: &onePrincipalIdentity{header: headerIdentity(database), login: "alice", principal: drivePrincipal},
 	})
+	rig.github.private = true
 	rig.privateProjectNaming(t, "VAULT", snippetRepository)
 	linkGitHubAccount(t, database, "alice", drivePrincipal, "a-linked-token-not-a-secret", "a-refresh-token-not-a-secret")
 	seedPeople(t, database, "bob")

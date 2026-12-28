@@ -965,20 +965,24 @@ func TestTheWaitForThePodsBindingsIsObservedWhereItOnlyDecidesWhatItsCallerSees(
 	createReferenceAPIProject(t, handler, "ROST")
 	createReferenceAPIProject(t, handler, "HIDE")
 	seedExec(t, database, "a project of another person's made private", `update projects set owner = 'bob', visibility = 'private' where key = 'HIDE'`)
+	seedExec(t, database, "the sessions' projects marked filled", `insert into session_projects_filled default values on conflict do nothing`)
 	seedExec(t, database, "the seen session's project", `insert into session_projects (session_id, project_key) values ('ses-seen', 'ROST')`)
 	for _, row := range []struct {
 		name, target string
 		access       bool
+		answers      []string
 	}{
-		{"the roster, with a session hidden from its caller", "/api/v2/agents", true},
-		{"the pods of a session hidden from their caller", "/api/v2/agents/pods?id=ses-of-a-pod", true},
-		{"the pods of a session their caller sees and a hidden one", "/api/v2/agents/pods?id=ses-of-a-pod&id=ses-seen", false},
+		{"the roster, with a session hidden from its caller", "/api/v2/agents", true, []string{"ses-of-a-pod", "ses-seen"}},
+		{"the pods of a session hidden from their caller", "/api/v2/agents/pods?id=ses-of-a-pod", true, []string{"ses-of-a-pod"}},
+		{"the pods of a session their caller sees and a hidden one", "/api/v2/agents/pods?id=ses-of-a-pod&id=ses-seen", false, []string{"ses-of-a-pod", "ses-seen"}},
 	} {
 		before, spent, began := authCounts(t, registry), authSum(t, registry, authHeader), time.Now()
 		response := dispatchRequest(t, handler, http.MethodGet, row.target, nil, "alice")
 		took := time.Since(began)
-		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "ses-of-a-pod") {
-			t.Errorf("%s: %d %s, want 200 with the caller's own session", row.name, response.Code, response.Body.String())
+		for _, session := range row.answers {
+			if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), session) {
+				t.Errorf("%s: %d %s, want 200 with %s", row.name, response.Code, response.Body.String(), session)
+			}
 		}
 		if took < bindingsHeld {
 			t.Errorf("%s took %s, so it read no bindings", row.name, took)

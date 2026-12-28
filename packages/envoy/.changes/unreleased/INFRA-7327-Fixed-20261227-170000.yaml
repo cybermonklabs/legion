@@ -6,5 +6,5 @@ body: |-
   Checks that run beside each other count once, for the time they took together, and a socket's upgrade is observed once its admission has finished.
   A document socket's upgrade and a GitHub account link that are refused for the kind of token they present are now counted, under that token's label.
   The series' name, labels and buckets are unchanged, so its values rise where the added reads take time.
-  Rules on who may make one change to a record, waits on GitHub, reads inside an agent's run, a socket's later checks and a stream's polls stay outside it.
+  Rules on who may make one change to a record, waits on GitHub, reads and writes inside an agent's run, a socket's later checks and a stream's polls stay outside it.
 time: 2026-12-27T17:00:00Z

@@ -785,11 +785,11 @@ each request and each socket upgrade spends resolving its credential and decidin
 sees and what its credential covers. Reads that run side by side count once, for the time they took
 together. It leaves out the handler's other work, rules on who may make one change to a record (its
 assignee, a role that approves), waits on GitHub (the refresh of a linked account's token, and the
-recheck of what GitHub lets a snippet's reader see, with the recheck's own statements), reads inside
-an agent's run, an open socket's later checks, a stream's polls, and access conditions inside a
-statement that reads content.
-`POST /api/v2/me/push-subscriptions` has such a statement when it enrolls a first device, so only
-its credential's time counts there.
+recheck of what GitHub lets a snippet's reader see, with the recheck's own statements), reads and
+writes inside an agent's run, an open socket's later checks, a stream's polls, and access conditions
+inside a statement that reads content, with the grants that such a statement resolves itself.
+`GET /api/v1/inbox` and `GET /api/v1/asks/open` have such a statement, and so does
+`POST /api/v2/me/push-subscriptions` when it enrolls a first device.
 The buckets are `0.0025`, `0.005`, `0.01`, `0.025`, `0.05`, `0.1`, `0.25`, `0.5` and `1` second.
 
 `envoy_dispatch_http_request_duration_seconds` is a histogram of the server's time for each

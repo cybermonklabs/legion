@@ -203,38 +203,37 @@ type createHandoffV2Input struct {
 	StepSession *string      `json:"step_session"`
 }
 
-func (s *server) requireHeldV2(w http.ResponseWriter, r *http.Request, id, what, exists string, missing error) bool {
-	held, err := s.holdsV2(r.Context(), id, what, exists)
-	return s.refuseUnlessHeld(w, r, held, err, missing)
+type heldV2 struct {
+	held bool
+	err  error
 }
 
-func (s *server) holdsV2(ctx context.Context, id, what, exists string, more ...any) (held bool, err error) {
-	if _, err := uuid.Parse(id); err != nil || hidesID(ctx, id) {
-		return false, nil
+func (s *server) readHeldV2(ctx context.Context, id, what, exists string, more ...any) (read heldV2) {
+	if _, err := uuid.Parse(id); err == nil && !hidesID(ctx, id) {
+		if err := s.deps.Store.Pool.QueryRow(ctx, exists, append([]any{id}, more...)...).Scan(&read.held); err != nil {
+			read.err = fmt.Errorf("read whether the %s exists: %w", what, err)
+		}
 	}
-	if err := s.deps.Store.Pool.QueryRow(ctx, exists, append([]any{id}, more...)...).Scan(&held); err != nil {
-		return false, fmt.Errorf("read whether the %s exists: %w", what, err)
-	}
-	return held, nil
+	return read
 }
 
-func (s *server) refuseUnlessHeld(w http.ResponseWriter, r *http.Request, held bool, err, missing error) bool {
+func (s *server) requireHeldV2(w http.ResponseWriter, r *http.Request, read heldV2, missing error) bool {
 	switch {
-	case err != nil:
-		s.writeHandlerError(w, r, err)
-	case !held:
+	case read.err != nil:
+		s.writeHandlerError(w, r, read.err)
+	case !read.held:
 		s.writeHandlerError(w, r, missing)
 	}
-	return held
+	return read.err == nil && read.held
 }
 
 func (s *server) requireCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "comment", `select exists (select 1 from comments where id = $1)`,
+	return s.requireHeldV2(w, r, s.readHeldV2(r.Context(), id, "comment", `select exists (select 1 from comments where id = $1)`),
 		errorf(apicode.CommentNotFound, "no comment has the id %s", id))
 }
 
 func (s *server) requireMessageV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "message", `select exists (select 1 from messages where id = $1)`,
+	return s.requireHeldV2(w, r, s.readHeldV2(r.Context(), id, "message", `select exists (select 1 from messages where id = $1)`),
 		errorf(apicode.MessageNotFound, "no message has the id %s", id))
 }
 

@@ -303,9 +303,10 @@
 // answer or a command run's events, once it is admitted and before it is served. It leaves out the
 // handler's other work, rules on who may make one change to a record, waits on GitHub (the refresh
 // of a linked account's token, and the recheck of what GitHub lets a snippet's reader see, with
-// the recheck's own statements), reads inside an agent's run, an open socket's later checks, a
-// stream's polls, and access conditions inside a statement that reads content, as when POST
-// /api/v2/me/push-subscriptions enrolls a first device. It observes no request whose route
+// the recheck's own statements), reads and writes inside an agent's run, an open socket's later
+// checks, a stream's polls, and access conditions inside a statement that reads content, with the
+// grants that such a statement resolves itself (GET /api/v1/inbox, GET /api/v1/asks/open, and POST
+// /api/v2/me/push-subscriptions as it enrolls a first device). It observes no request whose route
 // resolves no caller and runs no access gate (/healthz, /livez, /readyz, /metrics, /auth/start,
 // /auth/callback, /auth/_dev/signin, POST /api/csp-reports, GET /api/v1), and none refused before
 // its route for its address, its host or its origin (api/auth_series.go). credential is cookie,
