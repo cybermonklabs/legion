@@ -234,33 +234,26 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 	if a.Status == http.StatusOK && !a.TooLarge && !receiptAnswerMatches(o.Kind, o.ID, o.Attempt, o.Name, o.HeadSHA, a.Body) {
 		return true, fmt.Errorf("unreadable: GitHub answer does not contain the receipted object")
 	}
-	_, err = s.Publisher.PublishRead(ctx, answer, lanerepair.Fields{Reason: contracts.RepairOverdue, Need: receiptNeed})
-	if err == nil && s.stopAfterStore != nil && s.stopAfterStore() {
+	owner, repo, _ := strings.Cut(o.Repo, "/")
+	subject := contracts.GithubCIRepairSubject(owner, repo)
+	inputs, err := s.Publisher.Prepare(answer, lanerepair.Fields{Reason: contracts.RepairOverdue, Need: receiptNeed})
+	var ids []string
+	if err == nil {
+		// An answer GitHub gave with a server error settles nothing and says nothing of the object, so its
+		// claim keeps its lease: the claim lapses and the object is read again. Any other stored answer
+		// ends the lease, so an object GitHub answers with 404 is not read again.
+		ids, err = s.storeAnswers(ctx, d, claimedTo, subject, inputs, a.Status < http.StatusInternalServerError)
+	}
+	if err == nil && s.stopBeforePublish != nil && s.stopBeforePublish() {
 		return true, nil
 	}
-	// An answer GitHub gave with a server error settles nothing and says nothing of the object, so its
-	// claim keeps its lease: the claim lapses and the object is read again. Any other stored answer
-	// ends the lease, so an object GitHub answers with 404 is not read again.
-	if err == nil && a.Status < http.StatusInternalServerError {
-		s.endLease(ctx, d, claimedTo)
+	if err == nil {
+		err = s.publishStored(ctx, subject, ids, inputs)
 	}
 	if a.Status != http.StatusOK || a.TooLarge {
 		return true, errors.Join(err, fmt.Errorf("%s: GitHub object HTTP %d", unreadReceiptResult(a.Status, nil), a.Status))
 	}
 	return true, err
-}
-
-// endLease ends the lease of the claim d's read took through boundary through, once the broker has
-// stored the read's answer: claimed_at becomes 'infinity', which no lapse reaches, so the claim
-// stays for as long as its receipts are kept.
-func (s *RepairStep) endLease(ctx context.Context, d receiptDebt, through int64) {
-	o := d.object
-	end, cancel := context.WithTimeout(context.WithoutCancel(ctx), receiptReleaseTimeout)
-	defer cancel()
-	if err := s.endClaimLease(end, o, d.epoch, through); err != nil {
-		s.log().Warn("dispatch ci loss recovery: a handled read's claim keeps its lease and is read again once it lapses",
-			"kind", o.Kind, "repo", o.Repo, "object_id", o.ID, "error", err)
-	}
 }
 
 func (s *RepairStep) endClaimLease(ctx context.Context, o lanerepair.Object, epoch, through int64) error {
@@ -418,7 +411,7 @@ func (s *RepairStep) releaseLapsedClaims(ctx context.Context) error {
 			bound = earliest(bound, until)
 		}
 		search, cancel := context.WithDeadline(ctx, bound)
-		stored, over, err := s.searchStoredAnswer(search, o, c.epoch, c.through, start)
+		stored, over, err := s.searchStoredAnswer(search, &s.searches, o, c.epoch, c.through, start)
 		bounded := search.Err() != nil
 		cancel()
 		switch {
@@ -509,14 +502,15 @@ func earlierStart(a, b time.Time) bool {
 // is no earlier than the one it started from, and starts again from start, to the same end, where
 // start is earlier. It reads at most receiptAnswerSearchReads messages a call: found tells whether it
 // found the answer, over whether the search is over, by finding it or by reaching the end. A search
-// not over, an error's included, goes on at the next call for the same claim.
-func (s *RepairStep) searchStoredAnswer(ctx context.Context, o lanerepair.Object, epoch, boundary int64,
-	start time.Time) (found, over bool, err error) {
+// not over, an error's included, goes on at the next call for the same claim with the same searches,
+// which s.mu guards.
+func (s *RepairStep) searchStoredAnswer(ctx context.Context, searches *map[answerSearchKey]answerSearch, o lanerepair.Object,
+	epoch, boundary int64, start time.Time) (found, over bool, err error) {
 	owner, repo, _ := strings.Cut(o.Repo, "/")
 	subject := contracts.GithubCIRepairSubject(owner, repo)
 	key := answerSearchKey{o, epoch, boundary}
 	s.mu.Lock()
-	search, started := s.searches[key]
+	search, started := (*searches)[key]
 	s.mu.Unlock()
 	if started && earlierStart(start, search.start) {
 		search.next, search.start = 0, start
@@ -532,13 +526,13 @@ func (s *RepairStep) searchStoredAnswer(ctx context.Context, o lanerepair.Object
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if over {
-			delete(s.searches, key)
+			delete(*searches, key)
 			return
 		}
-		if s.searches == nil {
-			s.searches = map[answerSearchKey]answerSearch{}
+		if *searches == nil {
+			*searches = map[answerSearchKey]answerSearch{}
 		}
-		s.searches[key] = search
+		(*searches)[key] = search
 	}()
 	for reads := 0; search.next <= search.end; reads++ {
 		if reads == receiptAnswerSearchReads {

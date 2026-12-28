@@ -199,7 +199,7 @@ func (s *RepairStep) scanRange(ctx context.Context, p *repairPass, epoch, first,
 	result := rangeScan{next: after, complete: true}
 	scans := make([]*accountScan, 0, len(accounts))
 	for _, account := range accounts {
-		scans = append(scans, &accountScan{reads: s.installationOf(ctx, p, account)})
+		scans = append(scans, &accountScan{pass: p, reads: s.installationOf(ctx, p, account)})
 	}
 	var wg sync.WaitGroup
 	for i, sc := range scans {
@@ -211,6 +211,9 @@ func (s *RepairStep) scanRange(ctx context.Context, p *repairPass, epoch, first,
 		})
 	}
 	wg.Wait()
+	if err := p.connectionLost(); err != nil {
+		return rangeScan{next: after}, err
+	}
 	for _, sc := range scans {
 		if sc.err != nil {
 			return rangeScan{next: after}, sc.err
