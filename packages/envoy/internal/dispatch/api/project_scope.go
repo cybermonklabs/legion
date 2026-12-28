@@ -98,8 +98,6 @@ func projectPathOf(pattern string) projectPath {
 		return projectPathMessage
 	case addresses(pattern, "/results/{id}"):
 		return projectPathResult
-	case pattern == "/agents/{session_id}/artifacts":
-		return projectPathSession
 	}
 	return projectPathNone
 }
