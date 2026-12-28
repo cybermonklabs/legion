@@ -683,10 +683,12 @@ test.each([
     );
     const removeRows = discardPendingEdits;
     const slow = Promise.withResolvers<void>();
-    const changeRows = spyOn(pendingStore, change).mockImplementation(async (keys) => {
-      await slow.promise;
-      await removeRows(keys);
-    });
+    const changeRows = spyOn(pendingStore, change).mockImplementation(
+      async (keys: Parameters<typeof removeRows>[0]) => {
+        await slow.promise;
+        await removeRows(keys);
+      }
+    );
     const stopFixup = emulateChromiumFocusFixup();
     const { queryClient, view } = renderSignedIn(
       "alice",

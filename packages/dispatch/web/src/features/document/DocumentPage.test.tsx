@@ -794,6 +794,39 @@ test("Approve keeps the focus it handed on, and the page, when a live event's re
   }
 });
 
+test.each([
+  [404, "link"],
+  [403, "button"],
+] as const)(
+  "Approve hands the focus to the error's own control when Dispatch answers the read after it with %i",
+  async (status, role) => {
+    const user = userEvent.setup();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const page = openDocument({
+      ...artifact,
+      approval: { carries_version: null, latest_version: 1, state: "awaiting" },
+    });
+    const review = answerArtifactReviews().mockImplementation(async () => {
+      page.getProjectArtifact.mockRejectedValue(new ApiError(status, { error: "not yours" }));
+      return approvedReview;
+    });
+    try {
+      const header = within(await screen.findByTestId("artifact-header"));
+      const approve = header.getByRole("button", { name: "Approve" });
+      act(() => approve.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(approve).not.toBeInTheDocument());
+      await afterFrameAndTasks();
+      const [landing] = screen.getAllByRole(role);
+      expect(document.activeElement?.outerHTML).toBe(landing?.outerHTML);
+    } finally {
+      page.restore();
+      stopFocusFixup();
+      review.mockRestore();
+    }
+  }
+);
+
 async function approveWithNoAnswer(user: UserEvent) {
   const stopFocusFixup = emulateChromiumFocusFixup();
   const answer = Promise.withResolvers<ArtifactReview>();

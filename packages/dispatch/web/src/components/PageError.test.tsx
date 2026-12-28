@@ -66,7 +66,7 @@ async function wrongAfter(seed: number): Promise<string | undefined> {
   const { pick } = seeded(seed);
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-  let out: PromiseWithResolvers<string> | undefined;
+  let out: ReturnType<typeof Promise.withResolvers<string>> | undefined;
   const read = () => {
     out = Promise.withResolvers<string>();
     return out.promise;
@@ -78,7 +78,7 @@ async function wrongAfter(seed: number): Promise<string | undefined> {
   );
   const user = userOnFakeClock();
   const taken: string[] = [];
-  const end = async (how: (read: PromiseWithResolvers<string>) => void) => {
+  const end = async (how: (read: ReturnType<typeof Promise.withResolvers<string>>) => void) => {
     const ending = out;
     out = undefined;
     await act(async () => {

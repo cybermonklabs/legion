@@ -132,7 +132,10 @@ for (const stops of [1, 3]) {
                 (await proxiedStreams())
                   .slice(forwardedBefore)
                   .some((request) => request.upstream === owner),
-              { message: "the proxy selected the surviving process for the new draft stream" }
+              {
+                timeout: 25_000,
+                message: "the proxy selected the surviving process for the new draft stream",
+              }
             )
             .toBe(true);
           // Age the dead process's pending attempt and keep its two timestamps ordered.

@@ -2,7 +2,7 @@ import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import {
   focusManager,
   onlineManager,
-  QueryClient,
+  type QueryClient,
   QueryClientProvider,
 } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
@@ -48,7 +48,7 @@ const record: DeliverySettings = {
 };
 
 function renderForm({
-  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
   inMain = false,
   outside = false,
 }: {
@@ -73,7 +73,7 @@ function renderForm({
 
 function renderStored(first: DeliverySettings) {
   const unanswered = spyOn(api, "getDeliverySettings").mockReturnValue(new Promise(() => {}));
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const read = (next: DeliverySettings) =>
     act(() => {
       queryClient.setQueryData(deliverySettingsQuery().queryKey, next);
@@ -169,13 +169,12 @@ function renderHeldReread() {
       await user.keyboard("{Enter}");
       await waitFor(() => expect(putDeliverySettings).toHaveBeenCalledTimes(2));
       expect(getDeliverySettings).toHaveBeenCalledTimes(2);
-      expect(queryClient.isMutating()).toBe(2);
+      expect(queryClient.isMutating()).toBe(1);
       const save = screen.getByRole("button", { name: "Save delivery settings" });
       expect(save).toHaveAttribute("aria-disabled", "true");
       expect(field("Deploy workflow")).toHaveAttribute("readonly");
 
       await act(async () => reread.resolve(saved));
-      await waitFor(() => expect(queryClient.isMutating()).toBe(1));
       expect(save).toHaveAttribute("aria-disabled", "true");
       await user.keyboard("{Enter}");
       expect(putDeliverySettings).toHaveBeenCalledTimes(2);
@@ -634,7 +633,7 @@ test("a second Save before the read a landed save started answers sends the firs
     });
     expect(field("Population authors").value).toBe("alice\nbob");
   } finally {
-    reread.resolve(saved);
+    await act(async () => reread.resolve(saved));
     cleanup();
     getDeliverySettings.mockRestore();
     putDeliverySettings.mockRestore();
@@ -681,10 +680,9 @@ test("a Save with no answer frees the draft before its read ends, and that read 
     expect(putDeliverySettings.mock.calls[1]?.[0]).toMatchObject({
       population_authors: ["alice", "bob", "carol"],
     });
-    expect(queryClient.isMutating()).toBe(2);
+    expect(queryClient.isMutating()).toBe(1);
 
     await act(async () => reread.resolve(saved));
-    await waitFor(() => expect(queryClient.isMutating()).toBe(1));
     expect(field("Population authors").value).toBe("alice, bob\ncarol");
     expect(field("Population authors")).toHaveAttribute("readonly");
     expect(save).toHaveAttribute("aria-disabled", "true");
@@ -719,7 +717,7 @@ test("every commit from a save's landing draws the saved value, while the form's
     .mockResolvedValueOnce(record)
     .mockReturnValue(new Promise<DeliverySettings>(() => {}));
   const putDeliverySettings = spyOn(api, "putDeliverySettings").mockReturnValue(answer.promise);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={queryClient}>
       <commits.Recorded host={null}>

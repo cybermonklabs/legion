@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { focusedName } from "../../__tests__/held-press";
 import { signedInHolding } from "../../__tests__/issue-picks";
 import { expectKept, noAnswer } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
@@ -48,7 +49,9 @@ function openOutlinePage() {
   const view = render(
     <MemoryRouter initialEntries={["/issues/CORE-1"]}>
       <AppProviders client={queryClient}>
-        <IssueOutlinePage />
+        <main>
+          <IssueOutlinePage />
+        </main>
       </AppProviders>
     </MemoryRouter>
   );
@@ -89,6 +92,33 @@ test("Priority keeps the focus, and the page, when the read after it gets no ans
     patchIssue.mockRestore();
   }
 });
+
+test.each([404, 403])(
+  "Priority hands the focus to the error's Back to inbox when Dispatch answers the read after it with %i",
+  async (status) => {
+    const user = userEvent.setup();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const page = openOutlinePage();
+    const patchIssue = answerIssuePatches().mockImplementation(async () => {
+      page.getIssue.mockRejectedValue(new ApiError(status, { error: "not yours" }));
+      return { ...issue, priority: 1, resolved_priority: 1 };
+    });
+    try {
+      const priority = await screen.findByRole("button", { name: pickNamed("Priority of CORE-1") });
+      act(() => priority.focus());
+      await user.keyboard("{Enter}");
+      await user.keyboard("P1{Enter}");
+      const landing = await screen.findByRole("link", { name: "Back to inbox" });
+      await afterFrameAndTasks();
+      expect(priority).not.toBeInTheDocument();
+      expect(focusedName(landing, "Back to inbox")).toBe("Back to inbox");
+    } finally {
+      page.restore();
+      stopFocusFixup();
+      patchIssue.mockRestore();
+    }
+  }
+);
 
 test("a refused read takes the issue's name off the tab until a read succeeds, and a read with no answer keeps it", async () => {
   const page = openOutlinePage();

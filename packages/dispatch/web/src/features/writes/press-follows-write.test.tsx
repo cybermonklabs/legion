@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 
 import { disarm } from "../../__tests__/armed-press";
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
 import { signedInClient } from "../../__tests__/reloaded-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -20,6 +20,7 @@ import {
   useFocusPlace,
 } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { SEND_DEADLINE_MS, SendStoppedError } from "./keyed-write";
 import { useKeyedWrite } from "./useKeyedWrite";
 import { defineWriteKind, plainWrite, pressStillReaders, writesOf } from "./write-store";
@@ -860,3 +861,69 @@ test("guard: a reader who moves on from the walk-back landing is not moved when 
     await retry.end();
   }
 });
+
+function Follow({
+  attempt,
+  followed,
+  neighbour,
+}: {
+  attempt: () => Promise<unknown>;
+  followed: boolean;
+  neighbour: boolean;
+}): ReactNode {
+  const follow = useKeyedWrite({
+    inline: true,
+    label: () => "Follow",
+    method: "POST",
+    write: () => attempt(),
+  });
+  return (
+    <main>
+      <button type="button">Back</button>
+      {neighbour ? <button type="button">Share</button> : null}
+      <button
+        {...heldPress(follow.isPending, () => follow.mutate())}
+        disabled={followed}
+        type="button"
+      >
+        Follow
+      </button>
+    </main>
+  );
+}
+
+test.each([
+  ["while its press lasts, hands it on again", 0, "Back"],
+  ["once its press has ended, leaves it on the body", ACTION_BOUND_MS + 1_000, "body"],
+] as const)(
+  "a landing that disables the pressed control hands the focus on, and a removal of the control it went to, %s",
+  async (_named, after, lands) => {
+    jest.useFakeTimers();
+    const answer = Promise.withResolvers<{ readonly id: string }>();
+    const attempt = () => answer.promise;
+    const page = (followed: boolean, neighbour: boolean) => (
+      <Follow attempt={attempt} followed={followed} neighbour={neighbour} />
+    );
+    const stopFixup = emulateChromiumFocusFixup();
+    const view = drawn(page(false, true));
+    try {
+      const user = userOnFakeClock();
+      act(() => screen.getByRole("button", { name: "Follow" }).focus());
+      await user.keyboard("{Enter}");
+      await act(async () => answer.resolve({ id: "followed" }));
+      view.rerender(page(true, true));
+      const share = screen.getByRole("button", { name: "Share" });
+      await onRealTurns(() => document.activeElement === share, "Share has the focus");
+      await tick(after, 5_000);
+      view.rerender(page(true, false));
+      await tick(500);
+      const focused = document.activeElement;
+      expect(focused === document.body ? "body" : focused?.textContent).toBe(lands);
+    } finally {
+      disarm();
+      view.unmount();
+      stopFixup();
+      realClock();
+    }
+  }
+);
