@@ -170,12 +170,13 @@ func signInsOfEachKind(t testing.TB) (map[string]*session, []labelledRight) {
 	return sessions, rights
 }
 
-func servicesOfEachKind() ([]config.NATSService, map[string]identity.Caller, []labelledRight) {
+func servicesOfEachKind(t *testing.T) ([]config.NATSService, map[string]identity.Caller, []labelledRight) {
+	t.Helper()
 	now := time.Now()
 	var entries []config.NATSService
 	callers := map[string]identity.Caller{}
 	var rights []labelledRight
-	for _, kind := range config.NATSServiceKinds() {
+	for _, kind := range hubServiceKinds(t) {
 		entry := config.NATSService{
 			Kind: kind, MachineID: "example-machine", AllProjects: true,
 			Account: inCluster("system:serviceaccount:example-ns:Example-" + string(kind)),
@@ -209,7 +210,7 @@ func connectingAs(user, password string) func(t *testing.T, url string) (*nats.C
 func TestEachConnectionIsFoundByTheRecordsBehindItsRight(t *testing.T) {
 	t.Parallel()
 	sessions, rights := signInsOfEachKind(t)
-	entries, callers, services := servicesOfEachKind()
+	entries, callers, services := servicesOfEachKind(t)
 	rights = append(rights, services...)
 	issuer, issuerPublic := newIssuer(t)
 	reader, _ := clickHouseJWT(t, issuer, time.Now(), time.Now().Add(time.Hour))
