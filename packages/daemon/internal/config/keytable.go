@@ -196,18 +196,18 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readString, func(f *fileConfig, v *string) { f.DispatchURL = v }),
 		},
 		{
-			Name: "dispatch_token_file", Default: "none", RequiredBy: "a configured `dispatch_url` except brokered Kubernetes or brokered tmux with only Codex and Oh My Pi launchers",
-			Description: "The file holding the shared bearer Legion's legacy agents present to Dispatch. The daemon copies it for the panes that need it. Under brokered tmux, the Codex and Oh My Pi backends trade for their own Dispatch credentials. A Codex deployment with only those two backends leaves this file unread and makes no pane copy. The shared bearer remains required for Claude Code and legacy tmux configurations.",
+			Name: "dispatch_token_file", Default: "none", RequiredBy: "when `dispatch_url` is configured, except under brokered Kubernetes and under brokered tmux where `worker_backends` names Codex and no Claude Code",
+			Description: "The file holding the shared bearer Legion's legacy agents present to Dispatch. The daemon copies it for the panes that need it. Under brokered tmux, the Codex and Oh My Pi backends trade for their own Dispatch credentials. A Codex deployment with only those two backends leaves this file unread and makes no pane copy. With `dispatch_url` set, every other tmux deployment requires the file, also one with Oh My Pi alone.",
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.DispatchTokenFile = v }),
 		},
 		{
 			Name: "dispatch_token_broker", Default: "`false`: the daemon's boot refuses a configured `dispatch_url`, since Dispatch takes a step's handoff record only from the issue project's own proven daemon", RequiredBy: "when `dispatch_url` is configured",
-			Description: "Whether the daemon trades its machine identity at the secrets broker (`AGENT_SECRETS_URL` and `AGENT_SECRETS_MACHINE_IDENTITY`) for a token of the session `legion-daemon:<project>`. The setting requires `dispatch_url`. Under Kubernetes each role trades its pod's exchange identity, so `runtime.kubernetes.agent_secrets.exchange_audience` is required and `dispatch_token_file` is refused. Under tmux each Oh My Pi and Codex pane trades its own Dispatch session. Legacy tmux configurations and tmux deployments with Claude Code still require `dispatch_token_file`.",
+			Description: "Whether the daemon trades its machine identity at the secrets broker (`AGENT_SECRETS_URL` and `AGENT_SECRETS_MACHINE_IDENTITY`) for a token of the session `legion-daemon:<project>`. The setting requires `dispatch_url`. Under Kubernetes each role trades its pod's exchange identity, so `runtime.kubernetes.agent_secrets.exchange_audience` is required and `dispatch_token_file` is refused. Under tmux each Oh My Pi and Codex pane trades its own Dispatch session. Under tmux `dispatch_token_file` is required too, unless `worker_backends` names Codex and no Claude Code.",
 			Read:        reads(readBool, func(f *fileConfig, v *bool) { f.DispatchTokenBroker = v }),
 		},
 		{
 			Name: "dispatch_token_transition_file", Default: "none: a launch into a pod built before `dispatch_token_broker` was on is refused until its update round replaces the pod", RequiredBy: "no",
-			Description: "The file holding the shared Dispatch token a launch into a pod built before `dispatch_token_broker` was on gets, as every launch got it before, while that pod waits for the update round that replaces it; the daemon never calls Dispatch with it, only `dispatch_token_broker: true` takes it, and a deployment removes it once no live launch holds a Dispatch token.",
+			Description: "The file holding the shared Dispatch token a launch into a pod built before `dispatch_token_broker` was on gets, as every launch got it before. With `envoy_token_file` set too, the pod keeps working until it is next made, and no update round opens for the missing identity alone. There a launch that needs the pod's own identity, a Codex role's or an Oh My Pi role's under `capture_session_evidence`, is still refused, and it waits. Its wait opens an update round only if the pod also has another difference that opens one: one that breaks the pod, as a missing broker enrollment does, or one of a kind that a start waits on, as a missing slot of the issue's plan is. The daemon never calls Dispatch with the token, only `dispatch_token_broker: true` takes the file, and a deployment removes it once no live launch holds a Dispatch token.",
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.DispatchTokenTransitionFile = v }),
 		},
 		{
@@ -242,7 +242,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "projects", Default: "none: a file that configures the workflow is refused without it", RequiredBy: "when any of `dispatch_url`, `dispatch_token_file` and `github_apps` is set or `dispatch_token_broker` is true, and when runtime is kubernetes: every pod works one issue of one of the projects it names",
-			Description: "Each Dispatch project the daemon runs, by project key, one of them the daemon's own `project`; it names no repository to work in, since the daemon takes each issue's repository from Dispatch, which resolves it from the issue, its ancestors or the project, and an issue may name any repository both role Apps are installed on. Its block carries what only that project does — its Slack channels, its watched workflows, its production check, its default steps, its memory group, its experiments and the repositories whose commits carry their issue key.",
+			Description: "Each Dispatch project the daemon runs, by project key, one of them the daemon's own `project`; it names no repository to work in, since the daemon takes each issue's repository from Dispatch, which resolves it from the issue, its ancestors or the project, and an issue may name any repository both role Apps are installed on. Its block carries what only that project does — its production check, its default steps, its memory group, its experiments and the repositories whose commits carry their issue key.",
 			Read: func(value *yaml.Node, key string, file *fileConfig) error {
 				projects, raised, err := readProjects(value, key)
 				if err != nil {
@@ -599,10 +599,6 @@ var nestedKeys = []memberGroup{
 			Description: "Who works the production check a merge closing one of this project's issues opens: `tester`, who takes its first look while the issue's other agent sessions end, or `off`, which opens none."},
 		{Name: "review_on_github", Default: "`approve`", RequiredBy: "no",
 			Description: "The review this project's reviewer submits on GitHub: `approve`, whose APPROVE or REQUEST_CHANGES decides its review round, or `comment`, a COMMENT that decides nothing, under which the reviewer's completion carries its verdict, the merger asks the reviewer for no approval and no review of the review App decides a round. This release refuses `comment`: its reviewer cannot yet send a verdict at its completion, so no review would decide a round."},
-		{Name: "slack_channels", Default: "no channel's mentions reach the project", RequiredBy: "no",
-			Description: "The Slack channels whose mentions of the Legion app reach this project's controller, which answers in the thread; it needs `controller: daemon` and the secrets broker, and a channel belongs to one project."},
-		{Name: "watched_workflows", Default: "`[]`: no workflow is watched", RequiredBy: "no",
-			Description: "The workflows whose runs on their repository's default branch are watched, each `<owner>/<repo>/<file>` (a file of `.github/workflows/`, ending in `.yml` or `.yaml`) optionally followed by `@` and the trigger events that count, comma-separated; an entry with no `@` watches `schedule` runs alone. The daemon sends each failed run to its alert route: a run fails when it ends `failure`, `timed_out`, `startup_failure` or `cancelled`, and a cancelled run is quiet when a newer run of the workflow on the same branch, of an event the entry names, started before it ended. A failed run reaches no one while `LEGION_ALERT_TOPIC` names no topic; it never goes to the controller. Write the owner and the repository as GitHub spells them (`gh api repos/<owner>/<repo> --jq .full_name`): a topic is case-sensitive, so an entry spelled otherwise hears nothing. A run a pull request names is never watched. Needs no `controller` setting, runtime or secrets broker."},
 	}},
 	{Path: "projects.<KEY>.memory", Members: []member{
 		{Name: "mode", Default: "`off`", RequiredBy: "no",
@@ -1033,8 +1029,18 @@ var nestedKeys = []memberGroup{
 			Description: "The StorageClass a microVM issue pod's own workspace volume is provisioned from; the controller's disk stays on `runtime.kubernetes.storage_class` in either sandbox."},
 		{Name: "keep_volume", Default: "`false`", RequiredBy: "no",
 			Description: "Whether a non-virtual microVM issue pod's workspace volume outlives the pod. The issue's Sandbox owns the claim through pod ends and the release of a pod no claim of the issue uses; deleting the Sandbox deletes the claim. Virtual and gVisor issue pods do not keep a volume under this setting."},
+		{Name: "block_work", Default: "omitted", RequiredBy: "no",
+			Description: "Use an ext4 workspace and seed the worker image's Lean toolchain on a pod-owned block disk. The change takes effect the next time a selected non-virtual microVM issue pod without a retained workspace starts."},
 		{Name: "metadata", Default: "a microVM pod's launcher serves no metadata endpoint", RequiredBy: "no",
 			Description: "Has each microVM pod's launcher serve the metadata server's paths for the pod's own account at `127.0.0.1:8169`, exchanging the pod's projected token at Google's Security Token Service, for a microVM pod that does not reach the node's metadata server."},
+	}},
+	{Path: kubernetesKey + ".sandbox.microvm.block_work", Members: []member{
+		{Name: "image", Default: "none", RequiredBy: "yes",
+			Description: "The approved workdisk helper image, pinned by SHA-256 digest."},
+		{Name: "worker_image", Default: "`runtime.kubernetes.image`", RequiredBy: "no",
+			Description: "The worker image for selected new pods, pinned by SHA-256 digest. It must provide `/usr/local/libexec/legion-seed-lean` and `/usr/local/libexec/legion-workdisk-launcher`. Other pods use the project's worker image."},
+		{Name: "issues", Default: "all non-virtual microVM issues without retained workspaces", RequiredBy: "no",
+			Description: "When present, restrict block work to these exact issue keys."},
 	}},
 	{Path: kubernetesKey + ".sandbox.microvm.metadata", Members: []member{
 		{Name: "workload_pool", Default: "none: a block that names no pool is refused", RequiredBy: "yes",
@@ -1053,8 +1059,8 @@ var nestedKeys = []memberGroup{
 			Description: "The size of the raw block device each virtual workspace's pod claims, on the `microvm` block's StorageClass, which holds the workspace's record of changes and its object cache."},
 		{Name: "listing", Default: "`" + string(VirtualListingWhole) + "`", RequiredBy: "no",
 			Description: "How the workspace lists a commit's tree: `whole` lists every path when it mounts, `lazy` each directory when it is first looked up."},
-		{Name: "git_cache", Default: "`" + defaultVirtualGitCache + "`", RequiredBy: "no",
-			Description: "The git cache's base URL (INFRA-4651), which serves each repository at `/<owner>/<name>`: each virtual workspace's vws sidecar and workspace-init read the repository from it with stock git, sending the pod's GitHub lease, which the cache checks, and trusting the CA in ConfigMap `git-cache-client`."},
+		{Name: "git_cache", Default: "none", RequiredBy: "when `issues` or `repositories` names a virtual workspace",
+			Description: "The operator's HTTPS Git cache base URL, which serves each repository at `/<owner>/<name>`. The vws sidecar and workspace-init send the pod's GitHub lease to the cache and trust the certificate authority in ConfigMap `git-cache-client`."},
 		{Name: "warm_pool", Default: "`{}`: no warm pod", RequiredBy: "no",
 			Description: "How many pods of each repository, `owner/name: N` for a repository `repositories` names, the daemon keeps started with no issue, in a virtual workspace's shape: a new issue of that repository whose pod mounts a virtual workspace takes one in place of a new pod, its launcher given the issue's secrets over the daemon's connection and its workspace provisioned then; the daemon starts another in its place."},
 	}},

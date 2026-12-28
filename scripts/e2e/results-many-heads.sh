@@ -72,7 +72,7 @@ stop_stack() {
   stack_dir=''
 }
 
-admin_sql() { psql "$database_url" -X -q -v ON_ERROR_STOP=1 -c "$1" >/dev/null; }
+admin_sql() { psql_env database_url -X -q -v ON_ERROR_STOP=1 -c "$1" >/dev/null; }
 
 cleanup() {
   local rc=$1
@@ -323,7 +323,8 @@ start_stack() {
 driver_db=''
 driver() {
   RESULTS_MANY_HEADS_AGENT_TOKEN=$agent_token \
-    RESULTS_MANY_HEADS_DATABASE_URL=$driver_db \
+    RESULTS_MANY_HEADS_DATABASE_URL=$database_url \
+    RESULTS_MANY_HEADS_DATABASE=$driver_db \
     RESULTS_MANY_HEADS_WEBHOOK_SECRET=$webhook_secret \
     RESULTS_MANY_HEADS_WORK=$work \
     RESULTS_MANY_HEADS_EVIDENCE=$evidence_root \
@@ -335,7 +336,7 @@ admin_sql "drop database if exists $seed_db with (force)" || fail "could not dro
 admin_sql "create database $seed_db" || fail "could not create the seed database $seed_db"
 seed_created=1
 start_stack "$evidence_root/seed" "$base_bin" "$seed_url"
-driver_db=$seed_url
+driver_db=$seed_db
 status=0
 driver seed "$evidence_root/seed/stack.json" || status=$?
 stop_stack
@@ -344,7 +345,7 @@ pass
 
 mapfile -t cells < <(bun "$root/scripts/e2e/results-many-heads.ts" cells)
 [ "${#cells[@]}" -gt 0 ] || fail "the driver listed no cells"
-driver_db=$cell_url
+driver_db=$cell_db
 for line in "${cells[@]}"; do
   read -r id server <<<"$line"
   check=$id

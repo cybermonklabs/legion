@@ -40,11 +40,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"go/token"
+	"go/types"
 	"io"
 	"maps"
 	"os"
 	"slices"
 	"sort"
+	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -70,8 +74,8 @@ type Engine struct {
 }
 
 // Stats counts the work of a run: the packages of the binary, those of the repository's own
-// modules, the summaries it computed, the summaries it read from the store, the store calls that
-// failed, whether the keys themselves came from the store, and the run's seconds.
+// modules, the packages it parsed or type-checked, the summaries it read from the store, the
+// store calls that failed, whether the keys themselves came from the store, and the run's seconds.
 type Stats struct {
 	Packages      int     `json:"packages"`
 	Own           int     `json:"own"`
@@ -92,13 +96,15 @@ type TestKey struct {
 }
 
 // Result is the keys of one binary's tests and the groups of its tests that share state. Binary
-// names the binary by the hash of its settings and of all its packages' inputs. Graph and
+// names the binary by the hash of its settings and of all its packages' inputs. Analysed names
+// every package the run parsed or type-checked, by the go command's ID for it. Graph and
 // Summaries are what made the keys, when the run computed them rather than read them.
 type Result struct {
 	Tests     []TestKey
 	Groups    []Group
 	Stats     Stats
 	Binary    string
+	Analysed  []string
 	Graph     *Graph
 	Summaries []*summary.Summary
 }
@@ -127,17 +133,42 @@ type run struct {
 	states     []*pkgState
 	own        map[string]bool
 	headers    map[string]string
+	compiled   []string
 	unfollowed string
 	audited    []link
 	repo       []string
+	variant    string
+	analysed   []string
+	mu         sync.Mutex
+	imports    map[string]*types.Package
+	exported   *token.FileSet
 	stats      Stats
 	errs       atomic.Int64
+}
+
+// variantOf names the build settings that choose the files of a package and decide how they
+// type-check. A package of the standard library or of a module is named by its version alone, so
+// without them a build with another tag, or with the race detector, would read its record.
+func variantOf(bin *golist.Binary) string {
+	parts := []string{"race " + strconv.FormatBool(bin.Race)}
+	for name, value := range bin.Env {
+		parts = append(parts, "env "+name+"="+value)
+	}
+	for _, tag := range bin.Tags {
+		parts = append(parts, "tag "+tag)
+	}
+	for _, line := range bin.Workspace {
+		parts = append(parts, "workspace "+line)
+	}
+	sort.Strings(parts)
+	return store.Key(parts...)
 }
 
 // Run computes the keys of bin's tests.
 func (e *Engine) Run(ctx context.Context, bin *golist.Binary) (*Result, error) {
 	start := time.Now()
-	r := &run{e: e, bin: bin, own: map[string]bool{}, headers: map[string]string{}}
+	r := &run{e: e, bin: bin, own: map[string]bool{}, headers: map[string]string{}, variant: variantOf(bin),
+		imports: map[string]*types.Package{}, exported: token.NewFileSet()}
 	if err := r.read(); err != nil {
 		return nil, err
 	}
@@ -148,6 +179,10 @@ func (e *Engine) Run(ctx context.Context, bin *golist.Binary) (*Result, error) {
 	if e.BazelRoot != "" {
 		settings = append(settings, "builder bazel")
 	}
+	// Which headers of its module a dependency's C file reads joins every key: the module's
+	// checksum fixes what each header holds and not which of them the compiler takes, and a file
+	// outside the build can decide that. A header outside every module joins by its bytes.
+	settings = append(settings, slices.Sorted(slices.Values(r.compiled))...)
 	for _, path := range slices.Sorted(maps.Keys(r.headers)) {
 		settings = append(settings, "header "+path+" "+r.headers[path])
 	}
@@ -171,19 +206,17 @@ func (e *Engine) Run(ctx context.Context, bin *golist.Binary) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	ks := &keysetRecord{Format: recordFormat, Tests: g.Keys(), Groups: g.Groups()}
-	if b, err := encode(ks); err == nil {
-		r.put(ctx, binary, b)
-	}
+	ks := &keysetRecord{Format: keysetFormat, Tests: g.Keys(), Groups: g.Groups()}
+	r.keepRecord(ctx, binary, ks)
 	return r.result(binary, ks, g, sums, start), nil
 }
 
 func (r *run) result(binary string, ks *keysetRecord, g *Graph, sums []*summary.Summary, start time.Time) *Result {
-	r.stats.Packages = len(r.states)
+	r.stats.Packages, r.stats.Analysed = len(r.states), len(r.analysed)
 	r.stats.Own = len(r.own)
 	r.stats.StoreErrors = int(r.errs.Load())
 	r.stats.Seconds = time.Since(start).Seconds()
-	return &Result{Tests: ks.Tests, Groups: ks.Groups, Stats: r.stats, Binary: binary, Graph: g, Summaries: sums}
+	return &Result{Tests: ks.Tests, Groups: ks.Groups, Stats: r.stats, Binary: binary, Analysed: r.analysed, Graph: g, Summaries: sums}
 }
 
 func (r *run) packages() []Package {
@@ -212,6 +245,9 @@ func settingsOf(bin *golist.Binary, extra []string) []string {
 	for name, value := range bin.Env {
 		out = append(out, "env "+name+"="+value)
 	}
+	if bin.Race {
+		out = append(out, "race on")
+	}
 	for _, tag := range bin.Tags {
 		out = append(out, "tag "+tag)
 	}
@@ -232,7 +268,7 @@ func settingsOf(bin *golist.Binary, extra []string) []string {
 }
 
 func (r *run) binaryKey(settings []string) string {
-	parts := append([]string{"binary/v4", r.e.Analyser, r.bin.Unknown, r.unfollowed, "settings"}, settings...)
+	parts := append([]string{keysetFormat, r.e.Analyser, r.bin.Unknown, r.unfollowed, "settings"}, settings...)
 	parts = append(append(parts, "tests"), r.testPaths()...)
 	parts = append(parts, "packages")
 	for _, st := range r.states {
@@ -245,34 +281,9 @@ func (r *run) binaryKey(settings []string) string {
 }
 
 func (r *run) storedKeys(ctx context.Context, key string) (*keysetRecord, bool) {
-	b, ok := r.get(ctx, key)
-	if !ok {
-		return nil, false
-	}
 	var ks keysetRecord
-	if err := decode(b, &ks); err != nil || ks.Format != recordFormat {
+	if !r.readRecord(ctx, key, &ks) || ks.Format != keysetFormat {
 		return nil, false
 	}
 	return &ks, true
-}
-
-func (r *run) get(ctx context.Context, key string) ([]byte, bool) {
-	if r.e.Fresh {
-		return nil, false
-	}
-	b, ok, err := r.e.Store.Get(ctx, key)
-	if err != nil {
-		r.errs.Add(1)
-		return nil, false
-	}
-	return b, ok
-}
-
-func (r *run) put(ctx context.Context, key string, value []byte) {
-	if r.e.Fresh {
-		return
-	}
-	if err := r.e.Store.Put(ctx, key, value); err != nil {
-		r.errs.Add(1)
-	}
 }

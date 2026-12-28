@@ -10,6 +10,7 @@ export interface CodexInboxItem {
   readonly content: string
   readonly eventId?: string
   readonly dispatchMessageId?: string
+  readonly dispatchAttempt?: number
   readonly cardDispatchMessageId?: string
   readonly take?: TakenMessage
 }
@@ -96,7 +97,7 @@ export async function discardWaiting(
   }
   let removed = 0
   for (const name of names) {
-    if (!name.endsWith(".json") || await keep(name)) continue
+    if (!name.endsWith(".json") || (await keep(name))) continue
     try {
       await rm(join(waiting, name))
       removed++
@@ -111,7 +112,10 @@ export async function takeInbox(
   directory: string,
   taker: CodexInboxTaker,
   maxContextBytes?: number,
-  prepareTake?: (name: string, item: CodexInboxItem) => Promise<void | false | (() => Promise<void>)>,
+  prepareTake?: (
+    name: string,
+    item: CodexInboxItem,
+  ) => Promise<void | false | (() => Promise<void>)>,
 ): Promise<{ readonly name: string; readonly item: CodexInboxItem }[]> {
   const waiting = join(directory, "waiting")
   let names: string[]
@@ -136,13 +140,16 @@ export async function takeInbox(
       const item = waitingItem as CodexInboxItem
       if (typeof item?.content !== "string") continue
       const items = [...taken.map(({ item }) => item), item]
-      if (maxContextBytes !== undefined && Buffer.byteLength(inboxContext(items)) > maxContextBytes) break
+      if (maxContextBytes !== undefined && Buffer.byteLength(inboxContext(items)) > maxContextBytes)
+        break
       try {
         const prepared = await prepareTake?.(name, item)
         if (prepared === false) continue
         if (typeof prepared === "function") release = prepared
       } catch {
-        process.stderr.write("envoy: could not prepare the Codex hook take; the message is still waiting\n")
+        process.stderr.write(
+          "envoy: could not prepare the Codex hook take; the message is still waiting\n",
+        )
         break
       }
     }
@@ -153,7 +160,9 @@ export async function takeInbox(
         await release?.()
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error)
-        process.stderr.write(`envoy: could not release a Codex hook take after its move failed: ${reason}\n`)
+        process.stderr.write(
+          `envoy: could not release a Codex hook take after its move failed: ${reason}\n`,
+        )
       }
       continue
     }
@@ -187,13 +196,18 @@ const INBOX_CONTEXT_HEADER =
 
 const DISPATCH_ITEM_PREFIX = "A person wrote to you from Dispatch (message "
 
+function dispatchItemLabel({ dispatchMessageId, dispatchAttempt }: CodexInboxItem): string {
+  const attempt = dispatchAttempt === undefined ? "" : `, attempt ${dispatchAttempt}`
+  return `${DISPATCH_ITEM_PREFIX}${dispatchMessageId}${attempt}):`
+}
+
 export function inboxContext(items: readonly CodexInboxItem[]): string {
   return [
     INBOX_CONTEXT_HEADER,
     ...items.map((item) =>
       item.dispatchMessageId === undefined
         ? item.content
-        : `${DISPATCH_ITEM_PREFIX}${item.dispatchMessageId}):\n${item.content}`,
+        : `${dispatchItemLabel(item)}\n${item.content}`,
     ),
   ].join("\n\n")
 }
@@ -325,11 +339,16 @@ export function inboxDeliveries(directory: string): CodexDeliveries {
       const sent = record(readRecord(join(directory, "sent", `${digestOf(text)}.json`)))?.["sent"]
       if (!Array.isArray(sent)) return undefined
       const records = sent.map(record)
-      const fields = records.find((entry) => entry?.["clientId"] === clientId) ??
+      const fields =
+        records.find((entry) => entry?.["clientId"] === clientId) ??
         records.findLast((entry) => {
           const at = entry?.["at"]
-          return entry?.["clientId"] === undefined &&
-            typeof at === "number" && made >= at && made <= at + QUEUE_RUN_MAX_MS
+          return (
+            entry?.["clientId"] === undefined &&
+            typeof at === "number" &&
+            made >= at &&
+            made <= at + QUEUE_RUN_MAX_MS
+          )
         })
       if (fields === undefined) return undefined
       const eventId = fields["eventId"]
