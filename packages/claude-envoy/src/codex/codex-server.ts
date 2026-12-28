@@ -101,6 +101,11 @@ import {
   readCodexRelayDelivery,
 } from "./codex-cli"
 import { type CodexInboxHandoff, createCodexDelivery } from "./codex-delivery"
+import {
+  createLauncherTurnDelivery,
+  launcherSocketPath,
+  type LauncherTurnDelivery,
+} from "./codex-launcher-delivery"
 import { followRollout } from "./codex-history"
 import {
   type CodexInboxItem,
@@ -1406,6 +1411,7 @@ function startCodexThreadRuntime(
   let stopWatchingRecord: () => void = () => undefined
   let follower: TranscriptFollower | undefined
   let delivery: ReturnType<typeof createCodexDelivery> | undefined
+  let launcherDelivery: LauncherTurnDelivery | undefined
   const stopping = new AbortController()
   const stopped = Promise.withResolvers<void>()
   let retainRegistration: (() => Promise<boolean>) | undefined
@@ -1414,6 +1420,7 @@ function startCodexThreadRuntime(
     retainRegistration = retain
     stopping.abort()
     delivery?.sessionEnded()
+    launcherDelivery?.destroy()
     stopped.resolve()
   }
   const generation = bound.generation
@@ -1784,7 +1791,30 @@ function startCodexThreadRuntime(
       warn,
     })
     delivery = codexDelivery
-    const deliver = codexDelivery.deliver
+    let deliver = codexDelivery.deliver
+
+    // When a launcher socket is available, create a launcher delivery
+    // that sends turns through the launcher protocol instead of the
+    // filesystem inbox.  The launcher client uses the existing socket
+    // connection and the agent identity from the actual launch as the
+    // authoritative root (separate from the Envoy session ID).
+    const launcherSocket = launcherSocketPath()
+    if (launcherSocket !== undefined) {
+      const ld = createLauncherTurnDelivery({
+        socketPath: launcherSocket,
+        sessionId: runningSession(),
+        rootId: podSession ?? runningSession(),
+        warn,
+        signal: stopping.signal,
+      })
+      launcherDelivery = ld
+      deliver = async (item, _deliveryKey?, _handoff?) => {
+        const result = await ld.deliver(item, stopping.signal)
+        if (result.outcome === "confirmed") {
+          codexDelivery.turnStarted()
+        }
+      }
+    }
     if (recordEnded) codexDelivery.sessionEnded()
 
     const follow = (sessionId: string, path: string | null): void => {

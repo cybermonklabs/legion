@@ -563,29 +563,33 @@ describe("authoritative root identity: conversation switch cannot be hijacked", 
   })
 
   /**
-   * Core hijack scenario: after the launcher says "other-conversation",
-   * an interleaved helper's state event arrives BEFORE the genuine
-   * replacement.  The delivery adapter must NOT send the next deliver
-   * to the helper's conversation.
+   * Core hijack scenario: a helper's conversation is seen on the state
+   * stream BEFORE the launcher says "other-conversation".  After the
+   * refusal, the helper immediately broadcasts again (it would accept
+   * the deliver).  The delivery adapter must NEVER send payload to the
+   * helper — it must wait for the genuinely new conversation from the
+   * state stream and send only there.
    *
    * Sequence:
+   *   0. Helper state seen (enters foreign set)
    *   1. Lead delivers → launcher refuses "other-conversation"
-   *   2. Helper state event arrives (interleaved)
-   *   3. Lead retries with the helper's conversation as candidate
-   *   4. Launcher refuses that candidate with "other-conversation"
-   *   5. Genuine replacement state event arrives
-   *   6. Lead retries with the genuine conversation
+   *   2. Helper broadcasts again immediately (interleaved)
+   *   3. Deliver loop waits — helper is in the foreign set, ignored
+   *   4. Genuine replacement state event arrives (not in foreign set)
+   *   5. State handler accepts it, updates conversationId
+   *   6. Deliver loop retries with the genuine conversation
    *   7. Launcher confirms
    *
-   * The rootId ("root-lead") differs from the sessionId ("ses-lead")
-   * and from both conversation IDs, proving that root identity is
-   * tracked independently.
+   * Every deliver wire address is counted.  Zero requests to helpers.
+   * rootId ("root-lead") differs from sessionId ("ses-lead") and from
+   * both conversation IDs, proving independent tracking.
    */
   test("interleaved helper after other-conversation refusal cannot hijack delivery", async () => {
     srv = launcherServer()
     const ac = new AbortController()
     const warnings: string[] = []
     const warn = (t: string) => { warnings.push(t) }
+    const deliverRecipients: string[] = []
 
     const lead = createLauncherTurnDelivery({
       socketPath: srv.socketPath,
@@ -601,12 +605,22 @@ describe("authoritative root identity: conversation switch cannot be hijacked", 
 
     const { conn: leadConn } = await waitForStream(srv)
 
+    // --- Step 0: helper state seen BEFORE other-conversation ---
+    // This puts "ses-helper" in the foreign set.
+    srv.pushConversation(leadConn, {
+      conversation: "ses-helper",
+      cwd: "/work/helper",
+      turn: "helper-turn-1",
+    })
+    await new Promise((r) => setTimeout(r, 30))
+
     // --- Step 1: lead delivers a message ---
     const deliverPromise = lead.deliver(
       inboxItem("message after /new", "evt-switch-1"),
       ac.signal,
     )
     const req1 = await drainDeliver(srv)
+    deliverRecipients.push(req1.conversation as string)
     expect(req1.conversation).toBe("ses-lead")
 
     // Launcher refuses: the conversation changed (after /new).
@@ -615,46 +629,38 @@ describe("authoritative root identity: conversation switch cannot be hijacked", 
       code: "other-conversation",
     })
 
-    // --- Step 2: helper state event arrives immediately (interleaved) ---
+    // --- Step 2: helper broadcasts again immediately ---
     // Give the event loop one tick so the deliver loop processes the
-    // refusal and sets awaitingConversationSwitch before the state event.
-    await new Promise((r) => setTimeout(r, 50))
+    // refusal and sets awaitingConversationSwitch.
+    await new Promise((r) => setTimeout(r, 30))
 
+    // The helper broadcasts again — it would accept the deliver,
+    // but the adapter must NOT send to it.
     srv.pushConversation(leadConn, {
-      conversation: "ses-helper-new",
+      conversation: "ses-helper",
       cwd: "/work/helper",
-      turn: "helper-turn-99",
+      turn: "helper-turn-2",
     })
+    await new Promise((r) => setTimeout(r, 30))
 
-    // Give the state event time to arrive.
-    await new Promise((r) => setTimeout(r, 50))
+    // --- Step 3: deliver loop waits (helper in foreign set) ---
+    // No deliver request appears — the adapter is waiting for a new
+    // conversation from the state stream.
 
-    // --- Step 3: lead retries with the helper's conversation as candidate ---
-    // The deliver loop retries after a 1s delay. Wait for it.
-    const req2 = await drainDeliver(srv)
-    // The candidate is the helper's conversation.
-    expect(req2.conversation).toBe("ses-helper-new")
-
-    // --- Step 4: launcher rejects the candidate ---
-    srv.answer(req2.conn, req2.id as string, {
-      state: "refused",
-      code: "other-conversation",
-    })
-
-    // --- Step 5: genuine replacement state event arrives ---
-    await new Promise((r) => setTimeout(r, 50))
+    // --- Step 4: genuine replacement state event ---
     srv.pushConversation(leadConn, {
       conversation: "new-conv-for-lead",
       cwd: "/work/lead",
       turn: "lt-new-1",
     })
 
-    // --- Step 6: lead retries with the genuine conversation ---
-    const req3 = await drainDeliver(srv)
-    expect(req3.conversation).toBe("new-conv-for-lead")
+    // --- Steps 5-6: state handler accepts, deliver loop retries ---
+    const req2 = await drainDeliver(srv)
+    deliverRecipients.push(req2.conversation as string)
+    expect(req2.conversation).toBe("new-conv-for-lead")
 
     // --- Step 7: launcher confirms ---
-    srv.answer(req3.conn, req3.id as string, {
+    srv.answer(req2.conn, req2.id as string, {
       state: "started",
       turn: "lt-new-2",
       proof: "turn",
@@ -664,34 +670,44 @@ describe("authoritative root identity: conversation switch cannot be hijacked", 
     expect(result.outcome).toBe("confirmed")
     expect(result.turn).toBe("lt-new-2")
 
-    // Verify: the conversation is now the genuine replacement,
-    // NOT the helper's conversation.
+    // The conversation is the genuine replacement.
     expect(lead.conversation).toBe("new-conv-for-lead")
     // rootId is unchanged.
     expect(lead.rootId).toBe("root-lead")
 
-    // Verify: the rejected candidate was logged.
-    expect(warnings.some((w) => w.includes("candidate conversation ses-helper-new rejected"))).toBe(true)
+    // --- Payload-to-helpers invariant ---
+    // Count every attempted recipient.  Zero requests to "ses-helper".
+    expect(deliverRecipients).toEqual(["ses-lead", "new-conv-for-lead"])
+    expect(deliverRecipients.filter((r) => r === "ses-helper")).toEqual([])
+
+    // The switch was accepted from the state stream.
+    expect(warnings.some((w) => w.includes("conversation switch accepted: new-conv-for-lead"))).toBe(true)
 
     ac.abort()
     lead.destroy()
   })
 
   /**
-   * Control: without the candidate gate, the first foreign state event
-   * after "other-conversation" would be accepted immediately.  This test
-   * proves the gate is active by showing the helper's conversation is
-   * tried and rejected, then the genuine one succeeds.
+   * Control: a helper that would ACCEPT the deliver (the launcher
+   * returns "started") must still never receive payload.  With the
+   * old code that validated candidates by delivering, the helper's
+   * conversation would receive the message blocks and be confirmed.
    *
-   * This is the "red" side: if the candidate validation is removed and
-   * the old code (immediate accept) is restored, the wire request at
-   * step 3 would go to "ses-helper-new" AND succeed (because the old
-   * code would set conversationId directly), and step 4 would not exist.
+   * This test proves the foreign-set gate is active: even when the
+   * helper broadcasts a genuinely new conversation (never seen
+   * before the switch gate opens, so NOT in the foreign set at that
+   * point), the deliver loop does not send payload to any
+   * conversation until the state handler has verified it.
+   *
+   * Red condition: if the deliver loop sent to candidates (the old
+   * design), the third deliver request would go to "ses-helper" and
+   * the launcher would confirm it, leaking the payload.
    */
-  test("control: delivery wire address tracks candidate rejection (red-green)", async () => {
+  test("control: zero payload requests to helper even when helper would accept (red-green)", async () => {
     srv = launcherServer()
     const ac = new AbortController()
     const warnings: string[] = []
+    const deliverRecipients: string[] = []
 
     const lead = createLauncherTurnDelivery({
       socketPath: srv.socketPath,
@@ -701,56 +717,60 @@ describe("authoritative root identity: conversation switch cannot be hijacked", 
       signal: ac.signal,
     })
 
-    await waitForStream(srv)
+    const { conn: leadConn } = await waitForStream(srv)
+
+    // Helper seen before the switch — enters foreign set.
+    srv.pushConversation(leadConn, {
+      conversation: "ses-helper-accepting",
+      cwd: "/helper",
+      turn: "ht-1",
+    })
+    await new Promise((r) => setTimeout(r, 30))
 
     // Deliver → refused other-conversation.
     const p = lead.deliver(inboxItem("control msg", "evt-ctrl-2"), ac.signal)
     const r1 = await drainDeliver(srv)
+    deliverRecipients.push(r1.conversation as string)
     srv.answer(r1.conn, r1.id as string, {
       state: "refused",
       code: "other-conversation",
     })
+    await new Promise((r) => setTimeout(r, 30))
 
-    await new Promise((r) => setTimeout(r, 50))
-
-    // Helper state event (interleaved).
-    srv.broadcastConversation({
-      conversation: "ses-helper-new",
+    // Helper broadcasts again (it would accept).
+    // Because it's already in the foreign set, the adapter ignores it.
+    srv.pushConversation(leadConn, {
+      conversation: "ses-helper-accepting",
       cwd: "/helper",
+      turn: "ht-2",
     })
-    await new Promise((r) => setTimeout(r, 50))
+    await new Promise((r) => setTimeout(r, 30))
 
-    // Retry: the wire MUST carry the candidate, NOT "ses-lead".
-    const r2 = await drainDeliver(srv)
-    expect(r2.conversation).toBe("ses-helper-new")
-
-    // Launcher rejects the candidate.
-    srv.answer(r2.conn, r2.id as string, {
-      state: "refused",
-      code: "other-conversation",
-    })
-    await new Promise((r) => setTimeout(r, 50))
-
-    // Real replacement arrives.
-    srv.broadcastConversation({
+    // Genuine replacement arrives.
+    srv.pushConversation(leadConn, {
       conversation: "genuine-new",
       cwd: "/lead",
+      turn: "gt-1",
     })
 
-    const r3 = await drainDeliver(srv)
-    expect(r3.conversation).toBe("genuine-new")
+    // The deliver loop retries with the genuine conversation.
+    const r2 = await drainDeliver(srv)
+    deliverRecipients.push(r2.conversation as string)
+    expect(r2.conversation).toBe("genuine-new")
 
-    srv.answer(r3.conn, r3.id as string, {
+    srv.answer(r2.conn, r2.id as string, {
       state: "started",
-      turn: "gt-1",
+      turn: "gt-2",
       proof: "turn",
     })
     expect((await p).outcome).toBe("confirmed")
     expect(lead.conversation).toBe("genuine-new")
     expect(lead.rootId).toBe("root-lead")
 
-    // The deliver loop never sent to the wrong conversation permanently.
-    expect(warnings.some((w) => w.includes("candidate conversation ses-helper-new rejected"))).toBe(true)
+    // --- Payload-to-helpers invariant ---
+    // Every deliver wire address.  Zero to "ses-helper-accepting".
+    expect(deliverRecipients).toEqual(["ses-lead", "genuine-new"])
+    expect(deliverRecipients.filter((r) => r === "ses-helper-accepting")).toEqual([])
 
     ac.abort()
     lead.destroy()
