@@ -1,6 +1,8 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
+# gazelle:build_tags testhooks
+
 workspace_sources(name = "tree")
 
 go_library(
@@ -8,6 +10,7 @@ go_library(
     srcs = [
         "causes.go",
         "check_rows.go",
+        "clock.go",
         "clones.go",
         "document_storage.go",
         "elsewhere.go",
@@ -21,8 +24,10 @@ go_library(
         "log.go",
         "machine_login_revocations.go",
         "migration_deadline.go",
+        "pipeline.go",
         "plans.go",
         "question_map_revisions.go",
+        "request.go",
         "rollback.go",
         "runs.go",
         "second.go",
@@ -73,6 +78,7 @@ go_test(
         "sent_wire_test.go",
         "storetest_test.go",
         "template_clock_test.go",
+        "template_lock_timeout_hooks_test.go",
         "template_lock_timeout_test.go",
         "template_restore_test.go",
     ],

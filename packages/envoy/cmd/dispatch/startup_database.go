@@ -38,8 +38,9 @@ func openConfiguredStore(ctx context.Context, boot bootConfig, extra ...store.Op
 	return store.Open(ctx, boot.DatabaseURL, append(opts, extra...)...)
 }
 
-func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.LeaseCallers) (*store.Store, error) {
-	database, err := openConfiguredStore(ctx, boot, store.WithLeaseCallers(leaseCallers), store.WithDecorator(asof.Decorate))
+func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.LeaseCallers, idleSessionEnded func(store.EndedSession)) (*store.Store, error) {
+	database, err := openConfiguredStore(ctx, boot, store.WithLeaseCallers(leaseCallers), store.WithDecorator(asof.Decorate),
+		store.WithIdleSessionEnded(idleSessionEnded))
 	if err != nil {
 		return nil, err
 	}
@@ -65,9 +66,10 @@ func (startup *startupState) openDatabase() {
 		startup.exitBoot()
 	}
 
+	idleSessionEnded := registerIdleSessionMetric(startup.met, slog.Default())
 	var database *store.Store
 	if boot.MigrateStep {
-		database = openStepDatabase(ctx, boot, startup.leaseCallers)
+		database = openStepDatabase(ctx, boot, startup.leaseCallers, idleSessionEnded)
 		if database == nil {
 			startup.exitBoot()
 		}
@@ -82,7 +84,7 @@ func (startup *startupState) openDatabase() {
 			startup.exitBoot()
 		}
 	} else {
-		database, err = openServerStore(ctx, boot, startup.leaseCallers)
+		database, err = openServerStore(ctx, boot, startup.leaseCallers, idleSessionEnded)
 		if err != nil {
 			slog.Error("dispatch: open database", "error", err)
 			os.Exit(1)
@@ -275,10 +277,10 @@ func explainMigrateError(err error) error {
 		)
 	case s.Is(pgerrcode.InsufficientPrivilege) && s.PgError().Message == "permission denied to create role":
 		return fmt.Errorf(
-			"%w (this database's own migration role cannot CREATE ROLE, and the read role dispatch_reader does not exist "+
-				"yet; the deployment's bootstrap, run as the cluster's master role, must make it before Dispatch boots - on "+
-				"AWS, apply the Dispatch component version whose bootstrap makes it before moving the image to this "+
-				"release; not something retrying the migration fixes)",
+			"%w (this database's own migration role cannot CREATE ROLE, and a role that the migration makes does not exist "+
+				"yet: dispatch_reader, dispatch_app or dispatch_row_limited; the deployment's bootstrap, run as the cluster's "+
+				"master role, must make all three before Dispatch boots - on AWS, apply the Dispatch component version whose "+
+				"bootstrap makes them before moving the image to this release; not something retrying the migration fixes)",
 			err,
 		)
 	}

@@ -1244,7 +1244,7 @@ psql_at() {
   kube_read exec postgres-0 -c postgres -- psql -X -U dispatch -d "$1" -v ON_ERROR_STOP=1 -At -c "$2"
 }
 psql_write() {
-  postgres_exec psql -X -U dispatch -d "$1" -v ON_ERROR_STOP=1 -At -c "$2"
+  postgres_exec psql -X -U dispatch -d "$1" -v ON_ERROR_STOP=1 -At -c 'set statement_timeout = 0' -c "$2"
 }
 
 copy_exec() {
@@ -3298,8 +3298,7 @@ replay_prepare_run() {
   stop_copy
 
   t0=$EPOCHREALTIME
-  postgres_exec psql -X -U dispatch -d dispatch -v ON_ERROR_STOP=1 -c 'set statement_timeout = 0' -c 'vacuum analyze' >/dev/null ||
-    die "vacuum analyze of database dispatch failed"
+  psql_write dispatch 'vacuum analyze' >/dev/null || die "vacuum analyze of database dispatch failed"
   s_vacuum=$(elapsed_since "$t0")
   local after checksum
   after=$(psql_at dispatch 'select max(version) from schema_migrations') || die "reading the migrated seed's migration failed"
