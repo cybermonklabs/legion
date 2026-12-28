@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/presence"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func noStores(conn *nats.Conn) *Shifts {
@@ -59,10 +60,10 @@ type service struct {
 
 func startService(t *testing.T, trusted TrustedScopes, left func(context.Context, *nats.Conn) (time.Duration, error)) *service {
 	t.Helper()
-	return startChangedService(t, trusted, left, func(*service, *Shifts) {})
+	return startChangedService(t, Values{Trusted: trusted}, left, func(*service, *Shifts) {})
 }
 
-func startChangedService(t *testing.T, trusted TrustedScopes, left func(context.Context, *nats.Conn) (time.Duration, error), change func(*service, *Shifts)) *service {
+func startChangedService(t *testing.T, values Values, left func(context.Context, *nats.Conn) (time.Duration, error), change func(*service, *Shifts)) *service {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
 	s := &service{url: cluster.Servers[0].URL(), logs: &logtest.Buffer{}, dials: make(chan *nats.Conn, 64)}
@@ -75,21 +76,19 @@ func startChangedService(t *testing.T, trusted TrustedScopes, left func(context.
 	s.base = "http://" + address.Addr().String()
 	ctx, stop := context.WithCancel(context.WithoutCancel(t.Context()))
 	ended := make(chan error, 1)
-	shifts := &Shifts{
-		Trusted: trusted, Left: left,
-		Calls: func() (*nats.Conn, error) { return nats.Connect(s.url, nats.NoReconnect()) },
-		Stores: func() (*nats.Conn, error) {
-			conn, err := nats.Connect(cluster.URL(), nats.NoReconnect(), nats.ReconnectBufSize(-1))
-			if err == nil {
-				s.dials <- conn
-			}
-			return conn, err
-		},
+	logger := slog.New(slog.NewJSONHandler(s.logs, nil))
+	shifts := newShifts(values, logger)
+	shifts.Left = left
+	shifts.Calls = func() (*nats.Conn, error) { return nats.Connect(s.url, nats.NoReconnect()) }
+	shifts.Stores = func() (*nats.Conn, error) {
+		conn, err := nats.Connect(cluster.URL(), nats.NoReconnect(), nats.ReconnectBufSize(-1))
+		if err == nil {
+			s.dials <- conn
+		}
+		return conn, err
 	}
 	change(s, shifts)
-	go func() {
-		ended <- runOn(ctx, address, shifts, slog.New(slog.NewJSONHandler(s.logs, nil)))
-	}()
+	go func() { ended <- runOn(ctx, address, shifts, logger) }()
 	t.Cleanup(func() {
 		stop()
 		require.NoError(t, testwait.Receive(t, "the service to stop", ended), s.logs.String())
@@ -193,8 +192,8 @@ func TestTheProgramServesARole(t *testing.T) {
 // a role that a session of one of them holds.
 func TestTheProgramCountsTheRolesThatAnOwnerHoldsBack(t *testing.T) {
 	t.Parallel()
-	s := startChangedService(t, nil, leaves(time.Hour), func(_ *service, shifts *Shifts) {
-		shifts.Owners = marks.Owners{"owner-1": {}, "owner-2": {}}
+	owners := marks.Owners{"owner-1": {}, "owner-2": {}}
+	s := startChangedService(t, Values{Owners: owners}, leaves(time.Hour), func(_ *service, shifts *Shifts) {
 		shifts.Options.PassEvery = 200 * time.Millisecond
 	})
 	s.holdsUnder(t, "ses_holder", "owner-1")
@@ -426,9 +425,9 @@ func startSlowPass(t *testing.T, life, every time.Duration) *slowPass {
 	p := &slowPass{begun: make(chan struct{}, slowMessages), fast: make(chan struct{}), seen: map[string]int{}}
 	rate := time.NewTicker(every)
 	t.Cleanup(rate.Stop)
-	p.service = startChangedService(t, nil, leaves(life), func(s *service, shifts *Shifts) {
+	p.service = startChangedService(t, Values{}, leaves(life), func(s *service, shifts *Shifts) {
 		fill(t, s, "tester", slowMessages)
-		slow := testnats.StartPublishRewriteRelayOn(t, s.url, "$JS.API.STREAM.MSG.GET."+native.RoleMailboxStream, func(request []byte) ([]byte, error) {
+		slow := testnats.StartPublishRewriteRelayOn(t, s.url, "$JS.API.STREAM.MSG.GET."+topology.RoleMailStreamOf("ACME", "tester").Name(), func(request []byte) ([]byte, error) {
 			if p.reads.Add(1) <= slowMessages {
 				p.begun <- struct{}{}
 				select {
@@ -538,7 +537,7 @@ func TestNobodyWaitsForAPassAfterTheCallsWereLost(t *testing.T) {
 func TestCallsAreAnsweredWhereTheNextShiftHasNoStores(t *testing.T) {
 	t.Parallel()
 	var first *nats.Conn
-	s := startChangedService(t, nil, leaves(time.Hour), func(_ *service, shifts *Shifts) {
+	s := startChangedService(t, Values{}, leaves(time.Hour), func(_ *service, shifts *Shifts) {
 		calls := shifts.Calls
 		shifts.Calls = func() (*nats.Conn, error) {
 			conn, err := calls()
@@ -591,6 +590,16 @@ func TestAStopAnswersEveryRequestThatHasCome(t *testing.T) {
 			require.Equal(t, native.RoleSendOutcomeStored, answer.Outcome, "round %d: %+v", round, answer)
 		}
 	}
+}
+
+func TestTheProgramLimitsTheSendsOfASession(t *testing.T) {
+	t.Parallel()
+	s := startChangedService(t, Values{Limit: ratelimit.Limit{Every: time.Hour, Burst: 1}}, leaves(time.Hour), func(*service, *Shifts) {})
+	acme := named("ACME")
+	session, send := newSession(t, s.url, sender, acme), sendOf(t, "publish.one", acme, map[string]any{"topic": "notifications.role.ACME.reviewer"})
+	send.Project, send.Projects = "ACME", []string{"ACME"}
+	require.Equal(t, native.RoleSendOutcomeStored, session.send(t, send).Outcome, s.logs.String())
+	require.Equal(t, native.RoleUnavailableSenderRateLimited, session.send(t, send).Reason, s.logs.String())
 }
 
 func TestTheLimitCountsTheSendsOfOneSession(t *testing.T) {

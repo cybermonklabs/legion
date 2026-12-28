@@ -36,7 +36,11 @@ func Run(ctx context.Context, values Values, logger *slog.Logger) error {
 		return err
 	}
 	defer listener.Close()
-	return runOn(ctx, listener, &Shifts{
+	return runOn(ctx, listener, newShifts(values, logger), logger)
+}
+
+func newShifts(values Values, logger *slog.Logger) *Shifts {
+	return &Shifts{
 		Trusted: values.Trusted, Owners: values.Owners, Left: loginLeft, Options: roleservice.Options{Charge: chargeOf(values.Limit)},
 		Calls: func() (*nats.Conn, error) {
 			option, _ := natscred.RoleService(values.credential)
@@ -46,7 +50,7 @@ func Run(ctx context.Context, values Values, logger *slog.Logger) error {
 			option, _ := natscred.RoleStorage(values.credential)
 			return connect("envoy-role-service-stores", values.NATSURLs, option, natsgrant.RoleStorageInbox, logger)
 		},
-	}, logger)
+	}
 }
 
 func connect(name string, urls []string, credential nats.Option, inbox string, logger *slog.Logger) (*nats.Conn, error) {
