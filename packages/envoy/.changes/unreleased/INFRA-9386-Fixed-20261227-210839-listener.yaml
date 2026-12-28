@@ -5,8 +5,10 @@ body: |-
   `synced` marker, including on the first read after startup. While the list is unknown,
   a broker-authenticated registration renews only claims for the projects its token names
   and for roles of no project. Existing claims stay in place. Upgrade note: a new installation
-  or a lost bucket answers 503 for what needs the list until the bucket holds a finished list
-  again (Dispatch writes it, or a restore brings it back).
+  or a lost bucket answers 503 for what needs the list until the bucket exists and holds a
+  finished list again: a restore brings the bucket back, or a rerun of the provisioning Job's
+  `envoy-infra topology apply` makes it again and Dispatch then writes the list. Dispatch does
+  not make a missing bucket.
 time: 2026-12-27T21:08:39Z
 custom:
     Issue: INFRA-9386
