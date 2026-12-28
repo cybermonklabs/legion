@@ -237,11 +237,8 @@ func (d *Delivery) check(prepare bool) (Identity, error) {
 		return Identity{}, fmt.Errorf("the size %d is not the body's %d bytes", d.Size, len(d.Body))
 	}
 	for _, field := range [...]struct{ name, value string }{{"hook", d.Hook}, {"target type", d.TargetType}, {"event", d.Event}} {
-		if !readsBack(field.value) {
-			return Identity{}, fmt.Errorf("the %s %q is no value a header keeps as it is", field.name, field.value)
-		}
-		if serverheader.Named(field.value) {
-			return Identity{}, fmt.Errorf("the %s %q: %w", field.name, field.value, serverheader.ErrNamed)
+		if err := HeaderRefusal(field.value); err != nil {
+			return Identity{}, fmt.Errorf("the %s %q: %w", field.name, field.value, err)
 		}
 	}
 	if d.Size <= InlineLimit {
@@ -296,10 +293,20 @@ func lowerHex(s string) bool {
 	return true
 }
 
-// HeaderKeeps reports whether a new delivery's header may hold v: v reads back as it was written, and
-// does not hold the name of a header that the NATS server acts on. Read takes a stored delivery whose
-// header holds such a name.
-func HeaderKeeps(v string) bool { return readsBack(v) && !serverheader.Named(v) }
+var errNotKept = errors.New("a header does not keep the value as it is")
+
+// HeaderRefusal answers why a new delivery's header may not hold v, or nil where it may: v does not read
+// back as it was written, or holds the name of a header that the NATS server acts on, which is a
+// serverheader.ErrNamed. Read takes a stored delivery whose header holds such a name.
+func HeaderRefusal(v string) error {
+	switch {
+	case !readsBack(v):
+		return errNotKept
+	case serverheader.Named(v):
+		return serverheader.ErrNamed
+	}
+	return nil
+}
 
 func readsBack(v string) bool { return v == textproto.TrimString(v) && !strings.ContainsAny(v, "\r\n") }
 

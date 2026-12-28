@@ -199,7 +199,7 @@ func GrantRefusal(conn *nats.Conn, before error, subjects ...string) error {
 		return nil
 	}
 	text := last.Error()
-	if !slices.ContainsFunc(subjects, func(subject string) bool { return strings.Contains(text, `Publish to "`+subject+`"`) }) {
+	if !slices.ContainsFunc(subjects, func(subject string) bool { return strings.Contains(text, "Publish to "+strconv.Quote(subject)) }) {
 		return nil
 	}
 	return last

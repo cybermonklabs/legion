@@ -719,8 +719,9 @@ func TestAConnectionLostWhileAPublishWaitsForItsAcknowledgementIsNoAcknowledgeme
 // envelope that does not validate or names another topic are each refused before anything is
 // published: the connection's count of publishes stands still until Stored takes a row. It catches
 // a Publisher that publishes any subject the stream captures under notifications.legion., one that
-// takes an id without its nonce or for another destination, which a session could take first, and
-// one that stores an envelope its readers would refuse.
+// takes an id without its nonce or for another destination, which a session could take first, one
+// that takes a subject or a dedupe key that holds the name of a NATS header, and one that stores an
+// envelope its readers would refuse.
 func TestASubjectNoBuilderMadeOrAMalformedIDIsRefusedWithNothingPublished(t *testing.T) {
 	t.Parallel()
 	r := startRig(t)
@@ -728,7 +729,7 @@ func TestASubjectNoBuilderMadeOrAMalformedIDIsRefusedWithNothingPublished(t *tes
 	r.createStream(t, nil, state)
 	conn := r.daemon(t, 0)
 	p, _ := publisher(t, conn)
-	const dedupeKey = "state:INFRA:refused"
+	const dedupeKey, namesAHeader = "state:INFRA:refused", "state:INFRA:a-Nats-Msg-Id-b"
 	good := newRow(t, state, dedupeKey)
 	nonce, err := publish.ParseNonce("00112233445566778899aabbccddeeff")
 	require.NoError(t, err)
@@ -743,6 +744,7 @@ func TestASubjectNoBuilderMadeOrAMalformedIDIsRefusedWithNothingPublished(t *tes
 		"notifications.legion._.input.v1." + session + "." + native.AgentInputControl,
 		contracts.AgentSubject("INFRA", session),
 		contracts.LegionStateSubject(strings.Repeat("a", native.SubjectMaxBytes)),
+		"notifications.legion." + token + ".input.v1.ses_a-Nats-Msg-Id-b." + native.AgentInputInstruction,
 		"",
 	} {
 		_, err := p.Stored(r.ctx, subject, good.id, envelope(subject, dedupeKey))
@@ -759,6 +761,7 @@ func TestASubjectNoBuilderMadeOrAMalformedIDIsRefusedWithNothingPublished(t *tes
 		publish.PublicationID(bus.ForwardMsgID(dedupeKey, state) + ":" + strings.ToUpper(string(nonce))),
 		publish.PublicationID(bus.ForwardMsgID(dedupeKey, state) + ":" + string(nonce)[1:]),
 		publish.PublicationID(":" + state + ":" + string(nonce)),
+		publish.PublicationID(bus.ForwardMsgID(namesAHeader, state) + ":" + string(nonce)),
 		other,
 	} {
 		_, err := p.Stored(r.ctx, state, id, good.env)
@@ -781,7 +784,7 @@ func TestASubjectNoBuilderMadeOrAMalformedIDIsRefusedWithNothingPublished(t *tes
 	for _, refused := range []struct {
 		dedupeKey string
 		nonce     publish.Nonce
-	}{{"", nonce}, {"state:INFRA:\nline", nonce}, {dedupeKey, ""}, {dedupeKey, nonce[:30]}} {
+	}{{"", nonce}, {"state:INFRA:\nline", nonce}, {namesAHeader, nonce}, {dedupeKey, ""}, {dedupeKey, nonce[:30]}} {
 		_, err := publish.NewPublicationID(refused.dedupeKey, state, refused.nonce)
 		require.Error(t, err, "NewPublicationID made an id of dedupe key %q and nonce %q", refused.dedupeKey, refused.nonce)
 	}

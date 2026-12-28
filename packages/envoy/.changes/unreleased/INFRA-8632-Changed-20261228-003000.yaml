@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The listener answers `400` naming the field to a publish or a send whose `dedupe_key`,
+  `idempotency_key`, `topic` or `target_session` holds the name of a header that the NATS server acts
+  on, such as `Nats-Msg-Id`, and stores nothing.
+  `publish.Stored` and `publish.NewPublicationID` refuse a dedupe key or a subject that holds one.
+time: 2026-12-28T00:30:00Z
+custom:
+  Issue: INFRA-8632

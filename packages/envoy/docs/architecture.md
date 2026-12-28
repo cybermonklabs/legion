@@ -243,6 +243,8 @@ The send route refuses the target session `takeover`, including surrounding whit
 Those forms belong to the listener's takeover copies.
 The send route also refuses `400` a `target_session` that is no session id, one that holds a dot, a `*`, a `>`, whitespace or a control character, since a role send that is kept names that session's agent subject as its origin.
 
+Both routes refuse a `dedupe_key`, an `idempotency_key`, a `topic` or a `target_session` that holds the name of a header that the NATS server acts on (`serverheader.Named`), with `400` naming the field, before anything is stored.
+
 `ENVOY_LEGION_KEY_POLICY` decides a publish whose `dedupe_key` begins `legion-`, the Legion daemon's key family (`contracts.IsLegionDaemonKey`).
 Its decision allows such a publish only when the request's broker token proves the daemon (`daemonCaller`: broker Legion status, one named project and that project's daemon session); every other credential, the shared bearer and no identity included, is refused.
 `observe`, the mode when the variable is empty or unset, publishes as before and writes the decision on the request's `listener publish` record line as `legion_key_policy` and `legion_key_verdict` (`allow` or `refuse`).

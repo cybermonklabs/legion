@@ -52,7 +52,7 @@ type Condition struct {
 }
 
 // Message is one message of a Batch. Its Header holds none of the headers that the server acts on
-// (serverheader.Names): Batch alone sets them, from the other fields. The stream keeps them with a
+// (serverheader.Carried): Batch alone sets them, from the other fields. The stream keeps them with a
 // message, so the writer of a copy takes them off first.
 //
 // A nil Condition is none.
@@ -74,10 +74,8 @@ type Message struct {
 }
 
 func (m Message) headers() (nats.Header, error) {
-	for name := range serverheader.Names() {
-		if _, held := m.Header[name]; held {
-			return nil, fmt.Errorf("%w: %s", serverheader.ErrNamed, name)
-		}
+	if name, carried := serverheader.Carried(m.Header); carried {
+		return nil, fmt.Errorf("%w: %s", serverheader.ErrNamed, name)
 	}
 	header := maps.Clone(m.Header)
 	if header == nil {

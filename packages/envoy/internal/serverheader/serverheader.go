@@ -2,17 +2,15 @@
 // message that carries one: no other header's key, and no header's value, may hold the name of one.
 //
 // The list is every header that nats-server v2.15.4 acts on in a message that a client publishes and
-// that the client can set, but for two. The server itself refuses a message whose Nats-Stream-Source has
-// a value, and stores nothing of it. And traceparent, in upper or lower case, sends a trace only in an
-// account that has a trace destination, which none of Envoy's has. Without one it does no more than let
-// the server add a header that turns tracing off, where the message has a Nats-Trace-Origin-Account too.
-// Another version of the server is read for its own before the list serves it, so the list's test names
-// the version.
+// that the client can set, but for traceparent. That one, in upper or lower case, sends a trace only in
+// an account that has a trace destination, which none of Envoy's has. Without one it does no more than
+// let the server add a header that turns tracing off, where the message has a Nats-Trace-Origin-Account
+// too. Another version of the server is read for its own before the list serves it, so the list's test
+// names the version.
 package serverheader
 
 import (
 	"errors"
-	"iter"
 	"slices"
 	"strings"
 )
@@ -24,6 +22,7 @@ var names = [...]string{
 	"Nats-Expected-Last-Subject-Sequence",
 	"Nats-Expected-Last-Subject-Sequence-Subject",
 	"Nats-Expected-Last-Msg-Id",
+	"Nats-Stream-Source",
 	"Nats-Rollup",
 	"Nats-TTL",
 	"Nats-Marker-Reason",
@@ -47,9 +46,16 @@ var names = [...]string{
 	"Nats-Trace-Only",
 }
 
-// Names is every header that the NATS server acts on and that a client can set, spelled as the server
-// knows it. A header spelled otherwise is none of the server's.
-func Names() iter.Seq[string] { return slices.Values(names[:]) }
+// Carried reports whether header carries a header that the NATS server acts on, and answers the first
+// one in the order of the list. A header spelled otherwise than the server knows it is none of its own.
+func Carried(header map[string][]string) (name string, carried bool) {
+	for _, name := range names {
+		if _, carried := header[name]; carried {
+			return name, true
+		}
+	}
+	return "", false
+}
 
 // ErrNamed is the refusal of a message whose headers Check, or a stricter writer, does not take. The
 // same message is refused however often it is sent.
@@ -70,14 +76,7 @@ func Named(text string) bool {
 // of any other header, or the value of any header, holds the name of one (Named). A message that
 // carries none of the server's headers passes, whatever its headers hold.
 func Check(header map[string][]string) error {
-	carries := false
-	for key := range header {
-		if slices.Contains(names[:], key) {
-			carries = true
-			break
-		}
-	}
-	if !carries {
+	if _, carried := Carried(header); !carried {
 		return nil
 	}
 	for key, values := range header {

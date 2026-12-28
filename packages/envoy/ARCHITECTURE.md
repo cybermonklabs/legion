@@ -284,7 +284,8 @@ The three share one module, which pins their dependency versions, and one image;
   No reader takes an origin that is malformed or holds a wildcard (`bus.ConcreteSubject`), so the publish route refuses such a role topic, the send route refuses a target that is no session id, and no path copies a role message that a client published by hand on such a subject, which nats-server allows for a literal `*` or `>`: the role lane, the durable path and the relay end it.
 
 - A message that carries a header the NATS server acts on, such as `Nats-Msg-Id`, holds the name of one in no other header's key and in no header's value.
-  `internal/serverheader` holds the closed list of those names, read from the server's version that its test names, and `kvpublish` and the webhook intake receiver refuse such a message before they send it.
+  `internal/serverheader` holds the closed list of those names, read from the server's version that its test names, and `kvpublish`, `publish` and the webhook intake receiver refuse such a message before they send it.
+  The listener's publish and send routes answer `400` to a request whose key, topic or target session holds such a name.
   A caller of `kvpublish.Batch` gives none of those headers itself: a condition, a purge and a TTL are fields of its message.
 
 - A message stored on the broker's lane or the notice lane reaches a session only under its writer's id form (`native.LaneMessageIDAllowed`), read with JetStream's header syntax and judged by the subject it is stored under.

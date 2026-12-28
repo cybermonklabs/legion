@@ -19,14 +19,14 @@ func TestTheListIsTheHeadersAClientCanSetByTheServersOwnNames(t *testing.T) {
 	}
 	want := []string{
 		natsserver.JSMsgId, natsserver.JSExpectedStream, natsserver.JSExpectedLastSeq, natsserver.JSExpectedLastSubjSeq,
-		natsserver.JSExpectedLastSubjSeqSubj, natsserver.JSExpectedLastMsgId, natsserver.JSMsgRollup, natsserver.JSMessageTTL,
-		natsserver.JSMarkerReason, natsserver.JSMessageIncr, natsserver.JSMessageCounterSources, natsserver.JSBatchId,
-		natsserver.JSBatchSeq, natsserver.JSBatchCommit, natsserver.JSSchedulePattern, natsserver.JSScheduleTimeZone,
+		natsserver.JSExpectedLastSubjSeqSubj, natsserver.JSExpectedLastMsgId, natsserver.JSStreamSource, natsserver.JSMsgRollup,
+		natsserver.JSMessageTTL, natsserver.JSMarkerReason, natsserver.JSMessageIncr, natsserver.JSMessageCounterSources,
+		natsserver.JSBatchId, natsserver.JSBatchSeq, natsserver.JSBatchCommit, natsserver.JSSchedulePattern, natsserver.JSScheduleTimeZone,
 		natsserver.JSScheduleTTL, natsserver.JSScheduleRollup, natsserver.JSScheduleTarget, natsserver.JSScheduleSource,
 		natsserver.JSScheduleNext, natsserver.JSScheduler, natsserver.JSRequiredApiLevel, natsserver.KVOperation,
 		natsserver.ClientInfoHdr, natsserver.MsgTraceDest, natsserver.MsgTraceOnly,
 	}
-	got := slices.Collect(Names())
+	got := slices.Clone(names[:])
 	slices.Sort(want)
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
@@ -74,6 +74,29 @@ func TestAHeaderMayNotHoldTheNameOfAServersHeader(t *testing.T) {
 	}
 	if err := Check(every); err != nil {
 		t.Errorf("Check of a message that carries every header of the list = %v, want nil: some of their keys hold another's name", err)
+	}
+}
+
+func TestCarriedNamesTheFirstOfTheServersHeadersInAMessage(t *testing.T) {
+	t.Parallel()
+	every := nats.Header{keepHeader: {"key"}}
+	for i := len(names) - 1; i >= 0; i-- {
+		name := names[i]
+		every[name] = nil
+		for _, row := range []struct {
+			says   string
+			header nats.Header
+			want   string
+		}{
+			{"alone", nats.Header{name: {"1"}}, name},
+			{"before each that stands behind it in the list", every, name},
+			{"in lower case", nats.Header{strings.ToLower(name): {"1"}}, ""},
+			{"in another header's key and value", nats.Header{"X-" + name: {name}}, ""},
+		} {
+			if got, carried := Carried(row.header); got != row.want || carried != (row.want != "") {
+				t.Errorf("%s %s: Carried = %q, %t, want %q", name, row.says, got, carried, row.want)
+			}
+		}
 	}
 }
 

@@ -238,7 +238,7 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 		}
 		sender = stringField(payload, "event_id")
 	}
-	if !delivery.HeaderKeeps(event) {
+	if delivery.HeaderRefusal(event) != nil {
 		event = ""
 	}
 	d := delivery.Delivery{Route: route, Attempt: nuid.Next(), SenderID: sender, Hook: hook,

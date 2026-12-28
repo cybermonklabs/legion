@@ -230,9 +230,9 @@ func TestAHeaderThatTheServerActsOnIsRefusedInAnyMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	headers := map[string]natsgo.Header{"every header of a stored batch's last message": stored.Header}
-	for name := range serverheader.Names() {
-		headers[name] = natsgo.Header{name: {"1"}}
+	headers := map[string]natsgo.Header{
+		"every header of a stored batch's last message": stored.Header,
+		"a message id": {natsgo.MsgIdHdr: {"1"}},
 	}
 	heard := hearing(t, conn, "mail.>")
 	plain := mail("c", "left", nil)
@@ -531,14 +531,11 @@ func TestWhatTheServerAnswersAConditionalWrite(t *testing.T) {
 func TestARefusalThatLeavesTheWriteOpenIsAnOutage(t *testing.T) {
 	t.Parallel()
 	conn := connect(t, testnats.URL(t))
-	outages := map[int]bool{}
-	for code := 10000; code < 11000; code++ {
-		if kvpublish.Unavailable(uint16(code)) {
-			outages[code] = true
-		}
+	const tooManyOpenBatches = 10210
+	outages := map[int]bool{tooManyOpenBatches: false}
+	for _, code := range []int{10004, 10008, 10009, 10023, 10063, 10077, 10118, 10119, 10163, 10194, 10195} {
+		outages[code] = true
 	}
-	const sequenceMismatch, tooManyOpenBatches = 10063, 10210
-	outages[sequenceMismatch], outages[tooManyOpenBatches] = true, false
 	for code, outage := range outages {
 		refusal := fmt.Sprintf(`{"error":{"code":503,"err_code":%d,"description":"refused"}}`, code)
 		for i, row := range []struct {
@@ -562,6 +559,29 @@ func TestARefusalThatLeavesTheWriteOpenIsAnOutage(t *testing.T) {
 				t.Errorf("%d to %s = %v, an outage: %t, want %t", code, row.name, err, kvpublish.IsOutage(err), outage)
 			}
 		}
+	}
+}
+
+func TestADenialRefusesTheWriteToItsOwnSubjectAlone(t *testing.T) {
+	t.Parallel()
+	const allowed, denied = `grants.a\\b`, `grants.a\b`
+	seed, user := testnats.User(t)
+	grant := testnats.StartNkeyGranted(t, user, allowed)
+	for subject, refused := range map[string]bool{"grants.a": true, `grants.a"b`: true, "grants.a\u00adb": true, denied: true, allowed: false} {
+		ctx, cancel := context.WithCancel(testwait.Context(t))
+		conn, err := testnats.AwaitConnectSeed(t, grant.URL, seed, natsgo.ErrorHandler(func(*natsgo.Conn, *natsgo.Subscription, error) { cancel() }))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Subscribe(allowed, func(*natsgo.Msg) { _ = conn.Publish(denied, nil) }); err != nil {
+			t.Fatal(err)
+		}
+		_, err = kvpublish.Put(ctx, conn, subject, []byte("a copy"))
+		if errors.Is(err, natsgo.ErrPermissionViolation) != refused || kvpublish.IsOutage(err) == refused {
+			t.Errorf("a write to %q = %v, an outage: %t; want it refused: %t", subject, err, kvpublish.IsOutage(err), refused)
+		}
+		conn.Close()
+		cancel()
 	}
 }
 
