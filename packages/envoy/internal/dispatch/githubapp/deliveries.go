@@ -317,7 +317,7 @@ func readGraphQLLimitEvidence(body []byte, keepWording bool) graphQLLimitEvidenc
 	if json.Unmarshal(body, &envelope) != nil {
 		// An answer cut off mid-envelope can still carry whole entries of its top-level errors
 		// array, where GitHub's refusal is, so it must not read as no refusal.
-		envelope.Errors = cutOffGraphQLErrors(body)
+		envelope.Errors = nil
 		if len(envelope.Errors) == 0 {
 			return graphQLLimitEvidence{}
 		}
