@@ -8,7 +8,7 @@ import {
   createProject,
   editArtifact,
 } from "./api";
-import { documentEditor, markSpan } from "./editor";
+import { documentEditor, indexedBlockAsk, markSpan } from "./editor";
 import { expect, test } from "./test";
 import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { asUser } from "./users";
@@ -134,6 +134,7 @@ Should we ship now?
     { ops: [{ op: "replace", find: "Use HTTP.", with: "Use gRPC." }] },
     { as: "agent" }
   );
+  await indexedBlockAsk(key, "ship");
 
   const alice = await asUser(browser, "alice");
   try {
