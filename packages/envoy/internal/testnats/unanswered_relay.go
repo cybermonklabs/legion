@@ -132,6 +132,11 @@ func (r *UnansweredRelay) HoldNext(release <-chan struct{}) {
 	r.release = release
 }
 
+func (r *UnansweredRelay) rewrites(subject string) bool {
+	prefix, wild := strings.CutSuffix(r.subject, ">")
+	return r.rewrite != nil && (subject == r.subject || wild && strings.HasPrefix(subject, prefix))
+}
+
 func (r *UnansweredRelay) send(subject string) (dropped bool, to string, release <-chan struct{}) {
 	if subject != r.subject {
 		return false, "", nil
@@ -257,7 +262,7 @@ func (r *UnansweredRelay) filter(server, client net.Conn) {
 		if dropped {
 			continue
 		}
-		if r.rewrite != nil && fields[1] == r.subject {
+		if r.rewrites(fields[1]) {
 			var headerSize int
 			if strings.EqualFold(fields[0], "HPUB") {
 				headerSize, err = strconv.Atoi(fields[len(fields)-2])
