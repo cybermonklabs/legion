@@ -16,7 +16,7 @@ var tool_dispatch_requirement = dispatchToolEntry{
 			{Name: "text", Kind: ToolFieldString, Description: "The requirement: one decision, in the person's terms. Required to create.", Min: new(float64(1))},
 			{Name: "node", Kind: ToolFieldString, Description: "The dispatch://requirement/<uuid> to change or delete.", Min: new(float64(1))},
 			{Name: "revision", Kind: ToolFieldString, Description: "With --node: the revision the last write of the node printed. Dispatch refuses the write when the node changed since.", Min: new(float64(1))},
-			{Name: "delete", Kind: ToolFieldBoolean, Description: "With --node: delete the requirement. A session deletes only its own proposal. Dispatch refuses with REQUIREMENT_HAS_CHECKS while a check serves this requirement alone."},
+			{Name: "delete", Kind: ToolFieldBoolean, Description: "With --node: delete the requirement. A session deletes only a proposal it wrote that a person never accepted; for any other requirement Dispatch refuses with DELETE_NOT_PERMITTED, and a person rejects it in the issue's Tree tab. Dispatch refuses with REQUIREMENT_HAS_CHECKS while a check serves this requirement alone."},
 		},
 		Example: json.RawMessage("{\"issue\":\"DSP-1\",\"under\":\"dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001\",\"text\":\"A reload keeps every saved row.\"}"),
 	},

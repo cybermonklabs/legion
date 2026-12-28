@@ -34,7 +34,7 @@ var tool_dispatch_check = dispatchToolEntry{
 			{Name: "removes", Kind: ToolFieldBoolean, Description: "Only for a check in a change request of The Spec: the removes field that request gives the check. Leave it unset otherwise."},
 			{Name: "node", Kind: ToolFieldString, Description: "The dispatch://check/<uuid> to change or delete.", Min: new(float64(1))},
 			{Name: "revision", Kind: ToolFieldString, Description: "With --node: the revision the last write of the node printed. Dispatch refuses the write when the node changed since.", Min: new(float64(1))},
-			{Name: "delete", Kind: ToolFieldBoolean, Description: "With --node: delete the check. A session deletes only its own proposal."},
+			{Name: "delete", Kind: ToolFieldBoolean, Description: "With --node: delete the check. A session deletes only a proposal it wrote that a person never accepted; for any other check Dispatch refuses with DELETE_NOT_PERMITTED, and a person rejects it in the issue's Tree tab."},
 		},
 		Example: json.RawMessage("{\"issue\":\"DSP-1\",\"serves\":[\"dispatch://requirement/01234567-0000-4000-8000-000000000001\"],\"text\":\"Reload the page and count the rows.\",\"negative_control\":\"Drop the last row on save: the count must fail.\"}"),
 	},
