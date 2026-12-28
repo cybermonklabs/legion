@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -97,8 +98,8 @@ func startTaggedRole(t *testing.T, database *store.Store, tag, setting string, o
 
 func roleLogFields(t *testing.T, p *dispatchProcess, message string) map[string]string {
 	t.Helper()
-	p.awaitLog(t, logLine(message))
-	line := p.logLines(logLine(message))[0]
+	p.awaitLoggedLine(t, logLine(message))
+	line := p.linesMatching(logLine(message))[0]
 	fields := e2eLogFields(line)
 	fields["level"] = line.Level
 	delete(fields, "time")
@@ -378,7 +379,7 @@ func requireRoleBootRefused(t *testing.T, p *dispatchProcess, database *store.St
 		t.Errorf("Dispatch exited %d, want a nonzero exit status", p.Cmd.ProcessState.ExitCode())
 	}
 	for _, message := range []string{roleBootLog, roleJobsLog, "dispatch: registered this server process", "dispatch: listening", "dispatch: pprof listening"} {
-		if p.logged(logLine(message)) {
+		if p.loggedLine(logLine(message)) {
 			t.Errorf("refused process logged %q", message)
 		}
 	}
@@ -433,7 +434,7 @@ func roleHTTPRoutes(t *testing.T) []roleRoute {
 	var routes []roleRoute
 	for _, version := range []int{1, 2} {
 		var body bytes.Buffer
-		if err := api.WriteRouteIndex(&body, version); err != nil {
+		if err := app.WriteRouteIndex(&body, version); err != nil {
 			t.Fatal(err)
 		}
 		var index struct{ Routes, Items []roleRoute }
@@ -575,7 +576,7 @@ func TestEachRoleServesOnlyItsRoutes(t *testing.T) {
 			}
 			if hasAPI {
 				testwait.Until(t, "access logs for the API route probes", func() ([]lineWant, bool) {
-					lines := p.logLines(logLine(accesslog.Message))
+					lines := p.linesMatching(logLine(accesslog.Message))
 					var missing []lineWant
 					for _, want := range wantedLogs {
 						if !slices.ContainsFunc(lines, want.holds) {
@@ -1169,6 +1170,7 @@ var workerTakeovers = []workerTakeover{
 	{name: "webhook-redelivery"},
 	{name: cireconcile.Lease},
 	{name: cireconcile.VerifyLease},
+	{name: mergeStateHold, otherTest: "TestMergeStateHoldHasOneHolder"},
 	{name: "merge-window-reconcile", unitTest: "TestARunOfAHolderThatLostItsLeaseKeepsItsSuccessorsQueue"},
 	{name: "merge-window-github-readiness-repair", unitTest: "TestAReadinessRepairASiblingHoldsRunsOnceTheLeaseIsFree"},
 	{name: "merge-window-github-readiness-sweep", unitTest: "TestAReadinessSweepASiblingHoldsRunsOnceTheLeaseIsFree"},
@@ -1318,7 +1320,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 				testwait.Eventually(t, "C's live push sender hold", func() bool { return rig.pushHolder(true) != "" })
 			default:
 				testwait.Eventually(t, "C to log a completed pass", func() bool {
-					return c.logged(row.passRan())
+					return c.loggedLine(row.passRan())
 				})
 				switch row.name {
 				case cireconcile.Lease:
@@ -1362,15 +1364,20 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 				t.Fatalf("%s: C no longer holds the lock over an unfinished fill", row.name)
 			}
 		case row.durable != "":
-			info := rig.consumer(row.durable)
+			info := testwait.Until(t, row.name+"'s durable to count a pending message", func() (*natsgo.ConsumerInfo, bool) {
+				info := rig.consumer(row.durable)
+				return info, info.NumPending+uint64(info.NumAckPending) > 0
+			})
 			before := rig.bindings[row.durable]
-			if !workerHoldIs(t, database, row.name, before.hold.holder) ||
-				info.Config.DeliverSubject != before.subject || info.NumPending+uint64(info.NumAckPending) == 0 {
+			if !workerHoldIs(t, database, row.name, before.hold.holder) || info.Config.DeliverSubject != before.subject {
 				t.Fatalf("%s: C no longer holds the durable with a pending message: %+v", row.name, info)
 			}
 		case row.pull != "":
-			info := rig.ciCopyConsumer()
-			if !workerHoldIs(t, database, row.name, rig.pulls[row.pull].holder) || info.NumPending == 0 {
+			info := testwait.Until(t, row.name+"'s durable to count an undelivered message", func() (*natsgo.ConsumerInfo, bool) {
+				info := rig.ciCopyConsumer()
+				return info, info.NumPending > 0
+			})
+			if !workerHoldIs(t, database, row.name, rig.pulls[row.pull].holder) {
 				t.Fatalf("%s: C no longer holds the durable with an undelivered message: %+v", row.name, info)
 			}
 		case row.name == outboxPublisherHold:
@@ -1474,7 +1481,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 				}
 				testwait.Eventually(t, fmt.Sprintf("D to complete %d %s passes after the kill", want, row.name), func() bool {
 					var completed int
-					for _, line := range d.logLines(row.passRan()) {
+					for _, line := range d.linesMatching(row.passRan()) {
 						if !lineTime(t, line).Before(killed.Truncate(time.Millisecond)) {
 							completed++
 						}
@@ -1596,7 +1603,7 @@ func requireWorkerOutboxTakeover(t *testing.T, database *store.Store, d *dispatc
 	const message = "dispatch outbox: took the publisher hold"
 	deadline := killed.Add(10 * time.Second)
 	testwait.WithinPolling(t, time.Until(deadline), 25*time.Millisecond, "D's live outbox hold", func() bool {
-		lines := d.logLines(logLine(message))
+		lines := d.linesMatching(logLine(message))
 		if len(lines) == 0 {
 			return false
 		}
@@ -1620,7 +1627,7 @@ func (r *workerTakeoverRig) requireHoldsAfterKill(d *dispatchProcess, killed tim
 			if err != nil {
 				t.Fatal(err)
 			}
-			takes := d.logLines(logLine("dispatch delivery: took the intake's hold", "name", name))
+			takes := d.linesMatching(logLine("dispatch delivery: took the intake's hold", "name", name))
 			if hold.live && hold.holder != before.hold.holder && len(takes) != 0 {
 				at := lineTime(t, takes[0])
 				if !at.Before(killed.Truncate(time.Millisecond)) && !at.After(deadline) {
@@ -1633,7 +1640,7 @@ func (r *workerTakeoverRig) requireHoldsAfterKill(d *dispatchProcess, killed tim
 			if err != nil {
 				t.Fatal(err)
 			}
-			takes := d.logLines(logLine("dispatch ci intake: took the hold", "durable", bus.DispatchCIDurable))
+			takes := d.linesMatching(logLine("dispatch ci intake: took the hold", "durable", bus.DispatchCIDurable))
 			if !hold.live || hold.holder == before.holder || len(takes) == 0 {
 				return false
 			}
@@ -1658,7 +1665,7 @@ func (r *workerTakeoverRig) awaitPullHold(p *dispatchProcess, durable string) du
 			_, err = r.js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
 		}
 		return holdReading{Hold: hold, Err: err}, hold.live && err == nil &&
-			len(p.logLines(logLine("dispatch ci intake: took the hold", "durable", bus.DispatchCIDurable))) > 0
+			len(p.linesMatching(logLine("dispatch ci intake: took the hold", "durable", bus.DispatchCIDurable))) > 0
 	}).Hold
 }
 
@@ -2603,7 +2610,7 @@ func (r *workerAloneRig) seedSettlement() {
 
 func (r *workerAloneRig) checkSettlement() {
 	r.waitFor("the worker's resumed document settlements line", func() bool {
-		return r.p.logged(logLine("dispatch: resumed owed document settlements"))
+		return r.p.loggedLine(logLine("dispatch: resumed owed document settlements"))
 	})
 	r.waitSQL(`select not exists (select from doc_settlements_pending where artifact_id = $1)
 		and exists (select from artifact_versions where artifact_id = $1 and markdown like '%Owed settlement.%')`, r.settlement)
@@ -2751,7 +2758,7 @@ func (r *workerAloneRig) seedRegistry() {
 func (r *workerAloneRig) checkRegistry() {
 	r.waitSQL(`select not exists (select from server_processes where commit = 'worker-alone-stale')`)
 	r.waitFor("one pruned registry row", func() bool {
-		return r.p.logged(logLine("dispatch: pruned server processes gone without deregistering", "rows", "1"))
+		return r.p.loggedLine(logLine("dispatch: pruned server processes gone without deregistering", "rows", "1"))
 	})
 }
 
@@ -2822,7 +2829,7 @@ func (r *workerAloneRig) seedCoverage() {
 
 func (r *workerAloneRig) checkCoverage() {
 	r.waitSQL(`select exists (select from search_coverage_counts where kind = 'document_block' and items > 0)`)
-	r.waitFor(coverageRecountedLine.String(), func() bool { return r.p.logged(coverageRecountedLine) })
+	r.waitFor(coverageRecountedLine.String(), func() bool { return r.p.loggedLine(coverageRecountedLine) })
 }
 
 func (r *workerAloneRig) seedDisplayTrees() {
@@ -3016,7 +3023,7 @@ func (r *workerAloneRig) checkHeldCursors() {
 }
 
 func (r *workerAloneRig) factsPassedSince(since time.Time) bool {
-	for _, line := range r.p.logLines(logLine("dispatch: Legion facts pass", "failed", "false")) {
+	for _, line := range r.p.linesMatching(logLine("dispatch: Legion facts pass", "failed", "false")) {
 		raw, _ := line.Field("started")
 		started, err := time.Parse(time.RFC3339Nano, raw)
 		if err != nil {
@@ -3110,15 +3117,15 @@ const workerAloneMergeStateHead = "7777777777777777777777777777777777777777"
 
 func workerAloneMergeStateAnswer(body []byte) (string, bool) {
 	var request struct {
-		Query     string            `json:"query"`
-		Variables map[string]string `json:"variables"`
+		Query     string         `json:"query"`
+		Variables map[string]any `json:"variables"`
 	}
 	p := workerAloneMergeState
-	if json.Unmarshal(body, &request) != nil || request.Variables["owner"] != p.Owner || request.Variables["name"] != p.Repo ||
-		request.Query != mergestate.Query([]string{p.Number}) {
+	query, variables := mergestate.Query([]mergestate.PullRequest{p})
+	if json.Unmarshal(body, &request) != nil || request.Query != query || !maps.Equal(request.Variables, variables) {
 		return "", false
 	}
-	return fmt.Sprintf(`{"data":{"repository":{"p%s":{"number":%s,"state":"OPEN","headRefOid":%q,"baseRefName":"main","mergeable":%q}}}}`,
+	return fmt.Sprintf(`{"data":{"r0":{"p%s":{"number":%s,"state":"OPEN","headRefOid":%q,"baseRefName":"main","mergeable":%q}}}}`,
 		p.Number, p.Number, workerAloneMergeStateHead, mergestate.Conflicting), true
 }
 
@@ -3187,8 +3194,8 @@ func (r *workerAloneRig) checkArchitecture() {
 
 func (r *workerAloneRig) checkRateReading() {
 	reading := logLine("github_rate_reading")
-	r.waitFor("the GitHub rate reading JSON line", func() bool { return r.p.logged(reading) })
-	lines := r.p.logLines(reading)
+	r.waitFor("the GitHub rate reading JSON line", func() bool { return r.p.loggedLine(reading) })
+	lines := r.p.linesMatching(reading)
 	for i, line := range lines {
 		var got struct {
 			ID            string `json:"installation_id"`
@@ -3213,7 +3220,7 @@ func (r *workerAloneRig) seedDeliverySettings() {
 func (r *workerAloneRig) checkDeliveryReconcile() {
 	r.waitSQL(`select exists (select from delivery_settings where last_reconcile_at is not null and last_error is null)`)
 	r.waitFor("the delivery reconcile pass to finish", func() bool { return countLease(r.p, leaseRan, "delivery-reconcile") > 0 })
-	if lines := r.p.logLines(logLineStarting("dispatch delivery:").at("ERROR")); len(lines) != 0 {
+	if lines := r.p.linesMatching(logLineStarting("dispatch delivery:").at("ERROR")); len(lines) != 0 {
 		r.t.Errorf("worker logged delivery errors:\n%s", rawLines(lines))
 	}
 }
@@ -3394,7 +3401,7 @@ func TestRoomSyncAndChangesReachRoomsOfEveryRole(t *testing.T) {
 	}
 	requireWorkerDocumentHead(t, ctx, observer, artifact, cID)
 	waitUntil(t, 5*time.Second, "C to log the document's resumed settlement", func() bool {
-		return c.logged(logLine("dispatch: resumed owed document settlements", "documents", "1"))
+		return c.loggedLine(logLine("dispatch: resumed owed document settlements", "documents", "1"))
 	})
 	var settled string
 	waitUntil(t, 5*time.Second, "C to save the stamped Markdown and clear the pending settlement", func() bool {
@@ -3417,7 +3424,7 @@ func TestRoomSyncAndChangesReachRoomsOfEveryRole(t *testing.T) {
 		pair.requireConnected(t, artifact, "the editor on "+tab.name, tab.peer, "after C's settlement")
 	}
 	for _, p := range []*dispatchProcess{a, b, c} {
-		if lines := p.logLines(logLineStarting("dispatch: other processes did not answer a document room query").at("WARNING")); len(lines) > 0 {
+		if lines := p.linesMatching(logLineStarting("dispatch: other processes did not answer a document room query").at("WARNING")); len(lines) > 0 {
 			t.Errorf("process %d logged missing room query answers:\n%s", p.Cmd.Process.Pid, rawLines(lines))
 		}
 	}
@@ -3557,8 +3564,8 @@ func TestAKeyedWriteWhoseCommitFailsOnARolesProcessLeavesNoWriteAndNoMark(t *tes
 	if first := post(); first.status != http.StatusInternalServerError {
 		t.Fatalf("A answered %v, want a 500 from the deferred constraint", first)
 	}
-	a.awaitLog(t, logLine("dispatch: API handler failed").at("ERROR"))
-	if !a.logged(logLineStarting("").at("ERROR").where("SQLSTATE RK002", func(line dispatchlog.Line) bool {
+	a.awaitLoggedLine(t, logLine("dispatch: API handler failed").at("ERROR"))
+	if !a.loggedLine(logLineStarting("").at("ERROR").where("SQLSTATE RK002", func(line dispatchlog.Line) bool {
 		return slices.Contains(sqlStateFields(line), "RK002")
 	})) {
 		t.Fatalf("A's 500 is not the trigger's refusal after the key's mark (RK002); RK001 is its refusal before the mark, and no SQLSTATE is another failure:\n%s", a.Output.String())
@@ -3911,9 +3918,9 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 		t.Fatalf("delivery-resume lease belongs to %q, want C or D", tag)
 	}
 	waitUntil(t, 2*time.Second, tag+" to log the start of its side-question sends", func() bool {
-		return holder.logged(logLine(sendsLog))
+		return holder.loggedLine(logLine(sendsLog))
 	})
-	dispatching := lineTime(t, holder.logLines(logLine(sendsLog))[0])
+	dispatching := lineTime(t, holder.linesMatching(logLine(sendsLog))[0])
 	var ended time.Time
 	testwait.WithinPolling(t, time.Until(periodRead.Add(passBound)), 20*time.Millisecond, tag+" to end its first delivery-resume pass within its bound", func() bool {
 		ended = roleResumePassEnd(t, holder, dispatching)
@@ -4197,7 +4204,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 
 func roleResumePassEnd(t *testing.T, p *dispatchProcess, dispatched time.Time) time.Time {
 	t.Helper()
-	for _, line := range p.logLines(logLine(leaseRan, "lease", api.DeliveryResumeLease)) {
+	for _, line := range p.linesMatching(logLine(leaseRan, "lease", api.DeliveryResumeLease)) {
 		if at := lineTime(t, line); !at.Before(dispatched) {
 			return at
 		}
@@ -4285,7 +4292,7 @@ func roleSweepDeleter(sweepers []roleSweeper, lastSeen, deadline time.Time) (str
 	var by string
 	var first time.Time
 	for _, sweeper := range sweepers {
-		for _, line := range sweeper.proc.logLines(logLine(leaseRan, "lease", "suggestion-outcomes")) {
+		for _, line := range sweeper.proc.linesMatching(logLine(leaseRan, "lease", "suggestion-outcomes")) {
 			at, err := parseLineTime(line)
 			if err != nil {
 				return "", err

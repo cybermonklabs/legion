@@ -112,21 +112,20 @@ readonly reads_sent
 
 printf -v log_until 'timestamp<="%s"' "$(stamp $((probe_at_s + log_window_s)))"
 readonly log_terms=(
-  "(textPayload:\"user_agent=$agent_prefix/$probe_id\" OR jsonPayload.user_agent=\"$agent_prefix/$probe_id\")"
-  "timestamp>=\"$probe_at\"" "$log_until")
+  "(textPayload:\"user_agent=$agent_prefix/$probe_id\" OR jsonPayload.user_agent:\"$agent_prefix/$probe_id\")"
+  "timestamp>=\"$probe_at\""
+  "$log_until"
+)
 read_log() {
-  local entry_at entry_method entry_route entry_path entry_agent entry_status entry_elapsed entry_bytes
-  local entry_has_agent
-  local status elapsed
+  local at method route agent status elapsed
   access_log "${log_terms[@]}"
   reads_held=0 reads_over=0 reads_failed_status=0 reads_statuses=''
   : >"$work/elapsed"
-  # shellcheck disable=SC2034 # the read names each value of a record, read or not
-  while IFS=$'\x1f' read -r entry_at entry_method entry_route entry_path entry_agent entry_status \
-    entry_elapsed entry_bytes entry_has_agent; do
-    [[ "$entry_method" == GET && "$entry_route" == /api/v1/issues && "$entry_agent" == "$agent_prefix/$probe_id" ]] ||
+  access_fields time method route user_agent status elapsed_ms
+  while IFS=$'\x1f' read -r at method route agent status elapsed; do
+    [[ "$method" == GET && "$route" == /api/v1/issues && "$agent" == "$agent_prefix/$probe_id" ]] ||
       continue
-    request_numbers "$entry_status" "$entry_elapsed" "the line of probe $probe_id at $entry_at"
+    request_numbers "the line of probe $probe_id at ${at:-unknown}" "$status" "$elapsed"
     printf '%d\n' "$elapsed" >>"$work/elapsed"
     reads_held=$((reads_held + 1))
     ((elapsed <= bound_ms)) || reads_over=$((reads_over + 1))
@@ -134,7 +133,7 @@ read_log() {
       reads_failed_status=$((reads_failed_status + 1))
       reads_statuses="${reads_statuses:+$reads_statuses }$status"
     fi
-  done <"$work/requests"
+  done <"$work/fields"
 }
 complete() { ((reads_held >= reads_sent)); }
 probe_log_wait complete read_log

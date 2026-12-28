@@ -231,7 +231,7 @@ func TestTheServerStartHandsEveryConnectionTheSeedItReadOnce(t *testing.T) {
 		t.Fatalf("write the seed to the FIFO: %v", err)
 	}
 	for _, name := range []string{"dispatch", "dispatch-agent-stream", "dispatch-ci-intake", "dispatch-ci-record-watch", "dispatch-legion-intake"} {
-		process.awaitLog(t, logLine("envoy nats connected", "name", name))
+		process.awaitLoggedLine(t, logLine("envoy nats connected", "name", name))
 	}
-	process.awaitLog(t, logLine("dispatch: listening"))
+	process.awaitLoggedLine(t, logLine("dispatch: listening"))
 }

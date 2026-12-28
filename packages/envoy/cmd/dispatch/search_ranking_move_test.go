@@ -202,7 +202,7 @@ func TestADatabaseMigratedWithoutPgTextsearchTakesBM25OnceItsServerLoadsIt(t *te
 			if _, err := session.Exec(testwait.Context(t), "select pg_advisory_unlock($1)", store.SearchIndexLockKey); err != nil {
 				t.Fatalf("let the build's key go: %v", err)
 			}
-			second.awaitLog(t, logLine(searchRanksBM25Line))
+			second.awaitLoggedLine(t, logLine(searchRanksBM25Line))
 			for _, index := range store.SearchIndexes() {
 				var valid bool
 				if err := session.QueryRow(testwait.Context(t), `select coalesce((select indisvalid from pg_index where indexrelid = to_regclass($1)), false)`, index.Name).Scan(&valid); err != nil || !valid {
@@ -210,7 +210,7 @@ func TestADatabaseMigratedWithoutPgTextsearchTakesBM25OnceItsServerLoadsIt(t *te
 				}
 			}
 			requireBuiltinRecord(t, session, false, "after the move")
-			if !second.logged(logLineStarting("").where("until search_items is repacked", func(line dispatchlog.Line) bool {
+			if !second.loggedLine(logLineStarting("").where("until search_items is repacked", func(line dispatchlog.Line) bool {
 				return strings.Contains(line.Message, "until search_items is repacked")
 			})) {
 				t.Errorf("the build over rows named no repack:\n%s", second.Output)

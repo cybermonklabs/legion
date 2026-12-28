@@ -287,9 +287,9 @@ func TestTheStartedServersRepairPassJudgesTheFormOfTheSpec(t *testing.T) {
 	}
 	second := startDispatchProcessWith(t, databaseURL, options)
 	second.waitHealthy(t)
-	second.awaitLog(t, askRepairLine)
+	second.awaitLoggedLine(t, askRepairLine)
 
-	if lines := second.logLines(askRepairLine); len(lines) != 1 || !askRepairLine.with("restored", "1", "left_resolved", "1").holds(lines[0]) {
+	if lines := second.linesMatching(askRepairLine); len(lines) != 1 || !askRepairLine.with("restored", "1", "left_resolved", "1").holds(lines[0]) {
 		t.Errorf("the first repair logged %q, want one line with restored 1 and left_resolved 1", rawLines(lines))
 	}
 	wantReason := "Dispatch did not open this approval request again, because 1 text breaks the form of The Spec.\n" +
@@ -339,9 +339,9 @@ func TestTheStartedServersRepairPassLeavesASecondDefinitionResolved(t *testing.T
 	}
 	restarted := startDispatchProcessWith(t, databaseURL, options)
 	restarted.waitHealthy(t)
-	restarted.awaitLog(t, askRepairLine)
+	restarted.awaitLoggedLine(t, askRepairLine)
 
-	if lines := restarted.logLines(askRepairLine); len(lines) != 1 || !askRepairLine.with("restored", "1", "left_resolved", "1").holds(lines[0]) {
+	if lines := restarted.linesMatching(askRepairLine); len(lines) != 1 || !askRepairLine.with("restored", "1", "left_resolved", "1").holds(lines[0]) {
 		t.Errorf("the first repair logged %q, want one line with restored 1 and left_resolved 1", rawLines(lines))
 	}
 	wantReason := "Dispatch did not open this approval request again, because 1 text breaks the form of The Spec.\n" +

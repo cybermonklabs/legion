@@ -28,7 +28,7 @@ func (p *dispatchProcess) requireBM25BeforeListening(t *testing.T) {
 
 func (p *dispatchProcess) requireNoBuiltinRanking(t *testing.T) {
 	t.Helper()
-	if lines := p.logLines(logLine(searchRanksBuiltinLine)); len(lines) != 0 {
+	if lines := p.linesMatching(logLine(searchRanksBuiltinLine)); len(lines) != 0 {
 		t.Errorf("the boot logged %q; want no line of the built-in ranking", lines)
 	}
 }

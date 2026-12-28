@@ -346,7 +346,7 @@ func checkedPageAPI(t *testing.T, p *dispatchProcess, id string) (int, string) {
 }
 
 func checkedPageRefusalLines(p *dispatchProcess, id string) []dispatchlog.Line {
-	return append(p.logLines(logLine(checkedPageImmediateLog, "room", id)), p.logLines(logLine(checkedPageParkedLog, "room", id))...)
+	return append(p.linesMatching(logLine(checkedPageImmediateLog, "room", id)), p.linesMatching(logLine(checkedPageParkedLog, "room", id))...)
 }
 
 func requireNoCheckedPageRefusal(t *testing.T, id string, processes ...*dispatchProcess) {
@@ -363,7 +363,7 @@ func checkedPageOneLog(t *testing.T, id, message, cause string, processes ...*di
 	lines := testwait.Until(t, "a process to log the refusal", func() ([]dispatchlog.Line, bool) {
 		var lines []dispatchlog.Line
 		for _, p := range processes {
-			lines = append(lines, p.logLines(logLine(message, "room", id))...)
+			lines = append(lines, p.linesMatching(logLine(message, "room", id))...)
 		}
 		return lines, len(lines) > 0
 	})

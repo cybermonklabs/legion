@@ -135,7 +135,7 @@ func TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge(t *testing.T) {
 	testwait.Until(t,
 		"the first HNSW freeze pass to log its complete startup inventory (including below-threshold tables, distinct from vacuum run lines)",
 		func() (withOutput[string], bool) {
-			if lines := process.logLines(logLine(inventoryMessage)); len(lines) > 0 {
+			if lines := process.linesMatching(logLine(inventoryMessage)); len(lines) > 0 {
 				inventoryLine = lines[0]
 				return readWith(inventoryLine.Raw, process.Output), true
 			}

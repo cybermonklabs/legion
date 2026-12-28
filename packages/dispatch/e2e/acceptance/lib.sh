@@ -406,23 +406,39 @@ container_log() {
 
 entry_fields="$(<"$(dirname "${BASH_SOURCE[0]}")/dispatch-lines.jq")"
 
-access_term='(textPayload:"msg=\"dispatch: request\"" OR jsonPayload.message="dispatch: request")'
-
 access_log() {
-  container_log --format=json "$access_term" "$@"
-  jq -r "$entry_fields"'.[] | fields as $f | select($f.message == "dispatch: request")
-    | [.timestamp, $f.method, $f.route, $f.path, $f.user_agent, $f.status, $f.elapsed_ms, $f.bytes,
-       ($f.user_agent != null)]
-    | record' "$work/log" >"$work/requests" 2>"$work/jq" ||
-    cannot_measure "gcloud logging read answered no list of entries: $(head -c 300 "$work/log" | tr '\n' ' ')"
+  container_log --format=json \
+    '(textPayload:"msg=\"dispatch: request\"" OR jsonPayload.message="dispatch: request")' "$@"
+}
+
+# shellcheck disable=SC2016 # the jq program names jq variables, not shell ones
+access_members='
+  def text_members:
+    [match("(?:^| )([^ =]+)=(\"(?:[^\"\\\\]|\\\\.)*\"|[^ ]*)"; "g")
+      | .captures[1].string as $value
+      | {key: .captures[0].string, value: (if $value | startswith("\"") then ($value | try fromjson catch $value) else $value end)}]
+    | from_entries;
+  def request_line:
+    if type == "object" then select(.message == "dispatch: request")
+    elif type == "string" then text_members | select(.msg == "dispatch: request")
+    else empty end;
+  def fields: [$ARGS.positional[] as $name | .[$name] // "" | tostring] | join("\u001f");
+'
+
+access_fields() {
+  jq -r "$access_members"'
+    .[]? | (if (.jsonPayload | type) == "object" then .jsonPayload else .textPayload end)
+    | request_line | fields' \
+    "$work/log" --args "$@" >"$work/fields" 2>"$work/jq" ||
+    cannot_measure "the log read holds no entries jq reads: $(head -c 300 "$work/jq" | tr '\n' ' ')"
 }
 
 # shellcheck disable=SC2034 # $status and $elapsed are this function's answer, read by its caller
 request_numbers() {
-  [[ "$1" =~ ^[0-9]+$ ]] || cannot_measure "$3 holds no status: status '$1', elapsed_ms '$2'"
-  status=$((10#$1))
-  [[ "$2" =~ ^[0-9]+$ ]] || cannot_measure "$3 holds no elapsed_ms: status '$1', elapsed_ms '$2'"
-  elapsed=$((10#$2))
+  [[ "$2" =~ ^[0-9]+$ ]] || cannot_measure "$1 holds no status"
+  status=$((10#$2))
+  [[ "$3" =~ ^[0-9]+$ ]] || cannot_measure "$1 holds no elapsed_ms"
+  elapsed=$((10#$3))
 }
 
 announcements() {
@@ -638,23 +654,20 @@ probe_sent() {
 
 # shellcheck disable=SC2154 # what this reads the look sets, as the probe's steps above say
 read_probe_log() {
-  local entry_at entry_method entry_route entry_path entry_agent entry_status entry_elapsed entry_bytes
-  local entry_has_agent
-  local form names probe_agent status elapsed
+  local at method line_route line_agent status elapsed form names agent_pattern
   printf -v names '%s|' "${forms[@]}"
-  probe_agent="^$agent_prefix/$probe_id/(${names%|})$"
+  agent_pattern="^$agent_prefix/$probe_id/(${names%|})\$"
   access_log "$@"
   declare -gA held=() over=() failed_status=() statuses=() values=()
   for form in "${forms[@]}"; do
     held[$form]=0 over[$form]=0 failed_status[$form]=0 statuses[$form]='' values[$form]=''
   done
-  # shellcheck disable=SC2034 # the read names each value of a record, read or not
-  while IFS=$'\x1f' read -r entry_at entry_method entry_route entry_path entry_agent entry_status \
-    entry_elapsed entry_bytes entry_has_agent; do
-    [[ "$entry_method" == GET && "$entry_route" == "$probe_route" && "$entry_agent" =~ $probe_agent ]] ||
+  access_fields time method route user_agent status elapsed_ms
+  while IFS=$'\x1f' read -r at method line_route line_agent status elapsed; do
+    [[ "$method" == GET && "$line_route" == "$probe_route" && "$line_agent" =~ $agent_pattern ]] ||
       continue
     form="${BASH_REMATCH[1]}"
-    request_numbers "$entry_status" "$entry_elapsed" "the line of probe $probe_id at $entry_at"
+    request_numbers "the line of probe $probe_id at ${at:-unknown}" "$status" "$elapsed"
     values[$form]+="$elapsed"$'\n'
     held[$form]=$((held[$form] + 1))
     ((elapsed <= bound_ms)) || over[$form]=$((over[$form] + 1))
@@ -662,7 +675,7 @@ read_probe_log() {
       failed_status[$form]=$((failed_status[$form] + 1))
       statuses[$form]="${statuses[$form]:+${statuses[$form]} }$status"
     fi
-  done <"$work/requests"
+  done <"$work/fields"
 }
 
 probe_complete() {
@@ -689,8 +702,11 @@ probe_lines() {
   local form total=0 counts='' log_until
   local -a terms
   printf -v log_until 'timestamp<="%s"' "$(stamp $((probe_at_s + log_window_s)))"
-  terms=("(textPayload:\"user_agent=$agent_prefix/$probe_id/\" OR jsonPayload.user_agent:\"$agent_prefix/$probe_id/\")"
-    "timestamp>=\"$probe_at\"" "$log_until")
+  terms=(
+    "(textPayload:\"user_agent=$agent_prefix/$probe_id/\" OR jsonPayload.user_agent:\"$agent_prefix/$probe_id/\")"
+    "timestamp>=\"$probe_at\""
+    "$log_until"
+  )
   probe_log_wait probe_complete read_probe_log "${terms[@]}"
   for form in "${forms[@]}"; do
     printf '%s' "${values[$form]}" >"$work/elapsed-$form"

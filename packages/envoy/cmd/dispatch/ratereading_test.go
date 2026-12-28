@@ -1485,7 +1485,7 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 		}
 		return "", info.AckFloor.Consumer > 0
 	})
-	process.awaitLog(t, logLine("dispatch delivery: read the jobs of a running deploy run; its end reads them again", "repo", "acme/deploy", "run_id", "9001"))
+	process.awaitLoggedLine(t, logLine("dispatch delivery: read the jobs of a running deploy run; its end reads them again", "repo", "acme/deploy", "run_id", "9001"))
 	attempts := store.NewGitHubReadAttempts(database.Pool)
 	testwait.Until(t, "the architecture import and the delivery reconcile to finish their GitHub reads", func() ([]githubreads.Recorded, bool) {
 		rows, err := attempts.All(t.Context())
@@ -1503,7 +1503,7 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 
 	reading := serverReading(t, process, "the reading before the reset", func(line dispatchlog.Line) bool { return line.Attrs["before_reset"] == true })
 	t.Logf("the reading before the reset: %s", reading.Raw)
-	if !process.logged(logLine("dispatch: reading the GitHub rate counters of each installation of the App")) {
+	if !process.loggedLine(logLine("dispatch: reading the GitHub rate counters of each installation of the App")) {
 		t.Errorf("the process logged no line saying it reads the rate counters:\n%s", process.Output.String())
 	}
 	for field, want := range map[string]string{
@@ -1550,7 +1550,7 @@ func serverReading(t *testing.T, process *dispatchProcess, what string, holds fu
 			exited = true
 		default:
 		}
-		for _, line := range process.logLines(logLine(githubrate.Msg)) {
+		for _, line := range process.linesMatching(logLine(githubrate.Msg)) {
 			if holds(line) {
 				return line, true
 			}
