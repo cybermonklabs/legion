@@ -1564,6 +1564,10 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 			return rig.daemonWrite(t, http.MethodPost, issuePath+"/comments", 2,
 				map[string]any{"actor": daemon, "body": "A reply of a deposed daemon in the thread.", "reply_to": root})
 		}},
+		{route: "POST /api/v2/issues/{key}/notice-comments", key: "a-deposed-daemons-notice",
+			request: write(http.MethodPost, "/api/v2/issues/"+issue.Key+"/notice-comments", map[string]any{
+				"body": "A notice of a deposed daemon.\n\n<!-- legion-outbox:41 -->", "actor": daemon,
+			})},
 		{route: "POST /api/v1/issues/{key}/comments", also: "a comment that mentions a role", key: "a-deposed-daemons-comment",
 			request: write(http.MethodPost, issuePath+"/comments",
 				map[string]any{"actor": daemon, "body": "[@Reviewer](dispatch://role/reviewer), a deposed daemon posts this."})},
