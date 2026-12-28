@@ -1293,11 +1293,14 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "project.access_changed") {
     const project = payloadString(event, "project") ?? event.project;
     return project === undefined
-      ? []
-      : [{ exact: true, queryKey: projectAccessQuery(project).queryKey }];
+      ? [{ queryKey: myRepliesKey }]
+      : [
+          { exact: true, queryKey: projectAccessQuery(project).queryKey },
+          { queryKey: myRepliesKey },
+        ];
   }
   if (event.type === "access_group.changed") {
-    return [];
+    return [{ queryKey: myRepliesKey }];
   }
   if (event.type === "github_repository.invalidated") {
     return [];
