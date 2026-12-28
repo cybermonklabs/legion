@@ -185,6 +185,14 @@ func TestArrivalOrderMovesNoCount(t *testing.T) {
 	}
 }
 
+func TestAnAnswerWithoutAUsedCountKeepsNothing(t *testing.T) {
+	rig := newResetRig(t, clockAt(t, "10:00:00"))
+	rig.meter("10:00:00", clockAt(t, "11:00:00"), -1)
+	if got := rig.counter.Windows("101"); len(got) != 0 {
+		t.Errorf("after an answer with no used count the windows are %s, want none", windowsText(got))
+	}
+}
+
 func TestAnAnswerUnderAPassedResetKeepsNothing(t *testing.T) {
 	rig := newResetRig(t, clockAt(t, "11:00:05"))
 	rig.meter("11:00:05", clockAt(t, "11:00:00"), 50)
