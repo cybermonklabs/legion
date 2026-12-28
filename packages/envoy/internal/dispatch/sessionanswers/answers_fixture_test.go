@@ -502,6 +502,12 @@ func (f *answersFixture) commentDelivery(c *writtenComment, session, state strin
 	`, c.ID, "session:"+session, session, state, at)
 }
 
+func (f *answersFixture) commentReceipt(c *writtenComment, session, state string, at time.Time) {
+	f.event(c.owner, "comment.delivery", c.Author, model.CommentDeliveryEventPayload{
+		CommentID: c.ID, Target: "session:" + session, Attempt: 1, Delivery: "steer", SessionID: &session, State: state,
+	}, at)
+}
+
 func (f *answersFixture) messageDelivery(m *writtenMessage, session, delivery, state string, at time.Time) {
 	f.exec(`
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, created_at)

@@ -85,7 +85,7 @@ review_answer_row() {
       ;;
   esac
 }
-if row cy; then
+if matrix cy; then
   each review_answer_row judged chunked repeated witness-copied follow-refused follow-nostatus
   passed "(cy) reviews answered as one document each are judged, asked in one call or in four at once; an answer that repeats one and leaves out another reads UNKNOWN naming the count; and a follow round whose answer is all refused or has no status reads UNKNOWN for its witness"
 fi
@@ -134,7 +134,7 @@ worker_cap_row() {
   [ "$calls" -eq "$want" ] ||
     fail "the review on operator-cluster ($1) was asked in $calls kubectl calls, want $want"
 }
-if row cz; then
+if matrix cz; then
   each worker_cap_row capped upper refused no-seats bad-workers later-refused later-short
   passed "(cz) review's calls on a cluster are REVIEW_WORKERS capped at the API server's global-default seats (2 seats: 2 calls of 4; 40 seats: 4), one call when the seats cannot be read, UNKNOWN for a REVIEW_WORKERS that is no number, and UNKNOWN when one later batch alone is refused or answers short"
 fi

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/consumernames/pgstore"
+	"github.com/sjawhar/envoy/eventline"
 
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -45,6 +46,7 @@ func (f *fixedNaming) open(ctx context.Context, config jetstream.ConsumerConfig,
 
 func (f *fixedNaming) info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
 	consumer, err := f.stream.Consumer(ctx, name)
+	eventline.APIError("fixedNaming.info", "CONSUMER.INFO", err)
 	if err != nil {
 		return nil, err
 	}
