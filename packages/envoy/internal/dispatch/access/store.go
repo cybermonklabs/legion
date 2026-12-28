@@ -228,7 +228,7 @@ func readProject(ctx context.Context, q store.Queryer, key, where string, args .
 // group: a full member who has signed in. Anyone else - a restricted member, or a login nobody has
 // signed in with - is ErrOwnerNotAllowed. Every write that names an owner holds it to this: a
 // transfer (SetOwner), a group's write (PutGroup), and a project's create, whose default assignee
-// the insert trigger stores as its owner (projects_owner_from_default; api's createProjectFrom). It
+// the insert trigger stores as its owner (projects_owner_from_default; createProject). It
 // reads the person's row for share, held until q's transaction ends, so a change of their kind
 // (SetMemberKind, which takes the row for update and then reads what they own) waits for the write
 // that makes them an owner and refuses them, or commits first and is read here. The access
