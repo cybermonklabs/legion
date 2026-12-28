@@ -249,7 +249,10 @@ go_test_part(
         name = name,
         size = "small",
         of = "driver_test",
-        args = ["-test.run", anchored(tests)],
+        args = [
+            "-test.run",
+            anchored(tests),
+        ],
         deadline = 60,
         shared = True,
         visibility = [
@@ -258,8 +261,14 @@ go_test_part(
         ],
     )
     for name, tests in [
-        ("driver_turns_test", TURN_TESTS[::2]),
-        ("driver_turns_test_shard_2", TURN_TESTS[1::2]),
+        (
+            "driver_turns_test",
+            TURN_TESTS[::2],
+        ),
+        (
+            "driver_turns_test_shard_2",
+            TURN_TESTS[1::2],
+        ),
         ("driver_state_test", STATE_TESTS),
     ]
 ]
