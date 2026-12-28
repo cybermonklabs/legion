@@ -165,9 +165,9 @@ func TestATypeScriptHostIsBackOnItsPathByItselfAfterThePathsCouldNotBeRead(t *te
 	})
 	s.movePathTables(t, false)
 	back := time.Now()
-	host.admittedOn(t, "native", refused)
-	const unwaited = cipherclient.PathAskEvery - cipherclient.PathAskEvery/clockRate
-	if took := time.Since(back) + unwaited; took > time.Minute {
+	admitted, events := host.admittedOn(t, "native", refused)
+	waited := time.Duration((events[admitted].TradedAtMs - events[refused].TradedAtMs) * float64(time.Millisecond))
+	if took := time.Since(back) + waited - waited/clockRate; took > time.Minute {
 		t.Errorf("the host was back on its path %s after the outage, want one minute at most", took)
 	}
 	host.end(t)

@@ -36,10 +36,11 @@ type pathHost struct {
 }
 
 type pathHostEvent struct {
-	Event           string `json:"event"`
-	Path            string `json:"path"`
-	Trade           int    `json:"trade"`
-	PublishesNative *bool  `json:"publishesNative"`
+	Event           string  `json:"event"`
+	Path            string  `json:"path"`
+	Trade           int     `json:"trade"`
+	TradedAtMs      float64 `json:"tradedAtMs"`
+	PublishesNative *bool   `json:"publishesNative"`
 }
 
 func (e pathHostEvent) admitted() bool { return e.Event == "connected" || e.Event == "reconnected" }

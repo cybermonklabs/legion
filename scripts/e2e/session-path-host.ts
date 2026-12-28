@@ -39,9 +39,10 @@ type HostEvent = "connected" | "refused" | "reconnected" | "closed";
 interface Presented {
   readonly path: string;
   readonly trade: number;
+  readonly tradedAtMs: number;
 }
 
-const NO_TOKEN: Presented = { path: "", trade: 0 };
+const NO_TOKEN: Presented = { path: "", trade: 0, tradedAtMs: 0 };
 
 function tell(event: HostEvent, details: object = {}): void {
   console.log(JSON.stringify({ event, ...details }));
@@ -80,7 +81,11 @@ const client = new BrokerTokenClient({
 const trades = new Map<string, Presented>();
 const given = (token: BrokerToken): NatsToken => {
   if (!trades.has(token.accessToken)) {
-    trades.set(token.accessToken, { path: token.path, trade: trades.size + 1 });
+    trades.set(token.accessToken, {
+      path: token.path,
+      trade: trades.size + 1,
+      tradedAtMs: clientTime(),
+    });
   }
   const renewsAt = client.renewalOf(token);
   return {
