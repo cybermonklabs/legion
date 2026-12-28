@@ -44,7 +44,12 @@ import { type Browser, expect, type Page, type TestInfo, test } from "./test";
 const DEEP_NAMES: readonly string[] = DEEP_DOCUMENTS.map(({ name }) => name);
 const SHALLOW = pmdocFixtures.filter(({ name }) => !DEEP_NAMES.includes(name));
 
-const LANES = 2;
+// The pages a part reads its documents with at once. A page's first two loads compile the app's
+// scripts afresh; only its later loads read V8's code cache, which a new page never reads, even in
+// the same browser context. So each lane costs about 1.3 CPU-seconds of cold loads. With 5 workers
+// on a 4-CPU shard, one lane per part still keeps the CPUs busy: in hosted run 52322579827 the
+// rows ran 8-13 % shorter with one lane than with two.
+const LANES = 1;
 
 const SEEDED_AT_ONCE = 12;
 
