@@ -102,17 +102,18 @@ function Field({
   readonly children: ReactNode;
 }): ReactNode {
   return (
-    <div
-      className={`grid grid-cols-[76px_minmax(0,1fr)] gap-x-2 text-xs text-page-muted @max-[340px]/fields:grid-cols-[50px_minmax(0,1fr)] ${status ? "items-center @max-[340px]/fields:grid-cols-1" : "items-start py-1"}`}
-      data-tree-field={name}
-    >
+    <div className="contents" data-tree-field={name}>
       <span
-        className={`flex items-center gap-2 whitespace-nowrap text-page-quiet ${status ? "@max-[340px]/fields:hidden" : ""}`}
+        className={`flex items-center gap-2 whitespace-nowrap text-xs text-page-quiet ${status ? "h-9 md:h-7 @max-[340px]/fields:hidden" : "py-1"}`}
       >
-        <span aria-hidden className="size-1 shrink-0 bg-page-bullet @max-[340px]/fields:hidden" />
+        <span aria-hidden className="size-1 shrink-0 bg-page-bullet" />
         {name}
       </span>
-      <span className="min-w-0">{children}</span>
+      <span
+        className={`min-w-0 text-xs text-page-muted ${status ? "@max-[340px]/fields:col-span-2" : "py-1"}`}
+      >
+        {children}
+      </span>
     </div>
   );
 }
@@ -158,10 +159,10 @@ function StatusLine({
       <span className="flex h-9 min-w-0 flex-nowrap items-center gap-2 whitespace-nowrap md:h-7">
         {waits ? (
           <span
-            className="shrink-0 rounded-md bg-page-waiting-tint px-2 text-xs font-semibold text-page-waiting-text @max-[340px]/fields:size-2 @max-[340px]/fields:rounded-full @max-[340px]/fields:bg-page-waiting @max-[340px]/fields:p-0"
+            className="shrink-0 rounded-md bg-page-waiting-tint px-2 text-xs font-semibold text-page-waiting-text @max-[460px]/fields:size-2 @max-[460px]/fields:rounded-full @max-[460px]/fields:bg-page-waiting @max-[460px]/fields:p-0"
             data-tree-state="proposed"
           >
-            <span className="@max-[340px]/fields:sr-only">{TREE_WORDS.waits}</span>
+            <span className="@max-[460px]/fields:sr-only">{TREE_WORDS.waits}</span>
           </span>
         ) : (
           <span
@@ -389,23 +390,29 @@ function TreeRowView({
           )}
         </div>
         <div className={`@container/fields mt-1 ${personLine ? "pl-3" : ""}`}>
-          {isProposalKind(row.kind) ? (
-            <StatusLine
-              hands={hands}
-              maySettle={maySettle}
-              mayWrite={mayWrite}
-              pending={pending}
-              row={row}
-            />
-          ) : (
-            <ByLine row={row} />
-          )}
-          {row.kind === "check" ? <CheckLines row={row} serves={serves} /> : null}
-          {note === undefined ? null : (
-            <div className="text-xs text-page-failed" data-tree-note={row.id} role="status">
-              {note}
-            </div>
-          )}
+          <div className="grid grid-cols-[max-content_minmax(0,1fr)] items-start gap-x-3">
+            {isProposalKind(row.kind) ? (
+              <StatusLine
+                hands={hands}
+                maySettle={maySettle}
+                mayWrite={mayWrite}
+                pending={pending}
+                row={row}
+              />
+            ) : (
+              <ByLine row={row} />
+            )}
+            {row.kind === "check" ? <CheckLines row={row} serves={serves} /> : null}
+            {note === undefined ? null : (
+              <div
+                className="col-span-2 py-1 text-xs text-page-failed"
+                data-tree-note={row.id}
+                role="status"
+              >
+                {note}
+              </div>
+            )}
+          </div>
         </div>
       </div>
       {margin === undefined ? null : (

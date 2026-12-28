@@ -277,63 +277,64 @@ export default function ConversationTreeTab({
     });
   const map = <TreeMap current={current} entries={entries} onPick={pick} />;
   return (
-    <div
-      className="flex items-start [--tree-step:14px] md:[--tree-step:22px]"
-      data-testid="tree-tab"
-    >
-      {shown.length === 0 ? null : (
-        <aside className="sticky top-0 hidden max-h-dvh w-[300px] shrink-0 self-start overflow-y-auto border-r border-page-line bg-page-pane px-4 py-3 md:block">
-          <h2 className="mb-2 text-xs font-semibold text-page-quiet">{TREE_WORDS.map}</h2>
-          {map}
-        </aside>
-      )}
-      <div className="@container/tree min-w-0 flex-1">
-        <div className="mx-auto max-w-[880px] px-2 py-3 md:px-6">
-          {shown.length === 0 ? (
-            <EmptyState label={TREE_WORDS.emptyLabel} message={TREE_WORDS.empty} />
-          ) : (
-            <>
-              <div className="mb-2 md:hidden">
-                <Collapsible label={TREE_WORDS.contents}>{map}</Collapsible>
-              </div>
-              {/* biome-ignore lint/a11y/useKeyWithClickEvents: the tree's keys are the keymap's tree scope (useTreeKeys) */}
-              <div
-                aria-label={TREE_WORDS.treeLabel}
-                onClick={onClick}
-                onFocus={onFocus}
-                ref={setList}
-                role="tree"
-              >
-                {shown.map((id) => {
-                  const row = tree.rows.get(id);
-                  if (row === undefined) return null;
-                  const siblings =
-                    row.parent === null ? tree.roots : (tree.rows.get(row.parent)?.children ?? []);
-                  return (
-                    <TreeRowItem
-                      draft={editing?.row === id ? editing.draft : ""}
-                      editing={editing?.row === id}
-                      folded={folded.has(id)}
-                      hands={hands}
-                      issueKey={issueKey}
-                      key={id}
-                      maySettle={maySettle}
-                      mayWrite={mayWrite}
-                      near={near}
-                      note={acts.notes.get(id)}
-                      pending={acts.pending.has(id)}
-                      position={siblings.indexOf(id) + 1}
-                      row={row}
-                      selected={selected === id}
-                      serves={row.kind === "check" ? servesOf(row) : NO_SERVES}
-                      siblings={siblings.length}
-                      tabStop={tabStop === id}
-                    />
-                  );
-                })}
-              </div>
-            </>
-          )}
+    <div className="@container/tab" data-testid="tree-tab">
+      <div className="flex items-start [--tree-step:14px] @min-[600px]/tab:[--tree-step:22px]">
+        {shown.length === 0 ? null : (
+          <aside className="sticky top-0 hidden max-h-dvh w-[220px] shrink-0 self-start overflow-y-auto border-r border-page-line bg-page-pane px-3 py-3 @min-[600px]/tab:block @min-[1000px]/tab:w-[280px]">
+            <h2 className="mb-2 px-2 text-xs font-semibold text-page-quiet">{TREE_WORDS.map}</h2>
+            {map}
+          </aside>
+        )}
+        <div className="@container/tree min-w-0 flex-1">
+          <div className="mx-auto max-w-[880px] px-2 py-3 @min-[600px]/tab:px-4">
+            {shown.length === 0 ? (
+              <EmptyState label={TREE_WORDS.emptyLabel} message={TREE_WORDS.empty} />
+            ) : (
+              <>
+                <div className="mb-2 @min-[600px]/tab:hidden">
+                  <Collapsible label={TREE_WORDS.contents}>{map}</Collapsible>
+                </div>
+                {/* biome-ignore lint/a11y/useKeyWithClickEvents: the tree's keys are the keymap's tree scope (useTreeKeys) */}
+                <div
+                  aria-label={TREE_WORDS.treeLabel}
+                  onClick={onClick}
+                  onFocus={onFocus}
+                  ref={setList}
+                  role="tree"
+                >
+                  {shown.map((id) => {
+                    const row = tree.rows.get(id);
+                    if (row === undefined) return null;
+                    const siblings =
+                      row.parent === null
+                        ? tree.roots
+                        : (tree.rows.get(row.parent)?.children ?? []);
+                    return (
+                      <TreeRowItem
+                        draft={editing?.row === id ? editing.draft : ""}
+                        editing={editing?.row === id}
+                        folded={folded.has(id)}
+                        hands={hands}
+                        issueKey={issueKey}
+                        key={id}
+                        maySettle={maySettle}
+                        mayWrite={mayWrite}
+                        near={near}
+                        note={acts.notes.get(id)}
+                        pending={acts.pending.has(id)}
+                        position={siblings.indexOf(id) + 1}
+                        row={row}
+                        selected={selected === id}
+                        serves={row.kind === "check" ? servesOf(row) : NO_SERVES}
+                        siblings={siblings.length}
+                        tabStop={tabStop === id}
+                      />
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </div>
         </div>
       </div>
     </div>

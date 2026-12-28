@@ -18,7 +18,8 @@ export type ConversationNode = Omit<IssueTreeNode, "text_tree"> & {
   readonly serves?: readonly string[];
 };
 
-export type ConversationPage = Omit<IssueTreeRead, "nodes"> & {
+export type ConversationPage = Omit<IssueTreeRead, "nodes" | "view"> & {
+  readonly view?: "conversation";
   readonly nodes: readonly ConversationNode[];
   readonly agent_threads: number;
   readonly may_write: boolean;
