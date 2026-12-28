@@ -5,6 +5,10 @@ stop, since one stall delays many sends. A pass counts on the server that leads 
 as the cause if at least twice as many stops begin inside a pass as the passes' share of the time says, and chance
 gives that many in less than 1 of 100 runs. Above a share of 0.4 the chance decides alone, since twice as many may
 not exist. With fewer than 10 stops the same rule reads the stops above 0.3 s.
+A pass counts from 0.2 s before it begins, for the stops and for its share of the time alike: a send that was on its
+way when the pass began is held up by it too.
+The passes are cleared only if they can explain at most a third of the stops, with 19 in 20: from the highest share
+of hits that fits the count, less what the time alone gives. Between the two the question stays open.
 Only the measured load of question 1 counts: elsewhere the program stops a server on purpose.
 """
 import bisect
@@ -18,6 +22,7 @@ import sys
 SPAN = 0.2
 LEAST = 10
 MOST = 0.4
+CLEAR = 1 / 3
 LOAD = re.compile(r"\S+ (steady|busy|after the busiest)")
 
 
@@ -35,6 +40,15 @@ def at_least(hits, tries, share):
     return sum(math.comb(tries, k) * share**k * (1 - share) ** (tries - k) for k in range(hits, tries + 1))
 
 
+def explained(hits, tries, share):
+    """The most of the stops that the passes can explain, with 19 in 20."""
+    low, high = hits / tries, 1.0
+    for _ in range(50):
+        middle = (low + high) / 2
+        low, high = (middle, high) if 1 - at_least(hits + 1, tries, middle) > 0.05 else (low, middle)
+    return max(0.0, (high - share) / (1 - share))
+
+
 def stops(sends, bound):
     found = []
     for due, answered in sends:
@@ -50,6 +64,8 @@ def stops(sends, bound):
 
 def main(directory):
     servers = [row for row in table(directory + "/servers.tsv") if row["server"] == "n1"]
+    for before, row in zip(servers, servers[1:]):
+        row["leader"] = row["leader"] or before["leader"]
     seen = [int(row["at"]) / 1e9 for row in servers]
     lines = {"PASS": [], "FLUSH": []}
     for path in glob.glob(directory + "/**/n[123]*.log", recursive=True):
@@ -70,15 +86,16 @@ def main(directory):
 
     phases = {}
     for row in table(directory + "/copies.tsv"):
-        if LOAD.fullmatch(row["phase"]) and row["due"] and row["publish_answered"]:
-            phases.setdefault(row["phase"], []).append((int(row["due"]) / 1e9, int(row["publish_answered"]) / 1e9))
+        if LOAD.fullmatch(row["phase"]) and row["due"]:
+            answered = int(row["publish_answered"]) if row["publish_answered"] else int(row["due"]) + 300 * 10**9
+            phases.setdefault(row["phase"], []).append((int(row["due"]) / 1e9, answered / 1e9))
     judged = {}
     for phase, sends in phases.items():
         sends.sort()
         first, last = sends[0][0], sends[-1][0]
         step = 0.1
         moments = [first + step * i for i in range(int((last - first) / step) + 1)]
-        ends = {name: sorted((start, end) for server, start, end, _ in lines["PASS"] if server == name) for name in ("n1", "n2", "n3")}
+        ends = {name: sorted((start - SPAN, end) for server, start, end, _ in lines["PASS"] if server == name) for name in ("n1", "n2", "n3")}
 
         def inside(moment, name):
             return any(start <= moment < end for start, end in ends.get(name, ()))
@@ -107,10 +124,16 @@ def main(directory):
             print(f"PASSES {setting}: NOT TO BE JUDGED, passes run {share:.1%} of the time, too much for {tries} stops to say anything")
             continue
         chance = at_least(hits, tries, share)
-        caused = chance < 0.01 and (share > MOST or hits >= 2 * expected)
+        most = explained(hits, tries, share)
+        if chance < 0.01 and (share > MOST or hits >= 2 * expected):
+            verdict = "CAUSED BY THE PASSES"
+        elif most <= CLEAR:
+            verdict = "the passes are cleared"
+        else:
+            verdict = "OPEN: neither shown nor cleared"
         print(
-            f"PASSES {setting}: {'CAUSED BY THE PASSES' if caused else 'not caused by the passes'}: {hits} of {tries} stops above {bound} s"
-            f" begin inside a pass, by the time alone {expected:.1f}; passes run {share:.1%} of the time, chance {chance:.4f}"
+            f"PASSES {setting}: {verdict}: {hits} of {tries} stops above {bound} s begin inside a pass, by the time alone {expected:.1f};"
+            f" passes run {share:.1%} of the time, chance {chance:.4f}; they can explain {most:.0%} of the stops at most"
         )
 
 
