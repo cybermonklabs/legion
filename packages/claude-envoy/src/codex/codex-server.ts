@@ -1265,8 +1265,14 @@ async function runSharedCodexOwner(
           .entries()
           .filter(([thread]) => !threads.has(thread) && backoff.mayStart(thread))
         const preferred = state.liveRegistrations[0]?.record.session_id
-        const candidates =
-          podSession === undefined
+        // A managed agent (one the launcher started) runs one thread:
+        // the contract says one socket per agent, so a second runtime
+        // would open a second conversation subscription on the same
+        // socket.  podSession is the pod identity; launcherSocketPath
+        // covers a managed agent that the launcher started without a
+        // pod identity (the contract does not require one).
+        const managed = podSession !== undefined || launcherSocketPath() !== undefined
+        const candidates = !managed
             ? ready
             : threads.size !== 0
               ? []
@@ -1793,14 +1799,14 @@ function startCodexThreadRuntime(
     delivery = codexDelivery
     let deliver = codexDelivery.deliver
 
-    // When a launcher socket is available AND this is a pod session
-    // (single thread), create a launcher delivery.  The contract says
-    // one socket per agent.  When podSession is absent, multiple
-    // threads can run (codex-server.ts:1269-1273) and would each open
-    // a conversation subscription on the same socket: a helper thread
-    // could then take a message intended for the root.  The filesystem
-    // delivery handles multi-thread correctly on its own.
-    const launcherSocket = podSession !== undefined ? launcherSocketPath() : undefined
+    // When a launcher socket is available, create a launcher delivery
+    // that sends turns through the launcher protocol instead of the
+    // filesystem inbox.  The contract says one socket per agent; the
+    // conversation subscription on it is the authoritative source for
+    // the current conversation.  The outer thread loop (line 1269)
+    // limits candidates to one when managed is true, so only one
+    // runtime reads the socket.
+    const launcherSocket = launcherSocketPath()
     if (launcherSocket !== undefined) {
       const ld = createLauncherTurnDelivery({
         socketPath: launcherSocket,

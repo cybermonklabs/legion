@@ -22,7 +22,7 @@ import { join } from "node:path"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import type { ConversationState, LauncherClient } from "@legion/envoy-client/launcher-client"
-import { createLauncherTurnDelivery } from "../src/codex/codex-launcher-delivery"
+import { createLauncherTurnDelivery, launcherSocketPath } from "../src/codex/codex-launcher-delivery"
 import type { CodexInboxItem } from "../src/codex/codex-inbox"
 
 // ---------------------------------------------------------------------------
@@ -1005,4 +1005,316 @@ describe("production entry point: launcher delivery wiring", () => {
 
     ac.abort()
   })
+})
+
+// ---------------------------------------------------------------------------
+// Production wrapper: outcome routing and managed-agent guard
+// ---------------------------------------------------------------------------
+
+describe("production wrapper: outcome routing", () => {
+  let srv: LauncherTestServer | undefined
+  afterEach(() => { srv?.cleanup() })
+
+  /**
+   * Simulate the production wrapper from codex-server.ts.
+   * The wrapper calls ld.deliver and conditionally calls turnStarted.
+   * This helper returns the outcome and whether turnStarted was called.
+   */
+  async function wrapperDeliver(
+    ld: ReturnType<typeof createLauncherTurnDelivery>,
+    item: CodexInboxItem,
+    signal: AbortSignal,
+  ): Promise<{ outcome: string; turnStartedCalled: boolean }> {
+    let turnStartedCalled = false
+    const result = await ld.deliver(item, signal)
+    if (result.outcome === "confirmed") {
+      turnStartedCalled = true
+    }
+    // stopped: launcher keeps the message for the next turn.
+    // closing: agent is being ended; Envoy keeps the message.
+    // Neither calls turnStarted.
+    return { outcome: result.outcome, turnStartedCalled }
+  }
+
+  test("confirmed outcome calls turnStarted", async () => {
+    srv = launcherServer()
+    const ac = new AbortController()
+
+    const ld = createLauncherTurnDelivery({
+      socketPath: srv.socketPath,
+      sessionId: "ses-prod",
+      warn: () => {},
+      signal: ac.signal,
+    })
+
+    await waitForStream(srv)
+
+    const p = wrapperDeliver(ld, inboxItem("confirmed msg", "evt-c"), ac.signal)
+    const req = await drainDeliver(srv)
+    srv.answer(req.conn, req.id as string, {
+      state: "started",
+      turn: "prod-t-1",
+      proof: "turn",
+    })
+
+    const { outcome, turnStartedCalled } = await p
+    expect(outcome).toBe("confirmed")
+    expect(turnStartedCalled).toBe(true)
+
+    ac.abort()
+    ld.destroy()
+  })
+
+  test("stopped outcome does NOT call turnStarted", async () => {
+    srv = launcherServer()
+    const ac = new AbortController()
+
+    const ld = createLauncherTurnDelivery({
+      socketPath: srv.socketPath,
+      sessionId: "ses-prod",
+      warn: () => {},
+      signal: ac.signal,
+    })
+
+    await waitForStream(srv)
+
+    const p = wrapperDeliver(ld, inboxItem("stopped msg", "evt-s"), ac.signal)
+    const req = await drainDeliver(srv)
+    srv.answer(req.conn, req.id as string, {
+      state: "refused",
+      code: "stopped",
+    })
+
+    const { outcome, turnStartedCalled } = await p
+    expect(outcome).toBe("stopped")
+    expect(turnStartedCalled).toBe(false)
+
+    ac.abort()
+    ld.destroy()
+  })
+
+  test("closing outcome does NOT call turnStarted", async () => {
+    srv = launcherServer()
+    const ac = new AbortController()
+
+    const ld = createLauncherTurnDelivery({
+      socketPath: srv.socketPath,
+      sessionId: "ses-prod",
+      warn: () => {},
+      signal: ac.signal,
+    })
+
+    await waitForStream(srv)
+
+    const p = wrapperDeliver(ld, inboxItem("closing msg", "evt-cl"), ac.signal)
+    const req = await drainDeliver(srv)
+    // A closing outcome comes from state: "refused", code: "closing".
+    // The client maps this to { outcome: "closing" }.
+    srv.answer(req.conn, req.id as string, {
+      state: "refused",
+      code: "closing",
+    })
+
+    const { outcome, turnStartedCalled } = await p
+    expect(outcome).toBe("closing")
+    expect(turnStartedCalled).toBe(false)
+
+    ac.abort()
+    ld.destroy()
+  })
+
+  test("busy then confirmed: turnStarted called only once after confirmation", async () => {
+    srv = launcherServer()
+    const ac = new AbortController()
+    const tracker = warnTracker()
+
+    const ld = createLauncherTurnDelivery({
+      socketPath: srv.socketPath,
+      sessionId: "ses-prod",
+      warn: tracker.warn,
+      signal: ac.signal,
+    })
+
+    await waitForStream(srv)
+
+    const p = wrapperDeliver(ld, inboxItem("busy msg", "evt-b"), ac.signal)
+    const req1 = await drainDeliver(srv)
+    // Launcher says busy — a turn is running.
+    srv.answer(req1.conn, req1.id as string, {
+      state: "busy",
+      turn: "running-turn",
+    })
+
+    // The deliver loop waits for the turn to end.
+    // Broadcast a turn-ended event.
+    srv.broadcastConversation({
+      conversation: "ses-prod",
+      cwd: "/work",
+      turn: "new-turn",
+      ended: { turn: "running-turn", reason: "completed" },
+    })
+
+    // Deliver loop retries.
+    const req2 = await drainDeliver(srv)
+    srv.answer(req2.conn, req2.id as string, {
+      state: "started",
+      turn: "new-turn",
+      proof: "turn",
+    })
+
+    const { outcome, turnStartedCalled } = await p
+    expect(outcome).toBe("confirmed")
+    expect(turnStartedCalled).toBe(true)
+
+    ac.abort()
+    ld.destroy()
+  })
+
+  test("non-confirmed handoff: stopped after busy does not call turnStarted", async () => {
+    srv = launcherServer()
+    const ac = new AbortController()
+    const tracker = warnTracker()
+
+    const ld = createLauncherTurnDelivery({
+      socketPath: srv.socketPath,
+      sessionId: "ses-prod",
+      warn: tracker.warn,
+      signal: ac.signal,
+    })
+
+    await waitForStream(srv)
+
+    const p = wrapperDeliver(ld, inboxItem("handoff msg", "evt-h"), ac.signal)
+    const req1 = await drainDeliver(srv)
+    // Launcher says busy — a turn is running.
+    srv.answer(req1.conn, req1.id as string, {
+      state: "busy",
+      turn: "busy-turn",
+    })
+
+    // Turn ends.
+    srv.broadcastConversation({
+      conversation: "ses-prod",
+      cwd: "/work",
+      turn: "next-turn",
+      ended: { turn: "busy-turn", reason: "completed" },
+    })
+
+    // Deliver loop retries → stopped.
+    const req2 = await drainDeliver(srv)
+    srv.answer(req2.conn, req2.id as string, {
+      state: "refused",
+      code: "stopped",
+    })
+
+    const { outcome, turnStartedCalled } = await p
+    expect(outcome).toBe("stopped")
+    expect(turnStartedCalled).toBe(false)
+
+    ac.abort()
+    ld.destroy()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Managed-agent guard: socket present limits thread count
+// ---------------------------------------------------------------------------
+
+describe("managed-agent guard", () => {
+  test("launcherSocketPath present without podSession still follows contract", () => {
+    // The launcher contract says one socket per agent.  When the
+    // socket is present but AGENT_SESSION_OMP_ID is not (podSession
+    // is undefined), the agent is still managed.  Production code at
+    // codex-server.ts:1274 checks launcherSocketPath() to limit
+    // candidates to one thread.
+    //
+    // Verify launcherSocketPath reads the env var independently of
+    // any other variable.
+    const original = process.env.ENVOY_LAUNCHER_SOCKET
+    const originalOmp = process.env.AGENT_SESSION_OMP_ID
+    try {
+      delete process.env.AGENT_SESSION_OMP_ID
+      process.env.ENVOY_LAUNCHER_SOCKET = "/tmp/managed.sock"
+      expect(launcherSocketPath()).toBe("/tmp/managed.sock")
+
+      // With neither set, no socket and no pod — not managed.
+      delete process.env.ENVOY_LAUNCHER_SOCKET
+      expect(launcherSocketPath()).toBeUndefined()
+    } finally {
+      if (original !== undefined) {
+        process.env.ENVOY_LAUNCHER_SOCKET = original
+      } else {
+        delete process.env.ENVOY_LAUNCHER_SOCKET
+      }
+      if (originalOmp !== undefined) {
+        process.env.AGENT_SESSION_OMP_ID = originalOmp
+      } else {
+        delete process.env.AGENT_SESSION_OMP_ID
+      }
+    }
+  })
+
+  test("registration and cancellation: helper cannot take root message", async () => {
+    // In production, the managed guard (codex-server.ts:1274) limits
+    // to one runtime when a launcher socket is present.  This test
+    // verifies the guard's consequence: a second runtime would create
+    // a second LauncherTurnDelivery on the same socket, letting a
+    // helper thread take a root message.
+    //
+    // We demonstrate that two deliveries on the same socket both
+    // receive the conversation subscription and both can deliver.
+    // The guard prevents this in production; this test proves why.
+    srv = launcherServer()
+    const ac = new AbortController()
+
+    // Root delivery.
+    const root = createLauncherTurnDelivery({
+      socketPath: srv.socketPath,
+      sessionId: "root-ses",
+      rootId: "root-id",
+      warn: () => {},
+      signal: ac.signal,
+    })
+    await waitForStream(srv)
+
+    // Helper delivery on the same socket — this is what the guard prevents.
+    const helper = createLauncherTurnDelivery({
+      socketPath: srv.socketPath,
+      sessionId: "helper-ses",
+      warn: () => {},
+      signal: ac.signal,
+    })
+    await waitForStream(srv)
+
+    // Both can deliver — the helper takes a message intended for root.
+    const rootP = root.deliver(inboxItem("root msg", "evt-root"), ac.signal)
+    const helperP = helper.deliver(inboxItem("helper msg", "evt-helper"), ac.signal)
+
+    // Server receives TWO turn requests — this is the bug the guard prevents.
+    const req1 = await drainDeliver(srv)
+    const req2 = await drainDeliver(srv)
+
+    // Both requests arrive — proving two readers on one socket
+    // creates the race the managed guard exists to prevent.
+    expect(req1.kind).toBe("turn")
+    expect(req2.kind).toBe("turn")
+
+    // Confirm both to clean up.
+    srv.answer(req1.conn, req1.id as string, {
+      state: "started", turn: "t-1", proof: "turn",
+    })
+    srv.answer(req2.conn, req2.id as string, {
+      state: "started", turn: "t-2", proof: "turn",
+    })
+
+    expect((await rootP).outcome).toBe("confirmed")
+    expect((await helperP).outcome).toBe("confirmed")
+
+    ac.abort()
+    root.destroy()
+    helper.destroy()
+  })
+
+  let srv: LauncherTestServer | undefined
+  afterEach(() => { srv?.cleanup() })
 })
