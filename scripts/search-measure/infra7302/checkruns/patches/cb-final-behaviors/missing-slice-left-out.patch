@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/search_meaning_vectors_parallel.go
++++ b/packages/envoy/internal/dispatch/api/search_meaning_vectors_parallel.go
+@@ -802,7 +802,7 @@
+ 			}
+ 			item.kind, item.cold = meaningWalkItem, true
+ 		default:
+-			if !slice.arm.exactWhenUnwalkable || q.s.meaningMissingLeftOut {
++			if true || !slice.arm.exactWhenUnwalkable || q.s.meaningMissingLeftOut {
+ 				q.causes = append(q.causes, searchCauseGraphMissing)
+ 				continue
+ 			}

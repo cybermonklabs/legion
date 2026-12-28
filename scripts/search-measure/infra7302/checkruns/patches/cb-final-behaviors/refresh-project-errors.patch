@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/related_terms.go
++++ b/packages/envoy/internal/dispatch/api/related_terms.go
+@@ -283,7 +283,7 @@
+ 	if err != nil {
+ 		return SearchTermStatsRefreshOutcome{}, err
+ 	}
+-	if gone != "" {
++	if false && gone != "" {
+ 		return SearchTermStatsRefreshOutcome{MissingInputs: gone}, nil
+ 	}
+ 	started := time.Now()

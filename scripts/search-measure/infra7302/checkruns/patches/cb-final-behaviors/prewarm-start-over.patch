@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/meaning_vectors_residency.go
++++ b/packages/envoy/internal/dispatch/api/meaning_vectors_residency.go
+@@ -267,7 +267,7 @@
+ 			reads[0].recorded++
+ 		}
+ 	}
+-	r.keep(pass)
++	r.place = meaningPrewarmPlace{epoch: epoch, relations: map[uint32]meaningRelationPlace{}, rows: map[meaningRowsKey]meaningRowsPlace{}}
+ 	if reach, err := store.ReadMeaningReach(ctx, database.Pool, nil, store.MeaningGraphKinds); err == nil {
+ 		left = 0
+ 		for _, byProject := range reach {
