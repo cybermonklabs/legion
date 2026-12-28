@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -661,27 +662,39 @@ func commitNotFound(err error) bool {
 // confirmCommitAbsent settles GitHub's 404 for a commit (a compare's, or a commit's pull
 // requests'), which GitHub answers both for a commit it does not have and for a repository the
 // installation cannot see. It reads the repository once (`GET /repos/{owner}/{repo}`, with token,
-// or a token it mints where token is empty). Where GitHub answers that read, the 404 is the
-// commit's: err comes back without ErrRepositoryUnreadable, so RefusalOf names it commit_not_found
-// and no repository refusal is recorded. Where GitHub refuses that read too, or the read fails, err
-// comes back as it was, the repository's refusal (repository_unreadable), as main names every such
-// 404. Any other err comes back unchanged and sends nothing. The refusal is stored, so the read is
-// made once for each refused fact until its answer can change.
+// or a token it mints where token is empty), a GitHub call of its own under ctx's GitHub deadline
+// and call slots (askGitHub), each send of which the access log counts as a repository probe
+// (accesslog.WithRepositoryProbes), and so does ctx's send permit (githubapp.WithRESTRequestPermit):
+//
+//   - GitHub answers the read: the 404 is the commit's. err comes back without
+//     ErrRepositoryUnreadable, so RefusalOf names it commit_not_found and no repository refusal is
+//     recorded.
+//   - GitHub answers the read 403 or 404, or the token mint finds no installation
+//     (RepositoryUnreadable): the App cannot read the repository. err comes back as it was, the
+//     repository's refusal (repository_unreadable), as main names every such 404.
+//   - The read fails otherwise (a refused permit, a rate limit, a 5xx, a timeout, the GitHub
+//     deadline): it proves neither. The answer wraps the read's failure alone, with err's text, so
+//     RefusalOf finds no refusal, a caller stores no refusal, and a refused permit stays its
+//     caller's stop (ErrSendAllowanceSpent).
+//
+// Any other err comes back unchanged and sends nothing. A refusal it proves is stored, so the read
+// is made once for each refused fact until its answer can change.
 func confirmCommitAbsent(ctx context.Context, client *githubapp.Client, token, owner, repo string, err error) error {
 	if !RepositoryUnreadable(err) || !pairFailure(err) && !errors.Is(err, githubapp.ErrCommitNotFound) {
 		return err
 	}
+	probe := accesslog.WithRepositoryProbes(ctx)
 	if token == "" {
-		minted, mintErr := client.RepositoryToken(ctx, owner, repo)
+		minted, mintErr := mintToken(probe, client, owner, repo)
 		if mintErr != nil {
-			return err
+			return probeFailure(err, mintErr, owner, repo)
 		}
 		token = minted
 	}
-	if _, readErr := askGitHub(ctx, func(call context.Context) (githubapp.RepositoryAnswer, error) {
+	if _, readErr := askGitHub(probe, func(call context.Context) (githubapp.RepositoryAnswer, error) {
 		return client.Repository(call, token, owner, repo)
 	}); readErr != nil {
-		return err
+		return probeFailure(err, readErr, owner, repo)
 	}
 	absent := githubapp.ErrCommitNotFound
 	if pairFailure(err) {
@@ -690,12 +703,34 @@ func confirmCommitAbsent(ctx context.Context, client *githubapp.Client, token, o
 	return fmt.Errorf("%w: %s/%s answers, so GitHub does not have the commit there: %s", absent, owner, repo, causeText(err))
 }
 
+// probeFailure is confirmCommitAbsent's answer where its read of the repository failed with
+// probeErr: GitHub's refusal of the repository (403, 404, no installation) leaves err, the 404 of
+// the commit, the repository's refusal; any other failure proves nothing, so the answer wraps
+// probeErr alone.
+func probeFailure(err, probeErr error, owner, repo string) error {
+	if RepositoryUnreadable(probeErr) {
+		return err
+	}
+	return fmt.Errorf("GitHub answered 404 (%s), and the read of %s/%s that tells a commit it does not have from a repository the App cannot see failed: %w",
+		causeText(err), owner, repo, probeErr)
+}
+
 // RefusalOf is what err, the failure of a fact's read, proves where it is GitHub's refusal of the
-// read: its RefusalKind and true, and else "" and false. A 404 for a commit is RefusedCommitNotFound
-// only where a read of the repository showed the App can read it (confirmCommitAbsent), and
-// RefusedRepositoryUnreadable otherwise, since GitHub answers that 404 for a repository the App
-// cannot see too. The writers store a refusal by it (FactReads.Resolve, CommitHoldMisses.Answer),
-// and the results read names its own reads' refusals by it.
+// read: its RefusalKind and true, and else "" and false. The evidence for each kind:
+//
+//   - RefusedCommitNotFound: a compare's 422 "No commit found", or a 404 for a commit (a
+//     compare's, or page 1 of a commit's pull requests') after which GitHub answered a read of the
+//     repository itself (confirmCommitAbsent).
+//   - RefusedPullRequestOrBranchNotFound: a pull request's 404 (ErrPullRequestNotFound), or no
+//     branch of the name (githubapp.ErrNoBranch).
+//   - RefusedRepositoryUnreadable: a 403 that is no rate limit, a token mint that finds no
+//     installation, or a 404 for a commit after which GitHub answered the read of the repository
+//     403 or 404 too, or minted no token for it.
+//
+// A 404 for a commit whose read of the repository failed otherwise, or was never sent (a refused
+// permit), is no refusal: confirmCommitAbsent answers it as that read's failure. The writers store
+// a refusal by it (FactReads.Resolve, CommitHoldMisses.Answer, StoreRefusal), and the results read
+// names its own reads' refusals by it.
 func RefusalOf(err error) (RefusalKind, bool) {
 	switch {
 	case commitNotFound(err):
@@ -706,6 +741,21 @@ func RefusalOf(err error) (RefusalKind, bool) {
 		return RefusedRepositoryUnreadable, true
 	}
 	return "", false
+}
+
+// StoreRefusal stores err, GitHub's refusal of fact's read (RefusalOf), as FactReads.Resolve stores
+// one: the refusal in the fact's home under readID, and the repository's refusal
+// (RecordRepositoryRefused) where the App cannot read the repository. It answers whether err is a
+// refusal; an err that is none stores nothing.
+func StoreRefusal(ctx context.Context, pool *store.Pool, fact MissingFact, readID string, err error) (bool, error) {
+	if _, refused := RefusalOf(err); !refused {
+		return false, nil
+	}
+	var stored error
+	if fact.Kind != FactDefaultBranch {
+		stored = storeRefusedFact(WithReadID(ctx, readID), pool, fact, err)
+	}
+	return true, errors.Join(stored, recordRepositoryRefusal(ctx, pool, fact.Repo, err))
 }
 
 func storeRefusedFact(ctx context.Context, db refs.Execer, fact MissingFact, err error) error {

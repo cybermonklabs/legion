@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 
@@ -562,7 +563,12 @@ func (c *comparisonReader) storedHolds(ctx context.Context, repo, commit, merge 
 		return unknown
 	}
 	answer, err = c.server.holdMisses().Answer(ctx, repo, commit, merge)
-	if err != nil {
+	var heldRefusal *delivery.HeldRefusalError
+	switch {
+	case errors.As(err, &heldRefusal):
+		unknown.cause = c.storedUnread(key, fact, heldRefusal.Read)
+		return unknown
+	case err != nil:
 		unknown.cause = c.holdsMissCause(key, err)
 		return unknown
 	}

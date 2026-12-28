@@ -449,11 +449,18 @@ const (
 // have the commit there; only a 403 says the installation may not read the repository.
 var ErrCommitNotFound = errors.New("GitHub has no commit of that name")
 
+// ErrCommitPullsIncomplete is a listing of a commit's pull requests (ListCommitPullRequests) that
+// GitHub answered 404 for at a later page, after page 1 answered for the commit. The 404 proves
+// nothing about the commit or the repository there: the pages before it are an incomplete listing,
+// and the same read may answer whole later.
+var ErrCommitPullsIncomplete = errors.New("GitHub answered 404 for a later page of a listing whose first page it answered")
+
 // ListCommitPullRequests visits each page of the pull requests GitHub associates with commit sha,
 // each read within CommitPullRequestsResponseLimit, following GitHub's next-page links, and reads
 // at most maxPages pages. Each page asks for its own installation token. GitHub's 422 for a commit
 // the repository lacks ends the listing with no page visited; a page past the bound ends it with a
-// *ResponseTooLargeError, a 404 with ErrCommitNotFound, and any other refusal with
+// *ResponseTooLargeError, a 404 of page 1 with ErrCommitNotFound, a 404 of a later page with
+// ErrCommitPullsIncomplete alone (its text names the page), and any other refusal with
 // CheckRepositoryResponse's error.
 func (c *Client) ListCommitPullRequests(ctx context.Context, owner, repo, sha string, maxPages int, retry PageRetry, visit func([]byte) error) error {
 	if c == nil {
@@ -470,7 +477,11 @@ func (c *Client) ListCommitPullRequests(ctx context.Context, owner, repo, sha st
 			err = CheckRepositoryResponse(status, header, body, owner+"/"+repo, target, http.StatusUnprocessableEntity)
 		}
 		if status == http.StatusNotFound && errors.Is(err, ErrRepositoryUnreadable) {
-			err = fmt.Errorf("%w: %w", ErrCommitNotFound, err)
+			if page > 1 {
+				err = fmt.Errorf("%w: page %d", ErrCommitPullsIncomplete, page)
+			} else {
+				err = fmt.Errorf("%w: %w", ErrCommitNotFound, err)
+			}
 		}
 		if err != nil {
 			return nil, false, fmt.Errorf("list the pull requests of %s/%s@%s (page %d): %w", owner, repo, sha, page, err)
@@ -559,6 +570,12 @@ func (c *Client) PullRequestCommits(ctx context.Context, owner, repo string, num
 	return list, err
 }
 
+// ErrCompareCountsDisagree is a comparison CompareCommits read whose counts do not add up: a later
+// page counts another total than page 1, or the commits its pages hold pass the total or fall short
+// of it. GitHub answered every page, so the read saw no whole history it could take, and the same
+// read may see one later.
+var ErrCompareCountsDisagree = errors.New("the comparison's counts do not add up")
+
 // CompareCommits reads the commits of base...head (`GET
 // /repos/{owner}/{repo}/compare/{base}...{head}`), oldest first, perPage asked to a page, each page
 // within limit and under a token of its own, and answers them only whole. It decodes only each
@@ -579,7 +596,9 @@ func (c *Client) PullRequestCommits(ctx context.Context, owner, repo string, num
 // PageLimitError(ceil(maxCommits / perPage)), which a caller tests with errors.Is; where page 1
 // holds no commit of a total above 0, as ErrCommitPageUndecodable, before afterFirst; where the
 // commits its pages hold pass the total or fall short of it; on a page past limit
-// (*ResponseTooLargeError); and on a page that does not decode (ErrCommitPageUndecodable). A page
+// (*ResponseTooLargeError); and on a page that does not decode (ErrCommitPageUndecodable). A later
+// page's total that differs from page 1's, and pages whose commits pass the total or fall short of
+// it, wrap ErrCompareCountsDisagree. A page
 // that fails ends the walk with its error; past page 1 it cuts the walk's context, which cuts the
 // pages under way beside it, and the readers take no page once they see the cut
 // (readPagesSideBySide). The count it answers is of pages, each once however many tries the retry
@@ -652,7 +671,7 @@ func (c *Client) CompareCommits(ctx context.Context, owner, repo, base, head str
 			return err
 		}
 		if comparison.Total != total {
-			return fmt.Errorf("%s counts %d commits on page %d, and counted %d on page 1", what, comparison.Total, page, total)
+			return fmt.Errorf("%s counts %d commits on page %d, and counted %d on page 1: %w", what, comparison.Total, page, total, ErrCompareCountsDisagree)
 		}
 		later[page-2] = comparison.Commits
 		return nil
@@ -666,9 +685,9 @@ func (c *Client) CompareCommits(ctx context.Context, owner, repo, base, head str
 	}
 	switch {
 	case held > total:
-		return list, fmt.Errorf("%s lists %d commits of the %d GitHub counts (%s)", what, held, total, status)
+		return list, fmt.Errorf("%s lists %d commits of the %d GitHub counts (%s): %w", what, held, total, status, ErrCompareCountsDisagree)
 	case held < total:
-		return list, fmt.Errorf("%s ended with %d of the %d commits GitHub counts (%s)", what, held, total, status)
+		return list, fmt.Errorf("%s ended with %d of the %d commits GitHub counts (%s): %w", what, held, total, status, ErrCompareCountsDisagree)
 	}
 	list.Commits = make([]Commit, 0, total)
 	list.Messages = make([]string, 0, total)

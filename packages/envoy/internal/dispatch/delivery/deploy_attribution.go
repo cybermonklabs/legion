@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -128,8 +130,28 @@ const (
 	deployCommitAbsent deployCommitAnswer = iota
 	deployCommitHeld
 	deployCommitUnread
+	// deployCommitRefused is a read of the deploy's commit GitHub refused for the repository: a 403
+	// or 404, or no installation (RepositoryUnreadable).
+	deployCommitRefused
 )
 
+// deployAttributionReader names the deploy attribution in the refusals it stores where its pass
+// carries no read id (ReadIDOf).
+const deployAttributionReader = "deploy_attribution"
+
+// firstHoldingDeploy is the first of pr's deploy candidates whose commit holds pr's merge. A pair
+// commit_holds does not answer is read as a writer's read of it is, with one difference: a pair
+// whose refusal commit_holds_unread stores, and that is not stale (StoredHoldsUnread), is not
+// asked again. A stored refusal of the repository (or of a branch or pull request) ends the turn
+// unanswered with no call, and a stored commit_not_found is settled by the read of the deploy's
+// commit, as a compare's 404 is. A compare GitHub answers 404 sends no read of the repository
+// (readCommitHolds with confirm false): the read of the deploy's commit (RepositoryHoldsCommit)
+// tells the two 404s apart, and each call the turn makes is charged to budget. GitHub's refusal of
+// a pair it asked about is stored as FactReads.Resolve stores one (StoreRefusal): a 403 or no
+// installation as repository_unreadable; a compare's 404 or 422 "No commit found" as
+// commit_not_found where GitHub holds the deploy's commit, and as repository_unreadable where
+// GitHub refuses the read of the deploy's commit for the repository. A deploy's commit GitHub does
+// not hold stores the pair's no in commit_holds, as before.
 func (r *Reconcile) firstHoldingDeploy(
 	ctx context.Context, pr unattributedPullRequest, budget *callBudget, reads map[deployCommit]deployCommitAnswer,
 ) (holder int64, ended passAnswer, err error) {
@@ -152,15 +174,29 @@ func (r *Reconcile) firstHoldingDeploy(
 	for _, candidate := range candidates {
 		answer, known := asked[candidate.commit]
 		var failure error
+		fact := MissingFact{Kind: FactHolds, Repo: pr.repo, Commit: candidate.commit, Merge: pr.merge}
+		stored := false
 		switch {
 		case known:
 		case candidate.stored != nil:
 			answer = holdAnswerOf(*candidate.stored)
 		default:
+			refused, err := storedPairRefusal(ctx, r.pool, fact)
+			if err != nil {
+				return 0, passSpent, err
+			}
+			if refused.Refusal != "" {
+				if refused.Refusal != RefusedCommitNotFound {
+					return 0, passUnanswered, nil
+				}
+				stored = true
+				answer, failure = HoldUnknown, fmt.Errorf("%w: GitHub refused the pair before (%s, %s)", githubapp.ErrCompareNotFound, refused.Refusal, refused.Cause)
+				break
+			}
 			if end, ok := mayCall(); !ok {
 				return 0, end, nil
 			}
-			answer, failure = ReadCommitHolds(ctx, r.pool, r.github, pr.repo, candidate.commit, pr.merge, time.Now())
+			answer, failure = readCommitHolds(ctx, r.pool, r.github, pr.repo, candidate.commit, pr.merge, time.Now(), false)
 			switch {
 			case answer != HoldUnknown && failure != nil:
 				slog.Warn("dispatch: record whether a commit holds a merge", "repo", pr.repo, "commit", candidate.commit, "merge", pr.merge, "error", failure)
@@ -171,6 +207,7 @@ func (r *Reconcile) firstHoldingDeploy(
 		}
 		if answer == HoldUnknown {
 			if !pairFailure(failure) {
+				r.storePairRefusal(ctx, fact, failure)
 				return 0, passUnanswered, nil
 			}
 			key := deployCommit{repo: strings.ToLower(pr.repo), commit: candidate.commit}
@@ -185,7 +222,14 @@ func (r *Reconcile) firstHoldingDeploy(
 			}
 			switch read {
 			case deployCommitHeld:
+				if !stored {
+					r.storePairRefusal(ctx, fact, fmt.Errorf("%w: %s holds the deploy's commit %s, so GitHub does not have the merge %s there: %s",
+						githubapp.ErrCompareNotFound, pr.repo, candidate.commit, pr.merge, causeText(failure)))
+				}
 				return 0, passTried, nil
+			case deployCommitRefused:
+				r.storePairRefusal(ctx, fact, fmt.Errorf("%w: %s refused the read of the deploy's commit %s", githubapp.ErrRepositoryUnreadable, pr.repo, candidate.commit))
+				return 0, passUnanswered, nil
 			case deployCommitUnread:
 				return 0, passUnanswered, nil
 			}
@@ -202,9 +246,32 @@ func (r *Reconcile) firstHoldingDeploy(
 	return 0, passTried, nil
 }
 
+// storedPairRefusal is the refusal commit_holds_unread stores of fact's pair, where it stores one
+// that is not stale (StoredHoldsUnread), and else the zero EarlierRead.
+func storedPairRefusal(ctx context.Context, pool *store.Pool, fact MissingFact) (EarlierRead, error) {
+	unread, stale, held, err := StoredHoldsUnread(ctx, pool, fact.Repo, fact.Commit, fact.Merge)
+	if err != nil {
+		return EarlierRead{}, fmt.Errorf("read the stored refusal of %s: %w", fact, err)
+	}
+	if !held || stale || unread.Reason != ReadRefused {
+		return EarlierRead{}, nil
+	}
+	return unread, nil
+}
+
+// storePairRefusal stores err, a failure of the read of fact's pair, where it is GitHub's refusal
+// (StoreRefusal), and logs a store that fails: the pass goes on either way.
+func (r *Reconcile) storePairRefusal(ctx context.Context, fact MissingFact, err error) {
+	if _, stored := StoreRefusal(ctx, r.pool, fact, cmp.Or(ReadIDOf(ctx), deployAttributionReader), err); stored != nil {
+		slog.Warn("dispatch: store GitHub's refusal of a deploy's merge-hold pair", "fact", fact.String(), "error", stored)
+	}
+}
+
 func (r *Reconcile) readDeployCommit(ctx context.Context, repoFull, commit string) deployCommitAnswer {
 	held, err := RepositoryHoldsCommit(ctx, r.github, repoFull, commit)
 	switch {
+	case err != nil && RepositoryUnreadable(err):
+		return deployCommitRefused
 	case err != nil:
 		if !cannotSeeRepository(err) {
 			slog.Warn("dispatch: ask whether a repository holds a deploy's commit", "repo", repoFull, "commit", commit, "error", err)

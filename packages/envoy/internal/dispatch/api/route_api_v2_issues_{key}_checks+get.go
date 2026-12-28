@@ -191,16 +191,21 @@ var _ = declareRow(func(s *server) routeRow {
 			"Apart from the legacy CI read, the route takes its facts from Dispatch's store, which the GitHub intake, " +
 			"the result write, the history fill and the delivery reconcile write. When a branch check needs to know whether a commit " +
 			"holds a merge, two fixed commits, and the store holds no answer and no writer's unread row of the " +
-			"pair, it issues the only non-CI GitHub read: a compare of the two commits, once across every Dispatch process. It stores the answer in " +
+			"pair, it issues the only non-CI GitHub reads: a compare of the two commits, once across every Dispatch process, and, where " +
+			"GitHub answers that compare 404, which it answers both for a commit it does not have and for a repository the App " +
+			"cannot see, one read of the repository (GET /repos/{owner}/{repo}) that tells the two apart, which the access log " +
+			"counts as github_repository_probes and not as github_comparison_calls. It stores the answer in " +
 			"commit_holds for good, deleting the pair's commit_holds_unread row, claims the pair in duty_holds and " +
 			"spends github_send_allowances, and writes no other non-CI fact. The share of those reads is " +
 			routeDescriptionNumbers.Sprintf("%d", delivery.ResultsComparisonSendsPerHour) + " REST sends in any hour " +
 			"across the App and every Dispatch process, token requests, pages and retries included; with the " +
 			"secrets broker's repository tokens in place of an App key, it counts one send for each grant request " +
-			"to the broker and none of the broker's own GitHub sends. A read the share refuses places the commit " +
-			"unknown for comparison_budget_spent and sends nothing; one GitHub answers 403 places it unknown " +
-			"for repository_unreadable, and one it answers 404, or 422 for no commit found, for commit_not_found; " +
-			"one GitHub answers 5xx, or past the read's GitHub deadline, places it " +
+			"to the broker and none of the broker's own GitHub sends. A read the share refuses, its compare or the " +
+			"repository read after it, places the commit unknown for comparison_budget_spent and stores nothing; one " +
+			"GitHub answers 403 places it unknown for repository_unreadable; one it answers 404 places it unknown for " +
+			"commit_not_found where GitHub answers the repository read, and for repository_unreadable where it answers " +
+			"that read 403 or 404; one it answers 422 for no commit found places it unknown for commit_not_found; " +
+			"one GitHub answers 5xx, or past the read's GitHub deadline, and one whose repository read fails so, places it " +
 			"unknown for read_failed. Each other fact an answer rests on that the store lacks reads not_recorded, " +
 			"and so does a stored no that a branch does not carry a commit, compared at a tip the branch has left; " +
 			"a fact a writer stored unread reads read_failed, or not_recorded where the writer passed its bound of " +
