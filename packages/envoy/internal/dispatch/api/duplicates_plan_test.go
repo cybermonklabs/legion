@@ -283,7 +283,7 @@ func TestTheNearCopyGateScoresWithThePlanForItsValuesOnEveryRun(t *testing.T) {
 	}
 }
 
-var lexemeCutPattern = regexp.MustCompile(`ts_delete\(([^,]*),`)
+var lexemeCutPattern = regexp.MustCompile(`lexeme = ANY \(([^)]*)\)`)
 
 func requireLexemeCutsReadTheirValues(t testing.TB, what string, plan json.RawMessage) {
 	t.Helper()

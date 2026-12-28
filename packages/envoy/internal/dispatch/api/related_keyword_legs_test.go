@@ -107,10 +107,11 @@ func TestTheRelatedChecksKeywordMatchReadsAStatusCommentAsItsReaderReadsIt(t *te
 	for rows.Next() {
 		var (
 			kind, id string
+			issueKey *string
 			written  time.Time
 			rank     float64
 		)
-		if err := rows.Scan(&kind, &id, &written, &rank); err != nil {
+		if err := rows.Scan(&kind, &id, &issueKey, &written, &rank); err != nil {
 			t.Fatal(err)
 		}
 		control.kinds, control.ids = append(control.kinds, kind), append(control.ids, id)
