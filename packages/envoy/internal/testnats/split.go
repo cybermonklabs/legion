@@ -38,6 +38,7 @@ func StartSplit(t testing.TB, stream natsgo.StreamConfig) *Split {
 	t.Helper()
 	s := &Split{stream: stream.Name, off: -1}
 	host := testport.LoopbackIP().String()
+	cluster := &Cluster{}
 	for from := range splitSize {
 		options := &natsserver.Options{
 			ServerName: fmt.Sprintf("s%d", from), Host: host, Port: natsserver.RANDOM_PORT, NoLog: true, NoSigs: true,
@@ -71,7 +72,9 @@ func StartSplit(t testing.TB, stream natsgo.StreamConfig) *Split {
 			return ready, ready
 		})
 		s.servers[from].Store(srv)
+		cluster.Servers = append(cluster.Servers, &Server{name: srv.Name(), srv: srv, started: time.Now()})
 	}
+	cluster.awaitMeta(t)
 
 	conn := Connect(t, s.servers[0].Load().ClientURL())
 	defer conn.Close()
