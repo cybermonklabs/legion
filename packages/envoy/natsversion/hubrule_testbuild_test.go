@@ -52,3 +52,31 @@ func TestATestBuildStopsOnAHubRuleItCannotRead(t *testing.T) {
 		}
 	}
 }
+
+func TestATestBuildCopiesMarkedMembers(t *testing.T) {
+	t.Parallel()
+	const value = `{"Patched":[{"Version":"2.15.4-envoy.1","GitCommit":"abc1234"}],"Marks":[{"Build":{"Version":"2.15.4-envoy.1","GitCommit":"abc1234"},"Members":["fix-closed-client-teardown"]}]}`
+	output, ran, err := hubRuleOfAChild(t, value)
+	if !ran {
+		first := CurrentHubRule()
+		if len(first.Marks) != 1 || len(first.Marks[0].Members) != 1 {
+			t.Fatal("the test build did not decode its member mark")
+		}
+		first.Marks[0].Members[0] = "changed"
+		first.Marks[0].Build.GitCommit = "changed"
+		if !CurrentHubRule().Carries(HubBuild{Version: "2.15.4-envoy.1", GitCommit: "abc1234"}, "fix-closed-client-teardown") {
+			t.Fatal("changing a returned rule changed the compiled rule")
+		}
+		return
+	}
+	if err != nil {
+		t.Fatalf("the marked test rule failed: %v\n%s", err, output)
+	}
+	var rule HubRule
+	if err := json.Unmarshal([]byte(childRule(output)), &rule); err != nil {
+		t.Fatal(err)
+	}
+	if !rule.Carries(HubBuild{Version: "2.15.4-envoy.1", GitCommit: "abc1234"}, "fix-closed-client-teardown") {
+		t.Fatal("the test build did not retain its decoded member mark")
+	}
+}

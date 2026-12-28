@@ -730,9 +730,7 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 		}
 		reader.headCI = headCI
 	}
-	if atCut {
-		checksAtTheCut(ctx, checks)
-	} else {
+	if !atCut {
 		for index := range checks {
 			if err := reader.answer(ctx, &checks[index]); err != nil {
 				return issueCheckResults{}, reader, err
@@ -749,8 +747,14 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 	}
 	for index := range checks {
 		check := &checks[index]
-		if view.standing {
+		ciAtCut := atCut && validCICheck(*check, hasOrdinaryResult(check.Results))
+		if view.standing && atCut {
+			keepResultsThatMayStand(check)
+		} else if view.standing {
 			keepStandingResults(check)
+		}
+		if atCut {
+			checkAtTheCut(ctx, check, index, ciAtCut)
 		}
 		if view.noComparisons {
 			check.ComparedWith = check.ComparedWith[:0]
@@ -898,17 +902,11 @@ func issuesOpenForResult(ctx context.Context, tx pgx.Tx, issueKey, checkIssueKey
 }
 
 func (s *server) requireIssueExists(ctx context.Context, key string) error {
-	if s.deps.Store == nil || s.deps.Store.Pool == nil {
-		return errorf(apicode.DatabaseUnavailable, "database unavailable")
+	err := s.refuseMissingIssueOnPool(ctx, key)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errorf(apicode.NotFound, "issue not found")
 	}
-	var exists bool
-	if err := s.deps.Store.Pool.QueryRow(ctx, `select true from issues where key = $1`, key).Scan(&exists); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return errorf(apicode.NotFound, "issue not found")
-		}
-		return fmt.Errorf("read issue %s: %w", key, err)
-	}
-	return nil
+	return err
 }
 
 func (s *server) verificationDocument(ctx context.Context, q queryer, issueKey, slug string) (model.Artifact, bool, error) {
