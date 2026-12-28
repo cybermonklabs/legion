@@ -21,6 +21,7 @@ import (
 
 const (
 	ciBuildStep     = "Build and test"
+	ciInventoryStep = "Check test inventory against the comparison base"
 	ciSelectionStep = "Select affected targets with bazel-diff"
 	ciOOMStep       = "Check for runner out-of-memory kills"
 )
@@ -32,6 +33,7 @@ func TestCurrentSingleJobInventory(t *testing.T) {
 		waitLine      = "      - wait: free-disk\n"
 		oomLine       = "      - name: " + ciOOMStep + "\n"
 		buildLine     = "      - name: " + ciBuildStep + "\n"
+		inventoryLine = "      - name: " + ciInventoryStep + "\n"
 		selectionLine = "      - name: " + ciSelectionStep + "\n"
 		ignoresError  = "        continue-on-error: true\n"
 	)
@@ -42,6 +44,8 @@ func TestCurrentSingleJobInventory(t *testing.T) {
 		{"missing_free_disk_wait", waitLine, "", `ci has no wait for "free-disk"`},
 		{"oom_continues_on_error", oomLine, oomLine + "        continue-on-error: true\n", `step "Check for runner out-of-memory kills" continues on error`},
 		{"build_continues_on_error", buildLine, buildLine + ignoresError, `step "Build and test" continues on error`},
+		{"build_skips_successful_runs", buildLine, buildLine + "        if: ${{ false }}\n", `step "Build and test" must use the default success condition`},
+		{"inventory_continues_on_error", inventoryLine, inventoryLine + ignoresError, `step "Check test inventory against the comparison base" continues on error`},
 		{"selection_continues_on_error", selectionLine, selectionLine + ignoresError, `step "Select affected targets with bazel-diff" continues on error`},
 		{"renamed_build_step", buildLine, "      - name: Replacement build\n", `ci has no step "Build and test"`},
 	} {
@@ -68,16 +72,15 @@ func TestCurrentSingleJobInventory(t *testing.T) {
 		if len(got.failures) != 0 {
 			t.Fatalf("FAIL: %s", strings.Join(got.failures, "\n"))
 		}
+		record := readFixture[requiredSetRecord](t, "required-set", "cutover-base")
+		withCI(text)(&record)
+		code, output := runRequiredSet(t, record, nil)
+		checkResult(t, fixtureCase{code: 0}, code, output)
 	})
 }
 
 func checkCurrentSingleJobInventory(t *testing.T, text string) result {
 	t.Helper()
-	record := readFixture[requiredSetRecord](t, "required-set", "cutover-base")
-	withCI(text)(&record)
-	code, output := runRequiredSet(t, record, nil)
-	checkResult(t, fixtureCase{code: 0}, code, output)
-
 	workflow, err := evidence.FromYAML(text)
 	if err != nil {
 		t.Fatal(err)
@@ -85,7 +88,7 @@ func checkCurrentSingleJobInventory(t *testing.T, text string) result {
 	return evidenceVerdict(func(out *result) {
 		steps := workflow.Field("jobs").Field("ci").Field("steps").Items(false, "ci has no steps")
 		started := make(map[string]bool)
-		requiredSteps := []string{ciSelectionStep, ciBuildStep, ciOOMStep}
+		requiredSteps := []string{ciInventoryStep, ciSelectionStep, ciBuildStep, ciOOMStep}
 		seenSteps := make(map[string]bool, len(requiredSteps))
 		var waitedForFreeDisk bool
 		for _, step := range steps {
@@ -111,6 +114,10 @@ func checkCurrentSingleJobInventory(t *testing.T, text string) result {
 					out.fail("step %q continues on error", name)
 					return
 				}
+				if name == ciBuildStep && !usesDefaultSuccessCondition(step.Field("if")) {
+					out.fail("step %q must use the default success condition", name)
+					return
+				}
 			}
 		}
 		if !waitedForFreeDisk {
@@ -122,6 +129,21 @@ func checkCurrentSingleJobInventory(t *testing.T, text string) result {
 			}
 		}
 	})
+}
+
+func usesDefaultSuccessCondition(condition evidence.Value) bool {
+	if condition.Missing() {
+		return true
+	}
+	if !condition.IsText() {
+		return condition.Boolean()
+	}
+	text := strings.TrimSpace(condition.Text())
+	const open, close = "${{", "}}"
+	if strings.HasPrefix(text, open) && strings.HasSuffix(text, close) {
+		text = strings.TrimSpace(text[len(open) : len(text)-len(close)])
+	}
+	return strings.EqualFold(text, "true") || strings.EqualFold(text, "success()")
 }
 
 func readRepositoryCIWorkflow(t *testing.T) string {
