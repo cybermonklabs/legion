@@ -215,6 +215,34 @@ func TestAReadingThatAnotherProcessSharesHoldsWhatCameAndProvesNothingMissing(t 
 	require.False(t, own.IsShared)
 }
 
+// The server counts what waits in the memory of the reader's leader, and gives the number of the last
+// delivery from the replicated store, which can be behind.
+func TestAReadingIsWholeOnlyByWhatTheReadersLeaderCounts(t *testing.T) {
+	t.Parallel()
+	delivery := func(number, behind uint64) *jetstream.MsgMetadata {
+		return &jetstream.MsgMetadata{Sequence: jetstream.SequencePair{Consumer: number}, NumPending: behind}
+	}
+	at := time.Date(2026, 12, 28, 1, 0, 0, 0, time.UTC)
+	info := func(pending, stored uint64, last *time.Time) *jetstream.ConsumerInfo {
+		return &jetstream.ConsumerInfo{NumPending: pending, Delivered: jetstream.SequenceInfo{Consumer: stored, Last: last}}
+	}
+	for name, c := range map[string]struct {
+		came     []*jetstream.MsgMetadata
+		info     *jetstream.ConsumerInfo
+		isShared bool
+	}{
+		"no key": {nil, info(0, 0, nil), false},
+		"each key, and the replicated store is behind":                      {[]*jetstream.MsgMetadata{delivery(1, 1), delivery(2, 0)}, info(0, 1, &at), false},
+		"another process took each key, and the replicated store is behind": {nil, info(0, 0, &at), true},
+		"another process took the last key":                                 {[]*jetstream.MsgMetadata{delivery(1, 1)}, info(0, 1, &at), true},
+		"another process took the first key":                                {[]*jetstream.MsgMetadata{delivery(2, 0)}, info(0, 2, &at), true},
+		"a key that the server cannot read":                                 {[]*jetstream.MsgMetadata{delivery(1, 1)}, info(1, 1, &at), false},
+		"another process took a key before one that the server cannot read": {[]*jetstream.MsgMetadata{delivery(1, 2)}, info(1, 2, &at), true},
+	} {
+		require.Equal(t, c.isShared, markstore.IsShared(c.came, c.info), name)
+	}
+}
+
 func TestAReadingWhoseLastValuesAnotherProcessTookIsShared(t *testing.T) {
 	r := startOwners(t)
 	side, former := r.open(t), r.open(t)
@@ -292,6 +320,39 @@ func TestAReadingThatAnotherProcessSetsBackIsShared(t *testing.T) {
 	own = readAll(t, side)
 	require.False(t, own.IsShared)
 	require.Len(t, own.Marks, sessions)
+}
+
+func TestAReaderThatGoesOnWhileAReadingWaitsLeavesNothingUnread(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	r := startOwners(t)
+	side := r.open(t)
+	set(t, side, "ses_a", first)
+	another, err := jetstream.New(testnats.Connect(t, r.server.AdminURL))
+	require.NoError(t, err)
+	reader := topology.OwnerReaderName(owner)
+	side.SetStoppedWait(time.Minute)
+	side.BeforeFetch(func(number int) {
+		switch number {
+		case 0:
+			_, err := another.PauseConsumer(ctx, stream, reader, time.Now().Add(time.Hour))
+			require.NoError(t, err)
+		case 1:
+			go func() {
+				for ctx.Err() == nil {
+					consumer, err := another.Consumer(ctx, stream, reader)
+					if err == nil && consumer.CachedInfo().NumWaiting > 0 {
+						_, _ = another.ResumeConsumer(ctx, stream, reader)
+						return
+					}
+				}
+			}()
+		}
+	})
+	own, err := side.ReadAll(ctx)
+	require.NoError(t, err)
+	require.Zero(t, own.Unread)
+	require.Equal(t, []string{"ses_a"}, own.Sessions())
 }
 
 func TestAKeyThatTheServerCannotReadIsUnknown(t *testing.T) {

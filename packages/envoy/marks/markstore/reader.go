@@ -14,7 +14,10 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-const readerBatch = 256
+const (
+	readerBatch = 256
+	stoppedWait = 200 * time.Millisecond
+)
 
 // Reader reads the keys of one owner in one bucket through the owner's fixed reader there
 // (topology.OwnerReaders). An owner reads fan-out's answers and the role service's each through one, and
@@ -24,6 +27,7 @@ type Reader struct {
 	stream, durable string
 	prefix          string
 	consumer        jetstream.Consumer
+	stoppedWait     time.Duration
 }
 
 // Key is one key of a bucket with its value. A deleted key has no Data.
@@ -41,7 +45,10 @@ type Key struct {
 //
 // IsShared says that another process of the owner took a value from the reader or set it back meanwhile,
 // as at a deploy. The reader numbers each delivery, and one is missing or comes again. What came counts,
-// but a key that is not in Keys is neither missing nor unknown for that: the owner reads again.
+// but a key that is not in Keys is neither missing nor unknown for that: the owner reads again. One case
+// stays hidden: another process sets the reader back in the middle of the reading, and a key that had come
+// was written again before that. An owner that then takes a key for missing starts one agent without need,
+// and the store refuses its write.
 type Keys struct {
 	Keys     []Key
 	Unread   int
@@ -54,7 +61,7 @@ func NewReader(conn *nats.Conn, bucket, owner string) (*Reader, error) {
 	if err != nil {
 		return nil, fmt.Errorf("markstore: %w", err)
 	}
-	return &Reader{js: js, stream: "KV_" + bucket, durable: topology.OwnerReaderName(owner), prefix: "$KV." + bucket + "."}, nil
+	return &Reader{js: js, stream: "KV_" + bucket, durable: topology.OwnerReaderName(owner), prefix: "$KV." + bucket + ".", stoppedWait: stoppedWait}, nil
 }
 
 // ReadAll sets the reader back to the first message and reads every key. An owner calls it when it
@@ -78,20 +85,16 @@ func (r *Reader) readAll(ctx context.Context, beforeFetch func(number int)) (Key
 	}
 	var keys Keys
 	var info *jetstream.ConsumerInfo
-	last := uint64(0)
+	var seen deliveries
 	for number, stopped := 0, false; ; number++ {
 		beforeFetch(number)
-		batch, err := r.consumer.FetchNoWait(readerBatch)
+		batch, err := r.fetch(stopped)
 		if err != nil {
 			return failed(err)
 		}
-		read, deliveries, err := r.keysOf(batch)
+		read, err := r.keysOf(batch, &seen)
 		if err != nil {
 			return failed(err)
-		}
-		for _, delivery := range deliveries {
-			keys.IsShared = keys.IsShared || delivery != last+1
-			last = delivery
 		}
 		keys.Keys = append(keys.Keys, read...)
 		if len(read) == readerBatch {
@@ -106,10 +109,47 @@ func (r *Reader) readAll(ctx context.Context, beforeFetch func(number int)) (Key
 		}
 		stopped = len(read) == 0
 	}
-	if keys.IsShared = keys.IsShared || info.Delivered.Consumer != last; !keys.IsShared {
+	if keys.IsShared = seen.isShared(info); !keys.IsShared {
 		keys.Unread = int(info.NumPending)
 	}
 	return keys, info, nil
+}
+
+// fetch takes what waits now. Once the reader has stopped, it waits for one value: it stands in line then, so
+// where another process has just taken every value and sets the reader back again, the first one comes here.
+func (r *Reader) fetch(stopped bool) (jetstream.MessageBatch, error) {
+	if stopped {
+		return r.consumer.Fetch(1, jetstream.FetchMaxWait(r.stoppedWait))
+	}
+	return r.consumer.FetchNoWait(readerBatch)
+}
+
+// deliveries is what the deliveries of a reader say since it was set back: the number of the last one, how
+// many values waited behind it, and whether one is missing or came again.
+type deliveries struct {
+	last, behind uint64
+	hasGap       bool
+}
+
+func (d *deliveries) take(meta *jetstream.MsgMetadata) {
+	d.hasGap = d.hasGap || meta.Sequence.Consumer != d.last+1
+	d.last, d.behind = meta.Sequence.Consumer, meta.NumPending
+}
+
+// isShared judges by what the reader's leader counts in its memory: the pending values, and the time of
+// the last delivery since the reader was set back. info.Delivered.Consumer comes from the replicated store,
+// which can be behind both, so a 0 there does not say that no other process took a value.
+func (d deliveries) isShared(info *jetstream.ConsumerInfo) bool {
+	switch {
+	case d.hasGap:
+		return true
+	case d.last == 0:
+		return info.Delivered.Last != nil || info.Delivered.Consumer != 0
+	case info.NumPending == 0:
+		return d.behind != 0
+	default:
+		return info.Delivered.Consumer != d.last
+	}
 }
 
 // Next returns the changes since the last reading, and none where wait passes without one. A change that
@@ -123,7 +163,8 @@ func (r *Reader) Next(wait time.Duration) ([]Key, error) {
 	if err != nil {
 		return nil, &Outage{Op: op, Err: err}
 	}
-	keys, _, err := r.keysOf(batch)
+	var seen deliveries
+	keys, err := r.keysOf(batch, &seen)
 	if err != nil {
 		return nil, &Outage{Op: op, Err: err}
 	}
@@ -131,25 +172,25 @@ func (r *Reader) Next(wait time.Duration) ([]Key, error) {
 		if batch, err = r.consumer.FetchNoWait(readerBatch); err != nil {
 			return nil, &Outage{Op: op, Err: err}
 		}
-		if more, _, err = r.keysOf(batch); err != nil {
+		if more, err = r.keysOf(batch, &seen); err != nil {
 			return nil, &Outage{Op: op, Err: err}
 		}
 	}
 	return keys, nil
 }
 
-func (r *Reader) keysOf(batch jetstream.MessageBatch) (keys []Key, deliveries []uint64, err error) {
+func (r *Reader) keysOf(batch jetstream.MessageBatch, seen *deliveries) (keys []Key, err error) {
 	for msg := range batch.Messages() {
 		meta, err := msg.Metadata()
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		deliveries = append(deliveries, meta.Sequence.Consumer)
+		seen.take(meta)
 		key := Key{Name: strings.TrimPrefix(msg.Subject(), r.prefix), Value: Value{Revision: meta.Sequence.Stream}}
 		if !bus.IsKeyMarker(msg.Headers()) {
 			key.Data = append([]byte{}, msg.Data()...)
 		}
 		keys = append(keys, key)
 	}
-	return keys, deliveries, batch.Error()
+	return keys, batch.Error()
 }
