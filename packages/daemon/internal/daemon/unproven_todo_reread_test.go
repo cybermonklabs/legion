@@ -36,14 +36,20 @@ func TestAnUnprovenTodoChildIsReadAgainAndEntersOnTheMoveItsLogProves(t *testing
 	lingeringRoot := record.Issue{Key: writeRoot, Tree: writeRoot, Project: "CAPTURE", Title: writeRoot, Phase: phase.Done, Generation: 1,
 		Status: record.DoneStatus, DispatchStatus: record.DoneStatus, Rank: "A", HandedOver: true, LastDispatchSeq: 1, LingerUntil: &until,
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+	storedAtTwo := record.Issue{Key: writeChild, Tree: writeRoot, Project: "CAPTURE", Title: writeChild, Parent: &parent, Phase: phase.Done,
+		Generation: 2, Status: "todo", DispatchStatus: "todo", Rank: "B", TodoMoveSeq: 2, LastDispatchSeq: 2,
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 	for _, tc := range []struct {
 		name     string
 		root     *record.Issue
 		child    record.Issue
+		log      []json.RawMessage
 		event    intake.DispatchIssue
 		listed   bool
+		boot     bool
 		reread   bool
 		readmits bool
+		move     int64
 	}{
 		{name: "a title edit at 7 shows todo on a closed child of a live tree, its todo at 5 withheld",
 			child: record.Issue{Key: writeChild, Tree: writeRoot, Project: "CAPTURE", Title: writeChild, Parent: &parent, Phase: phase.Done,
@@ -63,11 +69,22 @@ func TestAnUnprovenTodoChildIsReadAgainAndEntersOnTheMoveItsLogProves(t *testing
 				Generation: 2, Status: "todo", DispatchStatus: "todo", Rank: "B", LastDispatchSeq: 6,
 				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"},
 			listed: true},
+		{name: "the issue reconcile lists at 7 a todo child of a lingering tree newly handed over, its row holding the move at 2 of an earlier todo period, its done at 3 and todo at 5 withheld",
+			root: &lingeringRoot, child: storedAtTwo, listed: true, readmits: true},
+		{name: "the boot lists at 7 a todo child of a lingering tree newly handed over, its row holding the move at 2 of an earlier todo period, its done at 3 and todo at 5 withheld",
+			root: &lingeringRoot, child: storedAtTwo, listed: true, boot: true, readmits: true},
+		{name: "the issue reconcile lists at 7 a todo child of a lingering tree newly handed over, its todo since its move at 2 uninterrupted",
+			root: &lingeringRoot, child: storedAtTwo, listed: true, readmits: true, move: 2,
+			log: []json.RawMessage{liveChildStatusEvent(2, "person", "todo", "status"), liveChildStatusEvent(7, "person", "todo", "title")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
-			w, client, logs := writeBoard(t, "todo", 7, childLog, nil)
+			log := tc.log
+			if log == nil {
+				log = childLog
+			}
+			w, client, logs := writeBoard(t, "todo", 7, log, nil)
 			engine := workflow.New(w.records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
 				RereadIssue: w.wakeIssueReconcile}, slog.New(slog.NewJSONHandler(logs, nil)), workflowtest.Core)
 			w.engine, w.admission = engine, admit.New(w.records, engine, 2, "CAPTURE", slog.New(slog.NewJSONHandler(logs, nil)))
@@ -102,7 +119,7 @@ func TestAnUnprovenTodoChildIsReadAgainAndEntersOnTheMoveItsLogProves(t *testing
 				t.Fatalf("the issue reconcile owes %s = %v, want %v", writeChild, asked, tc.reread)
 			}
 
-			if err := w.reconcileTaskAdmission(ctx, []dispatch.IssueSummary{summaryOf(row)}, false); err != nil {
+			if err := w.reconcileTaskAdmission(ctx, []dispatch.IssueSummary{summaryOf(row)}, tc.boot); err != nil {
 				t.Fatalf("the issue reconcile's read of %s: %v", writeChild, err)
 			}
 			got := readIssue(t, w.pool, writeChild)
@@ -113,9 +130,19 @@ func TestAnUnprovenTodoChildIsReadAgainAndEntersOnTheMoveItsLogProves(t *testing
 				}
 				return
 			}
-			if got.Generation <= tc.child.Generation || got.ReadmittedGeneration != got.Generation || got.ReadmittedSeq != 5 || got.TodoMoveSeq != 5 {
-				t.Fatalf("%s after the read again = generation %d, re-admitted at generation %d, sequence %d, move %d; want a new generation re-admitted at the move to todo at 5 its log proves",
-					writeChild, got.Generation, got.ReadmittedGeneration, got.ReadmittedSeq, got.TodoMoveSeq)
+			want := tc.move
+			if want == 0 {
+				want = 5
+				if client.logReads[writeChild] == 0 {
+					t.Fatalf("the listing at 7 of %s read no event log of it; want the read that proves which move opened its todo", writeChild)
+				}
+			}
+			if got.Generation <= tc.child.Generation || got.ReadmittedGeneration != got.Generation || got.ReadmittedSeq != want || got.TodoMoveSeq != want {
+				t.Fatalf("%s after the read again = generation %d, re-admitted at generation %d, sequence %d, move %d; want a new generation re-admitted at the move to todo at %d its log proves",
+					writeChild, got.Generation, got.ReadmittedGeneration, got.ReadmittedSeq, got.TodoMoveSeq, want)
+			}
+			if want != 5 {
+				return
 			}
 			ends := endSessionRows(t, w, writeChild)
 			for _, stop := range []struct {

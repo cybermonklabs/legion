@@ -141,7 +141,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				continue
 			}
 			fact.TodoMoveSeq = moved
-		} else if recorded != nil && unprovenTodoChild(*recorded, fact) {
+		} else if recorded != nil && (unprovenTodoChild(*recorded, fact) || staleTodoChild(*recorded, fact)) {
 			moved, refused, err := w.unprovenTodoMove(ctx, *recorded, fact)
 			if err != nil || refused {
 				if err != nil {

@@ -182,7 +182,15 @@ func (w *workflowRuntime) todoOutdatesStops(recorded record.Issue, events []json
 // (record.Issue.TodoMoveSeq 0), which a proven move would re-admit: a child left at done while its
 // tree was not live, or one the listing newly shows handed to Legion.
 func unprovenTodoChild(recorded record.Issue, listed intake.DispatchIssue) bool {
-	if listed.Status != "todo" || recorded.DispatchStatus != "todo" || recorded.TodoMoveSeq > 0 || recorded.Status != "todo" ||
+	return recorded.TodoMoveSeq == 0 && todoChildMayReadmit(recorded, listed)
+}
+
+func staleTodoChild(recorded record.Issue, listed intake.DispatchIssue) bool {
+	return recorded.TodoMoveSeq > 0 && recorded.Behind(listed.Seq) && todoChildMayReadmit(recorded, listed)
+}
+
+func todoChildMayReadmit(recorded record.Issue, listed intake.DispatchIssue) bool {
+	if listed.Status != "todo" || recorded.DispatchStatus != "todo" || recorded.Status != "todo" ||
 		recorded.StoppedBy != "" || claim.IsTreeRoot(recorded.Key, recorded.Tree) {
 		return false
 	}
@@ -196,11 +204,33 @@ func (w *workflowRuntime) unprovenTodoMove(ctx context.Context, recorded record.
 			return 0, false, err
 		}
 	}
+	if recorded.TodoMoveSeq > 0 {
+		return w.storedTodoMove(ctx, recorded, listed)
+	}
 	events, err := w.listedEvents(ctx, recorded, 0)
 	if err != nil {
 		return 0, false, err
 	}
 	return w.authorizedTodoMove(recorded, events, listed.Seq)
+}
+
+func (w *workflowRuntime) storedTodoMove(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue) (int64, bool, error) {
+	events, err := w.listedEvents(ctx, recorded, recorded.LastDispatchSeq)
+	if err != nil {
+		return 0, false, err
+	}
+	changed, err := intake.NewestStatusChange(events, listed.Seq)
+	if err != nil {
+		return 0, false, err
+	}
+	if changed == nil || changed.Seq <= recorded.LastDispatchSeq {
+		return recorded.TodoMoveSeq, false, nil
+	}
+	moved, refused, err := w.authorizedTodoMove(recorded, events, listed.Seq)
+	if err != nil {
+		return 0, false, err
+	}
+	return moved, refused || moved == 0, nil
 }
 
 func listingReadmits(recorded record.Issue, listed intake.DispatchIssue) bool {
