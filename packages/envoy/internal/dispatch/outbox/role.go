@@ -1241,7 +1241,7 @@ func (b boundedKeptLanes) StreamID(ctx context.Context) (string, error) {
 // keptCopyLeadsTheLane reports whether the copy of item just kept on role's kept lane is the one
 // a drain of that lane would hand over next, and the stream sequence it was found at, which the
 // caller records once that copy has reached the holder (handOverKept, keptHandovers.handed). It
-// goes on from searched, leaves there how far it got, and reports whether that is further.
+// goes on from searched and returns how far it got, which the caller's next slice goes on from.
 //
 // The lane is read from past both the role's drain cursor and handed, the last copy of this role
 // the batch handed to the holder this handover resolved (keptHandovers.handedTo): a handover

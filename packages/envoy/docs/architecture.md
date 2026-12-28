@@ -1678,7 +1678,9 @@ copies because nats-server loads every file-store block from a read's start to i
 stream locked, so a filter of the rarer family would cross hours of the stream in one read. An
 empty kept prefix costs no stored-message read. A walk
 that does not come to the message it read as the newest fails, as when the stream lost it meanwhile,
-and the next pass starts where this one did. Only the stream leader answers these reads. A
+and the next pass starts where this one did. So it does when the pass, after its last lane-head read,
+cannot read that message back (at WARN): the walk and the heads could be of two states of the stream.
+Only the stream leader answers these reads. A
 read of a lane's head or cursor, and the read back below, loads the block that holds its message.
 Reading the head of every lane across the
 stream's 72 hours would load about the whole stream into the leader's memory. The next pass
@@ -1706,8 +1708,8 @@ holds it back; a pass held at a copy an hour past the end of its keep, and never
 old, names the role whose lane holds it at WARN (`listener kept role sweep's walk is held back at a
 copy two hours old or older`, with the copy's `keep_window`).
 `envoy_role_kept_sweep_passes_total` counts the passes that completed, each one whose walk came to
-its end and whose context did not end, so copies walked with no pass counted are walks
-that failed or were cut off. A walk that
+its end, which the stream still held after the lane heads, and whose context did not end, so copies
+walked with no pass counted are passes that failed or were cut off. A walk that
 finds no live holder ends each copy whose keep ended and stops at the first copy inside its keep,
 which waits for the role's next live holder. The walk and the handover, the sweep's included, read
 who holds the role from its claim record in the role bucket, never from the listener's copy of the
@@ -1926,8 +1928,8 @@ read or a walk that failed, on its own widening pauses, or the default lane unde
 claim, walked again after `bus.KeptRoleClaimWindow` - waits while the role's other
 lanes are walked, so no lane holds another back. A walk reads its lane's head again and starts
 after the cursor. It takes the next copy that the listener's last sweep walk found on the lane
-(`nextKeptCopyOn`), while the stream still holds that copy with its stored time, and searches for it
-where there is none (below). A copy
+(`nextKeptCopyOn`), while the stream still holds that copy and the message the walk ended at, each
+with its stored time, and searches for it where there is none (below). A copy
 that waits for a live holder, and a keep-time lane another walk holds a claim on, end that lane's
 part, the second left to that walk and the sweep. Copies of one lane reach the holder in stream
 order, and two lanes carry no order between them. The sweep reads

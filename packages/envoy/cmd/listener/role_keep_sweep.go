@@ -46,10 +46,11 @@ func newKeptRoleSweep() *keptRoleSweep {
 	return &keptRoleSweep{slots: make(chan struct{}, roleKeepSweepHandovers)}
 }
 
-// sweepKeptRoleLanes reads the newest kept message before it checks the mark its walk starts from. A
-// tail the stream lost before that read took the mark with it, and one it loses after fails the
-// walk; read the other way round, a mark that stood could start a walk past copies of a refilled
-// stream.
+// sweepKeptRoleLanes reads the newest kept message before it checks the mark its walk starts from, and
+// again after its last lane-head read. A tail the stream lost before the first read took the mark with
+// it, one it loses between the two leaves the next walk's start as it was, and one it loses later takes
+// the new mark. Without the last read, a start from the lost messages and a mark from the refilled
+// ones could pass over a copy for good.
 func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep) {
 	end, endErr := cfg.client.NewestKeptPosition(ctx)
 	err := sweep.begin(ctx, cfg)
@@ -149,6 +150,21 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 				slog.String("error", err.Error()))
 		} else {
 			hold.leaveOutCopiesThatLeft(first)
+		}
+	}
+	if walk.end.Sequence != 0 {
+		_, stands, err := cfg.client.KeptMessageAt(ctx, walk.end)
+		if err == nil && !stands {
+			err = nats.ErrMsgNotFound
+		}
+		if err != nil {
+			if ctx.Err() == nil {
+				cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not read back the message its walk ended at, so the next walk starts where this one did",
+					slog.Uint64("from", sweep.from),
+					slog.Uint64("sequence", walk.end.Sequence),
+					slog.String("error", err.Error()))
+			}
+			return
 		}
 	}
 	if ctx.Err() != nil {
