@@ -112,3 +112,5 @@ func ciPurge(ctx context.Context, args []string, env settingValues, out, errOut 
 	fmt.Fprintf(out, "ci-purge: purged stream messages before sequence %d\n", plan.Cutoff)
 	return 0
 }
+
+// Control commit for #13706: a comment only, so this file rebuilds as at the PR head.

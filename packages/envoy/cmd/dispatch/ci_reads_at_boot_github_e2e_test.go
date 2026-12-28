@@ -816,3 +816,5 @@ func bootReadsInstallationCalls(samples []gitHubSample, caller string) float64 {
 	}
 	return total
 }
+
+// Control commit for #13706: a comment only, so this file rebuilds as at the PR head.

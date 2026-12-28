@@ -247,3 +247,5 @@ func (boot *bootConfig) mergeGroupCancelClient(limits githubapp.Limits, counted 
 func mergeBotRepositories(modes mergebot.Modes, window []string) []string {
 	return slices.DeleteFunc(slices.Clone(window), func(repo string) bool { return modes.Of(repo) == mergebot.ModeOff })
 }
+
+// Control commit for #13706: a comment only, so this file rebuilds as at the PR head.

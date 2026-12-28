@@ -331,3 +331,5 @@ func recordQueueRead(ctx context.Context, tx pgx.Tx, repo string, started time.T
 		repo, started, queueReadRetention)
 	return err
 }
+
+// Control commit for #13706: a comment only, so this file rebuilds as at the PR head.

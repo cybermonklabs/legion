@@ -248,3 +248,5 @@ func testHookPoolBudget(env settingValues, testHooksEnabled bool) (int, error) {
 	}
 	return budget, nil
 }
+
+// Control commit for #13706: a comment only, so this file rebuilds as at the PR head.

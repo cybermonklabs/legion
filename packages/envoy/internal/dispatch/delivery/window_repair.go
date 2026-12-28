@@ -413,3 +413,5 @@ func markWindowOwedBaseMoves(ctx context.Context, pool *store.Pool, repo string)
 	}
 	return tx.Commit(ctx)
 }
+
+// Control commit for #13706: a comment only, so this file rebuilds as at the PR head.

@@ -866,3 +866,5 @@ func (s *bootReadsServer) awaitHead(what string, read func(cievents.Head) (strin
 	bootReadsAwait(s.t, what, func() (string, bool) { return read(s.head(bootReadsH1)) })
 	s.t.Logf("the record holds %s", what)
 }
+
+// Control commit for #13706: a comment only, so this file rebuilds as at the PR head.

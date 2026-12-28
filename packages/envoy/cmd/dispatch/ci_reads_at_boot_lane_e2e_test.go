@@ -459,3 +459,5 @@ func (s *bootReadsServer) dumpRepairFactsOnFailure(suite int64) {
 	}
 	s.t.Logf("the CI repair and intake lines:\n%s", s.process.Output.Lines(`msg="dispatch ci `))
 }
+
+// Control commit for #13706: a comment only, so this file rebuilds as at the PR head.

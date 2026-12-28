@@ -764,3 +764,5 @@ func (c *Cluster) metaReady(read func(*natsserver.Server) (map[string]peerRecord
 	}
 	return c.statisticsHeld(read)
 }
+
+// Control commit for #13706: a comment only, so this file rebuilds as at the PR head.

@@ -198,3 +198,5 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "When each read a test process makes of an OIDC issuer ends, instead of 10 seconds after it starts: each discovery attempt of the sign-in issuer and of the service-account token issuers, each read of their key sets and of Identity-Aware Proxy's, and each code exchange, refresh and revocation at the sign-in issuer. The same moment bounds each refresh of a lapsed sign-in's membership instead of its 15 seconds. Accepts an RFC 3339 moment or `none` for no end. A test whose own stand-in issuer a loaded machine makes slow sets its own give-up moment, so the process waits for the issuer's answer rather than ending the read first. An OIDC read whose own context ends sooner still ends then; a shared membership refresh does not inherit a single request's cancellation or deadline. Set only with `DISPATCH_TEST_HOOKS=1`, never in a real deployment."},
 	},
 })
+
+// Control commit for #13706: a comment only, so this file rebuilds as at the PR head.

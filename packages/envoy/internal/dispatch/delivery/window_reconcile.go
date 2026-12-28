@@ -2162,3 +2162,5 @@ func (d *windowDirectRepository) refuse(alias, answer string, failure error) {
 		d.failures[alias] = failure
 	}
 }
+
+// Control commit for #13706: a comment only, so this file rebuilds as at the PR head.

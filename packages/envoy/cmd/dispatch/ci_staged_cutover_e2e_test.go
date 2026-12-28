@@ -321,3 +321,5 @@ func recordLegacyActionsRun(ctx context.Context, legacy *cistore.Store, number, 
 		SuiteID: suite, Status: "completed", Conclusion: "success", ObservedAt: observed, SuiteLatestRuns: 1,
 	})
 }
+
+// Control commit for #13706: a comment only, so this file rebuilds as at the PR head.

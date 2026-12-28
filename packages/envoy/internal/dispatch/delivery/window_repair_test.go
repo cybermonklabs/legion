@@ -642,3 +642,5 @@ func TestAnAnswerTheListCannotGiveOwesNoRetry(t *testing.T) {
 		t.Errorf("the pass after the base move's read read the list %d more times, want none: no answer of this read is missing", got-before-1)
 	}
 }
+
+// Control commit for #13706: a comment only, so this file rebuilds as at the PR head.
