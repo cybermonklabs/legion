@@ -114,9 +114,12 @@ same step before and after its change, and compares the two rows.
 | `replay_check.go` | `loadgen replay-check-seed` (each seeded document's version, version size changes, open anchored items, text and anchors against the bundle, the open-anchored-root distribution of the window's written documents, and `-out`, the results file stack.sh keeps) and `replay-checksum` (row counts and an md5 of the versions and comment bodies) |
 | `replay_dump.go` | `loadgen replay-logical-dump` (a seed with every uuid and timestamp masked, for `cmp`) |
 | `replay_plan.go` | The replay request source's plan (`loadgen run -source replay`, The replay below): the pure plan of a bundle's window (transactions, issue sampling, each logged write's CLI requests, read actions) and `loadgen replay-plan` |
-| `replay_run.go` | The replay's sending (`loadgen run -source replay`): the setup taken from the bundle before the step, id resolution through `public.loadtest_replay_ids` and the run's own responses, one connection and one 60 s deadline per action |
+| `replay_run.go` | The replay's sending (`loadgen run -source replay`): the setup taken from the bundle before the step, id resolution through `public.loadtest_replay_ids` and the run's own responses, one connection and one 60 s deadline per action, and the outbox wait after the drain (`-replay-outbox-wait`) |
 | `replay_edit.go` | The replay's edit ops: from the logged diff (`replace` of changed words, `insert` of an added paragraph) or substitutes, each one Dispatch 35efd326's edit route accepts on the client's text (The replay below) |
-| `replay_record.go` | The replay's per-run record: `summary.json` `replay` (Dispatch's CPU over the window from `/proc`, cores at the full rate, idle-corrected, drain, writes, saturation) and `meta.json` `replay` |
+| `replay_record.go` | The replay's per-run record: `summary.json` `replay` (Dispatch's CPU over the window from `/proc`, cores at the full rate, idle-corrected, drain, writes, saturation), `meta.json` `replay`, and the id record `replay-ids.jsonl` |
+| `recipients_parity.go` | `loadgen recipients-parity`: the comparison of the parity run's two replays (Recipient parity across two builds, below) |
+| `recipients_parity_read.go` | The comparison's reads: each run's events, rows and marks, the base's changes and credits, and each step's `dispatch.log` |
+| `recipients_parity_remeasure.go` | The raw comparative `-remeasure` report and the separate conditional `-judge-latency` judgment |
 | `replay-seed-len16.patch` | The allocation-free `len16` that `stack.sh replay-seed` applies to Dispatch at 35efd326 for the seed, with its tests (The replay, below) |
 | `zz_loadtest_pprof.go.txt` | The pprof listener a Dispatch tree without `cmd/dispatch/pprof.go` gets when `stack.sh` builds it from another commit |
 | `commit-trigger.sql` | The commit-time trigger for the delivery latency from commit |
@@ -144,6 +147,7 @@ same step before and after its change, and compares the two rows.
 | `run-step.sh` | The one command for a named step |
 | `run-series.sh` | The series of six steps, 0.25x to 10x |
 | `polls-limits.sh` | The polls' limits at a base and a head commit on one seed, and the negative control (The polls run, below) |
+| `recipients-parity.sh` | The parity run: one replay with the base's build and one with the head's, the seed check, the comparison, the polls run, and the latency figures measured again (Recipient parity across two builds, below) |
 | `polls-check.sh` | The polls steps' `--before-window` check: the poll fixtures' counts in the database that takes the load (The polls run, below) |
 | `restart-step.sh` | One step whose listener is killed in the middle of the window, and its report (The listener restart, below) |
 | `common.sh` | What the step scripts share, sourced by each: the `LOADTEST_ROOT`, `LOADTEST_SRC` and `LOADTEST_DISPATCH_SRC` paths, the run lock (One run at a time, below), and the setup, start, seed and migration check before a step. The CPU lists' checks (`check_cpu_lists`, which settles the generator's list against the pod's CPU quota with `generator_cpus`, `quota_cpus` and `cpu_quota`, and `check_cpu_affinity`, whose verdict that the pin binds is kept in `$LOADTEST_ROOT/affinity.json` for the rest of the boot; Environment, below), the server list's CPU count (`server_cpu_count`), Dispatch's `GOMAXPROCS` and its refusal (`gomaxprocs`), the refusal a step's `meta.json` gives (`gomaxprocs_refusal`), the wait for a step's window, which a step that ends without one ends at once with its not-run record (`wait_for_window`, `not_run_record`, `window_start`; Acting at a moment of the window, below), and the quiet-box gate before a step (`wait_for_quiet_box`, which reads the box with `box_busy_reading`; A quiet box before each step, Environment, below). The seed's writes in their order (`seed_writes`, with `run_dispatch_seed` and `dispatch_seed_tree` for `--corpus dispatch-seed`, and the corpora `--corpus` takes, `SEED_CORPORA`: `dispatch-seed` and `issue-lists`; The seed, below), and the boot fills a Dispatch build runs, read from its Go (`tree_boot_fills`, `commit_boot_fills`) or from its build record (`record_boot_fills`; The seed, below). Also the replay's download and verify of the manifest's parts, file artifacts of `LOADTEST_REPLAY_ISSUE` (`replay_fetch_parts`, `replay_get_bundle`), which `stack.sh replay-get` and `cluster/cluster.sh replay-prepare` both call, and the check that a replay seed's one-time fills finished (`retired_fills_finished`), which the replay commands of `stack.sh` and `cluster/cluster.sh` both make (Finishing the seed's one-time fills, below) |
@@ -591,9 +595,10 @@ series at a time. A second `run-step.sh` on the root of a running step would sto
 Dispatch and listener in its reset, and the first step would finish as a row of connection
 failures.
 
-`run-step.sh` and `run-series.sh` take an exclusive `flock` on `$LOADTEST_ROOT/.run.lock`, kept on
-file descriptor 9, before they touch the stack. The lock lasts until every process that holds that
-descriptor has exited: the holder and the children that inherit it. Once locked, the holder empties
+`run-step.sh`, `run-series.sh`, `restart-step.sh`, `polls-limits.sh` and `recipients-parity.sh`
+take an exclusive `flock` on `$LOADTEST_ROOT/.run.lock`, kept on file descriptor 9, before they
+touch the stack. The lock lasts until every process that holds that descriptor has exited: the
+holder and the children that inherit it. Once locked, the holder empties
 the lock file and writes its pid, its PID namespace (`/proc/self/ns/pid`), command, start time and
 a random token into it. Another run on the root that sees a live holder is refused at once. While
 it sees none, it tries the lock for up to 3 s, on descriptor 8 so that a waiting run never holds
@@ -997,6 +1002,7 @@ packages/envoy/loadtest/run-step.sh editors-10x-over-0.25x --events 1 --sessions
 | Command | What it does |
 | --- | --- |
 | `stack.sh setup` | Builds `envoy-dispatch` (from `LOADTEST_DISPATCH_SRC`, or `LOADTEST_DISPATCH_COMMIT`'s commit), `envoy-listener`, `dev-oidc-issuer`, `fixturebuckets` and `loadgen` into `$LOADTEST_ROOT/bin`. Writes `bin/envoy-dispatch.json`, the build's record, whose `dispatch_src` names the `packages/envoy` tree the build was made from, whose `migrate_step` says whether the built tree supports `migrate` and whose `boot_fills` names the boot fills that build runs, or `none` (The seed, below). Builds `nats-server` there too, on every run, from the module `packages/envoy/go.mod` pins for it. Checks the selected native PostgreSQL 18 installation and its extensions without changing them. Runs `initdb` under the root for a new data directory. Writes `stack.json`, including `pg_bindir` and `postgres_version`. Later builds are incremental and compatible existing data is kept. |
+| `stack.sh build-loadgen` | Builds `loadgen` alone from `LOADTEST_SRC` into `$LOADTEST_ROOT/bin`, as `setup` builds it, and leaves `envoy-dispatch` and `bin/envoy-dispatch.json` as they are. `recipients-parity.sh --compare-only` and `--latency` run it before using the comparator. |
 | `stack.sh start` | Starts Postgres, the proxy, NATS and the listener. NATS starts on a fresh store, and `fixturebuckets` gives it the buckets a listener copies before the listener starts; where `$LOADTEST_ROOT/bin` holds no `fixturebuckets`, `start` stops and says to run `stack.sh setup` first. It keeps a process that already runs. It refuses a port that another process holds, and names that process when this PID namespace can see it. Dispatch (and the listener's latency proxy) start only in `seed` and `reset`. |
 | `stack.sh seed [--force] [--min-events N] [--polls] [--corpus dispatch-seed\|issue-lists]` | Makes the seed template `dispatch_seed` (The seed, below). When `dispatch_seed` and `seed.meta.json` exist, it seeds nothing: it checks the actual template's migration ledger, and the corpus it holds where `--corpus` names one, before reusing it. `--force` drops the old seed and seeds again. `--min-events N` extends the event log to N rows (The seed, below); on an existing seed with fewer rows, it extends that seed in place, in seconds, without seeding again. `--polls` runs `loadgen seed-polls` after `seed-refs`, links the recorded reply chains' `reply_to` in one statement before `seed-finish`, writes `polls-seed.json` and marks `seed.meta.json` with `polls`; over a kept seed without that mark it is refused, naming `--force --polls` (The polls run, above). `--corpus dispatch-seed` seeds the ten-times corpus beneath the stack's own seed, and the list seed with the people's tokens (The ten-times corpus and the list seed, below); `--corpus issue-lists` seeds the issue list's corpus beneath the stack's own seed, and the people's tokens (The issue list's corpus, below); an existing seed of no corpus, or of another, is refused naming both until `--force`, while a call with no `--corpus` (`run-step.sh`'s) takes whichever corpus the template holds. |
 | `stack.sh reset [LOG]` | Resets the stack to the seed and starts Dispatch, with its log in `LOG` (default `$LOADTEST_ROOT/logs/dispatch.log`). `run-step.sh` does this before each step. |
@@ -1017,9 +1023,9 @@ A build record with `migrate_step: false` keeps startup's own migrations and the
 A build record with no `migrate_step` key does the same and logs its path and how to update it with `stack.sh setup`.
 The stack runs `migrate --help` only when a binary has no build record, and uses the migrate step if that probe exits zero.
 
-`setup`, `start`, `seed`, `reset`, `restart-dispatch`, `stop`, `replay-seed`, `replay-get` and
-`replay-prepare` take the run lock for their run, and are refused while another run holds it (One
-run at a time, above).
+`setup`, `build-loadgen`, `start`, `seed`, `reset`, `restart-dispatch`, `stop`, `replay-seed`,
+`replay-get` and `replay-prepare` take the run lock for their run, and are refused while another
+run holds it (One run at a time, above).
 
 The processes:
 
@@ -2996,7 +3002,7 @@ cmp "$TMPDIR/stock.dump" "$TMPDIR/patched.dump"
 **Running a replay step.** `LOADTEST_REPLAY_ISSUE=<issue> run-step.sh <name> --replay [--rate F]
 [--reads RHO] [--read-mix M] [--uploads U] [--rng-seed N] [--from D --to D] [--roster N]
 [--keys-file FILE] [--warmup D] [--gomaxprocs N] [--dispatch-commit REV] [--manifest FILE]
-[--out DIR]` runs, in order (`LOADTEST_REPLAY_ISSUE` names the issue the manifest's parts are file
+[--outbox-wait D] [--out DIR]` runs, in order (`LOADTEST_REPLAY_ISSUE` names the issue the manifest's parts are file
 artifacts of; a `--replay` step without it is refused before anything starts):
 
 1. `stack.sh setup` (incremental). `--dispatch-commit REV` builds `envoy-dispatch` alone from REV
@@ -3008,9 +3014,10 @@ artifacts of; a `--replay` step without it is refused before anything starts):
 4. `stack.sh replay-prepare`: this build's template, made once per build. A build holding any retired-fill creator ends the step while the seed's one-time fills are not confirmed finished.
 5. `stack.sh reset --replay`, whose `last-reset.json` it copies into the step directory.
 6. `loadgen run -source replay -events 0 -requests 0 -replay-inputs $LOADTEST_ROOT/replay/bundle`,
-   with `--rate`, `--reads`, `--read-mix`, `--uploads`, `--from`, `--to`, `--roster` and
-   `--keys-file` as `-replay-rate`, `-replay-reads`, `-replay-read-mix`, `-replay-uploads`,
-   `-replay-from`, `-replay-to`, `-replay-roster` and `-replay-keys-file`, then `loadgen tables`.
+   with `--rate`, `--reads`, `--read-mix`, `--uploads`, `--from`, `--to`, `--roster`,
+   `--keys-file` and `--outbox-wait` as `-replay-rate`, `-replay-reads`, `-replay-read-mix`,
+   `-replay-uploads`, `-replay-from`, `-replay-to`, `-replay-roster`, `-replay-keys-file` and
+   `-replay-outbox-wait`, then `loadgen tables`.
 
 `--events`, `--sessions`, `--requests`, `--duration`, `--grace`, `--event-mix`, `--route-mix`,
 `--human` and `--live` are refused with `--replay`. A replay step opens 2 dashboard streams: the
@@ -3095,19 +3102,41 @@ not pass.
 A template recorded complete for the same seed dump is reused when its fill check passes.
 The seed or cached template's actual `schema_migrations` ledger must also hold every retired fill creator that the build under test holds.
 If the build holds any of the ten creators, `replay-prepare` requires all ten completion marks before starting it; a build holding none can replay on its own old seed without those tables.
-When no cached template can be reused, it creates
-`dispatch_replay_<key>` from `dispatch_replay_seed`, restarts NATS on a fresh store and the
-listener, then uses the
-stack's startup sequence on the copy, directly against Postgres. With a build that supports
-`migrate`, it runs that command first and waits for `/readyz`; otherwise Dispatch migrates at
-boot. Both paths wait for `/healthz` to report `ok` and `nats` (within 1,800 s), then wait for the
+A seed dump older than replay-seed's tables in
+`public` (the 2026-10-26 seed among them) keeps its id map and anchors as `loadtest.replay_ids` and
+`loadtest.replay_anchors`, where `loadgen run -source replay` does not find them; on such a
+template, the one it reuses included, it moves both into `public` as `public.loadtest_replay_ids`
+and `public.loadtest_replay_anchors` in one transaction, which drops the schema `loadtest` unless it
+holds anything else, and says so (`common.sh` `REPLAY_IDS_MOVE_SQL`, the statements `cluster.sh
+replay-prepare` runs too).
+When no cached template can be reused, it creates `dispatch_replay_<key>`
+from `dispatch_replay_seed` and, before Dispatch starts on the copy, makes that move, and inserts
+`person-seed` into
+`people` and names it the owner of each `project.created` event whose actor names no person: the
+seed of 2026-10-26 created LINUX under the stack's shared bearer, and a build at or after migration
+`20261111210103_projects_default_assignee_not_null` finds no creator for LINUX without it and
+cannot migrate the copy (a copy that already names one is left as it is). It restarts NATS on a
+fresh store and the listener, then uses the stack's startup sequence on the copy, directly against
+Postgres. With a build that supports `migrate`, it runs that command first and waits for `/readyz`;
+otherwise Dispatch migrates at boot. Both paths wait for `/healthz` to report `ok` and `nats`
+(within 1,800 s), then wait for the
 block-index backfill (`document_block_versions` with a null version and `block_grammar_owed`
 empty, when they exist; at most 3,600 s, logged every 30 s), then `wait_quiet` (no owed work, then
-below 0.05 cores over 30 s), stops Dispatch and runs `vacuum analyze`. It installs no commit-time
+below 0.05 cores over 30 s), stops Dispatch and runs `vacuum analyze`. For the seed whose dump's
+sha256 is `9b0349e48790a80eafe98e3698f999024579020d3cc54289f5d83af037fd6ca0`, the backfill wait and
+`wait_quiet` leave out four documents the block index owes for good (`common.sh`
+`replay_block_index_skip`: `6d24d231-20c9-41b1-9d43-8ac68d79b843`,
+`8d394b39-3288-41c8-b7c9-b3ddd3374ae6`, `ab484197-58f4-4279-bcbb-ec453dbb47ac` and
+`ec571e3c-d70e-4ea1-abdb-997dc40d3321`): each has a stored state, no stored content and no
+renderer stamp, and its rendering fails readback with a schema error under block schema 15, so
+Dispatch's integrity guard keeps it owed, at the base and the head alike. Every other owed document
+row, and every `block_grammar_owed` row, still counts, and another seed gets no exclusion. Dispatch
+still retries the four during the measured steps of both builds. It installs no commit-time
 trigger. `replay/prepared/<key>.json` records `key`, `dispatch_commit`, `dispatch_binary_sha256`,
 `seed_dump_sha256`, `migration_before`, `migration_after`, `prepare_seconds`,
-`backfill_wait_seconds`, `quiet_wait_seconds`, `created_at` and `last_used_at`. The three most
-recently used templates are kept; older ones are dropped with their records. On the pilot seed
+`backfill_wait_seconds`, `quiet_wait_seconds`, `block_index_excluded` (`{seed_dump_sha256,
+artifact_ids}` where the waits left the four out, else `null`), `created_at` and `last_used_at`. The
+three most recently used templates are kept; older ones are dropped with their records. On the pilot seed
 (20 seeded issues), the checkout's build (migration 114 to 129) took 152 s, 117 s of it the
 backfill and 31 s the quiet wait; 35efd326 (114 to 114) took 34 s.
 
@@ -3141,8 +3170,8 @@ On the local stack, an already restored `dispatch_replay_seed` can be upgraded i
 `run-step.sh --replay` always runs `replay-get` first, so it still needs the new dump and manifest described below; finishing the restored database does not change the default manifest.
 For a dump not yet restored, restore it into a separate database and finish the fills there.
 
-Before running `stack.sh replay-prepare` on a database upgraded in place, or checking or dumping a separate copy, move an old replay ID map to the names the current `loadgen` reads.
-`replay-prepare` reuses a finished template, so a move made after it does not reach that template.
+`stack.sh replay-prepare` itself moves an old replay ID map to the names the current `loadgen` reads, in a finished template that it reuses too.
+Before checking or dumping a separate copy, make that move by hand.
 The following does nothing when the tables already have their public names:
 
 ```sql
@@ -3185,6 +3214,7 @@ The flags of `loadgen run -source replay`:
 | `-replay-from`, `-replay-to` | `0`, `39m` | The sub-window, from 22:55:00: events with from <= offset < to. |
 | `-replay-roster` | `762` | Sessions registered with the listener: the bundle's roster ids it accepts as a session key, then `ses-replay-<n>`. |
 | `-replay-keys-file` | (none) | Replay only the issues the file lists (as `replay-seed -keys-file`). |
+| `-replay-outbox-wait` | `0` | After the drain, while the roster's sessions still run (a role's copy waits for its holder to answer), the wait of at most this long for Dispatch's outbox: every 2 s, on its own connection to the stack's database, it reads the events above `replay_seed_max_event_id` with no `published_at` and the `pending` rows of `delivery_intents`, `comment_deliveries` and `message_deliveries` (each that the build has), and ends once all are none for 30 s on end, or at the bound, logging each event still unpublished. The bound covers the connection and every read: a read still running at the bound is cut off and the wait ends `bound`, even where that read would have found the outbox done, and a connection still opening at the bound ends it `unread`. `meta.json` `replay.outbox_wait` records it (The record, below). `0` waits for nothing. |
 
 With `-source replay`, `-events 0 -requests 0` are required, `-sessions` is refused (the roster is
 the sessions), `-duration` is ignored and set to to - from, the warm-up stays, and `-live` defaults
@@ -3362,7 +3392,12 @@ Dispatch binary (`$LOADTEST_ROOT/bin/envoy-dispatch` until the next `stack.sh se
 
 `meta.json` `replay` holds the same `inputs`, `cgroup_cpu_max`, `cgroup_cpu_quota`,
 `heap_start_at`, `heap_end_at` and `last_reset` (`replay/last-reset.json`: the template,
-`seed_dump_sha256`, `checksum`, ...); `nproc`, `build_commit` and `pg_direct` are `meta.json`'s
+`seed_dump_sha256`, `checksum`, ...), `replay_seed_max_event_id` (the highest event id database
+`dispatch` held before the first action: the run's own events are above it) and, under
+`-replay-outbox-wait`, `outbox_wait` {`bound_s`, `wait_s`, `ended` (`quiet`, `bound`, `stopped`, or
+`unread` with no connection to poll on), `polls`, `poll_errors`, `unpublished_events`,
+`pending_rows` (by table)}, the counts from the last poll that answered; `nproc`, `build_commit`
+and `pg_direct` are `meta.json`'s
 own. The cgroup's CPU quota is read from whichever hierarchy the box mounts:
 `cgroup_cpu_max` is `/sys/fs/cgroup/cpu.max` (`<quota> <period>` in microseconds, `max` for no
 quota) and is `""` on a cgroup v1 box, which has no such file; `cgroup_cpu_quota` is the quota
@@ -3455,6 +3490,356 @@ command and the inputs (`replay.inputs`), and how many runs were saturated and r
   longer exist in them, so an anchor lands by the seed's rules (7,002 of 12,076 on the nearest
   surviving block).
 - **CLI start-up.** The time a CLI process takes to start between its requests.
+
+## Recipient parity across two builds
+
+`recipients-parity.sh` replays the LINUX bundle (The replay, above) once with a pull request's
+base and once with its head, and compares whom each replayed event reaches. The head's writes
+record each event's recipients at the commit, as `event_recipients` rows with `at_commit` true,
+and mark the event in `event_recipients_written`; the base's outbox chooses them when it publishes,
+and records each subject it sent to in `published_destinations` and each one NATS refused in
+`refused_destinations`. The comparison holds the head's rows to the base's subjects, and the
+head's own subjects to its rows.
+
+```bash
+# From a checkout of the head, the replay's parts streamed into PARTS (the run, below):
+packages/envoy/loadtest/recipients-parity.sh --base <base> --rate F --from-dir PARTS [--to 5m]
+# A negative control's scratch head, checked out in place of the head:
+packages/envoy/loadtest/recipients-parity.sh --base <base> --rate F --from-dir PARTS --scratch-head
+# The search for F: the base alone, on the sub-window:
+packages/envoy/loadtest/recipients-parity.sh --base <base> --rate F --from-dir PARTS --to 5m --base-only
+# The comparison alone, on the kept databases and their steps, for a change to its SQL:
+packages/envoy/loadtest/recipients-parity.sh --base <base> --rate F --compare-only [--to 5m]
+# Obtain an unjudged figure, or measure a breached figure again (writes, answers, or both):
+packages/envoy/loadtest/recipients-parity.sh --base <base> --rate F --latency writes --deadline <Unix second>
+```
+
+The script reads the default recording, `replay-2026-10-26.json`, alone.
+`replay-get` refuses it for a build that holds a removed fill's migration, as every current build does (Finishing the seed's one-time fills, above).
+
+**The run.** Every command runs from the head's checkout, so both steps have the head's `loadgen`
+and its `-replay-outbox-wait`; the base's builds take `envoy-dispatch` alone from `--base`.
+`LOADTEST_REPLAY_ISSUE` defaults to `INFRA-639`, whose file artifacts the parts are. The script
+holds the root's lock (One run at a time, above) from before its first read of a record to its
+exit, and its steps, its `polls-limits.sh` and its `stack.sh` calls inherit it, so no other run on
+the root changes a database or a record between the script's reads and its drops and renames. In
+order:
+
+1. For the base's build: `stack.sh setup` with `LOADTEST_DISPATCH_COMMIT=<base>`, `start`,
+   `replay-get --from-dir PARTS` and `replay-prepare`. After the first `start`, every database of a
+   name the script makes (`parity_base_<sha12>_f<n>`, `parity_head_<sha12>_f<n>` and
+   `parity_seed_check`, the seed check's copy) that has no record of its own naming `--base` is
+   dropped with its record, its name quoted in the `drop`; a database of any other name stays. A
+   record is its database's own where its file holds one JSON object, whose `database` names that
+   database and, for a base's, whose `head` is `""`, as steps 3 and 4 write them.
+2. The seed check (below), in a run of a real head: neither `--scratch-head` nor `--base-only`.
+3. `run-step.sh parity-base-<base sha12>-<F>-<n> --replay --rate F --dispatch-commit <base>
+   --outbox-wait 15m`, with `--to` where given; n is the first number at which nothing stands, and
+   the script makes the step directory there (`mkdir`, which fails where anything stands, so no
+   other call takes it), which `run-step.sh` takes empty. The script prints the step's
+   outbox wait (`meta.json` `replay.outbox_wait`) and `replay.saturated`, then, with Dispatch
+   stopped, renames database `dispatch` to `parity_base_<base sha12>_f<F × 10,000>` (`f2000` for F
+   0.2, `f625` for 0.0625: a point is no part of an unquoted Postgres name), which the head's reset
+   (`drop database if exists dispatch`) leaves alone, and records the base, F, `--to` and the step's
+   directory in `$LOADTEST_ROOT/parity/<database>.json`: it removes the old record before the drop
+   and moves the new one into place whole after the rename, so a run stopped between the two leaves
+   the database with no record, and the next run runs the step again. A later run at the same base,
+   F and `--to` whose database and step are there reuses them and runs neither again.
+4. For the head's build, the checkout's: `setup`, `start`, `replay-get --from-dir PARTS` and
+   `replay-prepare`; then `run-step.sh parity-head-<head sha12>-<F>-<n> --replay --rate F
+   --outbox-wait 15m` and the rename to `parity_head_<head sha12>_f<F × 10,000>`, recorded the same
+   way.
+5. `loadgen recipients-parity` on the two databases and their steps, into `<out>/parity.txt` and
+   `<out>/parity.json` (`--out`, default `$LOADTEST_ROOT/parity/results`), once each record is its
+   database's own (step 1), both name `--base`, the head's names the checkout's commit, and both
+   hold F as given (`--rate`, the same string) and one `--to`, the one given where it is given:
+   each a JSON string equal to the value, so a field that is missing, null or a number matches
+   nothing. The script removes `parity.json` first, and stops where it cannot, so a comparison that
+   ends before it writes one leaves none.
+6. Before its producer runs, each acquisition is registered monotonically as `acquisition-<n>/`
+   beneath the full base/head/rate/figure/window identity, with its `kind` (`original` or
+   `six-run`) published first.
+   A new acquisition uses the highest existing index plus one; it never fills a missing slot.
+   Before either original producer starts, retained classified references must still be available.
+   The comparison writes `parity.json` directly into its `original` acquisition, and the script
+   publishes a public copy before classification.
+   Both evidence mode and `--latency` validate any existing `state.json` without using it as
+   reducer authority, then reconstruct the judgment from empty family state in monotonic
+   acquisition order.
+   Writes are reconstructed before the original polls run.
+   The polls run writes under the answers identity's own `original` acquisition, so a completed
+   head-polls table survives interruption and an ephemeral or reused `--out`.
+   Its public `<out>/polls-<n>` is a copy, never a source for recovery.
+   `<out>/latency-judgment-<figure>.json` publishes the derived classification, while
+   `<out>/latency-figures.txt` lists figures still needing measurements, not comparative obligations.
+
+Public reports and derived judgments use a new temporary file beside their destination and are
+published whole with `mv -T`, which refuses a directory at the path.
+Original producer outputs remain in their registered identity-owned directories.
+A completed comparison is therefore recoverable even if the process stops before public
+publication or classification.
+Partial comparison JSON is not published or imported as a complete original.
+It exits
+with the comparison's status, or 1 where a record is missing or not this run's, where it cannot
+remove `parity.json`, or where a file it writes cannot be made or moved into place. `--base-only`
+stops after step 3; `--scratch-head` runs no seed check and no polls; `--compare-only` builds the
+checkout's `loadgen` alone (`stack.sh build-loadgen`), so a change to the comparison counts and
+`bin/envoy-dispatch`, which a later `stack.sh restart-dispatch` starts again, stays the build an
+earlier step left; then `start`, and step 5 alone, on the databases and steps the records name.
+Each step's outbox wait lasts at most 15 minutes (`-replay-outbox-wait`, The replay, above),
+for the base and the head alike; at its bound the step goes on, and its `outbox_wait` names what is
+left, and the comparison fails, since the events the outbox still owed are not held to anything.
+
+**The seed check.** The head's shape rule of `artifact_versions.authors`
+(`public.artifact_versions_authors_refusal(jsonb)`) comes with a migration that reads every stored
+version and, on one it refuses, fails `envoy-dispatch migrate`, which `stack.sh` runs before it
+starts the head's Dispatch (The stack, above). Before the head's prepare, where the base's prepared
+template lacks the rule (`to_regprocedure(...) is null`, as every base before the rule), the script
+copies the template into database `parity_seed_check` (`create database ... template ...` on
+database `postgres`), creates the rule there from the head's first guard migration
+(`*_artifact_versions_authors_shape.up.sql`, run whole in one transaction), counts the versions the
+rule refuses, and drops the copy. A count above 0 stops the run before the base's step, naming the
+count. A template that holds the rule ran its own read already, and is not checked. The probe runs
+on the template, the rule and the count in the copy, every `psql` through `common.sh` (`pg_tool`,
+as `sql_dispatch`) with its own `-d`.
+The probe must succeed with exactly `t` or `f`; a failed query or any other result stops the run
+before it can claim the template was already checked or proceed to replay.
+
+**`loadgen recipients-parity -base-db NAME -head-db NAME -base-step DIR -head-step DIR [-out FILE]`**
+reads each database through the stack's Postgres URL with the database replaced, and each step
+directory's `meta.json` (`window_start`, `replay.replay_seed_max_event_id`, refused where it names
+none, and `replay.outbox_wait.ended`) and `replay-ids.jsonl`.
+Before reading server latency, it requires each step's `summary.json` to be one readable JSON object
+with `set_aside` omitted or null.
+A non-null `set_aside`, including an object with no reason, supplies no latency verdict;
+an unreadable, malformed or nonobject summary leaves validity unknown and stops the comparison.
+
+- *Which events.* A run's replayed events are those above its step's
+  `replay_seed_max_event_id`; none of the seed's is compared, and the mark plays no part in telling
+  them apart.
+- *Matching.* An event is keyed by its owner (an issue key, a document, or a project key), its type,
+  its payload `id`, and its ordinal by `seq` among the run's events of those three. An issue key, a
+  document id and a payload id each read as the logged id that maps to it, by the database's
+  `public.loadtest_replay_ids` and the step's `replay-ids.jsonl`, and as themselves otherwise, so
+  the objects each run created under ids of its own match.
+- *The base's recipients* are the sessions and roles of the event's `published_destinations` and
+  `refused_destinations`: a subject's session as the store's catch-up pass reads one
+  (`store.SessionOfSubject`, the one literal session of its agent subject in either form or of a
+  per-session form), or the first of its forms that is `notifications.role.`, a project and one
+  literal role: an owner's subject, an `intent:` subject and a wildcard reach neither, so they are
+  none. *The head's* are the addressees of its rows with `at_commit` true. A role reads as its
+  project and name, whichever form it was written in.
+- *The mention rule.* On an event that holds a taken attempt of its own mention intents
+  (`delivery_intents.event_id`, its `comment_deliveries` attempt `sent` or `queued`) in either
+  run's database, each session that holds such an attempt in either leaves both sides, and so does
+  each role the head names and the base recorded nowhere: the head's outbox skips the copy of a
+  mentioned session, of the role it holds, and of a role whose own mention was taken. The counts of
+  sessions and roles taken out are printed.
+- *Set aside.* A base event left unpublished is set aside and counted, not compared; a head event
+  whose base event was also left unpublished is set aside on the head's side too.
+- *Counted differences.* An addressee on one side alone; a `published` row on a marked head event;
+  a base event with no head event, or a head event with no base event; a head event left
+  unpublished whose base event was published; a replayed head event with no mark; and, on the
+  head's data alone, each published head event whose own subjects, read as the base's are and with
+  the mention rule applied to its own taken attempts, differ from its rows, or that holds a
+  `published` row.
+- *The move to commit time.* A difference is listed apart, and counted, not failed, where a change
+  the base committed after the event's `created_at` and by its `published_at` names the addressee
+  and moves an arm of the route table that the event admits, as `recipients.Arms` reads the
+  event's type, `notify`, actor, owner and payload: a claim or release (`issue.claimed`,
+  `issue.released`, which names the session on each side) of the event's issue moves the
+  claimant's arm (2); a route change of its issue (`issue.updated` or `issue.closed` whose
+  `changed` holds `route`, which names the route it set and the route it left, the route of the
+  issue's latest earlier `issue.created`, `issue.updated` or `issue.closed`, each as
+  `model.ParseRoute` reads it) the route's (1); a follow or a leave of the event's ask
+  (`ask.follower_*`, by its `ask_id`), or a session's comment in the ask's thread, which follows
+  the ask, the followers' (5); a follow or a leave of the event's thread (`thread.follower_*`, by
+  its `comment_id`), or a later comment by the addressee in it, the arms that read the thread's
+  members or its leavers (3 and 4a to 4c, the thread as `recipients.EventThread` reads it); a
+  credit (`artifact.created`, `artifact.version`, `artifact.human_edited` by the addressee) of its
+  issue's primary document the spec's credits (3), and one of the event's document the arms that
+  read that document's credits (4a, 4b and 4f). So is a difference where a mention intent of the
+  event's comment for the addressee settled `failed` or `refused` in that time, and one whose
+  addressee is a credit (by the head's `credit` row, or by `artifacts.created_by` and
+  `artifact_versions.authors` in the base's database) of the issue's primary document, on an event
+  that admits arm 3, where the issue gained or lost its route or its session claim in that time, or
+  of the event's document, on an event that admits arm 4a or 4b and whose claimant hears it
+  (`recipients.TellsClaimant`), where the issue gained or lost its session claim. A route or a
+  claim that moved from one holder to another gained and lost nothing, and a route change with no
+  earlier event that holds the route names only the route it set, and lost the route only where it
+  set none.
+- *The report* prints the compared events by type and by the head's reasons, the counts taken out
+  and set aside, how each step's outbox wait ended, each differing event, each event moved to
+  commit time with its addressee and the change, the unmatched events, the head events whose sends
+  and rows differ with each addressee, those left unpublished and those with no mark, the head's
+  rows per event, and each write family's (a `POST`, `PUT`, `PATCH` or `DELETE` route) p95 and p99
+  of server time in both runs, from each step's `dispatch.log` request lines from its window's
+  start, beside the head's limits (p95 500 ms, p99 2 s) and the family's verdict: `within`, `OVER`,
+  or `unjudged` where the head has no sample of it, as `latency-figures.txt` counts it; then `PASS`
+  or `FAIL`. `-out` writes the same as JSON. It names events by key and ids and addressees by id:
+  no row text.
+- *Exit.* 1 where the comparison compared no event, where either step's outbox wait did not end
+  `quiet` (it reached its bound, the step stopped, it had no connection, or the step recorded no
+  wait), or where a counted difference remains.
+
+With `-remeasure writes|answers -remeasure-base DIR,DIR,DIR -remeasure-head DIR,DIR,DIR` it makes
+a raw comparative report instead: for every family, the head passes where the lowest of its runs'
+p95 and the lowest of their p99 are no higher than the highest of the base's.
+It requires the same valid step summaries as the initial comparison and exits 1 where a summary
+cannot qualify its step, a family fails or the runs hold none.
+This mode applies no absolute-limit precondition; its report and exit are not the conditional
+latency check's verdict.
+
+**Conditional judgment without measurements.**
+`loadgen recipients-parity -judge-latency writes|answers` reads saved evidence without starting
+the stack or changing a report.
+It requires `-latency-base SHA`, `-latency-head SHA`, `-latency-rate F`,
+`-latency-window WINDOW`, `-latency-source-revision SHA` and `-out NEW_JSON`.
+The source revision identifies the checkout containing the judgment code, not a measured server.
+An empty window denotes the default whole replay or default polls duration, as in the script's
+state; use the same string throughout one judgment.
+
+- `-latency-parity FILE` imports the original `parity.json` write families.
+  It validates each `within`, `OVER` or `unjudged` classification against its recorded head sample.
+- `-latency-answers-report FILE` imports the original head polls server-latency table.
+  Both v1 and v2 answers routes are recognized.
+  Omit it where the original run never obtained a valid head answers measurement.
+- `-latency-initial FILE` reads an earlier typed classification or judgment of this identity.
+  Its per-family measured breach remains required even where later samples meet absolute bounds.
+  When combined with new original evidence, a previously unjudged family adopts its first valid
+  sample and absolute classification, without clearing an earlier breach.
+  When new original evidence establishes a family's first measured breach after earlier comparative
+  samples, those older samples are cleared so the family stays `OVER` until a later qualifying
+  comparison arrives.
+  A valid original also discards samples from an unconfirmed comparison without clearing its
+  trigger: a triggered family remains `OVER` until a confirmed comparison arrives.
+  Without a trigger, that original can pass by its absolute limits.
+- `-latency-report FILE` reads the preserved raw six-run comparative report.
+  Every row must contain three p95 and three p99 values for each side.
+  A missing, duplicate, unknown or malformed row cannot pass.
+  The raw row and final comparative verdicts must agree with their numbers.
+  Every recognized family remains in the inventory even when its row is invalid or incomplete.
+  Its `unresolved` status is `invalid`, `missing` or `unconfirmed`, and makes that family unjudged.
+  Complete valid siblings still establish sticky breaches, including a last complete row without
+  an aggregate footer; invalid integer tokens establish neither samples nor triggers.
+  A later valid observation resolves its own family; omission cannot resolve an obligation.
+  There is no stored whole-report completeness flag.
+  These arrays prove percentile values and the number of runs, not request pacing, HTTP success,
+  seed validity or build provenance.
+  Qualify those independently from the six original server-latency tables and step metadata before
+  using the conditional result as check evidence.
+
+Without `-latency-report`, the command writes an initial classification and selects whether
+measurements are needed.
+With it, an unjudged family's first valid samples are checked against the absolute bounds:
+writes p95 ≤ 500 ms and p99 ≤ 2,000 ms; answers p95 ≤ 300 ms and p99 ≤ 1,000 ms.
+Only a measured breach activates the comparative rule, independently for each family.
+Once activated, that family must satisfy both comparative percentiles, including after later
+below-limit samples.
+Missing measurements never pass.
+The JSON preserves initial states, sticky breaches, samples, decisions and durable evidence paths.
+`original_evidence` holds original measurement files separately from `prior_classification`.
+`evidence_sizes` retains the path and byte size of every classified original and comparative
+report, including earlier reports that still establish a breach.
+Recovery uses these references only to check availability, not to recover historical verdicts.
+It is published through a temporary file beside the destination.
+Use a new destination: the command refuses any existing output and never rewrites an evidence
+input.
+To continue a judgment, pass the previous output as `-latency-initial` and choose another output.
+The command exits 1 for a completed failing judgment or any unresolved family.
+An initial missing measurement and a measured `OVER` classification are successful classification
+operations, not passing checks; `OVER` means a measured breach still needs comparative judgment.
+
+**The latency figures measured again.** `--latency` obtains an unjudged figure or measures a
+breached figure again, base and head in turn on one box, with no outbox wait:
+`writes` by six whole-window replay steps (`parity-lat-base-...`, `parity-lat-head-...`, base,
+head, base, head, base, head; Measuring a change, above), `answers` by six `polls-limits.sh
+--step base` and `--step head` runs on the kept seed (`LOADTEST_REUSE_SEED=1`), each beneath its
+identity-owned measurement directory.
+Every invocation builds this checkout's `loadgen` through `stack.sh build-loadgen` before starting
+the stack or recovering retained evidence.
+If that build fails, recovery stops without using the root's previous executable or replacing
+retained reports and judgments.
+`--deadline` is the Unix second the Job's pod ends at.
+A figure starts only where the time left holds its six runs by the normal estimates (`writes` 23,400 s,
+`answers` 28,080 s), and each run only where the time left holds it (3,960 s and 4,680 s).
+An `answers` run whose `polls-limits.sh` exits non-zero after its polls step wrote its verdict to
+`verdicts.txt` (a sample over its limit) is kept for the comparison; one that exits before that
+verdict stops the script.
+The raw comparison still goes into `<out>/latency-<figure>.txt`.
+The separate conditional judgment goes into `<out>/latency-judgment-<figure>.json`.
+The script's only evidence owner is
+`$LOADTEST_ROOT/parity/latency/<identity digest>/`, where the digest covers the NUL-separated full
+base revision, head revision, rate string, figure and window string.
+Both originals and six-run acquisitions share one monotonic `acquisition-<n>/` sequence beneath
+that identity, each recording `kind` (`original` or `six-run`) before its producer starts.
+A `six-run` acquisition records `completed-inputs.txt` and its own `raw-report.txt` in place.
+Each journal row registers the side, input directory and `pending` status before invoking its
+producer, then changes to `complete` after the producer returns.
+A durable polls verdict also completes an answers input before that change, so interruption
+during the sixth child's auxiliary writes does not repeat six finished polls.
+A replay records `run-exit-status` atomically as soon as `loadgen run` returns, before copying logs
+or rendering tables.
+A zero exit qualifies a pending writes input; recovery regenerates its tables offline.
+A recorded nonzero exit does not qualify it.
+An input with a summary or finalized metadata (`meta.json` `end`), but neither that receipt nor the
+parent's completion record, has unknown completion: recovery preserves it and refuses rather than
+repeat a possibly completed measurement.
+This also protects completed inputs from older builds that wrote no receipt.
+If aggregation or report publication is interrupted, recovery regenerates `raw-report.txt`
+offline from those same six directories without a new replay or polls measurement.
+Once retained, the classified raw report is sufficient for recovery; the reusable step directories
+under `$LOADTEST_ROOT/runs` may then be cleaned.
+A genuinely incomplete six-run acquisition receives a terminal `disposition` of `incomplete` before
+retry; a retained earlier six-run acquisition replaced by a later one without a raw report receives
+`superseded`.
+Later recovery never probes their reusable step paths again; the retry starts under a new
+`acquisition-<n>/`.
+Recovery discovers acquisition directories and their entries through checked directory enumeration,
+then reads and reuses the registered kind inventory.
+Failed discovery cannot establish that a registration or its original evidence is absent.
+The checked entry inventory also determines whether an absent answers table has a poll verdict file;
+that file must be read successfully before its completion marker can authorize offline rendering.
+An original's byte count must be read successfully before recovery skips an empty writes original
+or regenerates an empty answers table.
+Interrupted registration without a published kind and genuinely unfinished originals remain valid.
+A six-run journal must be read successfully in full before recovery decides it is incomplete;
+valid empty and shorter journals remain retryable.
+A read failure changes no lifecycle, raw report or judgment.
+Top-level `state.json`, `raw-report.txt` and public JSON/text are derived outputs.
+Recovery strictly validates any existing `state.json` for schema and identity before replacing it,
+refusing malformed or foreign snapshots without repeating measurements; it never uses `state.json`
+as reducer authority and instead folds all completed acquisitions in monotonic order from empty
+family state.
+Before reconstruction, every retained evidence reference must still have its acquisition
+directory, matching kind, readable file and recorded byte size.
+Missing or corrupt classified evidence stops recovery before it replaces any judgment.
+An original answers table that was never classified is unfinished renderer output when it is
+empty, or when it is absent after the poll's `head-cache-stats` verdict: that verdict follows a
+successful step and an accepted set-aside check.
+Recovery then regenerates it offline from the poll's log, metadata, summary and judged routes.
+A completed-looking summary without that verdict belongs to an unfinished or refused step, which
+restarts rather than imports.
+Nonempty identifiable invalid rows remain unresolved observations and are not replaced by rendering.
+The direct CLI's `-latency-initial` remains available for an explicit continuation;
+`prior_classification` names its input location, not immutable historical state.
+Both completed pass and fail judgments are recovered without measurement, including after another
+identity used the same `--out`.
+The public raw report and JSON are refreshed together from the reconstructed identity.
+When the selected identity has no raw comparison, the script removes the public raw text.
+A raw comparative `FAIL` can remain unchanged beside an absolute conditional pass.
+The script exits 3 where the rest go in a further Job, and 4 where a figure it started first
+cannot finish in its Job.
+Once every requested figure is judged, it exits 0 where each passes and 1 where one fails.
+
+**Templates and times.** `replay-prepare` keeps three templates (`REPLAY_KEEP=3`), so the base's,
+the head's and a scratch head's fit, and a fourth evicts the least recently used. A head's prepare
+cannot start from the base's template: a template is keyed by the Dispatch binary that made it, and
+the head's migrations and boot pass run on its own. One build's prepare measured setup 161 s,
+replay-get 122 s (restore 111 s) and replay-prepare 1,152 s (block-index wait 492 s, quiet wait
+542 s) on 8 CPUs and 32 GiB, peaking at 22.6 GB of memory with page cache and 23.8 GB of disk.
+Each whole-window step adds the quiet-box gate (at most 900 s), the 39-minute replay, the drain (at
+most 300 s) and the outbox wait (at most 15 minutes).
 
 ## The restart scenario
 
@@ -3657,6 +4042,8 @@ rank ⌈p/100 × n⌉ of the sorted values, counted from one (`server_latency.go
 | `heap-start.pprof`, `heap-end.pprof` | Under `-source replay`: Dispatch's heap profile at the window's start and end (The replay, above). |
 | `end_state.json` | Under `-source replay`: the end state of every document the run wrote, read after the drain, and its sha256 (`replay.end_state`, The replay, above). |
 | `last-reset.json` | A `--replay` step's copy of `$LOADTEST_ROOT/replay/last-reset.json` (The replay, above). |
+| `replay-ids.jsonl` | Under `-source replay`: the ids the run's own actions produced, one JSON line each, `{kind, logged_id, local_id}`, sorted by kind and logged id, as `public.loadtest_replay_ids` holds the seed's; written once every action has returned. `loadgen recipients-parity` reads it (Recipient parity across two builds, above). |
+| `run-exit-status` | Of a `--replay` step: the exit status `loadgen run` returned, written atomically by `run-step.sh` before log copies or table rendering so parity recovery distinguishes completed from refused measurements without repeating load. |
 | `heap.txt` | The same heap profile as text (`/debug/pprof/heap?debug=1`), with the runtime's memory statistics (`# runtime.MemStats`, which `loadgen codepaths` reads). `loadgen run` fetches it once, after the window, the CPU profile, the goroutine dump and `heap.pprof`, so its 500 MB render falls outside the window and outside the CPU profile; on the VM deployment nothing else reads Dispatch's profiling port either (The profiling tunnel, below). Its fetch has 10 minutes, since with a heap of tens of GiB the text is over 500 MB; a fetch cut short leaves no `# runtime.MemStats` block, and `loadgen codepaths` then shows `-` in each row from runtime.MemStats, with a note saying why. |
 | `goroutines.txt` | Dispatch's goroutine dump (`debug=2`) at the end of the window, after the CPU profile. |
 | `goroutines.summary.txt` | The goroutines that wait for a pool connection, the goroutines in `events.(*Broker).Append`, other request and document goroutines, and the top states. |
