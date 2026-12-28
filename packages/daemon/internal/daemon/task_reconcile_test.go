@@ -63,7 +63,7 @@ func assertTaskIssueQueueOrder(t *testing.T, bypassA2 bool) {
 	bRan := make(chan struct{}, 1)
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
-	w := &workflowRuntime{pool: r.st.Pool(), dispatch: client, dispatchProject: r.cfg.Project, log: quietLogger(), now: time.Now}
+	w := &workflowRuntime{pool: r.st.Pool(), records: record.NewStore(), dispatch: client, dispatchProject: r.cfg.Project, log: quietLogger(), now: time.Now}
 	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
 		if snapshot.Issue != hint.Issue || snapshot.Revision != 3 {
 			return fmt.Errorf("read workflow %+v for hint %+v", snapshot, hint)
@@ -153,7 +153,7 @@ func TestTaskIssueQueueReadsAnArrivalDuringTheInitialRoster(t *testing.T) {
 	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
-	w := &workflowRuntime{pool: r.st.Pool(), dispatch: client, dispatchProject: r.cfg.Project, log: quietLogger(), now: time.Now}
+	w := &workflowRuntime{pool: r.st.Pool(), records: record.NewStore(), dispatch: client, dispatchProject: r.cfg.Project, log: quietLogger(), now: time.Now}
 	queue, err := newTaskIssueQueue(w, client, func(_ context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
 		if snapshot.Issue != issue || snapshot.Revision != 6 {
 			return fmt.Errorf("the arrival read a different snapshot: %+v", snapshot)
@@ -198,7 +198,7 @@ func TestTaskIssueQueueAcknowledgesCoalescedHintsAfterApplication(t *testing.T) 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
-	w := &workflowRuntime{pool: r.st.Pool(), dispatch: client, dispatchProject: r.cfg.Project, log: quietLogger(), now: time.Now}
+	w := &workflowRuntime{pool: r.st.Pool(), records: record.NewStore(), dispatch: client, dispatchProject: r.cfg.Project, log: quietLogger(), now: time.Now}
 	firstEntered := make(chan struct{})
 	releaseFirst := make(chan struct{})
 	lastOffered := make(chan bool, 1)
@@ -281,7 +281,7 @@ func TestTaskIssueQueueRetriesAStaleSnapshotWithoutReadingHistory(t *testing.T) 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
-	w := &workflowRuntime{pool: r.st.Pool(), dispatch: client, dispatchProject: r.cfg.Project, log: quietLogger(), now: time.Now}
+	w := &workflowRuntime{pool: r.st.Pool(), records: record.NewStore(), dispatch: client, dispatchProject: r.cfg.Project, log: quietLogger(), now: time.Now}
 	queue, err := newTaskIssueQueue(w, client, func(_ context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
 		select {
 		case applied <- snapshot.Revision:
@@ -321,7 +321,7 @@ func TestTaskIssueQueueRecoversTheLastUnacknowledgedNotification(t *testing.T) {
 		return false
 	})
 	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
-	w := &workflowRuntime{pool: r.st.Pool(), dispatch: client, dispatchProject: r.cfg.Project, log: quietLogger(), now: time.Now}
+	w := &workflowRuntime{pool: r.st.Pool(), records: record.NewStore(), dispatch: client, dispatchProject: r.cfg.Project, log: quietLogger(), now: time.Now}
 	read := make(chan struct{}, 1)
 	ctx, cut := context.WithCancel(t.Context())
 	defer cut()
@@ -408,7 +408,7 @@ func TestTaskIssueQueueRecoversAStreamGapFromTheCurrentRoster(t *testing.T) {
 		t.Fatal(err)
 	}
 	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
-	w := &workflowRuntime{pool: r.st.Pool(), dispatch: client, dispatchProject: r.cfg.Project, log: quietLogger(), now: time.Now}
+	w := &workflowRuntime{pool: r.st.Pool(), records: record.NewStore(), dispatch: client, dispatchProject: r.cfg.Project, log: quietLogger(), now: time.Now}
 	queue, err := newTaskIssueQueue(w, client, func(_ context.Context, _ dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
 		select {
 		case applied <- hint:
@@ -533,7 +533,7 @@ func TestTaskIssueQueueAcceptsOnlyTheCanonicalDependencySubject(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
-	w := &workflowRuntime{pool: r.st.Pool(), dispatch: client, dispatchProject: project, log: quietLogger(), now: time.Now}
+	w := &workflowRuntime{pool: r.st.Pool(), records: record.NewStore(), dispatch: client, dispatchProject: project, log: quietLogger(), now: time.Now}
 	applied := make(chan intake.IssueHint, 2)
 	queue, err := newTaskIssueQueue(w, client, func(_ context.Context, _ dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
 		applied <- hint
@@ -584,7 +584,7 @@ func TestTaskIssueQueueReloadsTheIssueOfAFinalizedPullRequest(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
-	w := &workflowRuntime{pool: r.st.Pool(), dispatch: client, dispatchProject: r.cfg.Project, log: quietLogger(), now: time.Now}
+	w := &workflowRuntime{pool: r.st.Pool(), records: record.NewStore(), dispatch: client, dispatchProject: r.cfg.Project, log: quietLogger(), now: time.Now}
 	applied := make(chan intake.IssueHint, 1)
 	queue, err := newTaskIssueQueue(w, client, func(_ context.Context, _ dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
 		applied <- hint
