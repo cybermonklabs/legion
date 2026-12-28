@@ -303,6 +303,8 @@ loadgen neighbour-schema, neighbour-seed and neighbour-drive read the profile.`)
 	trialPath := fs.String("trial", "", "the "+neighbourCPUFileName+" of a calibration's trial of this profile made without it, from which each database's reads take their factor")
 	idlePath := fs.String("idle", "", "with -trial, the "+neighbourCPUFileName+" of the minute with no load after it")
 	alonePaths := fs.String("alone", "", "with -trial, comma-separated "+neighbourCPUFileName+" files of each large database's run alone after it")
+	secondPath := fs.String("second-trial", "", "with -trial, the "+neighbourCPUFileName+" of a run of the profile that -for-second-trial wrote: each minute's reads are set by how both trials' cost grows with the CPU")
+	forSecond := fs.Bool("for-second-trial", false, "with -trial, write the load of a second trial, the factors and the reads raised as far as they may be, also where the forecast stops the calibration; no hour runs it")
 	rulings := neighbourRulings{}
 	fs.Var(rulings, "factor-ruling", "with -trial, the reference to INFRA-7170's architect's ruling on a database's factor outside "+
 		fmt.Sprintf("%g to %g", neighbourFactorLeast, neighbourFactorMost)+", as DATABASE=REFERENCE (repeated, one a database)")
@@ -338,6 +340,10 @@ loadgen neighbour-schema, neighbour-seed and neighbour-drive read the profile.`)
 		return errors.New("-factor-ruling goes with -trial, whose factors it rules on")
 	case *trialPath == "" && *slowRuling != "":
 		return errors.New("-slow-minute-ruling goes with -trial, whose runs alone it rules on")
+	case *trialPath == "" && (*secondPath != "" || *forSecond):
+		return errors.New("-second-trial and -for-second-trial go with -trial, the first one")
+	case *secondPath != "" && *forSecond:
+		return errors.New("-for-second-trial writes the load that -second-trial is a run of: give one of them")
 	case *trialPath == "" && (*idlePath != "" || *alonePaths != ""):
 		return errors.New("-idle and -alone go with -trial, after which they ran")
 	case *check == "" && *tierPath != "":
@@ -422,7 +428,7 @@ loadgen neighbour-schema, neighbour-seed and neighbour-drive read the profile.`)
 		return err
 	}
 	if *trialPath != "" {
-		if err := takeNeighbourTrial(*trialPath, *idlePath, splitList(*alonePaths), *out, &p, rulings, *slowRuling, logger); err != nil {
+		if err := takeNeighbourTrial(*trialPath, *idlePath, splitList(*alonePaths), *secondPath, *forSecond, *out, &p, rulings, *slowRuling, logger); err != nil {
 			return err
 		}
 	}

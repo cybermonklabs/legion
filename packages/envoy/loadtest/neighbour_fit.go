@@ -203,6 +203,7 @@ type neighbourRaised struct {
 	Needed         float64             `json:"common_share_needed,omitempty"`
 	ForecastBefore []neighbourForecast `json:"forecast_before"`
 	Costs          neighbourCosts      `json:"costs"`
+	Growth         *neighbourGrowth    `json:"growth,omitempty"`
 	// Under is the forecast if the runs alone, or the trial's own minutes, hold the right costs.
 	Under []neighbourForecastUnder `json:"under"`
 }
@@ -495,7 +496,10 @@ func (t *neighbourTrial) settle(p neighbourProfile) string {
 	if why := t.stop(); why != "" {
 		return why
 	}
-	if why := t.looseFit(p); why != "" {
+	if t.Second != nil && t.notRaised != "" {
+		return t.notRaised
+	}
+	if why := t.looseFit(p); why != "" && t.Second == nil {
 		return why
 	}
 	var unruled, refused []string
@@ -522,6 +526,9 @@ func (t *neighbourTrial) settle(p neighbourProfile) string {
 		return ""
 	case len(refused) > 0:
 		why = fmt.Sprintf("a reads' factor is below %g or above %g", neighbourFactorLeast, neighbourFactorMostFitted)
+	case t.Second != nil:
+		t.Outcome = neighbourOutcomeStands
+		return ""
 	case t.Fit == nil:
 		why = fmt.Sprintf("a reads' factor above %g needs a fit, and the trial holds %s", neighbourFactorMost, t.missingRuns(p))
 	case t.Fit.NoFit != "":
@@ -620,9 +627,16 @@ func (t *neighbourTrial) lower(p neighbourProfile) bool {
 // many but differ little, so the minutes are set by the costs between the two that keep the forecast
 // nearest its aim whichever is right. Where the load stays short, or no costs keep it within its limits
 // under both, notRaised says why.
+//
+// With a second trial, the costs and their growth are those by which the minutes of both lie nearest one
+// line, and the reads are set by them whatever the first trial's forecast.
 func (t *neighbourTrial) raise(p neighbourProfile) {
-	t.Raised, t.notRaised = nil, ""
+	t.Raised, t.notRaised, t.short = nil, "", nil
 	if t.FactorMinutes < neighbourInMemoryMinutes {
+		return
+	}
+	if t.Second != nil {
+		t.take(t.raisedBy(p, neighbourUnder("both trials", t.costsOfBoth())))
 		return
 	}
 	short := t.forecasts(func(f neighbourForecast) bool { return f.least() < 1 }) != ""
@@ -642,11 +656,29 @@ func (t *neighbourTrial) raise(p neighbourProfile) {
 		t.notRaised = "a common share of the reads needs what a call costs at the hour's rate, and " + why
 		return
 	}
+	t.take(t.raisedBy(p, under))
+}
+
+// take is the raised load, or why the reads are not raised.
+func (t *neighbourTrial) take(raised neighbourTrial, why string) {
+	switch {
+	case why != "":
+		t.notRaised = why
+	case raised.notRaised != "":
+		t.notRaised, raised.notRaised = raised.notRaised, ""
+		t.short = &raised
+	default:
+		*t = raised
+	}
+}
+
+// raisedBy is the load raised to its aim by those costs, notRaised where that leaves a forecast outside
+// its limits, or why no load can be raised.
+func (t *neighbourTrial) raisedBy(p neighbourProfile, under []neighbourForecastUnder) (neighbourTrial, string) {
 	up := *t
-	up.Databases, up.Aim = slices.Clone(t.Databases), 1
+	up.Databases, up.Aim, up.notRaised = slices.Clone(t.Databases), 1, ""
 	if err := up.setFactors(p); err != nil {
-		t.notRaised = err.Error()
-		return
+		return up, err.Error()
 	}
 	whole, before := slices.Clone(up.Databases), up.Forecast
 	const steps = 100
@@ -655,6 +687,9 @@ func (t *neighbourTrial) raise(p neighbourProfile) {
 	for i := range steps + 1 {
 		costs := under[0].Costs.toward(under[len(under)-1].Costs, float64(i)/steps)
 		r := neighbourRaised{ForecastBefore: before, Costs: costs}
+		if growth, _ := t.growth(&costs); t.Second != nil {
+			r.Growth = &growth
+		}
 		var off float64
 		aim := float64(neighbourTrialAim)
 		for range 20 {
@@ -663,12 +698,12 @@ func (t *neighbourTrial) raise(p neighbourProfile) {
 			lowest, highest := neighbourForecastEnds(r.Under)
 			off = max(highest-neighbourTrialAim, neighbourTrialAim-lowest)
 			above := (lowest+highest)/2 - neighbourTrialAim
-			if math.Abs(above) < 1e-9 || above < 0 && r.Needed > 0 {
+			if math.Abs(above) < 1e-9 || above < 0 && r.Needed > 0 || above > 0 && r.Share < 1+neighbourLimitSlack {
 				break
 			}
 			aim -= above
 		}
-		if off < nearest {
+		if off < nearest || best.Raised == nil {
 			nearest, best = off, up
 			best.Databases, best.Raised = slices.Clone(up.Databases), &r
 		}
@@ -679,13 +714,13 @@ func (t *neighbourTrial) raise(p neighbourProfile) {
 	best.forecastBy(p, &best.Raised.Costs)
 	for _, u := range best.Raised.Under {
 		held := neighbourTrial{Forecast: u.Forecast}
-		if held.forecasts(func(f neighbourForecast) bool { return f.over() || f.least() < 1 }) != "" {
-			t.notRaised = fmt.Sprintf("at production's own work and calls it is %s, and the reads raised by %s leave a group outside its limits: %s",
+		if held.forecasts(func(f neighbourForecast) bool { return f.over() || !(f.least() >= 1) }) != "" {
+			best.notRaised = fmt.Sprintf("at production's own work and calls it is %s, and the reads raised by %s leave a group outside its limits: %s",
 				neighbourForecastsText(before), best.Raised.share(), best.Raised.byEach())
-			return
+			break
 		}
 	}
-	*t = best
+	return best, ""
 }
 
 // raiseMinutes raises every database's work of a minute in whole by one share, by its reads alone, that
@@ -717,11 +752,12 @@ func (t *neighbourTrial) raiseMinutes(p neighbourProfile, whole []neighbourTrial
 		}
 	}
 	anchor := t.trialOf(costs)
+	growth, _ := t.growth(&costs)
 	at := func(aim float64) (by []neighbourMinutes, share float64) {
 		by = make([]neighbourMinutes, len(whole))
 		var raised, before float64
 		for m := range all {
-			up := ratio(max(0, aim*target[m]/anchor-t.Idle.CPU-costs.of(rest[m], calls[m])), costs.WorkCPU*all[m])
+			up := ratio(max(0, growth.load(m, aim*target[m])/anchor-t.Idle.CPU-costs.of(rest[m], calls[m])), costs.WorkCPU*all[m])
 			for i := range by {
 				by[i][m] = 1
 				if reads[i][m] > 0 {
@@ -733,11 +769,15 @@ func (t *neighbourTrial) raiseMinutes(p neighbourProfile, whole []neighbourTrial
 		return by, ratio(raised, before)
 	}
 	by, share := at(aim)
-	if share > neighbourCommonShareMost+neighbourLimitSlack {
-		_, below := at(aim - 0.05)
-		needed = share
-		aim -= (share - neighbourCommonShareMost) / (share - below) * 0.05
-		by, share = at(aim)
+	if held := min(max(share, 1), neighbourCommonShareMost); math.Abs(share-held) > neighbourLimitSlack {
+		if share > held {
+			needed = share
+		}
+		for range 20 {
+			_, below := at(aim - 0.05)
+			aim -= ratio(share-held, share-below) * 0.05
+			by, share = at(aim)
+		}
 	}
 	for i := range t.Databases {
 		t.Databases[i].MinuteFactors = whole[i].MinuteFactors.times(by[i])

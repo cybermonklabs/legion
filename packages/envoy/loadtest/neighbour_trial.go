@@ -152,7 +152,10 @@ type neighbourTrial struct {
 	Outcome        string                    `json:"outcome"`
 	Lowered        *neighbourLowered         `json:"lowered,omitempty"`
 	Raised         *neighbourRaised          `json:"raised,omitempty"`
+	Second         *neighbourSecondTrial     `json:"second_trial,omitempty"`
 	notRaised      string
+	// short is the load raised as far as it may be, where that leaves a forecast outside its limits.
+	short *neighbourTrial
 }
 
 type neighbourTrialDatabase struct {
@@ -350,7 +353,7 @@ func (d neighbourDatabase) schedulesReads() bool {
 	return calls > 0
 }
 
-func takeNeighbourTrial(path, idle string, alone []string, out string, p *neighbourProfile, rulings neighbourRulings, slowRuling string, logger *log.Logger) error {
+func takeNeighbourTrial(path, idle string, alone []string, second string, forSecond bool, out string, p *neighbourProfile, rulings neighbourRulings, slowRuling string, logger *log.Logger) error {
 	trial, err := readNeighbourTrial(path, *p)
 	if err != nil {
 		return err
@@ -363,6 +366,22 @@ func takeNeighbourTrial(path, idle string, alone []string, out string, p *neighb
 	}
 	trial.fit(*p)
 	trial.raise(*p)
+	if forSecond || second != "" {
+		load, err := trial.forSecond(*p)
+		if err != nil {
+			return fmt.Errorf("the trial gives no load for a second one: %w", err)
+		}
+		if forSecond {
+			logger.Printf("the load of a second trial: a common share of %.3f, by which the first forecasts %s", load.commonShare(), neighbourForecastsText(load.Forecast))
+			p.carry(load)
+			return nil
+		}
+		ran, err := readNeighbourSecondTrial(second, *p, load)
+		if err != nil {
+			return err
+		}
+		trial.takeSecond(*p, load, ran)
+	}
 	if trial.stop() == "" {
 		if err := trial.rule(rulings); err != nil {
 			return err
@@ -593,27 +612,30 @@ func (t *neighbourTrial) forecast(p neighbourProfile) {
 }
 
 // forecastBy forecasts each group's CPU by what a second of work and a call cost, times what the trial
-// cost beside those, or by what a second of the trial's work cost where costs is nil.
+// cost beside those and, with a second trial, times what the minute's own CPU adds, or by what a second
+// of the trial's work cost where costs is nil.
 func (t *neighbourTrial) forecastBy(p neighbourProfile, costs *neighbourCosts) {
 	var cpu, work float64
 	for _, d := range t.Databases {
 		cpu, work = cpu+d.CPU, work+d.Work
 	}
 	t.CPUPerWork, t.Forecast = ratio(cpu, work), nil
-	var perWork, all, sent neighbourMinutes
+	var perWork, all, split, sent neighbourMinutes
 	for _, d := range p.Databases {
+		tilt := t.tilt(d.Name)
 		for m, w := range t.hourWork(d) {
 			all[m] += w
+			split[m] += tilt * w
 			sent[m] += d.Target.Calls[m] / 60
 		}
 	}
+	growth, _ := t.growth(costs)
 	for m := range perWork {
-		perWork[m] = t.CPUPerWork
-		if costs != nil {
-			perWork[m] = t.trialOf(*costs) * ratio(t.Idle.CPU+costs.of(all[m], sent[m]), all[m])
-		}
+		perWork[m] = ratio(growth.cpu(m, t.loadOf(costs, all[m], sent[m])), split[m])
 	}
-	for _, g := range neighbourGroupCosts(p, func(d neighbourDatabase) neighbourMinutes { return t.hourWork(d).times(perWork) }) {
+	for _, g := range neighbourGroupCosts(p, func(d neighbourDatabase) neighbourMinutes {
+		return t.hourWork(d).scaled(t.tilt(d.Name)).times(perWork)
+	}) {
 		t.Forecast = append(t.Forecast, neighbourForecastOf(g))
 	}
 }
@@ -766,7 +788,8 @@ func (t neighbourTrial) recomputed(p neighbourProfile) (neighbourTrial, string, 
 		return t, "", fmt.Errorf("its trial of %d minutes from minute %d holds %d minutes' shares of blocks from disk", t.Minutes, t.StartMinute, len(t.DiskShares))
 	}
 	t.Databases, t.Alone, t.Aim = slices.Clone(t.Databases), slices.Clone(t.Alone), neighbourTrialAim
-	t.Fit, t.Raised = nil, nil
+	second := t.Second
+	t.Fit, t.Raised, t.Second = nil, nil, nil
 	t.FactorStartMinute, t.FactorMinutes = neighbourInMemory(t.StartMinute, t.DiskShares)
 	if t.FactorMinutes < neighbourInMemoryMinutes {
 		return t, "", errors.New(t.stop())
@@ -776,6 +799,13 @@ func (t neighbourTrial) recomputed(p neighbourProfile) (neighbourTrial, string, 
 	}
 	t.fit(p)
 	t.raise(p)
+	if second != nil {
+		load, err := t.forSecond(p)
+		if err != nil {
+			return t, "", err
+		}
+		t.takeSecond(p, load, *second)
+	}
 	stop := t.settle(p)
 	return t, stop, nil
 }

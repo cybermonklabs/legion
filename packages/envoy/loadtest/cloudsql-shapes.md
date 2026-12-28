@@ -114,6 +114,14 @@ The minutes are set by the costs between the two that keep the forecast nearest 
 Where no costs between them keep both forecasts within every CPU limit, the calibration stops.
 With no fit to go by, it stops too.
 A run alone may lie up to 10% from its fitted cost, and that of a database with under a tenth of the work up to 15%; past 10%, the hour runs only with every large database's factor from 0.65 to 1.6 and the forecast within every CPU limit by both costs.
+A server takes longer over a read the busier it is, and the trial runs it at less than the hour's load, so a forecast from the trial alone can put the hour well below what it will cost.
+A second trial settles that: `neighbour-profile -for-second-trial` writes the load that the first one sets, also where its forecast stops the calibration, and `neighbour-drive` runs it in the pause over minutes that hold each group's p95 minute and highest minute.
+With that run's `neighbour-cpu.json` as `-second-trial`, the cost of a load grows with the CPU as the minutes of both trials show (`growth`), and each minute's reads are set by the cost at that minute's own CPU, by one common share from 1 to 1.3.
+A minute that the second trial ran costs what it cost there beside the line through all of them, and the CPU is split between the groups by the work that each database's reads did there.
+A second trial is refused where a judged minute was slow on the whole server, or where any minute sent under 95% of its calls.
+Its three forecasts alone then decide, each from 1.00 to 1.10 of every group's target: the first trial's two costs and the misses of the runs alone stay in the profile and stop nothing.
+The profile records each database's work in the second trial beside ten times production's, and the factor by which it would have been that at this load (`factor_at_its_load`).
+`loadgen server-speed` times one fixed computation on the server, over no table: on an idle instance it compares two instances' processors, and under a load it shows what the load costs one connection.
 T, C and W are taken over the same minutes: the trial's from the first one from which on every minute reads at most 1% of the neighbour databases' blocks from disk, all of them together, since production's single databases read far more than that from disk in some minutes.
 Fewer than 5 such minutes stop the calibration before its hour, and so does a database whose blocks for each call are over 25% from production's or not known.
 A database's blocks for each call are those of its reads that ran, ours (`server_mean_blocks`) and production's (`production_mean_blocks`), each statement weighted in both by the calls the run sent of it, so that they compare what a call reads and not the mix.

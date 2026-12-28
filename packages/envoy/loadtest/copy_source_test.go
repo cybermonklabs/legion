@@ -43,6 +43,19 @@ func newCopyTestServer(t *testing.T, database *store.Store) http.Handler {
 
 func newStoppableCopyTestServer(t *testing.T, database *store.Store) (http.Handler, func()) {
 	t.Helper()
+	handler, _, stop := startCopyTestServer(t, database, func(*dispatchapi.DepsInput) {})
+	return handler, stop
+}
+
+func newCopyTestServerWith(t *testing.T, database *store.Store, set func(*dispatchapi.DepsInput)) (http.Handler, dispatchapi.Background) {
+	t.Helper()
+	handler, background, stop := startCopyTestServer(t, database, set)
+	t.Cleanup(stop)
+	return handler, background
+}
+
+func startCopyTestServer(t *testing.T, database *store.Store, set func(*dispatchapi.DepsInput)) (http.Handler, dispatchapi.Background, func()) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	broker := events.NewBroker()
 	ident := identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("copy-test-signing-key"), nil)}
@@ -51,12 +64,14 @@ func newStoppableCopyTestServer(t *testing.T, database *store.Store) (http.Handl
 		Events:   broker,
 		Identity: ident,
 	})
-	deps, err := dispatchapi.NewDeps(dispatchapi.DepsInput{
+	input := dispatchapi.DepsInput{
 		Store:    database,
 		Identity: ident,
 		Docs:     docSvc,
 		Events:   broker,
-	})
+	}
+	set(&input)
+	deps, err := dispatchapi.NewDeps(input)
 	if err != nil {
 		cancel()
 		_ = docSvc.Shutdown(context.Background())
@@ -65,7 +80,7 @@ func newStoppableCopyTestServer(t *testing.T, database *store.Store) (http.Handl
 	mux := http.NewServeMux()
 	bg := dispatchapi.Register(mux, ctx, deps)
 	var once sync.Once
-	return mux, func() {
+	return mux, bg, func() {
 		once.Do(func() {
 			cancel()
 			bg.Wait()
