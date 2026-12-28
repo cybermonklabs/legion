@@ -228,7 +228,7 @@ var githubLinkRelayPage = `<!doctype html>
 </body></html>
 `
 
-var githubLinkRelayPolicy = pageReportPolicy(inlineScriptSources([]byte(githubLinkRelayPage)))
+var githubLinkRelayScripts = inlineScriptSources([]byte(githubLinkRelayPage))
 
 func scriptInts(values []int) string {
 	words := make([]string, len(values))
@@ -238,8 +238,8 @@ func scriptInts(values []int) string {
 	return "[" + strings.Join(words, ", ") + "]"
 }
 
-func (r *router) authGitHubRelay(w http.ResponseWriter, _ *http.Request) {
-	setPageHeaders(w.Header(), githubLinkRelayPolicy, framedByNone)
+func (r *router) authGitHubRelay(w http.ResponseWriter, req *http.Request) {
+	setPageHeaders(w.Header(), req.Host, githubLinkRelayScripts, framedByNone)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	setNoStoreNoReferrer(w.Header())
 	_, _ = io.WriteString(w, githubLinkRelayPage)

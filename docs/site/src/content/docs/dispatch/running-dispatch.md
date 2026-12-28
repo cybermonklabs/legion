@@ -261,16 +261,25 @@ A load balancer that takes longer than 5 seconds to stop sending requests to a s
 
 ## Frames and the page policy
 
-Every page Dispatch serves carries `Strict-Transport-Security: max-age=31536000; includeSubDomains`, `X-Content-Type-Options: nosniff` and a Content-Security-Policy in report-only mode, and every file it serves carries `nosniff`.
-The report-only policy allows Dispatch's own scripts alone: `'self'`, and each inline script of the page served by that script's SHA-256, the browser RUM configuration element among them when RUM is on, which Dispatch reads from the page it serves, so a new build of the web app needs no change to the server.
-It blocks nothing: a browser sends each thing the policy would refuse to `POST /api/csp-reports`, and Dispatch logs the report's directive, the blocked origin and the page path, never a whole address, and counts it ([Metrics](#metrics)).
-A later change enforces the policy once the reports show what Dispatch's own pages need.
+Every page Dispatch serves carries `Strict-Transport-Security: max-age=31536000; includeSubDomains`, `X-Content-Type-Options: nosniff` and one Content-Security-Policy, which the browser enforces, and every file it serves carries `nosniff`.
+The policy allows Dispatch's own scripts alone: the files of the web app's build, below `/assets/`, and each inline script of the page served by that script's SHA-256, the browser RUM configuration element among them when RUM is on, which Dispatch reads from the page it serves, so a new build of the web app needs no change to the server.
+A worker starts from a file below `/assets/` or from `/sw.js`, the service worker of push notifications, and from no other.
+So a file that somebody uploads to Dispatch runs neither as a script nor as a worker, even from a copy that a browser stored.
+Images come from Dispatch's own origin and from `data:` addresses alone: the browser requests no image that Markdown names on another site, and shows it as a broken image.
 
-Every page refuses to be shown in a frame of any site, with `Content-Security-Policy: frame-ancestors 'none'` and `X-Frame-Options: DENY`, but one: an issue's conversation page, `/issues/<key>/conversation`, which another site can show in a panel.
+A worker follows the policy that its own script came with, so every file below `/assets/` and `/sw.js` carries the policy too.
+Below `/assets/` it also lets WebAssembly compile (`'wasm-unsafe-eval'`), which colours Go, C++ and Markdown code; no page's policy allows that.
+
+The policy names the build's files at the address that the browser asked, its `Host`, so a page works at an address that no setting names.
+A policy can name no IP address but `127.0.0.1`: opened at another one, a page gets a policy with `'self'` in place of the build's files, under which an uploaded script that the browser stored in the past could still run.
+
+A browser sends each thing that the policy refused to `POST /api/csp-reports`, and Dispatch logs the report's directive, the blocked origin and the page path, never a whole address, and counts it ([Metrics](#metrics)).
+
+Every page refuses to be shown in a frame of any site, with `frame-ancestors 'none'` in its policy and `X-Frame-Options: DENY`, but one: an issue's conversation page, `/issues/<key>/conversation`, which another site can show in a panel.
 Dispatch matches that page on the path as the browser sent it, so a path that only cleans to it, with a trailing slash, an encoded slash, or dot segments behind an encoded slash, is another page and refuses every frame.
 `DISPATCH_CONVERSATION_FRAME_ORIGINS` names the sites that may frame it, comma-separated, such as `https://evals.example,https://dashboards.example`.
-That page then carries `frame-ancestors` with those origins alone and no `X-Frame-Options`, which can name no site.
-Unset or empty, the conversation page carries no frame protection, so any site may frame it, and every other page still refuses every frame.
+That page's `frame-ancestors` then names those origins alone, and it carries no `X-Frame-Options`, which can name no site.
+Unset or empty, the conversation page refuses every frame, as every other page does.
 Dispatch refuses to start on an entry that is not an `https` origin written as a browser writes it, or that is on the host name, at any port, of one of its own addresses (`DISPATCH_SERVER_URL`, a served or a former address, a `DISPATCH_PROOF_ORIGINS` entry).
 On `gcp:Dispatch`, the input `conversationFrameOrigins` sets it (`packages/envoy/infra/README.md`).
 

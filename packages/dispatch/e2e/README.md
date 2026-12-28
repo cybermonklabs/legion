@@ -1938,7 +1938,7 @@ the Dashboard's answer form, whose refusal lands after the update, and
 The events the engine fires for a socket the server closes right after the handshake, where
 an `error` before the `close` would hide the close code the page stops on: `live-socket`'s
 retired-build row, whose socket Dispatch closes with 4002 as it opens.
-The CSP report the engine sends for a script from an origin the report-only policy does not
+The CSP report the engine sends for a script from an origin the page's policy does not
 allow: `csp`'s delivery row, which adds such a script element to the page and reads the
 server's count of the report the engine sends to the policy's `report-uri`.
 CSS custom highlight inheritance (`::highlight()`): `search`'s highlight-paint row checks that
@@ -2100,7 +2100,7 @@ list makes no unnamed Tab stop" and "a phone reply composer taller than its fram
 unnamed Tab stop"), `inbox-phone.e2e.ts` ("the phone Inbox More menu taller than its box
 makes no unnamed Tab stop"), and `broadcast.e2e.ts` ("the Broadcast notice on a short screen
 makes no unnamed Tab stop"). Each per-site row carries the same tag and names this clause.
-The CSP report the engine sends for a script from an origin the report-only policy does not
+The CSP report the engine sends for a script from an origin the page's policy does not
 allow: `csp`'s delivery row, which adds such a script element to the page and reads the
 server's count of the report the engine sends to the policy's `report-uri`.
 CSS custom highlight inheritance (`::highlight()`), which Firefox does not inherit from `:root`

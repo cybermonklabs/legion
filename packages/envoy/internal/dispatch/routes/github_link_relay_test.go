@@ -1,8 +1,6 @@
 package routes
 
 import (
-	"crypto/sha256"
-	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,12 +16,11 @@ func TestTheGitHubLinkRelayPageServesItsScriptToABrowserThatSendsNoCredential(t 
 		t.Fatalf("the relay page: %d %s, want 200", response.Code, response.Body.String())
 	}
 	for name, want := range map[string]string{
-		"Content-Type":            "text/html; charset=utf-8",
-		"Cache-Control":           "no-store",
-		"Referrer-Policy":         "no-referrer",
-		"Content-Security-Policy": "frame-ancestors 'none'",
-		"X-Frame-Options":         "DENY",
-		"X-Content-Type-Options":  "nosniff",
+		"Content-Type":           "text/html; charset=utf-8",
+		"Cache-Control":          "no-store",
+		"Referrer-Policy":        "no-referrer",
+		"X-Frame-Options":        "DENY",
+		"X-Content-Type-Options": "nosniff",
 	} {
 		if got := response.Header().Get(name); got != want {
 			t.Errorf("the relay page's %s is %q, want %q", name, got, want)
@@ -38,10 +35,9 @@ func TestTheGitHubLinkRelayPageServesItsScriptToABrowserThatSendsNoCredential(t 
 	if !opened || !closed {
 		t.Fatalf("the relay page holds no inline script: %s", response.Body.String())
 	}
-	sum := sha256.Sum256([]byte(script))
-	source := "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
-	if policy := response.Header().Get("Content-Security-Policy-Report-Only"); !strings.Contains(policy, "script-src 'self' "+source+";") {
-		t.Errorf("the relay page's policy %q does not admit its own script, %s", policy, source)
+	want := policyAt(strings.TrimPrefix(linkOrigin, "https://"), scriptSources(script)) + "; frame-ancestors 'none'"
+	if got := response.Header().Get("Content-Security-Policy"); got != want {
+		t.Errorf("the relay page's Content-Security-Policy is %q, want %q, which admits its own script", got, want)
 	}
 	for _, step := range []string{
 		`new URLSearchParams(location.hash.slice(1))`,
