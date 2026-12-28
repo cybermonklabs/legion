@@ -42,6 +42,11 @@ The three share one module, which pins their dependency versions, and one image;
   The shared assembly (`NewDeps`, `register`, the boot collectors and `buildTestServer`) calls each module's part at its place in one sequence, which fixes the order of initialization, setting checks and log lines.
   A field that several modules read stays in the shared struct.
 
+- An issue-close or reopen notification makes each document process read current state; it carries no transition identity.
+  A process revokes sockets whose admission used the other issue state even when another admission already refreshed the room's record, but a repeated notification leaves correctly admitted sockets and settlement credit intact.
+  Admission holds the record before its issue read, and read-start ordering prevents an older result from replacing a newer one.
+  A room load reuses an admission's issue read only when the socket that starts the load still holds that same record; other loads read the issue themselves.
+
 - Two processes, of two builds while a release rolls, serve one database (`docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once"), so state a later request needs lives in Postgres or a signed cookie.
   The trees and lists a process keeps in memory are caches, each held to a share of its memory limit (`internal/dispatch/memorybudget`) and rebuilt from Postgres, but for the answers its GitHub clients keep for their conditional reads (`githubapp.ConditionalReads`), which a restart rebuilds from GitHub, one full read of each URL.
   A GitHub 304 updates the stored answer's metadata and validator only when its own ETag selects that response under RFC 9111 §4.3.4 and that exact answer remains cached, so an unmatched or late validation cannot replace a newer answer or restore one the byte bound evicted.
