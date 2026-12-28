@@ -32,8 +32,15 @@ fi
 checkout=$1 commit=$2 out=$3
 shift 3
 
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
-export GIT_TERMINAL_PROMPT=0 LC_ALL=C
+local_variables=$(git rev-parse --local-env-vars) ||
+  fail "could not list the variables local to a repository (git rev-parse --local-env-vars)"
+for variable in $local_variables; do
+  case $variable in
+    GIT_CONFIG_PARAMETERS | GIT_CONFIG_COUNT) ;;
+    *) unset "$variable" ;;
+  esac
+done
+export GIT_NO_REPLACE_OBJECTS=1 GIT_TERMINAL_PROMPT=0 LC_ALL=C
 
 for path in "$@"; do
   name=${path%/}
@@ -94,7 +101,7 @@ for path in "$@"; do
   fi
   [ "$type" = tree ] || fail "$commit holds $name as a $type of mode $mode, not as a directory"
   empty=$("${store[@]}" hash-object -t tree /dev/null) || fail "could not name the empty tree"
-  "${store[@]}" diff --stat --no-color --no-ext-diff --no-textconv --no-renames "$empty" "$commit:$name" > /dev/null ||
+  "${store[@]}" diff-tree -r --stat "$empty" "$commit:$name" > /dev/null ||
     fail "could not fetch the files below $name at $commit"
   [ -n "$listing" ] || listing=$(mktemp)
   "${store[@]}" --literal-pathspecs ls-tree -r -z --full-tree "$commit" -- "$path" > "$listing" ||

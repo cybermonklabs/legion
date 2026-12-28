@@ -1,0 +1,15 @@
+# nats-step-read-skips-expected-render: the step's read skips the expected render's check.
+# package: ./infra/barrierread/
+# must fail: TestTheStepReadChecksTheExpectedRender/missing-first-form-deny
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -231,9 +231,6 @@
+ 		return Result{}, &Refusal{Rule: RuleNoCallout, Object: in.HubConfigMap,
+ 			message: "the hub runs no callout: a layout step places every client the callout admits, so it needs one"}
+ 	}
+-	if err := checkExpectedRender(in.ExpectedRender); err != nil {
+-		return Result{}, err
+-	}
+ 	if err := checkRenderVersion(in.RenderRelease); err != nil {
+ 		return Result{}, err
+ 	}
