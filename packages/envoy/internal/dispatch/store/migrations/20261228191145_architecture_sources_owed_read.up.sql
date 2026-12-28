@@ -41,7 +41,7 @@ begin
     return;
   end if;
   grant select (answered_at, answered_marks, read_claim, read_claim_until, read_failures, read_marks, read_owed_at,
-    read_retry_at, settings_saves)
+    read_retry_at)
     on public.architecture_sources to dispatch_reader;
 end
 $$;

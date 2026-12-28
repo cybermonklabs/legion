@@ -779,7 +779,7 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 	if err := tx.Commit(ctx); err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("commit architecture failure record: %w", err)
 	}
-	claim.stored, claim.answered = true, answered(failure)
+	claim.stored, claim.answered = true, true
 	logStoredCIChecksMap(mapWrite, mapMoved, mapAdded)
 	if changed {
 		i.events.Publish(event)
