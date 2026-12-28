@@ -29,8 +29,7 @@ const CANARY = [
   "",
 ].join("\n");
 const RULE_MESSAGE = "no-test-sleep: ";
-
-const SLEEP_NEEDLES = ["sleep", "setTimeout", "realTime", "waitForTimeout", "fake-clock", "timers/promises"];
+const REPORTED_WORDS = /sleep|setTimeout|realTime|waitForTimeout/;
 
 const problems: string[] = [];
 
@@ -72,7 +71,7 @@ function batches(paths: readonly string[]): string[][] {
     batch.push(path);
     bytes += path.length + 1;
   }
-  if (batch.length > 0) all.push(batch);
+  all.push(batch);
   return all;
 }
 
@@ -135,14 +134,6 @@ function checkDiscovery(files: readonly string[]): void {
   }
 }
 
-function needsPlugin(file: string): boolean {
-  const text = readFileSync(join(ROOT, file), "utf8");
-  for (const needle of SLEEP_NEEDLES) {
-    if (text.includes(needle)) return true;
-  }
-  return false;
-}
-
 function diagnosticFile(diagnostic: Json): string {
   const location = diagnostic["location"];
   const path = isObject(location) ? location["path"] : undefined;
@@ -177,20 +168,18 @@ function reportOf(done: Run, what: string): unknown[] {
 
 type Sleep = { readonly line: number; readonly text: string };
 
-function lint(files: readonly string[]): Map<string, Sleep[]> {
-  const first = files[0];
-  if (first === undefined) return new Map();
-  const canary = posix.join(
-    posix.dirname(first),
-    `check-biome-sleeps-canary-${randomUUID()}.test.ts`
-  );
+function lint(files: readonly string[], canaryDir: string): Map<string, Sleep[]> {
+  const canary = posix.join(canaryDir, `check-biome-sleeps-canary-${randomUUID()}.test.ts`);
   const sleeps = new Map<string, Sleep[]>();
-  const pluginSet = new Set<string>();
+  const pluginFiles: string[] = [];
+  const cleanFiles: string[] = [];
   for (const f of files) {
-    if (needsPlugin(f)) pluginSet.add(f);
+    if (REPORTED_WORDS.test(readFileSync(join(ROOT, f), "utf8"))) {
+      pluginFiles.push(f);
+    } else {
+      cleanFiles.push(f);
+    }
   }
-  const pluginFiles = files.filter((f) => pluginSet.has(f));
-  const cleanFiles = files.filter((f) => !pluginSet.has(f));
   writeFileSync(join(ROOT, canary), CANARY, { flag: "wx" });
   try {
     const pluginBatches = pluginFiles.length > 0 ? batches(pluginFiles) : [[] as string[]];
@@ -237,7 +226,7 @@ function lint(files: readonly string[]): Map<string, Sleep[]> {
         );
       }
     }
-    for (const batch of batches(cleanFiles)) {
+    for (const batch of cleanFiles.length > 0 ? batches(cleanFiles) : []) {
       const what = "Biome's check of files the plugin does not need to scan";
       const done = run([
         BIOME,
@@ -320,7 +309,8 @@ function printProblems(): void {
 function main(ts: typeof TypeScript): number {
   if (!existsSync(join(ROOT, CONFIG))) throw new Unreadable(`${CONFIG} is missing`);
   const files = readPaths("SLEEP_RULE_FILES").filter(inScope).sort();
-  if (files.length === 0) {
+  const first = files[0];
+  if (first === undefined) {
     throw new Unreadable(
       "SLEEP_RULE_FILES names no test file in scope, so this check has nothing to call clean"
     );
@@ -339,7 +329,7 @@ function main(ts: typeof TypeScript): number {
   }
   checkNoConfiguration(files);
   checkDiscovery(files);
-  const sleeps = lint(files);
+  const sleeps = lint(files, posix.dirname(first));
   let unlisted = 0;
   let listed = 0;
   for (const file of files) {

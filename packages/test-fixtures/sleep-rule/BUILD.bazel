@@ -41,8 +41,8 @@ bun_script_test(
         "packages/test-fixtures/sleep-rule/check-package-regression.test.ts",
     ],
     data = [
-        "check-package-regression.test.ts",
         "check-package.ts",
+        "check-package-regression.test.ts",
         "list.ts",
         "no-test-sleep.grit",
         "plugin.json",
