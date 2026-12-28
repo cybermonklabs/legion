@@ -230,7 +230,7 @@ func (i *Importer) touch(ctx context.Context, source loadedSource, commit string
 			update architecture_sources
 			set last_sync_at = now(), last_commit = $5, succeeded_at = now(), `+answerColumns("$7")+`
 			where project_key = $1 and id = $2 and repo = $3 and branch = $4 and last_error is null
-			  and read_claim = $6
+			  and $6::text is not null
 			returning `+SourceColumns, source.Project, source.ID, source.Repo, source.Branch, commit, claim.token, claim.marks))
 		if err != nil {
 			return err
@@ -305,7 +305,7 @@ func (i *Importer) resolve(ctx context.Context, source *loadedSource, claim *rea
 		err := i.inTransaction(ctx, func(tx pgx.Tx) error {
 			tag, err := tx.Exec(ctx, `
 				update architecture_sources set installation_id = $3
-				where project_key = $1 and id = $2 and read_claim = $4`,
+				where project_key = $1 and id = $2 and $4::text is not null`,
 				source.Project, source.ID, installation.ID, claim.token)
 			recorded = tag.RowsAffected() == 1
 			return err
@@ -340,7 +340,7 @@ func (i *Importer) inTransaction(ctx context.Context, write func(pgx.Tx) error) 
 func lockSourceRow(ctx context.Context, tx pgx.Tx, source loadedSource, claim *readClaim) (locked lockedSource, moved bool, err error) {
 	var repo, branch string
 	if err := tx.QueryRow(ctx, `
-		select repo, branch, last_commit, last_error, read_claim is distinct from $3
+		select repo, branch, last_commit, last_error, $3::text is null
 		from architecture_sources where project_key = $1 and id = $2 for update`,
 		source.Project, source.ID, claim.token).Scan(&repo, &branch, &locked.lastCommit, &locked.lastError, &locked.fenced); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -353,7 +353,7 @@ func lockSourceRow(ctx context.Context, tx pgx.Tx, source loadedSource, claim *r
 
 func lockProjectSources(ctx context.Context, tx pgx.Tx, source loadedSource, claim *readClaim) (locked lockedSource, repos map[int64]string, moved bool, err error) {
 	rows, err := tx.Query(ctx, `
-		select id, repo, branch, last_commit, last_error, read_claim is distinct from $2
+		select id, repo, branch, last_commit, last_error, $2::text is null
 		from architecture_sources where project_key = $1 order by id for update`,
 		source.Project, claim.token)
 	if err != nil {
