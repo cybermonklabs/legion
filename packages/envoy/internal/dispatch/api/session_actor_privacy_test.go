@@ -242,6 +242,7 @@ func TestAnswersHideSessionActorsHoweverTheyAreWritten(t *testing.T) {
 		tagged = `"the-tag-of-the-unredacted-body"`
 	)
 	rig := newPrivateProjectRig(t, testServerOptions{})
+	rig.makePrivate(t)
 	served := rig.served
 	claim := issueClaimedError{Claim: &model.IssueClaim{Actor: model.Actor{Kind: "session", ID: hiddenWriterSession, Project: new(privateTestProject)}, At: time.Unix(0, 0).UTC()}, Code: "ISSUE_CLAIMED"}
 	outsider := model.Viewer{Open: true, AnyPrivate: true, Sees: []string{brokerTestProject}}
