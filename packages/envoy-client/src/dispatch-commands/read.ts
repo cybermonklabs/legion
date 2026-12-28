@@ -1,4 +1,5 @@
 import type { AskWithTrees } from "@legion/contracts";
+import { DEFAULT_ISSUE_BACKLINKS_LIMIT } from "@legion/contracts/dispatch-tools-constants";
 import { askAnswerText } from "../ask-answer";
 import type { IssueReadOptions } from "../dispatch-http";
 import {
@@ -16,6 +17,7 @@ import {
   readPictures,
 } from "../dispatch-picture-tools";
 import { type DatedText, picturesNewestFirst } from "../dispatch-pictures";
+import { ToolInputError } from "../tool-input-errors";
 import { LEFT_OUT, type ReadCut } from "./as-of";
 import { readAskRef } from "./asks";
 import {
@@ -62,15 +64,16 @@ import {
   typedBlockOf,
 } from "./render-graph";
 import {
+  backlinkPageCommand,
   childrenSummary,
   holdsSession,
+  issueBacklinksPage,
   issueSummary,
   liveAgents,
   logSummary,
   olderServerWarnings,
-  readIssueReferences,
+  readPurposefulBacklinks,
   routeHeldBySession,
-  STRUCTURAL_EDGES_IN,
 } from "./render-issue";
 import {
   askSummary,
@@ -81,6 +84,9 @@ import {
   postHistorySummary,
 } from "./render-item";
 import { ownerOfComment } from "./results";
+
+const SCOPED_ISSUE_GRAPH_UNAVAILABLE =
+  "This Dispatch server does not provide scoped issue backlinks. Upgrade the server to read backlinks.";
 
 export async function readCommand(
   context: ReadingContext<CommandContext>
@@ -102,7 +108,31 @@ export async function readCommand(
   } = context;
   const message = optionalString(args, "message");
   const history = optionalBoolean(args, "history") === true;
-  if (optionalString(args, "view") === "plan") return planViewRead(client, issue());
+  const view = optionalString(args, "view");
+  if (view === "plan") return planViewRead(client, issue());
+  if (view === "backlinks") {
+    if (cut !== undefined) {
+      throw new ToolInputError(input.tool, [
+        `This token reads Dispatch as of ${cut.asOf}. The reference graph has no historical view.`,
+      ]);
+    }
+    const key = issue();
+    const limit = optionalNumber(args, "limit") ?? DEFAULT_ISSUE_BACKLINKS_LIMIT;
+    const references = await client.getIssueReferences(key, true);
+    const graph = references.graph;
+    if (graph == null) {
+      throw new Error(
+        `${SCOPED_ISSUE_GRAPH_UNAVAILABLE} Start again at offset zero with ${backlinkPageCommand(key, limit, 0)}`,
+      );
+    }
+    return issueBacklinksPage(
+      graph.node.id,
+      references,
+      { node: graph.node, edges: graph.incoming ?? [] },
+      limit,
+      optionalNumber(args, "offset") ?? 0
+    );
+  }
   const picturesOf = (texts: readonly DatedText[]) =>
     readPictures(client, picturesNewestFirst(texts), shown, cut);
   const showImages = (pictures: PicturesRead) => {
@@ -449,11 +479,8 @@ export async function readCommand(
   const readPromise = client.read(issueKey, readEvents, cut);
   const referencesPromise = issueReferencesOrUnavailable(client, issueKey, cut);
   const read = await readPromise;
-  const issueRef = dispatchIssueRef(read.issue.key);
-  const [references, structuralIn, outgoing, agents, pictures, coverage] = await Promise.all([
+  const [{ answer: references, tryPurposefulBacklinks }, agents, pictures, coverage] = await Promise.all([
     referencesPromise,
-    graphReferences(client, { to: issueRef, kind: STRUCTURAL_EDGES_IN }, cut),
-    graphReferences(client, { from: issueRef }, cut),
     liveAgents(client, holdsSession(read.issue.claim) || routeHeldBySession(read.issue), cut),
     picturesOf([
       ...(read.issue.open_asks ?? []).flatMap((ask) => {
@@ -464,13 +491,31 @@ export async function readCommand(
     ]),
     issueCoverageOrReason(client, read.issue.key, cut),
   ]);
+  const scoped = typeof references === "string" ? undefined : references.graph;
+  const unavailable =
+    cut?.leave(LEFT_OUT.graph) ??
+    (typeof references === "string"
+      ? "unavailable"
+      : `unavailable: ${SCOPED_ISSUE_GRAPH_UNAVAILABLE}`);
+  const purposefulOnly = scoped == null && tryPurposefulBacklinks;
+  const graph =
+    scoped == null
+      ? {
+          incoming: purposefulOnly ? await readPurposefulBacklinks(client, read.issue.key) : unavailable,
+          outgoing: unavailable,
+          purposefulOnly,
+        }
+      : {
+          incoming: { node: scoped.node, edges: scoped.incoming ?? [] },
+          outgoing: { node: scoped.node, edges: scoped.outgoing ?? [] },
+        };
   return {
     text: issueSummary(
       read.issue,
       read.events,
-      await readIssueReferences(client, issueRef, references, structuralIn, cut),
+      references,
       pictures.lines,
-      outgoing,
+      graph,
       linkBase,
       coverage,
       agents,
