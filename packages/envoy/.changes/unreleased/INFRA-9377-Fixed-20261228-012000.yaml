@@ -8,7 +8,8 @@ body: |-
   refusal shown after a lost answer reads that way.
   This holds for every kind of change, but a row that names a conflict with another person's change
   keeps its words. The list where a person unsubscribed an agent, or took one off a question, says the
-  same as that row, also after a reload.
+  same as that row, also after a reload. It shows its newest refusal alone, and none that is older than
+  a press that Dispatch took since; each row stays.
 time: 2026-12-28T01:20:00Z
 custom:
   Issue: INFRA-9377

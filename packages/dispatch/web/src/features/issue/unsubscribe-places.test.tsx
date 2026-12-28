@@ -956,6 +956,31 @@ test.each(LISTS)(
 );
 
 test.each(LISTS)(
+  "$name says that a press was refused as soon as Pending changes does, before the list is read again",
+  async (place) => {
+    const read = Promise.withResolvers<void>();
+    answer = refusedWith("NOT_REMOVABLE", 409);
+    const page = await place.open();
+    try {
+      for (const reads of [api.getIssueSubscribers, api.getArtifactSubscribers]) {
+        if (!("mockImplementation" in reads)) continue;
+        (reads as Mock<() => Promise<Subscriber[]>>).mockImplementation(async () => {
+          await read.promise;
+          return listed;
+        });
+      }
+      await unsubscribeAgent(page, "Planner");
+      await waitFor(() => expect(pendingRows(page)).toEqual([notSaved(place)]));
+      expect(alertText(page)).toBe(NOT_TAKEN);
+      expect(buttonIn(page, "Planner")).toHaveTextContent("Unsubscribe");
+    } finally {
+      await act(async () => read.resolve());
+      page.close();
+    }
+  }
+);
+
+test.each(LISTS)(
   "$name puts a second press on an agent in the place of its refused one",
   async (place) => {
     answer = refusedWith("NOT_REMOVABLE", 409);

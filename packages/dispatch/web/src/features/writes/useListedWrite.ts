@@ -93,11 +93,11 @@ export function useListedWrite<TList, D = null, K = D>({
       if (outcome.kind === "landed") setLanded({ joined: outcome.write.joined, of: subject });
       const end = endPress();
       if (outcome.kind === "discarded") return end?.();
-      const request =
-        outcome.kind === "landed" ? outcome.request : writes.requestOf(outcome.write.id);
-      const now = { agent: agentIn(request), of: subject };
+      const reread = latestReadThrough.current(outcome.readBack);
+      if (outcome.kind === "refused") return void reread.finally(end);
+      const now = { agent: agentIn(outcome.request), of: subject };
       setRead(now);
-      void latestReadThrough.current(outcome.readBack).finally(() => {
+      void reread.finally(() => {
         setRead((last) => (last === now ? undefined : last));
         end?.();
       });

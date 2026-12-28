@@ -186,19 +186,16 @@ const DOCUMENT: Place = {
   seed: seedDocument,
 };
 
-const PLACES: readonly Place[] = [
-  ISSUE_PAGE,
-  DETAILS,
-  DOCUMENT,
-  {
-    from: "CORE-1",
-    gone: "ISSUE_NOT_FOUND",
-    name: "a question",
-    open: openQuestion,
-    saved: "CORE-1",
-    seed: seedQuestion,
-  },
-];
+const QUESTION: Place = {
+  from: "CORE-1",
+  gone: "ISSUE_NOT_FOUND",
+  name: "a question",
+  open: openQuestion,
+  saved: "CORE-1",
+  seed: seedQuestion,
+};
+
+const PLACES: readonly Place[] = [ISSUE_PAGE, DETAILS, DOCUMENT, QUESTION];
 
 const agentIn = (list: Locator, agent: FakeSession) =>
   list.getByRole("listitem").filter({ hasText: agent.title });
@@ -710,6 +707,50 @@ for (const ending of ["its repeat is refused", "the reader stops it"] as const) 
 }
 
 const refusedOnce = { json: { code: "SESSION_SCOPE", error: "refused" }, status: 403 } as const;
+
+for (const { button, place, text } of [
+  ...PLACES.map((place) => ({ button: "Unsubscribe", place, text: NOT_TAKEN })),
+  { button: "Unfollow", place: QUESTION, text: "Could not unfollow." },
+]) {
+  test(`${place.name} says that an ${button} was refused, and takes its Retry, while the list is still being read again`, async ({
+    browser,
+  }) => {
+    const seeded = await place.seed();
+    await withAlice(browser, async (page) => {
+      const { list } = await place.open(page, seeded);
+      let reads = 0;
+      let sends = 0;
+      await page.route(
+        (url) => /\/(?:followers|subscribers)(?:\/|$)/u.test(url.pathname),
+        async (route) => {
+          if (route.request().method() !== "DELETE") {
+            reads += 1;
+            return;
+          }
+          sends += 1;
+          await route.fulfill(refusedOnce);
+        }
+      );
+      const press = list.getByRole("button", { exact: true, name: button });
+      const alert = list.getByRole("alert").filter({ hasText: text });
+      const expectRefused = async (count: number) => {
+        await expect.poll(() => sends, "the sends of the press").toBe(count);
+        await expect(pendingWrites(page).getByRole("listitem")).toContainText("Not saved");
+        await expect(alert).toBeVisible();
+        await expect(press).toBeEnabled();
+        await expect.poll(() => reads, "the reads that got no answer").toBeGreaterThan(0);
+      };
+      await press.click();
+      await page
+        .getByRole("dialog", { exact: true, name: button })
+        .getByRole("button", { exact: true, name: "Confirm" })
+        .click();
+      await expectRefused(1);
+      await list.getByRole("button", { exact: true, name: "Retry" }).click();
+      await expectRefused(2);
+    });
+  });
+}
 
 // SLOW(>=2s): a question's page loads twice, around a press that is refused.
 test("a Retry of a refused unfollow counts as done once the question's one follower has stopped following, also after a reload", async ({

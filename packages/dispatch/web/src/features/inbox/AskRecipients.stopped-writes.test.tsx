@@ -216,6 +216,21 @@ test("AskRecipients takes an unfollow answered FOLLOWER_NOT_FOUND as the unfollo
   }
 });
 
+test("AskRecipients says that an unfollow of a question that is gone was refused", async () => {
+  const page = await renderRecipients({
+    removeFollower: () =>
+      Promise.reject(new ApiError(404, { code: "ASK_NOT_FOUND", error: "ask not found" })),
+  });
+  try {
+    await unfollowFirst(page.user, false);
+    const alert = await screen.findByRole("alert");
+    expect(alert.querySelector("p")?.textContent).toBe("Could not unfollow.");
+    expect(within(alert).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+  } finally {
+    page.unmount();
+  }
+});
+
 test("AskRecipients and Pending changes take a Retry answered FOLLOWER_NOT_FOUND as the unfollow done, also after a reload", async () => {
   const refusedWith = (code: string, status: number) => async () =>
     Response.json({ code, error: "refused" }, { status });
