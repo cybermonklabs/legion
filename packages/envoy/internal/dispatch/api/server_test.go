@@ -199,6 +199,7 @@ func TestNewDepsRefusesAnInputWithNoDocumentService(t *testing.T) {
 }
 
 type testServerOptions struct {
+	composition              *composition // nil is composedByApp
 	newIssueLabel            string
 	newIssueSession          string
 	specRoots                string
@@ -611,7 +612,11 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if notices != nil {
 		registered.Notices = notices.hub
 	}
-	served := register(routeCounting{mux}, lifetime, registered)
+	with := composedByApp
+	if options.composition != nil {
+		with = *options.composition
+	}
+	served, _ := mountComposed(with, routeCounting{mux}, lifetime, registered)
 	maps.Copy(served.liveKinds, options.liveKinds)
 	served.duplicateBound = options.duplicateBound
 	served.referencesBound = cmp.Or(options.referencesBound, testReferencesClosureBound)
