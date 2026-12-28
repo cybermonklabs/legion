@@ -213,6 +213,8 @@ func refusalCases(t *testing.T) []refusalCase {
 // m-GHENTRIES (gh api's "gh: " line with no HTTP status read as the answer's own message: the
 // permission-first gh api print scans to no record; fails); m-FOLD (gh api's later error lines not
 // joined to its first: the permission-first gh api print with the limit's words scans to two
+// records; fails); m-FOLDPENDING (gh api's folded print not given its step's status line and
+// headers: graphql_403_rate_limited_after_a_forbidden_entry_gh_api_after_its_status scans to two
 // records; fails); m-DEPTH (a pretty-printed body's members read whatever their depth: the pretty
 // rows scan to no record or to primary; fails); m-DOCUMENT (the prints of one pretty-printed body
 // not joined: its nested limit's words scan primary; fails); m-SIX (the SAML message dropped from

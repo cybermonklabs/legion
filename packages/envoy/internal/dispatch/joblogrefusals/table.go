@@ -52,7 +52,7 @@ var (
 	retryAfterHeader  = regexp.MustCompile(`(?i)\bretry-after:\s*\d+`)
 	limitSentence     = regexp.MustCompile(`API rate limit (?:already )?exceeded`)
 	secondaryWordsRe  = regexp.MustCompile(`exceeded a secondary rate limit|triggered an abuse detection mechanism|SecondaryRateLimit`)
-	permissionWordsRe = regexp.MustCompile(`Resource not accessible by (?:integration|personal access token)|Must have admin rights`)
+	permissionWordsRe = regexp.MustCompile(`Resource not accessible by (?:integration|personal access token)|Must have admin rights|Resource protected by organization SAML enforcement|Although you appear to have the correct authorization credentials|This installation has been suspended`)
 	tooManyRequests   = []byte("Too Many Requests")
 	// rateLimitedWord is GraphQL's error type, as its JSON ("type": "RATE_LIMITED") and gh's
 	// "GraphQL: <message> (RATE_LIMITED)" print it; Dispatch's own API names a code 'RATE_LIMITED'.
@@ -64,8 +64,11 @@ var (
 	gitOwnRefusal     = regexp.MustCompile(`RPC failed; HTTP 429\b|rate limited, waiting \d+ seconds before retry`)
 )
 
-// atoms answers the evidence text, one line past its time and any annotation, shows.
-func atoms(text []byte) evidence {
+// atoms answers the evidence text, one line past its time and any annotation, shows. GitHub's six
+// documented messages that are no rate limit's (permissionWordsRe, as githubrate's
+// permissionMessages names them) count only in own, the answer's own message as the line holds it
+// (the scanner's reading of the line's form): never an entry of a GraphQL answer's errors.
+func atoms(text, own []byte) evidence {
 	var e evidence
 	for _, shape := range statusShapes {
 		for _, m := range shape.FindAllSubmatch(text, -1) {
@@ -91,7 +94,7 @@ func atoms(text []byte) evidence {
 	if secondaryWordsRe.Match(text) {
 		e |= secondaryWords
 	}
-	if permissionWordsRe.Match(withoutErrorEntries(text)) {
+	if permissionWordsRe.Match(own) {
 		e |= permissionWords
 	}
 	if bytes.Contains(text, tooManyRequests) {
@@ -118,14 +121,10 @@ func atoms(text []byte) evidence {
 // errorsArray is the start of a JSON errors array: GraphQL's, or a REST body's list of errors.
 var errorsArray = regexp.MustCompile(`"errors"\s*:\s*\[`)
 
-// withoutErrorEntries answers text with each JSON errors array taken out, and gh's "GraphQL: "
-// line of error messages from that prefix on, so that a documented message counts only where it is
-// the print's own message: a GraphQL answer's FORBIDDEN entry beside its RATE_LIMITED entry is no
-// documented message of the answer's. An array that does not close on the line runs to its end.
+// withoutErrorEntries answers a line that is no JSON body of its own with each JSON errors array
+// it quotes taken out, so that an entry of a quoted answer's errors is no message of the line's. An
+// array that does not close on the line runs to its end.
 func withoutErrorEntries(text []byte) []byte {
-	if at := bytes.Index(text, graphQLPrefix); at >= 0 {
-		text = text[:at]
-	}
 	for {
 		at := errorsArray.FindIndex(text)
 		if at == nil {
@@ -183,9 +182,10 @@ func gitTransportRefusal(text []byte) bool {
 
 // decide is the one rule of what is a refusal and of which class (testdata/refusal-cases.tsv),
 // over the evidence of all the prints of one answer, in this order:
-//  1. a documented message that is no rate limit's ("Resource not accessible by integration",
-//     "Must have admin rights") as a print's own message, not an entry of an errors array, is no
-//     refusal, whatever else the prints show;
+//  1. one of GitHub's six documented messages that are no rate limit's ("Resource not accessible
+//     by integration", "Must have admin rights", ...) as the answer's own message, never an entry
+//     of a GraphQL answer's errors, is no refusal of a 403 (or of an answer whose status the log
+//     does not show), whatever else the prints show; a 429 is a refusal whatever its message;
 //  2. a status other than 403 or 429 with no GraphQL RATE_LIMITED error, or URLs none of them
 //     GitHub's, is no refusal of GitHub's;
 //  3. remaining 0 on a refusal's status is primary;
@@ -197,7 +197,7 @@ func gitTransportRefusal(text []byte) bool {
 //  8. anything else is no refusal.
 func decide(e evidence) (string, bool) {
 	switch {
-	case e&permissionWords != 0:
+	case e&permissionWords != 0 && e&status429 == 0:
 		return "", false
 	case e&statusOther != 0 && e&refusalStatus == 0, e&nonGitHubHost != 0:
 		return "", false
