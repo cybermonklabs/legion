@@ -339,88 +339,30 @@ describe("the merge facts step, through a recording store", () => {
     });
   });
 
-  describe("a waiting launch", () => {
-    const waitingReason = "the launch waits for a verified created result";
-    const waitingRow = (fields: Raw = {}) =>
-      coverage({
-        state: "waiting",
-        reason: waitingReason,
-        runKey: null,
-        measure: null,
-        registrationVersion: null,
-        repositoryId: null,
-        repo: null,
-        coveredFrom: null,
-        coveredUntil: null,
-        extendedAt: null,
-        ...fields,
-      });
-
-    test("a waiting row shows the status waiting and its reason, and no number", async () => {
-      const delivered = await refreshed(model(), answering({ [experiment]: [waitingRow()] }).store);
-      expect({
-        counts: counts(delivered),
-        waiting: /\bwaiting\b/.test(delivered.reason ?? ""),
-        reason: delivered.reason?.includes(waitingReason),
-        pulls: delivered.pulls,
-        repositories: delivered.repositories,
-      }).toEqual({
-        counts: unknownCounts,
-        waiting: true,
-        reason: true,
-        pulls: [],
-        repositories: [],
-      });
-    });
-
-    test("a waiting row that names no publication version or time also shows waiting", async () => {
-      const delivered = await refreshed(
-        model(),
-        answering({ [experiment]: [waitingRow({ version: null, runAt: null })] }).store
-      );
-      expect([counts(delivered), delivered.reason?.includes(waitingReason)]).toEqual([
-        unknownCounts,
-        true,
-      ]);
-    });
-
-    for (const [name, rows] of [
-      ["a run key", [waitingRow({ runKey })]],
-      ["a source", [waitingRow({ repo, repositoryId: 4001, registrationVersion: "1" })]],
-      ["a covered period", [waitingRow({ coveredFrom: "2026-12-19 00:00:00.000" })]],
-      ["a merge row beside it", [waitingRow(), mergeRow("m1", 1, "2026-12-25 10:00:00.000")]],
-    ] as const)
-      test(`a waiting row with ${name} fails the reader, and the merges read unknown without the waiting status`, async () => {
-        const delivered = await refreshed(model(), answering({ [experiment]: [...rows] }).store);
-        expect({
-          counts: counts(delivered),
-          shown: delivered.reason?.includes(waitingReason),
-          known: delivered.reason !== null,
-        }).toEqual({ counts: unknownCounts, shown: false, known: true });
-      });
-
-    test("a label with no authorized row reads unknown, not waiting", async () => {
-      const delivered = await refreshed(model(), answering({}).store);
-      expect([counts(delivered), /\bwaiting\b/.test(delivered.reason ?? "")]).toEqual([
-        unknownCounts,
-        false,
-      ]);
-    });
-
-    test("a missing grade with no waiting row reads unknown, not waiting, and a waiting merge read does not make the grades waiting", async () => {
-      const plain = model();
-      await refreshed(plain, answering({}).store);
-      const waiting = model();
-      await refreshed(waiting, answering({ [experiment]: [waitingRow()] }).store);
-      const grades = (db: Database) => {
-        const graded = readGraded(db, [experiment], from, to, "acme");
-        return [graded.functionsAdded, /\bwaiting\b/.test(graded.reason ?? "")];
+  test("a missing grade reads unknown with a reason, never 0, whether or not the merges are known", async () => {
+    const unread = model();
+    await refreshed(unread, answering({}).store);
+    const known = model();
+    const merges = await refreshed(
+      known,
+      answering({
+        [experiment]: [coverage(), mergeRow("m1", 1, "2026-12-25 10:00:00.000")],
+      }).store
+    );
+    const grades = (db: Database) => {
+      const graded = readGraded(db, [experiment], from, to, "acme");
+      return {
+        functions: graded.functionsAdded,
+        points: graded.pointsAdded,
+        reasoned: typeof graded.reason === "string" && graded.reason.length > 0,
       };
-      expect([grades(plain), grades(waiting)]).toEqual([
-        [null, false],
-        [null, false],
-      ]);
-    });
+    };
+    const unknownGrades = { functions: null, points: null, reasoned: true };
+    expect([merges.merges, grades(unread), grades(known)]).toEqual([
+      1,
+      unknownGrades,
+      unknownGrades,
+    ]);
   });
 
   test("a window across two pieces gives the merges of both, each counted once", async () => {

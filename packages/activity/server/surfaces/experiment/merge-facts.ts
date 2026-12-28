@@ -16,11 +16,7 @@ import { hourMs } from "./storage";
  * agree: a row names another project or experiment ID, the rows name more than one run key,
  * publication or publication time, a publication is empty, a segment has two coverage rows, or a
  * merge or commit row names a segment with no coverage row); and the `run_key` the read resolved,
- * the publication `version` and its `run_at`, null for an inconsistent or empty answer; and
- * `waiting_reason`, the reason of the answer's one `waiting` coverage row, null when it has none.
- * A `waiting` row gives the status only: a launch that waits for a verified `created` result, which
- * an independent reservation authorizes. It names no run key, source or covered period, and stands
- * alone in its answer; any other waiting row fails the step as an invalid answer.
+ * the publication `version` and its `run_at`, null for an inconsistent or empty answer.
  *
  * `experiment_merge_coverage` holds the coverage row of each segment of a consistent answer: the
  * `segment` key (the JSON array of `repository_id`, `repo` and `registration_version`), those
@@ -53,7 +49,7 @@ export const mergeFactsMigrations: readonly Migration[] = [
         experiment_id TEXT NOT NULL, requested_since INTEGER NOT NULL,
         requested_until INTEGER NOT NULL,
         consistent INTEGER NOT NULL CHECK (consistent IN (0, 1)),
-        run_key TEXT, version TEXT, run_at INTEGER, waiting_reason TEXT,
+        run_key TEXT, version TEXT, run_at INTEGER,
         PRIMARY KEY (experiment_id, requested_since)
       ) WITHOUT ROWID, STRICT;
       CREATE TABLE experiment_merge_coverage (
@@ -130,11 +126,7 @@ const factRow = z.object({
   kind: z.enum(["coverage", "merge", "commit"]),
   project: z.string(),
   experimentId: z.string(),
-  runKey: z
-    .string()
-    .nullable()
-    .optional()
-    .transform((value) => value ?? ""),
+  runKey: z.string(),
   measure: text,
   registrationVersion: z
     .union([z.string(), z.number()])
@@ -142,13 +134,9 @@ const factRow = z.object({
     .optional()
     .transform((value) => (value == null ? null : String(value))),
   repositoryId: whole.nullable(),
-  repo: z
-    .string()
-    .nullable()
-    .optional()
-    .transform((value) => value ?? ""),
-  version: text,
-  runAt: instant.nullable().optional(),
+  repo: z.string().min(1),
+  version: z.string(),
+  runAt: instant,
   coveredFrom: instant.nullable().optional(),
   coveredUntil: instant.nullable().optional(),
   extendedAt: instant.nullable().optional(),
@@ -182,27 +170,10 @@ function decode(raw: unknown): FactRow {
   const row = parsed.success ? parsed.data : null;
   if (
     row === null ||
-    (row.state !== "waiting" && (row.repo === "" || row.version == null || row.runAt == null)) ||
     (row.kind !== "coverage" && (!row.sha || row.evidence == null)) ||
     (row.kind === "commit" && !row.prState)
   )
     throw new Error("The activity store returned an invalid Experiment merge facts row.");
-  if (
-    row.state === "waiting" &&
-    (row.kind !== "coverage" ||
-      row.runKey !== "" ||
-      row.repo !== "" ||
-      row.repositoryId !== null ||
-      row.registrationVersion !== null ||
-      row.coveredFrom != null ||
-      row.coveredUntil != null ||
-      row.extendedAt != null ||
-      row.sha != null ||
-      row.pr != null)
-  )
-    throw new Error(
-      "The activity store returned a waiting Experiment merge facts row that names a run key, a source or a covered period."
-    );
   return row;
 }
 
@@ -229,7 +200,6 @@ interface Answer {
   runKey: string | null;
   version: string | null;
   runAt: number | null;
-  waiting: string | null;
   coverage: { segment: string; row: FactRow }[];
   facts: Fact[];
 }
@@ -328,27 +298,6 @@ function answerOf(
   rows: readonly FactRow[]
 ): Answer {
   const [first] = rows;
-  const waiting = rows.filter((row) => row.state === "waiting");
-  if (waiting.length > 0 && rows.length > 1)
-    throw new Error(
-      "The activity store returned a waiting Experiment merge facts row beside other rows of one answer."
-    );
-  const [wait] = waiting;
-  if (wait !== undefined) {
-    const own = wait.project === project && wait.experimentId === experimentId;
-    return {
-      experimentId,
-      since,
-      until,
-      consistent: own,
-      runKey: null,
-      version: null,
-      runAt: null,
-      waiting: own ? wait.reason || "the launch waits for a verified created result" : null,
-      coverage: [],
-      facts: [],
-    };
-  }
   const coverage = new Map<string, FactRow>();
   let consistent = rows.every(
     (row) =>
@@ -379,7 +328,6 @@ function answerOf(
     runKey: consistent ? (first?.runKey ?? null) : null,
     version: consistent ? (first?.version ?? null) : null,
     runAt: consistent ? (first?.runAt ?? null) : null,
-    waiting: null,
     coverage: consistent ? [...coverage].map(([segment, row]) => ({ segment, row })) : [],
     facts: consistent
       ? [...bySegment].flatMap(([segment, list]) => [
@@ -403,9 +351,8 @@ function writeAnswers(db: Database, answers: readonly Answer[]) {
   db.run("DELETE FROM experiment_merge_reads");
   const read = db.query(
     `INSERT INTO experiment_merge_reads
-       (experiment_id, requested_since, requested_until, consistent, run_key, version, run_at,
-        waiting_reason)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+       (experiment_id, requested_since, requested_until, consistent, run_key, version, run_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
   );
   const coverage = db.query(
     `INSERT INTO experiment_merge_coverage
@@ -434,8 +381,7 @@ function writeAnswers(db: Database, answers: readonly Answer[]) {
       answer.consistent ? 1 : 0,
       answer.runKey,
       answer.version,
-      answer.runAt,
-      answer.waiting
+      answer.runAt
     );
     for (const { segment, row } of answer.coverage)
       coverage.run(

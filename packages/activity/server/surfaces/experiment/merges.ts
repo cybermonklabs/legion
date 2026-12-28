@@ -85,7 +85,6 @@ interface ReadRow {
   consistent: number;
   runKey: string | null;
   version: string | null;
-  waiting: string | null;
 }
 
 interface SegmentRow {
@@ -249,8 +248,7 @@ function readGap(db: Database, project: string | undefined): string | null {
 // The coverage of the window [from, to) by the read's answers for each experiment ID: why the
 // merges are unknown, where they are, the run key of each answer, and the sources the answers
 // name over the window. An experiment's merges are unknown when it was not read, its answers do
-// not hold the window, an answer over the window is waiting (the status and the read's reason,
-// shown only when the read returned a waiting row), does not agree with itself or names no source,
+// not hold the window, an answer over the window does not agree with itself or names no source,
 // its answers name two publications or two run keys, or a source of an answer over the window is
 // not complete over that answer's part of the window.
 function coverageOf(db: Database, ids: readonly string[], from: number, to: number) {
@@ -258,8 +256,7 @@ function coverageOf(db: Database, ids: readonly string[], from: number, to: numb
   const runKeys = new Map<string, string>();
   const sources = new Map<string, Delivered["repositories"][number]>();
   const readsOf = db.query<ReadRow, [string]>(
-    `SELECT requested_since AS since, requested_until AS until, consistent, run_key AS runKey, version,
-       waiting_reason AS waiting
+    `SELECT requested_since AS since, requested_until AS until, consistent, run_key AS runKey, version
      FROM experiment_merge_reads WHERE experiment_id = ? ORDER BY requested_since`
   );
   const segmentsOf = db.query<SegmentRow, [string]>(
@@ -284,11 +281,6 @@ function coverageOf(db: Database, ids: readonly string[], from: number, to: numb
       continue;
     }
     const over = reads.filter((read) => read.since < to && read.until > from);
-    const waits = over.filter((read) => read.waiting !== null);
-    if (waits.length > 0) {
-      for (const read of waits) reasons.push(`${id} is waiting: ${read.waiting}`);
-      continue;
-    }
     if (over.some((read) => read.consistent === 0)) {
       reasons.push(`the rows of one answer of the merge facts of ${id} do not agree`);
       continue;
