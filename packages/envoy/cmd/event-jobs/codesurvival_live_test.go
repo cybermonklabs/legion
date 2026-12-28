@@ -155,8 +155,8 @@ VALUES (1, 'ALPHA', 'example-org/retired', [], '2026-01-01 00:00:00.000'),
 			exec(t, lack.make)
 			err := jobAt(t, 79).run(ctx)
 			_, _, rows := read(t)
-			if err == nil || !strings.Contains(err.Error(), lack.want) || rows != [4]int{} || github.requests != 0 {
-				t.Fatalf("after %s: run = %v, rows = %v, requests = %d; want refusal naming %q, no rows and no requests", lack.make, err, rows, github.requests, lack.want)
+			if requests := github.reads().requests; err == nil || !strings.Contains(err.Error(), lack.want) || rows != [4]int{} || requests != 0 {
+				t.Fatalf("after %s: run = %v, rows = %v, requests = %d; want refusal naming %q, no rows and no requests", lack.make, err, rows, requests, lack.want)
 			}
 			exec(t, lack.mend)
 		}
@@ -175,8 +175,8 @@ VALUES (1, 'ALPHA', 'example-org/retired', [], '2026-01-01 00:00:00.000'),
 	if !t.Run("WritesAllRowTypes", func(t *testing.T) {
 		runJob(t, jobAt(t, 80))
 		check(t, full, []string{h.m4})
-		if github.listReads != 0 || !slices.Equal(github.commitReads, []string{h.m2, h.d, h.e}) {
-			t.Fatalf("GitHub list reads = %d, commit reads = %v; want only #2 and both direct commits once", github.listReads, github.commitReads)
+		if got := github.reads(); got.listReads != 0 || !slices.Equal(got.commitReads, []string{h.m2, h.d, h.e}) {
+			t.Fatalf("GitHub list reads = %d, commit reads = %v; want only #2 and both direct commits once", got.listReads, got.commitReads)
 		}
 		answers, err := store.commitPulls(ctx, survivalRepo)
 		if err != nil || len(answers) != 3 {
@@ -241,15 +241,15 @@ VALUES (1, 'ALPHA', 'example-org/retired', [], '2026-01-01 00:00:00.000'),
 			}
 		}
 		before, _, rows := read(t)
-		if slices.Contains(rows[:], 0) || github.requests == 0 {
-			t.Fatalf("control: first runs did not write every table and ask GitHub: rows %v, requests %d", rows, github.requests)
+		asked := github.reads().requests
+		if slices.Contains(rows[:], 0) || asked == 0 {
+			t.Fatalf("control: first runs did not write every table and ask GitHub: rows %v, requests %d", rows, asked)
 		}
-		asked := github.requests
 		run()
 		after, _, got := read(t)
 		requireView(t, "repeated run", after, before)
-		if got != rows || github.requests != asked {
-			t.Fatalf("repeat changed row counts from %v to %v and sent %d GitHub requests", rows, got, github.requests-asked)
+		if extra := github.reads().requests - asked; got != rows || extra != 0 {
+			t.Fatalf("repeat changed row counts from %v to %v and sent %d GitHub requests", rows, got, extra)
 		}
 
 		h.remote.push(h.m4)

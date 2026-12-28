@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func (rig *sessionConsumerRig) deregister(t *testing.T, sessionID, query string) *httptest.ResponseRecorder {
@@ -175,6 +176,53 @@ func TestAPublishToALaneTheListenerOwnsIsRefused(t *testing.T) {
 			}
 			if _, err := client.LastStoredMessage(testwait.Context(t), subject); !errors.Is(err, natsgo.ErrMsgNotFound) {
 				t.Fatalf("the stream holds a message on %s (%v); the refused publish stored nothing", subject, err)
+			}
+		})
+	}
+
+	const publisher, project = "ses_lane_publisher", "INFRA"
+	brokerWake, err := native.BrokerWakeSubject(publisher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notice, err := native.NoticeSubject(project, publisher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := map[string]struct {
+		subject string
+		msgID   func(nonce string) (string, error)
+	}{
+		native.BrokerWakePrefix: {brokerWake, native.BrokerWakeMessageID},
+		native.NoticePrefix:     {notice, native.NoticeKeptMessageID},
+	}
+	envoyLanes := bus.StreamFilterLanes()
+	if len(envoyLanes) != len(rows) {
+		t.Fatalf("the stream's filter lanes are %q; the rows publish on %d", envoyLanes, len(rows))
+	}
+	for _, lane := range envoyLanes {
+		addStreamSubject(t, client.JS(), lane+">")
+	}
+	for _, lane := range envoyLanes {
+		row, ok := rows[lane]
+		if !ok {
+			t.Fatalf("no row publishes on the lane %s", lane)
+		}
+		t.Run(row.subject, func(t *testing.T) {
+			dedupeKey, err := row.msgID(id.New())
+			if err != nil {
+				t.Fatal(err)
+			}
+			recorder, _ := publishThrough(d,
+				`{"topic":"`+row.subject+`","source":"agent","message":"a lane message","dedupe_key":"`+dedupeKey+`"}`)
+			if recorder.Code != http.StatusBadRequest {
+				t.Fatalf("publish to %s: status %d, body %s; want 400", row.subject, recorder.Code, recorder.Body.String())
+			}
+			if body := recorder.Body.String(); !strings.Contains(body, lane) {
+				t.Fatalf("the refusal of %s is %q, want it to name the lane %s it lies under", row.subject, body, lane)
+			}
+			if _, err := client.LastStoredMessage(testwait.Context(t), row.subject); !errors.Is(err, natsgo.ErrMsgNotFound) {
+				t.Fatalf("the stream holds a message on %s (%v); the refused publish stored nothing", row.subject, err)
 			}
 		})
 	}
