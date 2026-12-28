@@ -97,7 +97,7 @@ func Register(registry *metrics.Registry, quota *githubrate.QuotaObserver) {
 			gapped[gap.QuotaSource] = gap.Count
 		}
 		for _, source := range snapshot.Sources {
-			for _, kind := range [...]githubrate.LimitKind{githubrate.PrimaryLimit, githubrate.SecondaryLimit, githubrate.UnclassifiedLimit} {
+			for _, kind := range [...]githubrate.LimitKind{githubrate.PrimaryLimit, githubrate.SecondaryLimit} {
 				if class := kind.RefusalClass(); !counted[refusalSeries{source, class}] {
 					samples[refusals] = append(samples[refusals], metrics.GaugeSample{Labels: quotaLabels(source, [2]string{"class", class})})
 				}
