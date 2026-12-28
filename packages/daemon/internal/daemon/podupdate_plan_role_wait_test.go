@@ -207,12 +207,13 @@ func TestABootRoundIsNotEndedWhileTheRoleOfAWaitingStartCannotBeRead(t *testing.
 	want := runtime.DriftReasons{image, {Kind: runtime.DriftRoles,
 		Text: waitingStartReason(slot, checkerRole, checkerRole, runtime.PodLack{Role: true}, podUpdatePod)}}.String()
 	for _, tc := range []struct {
-		name   string
-		member podUpdateRole
-		drift  func(*podUpdateRig)
+		name    string
+		member  podUpdateRole
+		byIssue bool
+		drift   func(*podUpdateRig)
 	}{
-		{"by claim", readyWorker(claim.RoleImplementer), func(r *podUpdateRig) { r.driftsBy(image) }},
-		{"by issue", queuedRole(claim.RoleImplementer), func(r *podUpdateRig) {
+		{"by claim", readyWorker(claim.RoleImplementer), false, func(r *podUpdateRig) { r.driftsBy(image) }},
+		{"by issue", podlessMember(claim.RoleImplementer, supervise.StateLaunching, false), true, func(r *podUpdateRig) {
 			r.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 			r.rt.ScriptIssuePodDrift(podUpdateIssue, image)
 		}},
@@ -245,6 +246,9 @@ func TestABootRoundIsNotEndedWhileTheRoleOfAWaitingStartCannotBeRead(t *testing.
 			}
 			if ended := loggedMessages(t, rig.logs.String(), roundEndsOverDrainingDriftLine); len(ended) != 0 {
 				t.Errorf("the sweep wrote %d lines that end the boot round, want none: a start waits on the pod", len(ended))
+			}
+			if asked := rig.byIssueAsks(); tc.byIssue && len(asked) != 0 {
+				t.Errorf("the runtime was asked to replace the pod by issue %+v, want nothing: the round's member holds an unanswered ask", asked)
 			}
 		})
 	}
