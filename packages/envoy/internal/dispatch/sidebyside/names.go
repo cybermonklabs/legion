@@ -23,9 +23,10 @@ type NumberMember struct {
 
 var NumberMembers = []NumberMember{{Table: "events", Written: regexp.MustCompile(`("answer_event_id"\s*:\s*)(\d+)`)}}
 
-// Name is an id, or a sequence's number, that a request names and no earlier answer showed: a drive
-// read it from the recorder's store. Row is the recorder's row of Table whose id it is, by which the
-// run finds the row each side wrote in its place, and so that side's own id.
+// Name is an id, or a sequence's number, that a line of the stream names and no line before it did.
+// Row is the recorder's row of Table whose id it is: where no answer taught a side its own id in that
+// place, as where a drive read the id from the recorder's store, the run finds by it the row the side
+// wrote.
 type Name struct {
 	Value string          `json:"value"`
 	Table string          `json:"table"`
@@ -73,7 +74,7 @@ func idOf(row Change) (string, bool) {
 
 func numbered(table, number string) string { return table + "#" + number }
 
-// Names answers the name of each row whose id the request names and no request before it did. A
+// Names answers the name of each row whose id the line names and no line before it did. A
 // replay's own rows hold their ids on every side, so it names none of them.
 func (n *Namer) Names(request Request) []Name {
 	for _, row := range request.Replay {
@@ -103,6 +104,11 @@ func (n *Namer) Names(request Request) []Name {
 	for _, row := range request.Replay {
 		read(string(row.Old))
 		read(string(row.New))
+	}
+	if request.State != nil {
+		if state, err := json.Marshal(request.State); err == nil {
+			read(string(state))
+		}
 	}
 	for _, member := range NumberMembers {
 		for _, found := range member.Written.FindAllSubmatch(request.Body, -1) {

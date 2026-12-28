@@ -163,15 +163,24 @@ func TestTheReportChargesABootDifferenceToItsWorldAndGivesTheRecordersReason(t *
 		Requests: []sidebyside.Request{{World: "reads, test hooks off", Mount: "GET /api/v2/asks", Caller: "cookie"}},
 		Changed:  map[string]bool{},
 		Owed:     map[string]map[string]bool{},
-		Unbuilt:  map[string]string{"GET /api/v2/broken": "its drive failed to build its request"},
+		Unbuilt: []sidebyside.Unbuilt{
+			{World: "reads", Mount: "GET /api/v2/broken", Reason: "its drive failed to build its request"},
+			{World: "writes", Mount: "GET /api/v2/asks", Step: "one by its slug", Reason: "its tour step failed"},
+			{World: "hooks", Mount: "GET /api/v2/asks", Reason: "its drive failed"},
+		},
 		Differences: []difference{
 			{Request: atBoot, World: "writes, test hooks off", Where: "table issues column title", Base: `"a"`, Head: `"b"`},
 			{Request: 1, World: "reads, test hooks off", Where: "table made_later", Base: "inserted", Head: absent},
 		},
 	}
 	got := newReport(input, nil, run, scope{})
-	if want := []notCovered{{What: "GET /api/v2/broken", Why: "its drive failed to build its request"}}; !slices.Equal(got.NotSent, want) {
-		t.Errorf("routes sent nothing: %+v, want %+v", got.NotSent, want)
+	wantUnsent := []notCovered{
+		{What: "GET /api/v2/asks", Why: "its drive failed (on hooks)"},
+		{What: "GET /api/v2/asks step one by its slug", Why: "its tour step failed (on writes)"},
+		{What: "GET /api/v2/broken", Why: "its drive failed to build its request (on reads)"},
+	}
+	if !slices.Equal(got.NotSent, wantUnsent) {
+		t.Errorf("drives sent nothing: %+v, want %+v: a route sent by one drive still names the drive that failed", got.NotSent, wantUnsent)
 	}
 	if len(got.Differences) != 2 {
 		t.Fatalf("differences: %+v, want two", got.Differences)

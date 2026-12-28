@@ -22,8 +22,8 @@ type runLog struct {
 	Differences []difference
 	Changed     map[string]bool
 	Owed        map[string]map[string]bool
-	// Unbuilt is the recorder's reason for each mount it built no request for.
-	Unbuilt map[string]string
+	// Unbuilt is each drive, or tour step, the recorder sent nothing of on a world, with its reason.
+	Unbuilt []sidebyside.Unbuilt
 	// NotCovered is what the run itself found it could not compare.
 	NotCovered []notCovered
 	// ServedOtherwise is each request the base answered with another status than the recorder's
@@ -40,7 +40,7 @@ type runLog struct {
 }
 
 func newRunLog(covered []notCovered) *runLog {
-	return &runLog{Changed: map[string]bool{}, Owed: map[string]map[string]bool{}, Unbuilt: map[string]string{}, NotCovered: covered,
+	return &runLog{Changed: map[string]bool{}, Owed: map[string]map[string]bool{}, NotCovered: covered,
 		Private: map[string][2]bool{}, NoPath: map[string]bool{}}
 }
 
@@ -235,23 +235,33 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog, of scope)
 		count.Callers = len(callers[request.Mount])
 	}
 	r.Worlds = slices.Sorted(maps.Keys(worlds))
+	unbuilt := map[string]bool{}
+	for _, drive := range run.Unbuilt {
+		unbuilt[drive.Mount] = true
+		if !of.route(drive.Mount) {
+			continue
+		}
+		name := drive.Mount
+		if drive.Step != "" {
+			name += " step " + drive.Step
+		}
+		r.NotSent = append(r.NotSent, notCovered{What: name, Why: drive.Reason + " (on " + drive.World + ")"})
+	}
 	for _, mount := range input {
 		if count := sent[mount.Name()]; count != nil {
 			r.Sent = append(r.Sent, *count)
 			continue
 		}
-		if !of.route(mount.Name()) {
+		if !of.route(mount.Name()) || unbuilt[mount.Name()] {
 			continue
 		}
 		why := "the recorder built no request for it"
-		if reason, ok := run.Unbuilt[mount.Name()]; ok {
-			why = reason
-		}
 		if !mount.Driven {
 			why = "no drive holds a request for it"
 		}
 		r.NotSent = append(r.NotSent, notCovered{What: mount.Name(), Why: why})
 	}
+	slices.SortStableFunc(r.NotSent, func(a, b notCovered) int { return cmp.Compare(a.What, b.What) })
 	for _, table := range tables {
 		if _, out := leftOutTables[table]; !out && !run.Changed[table] && of.table(table) {
 			r.UnchangedTables = append(r.UnchangedTables, table)
@@ -449,7 +459,7 @@ func (r report) markdown() string {
 			line("- %s: %s", item.What, item.Why)
 		}
 	}
-	section("Routes sent nothing", r.NotSent)
+	section("Routes, and drives of a route, sent nothing", r.NotSent)
 	line("")
 	line("## Tables no request changed (%d)", len(r.UnchangedTables))
 	line("")

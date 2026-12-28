@@ -63,3 +63,14 @@ func TestAReplayNamesTheRowsItChangesAndNoneOfItsOwn(t *testing.T) {
 		t.Fatalf("the replay names %+v, want the check alone: the ask is the replay's own row", names)
 	}
 }
+
+// A state can name a row too, such as the document whose room the server closes.
+func TestAStateNamesTheRowOfTheIDItHolds(t *testing.T) {
+	t.Parallel()
+	var namer sidebyside.Namer
+	namer.Wrote([]sidebyside.Change{{Table: "artifacts", Op: "INSERT", New: json.RawMessage(`{"id":"` + askID + `","slug":"notes"}`)}})
+	names := namer.Names(sidebyside.Request{State: &sidebyside.State{Evicted: askID}})
+	if len(names) != 1 || names[0].Value != askID || names[0].Table != "artifacts" {
+		t.Fatalf("the state names %+v, want the document whose room it closes", names)
+	}
+}
