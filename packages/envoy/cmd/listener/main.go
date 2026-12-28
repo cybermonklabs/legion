@@ -1523,7 +1523,7 @@ func main() {
 	var privateDone chan struct{}
 	if len(cfg.EdgeProjects) == 0 {
 		private = newPrivateProjects(client.Connection, logger)
-		private.static = bus.ConnectsAsStaticUser(os.LookupEnv)
+		private.static = true
 		private.operatorMade = client.StreamsOperatorMade()
 		private.refresh(context.Background())
 		var privateCtx context.Context
