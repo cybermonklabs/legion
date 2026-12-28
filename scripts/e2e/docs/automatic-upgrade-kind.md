@@ -25,6 +25,14 @@ The driver verifies the image change itself, without changing resources or addin
   The turn remains open or the writer keeps writing until the driver clears that activity.
   Then the pod must be replaced.
 
+- The due case starts the implementer's task with a pushed commit, an unpushed local commit on top of it and an open person request.
+  The driver records the pod, task, session, both commits and the request, then holds the implementer in its first turn.
+  The daemon restarts on the new image, and the operator identity obtains a grant and requests the update for that pod; no controller session takes part.
+  The worker does not answer, so the round reaches its bound while the local commit is still unpushed.
+  The pod must be replaced at the bound, and the implementer's first turn in the new pod must arrive with no prompt from the driver or a person, in the same session, carrying its earlier calls.
+  The new workspace must hold the pushed commit, and the request must still be open.
+  The report lists each recorded item before and after the replacement.
+
 - The dirty case also closes a dirty child through its Dispatch close event and previews and releases the root through `legion project release`.
   The preview preserves the pod, processes and claim without publishing or recording a release.
   The release asks the role nothing and sends no push request; it stops the role and deletes the pod.
@@ -51,6 +59,7 @@ The script removes both local images when the run ends.
 The daemon runs in a container on the kind network, outside the cluster, and reads a repository cache's health at its pod's address.
 A Docker host does not route the cluster's pod range, so once the cluster is up the script routes it through the kind node where the host has no route for it ([`kind_sandbox_route_pods`](./lib/kind-sandbox.md#libkind-sandboxsh)), and the teardown removes only that route.
 Without it the read times out and the update round waits for the cache until its case gives up.
+Before each driver run, the script reads CoreDNS's `/ready` at its pod address from the driver's container, so a missing route fails at once.
 
 ```sh
 bash scripts/e2e/automatic-upgrade-kind.sh
@@ -79,6 +88,11 @@ The dirty fixture is actually read and held. |
 | `close-guard` | The issue suspension that a child's close queues waits for a confirmation. |
 | `release-read` | Project release runs a checkout read in the pod. |
 | `dry-run-stops` | Project release preview stops a live role. |
+| `replacement-unpushed-old-hold` | The replacement reads the pod's checkout and keeps a pod whose commits are not all on a remote. The due fixture is read and held, so the check fails. The same build replaces the due pod whose work is all on the remote. |
+| `replacement-waits-for-the-controller` | The due replacement waits for a scheduling message from the project's controller, which never comes. |
+| `replacement-loses-the-task` | The end of the round drops the delivery of the task the replacement cut off. |
+| `replacement-loses-the-session` | The resume after the round's replacement starts a new session. |
+| `replacement-loses-the-pushed-work` | The driver resets origin's issue branch once the old pod is gone, so the new workspace lacks the pushed commit. This control changes the driver, not the daemon. |
 
 Run it on a Linux host with a privileged Docker daemon, as the [on-demand proof guide](running-proofs.md#proof-scripts) says.
 
