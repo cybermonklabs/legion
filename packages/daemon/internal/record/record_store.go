@@ -678,8 +678,6 @@ type Store interface {
 
 	OpenIntakeGiveUps(ctx context.Context, tx pgx.Tx, project string, newest int) (IntakeGiveUps, error)
 
-	GiveUpGoneKeptReview(ctx context.Context, tx pgx.Tx, id int64, lastError string, now time.Time) (IntakeFailure, bool, error)
-
 	FinishOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error
 
 	FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error

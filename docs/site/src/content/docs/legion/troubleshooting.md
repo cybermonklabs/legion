@@ -2774,13 +2774,7 @@ A person can end the repeated line with an edit or move that writes the issue's 
     for it` (only for a settlement the daemon applies with no stream position), `workflow: a checks
     settlement stands for no head the record holds` (with `recorded_head` and `head_run_open`), and
     `workflow: a checks settlement of the head was not applied` (with `classification`, `stale` or
-    `conflict`). A settlement of a pull request the daemon does not record yet is kept, not
-    dropped: when the pull request is recorded, the daemon applies it and writes `intake: a pull
-    request was recorded, and the facts kept for it applied in stream order`, with the counts
-    `applied` and `older`. A settlement of a pull request no path records within the stream's
-    MaxAge (72 hours where the stream's MaxAge is 0) is deleted, and the deletion pass writes
-    `intake: kept facts of pull requests no path recorded were deleted after their bound` with the
-    count `deleted`. The daemon gives up a
+    `conflict`). The daemon gives up a
     settlement envelope that it cannot decode at all, such as one whose source is not `github`, at
     its first delivery ([A message the intake gave up](#a-message-the-intake-gave-up)). It keeps the
     message in its database and writes the error line `intake: a message was given up`, with the

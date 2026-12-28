@@ -265,34 +265,6 @@ func (s *Postgres) NoteFailure(ctx context.Context, tx pgx.Tx, message IntakeMes
 		now, delivered, storetext.FarSideError(lastError), streamCreatedArg(message))...)
 }
 
-func LockHeldReview(ctx context.Context, tx pgx.Tx, reviewID int64, project string) error {
-	if _, err := tx.Exec(ctx, `select 1 from kept_pull_request_facts where id = $1 and project = $2 and kind = 'review' for key share`,
-		reviewID, project); err != nil {
-		return fmt.Errorf("lock the kept review %d holding a recorder: %w", reviewID, err)
-	}
-	return nil
-}
-
-func SetIntakeHeldReview(ctx context.Context, tx pgx.Tx, failureID, reviewID int64, project string) error {
-	_, err := tx.Exec(ctx, `update intake_failures set held_review_id =
-		(select id from kept_pull_request_facts where id = $2 and project = $3 and kind = 'review')
-		where id = $1 and project = $3 and given_up_at is null`, failureID, reviewID, project)
-	if err != nil {
-		return fmt.Errorf("mark intake failure %d held by review %d: %w", failureID, reviewID, err)
-	}
-	return nil
-}
-
-func IntakeHeldReviewWithinBound(ctx context.Context, tx pgx.Tx, failureID int64, before time.Time) (bool, error) {
-	var held bool
-	err := tx.QueryRow(ctx, `select exists (select 1 from intake_failures f join kept_pull_request_facts k
-		on k.id = f.held_review_id where f.id = $1 and k.kept_at > $2)`, failureID, before).Scan(&held)
-	if err != nil {
-		return false, fmt.Errorf("read the kept review holding intake failure %d: %w", failureID, err)
-	}
-	return held, nil
-}
-
 func (s *Postgres) GiveUpIntakeMessage(ctx context.Context, tx pgx.Tx, project string, id int64, reason IntakeGiveUpReason, lastError string, now time.Time) (IntakeFailure, bool, error) {
 	switch reason {
 	case GiveUpBound, GiveUpDidNotEnd, GiveUpRetention, GiveUpUndecodable, GiveUpConsumerMovedPast:
@@ -333,40 +305,6 @@ func (s *Postgres) RecordUndecodable(ctx context.Context, tx pgx.Tx, message Int
 		return IntakeFailure{}, false, fmt.Errorf("record %s's undecodable message %d: %w", message.Consumer, message.StreamSeq, err)
 	}
 	given, err := s.countGiveUp(ctx, tx, message.Project, failure, now)
-	if err != nil {
-		return IntakeFailure{}, false, err
-	}
-	return given, true, nil
-}
-
-func (s *Postgres) GiveUpGoneKeptReview(ctx context.Context, tx pgx.Tx, id int64, lastError string, now time.Time) (IntakeFailure, bool, error) {
-	failure, err := scanIntakeFailure(tx.QueryRow(ctx, `insert into intake_failures (project, consumer, subject, stream_seq, stream_created,
-		stored_at, headers, payload, event_source, event_id, first_failed_at, updated_at, deliveries, ended_delivery, last_error,
-		given_up_at, give_up_reason)
-		select project, consumer, subject, stream_seq, stream_created, stored_at, headers, payload, source, event_id, $2, $2, 1, 0, $3, $2, $4
-		from kept_pull_request_facts where id = $1 and kind = 'review'
-		on conflict (consumer, stream_seq, stored_at) do update set given_up_at = excluded.given_up_at,
-			give_up_reason = excluded.give_up_reason, last_error = excluded.last_error, updated_at = excluded.updated_at,
-			stream_created = excluded.stream_created, replay_claimed_at = null, closed_at = null, closed_how = null, closed_by = null
-		where intake_failures.project = excluded.project
-		returning `+intakeGiveUpColumns, id, now, storetext.FarSideError(lastError), string(GiveUpGone)))
-	if errors.Is(err, pgx.ErrNoRows) {
-		var kept bool
-		if err := tx.QueryRow(ctx, `select exists (select 1 from kept_pull_request_facts where id = $1 and kind = 'review')`, id).Scan(&kept); err != nil {
-			return IntakeFailure{}, false, fmt.Errorf("read whether the kept review %d is left: %w", id, err)
-		}
-		if kept {
-			return IntakeFailure{}, false, fmt.Errorf("give up the gone kept review %d: another project's record holds its message's key", id)
-		}
-		return IntakeFailure{}, false, nil
-	}
-	if err != nil {
-		return IntakeFailure{}, false, fmt.Errorf("give up the gone kept review %d: %w", id, err)
-	}
-	if _, err := tx.Exec(ctx, `delete from kept_pull_request_facts where id = $1`, id); err != nil {
-		return IntakeFailure{}, false, fmt.Errorf("delete the gone kept review %d: %w", id, err)
-	}
-	given, err := s.countGiveUp(ctx, tx, failure.Project, failure, now)
 	if err != nil {
 		return IntakeFailure{}, false, err
 	}
@@ -445,18 +383,6 @@ func (s *Postgres) countIntakeGiveUp(ctx context.Context, tx pgx.Tx, project str
 
 func (s *Postgres) ClearIntakeFailure(ctx context.Context, tx pgx.Tx, project, consumer string, streamSeq uint64, storedAt time.Time) (bool, error) {
 	storedAt = storedAt.Truncate(time.Microsecond)
-	var held *int64
-	err := tx.QueryRow(ctx, `select held_review_id from intake_failures
-		where project = $1 and consumer = $2 and stream_seq = $3 and stored_at = $4 and given_up_at is null`,
-		project, consumer, int64(streamSeq), storedAt).Scan(&held)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return false, fmt.Errorf("read the hold of %s's message %d: %w", consumer, streamSeq, err)
-	}
-	if held != nil {
-		if err := LockHeldReview(ctx, tx, *held, project); err != nil {
-			return false, err
-		}
-	}
 	tag, err := tx.Exec(ctx, `delete from intake_failures
 		where project = $1 and consumer = $2 and stream_seq = $3 and stored_at = $4 and given_up_at is null`,
 		project, consumer, int64(streamSeq), storedAt)

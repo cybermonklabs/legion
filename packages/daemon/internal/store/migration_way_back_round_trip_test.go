@@ -19,7 +19,7 @@ var sliceRoundTripVersions = []int{
 	pauseStopsOfTheControllerVersion, stopRuleMarksRemovedVersion, claimsOverVersion, endKeptTaskVersion,
 	claimsReleaseStoppedVersion, unownedReleaseRemovedVersion,
 	admissionSlotReservationsVersion, observedStartVersion, pullRequestDispatchProtectedVersion, mergeQueueRemovalOnceVersion,
-	closedCheckControllerNoticesVersion, retainedRunsObservedStartVersion,
+	closedCheckControllerNoticesVersion, retainedRunsObservedStartVersion, keptFactsRemovedVersion,
 }
 
 const deliveryShimRecordVersion = 20261215202014

@@ -30,9 +30,7 @@ func TestTheKeptReviewHoldMigrationAndItsWayBack(t *testing.T) {
 		values ('CAPTURE','acme/widgets',42,'review','github','review',now(),1,'{}',now(),'consumer','subject',now(),'payload')`)
 	exec(`insert into intake_failures (project,consumer,subject,stream_seq,stored_at,payload,first_failed_at,updated_at,deliveries)
 		values ('CAPTURE','consumer','subject',2,now(),'payload',now(),now(),1)`)
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
+	migrateThrough(t, st, version)
 	exec(`update intake_failures set held_review_id = (select id from kept_pull_request_facts where event_id = 'review')`)
 	if !read(`select held_review_id is not null and to_regclass('intake_failures_held_review') is not null from intake_failures`) {
 		t.Fatal("the migration did not install the marker and its index")
@@ -47,9 +45,7 @@ func TestTheKeptReviewHoldMigrationAndItsWayBack(t *testing.T) {
 		and (select count(*) = 1 from kept_pull_request_facts) and (select count(*) = 1 from intake_failures)`) {
 		t.Fatal("the way back did not remove only the marker, index and version while keeping both rows")
 	}
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
+	migrateThrough(t, st, version)
 	if !read(`select held_review_id is null and to_regclass('intake_failures_held_review') is not null from intake_failures`) {
 		t.Fatal("the roll-forward did not restore the empty marker and index")
 	}

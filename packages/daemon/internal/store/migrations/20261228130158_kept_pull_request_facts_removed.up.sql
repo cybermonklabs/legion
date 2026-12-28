@@ -1,0 +1,61 @@
+-- 20261228130158_kept_pull_request_facts_removed.up.sql — the daemon keeps no fact of an unrecorded pull request.
+--
+-- 20261213141837 kept each GitHub fact of a pull request that the daemon did not record yet, in
+-- kept_pull_request_facts. It also kept the recording point of each pull request
+-- (pull_requests.recorded_stream_created and recorded_stream_seq) and made the advisory lock that
+-- put a keeper and a recorder of one pull request in series (legion_take_pull_request_keys).
+-- 20261215015540 let a kept review hold an intake failure (intake_failures.held_review_id). The
+-- daemon now consumes no GitHub notification. Dispatch records each pull request from GitHub's own
+-- delivery, and the daemon writes the pull requests of Dispatch's workflow snapshot
+-- (record.PutDispatchPullRequests). No code keeps, reads or deletes a kept fact, and no code reads
+-- the recording point or takes the lock. So this migration drops the hold column, the table, the
+-- two columns and the function. The facts kept then are lost: no release that holds this
+-- migration reads them.
+--
+-- There is no down file. This directory keeps none, so the way back is the transaction that ends
+-- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
+-- database stopped, in a rollback to a release that does not hold this migration, through
+-- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1, in its place among the
+-- ways back of the rollback ("The ways back a rollback runs" in docs/kubernetes/the-ways-back-a-rollback-runs.md).
+-- It makes the table, the two columns, the function and the hold column again, with no rows and
+-- no values. The facts dropped here do not come back. Each statement runs again with no error.
+--
+-- begin;
+-- create table if not exists kept_pull_request_facts (
+--   id bigserial primary key,
+--   project text not null,
+--   repo text not null,
+--   number integer not null,
+--   kind text not null,
+--   source text not null,
+--   event_id text not null,
+--   stream_created timestamptz not null,
+--   stream_seq bigint not null,
+--   fact jsonb not null,
+--   kept_at timestamptz not null,
+--   consumer text not null,
+--   subject bytea not null,
+--   stored_at timestamptz not null,
+--   headers bytea,
+--   payload bytea not null,
+--   unique (project, source, event_id)
+-- );
+-- create index if not exists kept_pull_request_facts_pull on kept_pull_request_facts (number, lower(repo));
+-- create index if not exists kept_pull_request_facts_age on kept_pull_request_facts (project, kept_at);
+-- alter table pull_requests add column if not exists recorded_stream_created timestamptz, add column if not exists recorded_stream_seq bigint;
+-- create or replace function legion_take_pull_request_keys(p_numbers int[]) returns void language plpgsql as $$
+-- declare
+--   n int;
+-- begin
+--   for n in select distinct x from unnest(p_numbers) x where x is not null order by 1 loop
+--     perform pg_advisory_xact_lock(1208005, n);
+--   end loop;
+-- end $$;
+-- alter table intake_failures add column if not exists held_review_id bigint references kept_pull_request_facts(id) on delete set null;
+-- create index if not exists intake_failures_held_review on intake_failures (held_review_id) where held_review_id is not null;
+-- delete from schema_version where version = 20261228130158;
+-- commit;
+alter table intake_failures drop column held_review_id;
+drop table kept_pull_request_facts;
+alter table pull_requests drop column recorded_stream_created, drop column recorded_stream_seq;
+drop function legion_take_pull_request_keys(int[]);
