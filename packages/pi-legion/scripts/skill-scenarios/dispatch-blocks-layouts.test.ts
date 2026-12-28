@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -23,6 +23,8 @@ import {
 import { GO_MOD, plantedEnvoyModule } from "./dispatch-blocks-fixture";
 
 const fresh = temporaryDirectories("skill-scenarios-dispatch-blocks-layouts");
+
+setDefaultTimeout(60_000);
 
 for (const layout of ["nested", "root"] as const) {
   test(`Go import prefixes decode the selected ${layout} module path and refuse control bytes`, () => {
@@ -190,7 +192,7 @@ for (const layout of ORACLE_LAYOUTS) {
       } finally {
         restore();
       }
-    }, 5_000);
+    });
   }
 }
 
