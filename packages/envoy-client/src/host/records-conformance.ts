@@ -286,10 +286,15 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
       const raw = ` ${JSON.stringify({ ...record(harness.binding, "unknown"), kind: "future-optional", required: false })} \n`;
       await harness.injectRaw(raw);
       const records = await harness.open();
-      await records.append(harness.binding, [record(harness.binding, "after-unknown")]);
-      const view = value(await (await harness.open()).read(harness.binding));
-      expect(view.records.some((entry) => entry.raw === raw)).toBe(true);
-      expect(view.completions).toHaveLength(1);
+      const before = value(await records.read(harness.binding));
+      expect(before.records.map((entry) => entry.raw)).toContain(raw);
+      const saved = await records.append(harness.binding, [
+        record(harness.binding, "after-unknown"),
+      ]);
+      expect(saved.kind).toBe("committed");
+      const after = value(await (await harness.open()).read(harness.binding));
+      expect(after.records.map((entry) => entry.raw)).toContain(raw);
+      expect(after.completions).toHaveLength(1);
     });
     register("complete corruption", async (harness) => {
       await harness.injectRaw("{complete invalid json}\n");
@@ -311,8 +316,18 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
     register("admission ordering", async (harness) => {
       const firstAdmitted = Promise.withResolvers<void>();
       const firstEffect = Promise.withResolvers<ConfirmedOutcome>();
-      const coordinator = createDeliveryCoordinator({ records: await harness.open() });
+      const records = await harness.open();
+      const coordinator = createDeliveryCoordinator({ records });
       const incoming = identity(harness.binding);
+      const waiting: HandledIdentity = {
+        sessionId: harness.binding.sessionId,
+        source: "dispatch",
+        eventId: "second-event",
+      };
+      const passedOver = (reason: string) => ({
+        admitted: Promise.resolve(),
+        effect: Promise.resolve({ kind: "passed-over", shown: false, reason } as const),
+      });
       const order: number[] = [];
       const first = coordinator.deliver({
         binding: harness.binding,
@@ -324,23 +339,19 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
       });
       const second = coordinator.deliver({
         binding: harness.binding,
-        identity: {
-          sessionId: harness.binding.sessionId,
-          source: "dispatch",
-          eventId: "second-event",
-        },
+        identity: waiting,
         effect: () => {
           order.push(2);
-          return {
-            admitted: Promise.resolve(),
-            effect: Promise.resolve({
-              kind: "passed-over",
-              shown: false,
-              reason: "second",
-            } as const),
-          };
+          return passedOver("second");
         },
       });
+      const passing = createDeliveryCoordinator({ records }).deliver({
+        binding: harness.binding,
+        identity: { ...waiting, eventId: "passing-event" },
+        effect: () => passedOver("passing"),
+      });
+      await passing.effect;
+      expect(order).toEqual([1]);
       firstAdmitted.resolve();
       await second.admitted;
       expect(order).toEqual([1, 2]);

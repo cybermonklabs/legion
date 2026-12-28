@@ -188,6 +188,22 @@ describe("inbound delivery policy", () => {
     expect(senderLabel(envelope({ source: "human" }))).toBe("human");
   });
 
+  test("a card says when the listener kept the message, until when it holds and how urgent it is", () => {
+    const { content } = renderInbound(
+      JSON.stringify(
+        envelope({
+          kept_at: Date.parse("2026-12-27T12:00:00Z"),
+          expires_at: Date.parse("2026-12-27T13:00:00Z"),
+          urgency: "high",
+        })
+      ),
+      reader
+    );
+    expect(decode(content)).toMatchObject({
+      envoy: { kept_at: "2026-12-27T12:00:00Z", by: "2026-12-27T13:00:00Z", urgency: "high" },
+    });
+  });
+
   test("offers a reply hint only for an agent envelope with a source session", () => {
     expect(replyWith(envelope({ source: "agent", source_session: "ses_agent" }))).toEqual({
       tool: "envoy_send",

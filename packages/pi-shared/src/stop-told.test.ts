@@ -208,17 +208,27 @@ const renderedPost = renderInbound(
   SESSION
 );
 
-async function accepting(accept: () => unknown, shown: ShownDelivery, frame = rendered) {
+const acceptOptions = (frame: typeof rendered, late: boolean | undefined) => ({
+  rendered: frame,
+  actorId: SESSION,
+  checkRecipient: () => undefined,
+  handled: () => false,
+  handle: () => undefined,
+  ...(late === undefined ? {} : { frame: { storedAt: AT, receivedAtMonotonicMs: 0, late } }),
+});
+
+async function accepting(
+  accept: () => unknown,
+  shown: ShownDelivery,
+  frame = rendered,
+  late?: boolean
+) {
   const read = frame === rendered ? thread : postThread;
   const { asked, dispatch } = service(() => read(shown), accept);
   const refusals: UserTurnRefusal["reason"][] = [];
   const accepted = await acceptUnlessStopped({
-    rendered: frame,
-    actorId: SESSION,
-    checkRecipient: () => undefined,
+    ...acceptOptions(frame, late),
     dispatch,
-    handled: () => false,
-    handle: () => undefined,
     warn: ({ reason }) => refusals.push(reason),
   });
   return { accepted, asked, refusals };
@@ -289,6 +299,57 @@ test("any other refusal is told as it is, and Dispatch is not read", async () =>
   expect(asked).toEqual([`accept ${MESSAGE}#1`]);
   expect(refusals).toEqual(["failed"]);
 });
+
+const NO_ANSWERS = [
+  ["a 503", new DispatchServiceError("UNAVAILABLE", 503, "later")],
+  ["no accepted sign-in", new DispatchServiceError("UNAUTHORIZED", 401, "no token")],
+  ["no route", new DispatchNoRouteError()],
+  ["no answer in time", new DOMException("timed out", "TimeoutError")],
+] as const;
+const throwing = (error: Error) => () => {
+  throw error;
+};
+
+test.each(NO_ANSWERS)(
+  "a message that comes back and whose accept gets %s is read, and the read decides",
+  async (_, error) => {
+    for (const late of [true, undefined]) {
+      const stopped = await accepting(throwing(error), told, rendered, late);
+      expect(stopped.accepted).toMatchObject({ stopped: { kind: "stop-not-known" } });
+      expect(stopped.asked).toEqual([`accept ${MESSAGE}#1`, `read ${MESSAGE} as ${SESSION}`]);
+      expect(stopped.refusals).toEqual([]);
+    }
+
+    const other = await accepting(throwing(error), {}, rendered, true);
+    expect(other.accepted).toBeUndefined();
+    expect(other.refusals).toEqual(["failed"]);
+  }
+);
+
+test.each(NO_ANSWERS)(
+  "a message that comes back stays open where its accept and the read both get %s",
+  async (_, error) => {
+    const { dispatch } = service(throwing(error), throwing(error));
+    const refusals: UserTurnRefusal["reason"][] = [];
+    const accepted = acceptUnlessStopped({
+      ...acceptOptions(rendered, true),
+      dispatch,
+      warn: ({ reason }) => refusals.push(reason),
+    });
+    await expect(accepted).rejects.toMatchObject({ name: "StopUnreadError", refused: false });
+    expect(refusals).toEqual([]);
+  }
+);
+
+test.each(NO_ANSWERS)(
+  "a first delivery whose accept gets %s is a card, and Dispatch is not read",
+  async (_, error) => {
+    const { accepted, asked, refusals } = await accepting(throwing(error), told, rendered, false);
+    expect(accepted).toBeUndefined();
+    expect(asked).toEqual([`accept ${MESSAGE}#1`]);
+    expect(refusals).toEqual(["failed"]);
+  }
+);
 
 const NOW = Date.parse("2026-12-10T00:00:00Z");
 const binding = { sessionId: SESSION, journalId: "journal" };

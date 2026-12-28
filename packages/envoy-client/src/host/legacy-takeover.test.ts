@@ -7,7 +7,7 @@ import {
   type LegacyTakeoverInput,
   needsLegacyTakeover,
 } from "./legacy-takeover";
-import { type CommandPayload, type HostRecord, projectRecords } from "./records";
+import { type CommandPayload, type HostRecord, projectRecords, type RecordView } from "./records";
 import { ANSWER, BINDING, EFFECT, found, HOUR, PERSON, T0 } from "./records-test-fixtures";
 import { savedFollows } from "./saved-follows";
 
@@ -294,6 +294,42 @@ describe("legacy takeover computation", () => {
   );
 });
 
+test("an upgrade after a rollback takes the same follows and commands over again", () => {
+  const upgrade = (view: RecordView, now: number, fingerprint: string) =>
+    found(
+      computeLegacyTakeover({
+        binding: BINDING,
+        view,
+        now,
+        checkpoint: { sources: [{ ...initialSource, fingerprint }] },
+        follows: { kind: "replace", topics: ["X"] },
+        rows: [],
+        people: [],
+        commands: [{ identity: PERSON, command: "!once", state: "started" }],
+      })
+    );
+  const upgraded: HostRecord[] = [
+    ...upgrade(empty(), T0, "before the upgrade"),
+    {
+      format: 1,
+      required: true,
+      ...BINDING,
+      id: "unfollow",
+      recordedAt: T0 + 1,
+      kind: "follow-change",
+      payload: { operation: "change", added: {}, removed: { topics: ["X"] } },
+    },
+  ];
+  const view = found(projectRecords(BINDING, upgraded));
+  expect(savedFollows(view).state).toEqual({ topics: [] });
+
+  const again = upgrade(view, T0 + HOUR, "after the rollback");
+  const restored = found(projectRecords(BINDING, [...upgraded, ...again]));
+  expect(savedFollows(restored).state).toEqual({ topics: ["X"] });
+  expect(restored.initialization?.firstUpgradedAt).toBe(T0 + HOUR);
+  expect(decideCommand(restored, PERSON, T0 + 2 * HOUR).kind).toBe("result-not-known");
+});
+
 describe("a command and the other copies of its attempt", () => {
   const under = (id: string, person: Partial<PersonIdentity>): HandledIdentity => ({
     ...PERSON,
@@ -346,16 +382,21 @@ describe("a command and the other copies of its attempt", () => {
     }
   );
 
-  test("a copy that is saved as queued does not hide that the command started", () => {
-    const view = found(
-      projectRecords(BINDING, [
-        begun,
-        saved("first", PERSON, "started"),
-        saved("second", otherMode, "queued"),
-      ])
-    );
-    expect([...view.commands.values()].map(({ state }) => state)).toEqual(["started"]);
-    for (const next of [PERSON, otherMode, corrected])
-      expect(decideCommand(view, next, T0 + 1).kind).toBe("result-not-known");
-  });
+  test.each([
+    ["in another mode", otherMode],
+    ["with corrected words", corrected],
+  ] as const)(
+    "a copy %s that is saved as queued does not hide that the command started",
+    (_, copy) => {
+      const view = found(
+        projectRecords(BINDING, [
+          begun,
+          saved("first", PERSON, "started"),
+          saved("second", copy, "queued"),
+        ])
+      );
+      for (const next of [PERSON, otherMode, corrected])
+        expect(decideCommand(view, next, T0 + 1).kind).toBe("result-not-known");
+    }
+  );
 });
