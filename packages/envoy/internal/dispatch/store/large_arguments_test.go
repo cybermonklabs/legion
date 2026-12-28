@@ -105,7 +105,7 @@ func TestAnAbortMarkedReleaseOverwritesNoLargeArguments(t *testing.T) {
 		}
 		return pool.pool.QueryRow(context.Background(), `select pg_backend_pid()`).Scan(&next)
 	})
-	backend := awaitRunning(t, watch, marker, false, 1, request)[0]
+	backend := awaitRunning(t, watch, marker, true, 1, request)[0]
 	request.End()
 	held := testwait.Receive(t, "the large statement's held cancel", proxy.Held)
 	if held.PID != backend {

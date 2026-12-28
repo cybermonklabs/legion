@@ -1137,7 +1137,7 @@ func abortRowExists(t *testing.T, watch *Pool, id int) bool {
 
 func awaitRunning(t *testing.T, watch *Pool, marker string, queued bool, want int, requests ...*aborttest.Request) []uint32 {
 	t.Helper()
-	predicate := "state = 'active'"
+	predicate := "wait_event = 'PgSleep'"
 	if queued {
 		predicate = lockwaittest.Waiting
 	}
