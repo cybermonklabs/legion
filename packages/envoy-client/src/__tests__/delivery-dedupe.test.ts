@@ -83,19 +83,8 @@ test("the outbox's topic copy and session copy of one event are one delivery, in
     [failedMentionCopy, topicCopy],
   ]) {
     const dedupe = createDeliveryDedupe();
-    const copies = [first, second].map((copy, index) =>
-      process.env.LEGION_TEST_DISTINCT_ISSUE_COPY_IDENTITIES === "1" &&
-      (first === projectCopy || second === projectCopy)
-        ? {
-            ...copy,
-            event_id: `dispatch-42-copy-${index}`,
-            dedupe_key: `dispatch-42-copy-${index}`,
-          }
-        : copy
-    );
-    const claims = copies.map((copy) => dedupe.claim(copy));
-    expect(claims[0]).toBeDefined();
-    expect(claims[1]).toBeUndefined();
+    expect(dedupe.claim(first)).toBeDefined();
+    expect(dedupe.claim(second)).toBeUndefined();
   }
 });
 

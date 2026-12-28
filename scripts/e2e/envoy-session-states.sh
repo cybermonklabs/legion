@@ -258,7 +258,7 @@ cleanup() {
     [ "$status" -ne 0 ] || { status=1 check=process-sweep; }
   }
   if [ -n "$database" ]; then
-    psql "$pg_dsn" -X -q -v ON_ERROR_STOP=1 -c "drop database if exists \"$database\"" >/dev/null 2>&1 ||
+    psql_env pg_dsn -X -q -v ON_ERROR_STOP=1 -c "drop database if exists \"$database\"" >/dev/null 2>&1 ||
       echo "could not drop database $database; drop it by hand" >&2
   fi
   rm -rf "$work"
@@ -623,11 +623,11 @@ watch_exceptions
 
 if [ -n "$needs_dispatch" ]; then
   database=envoy_session_states_$$_$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')
-  psql "$pg_dsn" -X -q -v ON_ERROR_STOP=1 -c "create database \"$database\"" >/dev/null ||
+  psql_env pg_dsn -X -q -v ON_ERROR_STOP=1 -c "create database \"$database\"" >/dev/null ||
     fail "could not create database $database in ENVOY_SESSION_STATES_PG_DSN"
   run_database_url database_url ENVOY_SESSION_STATES_PG_DSN "$pg_dsn" "$database" \
     "the run creates and drops a database there" || fail "$database_url"
-  psql "$database_url" -X -q -v ON_ERROR_STOP=1 -c 'create extension if not exists vector' >/dev/null ||
+  psql_env pg_dsn -X -q -v ON_ERROR_STOP=1 -c "\\connect \"$database\"" -c 'create extension if not exists vector' >/dev/null ||
     fail "the database $database has no pgvector; ENVOY_SESSION_STATES_PG_DSN must name a PostgreSQL carrying it"
   mkdir -p "$work/web-dist"
   keep_port dispatch_keeper dispatch_port
@@ -639,7 +639,7 @@ if [ -n "$needs_dispatch" ]; then
     DISPATCH_SIGNING_KEY="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
     DISPATCH_WEB_DIST="$work/web-dist" ENVOY_URL="http://127.0.0.1:$port_a"
     ENVOY_TOKEN="$(cat "$work/envoy-token")" ENVOY_SESSION_LIVE_WINDOW="$live_window"
-    ENVOY_SESSION_GONE_HORIZON="$gone_horizon" NATS_URLS="$nats_url" ENVOY_MACHINE_ID=dispatch-local
+    ENVOY_SESSION_GONE_HORIZON="$gone_horizon" NATS_URLS="$nats_url"
     "${dispatch_identity_dispatch_env[@]}")
   setting_flags "${dispatch_settings[@]}"
   start_kept dispatch dispatch_keeper DISPATCH_LISTEN_FD "${setting_flags[@]}" -- \
@@ -1079,7 +1079,7 @@ role_forwards() {
 role_forwards_at_least() { [ "$(role_forwards "$1")" -ge "$2" ]; }
 
 outbox_event() {
-  psql "$database_url" -X -At -q -v ON_ERROR_STOP=1 -c \
+  psql_env pg_dsn -X -At -q -v ON_ERROR_STOP=1 -c "\\connect \"$database\"" -c \
     "select $3 from events where issue_key = '$1' and type = 'comment.created'
        and actor ->> 'kind' = 'user' and payload::text like '%$2%'"
 }

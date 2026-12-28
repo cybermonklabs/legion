@@ -54,17 +54,7 @@ func openBeforeIssueSessions(t *testing.T) *store.Store {
 		}
 		storetest.WithBuildDeadline(database)
 		defer database.Pool.Close()
-		if err := database.MigrateThrough(ctx, before); err != nil {
-			return err
-		}
-		if _, err := database.Pool.Exec(ctx, `create table event_message_ids (
-			event_id bigint primary key references events(id) on delete cascade,
-			message_id_value uuid not null,
-			message_id_form smallint check (message_id_form in (1, 2))
-		)`); err != nil {
-			return fmt.Errorf("create the companion for the current event broker: %w", err)
-		}
-		return nil
+		return database.MigrateThrough(ctx, before)
 	})
 }
 
@@ -90,13 +80,12 @@ const loadedPairs = `
 	                 group by 1, 2)
 	select (select count(*) from logged),
 	       (select count(*) from (select * from stored except all select * from logged) extra),
-	       (select count(*) from (select * from logged except all select * from stored) missing),
-	       (select count(*) from issue_sessions_fill)`
+	       (select count(*) from (select * from logged except all select * from stored) missing)`
 
 func checkLoadedPairs(t testing.TB, database *store.Store, counts Counts) {
 	t.Helper()
-	var logged, extra, missing, owed int64
-	if err := database.Pool.QueryRow(t.Context(), loadedPairs).Scan(&logged, &extra, &missing, &owed); err != nil {
+	var logged, extra, missing int64
+	if err := database.Pool.QueryRow(t.Context(), loadedPairs).Scan(&logged, &extra, &missing); err != nil {
 		t.Fatalf("read the loaded pairs: %v", err)
 	}
 	if logged == 0 {
@@ -105,9 +94,6 @@ func checkLoadedPairs(t testing.TB, database *store.Store, counts Counts) {
 	if extra+missing > 0 {
 		t.Errorf("issue_sessions differs from main's group by over the loaded events: it holds %d rows the group by does not, and lacks %d of the group by's %d",
 			extra, missing, logged)
-	}
-	if owed != 0 {
-		t.Errorf("issue_sessions_fill holds %d rows after the load, want none: a database the server migrated on an empty log owes no fill", owed)
 	}
 	if rows, held := counts["issue_sessions"]; !held {
 		t.Errorf("the load's counts hold no issue_sessions: %v", counts.Lines())

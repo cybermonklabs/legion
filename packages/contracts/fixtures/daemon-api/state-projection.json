@@ -46,7 +46,6 @@
         "dispatch_token_broker": true,
         "projects": {
           "LEGION": {
-            "slack_channels": [],
             "memory": {
               "config_files": []
             },
@@ -226,7 +225,6 @@
           "dispatch_token_broker": true,
           "projects": {
             "LEGION": {
-              "slack_channels": [],
               "memory": {
                 "config_files": []
               },
@@ -405,7 +403,6 @@
           "dispatch_token_broker": true,
           "projects": {
             "LEGION": {
-              "slack_channels": [],
               "memory": {
                 "config_files": []
               },
@@ -581,7 +578,6 @@
           "dispatch_token_broker": true,
           "projects": {
             "LEGION": {
-              "slack_channels": [],
               "memory": {
                 "config_files": []
               },
@@ -761,7 +757,6 @@
           "dispatch_token_broker": true,
           "projects": {
             "LEGION": {
-              "slack_channels": [],
               "memory": {
                 "config_files": []
               },
@@ -941,7 +936,6 @@
           "dispatch_token_broker": true,
           "projects": {
             "LEGION": {
-              "slack_channels": [],
               "memory": {
                 "config_files": []
               },
@@ -1121,7 +1115,6 @@
           "dispatch_token_broker": true,
           "projects": {
             "LEGION": {
-              "slack_channels": [],
               "memory": {
                 "config_files": []
               },
@@ -1301,7 +1294,6 @@
           "dispatch_token_broker": true,
           "projects": {
             "LEGION": {
-              "slack_channels": [],
               "memory": {
                 "config_files": []
               },
@@ -1478,7 +1470,6 @@
           "dispatch_token_broker": true,
           "projects": {
             "LEGION": {
-              "slack_channels": [],
               "memory": {
                 "config_files": []
               },
@@ -1660,7 +1651,6 @@
           "dispatch_token_broker": true,
           "projects": {
             "LEGION": {
-              "slack_channels": [],
               "memory": {
                 "config_files": []
               },
@@ -1844,7 +1834,6 @@
           "dispatch_token_broker": true,
           "projects": {
             "LEGION": {
-              "slack_channels": [],
               "memory": {
                 "config_files": []
               },
@@ -2033,7 +2022,6 @@
           "dispatch_token_broker": true,
           "projects": {
             "LEGION": {
-              "slack_channels": [],
               "memory": {
                 "config_files": []
               },
@@ -2213,7 +2201,6 @@
           "dispatch_token_broker": true,
           "projects": {
             "LEGION": {
-              "slack_channels": [],
               "memory": {
                 "config_files": []
               },
@@ -2393,7 +2380,6 @@
           "dispatch_token_broker": true,
           "projects": {
             "LEGION": {
-              "slack_channels": [],
               "memory": {
                 "config_files": []
               },
@@ -2574,7 +2560,6 @@
           "dispatch_token_broker": true,
           "projects": {
             "LEGION": {
-              "slack_channels": [],
               "memory": {
                 "config_files": []
               },
@@ -2754,7 +2739,6 @@
           "dispatch_token_broker": true,
           "projects": {
             "LEGION": {
-              "slack_channels": [],
               "memory": {
                 "config_files": []
               },
@@ -2934,7 +2918,6 @@
           "dispatch_token_broker": true,
           "projects": {
             "LEGION": {
-              "slack_channels": [],
               "memory": {
                 "config_files": []
               },
@@ -3114,7 +3097,6 @@
           "dispatch_token_broker": true,
           "projects": {
             "LEGION": {
-              "slack_channels": [],
               "memory": {
                 "config_files": []
               },
@@ -3265,7 +3247,6 @@
       "dispatch_token_broker": true,
       "projects": {
         "LEGION": {
-          "slack_channels": [],
           "memory": {
             "config_files": []
           },
@@ -3456,7 +3437,6 @@
         "dispatch_token_broker": true,
         "projects": {
           "LEGION": {
-            "slack_channels": [],
             "memory": {
               "config_files": []
             },

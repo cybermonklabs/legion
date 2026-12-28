@@ -170,18 +170,6 @@ func correctListenerDurable(ctx context.Context, client *bus.Client, info *nats.
 		return err
 	}
 	corrected := info.Config
-	privateRecords := contracts.PrivateSubject("*", contracts.DispatchRecordTopicPrefix+">")
-	coversPrivate := func(filters []string) bool {
-		for _, filter := range filters {
-			if bus.SubjectContains(filter, privateRecords) {
-				return true
-			}
-		}
-		return false
-	}
-	if (bus.SubjectContains(info.Config.FilterSubject, privateRecords) || coversPrivate(info.Config.FilterSubjects)) && !coversPrivate(subjects) {
-		subjects = append(append([]string(nil), subjects...), privateRecords)
-	}
 	applyListenerConsumerPolicy(&corrected, subjects)
 	if reflect.DeepEqual(corrected, info.Config) {
 		return nil
@@ -314,12 +302,12 @@ func durableUnbound(info *nats.ConsumerInfo, client *bus.Client) bool {
 
 const durableProbeConfirm = 250 * time.Millisecond
 
-func durableProbe(ctx context.Context, client *bus.Client, consumer string) error {
+func durableProbe(ctx context.Context, client *bus.Client, consumer string, onBound ...func(*nats.ConsumerInfo, time.Time)) error {
 	for read := range 2 {
 		if read > 0 && clock.Real().Sleep(ctx, durableProbeConfirm) != nil {
 			return nil
 		}
-		info, err := durableInfo(ctx, client, consumer)
+		info, at, err := durableInfoWithTime(ctx, client, consumer)
 		if err != nil {
 			if errors.Is(err, nats.ErrConsumerNotFound) {
 				return err
@@ -327,6 +315,12 @@ func durableProbe(ctx context.Context, client *bus.Client, consumer string) erro
 			return nil
 		}
 		if !durableUnbound(info, client) {
+			if ctx.Err() != nil {
+				return nil
+			}
+			for _, bound := range onBound {
+				bound(info, at)
+			}
 			return nil
 		}
 	}
@@ -372,11 +366,14 @@ const (
 )
 
 func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, storedSeq uint64, heldForConsumer bool) (durableVerdict, int) {
-	if strings.HasPrefix(subject, contracts.PrivatePrefix) {
-		return durableAcknowledge, 0
-	}
 	if strings.HasPrefix(subject, contracts.RoleTopicPrefix) {
 		return durableDeliver, 0
+	}
+	if session, underForm := formSession(subject); underForm {
+		if session == "" {
+			return durableAcknowledge, 0
+		}
+		return agentSubjectNeedsDelivery(cfg, session, storedSeq, heldForConsumer)
 	}
 	if strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
 		return agentSubjectNeedsDelivery(cfg, agentSubjectSession(subject), storedSeq, heldForConsumer)
@@ -413,9 +410,9 @@ func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, sto
 	return durableAcknowledge, skipped
 }
 
-// agentSubjectNeedsDelivery is durableNeedsDelivery for sessionID's agent subject. Every message
-// on it is the session's own consumer's to deliver, so this listener delivers none of them; what
-// it decides is whether that consumer took the copy.
+// agentSubjectNeedsDelivery is durableNeedsDelivery for sessionID's agent subject, or one of its
+// per-session forms. Every message on it is the session's own consumer's to deliver, so this
+// listener delivers none of them; what it decides is whether that consumer took the copy.
 //
 // A copy whose session has a cached record that is not past the gone horizon, and whose consumer
 // that record says holds the copy (session.SessionEntry.ConsumerHoldsStored), is held for that
@@ -465,6 +462,9 @@ func agentSubjectNeedsDelivery(cfg listenerDeliveryHandlerConfig, sessionID stri
 }
 
 func agentSubjectSession(subject string) string {
+	if form, ok := contracts.PerSessionFormOf(subject); ok {
+		return form.Session
+	}
 	if twin, ok := contracts.LegacyTwin(subject); ok {
 		subject = twin
 	}

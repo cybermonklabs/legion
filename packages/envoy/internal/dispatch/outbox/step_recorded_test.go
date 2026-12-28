@@ -36,9 +36,7 @@ const recordIssueKey = "TT-1"
 
 func recordWrite(t *testing.T, handler http.Handler, path string, body map[string]any) {
 	t.Helper()
-	issue, _, _ := strings.Cut(strings.TrimPrefix(path, "/api/v1/issues/"), "/")
-	project, _, _ := strings.Cut(issue, "-")
-	body["actor"] = map[string]any{"kind": "session", "id": "legion-daemon:" + project}
+	body["actor"] = map[string]any{"kind": "session", "id": "legion-daemon:TT"}
 	data, err := json.Marshal(body)
 	if err != nil {
 		t.Fatalf("encode the write of %s: %v", path, err)
@@ -207,7 +205,7 @@ func TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone(t *testing.T) {
 		if err := json.Unmarshal([]byte(envelope.Payload), &carried); err != nil {
 			t.Fatalf("decode the event of %s as a model.Event: %v", message.Subject, err)
 		}
-		rebuilt, subjects, err := Envelope(carried, "", model.ProjectPublic)
+		rebuilt, subjects, err := Envelope(carried, "")
 		if err != nil || !reflect.DeepEqual(rebuilt, envelope) || !slices.Equal(subjects, []string{message.Subject}) {
 			t.Fatalf("Envelope of the event on %s answers %+v (%v) on %v, want the envelope published, %+v, on %s alone",
 				message.Subject, rebuilt, err, subjects, envelope, message.Subject)
@@ -356,7 +354,7 @@ func TestARecordRowInFlightIsNotReadTwice(t *testing.T) {
 				return pendingEvent{}, false, excluded
 			}
 			first, read, _ := readOf("the first batch's read")
-			if !read || first.record == nil || *first.record != (recordIssue{key: recordIssueKey, project: "TT", visibility: model.ProjectPublic}) ||
+			if !read || first.record == nil || *first.record != (recordIssue{key: recordIssueKey, project: "TT"}) ||
 				first.owner != recordLanePrefix+strconv.FormatInt(id, 10) || first.event.IssueKey != nil || first.event.Project != "" {
 				t.Fatalf("the first batch read record event %d as %+v (read %v), want it on its own lane %s%d, about %s of TT, with no issue key or project of its own",
 					id, first, read, recordLanePrefix, id, recordIssueKey)
@@ -398,7 +396,7 @@ func TestAStepSummaryReadsChangedAsTheStoreNamesIt(t *testing.T) {
 
 func TestARecordRowOfAnotherTypeHasNoEnvelope(t *testing.T) {
 	t.Parallel()
-	record := &recordIssue{key: recordIssueKey, project: "TT", visibility: model.ProjectPublic}
+	record := &recordIssue{key: recordIssueKey, project: "TT"}
 	actor := model.Actor{Kind: "session", ID: "legion-daemon:TT"}
 	if item, err := envelope(model.Event{ID: 7, Type: "result.recorded", Actor: actor, Payload: map[string]any{"issue": recordIssueKey}}, "", record); err == nil {
 		t.Fatalf("a record row of type result.recorded was built for %s, want no envelope", item.Topic)

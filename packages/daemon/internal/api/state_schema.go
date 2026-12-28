@@ -8,11 +8,7 @@ import (
 
 func (State) PrepareJSONSchema(schema *jsonschema.Schema) error {
 	stateWireNonNull(schema, "issues", "pendingStatusWrites", "heldOutboxRows", "capabilities", "consumers", "wakesWaiting")
-	stateWireOptional(schema, "wakesWaiting", "claimsToRefresh", "intakeGiveUps")
-	standIn := jsonschema.Schema{}
-	standIn.AddType(jsonschema.Array)
-	standIn.WithMaxItems(0)
-	schema.Properties["strandedClaims"] = standIn.ToSchemaOrBool()
+	stateWireOptional(schema, "intakeGiveUps")
 	return nil
 }
 
@@ -62,19 +58,7 @@ func (TaskCountsView) PrepareJSONSchema(schema *jsonschema.Schema) error {
 }
 
 func (PhaseView) PrepareJSONSchema(schema *jsonschema.Schema) error {
-	stateWireOptional(schema, "pass")
 	stateWireStandIn(schema, "rounds", roundsStandIn)
-	return nil
-}
-
-func (PullRequestView) PrepareJSONSchema(schema *jsonschema.Schema) error {
-	stateWireStandIn(schema, "fixAttempts", fixAttemptsStandIn)
-	return nil
-}
-
-func (SetPullRequestView) PrepareJSONSchema(schema *jsonschema.Schema) error {
-	delete(schema.Properties, "fixAttempts")
-	stateWireOptional(schema, "fixAttempts")
 	return nil
 }
 
@@ -85,13 +69,7 @@ func (WaitingLineView) PrepareJSONSchema(schema *jsonschema.Schema) error {
 	return nil
 }
 
-func (CheckView) PrepareJSONSchema(schema *jsonschema.Schema) error {
-	stateWireOptional(schema, "role")
-	return nil
-}
-
 func (Settings) PrepareJSONSchema(schema *jsonschema.Schema) error {
-	stateWireStandIn(schema, "max_fix_attempts", maxFixAttemptsStandIn)
 	stateWireStandIn(schema, "review_round_cap", reviewRoundCapStandIn)
 	return nil
 }

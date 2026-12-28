@@ -18,18 +18,16 @@ import (
 
 func TestStateSchemaHooksDescribeActualMarshalVariants(t *testing.T) {
 	for _, value := range []any{
-		State{}, State{wakesWaitingHidden: true, claimsToRefreshHidden: true, intakeGiveUpsHidden: true},
-		withStrandedClaimsStandIn(State{}),
+		State{}, State{intakeGiveUpsHidden: true},
 		ObservedState{}, IntakeGiveUpsView{}, Issue{},
-		Admission{}, Admission{treesHidden: true, heldHidden: true},
+		Admission{},
 		RepositoriesView{}, RepositoriesView{narrowed: true},
 		TaskCountsView{}, TaskCountsView{roundsShown: true},
-		PhaseView{}, PhaseView{passHidden: true, roundsShown: true},
-		PullRequestView{}, PullRequestView{fixAttemptsShown: true},
-		SetPullRequestView{PullRequestView: PullRequestView{fixAttemptsShown: true}},
+		PhaseView{}, PhaseView{roundsShown: true},
+		PullRequestView{}, SetPullRequestView{},
 		WaitingLineView{}, WaitingLineView{LegacyRootRank: "rank", showRootRank: true},
-		CheckView{}, CheckView{roleHidden: true},
-		Settings{}, Settings{maxFixAttemptsShown: true, reviewRoundCapShown: true},
+		CheckView{},
+		Settings{}, Settings{reviewRoundCapShown: true},
 		PriorityView(record.NoPriority), PriorityView(record.P0), PriorityView(record.P3),
 		record.AdmissionBlock{}, record.AdmissionRank{}, record.BlockedIssue{},
 		StartWaitView{Role: claim.RoleImplementer, Token: "claim"}, StartWaitView{Role: claim.RoleImplementer, asRole: true},
@@ -65,8 +63,6 @@ func TestStateSchemaHooksRejectImpossibleCustomWireValues(t *testing.T) {
 		{"start wait missing token", StartWaitView{}, `{"role":"implementer"}`},
 		{"task rounds", TaskCountsView{}, `{"pass":1,"rounds":2}`},
 		{"worker rounds", PhaseView{}, `{"claim":{"session":"","state":"","pluginContract":0},"pass":1,"rounds":2}`},
-		{"pull request attempts", PullRequestView{}, `{"repo":"","number":0,"head":"","state":"","fixAttempts":1}`},
-		{"set pull request attempts", SetPullRequestView{}, `{"repo":"","number":0,"head":"","state":"","linked":false,"fixAttempts":0}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			document, err := validator.UnmarshalJSON(strings.NewReader(tc.wire))
@@ -77,29 +73,6 @@ func TestStateSchemaHooksRejectImpossibleCustomWireValues(t *testing.T) {
 				t.Fatalf("%T schema accepted impossible wire value %s", tc.value, tc.wire)
 			}
 		})
-	}
-}
-
-func TestStateSchemaHooksPreserveOnlyTheEmptyStrandedClaimsStandIn(t *testing.T) {
-	schema := reflectedWireSchema(t, State{})
-	for _, state := range []State{State{}, withStrandedClaimsStandIn(State{})} {
-		body, err := json.Marshal(state)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var document map[string]any
-		if err := json.Unmarshal(body, &document); err != nil {
-			t.Fatal(err)
-		}
-		if err := schema.Validate(document); err != nil {
-			t.Fatalf("actual state %s: %v", body, err)
-		}
-		for _, invalid := range []any{nil, []any{map[string]any{}}, map[string]any{}} {
-			document["strandedClaims"] = invalid
-			if err := schema.Validate(document); err == nil {
-				t.Errorf("strandedClaims accepted %#v, want only an omitted key or []", invalid)
-			}
-		}
 	}
 }
 

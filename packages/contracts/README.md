@@ -1,8 +1,16 @@
 # @legion/contracts
 
-This package has no release of its own, so nothing renders its changelog entries:
-each stays readable as the fragment file that holds it, under `.changes/unreleased/`.
-`CHANGELOG.md` is the history before that and stops where the fragments begin.
+This package has no release of its own, so it takes no changelog entries.
+`CHANGELOG.md` is history.
+
+## Browser imports
+
+Import Going constants and event types from `@legion/contracts/going`; the root exports remain available.
+The Going subpath loads no schemas or CLI specifications.
+`@legion/contracts/dispatch-api-constants` exports `AGENT_INTERRUPT_NO_ANSWER_CAUSES` and the synchronous `readAgentInterruptNoAnswerCause(payload)`.
+The reader returns a known cause only when `code` is `AGENT_NO_ANSWER` and `error` is a string.
+It accepts extra fields and an empty error string, and returns `undefined` for malformed responses, absent or unknown causes, arrays, null and primitives.
+Callers that need full response validation can still use `AgentInterruptNoAnswerResponseSchema`.
 
 ## Commands
 
@@ -15,7 +23,10 @@ Run each from this directory.
 
 - `bun run gen:go` creates missing output directories and rewrites the files `scripts/gen-go.ts` generates.
   `bun run check:go` names a stale one without changing any generated files in the checkout.
-  The daemon-state models use the pinned `//bazel/tools:go-jsonschema` tool.
+  The daemon-state models come from go-jsonschema v0.24.1, which `tools/pinned/go-jsonschema` pins: `go tool` runs it with `GOWORK=off`, or `LEGION_GO_JSONSCHEMA` names the executable, as `//packages/contracts:check_go` does.
+
+- `bun run gen:go:envoy-web` writes every output but the daemon-state models, so it needs no Go.
+  The Envoy image's web stage runs it, and so does `packages/envoy/scripts/build-dispatch-build.sh` at a commit that has it.
 
 - `bun run gen:api` renders `src/dispatch-api.generated.ts` and `src/dispatch-api-v2.generated.ts` again;
   a default developer `bun install` at the repository root runs it through the root `package.json`'s postinstall.
@@ -43,9 +54,12 @@ Change the source and regenerate; never edit these by hand.
   `listenerwire/legion_project_token_generated.go` (`LegionProjectToken` and
   `ProjectWakeSubject`, from `src/legion-roles.ts` and `src/envoy-native-subjects.ts`) and
   `listenerwire/native/subjects_generated.go`, `records_generated.go`, `frames_generated.go`,
-  `role_chain_generated.go` and `marks_generated.go` (the words and bounds of
-  `src/envoy-native-*.ts`, whose vectors are in `fixtures/envoy-native/`),
-  and here `src/block-schema.generated.ts` and `src/envelope.generated.ts`.
+  `role_calls_generated.go`, `role_chain_generated.go`, `marks_generated.go` and
+  `roles_generated.go` (the words and bounds of `src/envoy-native-*.ts`, whose vectors are in
+  `fixtures/envoy-native/`) and `launcherwire/launcher_generated.go` (the launcher's local
+  connection and the saved requests, from `schemas/launcher.schema.json`),
+  and here `src/block-schema.generated.ts`, `src/envelope.generated.ts` and
+  `src/launcher.generated.ts`.
 
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
@@ -145,7 +159,7 @@ Sender routing names `session_id` and the concrete notification `subject` on whi
 A session or inherited form's is the refusing context with `mailbox_subject` and `mailbox_seq`, so two predecessor mailboxes at one sequence remain distinct, while a repeated report retains its identity.
 A role form's is `mailbox_stream_id`, `mailbox_subject` and `mailbox_seq`, with no part of the holder pair, so a record stored after a holder change names the same copy, and a reused subject and sequence under another stream identity names another.
 
-Every decoder of a native record's body in `src/envoy-native-*.ts` (presence, positions, transfer states and topics, dead letters, role receipt answers, the catch-up forms, the role service's chain request and answer, and the context operation's JSON forms) reads it with one reader, `RecordReader` in `src/envoy-native-record-reader.ts`, the twin of Go's `readRecord` in `listenerwire/native/records.go`.
+Every decoder of a native record's body in `src/envoy-native-*.ts` (presence, positions, transfer states and topics, dead letters, role lease reads, the calls of a role holder, the catch-up forms, the role service's chain request and answer, and the context operation's JSON forms) reads it with one reader, `RecordReader` in `src/envoy-native-record-reader.ts`, the twin of Go's `readRecord` in `listenerwire/native/records.go`.
 Each takes the body's bytes, which it decodes strictly, or a string, which it refuses when it holds a lone surrogate, and refuses a body that is not UTF-8, as Go does, where a lenient decoder would read U+FFFD in place of the bytes.
 Of two fields a record does not name, the refusal names the first in the byte order of their UTF-8, as Go's does, so one body is refused alike in both languages.
 The shared vectors in `fixtures/envoy-native/` hold both readers to these refusals; a vector's `splice` puts raw bytes in place of a marker in its text, and its `reason` ends each decoder's refusal.

@@ -104,10 +104,6 @@
             "value": "0.0.0.0"
           },
           {
-            "name": "DISPATCH_NATIVE_REMOVAL_STEP",
-            "value": "off"
-          },
-          {
             "name": "NATS_URLS",
             "value": "nats://example-hub.example-tailnet.ts.net:4222"
           },
@@ -118,10 +114,6 @@
           {
             "name": "NATS_NKEY_SEED_FILE",
             "value": "/var/run/secrets/envoy/nats-seed"
-          },
-          {
-            "name": "ENVOY_MACHINE_ID",
-            "value": "example-dispatch"
           },
           {
             "name": "ENVOY_NATS_SOCKS5_PROXY",

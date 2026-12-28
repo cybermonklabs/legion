@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsversion"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -45,7 +46,7 @@ const (
 	// names no listener and does not route delivery.
 	InterestBucket = "envoy_interests"
 	// RoleClaimBucket holds each role lane's claim, its holder session, keyed by role
-	// (internal/store).
+	// (internal/store). The two records under RoleGroupKeys belong beside the claims.
 	RoleClaimBucket = "envoy_roles"
 	// SessionBucket holds each live session's registration, keyed by session id
 	// (internal/session).
@@ -118,6 +119,33 @@ const (
 	// Dispatch and the listeners. Before a listener first sees a synced listing, a missing or
 	// unsynced bucket is absent; thereafter either is a failed read.
 	PrivateProjectsBucket = topology.PrivateProjectsBucket
+	// RoleLeasesBucket holds the role service's leases, each role's holder and epoch, and
+	// RoleSuccessionBucket its succession records. No program of this module opens either; the
+	// account layout places each in an account of its own (natslayout).
+	RoleLeasesBucket     = "envoy_role_leases"
+	RoleSuccessionBucket = "envoy_role_succession"
+)
+
+// The three keys of RoleLeasesBucket that only the held operator writes, each under a hold: the
+// keys of the groups whose dropped leases were rebuilt, the hold's barrier key, and the record that
+// the accounts moved. Every other grant natsgrant builds denies each one its publish allow
+// overlaps (natsgrant.WithRoleLeaseKeyDeny). The barrier key is the literal key of this bucket
+// alone; a barrier key of another bucket is no role-lease key.
+const (
+	RoleLeaseDroppedRebuiltKeys = "$KV." + RoleLeasesBucket + ".dropped.rebuilt.>"
+	RoleLeaseHoldBarrierKey     = "$KV." + RoleLeasesBucket + ".hold.barrier"
+	RoleLeaseAccountsMovedKey   = "$KV." + RoleLeasesBucket + ".accounts.moved"
+)
+
+// The keys in RoleClaimBucket of the two records that say who serves a role, the listener or the role
+// service (internal/roles, Group). Nothing in this build writes or reads them. RoleGroupKeys is the
+// subject filter of both and matches no claim: once a record exists, a scan of the claims has to pass
+// over what it matches. A missing record counts as one that says moving. Without RoleGroupSmall no role
+// at all is served, since only its list says which group a role is in.
+const (
+	RoleGroupSmall = "group.small"
+	RoleGroupRest  = "group.rest"
+	RoleGroupKeys  = "group.*"
 )
 
 // ListenerBuckets reports the KV buckets envoy-listener opens, in the order its NATS grant lists
@@ -271,11 +299,46 @@ const ExceptionTopicPrefix = NotificationTopicPrefix + "envoy.exceptions."
 // that adds a subject transform, until the host's sessions connect through the auth service.
 const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 
+// The writer hold's two stream barriers: the message the held operator stores in the notification
+// stream, and the one it stores in the mailbox stream, each to mark where the hold began. Only the
+// held operator publishes either (natsgrant's operatorHeldRows). Every grant built on the listener
+// grant denies both: Dispatch's through natsgrant.FamilyDeny, each other one from listenerGrant.
+const (
+	NotificationsHoldBarrier = NotificationTopicPrefix + "envoy.hold.barrier"
+	MailboxHoldBarrier       = NotificationTopicPrefix + "envoy.mailbox.hold.barrier"
+)
+
+// The protected families of fan-out and of the role service's storage identity in the notification
+// stream, each written by that identity alone: fan-out's own lane and its authority records, and
+// the role service's dead letters, whose r token sets them apart from catch-up's.
+const (
+	FanoutTopicPrefix      = NotificationTopicPrefix + "envoy.fanout."
+	AuthorityTopicPrefix   = NotificationTopicPrefix + "envoy.authority."
+	RoleDeadLetterSubjects = NotificationTopicPrefix + "envoy.deadletter.r.*.*"
+)
+
+// CatchupSessionSubjects are catch-up's subjects of every session, envoy.catchup.v1.<session
+// id>.session.>, which no client but a session's own native user publishes on, and that one only
+// for its own session.
+const CatchupSessionSubjects = native.CatchupPrefix + "*.session.>"
+
+// CatchupCensusSubject is catch-up's census subject, which stays in the account it is published
+// in: no import or export of the account layout carries it.
+const CatchupCensusSubject = "envoy.catchup.census"
+
+// FanoutCheckpointKeyPrefix begins the key of each checkpoint in fan-out's state bucket, and
+// FanoutReadinessKey is the key fan-out writes its readiness at in the same bucket.
+const (
+	FanoutCheckpointKeyPrefix = "checkpoint."
+	FanoutReadinessKey        = "readiness"
+)
+
 // LegionWakeTopic is the shared topic the listener reports a wake of a released Legion issue pod
 // on: a message published to a role topic with no live holder, a message sent to the agent
 // subject of a session that is gone, a message published on a topic a gone session follows, and
 // the listener's own `listener_ready`. A report of a known project goes on that project's wake
-// subject too, notifications.legion.<token>.wake (contracts.LegionWakeSubject). Each is a leaf
+// subject too, notifications.legion.<token>.wake (contracts.LegionWakeSubject), except from a
+// listener under ENVOY_LISTENER_ROLE=host, which stores the shared copy alone. Each is a leaf
 // under notifications.legion.>, which the stream already carries, so it is retained with no stream
 // change and no new grant. Only the listener sees these, and it does not know which daemon owns a
 // session: every Legion daemon consumes the topic on a durable of its own and acts only on a
@@ -297,6 +360,13 @@ func IsLegionWakeSubject(topic string) bool {
 	rest, legion := strings.CutPrefix(topic, contracts.LegionNoticeTopicPrefix)
 	token, wake := strings.CutSuffix(rest, ".wake")
 	return legion && wake && token != "" && !strings.Contains(token, ".")
+}
+
+// PrivateLegionWakeSubjects are the private wake lane's subjects: private.*. followed by every
+// project's wake subject (contracts.LegionWakeSubject). No program of this module publishes on the
+// lane; the account layout crosses it from fan-out's account (natslayout).
+func PrivateLegionWakeSubjects() string {
+	return "private.*." + contracts.LegionWakeSubject("*")
 }
 
 // LegionReportSubject is where the listener stores its reports to a Legion daemon of project about
@@ -407,15 +477,17 @@ func listenerName(prefix, machineID string) string {
 // ListenerQueue) can be the names of another id, or that NATS refuses, for a listener in the fixed
 // naming mode (consumernames.ModeFixed: ENVOY_CONSUMER_NAMES unset or fixed). An id that holds
 // machineIDEscape can spell the escape of a dot in another id, and then the two ids share one
-// durable and one queue group. An id whose durable, listener-<id>, is over NATS's 255-byte limit
+// durable and one queue group. An id whose durable is ListenerCIRepairsDurable would take the CI
+// repair reader's. An id whose durable, listener-<id>, is over NATS's 255-byte limit
 // for a consumer name names no durable: a plain id fits up to 246 bytes, each escape counting
 // three. CheckFreshListenerMachineID is the fresh naming mode's rule. The error does not name the
 // setting: the caller adds the name of the setting it read the id from.
 func CheckListenerMachineID(machineID string) error {
-	if err := checkMachineIDEscape(machineID); err != nil {
+	durable := ListenerDurable(machineID)
+	if err := checkMachineIDNames(machineID, durable); err != nil {
 		return err
 	}
-	if n := len(ListenerDurable(machineID)); n > maxConsumerNameBytes {
+	if n := len(durable); n > maxConsumerNameBytes {
 		return fmt.Errorf("makes the durable name listener-<id> %d bytes long, over NATS's %d-byte limit for a consumer name", n, maxConsumerNameBytes)
 	}
 	return nil
@@ -424,14 +496,16 @@ func CheckListenerMachineID(machineID string) error {
 // CheckFreshListenerMachineID is CheckListenerMachineID for a listener in the fresh naming mode
 // (consumernames.ModeFresh), whose durable is a fresh name (consumernames.FreshName): listener-<id>,
 // '~' and consumernames.FreshSuffixLength characters. It refuses an id that holds machineIDEscape
-// as CheckListenerMachineID does, and an id whose fresh durable is over NATS's 255-byte limit for
-// a consumer name, naming the mode: a plain id fits up to 223 bytes, each escape counting three.
+// or takes the CI repair reader's durable as CheckListenerMachineID does, and an id whose fresh
+// durable is over NATS's 255-byte limit for a consumer name, naming the mode: a plain id fits up to
+// 223 bytes, each escape counting three.
 // The error does not name the setting either.
 func CheckFreshListenerMachineID(machineID string) error {
-	if err := checkMachineIDEscape(machineID); err != nil {
+	durable := ListenerDurable(machineID)
+	if err := checkMachineIDNames(machineID, durable); err != nil {
 		return err
 	}
-	if n := len(ListenerDurable(machineID)) + len("~") + consumernames.FreshSuffixLength; n > maxConsumerNameBytes {
+	if n := len(durable) + len("~") + consumernames.FreshSuffixLength; n > maxConsumerNameBytes {
 		return fmt.Errorf("makes the fresh durable name listener-<id>~<%d characters> %d bytes long in the fresh naming mode (%s=%s), over NATS's %d-byte limit for a consumer name",
 			consumernames.FreshSuffixLength, n, consumernames.ModeEnvVar, consumernames.ModeFresh, maxConsumerNameBytes)
 	}
@@ -447,9 +521,14 @@ func CheckListenerMachineIDInMode(machineID string, mode consumernames.Mode) err
 	return CheckListenerMachineID(machineID)
 }
 
-func checkMachineIDEscape(machineID string) error {
+// checkMachineIDNames compares the durable the id spells, since a space and a hyphen spell the same
+// one. It holds in the fresh naming mode too: a grant names a listener's durable by its fixed name.
+func checkMachineIDNames(machineID, durable string) error {
 	if strings.ContainsRune(machineID, machineIDEscape) {
 		return fmt.Errorf("holds %q, which starts an escape in the listener's NATS names, so another machine id can give the same names", machineIDEscape)
+	}
+	if durable == ListenerCIRepairsDurable {
+		return fmt.Errorf("makes the durable name %s, which the CI repair reader owns", ListenerCIRepairsDurable)
 	}
 	return nil
 }
@@ -582,12 +661,15 @@ func KeptRoleSubject(role string) string {
 	return KeptRoleSubjectPrefix + role
 }
 
+// KeptCursorPrefix begins every default kept lane's drain cursor (KeptRoleCursorSubject).
+const KeptCursorPrefix = KeptTopicPrefix + "cursor."
+
 // KeptRoleCursorSubject is the drain cursor of role's default kept lane: how far the listener
 // has read it, so a kept message already forwarded is not forwarded again.
 // The role name is written into the segment as contracts.RoleTopicPrefix writes it,
 // unsanitized, so a role's cursor subject follows from its role topic.
 func KeptRoleCursorSubject(role string) string {
-	return KeptTopicPrefix + "cursor." + role
+	return KeptCursorPrefix + role
 }
 
 // KeptRoleForPrefix begins the keep-time lanes and their cursors. The notification stream already
@@ -621,6 +703,14 @@ func KeptRoleForSubjects(role string) string {
 	return KeptRoleForPrefix + "*.role." + role
 }
 
+// KeptSessionPrefix and KeptDaemonPrefix begin the role service's kept lanes of a session and of a
+// daemon, under KeptTopicPrefix: the role service's storage identity alone writes them, never a
+// listener.
+const (
+	KeptSessionPrefix = KeptTopicPrefix + "session."
+	KeptDaemonPrefix  = KeptTopicPrefix + "daemon."
+)
+
 // ParseKeptRoleSubject reads the role and keep time of a stored role copy. The default lane
 // reports a zero keep time. Cursors, expiry notices and subjects that name no role lane return
 // false.
@@ -651,12 +741,9 @@ func ParseKeptRoleSubject(subject string) (role string, keepFor time.Duration, o
 
 const streamDuplicateWindow = contracts.DeliveryDuplicateWindow
 
-const privateRecordFilter = contracts.PrivatePrefix + "*." + contracts.DispatchRecordTopicPrefix + ">"
-
 var streamSubjects = []string{
 	"notifications.agent.>",
 	DispatchTopicPrefix + ">",
-	privateRecordFilter,
 	"notifications.github.>",
 	"notifications.slack.>",
 	"notifications.legion.>",
@@ -674,6 +761,8 @@ var listenerOwnStreamLanes = []string{
 	DirectSendReceiptPrefix + ">",
 }
 
+var streamFilterLanes = []string{native.BrokerWakePrefix + ">", native.NoticePrefix + ">"}
+
 // RefusedMessageEndSubjectPrefix precedes the session token of a refused-message end event.
 const RefusedMessageEndSubjectPrefix = NotificationTopicPrefix + "envoy.refused_message_end."
 
@@ -686,11 +775,7 @@ const RefusedMessageEndSubjectPrefix = NotificationTopicPrefix + "envoy.refused_
 // second time. A caller judging one topic asks ListenerOwnLaneOf instead, which reads the same
 // list.
 func ListenerOwnLanes() []string {
-	lanes := make([]string, len(listenerOwnStreamLanes))
-	for i, lane := range listenerOwnStreamLanes {
-		lanes[i] = listenerOwnLanePrefix(lane)
-	}
-	return lanes
+	return lanePrefixes(listenerOwnStreamLanes)
 }
 
 // ListenerOwnLaneOf is the lane of the listener's own that topic lies under, spelled as
@@ -700,7 +785,30 @@ func ListenerOwnLanes() []string {
 // another session's delivery (cmd/listener/api.go). So a lane added to listenerOwnStreamLanes
 // is covered wherever the question is asked, and no caller lists a lane of its own.
 func ListenerOwnLaneOf(topic string) string {
-	for _, lane := range listenerOwnStreamLanes {
+	return laneOf(listenerOwnStreamLanes, topic)
+}
+
+// StreamFilterLanes reports streamFilterLanes, each spelled as ListenerOwnLanes spells a lane.
+func StreamFilterLanes() []string {
+	return lanePrefixes(streamFilterLanes)
+}
+
+// StreamFilterLaneOf is the envoy lane topic lies under, spelled as StreamFilterLanes spells it,
+// and "" for a topic under neither.
+func StreamFilterLaneOf(topic string) string {
+	return laneOf(streamFilterLanes, topic)
+}
+
+func lanePrefixes(lanes []string) []string {
+	prefixes := make([]string, len(lanes))
+	for i, lane := range lanes {
+		prefixes[i] = listenerOwnLanePrefix(lane)
+	}
+	return prefixes
+}
+
+func laneOf(lanes []string, topic string) string {
+	for _, lane := range lanes {
 		if SubjectContains(lane, topic) {
 			return listenerOwnLanePrefix(lane)
 		}
@@ -835,46 +943,51 @@ func OverlapsPrivateStreamSubject(topic string) bool {
 	return slices.ContainsFunc(privateStreamSubjects, func(private string) bool { return subjectsOverlap(topic, private) })
 }
 
-// StreamSubjects reports the notification subjects the stream carries, excluding the role lanes
-// and the listener's own lanes, the kept one and the resume one: the list every consumer filter
-// built over the notification subjects uses. The stream's own list, which carries both of those
-// lanes too, is StreamCarriedSubjects.
+// StreamSubjects reports the list every consumer filter over the notification subjects takes, the
+// listener's durable's among them: the notification subjects the stream carries (streamSubjects)
+// and the two envoy lanes it does not carry yet (streamFilterLanes). The listener's own kept,
+// resume and takeover lanes are in no filter. The stream's own list is StreamCarriedSubjects.
 func StreamSubjects() []string {
-	return slices.Clone(streamSubjects)
+	return slices.Concat(streamSubjects, streamFilterLanes)
 }
 
 // StreamCarriedSubjects reports every subject the stream itself carries (streamCarriedSubjects):
-// the notification subjects, the listener's own lanes and the lanes of a reader outside it. A
-// caller that builds or checks the stream takes it, where a consumer's filter takes StreamSubjects.
+// the notification subjects, the listener's own lanes and the lanes of a reader outside it, and
+// neither envoy lane every consumer filter names (streamFilterLanes). A caller that builds or
+// checks the stream takes it, where a consumer's filter takes StreamSubjects.
 func StreamCarriedSubjects() []string {
 	return slices.Clone(streamCarriedSubjects)
 }
 
-// StreamCaptures reads a publish topic literally; only the stream's filters interpret NATS wildcard tokens.
+// StreamCaptures reports whether the stream retains a publish to topic: some subject this binary
+// compiles into the stream matches it. Every such subject is a literal prefix followed by `.>`
+// (TestEveryStreamSubjectIsALiteralPrefixAndWildcard), which matches a literal topic exactly when
+// the topic extends that prefix by at least one token, so no subject is split. A topic is read
+// literally: a `*` or `>` in it is a character of the topic, not a wildcard, which is what nats.go
+// publishes it as.
 func StreamCaptures(topic string) bool {
-	return subjectsCapture(streamCarriedSubjects, topic)
+	for _, subject := range streamCarriedSubjects {
+		prefix := strings.TrimSuffix(subject, ">")
+		if len(topic) > len(prefix) && strings.HasPrefix(topic, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func subjectsCapture(subjects []string, topic string) bool {
+	topicTokens := strings.Split(topic, ".")
 	return slices.ContainsFunc(subjects, func(subject string) bool {
-		remaining := topic
-		for {
-			token, rest, more := strings.Cut(subject, ".")
-			topicToken, topicRest, topicMore := strings.Cut(remaining, ".")
+		subjectTokens := strings.Split(subject, ".")
+		for index, token := range subjectTokens {
 			if token == ">" {
-				return true
+				return len(topicTokens) > index
 			}
-			if token != "*" && token != topicToken {
+			if index >= len(topicTokens) || (token != "*" && token != topicTokens[index]) {
 				return false
 			}
-			if !more {
-				return !topicMore
-			}
-			if !topicMore {
-				return false
-			}
-			subject, remaining = rest, topicRest
 		}
+		return len(subjectTokens) == len(topicTokens)
 	})
 }
 
@@ -886,10 +999,7 @@ func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
 	return info.Config.Subjects, nil
 }
 
-// streamConfigGeneration is stamped on the stream by every write of this build. From this
-// generation the writer keeps allow_batched as the stream holds it, which a writer of a lower
-// generation drops, so such a writer leaves the stream alone (newerBuild).
-const streamConfigGeneration = 11
+const streamConfigGeneration = 9
 
 const streamGenerationKey = "dispatch.stream-generation"
 
@@ -917,9 +1027,7 @@ func (c *Client) versionRead() func(context.Context, *nats.Conn) (string, error)
 	return c.connectedVersion
 }
 
-// WithConnectedVersion supplies a test's stand-in for the connected server's version.
-// No program sets it.
-func WithConnectedVersion(read func(context.Context, *nats.Conn) (string, error)) ConnectOption {
+func withConnectedVersion(read func(context.Context, *nats.Conn) (string, error)) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.connectedVersion = read })
 }
 
@@ -1050,14 +1158,35 @@ func subjectsOverlap(a, b string) bool {
 }
 
 // SubjectsOverlap reports whether some subject matches both patterns a and b (subjectsOverlap), for
-// a caller outside this package. No production code calls it: the listener weighs a session's
-// filters through SessionConsumerReduction, which records which topics fed each merge. Its callers
-// are the listener's reduction test, which checks that each of its rows overlaps as the case says
-// (cmd/listener's TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut), and the CI
-// load rig's keeper check (loadtest/cmd/ci-webhook-replay's keeper), which weighs each filter of
-// the stream's retention keeper against the CI copies' pattern.
+// a caller outside this package.
 func SubjectsOverlap(a, b string) bool {
 	return subjectsOverlap(a, b)
+}
+
+// SubjectsMeet is the one pattern whose subjects are exactly those both patterns a and b match,
+// and true, or "" and false when they overlap in no subject (subjectsOverlap, which it asks
+// first). Where they overlap, each token of the meeting is the more particular of the two: a
+// literal over *, and at a terminal > of one, the rest of the other.
+func SubjectsMeet(a, b string) (string, bool) {
+	aTokens, bTokens := strings.Split(a, "."), strings.Split(b, ".")
+	if !tokensOverlap(aTokens, bTokens) {
+		return "", false
+	}
+	meet := make([]string, 0, max(len(aTokens), len(bTokens)))
+	for index := range len(aTokens) {
+		aToken, bToken := aTokens[index], bTokens[index]
+		switch {
+		case aToken == ">":
+			return strings.Join(append(meet, bTokens[index:]...), "."), true
+		case bToken == ">":
+			return strings.Join(append(meet, aTokens[index:]...), "."), true
+		case aToken == "*":
+			meet = append(meet, bToken)
+		default:
+			meet = append(meet, aToken)
+		}
+	}
+	return strings.Join(meet, "."), true
 }
 
 func tokensOverlap(aTokens, bTokens []string) bool {
@@ -1135,8 +1264,8 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 	ctx = withReadLimit(ctx)
 	limits := readLimitOf(ctx)
 	read, create := Stream+" STREAM.INFO", Stream+" STREAM.CREATE"
-	streamInfo := func() (servedStream, error) { return readServedStream(js, Stream) }
-	readStream := func() (servedStream, error) { return readAgain(ctx, logger, read, limits, streamInfo) }
+	streamInfo := func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) }
+	readStream := func() (*nats.StreamInfo, error) { return readAgain(ctx, logger, read, limits, streamInfo) }
 	checkMessageTTL := func(current *nats.StreamInfo, mustBeEnabled bool) error {
 		if !cfg.AllowMsgTTL {
 			return nil
@@ -1149,7 +1278,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		}
 		return nil
 	}
-	served, err := readStream()
+	info, err := readStream()
 	if errors.Is(err, nats.ErrStreamNotFound) {
 		created := *cfg
 		created.Metadata = stampGeneration(cfg.Metadata)
@@ -1174,7 +1303,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		if !errors.Is(err, nats.ErrStreamNameAlreadyInUse) {
 			return nil, refusedSettings(err, nil, &created)
 		}
-		served, err = awaitApplied(ctx, logger, "the stream",
+		info, err = awaitApplied(ctx, logger, "the stream",
 			"envoy nats stream another start created has not reached the member yet, waiting", slog.String("stream", Stream), streamNotFound, readStream)
 	}
 	if unanswered(err) || ctx.Err() != nil {
@@ -1183,7 +1312,6 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 	if err != nil {
 		return nil, err
 	}
-	info := served.info
 	if err := checkMessageTTL(info, false); err != nil {
 		return nil, err
 	}
@@ -1226,7 +1354,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		reconciled, _ := reconciledStream(current, cfg, defaultsAnUnsetCap)
 		return reconciled, true
 	}
-	update, err := updateStream(ctx, logger, js, info, served.settings, reconcile, func(again *nats.StreamInfo) bool {
+	update, err := updateStream(ctx, logger, js, info, reconcile, func(again *nats.StreamInfo) bool {
 		reconciled, write := reconcile(again)
 		return write && reflect.DeepEqual(reconciled, again.Config)
 	})
@@ -1263,7 +1391,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		if err != nil {
 			return nil, fmt.Errorf("%s=true: read back %s: %w", NotificationsAllowMsgTTLEnvVar, Stream, err)
 		}
-		if err := checkMessageTTL(applied.info, true); err != nil {
+		if err := checkMessageTTL(applied, true); err != nil {
 			return nil, err
 		}
 	}
@@ -1383,24 +1511,8 @@ type streamUpdate struct {
 	declined bool
 }
 
-// updateStream keeps the settings the legacy configuration drops (servedSettings) only on Stream:
-// a bucket's stream holds none of them, so its update and read stay nats.go's calls.
-func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, info *nats.StreamInfo, settings servedSettings, change func(*nats.StreamInfo) (nats.StreamConfig, bool), holds func(*nats.StreamInfo) bool) (streamUpdate, error) {
+func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, info *nats.StreamInfo, change func(*nats.StreamInfo) (nats.StreamConfig, bool), holds func(*nats.StreamInfo) bool) (streamUpdate, error) {
 	name := info.Config.Name
-	keeps := name == Stream
-	send := func(update *nats.StreamConfig) (*nats.StreamInfo, error) {
-		if keeps {
-			return updateServedStream(js, update, settings)
-		}
-		return js.UpdateStream(update)
-	}
-	read := func() (servedStream, error) {
-		if keeps {
-			return readServedStream(js, name)
-		}
-		again, err := js.StreamInfo(name)
-		return servedStream{info: again}, err
-	}
 	result := streamUpdate{from: info}
 	for overlaps := 0; ; {
 		update, write := change(result.from)
@@ -1409,7 +1521,7 @@ func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCon
 			return result, nil
 		}
 		result.sent = update
-		_, answered, err := Bounded(ctx, nil, func() (*nats.StreamInfo, error) { return send(&update) })
+		_, answered, err := Bounded(ctx, nil, func() (*nats.StreamInfo, error) { return js.UpdateStream(&update) })
 		switch {
 		case !answered:
 			return result, fmt.Errorf("the update drew no answer when the wait ended: %w", context.Cause(ctx))
@@ -1420,9 +1532,9 @@ func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCon
 		}
 		limit := readLimitOf(ctx)
 		awaitReconnect(ctx, limit.clock, err)
-		again, readErr := readAgain(ctx, logger, name+" STREAM.INFO", limit, read)
+		again, readErr := readAgain(ctx, logger, name+" STREAM.INFO", limit, func() (*nats.StreamInfo, error) { return js.StreamInfo(name) })
 		switch {
-		case readErr == nil && holds(again.info):
+		case readErr == nil && holds(again):
 			return result, nil
 		case readErr != nil:
 			return result, fmt.Errorf("%w, and the read after it: %w", err, readErr)
@@ -1432,7 +1544,7 @@ func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCon
 		if ended := pause(ctx, bucketAppliedInterval); ended != nil {
 			return result, fmt.Errorf("%w, and the wait ended before it was sent again: %w", err, ended)
 		}
-		result.from, settings = again.info, again.settings
+		result.from = again
 	}
 }
 

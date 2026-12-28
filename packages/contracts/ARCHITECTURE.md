@@ -9,27 +9,43 @@ It has no release of its own and depends at run time on `zod` and `uuid` alone.
 
 The side that defines a shape holds its source; the other side is generated from it or held to it by a fixture, apart from the delivery modes' hand-written checks (Invariants).
 
-- Written here, in TypeScript or JSON Schema: the Envoy envelope and subjects, the shared limits, the words and bounds of native delivery (`src/envoy-native-*.ts`), the Dispatch specs the `dispatch` command is built from, and the typed-block schema.
-  `scripts/gen-go.ts` writes their Go into `packages/envoy` and `packages/daemon`: the native words and bounds, with the envelope's raw-field reading that `StatedSender` uses, go into `listenerwire/native`, and `LegionProjectToken` into `listenerwire`.
+- Written here, in TypeScript or JSON Schema: the Envoy envelope and subjects, the shared limits, the words and bounds of native delivery (`src/envoy-native-*.ts`), the Dispatch specs the `dispatch` command is built from, the typed-block schema, and the launcher's local connection with the requests that the `dispatch` command saves (`schemas/launcher.schema.json`).
+  `scripts/gen-go.ts` writes their Go into `packages/envoy` and `packages/daemon`: the native words and bounds, with the envelope's raw-field reading that `StatedSender` uses, go into `listenerwire/native`, `LegionProjectToken` into `listenerwire`, and the launcher's contract into `launcherwire`.
+  The rules of the launcher's contract are the descriptions in its schema, which both languages get as comments.
+  Its ACP content blocks are a copy of the ones in `github.com/coder/acp-go-sdk`, for TypeScript alone: Go uses the SDK's types, and a Go test holds the copy's fields to them.
 
-- Written twice by hand, in TypeScript and in Go: the codecs of native delivery, each in a `src/envoy-native-*.ts` file and in a Go file of `packages/envoy/listenerwire/native` beside it, which the committed vectors of `fixtures/envoy-native/` hold to the same bytes.
-  The Go copies are `subjects.go` and `agentinput.go` of `envoy-native-subjects.ts`; `context.go` of `envoy-native-context.ts`; `position.go`, `presence.go`, `transfer.go` and `sizes.go` of `envoy-native-records.ts`; `records.go` of `envoy-native-record-reader.ts`; `json.go` of `envoy-native-text.ts`; `digest.go` of `envoy-native-digest.ts`, and `gap.go` of it and of `envoy-native-context-records.ts`; `header.go`, `frame.go` and `budget.go` of `envoy-native-frames.ts`; `catchup.go` of `envoy-native-catchup.ts`; `context_records.go` of `envoy-native-context-records.ts`; `dead_letter.go` of `envoy-native-dead-letter.ts`; `receipt.go` of `envoy-native-receipts.ts`; `role_chain.go` of `envoy-native-role-chain.ts`; and `marks.go` of `envoy-native-marks.ts`.
+- Written twice by hand, in TypeScript and in Go: the codecs of native delivery, each in a `src/envoy-native-*.ts` file or `src/publisher-source.ts` and in a Go file of `packages/envoy/listenerwire/native` beside it, which the committed vectors of `fixtures/envoy-native/` hold to the same bytes.
+  The Go copies are `subjects.go` and `agentinput.go` of `envoy-native-subjects.ts`; `context.go` of `envoy-native-context.ts`; `position.go`, `presence.go`, `transfer.go` and `sizes.go` of `envoy-native-records.ts`; `records.go` of `envoy-native-record-reader.ts`; `json.go` of `envoy-native-text.ts`; `digest.go` of `envoy-native-digest.ts`, and `gap.go` of it and of `envoy-native-context-records.ts`; `header.go`, `frame.go` and `budget.go` of `envoy-native-frames.ts`; `catchup.go` of `envoy-native-catchup.ts`; `context_records.go` of `envoy-native-context-records.ts`; `dead_letter.go` of `envoy-native-dead-letter.ts`; `lane_message_id.go` of `envoy-native-lane-message-id.ts`; `publishersource.go` of `publisher-source.ts`; `role_calls.go` of `envoy-native-role-calls.ts`; `role_chain.go` of `envoy-native-role-chain.ts`; `marks.go` of `envoy-native-marks.ts`; and `leaseread.go` of `envoy-native-roles.ts`.
 
 - Dispatch's HTTP API is written in Go, in the server's route table.
   `go run ./cmd/dispatch openapi` in `packages/envoy` reflects it into `schemas/dispatch-openapi*/`, from which `scripts/gen-api.ts` renders the TypeScript on install and before each typecheck.
+  The runtime readers of a run report receipt and its write recipients check their field names and decoded types against those generated types.
 
 - The daemon's wire shapes are written in Go (`packages/daemon/internal/api` and `internal/stateevent`).
   Its exporter writes the three canonical JSON Schemas under `schemas/daemon-state/`; Dispatch's selected Go transport is generated from them, while observation and history policy remain in Dispatch.
   `src/legion-api.ts` remains a hand-written TypeScript mirror held to fixtures the daemon's tests write (`fixtures/daemon-api/`).
 
+- The Codex bridge writes the `hook-context` phase event and the native relay consumption receipt in Go (`packages/daemon/internal/codexbridge`).
+  The Claude Envoy package reads them with hand-written TypeScript schemas, and the shared vectors in `fixtures/codex-phase/` exercise the Go producer and TypeScript consumer.
+  Claude Envoy writes `wait-declaration-sequence` as a positive decimal integer without a newline after storing the intent and before sending the wait declaration.
+  The number identifies a submission that could have reached the daemon.
+  Its exact accepted ID still requires the daemon response or a matching authenticated owed observation.
+  It writes the exact daemon wait ID without a newline to `observed-wait-<generation>` when it adopts an authenticated owed response.
+  The filename scopes that observation to the consuming launch generation.
+  An empty observation carries no wait ID.
+  Go reads these files within the protected native thread directory.
+  A positive declaration sequence takes precedence.
+  At sequence zero, the consumption receipt can carry the exact observed wait from the current generation.
+  The raw `wait-declaration-sequence` and `observed-wait-7` vectors exercise both the TypeScript writers and the Go reader.
+
 - The Dispatch server's cut of a long body is written in Go (`model.EventBody`); `dispatchEventBody` in `src/agent-stream.ts` copies it by hand, held to it by the fixture the Go test writes (`fixtures/dispatch-event-body.json`).
 
-The Go that `gen-go.ts` writes, `src/block-schema.generated.ts` and the `schemas/dispatch-openapi*/` trees are committed.
+The Go that `gen-go.ts` writes, `src/block-schema.generated.ts`, `src/launcher.generated.ts` and the `schemas/dispatch-openapi*/` trees are committed.
 The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so two branches that each add a route never edit one generated file; neither is `dist/`.
 
 ## Invariants
 
-- A limit that both the server and a client enforce is one exported constant here, emitted into Go as `contracts.<Name>`, or as `native.<Name>` for a word or bound of native delivery; never write the number twice.
+- A limit that both the server and a client enforce is one exported constant here, emitted into Go as `contracts.<Name>`, as `native.<Name>` for a word or bound of native delivery, or as `launcherwire.<Name>` for the launcher's contract; never write the number twice.
   `listenerwire/native` imports the standard library alone, so it gets its own generated copy of a bound it shares with `contracts`, such as `SubjectMaxBytes`.
 
 - A delivery mode goes into `DELIVERY_CAPABILITIES` before any server, adapter or UI accepts it.
@@ -39,16 +55,16 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 
 - A role's claim token comes only from `roleToken` (`src/legion-roles.ts`), which matches the daemon's `claim.NewToken` byte for byte.
 
-- Private routing (`PRIVATE_PREFIX`, `privateSubject`, `splitPrivate`, `publicForm`, `dispatchRecordSubjectParts`, `privateRecordFilter`, and their hand-written Go twins in `packages/envoy/internal/contracts/subject_project.go`) is held to `fixtures/subject-project.json` and never makes public and private subjects `TopicForms` synonyms.
-
 ## Import rules
+
+- Import `@legion/contracts/launcher` for the launcher's contract; the barrel does not have it.
 
 - Import `@legion/contracts/legion-api`, never the barrel, so a bundle that does not speak to the daemon does not carry it.
 
-- Import `@legion/contracts/envoy-native`, never the barrel, so a bundle that does not speak native delivery carries none of its codecs; the barrel reaches native delivery only through the subject constants and `legionTokenProject` that `src/subject-project.ts` reads.
+- Import `@legion/contracts/envoy-native`, never the barrel, so a bundle that does not speak native delivery carries none of its codecs; the barrel reaches native delivery through the subject constants, parsers, session validation and `legionTokenProject` that `src/subject-project.ts` reads.
 
 - A Dispatch shape goes in its area's `src/dispatch-api-*.ts`, which `src/dispatch-api.ts` re-exports.
-  A page takes a plain value from a subpath that builds no schema (`dispatch-api-constants`, `dispatch-api-graph`, `dispatch-api-limits`, `dispatch-tools-constants`), since a bundler keeps a module's schemas with any value it uses.
+  A page takes a plain value from a subpath that builds no schema (`dispatch-api-constants`, `dispatch-api-graph`, `dispatch-api-limits`, `dispatch-tools-constants`, `going`), since a bundler keeps a module's schemas with any value it uses.
 
 - Build a spec's fields through `zodSchemaApi(hostZod)` and check a call with `dispatchToolSchema(spec, zodSchemaApi(hostZod))`: the host's Zod can be Oh My Pi's `pi.zod`, which differs from zod v4.
 
@@ -56,6 +72,7 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 
 Bun and browser bundles read `src/` through `exports`; Node reads `dist/`, which `bun run build` writes.
 In CI, `bun run check:go` and `go run ./cmd/dispatch openapi --check` refuse a stale generated file.
+The daemon-state models are the one output of `gen:go` that needs Go; the Envoy image's web stage has only Bun, so it runs `gen:go:envoy-web`, which leaves them as committed.
 
 ## Where to start
 

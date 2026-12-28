@@ -238,7 +238,6 @@ import {
   AGENT_TOPIC_PREFIX,
   agentSubject,
   DISPATCH_ISSUE_TOPIC_PREFIX,
-  DISPATCH_RECORD_TOPIC_PREFIX,
   dispatchIssueSubject,
   dispatchRecordSubject,
   LEGION_STATE_SUFFIX,
@@ -252,7 +251,6 @@ import {
   MESSAGE_NOT_SENT_PREFIX,
   mergeBotRunSubject,
   NO_PROJECT,
-  PRIVATE_PREFIX,
   roleSubject,
   SUBJECT_MAX_BYTES,
   SUBJECT_SEGMENT_REPLACED,
@@ -272,11 +270,14 @@ import {
 import { renderEnvoyNativeFramesGo } from "./gen-go-envoy-native-frames";
 import { renderEnvoyNativeMarksGo } from "./gen-go-envoy-native-marks";
 import { renderEnvoyNativeRecordsGo } from "./gen-go-envoy-native-records";
+import { renderEnvoyNativeRoleCallsGo } from "./gen-go-envoy-native-role-calls";
 import { renderEnvoyNativeRoleChainGo } from "./gen-go-envoy-native-role-chain";
+import { renderEnvoyNativeRolesGo } from "./gen-go-envoy-native-roles";
 import { renderEnvoyNativeSubjectsGo } from "./gen-go-envoy-native-subjects";
+import { renderLauncherGo, renderLauncherTypescript } from "./gen-go-launcher";
 import { renderLegionProjectTokenGo } from "./gen-go-legion-project-token";
 import { renderDispatchTools } from "./gen-go-tools";
-import { goConcat, goNamedValues, splitAtSentinels } from "./gen-go-words";
+import { blockComment, goConcat, goNamedValues, splitAtSentinels } from "./gen-go-words";
 
 type ScalarKind = "string" | "integer" | "boolean";
 
@@ -301,6 +302,7 @@ type Schema = {
 
 const envelopeFile = resolve(import.meta.dir, "../schemas/envelope.schema.json");
 const blockSchemaFile = resolve(import.meta.dir, "../schemas/block-schema.schema.json");
+const launcherFile = resolve(import.meta.dir, "../schemas/launcher.schema.json");
 const dashboardPagesFile = resolve(import.meta.dir, "../src/dashboard-pages.json");
 
 const map = {
@@ -444,12 +446,6 @@ const RoleTopicPrefix = "notifications.role."
 // DispatchIssueTopicPrefix begins every issue's event, in either form. Generated from
 // DISPATCH_ISSUE_TOPIC_PREFIX in packages/contracts.
 const DispatchIssueTopicPrefix = ${JSON.stringify(DISPATCH_ISSUE_TOPIC_PREFIX)}
-
-// DispatchRecordTopicPrefix begins each issue's plan and step records.
-const DispatchRecordTopicPrefix = ${JSON.stringify(DISPATCH_RECORD_TOPIC_PREFIX)}
-
-// PrivatePrefix begins a private project's physical subject wrapper.
-const PrivatePrefix = ${JSON.stringify(PRIVATE_PREFIX)}
 
 // NoProject is the project token of a message name that belongs to no project: an agent message
 // or a role lane outside every project. No project key (ProjectKeyPattern) can be it. Generated
@@ -634,8 +630,9 @@ const SearchDegradedMeaningTimeout = ${JSON.stringify(SEARCH_DEGRADED_MEANING_TI
 
 // SearchDegradedIndexesBuilding marks the answer of a search of the present that ran while a
 // search index it reads was missing or still being built: it answered from the indexes that were
-// built (the api package's searchIndexesMissing); runSearch marks the answer. An answer already
-// marked for its meaning half keeps that mark. Generated from SEARCH_DEGRADED_INDEXES_BUILDING.
+// built, or, in a process that moves its database to BM25, from the built-in read (the api package's
+// searchRead); runSearch marks the answer. An answer already marked for its meaning half keeps
+// that mark. Generated from SEARCH_DEGRADED_INDEXES_BUILDING.
 const SearchDegradedIndexesBuilding = ${JSON.stringify(SEARCH_DEGRADED_INDEXES_BUILDING)}
 
 // SearchOperatorPhrase, SearchOperatorOr and SearchOperatorExclude are the operator forms
@@ -1445,9 +1442,8 @@ func LegacyDispatchIssueSubject(issueKey, typ string) string {
 // DispatchRecordSubject names a Legion record of a run of an issue (step.recorded, plan.recorded)
 // under the issue's project and then its key
 // (notifications.dispatch.record.ACME.ACME-12.step.recorded): a row of Dispatch's event log that
-// no issue owns. The outbox uses this canonical family for public projects and wraps it in
-// private.<project>. for private projects. No Legion daemon's durable filter takes this family.
-// It takes any type, since this package cannot import model: the outbox's
+// no issue owns, which the outbox publishes on this family alone, and which no Legion daemon's
+// durable filter takes. It takes any type, since this package cannot import model: the outbox's
 // envelope (internal/dispatch/outbox) refuses a record row of a type outside
 // model.RecordEventTypes. Generated from dispatchRecordSubject in packages/contracts, so the two
 // languages write one name.
@@ -1970,22 +1966,6 @@ function blockDescription(prop: BlockProp, what: string) {
   return prop.description;
 }
 
-function blockComment(text: string, prefix: string) {
-  const lines: string[] = [];
-  let line = "";
-  for (const word of text.split(/\s+/)) {
-    const candidate = line === "" ? word : `${line} ${word}`;
-    if (line !== "" && prefix.length + candidate.length > 100) {
-      lines.push(prefix + line);
-      line = word;
-    } else {
-      line = candidate;
-    }
-  }
-  if (line !== "") lines.push(prefix + line);
-  return lines;
-}
-
 function blockDoc(text: string) {
   return ["/**", ...blockComment(text, " * "), " */"];
 }
@@ -2143,18 +2123,35 @@ ${definitions.join("\n\n")}
 `;
 }
 
+const checkOnly = process.argv.includes("--check");
+const envoyWebOnly = process.argv.includes("--envoy-web-only");
+if (checkOnly && envoyWebOnly) {
+  throw new Error("gen-go --check checks every output: remove --envoy-web-only");
+}
+
 const envelope = (await Bun.file(envelopeFile).json()) as Schema;
 const blockSchema = (await Bun.file(blockSchemaFile).json()) as BlockSchemaDocument;
+
+const launcher = await Bun.file(launcherFile).json();
 
 const dispatchFrameSchema = renderDispatchFrameSchema();
 const renderedTools = renderDispatchTools();
 
+const daemonStateOutputs = envoyWebOnly
+  ? []
+  : [
+      {
+        path: resolve(
+          import.meta.dir,
+          "../../envoy/internal/dispatch/legion/state_wire_generated.go"
+        ),
+        rendered: await renderDaemonStateGo(),
+        language: "go" as const,
+      },
+    ];
+
 const outputs = [
-  {
-    path: resolve(import.meta.dir, "../../envoy/internal/dispatch/legion/state_wire_generated.go"),
-    rendered: await renderDaemonStateGo(),
-    language: "go",
-  },
+  ...daemonStateOutputs,
   {
     path: resolve(import.meta.dir, "../../envoy/internal/contracts/generated.go"),
     rendered: renderContracts(envelope),
@@ -2234,6 +2231,16 @@ const Agent = ${JSON.stringify(AGENT_TOPIC_PREFIX)}
     language: "go",
   },
   {
+    path: resolve(import.meta.dir, "../../envoy/launcherwire/launcher_generated.go"),
+    rendered: renderLauncherGo(launcher),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../src/launcher.generated.ts"),
+    rendered: renderLauncherTypescript(launcher),
+    language: "ts",
+  },
+  {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/legion_project_token_generated.go"),
     rendered: renderLegionProjectTokenGo(),
     language: "go",
@@ -2251,6 +2258,16 @@ const Agent = ${JSON.stringify(AGENT_TOPIC_PREFIX)}
   {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/native/frames_generated.go"),
     rendered: renderEnvoyNativeFramesGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/roles_generated.go"),
+    rendered: renderEnvoyNativeRolesGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/role_calls_generated.go"),
+    rendered: renderEnvoyNativeRoleCallsGo(),
     language: "go",
   },
   {
@@ -2273,8 +2290,6 @@ function formatGo(gofmt: string, files: readonly string[]): void {
   });
   if (formatted.exitCode !== 0) throw new Error("gofmt failed");
 }
-
-const checkOnly = process.argv.includes("--check");
 
 const toolDirectory = resolve(import.meta.dir, "../../envoy/internal/dispatch/toolspec");
 if (!checkOnly) {

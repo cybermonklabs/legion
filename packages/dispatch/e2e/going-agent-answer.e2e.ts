@@ -2,6 +2,7 @@
 import { withAnswerCard } from "./answer-card-option";
 import { createIssue, createProject } from "./api";
 import { modKey } from "./keyboard-palette";
+import { searchable } from "./search";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -9,9 +10,11 @@ for (const [name, text] of [
   ["brief", "The quasar log is ready."],
   ["longer", `${"The quasar log is ready. ".repeat(24)}The final entry is here.`],
 ] as const) {
+  // SLOW(>=2s): waits for a pass of the search worker, then streams an answer above its hits.
   test(`a ${name} answer streams above the hits without opening a panel`, async ({ browser }) => {
     await createProject({ key: "CORE", name: "Core" });
     const issue = await createIssue({ project: "CORE", title: "Quasar log" });
+    await searchable("quasar", "issue", issue.key);
     const context = await asUser(browser, "alice");
     await withAnswerCard(context, "alice");
     try {

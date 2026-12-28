@@ -19,7 +19,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -468,7 +467,6 @@ func recipientEdit(*recipientFixture) any {
 }
 
 type recipientPublisher struct {
-	bustest.NoBatches
 	mu       sync.Mutex
 	subjects map[string][]string
 	actors   map[string]string
@@ -533,6 +531,10 @@ func (f *recipientFixture) comparePublication(t *testing.T, answer model.WriteRe
 	for _, id := range answer.EventIDs {
 		key := fmt.Sprint(id)
 		for _, subject := range publisher.subjects[key] {
+			if form, ok := contracts.PerSessionFormOf(subject); ok && form.Kind == contracts.PerSessionFormDispatch {
+				received[form.Session] = true
+				continue
+			}
 			if session, own := strings.CutPrefix(subject, contracts.AgentTopicPrefix); own {
 				received[session] = true
 				continue

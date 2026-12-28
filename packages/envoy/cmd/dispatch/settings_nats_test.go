@@ -66,7 +66,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		key, pemText := githubtest.Key(t)
 		app := &auth.AppConfig{ClientID: replicasTestClientID, PEM: pemText}
 		database := storetest.Open(t)
-		sweeper, err := webhookSweeper(client, database, app, "", resolveWith(t, three).NATSReplicas, "", 0, nil)
+		sweeper, err := webhookSweeper(client, database, app, "", resolveWith(t, three).NATSReplicas, "", 0, nil, nil)
 		if err != nil {
 			t.Fatalf("build the webhook sweeper: %v", err)
 		}
@@ -151,18 +151,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		boot = resolveWith(t, map[string]string{"DISPATCH_NATS_DISABLED": "true"})
 		if boot.NATSDisabled {
 			t.Error("DISPATCH_NATS_DISABLED=true: NATS off, want only 1 to turn it off")
-		}
-	},
-	machineIDSetting: func(t *testing.T) {
-		if boot := resolveWith(t, map[string]string{machineIDSetting: " host.example "}); boot.MachineID != "host.example" {
-			t.Errorf("%s: MachineID = %q, want the trimmed id", machineIDSetting, boot.MachineID)
-		}
-		refusedWith(t, map[string]string{machineIDSetting: " "}, machineIDSetting+" is required while NATS is on")
-		for _, id := range []string{"dispatch.*", `host"1`, "host\u200b1"} {
-			refusedWith(t, map[string]string{machineIDSetting: id}, machineIDSetting+" holds a wildcard")
-		}
-		if boot := resolveWith(t, map[string]string{machineIDSetting: "", "DISPATCH_NATS_DISABLED": "1"}); boot.MachineID != "" {
-			t.Errorf("%s unset with NATS off: MachineID = %q, want none", machineIDSetting, boot.MachineID)
 		}
 	},
 })

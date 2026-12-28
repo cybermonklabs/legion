@@ -30,6 +30,7 @@ go_library(
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/processes",
@@ -99,7 +100,7 @@ go_test(
         }]),
     },  # keep
     services = ["postgres"],
-    shared_inner = True,
+    shared_inner = True,  # keep
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/clock",
@@ -110,6 +111,7 @@ go_test(
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",

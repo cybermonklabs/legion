@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -294,7 +295,6 @@ var checkKinds = map[string]checkClass{
 	"embeddings_write_counts.embeddings_write_counts_class_check":                     onlySQL("the write counts' trigger function writes the class literals; Go folds and sums the stored classes, and the fold's group budget is tied to this check by TestAFoldPastManySingleRowGroupsStillFolds"),
 	"embeddings_write_counts.embeddings_write_counts_n_check":                         numericInvariant,
 	"event_horizon.event_horizon_id_check":                                            singleton,
-	"event_message_ids.event_message_ids_message_id_form_check":                       onlySQL("outbox's statements write its unexported idFormToday and idFormNew constants; no Go predicate validates the stored form"),
 	"events.events_one_owner":                                                         rowInvariant,
 	"file_text.file_text_state_check":                                                 onlySQL("the trigger and the claim write and read pending in SQL, and store.FileTextColumns answers text or not_text as literals; no Go set governs the stored states"),
 	"file_text.file_text_text_in_state_text":                                          rowInvariant,
@@ -371,8 +371,6 @@ var checkKinds = map[string]checkClass{
 	"near_copy_checks.near_copy_checks_read_ms_check":                                 numericInvariant,
 	"new_issue_settings.new_issue_settings_singleton_check":                           singleton,
 	"outbox_kept_expiry_cursor.outbox_kept_expiry_cursor_id_check":                    singleton,
-	"outbox_message_id_state.outbox_message_id_state_cutoff_check":                    rowInvariant,
-	"outbox_message_id_state.outbox_message_id_state_id_check":                        singleton,
 	"outbox_role_copy_expiries.outbox_role_copy_expiries_check":                       rowInvariant,
 	"outbox_role_copy_expiries.outbox_role_copy_expiries_keep_attempt_check":          numericInvariant,
 	"outbox_role_undelivered_notes.outbox_role_undelivered_notes_check":               rowInvariant,
@@ -424,6 +422,7 @@ var checkKinds = map[string]checkClass{
 	"request_keys.request_keys_check1":                                                rowInvariant,
 	"route_roster.route_roster_id_check":                                              singleton,
 	"route_roster_session_projects.route_roster_session_projects_id_check":            singleton,
+	"search_builtin_ranking.search_builtin_ranking_singleton_check":                   singleton,
 	"search_coverage_filled.search_coverage_filled_id_check":                          singleton,
 	"search_items_bm25_terms.search_items_bm25_terms_elements":                        rowInvariant,
 	"search_items_bm25_terms_fill.search_items_bm25_terms_fill_singleton_check":       singleton,
@@ -435,6 +434,8 @@ var checkKinds = map[string]checkClass{
 	"search_term_queue.search_term_queue_kind_check":                                  onlySQL("search term triggers write the queue; Go reads and drains it"),
 	"search_text_versions_fill.search_text_versions_fill_id_check":                    singleton,
 	"search_text_versions_spec.search_text_versions_spec_spec_vector_check":           onlySQL("the keyword fill's statement (textversions/specvectors.go) decides row or version in SQL; no Go value is stored"),
+	"search_word_counts.search_word_counts_items_check":                               numericInvariant,
+	"search_word_projects.search_word_projects_items_check":                           numericInvariant,
 	"session_owners.session_owners_login_check":                                       canonicalText,
 	"session_owners.session_owners_session_id_check":                                  canonicalText,
 	"session_projects.session_projects_project_key_check":                             canonicalText,
@@ -456,6 +457,14 @@ var checkKinds = map[string]checkClass{
 	"word_questions.word_questions_verdict":                                           rowInvariant,
 	"word_questions.word_questions_verdict_check":                                     onlySQL("RecordDefineUse writes asks_word_meaning as a SQL literal; the other verdicts are reserved for event classification, and no Go constants or predicate govern the verdict set"),
 	"word_records_cursor.word_records_cursor_singleton_check":                         singleton,
+	"workflow_run_launches.workflow_run_launches_launch_check":                        numericInvariant,
+	"workflow_run_launches.workflow_run_launches_place_check":                         numericInvariant,
+	"workflow_run_launches.workflow_run_launches_session_check":                       canonicalText,
+	"workflow_run_launches.workflow_run_launches_start_no_check":                      numericInvariant,
+	"workflow_run_launch_seals.workflow_run_launch_seals_launch_check":                numericInvariant,
+	"workflow_run_reports.workflow_run_reports_check":                                 rowInvariant,
+	"workflow_run_reports.workflow_run_reports_rating_pair":                           rowInvariant,
+	"workflow_run_reports.workflow_run_reports_state_check":                           words("report.Receipt.Status's enum", enumWords[report.Receipt]("Status"), false),
 	"write_suggestions.write_suggestions_check":                                       rowInvariant,
 	"write_suggestions.write_suggestions_check1":                                      rowInvariant,
 	"write_suggestions.write_suggestions_check2":                                      rowInvariant,

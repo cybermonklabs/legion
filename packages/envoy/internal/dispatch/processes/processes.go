@@ -21,7 +21,7 @@
 // The database refuses registrations at protocol 0 (migration 20261221082654). The row also
 // records whether the process takes the Legion daemons' observations from their state events
 // (LegionStateIntake, migration 20261118212431), which the Legion intake reads before it takes a
-// project's starting point (EarlierLegionIntake). Registration tables hold
+// project's starting point (EarlierLegionIntake). Four registration tables hold
 // facts whose migrations take no lock on server_processes: server_process_keyword_spec_vectors
 // records whether the process reads an issue version that stores its spec's vector once whole
 // (KeywordSpecVectors, migration 20261202072449), which the keyword pass reads before it narrows
@@ -31,13 +31,10 @@
 // version write that owes its document reads (ExcerptsOwedByRow); server_process_rank_lock_order
 // records whether it takes the owner locks of an issue write before it tries the board rank keys
 // (RankLockOrder, migration 20261217112819), which a board move between equal neighbours reads
-// before it takes any lock (EarlierRankLockOrder); server_process_version_forms records the
-// highest version form the process reads (VersionForms, migration 20261222010750); and
-// server_process_message_id_forms records that the process publishes outbox topic sends under
-// their recorded message ID form, which a write that records a new form reads
-// (EarlierMessageIDBuildRegisteredSQL). admit writes each in the statement that writes the
-// process's server_processes row, and deregister and prune delete each in the statement that
-// deletes it.
+// before it takes any lock (EarlierRankLockOrder); and server_process_version_forms records the
+// highest version form the process reads (VersionForms, migration 20261222010750). admit writes
+// each in the statement that writes the process's server_processes row, and deregister and prune
+// delete each in the statement that deletes it.
 package processes
 
 import (
@@ -76,7 +73,9 @@ var (
 	// that died without deregistering (killed, out of memory, its node lost) leaves its row
 	// behind until the next prune.
 	PruneAge = 10 * time.Minute
-	// PruneInterval is the prune loop's period, and the period of its lease (duty.Exclusive).
+	// PruneInterval is the prune loop's default ticker and lease period (duty.Exclusive).
+	// RunPrune uses it with a zero interval. A nonzero interval, which only a test sets (the
+	// server's DISPATCH_TEST_LEASE_INTERVAL), replaces both periods, including the first wait.
 	PruneInterval = time.Minute
 )
 
@@ -256,15 +255,6 @@ func EarlierRankLockOrder(ctx context.Context, db store.Queryer) (bool, error) {
 	}
 	return earlier, nil
 }
-
-// EarlierMessageIDBuildRegisteredSQL is a SQL expression, true while the registry holds a row of a
-// process that registered no message ID feature row: a build before this one, which sends every
-// topic send under the bus-derived ID. The row counts whatever its heartbeat, until the process
-// deregisters or the prune deletes it, since a process whose heartbeat has lapsed can still serve
-// and take the outbox's publisher hold.
-const EarlierMessageIDBuildRegisteredSQL = `exists (
-	select from server_processes p
-	where not exists (select from server_process_message_id_forms f where f.instance = p.instance))`
 
 // Live returns the live processes: those whose last heartbeat is within LiveWindow of the
 // database's now(), the oldest first.
@@ -469,9 +459,10 @@ type Precondition func(ctx context.Context, tx pgx.Tx) (bool, error)
 // (Registration.renew).
 //
 // The registry's statements, especially the heartbeat, run on a separate pool. Register opens it
-// from the shared pool's configuration, sets its size from [store.RegistryPoolSize], and
-// Deregister closes it. A heartbeat queued behind requests waiting on a writer's lock can run
-// late, and missed heartbeats make a process that still serves look gone. Also, cmd/dispatch's
+// from the configuration the shared pool gives it (store.Pool.RegistryConfig, sized at
+// [store.RegistryPoolSize]), and Deregister closes it. A heartbeat queued behind requests waiting
+// on a writer's lock can run late, and missed heartbeats make a process that still serves look
+// gone. Also, cmd/dispatch's
 // shutdown decides whether the database has stopped answering from the shared pool's
 // connections (store.Pool.Use): a heartbeat timing out there every few seconds hands a connection
 // back each time, which reads as a database still answering, and the process would never exit.
@@ -479,10 +470,10 @@ func Register(ctx context.Context, pool *store.Pool, instance Instance, check Pr
 	if len(instance.SigningKeys) == 0 {
 		return nil, errors.New("register this server process: it names no signing key")
 	}
-	config := pool.Config()
-	config.MaxConns = store.RegistryPoolSize()
-	config.MinConns = 0
-	config.MinIdleConns = 0
+	config, err := pool.RegistryConfig()
+	if err != nil {
+		return nil, fmt.Errorf("open the server process registry's pool: %w", err)
+	}
 	own, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, fmt.Errorf("open the server process registry's pool: %w", err)
@@ -612,10 +603,6 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 			insert into server_process_version_forms (instance, version_forms)
 			select instance, $12::integer from registered
 			on conflict (instance) do update set version_forms = excluded.version_forms
-		), message_ids as (
-			insert into server_process_message_id_forms (instance)
-			select instance from registered
-			on conflict (instance) do nothing
 		), excerpts as (
 			insert into server_process_excerpts_owed_by_document (instance)
 			select instance from registered
@@ -820,26 +807,25 @@ const deregisterStatement = `
 		delete from server_process_keyword_spec_vectors k using removed where k.instance = removed.instance
 	), forms as (
 		delete from server_process_version_forms f using removed where f.instance = removed.instance
-	), message_ids as (
-		delete from server_process_message_id_forms f using removed where f.instance = removed.instance
 	), barriers as (
 		delete from server_process_mergeable_barriers b using removed where b.instance = removed.instance
 	)
 	delete from server_process_excerpts_owed_by_document e using removed where e.instance = removed.instance`
 
-// RunPrune deletes, every PruneInterval until ctx ends, the rows whose heartbeat is older than
+// RunPrune deletes, every interval until ctx ends, the rows whose heartbeat is older than
 // PruneAge by the database's clock, with their feature registration rows (pruneStatement): what
-// processes that died without deregistering left behind.
+// processes that died without deregistering left behind. A zero interval uses PruneInterval.
 // Each pass runs under pruneLease, so one process prunes per period however many serve the
 // database. The ticks are duty.RunLeased's, a ticker's: the first one interval after the call,
 // then one each interval; the first tick a pass overran comes at once with the moment it was due,
 // and only the ones after it are dropped.
-func RunPrune(ctx context.Context, pool *store.Pool, leases duty.Leases) {
-	runPruneOn(ctx, pool, leases, clock.Real())
+func RunPrune(ctx context.Context, pool *store.Pool, leases duty.Leases, interval time.Duration) {
+	runPruneOn(ctx, pool, leases, clock.Real(), interval)
 }
 
-func runPruneOn(ctx context.Context, pool *store.Pool, leases duty.Leases, clk clock.Clock) {
-	duty.RunLeasedOn(ctx, clk, nil, leases, pruneLease, PruneInterval, duty.TickAfterInterval, func(ctx context.Context) {
+func runPruneOn(ctx context.Context, pool *store.Pool, leases duty.Leases, clk clock.Clock, interval time.Duration) {
+	interval = cmp.Or(interval, PruneInterval)
+	duty.RunLeasedOn(ctx, clk, nil, leases, pruneLease, interval, duty.TickAfterInterval, func(ctx context.Context) {
 		pruned, err := prune(ctx, pool)
 		if err != nil {
 			slog.Warn("dispatch: prune the server process registry", "error", err)
@@ -859,8 +845,6 @@ const pruneStatement = `
 		delete from server_process_keyword_spec_vectors k using pruned where k.instance = pruned.instance
 	), forms as (
 		delete from server_process_version_forms f using pruned where f.instance = pruned.instance
-	), message_ids as (
-		delete from server_process_message_id_forms f using pruned where f.instance = pruned.instance
 	), excerpts as (
 		delete from server_process_excerpts_owed_by_document e using pruned where e.instance = pruned.instance
 	), barriers as (

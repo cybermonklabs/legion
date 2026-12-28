@@ -428,7 +428,6 @@
     },
     "ApiProjectSettings": {
       "required": [
-        "slack_channels",
         "memory",
         "experiments",
         "production_check",
@@ -469,15 +468,6 @@
         },
         "production_check": {
           "type": "string"
-        },
-        "slack_channels": {
-          "items": {
-            "type": "string"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
         }
       },
       "type": "object"
@@ -748,10 +738,6 @@
         },
         "linger_hours": {
           "type": "number"
-        },
-        "max_fix_attempts": {
-          "const": 3,
-          "type": "integer"
         },
         "models": {
           "items": {

@@ -66,12 +66,6 @@ const RoleTopicPrefix = "notifications.role."
 // DISPATCH_ISSUE_TOPIC_PREFIX in packages/contracts.
 const DispatchIssueTopicPrefix = "notifications.dispatch.issue."
 
-// DispatchRecordTopicPrefix begins each issue's plan and step records.
-const DispatchRecordTopicPrefix = "notifications.dispatch.record."
-
-// PrivatePrefix begins a private project's physical subject wrapper.
-const PrivatePrefix = "private."
-
 // NoProject is the project token of a message name that belongs to no project: an agent message
 // or a role lane outside every project. No project key (ProjectKeyPattern) can be it. Generated
 // from NO_PROJECT in packages/contracts.
@@ -255,8 +249,9 @@ const SearchDegradedMeaningTimeout = "meaning_timeout"
 
 // SearchDegradedIndexesBuilding marks the answer of a search of the present that ran while a
 // search index it reads was missing or still being built: it answered from the indexes that were
-// built (the api package's searchIndexesMissing); runSearch marks the answer. An answer already
-// marked for its meaning half keeps that mark. Generated from SEARCH_DEGRADED_INDEXES_BUILDING.
+// built, or, in a process that moves its database to BM25, from the built-in read (the api package's
+// searchRead); runSearch marks the answer. An answer already marked for its meaning half keeps
+// that mark. Generated from SEARCH_DEGRADED_INDEXES_BUILDING.
 const SearchDegradedIndexesBuilding = "indexes_building"
 
 // SearchOperatorPhrase, SearchOperatorOr and SearchOperatorExclude are the operator forms
@@ -551,6 +546,7 @@ var DispatchEventTypes = []string{
 	"user_agent_state.updated",
 	"user_state.updated",
 	"user_thread_state.updated",
+	"workflow.report.accepted",
 }
 
 // DispatchTextEventTypes is each event type, sorted, that can change the text Dispatch's keyword
@@ -1183,9 +1179,8 @@ func LegacyDispatchIssueSubject(issueKey, typ string) string {
 // DispatchRecordSubject names a Legion record of a run of an issue (step.recorded, plan.recorded)
 // under the issue's project and then its key
 // (notifications.dispatch.record.ACME.ACME-12.step.recorded): a row of Dispatch's event log that
-// no issue owns. The outbox uses this canonical family for public projects and wraps it in
-// private.<project>. for private projects. No Legion daemon's durable filter takes this family.
-// It takes any type, since this package cannot import model: the outbox's
+// no issue owns, which the outbox publishes on this family alone, and which no Legion daemon's
+// durable filter takes. It takes any type, since this package cannot import model: the outbox's
 // envelope (internal/dispatch/outbox) refuses a record row of a type outside
 // model.RecordEventTypes. Generated from dispatchRecordSubject in packages/contracts, so the two
 // languages write one name.

@@ -15,9 +15,12 @@ import (
 
 const retentionDurablePrefix = "keep-to-max-age-g"
 
-var RetentionDurable = retentionDurableName(streamConfigGeneration)
+// Grants protect generations through g32 because listeners and their issuer can run different builds.
+var RetentionDurable = RetentionDurableName(streamConfigGeneration)
 
-func retentionDurableName(generation int) string {
+var NextRetentionDurable = RetentionDurableName(streamConfigGeneration + 1)
+
+func RetentionDurableName(generation int) string {
 	return retentionDurablePrefix + strconv.Itoa(generation)
 }
 
@@ -78,7 +81,7 @@ func consumerFilters(cfg nats.ConsumerConfig) []string {
 func olderRetentionDurables(ctx context.Context, js nats.JetStreamContext) ([]*nats.ConsumerInfo, error) {
 	var older []*nats.ConsumerInfo
 	for generation := 1; generation < streamConfigGeneration; generation++ {
-		name := retentionDurableName(generation)
+		name := RetentionDurableName(generation)
 		info, err := js.ConsumerInfo(Stream, name, nats.Context(ctx))
 		if errors.Is(err, nats.ErrConsumerNotFound) {
 			continue
@@ -198,11 +201,10 @@ func (c *Client) switchRetention(ctx context.Context, js nats.JetStreamContext, 
 		return nil
 	}
 	logger := c.log()
-	served, err := readAgain(ctx, logger, Stream+" STREAM.INFO", readLimitOf(ctx), func() (servedStream, error) { return readServedStream(js, Stream) })
+	info, err := readAgain(ctx, logger, Stream+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) })
 	if err != nil {
 		return err
 	}
-	info := served.info
 	if MetadataGeneration(info.Config.Metadata, streamGenerationKey) != streamConfigGeneration {
 		return nil
 	}
@@ -242,7 +244,7 @@ func (c *Client) switchRetention(ctx context.Context, js nats.JetStreamContext, 
 		update.Retention = nats.InterestPolicy
 		return update, true
 	}
-	update, err := updateStream(ctx, logger, js, info, served.settings, retained, func(again *nats.StreamInfo) bool {
+	update, err := updateStream(ctx, logger, js, info, retained, func(again *nats.StreamInfo) bool {
 		return again.Config.Retention == nats.InterestPolicy
 	})
 	switch {

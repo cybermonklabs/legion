@@ -8,7 +8,9 @@
         "cap",
         "active",
         "waiting",
-        "blocked"
+        "trees",
+        "blocked",
+        "held"
       ],
       "additionalProperties": false,
       "properties": {
@@ -365,6 +367,7 @@
         "pullRequest",
         "mergeCommit",
         "openedAt",
+        "role",
         "looks",
         "lookOpen",
         "nextWakeAt",
@@ -639,6 +642,26 @@
       },
       "type": "object"
     },
+    "ApiCloseWaitHeadView": {
+      "required": [
+        "head",
+        "since"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "head": {
+          "type": "string"
+        },
+        "since": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "task": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "ApiCloseWaitIssueView": {
       "required": [
         "key",
@@ -778,6 +801,12 @@
         "defects": {
           "items": {
             "$ref": "#/definitions/ApiCloseWaitDefectView"
+          },
+          "type": "array"
+        },
+        "inFlight": {
+          "items": {
+            "$ref": "#/definitions/ApiCloseWaitHeadView"
           },
           "type": "array"
         },
@@ -1954,8 +1983,7 @@
         "operation",
         "evidence",
         "observedAt",
-        "architectNotice",
-        "controllerNotice"
+        "architectNotice"
       ],
       "additionalProperties": false,
       "properties": {
@@ -2244,7 +2272,8 @@
     },
     "ApiPhaseView": {
       "required": [
-        "claim"
+        "claim",
+        "pass"
       ],
       "additionalProperties": false,
       "properties": {
@@ -2493,7 +2522,6 @@
     },
     "ApiProjectSettings": {
       "required": [
-        "slack_channels",
         "memory",
         "experiments",
         "production_check",
@@ -2534,15 +2562,6 @@
         },
         "production_check": {
           "type": "string"
-        },
-        "slack_channels": {
-          "items": {
-            "type": "string"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
         }
       },
       "type": "object"
@@ -2556,10 +2575,6 @@
       ],
       "additionalProperties": false,
       "properties": {
-        "fixAttempts": {
-          "const": 0,
-          "type": "integer"
-        },
         "head": {
           "type": "string"
         },
@@ -3105,10 +3120,6 @@
         "linger_hours": {
           "type": "number"
         },
-        "max_fix_attempts": {
-          "const": 3,
-          "type": "integer"
-        },
         "models": {
           "items": {
             "type": "string"
@@ -3338,6 +3349,8 @@
         "issues",
         "pendingStatusWrites",
         "heldOutboxRows",
+        "wakesWaiting",
+        "claimsToRefresh",
         "capabilities",
         "repositories",
         "settings",
@@ -3416,10 +3429,6 @@
         },
         "settings": {
           "$ref": "#/definitions/ApiSettings"
-        },
-        "strandedClaims": {
-          "maxItems": 0,
-          "type": "array"
         },
         "wakesWaiting": {
           "items": {

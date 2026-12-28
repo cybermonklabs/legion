@@ -21,7 +21,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
@@ -72,12 +71,14 @@ type rig struct {
 }
 
 type roleConn struct {
-	t      *testing.T
-	conn   net.Conn
-	reader *bufio.Reader
-	writer *shimwire.Writer
-	hello  shimwire.LauncherHello
-	latest shimwire.LauncherState
+	t        *testing.T
+	conn     net.Conn
+	reader   *bufio.Reader
+	writer   *shimwire.Writer
+	hello    shimwire.LauncherHello
+	latest   shimwire.LauncherState
+	ordered  *orderedReader
+	rawTaken bool
 }
 
 type lockedBuffer = testlog.Buffer
@@ -228,6 +229,9 @@ func (g *roleConn) acknowledgeWith(ack shimwire.LauncherHelloAck) shimwire.Launc
 
 func (g *roleConn) next() shimwire.Frame {
 	g.t.Helper()
+	if g.ordered != nil {
+		return g.nextInOrder()
+	}
 	type read struct {
 		line []byte
 		err  error
@@ -732,20 +736,36 @@ func (g *roleConn) awaitExit(generation uint64) shimwire.LauncherExit {
 	return *g.latest.LastExit
 }
 
-func (f *fleet) waitForRoleFile(path string) string {
+func (f *fleet) waitForRoleFile(role string, generation uint64, path string) string {
 	f.t.Helper()
-	var said string
-	if !testwait.Holds(waitBound(f.t), testwait.Poll, func() bool {
-		body, err := os.ReadFile(path)
-		if err != nil || len(body) == 0 {
-			return false
-		}
-		said = string(body)
-		return true
-	}) {
-		f.t.Fatalf("%s was never written; the launcher's log: %s", path, f.stderr.String())
+	said, err := f.roleFileWithin(role, generation, path, waitBound(f.t))
+	if err != nil {
+		f.t.Fatalf("role %s: %v; the launcher's log: %s", role, err, f.stderr.String())
 	}
 	return said
+}
+
+func (f *fleet) roleFileWithin(role string, generation uint64, path string, bound time.Duration) (string, error) {
+	f.t.Helper()
+	return f.untilRole(role, generation, bound, path, func() (string, bool) {
+		body, err := os.ReadFile(path)
+		return string(body), err == nil && len(body) > 0
+	})
+}
+
+func (f *fleet) untilRole(role string, generation uint64, bound time.Duration, marker string, read func() (string, bool)) (string, error) {
+	f.t.Helper()
+	states := f.role(role).inOrder()
+	return awaitMarker(bound, marker, read, func() (shimwire.LauncherExit, bool) { return states.exitOf(generation) })
+}
+
+func (f *fleet) roleFile(path string) string {
+	f.t.Helper()
+	body, err := os.ReadFile(path)
+	if err != nil || len(body) == 0 {
+		f.t.Fatalf("%s holds %q (%v); the launcher's log: %s", path, body, err, f.stderr.String())
+	}
+	return string(body)
 }
 
 func TestAMultiRoleLauncherConnectsOncePerRoleWithThatRolesToken(t *testing.T) {
@@ -804,18 +824,19 @@ func TestAStopOfOneRolesGenerationLeavesTheOtherRoleRunning(t *testing.T) {
 	f := newFleet(t, 10*time.Second, "tester", "reviewer")
 	const beating = `while :; do /bin/date +%s%N > /tmp/beat.tmp && /bin/mv /tmp/beat.tmp /tmp/beat; /bin/sleep 0.05; done`
 	for i, role := range []string{"tester", "reviewer"} {
+		f.role(role).readInOrder()
 		got := f.role(role).start(shimwire.LauncherStart{
 			ID: "start-" + role, Generation: uint64(i + 1), Argv: []string{"/bin/sh", "-c", beating},
 		})
 		if !got.OK {
 			t.Fatalf("start of %s = %#v; the launcher's log: %s", role, got, f.stderr.String())
 		}
-		f.waitForRoleFile(f.roleTmp(role, "beat"))
+		f.waitForRoleFile(role, uint64(i+1), f.roleTmp(role, "beat"))
 	}
 
 	f.role("tester").stop(1)
-	stopped := f.waitForRoleFile(f.roleTmp("tester", "beat"))
-	running := f.waitForRoleFile(f.roleTmp("reviewer", "beat"))
+	stopped := f.roleFile(f.roleTmp("tester", "beat"))
+	running := f.waitForRoleFile("reviewer", 2, f.roleTmp("reviewer", "beat"))
 	beatAt := func(beat string) int64 {
 		at, err := strconv.ParseInt(strings.TrimSpace(beat), 10, 64)
 		if err != nil {
@@ -825,96 +846,16 @@ func TestAStopOfOneRolesGenerationLeavesTheOtherRoleRunning(t *testing.T) {
 	}
 	since := beatAt(running)
 	var beat string
-	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
-		beat = f.waitForRoleFile(f.roleTmp("reviewer", "beat"))
-		return time.Duration(beatAt(beat)-since) >= 500*time.Millisecond
-	}) {
-		t.Fatalf("the tester's stop ended the reviewer's child too: its beat went from %s to %s and no further", running, beat)
+	if _, err := f.untilRole("reviewer", 2, waitBound(t), "a beat half a second after "+strings.TrimSpace(running), func() (string, bool) {
+		beat = f.roleFile(f.roleTmp("reviewer", "beat"))
+		return beat, time.Duration(beatAt(beat)-since) >= 500*time.Millisecond
+	}); err != nil {
+		t.Fatalf("the tester's stop ended the reviewer's child too: its beat went from %s to %s and no further: %v", running, beat, err)
 	}
-	if again := f.waitForRoleFile(f.roleTmp("tester", "beat")); again != stopped {
+	if again := f.roleFile(f.roleTmp("tester", "beat")); again != stopped {
 		t.Fatalf("the tester's processes outlived its stop: its beat moved from %s to %s while the reviewer's beats went on for half a second", stopped, again)
 	}
 	f.role("reviewer").stop(2)
-}
-
-func TestSingleRoleCredentialReplayUsesItsConfiguredGitHubDirectory(t *testing.T) {
-	t.Parallel()
-	root := credentialFiles(t, "ghs_first", "implement")
-	sibling := credentialFiles(t, "ghs_sibling", "review")
-	siblingBefore := filesUnder(t, sibling)
-	g := newSessionRig(t, Config{GHDir: root})
-	hosts := filepath.Join(root, "sjawhar", ghconfig.HostsFile)
-	before, err := os.Open(hosts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer before.Close()
-	refresh := shimwire.LauncherRefreshGitHub{ID: "refresh", GH: map[string]string{
-		"sjawhar/config.yml": ghconfig.Config,
-		"sjawhar/hosts.yml":  ghconfig.Hosts("ghs_refreshed"),
-	}}
-	if answer, ok := g.answer(refresh).(shimwire.LauncherRefreshGitHubResult); !ok || !answer.OK || answer.ID != refresh.ID {
-		t.Fatalf("refresh answer %+v, want the single-role launcher to acknowledge its configured directory's update", answer)
-	}
-	marker := filepath.Join(t.TempDir(), "credential")
-	start := shimwire.LauncherStart{
-		ID: "start", Generation: 1,
-		Argv: []string{"/bin/sh", "-c", `cat "$LEGION_GH_OWNERS_DIR/sjawhar/hosts.yml" > "$1"`, "probe", marker},
-		Env:  []string{"LEGION_GH_OWNERS_DIR=" + root},
-	}
-	start.GitHubCredential = credentialFor("ghs_refreshed", waitBound(t))
-	if answer := g.start(start); !answer.OK {
-		t.Fatalf("start on the refreshed credential: %+v", answer)
-	}
-	if exit := g.awaitExit(1); exit.Code != 0 || exit.Signal != "" {
-		t.Fatalf("credential reader exit = %+v; launcher log: %s", exit, g.stderr.String())
-	}
-	body, err := os.ReadFile(marker)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if token, err := ghconfig.TokenFromHosts(body); err != nil || token != "ghs_refreshed" {
-		t.Fatalf("the child read credential %q, %v, want ghs_refreshed", token, err)
-	}
-	body, err = io.ReadAll(before)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if token, err := ghconfig.TokenFromHosts(body); err != nil || token != "ghs_first" {
-		t.Fatalf("the open file before refresh holds credential %q, %v, want ghs_first", token, err)
-	}
-	if info, err := os.Stat(hosts); err != nil || info.Mode().Perm() != adoptedFileMode {
-		t.Errorf("refreshed hosts file: %v, %v, want an owner-read-only file", info, err)
-	}
-	if siblingAfter := filesUnder(t, sibling); !maps.Equal(siblingBefore, siblingAfter) {
-		t.Fatal("the single-role refresh changed the sibling's GitHub files")
-	}
-}
-
-func TestSingleRoleCredentialReplayRefusesAMissingGitHubDirectory(t *testing.T) {
-	t.Parallel()
-	for _, name := range []string{"unconfigured", "missing configured directory"} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			root := ""
-			if name == "missing configured directory" {
-				root = filepath.Join(t.TempDir(), "missing")
-			}
-			g := newSessionRig(t, Config{GHDir: root})
-			refresh := shimwire.LauncherRefreshGitHub{ID: "refresh", GH: map[string]string{
-				"sjawhar/hosts.yml": ghconfig.Hosts("ghs_refreshed"),
-			}}
-			answer, ok := g.answer(refresh).(shimwire.LauncherRefreshGitHubResult)
-			if !ok || answer.OK || answer.ID != refresh.ID || !strings.HasPrefix(answer.Error, "write GitHub file sjawhar/hosts.yml: ") {
-				t.Fatalf("refresh answer %+v, want a refusal naming the unwritten GitHub file", answer)
-			}
-			if root != "" {
-				if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
-					t.Fatalf("the refresh created its missing root directory: %v", err)
-				}
-			}
-		})
-	}
 }
 
 func TestCredentialReplayUpdatesOnlyTheRunningSlotsOwnFiles(t *testing.T) {
@@ -977,10 +918,11 @@ snapshot /tmp/after "$@"
 		filepath.Join(siblingKeys, "key.pem"),
 		filepath.Join(siblingKeys, "enrollment"),
 	}}
+	tester.readInOrder()
 	if got := tester.start(start); !got.OK {
 		t.Fatalf("start tester: %v", got.Error)
 	}
-	if got := f.waitForRoleFile(f.roleTmp("tester", "before")); got != "tester-first\ntester-key\ntester-enrollment" {
+	if got := f.waitForRoleFile("tester", 1, f.roleTmp("tester", "before")); got != "tester-first\ntester-key\ntester-enrollment" {
 		t.Fatalf("running tester read %q before refresh, want its first GitHub file, key and enrollment only", got)
 	}
 	tokenPath := filepath.Join(f.rolesDir, "tester", RoleLauncherDir, LauncherTokenFile)
@@ -1003,7 +945,7 @@ snapshot /tmp/after "$@"
 	if ghAfter := filesUnder(t, siblingGH); !maps.Equal(ghBefore, ghAfter) {
 		t.Fatal("the tester's refresh changed the sibling's GitHub files")
 	}
-	if got := f.waitForRoleFile(f.roleTmp("tester", "after")); got != "tester-second\ntester-key\ntester-enrollment" {
+	if got := f.waitForRoleFile("tester", 1, f.roleTmp("tester", "after")); got != "tester-second\ntester-key\ntester-enrollment" {
 		t.Fatalf("the same running tester read %q after refresh, want its new GitHub file and unchanged keys only", got)
 	}
 	if siblingAfter := filesUnder(t, siblingKeys); !maps.Equal(siblingBefore, siblingAfter) {
@@ -1050,13 +992,14 @@ while :; do /bin/sleep 600 & wait; done
 		}
 	})
 	for i, role := range roles {
+		f.role(role).readInOrder()
 		got := f.role(role).start(shimwire.LauncherStart{
 			ID: "start-" + role, Generation: uint64(i + 1), Argv: []string{"/bin/sh", "-c", handler},
 		})
 		if !got.OK {
 			t.Fatalf("start of %s = %#v; the launcher's log: %s", role, got, f.stderr.String())
 		}
-		f.waitForRoleFile(f.roleTmp(role, "ready"))
+		f.waitForRoleFile(role, uint64(i+1), f.roleTmp(role, "ready"))
 	}
 
 	f.cancel()

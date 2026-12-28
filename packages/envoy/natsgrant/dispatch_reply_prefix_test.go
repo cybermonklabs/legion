@@ -36,7 +36,7 @@ func TestOnlyDispatchsGrantReachesItsOutboxInbox(t *testing.T) {
 				if name == "Dispatch("+machine+")" {
 					want = []string{natsgrant.DispatchReplyPrefix(machine) + ".>"}
 					for _, subscription := range plainInboxSubscriptions(outbox) {
-						require.True(t, subscribes(t, grant, subscription), "%s does not admit %q", name, subscription)
+						require.True(t, admitsPlain(grant, subscription), "%s does not admit %q", name, subscription)
 					}
 				}
 				require.Empty(t, reachingEntries(grant.Publish, outbox+".>"), "%s publishes under %s", name, outbox)
@@ -63,20 +63,11 @@ func TestOnlyDispatchsGrantReachesItsOutboxInbox(t *testing.T) {
 	} {
 		t.Run("control/"+row.entry, func(t *testing.T) {
 			t.Parallel()
-			for _, direction := range []string{"publish", "subscribe"} {
-				grant := natsgrant.Permissions{Publish: []string{"notifications.x"}, Subscribe: []string{"notifications.x"}}
-				if direction == "publish" {
-					grant.Publish = []string{row.entry}
-				} else {
-					grant.Subscribe = []string{row.entry}
-				}
-				var want []string
-				if row.reaches {
-					want = []string{row.entry}
-				}
-				require.Equal(t, want, slices.Concat(reachingEntries(grant.Publish, outbox+".>"), reachingEntries(grant.Subscribe, outbox+".>")),
-					"%s entry %q", direction, row.entry)
+			var want []string
+			if row.reaches {
+				want = []string{row.entry}
 			}
+			require.Equal(t, want, reachingEntries([]string{row.entry}, outbox+".>"))
 		})
 	}
 
@@ -91,7 +82,7 @@ func TestOnlyDispatchsGrantReachesItsOutboxInbox(t *testing.T) {
 		}
 		for name, grant := range map[string]natsgrant.Permissions{"Dispatch(n)": natsgrant.Dispatch("n"), "a queue group on the row": queued} {
 			for _, subscription := range plainInboxSubscriptions(outbox) {
-				require.False(t, subscribes(t, grant, subscription), "%s admits %q", name, subscription)
+				require.False(t, admitsPlain(grant, subscription), "%s admits %q", name, subscription)
 			}
 		}
 	})

@@ -396,11 +396,29 @@ export async function renderDaemonStateGo(): Promise<string> {
     const configured = process.env.LEGION_GO_JSONSCHEMA;
     const command =
       configured === undefined
-        ? ["bazel", "run", "//bazel/tools:go-jsonschema", "--", ...flags, schema]
+        ? [
+            "go",
+            "-C",
+            resolve(import.meta.dir, "../../../tools/pinned/go-jsonschema"),
+            "tool",
+            "go-jsonschema",
+            ...flags,
+            schema,
+          ]
         : [configured, ...flags, schema];
     const generated = Bun.spawnSync({
       cmd: command,
       cwd: resolve(import.meta.dir, "../../.."),
+      env:
+        configured === undefined
+          ? {
+              ...process.env,
+              GOWORK: "off",
+              GOFLAGS: "-mod=readonly",
+              GOOS: undefined,
+              GOARCH: undefined,
+            }
+          : process.env,
       stdout: "pipe",
       stderr: "inherit",
     });

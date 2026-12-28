@@ -16,13 +16,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -41,7 +39,7 @@ func answered(err error) <-chan error {
 	return answer
 }
 
-type publishOnly struct{ bustest.NoBatches }
+type publishOnly struct{}
 
 func (publishOnly) Request(subject string, _ contracts.Envelope, _ bus.RequestOptions) <-chan error {
 	return answered(fmt.Errorf("test publisher serves no Request (to %q)", subject))
@@ -60,15 +58,6 @@ func (publishOnly) ConnectionChanged() <-chan struct{} { return nil }
 type deadlineWindow struct {
 	bus.Sender
 	deadline func() time.Time
-}
-
-func (w deadlineWindow) PublishBatchAsync(ctx context.Context, items []bus.BatchItem) bus.BatchSends {
-	if w.passed() {
-		answer := make(chan bus.BatchOutcome, 1)
-		answer <- bus.BatchOutcome{Err: fmt.Errorf("test window: %w", bus.ErrWindowDeadline)}
-		return bustest.FanOutBatch(len(items), answer)
-	}
-	return w.Sender.PublishBatchAsync(ctx, items)
 }
 
 func (w deadlineWindow) passed() bool {
@@ -91,28 +80,11 @@ func (w deadlineWindow) Request(subject string, item contracts.Envelope, opts bu
 	return w.Sender.Request(subject, item, opts)
 }
 
-// PublishStoredAsync hands a topic send the outbox makes under its row's new-form id to the
-// wrapped fake's PublishAsync, which records it as it records every other topic send: these fakes
-// keep no Nats-Msg-Id, and the tests on a real stream read the id.
 func (w deadlineWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
 	if w.passed() {
 		return answered(fmt.Errorf("test window: %w", bus.ErrWindowDeadline))
 	}
-	if destinationKey(subject) == ownerTopicKey {
-		item.Topic = subject
-		return w.Sender.PublishAsync(item)
-	}
 	return w.Sender.PublishStoredAsync(subject, item, msgID)
-}
-
-func relayBatch(sends bus.BatchSends, act func(bus.BatchOutcome)) bus.BatchSends {
-	outcome := make(chan bus.BatchOutcome, 1)
-	go func() {
-		answered := <-sends.Outcome
-		act(answered)
-		outcome <- answered
-	}()
-	return bus.BatchSends{Answers: sends.Answers, Outcome: outcome}
 }
 
 var fixtureTime = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
@@ -128,7 +100,7 @@ func (unfenced) Deadline() time.Time { return openDeadline }
 
 var errMentionPending = errors.New("a mention's delivery is still undecided")
 
-func publish(ctx context.Context, deps Deps, event model.Event, slug string, routing routing, delivered map[string]struct{}) error {
+func publish(ctx context.Context, deps Deps, event model.Event, slug string, routing routing, delivered recordedSet) error {
 	if event.IssueKey == nil && event.ArtifactID == nil && event.Project == "" {
 		return nil
 	}
@@ -154,7 +126,7 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 	sender := deps.Publisher.WindowUntil(nil)
 	var failures []error
 	for _, dest := range single.destinationsOf {
-		if _, ok := delivered[dest.subject]; ok {
+		if delivered.has(dest.subject) {
 			continue
 		}
 		if dest.waiting {
@@ -2017,19 +1989,6 @@ func TestRunSettlesAPriorityEventPublishedWithoutASend(t *testing.T) {
 func run(t *testing.T, database *store.Store, publisher Publisher, broker *events.Broker) func() {
 	t.Helper()
 	return runOn(t, outboxOn(database, publisher, broker))
-}
-
-// leaveLapsedHoldOfThisBuild leaves the publisher hold's row lapsed and naming its holder's build,
-// as a stopped process of this build leaves it, so the outbox's first take names the build and
-// reverts no form. Without it that take is a take-over, whose revert records today's form on every
-// unsent row, and each of those rows then goes by a single publish, in no fast batch.
-func leaveLapsedHoldOfThisBuild(t *testing.T, database *store.Store) {
-	t.Helper()
-	if _, err := database.Pool.Exec(t.Context(), `
-		insert into duty_holds (name, holder, expires_at, build_holder) values ($1, $2, now(), $2)
-	`, publisherHold, uuid.New()); err != nil {
-		t.Fatalf("leave a lapsed hold of this build, whose take reverts no form: %v", err)
-	}
 }
 
 func outboxOn(database *store.Store, publisher Publisher, broker *events.Broker) *Outbox {

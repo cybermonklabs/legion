@@ -203,8 +203,10 @@ func (p *answeringTopics) WindowUntil(deadline func() time.Time) bus.Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
-func TestABatchKeepsDeniedUnreachableAndUnsentOwnerOutcomes(t *testing.T) {
-	t.Parallel()
+func TestAnOwnerLeftForTheBatchsEndIsSettledOnce(t *testing.T) {
+	var logged lockedBuffer
+	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	writer := model.Actor{Kind: "session", ID: "writer"}
 	database := storetest.Open(t)
@@ -238,10 +240,14 @@ func TestABatchKeepsDeniedUnreachableAndUnsentOwnerOutcomes(t *testing.T) {
 	}}
 	deps := Deps{Store: database, Publisher: publisher}
 	holder := holding(t, deps).instance
+	before := eventUpdates(t, database)
 	if _, err := scanBatch(context.Background(), deps, unfenced{}, holder); err != nil {
 		t.Fatalf("scan the batch: %v", err)
 	}
 
+	if written := eventUpdates(t, database) - before; written != 3 {
+		t.Fatalf("the batch updated events %d times for its 3 events, want one write each; the outbox logged:\n%s", written, logged.String())
+	}
 	reached := []string{contracts.LegacyDispatchIssueSubject("T-2", denied.Type), contracts.DispatchIssueSubject("TT", "T-2", denied.Type)}
 	attempts, failure, destinations := eventState(t, database, denied.ID)
 	if attempts != 1 || failure == nil || !strings.Contains(*failure, bus.ErrPublishDenied.Error()) || !slices.Equal(destinations, reached) {

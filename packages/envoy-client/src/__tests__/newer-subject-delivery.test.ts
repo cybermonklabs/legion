@@ -272,13 +272,8 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
         [733201, [legacy, canonical]],
         [733202, [canonical, legacy]],
       ] as const) {
-        for (const [index, filter] of order.entries()) {
-          const copy = envelope(id, filter.replace(/>$/, "issue.updated"));
-          if (process.env.LEGION_TEST_DISTINCT_ISSUE_COPY_IDENTITIES === "1") {
-            copy.event_id = `dispatch-${id}-copy-${index}`;
-            copy.dedupe_key = `dispatch-${id}-copy-${index}`;
-          }
-          await publish(copy);
+        for (const filter of order) {
+          await publish(envelope(id, filter.replace(/>$/, "issue.updated")));
         }
       }
       await publish(envelope(733203, "notifications.dispatch.issue.DSP.DSP-12.issue.updated"));
