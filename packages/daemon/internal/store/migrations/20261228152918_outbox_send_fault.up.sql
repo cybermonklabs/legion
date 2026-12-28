@@ -1,4 +1,4 @@
--- 20261227211801_outbox_send_fault.up.sql — what a queued role message waits for, where it is not the role's holder.
+-- 20261228152918_outbox_send_fault.up.sql — what a queued role message waits for, where it is not the role's holder.
 --
 -- The role service can refuse a send for a fault of the daemon's setup and not of the message, and it
 -- can decide nothing about a send or about who holds a role. The message then waits, and the outbox
@@ -16,7 +16,7 @@
 --
 -- begin;
 -- alter table outbox drop column if exists send_fault;
--- delete from schema_version where version = 20261227211801;
+-- delete from schema_version where version = 20261228152918;
 -- commit;
 alter table outbox add column send_fault jsonb;
 create index outbox_send_fault on outbox (project) where send_fault is not null;

@@ -19,8 +19,8 @@ body: |-
   who asked for the clear gets a refusal.
   A session that the role service has given up (`gone`) does not stand in the way of a clear.
   Some log lines and refusals that named the listener now name the side that answered, or none.
-  Of the two migrations, `20261227211801_outbox_send_fault` carries a way back and
-  `20261227210444_role_epochs` needs none. `docs/rollbacks/20261227210444_role_epochs.md` gives the
+  Of the two migrations, `20261228152918_outbox_send_fault` carries a way back and
+  `20261228152818_role_epochs` needs none. `docs/rollbacks/20261228152818_role_epochs.md` gives the
   order in which the keys leave `legion.yaml` before a rollback.
 time: 2026-12-27T22:15:00Z
 custom:
