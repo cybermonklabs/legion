@@ -128,10 +128,6 @@ func (s *supervision) podBuiltFrom(ctx context.Context, issue string, group []su
 	return s.parsePodRepository(issue, pod), nil
 }
 
-// requestedPodDecided reads, through a claim that records pod, whether the runtime holds a
-// decision to replace it, as the sweep's drift read does (groupDrift): a decided pod stands until
-// the next launch into its Sandbox evicts it, and no round opens over it. A pod the runtime finds
-// gone is not decided; the round the request opens over it ends at the next sweep, as before.
 func (s *supervision) requestedPodDecided(ctx context.Context, group []supervise.Claim, pod string) (bool, error) {
 	for _, c := range group {
 		if podOf(podLocator(c)) != pod {

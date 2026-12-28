@@ -283,15 +283,10 @@ func (r *Runtime) podGone(issue, pod string) bool {
 	return gone
 }
 
-// replaysOwnMark tells whether the decision the fake records over pod is the one op made, which a
-// call naming that operation replays. The caller holds r.mu.
 func (r *Runtime) replaysOwnMark(pod string, op runtime.RoundOperation) bool {
 	return op != "" && r.decided[pod] && !r.markedByALaunch[pod] && r.markedOp[pod] == string(op)
 }
 
-// foreignMark tells whether the decision the fake records over pod stops the caller before its
-// apply. A caller that names no operation reads only a round's own mark, as the daemon's rounds
-// do; one that names an operation reads every other decision, a launch's own included, as foreign.
 func (r *Runtime) foreignMark(pod string, op runtime.RoundOperation) bool {
 	if op == "" {
 		return r.decided[pod] && !r.markedByALaunch[pod]

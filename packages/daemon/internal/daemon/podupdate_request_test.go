@@ -288,10 +288,6 @@ func TestPodUpdateTheControllerAsksForIsRefusedWhereNoRoundCanOpen(t *testing.T)
 				{role: claim.RoleImplementer, state: supervise.StateReady, session: true, inPod: true, contract: api.DaemonAPIVersion(),
 					round: supervise.PodRound(podUpdatePreviousPod), reasons: podUpdateDrift},
 			}},
-		// The sweep opens no round over a pod the runtime reads as decided (podupdate.go's podDecided
-		// reading), since that pod stands until the next launch into its Sandbox evicts it. Neither
-		// does the controller's request: a round of its own would ask the pod's roles again and wait
-		// on a replacement the runtime refuses as another's decision.
 		{name: "a round decided to replace the pod", status: http.StatusConflict, code: "POD_CHANGING",
 			says:    "the daemon decided to replace the pod " + podUpdatePod + " of " + podUpdateIssue,
 			roles:   []podUpdateRole{readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester)},

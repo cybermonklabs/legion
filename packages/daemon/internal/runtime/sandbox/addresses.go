@@ -196,9 +196,6 @@ func describeMoved(moved []movedAddress) string {
 	return strings.Join(named, "; ")
 }
 
-// movesThatWaitForTheTurn are the addresses whose move leaves a running turn to finish before its
-// process is replaced (dispatch://INFRA-3570/spec#b-w-in-flight): the turn's end still reaches
-// this daemon over the route the process holds, and the move takes effect at the next start.
 var movesThatWaitForTheTurn = []string{runtime.RoleProfileVariable, connectFlag, "LEGION_DAEMON_URL", "ENVOY_URL", "ENVOY_NATS_URL"}
 
 func waitsForTurn(moved []movedAddress) bool {

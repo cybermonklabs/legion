@@ -47,12 +47,10 @@ type issueSandboxAPI struct {
 	projected             map[string]string
 	projectSecretsOnWrite bool
 	starting              map[string]startingPod
-	// evictions runs one eviction at a time; evicting names the pods one is stopping. onEvict is
-	// told of an eviction as it reaches the handler, onEvictTurn once it takes its turn.
-	evictions   sync.Mutex
-	evicting    map[string]bool
-	onEvict     func(pod string)
-	onEvictTurn func(pod string)
+	evictions             sync.Mutex
+	evicting              map[string]bool
+	onEvict               func(pod string)
+	onEvictTurn           func(pod string)
 }
 
 type kubeEvent struct {
@@ -778,7 +776,6 @@ func kubePath(path string) (resource, name string, ok bool) {
 	return "", "", false
 }
 
-// evictionPath names the pod of a request to its Eviction subresource.
 func evictionPath(path string) (pod string, ok bool) {
 	parts := strings.Split(strings.Trim(path, "/"), "/")
 	for i, part := range parts {
@@ -792,11 +789,6 @@ func evictionPath(path string) (pod string, ok bool) {
 	return "", false
 }
 
-// evict answers an eviction as the API server and the kubelet do for a pod no disruption budget
-// covers: a pod whose UID the eviction's precondition names stops its containers, then its object
-// is deleted, and the controller stand-in (reconcile) makes the Sandbox's next pod from its
-// template. Evictions run one at a time, and the controller makes no pod under the name while one
-// stops it, so an eviction that read the old UID never stops a pod made since.
 func (a *issueSandboxAPI) evict(w http.ResponseWriter, r *http.Request, name string) {
 	var eviction struct {
 		DeleteOptions *metav1.DeleteOptions `json:"deleteOptions"`

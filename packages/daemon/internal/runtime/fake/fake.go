@@ -377,10 +377,6 @@ func (r *Runtime) Methods() []string {
 	return methods
 }
 
-// roundFenceHolds answers as the sandbox runtime does for a launch's round fence: a fence that
-// names a pod and an operation holds only over the decision that operation made over that pod; an
-// empty fence holds only while no decision names the pod that stands; a half-set fence
-// is a caller's mistake, answered at once; a nil fence is an unguarded start.
 func (r *Runtime) roundFenceHolds(spec runtime.SpawnSpec) error {
 	fence := spec.RoundFence
 	if fence == nil {
@@ -505,9 +501,6 @@ func (r *Runtime) launchInto(ctx context.Context, spec runtime.SpawnSpec, loc ru
 	case !live:
 		pod = r.buildIn(pod)
 	case r.decided[pod]:
-		// A pod a round or a launch decided to replace stands until the next launch into its
-		// Sandbox, which evicts it and starts in the pod built in its place, asking no round
-		// (the sandbox runtime's launch, relaunch.go's forced replacement of a decided pod).
 		delete(r.decided, pod)
 		r.roundTook[pod] = true
 		pod, live = r.buildIn(pod), false

@@ -45,8 +45,5 @@ func TestARefusedReplacementsErrorIsQuotedAsDataInTheStalledNotice(t *testing.T)
 	}
 }
 
-// failedAfterTheDecision is what a stalled notice says of a replacement that failed. The runtime
-// records its decision on the pod, and that pod stands until the next launch into its Sandbox
-// evicts it (runtime.ErrPodDecided), so the notice names the decision, not a suspension.
 const failedAfterTheDecision = "The runtime can fail after it recorded its decision on the pod. " +
 	"The pod then stands, decided, until the next launch into its Sandbox evicts it"

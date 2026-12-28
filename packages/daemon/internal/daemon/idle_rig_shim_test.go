@@ -14,11 +14,6 @@ import (
 	workershim "github.com/sjawhar/legion/daemon/internal/shim"
 )
 
-// The rig's role process runs the product's worker shim (shim.Run) as its stream client when its
-// legion stand-in exports idleRigRealShimVariable: the shim dials the --connect its generation was
-// started with, says the hello, buffers and replays its frames and redials that one address for
-// ever, as a pod's does. The rig's role process is the process it wraps (idleRigShimChildVariable),
-// and speaks to the daemon over the shim's stdin and stdout.
 const (
 	idleRigRealShimVariable  = "LEGION_IDLE_RIG_REAL_SHIM"
 	idleRigShimChildVariable = "LEGION_IDLE_RIG_SHIM_CHILD"
@@ -56,8 +51,6 @@ func runIdleRigRealShim(rig string, argv []string) int {
 	return code
 }
 
-// overShim takes the stdin and stdout the worker shim wraps this process with as its stream: the
-// shim said the hello and redials for it, so this process says none, and its pipes never come back.
 func (p *idleRigRoleProcess) overShim() error {
 	p.connMu.Lock()
 	defer p.connMu.Unlock()

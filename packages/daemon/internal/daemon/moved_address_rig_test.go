@@ -20,21 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A daemon restarted under a moved address keeps a role's running turn, and the route its end is
-// reported by, until that turn ends (dispatch://INFRA-3570/spec#b-w-in-flight; the E3 lead's
-// ruling of 2026-12-27 23:12Z). Each test runs the product's worker shim and launcher against a
-// daemon restarted with one address moved. A TCP forwarder stands in for the Service that keeps an
-// old address reachable: the daemon itself never listens on an old port.
-//
-// The arms, for each of the four addresses:
-//   - reachable: the old address still reaches the restarted daemon (or its service). The daemon
-//     holds the role in its turn, the turn's end arrives, and the process is replaced once, after it.
-//   - disconnected: nothing answers at the old address. The pod and the claim stay as they are in
-//     their turn through the observation window: no suspension, no replacement.
-//   - idle: no turn runs, and the process is replaced at once.
-//
-// One more test: the generation exits while it is held, and the hold settles as gone.
-
 type movedAddressKind struct {
 	name     string
 	variable string
@@ -148,9 +133,6 @@ type movedAddressRig struct {
 	kind  movedAddressKind
 	issue idleRigIssue
 
-	// old fronts the moved address from the first boot (the environment's addresses) or from the
-	// restart (the stream, whose port the first daemon listened on); direct is what the restarted
-	// daemon is configured with.
 	old    *movedRoute
 	direct string
 	mark   int
@@ -206,8 +188,6 @@ func hostOf(t *testing.T, raw string) string {
 	return parsed.Host
 }
 
-// move restarts the daemon with the address moved. With reachable, the old address still reaches
-// what the new one does; without, nothing answers there.
 func (m *movedAddressRig) move(reachable bool) {
 	t := m.t
 	t.Helper()
@@ -272,10 +252,6 @@ func (m *movedAddressRig) awaitTurn() uint64 {
 	return m.awaitHeld("in its turn", func(c supervise.Claim) bool { return c.State == supervise.StateWorking })
 }
 
-// awaitHeld waits for the role's stored claim to hold a state and returns the generation the same
-// row records, once that generation is the one the process itself registered last
-// (LEGION_GENERATION): the generation that holds the state, not one a launch only wrote. A timeout
-// names the stored and the registered generation.
 func (m *movedAddressRig) awaitHeld(what string, holds func(supervise.Claim) bool) uint64 {
 	t := m.t
 	t.Helper()
@@ -298,8 +274,6 @@ func (m *movedAddressRig) awaitHeld(what string, holds func(supervise.Claim) boo
 	return 0
 }
 
-// awaitHold waits for the restarted daemon's decision on the moved address: the hold for the turn,
-// or a replacement, which fails the test.
 func (m *movedAddressRig) awaitHold() {
 	t := m.t
 	t.Helper()
@@ -319,10 +293,6 @@ func (m *movedAddressRig) awaitHold() {
 	}
 }
 
-// awaitRedialled waits for two connections through the stand-in Service on the first daemon's
-// port, the launcher's and the worker shim's redials of the moved stream. The count alone cannot
-// tell the clients apart: the turn's end and the reported exit the tests wait for next show each
-// client reached the restarted daemon.
 func (m *movedAddressRig) awaitRedialled() {
 	if m.kind != movedWorkerStream {
 		return
@@ -332,8 +302,6 @@ func (m *movedAddressRig) awaitRedialled() {
 	})
 }
 
-// wantKept checks the pod and the claim stay as they were in the turn through the observation
-// window: the same pod, unsuspended, the same generation, the claim working, nothing replaced.
 func (m *movedAddressRig) wantKept(pod string, generation uint64) {
 	t := m.t
 	t.Helper()
@@ -360,10 +328,6 @@ func (m *movedAddressRig) wantKept(pod string, generation uint64) {
 	}
 }
 
-// awaitReplacedOnce waits for the one replacement the moved address asks for, and its start: the
-// decision names the moved address, the claim runs a later generation that registered again, a
-// moved stream replaces the pod, and an address of the environment starts that generation in the
-// pod it ran in. It then checks no second replacement follows through the window.
 func (m *movedAddressRig) awaitReplacedOnce(pod string, generation uint64, registered int) {
 	t := m.t
 	t.Helper()
@@ -397,8 +361,6 @@ func (m *movedAddressRig) awaitReplacedOnce(pod string, generation uint64, regis
 	}
 }
 
-// registeredAfter lists, in order, the distinct generations of the role that began to register
-// after the given one: one replacement starts exactly one.
 func (m *movedAddressRig) registeredAfter(generation uint64) []uint64 {
 	var later []uint64
 	for _, r := range m.agents.role(m.issue.key, string(m.issue.role)).Registrations {
@@ -409,11 +371,6 @@ func (m *movedAddressRig) registeredAfter(generation uint64) []uint64 {
 	return later
 }
 
-// readTurnEnd reports whether a log entry is the held generation's turn end the daemon read from
-// the process over the route it holds: the stream's end of the turn, or the process's own answer
-// to the state the daemon asks it after reconnecting (askTurnOver), both carried by that route. It
-// is not a turn outcome the agent posted (sequence), nor an end the daemon wrote for a turn whose
-// end it never read (endRead=false).
 func readTurnEnd(entry map[string]any, generation uint64) bool {
 	_, outcome := entry["sequence"]
 	_, unread := entry["endRead"]
@@ -468,9 +425,6 @@ func movedAddressIdle(t *testing.T, kind movedAddressKind) {
 	}
 }
 
-// movedRoute is the test's stand-in for the Service that keeps an old address reachable: it
-// forwards each connection made to its listener to the target, and close cuts every connection it
-// carries, so nothing answers at the old address any more.
 type movedRoute struct {
 	listener net.Listener
 	target   string

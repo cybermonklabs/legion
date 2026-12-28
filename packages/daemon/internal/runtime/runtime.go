@@ -596,9 +596,7 @@ type SpawnSpec struct {
 
 	CodexFreshGeneration uint64
 	CodexHomeGeneration  uint64
-	// RoundFence is the decision this launch's caller read before it started, and the only one the
-	// launch may carry out. A nil fence is an unguarded start, exactly as before this field.
-	RoundFence *RoundFence
+	RoundFence           *RoundFence
 }
 
 // RoundFence is the round mark a launch's caller owns. The launch re-reads the Sandbox under the
