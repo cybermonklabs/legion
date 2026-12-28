@@ -37,7 +37,7 @@ REAL_RM=$(command -v rm)
 readonly REAL_RM
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/vm-test.XXXXXX")
 readonly tmp
-readonly fake=$tmp/fake bin=$tmp/bin remote=$tmp/remote
+readonly fake=$tmp/fake bin=$tmp/bin
 export FAKE_DIR=$fake
 export LOADTEST_VM_ROOT=$tmp/root
 
@@ -529,31 +529,13 @@ esac
 exit 0
 EOF
 
-cat >"$bin/sleep" <<EOF
-#!$BASH
-REAL_SLEEP=$REAL_SLEEP
-STUB_EMBED=$remote/work/stub-embed
-EOF
+printf '#!%s\n' "$BASH" >"$bin/sleep"
 cat >>"$bin/sleep" <<'EOF'
 # The fake sleep: it records the wait and returns at once, so a poll's naps cost the test no
 # wall clock. No order a case reads rests on a wait of vm.sh's: the driver reads nothing of
-# Dispatch, so every wait it makes is for something of its own to end. The start of the fake stub
-# embedder is the exception: it is a process of its own, which a busy machine can start late, so
-# while it runs and has written no certificate the sleep lasts as long as it was asked to.
+# Dispatch, so every wait it makes is for something of its own to end.
 set -u
 printf 'sleep\t%s\n' "$*" >>"$FAKE_DIR/actions.log"
-stub_starting() {
-  local pid stat state
-  [ ! -s "$STUB_EMBED.pem" ] || return 1
-  read -r pid 2>/dev/null <"$STUB_EMBED.pid" || return 1
-  read -r stat 2>/dev/null <"/proc/$pid/stat" || return 1
-  state=${stat##*") "}
-  [ "${state%% *}" != Z ]
-}
-for ((naps = ${1%%.*} * 20; naps > 0; naps--)); do
-  stub_starting || break
-  "$REAL_SLEEP" 0.05
-done
 exit 0
 EOF
 
@@ -704,6 +686,7 @@ chmod +x "$bin"/*
 export PATH="$bin:$PATH"
 
 
+readonly remote=$tmp/remote
 readonly dispatch_image=europe-docker.pkg.dev/p/r/envoy@sha256:1111111111111111111111111111111111111111111111111111111111111111
 readonly listener_image=europe-docker.pkg.dev/p/r/listener@sha256:2222222222222222222222222222222222222222222222222222222222222222
 readonly proxy_image=gcr.io/cloud-sql-connectors/cloud-sql-proxy@sha256:3333333333333333333333333333333333333333333333333333333333333333
