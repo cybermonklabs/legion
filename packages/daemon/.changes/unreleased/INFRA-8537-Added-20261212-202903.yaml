@@ -15,10 +15,10 @@ body: |-
   catch-up names them where the architect can hear it now, and else, as after `recipient_refused`,
   the architect's next start does. A decision that a newer approval has replaced does not come
   back while the tree is in the run that sent the catch-up and that approval stands. Once the tree
-  was admitted again, and until its design step is registered again, every request for changes and
-  every answer comes back. The approval does not come back once the tree was admitted again: the
-  admission has already kept the one that stands. An `expired` or `recipient_refused` notice about
-  another send of the daemon's own (a key beginning `legion-outbox:`, `legion-answer:` or
+  was admitted again, and until its design step is registered again, every request for changes,
+  every answer and every approval that was kept as a decision comes back. The approval that the
+  admission keeps does not come back then: it stands already. An `expired` or `recipient_refused`
+  notice about another send of the daemon's own (a key beginning `legion-outbox:`, `legion-answer:` or
   `legion-update-ask:`) ends nothing and writes one warning. The daemon now keeps the key it
   published a notice under for 7 days, not 72 hours. A stored notice with no `Nats-Msg-Id`, or
   whose body does not decode, is given up as undecodable.
