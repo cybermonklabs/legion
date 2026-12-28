@@ -4,6 +4,7 @@ import { URL_NOT_PRINTED } from "@legion/contracts/log-text"
 import { messageFor } from "@legion/envoy-client/errors"
 import { sessionConfigFile, sessionEnvoySettings } from "@legion/envoy-client/session-settings"
 import { keyTakenText } from "@legion/envoy-client/tool-contract"
+import { tradeFailureReason } from "@legion/envoy-client/trade-failure"
 import { EnvoySendUnconfirmedError } from "@legion/envoy-client/transport"
 import { configuredSessionId } from "../src/claude-session"
 import { sendEnvoyMessage } from "../src/envoy-client"
@@ -45,7 +46,7 @@ function wentWithout(error: unknown): string {
   const why = isFinalRefusal(error)
     ? "the credential was refused for good, so no retry mints it, and a listener that asks for it refuses every send from this machine until the refusal is cured"
     : "the credential could not be minted"
-  return `Claude Envoy sent the message without this machine's Envoy credential, which this listener does not ask for; ${why}: ${messageFor(error)}\n`
+  return `Claude Envoy sent the message without this machine's Envoy credential, which this listener does not ask for; ${why}: ${tradeFailureReason(error)}\n`
 }
 
 scrubProcessStreams()

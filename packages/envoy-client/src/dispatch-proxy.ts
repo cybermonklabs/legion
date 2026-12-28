@@ -20,6 +20,7 @@ import type { ActiveDispatchConfig } from "./dispatch-config";
 import { DISPATCH_TOOL_DEADLINE_MS, tokenNotLive } from "./dispatch-http";
 import { proxyExitLine } from "./dispatch-proxy-command";
 import { hasErrnoCode, messageFor } from "./errors";
+import { tradeFailureReason } from "./trade-failure";
 
 export interface DispatchProxyRun {
   readonly socket: string;
@@ -140,7 +141,7 @@ export async function runDispatchProxy(run: DispatchProxyRun): Promise<number> {
     } catch (error) {
       if (caught !== undefined) return endedBySignal(caught);
       say(
-        `dispatch proxy: the secrets broker gave session ${run.sessionId} no Dispatch token, so the proxy starts no command: ${messageFor(error)}`
+        `dispatch proxy: the secrets broker gave session ${run.sessionId} no Dispatch token, so the proxy starts no command: ${tradeFailureReason(error)}`
       );
       return CANNOT_START;
     }
@@ -438,7 +439,7 @@ async function serve(
         AbortSignal.any([AbortSignal.timeout(DISPATCH_TOOL_DEADLINE_MS), upstream.signal])
       );
     } catch (error) {
-      throw new TradeRefused(messageFor(error));
+      throw new TradeRefused(tradeFailureReason(error));
     }
     const token = (presented.Authorization ?? "").replace(/^DPoP /, "");
     const fresh = !tally.tokens.has(token);
