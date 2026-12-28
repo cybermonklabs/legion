@@ -840,23 +840,33 @@ func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key strin
 	}
 }
 
-func begunTaskPreserved(t *testing.T, c joinedCase) {
-	ctx := context.Background()
+var v34JoinedTemplate testdb.Template
+
+func prepareV34JoinedTemplate(ctx context.Context, dsn string) error {
 	all, err := migrations.All()
 	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
+		return fmt.Errorf("read the embedded migrations: %w", err)
 	}
 	cut := slices.IndexFunc(all, func(migration migrations.Migration) bool { return migration.Version == bootFixtureLastMigration })
 	if cut < 0 {
-		t.Fatalf("no embedded migration has version %d, the newest of legion-v34.1.0", bootFixtureLastMigration)
+		return fmt.Errorf("no embedded migration has version %d, the newest of legion-v34.1.0", bootFixtureLastMigration)
 	}
-	dsn := testdb.Database(t, "legion_v34_joined_"+c.db)
+	st, err := testpg.OpenStore(ctx, dsn)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	return applyFixtureMigrations(ctx, st, all[:cut+1])
+}
+
+func begunTaskPreserved(t *testing.T, c joinedCase) {
+	ctx := context.Background()
+	dsn := v34JoinedTemplate.Clone(t, "legion_v34_joined_"+c.db)
 	st, err := testpg.OpenStore(ctx, dsn)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	applyMigrationsByHand(t, st, all[:cut+1])
 	pool := st.Pool()
 
 	rt := fake.NewRuntime()
@@ -872,10 +882,9 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 	}
 	o.controllerFirstWake = stopTickInterval
 	o.outboxSweep = time.Second
-	cfg := workflowConfigOn(t, workflowNATS(t), func(t *testing.T, project string) string {
+	cfg := workflowConfigWith(t, testConfigForDatabase(t, dsn), workflowNATS(t), func(t *testing.T, project string) string {
 		return startedAgainDispatchShowing(t, project, &shownApprovals{})
 	})
-	cfg.PostgresDSN = dsn
 	cfg.ControllerWakeInterval = stopTickInterval
 	listener := newNoticeListener()
 	envoy := httptest.NewServer(listener)

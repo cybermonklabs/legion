@@ -60,8 +60,10 @@ func TestMain(m *testing.M) {
 		}
 	}
 	status := testpg.Main("legion_daemon_test", func() int {
-		return testbuild.Main(func() int {
-			return scratchDispatchTemplateMain(func() int { return testnats.Main(m) })
+		return v34JoinedTemplate.Main("legion_v34_joined", prepareV34JoinedTemplate, func() int {
+			return testbuild.Main(func() int {
+				return scratchDispatchTemplateMain(func() int { return testnats.Main(m) })
+			})
 		})
 	})
 	if evidence := os.Getenv("LEGION_E2E_STEP_MODELS_EVIDENCE"); status == 0 && evidence != "" {

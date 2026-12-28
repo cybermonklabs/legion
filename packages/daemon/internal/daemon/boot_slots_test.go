@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"reflect"
 	"slices"
@@ -260,7 +261,12 @@ func withPlanColumns(set, all []migrations.Migration) []migrations.Migration {
 
 func applyMigrationsByHand(t *testing.T, st *store.Store, set []migrations.Migration) {
 	t.Helper()
-	ctx := context.Background()
+	if err := applyFixtureMigrations(context.Background(), st, set); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func applyFixtureMigrations(ctx context.Context, st *store.Store, set []migrations.Migration) error {
 	widened := false
 	for _, migration := range set {
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -276,9 +282,10 @@ func applyMigrationsByHand(t *testing.T, st *store.Store, set []migrations.Migra
 			_, err := tx.Exec(ctx, "insert into schema_version (version) values ($1::bigint)", migration.Version)
 			return err
 		}); err != nil {
-			t.Fatalf("apply %s: %v", migration.Name, err)
+			return fmt.Errorf("apply %s: %w", migration.Name, err)
 		}
 	}
+	return nil
 }
 
 func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
