@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/md5"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -818,8 +820,85 @@ func (x *copyPrivateIDs) origin(origin map[string]any, changed *bool) map[string
 	return out
 }
 
-var copyOriginTexts = map[string][]string{
-	"session_titles": {"title"},
+var copyOriginTexts = map[string]map[string]string{
+	"session_titles":     {"title": "loadtest_copy.xs"},
+	"message_deliveries": {"error": "loadtest_copy.xtitle"},
+	"comment_deliveries": {"error": "loadtest_copy.xtitle", "resolve_error": "loadtest_copy.xtitle"},
+}
+
+const (
+	copyDeliveryEventTypes = `('message.delivery', 'comment.delivery')`
+	copyGroupWordsTable    = "loadtest_group_words"
+)
+
+type copyGroupName struct {
+	ID     string
+	Length int
+	Lower  string
+}
+
+func writeCopyGroupWords(ctx context.Context, tx pgx.Tx) error {
+	rows, err := tx.Query(ctx, `select id::text, char_length(name), lower(name) from delivery_session_groups order by id`)
+	if err != nil {
+		return fmt.Errorf("read the delivery session groups: %w", err)
+	}
+	groups, err := pgx.CollectRows(rows, pgx.RowToStructByPos[copyGroupName])
+	if err != nil {
+		return fmt.Errorf("read the delivery session groups: %w", err)
+	}
+	ids := make([]string, len(groups))
+	for i, g := range groups {
+		ids[i] = g.ID
+	}
+	if _, err := tx.Exec(ctx, `create temporary table `+copyGroupWordsTable+` (id uuid primary key, word text not null) on commit drop`); err != nil {
+		return fmt.Errorf("make the delivery session groups' words: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `insert into `+copyGroupWordsTable+` select * from unnest($1::uuid[], $2::text[])`, ids, copyGroupWords(groups)); err != nil {
+		return fmt.Errorf("write the delivery session groups' words: %w", err)
+	}
+	return nil
+}
+
+func copyGroupWords(groups []copyGroupName) []string {
+	used := make(map[string]bool, 2*len(groups))
+	hexAt := map[int]int{}
+	for _, g := range groups {
+		used[g.Lower] = true
+		if strings.Trim(g.Lower, "0123456789abcdef") == "" {
+			hexAt[len(g.Lower)]++
+		}
+	}
+	words := make([]string, len(groups))
+	for i, g := range groups {
+		words[i] = copyGroupWord(g.ID, g.Length, used, hexAt)
+		used[words[i]] = true
+		hexAt[len(words[i])]++
+	}
+	return words
+}
+
+func copyGroupWord(id string, length int, used map[string]bool, hexAt map[int]int) string {
+	for n := max(length, 1); ; n++ {
+		if n < 16 && hexAt[n] >= 1<<(4*n) {
+			continue
+		}
+		sum := md5.Sum([]byte(id))
+		chain := hex.EncodeToString(sum[:])
+		for len(chain) < n+31 {
+			sum = md5.Sum(sum[:])
+			chain += hex.EncodeToString(sum[:])
+		}
+		for at := 0; at+n <= len(chain); at++ {
+			if word := chain[at : at+n]; !used[word] {
+				return word
+			}
+		}
+		for i := 0; ; i++ {
+			if word := fmt.Sprintf("%0*x", n, i); !used[word] {
+				return word
+			}
+		}
+	}
 }
 
 func copyOriginColumn(table, column string) bool {

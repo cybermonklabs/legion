@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
@@ -1071,10 +1072,16 @@ func TestACopyOfTheSeedHoldsNoMarkerOfAPrivateProjectsText(t *testing.T) {
 // TestACopyHoldsNoActorOriginOfAPublicProject writes, through the server as a proven session whose
 // origin holds the marker Predecessor in each member, a public project's issue, comment, ask that
 // the session then retracts, message, document and request for the spec's approval, and gives that
-// request an approval whose approver is that actor. Predecessor is a word of the server's code,
-// which the id rule keeps, and no row of a public project is a private row, so only the scrub of
-// actor origins removes it. Before the copy at multiple 2 each table that stores the actor or its
-// session's title holds the marker; after it no row of any table holds it, as text or as bytes.
+// request an approval whose approver is that actor. It then writes the delivery records a session
+// titled with the marker leaves: a message attempt and a mention attempt the listener refused, and
+// their events, each naming the session by its title, and delivery session groups, one named with
+// the marker, one with a name of 39 characters and 17 of one letter each. Predecessor is a word of
+// the server's code, which the id rule keeps, and no row of a public project is a private row, so
+// only the scrub of actor origins and session titles removes it. Before the copy at multiple 2
+// each table that stores the actor or its session's title holds the marker; after it no row of any
+// table holds it, as text or as bytes, and each group is named with a distinct word of lowercase
+// hex of its name's length, but one of the one-letter groups, which takes two letters since only
+// sixteen words of one letter exist.
 //
 //nolint:paralleltest // The broker verifier uses http.DefaultTransport.
 func TestACopyHoldsNoActorOriginOfAPublicProject(t *testing.T) {
@@ -1120,6 +1127,54 @@ func TestACopyHoldsNoActorOriginOfAPublicProject(t *testing.T) {
 			t.Fatalf("request the spec's approval: %v", err)
 		}
 		request.ID = requested.Ask.ID
+		var message, comment string
+		if err := database.Pool.QueryRow(ctx, `select (select id::text from messages where issue_key = $1), (select id::text from comments where issue_key = $1)`,
+			issue.Key).Scan(&message, &comment); err != nil {
+			t.Fatal(err)
+		}
+		titled := fmt.Sprintf("session %s (%s) ", actor.ID, actor.Origin.SessionTitle)
+		unadvertised := titled + "does not advertise steer"
+		unreadable := "envoy listener answered: " + titled + "sent a delivery mode that cannot be read unambiguously"
+		messageEvent, err := json.Marshal(model.MessageDeliveryEventPayload{MessageID: message, Attempt: 1, Delivery: "steer", SessionID: actor.ID,
+			Target: "session:" + actor.ID, Title: actor.Origin.SessionTitle, State: "failed", Error: unreadable})
+		if err != nil {
+			t.Fatal(err)
+		}
+		commentEvent, err := json.Marshal(model.CommentDeliveryEventPayload{CommentID: comment, Target: "session:" + actor.ID, Attempt: 1, Delivery: "steer",
+			SessionID: &actor.ID, State: "failed", Error: "envoy listener answered: " + unadvertised})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, write := range [][]any{
+			{`insert into message_deliveries (message_id, attempt, delivery, session_id, state, error) values ($1, 1, 'steer', $2, 'failed', $3)`, message, actor.ID, unreadable},
+			{`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, error, resolve_error)
+				values ($1, 'session:' || $2::text, 1, 'steer', $2, 'failed', 'envoy listener answered: ' || $3::text, $3)`, comment, actor.ID, unadvertised},
+			{`insert into events (seq, type, actor, payload, notify, issue_key)
+				select max(seq) + 1, $2, '{"kind":"system","id":"loadtest"}', $3::jsonb, false, $1 from events where issue_key = $1`, issue.Key, "message.delivery", string(messageEvent)},
+			{`insert into events (seq, type, actor, payload, notify, issue_key)
+				select max(seq) + 1, $2, '{"kind":"system","id":"loadtest"}', $3::jsonb, false, $1 from events where issue_key = $1`, issue.Key, "comment.delivery", string(commentEvent)},
+		} {
+			if _, err := database.Pool.Exec(ctx, write[0].(string), write[1:]...); err != nil {
+				t.Fatalf("write a delivery record: %v", err)
+			}
+		}
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		names := []string{marker + " crew", "a session group whose name runs past 32"}
+		for letter := 'g'; letter <= 'w'; letter++ {
+			names = append(names, string(letter))
+		}
+		for i, name := range names {
+			if _, err := delivery.CreateSessionGroup(ctx, tx, name, []string{fmt.Sprintf("ses-group-%02d", i)}, actor); err != nil {
+				t.Fatalf("make the group %q: %v", name, err)
+			}
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
 	})
 	if t.Failed() {
 		t.FailNow()
@@ -1132,7 +1187,8 @@ func TestACopyHoldsNoActorOriginOfAPublicProject(t *testing.T) {
 		t.Fatalf("give the request an approval by the session: %v, %d rows", err, tag.RowsAffected())
 	}
 	before := copyMarkerRows(t, ctx, database.Pool, marker)
-	for _, table := range []string{"public.issues", "public.comments", "public.asks", "public.messages", "public.events", "public.session_titles", "public.graph_tuples"} {
+	for _, table := range []string{"public.issues", "public.comments", "public.asks", "public.messages", "public.events", "public.session_titles", "public.graph_tuples",
+		"public.message_deliveries", "public.comment_deliveries", "public.delivery_session_groups"} {
 		if before[table].rows == 0 {
 			t.Errorf("the seed wrote no row of %s holding %s; the tables holding it: %v", table, marker, slices.Sorted(maps.Keys(before)))
 		}
@@ -1157,5 +1213,23 @@ func TestACopyHoldsNoActorOriginOfAPublicProject(t *testing.T) {
 	}
 	if held > 0 {
 		t.Errorf("the copy holds the marker %s of an actor's origin in %d rows:\n%s", marker, held, strings.Join(lines, "\n"))
+	}
+	rows, err := database.Pool.Query(ctx, `select name from delivery_session_groups`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	groups, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	lengths := map[int]int{}
+	for _, name := range groups {
+		if strings.Trim(name, "0123456789abcdef") != "" {
+			t.Errorf("the copy names a delivery session group %q, not a word of lowercase hex", name)
+		}
+		lengths[len(name)]++
+	}
+	if want := map[int]int{1: 16, 2: 1, 16: 1, 39: 1}; !maps.Equal(lengths, want) {
+		t.Errorf("the copy's delivery session groups have names of these lengths (length: groups) %v, want %v", lengths, want)
 	}
 }
