@@ -427,6 +427,9 @@ accounts {
       {"accounts": ["CLIENTS", "ROLE"], "response_type": "singleton", "service": "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.readiness"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.ENVOY_CONTROL"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_CONTROL"}
+      {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_session_marks"}
+      {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.KV_envoy_session_marks"}
+      {"accounts": ["CLIENTS"], "response_type": "singleton", "service": "$JS.API.DIRECT.GET.KV_envoy_session_marks.$KV.envoy_session_marks.mark.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.ci.>"}
       {"accounts": ["CLIENTS"], "service": "envoy.ci.copies.>"}
       {"accounts": ["CLIENTS"], "service": "envoy.ci.receipts.>"}
@@ -726,6 +729,9 @@ accounts {
       {"service": {"account": "STORE", "subject": "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.readiness"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.ENVOY_CONTROL"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_CONTROL"}}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_marks"}}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_session_marks"}}
+      {"service": {"account": "STORE", "subject": "$JS.API.DIRECT.GET.KV_envoy_session_marks.$KV.envoy_session_marks.mark.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.agent.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.dispatch.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.github.>"}}
