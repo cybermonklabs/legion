@@ -651,6 +651,10 @@ dispatch_release_sources.release(
     pin = "ROLLBACK_FLOOR_COMMIT",
 )
 dispatch_release_sources.release(
+    name = "dispatch_s1_merge_control_release_source",
+    pin = "S1_MERGE_CONTROL_COMMIT",
+)
+dispatch_release_sources.release(
     name = "dispatch_safe_delete_earlier_release_source",
     pin = "SAFE_DELETE_EARLIER_COMMIT",
 )
@@ -680,6 +684,7 @@ use_repo(
     "dispatch_release_recipes",
     "dispatch_retry_rollback_release_source",
     "dispatch_rollback_floor_release_source",
+    "dispatch_s1_merge_control_release_source",
     "dispatch_safe_delete_earlier_release_source",
 )
 

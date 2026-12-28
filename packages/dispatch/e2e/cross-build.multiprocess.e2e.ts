@@ -2,7 +2,7 @@
  *  behind the round-robin proxy. Each direction reads back its comment, answer and document edit,
  *  and the issue's Legion view receives a snapshot. */
 import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -4318,6 +4318,37 @@ function runVersions(binary: string) {
   return { output, status: result.status };
 }
 
+function versionsWithoutFiles(output: string): string[] {
+  return Array.from(
+    output.matchAll(/^versions: NO FILE version (\d+):/gmu),
+    ([, version]) => version
+  ).sort();
+}
+
+function expectS1MergeVersions(missingInRelease: readonly string[]): void {
+  const binary = process.env.DISPATCH_E2E_VERSIONS_BINARY;
+  const expected = process.env.DISPATCH_E2E_EXPECTED_S1_MERGE_CONTROL;
+  if (binary === undefined && expected === undefined) return;
+  if (!binary) throw new Error("DISPATCH_E2E_VERSIONS_BINARY must name the S1 merge executable");
+  const merge =
+    expected === undefined ? null : readFileSync(join(dirname(binary), "COMMIT"), "utf8").trim();
+  if (expected !== undefined) {
+    expect(merge, "the versions control uses the S1 merge commit").toBe(expected);
+  }
+  const versions = runVersions(binary);
+  expect(versions.status, "the S1 merge's versions exits 1").toBe(1);
+  expect(versions.output, "the S1 merge prints no REFUSED line").not.toMatch(
+    /^versions: REFUSED/mu
+  );
+  const missing = versionsWithoutFiles(versions.output);
+  const alsoAbsent = missing.filter((version) => !missingInRelease.includes(version));
+  expect(alsoAbsent, "the S1 merge names a missing version that the release holds").toContain(
+    "20261221025214"
+  );
+  const sha256 = createHash("sha256").update(readFileSync(binary)).digest("hex");
+  note("rollback S1 merge control", JSON.stringify({ merge, sha256, missing, alsoAbsent }));
+}
+
 function rollbackMigrationDelta(servedHead: string) {
   const previous = process.env.DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE;
   if (previous === undefined || !/^[0-9a-f]{40}$/u.test(previous)) {
@@ -4395,18 +4426,16 @@ test("safe delete: rollback", async ({ browser }) => {
     const migrations = rollbackMigrationDelta(servedHead);
     const { status: versionsStatus, output: versionsOutput } = runVersions(binaryB);
     expect(versionsOutput, "versions prints no REFUSED line").not.toMatch(/^versions: REFUSED/mu);
-    expect(
-      Array.from(
-        versionsOutput.matchAll(/^versions: NO FILE version (\d+):/gmu),
-        ([, version]) => version
-      ).sort(),
-      "the NO FILE version numbers equal the delta"
-    ).toEqual(migrations.map(({ version }) => version).sort());
+    const missingInRelease = versionsWithoutFiles(versionsOutput);
+    expect(missingInRelease, "the NO FILE version numbers equal the delta").toEqual(
+      migrations.map(({ version }) => version).sort()
+    );
     if (migrations.length === 0) {
       expect(versionsStatus, "versions exits 0 when the migration delta is empty").toBe(0);
     } else {
       expect(versionsStatus, "versions exits 1").toBe(1);
     }
+    expectS1MergeVersions(missingInRelease);
     await startProcess("b");
     const gone = await documentRead(deleted.id, "b");
     note(

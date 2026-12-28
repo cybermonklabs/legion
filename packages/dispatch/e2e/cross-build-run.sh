@@ -27,6 +27,9 @@ export DISPATCH_E2E_PREVIOUS_PG_DIGEST="$TEST_SRCDIR/${BUN_RUNNER_RUNFILE_ONLY_P
 if [[ -n ${BUN_RUNNER_RUNFILE_ONLY_ROLLBACK_MIGRATION_DELTA:-} ]]; then
   export DISPATCH_E2E_ROLLBACK_MIGRATION_DELTA="$TEST_SRCDIR/$BUN_RUNNER_RUNFILE_ONLY_ROLLBACK_MIGRATION_DELTA"
 fi
+if [[ -n ${DISPATCH_E2E_EXPECTED_S1_MERGE_CONTROL:-} ]]; then
+  export DISPATCH_E2E_VERSIONS_BINARY="$TEST_SRCDIR/${BUN_RUNNER_RUNFILE_ONLY_S1_MERGE_CONTROL:?the control must declare its historical Dispatch build}/envoy-dispatch"
+fi
 export DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_EMBEDDER=1 DISPATCH_E2E_SUPERVISED_STACK=binary
 export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\""
 exec bun e2e/cross-build-driver.ts --config e2e/playwright.config.ts \

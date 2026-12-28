@@ -1977,7 +1977,11 @@ _CROSS_BUILD_PHASES = [
         "--grep-invert",
         "|".join([_CROSS_BUILD_REQUIRES_PRE_KEPT_ROWS] + [pattern for _, pattern in _CROSS_BUILD_MOVED]),
     ),
-] + [(suffix, "--grep", pattern) for suffix, pattern in _CROSS_BUILD_MOVED]
+] + [(suffix, "--grep", pattern) for suffix, pattern in _CROSS_BUILD_MOVED] + [
+    ("_s1_merge_control", "--grep", "safe delete: rollback$"),
+]
+
+_CROSS_BUILD_S1_MERGE_RELEASE = "//packages/envoy/scripts:dispatch_s1_merge_control_release"
 
 # If this test fails because it is brittle, delete it.
 [
@@ -1987,7 +1991,7 @@ _CROSS_BUILD_PHASES = [
         command = _BUILT + [
             "e2e/cross-build-run.sh",
             filter_flag,
-            shell.quote(pattern),
+            shell.quote(pattern.replace("$", "$$")),
         ],
         data = _BUILT_DATA + _REAL_BROWSER_DATA + _RELEASE_BROWSER_DATA + [
             "e2e/cross-build-run.sh",
@@ -1997,7 +2001,7 @@ _CROSS_BUILD_PHASES = [
             ":e2e_group_inputs",
             build,
             "//packages/contracts:dist",
-        ] + ([":rollback-migration-delta"] if not suffix else []),
+        ] + ([":rollback-migration-delta"] if not suffix or s1_merge_control else []) + ([_CROSS_BUILD_S1_MERGE_RELEASE] if s1_merge_control else []),
         directory = "packages/dispatch",
         env = _UTF8_LOCALE | _BUILT_RUNFILES | _RELEASE_BROWSER_ENV | {
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_DIGEST": "$(rlocationpath :cross-build-%s-pg.sha256)" % release,
@@ -2007,16 +2011,20 @@ _CROSS_BUILD_PHASES = [
             "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": commit,
         } | ({
             "BUN_RUNNER_RUNFILE_ONLY_ROLLBACK_MIGRATION_DELTA": "$(rlocationpath :rollback-migration-delta)",
-        } if not suffix else {}),
+        } if not suffix or s1_merge_control else {}) | ({
+            "BUN_RUNNER_RUNFILE_ONLY_S1_MERGE_CONTROL": "$(rlocationpath %s)" % _CROSS_BUILD_S1_MERGE_RELEASE,
+            "DISPATCH_E2E_EXPECTED_S1_MERGE_CONTROL": PINS["S1_MERGE_CONTROL_COMMIT"],
+        } if s1_merge_control else {}),
         overlay = ":e2e_cross_build_closure",
         tags = [
             "cpu:2",
             "release-comparison",
             "x86_64",
-        ],
+        ] + (["manual"] if s1_merge_control else []),
         tools = _HOST_BROWSER_TOOLS + ["tar"],
     )
     for suffix, filter_flag, pattern in _CROSS_BUILD_PHASES
+    for s1_merge_control in [suffix == "_s1_merge_control"]
     for release in ["earlier" if suffix in [
         "_safe_delete",
         "_already_open",

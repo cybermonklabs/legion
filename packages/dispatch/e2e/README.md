@@ -725,8 +725,13 @@ the Inbox priority tag or opens the list to load them.
 
 The `safe delete: rollback` and `safe delete: pages` rows require the commit of the release a revert would restore in `DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE`.
 The Bazel target supplies it; for a direct run, use the selected release build's `COMMIT`.
-To check that an older executable refuses the migrated database, set `DISPATCH_E2E_VERSIONS_BINARY` to its absolute path and select only `safe delete: rollback`.
-The row runs both executables' `versions` against the same database before any process restarts.
+
+To run the S1 merge control, select `//packages/dispatch:e2e_cross_build_previous_s1_merge_control` and set `TWO_BUILDS_PREVIOUS` to the S1 release commit.
+The target supplies the executable of S1's merge.
+In a direct run, set `DISPATCH_E2E_VERSIONS_BINARY` to the absolute path of that executable and select only `safe delete: rollback`.
+Before restarting either process, Rollback runs `versions` from the release and the merge against the same migrated database.
+The merge must exit 1, report `NO FILE` for migration `20261221025214` that the release holds, and report no `REFUSED` line.
+An unusable control executable fails the row.
 
 A rollback result needs the per-row outcome of Rollback, Pages, and Unknown type. An exit code of
 zero alone does not establish that a row ran. A skipped or missing required row is not a pass.

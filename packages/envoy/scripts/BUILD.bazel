@@ -858,6 +858,7 @@ filegroup(
         visibility = ["//packages/envoy/cmd/dispatch:__pkg__"] + (
             ["//packages/dispatch:__pkg__"] if build in [
                 "previous",
+                "s1_merge_control",
                 "safe_delete_earlier",
             ] else []
         ),
@@ -866,6 +867,7 @@ filegroup(
         ("base", "BASE_COMMIT"),
         ("previous", "PREVIOUS_RELEASE_COMMIT"),
         ("rollback_floor", "ROLLBACK_FLOOR_COMMIT"),
+        ("s1_merge_control", "S1_MERGE_CONTROL_COMMIT"),
         ("safe_delete_earlier", "SAFE_DELETE_EARLIER_COMMIT"),
     ]
 ]
