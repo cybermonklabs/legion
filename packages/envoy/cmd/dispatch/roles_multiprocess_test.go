@@ -235,6 +235,13 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		}
 	}
 	for i, p := range processes {
+		faults := p.logLines("event horizon's pool")
+		if settings[i].set == roomsRole {
+			faults = p.logLines("level=ERROR")
+		}
+		if len(faults) != 0 {
+			t.Errorf("DISPATCH_ROLES=%q logged:\n%s", settings[i].value, strings.Join(faults, "\n"))
+		}
 		stopRepairBoot(t, p)
 		if roleRegistryHas(t, database, instances[i]) {
 			t.Errorf("registry still holds %s after %s exited", instances[i], tags[i])
@@ -1150,6 +1157,7 @@ type workerTakeover struct {
 	pull      string
 	unitTest  string
 	otherTest string
+	fenced    bool
 }
 
 const (
@@ -1188,7 +1196,7 @@ var workerTakeovers = []workerTakeover{
 	{name: docs.RefsFormsLease, doneSQL: `select not exists (select from refs_forms_owed where kind = 'artifact' and id = ` + takeoverFormsDoc + `)`},
 	{name: "issue-ask-repair", doneSQL: `select exists (select from asks where issue_key = 'TAKE-3' and state = 'resolved')`},
 	{name: "webhook-redelivery"},
-	{name: cireconcile.Lease},
+	{name: cireconcile.Lease, fenced: true},
 	{name: cireconcile.VerifyLease},
 	{name: mergeStateHold, otherTest: "TestMergeStateHoldHasOneHolder"},
 	{name: "merge-window-reconcile", unitTest: "TestARunOfAHolderThatLostItsLeaseKeepsItsSuccessorsQueue"},
@@ -1196,9 +1204,9 @@ var workerTakeovers = []workerTakeover{
 	{name: "merge-window-github-readiness-sweep", unitTest: "TestAReadinessSweepASiblingHoldsRunsOnceTheLeaseIsFree"},
 	{name: "merge-window", unitTest: "TestALostPublicationLeaseCannotOverwriteItsSuccessor"},
 	{name: "architecture-import", doneSQL: `select exists (select from architecture_sources where project_key = 'TAKE' and last_commit = '` + takeoverArchitecture + `')`},
-	{name: "delivery-reconcile", doneSQL: `select exists (select from delivery_settings where last_reconcile_at is not null and last_error is null)`},
+	{name: "delivery-reconcile", fenced: true, doneSQL: `select exists (select from delivery_settings where last_reconcile_at is not null and last_error is null)`},
 	{name: "delivery-consumer-" + bus.DispatchDeliveryDurable},
-	{name: "delivery-intake-" + bus.DispatchDeliveryDurable, durable: bus.DispatchDeliveryDurable,
+	{name: "delivery-intake-" + bus.DispatchDeliveryDurable, fenced: true, durable: bus.DispatchDeliveryDurable,
 		doneSQL: `select exists (select from pull_request_heads where repo = 'acme/deploy' and number = 9 and state = 'merged')`},
 	{name: "delivery-consumer-" + bus.DispatchJobDurable},
 	{name: "delivery-intake-" + bus.DispatchJobDurable, durable: bus.DispatchJobDurable,
@@ -1209,7 +1217,7 @@ var workerTakeovers = []workerTakeover{
 	{name: "delivery-intake-" + bus.DispatchCINotificationsDurable, otherTest: "TestAChangeOfHolderBindsTheNotificationsDurableAndNeverDeletesIt"},
 	{name: takeoverPushHold, doneSQL: duePushSent},
 	{name: "delivery-consumer-" + bus.DispatchLegionStateDurable},
-	{name: "delivery-intake-" + bus.DispatchLegionStateDurable, durable: bus.DispatchLegionStateDurable,
+	{name: "delivery-intake-" + bus.DispatchLegionStateDurable, fenced: true, durable: bus.DispatchLegionStateDurable,
 		doneSQL: `select exists (select from legion_observations where project = 'TAKE' and issue_key = 'TAKE-1' and field = 'phase' and value = '"implementing"')`},
 	{name: "check-states:", doneSQL: `select not exists (select from check_states_owed where issue_key in ('TAKE-2', 'TAKE-5'))`},
 	{name: legionfacts.Lease, wake: api.EventsChannel,
@@ -1500,6 +1508,11 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 						}
 					}
 					return completed >= want
+				})
+			}
+			if row.fenced {
+				testwait.Eventually(t, "D to move the generation past C's", func() bool {
+					return rig.sqlBool(`select coalesce((select generation >= 2 from duty_lease_generations where name = $1), false)`, row.name)
 				})
 			}
 		})
@@ -2142,6 +2155,7 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobPushSender, seed: (*workerAloneRig).seedPush, check: (*workerAloneRig).checkPush},
 	{job: jobArchitectureImport, seed: (*workerAloneRig).seedArchitecture, check: (*workerAloneRig).checkArchitecture},
 	{job: jobGitHubRateReading, check: (*workerAloneRig).checkRateReading},
+	{job: jobHorizonObserver, check: (*workerAloneRig).checkHorizonObserver, unitTests: []string{"TestHorizonLagRisesWhileAnOlderWriterHoldsAndClears"}},
 	{job: jobDeliveryReconcile, seed: (*workerAloneRig).seedDeliverySettings, check: (*workerAloneRig).checkDeliveryReconcile},
 	{job: jobDeployFanOut, seed: (*workerAloneRig).seedDeployFanOut, check: workerAloneSQL(`select
 		(select count(*) from events where type = 'deploy.recorded' and issue_key = 'ACME-9'
@@ -3306,6 +3320,12 @@ func (r *workerAloneRig) publishDelivery() {
 	publishMergedPullRequests(r.t, r.js, "worker-alone", 9, 1, 0)
 	publishEnvelope(r.t, r.js, "github", contracts.GithubJobSubject("acme", "deploy", "500", "completed"), "alone-job",
 		`{"kind":"job","repo":"acme/deploy","run_id":"500","job_id":"9001","name":"production","status":"completed","conclusion":"success"}`)
+}
+
+func (r *workerAloneRig) checkHorizonObserver() {
+	r.waitFor("/metrics to serve the lag of the event horizon", func() bool {
+		return strings.Contains(scrapeMetrics(r.t, r.p), "\nenvoy_dispatch_horizon_lag_seconds ")
+	})
 }
 
 func (r *workerAloneRig) checkDeliveryIntakes() {

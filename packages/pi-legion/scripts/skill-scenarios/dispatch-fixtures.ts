@@ -17,6 +17,7 @@ import {
   openDispatchBlocks,
   type ParsedText,
 } from "./dispatch-blocks";
+import { goModuleFile } from "./dispatch-blocks-environment";
 import { type ParserBuildForms, SOURCE_FILES, selectParserBuild } from "./dispatch-blocks-glue";
 import { artifactSlug } from "./dispatch-model";
 import type { CapturedRead } from "./owner-cases-contracts";
@@ -79,7 +80,8 @@ export function parserCheckoutKey(module: string, sources: readonly string[]) {
     return result.stdout.toString();
   };
   const commit = git("rev-parse", "HEAD").trim();
-  const paths = [module, ...sources];
+  const moduleFile = goModuleFile(module);
+  const paths = [module, ...sources, moduleFile, path.join(path.dirname(moduleFile), "go.sum")];
   let key = commit;
   if (git("status", "--porcelain", "--", ...paths) !== "") {
     const digest = createHash("sha256").update(

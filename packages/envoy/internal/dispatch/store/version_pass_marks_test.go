@@ -15,6 +15,7 @@ import (
 )
 
 var demotionSkippingTriggers = []string{
+	"artifact_versions_authors_shape",
 	"artifact_versions_document_search",
 	"artifact_versions_question_revisions_changed",
 	"artifact_versions_search",
