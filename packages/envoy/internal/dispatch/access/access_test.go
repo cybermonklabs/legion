@@ -198,6 +198,7 @@ func TestCredentialSeesAgreesWithTheSQLRule(t *testing.T) {
 	}
 }
 
+<<<<<<< bac7e488e7906a74c707f6a3d72872ae2837305a
 func TestAProjectBeingMadePrivateCountsAsPrivate(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -243,6 +244,8 @@ func TestAProjectBeingMadePrivateCountsAsPrivate(t *testing.T) {
 	}
 }
 
+=======
+>>>>>>> 2a431586996080fd47e942f118c76609c43dca34
 func TestALimitedMemberIsAdmittedThroughAGroup(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
