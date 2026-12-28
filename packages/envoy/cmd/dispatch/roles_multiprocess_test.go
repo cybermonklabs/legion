@@ -872,7 +872,7 @@ func TestAProcessAtEveryFloorDoesItsWork(t *testing.T) {
 			t.Fatalf("subscribe to %s: %v", subject, err)
 		}
 	}
-	if err := nc.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := nc.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the NATS subscriptions: %v", err)
 	}
 	issue, artifact := p.createIssueIn(t, project, title, "Before both edits")
@@ -989,7 +989,7 @@ func TestTheAPIServesWithNoFailedRequestWhileAWorkerDies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := nc.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := nc.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 
