@@ -165,7 +165,7 @@ func TestTheReviewRoundsOfAnIssue(t *testing.T) {
 // join over events.github_deliveries (its control), which a view of the raw deliveries would read.
 // ClickHouse filters the table by the join's keys as it reads: it reads the repository column of
 // every row, a byte a review, and the other columns only of the issue's own pull requests.
-// The store runs on 2 GiB (//bazel/clickhouse:server_volume_timeline): the fill, one insert into
+// The store runs on 2 GiB (//bazel/clickhouse:server_volume_large_insert): the fill, one insert into
 // events.github_deliveries, went past the 819 MiB cap of a 1 GiB server in CI (run 51155846925).
 func TestOneIssuesReviewRoundsReadItsOwnPullRequests(t *testing.T) {
 	store, _ := reviewRoundsStore(t, migratedStoreWith(t, telemetrytest.EnvOptions()))
