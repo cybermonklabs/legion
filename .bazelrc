@@ -62,3 +62,6 @@ build:pulumilive --@rules_go//go/config:tags=pulumilive
 build:serverchange --@rules_go//go/config:tags=serverchange
 build:smoke --@rules_go//go/config:tags=smoke
 build:twobuild --@rules_go//go/config:tags=twobuild
+
+# Scratch only (remote-test): base snapshots staged by bazel/stage-change-base.py at 9a9789d8.
+common --repo_env=LEGION_BASE_SNAPSHOTS=/work/src/.rt-change-base
