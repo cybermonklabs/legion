@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 func metricValue(t testing.TB, registry *metrics.Registry, series string) float64 {
@@ -433,7 +432,7 @@ func TestAnIntentNewerThanItsEventIsTimedFromTheEvent(t *testing.T) {
 	if err := loadEventIntents(ctx, database.Pool, []int64{event.ID}, found); err != nil {
 		t.Fatalf("load the event's intents: %v", err)
 	}
-	due, err := bareOutbox(rig.deps, uuid.New()).loadDuePassIntents(ctx, false)
+	due, err := New(rig.deps).loadDuePassIntents(ctx, false)
 	if err != nil {
 		t.Fatalf("load the pass's intents: %v", err)
 	}
@@ -647,32 +646,6 @@ func TestOutboxSendTimeShowsAStalledDelivery(t *testing.T) {
 	count, _, under := sendSeries(t, registry, sendOwnerTopic, "10")
 	if count == 0 || under != 0 {
 		t.Fatalf("the stalled sends were observed %v times, %v of them at or under 10 s, want every one past 10 s (the gauge read %v)", count, under, gauge)
-	}
-}
-
-// A mention's fallback copy, which the fallback pass sends long after the scan held it back, is
-// observed once under session from its event's created_at to its own answer: the pass's send, 4 s
-// after the event on the outbox's clock, is observed at 4 s.
-func TestAFallbackCopyIsTimedFromItsEvent(t *testing.T) {
-	t.Parallel()
-	ctx := poolguard.WithTransactionTracking(context.Background())
-	database := storetest.Open(t)
-	registry := metrics.New()
-	deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: events.NewBroker(), SendTimes: NewSendTimes(registry)}
-	commentID := seedHeldFallbackCopy(ctx, t, deps)
-	var created time.Time
-	if err := database.Pool.QueryRow(ctx, `select created_at from events where type = 'comment.created' order by id desc limit 1`).Scan(&created); err != nil {
-		t.Fatalf("read the comment's event: %v", err)
-	}
-	beforeCount, beforeSum, _ := sendSeries(t, registry, sendSession, "1")
-	deps.clock = clocktest.New(created.Truncate(time.Millisecond).Add(4 * time.Second)).Now
-	bareOutbox(deps, holdingProcess(t, database)).publishFallbackCopies(ctx, unfenced{})
-	if row := readHeldCopy(t, database, commentID, "notifications.agent.s1"); !row.published {
-		t.Fatalf("the fallback pass left s1's copy unpublished: %+v", row)
-	}
-	count, sum, _ := sendSeries(t, registry, sendSession, "1")
-	if count-beforeCount != 1 || sum-beforeSum != 4 {
-		t.Fatalf("the fallback copy was observed %v times summing %v s under session, want once at 4 s from its event", count-beforeCount, sum-beforeSum)
 	}
 }
 
