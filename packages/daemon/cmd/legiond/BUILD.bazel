@@ -61,6 +61,7 @@ go_test(
     services = ["postgres"],
     tools = [
         "go",
+        "source_tree",
         "tmux",
     ],  # keep
     deps = [
