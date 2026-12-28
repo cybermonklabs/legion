@@ -4,6 +4,10 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -30,6 +34,23 @@ func maxConnAgeHandler(next http.Handler, maxAge time.Duration, now func() time.
 }
 
 func newHTTPServer(handler http.Handler, now func() time.Time, observer *accesslog.Observer) *http.Server {
+	if os.Getenv("LEGION_FULL_MARGIN_HEAP_CONTROL") == "1" {
+		next := handler
+		var retain sync.Once
+		var live []byte
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/artifacts/") && strings.HasSuffix(r.URL.Path, "/edits") {
+				retain.Do(func() {
+					live = make([]byte, 200<<20)
+					for i := 0; i < len(live); i += 4096 {
+						live[i] = 1
+					}
+				})
+				w.Header().Set("X-Full-Margin-Heap-Control", strconv.Itoa(len(live)))
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 	server := &http.Server{
 		Handler:           maxConnAgeHandler(handler, maxConnAge, now),
 		ConnContext:       connAcceptTime(now),
