@@ -34,15 +34,19 @@ func TestClosingAnIssueWithAnUnloadableDocumentWithdrawsItsAsksAndReopeningResto
 		t.Fatalf("the notes hold %d stored updates, want the upload's one", corrupted)
 	}
 
+	handled := handledIssueWakes(t, f, issue.Key)
 	closed := dispatchRequest(t, f.handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "done"}, "alice")
 	if closed.Code != http.StatusOK {
 		t.Fatalf("close beside the unloadable notes: status=%d body=%s", closed.Code, closed.Body.String())
 	}
+	awaitIssueWake(t, f, issue.Key, handled)
 	requireWithdrawn(t, f.handler, issue.Key, plainAsk, model.Actor{Kind: "user", ID: "alice", Proven: true})
+	handled = handledIssueWakes(t, f, issue.Key)
 	reopened := dispatchRequest(t, f.handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "todo"}, "alice")
 	if reopened.Code != http.StatusOK {
 		t.Fatalf("reopen beside the unloadable notes: status=%d body=%s", reopened.Code, reopened.Body.String())
 	}
+	awaitIssueWake(t, f, issue.Key, handled)
 	if got := readBlockAsk(t, f.handler, plainAsk); got.State != "open" || got.Resolution != nil {
 		t.Fatalf("ask %s after the reopen = %s %#v, want open with no record", plainAsk, got.State, got.Resolution)
 	}
