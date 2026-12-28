@@ -1911,6 +1911,34 @@ test("a shell command's report takes over the person's own message rather than d
   expect(within(thread).queryAllByTestId("agent-message-assistant")).toHaveLength(0);
 });
 
+test.each(["SIGTERM", "36"])(
+  "a replayed report of a shell command killed by %s takes over the person's own message",
+  async (signal) => {
+    const status = `The command was killed by ${signal}.`;
+    renderLiveView({
+      agentState: {},
+      messages: [{ message: message("m1", "!wait"), replies: [] }],
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      replay: [
+        userFrame(
+          1,
+          Date.parse("2026-09-27T21:16:16Z"),
+          `!wait\n\nThe command printed nothing.\n\n${status}`,
+          "m1"
+        ),
+      ],
+    });
+
+    const thread = await screen.findByTestId("agent-thread");
+    await within(thread).findByText("The command printed nothing.");
+    const own = within(thread).getAllByTestId("agent-message-user");
+    expect(own).toHaveLength(1);
+    expect(own[0].textContent).toContain("!wait");
+    expect(own[0].textContent).toContain(status);
+    expect(own[0].getAttribute("data-message-id")).toBe("dispatch:m1");
+  }
+);
+
 test("a shell report replayed before the first stored read keeps its frame's row and position", async () => {
   const command = "!cat missing.txt";
   const output = "cat: missing.txt: No such file or directory";
@@ -2170,6 +2198,12 @@ test.each([
     "!wait",
     "The command printed nothing.\n\nThe command was killed by SIGTERM.",
     ["The command was killed by SIGTERM."],
+  ],
+  [
+    "numbered signal",
+    "!wait",
+    "The command printed nothing.\n\nThe command was killed by 36.",
+    ["The command was killed by 36."],
   ],
 ] as const)(
   "a %s shell report shows in the command row without replay",
@@ -5668,6 +5702,45 @@ test("a refused switch shows the session's reason and the header keeps its value
   expect(picker("Thinking level").value).toBe("auto");
 });
 
+test("a pending switch shows a failed delivery even after the reply deadline", async () => {
+  const at = new Date().toISOString();
+  const attempt = {
+    ...messageDeliveryFields(),
+    attempt: 1,
+    created_at: at,
+    delivery: "steer",
+    envelope_id: null,
+    error: null,
+    message_id: "switch-1",
+    reply_id: null,
+    session_id: "",
+    state: "pending",
+  } as const;
+  const sent = message("switch-1", "/model anthropic/model-b", { deliveries: [attempt] });
+  spyOnSwitchSends().mockResolvedValue(sent);
+  const view = await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
+  await onFakeClock(async () => {
+    const user = userOnFakeClock();
+    await user.selectOptions(picker("Model"), "anthropic/model-b");
+    await tick(0);
+    expect(screen.getByTestId("agent-switch-status").textContent).toBe(
+      "Switching model to anthropic/model-b…"
+    );
+    await jump(30_000);
+    expect(screen.getByTestId("agent-switch-status").textContent).toContain(
+      "No answer came from the session within 30 seconds"
+    );
+    expect(held(picker("Model"))).toBe(false);
+  });
+  const failed = { ...attempt, state: "failed", error: "The session stopped before delivery." };
+  await view.storeThread([{ message: { ...sent, deliveries: [failed] }, replies: [] }]);
+  await waitFor(() =>
+    expect(screen.getByTestId("agent-switch-status").textContent).toBe(
+      "No answer came from the session: The session stopped before delivery."
+    )
+  );
+});
+
 const stoppedSwitch = stoppedWriteNote("the switch", "sent", {
   anew: "Picking a model or thinking level again sends a new switch.",
 });
@@ -5691,7 +5764,6 @@ test("a switch whose key has run out says so, and frees the pickers", async () =
   });
 });
 
-// If this test fails because it is brittle, delete it.
 test("a switch the reader stopped says picking again sends a new switch", async () => {
   const createAgentMessage = answerAgentMessages().mockRejectedValue(
     new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })

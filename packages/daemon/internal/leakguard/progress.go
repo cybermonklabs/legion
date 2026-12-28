@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 )
 
@@ -241,7 +242,7 @@ func packsArriving(proc, packs string, bound time.Duration) func(progressed time
 		held, every := map[string]bool{}, !procfs
 		if procfs && len(groups) > 0 && (len(recent) > 0 || len(remembered.recent) > 0) {
 			var read bool
-			held, read = heldPacks(proc, groups, recent)
+			held, read = heldPacks(proc, groups, recent, os.ReadDir)
 			every = !read
 		}
 		for name, file := range written {
@@ -265,14 +266,14 @@ type packFile struct {
 	ours bool
 }
 
-func heldPacks(proc string, groups []int, files map[string]os.FileInfo) (held map[string]bool, read bool) {
-	processes, err := os.ReadDir(proc)
+func heldPacks(proc string, groups []int, files map[string]os.FileInfo, readDir func(string) ([]os.DirEntry, error)) (held map[string]bool, read bool) {
+	processes, err := readDir(proc)
 	if err != nil {
 		return nil, false
 	}
 	unreadable := func(err error) bool { return !errors.Is(err, fs.ErrNotExist) }
 	held = map[string]bool{}
-	for _, process := range processes {
+	for _, process := range fault.ProcEntries(processes) {
 		pid, err := strconv.Atoi(process.Name())
 		if err != nil {
 			continue
@@ -281,7 +282,7 @@ func heldPacks(proc string, groups []int, files map[string]os.FileInfo) (held ma
 			continue
 		}
 		dir := proc + "/" + process.Name() + "/fd/"
-		fds, err := os.ReadDir(dir)
+		fds, err := readDir(dir)
 		if err != nil {
 			if unreadable(err) {
 				return nil, false

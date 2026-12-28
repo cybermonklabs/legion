@@ -146,15 +146,19 @@ func (l *decisionLog) count(name string) int {
 
 func (l *decisionLog) after(t *testing.T, name string, n int) decided {
 	t.Helper()
-	testwait.WithinPolling(t, 15*time.Second, 20*time.Millisecond, "a decision admitting "+name, func() bool { return l.count(name) > n })
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.byName[name][len(l.byName[name])-1]
+	return testwait.Until(t, "a decision admitting "+name, func() (decided, bool) {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if len(l.byName[name]) <= n {
+			return decided{}, false
+		}
+		return l.byName[name][len(l.byName[name])-1], true
+	})
 }
 
 func requireOperatorDecision(t *testing.T, d decided, phase natsgrant.OperatorPhase) {
 	t.Helper()
-	require.Equal(t, natsgrant.Operator(phase), d.Grant, "the operator was not answered with %s's grant", phase)
+	require.Equal(t, noTagOperatorGrant(t, phase), d.Grant, "the operator was not answered with %s's grant", phase)
 	require.False(t, d.Expires.After(d.done.Add(10*time.Minute)),
 		"the operator's user expires %s after its decision, past 10 minutes", d.Expires.Sub(d.done))
 }
@@ -198,10 +202,10 @@ func (r *operatorRig) setPhase(t *testing.T, phase natsgrant.OperatorPhase) {
 	r.hold.set(rowOf(r.signer.reading(t, r.gen, phase, "hold-1")))
 }
 
-func (r *operatorAdmission) listen() error {
+func (r *operatorAdmission) listen(t *testing.T) error {
 	member := r.urls[int(r.listens.Add(1))%len(r.urls)]
 	nc, err := nats.Connect(member, nats.UserInfo(natscred.ServiceUser, unsignedServiceToken(listenerAccount, time.Hour)),
-		nats.NoReconnect(), nats.Timeout(5*time.Second))
+		nats.NoReconnect(), nats.Timeout(testwait.UntilGiveUp(t)))
 	if err == nil {
 		nc.Close()
 	}
@@ -215,10 +219,7 @@ func (r *operatorRig) admin(t *testing.T) (*nats.Conn, nats.JetStreamContext) {
 	t.Cleanup(nc.Close)
 	js, err := nc.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
-	testwait.WithinPolling(t, 30*time.Second, 100*time.Millisecond, "JetStream to answer the admin", func() bool {
-		_, err := js.AccountInfo(nats.MaxWait(pollAsk))
-		return err == nil
-	})
+	testnats.AwaitJetStream(t, nc)
 	return nc, js
 }
 
@@ -298,6 +299,11 @@ func (e *serverErrors) seen(want string) bool {
 	return e.count(want) > 0
 }
 
+func (e *serverErrors) await(t *testing.T, want string) {
+	t.Helper()
+	testwait.Until(t, want, func() (string, bool) { return e.String(), e.seen(want) })
+}
+
 func (e *serverErrors) count(want string) int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -336,7 +342,7 @@ func connectWith(t *testing.T, url string, option nats.Option, inbox string) *op
 		default:
 		}
 	}
-	options := []nats.Option{option, nats.Timeout(5 * time.Second), nats.ErrorHandler(o.errs.handle),
+	options := []nats.Option{option, nats.Timeout(testwait.UntilGiveUp(t)), nats.ErrorHandler(o.errs.handle),
 		nats.MaxReconnects(-1), nats.ReconnectWait(100 * time.Millisecond),
 		nats.DisconnectErrHandler(func(*nats.Conn, error) { signal(o.disconnected) }),
 		nats.ReconnectHandler(func(*nats.Conn) { signal(o.reconnected) })}
@@ -364,11 +370,7 @@ func (o *operatorConn) reconnect(t *testing.T) {
 	t.Helper()
 	drain(o.reconnected)
 	require.NoError(t, o.ForceReconnect())
-	select {
-	case <-o.reconnected:
-	case <-time.After(15 * time.Second):
-		t.Fatal("the forced reconnect never reconnected")
-	}
+	testwait.Receive(t, "the forced reconnect to reconnect", o.reconnected)
 	drain(o.disconnected)
 }
 
@@ -381,13 +383,13 @@ type apiAnswer struct {
 	raw []byte
 }
 
-const answerWait = 30 * time.Second
+const createResend = 30 * time.Second
 
-const pollAsk = 5 * time.Second
+const pollAsk = 10 * time.Second
 
-func requestAnswer(t *testing.T, nc *nats.Conn, subject string, body any) (apiAnswer, error) {
+func requestAnswer(ctx context.Context, t *testing.T, nc *nats.Conn, subject string, body any) (apiAnswer, error) {
 	t.Helper()
-	msg, err := nc.Request(subject, encoded(t, body), answerWait)
+	msg, err := nc.RequestWithContext(ctx, subject, encoded(t, body))
 	if err != nil {
 		return apiAnswer{}, err
 	}
@@ -398,29 +400,32 @@ func requestAnswer(t *testing.T, nc *nats.Conn, subject string, body any) (apiAn
 
 func answered(t *testing.T, nc *nats.Conn, subject string, body any) apiAnswer {
 	t.Helper()
-	answer, err := requestAnswer(t, nc, subject, body)
+	answer, err := requestAnswer(testwait.Context(t), t, nc, subject, body)
 	require.NoError(t, err, "%s got no answer", subject)
 	return answer
 }
 
-const notFoundRetry = 5 * time.Second
-
 func succeeds(t *testing.T, nc *nats.Conn, subject string, body any) apiAnswer {
 	t.Helper()
-	answer := answered(t, nc, subject, body)
-	for first := time.Now(); answer.Error != nil && answer.Error.ErrCode == 10059 && time.Since(first) < notFoundRetry; {
-		t.Logf("%s answered %s; asking again", subject, answer.raw)
-		time.Sleep(250 * time.Millisecond)
+	var answer apiAnswer
+	testwait.UntilPolling(t, 250*time.Millisecond, subject+" to find its stream", func() (string, bool) {
 		answer = answered(t, nc, subject, body)
-	}
+		if answer.Error != nil && answer.Error.ErrCode == 10059 {
+			t.Logf("%s answered %s; asking again", subject, answer.raw)
+			return string(answer.raw), false
+		}
+		return string(answer.raw), true
+	})
 	require.Nil(t, answer.Error, "%s was refused: %s", subject, answer.raw)
 	return answer
 }
 
 func createsStream(t *testing.T, nc *nats.Conn, subject string, config map[string]any) {
 	t.Helper()
-	err := testnats.SendCreate(t, nc, subject, answerWait, []string{subject}, func() error {
-		answer, err := requestAnswer(t, nc, subject, config)
+	err := testnats.SendCreate(t, nc, subject, createResend, []string{subject}, func() error {
+		ctx, cancel := context.WithTimeout(t.Context(), createResend)
+		defer cancel()
+		answer, err := requestAnswer(ctx, t, nc, subject, config)
 		if err != nil {
 			return err
 		}

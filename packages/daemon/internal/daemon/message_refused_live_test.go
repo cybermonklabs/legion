@@ -121,9 +121,9 @@ func (p *refusalProof) rolesHeld() {
 		var held api.OperatorClaim
 		if !testwait.Holds(paneReady, time.Second, func() bool {
 			held = p.claim(token)
-			return held.State == string(supervise.StateReady) || held.State == string(supervise.StateIdle)
+			return claimHeldIn(held, supervise.StateReady, nil) || claimHeldIn(held, supervise.StateIdle, nil)
 		}) {
-			p.fails("ready", "%s is %s after %s, want ready or idle; its workers' output is under %s", token, held.State, paneReady, p.rt.paneLogs)
+			p.fails("ready", "%s is %s (inTurn %t) after %s, want ready or idle; its workers' output is under %s", token, held.State, held.InTurn, paneReady, p.rt.paneLogs)
 		}
 		p.note("%s is %s in session %s", token, held.State, held.Session)
 	}
@@ -283,22 +283,25 @@ func (p *refusalProof) refusedOnce() {
 		p.note("row %d (%s): a request of %d bytes to %s, answered %d at %s: %s",
 			row.id, row.kind, first.size, first.topic, first.status, clockAt(first.at), strings.TrimSpace(first.answer))
 	}
-	time.Sleep(time.Until(last.Add(refusedSettle)))
-	p.keepPublishes()
 	var again []string
-	for _, row := range p.rows {
-		seen := p.publishes.of(row.key)
-		if len(seen) == 1 {
-			continue
+	repeated := testwait.Holds(time.Until(last.Add(refusedSettle)), time.Second, func() bool {
+		again = nil
+		for _, row := range p.rows {
+			seen := p.publishes.of(row.key)
+			if len(seen) == 1 {
+				continue
+			}
+			statuses := make([]string, 0, len(seen))
+			for _, each := range seen {
+				statuses = append(statuses, fmt.Sprintf("%d at %s", each.status, clockAt(each.at)))
+			}
+			again = append(again, fmt.Sprintf("row %d (%s) %d times (%s)", row.id, row.kind, len(seen), strings.Join(statuses, ", ")))
 		}
-		statuses := make([]string, 0, len(seen))
-		for _, each := range seen {
-			statuses = append(statuses, fmt.Sprintf("%d at %s", each.status, clockAt(each.at)))
-		}
-		again = append(again, fmt.Sprintf("row %d (%s) %d times (%s)", row.id, row.kind, len(seen), strings.Join(statuses, ", ")))
-	}
-	if len(again) > 0 {
-		p.fails("413-once", "%s after the last first refusal at %s, the listener was sent %s; want each row once", refusedSettle, clockAt(last), strings.Join(again, "; "))
+		return len(again) > 0
+	})
+	p.keepPublishes()
+	if repeated {
+		p.fails("413-once", "%s after the last first refusal at %s, the listener was sent %s; want each row once", time.Since(last).Round(time.Second), clockAt(last), strings.Join(again, "; "))
 	}
 	p.note("%s after the last first refusal at %s, each of the eight rows had been published once", refusedSettle, clockAt(last))
 }

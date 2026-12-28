@@ -41,13 +41,7 @@ export {
   DISPLAY_HIGHLIGHT_MARK,
   type DisplaySchemaOptions,
 } from "./proof-schema";
-export {
-  type BlockQuoteRange,
-  blockQuoteRange,
-  type QuoteAnchor,
-  quoteAnchor,
-  quoteSourceSnapshot,
-} from "./quote-anchor";
+export { type BlockQuoteRange, blockQuoteRange, type QuoteAnchor, quoteAnchor } from "./quote-anchor";
 export { documentQuoteRange } from "./quote-selection";
 export type {
   EditorReferences,

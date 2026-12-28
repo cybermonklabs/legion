@@ -303,6 +303,11 @@ func openMigrated(ctx context.Context, label, databaseURL string, out io.Writer)
 	if !ok {
 		return nil, false
 	}
+	if err := events.RaiseIDs(ctx, database.Pool); err != nil {
+		fmt.Fprintf(out, "%s: raise event ids: %v\n", label, err)
+		database.Pool.Close()
+		return nil, false
+	}
 	if err := schemanodes.InstallFromStore(poolguard.WithTransactionTracking(ctx), database.Pool); err != nil {
 		fmt.Fprintf(out, "%s: install the block schema from the store: %v\n", label, err)
 		database.Pool.Close()
@@ -713,7 +718,7 @@ func keywordVersionsRestore(ctx context.Context, args []string, databaseURL stri
 func loadServerURL(env settingValues) string {
 	envoyConfig, err := loadEnvoyConfig(env, config.LoadOptions{})
 	if err != nil {
-		slog.Error("dispatch: load envoy config", "error", err)
+		logEnvoyConfigRefusal(err)
 		os.Exit(1)
 	}
 	if envoyConfig.Dispatch == nil {

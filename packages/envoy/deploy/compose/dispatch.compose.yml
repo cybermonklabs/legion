@@ -13,6 +13,7 @@ services:
           echo "dispatch: every send needs Dispatch's identity at the Envoy listener; set ENVOY_ACCOUNT_GOOGLE_AUDIENCE (on Google Cloud) or ENVOY_ACCOUNT_TOKEN_FILE (a token file's host path) in compose/.env, see deploy/README.md, \"Dispatch's identity at the Envoy listener\"" >&2
           exit 78
         fi
+        [ -n "$${NATS_SERVICE_TOKEN_FILE}" ] || unset NATS_SERVICE_TOKEN_FILE
         exec /usr/local/bin/envoy-dispatch "$$@"
       - envoy-dispatch
     restart: unless-stopped
@@ -34,6 +35,7 @@ services:
       DISPATCH_SERVER_URL: ${DISPATCH_SERVER_URL:?set DISPATCH_SERVER_URL (the browser origin)}
       NATS_URLS: ${NATS_URLS:?set NATS_URLS}
       ENVOY_ALLOW_REMOTE_NATS: "1"
+      NATS_SERVICE_TOKEN_FILE: ${DISPATCH_NATS_TOKEN_DIR:+/run/dispatch-nats/token}
       DISPATCH_SIGNIN_ISSUER: ${DISPATCH_SIGNIN_ISSUER:-}
       DISPATCH_SIGNIN_CLIENT_ID: ${DISPATCH_SIGNIN_CLIENT_ID:-}
       DISPATCH_SIGNIN_CLIENT_SECRET: ${DISPATCH_SIGNIN_CLIENT_SECRET:-}
@@ -52,6 +54,12 @@ services:
       - type: bind
         source: ${ENVOY_ACCOUNT_TOKEN_FILE:-/dev/null}
         target: /run/envoy-listener/token
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${DISPATCH_NATS_TOKEN_DIR:-/dev/null}
+        target: /run/dispatch-nats
         read_only: true
         bind:
           create_host_path: false

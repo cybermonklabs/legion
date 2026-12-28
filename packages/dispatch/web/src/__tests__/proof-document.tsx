@@ -24,6 +24,7 @@ import {
 import type { MarginOwner, MarkPlacement } from "../features/margin/useMarginItems";
 import { RefPreviewHost } from "../features/refs/RefPreview";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "./document-runtime";
+import { onRealTurns } from "./fake-clock";
 
 export const artifact: Artifact = {
   created_at: "2026-09-09T00:00:00Z",
@@ -136,6 +137,7 @@ interface ProbedMargin {
   focusRequest: { markId: string; seq: number } | undefined;
   hoveredMarkId: string | undefined;
   markPlacements: ReadonlyMap<string, MarkPlacement>;
+  placementsReported: boolean;
   composes: ReadonlyMap<
     string,
     {
@@ -148,6 +150,7 @@ interface ProbedMargin {
 
 interface RenderedProofDocument extends FakeDocumentRuntime {
   margin: { current: ProbedMargin | undefined };
+  placed(): Promise<void>;
   rerender(next: {
     highlightTerm?: string;
     isClosed?: boolean;
@@ -247,6 +250,11 @@ export function renderProofDocument({
   return {
     ...fake,
     margin,
+    placed: () =>
+      onRealTurns(
+        () => margin.current?.placementsReported === true,
+        "the margin's initial placement report"
+      ),
     rerender(next: {
       highlightTerm?: string;
       isClosed?: boolean;

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -103,7 +104,7 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Contex
 	return cmd
 }
 
-const roleInitUsage = "usage: legion launcher role-init --roles-dir <dir> --role <role> --generation <n> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--admin-dir <dir>] [--microvm] --status-fd <n> -- <shim argv…>"
+const roleInitUsage = "usage: legion launcher role-init --roles-dir <dir> --role <role> --generation <n> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--temp-dir <dir>] [--admin-dir <dir>] [--microvm] --status-fd <n> -- <shim argv…>"
 
 func newRoleInitCommand(stdout, stderr io.Writer) *cobra.Command {
 	return newRoleInitCommandRunning(stdout, stderr, launcher.RoleInit)
@@ -138,7 +139,10 @@ func newRoleInitCommandRunning(stdout, stderr io.Writer, roleInit func(context.C
 		if err := roleInit(ctx, launcher.RoleInitConfig{
 			RoleCover: cover(), Role: *role, Generation: *generation, StatusFD: *statusFD,
 			Argv: argv, MicroVM: *microVM, Stdout: stdout, Stderr: stderr,
-		}); err != nil {
+		}); errors.Is(err, launcher.ErrRoleLeft) {
+			fmt.Fprintln(own, err)
+			return launcher.RoleLeftExit
+		} else if err != nil {
 			fmt.Fprintln(own, err)
 			return launcher.RoleInitSetupFailedExit
 		}
@@ -147,7 +151,7 @@ func newRoleInitCommandRunning(stdout, stderr io.Writer, roleInit func(context.C
 	return cmd
 }
 
-const volumeTrimDeleteUsage = "usage: legion launcher volume-trim-delete --roles-dir <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--admin-dir <dir>] [--microvm] (the cache trimmer's own deleter, which the launcher starts: run by hand, it refuses unless it is the init of a PID namespace of its own, or with --microvm unless it runs in the one-uid user namespace the launcher's clone makes)"
+const volumeTrimDeleteUsage = "usage: legion launcher volume-trim-delete --roles-dir <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--temp-dir <dir>] [--admin-dir <dir>] [--microvm] (the cache trimmer's own deleter, which the launcher starts: run by hand, it refuses unless it is the init of a PID namespace of its own, or with --microvm unless it runs in the one-uid user namespace the launcher's clone makes)"
 
 func newVolumeTrimDeleteCommand(stdout, stderr io.Writer) *cobra.Command {
 	stderr = redact.Writer(stderr)
@@ -169,7 +173,7 @@ func newVolumeTrimDeleteCommand(stdout, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
-const workspaceReadUsage = "usage: legion launcher workspace-read --roles-dir <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--admin-dir <dir>] [--microvm] [--all-heads] [--merged-head <id>]... [--issue <key>] --workspace <dir> --budget-ms <n> (the launcher's own read of the issue's workspace, which the launcher starts: run by hand, it refuses unless it is the init of a PID namespace of its own, or with --microvm unless it runs in the one-uid user namespace the launcher's clone makes)"
+const workspaceReadUsage = "usage: legion launcher workspace-read --roles-dir <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--temp-dir <dir>] [--admin-dir <dir>] [--microvm] [--merged-head <id>]... [--issue <key>] --workspace <dir> --budget-ms <n> (the launcher's own read of the issue's workspace, which the launcher starts: run by hand, it refuses unless it is the init of a PID namespace of its own, or with --microvm unless it runs in the one-uid user namespace the launcher's clone makes)"
 
 func newWorkspaceReadCommand(stdout, stderr io.Writer) *cobra.Command {
 	stderr = redact.Writer(stderr)
@@ -184,10 +188,9 @@ func newWorkspaceReadCommand(stdout, stderr io.Writer) *cobra.Command {
 	issue := cmd.Flags().String("issue", "", "the issue whose tasks' working copies, beside its workspace, the read records first")
 	dir := cmd.Flags().String("workspace", "", "the issue's workspace to read, an absolute path")
 	budget := cmd.Flags().Int64("budget-ms", 0, "the read's budget in milliseconds, which its jj commands hold")
-	allHeads := cmd.Flags().Bool("all-heads", false, "read every head of the disk, as a pod a project's pause holds unused needs, in place of the read a role's shim makes")
 	mergedHeads := cmd.Flags().StringArray(launcher.MergedHeadFlag, nil, "the final head of one of the issue's merged pull requests, a commit id, which the read leaves out with its ancestors; repeated for each")
 	cmd.RunE = clicmd.Runs(func(context.Context, []string) int {
-		if err := launcher.WorkspaceRead(cover(), *microVM, *dir, *issue, time.Duration(*budget)*time.Millisecond, *allHeads, *mergedHeads, stdout); err != nil {
+		if err := launcher.WorkspaceRead(cover(), *microVM, *dir, *issue, time.Duration(*budget)*time.Millisecond, *mergedHeads, stdout); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
@@ -196,7 +199,7 @@ func newWorkspaceReadCommand(stdout, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
-const packRefsUsage = "usage: legion launcher pack-refs --roles-dir <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--admin-dir <dir>] [--microvm] --reviews-dir <dir> --clone <dir> --status-fd <n> -- <git argv…> (the init of the namespaces the git lock sweep's pack runs git in, which the launcher starts: run by hand, it refuses unless it is the init of a PID namespace of its own, or with --microvm unless it runs in the one-uid user namespace the launcher's clone makes)"
+const packRefsUsage = "usage: legion launcher pack-refs --roles-dir <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--temp-dir <dir>] [--admin-dir <dir>] [--microvm] --reviews-dir <dir> --clone <dir> --status-fd <n> -- <git argv…> (the init of the namespaces the git lock sweep's pack runs git in, which the launcher starts: run by hand, it refuses unless it is the init of a PID namespace of its own, or with --microvm unless it runs in the one-uid user namespace the launcher's clone makes)"
 
 func newPackRefsCommand(stdout, stderr io.Writer) *cobra.Command {
 	own := redact.Writer(stderr)
@@ -236,7 +239,7 @@ func newPackRefsCommand(stdout, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
-const watchmanUsage = "usage: legion launcher watchman --roles-dir <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--admin-dir <dir>] [--microvm] --workspace <dir> --state-dir <dir> (the init of the namespaces the pod's watchman runs in, which the launcher starts: run by hand, it refuses unless it is the init of a PID namespace of its own, or with --microvm unless it runs in the one-uid user namespace the launcher's clone makes)"
+const watchmanUsage = "usage: legion launcher watchman --roles-dir <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--temp-dir <dir>] [--admin-dir <dir>] [--microvm] --workspace <dir> --state-dir <dir> (the init of the namespaces the pod's watchman runs in, which the launcher starts: run by hand, it refuses unless it is the init of a PID namespace of its own, or with --microvm unless it runs in the one-uid user namespace the launcher's clone makes)"
 
 func newWatchmanCommand(stdout, stderr io.Writer) *cobra.Command {
 	own := redact.Writer(stderr)

@@ -38,12 +38,14 @@ const (
 	outcomesMachineA  = "outcomes-a"
 	outcomesMachineB  = "outcomes-b"
 	outcomesRecordAge = 2 * time.Minute
+
+	outcomesKeptWindow = 20 * time.Second
 )
 
 func outcomesListenerBinary(t *testing.T) string {
 	t.Helper()
 	return listenertest.Binary(t, listenertest.Build{Tags: []string{listenertest.ObservationTag}, X: []string{
-		"main.storeRequestWaitBuild=150s", "main.roleKeepWindowBuild=20s",
+		"main.storeRequestWaitBuild=150s", "main.roleKeepWindowBuild=" + outcomesKeptWindow.String(),
 	}})
 }
 
@@ -80,17 +82,13 @@ func (p *outcomesProof) listener(t *testing.T, machine string, held bool, wait s
 			p.t.Logf("listener %s on port %d:\n%s", machine, l.Port, l.Output.String())
 		}
 	})
-	if p.beat != nil {
-		p.beat.endFirst(p.t)
-	}
 	return l
 }
 
 func (p *outcomesProof) registerAt(t *testing.T, l *listenertest.Listener, id, epoch string) {
 	t.Helper()
 	body := consumerRegistration(id, epoch)
-	registerAnswer(t, l.Port, body)
-	p.beat.set(id, l.Port, body)
+	p.beat.register(t, id, l.Port, body)
 }
 
 func (p *outcomesProof) session(t *testing.T, id string, rule listenertest.Rule) (*listenertest.StandIn, uint64) {
@@ -98,8 +96,7 @@ func (p *outcomesProof) session(t *testing.T, id string, rule listenertest.Rule)
 	stand := listenertest.StartStandIn(p.t, testnats.Connect(p.t, p.uri), id, rule)
 	hold := p.a.Control.Arm(t, barrierRelayAfterRestartBeforePull, listenertest.Selector{SessionID: id})
 	body := consumerRegistration(id, "epoch-1")
-	registerAnswer(t, p.a.Port, body)
-	p.beat.set(id, p.a.Port, body)
+	p.beat.register(t, id, p.a.Port, body)
 	p.a.Control.AwaitReached(t, 0, hold)
 	start := awaitLogRecords(t, p.a, relayEventStart, map[string]any{"session_id": id}, 1)[0]
 	boundary := recordNumber(t, start, "last_seq")
@@ -449,6 +446,42 @@ func (p *outcomesProof) post(t *testing.T, path string, body any, want int) stri
 	return answer
 }
 
+func (p *outcomesProof) keep(t *testing.T, role string, message map[string]string) time.Time {
+	t.Helper()
+	data, err := json.Marshal(message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	status, answer := callListener(t, p.a.Port, http.MethodPost, "/v1/messages/publish", string(data))
+	took := time.Since(began)
+	if status == http.StatusNotFound && took >= roleKeepPublishWindow {
+		return p.keptUnacknowledged(t, role, message["message"], answer).Add(outcomesKeptWindow)
+	}
+	var kept keptPublishAnswer
+	if status != http.StatusAccepted || json.Unmarshal([]byte(answer), &kept) != nil || !kept.Kept {
+		t.Fatalf("the publish %s to the unclaimed role %s answered %d after %s: %s; want 202 kept", data, role, status, took, answer)
+	}
+	return time.UnixMilli(kept.KeptUntil)
+}
+
+func (p *outcomesProof) keptUnacknowledged(t *testing.T, role, text, answer string) time.Time {
+	t.Helper()
+	testwait.Until(t, "the listener to log that it answered 404 "+answer+" for a keep whose acknowledgement came late", func() ([]map[string]any, bool) {
+		failed := linesIn(p.a.Output.String(), roleKeepFailedLine, map[string]any{"role": role})
+		return failed, len(failed) == 1 && strings.Contains(fmt.Sprint(failed[0]["error"]), bus.ErrUnacknowledged.Error())
+	})
+	held := testwait.Until(t, "role "+role+"'s kept lane to hold that copy", func() ([]contracts.Envelope, bool) {
+		copies := keptRoleCopies(t, p.publisher, role)
+		return copies, len(copies) > 0
+	})
+	if len(held) != 1 || held[0].PayloadSummary != text {
+		t.Fatalf("role %s's kept lane holds %+v, want the one copy %q", role, held, text)
+	}
+	_, stored, _ := readKeptRoleCopy(t, p.publisher, role)
+	return stored
+}
+
 func (p *outcomesProof) stopSession(t *testing.T, id string, owed float64) {
 	t.Helper()
 	p.beat.drop(id)
@@ -486,20 +519,12 @@ func (p *outcomesProof) neverAnswers(t *testing.T) {
 	mark := p.a.Control.Seq(t)
 	p.registerAt(t, p.a, id, "epoch-2")
 	p.a.Control.AwaitReached(t, mark, hold)
-	var kept struct {
-		Kept      bool  `json:"kept"`
-		KeptUntil int64 `json:"kept_until"`
-	}
-	answer := p.post(t, "/v1/messages/publish", map[string]any{
+	deadline := p.keep(t, role, map[string]string{
 		"topic": contracts.RoleTopicPrefix + role, "source": "agent", "source_session": sender,
 		"message": "a kept role copy whose 20-second window ends",
-	}, http.StatusAccepted)
-	if err := json.Unmarshal([]byte(answer), &kept); err != nil || !kept.Kept {
-		t.Fatalf("the unclaimed role publish was not kept: %s (%v)", answer, err)
-	}
-	deadline := time.UnixMilli(kept.KeptUntil)
-	if left := time.Until(deadline); left <= 0 || left > 20*time.Second {
-		t.Fatalf("the test build's kept_until is %s, %s away; want the 20-second window", deadline, left)
+	})
+	if left := time.Until(deadline); left <= 0 || left > outcomesKeptWindow {
+		t.Fatalf("the test build's kept_until is %s, %s away; want the %s window", deadline, left, outcomesKeptWindow)
 	}
 	timer := time.NewTimer(time.Until(deadline.Add(time.Second)))
 	defer timer.Stop()
@@ -532,11 +557,11 @@ func (p *outcomesProof) deadLetter(t *testing.T) {
 	senderStand, _ := p.session(t, sender, listenertest.Done)
 	holderStand, _ := p.session(t, holder, listenertest.Done)
 	before := outcomeSnapshot(t, p.a)
-	p.post(t, "/v1/messages/publish", map[string]string{
+	p.keep(t, role, map[string]string{
 		"topic": contracts.RoleTopicPrefix + role, "source": "agent", "source_session": sender,
 		"message": "a kept copy requiring an unadvertised delivery mode",
 		"payload": `{"delivery":{"mode":"aside"}}`,
-	}, http.StatusAccepted)
+	})
 	p.post(t, "/v1/roles/set", map[string]string{"session_id": holder, "role": role}, http.StatusOK)
 	dead := senderStand.Next(t)
 	if !strings.Contains(string(dead.Msg.Data), "does not take its delivery mode") {
@@ -577,13 +602,13 @@ func (p *outcomesProof) lapsedRecord(t *testing.T) {
 	const id = "ses_outcomes_o4"
 	var answer atomic.Bool
 	stand, boundary := p.session(t, id, answerWhen(&answer))
-	p.beat.drop(id)
 	before := outcomeSnapshot(t, p.a)
 	mark := p.a.Control.Seq(t)
 	owed := p.owedFrames(t, stand, id, "O4 owed 1", "O4 owed 2")
 	if owed[0] <= boundary {
 		t.Fatalf("UNKNOWN: O4's messages from %d are not above A's recorded H %d", owed[0], boundary)
 	}
+	p.beat.drop(id)
 	p.a.Control.Await(t, mark, id+"'s relay to end as its record lapses", func(e listenertest.Event) bool {
 		return e.Kind == listenertest.EventRunExit && e.SessionID == id && e.Reason == relayCancelSessionGone.String()
 	})
@@ -1051,10 +1076,13 @@ func (p *outcomesProof) overlapKept(t *testing.T) {
 	p.registerAt(t, p.b, id, "epoch-1")
 	p.a.Control.AwaitReached(t, mark, heard)
 	p.b.Control.AwaitReached(t, 0, bPull)
+	aBefore := p.a.Control.Arm(t, barrierRelayBeforePull, listenertest.Selector{SessionID: id})
+	p.a.Control.AwaitReached(t, mark, aBefore)
 	uSeq := storeFor(t, p.publisher, contracts.LegacyAgentSubject(id), "O7d U")
+	aPull := p.a.Control.Arm(t, barrierRelayBeforePull, listenertest.Selector{SessionID: id})
+	p.a.Control.Release(t, aBefore.ID)
 	atA := nextOf(t, stand, "O7d U")
 	awaitAtLeast(t, p.a, outcomeSeries(outcomeReceived), beforeA[outcomeSeries(outcomeReceived)]+1)
-	aPull := p.a.Control.Arm(t, barrierRelayBeforePull, listenertest.Selector{SessionID: id})
 	p.a.Control.AwaitReached(t, mark, aPull)
 	p.b.Control.Release(t, bPull.ID)
 	atB := movedFrame(t, stand, "O7d U", relayInbox(atA), "2")
@@ -1330,11 +1358,12 @@ func TestTheDeliveryOutcomesOfAListenerProcessEqualTheSessionsReceiptsOfStopsRea
 }
 
 // The named step is the D12 case of an overlap of two listeners with a recreation, on the build
-// whose session consumers' ack wait and pull expiry are short, driven through the processes' own
-// routes and barriers.
+// whose session consumers' pull expiry is short and whose ack wait ends in no test, since the step
+// waits for no redelivery of the server's own, driven through the processes' own routes and
+// barriers.
 func TestTheDeliveryOutcomesOfAListenerProcessEqualTheSessionsReceiptsAcrossAnOverlapWithARecreation(t *testing.T) {
 	t.Parallel()
-	p := newOutcomesProof(t, pacedMoveListenerBinary(t), outcomesRecordAge)
+	p := newOutcomesProof(t, pacedPullListenerBinary(t), outcomesRecordAge)
 	t.Run("O7c an overlap with a recreation", p.overlapRecreation)
 }
 

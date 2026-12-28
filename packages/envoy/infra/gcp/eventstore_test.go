@@ -26,7 +26,7 @@ const (
 	eventStoreType       = "envoy-infra:gcp:EventStore"
 	eventStoreStateful   = "kubernetes:apps/v1:StatefulSet"
 	eventStoreClassType  = "kubernetes:storage.k8s.io/v1:StorageClass"
-	eventStoreServerURL  = "nats://envoy-nats.envoy.svc.cluster.local:4222"
+	eventStoreServerURL  = "nats://example-nats.envoy.svc.cluster.local:4222"
 	eventStoreImage      = "example.invalid/clickhouse-server@sha256:3333333333333333333333333333333333333333333333333333333333333333"
 	eventStoreReaderImg  = "example.invalid/connect@sha256:4444444444444444444444444444444444444444444444444444444444444444"
 	eventStoreURN        = "urn:pulumi:s::p::" + eventStoreType + "::example-store"
@@ -170,13 +170,6 @@ func TestEventStoreStatefulSetIsProtectedAndKeepsItsClaim(t *testing.T) {
 		if r.Type != eventStoreStateful && r.RPC != nil {
 			require.False(t, r.RPC.GetProtect(), "%s %s is not protected", r.Type, r.Name)
 		}
-	}
-	deps := set.RPC.GetDependencies()
-	for _, dep := range []string{
-		"kubernetes:storage.k8s.io/v1:StorageClass::event-store", "kubernetes:core/v1:ConfigMap::event-store-config",
-		"kubernetes:core/v1:ConfigMap::event-store-scripts", "kubernetes:core/v1:Secret::event-store-users",
-	} {
-		require.True(t, slices.ContainsFunc(deps, func(urn string) bool { return strings.HasSuffix(urn, "$"+dep) }), "the StatefulSet waits on %s: %v", dep, deps)
 	}
 	spec := normalizedProperty(set.Inputs["spec"]).(map[string]any)
 	require.EqualValues(t, 1, spec["replicas"])

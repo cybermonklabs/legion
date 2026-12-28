@@ -198,16 +198,21 @@ func (l Layout) join(chunk func(key string) ([]byte, error)) ([]byte, error) {
 }
 
 func Read(ctx context.Context, kv bus.KeyValue, key string, value []byte, revision uint64) ([]byte, Layout, uint64, error) {
+	record, _, layout, revision, err := ReadHead(ctx, kv, key, value, revision)
+	return record, layout, revision, err
+}
+
+func ReadHead(ctx context.Context, kv bus.KeyValue, key string, value []byte, revision uint64) ([]byte, []byte, Layout, uint64, error) {
 	fromLeader := func(key string) (nats.KeyValueEntry, bool, error) {
 		return bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, key) })
 	}
 	for attempt := 1; ; attempt++ {
 		layout, err := ReadLayout(value)
 		if err != nil {
-			return nil, Layout{}, revision, err
+			return nil, nil, Layout{}, revision, err
 		}
 		if !layout.Chunked() {
-			return value, layout, revision, nil
+			return value, value, layout, revision, nil
 		}
 		record, err := layout.join(func(chunk string) ([]byte, error) {
 			read, answered, err := fromLeader(chunk)
@@ -222,23 +227,23 @@ func Read(ctx context.Context, kv bus.KeyValue, key string, value []byte, revisi
 			return read.Value(), nil
 		})
 		if errors.Is(err, ErrDamaged) {
-			return nil, Layout{}, revision, err
+			return nil, nil, Layout{}, revision, err
 		}
 		if !errors.Is(err, errMissing) {
-			return record, layout, revision, err
+			return record, value, layout, revision, err
 		}
 		latest, answered, readErr := fromLeader(key)
 		switch {
 		case !answered:
-			return nil, Layout{}, 0, fmt.Errorf("read %s again after a chunk was not there: %w", key, readErr)
+			return nil, nil, Layout{}, 0, fmt.Errorf("read %s again after a chunk was not there: %w", key, readErr)
 		case errors.Is(readErr, nats.ErrKeyNotFound):
-			return nil, Layout{}, 0, readErr
+			return nil, nil, Layout{}, 0, readErr
 		case readErr != nil:
-			return nil, Layout{}, 0, fmt.Errorf("read %s again after a chunk was not there: %w", key, readErr)
+			return nil, nil, Layout{}, 0, fmt.Errorf("read %s again after a chunk was not there: %w", key, readErr)
 		case latest.Revision() == revision:
-			return nil, Layout{}, revision, fmt.Errorf("%w: %w", ErrDamaged, err)
+			return nil, nil, Layout{}, revision, fmt.Errorf("%w: %w", ErrDamaged, err)
 		case attempt == readAttempts:
-			return nil, Layout{}, 0, fmt.Errorf("read %s: %w (%d reads)", key, ErrMoved, attempt)
+			return nil, nil, Layout{}, 0, fmt.Errorf("read %s: %w (%d reads)", key, ErrMoved, attempt)
 		}
 		value, revision = latest.Value(), latest.Revision()
 	}

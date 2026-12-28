@@ -1,6 +1,6 @@
 import { cutText } from "@legion/contracts/text-cut";
 
-import { BLOCK_ID_SELECTOR } from "../doc/block-id";
+import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
 import {
   parseIssuePath,
   parseProjectPath,
@@ -38,7 +38,7 @@ function blockText(text: string): string {
   return `${(lastSpace === -1 ? cut : cut.slice(0, lastSpace)).trimEnd()}…`;
 }
 
-export function scopeAtCursor(): string | undefined {
+export function scopeAtCursor(): { label: string; id: string } | undefined {
   const focused = document.activeElement;
   if (!(focused instanceof HTMLElement) || !focused.isContentEditable) {
     return undefined;
@@ -48,7 +48,9 @@ export function scopeAtCursor(): string | undefined {
   const inside = focused.contains(from) ? from : focused;
   const block = inside.closest<HTMLElement>(BLOCK_ID_SELECTOR);
   const text = block === null ? "" : blockText(block.textContent ?? "");
-  return text === "" ? undefined : `the block “${text}”`;
+  return text === ""
+    ? undefined
+    : { label: `the block “${text}”`, id: block?.getAttribute(BLOCK_ID_ATTRIBUTE) ?? "" };
 }
 
 export function scopeOfProject(pathname: string, newPage = false): string | undefined {

@@ -24,7 +24,7 @@ import { api, isRefusal, type WriteRequest } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
 import { agentMessagesQuery, inboxQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
-import { holdReadThrough } from "../../api/read-bound";
+import { holdReadThrough, pressThroughReads } from "../../api/read-bound";
 import type { Actor } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { pastDeadlineKey } from "../../hooks/useSending";
@@ -51,7 +51,7 @@ import {
 } from "../writes/write-store";
 import { SEND_KIND_WORDS } from "../writes/write-words";
 import type { CarriedBlock } from "./block-spans";
-import { commentListKey, type ReplyTarget } from "./composer-model";
+import { commentListKey, type ComposerAnchor, type ReplyTarget } from "./composer-model";
 import {
   type Address,
   type CarriedAddress,
@@ -149,7 +149,11 @@ export type HeldSendOutcome =
     }
   | { readonly kind: "discarded" | "refused"; readonly send: HeldSend };
 
-function refreshAfter(
+function refreshAfter(client: QueryClient, send: Write<ComposerSend>): Promise<void> | void {
+  return pressThroughReads(client, send.detail.focus ?? null, () => rereadAfter(client, send));
+}
+
+function rereadAfter(
   client: QueryClient,
   { detail: { focus, mutationKey, request } }: Write<ComposerSend>
 ): Promise<void> | void {
@@ -183,10 +187,13 @@ function refreshAfter(
     }
   }
   for (const queryKey of keys) void client.invalidateQueries({ queryKey });
-  if (inInbox) {
-    const read = readInboxAfterSend(client, owner.kind !== "session");
-    return holdReadThrough(client, mutationKey, read, focus ?? null);
-  }
+  if (!inInbox) return;
+  return holdReadThrough(
+    client,
+    mutationKey,
+    readInboxAfterSend(client, owner.kind !== "session"),
+    focus ?? null
+  );
 }
 
 export const keptAsk = shape.record({
@@ -270,8 +277,19 @@ export const keptAnchor = shape.either(
     ),
     quote: shape.string,
   }),
-  shape.record({ artifact: shape.string, occurrence: shape.number, quote: shape.string })
-);
+  shape.record({ artifact: shape.string, occurrence: shape.number, quote: shape.string }),
+  shape.record({
+    artifact: shape.string,
+    block_range: shape.record({
+      block_id: shape.string,
+      from: shape.number,
+      quote: shape.string,
+      to: shape.number,
+    }),
+    quote: shape.string,
+  }),
+  shape.record({ artifact: shape.string, quote: shape.string, source_snapshot: shape.string })
+) satisfies Shape<ComposerAnchor>;
 
 export const keptKind = shape.oneOf("ask", "comment", "suggestion");
 
@@ -293,6 +311,7 @@ export const keptReplyTo = shape.record({
     shape.array(shape.record({ target: shape.string, title: shape.string }))
   ),
   parentKind: shape.oneOf("ask", "comment", "message"),
+  questionDocument: shape.optional(shape.nullable(shape.string)),
   thread: shape.optional(shape.record({ delivery: keptDelivery, target: shape.string })),
   to: shape.optional(shape.string),
 });
