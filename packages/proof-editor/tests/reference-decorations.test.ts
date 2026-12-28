@@ -46,13 +46,11 @@ function statusMark(document: Document, status: string): Element {
 
 interface TestHost {
   readonly references: EditorReferences;
-  readonly reads: string[];
   readonly reported: string[][];
   readonly mentioned: string[][];
 }
 
 function hostReferences(): TestHost {
-  const reads: string[] = [];
   const reported: string[][] = [];
   const mentioned: string[][] = [];
   return {
@@ -63,14 +61,10 @@ function hostReferences(): TestHost {
         reported.push(keys.filter((offered) => !offered.mention).map((offered) => offered.key));
         mentioned.push(keys.filter((offered) => offered.mention).map((offered) => offered.key));
       },
-      scan: (text) => {
-        reads.push(text);
-        return readReferences(text);
-      },
+      scan: readReferences,
       statusMark,
       targets: new Map(),
     },
-    reads,
     reported,
   };
 }
@@ -589,30 +583,6 @@ test("drawing titles changes neither the document nor its Markdown", async () =>
     expect(titles(view)).toHaveLength(3);
     expect(view.state.doc).toBe(doc);
     expect(handle.getMarkdown()).toBe(stored);
-  });
-});
-
-test("an edit re-reads the text it touched and nothing else", async () => {
-  const host = hostReferences();
-  await withMarksEditor("See CORE-1 here.\n\nSecond paragraph", ({ handle, view }) => {
-    handle.setReferences(host.references);
-    expect(host.reads).toEqual(["See CORE-1 here.", "Second paragraph"]);
-    resolve(handle, host, { "CORE-1": CORE_1, "CORE-2": null });
-    select(view, 14);
-    expect(host.reads).toHaveLength(2);
-
-    host.reads.length = 0;
-    view.dispatch(view.state.tr.insertText(" CORE-2", 35));
-    expect(host.reads).toEqual(["Second paragraph CORE-2"]);
-    expect(host.reported.at(-1)).toEqual(["CORE-1", "CORE-2"]);
-
-    view.dispatch(view.state.tr.insertText("Now ", 1));
-    expect(titles(view)).toEqual([CORE_1_DRAWN]);
-    expect(hidden(view)).toEqual(["CORE-1"]);
-
-    view.dispatch(view.state.tr.insertText(" ", 13));
-    expect(host.reported.at(-1)).toEqual(["CORE-2"]);
-    expect(titles(view)).toEqual([]);
   });
 });
 

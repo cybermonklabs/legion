@@ -56,30 +56,31 @@ type Config struct {
 	Pool                                              bool
 	selfPID                                           int
 
-	containerInit                           func() bool
-	newMemoryGuard                          func(memoryguard.Config) *memoryguard.Guard
-	newGuest                                func(memoryguard.GuestConfig) *memoryguard.Guest
-	newCensus                               func(memoryguard.CensusConfig) *memoryguard.Census
-	podTrimmer                              func(context.Context, *trimmer)
-	roleHome, roleHomeMounts, roleFixedRoot string
-	roleInitLaunch                          roleInitLauncher
-	trimDeleteLaunch                        trimDeleteLauncher
-	workspaceReadLaunch                     workspaceReadLauncher
-	gitLock                                 gitLockConfig
-	peerProc, ptraceScopeFile               string
-	launcherExecutable                      func() (string, error)
-	resumeLookup                            resumeLookup
-	keeperSaved                             func()
-	leakCheckTag                            string
-	credentialPoll                          time.Duration
-	redialClock                             redialClock
-	watchmanLaunch                          func(WatchmanConfig) ([]string, []string, error)
-	watchmanRestartDelay                    time.Duration
-	testPG                                  testPGConfig
+	containerInit                                        func() bool
+	newMemoryGuard                                       func(memoryguard.Config) *memoryguard.Guard
+	newGuest                                             func(memoryguard.GuestConfig) *memoryguard.Guest
+	newCensus                                            func(memoryguard.CensusConfig) *memoryguard.Census
+	podTrimmer                                           func(context.Context, *trimmer)
+	roleHome, roleHomeMounts, roleFixedRoot, roleTempDir string
+	roleHomeLayers                                       string
+	roleInitLaunch                                       roleInitLauncher
+	trimDeleteLaunch                                     trimDeleteLauncher
+	workspaceReadLaunch                                  workspaceReadLauncher
+	gitLock                                              gitLockConfig
+	peerProc, ptraceScopeFile                            string
+	launcherExecutable                                   func() (string, error)
+	resumeLookup                                         resumeLookup
+	keeperSaved                                          func()
+	leakCheckTag                                         string
+	credentialPoll                                       time.Duration
+	redialClock                                          redialClock
+	watchmanLaunch                                       func(WatchmanConfig) ([]string, []string, error)
+	watchmanRestartDelay                                 time.Duration
+	testPG                                               testPGConfig
 }
 
 func (c Config) cover() RoleCover {
-	cover := RoleCover{RolesDir: c.RolesDir, Home: Home, HomeMounts: HomeMountsDir, FixedRoot: c.fixedRoot()}
+	cover := RoleCover{RolesDir: c.RolesDir, Home: Home, HomeMounts: HomeMountsDir, FixedRoot: c.fixedRoot(), TempDir: c.tempDir(), HomeLayers: c.homeLayers()}
 	if c.roleHome != "" {
 		cover.Home = c.roleHome
 	}
@@ -189,6 +190,7 @@ func Run(ctx context.Context, cfg Config) error {
 		testPG = serveTestPG(ctx, cfg, managers[0].log, pids)
 	}
 	trim := serveVolumeTrim(ctx, managers[0], pids)
+	homeLayers := serveHomeLayersClear(ctx, cfg, pids, managers[0].log.linef)
 	var running sync.WaitGroup
 	for _, m := range managers {
 		running.Add(1)
@@ -206,6 +208,7 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	<-memory
 	<-trim
+	<-homeLayers
 	<-locks
 	<-watching
 	return ctx.Err()
@@ -521,6 +524,8 @@ func (c Config) validate() error {
 		return errors.New("launcher: no sandbox")
 	case c.PodUID == "":
 		return errors.New("launcher: no pod UID")
+	case !isOneName(c.PodUID):
+		return fmt.Errorf("launcher: the pod UID %q is not one path name, which the pod's home layers directory on the volume is named by", c.PodUID)
 	}
 	if err := c.validateMetadata(); err != nil {
 		return err

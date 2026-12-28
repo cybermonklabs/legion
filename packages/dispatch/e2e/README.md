@@ -167,7 +167,7 @@ An existing listed table is always included, even when its creating version is n
 A missing table whose version is recorded, or whose creator is not unique, still fails with its name.
 
 Search reads `search_items`, which the server's search items worker fills from the live tables when the write's commit notifies it, at most one pass a second, so a write becomes searchable shortly after its commit, not at once.
-A row that searches for what it has just written waits for each such item first with `searchable` (`e2e/search.ts`), which polls the keyword search for the item.
+A row that searches for what it has just written waits for each such item first with `searchable` (`e2e/search.ts`), which polls the keyword search for the item up to five seconds.
 The reset runs before every row by default, as the automatic fixture `freshDatabase`
 (`e2e/test.ts`). Three kinds of group run it once instead, each group overriding
 `freshDatabase` with no reset and resetting the database once in its `beforeAll`, before its
@@ -198,6 +198,52 @@ A run writes its traces and failure shots under `e2e/test-results` (`outputDir` 
 `e2e/playwright.config.ts`) and empties that directory when it starts, so a second run in the same
 checkout deletes the first one's: give each of two runs that share a checkout its own
 `--output <dir>`.
+
+`e2e/question-map-load.e2e.ts` runs five real-server rows in the ordinary `chromium` project.
+Its event-class row checks the load's one document read and no source read, map reads per event and document, hidden-page reads, the shown-map and link guards, and the entry chunk's Brotli encoding and `Vary: Accept-Encoding`.
+It checks exact links at load for the first `FIRST_CARDS` turns by their loaded list position.
+Only after the event and hidden/shown windows close does it visit a later turn first, check every current settled link on screen, and require no additional direct or carried map read through the full refresh window.
+Its Conversation page-load row starts with an empty query cache, disables HTTP caching, and counts each map request against the document its answer names.
+It requires at most one read per shown document, only `kind=artifact` reads, and the settled ask link in a comment, ask and message on the spec and in a comment anchored to a second document.
+Its Activity page-load row holds log and detail enrichment while a real `ask.opened` frame with no `question_document` draws its exact link.
+It requires one successful `kind=ask` source read, no extra read of the cached document map, no wrong or unshown document read, and no source reread after enrichment and a later document version.
+Its two resume rows close the real live socket with code 1012, retain a previously shown document's map, and check complete and incomplete replay separately.
+The first also checks two incomplete resumes more than five seconds apart on the browser's clock and the retained document's link after remounting.
+Its positive rotation phase records the server's 4001 close and the outgoing `resume.since` cursor, then checks the resumed socket's changed link and map bounds without restart-only gap assertions.
+The second removes both `question_document` and `ask_question_document` recursively from source-bearing answers and requires each source fallback to load at most once per text while keeping the same incomplete-replay bounds and changed link.
+The observers count direct map requests and each question-map member of `/api/v1/reference-reads` separately when sent.
+They attribute a carried read to a document only after matching its path, successful status and document body; a successful direct artifact read uses the requested document id.
+Their output retains the transport and member status.
+
+Run the load/event rows and both resume rows, respectively, from this package:
+
+```bash
+DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_EMBEDDER=fake \
+  bun run e2e e2e/question-map-load.e2e.ts --project=chromium \
+  --grep 'a page load|question-map requests for each event' --workers=1 --retries=0
+DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_EMBEDDER=fake \
+  bun run e2e e2e/question-map-load.e2e.ts --project=chromium \
+  --grep 'a resumed live socket (reads each shown question map at most once|keeps document bounds with older source answers)' \
+  --workers=1 --retries=0
+```
+
+The PostgreSQL-binaries input gives each run a disposable database; an isolated loopback `DATABASE_URL` can replace it for one worker.
+The fake embedder keeps duplicate detection on the harness's own model service, not an external endpoint.
+`DISPATCH_E2E_QUESTION_MAP_SHAPE` selects `ci` by default for the event row, `production` for the larger measurement, or `empty` to prove that the event row refuses an unguarded load with `UNKNOWN`.
+The load and resume rows always use their prescribed seed; the resume rows include the CI shape's 24 comments and four plain asks.
+`DISPATCH_E2E_STRIP_QUESTION_DOCUMENT=comment`, `ask`, `message` or a comma-separated combination removes both document members recursively from the selected source reads for the Conversation page-load and first resume rows.
+It does not replace the real server or the question-map answers.
+The older-answers resume row removes both members for all three kinds regardless of that variable.
+Unknown kinds are refused.
+
+The rows print `question-map-load`, `question-map-load-revelation`, `question-map-load-page`, `question-map-load-live`, or `question-map-load-resume` JSON before their count assertions.
+The page-load and resume rows also write counts, rendered links and screenshots under their row's output directory.
+The event row writes the revelation observations separately from its load and event windows.
+All five rows carry `SLOW(>=2s)` reasons: real writes, block settlement and replay are part of the proof.
+The CI event row retains the suite's 60-second row bound; each page-load row allows 120 seconds, the restart/rotation row 240 seconds, and the older-answers row 180 seconds.
+Those are timeouts, not measured costs.
+The `production` event row allows 300 seconds.
+Measure fresh report row-seconds as `docs/testing/what-a-spec-costs-the-browser-lane.md` describes.
 
 `e2e/task-form.e2e.ts` reads the task-form corpus and near set through the stored-version test
 hook, the API's version and block reads, current and past task counts, real quote edits, bodies,
@@ -1293,7 +1339,7 @@ its own workers at one.
 Run wall-clock tests with one worker so that other rows do not affect the readings.
 `e2e/main-thread-hold.ts` fails a measuring row of `e2e/heavy-bodies.e2e.ts` or
 `e2e/nested-directive.e2e.ts` if the run uses more than one worker.
-`e2e/agent-workspace-budget.e2e.ts`, `e2e/agent-workspace-timing.e2e.ts`, `e2e/code-highlighting-timing.e2e.ts`, `e2e/deep-documents.e2e.ts`, and `e2e/model-aid-latency.e2e.ts` read their own clocks and take the one worker from the command that runs them.
+`e2e/agent-workspace-budget.e2e.ts`, `e2e/agent-workspace-timing.e2e.ts`, `e2e/code-highlighting-timing.e2e.ts`, `e2e/deep-documents.e2e.ts`, `e2e/model-aid-latency.e2e.ts`, and `e2e/textarea-list-newline-timing.e2e.ts` read their own clocks and take the one worker from the command that runs them.
 Run `bun run e2e:clock` to select all three projects with `--workers=1`. To run just the
 workspace budget check, use
 `bun run e2e -- --project=chromium-alone e2e/agent-workspace-budget.e2e.ts --workers=1`.
@@ -2128,6 +2174,9 @@ Each engine keeps the rows it ran. `heavy-bodies.e2e.ts` ran in `chromium`, `fir
 engine the timed halves are claimed for. `agents-window.e2e.ts` checks the session window without a wall clock.
 `agent-workspace-budget.e2e.ts` also runs only in `chromium-alone`. It times a sleeping
 conversation's wake after exercising the pane and subscription budget.
+`textarea-list-newline-timing.e2e.ts` also runs only in `chromium-alone`.
+It waits for the previous edit and caret movement to have a frame of their own before timing the next key in each writing box.
+The key's other rows run in `chromium`, in `textarea-list-continue.e2e.ts`.
 `model-aid-latency.e2e.ts` runs in `chromium-alone` to measure when Rewrite and Define first show their answer.
 `deep-documents.e2e.ts` also runs only in `chromium-alone`; its default one-sample run asserts
 the editor call bounds and records the first-screen and key-to-display p90s, and
