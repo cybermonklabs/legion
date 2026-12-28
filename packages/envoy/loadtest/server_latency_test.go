@@ -36,7 +36,7 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 			line(from.Add(2*time.Second), question, 401, 20, 2),
 			line(from.Add(3*time.Second), question, 499, 30, 7),
 			line(to, question, 503, 1000, 8),
-			strings.Replace(line(to, answers, 200, 9, 1), "route="+answers.route, `route="`+answers.route+`"`, 1),
+			strings.Replace(line(to, answers, 200, 9, 1), "route="+answers.route, `route="`+answers.route+`"`, 1) + ` github_calls=0 commit=0123456789abcdef0123456789abcdef01234567`,
 			line(to.Add(time.Second), answers, 200, 800, 700),
 			strings.Replace(valid, `msg="dispatch: request"`, `msg="dispatch: request closed by its client"`, 1),
 			strings.Replace(valid, " elapsed_ms=12", "", 1),
