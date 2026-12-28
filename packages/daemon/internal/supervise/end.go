@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -41,6 +42,9 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 		}
 		m.log.Info("supervise: the daemon's end reached a claim stored working over a process the daemon found gone; ending it here",
 			"reason", reason, "incarnation", m.claim.Locator.Incarnation)
+		if err := m.oweLaunchOfPauseEnd(ctx, request); err != nil {
+			return err
+		}
 		if kind == releaseEnd {
 			return m.endOverADeadProcess(ctx, releaseEnd)
 		}
@@ -51,7 +55,26 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 	}
 	m.log.Info("supervise: ending the claim's session", "reason", reason, "state", m.claim.State,
 		"process", m.claim.Locator != nil, "projectRelease", request.ProjectRelease)
+	if err := m.oweLaunchOfPauseEnd(ctx, request); err != nil {
+		return err
+	}
 	return m.endNow(ctx, kind, release)
+}
+
+func (m *Machine) oweLaunchOfPauseEnd(ctx context.Context, request RequestEnd) error {
+	if request.Pause == 0 || !m.pauseEndOwesLaunch() {
+		return nil
+	}
+	if err := m.owePauseLaunch(ctx, request.Pause); err != nil {
+		return fmt.Errorf("end %s for pause %d: %w", m.claim.Token, request.Pause, err)
+	}
+	return nil
+}
+
+func (m *Machine) pauseEndOwesLaunch() bool {
+	p := m.claim.Pending
+	return m.launchMet() || slices.Contains(unready, m.claim.State) || m.claim.DeathCharged || m.deadTurn() ||
+		p != nil && p.ConfirmedAt.IsZero()
 }
 
 func (m *Machine) pauseEnded(request RequestEnd) bool {

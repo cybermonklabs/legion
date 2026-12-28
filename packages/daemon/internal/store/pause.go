@@ -257,12 +257,16 @@ type ResumeRequest struct {
 	At       time.Time
 	MarkHeld func(ctx context.Context, tx pgx.Tx, held Pause) error
 	Notice   func(ended Pause) (PauseRow, error)
+	// OwedStart builds the start row of a launch the pause owes a worker whose issue the project
+	// records; the resume queues it in its own transaction.
+	OwedStart func(ended Pause, owed PauseLaunch) (PauseRow, error)
 }
 
 type Resumed struct {
 	Pause           Pause
 	Cancelled       []PauseStop
 	DeletedStopRows int64
+	Launches        []PauseLaunch
 }
 
 func (s *Store) Resume(ctx context.Context, req ResumeRequest) (Resumed, error) {
@@ -307,6 +311,16 @@ func (s *Store) Resume(ctx context.Context, req ResumeRequest) (Resumed, error) 
 		if out.Cancelled, err = scanPauseStops(rows); err != nil {
 			return fmt.Errorf("cancel the stops of pause %d: %w", pause.ID, err)
 		}
+		if req.OwedStart != nil {
+			if out.Launches, err = pauseLaunchesTx(ctx, tx, pause.ID); err != nil {
+				return err
+			}
+			for _, owed := range out.Launches {
+				if err := queueOwedStart(ctx, tx, out.Pause, owed, req.OwedStart); err != nil {
+					return err
+				}
+			}
+		}
 		if req.Notice != nil {
 			return queuePauseNotice(ctx, tx, out.Pause, req.Notice)
 		}
@@ -316,6 +330,21 @@ func (s *Store) Resume(ctx context.Context, req ResumeRequest) (Resumed, error) 
 		return Resumed{}, fmt.Errorf("resume %s: %w", req.Project, err)
 	}
 	return out, nil
+}
+
+func queueOwedStart(ctx context.Context, tx pgx.Tx, ended Pause, owed PauseLaunch, start func(Pause, PauseLaunch) (PauseRow, error)) error {
+	if !owed.Recorded {
+		return nil
+	}
+	row, err := start(ended, owed)
+	if err != nil {
+		return fmt.Errorf("build the start pause %d owes %s: %w", ended.ID, owed.Claim, err)
+	}
+	if row.Issue != owed.Issue {
+		return fmt.Errorf("the start pause %d owes %s is keyed by %q, not its issue %s", ended.ID, owed.Claim, row.Issue, owed.Issue)
+	}
+	_, err = insertOutboxRow(ctx, tx, ended.Project, row.Issue, IdleReleaseRow{Kind: row.Kind, Payload: row.Payload})
+	return err
 }
 
 func queuePauseNotice(ctx context.Context, tx pgx.Tx, pause Pause, notice func(Pause) (PauseRow, error)) error {

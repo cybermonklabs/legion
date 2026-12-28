@@ -446,6 +446,7 @@ type Deps struct {
 	ClaimWriteRefused       func(WriteRefusal)
 	Paused                  func() (int64, bool)
 	PausedController        func() (int64, bool)
+	PauseLaunchOwed         func(ctx context.Context, c Claim, pause int64) error
 	Worker                  func(context.Context) context.Context
 	BoundWrite              func(ctx context.Context, acquire, write time.Duration) (context.Context, context.CancelFunc)
 }
