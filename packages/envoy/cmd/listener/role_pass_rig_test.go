@@ -393,13 +393,13 @@ func (r *passRig) released(t *testing.T, sessionID, role string) {
 	}
 }
 
-func (r *passRig) requireMaybeStored(t *testing.T, what string, request native.RolePassRequest, answer passedAs) {
+func (r *passRig) requireMaybeStored(t *testing.T, what string, request native.RolePassRequest, answer passedAs, outcome requestOutcome) {
 	t.Helper()
 	if answer.status != http.StatusServiceUnavailable || answer.refusal.Code != listenerwire.CodeMaybeStored || answer.retryAfterMS == 0 {
 		t.Fatalf("%s answered %d %s, again after %d ms; want 503 %s with a time to wait", what, answer.status, answer.body, answer.retryAfterMS, listenerwire.CodeMaybeStored)
 	}
 	logged := r.harness.logs.String()
-	want := map[string]any{"msg": "listener publish", "publication_id": request.PublicationID, "outcome": string(outcomeBusUnavailable), "status": float64(http.StatusServiceUnavailable)}
+	want := map[string]any{"msg": "listener publish", "publication_id": request.PublicationID, "outcome": string(outcome), "status": float64(http.StatusServiceUnavailable)}
 	if len(passLines(t, logged, want)) != 1 {
 		t.Fatalf("%s is not logged once as %v:\n%s", what, want, logged)
 	}

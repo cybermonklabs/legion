@@ -695,7 +695,10 @@ A kept role message records `accepted` because the listener answers 202.
 `role_unclaimed` and `role_lapsed` name sends that the listener could not keep or deliver.
 `role_no_source_session` names a publish or role-marked send that named no source session and was not kept.
 
-Only requests for the send and publish routes get caller records. The record uses the canonical
+A send that the role service hands over gets a record too, with `credential` `role_pass`: its `outcome` is one of publish's, or `role_pass_busy` where the listener already serves as many of them as it takes at once.
+It is `503`, `bus_unavailable`, where a refusal would hide a try that may be stored.
+
+Of the listener's routes, only send and publish get caller records. The record uses the canonical
 route when a request escapes a byte within a path segment. An escaped slash is not a separator.
 
 Responses before the message handler name no admitting credential or verified principal:

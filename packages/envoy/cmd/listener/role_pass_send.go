@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -112,10 +113,10 @@ func readPassedSend(pass native.RolePassRequest) (listenerwire.PublishRequest, *
 		return request, nil, nil
 	}
 	vouched := &vouchedSend{envelope: envelope, attempt: 1}
-	switch bus.ClassifyKeptCopy(envelope) {
-	case bus.KeptCopyOutbox:
+	switch kind := bus.ClassifyKeptCopy(envelope); {
+	case kind == bus.KeptCopyOutbox && namesDispatchEvent(envelope):
 		request.Handoff = new(false)
-	case bus.KeptCopyDispatchDelivery:
+	case kind == bus.KeptCopyDispatchDelivery:
 	default:
 		return refuse("the envelope is neither a post of Dispatch's nor an event of an issue: its source is %q, its dedupe_key %q and its source_event_id %q",
 			envelope.Source, envelope.DedupeKey, envelope.SourceEventID)
@@ -128,6 +129,11 @@ func readPassedSend(pass native.RolePassRequest) (listenerwire.PublishRequest, *
 		}
 	}
 	return request, vouched, nil
+}
+
+func namesDispatchEvent(envelope contracts.Envelope) bool {
+	_, err := strconv.ParseUint(envelope.SourceEventID, 10, 63)
+	return err == nil
 }
 
 func passedPublishRequest(envelope contracts.Envelope) (listenerwire.PublishRequest, error) {

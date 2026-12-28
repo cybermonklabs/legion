@@ -252,12 +252,14 @@ func TestAnEnvelopeThatIsNeitherAPostNorAnEventOfDispatchsIsRefused(t *testing.T
 	t.Parallel()
 	rig := newPassRig(t)
 	post, event := passPost(passRole), passEvent(passRole)
-	eventUnderAPostsKey, postUnderAnEventsKey, agents, marked := event, post, event, event
+	eventUnderAPostsKey, postUnderAnEventsKey, agents, marked, badPost, words := event, post, event, event, event, event
 	eventUnderAPostsKey.DedupeKey, postUnderAnEventsKey.DedupeKey = post.DedupeKey, event.DedupeKey
 	agents.Source, marked.Role = "agent", passRole
+	badPost.SourceEventID, words.SourceEventID = "dispatch-post:bad", "an event"
 	for name, item := range map[string]contracts.Envelope{
 		"an event under a post's key": eventUnderAPostsKey, "a post under an event's key": postUnderAnEventsKey,
 		"an agent's message": agents, "a role-marked message": marked,
+		"an event named as a post that is none": badPost, "an event named by words": words,
 	} {
 		rig.send(t, passOf(t, passDispatch(), item)).require(t, name+", from Dispatch", http.StatusBadRequest)
 	}

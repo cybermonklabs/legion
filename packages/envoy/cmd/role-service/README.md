@@ -49,7 +49,9 @@ ENVOY_ROLE_TRUSTED_SCOPES='[{"kind":"daemon","identity":"infra","scope":{"scope"
 Without the row, or with another scope in it, this service answers `refused` with `forbidden_caller`, and logs `role send refused` with the error `the authority of daemon infra does not match its verified context or configured scope`.
 
 A session and a listener have no row: each proves its scope by the context id in its subject.
-A listener's ceiling states `listener:<identity>` as its `on_behalf_of`, and a session copies the `authority` of its token's answer unchanged.
+A listener's ceiling states `listener:<identity>` as its `on_behalf_of`, and a session states what the `authority` of its token's answer holds.
+It reads the values and writes them as `native.EncodeTokenAnswer` or `encodeTokenAnswer` does, which the clients' request encoders do by themselves.
+The bytes of the answer are no text to copy: its JSON writer can escape a character, such as the `&` of `a&b@example.com`, and a send with that text is refused.
 
 ## Move to the role service, and back
 
@@ -124,9 +126,9 @@ The service refuses, before it hands anything over and also while every place fo
 
 - a session that names another session as the source (`refused`, `sender_mismatch`);
 
-- a caller that has no right to send at all, and a listener that delegates nobody (`refused`, `forbidden_caller`);
+- a caller that has no right to send at all, and a listener that delegates nobody (`refused`, `forbidden_caller`).
 
-- a send whose hand-over is larger than the NATS server's maximum payload (`refused`, `too_large`).
+A send that has a place and whose hand-over is larger than the NATS server's maximum payload is refused too (`refused`, `too_large`).
 
 An error is a NATS message with the headers `Nats-Service-Error-Code` and `Nats-Service-Error`.
 The answer goes only to a subject under the caller's own reply prefix, which ends in `roles`: `_INBOX_envoy.<kind>.<identity>[.<context>].roles.`.
