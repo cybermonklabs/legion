@@ -352,9 +352,16 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 	t.Cleanup(rewatchConn.Close)
 	applies := newApplyHolds(t, 1, entries-1)
 	reads, idleWaits := &kvwatchtest.Waits{}, &watcherWaits{}
+	var firstReadCompleted atomic.Bool
+	idleAfter := func(d time.Duration, f func()) kvwatch.Timer {
+		if !firstReadCompleted.Load() {
+			return time.AfterFunc(d, f)
+		}
+		return idleWaits.after(d, f)
+	}
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1),
 		store.WithRoleClaimWatch(kvwatch.WithStreamProbeInterval(0), kvwatch.WithAfterFunc(reads.After),
-			kvwatch.WithScanIdleAfterFunc(idleWaits.after), kvwatch.WithBeforeApply(applies.before)), store.WithRequestWait(untilGiveUp(t)))
+			kvwatch.WithScanIdleAfterFunc(idleAfter), kvwatch.WithBeforeApply(applies.before)), store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the registry: %v", err)
 	}
@@ -362,6 +369,7 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 	if err := registry.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the registry's caches: %v", err)
 	}
+	firstReadCompleted.Store(true)
 	claimRoles(t, registry, holder, "reviewer", "planner")
 	claimRoles(t, registry, target, "architect")
 	state := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions})

@@ -30,7 +30,7 @@ func TestACIRecordAnotherWriterStoredAsTheReadStartsIsHeldOnceTheReadCompletes(t
 
 	s.watcher.End(t.Context())
 	kv := s.watcher.KV()
-	window := kvwatchtest.NewWindowWatch(kv.WatchHandle())
+	window := kvwatchtest.NewWindowWatch(kvwatchtest.MarkerFirst(kv))
 	waits := &kvwatchtest.ReadWait{}
 	s.watcher = kvwatch.New("cistore", bus.NewKeyValue(kv.Legacy(), window, kv.Streams()), ciCache{s}, kvwatch.WithLogger(s.logger.Slog()), waits.Option())
 	t.Cleanup(s.StopWatch)

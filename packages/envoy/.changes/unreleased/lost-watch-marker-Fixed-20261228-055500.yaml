@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A machine that stalls for 10 seconds just as a NATS watch opens no longer fails these tests: the
+  window tests of the session, CI and role stores, the role claim scan tests on a held clock, and the
+  listener's test of a role bucket that is made again. The NATS client then replaces the watch's
+  consumer and loses the marker that says nothing is stored. The tests now open such a watch again, or
+  let the watcher read again by itself.
+time: 2026-12-28T05:55:00Z
+custom:
+  Issue: INFRA-8445
