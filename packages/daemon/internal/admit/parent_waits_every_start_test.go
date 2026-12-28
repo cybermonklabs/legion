@@ -147,12 +147,6 @@ func pwLate(key string, role claim.Role, token claim.Token, rec string) intake.H
 	return late
 }
 
-func pwReviewed(t *testing.T, pool *pgxpool.Pool) {
-	t.Helper()
-	seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleReviewer, Claim: pwRoleToken(t, spParent, claim.RoleReviewer), Summary: pwReviewSummary,
-		HandoffCommit: "head-42", HandoffRecord: "review-1", HandoffVersion: 1, CompletedAt: fixedNow.Add(-time.Hour)}, 1, "", fixedNow.Add(-2*time.Hour))
-}
-
 func pwReview(state, body string) intake.PullRequestReview {
 	return intake.PullRequestReview{Repo: "acme/widgets", Number: 42, ID: 7, SubmittedAt: fixedNow.Add(-time.Minute), State: state,
 		CommitID: "head-42", HeadSHA: "head-42", Author: "a-maintainer", AuthorCanWrite: true, Body: body}
