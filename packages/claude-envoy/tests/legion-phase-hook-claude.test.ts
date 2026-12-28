@@ -320,7 +320,7 @@ async function runWorker(options: {
   const registered = await fixture("register.json")
   let ready = false
   let answered = 0
-  let holding = false
+  const held = new Set<string>()
   const events: Record<string, unknown>[] = []
   const eventWaiters: (() => void)[] = []
   let assigned = false
@@ -329,7 +329,9 @@ async function runWorker(options: {
       const messages = Array.isArray(body["messages"]) ? body["messages"] : []
       const subagent = options.subagent
       if (subagent !== undefined && JSON.stringify(messages[0] ?? null).includes(subagent.marker)) {
-        await subagent.after
+        held.add("the subagent's reply")
+        await settled("the worker's request that lets the subagent's reply go", subagent.after)
+        held.delete("the subagent's reply")
         return new Response(messageStream(subagent.blocks, `msg_sub_${requests.length}`), {
           headers: { "content-type": "text/event-stream" },
         })
@@ -345,14 +347,14 @@ async function runWorker(options: {
       }
       const hold = options.holdReply
       if (hold !== undefined && hold.reply === index) {
-        holding = true
+        held.add("the worker's reply")
         hold.onHold?.()
         while (!hold.until(events)) {
           const next = Promise.withResolvers<void>()
           eventWaiters.push(next.resolve)
           await next.promise
         }
-        holding = false
+        held.delete("the worker's reply")
       }
       return new Response(messageStream(blocks, `msg_${index + 1}`), {
         headers: { "content-type": "text/event-stream" },
@@ -487,7 +489,12 @@ async function runWorker(options: {
     const last = events
       .slice(-12)
       .map(({ type, subtype }) => [type, subtype].filter(Boolean).join("/"))
-    return `the worker had written ${events.length} events, ${ended} of ${runs} results among them, the last ${last.join(", ")}; the stand-in had taken ${answered} of ${options.replies.length} replies${holding ? " and was holding the last one back" : ""}`
+    return [
+      `the worker had written ${events.length} events, ${ended} of ${runs} results among them`,
+      ...(last.length === 0 ? [] : [`its last events: ${last.join(", ")}`]),
+      `it had asked the stand-in for ${answered} replies, of ${options.replies.length} scripted`,
+      ...(held.size === 0 ? [] : [`the stand-in was holding back ${[...held].join(" and ")}`]),
+    ].join("; ")
   }
   for (;;) {
     const { done, value } = await settled("the worker's next stdout", reader.read()).catch(
