@@ -25,6 +25,7 @@ type envelopeShape struct {
 	text             bool
 	minLength        int
 	minimum, maximum float64
+	rule             string
 	values           []string
 	oldForms         map[string]string
 	fields           []envelopeShape
@@ -39,10 +40,10 @@ var envelopeWireShape = envelopeShape{kind: "object", fields: []envelopeShape{
 	{key: "source_dedupe_key", kind: "string", text: true},
 	{key: "topic", required: true, kind: "string", text: true},
 	{key: "dedupe_key", required: true, kind: "string", text: true},
-	{key: "issued_at", required: true, kind: "integer", minimum: -9007199254740991, maximum: 9007199254740991},
-	{key: "expires_at", kind: "integer", minimum: -9007199254740991, maximum: 9007199254740991},
-	{key: "kept_at", kind: "integer", minimum: -9007199254740991, maximum: 9007199254740991},
-	{key: "holder_epoch", kind: "integer", minimum: 1, maximum: 9007199254740991},
+	{key: "issued_at", required: true, kind: "integer", minimum: -9007199254740991, maximum: 9007199254740991, rule: "must be a whole number of milliseconds since 1970, from -9007199254740991 to 9007199254740991"},
+	{key: "expires_at", kind: "integer", minimum: -9007199254740991, maximum: 9007199254740991, rule: "must be a whole number of milliseconds since 1970, from -9007199254740991 to 9007199254740991"},
+	{key: "kept_at", kind: "integer", minimum: -9007199254740991, maximum: 9007199254740991, rule: "must be a whole number of milliseconds since 1970, from -9007199254740991 to 9007199254740991"},
+	{key: "holder_epoch", kind: "integer", minimum: 1, maximum: 9007199254740991, rule: "must be a whole number from 1 to 9007199254740991"},
 	{key: "mention_dedupe_keys", kind: "object", items: &envelopeShape{kind: "string"}},
 	{key: "role", kind: "string", text: true},
 	{key: "payload_summary", required: true, kind: "string", text: true},
@@ -64,7 +65,7 @@ var envelopeWireShape = envelopeShape{kind: "object", fields: []envelopeShape{
 	{key: "github_body", kind: "string", text: true, minLength: 2},
 	{key: "github_body_omitted", kind: "object", fields: []envelopeShape{
 		{key: "body_omitted", required: true, kind: "string", text: true},
-		{key: "body_bytes", required: true, kind: "integer", minimum: 0, maximum: 9007199254740991},
+		{key: "body_bytes", required: true, kind: "integer", minimum: 0, maximum: 9007199254740991, rule: "must be a whole number from 0 to 9007199254740991"},
 		{key: "event", required: true, kind: "string", text: true},
 		{key: "action", kind: "string"},
 		{key: "delivery", required: true, kind: "string", text: true},
@@ -167,7 +168,7 @@ func (s envelopeShape) read(raw json.RawMessage) (json.RawMessage, string) {
 	case "integer":
 		value, ok := jsNumber(raw)
 		if !ok || math.Trunc(value) != value || value < s.minimum || value > s.maximum {
-			return nil, fmt.Sprintf(" is no whole number from %.0f to %.0f", s.minimum, s.maximum)
+			return nil, " " + s.rule
 		}
 		return strconv.AppendInt(nil, int64(value), 10), ""
 	case "array":

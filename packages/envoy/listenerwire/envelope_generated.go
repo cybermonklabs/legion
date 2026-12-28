@@ -218,23 +218,23 @@ func (e Envelope) ValidateSend() error {
 		return err
 	}
 	if e.IssuedAt < -9007199254740991 || e.IssuedAt > 9007199254740991 {
-		return fmt.Errorf("issued_at must be a time in milliseconds since 1970, from -9007199254740991 to 9007199254740991")
+		return fmt.Errorf("issued_at must be a whole number of milliseconds since 1970, from -9007199254740991 to 9007199254740991")
 	}
 	if e.ExpiresAt != nil && (*e.ExpiresAt < -9007199254740991 || *e.ExpiresAt > 9007199254740991) {
-		return fmt.Errorf("expires_at must be a time in milliseconds since 1970, from -9007199254740991 to 9007199254740991")
+		return fmt.Errorf("expires_at must be a whole number of milliseconds since 1970, from -9007199254740991 to 9007199254740991")
 	}
 	if e.KeptAt != nil && (*e.KeptAt < -9007199254740991 || *e.KeptAt > 9007199254740991) {
-		return fmt.Errorf("kept_at must be a time in milliseconds since 1970, from -9007199254740991 to 9007199254740991")
+		return fmt.Errorf("kept_at must be a whole number of milliseconds since 1970, from -9007199254740991 to 9007199254740991")
 	}
 	if e.HolderEpoch != nil && (*e.HolderEpoch < 1 || *e.HolderEpoch > 9007199254740991) {
-		return fmt.Errorf("holder_epoch must be from 1 to 9007199254740991")
+		return fmt.Errorf("holder_epoch must be a whole number from 1 to 9007199254740991")
 	}
 	if e.GithubBody != "" && utf8.RuneCountInString(e.GithubBody) < 2 {
 		return fmt.Errorf("github_body must hold at least 2 characters")
 	}
 	if e.GithubBodyOmitted != nil {
 		if e.GithubBodyOmitted.BodyBytes < 0 || e.GithubBodyOmitted.BodyBytes > 9007199254740991 {
-			return fmt.Errorf("github_body_omitted.body_bytes must be from 0 to 9007199254740991")
+			return fmt.Errorf("github_body_omitted.body_bytes must be a whole number from 0 to 9007199254740991")
 		}
 	}
 	return nil

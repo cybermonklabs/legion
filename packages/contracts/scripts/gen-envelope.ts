@@ -58,10 +58,10 @@ function integerBounds(prop: Property): { minimum: number; maximum: number } {
   return { minimum, maximum };
 }
 
-/** What a refusal says of an integer, with the unit of one whose schema calls it a time. */
+/** What every refusal of an integer says, with the unit of one that the schema calls a time. */
 export function integerRule(prop: Pick<Property, "minimum" | "maximum" | "x-time">): string {
-  const unit = prop["x-time"] === undefined ? "" : `a time in ${prop["x-time"]}, `;
-  return `must be ${unit}from ${prop.minimum} to ${prop.maximum}`;
+  const unit = prop["x-time"] === undefined ? "" : ` of ${prop["x-time"]},`;
+  return `must be a whole number${unit} from ${prop.minimum} to ${prop.maximum}`;
 }
 
 function zodFormat(prop: Property): string {
@@ -171,7 +171,9 @@ function goShape(prop: Property, key?: string, required = false): string {
   if ((prop.minLength ?? 0) > 1) fields.push(`minLength: ${prop.minLength}`);
   if (prop.type === "integer") {
     const { minimum, maximum } = integerBounds(prop);
-    fields.push(`minimum: ${minimum}, maximum: ${maximum}`);
+    fields.push(
+      `minimum: ${minimum}, maximum: ${maximum}, rule: ${JSON.stringify(integerRule(prop))}`
+    );
   }
   if (prop.enum) {
     fields.push(
@@ -277,6 +279,7 @@ type envelopeShape struct {
  text bool
  minLength int
  minimum, maximum float64
+ rule string
  values []string
  oldForms map[string]string
  fields []envelopeShape
@@ -342,7 +345,7 @@ func (s envelopeShape) read(raw json.RawMessage) (json.RawMessage, string) {
  case "integer":
   value, ok := jsNumber(raw)
   if !ok || math.Trunc(value) != value || value < s.minimum || value > s.maximum {
-   return nil, fmt.Sprintf(" is no whole number from %.0f to %.0f", s.minimum, s.maximum)
+   return nil, " " + s.rule
   }
   return strconv.AppendInt(nil, int64(value), 10), ""
  case "array":
