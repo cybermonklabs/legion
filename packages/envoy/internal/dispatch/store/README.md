@@ -1112,7 +1112,8 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
    It says since when row security is on, or that it is off, names each point in the way of the first private project that Dispatch can find by itself, and lists the rest for a person to check.
 
 2. Turn it on with `envoy-dispatch row-security on`.
-   It refuses, changes nothing and exits 1 while a [key fill](#key-fill) has not ended or is paused, or while the checks of the stored keys are not validated, and names each.
+   It refuses, changes nothing and exits 1 while a [key fill](#key-fill) has not ended or is paused, while a partition lacks the policies of its table, or while the checks of the stored keys are not validated, and names each.
+   A server of a release before row security makes such a partition, also after `migrate`; a server of this release closes it in its next [pass over the partitions](#meaning-vectors).
    A release that has no such checks yet refuses always.
    If the command ends before it says since when row security is on, run it again: it finishes what the first run left.
 
@@ -1133,6 +1134,8 @@ Before the row, such a write takes `store.LockRestriction`, the first lock of it
 Each row carries its project, owner, author kind, model, a `halfvec(1536)` vector, and `embedding_prefix`, a stored generated column with the vector's first 1,024 dimensions, which the graph indexes.
 The table is list-partitioned by project.
 A background pass creates missing project partitions and moves their rows from the default partition before attaching them; project creation does not run partition DDL.
+The pass then gives each partition, of `text_trees` too, the policies of its table where they differ (`protectPartitions`).
+It runs again a minute after the index builds that follow it have ended, and leaves a partition that it cannot lock within 500 ms, as while its index is built, for the next pass.
 `dispatch-seed` runs this pass after creating its projects and before writing vectors, so the seeded rows need no attach-time repairs.
 On an older schema without `meaning_vectors`, it skips the pass.
 A project move leaves its vectors in the previous partition until repair, so the new project misses them in the meantime.
