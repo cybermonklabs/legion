@@ -42,6 +42,7 @@ import {
   giveUp,
   heartbeat,
   holderBy,
+  kept,
   type Lease,
   type LeaseCall,
   type LeaseChange,
@@ -134,10 +135,12 @@ export interface Role {
   readonly mail: HandOver;
   readonly calls: number;
   readonly leaseWait: Wait | undefined;
-  /** The end of a wait that the service named for a claim or a read, and that a release passed. */
+  /** The end of a wait that the service named for a claim or a read. */
   readonly leaseRest: number;
   /** The end of a wait that the service named for a release. */
   readonly releaseRest: number;
+  /** The tries of the last epoch's release that got no answer. Each of them can still arrive. */
+  readonly releaseTries: { readonly epoch: bigint; readonly unanswered: number } | undefined;
   readonly readWait: Wait | undefined;
   readonly lastRead: { readonly call: number; readonly epoch: bigint } | undefined;
   readonly after: bigint;
@@ -166,6 +169,7 @@ export function newRole(inputs: RoleInputs): Role {
     leaseWait: undefined,
     leaseRest: 0,
     releaseRest: 0,
+    releaseTries: undefined,
     readWait: undefined,
     lastRead: undefined,
     after: 0n,
@@ -344,8 +348,11 @@ class Step {
     const { lease, inputs } = this.#role;
     if (answer.result === "unavailable") {
       const leaseWait = pause(answer.retry_after_ms, now, inputs.random, wait);
-      this.#set({ leaseWait });
-      if (lease.open?.verb === "release") this.#set({ releaseRest: leaseWait.until });
+      const rest = leaseWait.until;
+      if (lease.open?.verb === "release") {
+        this.#set({ leaseWait, releaseRest: rest });
+        this.#countRelease(lease.open.epoch, -1);
+      } else this.#set({ leaseWait, leaseRest: rest });
       return;
     }
     this.#set({ leaseWait: undefined });
@@ -428,6 +435,7 @@ class Step {
     this.#reply(({ by }) => by <= this.#now, "not-known");
     const isLeaving = this.#role.lease.leaving !== undefined;
     if (isLeaving) this.#callEndings();
+    this.#dropRefusedRelease();
     this.#callLease();
     this.#callRead();
     if (!isLeaving) this.#callEndings();
@@ -455,18 +463,46 @@ class Step {
     return wait;
   }
 
+  #countRelease(epoch: bigint, by: 1 | -1): void {
+    const { releaseTries } = this.#role;
+    const unanswered = releaseTries?.epoch === epoch ? releaseTries.unanswered : 0;
+    this.#set({ releaseTries: { epoch, unanswered: unanswered + by } });
+  }
+
+  #isSettled(): boolean {
+    const { lease, letGoBy } = this.#role;
+    return lease.voided || isSettled(this.#role) || this.#now >= letGoBy;
+  }
+
+  /** A release that the service told to wait at every try changed nothing and cannot arrive. A host
+   * that wants the role again gets its claim at once, and not after one more release. */
+  #dropRefusedRelease(): void {
+    const { lease, leaseWait, releaseRest, releaseTries } = this.#role;
+    if (!lease.wanted || lease.denied || leaseWait?.call !== undefined) return;
+    const { open } = lease;
+    const wentOut = open?.verb === "release";
+    if (!wentOut && this.#now >= releaseRest) return;
+    const call = wentOut ? open : nextCall(lease, this.#now, this.#isSettled()).call;
+    if (call?.verb !== "release") return;
+    if (releaseTries?.epoch === call.epoch && releaseTries.unanswered > 0) return;
+    this.#set({ leaseWait: undefined });
+    this.#changeLease(kept(lease));
+  }
+
   #callLease(): void {
     const { up, ending, mail, leaseWait, leaseRest, releaseRest, letGoBy, questions } = this.#role;
     const check = this.#role.lease.check || questions.some(({ asked }) => !asked);
     const lease: Lease = { ...this.#role.lease, check };
-    const settled = lease.voided || isSettled(this.#role) || this.#now >= letGoBy;
+    const settled = this.#isSettled();
     if (lease.leaving !== undefined && !settled) this.#due.push(letGoBy);
     const { open } = lease;
     const next = nextCall(lease, this.#now, settled);
     const isPaused = leaseWait !== undefined && leaseWait.call === undefined && up;
-    const passes = isPaused && next.call?.verb === "release" && this.#now >= releaseRest;
-    if (passes) this.#set({ leaseRest: leaseWait.until });
-    else if (!this.#canGo(leaseWait)) return;
+    const passesAt = isPaused && next.call?.verb === "release" ? releaseRest : Infinity;
+    if (this.#now < passesAt && !this.#canGo(leaseWait)) {
+      this.#due.push(passesAt);
+      return;
+    }
     if (open === undefined && next.at !== undefined) this.#due.push(next.at);
     const call = open === undefined ? next.call : again(open, lease, this.#now, settled);
     const blocked = leaseWait ?? { since: this.#now, tries: 0, until: this.#now };
@@ -481,11 +517,13 @@ class Step {
       this.#set({ leaseWait: blocked });
       return;
     }
-    if (call.verb !== "release" && this.#now < leaseRest) {
-      this.#set({ leaseWait: { ...blocked, call: undefined, until: leaseRest, named: true } });
-      this.#due.push(leaseRest);
+    const rest = call.verb === "release" ? releaseRest : leaseRest;
+    if (this.#now < rest) {
+      this.#set({ leaseWait: { ...blocked, call: undefined, until: rest, named: true } });
+      this.#due.push(rest);
       return;
     }
+    if (call.verb === "release") this.#countRelease(call.epoch, 1);
     this.#set({ lease: sent(lease, call, this.#now) });
     if (call.verb === "read") {
       this.#set({ questions: questions.map((question) => ({ ...question, asked: true })) });

@@ -250,7 +250,10 @@ export function readAnswered(
   }
   const claims = lease.wanted && !lease.denied;
   if (holder.handed_back) return change(claims ? { ...lease, claim: renewal(lease, now) } : lease);
-  if (epoch === lease.epoch) return change(lease);
+  if (epoch === lease.epoch) {
+    const isUnclaimed = claims && lease.stale && lease.claim === undefined;
+    return change(isUnclaimed ? { ...lease, claim: renewal(lease, now) } : lease);
+  }
   if (lease.leaving !== undefined) return change({ ...lease, epoch }, undefined, "hold");
   return change(claims ? { ...lease, claim: renewal(lease, now) } : { ...lease, drop: epoch });
 }
@@ -260,6 +263,20 @@ export function released(lease: Lease, now: number): LeaseChange {
   const dropped: Lease = { ...lease, open: undefined, drop: undefined };
   if (open?.verb !== "release" || open.epoch !== lease.epoch) return change(dropped);
   return left(dropped, now);
+}
+
+/** The lease of a role that the host wants again, and whose release never took effect: a claim
+ * renews its epoch, and until then a new release can still name it. */
+export function kept(lease: Lease): LeaseChange {
+  const epoch = lease.drop ?? lease.epoch;
+  return change({
+    ...lease,
+    epoch,
+    stale: true,
+    leaving: undefined,
+    drop: undefined,
+    open: undefined,
+  });
 }
 
 export function claimAgain(lease: Lease, now: number, random: () => number): LeaseChange {

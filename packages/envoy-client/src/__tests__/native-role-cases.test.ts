@@ -721,6 +721,160 @@ describe("claims", () => {
     expect(isFree(bench)).toBe(false);
   });
 
+  const TOLD = { answer: { raw: UNAVAILABLE } } as const;
+  const MODES = ["release", "hand_back"] as const;
+
+  test("K5: the claim waits while a try of the release can still arrive", async () => {
+    for (const mode of MODES) {
+      for (const [breaks, second] of [
+        [false, []],
+        [true, []],
+        [false, [TOLD]],
+        [true, [TOLD]],
+      ] as const) {
+        const bench = await held();
+        const before = epochOf(bench);
+        bench.service.plan("release", { request: { lateBy: 26_000 } }, ...second);
+        void bench.program.mail.release(REVIEWER, mode);
+        if (breaks) {
+          bench.program.break();
+          await bench.run(1);
+          bench.program.comeBack();
+        }
+        await bench.run(5);
+        bench.program.mail.want(REVIEWER);
+        await bench.run(5 * MINUTE);
+        expect([mode, breaks, second.length, isKept(bench)]).toEqual([
+          mode,
+          breaks,
+          second.length,
+          true,
+        ]);
+        expect(epochOf(bench)).toBeGreaterThan(before);
+        expect(bench.hears()).toEqual(["reviewer held"]);
+      }
+    }
+  });
+
+  const refusals: Readonly<Record<string, (bench: Bench) => Promise<void>>> = {
+    "and nothing else happens": async () => {},
+    "over a break": async (bench) => {
+      bench.program.break();
+      await bench.run(1);
+      bench.program.comeBack();
+    },
+    "under new rights": async (bench) => bench.program.signInAgain(rightsTo("ACME", "OPS")),
+    "twice within the wait": async (bench) => {
+      bench.program.mail.want(REVIEWER);
+      await bench.run(1);
+      expect(bench.hears()).toEqual(["reviewer held"]);
+      void bench.program.mail.release(REVIEWER, "release");
+      bench.forgetAsked();
+    },
+  };
+  for (const [when, happens] of Object.entries(refusals)) {
+    test(`K5: a release told to wait at every try holds no claim back, ${when}`, async () => {
+      for (const mode of MODES) {
+        for (const isForced of [false, true]) {
+          const bench = await held();
+          bench.service.plan("release", TOLD);
+          void bench.program.mail.release(REVIEWER, mode);
+          await bench.run(1);
+          expect(bench.asked("release")).toHaveLength(1);
+          await happens(bench);
+          await bench.run(1);
+          bench.forgetAsked();
+          if (isForced) bench.program.mail.take(REVIEWER, epochOf(bench));
+          else bench.program.mail.want(REVIEWER);
+          await bench.run(1);
+          expect(bench.asked("claim")).toHaveLength(1);
+          await bench.run(5 * MINUTE);
+          expect(bench.asked("release")).toEqual([]);
+          expect(isKept(bench)).toBe(true);
+          expect(bench.hears()).toEqual(["reviewer held"]);
+        }
+      }
+    });
+  }
+
+  test("K5: the release of a role that came by a late claim holds no claim back either", async () => {
+    const bench = newBench();
+    bench.service.plan("claim", { request: { lateBy: 20_000 } });
+    bench.start();
+    await bench.run(6);
+    void bench.program.mail.release(REVIEWER, "release");
+    await bench.run(16);
+    bench.forgetAsked().hears();
+    bench.service.plan("release", TOLD);
+    await bench.run(70);
+    expect(bench.asked("release")).toHaveLength(1);
+    bench.forgetAsked();
+    bench.program.mail.want(REVIEWER);
+    await bench.run(1);
+    expect(bench.asked("claim", "release")).toEqual(["claim reviewer soft"]);
+    expect(bench.hears()).toEqual(["reviewer held"]);
+  });
+
+  test("K5: after such a claim, a new release goes when its own wait is over", async () => {
+    const told90 = { raw: '{"protocol":1,"result":"unavailable","retry_after_ms":90000}' };
+    for (const claims of [[], [{ answer: told90 }]]) {
+      const bench = await held();
+      bench.service.plan("release", TOLD);
+      bench.service.plan("claim", ...claims);
+      void bench.program.mail.release(REVIEWER, "release");
+      await bench.run(1);
+      bench.program.mail.want(REVIEWER);
+      await bench.run(4);
+      void bench.program.mail.release(REVIEWER, "release");
+      await bench.run(54);
+      expect(bench.asked("release")).toHaveLength(1);
+      await bench.run(18);
+      expect([claims.length, isFree(bench)]).toEqual([claims.length, true]);
+      expect(bench.asked("claim")).toHaveLength(1);
+    }
+  });
+
+  test("K5: such a claim that gets no answer goes on, and no mail comes before the role is held", async () => {
+    for (const seen of ["seen", "blind"]) {
+      const bench = await held();
+      bench.service.plan("release", TOLD);
+      bench.service.plan("claim", { request: "lost" });
+      void bench.program.mail.release(REVIEWER, "release");
+      await bench.run(1);
+      bench.service.store("m1");
+      bench.program.mail.take(REVIEWER, seen === "seen" ? epochOf(bench) : undefined);
+      await bench.run(MINUTE / 2);
+      expect([seen, ...bench.hears()]).toEqual([seen, "reviewer held", "m1"]);
+      expect(bench.asked("release")).toHaveLength(1);
+    }
+  });
+
+  test("K5: such a claim under rights that no longer allow the role frees it", async () => {
+    const bench = await held();
+    bench.service.plan("release", TOLD);
+    void bench.program.mail.release(REVIEWER, "release");
+    await bench.run(1);
+    bench.program.mail.want(REVIEWER);
+    bench.program.signInAgain(rightsTo("OPS"));
+    await bench.run(2 * MINUTE);
+    expect(isFree(bench)).toBe(true);
+    expect(bench.hears()).toEqual(["reviewer not-allowed"]);
+  });
+
+  test("K5: such a claim gives the host no message again whose receipt waits", async () => {
+    const bench = await heldWithOpen("m1");
+    bench.service.plan("receipt", TOLD);
+    bench.service.plan("release", TOLD);
+    bench.answer("m1", "handled");
+    void bench.program.mail.release(REVIEWER, "release");
+    await bench.run(12);
+    bench.program.mail.want(REVIEWER);
+    await bench.run(5 * MINUTE);
+    expect(bench.asked("release")).toHaveLength(1);
+    expect(bench.hears()).toEqual(["reviewer held"]);
+    expect(bench.service.waiting()).toBe(0);
+  });
+
   test("K6", async () => {
     const bench = await heldWithOpen("m1", "m2");
     const before = epochOf(bench);
