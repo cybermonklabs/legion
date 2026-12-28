@@ -9,12 +9,13 @@ The same script and reader run on the head and on a control that reverts only th
 bash scripts/e2e/claude-plugin-layout-kind.sh
 ```
 
-Before running the script, make the checkout commit's worker image available.
-If it is absent, run `gh workflow run release.yaml --repo cybermonklabs/legion --ref main -f source_commit=<full-commit-sha>` and wait for its test image publisher.
-The script resolves that image by digest through `kind_sandbox_worker_image`.
-When the checkout differs from an ancestor only in the driver package's Go tests (`packages/daemon/internal/daemon/*_test.go`) and under `scripts/e2e`, `CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT=<commit>` names that ancestor, and the head boot uses its published image instead.
-The script refuses the commit unless it is an ancestor of `HEAD`, the commits between them, the uncommitted changes and the untracked and ignored files of the daemon and Envoy modules touch only those paths, and the driver package embeds no file by a pattern that could take in a test file.
+The head boot runs a published worker image, which the script resolves by digest through `kind_sandbox_worker_image`.
+When the checkout differs from an ancestor only in the driver package's Go tests (`packages/daemon/internal/daemon/*_test.go`) and under `scripts/e2e`, set `CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT=<commit>` to that ancestor, and the head boot uses the ancestor's image; no image is built.
+Otherwise the script uses the image of the checkout's own commit, which must be published first: `gh workflow run release.yaml --repo cybermonklabs/legion --ref main -f source_commit=<full-commit-sha>` starts that build, for those allowed to run it, and its test image publisher pushes the image.
+In both cases the script refuses a checkout that differs from the image's commit outside those paths: in the commits between them, compared with renames split into deletion and addition, in an uncommitted change, or in any untracked or ignored file of the checkout.
+It also refuses an image commit that is not an ancestor of `HEAD`, and a driver package that embeds files by a pattern that could take in a test file.
 Go builds leave test files out and no stage of the worker image copies `scripts/e2e`, so that image holds the checkout's code; the driver, and the daemon it boots, are built from the checkout itself.
+Run it from a clean checkout, and keep `CLAUDE_PLUGIN_LAYOUT_KIND_EVIDENCE_DIR` outside it.
 The script also loads exactly `ghcr.io/cybermonklabs/legion-worker@sha256:fda4e706d26a5b15a9a5b5dd8bf4f644e3c09fd6605c28ee2607d3fc8d632632`.
 No tag or registry search chooses the older image.
 
@@ -56,9 +57,13 @@ They replace the head's `role-runtime`, `role-secrets` and `role-broker-keys` vo
 An older launcher reads its role's token from `/var/run/legion/roles/<role>/launcher/LAUNCHER_TOKEN` and cannot copy it from the head's shared `role-secrets` projection.
 The head boot builds C's pod in the head's layout.
 `layoutOlderSlots` in `packages/daemon/internal/daemon/claude_plugin_layout_slots_test.go` makes the rewrite, and its unit tests compare the result with a literal of the older layout.
+The client records each template it rewrote, by Sandbox, once the API accepts the write.
 
 The driver checks Agent Sandbox installation and each launch's pod UID, requested image, actual imageID, gVisor runtime and zero container restarts explicitly.
-On each captured pod of the older image (A's first launch, its adoption and its retry) it also requires that older layout: no head-layout volume, the head's roles directory and `role-homes` mount, and for each role its own volumes and mounts, a launcher Secret named for the role with only the token item, the Secret mode, GitHub owner files in `hosts.yml` and `config.yml` pairs at their keys' paths, and the broker key size.
+On each captured pod of the older image (A's first launch, its adoption and its retry) it also requires that older layout.
+The pod's roles container must mount exactly what the first boot wrote for its Sandbox, and each of those Secret and `emptyDir` volumes must equal the written one, so the roles, GitHub owners, `role-homes` source and broker key mounts are the ones the head daemon asked for.
+The layout itself must have no head-layout volume.
+It must keep the head's roles directory and `role-homes` mount, and give each role its own volumes and mounts, a launcher Secret named `<sandbox>-<role>-boot` with only the token item, the Secret mode, GitHub owner files in `hosts.yml` and `config.yml` pairs at their keys' paths, and the broker key size.
 Actual imageIDs must match the node's recorded CRI identity of the loaded digest.
 
 The launches are:

@@ -62,6 +62,7 @@ type layoutCaptureRun struct {
 	answers                 *layoutAPIRecorder
 	st                      *store.Store
 	rc                      *rest.Config
+	olderTemplates          *layoutOlderTemplates
 	kube                    kubernetes.Interface
 	apiSocket, streamSocket *os.File
 	apiPort, streamPort     int
@@ -104,7 +105,8 @@ func TestClaudePluginLayoutOnAnOlderWorkerLive(t *testing.T) {
 	defer r.finish()
 
 	a := r.seed(1)
-	r.boot("older", layoutOlderImage, layoutOlderSlotsConfig(r.rc, layoutOlderImage))
+	r.olderTemplates = &layoutOlderTemplates{}
+	r.boot("older", layoutOlderImage, layoutOlderSlotsConfig(r.rc, layoutOlderImage, r.olderTemplates))
 	first := r.capture("A-new-older", a, layoutOlderImage, nil)
 
 	r.d.stop()
@@ -549,7 +551,11 @@ func (r *layoutCaptureRun) requirePod(held api.OperatorClaim, image, uid string)
 			r.t.Fatalf("%s pod facts %+v; want image %s, uid %q when set, gvisor and no container restart", held.Token, got, image, uid)
 		}
 		if image == layoutOlderImage {
-			if err := layoutRequireOlderSlots(pod.Spec, r.cfg.Runtime.Kubernetes.AgentSecrets != nil); err != nil {
+			written, ok := r.olderTemplates.pod(locator.Namespace, locator.Name)
+			if !ok {
+				r.t.Fatalf("%s pod %s: the first boot wrote no older-layout template for Sandbox %s/%s", held.Token, pod.Name, locator.Namespace, locator.Name)
+			}
+			if err := errors.Join(layoutRequireOlderSlots(pod.Spec, r.cfg.Runtime.Kubernetes.AgentSecrets != nil, locator.Name), layoutRequireWritten(pod.Spec, written)); err != nil {
 				r.t.Fatalf("%s pod %s does not carry the older image's slot layout: %v", held.Token, pod.Name, err)
 			}
 		}

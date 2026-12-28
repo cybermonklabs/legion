@@ -73,18 +73,21 @@ if [ -n "${CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT:-}" ]; then
   image_commit=$(git -C "$root" rev-parse --verify --quiet "$CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT^{commit}") ||
     fail "CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT=$CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT names no commit"
   git -C "$root" merge-base --is-ancestor "$image_commit" "$head" || fail "image commit $image_commit is not an ancestor of $head"
-  changed=$(git -C "$root" diff --name-only "$image_commit" "$head") || fail "compare $head with $image_commit"
-  uncommitted=$(git -C "$root" diff --name-only HEAD) || fail "compare the checkout with $head"
-  others=$(git -C "$root" ls-files --others -- packages/daemon packages/envoy) || fail "list the untracked and ignored files of the driver's Go modules"
-  outside=$(printf '%s\n' "$changed" "$uncommitted" "$others" | grep -Ev '^$|^packages/daemon/internal/daemon/[^/]+_test\.go$|^scripts/e2e/' || true)
-  [ -z "$outside" ] || fail "the checkout differs from image commit $image_commit outside the driver package's Go tests and scripts/e2e: $outside"
-  while read -r -a embed; do
-    for pattern in "${embed[@]:1}"; do
-      [[ $pattern =~ ^[A-Za-z0-9._-]+$ && $pattern != *_test.go ]] || fail "the driver's package embeds $pattern, which could take in a test file"
-    done
-  done < <(git -C "$root" grep -h '^//go:embed ' "$head" -- ':(glob)packages/daemon/internal/daemon/*.go' ':(exclude,glob)packages/daemon/internal/daemon/*_test.go' || true)
 fi
-image=$(kind_sandbox_worker_image "$image_commit") || fail "No worker image for $image_commit. Run gh workflow run release.yaml --ref main -f source_commit=$image_commit and wait for its test image publisher, or, for a change to the driver package's tests alone, set CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT to an ancestor that has one."
+changed=$(git -C "$root" diff --no-renames --name-only "$image_commit" "$head") || fail "compare $head with $image_commit"
+uncommitted=$(git -C "$root" diff --no-renames --name-only HEAD) || fail "compare the checkout with $head"
+others=$(git -C "$root" ls-files --others --directory --no-empty-directory) || fail "list the checkout's untracked and ignored files"
+outside=$(printf '%s\n' "$changed" "$uncommitted" "$others" | grep -Ev '^$|^packages/daemon/internal/daemon/[^/]+_test\.go$|^scripts/e2e/') ||
+  [ $? -eq 1 ] || fail "filter the checkout's changed files"
+[ -z "$outside" ] || fail "the checkout differs from image commit $image_commit outside the driver package's Go tests and scripts/e2e: $outside"
+embeds=$(git -C "$root" grep -hE '^[[:space:]]*//go:embed([[:space:]]|$)' "$head" -- ':(glob)packages/daemon/internal/daemon/*.go' ':(exclude,glob)packages/daemon/internal/daemon/*_test.go') ||
+  [ $? -eq 1 ] || fail "read the driver package's embed directives"
+while read -r -a embed; do
+  for pattern in "${embed[@]:1}"; do
+    [[ $pattern =~ ^[A-Za-z0-9._-]+$ && $pattern != *_test.go ]] || fail "the driver's package embeds $pattern, which could take in a test file"
+  done
+done <<<"$embeds"
+image=$(kind_sandbox_worker_image "$image_commit") || fail "No worker image for $image_commit. For a change to the driver package's tests alone, set CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT to an ancestor that has one; otherwise publish one with gh workflow run release.yaml --ref main -f source_commit=$image_commit and wait for its test image publisher."
 [[ $image =~ @sha256:[0-9a-f]{64}$ ]] || fail "the head image is not pinned by digest: $image"
 [ "$image" != "$old_image" ] || fail "the head and older images must differ"
 printf '%s\n' "$head" >"$evidence/head.txt"
