@@ -645,7 +645,10 @@ function evalCall(at: number, code: string, js: boolean) {
 }
 
 /**
- * One tool call as an Envoy call or a declared wait. A failed call gives nothing. An omp `eval`
+ * One tool call as an Envoy call or a declared wait. A failed call gives nothing, except an omp
+ * `eval` cell, which may have run an Envoy call before it raised: a failed cell cut at 4,000
+ * characters reads as any cut cell, and a failed whole cell whose code gives an Envoy call, or an
+ * unparsed one, is unparsed. An omp `eval`
  * cell counts only through the `topics` argument of its own `envoy_subscribe(...)` or
  * `envoy_unsubscribe(...)` call, written as literal strings; a topic written elsewhere in the cell
  * gives nothing. The cell's code is read without a guess: a call name in a plain string or a comment
@@ -671,7 +674,7 @@ export function callFromRow(
   | { unparsed: string }
   | null {
   const [tool, at, isError, command, atCut] = row.newest;
-  if (isError) return null;
+  if (isError && tool !== "eval") return null;
   if (atCut && json(command) === undefined) {
     const unparsed = { unparsed: `${tool} command cut at 4,000 characters` };
     if (tool === "write") {
@@ -718,7 +721,10 @@ export function callFromRow(
   if (tool === "eval") {
     const cell = evalCell.safeParse(json(command));
     if (!cell.success) return { unparsed: "eval arguments do not parse" };
-    return evalCall(at, cell.data.code, cell.data.language === "js");
+    const call = evalCall(at, cell.data.code, cell.data.language === "js");
+    if (!isError || call === null) return call;
+    const why = "unparsed" in call ? `; ${call.unparsed}` : "";
+    return { unparsed: `eval cell raised, so its Envoy call may or may not have run${why}` };
   }
   return null;
 }

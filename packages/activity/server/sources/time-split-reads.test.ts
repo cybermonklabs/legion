@@ -1389,7 +1389,7 @@ test("a session's calls: an unparsed call makes its input unread for the session
   });
   const declared = row("c3", "legion", wait, 30);
   const badWake = row("c4", "legion", JSON.stringify({ op: "declare_wait", wake_at: "soon" }), 40);
-  const failed = row("c5", "eval", cell("await tool.envoy_subscribe({'topics': mine})"), 50, true);
+  const failed = row("c5", "envoy_unsubscribe", "{}", 50, true);
   const blindEnvoy = sessionCalls([declared, dynamic, subscribe, failed]);
   expect(blindEnvoy.envoyCalls).toEqual({ missing: expect.stringContaining("c2") });
   expect(blindEnvoy.declaredWaits).toEqual([
@@ -1423,6 +1423,49 @@ test("a session's calls: an unparsed call makes its input unread for the session
       { at: 15, tool: "eval" },
     ],
   });
+});
+
+test("a failed eval cell may have run its Envoy call: a failed cut cell reads as any cut cell, a failed whole cell that gives a call is unparsed; a failed direct call or write is no call", () => {
+  const pad = "x = 1\n".repeat(800);
+  const failedCut = (code: string) => call("eval", cell(code).slice(0, 4000), true, 1000, true);
+  expect(callFromRow(failedCut(`print("start")\n${pad}`))).toEqual({
+    cut: { at: 1000, tool: "eval" },
+  });
+  expect(callFromRow(failedCut(`await tool.envoy_subscribe({'topics': ['a.b']})\n${pad}`))).toEqual(
+    { unparsed: expect.any(String) }
+  );
+  const subscribes = cell("await tool.envoy_subscribe({'topics': ['a.b']})\nraise ValueError()");
+  expect(callFromRow(call("eval", subscribes))).toEqual({
+    envoy: { at: 1000, op: "subscribe", topics: ["a.b"] },
+  });
+  expect(callFromRow(call("eval", subscribes, true))).toEqual({ unparsed: expect.any(String) });
+  const dynamic = cell("await tool.envoy_subscribe({'topics': mine})");
+  const passed = callFromRow(call("eval", dynamic));
+  const raised = callFromRow(call("eval", dynamic, true));
+  expect([passed, raised]).toEqual([
+    { unparsed: expect.any(String) },
+    { unparsed: expect.any(String) },
+  ]);
+  expect(raised).not.toEqual(passed);
+  expect(callFromRow(call("eval", cell("print('envoy_subscribe')"), true))).toBeNull();
+  for (const [tool, command] of [
+    ["envoy_subscribe", JSON.stringify({ topics: ["a.b"] })],
+    ["envoy_unsubscribe", "{}"],
+    ["write", JSON.stringify({ path: "xd://envoy_unsubscribe", content: "{}" })],
+    [
+      "legion",
+      JSON.stringify({ op: "declare_wait", waiting_on: "CI", wake_at: "2026-12-26T22:15:24Z" }),
+    ],
+  ] as const) {
+    expect([tool, callFromRow(call(tool, command))]).not.toEqual([tool, null]);
+    expect([tool, callFromRow(call(tool, command, true))]).toEqual([tool, null]);
+  }
+  const session = sessionCalls([
+    { call_id: "c9", newest: ["eval", 5, true, cell(`x = 1\n${pad}`).slice(0, 4000), true] },
+    { call_id: "c8", newest: ["eval", 7, true, subscribes, false] },
+  ]);
+  expect(session.cutCalls).toEqual([{ at: 5, tool: "eval" }]);
+  expect(session.envoyCalls).toEqual({ missing: expect.stringContaining("c8") });
 });
 
 test("subscription calls: a write to xd://envoy_subscribe, a native call, an unsubscribe and a failed call", () => {
