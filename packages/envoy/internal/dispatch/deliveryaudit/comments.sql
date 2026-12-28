@@ -141,14 +141,18 @@ owed as (
     where m.target ~ '^(session|role):.+$'
 ),
 addressed as (
-    select distinct b.id as comment_id,
-           case
-               when d.subject like 'notifications.agent.%' then 'session:' || substr(d.subject, 21)
-               else 'role:' || substr(d.subject, 20)
-           end as target
-    from base b
-    cross join lateral unnest(b.destinations) as d(subject)
-    where d.subject like 'notifications.agent.%' or d.subject like 'notifications.role.%'
+    select distinct a.comment_id, a.target
+    from (
+        select b.id as comment_id,
+               case
+                   when d.subject like 'notifications.agent.%' then 'session:' || substr(d.subject, 21)
+                   when d.subject like 'notifications.role.%' then 'role:' || substr(d.subject, 20)
+                   else 'session:' || (case when octet_length(substring(d.subject from '^notifications\.dispatch\.agent\.(?:_|[A-Z][A-Z0-9]{1,9})\.([-/_=A-Za-z0-9]+)$')) <= 1905 then substring(d.subject from '^notifications\.dispatch\.agent\.(?:_|[A-Z][A-Z0-9]{1,9})\.([-/_=A-Za-z0-9]+)$') end)
+               end as target
+        from base b
+        cross join lateral unnest(b.destinations) as d(subject)
+    ) a
+    where a.target is not null
 ),
 targets as (
     select o.comment_id, o.target, string_agg(distinct o.reason, ';' order by o.reason) as owed_reasons
@@ -177,8 +181,7 @@ select s.id::text as comment_id,
        coalesce(t.target, '') as target,
        coalesce(t.owed_reasons, '') as owed_reasons,
        case
-           when t.target like 'session:%' and 'notifications.agent.' || substr(t.target, 9) = any(s.destinations) then 'true'
-           when t.target like 'role:%' and 'notifications.role.' || substr(t.target, 6) = any(s.destinations) then 'true'
+           when exists (select 1 from addressed a where a.comment_id = s.id and a.target = t.target) then 'true'
            else 'false'
        end as addressed,
        coalesce(m.resolved_session_id, attempts.named_session_id, '') as mention_session_id,

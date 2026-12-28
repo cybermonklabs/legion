@@ -31,12 +31,23 @@ const ciIntakeDurable = bus.DispatchCIDurable
 // to acquire and release its hold, and one for the renewal goroutine. The server reserves these
 // connections even when NATS is not configured.
 func ReserveCIIntakeLeases(callers *store.LeaseCallers) (DurableLeases, error) {
+	return callers.ForAll(CIIntakeLeaseCallers()...)
+}
+
+func CIIntakeLeaseCallers() []string {
 	var names []string
-	for _, lane := range dedicatedCILanes {
-		name := intakeHoldName(lane.positionKey)
+	for _, name := range CIIntakeDuties() {
 		names = append(names, name, name+" renewal")
 	}
-	return callers.ForAll(names...)
+	return names
+}
+
+func CIIntakeDuties() []string {
+	var names []string
+	for _, lane := range dedicatedCILanes {
+		names = append(names, intakeHoldName(lane.positionKey))
+	}
+	return names
 }
 
 // StartDedicatedCIIntake starts the copy, receipt and repair consumers, each with its own
@@ -852,11 +863,6 @@ func (c *CIIntake) watch(ctx context.Context, messages ...bus.CIMessage) error {
 	} else if finding.recoveryUnknown != "" {
 		c.tuning.log.Warn("dispatch ci loss recovery: unknown", "reason", finding.recoveryUnknown,
 			"durable", c.durable, "stream_epoch", checked.epoch, "first_retained_seq", checked.firstSeq)
-	}
-	if !finding.coverageUnknownSince.IsZero() {
-		c.tuning.log.Error(ciGapsLost, "durable", c.durable, "reason", cievents.CIReceiptWindowIncomplete,
-			"stream_epoch", checked.epoch, "coverage_unknown_since", finding.coverageUnknownSince,
-			"receipt_cutoff", checked.ruleNow.Add(-contracts.GitHubCIReceiptTTL))
 	}
 	if len(finding.gaps) > 0 && consumer.NumPending == 0 && consumer.NumAckPending == 0 {
 		c.open.forgetLostHandbacks()

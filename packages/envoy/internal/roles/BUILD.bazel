@@ -4,6 +4,7 @@ go_library(
     name = "roles",
     srcs = [
         "buckets.go",
+        "group.go",
         "roles.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/roles",
@@ -17,6 +18,7 @@ go_library(
         "//packages/envoy/listenerwire",
         "//packages/envoy/roleholder",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
 
@@ -28,6 +30,7 @@ go_test(
         "buckets_loss_test.go",
         "buckets_test.go",
         "forward_fence_test.go",
+        "group_test.go",
         "roles_test.go",
     ],
     embed = [":roles"],

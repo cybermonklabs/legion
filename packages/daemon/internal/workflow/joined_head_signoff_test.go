@@ -40,6 +40,7 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
 				planTask{id: "b", steps: []string{string(tc.first), "acceptance:owner"}, agents: []claim.Agent{tc.agent, "owner"},
 					needs: []string{"a"}, state: record.TaskWaiting})
+			ranBefore(t, f.pool, f.issue.Key, f.issue.Generation, "b", tc.agent)
 			if tc.pull == "" {
 				seedRecord(t, f.pool, func(tx pgx.Tx) error {
 					return record.NewStore().DeletePullRequest(t.Context(), tx, f.pulls["b"].Repo, f.pulls["b"].Number)

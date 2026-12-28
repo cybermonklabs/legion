@@ -68,7 +68,10 @@ const (
 	// ClaimIntrospectors is the readers a token's exchange entry is bound to
 	// (BROKER_EXCHANGE_INTROSPECTORS): listed callers, and the NATS auth service's reader where the
 	// entry names nats, each spelled kind:address and joined by one space.
-	ClaimIntrospectors = "introspectors"
+	ClaimIntrospectors     = "introspectors"
+	ClaimActorUID          = "actor_uid"
+	ClaimOwner             = "owner"
+	ClaimBindingGeneration = "binding_generation"
 )
 
 // Claims are a token session's claims: every claim the broker writes into the OAuth library's
@@ -154,7 +157,10 @@ type Claims struct {
 	// spelled kind:address. The introspection route and the NATS auth service answer the token live
 	// to them alone (oauth.Provider.IntrospectAs), and answer this claim to nobody. Nil for a token
 	// whose entry no account is bound to.
-	Introspectors []string `json:"introspectors,omitempty"`
+	Introspectors     []string `json:"introspectors,omitempty"`
+	ActorUID          string   `json:"actor_uid,omitempty"`
+	Owner             string   `json:"owner,omitempty"`
+	BindingGeneration int64    `json:"binding_generation,omitempty"`
 }
 
 // Actor is RFC 8693 Section 4.1's act claim: the party acting for the subject of a delegation, as
@@ -258,6 +264,13 @@ func (c Claims) WriteExtra(extra map[string]any) {
 	} else {
 		extra[ClaimIntrospectors] = strings.Join(c.Introspectors, " ")
 	}
+	putString(extra, ClaimActorUID, c.ActorUID, false)
+	putString(extra, ClaimOwner, c.Owner, false)
+	if c.BindingGeneration != 0 {
+		extra[ClaimBindingGeneration] = c.BindingGeneration
+	} else {
+		delete(extra, ClaimBindingGeneration)
+	}
 }
 
 // putString sets key to value when value is set or always holds, and deletes it otherwise.
@@ -344,6 +357,17 @@ func ReadClaims(extra map[string]any) (Claims, error) {
 		} else {
 			c.Introspectors = append([]string{}, strings.Fields(names)...)
 		}
+	}
+	readString(extra, ClaimActorUID, &c.ActorUID, &bad)
+	readString(extra, ClaimOwner, &c.Owner, &bad)
+	if v, ok := extra[ClaimBindingGeneration]; ok {
+		generation, err := unixSeconds(v)
+		if err != nil || generation <= 0 || generation > 1<<53-1 || c.ActorUID == "" || c.Owner == "" {
+			bad.add(ClaimBindingGeneration, fmt.Errorf("requires a positive generation, actor UID and owner"))
+		}
+		c.BindingGeneration = generation
+	} else if c.ActorUID != "" || c.Owner != "" {
+		bad.add(ClaimBindingGeneration, fmt.Errorf("is missing from an actor binding"))
 	}
 	if len(bad.Claims) > 0 {
 		return c, &bad

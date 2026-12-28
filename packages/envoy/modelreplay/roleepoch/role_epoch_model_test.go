@@ -81,34 +81,52 @@ func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt(t *testing.T) {
 }
 
 func checkTheModel(t *testing.T, quint modelreplay.QuintRunner, main string) {
+	type seedCoverage struct {
+		reached        map[string]int
+		traces, states int
+	}
+	results := make([]seedCoverage, len(modelSeeds))
+	if !t.Run("seeds", func(t *testing.T) {
+		for i, seed := range modelSeeds {
+			t.Run(seed, func(t *testing.T) {
+				t.Parallel()
+				r := &results[i]
+				r.reached = make(map[string]int)
+				for _, trace := range quint.Run(t, runOptions(main, seed)) {
+					r.traces++
+					decoded := decodeTrace(t, trace)
+					for i, state := range decoded {
+						r.states++
+						for _, property := range modelProperties {
+							if broken := property.check(state.modelState); broken != "" {
+								t.Errorf("%s, state %d (%s): %s breaks: %s", trace.Name, state.index, state.action, property.name, broken)
+							}
+						}
+						for _, witness := range modelWitnesses {
+							if witness.reached(state.modelState) {
+								r.reached[witness.name]++
+							}
+						}
+						if i > 0 {
+							if err := checkStep(decoded[i-1], state, r.reached); err != nil {
+								t.Errorf("%s, state %d (%s): %v", trace.Name, state.index, state.action, err)
+							}
+						}
+					}
+				}
+			})
+		}
+	}) {
+		return
+	}
 	reached := map[string]int{}
 	var traces, states int
-	for _, seed := range modelSeeds {
-		for _, trace := range quint.Run(t, runOptions(main, seed)) {
-			traces++
-			decoded := decodeTrace(t, trace)
-			for i, state := range decoded {
-				states++
-				for _, property := range modelProperties {
-					if broken := property.check(state.modelState); broken != "" {
-						t.Errorf("seed %s, %s, state %d (%s): %s breaks: %s", seed, trace.Name, state.index, state.action, property.name, broken)
-					}
-				}
-				for _, witness := range modelWitnesses {
-					if witness.reached(state.modelState) {
-						reached[witness.name]++
-					}
-				}
-				if i > 0 {
-					if err := checkStep(decoded[i-1], state, reached); err != nil {
-						t.Errorf("seed %s, %s, state %d (%s): %v", seed, trace.Name, state.index, state.action, err)
-					}
-				}
-			}
+	for _, r := range results {
+		traces += r.traces
+		states += r.states
+		for k, n := range r.reached {
+			reached[k] += n
 		}
-	}
-	if t.Failed() {
-		return
 	}
 	names := make([]string, 0, len(modelProperties))
 	for _, property := range modelProperties {

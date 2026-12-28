@@ -46,7 +46,7 @@ async function natsdBinary(env: NodeJS.ProcessEnv, signal?: AbortSignal): Promis
         `The Dispatch e2e harness cannot start a bus: ${busBinDirVariable}=${given} holds no ` +
           "executable natsd. That variable names the directory of " +
           "//packages/envoy:dispatch_e2e_binaries, which " +
-          ".github/scripts/dispatch-browser-built-inputs.sh hands a Bazel browser target; unset " +
+          "packages/dispatch/e2e/tools/dispatch-browser-built-inputs.sh hands a Bazel browser target; unset " +
           "it to build natsd here."
       );
     }
@@ -93,7 +93,16 @@ export function stackBus(options: {
       if (signal?.aborted === true) interrupt();
       const running = supervisor.startPiped(
         "natsd",
-        [natsd, "-envoy-stream", "-private-projects", "-p", "-1", "-store_dir", store],
+        [
+          natsd,
+          "-envoy-stream",
+          "-clickhouse-durable",
+          "-private-projects",
+          "-p",
+          "-1",
+          "-store_dir",
+          store,
+        ],
         stackDir,
         process.env
       );
