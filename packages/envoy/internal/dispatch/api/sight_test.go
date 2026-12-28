@@ -481,7 +481,6 @@ func TestTheListAnswerKeyNamesTheViewersSight(t *testing.T) {
 	}
 }
 
-// readsTheViewer is the class of the rows whose gate reads the request's viewer.
 func readsTheViewer(route apiRoute) bool {
 	return route.Sight != sightOwn && route.Sight != sightDeployment && route.Caller.Kind != callerBearer
 }
@@ -490,10 +489,9 @@ func readsTheViewer(route apiRoute) bool {
 // viewer (all but sightOwn and sightDeployment; a bearer-only row refuses a browser first), its
 // handler replaced by a counter, is sent its probe at a browser while every read of the sign-in
 // fails (flakyIdentity): no handler runs, and the gate answers the lookup's own 503
-// SIGNIN_UNAVAILABLE (requestViewerOf) on at least one row of each such class. Before the document
-// check's own tests found it, the gate took a failed lookup for a caller that did not authenticate
-// and passed the request on for a layer behind to refuse, so a handler that reads no caller of its
-// own served it.
+// SIGNIN_UNAVAILABLE (requestViewerOf) on at least one row of each such class. A gate that takes a
+// failed lookup for a caller that did not authenticate passes the request on for a layer behind to
+// refuse, and a handler that reads no caller of its own serves it.
 func TestTheGateRefusesACallerWhoseLookupFails(t *testing.T) {
 	t.Parallel()
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})

@@ -46,7 +46,7 @@ func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 				t.Logf("%s %s: %s", route.Method, route.Pattern, ruleText(route.Caller))
 			}
 			mux := &routing.RecordingMux{}
-			mountComposed(composedByApp, mux, t.Context(), Deps{TestHooksEnabled: hooks, Docs: callerDocumentService{}})
+			mountComposed(t, mux, t.Context(), Deps{TestHooksEnabled: hooks, Docs: callerDocumentService{}})
 			mounted := map[string]bool{}
 			for _, mount := range mux.Mounts {
 				mounted[mount.Pattern] = true
@@ -55,12 +55,10 @@ func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 					t.Errorf("register mounts %s, which no row of the route table and no socket of socketMounts declares", mount.Pattern)
 				}
 			}
-			visits := visitsOf(t, hooks, everyRoute)
 			for _, name := range slices.Sorted(maps.Keys(declared)) {
 				if !mounted[name] {
 					t.Errorf("%s is a row of the route table and register mounts nothing at it", name)
 				}
-				visits.addNamed(name)
 			}
 			for _, socket := range socketMounts {
 				if !mounted[socket.Method+" "+socket.Pattern] {

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"flag"
 	"slices"
 	"strings"
 	"sync"
@@ -11,22 +12,23 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// composition mounts the API a module list composes, and gives the routes it composes. A test of
-// this package cannot name package app, which imports it.
 type composition struct {
 	Mount  func(mux RouteMux, lifetime context.Context, deps Deps) Background
 	Routes func(deps Deps) []Route
 }
 
-// composedByApp is app's own composition, which composed_app_test.go sets before any test runs.
+// A test of this package cannot name package app, which imports it, so composed_app_test.go sets
+// app's composition here before any test runs.
 var composedByApp composition
 
 type mountedServer struct{}
 
 // The composition answers a Background and not the server it mounts. Register builds every row with
-// that server, which keeps the lifetime it was given, so the first row hands it to the mount that
-// put a mountedServer there.
+// that server, which keeps the lifetime it was given, so the first row hands it to mountComposed.
 func init() {
+	if len(apiRegistry.rows) == 0 {
+		return
+	}
 	first := apiRegistry.rows[0]
 	apiRegistry.rows[0] = func(s *server) routeRow {
 		if s.lifetime != nil {
@@ -38,20 +40,26 @@ func init() {
 	}
 }
 
-func mountComposed(with composition, mux RouteMux, lifetime context.Context, deps Deps) (*server, Background) {
+func mountComposed(t testing.TB, mux RouteMux, lifetime context.Context, deps Deps) (*server, Background) {
+	t.Helper()
 	var mounted atomic.Pointer[server]
-	background := with.Mount(mux, context.WithValue(lifetime, mountedServer{}, &mounted), deps)
-	return mounted.Load(), background
+	background := composedByApp.Mount(mux, context.WithValue(lifetime, mountedServer{}, &mounted), deps)
+	served := mounted.Load()
+	if served == nil {
+		t.Fatalf("no row of package api's registry handed the test the server that the composition mounted: the first row does so when Register builds it, and the registry holds %d rows",
+			len(apiRegistry.rows))
+	}
+	return served, background
 }
 
-// composedTable is every route the module list composes, with the test hooks or without them, on
-// no server: a walk that runs a route's own handler takes composedOf in its place.
+// composedTable binds its routes to no server: a walk that runs a route's own handler takes
+// composedOf in its place.
 func composedTable(hooks bool) []apiRoute {
 	return composedRoutes(composedByApp.Routes(Deps{TestHooksEnabled: hooks}), nil)
 }
 
-// composedOf is every route the composition of served holds. A row of this package comes from the
-// server itself, since the composition binds it to a server with no state.
+// composedOf takes a row of this package from the server itself, since the composition binds it to
+// a server with no state.
 func composedOf(served *server) []apiRoute {
 	own := map[string]apiRoute{}
 	for _, route := range served.routes() {
@@ -68,22 +76,25 @@ func composedOf(served *server) []apiRoute {
 	return routes
 }
 
-// visits is the routes one walk reached.
 type visits struct {
 	mu      sync.Mutex
 	reached map[string]bool
 }
 
-// visitsOf holds the walk of t to every composed route inClass takes, with the test hooks or
-// without them: at the test's end it fails naming each route of the class the walk did not add and
-// each it added that is not of the class. The class comes from the composition, so a walk whose own
-// list lost a route fails. A walk adds a route once it has sent its request or made its check, so a
-// route with no input counts as missed.
+// visitsOf holds the walk of t to the composed routes inClass takes: at the test's end it fails
+// naming each route of the class the walk did not add, and each it added that is not of the class.
+// inClass must judge the route itself. A class read from the walk's own list loses each route the
+// list lost, and the walk then passes. A walk adds a route once it has sent its request or made its
+// check, so a route with no input counts as missed.
 func visitsOf(t *testing.T, hooks bool, inClass func(apiRoute) bool) *visits {
 	t.Helper()
 	walk := &visits{reached: map[string]bool{}}
 	testcleanup.Add(t, func() {
 		if t.Skipped() {
+			return
+		}
+		if selected := flag.Lookup("test.run").Value.String(); strings.Contains(selected, "/") {
+			t.Logf("-test.run=%s selects subtests, so the count of the routes the walk visited was not judged", selected)
 			return
 		}
 		walk.mu.Lock()
@@ -134,7 +145,6 @@ func (v *visits) addNamed(name string) {
 	v.reached[name] = true
 }
 
-// everyRoute is the class of a walk that takes the whole composition.
 func everyRoute(apiRoute) bool { return true }
 
 func composedName(route apiRoute) string { return route.Method + " " + route.Pattern }

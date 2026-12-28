@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// SetComposition gives this package's tests the composition their servers mount and the routes it
-// composes (composedByApp).
 func SetComposition(mount func(RouteMux, context.Context, Deps) Background, routes func(Deps) []Route) {
 	composedByApp = composition{Mount: mount, Routes: routes}
 }
@@ -70,11 +68,6 @@ func declarationsOf(routes []apiRoute) []routeDecl {
 		declared = append(declared, packageRegistries().of(route.ref.module).declarations()[route.ref.index])
 	}
 	return declared
-}
-
-// EveryCreateStoresItsNode is TestEveryCreateStoresItsNode's walk.
-func EveryCreateStoresItsNode(t *testing.T, hooked []Route) {
-	everyCreateStoresItsNode(t, composedRoutes(hooked, nil))
 }
 
 // EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen is

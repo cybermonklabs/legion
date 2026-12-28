@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -14,69 +15,46 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A POST row needs a request the route takes. postCalls holds one for every row. A route that can
-// create an issue, a document, an ask or a message gets a body that makes one, which the test
-// holds to a 2xx: a create gets the body that makes its object, and a write of a document's text -
-// a document edit, a suggestion's accept, the rebuild of a document whose stored history does not
-// load - writes a new ask block, whose ask the document's settlement opens (docs'
+func TestEveryCreateStoresItsNode(t *testing.T) {
+	t.Parallel()
+	calls := make(map[string]createCall, len(postCalls))
+	for name, call := range postCalls {
+		calls[name] = createCall{postCall: call}
+	}
+	createsStoreTheirNodes(t, calls, func(route apiRoute) bool {
+		return route.Method == http.MethodPost && route.Version == apiV1
+	})
+}
+
+// createsStoreTheirNodes sends each call on a server that holds one row of every kind, wants no row
+// left without its node in its project, and fails naming each composed route of inClass that calls
+// holds no request for.
+//
+// A route that can create an issue, a document, an ask or a message gets a body that makes one,
+// which the test holds to a 2xx: a create gets the body that makes its object, and a write of a
+// document's text - a document edit, a suggestion's accept, the rebuild of a document whose stored
+// history does not load - writes a new ask block, whose ask the document's settlement opens (docs'
 // createAskBlock). The rig's own document service never settles a document of itself inside the
-// test, so the test settles every document the calls left owing a settlement at once, and
-// requires each new block's ask before it reads the census. A named version writes no text and
-// opens no ask, but it gets the body the route takes too, and is held to a 2xx. Every other row
-// gets the empty body, whose answer the test does not read, since it can create nothing of these
-// kinds.
+// test, so the test settles every document the calls left owing a settlement at once, and requires
+// each new block's ask before it reads the census. Every route that can create nothing of these
+// kinds gets the empty body, and the test does not read its answer.
 //
 // The controls are the ask create's node write skipped (api/asks.go) and the settled ask block's
 // node write skipped (docs/ask_blocks.go createAskBlock): either way the test fails, naming the
 // ask the create left without a node.
-func everyCreateStoresItsNode(t *testing.T, routes []apiRoute) {
-	writes := func(route apiRoute) bool { return route.Method == http.MethodPost && route.Scope != "" }
-	visits := visitsOf(t, true, writes)
-	// Each version has fixtures of its own, since a document takes a rebuild and a suggestion an
-	// accept only once.
-	for _, version := range []apiVersion{apiV1, apiV2} {
-		var names []string
-		for _, route := range routes {
-			if writes(route) && route.Version == version {
-				names = append(names, composedName(route))
-			}
-		}
-		slices.Sort(names)
-		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) { createsStoreTheirNodes(t, names, visits) })
-	}
-}
-
-// createCallOf is the request of the route name. A test hook takes the same request at both paths.
-func createCallOf(name string) (v2CreateCall, bool) {
-	if call, listed := v2CreateCalls[name]; listed {
-		return call, true
-	}
-	if call, listed := postCalls[name]; listed {
-		return v2CreateCall{postCall: call}, true
-	}
-	for v1, call := range postCalls {
-		if pattern := strings.TrimPrefix(v1, http.MethodPost+" "); strings.Contains(pattern, "/_test") && http.MethodPost+" "+testHookV2Pattern(pattern) == name {
-			return v2CreateCall{postCall: call}, true
-		}
-	}
-	return v2CreateCall{}, false
-}
-
-// createsStoreTheirNodes calls each route of names on a server that holds one row of every kind,
-// adding those it called to visits, and then asks graphcensus for a row with no node in its project.
-func createsStoreTheirNodes(t *testing.T, names []string, visits *visits) {
+func createsStoreTheirNodes(t *testing.T, calls map[string]createCall, inClass func(apiRoute) bool) {
 	t.Helper()
+	storetest.SkipWithoutDatabase(t)
+	visits := visitsOf(t, false, inClass)
 	rig := newStoreWriterRig(t)
 	fixture := seedEveryKind(t, rig)
 	var blocks []string
-	for _, name := range names {
-		call, listed := createCallOf(name)
-		if !listed {
-			continue
-		}
+	for _, name := range slices.Sorted(maps.Keys(calls)) {
+		call := calls[name]
 		method, pattern, _ := strings.Cut(name, " ")
 		if call.id != nil {
 			pattern = strings.Replace(pattern, "{id}", call.id(fixture), 1)
@@ -100,7 +78,7 @@ func createsStoreTheirNodes(t *testing.T, names []string, visits *visits) {
 	if len(incomplete) != 0 {
 		t.Errorf("after these creates, these rows have no node in their project: %v", incomplete)
 	}
-	t.Logf("called %d routes; the settlements opened the asks %v", len(names), asks)
+	t.Logf("called %d routes; the settlements opened the asks %v", len(calls), asks)
 }
 
 type everyKindFixture struct {
@@ -340,13 +318,6 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/artifacts/{id}/reviews":                                  noObject,
 	"POST /api/v1/artifacts/{id}/versions/{number}/reviews":                noObject,
 	"POST /api/v1/artifacts/{id}/plan-reviews":                             noObject,
-	"POST /api/v1/artifacts/{id}/_test/outside-schema":                     noObject,
-	"POST /api/v1/artifacts/{id}/_test/newer-content":                      noObject,
-	"POST /api/v1/artifacts/{id}/_test/emptied-task":                       noObject,
-	"POST /api/v1/artifacts/{id}/_test/stored-version":                     noObject,
-	"POST /api/v1/artifacts/{id}/_test/block-cut":                          noObject,
-	"POST /api/v1/artifacts/{id}/_test/hold-persistence":                   noObject,
-	"POST /api/v1/artifacts/{id}/_test/delete-mark":                        noObject,
 	"POST /api/v1/asks/{id}/answer":                                        noObject,
 	"POST /api/v1/asks/{id}/resolve":                                       noObject,
 	"POST /api/v1/asks/{id}/decline":                                       noObject,
@@ -359,7 +330,6 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/comments/{id}/reject":                                    noObject,
 	"POST /api/v1/messages/{id}/deliveries":                                noObject,
 	"POST /api/v1/messages/{id}/deliveries/{attempt}/accept":               noObject,
-	"POST /api/v1/agents/{session_id}/stream/_test/publish":                noObject,
 	"POST /api/v1/me/agent-tokens":                                         noObject,
 	"POST /api/v1/me/inbox/read":                                           noObject,
 	"POST /api/v1/me/inbox/read-by-type":                                   noObject,
@@ -376,14 +346,6 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/credential-grants/{id}/revoke":                           noObject,
 	"POST /api/v1/machine-logins/{id}/revoke":                              noObject,
 	"POST /api/v1/signins/{id}/revoke":                                     noObject,
-	"POST /api/v1/live/_test/disconnect":                                   noObject,
-	"POST /api/v1/live/_test/rotate":                                       noObject,
-	"POST /api/v1/artifacts/_test/quiesce":                                 noObject,
-	"POST /api/v1/issues/{key}/_test/ask-repair":                           noObject,
-	"POST /api/v1/issues/{key}/_test/events":                               noObject,
-	"POST /api/v1/settings/new-issue/_test":                                noObject,
-	"POST /api/v1/writes/_test/slow":                                       noObject,
-	"POST /api/v1/github/_test/age":                                        noObject,
 	"POST /api/v1/agents/{session_id}/interrupts":                          noObject,
 	"POST /api/v1/artifacts/{id}/restores":                                 noObject,
 	"POST /api/v1/issues/{key}/status-writes":                              noObject,

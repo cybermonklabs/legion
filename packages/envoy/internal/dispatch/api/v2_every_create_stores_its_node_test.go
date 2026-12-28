@@ -1,7 +1,6 @@
 package api
 
 import (
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -9,33 +8,25 @@ import (
 	"testing"
 )
 
-// TestEveryV2CreateStoresItsNode calls each composed /api/v2 POST, and each other create that
-// v2CreateCalls holds, and wants no row of a project-owned kind left without its node in the
-// project, or between the parties, that the row belongs to (createsStoreTheirNodes).
+// v2CreatesBesidePosts names the /api/v2 writes that are no POST and can still create a row, apart
+// from their requests, so that the walk misses the route whose request is deleted.
+var v2CreatesBesidePosts = []string{"PATCH /api/v2/issues/{key}", "PUT /api/v2/comments/{id}/state"}
+
 func TestEveryV2CreateStoresItsNode(t *testing.T) {
 	t.Parallel()
-	visits := visitsOf(t, true, func(route apiRoute) bool {
-		_, called := v2CreateCalls[composedName(route)]
-		return called || route.Method == http.MethodPost && route.Version == apiV2
+	createsStoreTheirNodes(t, v2CreateCalls, func(route apiRoute) bool {
+		return route.Method == http.MethodPost && route.Version == apiV2 || slices.Contains(v2CreatesBesidePosts, composedName(route))
 	})
-	names := slices.Collect(maps.Keys(v2CreateCalls))
-	for _, route := range composedTable(true) {
-		if name := composedName(route); route.Method == http.MethodPost && route.Version == apiV2 && !slices.Contains(names, name) {
-			names = append(names, name)
-		}
-	}
-	slices.Sort(names)
-	createsStoreTheirNodes(t, names, visits)
 }
 
-type v2CreateCall struct {
+type createCall struct {
 	postCall
 	id           func(everyKindFixture) string
 	daemon       bool
 	sendPrepared func(t *testing.T, rig *storeWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder
 }
 
-func (c v2CreateCall) sendAs(t *testing.T, rig *storeWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {
+func (c createCall) sendAs(t *testing.T, rig *storeWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {
 	t.Helper()
 	if c.sendPrepared != nil {
 		return c.sendPrepared(t, rig, fixture, method, pattern)
@@ -64,7 +55,7 @@ func (r *storeWriterRig) asProjectDaemon(t *testing.T, method, path, project str
 	return response
 }
 
-var v2CreateCalls = map[string]v2CreateCall{
+var v2CreateCalls = map[string]createCall{
 	"POST /api/v2/issues":                           {postCall: postCalls["POST /api/v1/issues"]},
 	"POST /api/v2/issues/{key}/artifacts":           {postCall: postCalls["POST /api/v1/issues/{key}/artifacts"]},
 	"POST /api/v2/projects/{key}/artifacts":         {postCall: postCalls["POST /api/v1/projects/{key}/artifacts"]},
