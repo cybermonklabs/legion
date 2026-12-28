@@ -699,9 +699,10 @@
 //
 // Tests hold each rule. TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack and its kind
 // read each bound inside its statement's transaction. TestTheOwnerLocksWaitPastTheRolesDefault and
-// its kind hold each lock wait past a role default of 200 ms. TestALockWaitKeepsATransactionsOwnBound
-// and TestTheInboxsLockWaitsKeepItsOwnBound hold that a transaction's own bound still ends its lock
-// waits.
+// its kind hold a lock wait past a role default of 200 ms. The tests of the room's append and of the
+// decision step's boot read inside the wait's transaction that it runs under no statement_timeout.
+// TestALockWaitKeepsATransactionsOwnBound and TestTheInboxsLockWaitsKeepItsOwnBound hold that a
+// transaction's own bound still ends its lock waits.
 //
 // The code-rule analyzer lockwaits (internal/lint/lockwaits), which //packages/envoy:code_rules_vet
 // runs, holds the server's source to this section. A statement that it reads as taking a lock that

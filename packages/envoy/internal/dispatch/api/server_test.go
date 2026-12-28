@@ -222,6 +222,8 @@ type testServerOptions struct {
 	githubOAuth              *githuboauth.Client
 	settle                   time.Duration
 	deferBlockIndexBlocks    int
+	issueSettleBudget        time.Duration
+	shutdownDrainDeadline    clock.Deadline
 	documentClock            clock.Clock
 	oidc                     ServiceTokenVerifier
 	admins                   []string
@@ -477,6 +479,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
 		Origins: origins, Logger: cmp.Or(options.documentLogger, logs), DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
+		IssueSettleBudget: options.issueSettleBudget, ShutdownDrainDeadline: options.shutdownDrainDeadline,
 		ShutdownLeavesOwedSettlements: leaveOwed,
 		NoCompactionQueue:             options.noCompactionQueue,
 		SafeDeleteHooks:               safeDeleteHooks, TestHooks: options.documentTestHooks,
