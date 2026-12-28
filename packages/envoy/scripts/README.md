@@ -2095,6 +2095,8 @@ It refuses a night with a vector whose `project_key` is null while `embeddings_o
 A table marked `optional` there is restored where the night holds its file, and a night without that file is still whole.
 `artifact_version_forms` is optional, so a restore from an export without it writes each document version with no form row, which reads as a whole version that records no schema version.
 This release writes whole versions only, so such a restore reads each version's text as written; a delta row restored without its form row would read as a file and lose its text.
+A fresh copy needs no manual rebuild: its fill cursors remain at their start, and startup's release passes fill the lists before serving.
+For writes that skipped triggers after a fill had already run, use `packages/envoy/internal/dispatch/store/README.md`, "Rebuild after writes that skipped triggers".
 
 Run `search-smoke.sh` inside the same Job with `--no-snippets`.
 For each query in `--queries` (for example, `search-smoke-queries.txt`), it prints totals, a `took_ms` line, and one `pos kind owner id` line per hit.

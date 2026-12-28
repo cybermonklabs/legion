@@ -568,9 +568,6 @@ func TestAnArtifactPayloadCarriesNoApprovalTreeThoughItsReadDoes(t *testing.T) {
 	}
 }
 
-// Every answer says its body depends on the trees header and on the encoding the caller takes, so
-// no cache between a browser and Dispatch hands a reader with trees an answer written for a reader
-// without them, or a caller that takes no gzip one that was compressed.
 func TestEveryAnswerVariesOnTheTreesHeaderAndTheEncoding(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -578,8 +575,8 @@ func TestEveryAnswerVariesOnTheTreesHeaderAndTheEncoding(t *testing.T) {
 	for _, target := range []string{"/api/v1/issues/" + issue.Key, "/api/v1/issues/" + issue.Key + "/comments", "/api/v1/projects"} {
 		response := treesRequest(t, handler, target, false)
 		got := slices.Sorted(slices.Values(response.Header().Values("Vary")))
-		if !slices.Equal(got, []string{"Accept-Encoding", "Dispatch-Trees"}) {
-			t.Errorf("GET %s: Vary = %v, want Dispatch-Trees and Accept-Encoding", target, got)
+		if !slices.Equal(got, []string{"Accept-Encoding", "Authorization", "Cookie", "Dispatch-Trees", "X-Dispatch-User", "X-Goog-IAP-JWT-Assertion"}) {
+			t.Errorf("GET %s: Vary = %v, want Dispatch-Trees, Accept-Encoding and credential headers", target, got)
 		}
 	}
 }

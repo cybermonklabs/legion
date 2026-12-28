@@ -22,10 +22,11 @@ func TestAV1ReadAnswersAsItDidBefore(t *testing.T) {
 	if first.Code != http.StatusOK {
 		t.Fatalf("GET %s answered %d %s, want 200", target, first.Code, first.Body.String())
 	}
-	for _, name := range []string{"ETag", "Cache-Control"} {
-		if got := first.Header().Values(name); len(got) > 0 {
-			t.Errorf("GET %s carries %s %q, want none", target, name, got)
-		}
+	if got := first.Header().Values("ETag"); len(got) > 0 {
+		t.Errorf("GET %s carries ETag %q, want none", target, got)
+	}
+	if got := first.Header().Get("Cache-Control"); got != taggedAnswerCacheControl {
+		t.Errorf("GET %s carries Cache-Control %q, want %q", target, got, taggedAnswerCacheControl)
 	}
 
 	v2Tag := listETagOf(t, listRead(t, handler, "/api/v2/issues/"+key, listReadOptions{}), "GET /api/v2/issues/"+key)

@@ -1632,17 +1632,17 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	if route.Method+" "+route.Pattern == statusChangeRoute {
 		handler = addChangedToRefusals(handler)
 	}
-	// The access-log line is outermost but for the authentication time (timeAuth), the mount and,
-	// on /api/v1, the Link writer (linkSuccessor), none of which answers anything itself, so it
-	// records what every layer answered - a keyed replay, a refused login, an early answer the
-	// drain held - and the caller the first of them resolved. Compression sits just inside it,
-	// with nothing between them but the conditional-read layer and the answers read's timing
-	// below, so every one of those answers is compressed for a caller that takes gzip and the line
-	// counts the bytes that went on the wire. The two websockets register mounts beside the table
-	// carry no compressed answer: the upgrade is not a body, and the frames after it are the
-	// socket's (compressAnswers). The route and its version are put on the request before any of
-	// them, so every layer that refuses answers for the version, and the code behind reads the
-	// route rather than the path (withMountedRoute).
+	// The access-log line is outermost but for the authentication time (timeAuth), the mount and
+	// the writers that answer nothing themselves - on /api/v1 the Link writer (linkSuccessor), and
+	// the caller's (NameCaller) - so it records what every layer answered - a keyed replay, a
+	// refused login, an early answer the drain held - and the caller the first of them resolved.
+	// Compression sits just inside it, with nothing between them but the conditional-read layer and
+	// the answers read's timing below, so every one of those answers is compressed for a caller that
+	// takes gzip and the line counts the bytes that went on the wire. The two websockets register
+	// mounts beside the table carry no compressed answer: the upgrade is not a body, and the frames
+	// after it are the socket's (compressAnswers). The route and its version are put on the request
+	// before any of them, so every layer that refuses answers for the version, and the code behind
+	// reads the route rather than the path (withMountedRoute).
 	served := compressAnswers(handler)
 	if route.tagsItsAnswers() {
 		// Just outside compression, so the ETag of a tagged read's JSON answer - each /api/v2
@@ -1664,12 +1664,12 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	// its line is written, once, however many layers inside resolved its caller (timeAuth).
 	served = s.timeAuth(served)
 	if route.Version == apiV1 {
-		// Outermost of the writers, so the Link it sets when the status is written follows every
-		// layer's answer - a refusal before the handler, a keyed replay, the handler's own - and
-		// reads whatever value the handler resolved for it (v1_successor.go).
+		// Outermost of the writers but the caller's, so the Link it sets when the status is
+		// written follows every layer's answer - a refusal before the handler, a keyed replay, the
+		// handler's own - and reads whatever value the handler resolved for it (v1_successor.go).
 		served = linkSuccessor(route, served)
 	}
-	return withMountedRoute(route, loneCRWarner{callers: &s.loneCRCallers, clock: s.clock()}, served)
+	return withMountedRoute(route, loneCRWarner{callers: &s.loneCRCallers, clock: s.clock()}, NameCaller(served))
 }
 
 // routeLayers is the part of routeHandler's chain that decides what one route answers: the
@@ -1803,8 +1803,8 @@ func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 	admitted := s.refuseLimitedToken(liveSocketRoute, apiRoute{}, trackTransactions(s.socketGate(liveSocketPattern,
 		s.holdUntilPrivate("GET "+liveSocketPattern, s.liveSocketViewer, s.writeAuthenticationError,
 			s.refuseUnstorableParameters(liveSocketPattern, serve)))))
-	return accesslog.HandlerOn(liveSocketPattern, s.trackBrokerSocketKept(awaitLiveUpgrade(s.whileCallerResolves(
-		s.callerStillResolves, nil, s.timeAuth(s.decideBrokerToken(admitted))))), s.clock(), s.deps.Logger, s.deps.Shares)
+	return NameCaller(accesslog.HandlerOn(liveSocketPattern, s.trackBrokerSocketKept(awaitLiveUpgrade(s.whileCallerResolves(
+		s.callerStillResolves, nil, s.timeAuth(s.decideBrokerToken(admitted))))), s.clock(), s.deps.Logger, s.deps.Shares))
 }
 
 // liveSocketViewer is the live socket's viewer read for its sight gate (holdUntilPrivate). The
@@ -2005,7 +2005,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 		ctx, closeConnection := context.WithCancelCause(r.Context())
 		defer closeConnection(nil)
 		end := &socketCheckEnd{}
-		check := r.WithContext(poolguard.ForConcurrentWorker(accesslog.Detached(ctx)))
+		check := r.WithContext(context.WithValue(poolguard.ForConcurrentWorker(accesslog.Detached(ctx)), heldCallerKey{}, (*heldCaller)(nil)))
 		closeFor := func(err error) {
 			// Only a close the loop decides is held: a check the client's own close cut answers
 			// as one with no answer in time would, which is no answer to give that client.
@@ -2396,10 +2396,15 @@ func pressesOnAPage(page pageCaller) bool {
 	return page.human || page.caller.Credential.TokenID != ""
 }
 
-func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
+func (s *server) optionalActor(r *http.Request) (actor model.Actor, human bool, err error) {
 	if caller, ok := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); ok {
 		return caller.actor, caller.human, caller.err
 	}
+	defer func() {
+		if err == nil {
+			holdCaller(r.Context(), actor, human)
+		}
+	}()
 	timed := authTimeOf(r.Context())
 	timed.start()
 	defer timed.stop()
@@ -2438,9 +2443,7 @@ func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
 		return model.Actor{}, false, err
 	}
 	accesslog.Note(r.Context(), accesslog.KindUser, login)
-	// A person at a browser is the person, so their cookie holds every scope and names no agent
-	// that acted for them. The cookie proved the login, so the actor is Proven.
-	return model.Actor{Kind: "user", ID: login, Credential: personCredential, Proven: true}, true, nil
+	return signedInPerson(login), true, nil
 }
 
 // credentialKind is the credential a request presents, as credentialOf names it.
