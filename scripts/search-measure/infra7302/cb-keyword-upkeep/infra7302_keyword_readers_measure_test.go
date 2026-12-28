@@ -301,7 +301,7 @@ func keywordReaderCalls(t *testing.T, w *hiddenTwinWorld, viewers map[string]mod
 	reader := model.Actor{Kind: "user", ID: hiddenRowsReader}
 	gate := func(name, title, spec string) readerCall {
 		return readerCall{group: "the near-copy gate", name: name, run: func(ctx context.Context) string {
-			answer := w.served.duplicateGate(ctx, reader, viewers[hiddenRowsReader], "HOME", title, spec, nil)
+			answer := w.served.duplicateGate(withHeldViewer(ctx, viewers[hiddenRowsReader]), reader, "HOME", title, spec, nil)
 			return fmt.Sprintf("not_made %q, %d candidates", answer.NotMade, len(answer.Candidates))
 		}}
 	}

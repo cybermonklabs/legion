@@ -702,9 +702,9 @@ type recallItem struct {
 
 func (item recallItem) String() string { return item.owner + "(" + item.kind + ")" }
 
-func recallListed(ctx context.Context, srv *server, project, query string, results []displaymodel.SearchResult) []recallItem {
+func recallListed(project, query string, results []displaymodel.SearchResult) []recallItem {
 	suggestions := &displaymodel.Suggestions{}
-	srv.fillRelatedItems(ctx, relatedInput{project: project, source: suggestionSource{kind: "issue", issueKey: query}}, results, suggestions)
+	fillRelatedItems(relatedInput{project: project, source: suggestionSource{kind: "issue", issueKey: query}}, results, suggestions)
 	listed := make([]recallItem, 0, len(suggestions.Related))
 	for _, item := range suggestions.Related {
 		owner := item.Owner.ArtifactID
@@ -857,7 +857,7 @@ func TestRelatedRecallOnDuplicates(t *testing.T) {
 			if position := recallRank(results, pair.Target); position > 0 {
 				rank = fmt.Sprintf("%d of %d", position, len(results))
 			}
-			items := recallListed(ctx, srv, corpus.project, pair.Query, results)
+			items := recallListed(corpus.project, pair.Query, results)
 			shown := "not listed"
 			position := slices.IndexFunc(items, func(item recallItem) bool { return item.owner == pair.Target })
 			if position >= 0 {

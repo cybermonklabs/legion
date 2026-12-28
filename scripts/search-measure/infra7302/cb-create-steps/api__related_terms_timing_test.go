@@ -647,9 +647,13 @@ func (create relatedPickCreate) read(
 		ancestors = append([]string{create.parent}, chain...)
 	}
 
+	// The gate, the check and its keyword stage below run past every route, so their context is given
+	// the viewer each of their transactions reads (snapshotViewerOf), held for no credential.
+	checked := withHeldViewer(ctx, create.viewer)
+
 	clock.take()
 	started := time.Now()
-	_, err := srv.readDuplicateCandidates(ctx, create.who, create.viewer, project, create.title, create.spec, ancestors,
+	_, err := srv.readDuplicateCandidates(checked, create.who, project, create.title, create.spec, ancestors,
 		nearCopyGateBound, duplicateNudgeScore)
 	reading.gateRead = time.Since(started)
 	switch {
@@ -666,9 +670,6 @@ func (create relatedPickCreate) read(
 
 	run := input
 	run.embedding, run.viewer = embedding, fixedRelatedViewer(create.viewer)
-	// The check and its keyword stage below run past every route, so their context is given the
-	// viewer each of their transactions reads (snapshotViewerOf), held for no credential.
-	checked := withHeldViewer(ctx, create.viewer)
 	started = time.Now()
 	run.meaningBy = srv.writeMeaningDeadline(started, reading.gateRead)
 	suggestions, record := srv.runRelatedCheck(checked, run, started)
@@ -706,7 +707,7 @@ func (create relatedPickCreate) read(
 	reading.keywordMatches, reading.keywordRan = relatedStepOf(statements, relatedStepMatches)
 	reading.keywordStatement, _ = relatedStepOf(statements, relatedStepKeyword)
 	started = time.Now()
-	srv.fillRelatedItems(ctx, input, response.Results, &displaymodel.Suggestions{})
+	fillRelatedItems(input, response.Results, &displaymodel.Suggestions{})
 	reading.fill = time.Since(started)
 
 	started = time.Now()
