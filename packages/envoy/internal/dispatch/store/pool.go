@@ -166,15 +166,23 @@ func (c baseConn) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResu
 }
 
 func (c baseConn) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	tx, err := c.p.pgxFor(ctx).BeginTx(ctx, options)
+	pool := c.p.pgxFor(ctx)
+	var tx pgx.Tx
+	var err error
+	var releaseConn func()
+	if acquireCtx, _ := ctx.Value(acquireBoundKey{}).(context.Context); acquireCtx != nil {
+		tx, releaseConn, err = beginWithinAcquireBound(ctx, acquireCtx, pool, options)
+	} else {
+		tx, err = pool.BeginTx(ctx, options)
+	}
 	if err != nil {
 		return nil, err
 	}
 	beforeCommit := beforeCommitOf(ctx)
-	if !poolguard.Tracked(ctx) && beforeCommit == nil {
+	if !poolguard.Tracked(ctx) && beforeCommit == nil && releaseConn == nil {
 		return tx, nil
 	}
-	return &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit}, nil
+	return &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit, releaseConn: releaseConn}, nil
 }
 
 func (c baseConn) BeginRead(ctx context.Context) (pgx.Tx, error) {
@@ -2023,6 +2031,54 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 	return p.conn.BeginTx(ctx, options)
 }
 
+// ErrAcquireWait means the pool recorded an acquisition that waited for
+// capacity or created a connection. The caller can refresh its evidence and retry.
+var ErrAcquireWait = errors.New("pool acquisition waited or created a connection")
+
+type acquireBoundKey struct{}
+
+// BeginTxWithAcquireBound uses acquireCtx to wait for the pool and ctx for the
+// transaction. It releases the acquired connection if the pool recorded a wait
+// during acquisition, so the caller can recheck its external inputs.
+func (p *Pool) BeginTxWithAcquireBound(ctx, acquireCtx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	if err := p.guard(ctx); err != nil {
+		return nil, err
+	}
+	if acquireCtx != nil {
+		// Carry the acquisition context through the existing BeginTx decorators.
+		ctx = context.WithValue(ctx, acquireBoundKey{}, acquireCtx)
+	}
+	return p.conn.BeginTx(ctx, options)
+}
+
+func beginWithinAcquireBound(ctx, acquireCtx context.Context, pool *pgxpool.Pool, options pgx.TxOptions) (pgx.Tx, func(), error) {
+	waited := pool.Stat().EmptyAcquireCount()
+	conn, err := pool.Acquire(acquireCtx)
+	if err != nil {
+		return nil, nil, err
+	}
+	release := conn.Release
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+	if err := acquireCtx.Err(); err != nil {
+		return nil, nil, err
+	}
+	// The counter also includes other callers. Refresh when any wait overlaps
+	// this acquisition. Health pings and scheduling delays do not increment it.
+	if pool.Stat().EmptyAcquireCount() != waited {
+		return nil, nil, ErrAcquireWait
+	}
+	tx, err := conn.BeginTx(ctx, options)
+	if err != nil {
+		return nil, nil, err
+	}
+	release = nil
+	return tx, conn.Release, nil
+}
+
 // BeforeCommit is a step a transaction takes just before COMMIT, inside that transaction.
 // An error rolls the transaction back, and Commit returns that error.
 type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
@@ -2113,6 +2169,7 @@ type trackedTx struct {
 	pgx.Tx
 	release      func()
 	beforeCommit BeforeCommit
+	releaseConn  func()
 }
 
 func (t *trackedTx) Commit(ctx context.Context) error {
@@ -2135,6 +2192,10 @@ func (t *trackedTx) Rollback(ctx context.Context) error {
 func (t *trackedTx) end() {
 	if t.release != nil {
 		t.release()
+	}
+	if t.releaseConn != nil {
+		t.releaseConn()
+		t.releaseConn = nil
 	}
 }
 

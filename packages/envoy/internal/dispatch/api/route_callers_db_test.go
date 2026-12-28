@@ -267,6 +267,13 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 		base, _ := run.baseOf(row)(kind.id)
 		switch {
 		case key == "":
+		case ran == 0 && rule.Kind == callerResultSupersession && want.code == "RESULT_SUPERSESSION_FORBIDDEN":
+			if !want.namesKey || !reply.namesKey || !w.noRequestKeyRow(t, built.sentKey) || !w.noRequestKeyRow(t, key) {
+				run.fail(passGate, "%s: supersession refusals must echo their keys without keeping a key row. Router answered %s and route chain answered %s",
+					where, want, reply)
+			} else {
+				run.count(passGate, "a supersession refusal echoes the key and leaves no row")
+			}
 		case ran == 0:
 			if !w.keyless(t, want, built.sentKey) || !w.keyless(t, reply, key) {
 				run.fail(passGate, "%s: the router refuses it, %s, and its refusal through the route's own chain, %s, names a key or leaves a row under the key its request sent",
@@ -481,9 +488,11 @@ func (w *callerWorld) probe(t *testing.T, mount callerMount, request *http.Reque
 
 func (w *callerWorld) keyless(t *testing.T, reply callerReply, key string) bool {
 	t.Helper()
-	if reply.namesKey {
-		return false
-	}
+	return !reply.namesKey && w.noRequestKeyRow(t, key)
+}
+
+func (w *callerWorld) noRequestKeyRow(t *testing.T, key string) bool {
+	t.Helper()
 	if key == "" {
 		return true
 	}

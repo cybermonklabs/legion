@@ -527,6 +527,51 @@ func TestAResultStoredBeforeCheckAttemptsReachesNoPublicView(t *testing.T) {
 		t.Fatalf("the result events in events.issue_facts and the rows of events.check_results after the upgrade: got %q, want %q", got, want)
 	}
 	legionReaderReadsThePublicResultAlone(t, store, "dispatch_events_public", "issue_check_results_public", "issue_events_public")
+
+	f := newTimelineFixture(t)
+	f.event = 80000
+	for _, row := range []struct {
+		reviewer, earlierIssue, laterIssue string
+	}{
+		{"ses_both_public", "PUB-1", "PUB-2"},
+		{"ses_private_earlier", "PRIV-3", "PUB-2"},
+		{"ses_private_later", "PUB-1", "PRIV-3"},
+		{"ses_unobserved_earlier", "", "PUB-2"},
+	} {
+		artifact, earlier, later := uuid.NewString(), uuid.NewString(), uuid.NewString()
+		commit := strings.Repeat("a", 40)
+		for _, observation := range []struct{ id, issue, time, verdict string }{
+			{earlier, row.earlierIssue, "2026-12-20T11:20:00Z", "fail"},
+			{later, row.laterIssue, "2026-12-20T11:25:00Z", "pass"},
+		} {
+			if observation.issue == "" {
+				continue
+			}
+			f.dispatchIn("PUB", "PUB-1", "result.recorded", observation.time, session("ses_measurement"), f.payload(model.CheckResultEventPayload{
+				ResultID: observation.id, Issue: observation.issue, CheckIssue: "PUB-1", CheckArtifactID: artifact, CheckBlockID: "unit",
+				CheckVersion: 1, When: "before_merge", Verdict: observation.verdict, Role: "tester", CommitSHA: commit,
+			}))
+		}
+		f.dispatchIn("PUB", "PUB-1", "result.superseded", "2026-12-20T11:30:00Z", session(row.reviewer), map[string]any{
+			"result_id": later, "supersedes": earlier, "check_block_id": "unit", "commit_sha": commit,
+		})
+	}
+	f.send(store)
+
+	const selectActor = "SELECT actor_id FROM events."
+	const trusted = "ses_both_public\nses_private_earlier\nses_private_later\nses_unobserved_earlier"
+	for _, view := range []struct{ name, kind string }{
+		{"dispatch_events", "type"},
+		{"issue_events", "kind"},
+	} {
+		where := " WHERE issue_key = 'PUB-1' AND " + view.kind + " = 'result.superseded' ORDER BY actor_id"
+		if got := store.Query(t, telemetrytest.Admin, selectActor+view.name+where); got != trusted {
+			t.Fatalf("%s: trusted reader got %q, want all four annotations", view.name, got)
+		}
+		if got := store.Query(t, telemetrytest.Reader, selectActor+view.name+"_public"+where); got != "ses_both_public" {
+			t.Errorf("%s_public: public reader got %q, want only the annotation of two public results", view.name, got)
+		}
+	}
 }
 
 func privateChecksResultFixture(t *testing.T, store *telemetrytest.Store, keys ...string) (f *timelineFixture, result func(issue, checkIssue, when, check, commit string)) {

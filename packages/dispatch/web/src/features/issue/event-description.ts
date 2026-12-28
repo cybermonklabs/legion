@@ -365,6 +365,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     }
     case "result.retracted":
       return `Check ${event.payload.check_block_id}'s result at ${event.payload.commit_sha} was retracted: ${event.payload.reason}`;
+    case "result.superseded":
+      return `Check ${event.payload.check_block_id}'s result ${event.payload.result_id} supersedes ${event.payload.supersedes}`;
     case "check.state_changed": {
       const sentence = checkStateSentence(event.payload);
       return `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}`;

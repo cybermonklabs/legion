@@ -454,7 +454,7 @@ var dispatchFactTypes = slices.Concat(issueEventTypes, []string{
 	"comment.created", "comment.answered",
 	"issue.claimed", "issue.released",
 	"check.state_changed",
-	"result.recorded", "result.retracted", "issue.pull_request_attribution_changed", "deploy.recorded",
+	"result.recorded", "result.retracted", "result.superseded", "issue.pull_request_attribution_changed", "deploy.recorded",
 })
 
 func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
@@ -698,7 +698,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		return DispatchClaim{Key: event.IssueKey, Seq: event.Seq, ClaimedBy: holder}, nil
 	case "check.state_changed":
 		return decodeCheckState(event)
-	case "result.recorded", "result.retracted":
+	case "result.recorded", "result.retracted", "result.superseded":
 		var result struct {
 			ResultID string `json:"result_id"`
 			Check    string `json:"check_block_id"`

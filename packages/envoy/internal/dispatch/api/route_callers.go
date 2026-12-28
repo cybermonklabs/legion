@@ -57,6 +57,7 @@ const (
 	callerSignInApprove
 	callerReportSession
 	callerReportDaemon
+	callerResultSupersession
 )
 
 type callerKindFacts struct {
@@ -229,6 +230,10 @@ func (kind callerKind) facts() callerKindFacts {
 	case callerReportDaemon:
 		return callerKindFacts{name: "callerReportDaemon", auth: "bearer", code: apicode.RunReportForbidden, browserLate: true, path: "key",
 			message: reportDaemonRefusal, lateGate: (*server).gateRunReport}
+	case callerResultSupersession:
+		return callerKindFacts{name: "callerResultSupersession", auth: "any", code: apicode.ResultSupersessionForbidden,
+			message: "a signed-in person or a credential that proves its session must record the explanation",
+			path:    "id", lateGate: (*server).gateResultSupersession}
 	}
 	return callerKindFacts{}
 }

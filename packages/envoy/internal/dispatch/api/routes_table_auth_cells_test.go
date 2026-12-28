@@ -120,6 +120,10 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	withSettings := token("token holding person, approve and settings", model.ScopePerson, model.ScopeApprove, model.ScopeSettings)
 	createTestProject(t, handler, "TEST")
 	document := createProjectDocument(t, handler, "TEST", "Subscriber caller rule", "# Subscribers\n")
+	resultIssue := issueInRepository(t, handler, "SUP", "acme/widgets", "Supersession caller rule")
+	uploadDocument(t, handler, "/api/v1/issues/"+resultIssue.Key, "verification.md", branchNewestChecks)
+	result := recordResultAsSession(t, handler, resultIssue.Key, "ses-auth-review",
+		resultBody("c9", "fail", headCommit, map[string]any{"failed": 1}))
 	probe := func(t *testing.T, route apiRoute, caller authProbe) *httptest.ResponseRecorder {
 		t.Helper()
 		body := routeProbeBody(route)
@@ -129,6 +133,9 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		target := routeProbePath(route.Pattern)
 		if route.Caller.Kind == callerSubscriptionRemover && patternNames(route.Pattern, "id") {
 			target = strings.Replace(target, "00000000-0000-0000-0000-000000000001", document.ID, 1)
+		}
+		if route.Caller.Kind == callerResultSupersession {
+			target = strings.Replace(target, "00000000-0000-0000-0000-000000000001", result.ID, 1)
 		}
 		request := httptest.NewRequest(route.Method, target, strings.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
@@ -248,7 +255,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				for _, caller := range []authProbe{bearer, personal, withP0} {
 					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
 				}
-			case callerBrowserSignIn:
+			case callerBrowserSignIn, callerResultSupersession:
 				expectAdmitted(t, route, cookie)
 				for _, caller := range []authProbe{bearer, personal, withP0} {
 					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())

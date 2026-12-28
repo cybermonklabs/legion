@@ -70,8 +70,29 @@ func (e *DeployNotNewest) Error() string {
 	return fmt.Sprintf("the current deploy is %s at %s", e.Current.Commit, e.Current.DeployedAt.Format(time.RFC3339Nano))
 }
 
+const deployProgramKey = `hashtextextended('deploy:' || $1 || ':' || $2, 0)`
+const deployRepositoryKey = `hashtextextended('deploy-program-set:' || $1, 0)`
+
 func lockDeployProgram(ctx context.Context, tx pgx.Tx, repo, program string) error {
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('deploy:' || $1 || ':' || $2, 0))`, repo, program)
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock_shared(`+deployRepositoryKey+`)`, repo); err != nil {
+		return err
+	}
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(`+deployProgramKey+`)`, repo, program)
+}
+
+// LockCheckedDeploys excludes writers before the close compares current rows.
+// Lock repositories and programs in sorted order, before any row or owner lock.
+// An empty program list means selection depends on the whole repository's set.
+func LockCheckedDeploys(ctx context.Context, tx pgx.Tx, repo string, programs []string) error {
+	if len(programs) == 0 {
+		return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(`+deployRepositoryKey+`)`, repo)
+	}
+	for _, program := range programs {
+		if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock_shared(`+deployProgramKey+`)`, repo, program); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 const DeployFanOutChannel = "dispatch_deploy_fan_out"

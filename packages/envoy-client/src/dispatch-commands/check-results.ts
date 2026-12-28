@@ -182,6 +182,8 @@ function branchPassStandsText(
       return passed === undefined || failed === undefined
         ? undefined
         : `A pass stands: not known, as pass ${passed.id} and fail ${failed.id} both count at ${pass.commit ?? passed.commit_sha}. A retraction of the wrong one ends it`;
+    case "same_recorded_time":
+      return "A pass stands: not known, as the newest results have the same recorded time";
     case "not_placed":
       return result === undefined
         ? undefined

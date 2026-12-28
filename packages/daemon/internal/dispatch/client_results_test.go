@@ -30,6 +30,24 @@ func resultsFixture(t *testing.T, name string) []byte {
 	return body
 }
 
+func TestReadsAsReadFailed(t *testing.T) {
+	for _, tc := range []struct {
+		reason string
+		want   bool
+	}{
+		{"same_recorded_time", false},
+		{"not_placed", false},
+		{"read_failed", true},
+		{"unrecognized_reason", true},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			if got := ReadsAsReadFailed(tc.reason); got != tc.want {
+				t.Errorf("ReadsAsReadFailed(%q) = %t, want %t", tc.reason, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestIssueResultsReadsEachCheckState(t *testing.T) {
 	const (
 		document    = "00000000-0000-4000-8000-000000000001"
@@ -70,6 +88,8 @@ func TestIssueResultsReadsEachCheckState(t *testing.T) {
 			PassStands: PassStands{Answer: PassStandsNo, Reason: PassStandsReasonFail, Results: []string{first}, Commit: c2}}}},
 		{fixture: "code-pass-and-fail", checks: []CheckBlock{{BlockID: "k5", When: CheckAfterMerge, ComparedWith: mainAtMerge,
 			PassStands: PassStands{Answer: PassStandsUnknown, Reason: PassStandsReasonPassAndFail, Results: []string{first, second}, Commit: c1}}}},
+		{fixture: "code-fail-then-recovery", checks: []CheckBlock{{BlockID: "k5", When: CheckAfterMerge, ComparedWith: mainAtMerge,
+			PassStands: PassStands{Answer: PassStandsYes, Results: []string{first}, Commit: c1}}}},
 		{fixture: "code-no-result", checks: []CheckBlock{{BlockID: "k5", When: CheckAfterMerge, ComparedWith: mainAtMerge,
 			PassStands: PassStands{Answer: PassStandsNo, Reason: PassStandsReasonNoResult}}}},
 		{fixture: "code-no-merge", checks: []CheckBlock{{BlockID: "k5", When: CheckAfterMerge, ComparedWith: []CheckBasis{}, ComparedNothing: "not_merged",

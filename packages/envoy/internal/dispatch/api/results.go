@@ -34,6 +34,8 @@ import (
 
 var checkResultRole = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 
+var switchedRunBranchPrefix = regexp.MustCompile(`^git[ \t]+switch[ \t]+([[:alnum:]][[:alnum:]_./-]*)[ \t]*(?:&&|$)`)
+
 const (
 	checkWhenAfterMerge    = "after_merge"
 	checkWhenDefaultBranch = "default_branch"
@@ -74,6 +76,7 @@ type checkResultInput struct {
 	Role            string       `json:"role"`
 	Surface         string       `json:"surface"`
 	Run             string       `json:"run"`
+	RunBranch       string       `json:"run_branch" description:"The branch of the recorded run. Supersession uses the run branch captured with the measurement."`
 	Observed        string       `json:"observed"`
 	Commit          string       `json:"commit" required:"true"`
 	NegativeControl string       `json:"negative_control"`
@@ -257,6 +260,11 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	input.Surface = pmdoc.LineFeeds(input.Surface)
 	input.Run = pmdoc.LineFeeds(input.Run)
 	input.NegativeControl = pmdoc.LineFeeds(input.NegativeControl)
+	branch, err := resultRunBranch(input.Run, input.RunBranch)
+	if err != nil {
+		return refused(err)
+	}
+	input.RunBranch = branch
 	warnOfALoneCR(r, "screenshots", input.Screenshots...)
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
@@ -552,6 +560,7 @@ func (s *server) recordResultUnderOwnerLocks(
 		CheckVersion: resolved.Version, CheckSHA256: resolved.SHA256,
 		CheckSubject: resolved.Attributes.Subject, CheckProgram: resolved.Attributes.Program,
 		Role: role.role, Surface: input.Surface, Run: input.Run, Observed: input.Observed,
+		RunBranch: input.RunBranch,
 		CommitSHA: input.Commit, CommitRepo: resolved.commitRepo, NegativeControl: input.NegativeControl,
 		CarriedFrom: input.CarriedFrom, CIAbsent: resolved.ciAbsent,
 		Failed: input.Failed, Skipped: input.Skipped, Excluded: input.Excluded,
@@ -568,6 +577,7 @@ func (s *server) recordResultUnderOwnerLocks(
 	}
 	seq := int64(event.Seq)
 	result.EventSeq = &seq
+	result.CreatedAt = event.CreatedAt
 	if err := insertCheckResult(ctx, tx, &result); err != nil {
 		return recordedCheckResult{}, err
 	}
@@ -768,6 +778,34 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 	return body, reader, nil
 }
 
+// switchedRunBranch reads the explicit leading branch switch of a recorded command.
+// Free-form run prose and commit-only checkouts do not establish a branch.
+func switchedRunBranch(run string) string {
+	fields := switchedRunBranchPrefix.FindStringSubmatch(strings.TrimSpace(run))
+	if fields == nil || !validResultRunBranch(fields[1]) {
+		return ""
+	}
+	return fields[1]
+}
+
+func resultRunBranch(run, reported string) (string, error) {
+	recorded := switchedRunBranch(run)
+	if reported == "" {
+		return recorded, nil
+	}
+	if !validResultRunBranch(reported) {
+		return "", errorf(apicode.ResultInput, "run_branch must name the branch the measurement ran on")
+	}
+	if recorded != "" && reported != recorded {
+		return "", errorf(apicode.ResultInput, "run_branch disagrees with the branch switch in the recorded command")
+	}
+	return reported, nil
+}
+
+func validResultRunBranch(branch string) bool {
+	return branch != "" && branch != "HEAD" && !commitid.Valid(branch) && !strings.ContainsFunc(branch, unicode.IsSpace)
+}
+
 func keepStandingResults(check *displaymodel.CheckBlock) {
 	count := len(check.Results)
 	check.ResultCount = &count
@@ -834,6 +872,11 @@ func keepStandingResults(check *displaymodel.CheckBlock) {
 	}
 	for _, result := range atBasis {
 		keep[result.ID] = struct{}{}
+	}
+	for _, result := range check.Results {
+		if _, held := keep[result.ID]; held && result.Supersession != nil {
+			keep[result.Supersession.Supersedes] = struct{}{}
+		}
 	}
 	check.Results = slices.DeleteFunc(check.Results, func(result displaymodel.CheckResult) bool {
 		_, held := keep[result.ID]

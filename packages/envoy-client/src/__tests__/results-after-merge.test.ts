@@ -144,6 +144,26 @@ for (const [name, pass_stands, results, sentence] of cases) {
   });
 }
 
+test.each(["after_merge", "default_branch"] as const)(
+  "a branch result tie names the shared recorded time (%s)",
+  (when) => {
+    const other = { ...pass, id: "pass-2", role: "reviewer" };
+    const text = render({
+      when,
+      pass_stands: {
+        answer: "unknown",
+        reason: "same_recorded_time",
+        results: [pass.id, other.id],
+        commit,
+      },
+      results: [pass, other],
+    });
+    expect(text).toContain("A pass stands: not known");
+    expect(text).toContain("same recorded time");
+    expect(text).not.toContain("could not place");
+  }
+);
+
 test("a branch basis names the actual merge and an unknown merge says so", () => {
   expect(render({})).toContain(`in ${repo} branch main, merged at ${merge}`);
   expect(render({ compared_with: [], compared_nothing: "not_merged", results: [] })).toContain(

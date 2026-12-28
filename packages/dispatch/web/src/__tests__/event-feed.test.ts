@@ -1990,6 +1990,17 @@ test("a retracted result refreshes the results of the check's issue and of the r
   ]);
 });
 
+test("result.superseded refreshes its check's issue without refreshing other issues or the Inbox", () => {
+  expect(eventRefreshTargets(eventsByType["result.superseded"], "alice")).toEqual([
+    { exact: true, queryKey: ["issue", "CORE-1"] },
+    { exact: true, queryKey: ["issue", "CORE-1", "full"] },
+    { queryKey: ["events", "CORE-1"] },
+    { queryKey: ["issues", "project", "CORE"] },
+    { queryKey: ["issue", "CORE-1", "results"] },
+    { queryKey: ["issues", "board", "CORE"], when: expect.any(Function) },
+  ]);
+});
+
 test("a result without a visible recording issue refreshes only the check's results", () => {
   for (const kind of ["result.recorded", "result.retracted"] as const) {
     const incoming = event(kind, { check_block_id: "k1", check_issue: "CORE-1" });
@@ -2432,6 +2443,12 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     commit_sha: "1111111111111111111111111111111111111111",
     issue: "CORE-1",
     reason: "The run was against the wrong commit.",
+  }),
+  "result.superseded": event("result.superseded", {
+    result_id: "00000000-0000-4000-8000-000000000002",
+    supersedes: "00000000-0000-4000-8000-000000000001",
+    check_block_id: "k1",
+    commit_sha: "1111111111111111111111111111111111111111",
   }),
   "issue.pull_request_attribution_changed": event("issue.pull_request_attribution_changed", {
     repo: "acme/widgets",
