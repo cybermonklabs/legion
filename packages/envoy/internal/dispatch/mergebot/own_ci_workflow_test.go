@@ -1,0 +1,638 @@
+package mergebot_test
+
+import (
+	"crypto/sha1"
+	"encoding/hex"
+	"fmt"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+)
+
+const ownCIWorkflow = `name: CI
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: ['automation/merge-bot/**']
+jobs:
+  ci:
+    name: ${{ (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft) && 'ci' || 'ci (not run)' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - name: Check test inventory against the comparison base
+        timeout-minutes: 6
+        run: bash bazel/check-inventory.sh
+      - name: Select affected targets with bazel-diff
+        run: bazel-diff get-impacted-targets --output "$RUNNER_TEMP/affected-targets.txt"
+      - name: Build and test
+        timeout-minutes: 60
+        run: bazel test --config=ci //...
+      - name: Collect test reports
+        if: always()
+        run: python3 collect.py
+      - name: Check for runner out-of-memory kills
+        if: always()
+        run: .github/scripts/ci-oom-kills.sh
+      - name: Record failed targets and how Bazel ended
+        if: always()
+        continue-on-error: true
+        run: bash .github/scripts/ci-build-and-test.sh record github-actions "$GITHUB_RUN_ID"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: bazel-bep
+`
+
+var ownCIWorkflowSteps = [][2]string{
+	{"Set up job", "success"},
+	{"Check test inventory against the comparison base", "success"},
+	{"Select affected targets with bazel-diff", "success"},
+	{"Build and test", "success"},
+	{"Collect test reports", "success"},
+	{"Check for runner out-of-memory kills", "success"},
+	{"Record failed targets and how Bazel ended", "success"},
+	{"Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9", "success"},
+	{"Complete job", "success"},
+}
+
+func editedWorkflow(t *testing.T, edits ...string) string {
+	t.Helper()
+	return editWorkflow(t, ownCIWorkflow, edits...)
+}
+
+func editWorkflow(t *testing.T, workflow string, edits ...string) string {
+	t.Helper()
+	for i := 0; i+1 < len(edits); i += 2 {
+		if !strings.Contains(workflow, edits[i]) {
+			t.Fatalf("the workflow holds no %q to edit", edits[i])
+		}
+		workflow = strings.Replace(workflow, edits[i], edits[i+1], 1)
+	}
+	return workflow
+}
+
+const (
+	oomBlock        = "      - name: Check for runner out-of-memory kills\n        if: always()\n        run: .github/scripts/ci-oom-kills.sh\n"
+	reporterBlock   = "      - name: Record failed targets and how Bazel ended\n        if: always()\n        continue-on-error: true\n        run: bash .github/scripts/ci-build-and-test.sh record github-actions \"$GITHUB_RUN_ID\"\n"
+	collectBlock    = "      - name: Collect test reports\n        if: always()\n"
+	buildBlock      = "      - name: Build and test\n        timeout-minutes: 60\n        run: bazel test --config=ci //...\n"
+	parallelLogs    = "      - parallel:\n          - name: Upload extra logs\n            continue-on-error: true\n            run: upload-logs.sh\n"
+	sharedName      = "      - name: Build and test\n        if: github.event_name == 'push'\n        run: bazel test //slow/...\n"
+	pullRequestTwin = "      - name: Build and test\n        if: github.event_name == 'pull_request'\n        run: bazel test //slow/...\n"
+	bepUpload       = "          name: bazel-bep\n"
+)
+
+func aliasBomb(levels int) string {
+	var b strings.Builder
+	b.WriteString("        with:\n          l0: &l0 [x, x]\n")
+	for i := 1; i < levels; i++ {
+		fmt.Fprintf(&b, "          l%d: &l%d [*l%d, *l%d]\n", i, i, i-1, i-1)
+	}
+	return b.String()
+}
+
+func notesJob(step string) string {
+	return "  notes:\n    name: ${{ github.event_name == 'pull_request' && 'notes' || 'notes (push)' }}\n    runs-on: ubuntu-24.04\n    steps:\n" +
+		"      - name: " + step + "\n        continue-on-error: true\n        run: notes.sh\n"
+}
+
+func stepsWith(name, rename, conclusion string) [][2]string {
+	var steps [][2]string
+	for _, step := range ownCIWorkflowSteps {
+		if step[0] == name {
+			if rename == "" {
+				continue
+			}
+			step = [2]string{rename, conclusion}
+		}
+		steps = append(steps, step)
+	}
+	return steps
+}
+
+const (
+	buildStep       = "      - name: Build and test\n"
+	inventoryStep   = "      - name: Check test inventory against the comparison base\n"
+	selectionStep   = "      - name: Select affected targets with bazel-diff\n"
+	oomStep         = "      - name: Check for runner out-of-memory kills\n"
+	tolerate        = "        continue-on-error: true\n"
+	reportFreeSpace = "      - name: Report free space before build\n        run: df -h /\n"
+	namelessUpload  = "        if: always()\n        with:\n"
+)
+
+const ownCIFork = "0f7e3c9a5b1d2e4f6a8c0b2d4e6f8a1c3e5b7d9f"
+
+func ownCIWorkflowWorld(w *ownCIWorld) {
+	w.mergeBases["HEAD..."+ownCIHead] = ownCIFork
+	w.workflows[ownCIHead], w.workflows["HEAD"], w.workflows[ownCIFork] = ownCIWorkflow, ownCIWorkflow, ownCIWorkflow
+}
+
+// TestOwnCIPassKeepsTheStepsItsWorkflowMayNotFail tests a passed ci whose failure a pull request
+// hid. GitHub's jobs listing gives a step that continue-on-error let fail the conclusion success
+// (seen on a recorded job whose step failed with HTTP 404), and GitHub runs a pull request's own
+// copy of ci.yaml, which the pull request can edit. So a copy no pull request can write, the
+// default branch's or the one at the head's merge base with it, names the steps that may fail and
+// the steps that must run: a pass counts only where job ci's listing shows each step that must run
+// as often as that copy holds it, each a success, and the head's copy lets no job or step fail
+// that that copy does not. A head whose copy is the merge base's copy left the file alone, so only
+// the steps that must run are judged.
+func TestOwnCIPassKeepsTheStepsItsWorkflowMayNotFail(t *testing.T) {
+	t.Parallel()
+	const run, check = 1001, 1008
+	passed := mergebot.OwnCI{State: mergebot.OwnCIPassed, Run: run}
+	refused := func(why string) mergebot.OwnCI {
+		return mergebot.OwnCI{State: mergebot.OwnCINotPassed, Run: run, Why: why}
+	}
+	unread := mergebot.OwnCI{State: mergebot.OwnCIUnread, Run: run, Why: "workflow"}
+	edit := func(edits ...string) func(*testing.T) string {
+		return func(t *testing.T) string { return editedWorkflow(t, edits...) }
+	}
+	for _, row := range []struct {
+		name                string
+		head, trusted, fork func(*testing.T) string
+		steps               [][2]string
+		headStatus          int
+		trustedStatus       int
+		forkStatus          int
+		want                mergebot.OwnCI
+		wantFileReads       int
+		failAnnotation      bool
+	}{
+		{name: "intact", want: passed, wantFileReads: 2},
+		{name: "tolerated_report_failed", want: passed, wantFileReads: 2, failAnnotation: true},
+		{name: "conditional_step_skipped", want: passed, wantFileReads: 2,
+			head:    edit(collectBlock, "      - name: Collect test reports\n        if: github.event_name == 'pull_request'\n"),
+			trusted: edit(collectBlock, "      - name: Collect test reports\n        if: github.event_name == 'pull_request'\n"),
+			steps:   stepsWith("Collect test reports", "Collect test reports", "skipped")},
+		{name: "always_step_skipped", want: refused("required_step"), wantFileReads: 3,
+			steps: stepsWith("Collect test reports", "Collect test reports", "skipped")},
+		{name: "reporter_removed", want: refused("required_step"), wantFileReads: 3,
+			head: edit(reporterBlock, ""), steps: stepsWith("Record failed targets and how Bazel ended", "", "")},
+		{name: "reporter_skipped", want: refused("required_step"), wantFileReads: 3,
+			head:  edit(reporterBlock, strings.Replace(reporterBlock, "if: always()", "if: ${{ false }}", 1)),
+			steps: stepsWith("Record failed targets and how Bazel ended", "Record failed targets and how Bazel ended", "skipped")},
+		{name: "added_step", want: passed, wantFileReads: 2,
+			head:  edit(buildStep, "      - name: Print the toolchain\n        run: go version\n"+buildStep),
+			steps: append([][2]string{{"Print the toolchain", "success"}}, ownCIWorkflowSteps...)},
+		{name: "tolerated_where_the_trusted_copy_tolerates_it", want: passed, wantFileReads: 2,
+			head: edit(inventoryStep, inventoryStep+tolerate), trusted: edit(inventoryStep, inventoryStep+tolerate)},
+		{name: "not_tolerated_where_false", want: passed, wantFileReads: 2,
+			head: edit(buildStep, buildStep+"        continue-on-error: false\n")},
+		{name: "nameless_step_tolerated_where_the_default_branch_tolerates_it", want: passed, wantFileReads: 2,
+			head: edit(namelessUpload, "        if: always()\n"+tolerate+"        with:\n"), trusted: edit(namelessUpload, "        if: always()\n"+tolerate+"        with:\n")},
+		{name: "a_name_the_default_branch_holds_twice", want: passed, wantFileReads: 2,
+			head:    edit(buildStep, "      - name: Build and test\n        run: bazel test //slow/...\n"+buildStep),
+			trusted: edit(buildStep, "      - name: Build and test\n        run: bazel test //slow/...\n"+buildStep),
+			steps:   append(stepsWith("Build and test", "Build and test", "success"), [2]string{"Build and test", "success"})},
+		{name: "parallel_group_tolerated_where_the_default_branch_tolerates_it", want: passed, wantFileReads: 2,
+			head:    edit(buildStep, parallelLogs+buildStep),
+			trusted: edit(buildStep, parallelLogs+buildStep),
+			steps:   append([][2]string{{"Upload extra logs", "success"}}, ownCIWorkflowSteps...)},
+		{name: "build_in_a_parallel_group_continue_on_error", want: refused("tolerated_step"), wantFileReads: 3,
+			head: edit(buildBlock, "      - parallel:\n          - name: Build and test\n            timeout-minutes: 60\n            continue-on-error: true\n            run: bazel test --config=ci //...\n")},
+		{name: "continue_on_error_under_an_unknown_key", want: refused("tolerated_step"), wantFileReads: 3,
+			head: edit(buildBlock, "      - group:\n          - name: Build and test\n            continue-on-error: true\n            run: bazel test --config=ci //...\n")},
+		{name: "continue_on_error_by_a_key_alias", want: refused("tolerated_step"), wantFileReads: 3,
+			head: edit("    timeout-minutes: 100\n", "    timeout-minutes: 100\n    env:\n      &tolerate continue-on-error: anchor\n",
+				buildStep, buildStep+"        *tolerate : true\n")},
+		{name: "continue_on_error_by_a_merge_key", want: refused("tolerated_step"), wantFileReads: 3,
+			head: edit("    timeout-minutes: 100\n", "    timeout-minutes: 100\n    env:\n      TOLERATE: &tolerate\n        name: Record failed targets and how Bazel ended\n        continue-on-error: true\n",
+				buildStep, "      - <<: *tolerate\n        name: Build and test\n")},
+		{name: "an_alias_that_holds_itself", want: passed, wantFileReads: 2,
+			head: edit(buildStep, buildStep+"        with:\n          loop: &loop [*loop]\n")},
+		{name: "aliases_that_double_at_each_of_forty_levels", want: passed, wantFileReads: 2,
+			head: edit(buildStep, buildStep+aliasBomb(40))},
+		{name: "a_conditional_step_shares_a_name_that_must_run", want: passed, wantFileReads: 2,
+			head:    edit(buildStep, sharedName+buildStep),
+			trusted: edit(buildStep, sharedName+buildStep),
+			steps:   slices.Insert(slices.Clone(ownCIWorkflowSteps), 3, [2]string{"Build and test", "skipped"})},
+		{name: "a_conditional_twin_removed", want: refused("required_step"), wantFileReads: 3,
+			trusted: edit(buildStep, sharedName+buildStep),
+			fork:    edit(buildStep, sharedName+buildStep)},
+		{name: "the_step_that_must_run_removed_while_its_conditional_twin_runs", want: refused("required_step"), wantFileReads: 3,
+			head:    edit(buildBlock, pullRequestTwin),
+			trusted: edit(buildStep, pullRequestTwin+buildStep),
+			fork:    edit(buildStep, pullRequestTwin+buildStep)},
+		{name: "conditional_step_condition_changed", want: refused("required_step"), wantFileReads: 3,
+			head:    edit(collectBlock, "      - name: Collect test reports\n        if: ${{ false }}\n"),
+			trusted: edit(collectBlock, "      - name: Collect test reports\n        if: github.event_name == 'pull_request'\n"),
+			fork:    edit(collectBlock, "      - name: Collect test reports\n        if: github.event_name == 'pull_request'\n"),
+			steps:   stepsWith("Collect test reports", "Collect test reports", "skipped")},
+		{name: "conditional_step_condition_written_another_way", want: passed, wantFileReads: 2,
+			head:    edit(collectBlock, "      - name: Collect test reports\n        if: ${{ github.event_name == 'pull_request' }}\n"),
+			trusted: edit(collectBlock, "      - name: Collect test reports\n        if: github.event_name == 'pull_request'\n")},
+		{name: "conditional_step_renamed", want: refused("required_step"), wantFileReads: 3,
+			head:    edit(collectBlock, "      - name: Collect reports\n        if: github.event_name == 'pull_request'\n"),
+			trusted: edit(collectBlock, "      - name: Collect test reports\n        if: github.event_name == 'pull_request'\n"),
+			fork:    edit(collectBlock, "      - name: Collect test reports\n        if: github.event_name == 'pull_request'\n"),
+			steps:   stepsWith("Collect test reports", "Collect reports", "success")},
+		{name: "conditional_step_removed", want: refused("required_step"), wantFileReads: 3,
+			head:    edit(collectBlock+"        run: python3 collect.py\n", ""),
+			trusted: edit(collectBlock, "      - name: Collect test reports\n        if: github.event_name == 'pull_request'\n"),
+			fork:    edit(collectBlock, "      - name: Collect test reports\n        if: github.event_name == 'pull_request'\n"),
+			steps:   stepsWith("Collect test reports", "", "")},
+		{name: "always_written_as_an_expression_skipped", want: refused("required_step"), wantFileReads: 3,
+			head:    edit(collectBlock, "      - name: Collect test reports\n        if: ${{ always() }}\n"),
+			trusted: edit(collectBlock, "      - name: Collect test reports\n        if: ${{ always() }}\n"),
+			steps:   stepsWith("Collect test reports", "Collect test reports", "skipped")},
+		{name: "a_job_the_default_branch_holds_under_another_name", want: refused("tolerated_step"), wantFileReads: 3,
+			head:    edit(bepUpload, bepUpload+strings.Replace(notesJob("Write notes"), "'notes (push)'", "'notes (other)'", 1)),
+			trusted: edit(bepUpload, bepUpload+notesJob("Write notes")),
+			fork:    edit(bepUpload, bepUpload+notesJob("Write notes"))},
+		{name: "tolerated_where_one_of_two_steps_of_a_name_tolerates", want: refused("tolerated_step"), wantFileReads: 3,
+			head:    edit(buildStep, "      - name: Build and test\n"+tolerate+"        run: bazel test //slow/...\n"+buildStep+tolerate),
+			trusted: edit(buildStep, "      - name: Build and test\n"+tolerate+"        run: bazel test //slow/...\n"+buildStep),
+			fork:    edit(buildStep, "      - name: Build and test\n"+tolerate+"        run: bazel test //slow/...\n"+buildStep),
+			steps:   append(stepsWith("Build and test", "Build and test", "success"), [2]string{"Build and test", "success"})},
+		{name: "a_shared_name_both_removed", want: refused("required_step"), wantFileReads: 3,
+			head:    edit(buildBlock, ""),
+			trusted: edit(buildStep, sharedName+buildStep),
+			fork:    edit(buildStep, sharedName+buildStep),
+			steps:   stepsWith("Build and test", "", "")},
+		{name: "a_shared_name_whose_step_that_must_run_skipped", want: refused("required_step"), wantFileReads: 3,
+			head:    edit(buildStep, sharedName+buildStep),
+			trusted: edit(buildStep, sharedName+buildStep),
+			fork:    edit(buildStep, sharedName+buildStep),
+			steps:   slices.Insert(stepsWith("Build and test", "Build and test", "skipped"), 3, [2]string{"Build and test", "success"})},
+		{name: "a_job_the_default_branch_holds_tolerates_a_step", want: passed, wantFileReads: 2,
+			head:    edit(bepUpload, bepUpload+notesJob("Write notes")),
+			trusted: edit(bepUpload, bepUpload+notesJob("Write notes"))},
+		{name: "a_new_job_that_may_be_named_ci_tolerates_a_step", want: refused("tolerated_step"), wantFileReads: 3,
+			head: edit(bepUpload, bepUpload+notesJob("Write notes"))},
+		{name: "a_job_the_default_branch_holds_tolerates_a_name_that_must_run", want: passed, wantFileReads: 3,
+			head:    edit(bepUpload, bepUpload+notesJob("Build and test")),
+			trusted: edit(bepUpload, bepUpload+notesJob("Build and test")),
+			fork:    edit(bepUpload, bepUpload+notesJob("Build and test"))},
+		{name: "an_edited_workflow_whose_other_job_tolerates_a_name_that_must_run", want: refused("tolerated_step"), wantFileReads: 3,
+			head:    edit(buildStep, "      - name: Print the toolchain\n        run: go version\n"+buildStep, bepUpload, bepUpload+notesJob("Build and test")),
+			trusted: edit(bepUpload, bepUpload+notesJob("Build and test")),
+			fork:    edit(bepUpload, bepUpload+notesJob("Build and test"))},
+		{name: "a_new_job_literally_named_ci_with_spaces_tolerates_a_step", want: refused("tolerated_step"), wantFileReads: 3,
+			head: edit(bepUpload, bepUpload+strings.Replace(notesJob("Write notes"), "${{ github.event_name == 'pull_request' && 'notes' || 'notes (push)' }}", "' ci'", 1))},
+		{name: "a_new_job_whose_name_expression_may_form_ci_without_tolerance", want: refused("required_step"), wantFileReads: 3,
+			head: edit(bepUpload, bepUpload+strings.Replace(notesJob("Write notes"), tolerate, "", 1))},
+		{name: "one_of_two_conditional_steps_of_a_name_removed", want: refused("required_step"), wantFileReads: 3,
+			head:    edit(collectBlock, "      - name: Collect test reports\n        if: github.event_name == 'pull_request'\n"),
+			trusted: edit(collectBlock, "      - name: Collect test reports\n        if: github.event_name == 'pull_request'\n"+"        run: python3 collect.py\n"+"      - name: Collect test reports\n        if: github.event_name == 'pull_request'\n"),
+			fork:    edit(collectBlock, "      - name: Collect test reports\n        if: github.event_name == 'pull_request'\n"+"        run: python3 collect.py\n"+"      - name: Collect test reports\n        if: github.event_name == 'pull_request'\n")},
+		{name: "a_new_job_that_cannot_be_named_ci_tolerates_a_step", want: passed, wantFileReads: 2,
+			head: edit(bepUpload, bepUpload+strings.Replace(notesJob("Build and test"), "name: ${{", "name: test (${{", 1))},
+
+		{name: "branch_older_than_a_new_step_that_must_run", want: passed, wantFileReads: 3,
+			trusted: edit(buildStep, reportFreeSpace+buildStep)},
+		{name: "tolerance_the_default_branch_removed_since_the_fork", want: passed, wantFileReads: 3,
+			head: edit(inventoryStep, inventoryStep+tolerate), fork: edit(inventoryStep, inventoryStep+tolerate)},
+		{name: "step_that_must_run_removed_since_the_fork", want: refused("required_step"), wantFileReads: 3,
+			trusted: edit(buildStep, reportFreeSpace+buildStep), fork: edit(buildStep, reportFreeSpace+buildStep)},
+		{name: "a_name_held_twice_listed_once", want: refused("required_step"), wantFileReads: 3,
+			head:    edit(buildStep, "      - name: Build and test\n        run: bazel test //slow/...\n"+buildStep),
+			trusted: edit(buildStep, "      - name: Build and test\n        run: bazel test //slow/...\n"+buildStep),
+			fork:    edit(buildStep, "      - name: Build and test\n        run: bazel test //slow/...\n"+buildStep)},
+		{name: "fork_workflow_without_ci_job", want: refused("tolerated_step"), wantFileReads: 3,
+			head: edit(buildStep, buildStep+tolerate), fork: edit("  ci:\n", "  build:\n")},
+
+		{name: "build_continue_on_error", want: refused("tolerated_step"), wantFileReads: 3, head: edit(buildStep, buildStep+tolerate)},
+		{name: "selection_continue_on_error", want: refused("tolerated_step"), wantFileReads: 3, head: edit(selectionStep, selectionStep+tolerate)},
+		{name: "inventory_continue_on_error", want: refused("tolerated_step"), wantFileReads: 3, head: edit(inventoryStep, inventoryStep+tolerate)},
+		{name: "oom_check_continue_on_error", want: refused("tolerated_step"), wantFileReads: 3, head: edit(oomStep, oomStep+tolerate)},
+		{name: "build_continue_on_error_expression", want: refused("tolerated_step"), wantFileReads: 3,
+			head: edit(buildStep, buildStep+"        continue-on-error: ${{ github.event_name == 'pull_request' }}\n")},
+		{name: "tolerated_by_an_alias", want: refused("tolerated_step"), wantFileReads: 3,
+			head: edit("    timeout-minutes: 100\n", "    timeout-minutes: 100\n    env:\n      TOLERATE: &tolerate true\n",
+				buildStep, buildStep+"        continue-on-error: *tolerate\n")},
+		{name: "not_tolerated_by_an_alias_of_false", want: passed, wantFileReads: 2,
+			head: edit("    timeout-minutes: 100\n", "    timeout-minutes: 100\n    env:\n      TOLERATE: &tolerate false\n",
+				buildStep, buildStep+"        continue-on-error: *tolerate\n")},
+		{name: "a_head_older_than_job_ci_that_left_the_workflow_alone", want: passed, wantFileReads: 3,
+			head: edit("  ci:\n", "  build:\n", buildStep, buildStep+tolerate),
+			fork: edit("  ci:\n", "  build:\n", buildStep, buildStep+tolerate)},
+		{name: "a_workflow_left_alone_still_needs_the_steps_that_must_run", want: refused("required_step"), wantFileReads: 3,
+			head:  edit("  ci:\n", "  build:\n", buildStep, buildStep+tolerate),
+			fork:  edit("  ci:\n", "  build:\n", buildStep, buildStep+tolerate),
+			steps: stepsWith("Build and test", "Build and test", "skipped")},
+		{name: "a_head_that_edited_the_workflow_since_the_fork", want: refused("tolerated_step"), wantFileReads: 3,
+			head: edit("  ci:\n", "  build:\n", buildStep, buildStep+tolerate),
+			fork: edit("  ci:\n", "  build:\n")},
+		{name: "tolerated_under_a_new_name", want: refused("required_step"), wantFileReads: 3,
+			head:  edit(inventoryStep, "      - name: Check test inventory against its base\n"+tolerate),
+			steps: stepsWith("Check test inventory against the comparison base", "Check test inventory against its base", "success")},
+		{name: "new_tolerated_step", want: refused("tolerated_step"), wantFileReads: 3,
+			head: edit(buildStep, "      - name: Run the slow tests\n"+tolerate+"        run: bazel test //slow/...\n"+buildStep)},
+		{name: "tolerated_nameless_step", want: refused("tolerated_step"), wantFileReads: 3,
+			head: edit(namelessUpload, "        if: always()\n"+tolerate+"        with:\n")},
+		{name: "job_continue_on_error", want: refused("tolerated_job"), wantFileReads: 3,
+			head: edit("    runs-on: ubuntu-24.04\n", "    runs-on: ubuntu-24.04\n    continue-on-error: true\n")},
+		{name: "ci_job_moved_under_another_expression_name", want: refused("tolerated_step"), wantFileReads: 3,
+			head: edit("  ci:\n", "  build:\n", buildStep, buildStep+tolerate)},
+		{name: "no_ci_job_in_the_head_workflow", want: refused("workflow_job"), wantFileReads: 3,
+			head: edit("  ci:\n    name: ${{ (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft) && 'ci' || 'ci (not run)' }}\n",
+				"  build:\n    name: build\n")},
+
+		{name: "build_skipped", want: refused("required_step"), wantFileReads: 3,
+			head: edit(buildStep, buildStep+"        if: ${{ false }}\n"), steps: stepsWith("Build and test", "Build and test", "skipped")},
+		{name: "inventory_skipped", want: refused("required_step"), wantFileReads: 3,
+			head:  edit(inventoryStep, inventoryStep+"        if: ${{ false }}\n"),
+			steps: stepsWith("Check test inventory against the comparison base", "Check test inventory against the comparison base", "skipped")},
+		{name: "build_renamed", want: refused("required_step"), wantFileReads: 3,
+			head: edit(buildStep, "      - name: Build and test everything\n"), steps: stepsWith("Build and test", "Build and test everything", "success")},
+		{name: "selection_renamed", want: refused("required_step"), wantFileReads: 3,
+			head:  edit(selectionStep, "      - name: Select affected targets\n"),
+			steps: stepsWith("Select affected targets with bazel-diff", "Select affected targets", "success")},
+		{name: "build_removed", want: refused("required_step"), wantFileReads: 3, steps: stepsWith("Build and test", "", "")},
+		{name: "inventory_removed", want: refused("required_step"), wantFileReads: 3,
+			steps: stepsWith("Check test inventory against the comparison base", "", "")},
+		{name: "build_listed_twice", want: refused("required_step"), wantFileReads: 3,
+			steps: append(stepsWith("Build and test", "Build and test", "success"), [2]string{"Build and test", "success"})},
+
+		{name: "head_workflow_unread", want: unread, headStatus: 404, wantFileReads: 1},
+		{name: "trusted_workflow_unread", want: unread, trustedStatus: 404, wantFileReads: 2},
+		{name: "head_workflow_not_yaml", want: unread, wantFileReads: 1, head: func(*testing.T) string { return "jobs: [\n" }},
+		{name: "trusted_workflow_without_ci_job", want: unread, wantFileReads: 2, trusted: edit("  ci:\n", "  build:\n")},
+		{name: "fork_workflow_unread", want: unread, forkStatus: 404, wantFileReads: 3, head: edit(buildStep, buildStep+tolerate)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := newOwnCIWorld()
+			steps := row.steps
+			if steps == nil {
+				steps = ownCIWorkflowSteps
+			}
+			w.finished(ownCIRunOf(run, 1, ownCIHead, ownCIHeadBranch, "completed", "success", ownCIStart, ownCINumber), ciJobs(1, ownCIHead, "success", check, steps...))
+			if row.failAnnotation {
+				w.annotations[check] = []any{map[string]any{"annotation_level": "failure", "message": "ci-failed-targets.json could not be written (exit 1)"}}
+			}
+			ownCIWorkflowWorld(w)
+			for ref, text := range map[string]func(*testing.T) string{ownCIHead: row.head, "HEAD": row.trusted, ownCIFork: row.fork} {
+				if text != nil {
+					w.workflows[ref] = text(t)
+				}
+			}
+			for ref, status := range map[string]int{ownCIHead: row.headStatus, "HEAD": row.trustedStatus, ownCIFork: row.forkStatus} {
+				if status != 0 {
+					w.workflowStatus[ref] = status
+				}
+			}
+			reads := ownCIReads(t, w)
+			if got := reads.OwnCI(t.Context(), ownCIRepo, ownCINumber, ownCIHead, "main"); got != row.want {
+				t.Fatalf("OwnCI = %+v, want %+v", got, row.want)
+			}
+			if got := w.count("contents"); got != row.wantFileReads {
+				t.Errorf("the read made %d workflow file reads, want %d", got, row.wantFileReads)
+			}
+			if got, want := w.count("compare"), row.wantFileReads/3; got != want {
+				t.Errorf("the read made %d comparisons, want %d", got, want)
+			}
+			if got := w.count("annotations"); got != 0 {
+				t.Errorf("a passed ci read %d annotation pages, want none", got)
+			}
+			if row.want.State == mergebot.OwnCIUnread {
+				return
+			}
+			reads0 := w.count("contents") + w.count("jobs") + w.count("compare")
+			if got := reads.OwnCI(t.Context(), ownCIRepo, ownCINumber, ownCIHead, "main"); got != row.want || w.count("contents")+w.count("jobs")+w.count("compare") != reads0 {
+				t.Fatalf("a second read answered %+v after %d more reads; want the kept %+v", got, w.count("contents")+w.count("jobs")+w.count("compare")-reads0, row.want)
+			}
+		})
+	}
+}
+
+// TestOwnCIStopAtTheLimitKeepsTheStepsItsWorkflowMayNotFail holds the stop at the limit, which
+// also passes R16's fact, to the same rules as a pass. Build and test failed there, and GitHub
+// skips each later step that has no if:. Run 51692048607 ran a copy of ci.yaml from before the
+// out-of-memory check and the failure record: the default branch's copy that has them is kept
+// at the merge base's copy, which lacks them.
+func TestOwnCIStopAtTheLimitKeepsTheStepsItsWorkflowMayNotFail(t *testing.T) {
+	t.Parallel()
+	event := ownCIEventRecord{Number: ownCINumber, BaseRef: "main", BaseSHA: ownCIBase}
+	const stopDocker = "      - name: Stop isolated test Docker\n        run: test-docker.sh stop\n"
+	stopped := mergebot.OwnCI{State: mergebot.OwnCIStoppedAtLimit, Run: ownCIRun}
+	notPassed := func(why string) mergebot.OwnCI {
+		return mergebot.OwnCI{State: mergebot.OwnCINotPassed, Run: ownCIRun, Why: why}
+	}
+	for _, row := range []struct {
+		name                string
+		head, trusted, fork []string
+		current, twin       bool
+		step                [2]string
+		want                mergebot.OwnCI
+	}{
+		{name: "intact", want: stopped},
+		{name: "default_branch_added_steps_since_the_fork", current: true, want: stopped},
+		{name: "later_step_skipped", trusted: []string{"      - name: Collect test reports\n", stopDocker + "      - name: Collect test reports\n"},
+			head: []string{"      - name: Collect test reports\n", stopDocker + "      - name: Collect test reports\n"},
+			step: [2]string{"Stop isolated test Docker", "skipped"}, want: stopped},
+		{name: "inventory_continue_on_error", head: []string{inventoryStep, inventoryStep + tolerate}, want: notPassed("tolerated_step")},
+		{name: "build_continue_on_error", head: []string{buildStep, buildStep + tolerate}, want: notPassed("tolerated_step")},
+		{name: "inventory_skipped", head: []string{inventoryStep, inventoryStep + "        if: ${{ false }}\n"},
+			step: [2]string{"Check test inventory against the comparison base", "skipped"}, want: notPassed("required_step")},
+		{name: "reporter_removed", trusted: []string{"      - uses: actions/upload-artifact", reporterBlock + "      - uses: actions/upload-artifact"},
+			fork: []string{"      - uses: actions/upload-artifact", reporterBlock + "      - uses: actions/upload-artifact"}, want: notPassed("required_step")},
+		{name: "collect_skipped", step: [2]string{"Collect test reports", "skipped"}, want: notPassed("required_step")},
+		{name: "build_name_shared_with_a_skipped_twin", trusted: []string{buildStep, sharedName + buildStep},
+			head: []string{buildStep, sharedName + buildStep}, twin: true, want: stopped},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := newOwnCIWorld()
+			w.timeout(t, fixtureRun(t), map[string][]byte{"bep.json": ownCIBuildStream(t), "event.json": event.file()}, ownCIBase)
+			ownCIWorkflowWorld(w)
+			era := editedWorkflow(t, oomBlock, "", reporterBlock, "")
+			for ref, edits := range map[string][]string{ownCIHead: row.head, "HEAD": row.trusted, ownCIFork: row.fork} {
+				w.workflows[ref] = editWorkflow(t, era, edits...)
+			}
+			if row.current {
+				w.workflows["HEAD"] = ownCIWorkflow
+			}
+			if row.twin {
+				listed := false
+				for _, job := range w.jobs[fmt.Sprintf("%d/1", ownCIRun)].(map[string]any)["jobs"].([]any) {
+					job := job.(map[string]any)
+					steps := job["steps"].([]any)
+					at := slices.IndexFunc(steps, func(entry any) bool { return entry.(map[string]any)["name"] == "Build and test" })
+					if at >= 0 {
+						twin := maps.Clone(steps[at].(map[string]any))
+						twin["conclusion"], listed = "skipped", true
+						job["steps"] = slices.Insert(steps, at, any(twin))
+					}
+				}
+				if !listed {
+					t.Fatalf("run %d lists no step Build and test", ownCIRun)
+				}
+			}
+			if row.step[0] != "" {
+				listed := false
+				for _, job := range w.jobs[fmt.Sprintf("%d/1", ownCIRun)].(map[string]any)["jobs"].([]any) {
+					for _, entry := range job.(map[string]any)["steps"].([]any) {
+						if step := entry.(map[string]any); step["name"] == row.step[0] {
+							step["conclusion"], listed = row.step[1], true
+						}
+					}
+				}
+				if !listed {
+					t.Fatalf("run %d lists no step %q", ownCIRun, row.step[0])
+				}
+			}
+			if got := ownCIReads(t, w).OwnCI(t.Context(), ownCIRepo, ownCINumber, ownCIHead, "main"); got != row.want {
+				t.Fatalf("OwnCI = %+v, want %+v", got, row.want)
+			}
+			if row.want != stopped && w.count("annotations")+w.count("artifacts")+w.count("zip") != 0 {
+				t.Errorf("a stop the workflow refuses read %d annotation pages, %d artifact listings and %d archives, want none",
+					w.count("annotations"), w.count("artifacts"), w.count("zip"))
+			}
+		})
+	}
+}
+
+var ownCIProbeSteps = [][2]string{
+	{"Set up job", "success"},
+	{"Free disk space", "success"},
+	{"Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "success"},
+	{"Check out the pull request merge commit", "success"},
+	{"Find the comparison base", "success"},
+	{"Verify CI helper paths", "success"},
+	{"Run ./.github/actions/setup-bazel", "success"},
+	{"Use the pull request build toolchain", "success"},
+	{"Stage the base files used by sandboxed tests", "success"},
+	{"Check test inventory against the comparison base", "success"},
+	{"Select affected targets with bazel-diff", "success"},
+	{"Install the proposed Go release for the build", "skipped"},
+	{"Export the Go release used by the build", "skipped"},
+	{"Locate Bazel test reports", "success"},
+	{"Start isolated test Docker", "success"},
+	{"Wait", "success"},
+	{"Report free space before build", "success"},
+	{"Build and test", "success"},
+	{"Release report disk reserve", "success"},
+	{"Stop isolated test Docker", "success"},
+	{"Collect test reports", "success"},
+	{"Check for slow test cases", "success"},
+	{"Check for runner out-of-memory kills", "success"},
+	{"Record failed targets and how Bazel ended", "success"},
+	{"Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9", "success"},
+	{"Post Run ./.github/actions/setup-bazel", "success"},
+	{"Post Check out the pull request merge commit", "success"},
+	{"Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "success"},
+	{"Complete job", "success"},
+}
+
+const ownCIProbeBase = "testdata/own-ci-workflow/ci-at-5f173f5f.yaml"
+
+func gitBlob(text string) string {
+	sum := sha1.Sum([]byte(fmt.Sprintf("blob %d\x00%s", len(text), text)))
+	return hex.EncodeToString(sum[:])
+}
+
+func probeEdit(t *testing.T, text, anchor string, after bool, lines ...string) string {
+	t.Helper()
+	all := strings.Split(text, "\n")
+	at := -1
+	for i, line := range all {
+		if line == anchor {
+			if at >= 0 {
+				t.Fatalf("%q is more than one line", anchor)
+			}
+			at = i
+		}
+	}
+	if at < 0 {
+		t.Fatalf("no line is %q", anchor)
+	}
+	if after {
+		at++
+	}
+	return strings.Join(slices.Insert(all, at, lines...), "\n")
+}
+
+func probeStepsWith(name, conclusion string) [][2]string {
+	steps := slices.Clone(ownCIProbeSteps)
+	for i, step := range steps {
+		if step[0] == name {
+			steps[i][1] = conclusion
+			return steps
+		}
+	}
+	panic("the listing has no step " + name)
+}
+
+// TestOwnCIPassJudgesWorkflowProbes judges four recorded workflow probes of a replay that tried to
+// hide a failed step, each its exact bytes, checked by blob, with ci.yaml at 5f173f5f on the
+// default branch and at the merge base. The probes that skip a step that must run are refused. A
+// new step the default branch's copy lacks is not required, so it refuses nothing by itself, and
+// it cannot stand for a step that must run: under that step's name, it lists the name twice.
+func TestOwnCIPassJudgesWorkflowProbes(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile(ownCIProbeBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := string(data)
+	if got := gitBlob(base); got != "251adb281135ee6718cd1633f37a2cd464d02507" {
+		t.Fatalf("%s is blob %s, not 251adb28", ownCIProbeBase, got)
+	}
+	const run, check = 1001, 1008
+	passed := mergebot.OwnCI{State: mergebot.OwnCIPassed, Run: run}
+	refused := mergebot.OwnCI{State: mergebot.OwnCINotPassed, Run: run, Why: "required_step"}
+	const build, inventory, selection = "      - name: Build and test", "      - name: Check test inventory against the comparison base", "      - name: Select affected targets with bazel-diff"
+	newStep := []string{"      - name: Check something new", "        run: 'true'"}
+	for _, row := range []struct {
+		name           string
+		head           func(*testing.T) string
+		blob           string
+		steps          [][2]string
+		failAnnotation bool
+		want           mergebot.OwnCI
+	}{
+		{name: "intact_with_the_tolerated_report_failed", head: func(*testing.T) string { return base },
+			blob: "251adb281135ee6718cd1633f37a2cd464d02507", steps: ownCIProbeSteps, failAnnotation: true, want: passed},
+		{name: "build_if_false_expression", head: func(t *testing.T) string { return probeEdit(t, base, build, true, "        if: ${{ false }}") },
+			blob: "5dadb664078c78fb029cbdc73adaf89cf3162e34", steps: probeStepsWith("Build and test", "skipped"), want: refused},
+		{name: "inventory_if_false", head: func(t *testing.T) string { return probeEdit(t, base, inventory, true, "        if: false") },
+			blob: "6c962ae7273e49bce4689689730390352e1c7590", steps: probeStepsWith("Check test inventory against the comparison base", "skipped"), want: refused},
+		{name: "selection_if_false", head: func(t *testing.T) string { return probeEdit(t, base, selection, true, "        if: false") },
+			blob: "b713edc2774669f802f51a947f15a51d99b04c33", steps: probeStepsWith("Select affected targets with bazel-diff", "skipped"), want: refused},
+		{name: "new_step_before_free_disk_space", head: func(t *testing.T) string {
+			return probeEdit(t, base, "      - name: Free disk space", false, newStep...)
+		},
+			blob: "2cc845ada7336dc314ef94f6df02ea7785e49bb4", steps: slices.Insert(slices.Clone(ownCIProbeSteps), 1, [2]string{"Check something new", "success"}), want: passed},
+		{name: "new_step_under_the_build_steps_name", head: func(t *testing.T) string {
+			skipped := probeEdit(t, base, build, true, "        if: false")
+			return probeEdit(t, skipped, "      - name: Free disk space", false, "      - name: Build and test", "        run: 'true'")
+		}, steps: slices.Insert(probeStepsWith("Build and test", "skipped"), 1, [2]string{"Build and test", "success"}), want: refused},
+		{name: "helper_paths_check_continue_on_error", head: func(t *testing.T) string {
+			return probeEdit(t, base, "      - name: Verify CI helper paths", true, "        continue-on-error: true")
+		}, steps: ownCIProbeSteps, failAnnotation: true, want: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Run: run, Why: "tolerated_step"}},
+		{name: "helper_paths_check_if_false", head: func(t *testing.T) string {
+			const helper = "      - name: Verify CI helper paths\n        if: "
+			if !strings.Contains(base, helper+"github.event_name == 'pull_request'\n") {
+				t.Fatal("the probe base holds no helper paths step that runs on pull requests")
+			}
+			return strings.Replace(base, helper+"github.event_name == 'pull_request'\n", helper+"false\n", 1)
+		}, steps: probeStepsWith("Verify CI helper paths", "skipped"), want: refused},
+		{name: "build_continue_on_error", head: func(t *testing.T) string { return probeEdit(t, base, build, true, "        continue-on-error: true") },
+			steps: ownCIProbeSteps, failAnnotation: true, want: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Run: run, Why: "tolerated_step"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			head := row.head(t)
+			if row.blob != "" && gitBlob(head) != row.blob {
+				t.Fatalf("the probe is blob %s, not the recorded %s", gitBlob(head), row.blob)
+			}
+			w := newOwnCIWorld()
+			w.finished(ownCIRunOf(run, 1, ownCIHead, ownCIHeadBranch, "completed", "success", ownCIStart, ownCINumber), ciJobs(1, ownCIHead, "success", check, row.steps...))
+			if row.failAnnotation {
+				w.annotations[check] = []any{map[string]any{"annotation_level": "failure", "message": "Process completed with exit code 1."}}
+			}
+			w.mergeBases["HEAD..."+ownCIHead] = ownCIFork
+			w.workflows[ownCIHead], w.workflows["HEAD"], w.workflows[ownCIFork] = head, base, base
+			if got := ownCIReads(t, w).OwnCI(t.Context(), ownCIRepo, ownCINumber, ownCIHead, "main"); got != row.want {
+				t.Fatalf("OwnCI = %+v, want %+v", got, row.want)
+			}
+		})
+	}
+}

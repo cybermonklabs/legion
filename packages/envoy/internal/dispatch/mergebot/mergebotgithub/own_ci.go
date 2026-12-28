@@ -114,6 +114,45 @@ func (k *ownCIKept) keep(key ownCIKey, fact ownCIRunRead) {
 //     the merge base of head with the base commit the event's record names, the base at the
 //     event, not at the read.
 //
+// A passed job ci, and a stop at the limit, pass only where the run keeps the rules of a copy of
+// its workflow file (its path) that no pull request can write. GitHub's listing gives a step that
+// continue-on-error let fail the conclusion success, and GitHub runs the pull request's own copy
+// of the file, which the pull request can edit. The rules copy is the default branch's (ref
+// HEAD); where the run breaks its rules, the run is judged again against the copy at the head's
+// merge base with the default branch, which serves a branch that forked before the default
+// branch's copy changed, such as a stack layer on an older base. Where the head's copy is the
+// merge base's copy, the branch left the file alone, and only the run's listing is judged. In job
+// ci of the rules copy, its parallel groups' steps included, a step that sets continue-on-error
+// may fail, and a step with a literal name and no if: other than always() must run. The run keeps
+// the rules when:
+//
+//   - job ci lists each name of a step that must run as often, and in the order, that the rules
+//     copy holds it, each a success, as GitHub lists a step that ran under continue-on-error
+//     (required_step). A place of that name whose step has another if: may be skipped. On a stop
+//     at the limit, the failed step that reached its limit may fail, and a step listed after it
+//     that has no if: may be skipped;
+//   - no job of the head's copy that GitHub could name ci sets continue-on-error where the rules
+//     copy's job ci does not (tolerated_job). A job could be named ci by its key ci, its literal
+//     name ci, spaces around it aside, or a name expression whose surrounding text does not rule
+//     ci out;
+//   - each mapping under such a job's steps, at any depth, that sets continue-on-error, also by an
+//     alias or a merge key, matches, by literal name (by id, action or script for a step with no
+//     name), only steps of the rules copy that set it (tolerated_step). A step named by an
+//     expression matches none. Where the rules copy holds the same job key with the same name,
+//     that job's tolerances count too, except for the names of steps that must run;
+//   - each such job holds each step with a literal name of the rules copy's job ci, or of its job
+//     with the same key and name, with the same if: text, one ${{ }} and the spaces around it
+//     aside (required_step). A step of any if: can be skipped by a changed if:, so the head's copy
+//     may not rename, remove or recondition one, and a new job whose name expression could form
+//     ci must hold job ci's named steps too;
+//   - some job of the head's copy can be named ci (workflow_job).
+//
+// A continue-on-error other than the boolean false lets a step or job fail. The reads are two
+// contents calls (GET .../contents/<path>?ref=), and a comparison and a third contents call only
+// where the first judgment fails; ownCIKept keeps the fact. On the stop, the workflow is judged
+// before the annotation and artifact reads. A copy or comparison that cannot be read, or a default
+// branch's copy without exactly one job named ci, is mergebot.OwnCIUnread.
+//
 // A read that fails, and a timeout these records do not tie to this pull request, is
 // mergebot.OwnCIUnread. Each read is the bot's call to GitHub (botRepo), and a complete read of a
 // finished run's attempt is kept (ownCIKept).
@@ -250,7 +289,11 @@ func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.F
 		buildFailed = true
 	}
 	if passed {
-		return fact(mergebot.OwnCIPassed, ""), nil
+		token, err := r.client.RepositoryToken(ctx, owner, name)
+		if err != nil {
+			return fact(mergebot.OwnCIUnread, "workflow"), err
+		}
+		return r.ownCIWorkflowFact(ctx, token, owner, name, run, job, "", fact(mergebot.OwnCIPassed, ""))
 	}
 	if !buildFailed {
 		return fact(mergebot.OwnCIUnread, "steps"), errors.New("the failed ci job has no unsuccessful step")
@@ -258,6 +301,9 @@ func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.F
 	token, err := r.client.RepositoryToken(ctx, owner, name)
 	if err != nil {
 		return fact(mergebot.OwnCIUnread, "annotations"), err
+	}
+	if kept, err := r.ownCIWorkflowFact(ctx, token, owner, name, run, job, runner.BazelBuildStep, fact(mergebot.OwnCIStoppedAtLimit, "")); kept.State != mergebot.OwnCIStoppedAtLimit {
+		return kept, err
 	}
 	annotations, err := r.client.CheckRunAnnotations(ctx, token, owner, name, job.CheckRunID)
 	if err != nil {

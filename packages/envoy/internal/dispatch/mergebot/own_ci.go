@@ -8,14 +8,21 @@ type OwnCIState string
 
 const (
 	// OwnCIPassed is a passing ci job in the selected pull_request run's latest attempt at the
-	// head. The reader passes over completed runs that skipped every job and have no ci job.
+	// head. The reader passes over completed runs that skipped every job and have no ci job. The
+	// default branch's copy of the run's workflow, or the copy at the head's merge base with the
+	// default branch, names the steps of job ci that may fail and the steps that must run: the job
+	// lists each step that must run as often as that copy holds it, each a success, and the head's
+	// copy lets no job or step fail that that copy does not.
 	OwnCIPassed OwnCIState = "passed"
 	// OwnCIStoppedAtLimit is that run's job ci, of one attempt, failed only because its step Build
 	// and test reached its limit, as the run's own records show, with the record of the event that
-	// started the run naming this pull request and its base branch.
+	// started the run naming this pull request and its base branch. The workflow rules of
+	// OwnCIPassed hold, the step that reached its limit and the steps GitHub skipped after it
+	// aside.
 	OwnCIStoppedAtLimit OwnCIState = "stopped_at_limit"
 	// OwnCINotPassed is any other state of that ci: another failure, a cancelled or unfinished run,
-	// or no run.
+	// no run, or a run that breaks those workflow rules (Why required_step, tolerated_step,
+	// tolerated_job or workflow_job).
 	OwnCINotPassed OwnCIState = "not_passed"
 	// OwnCIUnread is a result that could not be read, or a timeout that could not be tied to this
 	// pull request.

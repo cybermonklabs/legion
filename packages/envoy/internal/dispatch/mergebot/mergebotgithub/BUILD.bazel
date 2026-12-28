@@ -10,6 +10,7 @@ go_library(
         "land_writes.go",
         "open_pull_requests.go",
         "own_ci.go",
+        "own_ci_workflow.go",
         "reads.go",
         "removal_event.go",
         "staging_reads.go",
@@ -30,6 +31,7 @@ go_library(
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
+        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
 

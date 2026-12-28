@@ -1,0 +1,22 @@
+kind: Fixed
+body: |-
+  The merge bot no longer counts a pull request's own `ci` as passed, or as stopped at its limit,
+  when the pull request's copy of the workflow hides a failure or skips a step. GitHub's jobs
+  listing gives a step that `continue-on-error` let fail the conclusion `success`, and GitHub runs
+  the pull request's own copy of the workflow. The bot now reads the run's workflow file at the
+  head and on the default branch. In the default branch's job `ci`, a step with
+  `continue-on-error` may fail, and a step with a literal name and no `if:` other than `always()`
+  must run, the steps of parallel groups included. The run must list each step that must run,
+  each a success. The head's copy may let no job or step fail through `continue-on-error` that the
+  default branch's copy does not, and must keep each named step of job `ci` with the same `if:`;
+  otherwise the fact is `not_passed` with the reason `required_step`, `tolerated_step`,
+  `tolerated_job` or `workflow_job`. A run that breaks these rules is judged again against the copy
+  at the head's merge base with the default branch, so a branch that forked before the default
+  branch's copy changed, such as a layer of a stack on an older base, still passes. Where the
+  head's copy is the merge base's copy, the branch left the file alone, and only the run's listing
+  is judged.
+  This costs two GitHub reads for each run attempt, and two more only where the first judgment
+  fails.
+time: 2026-12-28T21:40:14Z
+custom:
+  Issue: INFRA-7964

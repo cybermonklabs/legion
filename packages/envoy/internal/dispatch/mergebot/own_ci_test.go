@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -57,16 +58,18 @@ const (
 type ownCIAnnotationPages []any
 
 type ownCIWorld struct {
-	mu          sync.Mutex
-	runs        []map[string]any
-	jobs        map[string]any
-	annotations map[int64]any
-	artifacts   map[int64][]map[string]any
-	zips        map[int64][]byte
-	gone        map[int64]bool
-	latest      map[int64]map[string]any
-	mergeBases  map[string]string
-	requests    map[string]int
+	mu             sync.Mutex
+	runs           []map[string]any
+	jobs           map[string]any
+	annotations    map[int64]any
+	artifacts      map[int64][]map[string]any
+	zips           map[int64][]byte
+	gone           map[int64]bool
+	latest         map[int64]map[string]any
+	mergeBases     map[string]string
+	requests       map[string]int
+	workflows      map[string]string
+	workflowStatus map[string]int
 
 	annotationLastLinkOnly bool
 	firstAnnotationLinks   []string
@@ -74,7 +77,8 @@ type ownCIWorld struct {
 
 func newOwnCIWorld() *ownCIWorld {
 	return &ownCIWorld{jobs: map[string]any{}, annotations: map[int64]any{}, artifacts: map[int64][]map[string]any{},
-		zips: map[int64][]byte{}, gone: map[int64]bool{}, latest: map[int64]map[string]any{}, mergeBases: map[string]string{}, requests: map[string]int{}}
+		zips: map[int64][]byte{}, gone: map[int64]bool{}, latest: map[int64]map[string]any{}, mergeBases: map[string]string{}, requests: map[string]int{},
+		workflows: map[string]string{}, workflowStatus: map[string]int{}}
 }
 
 func (w *ownCIWorld) count(kind string) int {
@@ -181,11 +185,46 @@ func (w *ownCIWorld) serve(t *testing.T) func(http.ResponseWriter, *http.Request
 				return
 			}
 			write("compare", map[string]any{"status": "ahead", "merge_base_commit": map[string]any{"sha": base}})
+		case path == prefix+"/contents/.github/workflows/ci.yaml":
+			ref := r.URL.Query().Get("ref")
+			w.requests["contents"]++
+			if status := w.workflowStatus[ref]; status != 0 {
+				http.Error(rw, `{"message":"Not Found"}`, status)
+				return
+			}
+			text, ok := w.workflows[ref]
+			if !ok && w.holdsRef(ref) {
+				text, ok = ownCIMinimalWorkflow, true
+			}
+			if !ok {
+				t.Errorf("the reader read ci.yaml at %q, a ref this world does not hold", ref)
+				http.NotFound(rw, r)
+				return
+			}
+			_ = json.NewEncoder(rw).Encode(map[string]any{"type": "file", "size": len(text), "encoding": "base64",
+				"content": base64.StdEncoding.EncodeToString([]byte(text))})
 		default:
 			t.Errorf("unexpected GitHub request %s %s", r.Method, r.URL)
 			http.NotFound(rw, r)
 		}
 	}
+}
+
+func (w *ownCIWorld) holdsRef(ref string) bool {
+	if ref == "HEAD" {
+		return true
+	}
+	for _, run := range w.runs {
+		if run["head_sha"] == ref {
+			return true
+		}
+	}
+	for _, base := range w.mergeBases {
+		if base == ref {
+			return true
+		}
+	}
+	return false
 }
 
 func ownCIReads(t *testing.T, w *ownCIWorld) mergebotgithub.Reads {
@@ -366,6 +405,16 @@ func ciJobs(attempt int, head, conclusion string, checkRun int64, steps ...[2]st
 		"check_run_url": fmt.Sprintf("https://api.github.com/repos/%s/check-runs/%d", ownCIRepo, checkRun), "steps": listed,
 	}}}
 }
+
+const ownCIMinimalWorkflow = `jobs:
+  ci:
+    steps:
+      - name: Build and test
+        run: bazel test //...
+      - name: Collect test reports
+        if: always()
+        run: python3 collect.py
+`
 
 var (
 	passedSteps     = [][2]string{{"Set up job", "success"}, {"Build and test", "success"}, {"Collect test reports", "success"}, {"Complete job", "success"}}
@@ -573,7 +622,7 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 		{name: "stopped_at_limit_not_required", want: ownCIReady, world: func(t *testing.T, w *ownCIWorld) { fixture(t, w, timeoutFiles(t)) },
 			check: func(t *testing.T, w *ownCIWorld, reads mergebotgithub.Reads, pr mergewindow.PullRequest) {
 				before := map[string]int{}
-				for _, kind := range []string{"runs", "jobs", "annotations", "artifacts", "zip", "run", "compare"} {
+				for _, kind := range []string{"runs", "jobs", "annotations", "artifacts", "zip", "run", "compare", "contents"} {
 					before[kind] = w.count(kind)
 				}
 				if fact := reads.OwnCI(t.Context(), ownCIRepo, pr.Number, pr.Head, pr.BaseRef); fact.State != mergebot.OwnCIStoppedAtLimit {

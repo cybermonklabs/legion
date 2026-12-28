@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,6 +38,14 @@ func (h *mergeBotRuntime) runJSON(run runtimeRun, attemptOne bool) map[string]an
 	bot := map[string]any{"login": writer + "[bot]", "id": 343353655, "type": "Bot"}
 	return map[string]any{"id": run.ID, "run_attempt": attempt, "head_sha": run.SHA, "head_branch": run.Branch, "event": run.Event, "display_title": run.Title, "path": path, "status": run.Status, "conclusion": conclusion, "run_started_at": started, "created_at": started, "updated_at": started.Add(time.Minute), "head_repository": map[string]any{"full_name": runtimeRepo}, "html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d", runtimeRepo, run.ID), "actor": bot, "triggering_actor": bot}
 }
+
+const runtimeCIWorkflow = `jobs:
+  ci:
+    name: ci
+    steps:
+      - name: ` + runner.BazelBuildStep + `
+        run: bazel test //...
+`
 
 const runtimeFailedLeg = "test-x86_64 (2)"
 
@@ -372,6 +381,9 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			}
 			return encode(map[string]any{"sha": sha, "commit": map[string]any{"message": message}})
 		}
+	case method == http.MethodGet && path == runtimeRepoPath+"/contents/.github/workflows/ci.yaml":
+		return encode(map[string]any{"type": "file", "size": len(runtimeCIWorkflow), "encoding": "base64",
+			"content": base64.StdEncoding.EncodeToString([]byte(runtimeCIWorkflow))})
 	case path == runtimeRepoPath+"/actions/workflows/ci.yaml/runs":
 		h.startPushRuns()
 		runs := []any{}
