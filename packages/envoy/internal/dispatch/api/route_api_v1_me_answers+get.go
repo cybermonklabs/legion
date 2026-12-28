@@ -25,7 +25,7 @@ var _ = declareRoute(routeDecl{
 		"value matches the token name recorded at the act. since and until are inclusive RFC 3339 bounds on the " +
 		"recorded write's time; a malformed bound, or since after until, returns 400 INVALID_QUERY. The filters " +
 		"combine before the total and the page are read. A row is listed and counted only while the caller's " +
-		"credential sees the ask's project: a person taken off a private project's list, or a token whose list " +
+		"credential sees the ask's project: a full member taken off a private project's list, or a token whose list " +
 		"leaves that project out, reads no row of it. Issue rows also carry optional project and root keys, " +
 		"root being the top of the chain of issues the caller sees above the issue, a parent it does not see " +
 		"reading as none, even when the filter starts at an intermediate issue; root= descends through no issue " +
