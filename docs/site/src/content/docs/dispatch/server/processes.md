@@ -27,7 +27,7 @@ A model or thinking switch is a person's one-line direct message `/model <value>
 It must be a person's own Send or Aside, not one an agent wrote for them, on no issue and no broadcast's copy.
 Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messages.go`, enforced in `api/relay_message_intent.go`), because queuing it would change a stopped session's model at an unknown later time.
 
-- One process publishes the events outbox at a time, and another takes over once its hold lapses or is released.
+- One `worker` process publishes the events outbox at a time, and another takes over once its hold lapses or is released.
   An outbox publish can repeat if its holder dies after NATS acknowledges it but before Postgres records it.
   JetStream's message-id deduplication lasts only `DeliveryDuplicateWindow`; it is not an exactly-once guarantee across crashes or ledger loss.
   A role claim's drain can run before an outbox keep reaches the lane; an edge claim starts no drain, so the copy can wait for a later handover while the holder receives newer events.
