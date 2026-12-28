@@ -8,5 +8,5 @@ Fan-out names the newest copy at the time of its write, not the one it judged by
 -      { st: st, id: if (st == "missing") 0 else op.mark.id, upTo: op.newest, stores: op.id, rev: rev }) }, op.s, "mail")
 +      { st: st, id: if (st == "missing") 0 else op.mark.id, upTo: x.newest.get(op.s), stores: op.id, rev: rev }) }, op.s, "mail")
    }
-   // The mailbox, the log and the store of places under which an answer holds, as one number.
-   pure def storesOf(x: World): int = 100 * x.ids.get("mailbox") + 10 * x.ids.get("log") + x.ids.get("places")
+   // An answer is removed by a marker, which itself goes after an hour. Then the key is as empty as at first, and takes a
+   // write that expects no value.

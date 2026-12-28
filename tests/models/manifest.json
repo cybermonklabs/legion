@@ -1977,6 +1977,10 @@
           "kind": "hold"
         },
         {
+          "name": "wakesBeforeTheMinute",
+          "kind": "hold"
+        },
+        {
           "name": "endNotRefusedForGood",
           "kind": "hold"
         },
@@ -2077,6 +2081,18 @@
           "patch": "tests/models/suspended-marks/faults/answer-names-no-stores.patch",
           "violates": "startsAfterLoss",
           "tests": ["answerNamesNoStoresTest"]
+        },
+        {
+          "name": "answer-without-its-revision",
+          "patch": "tests/models/suspended-marks/faults/answer-without-its-revision.patch",
+          "violates": "wakesBeforeTheMinute",
+          "tests": ["lateAnswerAfterTheNextOwnersTest"]
+        },
+        {
+          "name": "refused-answer-is-not-looked-at-again",
+          "patch": "tests/models/suspended-marks/faults/refused-answer-is-not-looked-at-again.patch",
+          "violates": "wakesBeforeTheMinute",
+          "tests": ["lateAnswerUnderTheNextOwnersWriteTest"]
         },
         {
           "name": "slice-starts-without-comparison",
@@ -2198,8 +2214,10 @@
                 "answer-before-the-logs-last-message",
                 "answer-names-a-later-copy",
                 "answer-names-no-stores",
+                "answer-without-its-revision",
                 "answer-without-the-newest-number",
                 "answered-mark-is-not-compared",
+                "refused-answer-is-not-looked-at-again",
                 "slice-starts-without-comparison"
               ]
             },

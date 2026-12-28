@@ -21,6 +21,11 @@ The records are those of `packages/contracts/src/envoy-native-marks.ts`.
   The key then has the value from before that write, and a server that is behind can still show the lost one.
   Fan-out can also get no answer from the store of marks for a time, as while it has no leader.
 
+- **Fan-out's answer:** its write names the answer's own revision and nothing else.
+  So a former owner of the slice can still write an answer that it judged before the takeover, as long as the new owner has written none.
+  The new owner's write is refused then, and it looks again.
+  A removed answer leaves a marker, which goes after an hour.
+
 - **Steps:** each read that decides and each write is a step of its own, except those that "What it leaves out" names.
   A write names the revision that its process read, and the store refuses it once the key has changed.
 
@@ -58,6 +63,7 @@ The records are those of `packages/contracts/src/envoy-native-marks.ts`.
 | --- | --- |
 | `frozenMissedNothing` | No agent is frozen while a message waits that was sent before the mark of this suspend. |
 | `frozenHearsMail` | Once every part runs, no agent sleeps while mail waits, without its list of topics, or without its mark. |
+| `wakesBeforeTheMinute` | A copied message wakes its sleeping agent without fan-out's comparison of each minute, as long as no store has lost anything. |
 | `markedKeepsRole` | No soft claim takes a role from a session whose mark stands or is unknown, or whose suspended agent has not signed in again, unless an end or an operator let the role go. |
 | `workingKeepsRole` | No soft claim takes a role from an agent that has signed in and is not silent. |
 | `endHolds` | A mark that ended stays ended in its store: only a mark with a new id replaces it. |
@@ -151,6 +157,9 @@ The third case that the design accepts, a loss of the role service's leases toge
   Then neither a list nor a place is left.
 
 - A message that the log loses by its age before fan-out copied it.
+
+- The line of projects that fan-out keeps beside its answer.
+  The tests of `packages/envoy/internal/fanout/marks` show that it is written and removed before the answer.
 
 - Several sessions of one owner.
   `complete` waits for each of them, and each of them is repaired by itself, which the tests of `packages/envoy/marks/markowner` show.
