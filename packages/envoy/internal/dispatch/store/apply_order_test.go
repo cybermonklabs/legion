@@ -526,8 +526,8 @@ func divergentPair(t *testing.T, ctx context.Context, pairs []applyOrderPair, wh
 	return "The whole set differs and no pair reproduced the whole orders' difference: " + whole.summary
 }
 
-// replayApplyOrderPair applies to two copies of the seeded database the migrations below pair's
-// base file and then the pair, in the deployed order and in the fresh one. With schemaMismatch,
+// replayApplyOrderPair applies to copies of the seeded database the migrations below pair's base
+// file and then the pair, in the deployed order and in the fresh one. With schemaMismatch,
 // it compares their schemas alone, and where those differ it applies the remaining migrations to
 // both and compares the schemas again. Otherwise it compares them as the whole set's databases are
 // compared, each column of varying, the whole set's run-varying columns, read on whether it is
@@ -537,9 +537,13 @@ func divergentPair(t *testing.T, ctx context.Context, pairs []applyOrderPair, wh
 // the deployed order, names its run-varying columns (runVaryingOf), as the whole set's second
 // deployed clone names those of the tables it holds. A column of a table the whole set holds is
 // still read as the whole set reads it: a clock column a later migration drops or rewrites is
-// read by value. Each copy is a database of its own and applies each of its migrations itself, so
-// the copies are migrated at once; without schemaMismatch the third copy is made and migrated
-// beside the other two, and read only where the deployed-order database holds such a table.
+// read by value. The deployed-order copy and, without schemaMismatch, the third copy are each made
+// from the seeded database and apply the migrations below the pair themselves, at once, so each
+// holds now() values of its own. The fresh-order copy is a file copy of the deployed-order copy
+// once that has applied them and before either order applies the pair, and it holds that copy's
+// role settings too (copyReplayDatabase). The copies then apply the pair at once, each on a
+// database of its own, and the third copy is read only where the deployed-order database holds
+// such a table.
 func replayApplyOrderPair(t *testing.T, ctx context.Context, admin url.URL, seeded string, head fs.FS, pair applyOrderPair, varying runVaryingColumns, wholeTables []string, schemaMismatch bool) (applyOrderEvidence, error) {
 	t.Helper()
 	added, merged := pair.added.Version, pair.base.Version
@@ -551,7 +555,7 @@ func replayApplyOrderPair(t *testing.T, ctx context.Context, admin url.URL, seed
 		name  string
 		store *Store
 	}
-	var copies []replayCopy
+	var copies []*replayCopy
 	defer func() {
 		for _, copy := range copies {
 			if err := dropApplyOrderReplayCopy(admin, copy.name, copy.store); err != nil {
@@ -564,43 +568,73 @@ func replayApplyOrderPair(t *testing.T, ctx context.Context, admin url.URL, seed
 			}
 		}
 	}()
-	open := func() (*Store, error) {
+	connect := func(copy *replayCopy) error {
+		store, err := Open(ctx, testdb.DatabaseURL(admin, copy.name))
+		if err != nil {
+			return fmt.Errorf("open replay database: %w", err)
+		}
+		copy.store = withTestDeadline(t, store)
+		return nil
+	}
+	// open makes a database of its own, a file copy of template, and opens a store on it; with
+	// carry, the copy holds template's role settings too.
+	open := func(template string, carry bool) (*replayCopy, error) {
 		name, err := testdb.NewDatabaseName("dispatch_test")
 		if err != nil {
 			return nil, err
 		}
-		copies = append(copies, replayCopy{name: name})
-		if err := execOnReplayAdmin(ctx, admin, name,
-			"create database "+pgx.Identifier{name}.Sanitize()+" template "+pgx.Identifier{seeded}.Sanitize()+" strategy file_copy",
-			testdb.WithoutJIT(name)); err != nil {
+		copy := &replayCopy{name: name}
+		copies = append(copies, copy)
+		if err := copyReplayDatabase(ctx, admin, template, name, carry); err != nil {
 			return nil, fmt.Errorf("create replay database: %w", err)
 		}
-		store, err := Open(ctx, testdb.DatabaseURL(admin, name))
-		if err != nil {
-			return nil, fmt.Errorf("open replay database: %w", err)
+		return copy, connect(copy)
+	}
+	deployedCopy, err := open(seeded, false)
+	if err != nil {
+		return applyOrderEvidence{}, err
+	}
+	lineages := []*replayCopy{deployedCopy}
+	var againCopy *replayCopy
+	if !schemaMismatch {
+		if againCopy, err = open(seeded, false); err != nil {
+			return applyOrderEvidence{}, err
 		}
-		copies[len(copies)-1].store = withTestDeadline(t, store)
-		return copies[len(copies)-1].store, nil
+		lineages = append(lineages, againCopy)
 	}
-	deployed, err := open()
+	belowSet := []fstest.MapFS{migrationSubset(t, head, below)}
+	var belowRuns []func() error
+	for _, lineage := range lineages {
+		belowRuns = append(belowRuns, func() error { return migrateSets(ctx, lineage.store, belowSet) })
+	}
+	if err := concurrently(belowRuns...); err != nil {
+		return applyOrderEvidence{}, err
+	}
+	// Postgres copies only a database no session is connected to, so each lineage's pool closes
+	// before the fresh-order copy is made and opens again after it: each copy then applies the pair
+	// on sessions that started after the migrations below it, as the fresh-order copy's do.
+	for _, lineage := range lineages {
+		lineage.store.Pool.Close()
+	}
+	freshCopy, err := open(deployedCopy.name, true)
 	if err != nil {
 		return applyOrderEvidence{}, err
 	}
-	fresh, err := open()
-	if err != nil {
-		return applyOrderEvidence{}, err
+	for _, lineage := range lineages {
+		if err := connect(lineage); err != nil {
+			return applyOrderEvidence{}, err
+		}
 	}
-	deployedSets := []fstest.MapFS{migrationSubset(t, head, below), migrationSubset(t, head, throughMerged), migrationSubset(t, head, throughBoth)}
-	freshSets := []fstest.MapFS{migrationSubset(t, head, below), migrationSubset(t, head, throughAdded), migrationSubset(t, head, throughBoth)}
+	deployed, fresh := deployedCopy.store, freshCopy.store
+	deployedSets := []fstest.MapFS{migrationSubset(t, head, throughMerged), migrationSubset(t, head, throughBoth)}
+	freshSets := []fstest.MapFS{migrationSubset(t, head, throughAdded), migrationSubset(t, head, throughBoth)}
 	chains := []func() error{
 		func() error { return migrateSets(ctx, deployed, deployedSets) },
 		func() error { return migrateSets(ctx, fresh, freshSets) },
 	}
 	var again *Store
-	if !schemaMismatch {
-		if again, err = open(); err != nil {
-			return applyOrderEvidence{}, err
-		}
+	if againCopy != nil {
+		again = againCopy.store
 		chains = append(chains, func() error { return migrateSets(ctx, again, deployedSets) })
 	}
 	if err := concurrently(chains...); err != nil {
@@ -655,6 +689,19 @@ func replayApplyOrderPair(t *testing.T, ctx context.Context, admin url.URL, seed
 const lockReplayCopySQL = "select pg_advisory_lock(hashtextextended('apply order replay:' || $1, 0))"
 
 func execOnReplayAdmin(ctx context.Context, admin url.URL, name string, statements ...string) error {
+	return onReplayAdmin(ctx, admin, name, func(conn *pgx.Conn) error {
+		for _, statement := range statements {
+			if _, err := conn.Exec(ctx, statement); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// onReplayAdmin runs use on a connection of its own to admin once that connection holds the
+// replay's lock on the database name (lockReplayCopySQL).
+func onReplayAdmin(ctx context.Context, admin url.URL, name string, use func(*pgx.Conn) error) error {
 	conn, err := pgx.Connect(ctx, admin.String())
 	if err != nil {
 		return fmt.Errorf("connect to the Postgres server at %s: %w", admin.Host, err)
@@ -663,12 +710,128 @@ func execOnReplayAdmin(ctx context.Context, admin url.URL, name string, statemen
 	if _, err := conn.Exec(ctx, lockReplayCopySQL, name); err != nil {
 		return fmt.Errorf("lock replay database name: %w", err)
 	}
-	for _, statement := range statements {
-		if _, err := conn.Exec(ctx, statement); err != nil {
+	return use(conn)
+}
+
+// copyReplayDatabase creates name, a file copy of template, under the replay's lock on name. A
+// file copy holds template's files, the rows that record its migrations among them, and none of
+// the settings Postgres keeps for template outside them (pg_db_role_setting), which a migration's
+// alter role … in database … set or alter database … set writes, and which a session of the
+// database starts with. With carry, it gives name each of template's settings in template's order
+// (carryRoleSettings), jit = off among them where template holds it; without, it turns JIT off for
+// name, as for every database a test makes.
+func copyReplayDatabase(ctx context.Context, admin url.URL, template, name string, carry bool) error {
+	return onReplayAdmin(ctx, admin, name, func(conn *pgx.Conn) error {
+		if _, err := conn.Exec(ctx, "create database "+pgx.Identifier{name}.Sanitize()+" template "+pgx.Identifier{template}.Sanitize()+" strategy file_copy"); err != nil {
 			return err
 		}
+		if !carry {
+			_, err := conn.Exec(ctx, testdb.WithoutJIT(name))
+			return err
+		}
+		return carryRoleSettings(ctx, conn, template, name)
+	})
+}
+
+// roleSetting is one row of pg_db_role_setting for a database: the settings of the role named
+// roleName, or of every role where role is 0, each name=value as alter … set wrote it, in the
+// order a session applies them.
+type roleSetting struct {
+	role     uint32
+	roleName string
+	config   []string
+}
+
+func roleSettingsOf(ctx context.Context, conn *pgx.Conn, database string) ([]roleSetting, error) {
+	read, err := conn.Query(ctx, `select s.setrole, coalesce(r.rolname, ''), s.setconfig
+		from pg_db_role_setting s join pg_database d on d.oid = s.setdatabase
+		left join pg_roles r on r.oid = s.setrole
+		where d.datname = $1 order by s.setrole`, database)
+	if err != nil {
+		return nil, fmt.Errorf("read the role settings of %s: %w", database, err)
+	}
+	settings, err := pgx.CollectRows(read, func(row pgx.CollectableRow) (roleSetting, error) {
+		var setting roleSetting
+		err := row.Scan(&setting.role, &setting.roleName, &setting.config)
+		return setting, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the role settings of %s: %w", database, err)
+	}
+	return settings, nil
+}
+
+// sameRoleSettings reports whether a and b hold the same settings for the same roles, each row's
+// in the same order.
+func sameRoleSettings(a, b []roleSetting) bool {
+	return slices.EqualFunc(a, b, func(a, b roleSetting) bool { return a.role == b.role && slices.Equal(a.config, b.config) })
+}
+
+// carryRoleSettings gives to, a file copy of from that holds no setting yet, each of from's role
+// settings in from's order, as pg_dump --create writes them for the database it dumps
+// (makeAlterConfigCommand): alter database … set for a setting of every role, alter role … in
+// database … set for a setting of one role. Postgres appends each new setting to the row, and a
+// session applies a row's settings in its order, which matters where one setting reads another
+// (default_text_search_config reads search_path). It fails unless to's rows then equal from's,
+// in order.
+func carryRoleSettings(ctx context.Context, conn *pgx.Conn, from, to string) error {
+	settings, err := roleSettingsOf(ctx, conn, from)
+	if err != nil {
+		return err
+	}
+	for _, setting := range settings {
+		target := "database " + pgx.Identifier{to}.Sanitize()
+		if setting.role != 0 {
+			target = "role " + pgx.Identifier{setting.roleName}.Sanitize() + " in " + target
+		}
+		for _, item := range setting.config {
+			parameter, value, _ := strings.Cut(item, "=")
+			statement := "alter " + target + " set " + pgx.Identifier(strings.Split(parameter, ".")).Sanitize() + " to " + settingValueSQL(parameter, value)
+			if _, err := conn.Exec(ctx, statement); err != nil {
+				return fmt.Errorf("give %s the setting %s that %s holds: %w", to, item, from, err)
+			}
+		}
+	}
+	carried, err := roleSettingsOf(ctx, conn, to)
+	if err != nil {
+		return err
+	}
+	if !sameRoleSettings(settings, carried) {
+		return fmt.Errorf("the copy %s holds the role settings %+v, and %s, which it copies, holds %+v", to, carried, from, settings)
 	}
 	return nil
+}
+
+// listQuotedSettings are the settings whose value pg_db_role_setting keeps as a list of
+// identifiers, each quoted where it needs it (GUC_LIST_QUOTE), as PostgreSQL 18's pg_dump names
+// them (variable_is_guc_list_quote). alter … set takes such a value as one literal for each
+// identifier.
+var listQuotedSettings = []string{
+	"local_preload_libraries", "oauth_validator_libraries", "output_plugin_libraries", "search_path",
+	"session_preload_libraries", "shared_preload_libraries", "temp_tablespaces", "unix_socket_directories",
+}
+
+// listQuotedElement is one identifier of such a list: a quoted one, in which "" is a quote, or a
+// bare one, which runs to a comma or a space.
+var listQuotedElement = regexp.MustCompile(`"(?:[^"]|"")*"|[^,\s]+`)
+
+// settingValueSQL is value as alter … set takes it back for parameter: one escaped literal, or
+// for a list-quoted setting one literal for each identifier of the list.
+func settingValueSQL(parameter, value string) string {
+	literal := func(text string) string {
+		return `E'` + strings.NewReplacer(`\`, `\\`, `'`, `''`).Replace(text) + `'`
+	}
+	if !slices.Contains(listQuotedSettings, strings.ToLower(parameter)) {
+		return literal(value)
+	}
+	elements := listQuotedElement.FindAllString(value, -1)
+	for i, element := range elements {
+		if strings.HasPrefix(element, `"`) {
+			element = strings.ReplaceAll(element[1:len(element)-1], `""`, `"`)
+		}
+		elements[i] = literal(element)
+	}
+	return strings.Join(elements, ", ")
 }
 
 func dropApplyOrderReplayCopy(admin url.URL, name string, store *Store) error {
@@ -2820,6 +2983,10 @@ func TestTheApplyOrderTestCancelsSchemaDump(t *testing.T) {
 // TestTheApplyOrderTestWaitsForCloneCreationBeforeDropping checks that cleanup cannot overtake creation.
 func TestTheApplyOrderTestWaitsForCloneCreationBeforeDropping(t *testing.T) {
 	t.Parallel()
+	// The check of a replay copy's role settings runs here, beside the replay copy's creation and
+	// cleanup, as a subtest and not as a test of its own: a new top-level test would move every
+	// later test of the package to the next shard, and so change the cases each shard runs.
+	t.Run("a replay copy holds the role settings of the database it copies", replayCopyHoldsTheRoleSettingsOfWhatItCopies)
 	ctx := testwait.Context(t)
 	admin := adminDatabaseURL(t)
 	name, err := testdb.NewDatabaseName("dispatch_test")
@@ -3075,6 +3242,105 @@ func TestTheApplyOrderTestHoldsACoveredRowToItsPinnedText(t *testing.T) {
 			", and the file it applied, 0003_u.up.sql, has the checksum " + ownText[3].checksum
 		if got, want := ownTextMismatches[order], slices.Repeat([]string{line}, clones); !slices.Equal(got, want) {
 			t.Errorf("control: each version held to its own file reports, in the %s order:\n%s\nwant:\n%s", order, strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+	}
+}
+
+// A replay database copied with carry (copyReplayDatabase) holds the settings Postgres keeps for
+// the database it copies outside that database's files (pg_db_role_setting), in the template's
+// order, and a session of the copy starts as a session of the template does: with a setting of
+// every role in the database, and with four of the test role's own there, among them a list whose
+// identifiers include one that needs quotes and one that holds a quote, a setting the server
+// spells in mixed case, and a text search configuration that resolves only through the
+// search_path set before it. The sessions take none of these settings from the client. Its
+// control is the copy without carry, which holds jit = off alone, and whose sessions start with
+// none of the template's settings.
+func replayCopyHoldsTheRoleSettingsOfWhatItCopies(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	admin := adminDatabaseURL(t)
+	template := openEmptyTestStore(t)
+	from := template.Pool.Config().ConnConfig.Database
+	in := " in database " + pgx.Identifier{from}.Sanitize()
+	for _, statement := range []string{
+		"create schema probe",
+		"create text search configuration probe.carried (copy = english)",
+		"alter database " + pgx.Identifier{from}.Sanitize() + " set lock_timeout = '1234ms'",
+		"alter role current_user" + in + " set statement_timeout = '43210s'",
+		"alter role current_user" + in + " set search_path = probe, '$user', public, 'it''s'",
+		"alter role current_user" + in + " set default_text_search_config = 'carried'",
+		"alter role current_user" + in + " set datestyle = 'sql, dmy'",
+	} {
+		execFixture(t, ctx, template, "give the template a role setting", statement)
+	}
+	template.Pool.Close()
+	want := map[string]string{
+		"lock_timeout": "1234ms", "statement_timeout": "43210s", "search_path": `probe, "$user", public, "it's"`,
+		"default_text_search_config": "probe.carried", "DateStyle": "SQL, DMY",
+	}
+	fromClient := map[string]bool{"options": true}
+	for setting := range want {
+		fromClient[strings.ToLower(setting)] = true
+	}
+	connect := func(url string) *pgx.Conn {
+		t.Helper()
+		config, err := pgx.ParseConfig(url)
+		if err != nil {
+			t.Fatal("the test database URL does not parse")
+		}
+		// pgx keeps a URL parameter's spelling, and Postgres reads a setting's name in any case.
+		for param := range config.RuntimeParams {
+			if fromClient[strings.ToLower(param)] {
+				delete(config.RuntimeParams, param)
+			}
+		}
+		conn, err := pgx.ConnectConfig(ctx, config)
+		if err != nil {
+			t.Fatalf("connect to %s: %v", config.Database, err)
+		}
+		t.Cleanup(func() { _ = conn.Close(context.Background()) })
+		return conn
+	}
+	server := connect(admin.String())
+	templateSettings, err := roleSettingsOf(ctx, server, from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, carry := range []bool{true, false} {
+		name, err := testdb.NewDatabaseName("dispatch_test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := dropApplyOrderReplayCopy(admin, name, nil); err != nil {
+				t.Error(err)
+			}
+		})
+		if err := copyReplayDatabase(ctx, admin, from, name, carry); err != nil {
+			t.Fatalf("copy the template (carry %t): %v", carry, err)
+		}
+		copySettings, err := roleSettingsOf(ctx, server, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if carry && !sameRoleSettings(copySettings, templateSettings) {
+			t.Errorf("the copy holds the role settings %+v, and the template holds %+v", copySettings, templateSettings)
+		}
+		if bare := []roleSetting{{role: 0, config: []string{"jit=off"}}}; !carry && !sameRoleSettings(copySettings, bare) {
+			t.Errorf("control: the copy without carry holds the role settings %+v, want jit = off alone", copySettings)
+		}
+		session := connect(testdb.DatabaseURL(admin, name))
+		for _, setting := range slices.Sorted(maps.Keys(want)) {
+			var got string
+			if err := session.QueryRow(ctx, "select current_setting($1)", setting).Scan(&got); err != nil {
+				t.Fatalf("read %s in the copy (carry %t): %v", setting, carry, err)
+			}
+			switch {
+			case carry && got != want[setting]:
+				t.Errorf("a session of the copy starts with %s = %q, want the template's %q", setting, got, want[setting])
+			case !carry && got == want[setting]:
+				t.Errorf("control: a session of the copy without carry starts with the template's %s = %q, want the server's own", setting, got)
+			}
 		}
 	}
 }
