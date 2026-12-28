@@ -194,6 +194,17 @@ func SessionReplyPrefix(sid, ctx string) (string, error) {
 	return underContext(SessionInboxPrefix, sid, ctx)
 }
 
+// SessionServiceReplyPrefix is the prefix of the replies that a session's context takes from the read
+// service, whose requests SessionServiceSubject names. The read service may publish none of the
+// context's other replies.
+func SessionServiceReplyPrefix(sid, ctx string) (string, error) {
+	prefix, err := SessionReplyPrefix(sid, ctx)
+	if err != nil {
+		return "", err
+	}
+	return prefix + "." + CatchupReplyToken, nil
+}
+
 func CopyFenceSubject(partition uint64) string {
 	return CopyFencePrefix + strconv.FormatUint(partition, 10)
 }
