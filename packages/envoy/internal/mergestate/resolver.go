@@ -53,10 +53,12 @@ func freshTokenOf(ctx context.Context) *freshToken {
 }
 
 // FreshToken reports whether a RepositoryCatalog's ReadInstallationRepositoriesByID or a GitHub's
-// MergeStates should read with a token minted for the read: the reader asks for it when an
-// installation event covered the record after its last call that held such a token
-// (Record.TokenSeq), since a token minted before repositories were added to an installation may
-// not see them, and no call of the pass has minted the installation's token since the pass began.
+// MergeStates should read with a token minted for the read, since a token minted before
+// repositories were added to an installation may not see them. The reader asks for it when no call
+// for the record has held a token minted after its last installation event (Record.TokenSeq is
+// below Record.InstallSeq), or when this process has not minted the installation's token since it
+// first saw that event; it shares a token another call of the pass minted, unless the event came
+// after the pass listed the records.
 func FreshToken(ctx context.Context) bool {
 	return freshTokenOf(ctx) != nil
 }
