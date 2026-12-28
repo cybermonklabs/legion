@@ -3901,9 +3901,9 @@ export async function runEnvoyChannelServer(): Promise<void> {
         })
 
         // Active TurnDelivery instances for messages in flight. The conversation
-        // watcher calls resume() on each when a turn ends without read proof.
+        // watcher calls resume() only on deliveries for the ended conversation.
         // Key is the NATS relay reply subject.
-        const activeTurnDeliveries = new Map<string, TurnDelivery>()
+        const activeTurnDeliveries = new Map<string, { delivery: TurnDelivery; conversation: string }>()
 
         // Deliveries awaiting a conversation change (other-conversation refusal).
         // When the conversation watcher reports a new conversation, these get
@@ -3949,8 +3949,8 @@ export async function runEnvoyChannelServer(): Promise<void> {
             // stopped states. The launcher answers stopped if it had answered busy
             // for the message before the stop, otherwise it starts a turn.
             if (state.ended !== undefined) {
-              for (const d of activeTurnDeliveries.values()) {
-                d.resume()
+              for (const entry of activeTurnDeliveries.values()) {
+                if (entry.conversation === newConv) entry.delivery.resume()
               }
             }
           }
@@ -3989,7 +3989,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
                 },
                 signal: booting.signal,
               })
-              activeTurnDeliveries.set(key, d)
+              activeTurnDeliveries.set(key, { delivery: d, conversation: newConv })
               void d.request()
             }
           }
@@ -4077,7 +4077,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
             },
             signal: booting.signal,
           })
-          activeTurnDeliveries.set(replyKey, delivery)
+          activeTurnDeliveries.set(replyKey, { delivery, conversation: identity.id })
           serverStderr(`envoy-channel: launcher deliver: turn request for ${messageId}\n`)
           void delivery.request()
           return promise
