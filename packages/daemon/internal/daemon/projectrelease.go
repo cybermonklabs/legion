@@ -153,6 +153,7 @@ type releaseRun struct {
 	held        []claim.Token
 	heldRefused *refusals
 	detail      map[claim.Token]string
+	left        []string
 
 	recording sync.Mutex
 }
@@ -494,12 +495,38 @@ func (r *projectReleaser) record(ctx context.Context, run *releaseRun) {
 	}
 }
 
+type storedReleaseResult struct {
+	api.ProjectReleaseResult
+	LeftOver []string `json:"leftOver,omitempty"`
+}
+
+func (run *releaseRun) leftOver(operations []string) {
+	run.mu.Lock()
+	defer run.mu.Unlock()
+	for _, op := range operations {
+		if !slices.Contains(run.left, op) {
+			run.left = append(run.left, op)
+		}
+	}
+}
+
 func (run *releaseRun) snapshot() json.RawMessage {
 	run.mu.Lock()
 	defer run.mu.Unlock()
-	encoded, err := json.Marshal(run.result.Listed())
+	encoded, err := json.Marshal(storedReleaseResult{ProjectReleaseResult: run.result.Listed(), LeftOver: slices.Clone(run.left)})
 	if err != nil {
 		panic(fmt.Sprintf("encode the project release's result: %v", err))
 	}
 	return encoded
+}
+
+func releaseLeftOver(result json.RawMessage) ([]string, error) {
+	if len(result) == 0 {
+		return nil, nil
+	}
+	var rec storedReleaseResult
+	if err := json.Unmarshal(result, &rec); err != nil {
+		return nil, err
+	}
+	return rec.LeftOver, nil
 }

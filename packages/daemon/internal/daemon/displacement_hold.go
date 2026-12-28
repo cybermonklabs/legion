@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -79,9 +80,13 @@ func (s *supervision) unsettledAct(ctx context.Context, d runtime.Displacement) 
 			return "the claim's last launch, which bounds the acts of this relaunch, could not be read: " + err.Error()
 		}
 	}
+	left, err := s.releaseLeftOver(ctx)
+	if err != nil {
+		return "the acts the newest project release left a Sandbox over could not be read: " + err.Error()
+	}
 	round := s.ownRound(d)
 	for _, recorded := range standing {
-		if recorded.Issue != d.Issue || ownAct(d, recorded, launched, round) {
+		if recorded.Issue != d.Issue || ownAct(d, recorded, launched, round, left) {
 			continue
 		}
 		state, err := d.Read(ctx, recorded.Act)
@@ -110,9 +115,20 @@ func (s *supervision) ownRound(d runtime.Displacement) string {
 	return round
 }
 
-func ownAct(d runtime.Displacement, recorded store.PodReplacement, launched uint64, round string) bool {
+func (s *supervision) releaseLeftOver(ctx context.Context) ([]string, error) {
+	release, found, err := s.supervisor.store.ReadProjectRelease(ctx, s.plan.project)
+	if err != nil || !found {
+		return nil, err
+	}
+	return releaseLeftOver(release.Result)
+}
+
+func ownAct(d runtime.Displacement, recorded store.PodReplacement, launched uint64, round string, left []string) bool {
 	if d.Taken != nil && recorded.Operation == d.Taken.Operation {
 		return true
+	}
+	if slices.Contains(left, recorded.Operation) {
+		return false
 	}
 	var rec replacementRecord
 	if json.Unmarshal(recorded.Record, &rec) != nil || nullStart(recorded.Record) {
