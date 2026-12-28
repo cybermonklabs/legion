@@ -1240,6 +1240,19 @@ test("Take out of epic whose issues stay listed keeps the bar held until the lis
   expect(focusedName()).toBe("Select CORE-2");
 });
 
+test("Clear selection after the header's select-all focuses the issue marked last by hand", async () => {
+  const user = userEvent.setup();
+  table([issue("CORE-1"), issue("CORE-2"), issue("CORE-3")], "", { inMain: true });
+  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-2" }));
+  await user.click(screen.getByRole("checkbox", { name: "Select every row on this page" }));
+  const bar = screen.getByRole("toolbar", { name: "Selected issues" });
+  expect(bar.textContent).toContain("3 selected");
+  act(() => within(bar).getByRole("button", { name: "Clear selection" }).focus());
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(screen.queryByRole("toolbar")).not.toBeInTheDocument());
+  await waitFor(() => expect(focusedName()).toBe("Select CORE-2"));
+});
+
 function pressAtBarOn(
   type: "click" | "keydown" | "submit",
   target: Element,

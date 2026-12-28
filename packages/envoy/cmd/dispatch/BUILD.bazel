@@ -31,10 +31,21 @@ _EVENT_STORE_PARTS = [
         {"tags": [
             "cpu:4",
             "exclusive-if-local",
+            "resources:memory:1500",
         ]},
     ),
-    ("event_store_late_repository_test", "TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot", "clickhouse_migrated", {}),
-    ("event_store_reader_filter_test", "TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository", "clickhouse_migrated", {}),
+    (
+        "event_store_late_repository_test",
+        "TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot",
+        "clickhouse_migrated",
+        {"tags": ["resources:memory:1500"]},
+    ),
+    (
+        "event_store_reader_filter_test",
+        "TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository",
+        "clickhouse_migrated",
+        {"tags": ["resources:memory:1500"]},
+    ),
 ]
 
 # keep
@@ -106,6 +117,7 @@ go_library(
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/architecture",
+        "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/brokertokens",
         "//packages/envoy/internal/dispatch/cievents",
@@ -173,6 +185,7 @@ go_library(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/texttreefill",
         "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/envconf",
         "//packages/envoy/internal/logging",
@@ -236,6 +249,7 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy/cmd/github-native-cost",
     "//packages/envoy/githubrate:all_files",
     "//packages/envoy/going:decision_models.json",
+    "//packages/envoy/internal/dispatch/embedqueue:testdata/head_coverage_query.sql",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_settings.sql",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_statement.sql",
@@ -600,6 +614,7 @@ go_test(
         "//packages/envoy/internal/dispatch/docs/docstest",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
@@ -653,6 +668,7 @@ go_test(
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/startup",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/kepttriggers",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
@@ -663,6 +679,7 @@ go_test(
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
+        "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/dpopproof",
@@ -923,6 +940,7 @@ go_test_part(
         anchored([_FULL_MARGIN_MEMORY_SMALL["dispatch_full_margin_memory_other_test"]]),
     ],
     deadline = 60,
+    services = ["postgres_large"],
     shared_inner = True,
 )
 
@@ -938,6 +956,7 @@ go_test_part(
             anchored([case]),
         ],
         deadline = 60,
+        services = ["postgres_large" if name == "dispatch_full_margin_memory_other_test_shard_2" else "postgres"],
         shared = True,
     )
     for name, case in _FULL_MARGIN_MEMORY_SMALL.items()
@@ -1008,6 +1027,10 @@ dispatch_build_inner(
     name = "dispatch_twobuild_inner",
     of = "dispatch_test",
     data = [
+        "//packages/envoy/internal/dispatch/embedqueue:testdata/head_coverage_query.sql",
+        "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",
+        "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_settings.sql",
+        "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_statement.sql",
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
         "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
@@ -1108,6 +1131,13 @@ _CURRENT_ENV = {
             }],
             "command": "envoy-dispatch-rank-cutover",
         },
+        {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/dispatch-seed)",
+            }],
+            "command": "dispatch-seed",
+        },
     ]),
 }
 
@@ -1115,6 +1145,7 @@ _CURRENT_DATA = [
     ":dispatch_test_current",
     ":dispatch_test_rank_cutover",
     ":dispatch_twobuild_plain",
+    "//packages/envoy/cmd/dispatch-seed",
 ]
 
 _CURRENT_DECLARE = {
@@ -1182,10 +1213,14 @@ dispatch_build_test(
         _CURRENT_ENV,
         DISPATCH_TEST_LAZY_TEMPLATES = "1",
         DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(_TWOBUILD_LONG_CASES + [
+            "TestADeadMarkOfTheHeadStaysFailedAfterARollback",
+            "TestARollbackToTheReleaseBeforeKeepsEveryItem",
+            "TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce",
             "TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick",
             "TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep",
             "TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated",
             "TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild",
+            "TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource",
             "TestTwoBuildsKeepThePriorityMembersEqualToTheWalk",
         ]),
     ),
@@ -1243,6 +1278,23 @@ dispatch_build_test(
         "x86_64",
     ],
     test = "TestNoReadReachesTheDecisionsDocument",
+    tools = ["jq"],
+)
+
+# keep
+dispatch_build_test(
+    name = "dispatch_previous_schema_test",
+    size = "small",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release"},
+    deadline = 60,
+    env = {"DISPATCH_TEST_LAZY_TEMPLATES": "1"},
+    inner = ":dispatch_twobuild_inner",
+    services = ["postgres"],
+    tags = [
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestThePreviousReleaseServesTheSchemaOfThisTree",
     tools = ["jq"],
 )
 

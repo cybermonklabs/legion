@@ -227,6 +227,72 @@ describe("readInboundCard", () => {
     expect(read?.words?.text).toBe("Can this ship?");
   });
 
+  // If this test fails because it is brittle, delete it.
+  test("reads a direct post's body, and none of a comment that an issue or a document owns", () => {
+    const actor = { id: "alice", kind: "user" };
+    const id = "33333333-3333-4333-8333-333333333333";
+    const commentCard = (
+      owner: {
+        issue_key?: string;
+        artifact_id?: string;
+        direct_session_id?: string;
+      },
+      headerIssue: string | null = owner.issue_key ?? null
+    ) =>
+      card({
+        source: "dispatch",
+        payload: JSON.stringify({
+          event: {
+            id: 61,
+            seq: 2,
+            actor,
+            issue_key: headerIssue,
+            artifact_id: null,
+            notify: true,
+            created_at: "2026-11-22T13:30:51Z",
+            payload: {
+              id,
+              issue_key: owner.issue_key ?? null,
+              artifact_id: owner.artifact_id ?? null,
+              direct_session_id: owner.direct_session_id ?? null,
+              artifact_name: "",
+              broadcast_id: null,
+              author: actor,
+              body: "Look at the build.",
+              reply_to: null,
+              answers: null,
+              ask_id: null,
+              created_at: "2026-11-22T13:30:50Z",
+              edited_at: null,
+              deleted_at: null,
+              deleted_by: null,
+              mentions: [{ target: `session:${reader}`, delivery: "steer", session_id: reader }],
+              deliveries: [],
+              reply_block: null,
+            },
+            type: "comment.created",
+          },
+          delivery: { attempt: 1, mode: "steer", comment_id: id, target: `session:${reader}` },
+        }),
+      });
+
+    const direct = readInboundCard(commentCard({ direct_session_id: reader }));
+    expect(direct).toMatchObject({ dispatch: true, words: { text: "Look at the build." } });
+    expect(direct?.dispatchOwner).toBeUndefined();
+    expect(readInboundCard(commentCard({}))?.words?.text).toBe("Look at the build.");
+
+    const onIssue = readInboundCard(commentCard({ issue_key: "ACME-1" }));
+    expect(onIssue).toMatchObject({ dispatch: true, dispatchOwner: "ACME-1", words: undefined });
+    for (const owned of [
+      commentCard({ issue_key: "ACME-1" }, null),
+      commentCard({ artifact_id: "77777777-7777-4777-8777-777777777777" }),
+    ]) {
+      const read = readInboundCard(owned);
+      expect(read?.dispatch).toBe(true);
+      expect(read?.words).toBeUndefined();
+    }
+  });
+
   test("reads no words from a Dispatch event that is no message", () => {
     const read = readInboundCard(
       card({

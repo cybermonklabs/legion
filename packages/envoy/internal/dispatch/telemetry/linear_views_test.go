@@ -141,7 +141,7 @@ func TestTheLinearViewsGiveTheQuadraticViewsRows(t *testing.T) {
 //     (code 241), as production's refresh did.
 func TestTheRefreshStoresIssuesOfTenThousandClaimChanges(t *testing.T) {
 	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
-	store.MigrateSchema(t)
+	t.Logf("the store it started from lacked %d migrations", len(store.MigrateSchema(t)))
 	holdTimelineRefreshes(t, store)
 	admin := store.Client(telemetrytest.Admin)
 	for _, statement := range claimsFill {
@@ -228,9 +228,19 @@ func viewBeside(t *testing.T, store *telemetrytest.Store, view, file, suffix str
 func viewInPlace(t *testing.T, store *telemetrytest.Store, view, file string) (restore func()) {
 	t.Helper()
 	start := "CREATE OR REPLACE VIEW events." + view + "\n"
+	var statement string
+	if view == "issue_intervals" {
+		former := viewBeside(t, store, view, file, "_in_place")
+		start = "CREATE OR REPLACE VIEW events.issue_intervals_of\n"
+		statement = start + "DEFINER = CURRENT_USER SQL SECURITY DEFINER AS\n" +
+			"SELECT audience, project, issue_key, issue_type, position, from_at, to_at, minutes, kind, segment, state, person, detail, ref, open\n" +
+			"FROM " + former + "\nARRAY JOIN ['authorized', 'public'] AS audience"
+	} else {
+		statement = migrationStatement(t, file, start)
+	}
 	schema := store.Client(telemetrytest.Schema)
-	if err := schema.Exec(t.Context(), migrationStatement(t, file, start)); err != nil {
-		t.Fatalf("make events.%s as %s writes it: %v", view, file, err)
+	if err := schema.Exec(t.Context(), statement); err != nil {
+		t.Fatalf("put events.%s as %s writes it in place: %v", view, file, err)
 	}
 	return func() {
 		t.Helper()

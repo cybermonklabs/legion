@@ -4,6 +4,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net"
@@ -23,12 +24,14 @@ import (
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/principal"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/weborigin"
 	"github.com/sjawhar/envoy/listenfd"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natsurl"
 	"github.com/sjawhar/envoy/pgdsn"
 )
@@ -116,8 +119,15 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	problems.invalid("DISPATCH_MAX_LIVE_ROOMS", err)
 	boot.MaxDocConnections, err = positiveSetting(env, "DISPATCH_MAX_DOC_CONNECTIONS")
 	problems.invalid("DISPATCH_MAX_DOC_CONNECTIONS", err)
+	boot.OutboxLaneWindow, err = outboxLaneWindow(env)
+	problems.invalid(outboxLaneWindowSetting, err)
 	boot.NATSReplicas, err = bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar))
 	problems.invalid(bus.ReplicasEnvVar, err)
+	boot.MachineID = strings.TrimSpace(env.get(machineIDSetting))
+	if !boot.NATSDisabled && boot.MachineID != "" && !natsgrant.DispatchMachineID(boot.MachineID) {
+		problems.invalid(machineIDSetting, errors.New(machineIDSetting+" holds a wildcard, a space, a percent sign, a double quote, a character that does not print or a byte that is not UTF-8, or makes a durable name over NATS's 255-byte limit, "+
+			"so it names no machine a NATS grant is built for, or spells an outbox inbox that collides with another machine or whose refusal by the server the outbox could not read"))
+	}
 	if problems.stop() {
 		return boot
 	}
@@ -128,6 +138,9 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	problems.invalid("DISPATCH_SEARCH_FILL", err)
 	boot.TextTreeFillOff, err = fillOff(env, "DISPATCH_TEXT_TREE_FILL")
 	problems.invalid("DISPATCH_TEXT_TREE_FILL", err)
+	boot.TextFillPauseBackends, err = positiveSetting(env, "DISPATCH_TEXT_FILL_PAUSE_BACKENDS")
+	problems.invalid("DISPATCH_TEXT_FILL_PAUSE_BACKENDS", err)
+	boot.TextFillPauseBackends = cmp.Or(boot.TextFillPauseBackends, textversions.DefaultPauseBackends)
 	boot.SearchHedgeAfter, err = searchHedgeAfter(env)
 	problems.invalid("DISPATCH_SEARCH_HEDGE_AFTER", err)
 	boot.IssueStreamBound, err = issueStreamBound(env)

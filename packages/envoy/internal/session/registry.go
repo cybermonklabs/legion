@@ -1191,20 +1191,25 @@ func (r *SessionRegistry) ClaimCredentialWithin(ctx context.Context, sessionID s
 	}, nil)
 }
 
+// KeptProjects answers what stays of the projects recorded for a session once it registers with a
+// token that names named, whether that registration is admitted, refused or fails: those in both.
+func KeptProjects(recorded, named []string) []string {
+	return slices.DeleteFunc(slices.Clone(recorded), func(project string) bool { return !slices.Contains(named, project) })
+}
+
 // NarrowCredentialWithin narrows the projects sessionID's entry records to those among projects,
-// the projects the token of a registration cmd/listener refused for a private project's topic
-// lists while the session's interest row is missing (dropRefusedStored), so the relay of every
-// listener withholds a project that token does not name from the moment its session cache holds
-// the write (cmd/listener's privateWithholds). It answers the projects it wrote and true, and false
-// where it wrote nothing. It never adds a project, and it writes no other field but one: the
-// broker-token mark, the machine, the delivery, the registration time and the admission token stand
-// as read, so the session's state and the listener that relays it read as before. Where none of
-// the entry's projects is among projects, it also writes the credential as one nothing recorded
-// (CredentialAt 0): an entry recorded as a token of no project is shown to every token, which
-// neither the token that wrote it nor the refused one may be, while a scope nothing recorded is
-// held as a private project's the reader's token does not name, and its frames of a private
-// project are given back, not dropped, until a registration, or a role claim that lands with a
-// broker token, records a scope.
+// the projects the token of a registration names (cmd/listener's narrowRecorded), so the relay of
+// every listener withholds a project that token does not name from the moment its session cache
+// holds the write (cmd/listener's privateWithholds and edgeWithholds). It answers the projects it
+// wrote and true, and false where it wrote nothing. It never adds a project, and it writes no other
+// field but one: the broker-token mark, the machine, the delivery, the registration time and the
+// admission token stand as read, so the session's state and the listener that relays it read as
+// before. Where none of the entry's projects is among projects, it also writes the credential as
+// one nothing recorded (CredentialAt 0): an entry recorded as a token of no project is shown to
+// every token, which neither the token that wrote it nor the registration's may be, while a scope
+// nothing recorded is held as a private project's the reader's token does not name, and its frames
+// of a private project are given back, not dropped, until a registration, or a role claim that
+// lands with a broker token, records a scope.
 //
 // It is fenced to the credential its first read finds: it writes at that read's revision
 // (rewriteStoredEntry), and a write that loses reads the entry again and narrows it only while the
@@ -1221,7 +1226,7 @@ func (r *SessionRegistry) NarrowCredentialWithin(ctx context.Context, sessionID 
 	var read *SessionEntry
 	var wrote []string
 	var narrows bool
-	err := r.rewriteStoredEntry(ctx, sessionID, "narrow its credential to a refused registration's projects", missing, func(entry *SessionEntry) bool {
+	err := r.rewriteStoredEntry(ctx, sessionID, "narrow its credential to a registration's projects", missing, func(entry *SessionEntry) bool {
 		wrote, narrows = nil, false
 		if read == nil {
 			first := *entry
@@ -1229,7 +1234,7 @@ func (r *SessionRegistry) NarrowCredentialWithin(ctx context.Context, sessionID 
 		} else if entry.AdmissionToken != read.AdmissionToken || entry.BrokerToken != read.BrokerToken || !slices.Equal(entry.Projects, read.Projects) {
 			return false
 		}
-		narrowed := slices.DeleteFunc(slices.Clone(entry.Projects), func(project string) bool { return !slices.Contains(projects, project) })
+		narrowed := KeptProjects(entry.Projects, projects)
 		if len(narrowed) == len(entry.Projects) {
 			return false
 		}

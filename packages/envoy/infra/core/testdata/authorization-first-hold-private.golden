@@ -11,6 +11,7 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$JS.FC.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.agent.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.dispatch.>"}
+      {"accounts": ["CLIENTS"], "service": "private.*.notifications.dispatch.record.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.github.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.slack.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.legion.wake"}
@@ -101,6 +102,7 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "$JS.FC.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.agent.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.dispatch.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "private.*.notifications.dispatch.record.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.github.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.slack.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.legion.wake"}}
@@ -230,6 +232,7 @@ authorization {
     auth_users: ["UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN"]
     xkey: "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL"
   }
+  timeout: 2
 }
 # a replica of the auth service that answers nothing is dropped from the callout's queue group within 80 s
 ping_interval: "20s"
