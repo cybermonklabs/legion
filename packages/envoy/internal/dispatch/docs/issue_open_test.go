@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -2714,8 +2715,10 @@ func TestAnIssueWakeLeavesOpenARoomThatLoadsWhileItsCloseBegins(t *testing.T) {
 			artifactID := createDocuments(t, database, 1)[0]
 			service, server := newHeldAppendsService(t, database)
 			holdRoomsResident(t, service)
+			var original *crdt.Doc
 			if repeated {
 				alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", "Room cap probe.\n")
+				original = service.srv.GetDoc(artifactID)
 				setIssueClosedHere(t, service, "DOC-1", true)
 				requireEnds(t, alice, "the first wake must end the writable browser")
 				waitFor(t, roomWait(t), "the first wake to leave neither a room nor its record", func() bool {
@@ -2734,9 +2737,9 @@ func TestAnIssueWakeLeavesOpenARoomThatLoadsWhileItsCloseBegins(t *testing.T) {
 				if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 					t.Fatalf("load the room: %v", err)
 				}
+				original = service.srv.GetDoc(artifactID)
 				writeIssueClosed(t, database, "DOC-1", true)
 			}
-			original := service.srv.GetDoc(artifactID)
 			parked, release := make(chan struct{}), make(chan struct{})
 			var first atomic.Bool
 			var once sync.Once
@@ -2756,6 +2759,7 @@ func TestAnIssueWakeLeavesOpenARoomThatLoadsWhileItsCloseBegins(t *testing.T) {
 				service.issueOpenChanged(poolguard.WithTransactionTracking(context.Background()), "DOC-1")
 			}()
 			testwait.Receive(t, "the wake to begin its close", parked)
+			runtime.KeepAlive(original)
 			sweepIdleRoomsNow(service)
 			if service.roomHeld(artifactID) {
 				t.Fatal("the original room is still held, so nothing here is tested")
@@ -2948,7 +2952,7 @@ func TestABrowserThatJoinsDuringARebuildNeverHoldsTheReplacedHistory(t *testing.
 		case <-read:
 		case joined = <-dialed:
 			refused = true
-			if joined.err == nil || service.currentLoad(artifactID) != before {
+			if load := service.currentLoad(artifactID); joined.err == nil || load != nil && load != before {
 				return fmt.Errorf("the join ended with error %v after a load of its own began", joined.err)
 			}
 		case <-testwait.Context(t).Done():

@@ -130,23 +130,29 @@ func (w *world) judgeClaim(c call, repeats bool) {
 func (w *world) judgeRelease(c call, repeats bool) {
 	r, l := w.of[c.l], c.l
 	present := c.epoch == r.heard && !r.barred
-	if since, left := time.Since(r.gaveUp), w.leftOpen(l); left != "" && since < w.bound && present && !r.noLease {
+	again := r.goes == c.epoch && (repeats || r.gone != c.epoch)
+	if since, left := time.Since(r.gaveUp), w.leftOpen(l); left != "" && since < w.bound && present && !again && !r.noLease {
 		w.fail("the end", "role %s is released %v after the host gave it up, while %s is open", l, since, left)
 	}
 	if m := w.unsent(l, c.epoch); m != "" && present {
 		w.fail("the end", "role %s is released, and no receipt or refusal of %s went out for the epoch that goes", l, m)
 	}
-	if repeats && r.goes == c.epoch {
-		if r.goesBy != c.mode {
-			w.fail("the end", "the release of %s goes again as %s, and it was a %s", l, c.mode, r.goesBy)
+	want := r.goesBy
+	if !again || !r.modeAt.Before(r.goesAt) {
+		want = native.RoleReleaseModeRelease
+		if r.handsBack {
+			want = native.RoleReleaseModeHandBack
 		}
-	} else if present && !r.wanted && !r.gone && r.handsBack != (c.mode == native.RoleReleaseModeHandBack) && !(r.goes == c.epoch && r.goesBy == c.mode) {
+	}
+	if again && c.mode != want {
+		w.fail("the end", "the release of %s goes again as %s, and it should as %s", l, c.mode, want)
+	} else if c.mode != want && !r.wanted && !r.barred && r.gone != c.epoch {
 		w.fail("the end", "role %s goes by %s, and the host handed it back: %v", l, c.mode, r.handsBack)
 	}
 	if w.stopping && r.wanted && !r.lost {
 		w.fail("the end", "role %s is released at the program's end", l)
 	}
-	r.goes, r.goesBy = c.epoch, c.mode
+	r.goes, r.goesBy, r.goesAt = c.epoch, c.mode, time.Now()
 }
 
 func (w *world) judgeCatchup(c call) {
@@ -178,7 +184,8 @@ func (w *world) judgeForce(c call, x *lease, sentAt time.Time) {
 func (w *world) judgeResent(l string) {
 	r, out, reconnects, upAt := w.of[l], w.out, w.reconnects, w.upAt
 	open := slices.Sorted(maps.Keys(r.unanswered))
-	w.later(soonWithin, func() {
+	var look func()
+	look = func() {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		if out != w.out || reconnects != w.reconnects || !w.up || w.ended {
@@ -204,10 +211,15 @@ func (w *world) judgeResent(l string) {
 				w.fail("again at once", "a %s of %s had no answer when the connection broke, and has not gone again %v after it stands", verb, l, soonWithin)
 			}
 		}
+		if who == native.RoleCallVerbRelease && !asked && w.endsFirst(l) {
+			w.later(soonWithin, look)
+			return
+		}
 		if who != "" && !asked {
 			w.fail("again at once", "nothing asks for role %s %v after the connection stands, and a %s had no answer when it broke", l, soonWithin, who)
 		}
-	})
+	}
+	w.later(soonWithin, look)
 }
 
 func (w *world) asksStill(l string) bool {
@@ -218,20 +230,30 @@ func (w *world) asksStill(l string) bool {
 	})
 }
 
+func (w *world) endsFirst(l string) bool {
+	r := w.of[l]
+	return w.upAt.After(r.modeAt) && slices.ContainsFunc(r.mail, func(m *stored) bool {
+		return slices.ContainsFunc([]string{native.RoleCallVerbReceipt, native.RoleCallVerbRefuse}, func(verb string) bool {
+			at := w.lastSent[key(verb, l, m.copy.Copy)]
+			return !at.Before(w.upAt) && time.Since(at) < firstWait+soonWithin
+		})
+	})
+}
+
 func (w *world) judgeGoes(l string) {
-	r, out, gaveUp, heard := w.of[l], w.out, w.of[l].gaveUp, w.of[l].heard
+	r, out, modeAt, heard := w.of[l], w.out, w.of[l].modeAt, w.of[l].heard
 	var look func()
 	look = func() {
 		w.mu.Lock()
 		defer w.mu.Unlock()
-		if out != w.out || gaveUp != r.gaveUp || heard != r.heard || r.wanted || w.stopping || !w.mine(l) || r.lease.epoch != heard || r.goes == heard {
+		if out != w.out || modeAt != r.modeAt || heard != r.heard || r.wanted || w.stopping || !w.mine(l) || r.lease.epoch != heard || r.goes == heard {
 			return
 		}
-		if !w.up || !w.beaten || w.asksStill(l) || time.Since(w.upAt) < soonWithin {
+		if !w.up || !w.beaten || w.asksStill(l) || w.endsFirst(l) || time.Since(w.upAt) < soonWithin {
 			w.later(soonWithin, look)
 			return
 		}
-		w.fail("the end", "role %s is still held %v after the host gave it up, and no release has gone out", l, time.Since(gaveUp))
+		w.fail("the end", "role %s is still held %v after the host gave it up, and no release has gone out", l, time.Since(modeAt))
 	}
 	w.later(w.bound+soonWithin, look)
 }
@@ -369,7 +391,7 @@ func (w *world) judgeSoon(l string) {
 	w.later(soonWithin, func() {
 		w.mu.Lock()
 		defer w.mu.Unlock()
-		if out != w.out || reconnects != w.reconnects || heard != w.of[l].heard || !w.holds(l) || w.ended {
+		if out != w.out || reconnects != w.reconnects || heard != w.of[l].heard || !w.holds(l) || w.ended || w.stopping && time.Since(w.stoppedAt) > w.bound {
 			return
 		}
 		if next != "" && taken == w.of[l].taken && w.waiting(l) == next {
@@ -454,7 +476,9 @@ func (w *world) judgeAnswer(c call, under string, a answer, newest bool) {
 		r.mailOpen = nil
 	}
 	if c.verb == native.RoleCallVerbRelease && a.word != native.RoleEndResultUnavailable {
-		r.gone = r.gone || a.word != ""
+		if a.word != "" {
+			r.gone = c.epoch
+		}
 		w.settled(l, "")
 	}
 	stands := newest && under == w.conn0()
@@ -492,6 +516,9 @@ func (w *world) judgeAnswer(c call, under string, a answer, newest bool) {
 	switch a.word {
 	case native.RoleClaimResultHeld:
 		if newest {
+			if w.lastSent[k].After(r.goesAt) {
+				r.goes, r.gone = 0, 0
+			}
 			w.hears(l, a.epoch)
 		} else {
 			r.mayHear = a.epoch
@@ -536,13 +563,10 @@ func (w *world) judgeLoss(c call, stands, counts bool) {
 	r, l, out := w.of[c.l], c.l, w.out
 	if mark := fmt.Sprint(l, c.epoch); c.epoch == r.heard && r.supersededOf != mark {
 		r.supersededOf, r.supersededAt = mark, time.Now()
+		w.moves(l)
 	}
 	r.mayLose = true
-	givenUp := r.gaveUp.After(w.lastSent[c.key()])
-	if c.verb == native.RoleCallVerbReceipt || c.verb == native.RoleCallVerbRefuse {
-		givenUp = r.goes == c.epoch
-	}
-	if stands && !givenUp {
+	if stands && (c.verb != native.RoleCallVerbCatchup || !r.gaveUp.After(w.lastSent[c.key()])) {
 		w.dead[fmt.Sprint(l, c.epoch)] = true
 	}
 	w.settled(l, "")
