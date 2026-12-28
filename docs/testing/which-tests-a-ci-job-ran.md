@@ -17,6 +17,8 @@ For a benchmark part such as `pmdoc_bench_test`, `test.xml` can list benchmarks 
 
 Download `bazel-bep` from the run and read `ci-failed-targets.json` for the tests and `ci-failed-targets-build.json` for the build.
 A pull request's first build has no record, because `bazel test` builds a failed part again and reports it.
+If that second attempt succeeds, the job still fails, and only its log names the failure.
+After an interruption or a passed deadline, no later command starts.
 On any other run, after a build that let no test start, `ci-failed-targets.json` describes the build and is the only record.
 The `ci` job publishes it for pull requests and merge-bot staging pushes.
 For a push to `main`, each `main-cache` job publishes the record of its part of the targets as `bazel-bep-<part>`, and `run.env` and `parts/` in the `selection` artifact name the comparison base and each part's targets.

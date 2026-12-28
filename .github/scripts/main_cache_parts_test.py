@@ -286,8 +286,11 @@ class MainCacheWorkflowTest(unittest.TestCase):
             ("pull_request", "killed", 0, -9, ("interrupted", None), ("not_started", None)),
             ("pull_request", "crashed", 0, 37, ("exited", 37), ("exited", 0)),
             ("pull_request", 124, 0, 124, ("timed_out", 124), ("not_started", None)),
+            ("pull_request", 8, 0, 8, ("interrupted", 8), ("not_started", None)),
             # The seventh value is the exit of the build of what the small tests need, which has no record.
             ("pull_request", 1, 0, 1, ("exited", 1), ("exited", 0), 1),
+            ("pull_request", 0, 0, 1, ("exited", 0), ("exited", 0), 1),
+            ("pull_request", 0, 0, 8, ("not_started", None), ("not_started", None), 8),
             ("pull_request", 0, 0, 124, ("not_started", None), ("not_started", None), 124),
             ("pull_request", 0, 0, -9, ("not_started", None), ("not_started", None), "killed"),
             ("push", 3, 0, 3, ("exited", 3), ("exited", 0)),
