@@ -199,12 +199,14 @@ func strongestAt(counter *Counter, at *time.Time, now time.Time) (observation, b
 // then 9,000 at T+10m leave 8,000 at T+11m. Of two equal counts, the one named last gives the time:
 // 9,000 at T+20m named at T+1m and 9,000 at T+40m named at T+5m give T+5m. A lower answer at an
 // entry's reset leaves its time, and an equal one moves it. Resets a second apart are two entries:
-// 8,000 at R and 9,000 at R+1s leave 9,000 at R. An ordinary answer of 0 used adds no entry, and a
-// reading of 0 at a reset still to come does. The controls: a Counter that answered the latest entry
-// gives 8,900 or its time; one that dropped an entry for a higher count at another reset gives
-// nothing at T+11m; one that kept the older time of two equal counts gives T+1m; one whose lower
-// answer moved the time gives the later time; one that merged nearby resets keeping the earlier
-// gives nothing at R.
+// 8,000 at R and 9,000 at R+1s leave 9,000 at R. A weaker count at another reset, named after a
+// stronger one, leaves the stronger: 9,000 at T+36m and then 100 at T+12m leave 9,000, and Admit
+// refuses at a ceiling of 9,000. An ordinary answer of 0 used adds no entry, and a reading of 0 at a
+// reset still to come does. The controls: a Counter that answered the latest entry gives 8,900 or
+// its time; one that answered the entry it added last gives 100 and admits; one that dropped an
+// entry for a higher count at another reset gives nothing at T+11m; one that kept the older time of
+// two equal counts gives T+1m; one whose lower answer moved the time gives the later time; one that
+// merged nearby resets keeping the earlier gives nothing at R.
 func TestStrongestAnswersTheHighestLiveCountAndItsTime(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
@@ -273,6 +275,20 @@ func TestStrongestAnswersTheHighestLiveCountAndItsTime(t *testing.T) {
 		observe(counter, at, now, 9000, reset.Add(time.Second))
 		if got, ok := strongestAt(counter, at, reset); !ok || got.used != 9000 {
 			t.Errorf("at R the strongest is %+v (%t), want the 9,000 whose reset is R+1s", got, ok)
+		}
+	})
+	t.Run("a weaker count at another reset named after a stronger one leaves the stronger", func(t *testing.T) {
+		t.Parallel()
+		counter, at := fresh()
+		observe(counter, at, now, 9000, now.Add(36*time.Minute))
+		observe(counter, at, now, 100, now.Add(12*time.Minute))
+		if got, ok := strongestAt(counter, at, now.Add(time.Minute)); !ok || got.used != 9000 || !got.reset.Equal(now.Add(36*time.Minute)) {
+			t.Errorf("after 9,000 at T+36m and then 100 at T+12m the strongest is %+v (%t), want 9,000 at T+36m", got, ok)
+		}
+		ticket, res := counter.Admit("7", Core, func(Window) int { return 9000 }, time.Hour, false)
+		if ticket != nil || res.Verdict != AtCeiling {
+			t.Errorf("after 9,000 at T+36m and then 100 at T+12m Admit answered %v with a ticket %t, want AtCeiling and none",
+				res.Verdict, ticket != nil)
 		}
 	})
 	t.Run("a reading's 0 enters and an ordinary 0 does not", func(t *testing.T) {
