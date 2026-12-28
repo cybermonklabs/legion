@@ -1,0 +1,18 @@
+diff --git a/packages/dispatch/e2e/list-parts.e2e.ts b/packages/dispatch/e2e/list-parts.e2e.ts
+index 9ec70dfa61daa7a03fd30740f6b58b53aaf0ba9f..446302179cc34ce1f8f879c88b17efef0ffe0cbf 100644
+--- a/packages/dispatch/e2e/list-parts.e2e.ts
++++ b/packages/dispatch/e2e/list-parts.e2e.ts
+@@ -589,10 +589,10 @@ test("the Inbox priority tooltip dismisses without moving focus from its tag", a
+     const page = await readerPage(alice, seeded.clock);
+     await page.goto("/");
+     const row = rowFrame(inboxListFrame(page), seeded.asks.inherits.id);
+-    const tag = listForm(row, "priority", "tag");
+-    const words = inheritedWords(seeded);
++    const words = `P0 · from ${seeded.parent.key}`;
++    const tag = row.getByRole("img", { name: words, exact: true });
+     const tooltip = page.getByRole("tooltip").filter({ hasText: words });
+-    await expect(tag).toHaveAccessibleName(words);
++    await expect(tag).toBeVisible();
+     await page.keyboard.press("Tab");
+     await tag.focus();
+     await expect(tooltip).toBeVisible();
