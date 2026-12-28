@@ -2,8 +2,8 @@
 # render, from this directory (test-rules.sh). README.md, "The rule tests", says what they give
 # and what TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot holds them to.
 #
-# Each group's input samples are the listener's, every 60 s, or the probe's, every 10 s, and every
-# evaluation is 30 s apart. A group that tests a rule of a count gives, in a promql_expr_test, the
+# Each group's input samples are the listener's or fan-out's, every 60 s, or the probe's, every 10 s,
+# and every evaluation is 30 s apart. A group that tests a rule of a count gives, in a promql_expr_test, the
 # value the rule compares with its threshold at the evaluation its alert_rule_test names, and every
 # alert that fires is listed at the evaluation it fires at and empty at each evaluation before it.
 # The input series carry the scrape's target labels (pod, instance), which every rule aggregates
@@ -636,3 +636,191 @@ tests:
       - {eval_time: 3m, alertname: envoy_probe_stopped, exp_alerts: []}
       - {eval_time: 6m, alertname: envoy_probe_delivery_overdue, exp_alerts: []}
       - {eval_time: 6m, alertname: envoy_probe_stopped, exp_alerts: []}
+
+  # Mail that has waited 3,540 s at the start waits for 3,660 s at 2m, on one of two replicas.
+  - name: 'envoy_marks_copy_unhandled_hour: mail above an hour'
+    interval: 1m
+    input_series:
+      - series: 'envoy_marks_mail_waits_seconds{pod="envoy-fanout-a",instance="10.0.0.31:9090"}'
+        values: '3540 3600 3660'
+      - series: 'envoy_marks_mail_waits_seconds{pod="envoy-fanout-b",instance="10.0.0.32:9090"}'
+        values: '0x2'
+    promql_expr_test:
+      - expr: max(envoy_marks_mail_waits_seconds)
+        eval_time: 2m
+        exp_samples:
+          - labels: '{}'
+            value: 3660
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - eval_time: 2m
+        alertname: envoy_marks_copy_unhandled_hour
+        exp_alerts:
+          - exp_annotations:
+              owner: marks
+              summary: Mail has waited for a suspended agent for an hour, or fan-out does not report.
+
+  # Mail that waits for exactly 3,600 s and is handled then fires nothing.
+  - name: 'envoy_marks_copy_unhandled_hour: mail at exactly an hour, then handled'
+    interval: 1m
+    input_series:
+      - series: 'envoy_marks_mail_waits_seconds{pod="envoy-fanout-a",instance="10.0.0.31:9090"}'
+        values: '3540 3600 0x4'
+      - series: 'envoy_marks_mail_waits_seconds{pod="envoy-fanout-b",instance="10.0.0.32:9090"}'
+        values: '0x6'
+    promql_expr_test:
+      - expr: max(envoy_marks_mail_waits_seconds)
+        eval_time: 1m
+        exp_samples:
+          - labels: '{}'
+            value: 3600
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+
+  # Both replicas stop after 1m. Their last sample leaves the range of 10 minutes at 11m, and the alert
+  # fires with the labels of the stack that the selector carries, none here.
+  - name: 'envoy_marks_copy_unhandled_hour: fan-out stops and its series ends'
+    interval: 1m
+    input_series:
+      - series: 'envoy_marks_mail_waits_seconds{pod="envoy-fanout-a",instance="10.0.0.31:9090"}'
+        values: '0x1 _x12'
+      - series: 'envoy_marks_mail_waits_seconds{pod="envoy-fanout-b",instance="10.0.0.32:9090"}'
+        values: '0x1 _x12'
+    promql_expr_test:
+      - expr: absent_over_time(envoy_marks_mail_waits_seconds[10m])
+        eval_time: 11m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 7m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 7m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 8m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 8m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 9m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 9m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 10m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - eval_time: 11m
+        alertname: envoy_marks_copy_unhandled_hour
+        exp_alerts:
+          - exp_annotations:
+              owner: marks
+              summary: Mail has waited for a suspended agent for an hour, or fan-out does not report.
+
+  # One of two owners does not name the present store from 1m on. The alert, held for 10 minutes, fires
+  # at 11m, for that owner alone.
+  - name: 'envoy_marks_owner_incomplete: one of two owners for 10 minutes'
+    interval: 1m
+    input_series:
+      - series: 'envoy_marks_owner_incomplete{owner="theorem-session",pod="envoy-fanout-a",instance="10.0.0.31:9090"}'
+        values: '0 1x12'
+      - series: 'envoy_marks_owner_incomplete{owner="legion",pod="envoy-fanout-a",instance="10.0.0.31:9090"}'
+        values: '0x13'
+      - series: 'envoy_marks_owner_incomplete{owner="theorem-session",pod="envoy-fanout-b",instance="10.0.0.32:9090"}'
+        values: '0 1x12'
+    promql_expr_test:
+      - expr: max by (owner) (envoy_marks_owner_incomplete)
+        eval_time: 11m
+        exp_samples:
+          - labels: '{owner="legion"}'
+            value: 0
+          - labels: '{owner="theorem-session"}'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 7m, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 7m30s, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 8m, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 8m30s, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 9m, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 9m30s, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 10m30s, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - eval_time: 11m
+        alertname: envoy_marks_owner_incomplete
+        exp_alerts:
+          - exp_labels:
+              owner: theorem-session
+            exp_annotations:
+              owner: marks
+              summary: An owner has not put its marks right in the present store for 10 minutes.
+
+  # An owner that writes its marks again within 2 minutes of a loss fires nothing.
+  - name: 'envoy_marks_owner_incomplete: right again after 2 minutes'
+    interval: 1m
+    input_series:
+      - series: 'envoy_marks_owner_incomplete{owner="theorem-session",pod="envoy-fanout-a",instance="10.0.0.31:9090"}'
+        values: '0 1 1 0x10'
+    promql_expr_test:
+      - expr: max by (owner) (envoy_marks_owner_incomplete)
+        eval_time: 11m
+        exp_samples:
+          - labels: '{owner="theorem-session"}'
+            value: 0
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 7m, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 7m30s, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 8m, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 8m30s, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 9m, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 9m30s, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 10m30s, alertname: envoy_marks_owner_incomplete, exp_alerts: []}
+      - {eval_time: 11m, alertname: envoy_marks_owner_incomplete, exp_alerts: []}

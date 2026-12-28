@@ -12,7 +12,10 @@ exports_files(
         "delivery.rules.rendered.yaml",
         "delivery.rules.test.yaml",
     ],
-    visibility = ["//packages/envoy/alertrules:__pkg__"],
+    visibility = [
+        "//packages/envoy/alertrules:__pkg__",
+        "//packages/envoy/marks/markcheck:__pkg__",
+    ],
 )
 
 deadline_test(
@@ -30,6 +33,7 @@ deadline_test(
         "//packages/envoy/alerts/check:check_binary",
         "//packages/envoy/cmd/envoy-probe:testdata/served-series.txt",
         "//packages/envoy/cmd/listener:testdata/served-series.txt",
+        "//packages/envoy/internal/fanout/marks:testdata/served-series.txt",
         "@promtool_linux_amd64//:promtool",
     ],
     env = {
