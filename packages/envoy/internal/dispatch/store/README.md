@@ -228,11 +228,6 @@ With the step off, a release's required migrations and release passes, lock wait
 With the step on, the migrate Job's deadline bounds the run instead, but not a statement that PostgreSQL already runs.
 Kubernetes marks a rollout as failed at the Deployment's progress deadline but takes no other action, so a migration, build or drop can still be running after that mark.
 
-A read-only token can carry a cut, the past time that its reads answer as of (`internal/dispatch/asof`).
-Under a cut the pool refuses each connection that it hands out and each copy, because a connection sends statements that nothing binds, and a copy writes: the pool asks its decorators first (`Conn.CheckContext`), and the cut decorator answers `asof.RefusedAtCutError`.
-`Acquire`, `AcquireFunc`, `ReadSnapshot`, `Listener`, `Dedicated`, `CopyFrom`, `BeginTx` with a begin query of the caller's own (`pgx.TxOptions.BeginQuery`, which sets its own access mode) and a transaction's `CopyFrom` and `Prepare` return that error, a transaction's `Conn` and `LargeObjects` panic with it, and `AcquireAllIdle` takes no connection.
-The pools that `Outbox` and `TextTrees` hand out, and the delivery relay's, send through the shared pool's decorators.
-
 [Two builds at once](../../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) gives the compatibility rules for the other shared surfaces.
 
 **A migration that adds a column or a table grants the read role the columns it may read.**
