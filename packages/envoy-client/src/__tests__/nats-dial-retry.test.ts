@@ -310,12 +310,16 @@ describe("natsDialBudget", () => {
   });
 });
 
-function brokerCredential(drops: readonly boolean[] = []) {
+function brokerCredential(drops: readonly boolean[] = [], asksAgain = 0) {
   const seen = { refused: [] as string[], admitted: [] as (number | undefined)[], trades: 0 };
   const broker = {
     refused: (code: string): BrokerTokenRefusal => {
       seen.refused.push(code);
-      return { droppedBefore: false, dropped: drops[seen.refused.length - 1] === true };
+      return {
+        droppedBefore: false,
+        dropped: drops[seen.refused.length - 1] === true,
+        ...(seen.refused.length <= asksAgain ? { asksAgain: true } : {}),
+      };
     },
     admitted: (dialedAt?: number) => {
       seen.admitted.push(dialedAt);
@@ -408,6 +412,15 @@ describe("connectNats with a broker token", () => {
     expect(seen.admitted).toHaveLength(1);
     expect(seen.admitted[0]).toBeGreaterThanOrEqual(started);
     expect(seen.admitted[0]).toBeLessThanOrEqual(Date.now());
+  });
+
+  test("a refusal of a token to try again takes the token anew before the next dial, and drops none", async () => {
+    const { credential, seen } = brokerCredential([], 2);
+    const run = await scriptedDials([REFUSED, REFUSED, REFUSED], { credential, random: () => 0 });
+    expect(run.opened).toBe(true);
+    expect(run.delays).toEqual([2_000, 4_000, 8_000]);
+    expect(run.dropsAt).toEqual([]);
+    expect(seen.trades).toBe(2);
   });
 
   test("asks the credential only of an authorization refusal, and waits on the backoff for the account's lapse too", async () => {

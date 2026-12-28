@@ -875,6 +875,109 @@ describe("keepNatsCredential with a refused live token", () => {
   });
 });
 
+describe("a broker token to try again", () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  test("the keeper trades again each half minute, and reconnects only on a token without the problem", async () => {
+    const broker = stubBroker(600);
+    const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_a");
+    await credential.ready();
+    credential.authenticator("nonce-1");
+    const fake = fakeConnection(() => credential.authenticator("nonce-again"));
+    const warnings: string[] = [];
+    const stop = keepNatsCredential(fake.connection, credential, (text) => warnings.push(text));
+    const landed = async (trades: number): Promise<void> => {
+      await turnsUntil(`trade ${trades} landed`, () => credential.tokenGeneration() === trades);
+      await turn();
+    };
+    try {
+      broker.state.pathProblem = "try_again";
+      jest.advanceTimersByTime(300_000);
+      await landed(2);
+      for (const trades of [3, 4]) {
+        jest.advanceTimersByTime(29_999);
+        await turn();
+        expect(broker.state.trades).toBe(trades - 1);
+        jest.advanceTimersByTime(1);
+        await landed(trades);
+      }
+      expect(fake.reconnects).toEqual([]);
+      broker.state.pathProblem = "";
+      jest.advanceTimersByTime(30_000);
+      await turnsUntil("reconnected with the token without the problem", () => {
+        return fake.reconnects.length > 0;
+      });
+      expect(broker.state.trades).toBe(5);
+      jest.advanceTimersByTime(299_999);
+      await turn();
+      expect(broker.state.trades).toBe(5);
+      expect(fake.reconnects.length).toBe(1);
+      expect(warnings).toEqual([]);
+    } finally {
+      stop();
+    }
+  });
+
+  test("refusals of it drop nothing and trade nothing before the half minute", async () => {
+    const broker = stubBroker(600);
+    broker.state.pathProblem = "try_again";
+    const { credential, dropped } = askedOf(
+      brokerNatsCredential(podEnvironment(broker.url), "ses_a")
+    );
+    await credential.ready();
+    credential.authenticator("nonce-1");
+    const fake = fakeConnection(() => credential.authenticator("nonce-again"));
+    const warnings: string[] = [];
+    const stop = keepNatsCredential(fake.connection, credential, (text) => warnings.push(text));
+    try {
+      for (let refusal = 0; refusal < 4; refusal += 1) {
+        fake.push("error", "AUTHORIZATION_VIOLATION");
+        await readerAtRest(fake);
+        jest.advanceTimersByTime(7_000);
+        await turn();
+      }
+      expect(dropped).toEqual([]);
+      expect(broker.state.trades).toBe(1);
+      expect(warnings).toEqual([
+        "the NATS server refused the connection's broker token (AUTHORIZATION_VIOLATION): the auth service cannot tell the session's mail path now; the connection keeps redialling, and another token is traded every 30 s until it can",
+      ]);
+      broker.state.pathProblem = "";
+      jest.advanceTimersByTime(2_000);
+      await turnsUntil("reconnected with the token traded at the half minute", () => {
+        return fake.reconnects.length > 0;
+      });
+      expect(broker.state.trades).toBe(2);
+    } finally {
+      stop();
+    }
+  });
+
+  test("a dial that waits for a token trades again once the half minute is over", async () => {
+    const broker = stubBroker(600);
+    broker.state.pathProblem = "try_again";
+    const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_a");
+    await credential.ready();
+    jest.advanceTimersByTime(29_999);
+    await credential.ready();
+    expect(broker.state.trades).toBe(1);
+    broker.state.pathProblem = "";
+    jest.advanceTimersByTime(1);
+    await credential.ready();
+    expect(broker.state.trades).toBe(2);
+    expect(credential.authenticator("nonce-1")).toMatchObject({
+      auth_token: broker.state.minted[1]?.value,
+    });
+    jest.advanceTimersByTime(60_000);
+    await credential.ready();
+    expect(broker.state.trades).toBe(2);
+  });
+});
+
 describe("followNatsCredential within a bound", () => {
   beforeEach(() => {
     jest.useFakeTimers();

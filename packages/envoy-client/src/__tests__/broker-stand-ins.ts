@@ -134,6 +134,7 @@ export function natsBrokerStandIns(prefix: string) {
       trades: 0,
       seconds: lifeSeconds,
       badProofs: 0,
+      pathProblem: "",
     };
     const server = Bun.serve({
       port: 0,
@@ -195,6 +196,7 @@ export function natsBrokerStandIns(prefix: string) {
           issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
           token_type: "DPoP",
           expires_in: state.seconds,
+          ...(state.pathProblem === "" ? {} : { envoy_path_problem: state.pathProblem }),
         });
       },
     });

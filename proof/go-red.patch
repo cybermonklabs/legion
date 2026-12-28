@@ -1,0 +1,423 @@
+diff --git a/packages/envoy/internal/cipherclient/brokerclient.go b/packages/envoy/internal/cipherclient/brokerclient.go
+index 63e564784a..ab93803d19 100644
+--- a/packages/envoy/internal/cipherclient/brokerclient.go
++++ b/packages/envoy/internal/cipherclient/brokerclient.go
+@@ -40,23 +40,8 @@ const (
+ 	maxRetryAfter         = time.Minute
+ 	callBound             = 2 * time.Minute
+ 	issuerUnavailable     = "ISSUER_UNAVAILABLE"
+-
+-	formPaths     = "envoy_paths"
+-	formReplaces  = "envoy_replaces"
+-	replacedNamed = 16
+ )
+ 
+-// PathTryAgain is the Token.PathProblem of an answer that could not tell the session's mail path.
+-// The hub refuses such a token for good, so a Client asks for another one every PathAskEvery.
+-const PathTryAgain = "try_again"
+-
+-// PathAskEvery is how far apart a client asks for a new token because the hub refuses the one it
+-// has.
+-const PathAskEvery = 30 * time.Second
+-
+-// Token is one of the broker's access tokens. Path is the session's mail path and PathProblem why
+-// its program gets no mail with this token, each as the broker words it and "" where it said none:
+-// with a problem and no path the path is unknown, and with neither the broker told nothing of it.
+ type Token struct {
+ 	AccessToken         string
+ 	TokenType           string
+@@ -155,10 +140,6 @@ type outageGate struct {
+ 	outage *UnavailableError
+ }
+ 
+-// Config is what a Client trades and for whom. Paths are the mail paths that the session's program
+-// can run. Replaces are the sessions that this one replaces, the newest first: each trade names the
+-// first 16 until the session is admitted at the hub (Client.Admitted). A trade says nothing of
+-// either where it is empty.
+ type Config struct {
+ 	BrokerURL            cipheraddr.Address
+ 	Key                  *ecdsa.PrivateKey
+@@ -191,9 +172,6 @@ type Client struct {
+ 	scope                string
+ 	asOf                 string
+ 	approveRequest       bool
+-	paths                string
+-	replaces             string
+-	admitted             atomic.Bool
+ 	http                 *http.Client
+ 	userAgent            string
+ 	log                  *slog.Logger
+@@ -233,8 +211,6 @@ func New(cfg Config) (*Client, error) {
+ 		scope:                cfg.Scope,
+ 		asOf:                 cfg.AsOf,
+ 		approveRequest:       cfg.ApproveRequest,
+-		paths:                strings.Join(cfg.Paths, " "),
+-		replaces:             strings.Join(cfg.Replaces[:min(len(cfg.Replaces), replacedNamed)], " "),
+ 		http:                 cfg.HTTP,
+ 		userAgent:            cfg.UserAgent,
+ 		log:                  cfg.Log,
+@@ -366,10 +342,7 @@ func (c *Client) Drop(token *Token) {
+ 	}
+ }
+ 
+-// Admitted tells the client that the hub admitted a connection of its session: no later trade names
+-// the sessions that this one replaces. natscred.Session tells it of each admission, and a host that
+-// presents the client's tokens to the hub in another way tells it itself.
+-func (c *Client) Admitted() { c.admitted.Store(true) }
++func (c *Client) Admitted() {}
+ 
+ func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token) error) error {
+ 	if c.file != nil {
+@@ -377,13 +350,12 @@ func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token)
+ 	}
+ 	wait := defaultRetryWait
+ 	var since, logged time.Time
+-	var last *Token
+ 	for {
+ 		if !c.waitOutage(ctx) {
+ 			return nil
+ 		}
+ 		c.mu.Lock()
+-		token, err := c.tradeAfter(ctx, last)
++		token, err := c.tradeHeld(ctx)
+ 		held := c.held.Load()
+ 		c.mu.Unlock()
+ 		switch {
+@@ -394,7 +366,6 @@ func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token)
+ 			}
+ 			wait = defaultRetryWait
+ 			since, logged = time.Time{}, time.Time{}
+-			last = token
+ 			if err := onToken(ctx, token); err != nil {
+ 				return err
+ 			}
+@@ -434,15 +405,6 @@ func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token)
+ 	}
+ }
+ 
+-func (c *Client) tradeAfter(ctx context.Context, last *Token) (*Token, error) {
+-	if last != nil && last.PathProblem == PathTryAgain {
+-		if held := c.held.Load(); held != nil && c.now().Before(held.renewsAt) {
+-			return held, nil
+-		}
+-	}
+-	return c.tradeHeld(ctx)
+-}
+-
+ func (c *Client) RenewalAt(token *Token) time.Time {
+ 	if token.renewsAt.IsZero() {
+ 		return c.renewalAt(token, c.now())
+@@ -480,9 +442,6 @@ func credentialDueAt(token *Token) (due time.Time, named bool) {
+ 
+ func (c *Client) renewalAt(token *Token, now time.Time) time.Time {
+ 	at := halfLeft(token.Expiry, now)
+-	if again := now.Add(PathAskEvery); token.PathProblem == PathTryAgain && again.Before(at) {
+-		at = again
+-	}
+ 	if due, named := credentialDueAt(token); named && token.CredentialExpiresAt.After(now) {
+ 		if credential := renewalBy(due, token.CredentialExpiresAt, now); credential.Before(at) {
+ 			at = credential
+@@ -510,9 +469,6 @@ func renewalBy(due, end, now time.Time) time.Time {
+ 
+ func retryStep(wait, outage time.Duration, held *Token, now time.Time) time.Duration {
+ 	if held != nil && now.Before(held.Expiry) {
+-		if held.PathProblem == PathTryAgain {
+-			return max(held.renewsAt.Sub(now), outage)
+-		}
+ 		wait = min(wait, max(liveRetryLeast, held.Expiry.Sub(now)/2))
+ 	}
+ 	return max(wait, outage)
+@@ -557,12 +513,6 @@ func (c *Client) tradeHeld(ctx context.Context) (*Token, error) {
+ 		c.held.Store(token)
+ 	case IsFinalRefusal(err):
+ 		c.held.Store(nil)
+-	case ctx.Err() == nil:
+-		if held := c.held.Load(); held != nil && held.PathProblem == PathTryAgain {
+-			later := *held
+-			later.renewsAt = c.now().Add(PathAskEvery)
+-			c.held.Store(&later)
+-		}
+ 	}
+ 	return token, err
+ }
+@@ -593,12 +543,6 @@ func (c *Client) trade(ctx context.Context) (*Token, error) {
+ 	if c.approveRequest {
+ 		form.Set(oauthwire.FormApprove, "true")
+ 	}
+-	if c.paths != "" {
+-		form.Set(formPaths, c.paths)
+-	}
+-	if c.replaces != "" && !c.admitted.Load() {
+-		form.Set(formReplaces, c.replaces)
+-	}
+ 	if c.noLauncherCredential {
+ 		form.Set(oauthwire.FormLauncherCredential, oauthwire.FormLauncherCredentialDeclined)
+ 	}
+@@ -637,8 +581,6 @@ type tokenAnswer struct {
+ 		ExpiresAt       json.RawMessage `json:"expires_at"`
+ 		VerificationURI string          `json:"verification_uri"`
+ 	} `json:"approve_request"`
+-	Path             string `json:"envoy_path"`
+-	PathProblem      string `json:"envoy_path_problem"`
+ 	Error            string `json:"error"`
+ 	ErrorDescription string `json:"error_description"`
+ 	Code             string `json:"code"`
+@@ -877,8 +819,6 @@ func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
+ 		Expiry:       now.Add(time.Duration(seconds) * time.Second),
+ 		CredentialID: answer.CredentialID,
+ 		Scope:        answer.Scope,
+-		Path:         answer.Path,
+-		PathProblem:  answer.PathProblem,
+ 	}
+ 	if answer.CredentialExpiresAt != "" {
+ 		expires, err := time.Parse(time.RFC3339, answer.CredentialExpiresAt)
+diff --git a/packages/envoy/internal/cipherclient/tokenfile.go b/packages/envoy/internal/cipherclient/tokenfile.go
+index 06ffad8b43..f38b420fee 100644
+--- a/packages/envoy/internal/cipherclient/tokenfile.go
++++ b/packages/envoy/internal/cipherclient/tokenfile.go
+@@ -68,8 +68,6 @@ func (f *tokenFile) token(session string, now func() time.Time) (*Token, error)
+ 		TokenType   string    `json:"token_type"`
+ 		Expiry      time.Time `json:"expires_at"`
+ 		Session     string    `json:"session"`
+-		Path        string    `json:"envoy_path"`
+-		PathProblem string    `json:"envoy_path_problem"`
+ 	}
+ 	if err := json.Unmarshal(data, &file); err != nil || !validFileAccessToken(file.AccessToken) || file.TokenType != "DPoP" || file.Expiry.IsZero() {
+ 		return nil, fmt.Errorf("token file %s does not hold a DPoP access token with an RFC 3339 expiry", f.name)
+@@ -80,7 +78,7 @@ func (f *tokenFile) token(session string, now func() time.Time) (*Token, error)
+ 	if !now().Before(file.Expiry) {
+ 		return nil, fmt.Errorf("token file %s holds an expired token", f.name)
+ 	}
+-	return &Token{AccessToken: file.AccessToken, TokenType: file.TokenType, Expiry: file.Expiry, Path: file.Path, PathProblem: file.PathProblem}, nil
++	return &Token{AccessToken: file.AccessToken, TokenType: file.TokenType, Expiry: file.Expiry}, nil
+ }
+ 
+ func validFileAccessToken(token string) bool {
+diff --git a/packages/envoy/natscred/session.go b/packages/envoy/natscred/session.go
+index 329c0d5664..8dc829f156 100644
+--- a/packages/envoy/natscred/session.go
++++ b/packages/envoy/natscred/session.go
+@@ -3,7 +3,6 @@ package natscred
+ import (
+ 	"context"
+ 	"crypto/ecdsa"
+-	"errors"
+ 	"fmt"
+ 	"sync"
+ 	"time"
+@@ -43,52 +42,27 @@ const placeholderJWT = "-"
+ 
+ const signTimeout = 10 * time.Second
+ 
+-// Session is the credential of client's session: each login presents the client's token with a proof
+-// of its key, and the Keeper reconnects the connection with each renewed token. When the server
+-// refuses a token for the second time, the client drops it and trades for another, once until the
+-// server admits the session, and it is told of each admission (cipherclient.Client.Admitted).
+-//
+-// The option learns of both from ConnectedCB, ReconnectedCB and ReconnectErrCB, and calls the handler
+-// that each holds already, so a host sets its own handlers of these three before it applies the
+-// option. nats.go tells a refused first connection to the caller of Connect alone, unless it retries
+-// that connection (RetryOnFailedConnect), so a login that no handler has answered by the time the
+-// option is applied to another connection counts as refused.
+ func Session(client *cipherclient.Client) (nats.Option, Keeper) {
+ 	credential := &sessionCredential{
+-		key:      client.Key(),
+-		current:  client.Token,
+-		run:      client.Run,
+-		renewal:  client.RenewalAt,
+-		now:      client.Now,
+-		drop:     client.Drop,
+-		admitted: client.Admitted,
++		key:     client.Key(),
++		current: client.Token,
++		run:     client.Run,
++		renewal: client.RenewalAt,
++		now:     client.Now,
+ 	}
+ 	return credential.option(), credential
+ }
+ 
+-const refusalsBeforeDrop = 2
+-
+ type sessionCredential struct {
+-	key      *ecdsa.PrivateKey
+-	current  func(context.Context) (*cipherclient.Token, error)
+-	run      func(context.Context, func(context.Context, *cipherclient.Token) error) error
+-	renewal  func(*cipherclient.Token) time.Time
+-	now      func() time.Time
+-	drop     func(*cipherclient.Token)
+-	admitted func()
++	key     *ecdsa.PrivateKey
++	current func(context.Context) (*cipherclient.Token, error)
++	run     func(context.Context, func(context.Context, *cipherclient.Token) error) error
++	renewal func(*cipherclient.Token) time.Time
++	now     func() time.Time
+ 
+ 	mu        sync.Mutex
+-	presented *cipherclient.Token
+-	refusals  sessionRefusals
+-}
+-
+-type sessionRefusals struct {
+-	unanswered bool
+-	token      string
+-	count      int
+-	dropped    bool
+-	askFailed  error
+-	askAgain   time.Time
++	presented string
++	expiry    time.Time
+ }
+ 
+ func (c *sessionCredential) option() nats.Option {
+@@ -96,93 +70,13 @@ func (c *sessionCredential) option() nats.Option {
+ 		nats.UserJWT(func() (string, error) { return placeholderJWT, nil }, c.sign),
+ 		nats.TokenHandler(c.token),
+ 		nats.IgnoreAuthErrorAbort(),
+-		c.follow,
+ 	)
+ }
+ 
+-func (c *sessionCredential) follow(o *nats.Options) error {
+-	c.mu.Lock()
+-	unanswered := c.refusals.unanswered
+-	c.mu.Unlock()
+-	if unanswered {
+-		c.failed(nats.ErrAuthorization)
+-	}
+-	connected, reconnected, failed := o.ConnectedCB, o.ReconnectedCB, o.ReconnectErrCB
+-	o.ConnectedCB = func(nc *nats.Conn) {
+-		c.admit()
+-		if connected != nil {
+-			connected(nc)
+-		}
+-	}
+-	o.ReconnectedCB = func(nc *nats.Conn) {
+-		c.admit()
+-		if reconnected != nil {
+-			reconnected(nc)
+-		}
+-	}
+-	o.ReconnectErrCB = func(nc *nats.Conn, err error) {
+-		c.failed(err)
+-		if failed != nil {
+-			failed(nc, err)
+-		}
+-	}
+-	return nil
+-}
+-
+-func (c *sessionCredential) admit() {
+-	c.mu.Lock()
+-	c.refusals = sessionRefusals{}
+-	c.mu.Unlock()
+-	c.admitted()
+-}
+-
+-func (c *sessionCredential) failed(err error) {
+-	c.mu.Lock()
+-	c.refusals.unanswered = false
+-	refused := c.presented
+-	drop := errors.Is(err, nats.ErrAuthorization) && refused != nil && c.refusals.drops(refused)
+-	c.mu.Unlock()
+-	if drop {
+-		c.drop(refused)
+-	}
+-}
+-
+-func (r *sessionRefusals) drops(refused *cipherclient.Token) bool {
+-	if refused.PathProblem == cipherclient.PathTryAgain {
+-		return false
+-	}
+-	if refused.AccessToken != r.token {
+-		r.token, r.count = refused.AccessToken, 0
+-	}
+-	r.count++
+-	if r.count < refusalsBeforeDrop || r.dropped {
+-		return false
+-	}
+-	r.dropped = true
+-	return true
+-}
+-
+-func (c *sessionCredential) ask() (*cipherclient.Token, error) {
+-	c.mu.Lock()
+-	failed, again := c.refusals.askFailed, c.refusals.askAgain
+-	c.mu.Unlock()
+-	if failed != nil && c.now().Before(again) {
+-		return nil, failed
+-	}
++func (c *sessionCredential) sign(nonce []byte) ([]byte, error) {
+ 	ctx, cancel := context.WithTimeout(context.Background(), signTimeout)
+ 	defer cancel()
+ 	token, err := c.current(ctx)
+-	c.mu.Lock()
+-	defer c.mu.Unlock()
+-	c.refusals.askFailed = nil
+-	if c.refusals.dropped {
+-		c.refusals.askFailed, c.refusals.askAgain = err, c.now().Add(cipherclient.PathAskEvery)
+-	}
+-	return token, err
+-}
+-
+-func (c *sessionCredential) sign(nonce []byte) ([]byte, error) {
+-	token, err := c.ask()
+ 	if err != nil {
+ 		return nil, fmt.Errorf("natscred: no broker access token for this session: %w", err)
+ 	}
+@@ -191,7 +85,7 @@ func (c *sessionCredential) sign(nonce []byte) ([]byte, error) {
+ 		return nil, err
+ 	}
+ 	c.mu.Lock()
+-	c.presented, c.refusals.unanswered = token, true
++	c.presented, c.expiry = token.AccessToken, token.Expiry
+ 	c.mu.Unlock()
+ 	return []byte(proof), nil
+ }
+@@ -204,10 +98,7 @@ func (c *sessionCredential) token() string {
+ func (c *sessionCredential) presentedToken() (string, time.Time) {
+ 	c.mu.Lock()
+ 	defer c.mu.Unlock()
+-	if c.presented == nil {
+-		return "", time.Time{}
+-	}
+-	return c.presented.AccessToken, c.presented.Expiry
++	return c.presented, c.expiry
+ }
+ 
+ func (c *sessionCredential) Keep(ctx context.Context, nc *nats.Conn) {
+@@ -223,9 +114,6 @@ type reconnector interface {
+ func (c *sessionCredential) onToken(conn reconnector) func(context.Context, *cipherclient.Token) error {
+ 	first := true
+ 	return func(_ context.Context, token *cipherclient.Token) error {
+-		if token.PathProblem == cipherclient.PathTryAgain {
+-			return nil
+-		}
+ 		presented, expiry := c.presentedToken()
+ 		outlives := first && expiry.After(c.renewal(token))
+ 		first = false
+diff --git a/packages/envoy/natscred/export_test.go b/packages/envoy/natscred/export_test.go
+index 32ae6f0ac2..9ae5c47ade 100644
+--- a/packages/envoy/natscred/export_test.go
++++ b/packages/envoy/natscred/export_test.go
+@@ -18,17 +18,17 @@ func SessionFrom(key *ecdsa.PrivateKey, current func(context.Context) (string, e
+ 			return nil, err
+ 		}
+ 		return &cipherclient.Token{AccessToken: token}, nil
+-	}, now: time.Now, drop: func(*cipherclient.Token) {}, admitted: func() {}}
++	}, now: time.Now}
+ 	return credential.option(), credential.sign
+ }
+ 
+ func SessionKeeper(run func(context.Context, func(context.Context, *cipherclient.Token) error) error,
+ 	renewal func(*cipherclient.Token) time.Time, presented *cipherclient.Token) Keeper {
+-	return &sessionCredential{run: run, renewal: renewal, presented: presented}
++	return &sessionCredential{run: run, renewal: renewal, presented: presented.AccessToken, expiry: presented.Expiry}
+ }
+ 
+ func SessionDecision(renewal func(*cipherclient.Token) time.Time, presented *cipherclient.Token, conn reconnector) func(context.Context, *cipherclient.Token) error {
+-	credential := &sessionCredential{renewal: renewal, presented: presented}
++	credential := &sessionCredential{renewal: renewal, presented: presented.AccessToken, expiry: presented.Expiry}
+ 	return credential.onToken(conn)
+ }
+ 

@@ -1,0 +1,294 @@
+package natscred_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
+)
+
+type sessionHub struct {
+	url    string
+	client *cipherclient.Client
+	clock  *clocktest.Fake
+
+	mu        sync.Mutex
+	admits    []string
+	presented []string
+	trades    []url.Values
+}
+
+type tradeAnswer struct {
+	status  int
+	problem string
+}
+
+func newSessionHub(t *testing.T, answers ...tradeAnswer) *sessionHub {
+	t.Helper()
+	key, err := proof.NewKey()
+	require.NoError(t, err)
+	hub := &sessionHub{clock: clocktest.New(time.Now())}
+	live := liveFor(thumbprint(t, key), func(token string) bool {
+		hub.mu.Lock()
+		defer hub.mu.Unlock()
+		hub.presented = append(hub.presented, token)
+		return slices.Contains(hub.admits, token)
+	})
+	hub.url = newRig(t, func(ctx context.Context, token string) (oauthwire.Introspection, error) { return live(ctx, token) }, nil).url
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			t.Errorf("parse the trade: %v", err)
+		}
+		hub.mu.Lock()
+		hub.trades = append(hub.trades, r.PostForm)
+		trade := len(hub.trades)
+		hub.mu.Unlock()
+		answer := tradeAnswer{status: http.StatusOK}
+		if trade <= len(answers) {
+			answer = answers[trade-1]
+		}
+		body := map[string]any{"access_token": fmt.Sprintf("tok-%d", trade), "token_type": "DPoP", "expires_in": 900}
+		if answer.problem != "" {
+			body["envoy_path_problem"] = answer.problem
+		}
+		if answer.status != http.StatusOK {
+			body = map[string]any{"error": "server_error"}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(answer.status)
+		_ = json.NewEncoder(w).Encode(body)
+	}))
+	t.Cleanup(broker.Close)
+	identity := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(identity, []byte("pod-token"), 0o600))
+	hub.client, err = cipherclient.New(cipherclient.Config{
+		BrokerURL: cipheraddr.New(broker.URL), Key: key, Subject: cipherclient.NewProjectedToken(identity), Session: "ses_a",
+		Paths: []string{"legacy", "native"}, Replaces: []string{"ses_before"},
+		Now: hub.clock.Now, After: hub.clock.After,
+	})
+	require.NoError(t, err)
+	return hub
+}
+
+func (h *sessionHub) admit(tokens ...string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.admits = tokens
+}
+
+func (h *sessionHub) seen() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.presented)
+}
+
+func (h *sessionHub) times(token string) int {
+	return len(slices.DeleteFunc(h.seen(), func(seen string) bool { return seen != token }))
+}
+
+func (h *sessionHub) asked() []url.Values {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.trades)
+}
+
+type hostHandlers struct {
+	failed    atomic.Int64
+	connected atomic.Int64
+	option    nats.Option
+}
+
+func hostsHandlers(t *testing.T) *hostHandlers {
+	t.Helper()
+	handlers := &hostHandlers{}
+	handled := make(chan struct{}, 1<<16)
+	ended := t.Context()
+	handlers.option = func(o *nats.Options) error {
+		o.Timeout = 10 * time.Second
+		o.MaxReconnect = -1
+		o.ConnectedCB = func(*nats.Conn) { handlers.connected.Add(1) }
+		o.ReconnectedCB = func(*nats.Conn) { handlers.connected.Add(1) }
+		o.ReconnectErrCB = func(*nats.Conn, error) {
+			handlers.failed.Add(1)
+			handled <- struct{}{}
+		}
+		o.CustomReconnectDelayCB = func(int) time.Duration {
+			select {
+			case <-handled:
+			case <-ended.Done():
+			}
+			return 5 * time.Millisecond
+		}
+		return nil
+	}
+	return handlers
+}
+
+func (h *hostHandlers) awaitConnected(t *testing.T, what string, times int64) {
+	t.Helper()
+	testwait.Eventually(t, what, func() bool { return h.connected.Load() == times })
+}
+
+func (h *hostHandlers) awaitFailed(t *testing.T, more int64) {
+	t.Helper()
+	until := h.failed.Load() + more
+	testwait.Eventually(t, fmt.Sprintf("%d more failed dials", more), func() bool { return h.failed.Load() >= until })
+}
+
+func TestASessionAsksForATokenAtItsSecondRefusalOnceUntilItIsAdmitted(t *testing.T) {
+	hub := newSessionHub(t)
+	hub.admit("tok-1")
+	handlers := hostsHandlers(t)
+	option, _ := natscred.Session(hub.client)
+	nc, err := nats.Connect(hub.url, handlers.option, option)
+	require.NoError(t, err)
+	t.Cleanup(nc.Close)
+	handlers.awaitConnected(t, "the first admission", 1)
+
+	hub.admit()
+	require.NoError(t, nc.ForceReconnect())
+	handlers.awaitFailed(t, 8)
+	require.Equal(t, 3, hub.times("tok-1"), "the logins by the first token: the admitted one and two that were refused")
+	require.GreaterOrEqual(t, hub.times("tok-2"), 5, "the logins by the token that the second refusal asked for")
+	require.Len(t, hub.asked(), 2, "the refusals after the second one asked for a token too")
+
+	hub.admit("tok-2")
+	handlers.awaitConnected(t, "the admission by the second token", 2)
+	refused := hub.times("tok-2")
+	hub.admit("tok-3")
+	require.NoError(t, nc.ForceReconnect())
+	handlers.awaitConnected(t, "the admission by the token that the second refusal after an admission asked for", 3)
+	require.Equal(t, refused+2, hub.times("tok-2"), "the logins by the second token after its admission")
+	require.Len(t, hub.asked(), 3)
+}
+
+func TestARefusedFirstConnectionAsksForATokenAtItsSecondRefusal(t *testing.T) {
+	nothing := func(string) (string, bool) { return "", false }
+	for _, row := range []struct {
+		name string
+		dial func(t *testing.T, hub *sessionHub, option nats.Option) (*nats.Conn, error)
+	}{
+		{"a connection that retries its first dial", func(t *testing.T, hub *sessionHub, option nats.Option) (*nats.Conn, error) {
+			return nats.Connect(hub.url, hostsHandlers(t).option, nats.RetryOnFailedConnect(true), option)
+		}},
+		{"a host that connects again", func(t *testing.T, hub *sessionHub, option nats.Option) (*nats.Conn, error) {
+			for range 2 {
+				_, err := nats.Connect(hub.url, nats.Timeout(10*time.Second), option)
+				require.ErrorIs(t, err, nats.ErrAuthorization)
+			}
+			return nats.Connect(hub.url, nats.Timeout(10*time.Second), option)
+		}},
+		{"a dial of the bus", func(t *testing.T, hub *sessionHub, option nats.Option) (*nats.Conn, error) {
+			between := clocktest.New(time.Now())
+			between.MoveAtEachArm(t)
+			return bus.Dial("example-session", []string{hub.url}, nothing, bus.WithCredential(option, nil), bus.WithDialClock(between))
+		}},
+		{"a dial of the bus in the background", func(t *testing.T, hub *sessionHub, option nats.Option) (*nats.Conn, error) {
+			ordered := func(o *nats.Options) error {
+				theirs := o.ReconnectErrCB
+				require.NotNil(t, theirs, "the bus set no handler of a failed redial before the credential's option")
+				if err := hostsHandlers(t).option(o); err != nil {
+					return err
+				}
+				ours := o.ReconnectErrCB
+				o.ReconnectErrCB = func(nc *nats.Conn, err error) {
+					theirs(nc, err)
+					ours(nc, err)
+				}
+				return option(o)
+			}
+			return bus.Dial("example-session", []string{hub.url}, nothing, bus.WithCredential(ordered, nil), bus.WithConnectInBackground())
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			hub := newSessionHub(t)
+			hub.admit("tok-2")
+			option, _ := natscred.Session(hub.client)
+			nc, err := row.dial(t, hub, option)
+			require.NoError(t, err)
+			t.Cleanup(nc.Close)
+			testwait.Eventually(t, "the connection by the second token", nc.IsConnected)
+			require.Equal(t, []string{"tok-1", "tok-1", "tok-2"}, hub.seen())
+			require.Len(t, hub.asked(), 2)
+		})
+	}
+}
+
+func TestARefusedTokenToTryAgainIsAskedForNoSoonerThanEachHalfMinute(t *testing.T) {
+	hub := newSessionHub(t, tradeAnswer{http.StatusOK, "try_again"}, tradeAnswer{http.StatusOK, "try_again"})
+	hub.admit("tok-3")
+	handlers := hostsHandlers(t)
+	option, _ := natscred.Session(hub.client)
+	nc, err := nats.Connect(hub.url, handlers.option, nats.RetryOnFailedConnect(true), option)
+	require.NoError(t, err)
+	t.Cleanup(nc.Close)
+	for asked := 1; asked <= 2; asked++ {
+		handlers.awaitFailed(t, 5)
+		hub.clock.Advance(29 * time.Second)
+		handlers.awaitFailed(t, 5)
+		require.Len(t, hub.asked(), asked, "a refusal asked for a token inside the half minute")
+		hub.clock.Advance(time.Second)
+		testwait.Eventually(t, "the trade at the half minute", func() bool { return len(hub.asked()) == asked+1 })
+	}
+	handlers.awaitConnected(t, "the admission by the token without the problem", 1)
+}
+
+func TestAnAskThatFailedAfterARefusalIsMadeAgainNoSoonerThanAHalfMinuteLater(t *testing.T) {
+	hub := newSessionHub(t, tradeAnswer{status: http.StatusOK}, tradeAnswer{status: http.StatusInternalServerError})
+	hub.admit("tok-3")
+	handlers := hostsHandlers(t)
+	option, _ := natscred.Session(hub.client)
+	nc, err := nats.Connect(hub.url, handlers.option, nats.RetryOnFailedConnect(true), option)
+	require.NoError(t, err)
+	t.Cleanup(nc.Close)
+	handlers.awaitFailed(t, 8)
+	hub.clock.Advance(29 * time.Second)
+	handlers.awaitFailed(t, 5)
+	require.Len(t, hub.asked(), 2, "a redial repeated the ask that failed inside the half minute")
+	require.Equal(t, []string{"tok-1", "tok-1"}, hub.seen(), "the dropped token was presented again")
+	hub.clock.Advance(time.Second)
+	handlers.awaitConnected(t, "the admission by the token of the ask after the failed one", 1)
+	require.Len(t, hub.asked(), 3)
+}
+
+func TestAnAdmissionEndsTheNamingOfReplacedSessions(t *testing.T) {
+	hub := newSessionHub(t)
+	hub.admit("tok-2")
+	handlers := hostsHandlers(t)
+	option, _ := natscred.Session(hub.client)
+	nc, err := nats.Connect(hub.url, handlers.option, nats.RetryOnFailedConnect(true), option)
+	require.NoError(t, err)
+	t.Cleanup(nc.Close)
+	handlers.awaitConnected(t, "the first admission", 1)
+	hub.clock.Advance(8 * time.Minute)
+	_, err = hub.client.Token(t.Context())
+	require.NoError(t, err)
+	var named []string
+	for _, form := range hub.asked() {
+		named = append(named, strings.Join(form["envoy_replaces"], ","))
+		require.Equal(t, "legacy native", form.Get("envoy_paths"))
+	}
+	require.Equal(t, []string{"ses_before", "ses_before", ""}, named)
+}

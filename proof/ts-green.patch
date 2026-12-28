@@ -1,0 +1,328 @@
+diff --git a/packages/cipher-client/src/token-client.ts b/packages/cipher-client/src/token-client.ts
+index f7b0949387..6abf821488 100644
+--- a/packages/cipher-client/src/token-client.ts
++++ b/packages/cipher-client/src/token-client.ts
+@@ -37,11 +37,14 @@ import {
+   FORM_AS_OF,
+   FORM_LAUNCHER_CREDENTIAL,
+   FORM_LAUNCHER_CREDENTIAL_DECLINED,
++  FORM_PATHS,
+   FORM_PROJECTS,
++  FORM_REPLACES,
+   FORM_REQUESTED_TOKEN_TYPE,
+   FORM_SCOPE,
+   FORM_SESSION,
+   GRANT_TYPE_TOKEN_EXCHANGE,
++  PATH_TRY_AGAIN,
+   PLACEHOLDER_PREFIX,
+   SCOPE_READ,
+   SUBJECT_TOKEN_TYPE_GOOGLE,
+@@ -73,6 +76,8 @@ export interface BrokerToken {
+     readonly expiresAt?: string;
+     readonly verificationUri?: string;
+   } | null;
++  readonly path: string;
++  readonly pathProblem: string;
+ }
+ 
+ export interface ProxyPlaceholder {
+@@ -87,6 +92,10 @@ export const RETRY_MAX_WAIT_MS = 5 * 60_000;
+ 
+ export const LIVE_RETRY_LEAST_MS = 1_000;
+ 
++export const PATH_ASK_EVERY_MS = 30_000;
++
++const REPLACED_NAMED = 16;
++
+ export const PENDING_FIRST_WAIT_MS = 2_000;
+ export const PENDING_MAX_WAIT_MS = 30_000;
+ 
+@@ -154,6 +163,8 @@ export interface BrokerTokenClientOptions {
+   readonly scope?: string | undefined;
+   readonly asOf?: string | undefined;
+   readonly approveRequest?: boolean;
++  readonly paths?: readonly string[] | undefined;
++  readonly replaces?: readonly string[] | undefined;
+   readonly holderKey?: DpopKey | undefined;
+   readonly now?: (() => number) | undefined;
+   readonly attemptMs?: number | undefined;
+@@ -182,6 +193,8 @@ export class BrokerTokenClient {
+   readonly #scope: string;
+   readonly #asOf: string;
+   readonly #approveRequest: boolean;
++  readonly #paths: string;
++  #replaces: string;
+   readonly #now: () => number;
+   readonly #attemptMs: number;
+   readonly #sleep: (ms: number, signal?: AbortSignal, holdsProcess?: boolean) => Promise<void>;
+@@ -220,6 +233,8 @@ export class BrokerTokenClient {
+     this.#scope = options.scope ?? "";
+     this.#asOf = options.asOf ?? "";
+     this.#approveRequest = options.approveRequest === true;
++    this.#paths = (options.paths ?? []).join(" ");
++    this.#replaces = (options.replaces ?? []).slice(0, REPLACED_NAMED).join(" ");
+     this.#now = options.now ?? Date.now;
+     this.#attemptMs = options.attemptMs ?? TRADE_ATTEMPT_MS;
+     this.#sleep = options.sleep ?? sleep;
+@@ -352,6 +367,10 @@ export class BrokerTokenClient {
+     this.#held = null;
+   }
+ 
++  admitted(): void {
++    this.#replaces = "";
++  }
++
+   #jittered(ms: number): number {
+     return Math.round(ms / 2 + this.#random() * (ms / 2));
+   }
+@@ -390,7 +409,10 @@ export class BrokerTokenClient {
+           `the secrets broker answered this pod's session ${this.#session} once it was registered, ${Math.round((this.#now() - this.#since) / 1000)} s and ${this.#failed} failed trades after the first`
+         );
+       }
+-      const renewsAt = renewalAt(token.expiresAt.getTime(), this.#now());
++      const landed = this.#now();
++      const half = renewalAt(token.expiresAt.getTime(), landed);
++      const renewsAt =
++        token.pathProblem === PATH_TRY_AGAIN ? Math.min(half, landed + PATH_ASK_EVERY_MS) : half;
+       this.#held = { token, renewsAt };
+       this.#last = null;
+       this.#since = null;
+@@ -433,7 +455,10 @@ export class BrokerTokenClient {
+     const live = held !== null && now < held.token.expiresAt.getTime();
+     if (live) {
+       const half = Math.ceil((held.token.expiresAt.getTime() - now) / 2);
+-      wait = Math.min(wait, Math.max(LIVE_RETRY_LEAST_MS, half));
++      wait =
++        held.token.pathProblem === PATH_TRY_AGAIN
++          ? PATH_ASK_EVERY_MS
++          : Math.min(wait, Math.max(LIVE_RETRY_LEAST_MS, half));
+     }
+     wait = Math.max(wait, this.#outageLeft(now));
+     this.#nextAt = now + wait;
+@@ -538,7 +563,11 @@ export class BrokerTokenClient {
+     const { endpoint, answered, raw } = await this.#grant(
+       subject,
+       signal,
+-      this.#approveRequest ? { [FORM_APPROVE]: "true" } : {},
++      {
++        ...(this.#approveRequest ? { [FORM_APPROVE]: "true" } : {}),
++        ...(this.#paths === "" ? {} : { [FORM_PATHS]: this.#paths }),
++        ...(this.#replaces === "" ? {} : { [FORM_REPLACES]: this.#replaces }),
++      },
+       progress
+     );
+     return this.#read(endpoint, answered, raw);
+@@ -724,6 +753,11 @@ export class BrokerTokenClient {
+         );
+       }
+     }
++    const told = (name: string): string => {
++      const value = answered[name] ?? "";
++      if (typeof value === "string") return value;
++      throw new BrokerTradeFailedError(`the broker at ${endpoint} answered a ${name} that is no text`);
++    };
+     const request = answered["approve_request"];
+     const approveRequest =
+       typeof request === "object" &&
+@@ -751,6 +785,8 @@ export class BrokerTokenClient {
+       credentialExpiresAt,
+       scope: answered.scope ?? "",
+       approveRequest,
++      path: told("envoy_path"),
++      pathProblem: told("envoy_path_problem"),
+     };
+   }
+ 
+diff --git a/packages/cipher-client/src/token-file.ts b/packages/cipher-client/src/token-file.ts
+index 4e41e2763d..df3f32c82d 100644
+--- a/packages/cipher-client/src/token-file.ts
++++ b/packages/cipher-client/src/token-file.ts
+@@ -83,13 +83,20 @@ export class TokenFileClient {
+       throw malformed();
+     }
+     if (data === null || typeof data !== "object") throw malformed();
+-    const { access_token, token_type, expires_at, session } = data as Record<string, unknown>;
++    const { access_token, token_type, expires_at, session, ...rest } = data as Record<
++      string,
++      unknown
++    >;
++    const path = rest["envoy_path"] ?? "";
++    const pathProblem = rest["envoy_path_problem"] ?? "";
+     if (
+       typeof access_token !== "string" ||
+       !ACCESS_TOKEN.test(access_token) ||
+       token_type !== TOKEN_TYPE_DPOP ||
+       typeof expires_at !== "string" ||
+-      !RFC3339.test(expires_at)
++      !RFC3339.test(expires_at) ||
++      typeof path !== "string" ||
++      typeof pathProblem !== "string"
+     )
+       throw malformed();
+     const expiry = Date.parse(expires_at);
+@@ -106,6 +113,8 @@ export class TokenFileClient {
+       credentialId: "",
+       credentialExpiresAt: null,
+       approveRequest: null,
++      path,
++      pathProblem,
+     };
+   }
+ }
+diff --git a/packages/envoy-client/src/nats-credential.ts b/packages/envoy-client/src/nats-credential.ts
+index b49b085cd4..83fb51b16a 100644
+--- a/packages/envoy-client/src/nats-credential.ts
++++ b/packages/envoy-client/src/nats-credential.ts
+@@ -11,7 +11,7 @@ import {
+   SIGNIN_COMMAND,
+   SignInClientError,
+ } from "@legion/cipher-client/signins";
+-import { renewalAt, sleep } from "@legion/cipher-client/token-client";
++import { PATH_ASK_EVERY_MS, renewalAt, sleep } from "@legion/cipher-client/token-client";
+ import {
+   BrokerRefusedError,
+   BrokerTradeFailedError,
+@@ -24,6 +24,7 @@ import {
+   TradeRetryingError,
+   TradeUnansweredError,
+ } from "@legion/cipher-client/token-errors";
++import { PATH_TRY_AGAIN } from "@legion/cipher-client/wire";
+ import { scrub } from "@legion/contracts/held-secrets";
+ import type { Auth, ErrorCode, Events, NatsConnection, Status } from "nats";
+ import {
+@@ -54,6 +55,7 @@ export interface BrokerNatsCredential {
+   needsReconnect(): boolean;
+   tokenGeneration(): number;
+   tokenSession(): string | undefined;
++  asksAgain?(): boolean;
+   refused(code: string): BrokerTokenRefusal | undefined;
+   admitted(dialedAt?: number): void;
+   admissions(): NatsAdmissions;
+@@ -212,17 +214,19 @@ export function brokerNatsCredential(
+   };
+   const tokenGeneration = (): number => generation;
+   const tokenSession = (): string | undefined => held?.session;
++  const asksAgain = (): boolean => held?.token.pathProblem === PATH_TRY_AGAIN;
+   const refusals = brokerTokenRefusals({
+     expiresAt,
+     needsReconnect,
+     drop,
+     tokenGeneration,
+     tokenSession,
++    asksAgain,
+   });
+   let admissions: NatsAdmissions = { count: 0, dialedAt: undefined };
+   return {
+     ready: async (options: ReadyOptions = {}) => {
+-      if (live()) return;
++      if (live() && !asksAgain()) return;
+       const { life } = options;
+       const boundMs = Math.max(0, Math.min(tradeDeadlineMs, options.boundMs ?? tradeDeadlineMs));
+       try {
+@@ -265,6 +269,7 @@ export function brokerNatsCredential(
+     needsReconnect,
+     tokenGeneration,
+     tokenSession,
++    asksAgain,
+     refused: refusals.refused,
+     admitted: (dialedAt?: number) => {
+       admissions = { count: admissions.count + 1, dialedAt };
+@@ -385,6 +390,7 @@ const RECONNECTED: `${Events.Reconnect}` = "reconnect";
+ export interface BrokerTokenRefusal {
+   readonly droppedBefore: boolean;
+   readonly dropped: boolean;
++  readonly asksAgain?: true;
+ }
+ 
+ export interface RefusalCountedToken {
+@@ -393,6 +399,7 @@ export interface RefusalCountedToken {
+   drop(): void;
+   tokenGeneration(): number;
+   tokenSession(): string | undefined;
++  asksAgain?(): boolean;
+ }
+ 
+ export function brokerTokenRefusals(token: RefusalCountedToken): {
+@@ -406,6 +413,9 @@ export function brokerTokenRefusals(token: RefusalCountedToken): {
+     refused: (code) => {
+       const live = token.expiresAt().getTime() > Date.now();
+       if (code !== REFUSED_CODE || !live || token.needsReconnect()) return undefined;
++      if (token.asksAgain?.() === true) {
++        return { droppedBefore: false, dropped: false, asksAgain: true };
++      }
+       const generation = token.tokenGeneration();
+       if (generation !== counting) {
+         counting = generation;
+@@ -518,7 +528,9 @@ export function keepNatsCredential(
+       await credential.renew(AbortSignal.timeout(TRADE_DEADLINE_MS));
+       landed = Date.now();
+       if (stopped) return;
+-      if (credential.needsReconnect()) await connection.reconnect();
++      if (credential.needsReconnect() && credential.asksAgain?.() !== true) {
++        await connection.reconnect();
++      }
+     } catch (error) {
+       if (stopped) return;
+       if (error instanceof SessionMovedError) {
+@@ -576,6 +588,12 @@ export function keepNatsCredential(
+       if (status.type !== ERRORED || typeof status.data !== "string") continue;
+       const counted = credential.refused(status.data);
+       if (counted === undefined) continue;
++      if (counted.asksAgain === true) {
++        refusal.warn(
++          `the NATS server refused the connection's broker token (${status.data}): the auth service cannot tell the session's mail path now; the connection keeps redialling, and another token is traded every ${PATH_ASK_EVERY_MS / 1_000} s until it can`
++        );
++        continue;
++      }
+       refusal.warn(
+         `the NATS server refused the connection's live broker token (${status.data}): the auth service is away, or the token was revoked; the connection keeps redialling, and ${
+           counted.droppedBefore
+diff --git a/packages/envoy-client/src/nats-connection.ts b/packages/envoy-client/src/nats-connection.ts
+index b399e1ba3d..e8ee459d1a 100644
+--- a/packages/envoy-client/src/nats-connection.ts
++++ b/packages/envoy-client/src/nats-connection.ts
+@@ -279,7 +279,8 @@ function errorCode(error: unknown): string | undefined {
+ interface BrokerDialRefusals {
+   readonly refused: (
+     code: string | undefined
+-  ) => { readonly waitMs: number; readonly dropped: boolean } | undefined;
++  ) => { readonly waitMs: number; readonly dropped: boolean; readonly asksAgain: boolean } | undefined;
++  readonly askAgain: (boundMs: number) => Promise<void>;
+   readonly admitted: (dialedAt: number) => void;
+ }
+ 
+@@ -294,11 +295,22 @@ function brokerDialRefusals(
+     refused: (code) => {
+       if (code === undefined || AUTHORIZATION_REFUSALS[code] !== true) return undefined;
+       refusals += 1;
+-      const dropped = !broker.file && broker.refused(code)?.dropped === true;
++      const refusal = broker.file ? undefined : broker.refused(code);
++      const dropped = refusal?.dropped === true;
+       if (dropped && !broker.file) {
+         void broker.renew(AbortSignal.timeout(TRADE_DEADLINE_MS)).catch(() => {});
+       }
+-      return { waitMs: brokerRedialWaitMs(refusals, random), dropped };
++      return {
++        waitMs: brokerRedialWaitMs(refusals, random),
++        dropped,
++        asksAgain: refusal?.asksAgain === true,
++      };
++    },
++    askAgain: async (boundMs) => {
++      if (broker.file) return;
++      await broker
++        .renew(AbortSignal.timeout(Math.min(TRADE_DEADLINE_MS, boundMs)))
++        .catch(() => {});
+     },
+     admitted: (dialedAt) => broker.admitted(dialedAt),
+   };
+@@ -360,6 +372,9 @@ export async function connectNats(
+       }
+       hooks.onRetry?.(error, waitMs, attempt);
+       await wait(waitMs);
++      if (refusal?.asksAgain === true) {
++        await brokerRefusals?.askAgain(Math.max(0, plan.budgetMs - elapsed()));
++      }
+       if (plan.budgetMs - elapsed() < NATS_MIN_REDIAL_BOUND_MS) throw error;
+       if (refusal === undefined) delayMs = Math.min(delayMs * 2, plan.maxDelayMs);
+     }
