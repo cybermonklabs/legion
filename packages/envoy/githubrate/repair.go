@@ -77,6 +77,12 @@ func (c *Counter) seeLocked(key window, bucket Bucket, now time.Time) {
 	if c.live == nil {
 		c.live = map[window][]observation{}
 	}
+	for i := range c.live[key] {
+		if c.live[key][i].used < bucket.Used {
+			c.live[key] = append(c.live[key][:i], c.live[key][i+1:]...)
+			break
+		}
+	}
 	c.live[key] = append(c.live[key], observation{used: bucket.Used, limit: bucket.Limit, reset: bucket.Reset, at: now})
 }
 
