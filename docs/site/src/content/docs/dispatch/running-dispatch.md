@@ -1561,19 +1561,21 @@ A list mostly reports no error for such a row, so this command is what finds it.
 
 - **A row that differs:** the list shows its old value, leaves the issue out (with `priority=`) or puts it in the wrong place. A wrong `repo_too_deep` makes the list answer an error.
 - **A row of `priority_members` that is missing:** the list of that priority (`GET /api/v1/issues?advances=<id>`) leaves the issue out.
-- **A row whose issue is gone:** the list of its priority answers `500`, or, once it has written, ends its body early.
+- **A row of `priority_members` whose issue is gone:** the list of its priority answers `500`, or, once it has written, ends its body early.
 
 The command changes nothing and takes no lock that holds up a write.
-It reads both tables whole: about half a second at 30,000 issues, and 4 seconds at 163,710, where it also writes about 220 MB of temporary files on the database's disk.
+It reads both tables whole: about half a second at 30,000 issues, and 5 seconds at 163,710, where it also writes about 300 MB of temporary files on the database's disk.
 
-Where the query above answers `0` and the command still names issues, write their rows again, and delete the rows whose issue is gone.
-Then run the command again, and repeat both until it exits `0`, since it names only 20 rows on each side:
+Where the query above answers `0` and the command still exits `1`, write every row again and delete the rows whose issue is gone, then run the command once more:
 
 ```sql
-select issue_resolved_recompute(array['CORE-12'], false);
-select priority_members_recompute(array['CORE-12'], null, false);
+select issue_resolved_recompute(array(select key from issues), false);
+select priority_members_recompute(array(select key from issues), null, false);
+delete from issue_resolved r where not exists (select from issues i where i.key = r.issue_key);
 delete from priority_members m where not exists (select from issues i where i.key = m.issue_key);
 ```
+
+Each of the first two holds up the writes of issues while it runs: about half a second at 30,000 issues, and 4 seconds at 163,710.
 
 `migrate` also fails when it cannot count the asks outside `asks_anchor_artifact_id`; a start with
 the step off only logs a warning for that count.
