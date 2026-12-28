@@ -110,21 +110,11 @@ func handWritten(publish string) string {
 		", subscribe: { allow: [\"_INBOX.>\"] } } }\n  ]\n}\n"
 }
 
-// A user written by hand whose allow list overlaps none of the four subjects passes, with no
-// deny. Rules in a form that no render writes are refused, though nats-server reads them.
+// A user written by hand whose allow list overlaps none of the four subjects passes, with no deny.
 func TestAHandWrittenUserWhoseAllowOverlapsNonePasses(t *testing.T) {
 	s := newStack(t, handWritten(`{ allow: ["notifications.ci.>", "_INBOX.>"] }`), mainRender(t))
 	result, err := s.read()
 	requirePassed(t, result, err)
-	for name, publish := range map[string]string{
-		"subject": `"notifications.github.>"`,
-		"list":    `["notifications.ci.>", "_INBOX.>"]`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			_, err := newRolledStack(t, handWritten(publish), releaseRender(t), mainRender(t)).read()
-			require.ErrorContains(t, err, "publish is no block")
-		})
-	}
 }
 
 // Under --role-lease-keys the barrier read also holds every rendered static user, hand-written

@@ -26,6 +26,7 @@ envoy-infra step-read --namespace <ns> --statefulset <name> --configmap <name> -
 `barrier-read` passes only when all of these hold:
 
 1. The `auth.conf` in the hub's ConfigMap declares a static user, as every hub's render does, and every static user of it, in the authorization block or in an account, refuses both stream barriers and both flow-control forms of the context records.
+   The file must be in the form that the render writes: a file with another key or another spelling of one is refused, though nats-server reads it.
    It judges each user as the hub's render does ([The hub's users](nats-hub.md#the-hubs-users)): an allow that overlaps none of the four passes, and so does an allow of `>` beside explicit denies of all four, a hand-written user's as any other's.
 
 2. On a stack with a callout, whose `auth.conf` holds an `auth_callout` block, the auth service's rollout has ended, and every running pod of its Deployment runs `--auth-floor` or a commit GitHub compares as ahead of it.

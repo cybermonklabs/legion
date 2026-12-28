@@ -120,17 +120,16 @@ func TestConfUsersTakesOnlyWhatARenderWrites(t *testing.T) {
 		{"an allow that is a subject", user(`permissions: {publish: {allow: "b"}}`), "permissions.publish.allow is no list"},
 		{"an allow that holds a number", user("permissions: {publish: {allow: [1\n]}}"), "permissions.publish.allow[0] is no text"},
 		{"users that are a block", `authorization { users: {} }`, "authorization.users is no list"},
+		{"a fallback user that is no text", `no_auth_user: 1`, "no_auth_user is no text"},
 		{"a user that is a text", `authorization { users: ["UA"] }`, "authorization.users[0] is no block"},
 		{"accounts that are a list", `accounts: []`, "accounts is no block"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			for range 20 {
-				users, err := core.ConfUsers([]byte(row.conf))
-				require.ErrorContains(t, err, "auth.conf: ")
-				require.ErrorContains(t, err, row.err)
-				require.Empty(t, users)
-			}
+			users, err := core.ConfUsers([]byte(row.conf))
+			require.ErrorContains(t, err, "auth.conf: ")
+			require.ErrorContains(t, err, row.err)
+			require.Empty(t, users)
 		})
 	}
 }

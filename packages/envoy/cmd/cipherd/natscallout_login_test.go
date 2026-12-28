@@ -212,8 +212,7 @@ func TestLoginLevelHealthOfABrokerThatTheHubAcceptedBefore(t *testing.T) {
 }
 
 // TestLoginLevelHealthOfABrokerWhoseKeyEachServerRefuses gives the broker as many addresses as a
-// clustered hub has servers. Each refuses the key only at the end of its own sign-in timeout, and the
-// broker reads the refusal once it has tried them all.
+// clustered hub has servers. Each refuses the key only at the end of its own sign-in timeout.
 func TestLoginLevelHealthOfABrokerWhoseKeyEachServerRefuses(t *testing.T) {
 	t.Parallel()
 	hub := startLoginHub(t)
@@ -273,9 +272,6 @@ func silentAddresses(t *testing.T, count int) (urls []string, end func()) {
 	}
 }
 
-// TestLoginLevelHealthOfABrokerWhoseHubIsSilent gives the broker three silent addresses. A first try
-// of each lasts longer than the wait for the hub's first answer, so a start that waited for them would
-// show no pending answer at all.
 func TestLoginLevelHealthOfABrokerWhoseHubIsSilent(t *testing.T) {
 	t.Parallel()
 	hub := startLoginHub(t)

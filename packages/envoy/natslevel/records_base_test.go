@@ -65,11 +65,9 @@ func TestAnEmptyBaseIsTheFirstLevelsAlone(t *testing.T) {
 	require.ErrorContains(t, readable(nil, map[string][]byte{"2.json": []byte("two")}), "no record")
 }
 
-// readable refuses a base that holds no record once a second level is there: a moved directory or a wrong
-// path in MODULE.bazel would else switch the comparison off with no sign.
 func readable(base, head map[string][]byte) error {
 	if _, first := head["1.json"]; len(base) == 0 && !(first && len(head) == 1) {
-		return errors.New("the change base holds no record, though the head is past the first level")
+		return errors.New("the change base holds no record, though the head is past the first level: the directory moved, or MODULE.bazel names another path")
 	}
 	return nil
 }

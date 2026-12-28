@@ -14,14 +14,12 @@ import (
 )
 
 // Deny is one subject that no grant of a login service at the record's level can publish on, but
-// the grants in Exempt.
+// the grants in Exempt: natsgrant.Builders entries and kind:<kind>, sorted. Example marks a deny whose
+// consumer name a deployment's settings complete. Such a deny has no first level.
 type Deny struct {
-	Subject string `json:"subject"`
-	// Exempt names natsgrant.Builders entries and kind:<kind>, sorted.
-	Exempt []string `json:"exempt,omitempty"`
-	// Example marks a deny whose consumer name a deployment's settings complete. Such a deny has no
-	// first level.
-	Example bool `json:"example,omitempty"`
+	Subject string   `json:"subject"`
+	Exempt  []string `json:"exempt,omitempty"`
+	Example bool     `json:"example,omitempty"`
 }
 
 // Rule is a sign-in rule that a login service at the record's level keeps for every client but
@@ -32,11 +30,11 @@ type Rule struct {
 }
 
 // Record is what a login service that answers at Level promises. A record on main never changes,
-// and each one holds every deny and rule of the one before it.
+// and each one holds every deny and rule of the one before it. Accounts is the account of each kind at
+// each layout step, by step and then by kind.
 type Record struct {
-	Level  int    `json:"level"`
-	Denies []Deny `json:"denies"`
-	// Accounts is the account of each kind at each layout step, by step and then by kind.
+	Level    int                          `json:"level"`
+	Denies   []Deny                       `json:"denies"`
 	Accounts map[string]map[string]string `json:"accounts,omitempty"`
 	Rules    []Rule                       `json:"rules,omitempty"`
 }

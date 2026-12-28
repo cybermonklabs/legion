@@ -113,8 +113,10 @@ func splitQueue(entry string) (subject, queue string) {
 // a subscribe entry on the callout's request subject, the level in server_metadata and its name in
 // auth_users. The queue of level 0 is no mark by itself, since a deployment that has no level may
 // declare it. A file with any mark must hold the level's queue, number and name, equal and in the
-// form that Render writes, and let no user but the auth service's subscribe to that subject. It is
-// an error for a file that fails this and for one that ConfUsers does not take.
+// form that Render writes, and let no user but the auth service's subscribe to that subject. Its callout
+// must be as Render writes it too: with a fallback user or a list of keys of another form, a client that
+// no level says anything of can answer a sign-in. It is an error for a file that fails this and for one
+// that ConfUsers does not take.
 func LoginLevelOf(authConf []byte) (level int, set bool, err error) {
 	read, err := readConf(authConf)
 	if err != nil {
@@ -161,5 +163,28 @@ func LoginLevelOf(authConf []byte) (level int, set bool, err error) {
 	if !holdsOnly(answering[0].Subscribe, loginLevelEntry(level)) {
 		return 0, false, fmt.Errorf("auth.conf: login level %d: the subscribe rules of %s are not the one allow %q", level, answering[0].Name, loginLevelEntry(level))
 	}
+	if err := read.calloutFault(keys, answering[0]); err != nil {
+		return 0, false, fmt.Errorf("auth.conf: login level %d: %w", level, err)
+	}
 	return level, true, nil
+}
+
+func (r renderedConf) calloutFault(keys []string, service ConfUser) error {
+	if r.noAuthUser == service.NKey {
+		return fmt.Errorf("no_auth_user is %s, so a client that presents no credential becomes the auth service", service.Name)
+	}
+	for _, key := range []string{"issuer", "xkey"} {
+		if text, _ := plain(r.callout[key]).(string); text == "" {
+			return fmt.Errorf("auth_callout holds no %s", key)
+		}
+	}
+	declared := make([]string, len(r.users))
+	for i, u := range r.users {
+		declared[i] = u.NKey
+	}
+	slices.Sort(declared)
+	if !slices.Equal(slices.Sorted(slices.Values(keys)), declared) {
+		return fmt.Errorf("auth_users does not hold the key of each user and no other")
+	}
+	return nil
 }

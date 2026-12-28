@@ -32,6 +32,53 @@ CLUSTER = [
     "TestTheReleasedOperatorReadsAndBacksUp",
 ]
 
+# keep
+LOGIN = [
+    "TestALargeRequestIsDroppedBesideASignIn",
+    "TestLoginLevelLoopAnswersARequestThatWaitsWhileItReadsTheRefusal",
+    "TestLoginLevelLoopAnswersAtLevelZeroOnAHubWithoutALevel",
+    "TestLoginLevelLoopAnswersWhatALeftQueueHolds",
+    "TestLoginLevelLoopAnswersWhatIsOnItsWayToALeftQueue",
+    "TestLoginLevelLoopAsksARefusingHubOncePerConnection",
+    "TestLoginLevelLoopCallsSilenceNoRefusal",
+    "TestLoginLevelLoopClosesAConnectionThatComesAfterItsShutdown",
+    "TestLoginLevelLoopDropsTheAnswerOfALostConnection",
+    "TestLoginLevelLoopEveryOrderOfEvents",
+    "TestLoginLevelLoopFindsTheOneLevelTheHubAccepts",
+    "TestLoginLevelLoopFollowsAQueueTakenFromARunningServer",
+    "TestLoginLevelLoopGoesOnWhileTheLogIsStalled",
+    "TestLoginLevelLoopIsReadyOnlyForTheConnectionThatItWaitedOn",
+    "TestLoginLevelLoopKeepsItsQueueOnOneConnection",
+    "TestLoginLevelLoopKeepsTheDropsOfALeftQueue",
+    "TestLoginLevelLoopLeavesAQueueWhileItsConnectionIsLost",
+    "TestLoginLevelLoopNamesTheLevelsUnderItsSettings",
+    "TestLoginLevelLoopReadsAConnectionThatItsCallbacksAndNATSBothCallUp",
+    "TestLoginLevelLoopReadsARefusedKeyDuringTheNextTry",
+    "TestLoginLevelLoopReadsTheHubsRefusals",
+    "TestLoginLevelLoopReportsAConnectionThatCannotBeSetUp",
+    "TestLoginLevelLoopReportsARefusalBeforeItLeavesItsQueues",
+    "TestLoginLevelLoopReportsAnAnswerBeforeALoss",
+    "TestLoginLevelLoopShowsNoLevelBeforeItsStart",
+    "TestLoginLevelLoopStartsBesideASilentHub",
+    "TestLoginLevelLoopTakesALateConnectForSilence",
+    "TestLoginLevelLoopWaitsForItsConnection",
+    "TestLoginLevelLoopWaitsTenSecondsForTheFirstAnswer",
+    "TestLoginLevelRecordIssued",
+    "TestLoginLevelRecordLabel",
+    "TestLoginLevelRecordOffersALevelWithItsSettings",
+    "TestLoginSizeCountsOnlyWhatTheDeploymentAdmits",
+    "TestLoginSizeLimitIsFourFifthsOfTheLongestToken",
+    "TestLoginSizeLongestAcceptedListIsTheLongestThatFits",
+    "TestLoginSizeMeasuresADaemonHeldToItsProjects",
+    "TestLoginSizeMeasuresTheLongestAccountName",
+    "TestLoginSizeNamesTheClient",
+    "TestLoginSizeOfEachAnswerIsWhatTheServiceSends",
+    "TestLoginSizeOverTheLongestTokenHasNoNumber",
+    "TestLoginSizeRefusesAKindItDoesNotKnow",
+    "TestLoginSizeReturnsAnotherFailureToSignAsItself",
+    "TestLoginSizeStartsWithAShortListAndNoHub",
+]
+
 go_library(
     name = "natscallout",
     srcs = [
@@ -134,12 +181,10 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GO_LIST + POSTGRES + CLUSTER),
+        anchored(GO_LIST + POSTGRES + CLUSTER + LOGIN),
         "-test.parallel=4",
     ],  # keep
-    data = glob(["testdata/**"]) + [
-        "//packages/envoy:docker/Dockerfile",  # keep
-    ],
+    data = glob(["testdata/**"]),
     embed = [":natscallout"],
     race = "on",  # keep
     tags = ["resources:memory:1800"],  # keep
@@ -683,6 +728,22 @@ go_test_part(
     ],
     race = "on",
     services = ["postgres"],
+)
+
+# keep
+go_test_part(
+    name = "natscallout_login_test",
+    size = "small",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(LOGIN),
+        "-test.parallel=4",
+    ],
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy:docker/Dockerfile",
+    ],
+    race = "on",
 )
 
 # keep

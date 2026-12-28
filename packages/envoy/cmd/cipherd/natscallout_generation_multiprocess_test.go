@@ -1,4 +1,4 @@
-//go:build multiprocess
+//go:build multiprocess && unix
 
 package main
 
@@ -188,7 +188,11 @@ func TestLoginLevelHealthOfAGenerationThatTheHubRefusesLate(t *testing.T) {
 
 	r.hub.server.Restart(t, r.hub.accepting())
 	awaitLoginRefused(t, newer)
+	refused := testwait.Now()
 	awaitOffers("to take its offer back once the hub refuses it", 0)
+	if took := testwait.Now().Sub(refused); took >= policy.PrepareEvery/2 {
+		t.Fatalf("the newer broker took its offer back %s after the refusal: the age of its load ended it, not the refusal", took)
+	}
 	r.requireOlderServe(t, testwait.Now(), 0, head, older, newer)
 
 	r.hub.server.Restart(t, r.hub.at("envoy-auth-1", public))

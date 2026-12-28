@@ -83,12 +83,16 @@ func (l *loginLoop) settle(ctx context.Context) {
 			return
 		}
 		if l.ask(ctx, epoch) {
-			l.report(l.answer)
+			if l.held != nil {
+				l.report(l.answer)
+			}
 			return
 		}
 	}
 }
 
+// ask reports a refusal before it leaves the queues: a Leave can wait for the whole of a dial, and a
+// process whose hub has given no answer by then counts as healthy.
 func (l *loginLoop) ask(ctx context.Context, epoch uint64) (answered bool) {
 	asked := make(map[int]levelSub, len(l.offered)+1)
 	if l.held != nil {
@@ -132,9 +136,11 @@ func (l *loginLoop) ask(ctx context.Context, epoch uint64) (answered bool) {
 		return false
 	}
 	l.asked, l.answer, l.held = true, answer, nil
-	if answer.level != noLevel {
-		l.held = asked[answer.level]
+	if answer.level == noLevel {
+		l.report(answer)
+		return true
 	}
+	l.held = asked[answer.level]
 	return true
 }
 
@@ -254,21 +260,19 @@ func (s *Service) Ready(ctx context.Context) error {
 // gives the service each request once: it holds no other queue then. It returns the error of a connection
 // that cannot be set up at all, which no later try mends.
 func (s *Service) Answering(ctx context.Context) (level int, err error) {
-	waited := false
+	waited, waitedOn := false, uint64(0)
 	for {
 		state, answered, changed := s.login.read()
-		epoch, connected, _ := s.hub.Connection()
-		switch stands := state.Level != noLevel && connected && epoch == answered; {
-		case stands && waited:
-			return state.Level, nil
-		case stands:
+		if epoch, connected, _ := s.hub.Connection(); state.Level != noLevel && connected && epoch == answered {
+			if waited && waitedOn == epoch {
+				return state.Level, nil
+			}
 			if err := s.hub.awaitLeft(ctx); err != nil {
 				return noLevel, err
 			}
-			waited = true
+			waited, waitedOn = true, epoch
 			continue
 		}
-		waited = false
 		if _, failed := s.hub.firstTry(); failed != nil {
 			return noLevel, failed
 		}

@@ -30,8 +30,6 @@ func loginLevels() []levelMarks {
 	}
 }
 
-// declaredQueued is the login user's entry as a deployment that has no level may declare it: in the
-// queue that each release before the levels asks for.
 const declaredQueued = "$SYS.REQ.USER.AUTH envoy-auth"
 
 func declaringQueued(a core.Authorization) core.Authorization {
@@ -269,6 +267,16 @@ func TestLoginLevelRefusals(t *testing.T) {
 	}
 }
 
+// TestLoginLevelOfAFileWhoseLevelIsAVariable gives the variable a value in this process's environment, which
+// says nothing of the server's.
+func TestLoginLevelOfAFileWhoseLevelIsAVariable(t *testing.T) {
+	// Not parallel: t.Setenv.
+	t.Setenv("EXAMPLE_LOGIN_LEVEL", `"1"`)
+	text := replacedOnce(t, golden(t, "authorization-login-level-1.golden"), `{"envoy-login-level": "1"}`, `{"envoy-login-level": $EXAMPLE_LOGIN_LEVEL}`)
+	_, _, err := core.LoginLevelOf([]byte(text))
+	require.ErrorContains(t, err, "variable")
+}
+
 func TestLoginLevelOf(t *testing.T) {
 	t.Parallel()
 	requireLevel := func(t *testing.T, text string, want levelMarks) {
@@ -355,6 +363,12 @@ func TestLoginLevelOf(t *testing.T) {
 		requireLevel(t, text, loginLevels()[2])
 		requireServerReadsLevel(t, text, loginLevels()[2])
 	})
+	t.Run("the keys of the users in another order", func(t *testing.T) {
+		t.Parallel()
+		const first, second = "UDCQRANOFSHHJXENVBTXNFSRUDIUXGXPNWC5ABJFJ7GBPO27F7UIBVXD", "UAUK2YFQ7SM5YNV4VH6NPEKN3UZVY43S4JUE5767FR4CX76R7E7JTWYJ"
+		text := replacedOnce(t, golden(t, "authorization-login-level-1.golden"), `"`+first+`", "`+second+`"`, `"`+second+`", "`+first+`"`)
+		requireLevel(t, text, loginLevels()[2])
+	})
 	t.Run("a user with an empty entry", func(t *testing.T) {
 		t.Parallel()
 		text := hostSubscribes(`"subscribe": {"allow": ["", "_INBOX.>"]}`)(t, golden(t, "authorization-login-level-1.golden"))
@@ -390,6 +404,15 @@ func TestLoginLevelOf(t *testing.T) {
 		{"the name alone twice", "1", change(levelName, `, "envoy-login-level-1", "envoy-login-level-1"]`), "auth_users"},
 		{"the name alone after another level's", "1", change(levelName, `, "envoy-login-level-0", "envoy-login-level-1"]`), "auth_users"},
 		{"the name alone not last", "1", change(levelName, `, "envoy-login-level-1", "UBHS7ZOUV24G5LDHYM4H4PBRLBEYK62JIFJVBMFBRCY63D3XC45MCRKF"]`), "auth_users"},
+
+		{"the login user as the user of a client with no credential", "1", func(_ *testing.T, text string) string {
+			return text + `no_auth_user: "UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN"` + "\n"
+		}, "no_auth_user is example-auth"},
+		{"no curve key", "1", change("    xkey: \"XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL\"\n", ""), "auth_callout holds no xkey"},
+		{"no issuer", "1", change("    issuer: \"AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G\"\n", ""), "auth_callout holds no issuer"},
+		{"the login user judged by the auth service", "1", change(`, "UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN", "envoy-login-level-1"`, `, "envoy-login-level-1"`), "auth_users does not hold"},
+		{"a key of no user past the auth service", "1", change(levelName, `, "UBHS7ZOUV24G5LDHYM4H4PBRLBEYK62JIFJVBMFBRCY63D3XC45MCRKF", "envoy-login-level-1"]`), "auth_users does not hold"},
+		{"another rule beside the entry", "1", change(`"subscribe": {"allow": `+entry, `"sub": {"allow": [">"]}, "subscribe": {"allow": `+entry), "holds the key sub"},
 
 		{"a queue and nothing else", "none", change(plain, entry), "server_metadata"},
 		{"the old queue and a name", "none-queued", change("\"]\n    xkey: ", `", "envoy-login-level-0"]`+"\n    xkey: "), "server_metadata"},

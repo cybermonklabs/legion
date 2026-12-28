@@ -638,7 +638,7 @@ func main() {
 	}
 	replica.serving = serving
 	if current.Staged() && cfg.NATS.Enabled() {
-		replica.gate = hubAdmits(&callout)
+		replica.held = hubHolds(&callout)
 	}
 	if current.Staged() && airlockCA != nil {
 		for airlockCA.Ready() != nil && ctx.Err() == nil {

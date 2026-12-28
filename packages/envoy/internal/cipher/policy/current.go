@@ -237,9 +237,11 @@ func (c *Current) reloadEvery(ctx context.Context) {
 // to stop before it served.
 var ErrActivationStopped = errors.New("the activation of this process's profile generation was stopped before it served")
 
-// ErrPrepareAgain is what Activation.Wait answers when the candidacy it waits on is not the one
-// the other addresses offer, though they offer one of its generation, profile file and
-// configuration: the store moved between their loads, and a load now brings them together.
+// ErrPrepareAgain is what an Activation answers when this process must take its offer back. Wait
+// answers it when the other addresses offer another snapshot of the candidacy's generation, profile
+// file and configuration, since the store moved between their loads and a load now brings them
+// together. Both Wait and Announce answer it when the NATS hub refuses the process while its offer
+// stands.
 var ErrPrepareAgain = errors.New("this process's offer no longer stands; take it back and load again")
 
 // PrepareEvery is how long a staged Current waits on its prepared load before it loads again, so
@@ -267,11 +269,11 @@ func (c *Current) Activated() <-chan struct{} { return c.activated }
 // over, or adopts the head another process committed of that same snapshot, and publishes it,
 // with no read of the secret store, since every address had a process ready for that snapshot
 // before the head moved. A head that moved otherwise (a revision of the old generation, or a
-// snapshot of another listing), and a wait of PrepareEvery, make it prepare again (prepareAgain)
-// and offer the new candidate. Then it starts the reload on ctx, the serving context. until is the
-// process's signal: once it ends, nothing more is offered, the wait and any load end with it, and
-// Activate answers ErrActivationStopped. A Current with no Loader.Activation activates nothing and
-// is never staged.
+// snapshot of another listing), and a load that turns PrepareEvery old, also before its offer was
+// recorded, make it prepare again (prepareAgain) and offer the new candidate. Then it starts the
+// reload on ctx, the serving context. until is the process's signal: once it ends, nothing more is
+// offered, the wait and any load end with it, and Activate answers ErrActivationStopped. A Current
+// with no Loader.Activation activates nothing and is never staged.
 func (c *Current) Activate(ctx, until context.Context) error {
 	if c.loader.Activation == nil {
 		return nil
@@ -320,12 +322,16 @@ func (c *Current) Activate(ctx, until context.Context) error {
 			prepare = true
 			continue
 		}
-		if err := c.loader.Activation.Announce(active, candidacy); err != nil {
+		offer, cancelOffer := c.clk.WithTimeout(active, PrepareEvery-c.now().Sub(preparedAt))
+		err := c.loader.Activation.Announce(offer, candidacy)
+		if err != nil && offer.Err() == nil && !errors.Is(err, ErrPrepareAgain) {
+			cancelOffer()
 			return stopped(err)
 		}
-		wait, cancelWait := c.clk.WithTimeout(active, PrepareEvery-c.now().Sub(preparedAt))
-		err := c.loader.Activation.Wait(wait, candidacy)
-		cancelWait()
+		if err == nil {
+			err = c.loader.Activation.Wait(offer, candidacy)
+		}
+		cancelOffer()
 		switch {
 		case active.Err() != nil:
 			return stopped(active.Err())

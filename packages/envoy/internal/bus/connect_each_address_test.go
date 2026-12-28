@@ -2,6 +2,7 @@ package bus
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -17,17 +18,22 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// fakeServers listens once for each kind: "refuses" answers the client with an authorization violation, and
-// "ends" closes the connection. dialled is the order in which the client reached them.
+func serverName(index int) string { return fmt.Sprintf("server %d", index) }
+
 func fakeServers(t *testing.T, kinds ...string) (urls []string, dialled func() []string) {
 	t.Helper()
 	var mu sync.Mutex
 	var order []string
-	for index, kind := range kinds {
+	var advertised string
+	for index, kind := range append([]string{"advertised"}, kinds...) {
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = listener.Close() })
-		urls = append(urls, "nats://"+listener.Addr().String())
+		if kind == "advertised" {
+			advertised = listener.Addr().String()
+		} else {
+			urls = append(urls, "nats://"+listener.Addr().String())
+		}
 		go func() {
 			for {
 				conn, err := listener.Accept()
@@ -35,10 +41,10 @@ func fakeServers(t *testing.T, kinds ...string) (urls []string, dialled func() [
 					return
 				}
 				mu.Lock()
-				order = append(order, string(rune('a'+index)))
+				order = append(order, serverName(index))
 				mu.Unlock()
 				if kind == "refuses" {
-					_, _ = io.WriteString(conn, `INFO {"server_id":"fake","version":"2.15.4","proto":1,"max_payload":1048576}`+"\r\n")
+					_, _ = fmt.Fprintf(conn, `INFO {"server_id":"fake","version":"2.15.4","proto":1,"max_payload":1048576,"connect_urls":["%s"]}`+"\r\n", advertised)
 					_, _ = conn.Read(make([]byte, 4096))
 					_, _ = io.WriteString(conn, "-ERR 'Authorization Violation'\r\n")
 				}
@@ -82,7 +88,7 @@ func TestConnectionChangesTellEachAddressesOwnError(t *testing.T) {
 					require.Error(t, err)
 					require.NotErrorIs(t, err, errNotDialled)
 					require.Equal(t, kind == "refuses", errors.Is(err, nats.ErrAuthorization), "round %d, address %d: %v", round, index, err)
-					want = append(want, string(rune('a'+index)))
+					want = append(want, serverName(index+1))
 				}
 			}
 			got := dialled()

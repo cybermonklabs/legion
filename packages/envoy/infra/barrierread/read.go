@@ -400,11 +400,11 @@ func checkExpectedRender(path string) error {
 	}
 	users, err := core.ConfUsers(text)
 	if err != nil {
-		return &Refusal{Rule: RuleExpectedRenderInvalid, Object: path, Err: err, message: fmt.Sprintf("the expected render %s does not parse: %v", path, err)}
+		return &Refusal{Rule: RuleExpectedRenderInvalid, Object: path, Err: err, message: fmt.Sprintf("the expected render %s is not in the form of a render: %v", path, err)}
 	}
 	callout, err := core.HasCallout(text)
 	if err != nil {
-		return &Refusal{Rule: RuleExpectedRenderInvalid, Object: path, Err: err, message: fmt.Sprintf("the expected render %s does not parse: %v", path, err)}
+		return &Refusal{Rule: RuleExpectedRenderInvalid, Object: path, Err: err, message: fmt.Sprintf("the expected render %s is not in the form of a render: %v", path, err)}
 	}
 	if !callout {
 		return &Refusal{Rule: RuleExpectedRenderNoCallout, Object: path,

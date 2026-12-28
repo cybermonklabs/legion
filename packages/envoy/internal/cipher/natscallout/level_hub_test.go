@@ -468,12 +468,73 @@ func TestLoginLevelLoopStartsBesideASilentHub(t *testing.T) {
 	fake := clocktest.New(time.Unix(1_000_000, 0))
 	service, err := start(t.Context(), settings, Deps{Clock: fake}, Decide)
 	require.NoError(t, err)
+	waited, _ := service.hub.firstTry()
+	require.False(t, waited, "the start waited for the end of the service's first try, which a silent address holds for the connect timeout")
 	require.ErrorIs(t, service.LoginReady(), ErrLoginPending)
 	fake.Advance(loginPendingBound)
 	require.NoError(t, service.LoginReady())
 	require.Equal(t, LoginState{Level: noLevel}, service.LoginState())
 	service.Close()
-	require.Less(t, int(tried.Load()), len(settings.URLs), "the start or the end of the service waited until each address had been tried")
+	require.Less(t, int(tried.Load()), len(settings.URLs), "the end of the service waited until each address had been tried")
+}
+
+// TestLoginLevelLoopIsReadyOnlyForTheConnectionThatItWaitedOn replaces the connection while Answering waits
+// for the queues that were left on it. Each send on ended is taken by that wait and by nothing else.
+func TestLoginLevelLoopIsReadyOnlyForTheConnectionThatItWaitedOn(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
+	hub, conn := hubOver(t, 1, func(*nats.Msg) {}, url)
+	service := &Service{clock: clock.Real(), answer: &answerer{}, login: newLoginStatus(time.Now()), hub: hub}
+	stands := func(epoch uint64) {
+		t.Helper()
+		testwait.Until(t, "the connection to stand", func() (uint64, bool) {
+			got, connected, _ := hub.Connection()
+			return got, connected && got == epoch
+		})
+	}
+	leaves := func(count int) []chan struct{} {
+		hub.mu.Lock()
+		defer hub.mu.Unlock()
+		hub.subs = map[*natsSub]struct{}{}
+		ended := make([]chan struct{}, count)
+		for index := range ended {
+			ended[index] = make(chan struct{})
+			hub.subs[&natsSub{hub: hub, leaving: true, ended: ended[index]}] = struct{}{}
+		}
+		return ended
+	}
+	answered := make(chan int, 1)
+	taken := func(what string, ended ...chan struct{}) (other chan struct{}) {
+		t.Helper()
+		ended = append(ended, nil)
+		select {
+		case ended[0] <- struct{}{}:
+			return ended[1]
+		case ended[1] <- struct{}{}:
+			return ended[0]
+		case level := <-answered:
+			t.Fatalf("it answered level %d before %s", level, what)
+		case <-testwait.Context(t).Done():
+			t.Fatalf("it never waited for %s", what)
+		}
+		return nil
+	}
+
+	stands(0)
+	first := leaves(2)
+	service.login.take(loginAnswer{epoch: 0, level: 1})
+	go func() {
+		level, _ := service.Answering(testwait.Context(t))
+		answered <- level
+	}()
+	other := taken("the first connection's queues had ended", first...)
+	require.NoError(t, conn.ForceReconnect())
+	stands(1)
+	second := leaves(1)
+	service.login.take(loginAnswer{epoch: 1, level: 0})
+	close(other)
+	taken("the second connection's queue had ended", second...)
+	require.Equal(t, 0, testwait.Receive(t, "the level", answered))
 }
 
 func TestLoginLevelLoopReportsAConnectionThatCannotBeSetUp(t *testing.T) {

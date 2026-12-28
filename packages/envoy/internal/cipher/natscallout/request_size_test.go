@@ -23,7 +23,7 @@ import (
 func TestALargeRequestIsDroppedBesideASignIn(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
-	url := startPatientCallout(t, keys)
+	url := testnats.StartWithCallout(t, keys)
 	registry := metrics.New()
 	valid := newSession(t, "ses_valid", 15*time.Minute)
 	startTuned(t, url, keys, Deps{Introspect: introspector(valid), Metrics: NewMetrics(registry)}, Decide)
@@ -38,20 +38,13 @@ func TestALargeRequestIsDroppedBesideASignIn(t *testing.T) {
 	_, err = fmt.Fprintf(client, `CONNECT {"name":"%s","user":"nobody","pass":"none","protocol":1}`+"\r\nPING\r\n", strings.Repeat("<", 60<<10))
 	require.NoError(t, err)
 
-	answered := make(chan string, 1)
-	go func() {
-		line, _ := answers.ReadString('\n')
-		answered <- line
-	}()
-	testwait.Until(t, "the large request to be dropped and counted", func() (int, bool) {
-		select {
-		case line := <-answered:
-			t.Fatalf("the hub answered the client of the large request: %q", line)
-		default:
-		}
+	_, err = connectSession(t, url, valid, nil)
+	require.NoError(t, err)
+	refusal, err := answers.ReadString('\n')
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(refusal, "-ERR "), "the hub's own timeout ends the client's sign-in: %s", refusal)
+	testwait.Until(t, "the large request to be counted as dropped", func() (int, bool) {
 		dropped := droppedFor(t, registry, dropTooLarge)
 		return dropped, dropped == 1
 	})
-	_, err = connectSession(t, url, valid, nil)
-	require.NoError(t, err)
 }

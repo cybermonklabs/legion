@@ -87,19 +87,11 @@ func holdReader(pool *pgxpool.Pool, schema string) func(ctx context.Context) (na
 	}
 }
 
-// hubAdmits is loginReady for a process that has yet to make its policy generation current: it also fails
-// while the hub refuses a process that an earlier silence of the hub had let pass.
-func hubAdmits(callout *atomic.Pointer[natscallout.Service]) func() error {
+// hubHolds is true while a process that has yet to make its policy generation current must not: until it
+// is healthy, and while the hub refuses a process that an earlier silence of the hub had let pass.
+func hubHolds(callout *atomic.Pointer[natscallout.Service]) func() bool {
 	ready := loginReady(callout)
-	return func() error {
-		if err := ready(); err != nil {
-			return err
-		}
-		if callout.Load().LoginState().Refused {
-			return api.ErrLoginRefused
-		}
-		return nil
-	}
+	return func() bool { return ready() != nil || callout.Load().LoginState().Refused }
 }
 
 func loginReady(callout *atomic.Pointer[natscallout.Service]) func() error {

@@ -39,10 +39,9 @@ const (
 const HeldRenderMarker = "# envoy-infra held render: each static writer holds its held grant until the release render"
 
 // ConfUser is one user of an auth.conf as nats-server reads it: the account whose users list holds
-// it, "" for the top-level authorization block, the name the comment line before it gives it (else
-// its user, else its nkey), its nkey, "" for a user with none, and its publish and subscribe
-// permissions, each nil when absent. The deny digest and the reads do not read NKey; the snapshot
-// comparison finds by it the input each entry was rendered from.
+// it, "" for the top-level authorization block, the name the comment line before it gives it (else its
+// nkey), its nkey, and its publish and subscribe permissions, each nil when absent. The deny digest and
+// the reads do not read NKey; the snapshot comparison finds by it the input each entry was rendered from.
 type ConfUser struct {
 	Account, Name, NKey string
 	Publish, Subscribe  *Rules
@@ -69,6 +68,7 @@ func HasCallout(authConf []byte) (bool, error) {
 type renderedConf struct {
 	users             []ConfUser
 	callout, metadata map[string]any
+	noAuthUser        string
 }
 
 func readConf(authConf []byte) (renderedConf, error) {
@@ -92,6 +92,11 @@ func parsedConf(parsed map[string]any, lines []string) (renderedConf, error) {
 	if read.metadata, err = confBlock(top["server_metadata"], "server_metadata", natslevel.MetadataKey); err != nil {
 		return renderedConf{}, err
 	}
+	noAuthUser, ok := plain(top["no_auth_user"]).(string)
+	if top["no_auth_user"] != nil && !ok {
+		return renderedConf{}, fmt.Errorf("auth.conf: no_auth_user is no text")
+	}
+	read.noAuthUser = noAuthUser
 	authorization, err := confBlock(top["authorization"], "authorization", "users", "auth_callout", "timeout")
 	if err != nil {
 		return renderedConf{}, err

@@ -302,7 +302,7 @@ The three share one module, which pins their dependency versions, and one image;
   The verifier brings `nats-server/v2/server` (`SubjectMatchesFilter`, `NewSubjectTransformStrict` and `IsValidPublishSubject`) into the plugin and `envoy-infra` alone.
 
 - `core` also imports nats-server's `conf` to parse a hub's `auth.conf`, for the deny digest, the barrier read and the login level alike.
-  One function reads it: it takes only a text that `natslayout.PrepareConf` takes, with only the keys that the render writes, so it reads what nats-server reads.
+  One function reads a file that the caller did not render itself: it takes only a text that `natslayout.PrepareConf` takes, with only the keys that the render writes, so it reads what nats-server reads.
   For the names of the login levels, `core` imports `natslevel`.
   The digest holds each static user's name and nonempty deny set alone, the held marker riding its own pod-template annotation and the step the callout annotation, so a step or the held marker alone leaves it unchanged.
   Custom static grants stay supported: a user passes with denies that cover what its allow admits.

@@ -275,8 +275,10 @@ func WithRefusedSubscriptions() DialOption {
 }
 
 // WithConnectionChanges calls changed each time that the connection is up, and with the error of each
-// try that failed and of each connection that ended. Under WithConnectInBackground that holds for each
-// address from the first try on.
+// try that failed and of each connection that ended. nats.go's first round reports the error of its last
+// address alone, once it has tried them all. So a Dial under WithConnectInBackground gives nats.go its
+// first address as the last one and dials no other in that round: changed hears each address's own error,
+// in the order of the list. It then also leaves out each address that a server advertises.
 func WithConnectionChanges(changed func(up bool, err error)) DialOption {
 	return func(o *connectOpts) { o.connectionChanged = changed }
 }

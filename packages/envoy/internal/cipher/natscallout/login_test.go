@@ -313,6 +313,30 @@ func TestLoginLevelLoopAsksARefusingHubOncePerConnection(t *testing.T) {
 	})
 }
 
+// TestLoginLevelLoopReportsARefusalBeforeItLeavesItsQueues reads the state as the loop leaves its first queue.
+// An answer that accepts the service comes after that, since Ready waits for the queues that were left.
+func TestLoginLevelLoopReportsARefusalBeforeItLeavesItsQueues(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rig := startLoop(0, 1)
+		defer rig.stop()
+		for _, row := range []struct {
+			level  int
+			atLeft LoginState
+		}{
+			{1, LoginState{Level: noLevel}},
+			{2, LoginState{Level: noLevel, Refused: true}},
+		} {
+			var atLeft *LoginState
+			rig.mu.Lock()
+			rig.onLeave = func() { state := rig.state(); atLeft = &state }
+			rig.mu.Unlock()
+			rig.connect(queuesOf(row.level)...)
+			rig.settled()
+			require.Equal(t, &row.atLeft, atLeft, "on a hub at level %d", row.level)
+		}
+	})
+}
+
 func TestLoginLevelLoopKeepsItsQueueOnOneConnection(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		rig := startLoop(0, 1)
