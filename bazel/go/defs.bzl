@@ -16,8 +16,8 @@ Unlike `go_tree`, it includes nested modules so their `go.mod` files still mark 
 
 The sleep list test reads `//:go_sleeps_tree`, the `go_sleeps.txt` files beside BUILD files.
 
-Every package calls all_files(), through these rules or in its BUILD file. A consumer
-that reads a directory tree declares workspace_sources() at that tree's root; it
+Every package calls all_files() (bazel/go/all_files.bzl), through these rules or in its BUILD
+file. A consumer that reads a directory tree declares workspace_sources() at that tree's root; it
 joins the package filegroups directly without a target on each intermediate package.
 
 Each also declares its package's sleep_rule test, once, where it holds a TypeScript test file the
@@ -87,24 +87,24 @@ wrapper.sh runs every public Go test's cases and checks its target-local caps.
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load(
     "@rules_go//go:def.bzl",
-    _go_binary = "go_binary",
-    _go_library = "go_library",
     _go_test = "go_test",
     _go_test_binary = "go_test_binary",
 )
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel/control:defs.bzl", "control_sources")
-load("//bazel/go:gofmt.bzl", "daemon_source_checks")
+load("//bazel/go:all_files.bzl", _all_files = "all_files")
+load(
+    "//bazel/go:library.bzl",
+    _cgo_cdeps = "cgo_cdeps",
+    _control_selects = "control_selects",
+    _label = "package_label",
+    _library_go_binary = "go_binary",
+    _library_go_library = "go_library",
+)
 load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "external_job_env_inherit", "service_data")
-load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:test_pipeline.bzl", "public_tests", _go_case_cap = "go_case_cap")
-load("//bazel/go:vet.bzl", "vet_module", "vet_tag_files", "vet_targets", "vet_twin")
+load("//bazel/go:vet.bzl", "vet_twin")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "docker_images_check", "step_test", "test_tags", "without_docker")
 load("//bazel/tools:defs.bzl", "merge_data", "with_tools_test")
-load("//packages/envoy:source_checks.bzl", "envoy_source_checks")
-load("//packages/envoy/internal/lint/testsleep:defs.bzl", "go_sleep_test", SLEEP_LIST = "LIST")
-load("//packages/test-fixtures/sleep-rule:sleep_rule.bzl", "sleep_rule_test")
-load("//tools:source_checks.bzl", "tools_source_checks")
 
 _SERVICES = SERVICES
 
@@ -166,9 +166,6 @@ def part_services(services, tags, of_services):
         return []
     return of_services
 
-def _label(name):
-    return "//%s:%s" % (native.package_name(), name)
-
 def _services_of(test):
     """The names _SERVICES gives the services of the service_test `test`, an existing_rule."""
     names = {str(Label(service.label)): name for name, service in _SERVICES.items()}
@@ -180,171 +177,11 @@ def _services_of(test):
         services.append(names[key])
     return services
 
-def all_files(include_sleep_rule = True, exclude = []):
-    """Declare a package's local filegroups and source checks, excluding the given paths."""
-    graph_only = ["test-case-exceptions.tsv"] if native.package_name() == "bazel" else []
-    if not native.existing_rule("all_files"):
-        native.filegroup(
-            name = "all_files",
-            srcs = native.glob(["**"], exclude = exclude + graph_only),
-            visibility = ["//visibility:public"],
-        )
-    if not native.existing_rule("gazelle_files"):
-        native.filegroup(
-            name = "gazelle_files",
-            srcs = native.glob(
-                [
-                    "**/*.MODULE.bazel",
-                    "**/*.S",
-                    "**/*.c",
-                    "**/*.cc",
-                    "**/*.cpp",
-                    "**/*.cxx",
-                    "**/*.go",
-                    "**/*.h",
-                    "**/*.hh",
-                    "**/*.hpp",
-                    "**/*.hxx",
-                    "**/*.m",
-                    "**/*.mm",
-                    "**/*.proto",
-                    "**/*.s",
-                    "**/BUILD",
-                    "**/BUILD.bazel",
-                    "**/default.pgo",
-                    "**/go.mod",
-                ],
-                exclude = ["**/testdata/**/*.go"] + exclude,
-                allow_empty = True,
-            ),
-            visibility = ["//:__pkg__"],
-        )
-    if not native.existing_rule("go_sleep_test"):
-        go_sleep_test()
-    if not native.existing_rule("go_files"):
-        native.filegroup(
-            name = "go_files",
-            srcs = native.glob(["**/*.go"], exclude = ["**/*_test.go"] + exclude, allow_empty = True),
-            visibility = ["//visibility:public"],
-        )
-    if not native.existing_rule("go_import_files"):
-        native.filegroup(
-            name = "go_import_files",
-            srcs = native.glob(["**/*.go", "**/go.mod"], exclude = exclude, allow_empty = True),
-            visibility = ["//visibility:public"],
-        )
-        _go_tree_srcs(
-            name = "go_tree_srcs",
-            visibility = ["//visibility:public"],
-        )
-        _vet_package_inputs()
-    if not native.existing_rule("go_sleeps"):
-        native.filegroup(
-            name = "go_sleeps",
-            srcs = native.glob([SLEEP_LIST], allow_empty = True),
-            visibility = ["//visibility:public"],
-        )
-    if include_sleep_rule and not native.existing_rule("sleep_rule"):
-        sleep_rule_test()
-    daemon_source_checks()
-    envoy_source_checks()
-    if (native.package_name() == "tools" or native.package_name().startswith("tools/")) and not native.existing_rule("tools_gofmt_test"):
-        tools_source_checks()
+all_files = _all_files
 
-def _vet_package_inputs():
-    package = native.package_name()
-    module = vet_module(package)
-    if not module:
-        return
-    vet_tag_files()
-    nested = [path[:-len("go.mod")] for path in native.glob(["**/go.mod"], allow_empty = True) if path != "go.mod"]
-    vet_targets(
-        name = "vet_inputs",
-        children = [
-            "//" + package + "/" + sub + ":vet_inputs_tree"
-            for sub in native.subpackages(include = ["**"], allow_empty = True)
-            if vet_module(package + "/" + sub) == module and not any([sub.startswith(other) for other in nested])
-        ],
-        visibility = ["//" + module + ":__subpackages__"],
-    )
+go_library = _library_go_library
 
-def _go_tree_srcs_impl(name, visibility):
-    rules = native.existing_rules().values()
-    binaries = sorted([rule["name"] for rule in rules if rule["kind"] == "go_binary" and not rule.get("testonly")])
-    libraries = sorted([rule["name"] for rule in rules if rule["kind"] == "go_library" and not rule.get("testonly")])
-    targets = binaries or libraries
-    if not targets:
-        native.filegroup(name = name, visibility = visibility)
-        return
-    go_srcs(
-        name = name,
-        deps = [":" + target for target in targets],
-        visibility = visibility,
-    )
-
-_go_tree_srcs = macro(
-    implementation = _go_tree_srcs_impl,
-    finalizer = True,
-    doc = "The go_srcs over the package's go_binary targets, or its go_library targets without one.",
-)
-
-def _control_selects(name, srcs, embedsrcs):
-    """srcs and embedsrcs, each a select of its control-patched copy (control_sources, in
-    bazel/control/defs.bzl) when //bazel/control:library names this target, as a
-    go_control_run_test's transition sets it, and of the sources as given otherwise."""
-    match = name + "_control_enabled"
-    mutant = name + "_control_sources"
-    native.config_setting(
-        name = match,
-        flag_values = {"//bazel/control:library": _label(name)},
-        visibility = ["//visibility:private"],
-    )
-    control_sources(
-        name = mutant,
-        srcs = srcs,
-        embedsrcs = embedsrcs,
-        tags = ["manual"],
-        visibility = ["//visibility:private"],
-    )
-    original = {"srcs": srcs, "embedsrcs": embedsrcs}
-    selected = {}
-    for attr_name, sources in original.items():
-        patched = mutant + "_" + attr_name
-        native.filegroup(
-            name = patched,
-            srcs = [":" + mutant],
-            output_group = attr_name,
-            tags = ["manual"],
-            visibility = ["//visibility:private"],
-        )
-        if type(sources) == "select":
-            group = name + "_original_" + attr_name
-            native.filegroup(name = group, srcs = sources, visibility = ["//visibility:private"])
-            sources = [":" + group]
-        selected[attr_name] = select({
-            ":" + match: [":" + patched],
-            "//conditions:default": sources,
-        })
-    return selected
-
-_CGO_OFF = Label("@rules_go//go/toolchain:cgo_off")
-
-def _cgo_cdeps(name, kwargs):
-    """kwargs with cdeps left out on a platform where rules_go compiles without cgo (the module docstring)."""
-    cdeps = kwargs.get("cdeps")
-    if not cdeps:
-        return kwargs
-    if type(cdeps) == "select":
-        fail("%s: give cdeps as a list; the rule selects it per platform" % name)
-    return kwargs | {"cdeps": select({_CGO_OFF: [], "//conditions:default": cdeps})}
-
-def go_library(name, srcs = [], embedsrcs = [], **kwargs):
-    all_files()
-    _go_library(name = name, **(_cgo_cdeps(name, kwargs) | _control_selects(name, srcs, embedsrcs)))
-
-def go_binary(**kwargs):
-    all_files()
-    _go_binary(**kwargs)
+go_binary = _library_go_binary
 
 def _with_package_test_files(data):
     if not native.existing_rule("test_files"):

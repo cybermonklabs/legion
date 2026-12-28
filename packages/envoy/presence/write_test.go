@@ -58,7 +58,7 @@ func recordOf(p native.Presence) map[string]any {
 }
 
 func TestPresenceWritesMatchTheSharedVectors(t *testing.T) {
-	r := startServerRig(t)
+	r := startRigOnOneServer(t)
 	ctx := testnats.Context(t)
 	vectors := presenceVectors(t)
 	written := map[string]presence.PresenceEntry{}
@@ -113,7 +113,7 @@ func clientTimes(value string, claimed time.Time) []byte {
 }
 
 func TestPresenceAgeIsTheEntryStoredTime(t *testing.T) {
-	r := startServerRig(t)
+	r := startRigOnOneServer(t)
 	ctx := testnats.Context(t)
 	first, second, _ := instanceVectors(t)
 	type write struct {

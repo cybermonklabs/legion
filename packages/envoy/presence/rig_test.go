@@ -39,6 +39,7 @@ const subjectsPerPage = natsserver.JSMaxSubjectDetails
 const publishBatch = 2000
 
 type rig struct {
+	url     string
 	cluster *testnats.Cluster
 	conn    *natsgo.Conn
 	js      jetstream.JetStream
@@ -54,19 +55,39 @@ func startRig(t *testing.T, users ...testnats.StaticUser) *rig {
 
 func startRigOn(t *testing.T, bucket natsgo.StreamConfig, users ...testnats.StaticUser) *rig {
 	t.Helper()
-	_, adminKey := testnats.User(t)
-	admin := testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}}
-	authorization := strings.TrimPrefix(testnats.GrantedUsersConfig(append([]testnats.StaticUser{admin}, users...)...), "jetstream {}\n")
-	cluster := testnats.StartClusterConfig(t, 3, authorization+fmt.Sprintf("no_auth_user: %q\n", adminKey))
+	cluster := testnats.StartClusterConfig(t, 3, strings.TrimPrefix(rigConfig(t, users...), "jetstream {}\n"))
 	conn := testnats.Connect(t, cluster.URL())
 	t.Cleanup(conn.Close)
 	cluster.CreateStream(t, bucket)
 	cluster.AwaitBucket(t, native.PresenceBucket)
+	r := openRig(t, conn, cluster.URL())
+	r.cluster = cluster
+	return r
+}
+
+func startRigOnOneServer(t *testing.T, users ...testnats.StaticUser) *rig {
+	t.Helper()
+	_, url := testnats.StartConfig(t, rigConfig(t, users...), nil, true)
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
+	testnats.CreateKeyValueOn(t, conn, &natsgo.KeyValueConfig{Bucket: native.PresenceBucket})
+	return openRig(t, conn, url)
+}
+
+func rigConfig(t *testing.T, users ...testnats.StaticUser) string {
+	t.Helper()
+	_, adminKey := testnats.User(t)
+	admin := testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}}
+	return testnats.GrantedUsersConfig(append([]testnats.StaticUser{admin}, users...)...) + fmt.Sprintf("no_auth_user: %q\n", adminKey)
+}
+
+func openRig(t *testing.T, conn *natsgo.Conn, url string) *rig {
+	t.Helper()
 	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	require.NoError(t, err)
 	kv, err := js.KeyValue(testnats.Context(t), native.PresenceBucket)
 	require.NoError(t, err)
-	return &rig{cluster: cluster, conn: conn, js: js, kv: kv}
+	return &rig{url: url, conn: conn, js: js, kv: kv}
 }
 
 func bucketStream() natsgo.StreamConfig {
@@ -115,22 +136,8 @@ func (r *rig) publishAll(t *testing.T, n int, message func(int) *natsgo.Msg) {
 	}
 }
 
-func startServerRig(t *testing.T) *rig {
-	t.Helper()
-	_, url := testnats.StartConfig(t, "jetstream {}\n", nil, true)
-	conn := testnats.Connect(t, url)
-	t.Cleanup(conn.Close)
-	testnats.CreateKeyValueOn(t, conn, &natsgo.KeyValueConfig{Bucket: native.PresenceBucket})
-	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
-	require.NoError(t, err)
-	kv, err := js.KeyValue(testnats.Context(t), native.PresenceBucket)
-	require.NoError(t, err)
-	return &rig{conn: conn, js: js, kv: kv}
-}
-
 type dispatchRig struct {
 	rig
-	url      string
 	seed     string
 	dispatch jetstream.JetStream
 	errs     <-chan error
@@ -149,7 +156,7 @@ func startDispatch(t *testing.T, others ...testnats.GrantedUser) *dispatchRig {
 	js, err := jetstream.New(admin, testnats.RequestTimeout(t))
 	require.NoError(t, err)
 	dispatch, errs := connectJetStream(t, server.URL(), seed)
-	return &dispatchRig{rig: rig{conn: admin, js: js}, url: server.URL(), seed: seed, dispatch: dispatch, errs: errs}
+	return &dispatchRig{rig: rig{url: server.URL(), conn: admin, js: js}, seed: seed, dispatch: dispatch, errs: errs}
 }
 
 func startDispatchWithBucket(t *testing.T, others ...testnats.GrantedUser) *dispatchRig {
@@ -471,7 +478,7 @@ func infoPageIn(state streamState, total, offset, limit int, leader string, keys
 
 func (r *rig) connect(t *testing.T, seed string) (jetstream.JetStream, <-chan error) {
 	t.Helper()
-	return connectJetStream(t, r.cluster.URL(), seed)
+	return connectJetStream(t, r.url, seed)
 }
 
 func connectJetStream(t *testing.T, url, seed string, options ...natsgo.Option) (jetstream.JetStream, <-chan error) {

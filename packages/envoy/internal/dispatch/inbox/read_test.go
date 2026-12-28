@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -299,6 +300,9 @@ func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
 		select $1, gen_random_uuid(), 'comment', 'CORE', $2, now() - (n || ' seconds')::interval,
 		       case when n % 4 = 0 then now() - interval '1 day' else now() end
 		from generate_series(1, 2000) n`, alice, s.issue)
+	if err := testdb.ExecSetupMaintenance(t.Context(), s.db.Pool, `analyze asks, user_threads`); err != nil {
+		t.Fatalf("analyze the seeded asks and threads: %v", err)
+	}
 	recorded := &statements{}
 	shared := storetest.Traced(t, s.db.Pool, recorded, nil)
 	single := storetest.Reopened(t, s.db, func(config *pgxpool.Config) {
