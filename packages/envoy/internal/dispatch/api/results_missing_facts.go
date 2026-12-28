@@ -247,7 +247,7 @@ func storedHoldsUnread(ctx context.Context, q store.Queryer, repo, commit, merge
 func storedUnreadRow(reason string, refusal, failure, by *string, at time.Time) delivery.EarlierRead {
 	unread := delivery.EarlierRead{At: at, Reason: delivery.UnreadReason(reason)}
 	if refusal != nil && unread.Reason == delivery.ReadRefused {
-		unread.Refusal = *refusal
+		unread.Refusal = ""
 	}
 	if by != nil {
 		unread.By = *by
