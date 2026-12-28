@@ -67,9 +67,6 @@ func ruleHeaders(header http.Header) LimitKind {
 	if remaining := header.Values("X-RateLimit-Remaining"); len(remaining) == 1 && strings.TrimSpace(remaining[0]) == "0" {
 		return PrimaryLimit
 	}
-	if len(header.Values("Retry-After")) != 0 {
-		return SecondaryLimit
-	}
 	return NoLimit
 }
 
