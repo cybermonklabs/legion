@@ -18,6 +18,7 @@ function rows(name: string): Row[] {
 const tasks = rows("work-2.1.311-tasks.jsonl")
 const todos = rows("work-2.1.311-todowrite.jsonl")
 const interrupted = rows("work-2.1.311-interrupted.jsonl")
+const resumed = rows("work-2.1.311-resumed.jsonl")
 
 const at = (time: string): number => Date.parse(`2026-12-28T${time}Z`)
 const BEFORE_ROWS = at("21:00:00.000")
@@ -518,4 +519,26 @@ test("an interrupted foreground subagent is incomplete, and the interruption sta
   expect(view.last().subagents).toEqual([hung])
   view.feed([prompt("Go on.", "22:07:00.000")])
   expect(view.last().subagents).toEqual([])
+})
+
+test("a subagent that SendMessage resumes runs again, and the notification of its second run ends it", () => {
+  const view = watching(BEFORE_ROWS)
+  const first = resumed.findIndex((row) => says(row, "<task-notification>"))
+  const sent = resultOf(resumed, "toolu_msg_005_1")
+  const row = {
+    agent: "general-purpose",
+    id: "toolu_msg_001_0",
+    startedAt: at("22:08:00.978"),
+    title: "Check twice",
+  }
+  view.feed(resumed.slice(0, first + 1))
+  expect(view.last().subagents).toEqual([
+    { ...row, endedAt: at("22:08:03.457"), state: "completed", toolCount: 1 },
+  ])
+  view.feed(sent.slice(first + 1))
+  expect(view.last().subagents).toEqual([{ ...row, state: "running", toolCount: 1 }])
+  view.feed(resumed.slice(sent.length))
+  expect(view.last().subagents).toEqual([
+    { ...row, endedAt: at("22:08:06.707"), state: "completed", toolCount: 2 },
+  ])
 })

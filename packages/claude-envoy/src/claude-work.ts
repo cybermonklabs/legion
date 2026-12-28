@@ -29,6 +29,7 @@ interface Call {
 
 const WATCHED_TOOLS = new Set([
   "Agent",
+  "SendMessage",
   "Task",
   "TaskCreate",
   "TaskList",
@@ -103,6 +104,7 @@ export class ClaudeWork {
   readonly #subagents: Subagents
   readonly #calls = new Map<string, Call>()
   readonly #agents = new Map<string, string>()
+  readonly #resumes = new Map<string, string>()
   #tasks = new Map<string, Task>()
   #todos: readonly AgentStreamPlanEntry[] = []
   #family: "tasks" | "todos" = "tasks"
@@ -144,6 +146,7 @@ export class ClaudeWork {
   reset(): void {
     this.#calls.clear()
     this.#agents.clear()
+    this.#resumes.clear()
     this.#tasks = new Map()
     this.#todos = []
     this.#family = "tasks"
@@ -256,6 +259,9 @@ export class ClaudeWork {
       case "TodoWrite":
         this.#wrote(outcome)
         break
+      case "SendMessage":
+        this.#resumed(id, outcome, at)
+        break
     }
   }
 
@@ -283,7 +289,9 @@ export class ClaudeWork {
   #notified(prompt: string, at: number | undefined): void {
     if (!prompt.includes(NOTIFICATION_OPEN)) return
     for (const notification of prompt.split(NOTIFICATION_OPEN).slice(1)) {
-      const id = NOTIFIED_TOOL_USE.exec(notification)?.[1]?.trim()
+      const named = NOTIFIED_TOOL_USE.exec(notification)?.[1]?.trim()
+      const id =
+        named === undefined || this.#subagents.has(named) ? named : this.#resumes.get(named)
       const state = NOTIFIED_ENDS.get(NOTIFIED_STATUS.exec(notification)?.[1]?.trim() ?? "")
       if (id === undefined || state === undefined || !this.#subagents.has(id)) continue
       const toolUses = [...notification.matchAll(NOTIFIED_TOOL_USES)].at(-1)?.[1]
@@ -301,6 +309,15 @@ export class ClaudeWork {
     const id = taskId === undefined ? undefined : this.#agents.get(taskId)
     if (id === undefined || this.#subagents.ended(id)) return
     this.#mark(this.#subagents.end(id, "incomplete", at))
+  }
+
+  #resumed(useId: string, outcome: Fields | undefined, at: number | undefined): void {
+    if (outcome?.["success"] !== true) return
+    const agentId = text(outcome["resumedAgentId"])
+    const id = agentId === undefined ? undefined : this.#agents.get(agentId)
+    if (id === undefined || !this.#subagents.has(id)) return
+    rememberBoundedEntry(this.#resumes, useId, id, WORK_ROWS_MAX)
+    this.#mark(this.#subagents.run(id, at))
   }
 
   #created(outcome: Fields | undefined): void {
