@@ -10,10 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -103,7 +100,7 @@ func TestAQuestionMapOfADocumentCostsOneStatement(t *testing.T) {
 		ID string `json:"id"`
 	}](t, commented).ID
 
-	reserveAskForItsAuthor(t, database, asks["q2"], privateNodeAuthor())
+	setScopedNodeVisibility(t, database, graphstore.KindAsk, asks["q2"], privateNodeAuthor(), graphstore.VisibilityAuthor)
 	awaitSettled(t, database, issue.PrimaryArtifactID, plain, copied)
 
 	ask := func(block string) questionMapEntry {
@@ -167,26 +164,6 @@ func withoutViewerResolves(t *testing.T, statements []string, resolves int) []st
 			sent, resolves, strings.Join(roundTripLines(statements), "\n"))
 	}
 	return slices.DeleteFunc(slices.Clone(statements), isViewerResolve)
-}
-
-func reserveAskForItsAuthor(t *testing.T, database *store.Store, ask string, author model.Actor) {
-	t.Helper()
-	ctx := context.Background()
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, tx, graphstore.KindAsk, ask)
-		if err != nil {
-			return err
-		}
-		if !found {
-			return fmt.Errorf("the store holds no node of ask %s", ask)
-		}
-		if node.MadeBy.Kind != author.Kind || node.MadeBy.ID != author.ID {
-			return fmt.Errorf("the node of ask %s was made by %+v, not by %+v", ask, node.MadeBy, author)
-		}
-		return graphseedtest.SeedAuthorOnly(ctx, tx, node)
-	}); err != nil {
-		t.Fatalf("reserve ask %s for its author: %v", ask, err)
-	}
 }
 
 type sentQuestionMapServer struct {

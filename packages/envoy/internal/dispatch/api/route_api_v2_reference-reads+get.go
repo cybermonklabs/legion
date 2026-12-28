@@ -10,7 +10,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/reference-reads", Auth: authAny,
+		Method: http.MethodGet, Pattern: "/reference-reads", Caller: callerRule{Kind: callerSignedIn},
 		Sight: sightFiltered,
 		Read: readEntry{Writes: readWritesNothing, AsOf: asOfMemberReads,
 			WriteNote: "Writes nothing itself: each read runs the single read it names, whose own route " +

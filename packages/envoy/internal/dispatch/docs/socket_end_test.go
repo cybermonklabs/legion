@@ -337,14 +337,14 @@ func TestADocumentSocketsConnectionsShutTheirWriteSideAlone(t *testing.T) {
 		name string
 		wrap func(net.Conn) net.Conn
 	}{
-		{"the upgrade's process header", func(conn net.Conn) net.Conn { return &processHeaderConn{Conn: conn} }},
+		{"the upgrade's process header", func(conn net.Conn) net.Conn { return &upgradeHeaderConn{Conn: conn} }},
 		{"the awareness filter", func(conn net.Conn) net.Conn { return &awarenessLimitConn{Conn: conn} }},
 		{"the socket's end", func(conn net.Conn) net.Conn {
 			return &socketEndConn{Conn: conn, end: newSocketEnd(context.Background(), context.Background())}
 		}},
 		{"all three, as ServeHTTP stacks them", func(conn net.Conn) net.Conn {
 			return &socketEndConn{
-				Conn: &awarenessLimitConn{Conn: &processHeaderConn{Conn: conn}},
+				Conn: &awarenessLimitConn{Conn: &upgradeHeaderConn{Conn: conn}},
 				end:  newSocketEnd(context.Background(), context.Background()),
 			}
 		}},
