@@ -305,10 +305,10 @@ func fullMeaningArmStatement(scope meaningProjectScope, kinds searchKinds) strin
 func fullRelatedMeaningArmStatement(scope meaningProjectScope, excluding bool) string {
 	seen, excluded := relatedMeaningSeen, ""
 	if excluding {
-		seen, excluded = relatedMeaningExcludingSeen, relatedExcludedOwners(16)
+		seen, excluded = relatedMeaningExcludingSeen, relatedExcludedOwners(relatedMeaningExcludingSeen-1)
 	}
 	return relatedOpener(12, seen) + searchMeaningArms(seen, scope, searchSince, 0) +
-		searchMeaningRankedPage(relatedKeywordLegs, relatedFusedSQL, excluded, searchPresentTexts, "", seen, 0)
+		searchMeaningRankedPageOver(relatedKeywordLegs, relatedFusedSQL, excluded, searchPresentTexts, "", relatedShortOfDepth(16), seen, 0, searchRankedLegs)
 }
 
 type meaningDocumentArmStatement struct {

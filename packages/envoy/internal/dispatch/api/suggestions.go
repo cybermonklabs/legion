@@ -798,10 +798,23 @@ type relatedMatches struct {
 	ids       []string
 	writtenAt []time.Time
 	ranks     []float64
+	// cut names the kinds whose matches were cut to those that can stand among a kind's first
+	// SearchKindDepth (reachableMatches), and every holds each match where one was cut.
+	cut   []string
+	every []relatedMatch
 }
 
 func (m relatedMatches) arguments() []any {
-	return []any{m.kinds, m.ids, m.writtenAt, m.ranks}
+	return []any{m.kinds, m.ids, m.writtenAt, m.ranks, m.cut}
+}
+
+func relatedMatchesOf(viewer []byte, found []relatedMatch) relatedMatches {
+	matches := relatedMatches{viewer: viewer}
+	for _, match := range found {
+		matches.kinds, matches.ids = append(matches.kinds, match.kind), append(matches.ids, match.id)
+		matches.writtenAt, matches.ranks = append(matches.writtenAt, match.writtenAt), append(matches.ranks, match.rank)
+	}
+	return matches
 }
 
 func relatedMatchKeywords(
@@ -827,10 +840,10 @@ func relatedMatchKeywords(
 	if err := rows.Err(); err != nil {
 		return relatedMatches{}, err
 	}
-	matches := relatedMatches{viewer: access.VisibilityArgument(viewer)}
-	for _, match := range reachableMatches(found, excluded, contracts.SearchKindDepth) {
-		matches.kinds, matches.ids = append(matches.kinds, match.kind), append(matches.ids, match.id)
-		matches.writtenAt, matches.ranks = append(matches.writtenAt, match.writtenAt), append(matches.ranks, match.rank)
+	reachable, cut := reachableMatches(found, excluded, contracts.SearchKindDepth)
+	matches := relatedMatchesOf(access.VisibilityArgument(viewer), reachable)
+	if len(cut) > 0 {
+		matches.cut, matches.every = cut, found
 	}
 	return matches, nil
 }
@@ -842,7 +855,13 @@ type relatedMatch struct {
 	rank      float64
 }
 
-func reachableMatches(found []relatedMatch, excluded []string, depth int) []relatedMatch {
+// reachableMatches answers the matches that can stand among the first depth of their kind, and the
+// kinds it cut. The statement that reads them orders a kind by rank and then by the owner's last
+// change, which a match does not hold, so every match that ranks with the last place stays. It
+// leaves out the items of excluded owners, so each kind keeps one place more for each match that
+// such an owner can hold. A match that leaves its kind for another reason, such as a deletion, can
+// still leave a cut kind short of depth, which the statement answers (relatedShortOfDepth).
+func reachableMatches(found []relatedMatch, excluded []string, depth int) (reachable []relatedMatch, cut []string) {
 	documents, asks := false, 0
 	for _, owner := range excluded {
 		documents = documents || strings.HasPrefix(owner, "document:")
@@ -859,14 +878,20 @@ func reachableMatches(found []relatedMatch, excluded []string, depth int) []rela
 	}
 	least := make(map[string]float64)
 	for kind, of := range ranks {
+		least[kind] = math.Inf(-1)
 		if last := depth + places[kind] + asks; len(of) > last {
 			slices.SortFunc(of, func(a, b float64) int { return cmp.Compare(b, a) })
-			least[kind] = of[last-1]
-		} else {
-			least[kind] = math.Inf(-1)
+			if least[kind] = of[last-1]; of[len(of)-1] < least[kind] {
+				cut = append(cut, kind)
+			}
 		}
 	}
-	return slices.DeleteFunc(found, func(match relatedMatch) bool { return match.rank < least[match.kind] })
+	for _, match := range found {
+		if match.rank >= least[match.kind] {
+			reachable = append(reachable, match)
+		}
+	}
+	return reachable, cut
 }
 
 func relatedMatchArguments(project string, viewer model.Viewer, picked relatedTerms) []any {
@@ -935,6 +960,9 @@ func (s *server) relatedSearch(
 	response, err := scanSearchRows(rows, relatedSearchQuery(picked.Terms), suggestionSearchDepth, 0, trees)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
+	}
+	if response.TotalCapped {
+		return s.relatedSearch(ctx, q, statement, project, viewer, picked, relatedMatchesOf(matches.viewer, matches.every), excluded, trees, meaning...)
 	}
 	states, err := relatedAskStates(ctx, q, response.Results)
 	if err != nil && ctx.Err() == nil {
