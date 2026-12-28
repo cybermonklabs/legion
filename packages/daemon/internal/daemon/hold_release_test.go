@@ -1110,9 +1110,9 @@ func quietHoldTarget(t *testing.T, js jetstream.JetStream, consumers *intake.Con
 	if err != nil {
 		t.Fatalf("publish an unrelated message at the Dispatch target: %v", err)
 	}
-	target, err := consumers.DispatchTarget(ctx)
-	if err != nil || target != int64(tail.Sequence) {
-		t.Fatalf("DispatchTarget = %d, %v, want the unrelated message's sequence %d", target, err, tail.Sequence)
+	point, err := consumers.StreamPoint(ctx)
+	if err != nil || point.Seq != tail.Sequence {
+		t.Fatalf("stream point = %+v, %v, want the unrelated message's sequence %d", point, err, tail.Sequence)
 	}
-	return target
+	return int64(point.Seq)
 }

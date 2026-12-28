@@ -116,12 +116,8 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 	if _, err := admin.RequestWithContext(ctx, infoSubject, []byte(`{"subjects_filter":">"}`)); err != nil {
 		t.Fatal(err)
 	}
-	infoHasFilter := func() bool {
+	infoHasFilter := func(msg *nats.Msg) bool {
 		t.Helper()
-		msg, err := tap.NextMsgWithContext(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
 		if len(msg.Data) == 0 {
 			return false
 		}
@@ -132,7 +128,11 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 		_, set := fields["subjects_filter"]
 		return set
 	}
-	if !infoHasFilter() {
+	control, err := tap.NextMsgWithContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !infoHasFilter(control) {
 		t.Fatal("the stream-info control did not capture the request body")
 	}
 
@@ -166,9 +166,9 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 		t.Fatal("the saved failure did not move to the rank durable")
 	}
 	target, err := consumers.DispatchTarget(ctx)
-	if err != nil || target != int64(foreignSent.Sequence) {
-		t.Fatalf("target = %d, %v; want the shared stream cut %d beyond the last Dispatch event %d",
-			target, err, foreignSent.Sequence, issueSent.Sequence)
+	if err != nil || target != int64(issueSent.Sequence) {
+		t.Fatalf("DispatchTarget = %d, %v; want the last Dispatch event at %d before the foreign event at %d",
+			target, err, issueSent.Sequence, foreignSent.Sequence)
 	}
 	point, err := consumers.StreamPoint(ctx)
 	if err != nil || point.Seq != foreignSent.Sequence {
@@ -223,8 +223,9 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 	if caught, err := consumers.GitHubCaughtUp(ctx, int64(point.Seq), new(GitHubCatchUpProbe)); err != nil || !caught.CaughtUp {
 		t.Fatalf("GitHub after acknowledgement = %+v, %v", caught, err)
 	}
-	if pos, err := consumers.DispatchPosition(ctx, target); err != nil || !pos.Reached(target) || pos.Reached(int64(privateWake.Sequence)) {
-		t.Fatalf("quiet Dispatch position = %+v, %v, want it to cover the captured cut %d and exclude the later private wake", pos, err, target)
+	cut := int64(point.Seq)
+	if pos, err := consumers.DispatchPosition(ctx, cut); err != nil || !pos.Reached(cut) || pos.Reached(int64(privateWake.Sequence)) {
+		t.Fatalf("quiet Dispatch position = %+v, %v, want it to cover the captured stream cut %d and exclude the later private wake", pos, err, cut)
 	}
 	stop()
 	select {
@@ -248,8 +249,15 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 	if got := testwait.Receive(t, "the recovered GitHub durable to apply its missed event", applied); got != "intake.PullRequestOpened" {
 		t.Fatalf("recovery applied %s, want PullRequestOpened", got)
 	}
-	for range 4 {
-		if infoHasFilter() {
+	if err := admin.FlushWithContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requests := queued(t, tap)
+	if len(requests) < 3 {
+		t.Fatalf("captured %d stream-info requests, want at least the two opens and the stream point", len(requests))
+	}
+	for _, request := range requests {
+		if infoHasFilter(request) {
 			t.Fatal("the scoped daemon put subjects_filter in its stream-info request")
 		}
 	}

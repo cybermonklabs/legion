@@ -608,6 +608,8 @@ A hub adds no protected-consumer deny to a `permissions` user, so without that c
 A release that renames one of the daemon's consumers adds the old name to those deletes (`DaemonEarlierConsumers` in `packages/envoy/natsgrant/daemon.go`), so the grant names its delete before that release reaches the daemon.
 These subjects were verified live, before the daemon sent that delete: a server granting exactly them logged no refusal across a boot creating both durables, a restart onto the existing ones, Dispatch and GitHub events acknowledged and a poison message terminated, and its trace showed no other API subject (no `$JS.API.INFO`, no `CONSUMER.DURABLE.CREATE`, which the TypeScript daemon uses instead);
 the daemon's permission test (`internal/daemon/nats_permissions_test.go`) creates all three durables and reads their lag under the same grant and expects no refusal but the delete's, which that grant does not hold.
+Admission finds the last message stored on its Dispatch consumers' filters with a short-lived probe on the stream leader.
+A daemon without `scoped_nats_intake` uses the stream's last sequence if that target cannot be confirmed.
 When a Dispatch consumer reports no pending or unacknowledged messages and its position falls short of a captured target, admission creates a short-lived probe consumer on the stream leader.
 The probe reads the latest stored message that matches the durable's filters, including a matching message JetStream has stored but has yet to count as pending.
 NATS leaves a refused create request unanswered and the daemon logs the refused subject.

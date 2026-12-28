@@ -153,8 +153,6 @@ func TestScopedReadFindsTheLastMessageOnItsFilterAtTheStreamLeader(t *testing.T)
 	}
 }
 
-// The daemon's STREAM.INFO read stays behind one function, so a later server-derived read
-// replaces one call.
 func TestTheIntakeReadsTheStreamOnlyThroughReadNotificationStream(t *testing.T) {
 	t.Parallel()
 	dir := testcheckout.Dir(t)

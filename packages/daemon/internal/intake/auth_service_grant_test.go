@@ -151,8 +151,12 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 		}
 	}
 	target, err := consumers.DispatchTarget(ctx)
-	if err != nil || target != int64(wakeSent.Sequence) {
-		t.Fatalf("DispatchTarget = %d, %v; want the stream's last sequence, %d\n%s", target, err, wakeSent.Sequence, refusals())
+	if err != nil || target != int64(dispatchSent.Sequence) {
+		t.Fatalf("DispatchTarget = %d, %v; want the Dispatch event's sequence, %d\n%s", target, err, dispatchSent.Sequence, refusals())
+	}
+	point, err := consumers.StreamPoint(ctx)
+	if err != nil || point.Seq != wakeSent.Sequence {
+		t.Fatalf("StreamPoint = %+v, %v; want the last event's sequence, %d\n%s", point, err, wakeSent.Sequence, refusals())
 	}
 	if behind, err := consumers.DispatchPosition(ctx, target); err != nil || behind.Reached(int64(dispatchSent.Sequence)) {
 		t.Fatalf("DispatchPosition with the Dispatch event waiting = %+v, %v; want a position short of %d\n%s",
@@ -173,16 +177,17 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	assertAcknowledgedThrough(t, stream, names[2], wakeSent)
 
 	dispatch, err := stream.Consumer(ctx, names[0])
-	if err != nil || dispatch.CachedInfo().Delivered.Stream >= uint64(target) {
-		t.Fatalf("the raw Dispatch consumer %v, %v must need the stored-message proof for %d", dispatch, err, target)
+	cut := int64(point.Seq)
+	if err != nil || dispatch.CachedInfo().Delivered.Stream >= point.Seq {
+		t.Fatalf("the raw Dispatch consumer %v, %v must need the stored-message proof for %d", dispatch, err, cut)
 	}
-	caught, err := consumers.DispatchPosition(ctx, target)
-	if err != nil || caught.AckFloorStream != int64(dispatchSent.Sequence) || !caught.Reached(target) {
+	caught, err := consumers.DispatchPosition(ctx, cut)
+	if err != nil || caught.AckFloorStream != int64(dispatchSent.Sequence) || !caught.Reached(cut) {
 		t.Errorf("DispatchPosition once every event is acknowledged = %+v, %v; want ack floor %d and coverage through %d\n%s",
-			caught, err, dispatchSent.Sequence, target, refusals())
+			caught, err, dispatchSent.Sequence, cut, refusals())
 	}
-	if caught, err := consumers.GitHubCaughtUp(ctx, target, new(GitHubCatchUpProbe)); err != nil || !caught.CaughtUp || !caught.Probed {
-		t.Errorf("GitHub backlog with a quiet suffix = %+v, %v; want it proved through %d under the daemon grant\n%s", caught, err, target, refusals())
+	if caught, err := consumers.GitHubCaughtUp(ctx, cut, new(GitHubCatchUpProbe)); err != nil || !caught.CaughtUp || !caught.Probed {
+		t.Errorf("GitHub backlog with a quiet suffix = %+v, %v; want it proved through %d under the daemon grant\n%s", caught, err, cut, refusals())
 	}
 	if lines := refusals(); lines != "" {
 		t.Fatalf("the daemon's connection was refused a permission under the auth service's daemon grant:\n%s", lines)

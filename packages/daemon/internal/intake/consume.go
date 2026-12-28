@@ -570,10 +570,75 @@ func (spec ConsumerSpec) beforeGitHubGap(ctx context.Context, durable string) er
 	return nil
 }
 
-// DispatchTarget captures one stream cut for every Dispatch lane.
+// DispatchTarget captures the last stored message on the running Dispatch consumers' filters.
+// With scoped_nats_intake off, the daemon uses the stream's last sequence if it cannot confirm the target.
 func (c *Consumers) DispatchTarget(ctx context.Context) (int64, error) {
+	if !c.spec.Scoped {
+		return c.sharedDispatchTarget(ctx)
+	}
+	read, cancel := c.spec.Clock.WithTimeout(ctx, c.storedReadBound())
+	defer cancel()
+	group, reading := errgroup.WithContext(read)
+	lasts := make([]uint64, len(c.lanes))
+	for i := range c.lanes {
+		lane := &c.lanes[i]
+		if !lane.dispatch {
+			continue
+		}
+		group.Go(func() error {
+			last, err := c.lastDispatchTarget(reading, lane.progress.name)
+			lasts[i] = last
+			return err
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return 0, err
+	}
+	return int64(slices.Max(lasts)), read.Err()
+}
+
+func (c *Consumers) sharedDispatchTarget(ctx context.Context) (int64, error) {
+	name := dispatchConsumerName(c.spec.Project)
+	generation := c.dispatchGen.Load()
+	read, cancel := c.spec.Clock.WithTimeout(ctx, dispatchTargetBound)
+	last, err := c.lastDispatchTarget(read, name)
+	cancel()
+	if ctx.Err() != nil {
+		return 0, fmt.Errorf("read the last message for %s: %w", name, ctx.Err())
+	}
+	if err == nil {
+		if generation%2 == 0 && generation == c.dispatchGen.Load() {
+			return int64(last), nil
+		}
+		err = errors.New("the Dispatch consumer's rank filters changed during the read")
+	}
+	detail := ""
+	if errors.Is(err, context.DeadlineExceeded) {
+		detail = "; the read's bound passed before NATS answered"
+	}
+	c.spec.Logger.Warn("intake: the last stored message for the Dispatch consumer could not be read, so a reconcile waits for the stream's last message, which can hold the roots longer"+detail,
+		"consumer", name, "error", err)
 	point, err := c.StreamPoint(ctx)
 	return int64(point.Seq), err
+}
+
+func (c *Consumers) lastDispatchTarget(ctx context.Context, name string) (uint64, error) {
+	info, err := c.consumerInfo(ctx, name)
+	if err != nil {
+		return 0, fmt.Errorf("read consumer %s info: %w", name, err)
+	}
+	last, err := c.scopedReads.lastStored(ctx, c.js, info)
+	if err != nil {
+		return 0, err
+	}
+	if ctx.Err() != nil {
+		return 0, ctx.Err()
+	}
+	if info.NumPending > 0 && last <= info.Delivered.Stream || info.NumAckPending > 0 && last <= info.AckFloor.Stream {
+		return 0, fmt.Errorf("the last message read for %s is %d, although %d wait for delivery after %d and %d for their acknowledgement after %d",
+			name, last, info.NumPending, info.Delivered.Stream, info.NumAckPending, info.AckFloor.Stream)
+	}
+	return last, nil
 }
 
 // DispatchPosition reads the confirmed consumer position and can prove coverage
@@ -807,6 +872,8 @@ const (
 	consumerLagBound = 2 * time.Second
 
 	consumerOldestBound = time.Second
+
+	dispatchTargetBound = 5 * time.Second
 
 	consumerStallAfter = 60 * time.Second
 )
