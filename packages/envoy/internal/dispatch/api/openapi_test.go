@@ -79,16 +79,20 @@ func TestOpenAPIDocumentIsTheSameBytesEveryRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RenderOpenAPI: %v", err)
 	}
-	if len(first) != len(openAPIVersions) || len(second) != len(first) {
-		t.Fatalf("two runs rendered %d and %d documents, want one per version, %d", len(first), len(second), len(openAPIVersions))
+	want := len(openAPIVersions)
+	if testHooksBuilt() {
+		want++
+	}
+	if len(first) != want || len(second) != want {
+		t.Fatalf("two runs rendered %d and %d documents, want %d: one per version, and the test hooks' own in the testhooks build", len(first), len(second), want)
 	}
 	for index := range first {
 		if !bytes.Equal(first[index].Bytes, second[index].Bytes) {
-			t.Errorf("two runs wrote different bytes for the /api/v%d document: %d and %d bytes",
-				first[index].Version, len(first[index].Bytes), len(second[index].Bytes))
+			t.Errorf("two runs wrote different bytes for %s: %d and %d bytes",
+				first[index].Path, len(first[index].Bytes), len(second[index].Bytes))
 		}
 		if !bytes.HasSuffix(first[index].Bytes, []byte("\n")) {
-			t.Errorf("the /api/v%d document does not end with a newline", first[index].Version)
+			t.Errorf("%s does not end with a newline", first[index].Path)
 		}
 	}
 }
@@ -201,15 +205,24 @@ func TestSessionMoveOpenAPIRequiresMoveBodyAndNoSessionQuery(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	t.Parallel()
-	documents := map[apiVersion]map[string]any{}
-	for _, version := range []apiVersion{apiV1, apiV2} {
-		tree, _ := readOpenAPITreeOf(t, version)
-		documents[version], _ = tree.(map[string]any)["paths"].(map[string]any)
+	files, err := renderedOpenAPI()
+	if err != nil {
+		t.Fatalf("RenderOpenAPI: %v", err)
+	}
+	documents := map[string]map[string]any{}
+	for _, file := range files {
+		var document struct {
+			Paths map[string]any `json:"paths"`
+		}
+		if err := json.Unmarshal(file.Bytes, &document); err != nil {
+			t.Fatalf("read the emitted %s: %v", file.Path, err)
+		}
+		documents[file.Path] = document.Paths
 	}
 	plain := SchemaPrefix + "ErrorBody"
 	checked := 0
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
-		paths := documents[route.Version]
+	for _, route := range (&server{deps: everyRouteDeps()}).routes() {
+		paths := documents[openAPIPathOf(route)]
 		name, method, pattern, shape := route.Method+" "+route.Pattern, route.Method, route.Pattern, route.Shape
 		for _, refusal := range route.richRefusals(shape) {
 			status := fmt.Sprint(refusal.Status)
@@ -237,7 +250,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	if checked == 0 {
 		t.Fatal("no route declares a refusal, so this test read nothing")
 	}
-	patch, _ := documents[apiV1]["/api/v1/issues/{key}"].(map[string]any)["patch"].(map[string]any)
+	patch, _ := documents[OpenAPIDocumentPath]["/api/v1/issues/{key}"].(map[string]any)["patch"].(map[string]any)
 	conflict, _ := patch["responses"].(map[string]any)["409"].(map[string]any)
 	encoded, err := json.Marshal(conflict)
 	if err != nil {
@@ -290,26 +303,37 @@ func TestAnUndeclaredQueryKeyStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	})
 }
 
-var committedOpenAPIEntries = sync.OnceValues(func() (map[apiVersion][]byte, error) {
-	documents := make(map[apiVersion][]byte, len(openAPIVersions))
-	for _, version := range openAPIVersions {
-		path := filepath.Join("..", "..", "..", "..", "..", filepath.FromSlash(openAPIDocumentPathOf(version)))
-		data, err := openapifiles.Read(path)
-		if err != nil {
-			return nil, err
-		}
-		documents[version] = data
+func openAPIPathOf(route apiRoute) string {
+	if strings.Contains(route.Pattern, "/_test") {
+		return OpenAPITestHooksDocumentPath
 	}
-	return documents, nil
-})
+	return openAPIDocumentPathOf(route.Version)
+}
+
+var committedOpenAPI = map[string]func() ([]byte, error){
+	OpenAPIDocumentPath:          committedOpenAPIReader(OpenAPIDocumentPath),
+	OpenAPIV2DocumentPath:        committedOpenAPIReader(OpenAPIV2DocumentPath),
+	OpenAPITestHooksDocumentPath: committedOpenAPIReader(OpenAPITestHooksDocumentPath),
+}
+
+func committedOpenAPIReader(path string) func() ([]byte, error) {
+	return sync.OnceValues(func() ([]byte, error) {
+		return openapifiles.Read(filepath.Join("..", "..", "..", "..", "..", filepath.FromSlash(path)))
+	})
+}
 
 func committedOpenAPIOf(t testing.TB, version apiVersion) []byte {
 	t.Helper()
-	documents, err := committedOpenAPIEntries()
+	return committedOpenAPIAt(t, openAPIDocumentPathOf(version))
+}
+
+func committedOpenAPIAt(t testing.TB, path string) []byte {
+	t.Helper()
+	document, err := committedOpenAPI[path]()
 	if err != nil {
-		t.Fatalf("read the committed /api/v%d document: %v", version, err)
+		t.Fatalf("read the committed %s: %v", path, err)
 	}
-	return documents[version]
+	return document
 }
 
 // An `enum` tag states the values a field takes, and for a slice field those are the values of

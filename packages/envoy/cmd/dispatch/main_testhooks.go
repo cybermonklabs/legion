@@ -68,9 +68,9 @@ func appTestHooks(boot bootConfig, built *routes.AppContextOptions) {
 	if testHooksOff {
 		return
 	}
-	built.TestHooksEnabled = true
-	built.SafeDeleteHooks = boot.SafeDeleteHooks
-	built.BeforeDeliveryCommit = beforeDeliveryCommit(boot.DeliveryCommit)
+	built.TestHooks.Enabled = true
+	built.TestHooks.SafeDelete = boot.SafeDeleteHooks
+	built.TestHooks.BeforeDeliveryCommit = beforeDeliveryCommit(boot.DeliveryCommit)
 }
 
 const deliveryHoldMessage = "test hold: delivery write held before commit"
@@ -104,7 +104,7 @@ func repairTestHooks(deps *api.Deps) {
 	if testHooksOff {
 		return
 	}
-	deps.TestHooksEnabled = true
+	deps.TestHooks.Enabled = true
 }
 
 const deferredIndexBuildDoneLine = "dispatch: deferred index migration pass ended"

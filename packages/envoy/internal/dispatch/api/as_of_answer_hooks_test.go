@@ -4,17 +4,59 @@ package api
 
 import (
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
+
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
+func TestAMisnamedPastTimeAnswerIsLoggedAndRefusedWhereItDoesNotPanic(t *testing.T) {
+	const route = "GET /api/v1/issues/{key}"
+	logs := &logtest.Recorder{}
+	logtest.SetDefault(t, logs)
+	response := httptest.NewRecorder()
+	(&pastAnswer{
+		ResponseWriter: response, route: route, absent: declaredAbsent(route),
+		cut:      asof.CutAt(time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)),
+		misnamed: func(route, problem string) { reportMisnamedAbsent(false, route, problem) },
+	}).serve(httptest.NewRequest(http.MethodGet, "/api/v1/issues/ASOA-1", nil), func(w http.ResponseWriter, r *http.Request) {
+		leaveOut(r.Context(), "/title")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"title":"the title as it stands now"}`))
+	})
+	if response.Code != http.StatusInternalServerError || strings.Contains(response.Body.String(), "as it stands now") {
+		t.Errorf("the answer is %d %q, want 500 with none of the handler's body", response.Code, response.Body.String())
+	}
+	var logged []slog.Record
+	for _, record := range logs.Records() {
+		if strings.Contains(record.Message, "a past-time answer names what it may not leave out") {
+			logged = append(logged, record)
+		}
+	}
+	if len(logged) != 1 || logged[0].Level != slog.LevelError {
+		t.Fatalf("logged %d records of the misnamed member (%+v), want one at ERROR", len(logged), logged)
+	}
+	attributes := map[string]string{}
+	logged[0].Attrs(func(attribute slog.Attr) bool {
+		attributes[attribute.Key] = attribute.Value.String()
+		return true
+	})
+	if attributes["route"] != route || !strings.Contains(attributes["problem"], "/title") {
+		t.Errorf("the record names route %q and problem %q, want %q and a problem naming /title",
+			attributes["route"], attributes["problem"], route)
+	}
+}
 
 func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 	t.Parallel()
