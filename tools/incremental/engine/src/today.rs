@@ -230,18 +230,32 @@ impl Today {
 
     /// The answers of this attempt that something changed since it began. An answer of the plug-in counts only where it
     /// said what that rests on.
+    ///
+    /// What the engine answers itself is read again, and only another answer counts: a new stamp with the same content,
+    /// kind, mode and target is no change, as when another environment hard-links the same file (contract, draft 29). An
+    /// answer of the plug-in that rests on a file that changed since the attempt began still counts as changed: the plug-in
+    /// may have read other content than the engine did, and nobody can compare that.
     pub fn changed(&self, from: &Sources) -> Set<Key> {
         let Some(began) = self.began else { return Set::default() };
-        let mut seen = Map::default();
+        let (mut seen, mut other) = (Map::default(), Set::default());
         for key in self.found.keys() {
             let question = from.store.facts.questions.get(key.1);
             if World::answers(question) && !self.given.contains(key) {
                 let is_same = from.world.answer(question).as_ref() == Some(&self.found[key].answer);
+                if !is_same {
+                    other.insert(*key);
+                }
                 seen.insert(*key, if is_same { from.world.since(question, began, true) } else { Since::Changed });
             }
         }
         let changed = |key: &&Key| {
-            !self.given.contains(*key) && self.since(from, **key, began, Made::Named, &mut seen) == Since::Changed
+            let question = from.store.facts.questions.get(key.1);
+            !self.given.contains(*key)
+                && if World::answers(question) {
+                    other.contains(*key)
+                } else {
+                    self.since(from, **key, began, Made::Named, &mut seen) == Since::Changed
+                }
         };
         self.found.keys().filter(changed).copied().collect()
     }

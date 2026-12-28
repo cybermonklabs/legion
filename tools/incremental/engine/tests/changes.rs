@@ -367,6 +367,54 @@ fn an_edit_around_the_request_that_asks_the_answer_for_all_with_the_units() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Contract draft 29: a new stamp with the same content is no change. Another environment that hard-links a file from the
+/// same cache, again and again while the unit is decided, changes the file's change time and nothing else: the unit is
+/// kept. Other bytes put in at the same place make it run, in this run or the next.
+#[test]
+fn a_hard_link_made_while_a_unit_is_decided_keeps_it_and_other_bytes_run_it() {
+    for links in [true, false] {
+        let scratch = Scratch::new();
+        scratch.write("lib.py", "one");
+        let (armed, made) = (Cell::new(false), Cell::new(0));
+        let answer = |_: Option<&str>, asked: &Question| match asked {
+            Question::Asks(_) => asks(&[own("tool", "x"), file("lib.py")]),
+            Question::Own(..) => {
+                // The plug-in is asked in each turn of the decision, before the engine looks at the file.
+                if armed.get() {
+                    made.set(made.get() + 1);
+                    if links {
+                        let other = scratch.path(&format!("other-{}.py", made.get()));
+                        std::fs::hard_link(scratch.path("lib.py"), other).unwrap();
+                    } else {
+                        scratch.write("lib.py", "two");
+                    }
+                }
+                found("same")
+            }
+            _ => yes(asked),
+        };
+        let run = |name: &str| {
+            scratch.write("out", &scratch.read("lib.py"));
+            let asked = vec![Asked::Alone(file("lib.py")), got(own("tool", "x"), "same")];
+            with_path(done(name, asked), "text", "out")
+        };
+        let mut plugin = Closures::new(vec![unit("u")], answer, run);
+        scratch.drive(&mut plugin);
+        armed.set(true);
+        let ends = scratch.drive(&mut plugin);
+        assert!(made.get() > 0, "nothing was done while the unit was decided");
+        if links {
+            assert!(matches!(ends["u"], End::Kept(_)), "a hard link is no change: {ends:?}");
+        } else {
+            // This run may keep what it looked at before the edit; the next one runs it (draft 29).
+            armed.set(false);
+            let next = scratch.drive(&mut plugin);
+            assert!(matches!(next["u"], End::Ran(..)), "other bytes are a change: {ends:?}, then {next:?}");
+            assert_eq!(scratch.read("out"), "two");
+        }
+    }
+}
+
 #[test]
 fn a_known_question_of_the_plugin_whose_answer_was_another_one_while_the_unit_ran() {
     let scratch = Scratch::new();
