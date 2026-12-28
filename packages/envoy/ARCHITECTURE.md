@@ -357,7 +357,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
-  `kvpublish.Batch` stores several messages of one stream there, all of them or none, under conditions on the last message of a subject: at most 1,000 messages and 4 MiB of subjects, headers and data, since the server keeps an open batch of a replicated stream in memory and sets no limit in bytes.
+  `kvpublish.Batch` stores several messages of one stream there, all of them or none unless it ends as an outage, under conditions on the last message of a subject: at most 1,000 messages and 4 MiB of subjects, headers and data, since the server keeps an open batch of a replicated stream in memory and sets no limit in bytes.
   A write that may have left the process counts as one that may be stored, unless the server's answer says what became of it.
 
 - `publish` stores the daemon's state lane and agent-input family in the notification stream, over the daemon's own connection and grant.

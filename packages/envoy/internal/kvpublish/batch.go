@@ -118,11 +118,11 @@ func checkConditionSubject(subject string) error {
 	return nil
 }
 
-// Batch stores messages on their one stream, all of them or none, and answers the sequence of the
-// last. One message alone is an ordinary write. The stream allows atomic publishing
-// (AllowAtomicPublish) and keeps by limits: one that keeps by interest answers a sequence for a message
-// that no consumer wants, and stores nothing. A batch past MaxBatchMessages or MaxBatchBytes is refused
-// and not cut, since only the caller knows which of its messages belong together.
+// Batch stores messages on their one stream, all of them or none unless it ends as an outage, and
+// answers the sequence of the last. One message alone is an ordinary write. The stream allows atomic
+// publishing (AllowAtomicPublish) and keeps by limits: one that keeps by interest answers a sequence for
+// a message that no consumer wants, and stores nothing. A batch past MaxBatchMessages or MaxBatchBytes is
+// refused and not cut, since only the caller knows which of its messages belong together.
 //
 // The server lets go of a Condition once it has stored the last message that carries it, so a writer
 // that lets no other in names its Condition on the first message and on the last. That Condition is
@@ -133,8 +133,11 @@ func checkConditionSubject(subject string) error {
 // (IsOutage): it may be stored, and its caller reads before it goes on. A batch may then be stored in
 // part, since a stream with one copy commits it message by message and stops where its store fails.
 //
-// A refusal stored nothing. It is a WrongLast, an ErrWriteUnderWay or another jetstream.APIError of the
-// server, or it comes before the first message is sent:
+// A refusal stored nothing, with one exception: while a subject of the stream is replaced by another that
+// covers the same messages, the server can take one write twice and answer with the refusal of the
+// second. So a caller that was refused goes on under the same Condition, or reads first. It is a
+// WrongLast, an ErrWriteUnderWay, a nats.ErrPermissionViolation for a subject that the connection may not
+// publish to, or another jetstream.APIError of the server, or it comes before the first message is sent:
 //
 //   - for the batch: it has no message, it has a Condition on a subject that an earlier message is on
 //     or a Purge of one, or it is an ErrBatchTooLarge;

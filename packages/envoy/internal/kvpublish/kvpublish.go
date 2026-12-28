@@ -183,9 +183,9 @@ func wrongLast(subject string, refusal *jetstream.APIError) error {
 
 var unavailable = []uint16{10004, 10008, 10009, 10023, 10063, 10077, 10118, 10119, 10163, 10194, 10195}
 
-// Unavailable reports whether an error of the server with this code leaves open what became of a write.
-// The server sends 10063 while it applies a write that the copies of the stream have agreed on, and it
-// can store that same write afterwards.
+// Unavailable reports whether an error of the server with this code leaves its request open: a write may
+// be stored, and a read says nothing of what the stream holds. The server sends 10063 while it applies a
+// write that the copies of the stream have agreed on, and it can store that same write afterwards.
 func Unavailable(code uint16) bool {
 	return slices.Contains(unavailable, code)
 }
