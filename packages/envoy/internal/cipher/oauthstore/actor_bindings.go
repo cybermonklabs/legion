@@ -53,7 +53,6 @@ func (s *Store) RegisterActorBinding(ctx context.Context, b ActorBinding, holder
 	if err != nil {
 		return ActorBinding{}, "", fmt.Errorf("register actor binding: %w", err)
 	}
-	// Read and compare the row even on a retry. A conflicting write never changes its key or grant.
 	stored, err := s.ActorBindingForSession(ctx, b.Session)
 	if err != nil {
 		return ActorBinding{}, "", err
