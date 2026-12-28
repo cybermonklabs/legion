@@ -231,6 +231,15 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				return err
 			}
 		}
+		if !found && queued.ID == "" && c.StopHolds() {
+			// The first launch of a new task attempt is a start written after the stop, so it lifts the stop
+			// (spec R36). The daemon holds no position for when Dispatch made the attempt (task_take_requests
+			// keeps its readiness revision and id only), so an attempt made before the stop lifts it too.
+			if err := m.LiftStop(ctx); err != nil {
+				return err
+			}
+			c = m.View().Claim
+		}
 		if !found && podPlacement != nil {
 			// Keep the wait visible to the existing claim observation wake.
 			launch, err = w.bootStore.ReserveTaskLaunch(ctx, claim.TaskLaunch{
@@ -297,9 +306,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if supervise.ClaimOver(&c) || outsideTask && c.State == supervise.StateFailed {
 			return nil
 		}
-		if found && c.StopHolds() {
-			// A person or the controller stopped this worker on this attempt: the roster pass relaunches it no
-			// more until an asked retry, a reopen or a new task lifts the stop (spec R36).
+		if (found || queued.ID != "") && c.StopHolds() {
+			// A person or the controller stopped this worker on this attempt, or before an imported start of it:
+			// the roster pass relaunches it no more until an asked retry, a reopen or a new task lifts the stop
+			// (spec R36).
 			return nil
 		}
 		if p := c.Pending; p != nil && p.TaskLaunch != nil && (!found || *p.TaskLaunch != launch.TaskLaunch || launch.EndedAt != nil) {

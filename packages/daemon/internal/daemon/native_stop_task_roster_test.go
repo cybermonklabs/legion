@@ -24,10 +24,12 @@ import (
 func TestNativeStopTheTaskRosterPassStartsNoNativelyStoppedTaskWorker(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		stop bool
+		name  string
+		stop  bool
+		retry bool
 	}{
 		{name: "the operator's native stop", stop: true},
+		{name: "lift: the native stop lifted as a new attempt lifts it (Machine.LiftStop), then a roster pass", stop: true, retry: true},
 		{name: "control: the worker's process died on its own", stop: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -152,6 +154,27 @@ func TestNativeStopTheTaskRosterPassStartsNoNativelyStoppedTaskWorker(t *testing
 				t.Fatalf("after the native stop the roster pass reserved launch %d and made %d runtime launches (retired %v, pass error %v); the claim is %s; "+
 					"want no launch 2 reserved, no runtime launch and the claim left queued: a native stop is not undone by the task roster pass",
 					after.Launch, starts()-startsBefore, client.retired, passErr, c.State)
+			}
+			if !tc.retry {
+				return
+			}
+			// The lift a new task attempt makes (Machine.LiftStop, which runSelectedTask calls at the attempt's first
+			// launch). An asked retry of a task worker goes through admission, which this rig does not stand up.
+			if err := m.LiftStop(ctx); err != nil {
+				t.Fatalf("lift the stop of %s: %v", first.Claim, err)
+			}
+			if c := persisted(); c.StopHolds() {
+				t.Fatalf("after the lift the claim's stop still holds (stopped row %d, last start row %d), want it lifted",
+					c.StoppedStartRow, c.LastStartRow)
+			}
+			liftErr := w.launchSelectedTask(ctx, snapshot, slot)
+			m.Wait()
+			lifted := latest()
+			t.Logf("%s: after the lift and a roster pass (error %v): latest launch %d, starts %d -> %d, claim %s",
+				tc.name, liftErr, lifted.Launch, startsBefore, starts(), persisted().State)
+			if liftErr != nil || lifted.Launch != 2 || starts() != startsBefore+1 {
+				t.Fatalf("after the lift and a roster pass (error %v) the latest launch is %d and the worker made %d runtime launches, "+
+					"want launch 2 and exactly one launch: a lifted stop lets the roster start the worker once", liftErr, lifted.Launch, starts()-startsBefore)
 			}
 		})
 	}
