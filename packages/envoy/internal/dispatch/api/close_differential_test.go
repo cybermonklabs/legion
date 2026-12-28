@@ -104,9 +104,9 @@ func closeDifferentialDecisions(ctx context.Context, s *server, key string, cold
 }
 
 type diffTally struct {
-	compared, misses bool
-	live, stored     map[string]string
-	disagrees        bool
+	compared, misses, landingsMissed bool
+	live, stored                     map[string]string
+	disagrees                        bool
 }
 
 func (tally diffTally) gives(answer string) bool {
@@ -133,7 +133,7 @@ func (tally diffTally) gives(answer string) bool {
 //
 // If this test fails because it is brittle, delete it.
 func TestTheStoredDecisionAgreesWithTheLiveDecision(t *testing.T) {
-	t.Parallel()
+	// Not parallel: its graphs fill every parallel slot, so a case beside it would count their time against its own case cap.
 	compareEachGraph(t, false)
 }
 
@@ -148,7 +148,7 @@ func TestTheStoredDecisionAgreesWithTheLiveDecision(t *testing.T) {
 //
 // If this test fails because it is brittle, delete it.
 func TestTheStoredDecisionFromAColdStartAgreesWithTheLiveDecision(t *testing.T) {
-	t.Parallel()
+	// Not parallel: its graphs fill every parallel slot, so a case beside it would count their time against its own case cap.
 	compareEachGraph(t, true)
 }
 
@@ -173,7 +173,7 @@ func compareEachGraph(t *testing.T, cold bool) {
 		}
 	})
 	liveKinds, storedKinds := map[string]int{}, map[string]int{}
-	var compared, yes, no, missed int
+	var compared, yes, no, missed, landingsMissed int
 	var disagreeing []int
 	for index, tally := range tallies {
 		if !tally.compared {
@@ -195,12 +195,15 @@ func compareEachGraph(t *testing.T, cold bool) {
 		if tally.misses {
 			missed++
 		}
+		if tally.landingsMissed {
+			landingsMissed++
+		}
 		if tally.disagrees {
 			disagreeing = append(disagreeing, index)
 		}
 	}
-	t.Logf("seed %d, %d graphs, %d compared: live answers %v, stored answers %v; %d graphs give a yes, %d a no; %d graphs (%.1f%%) end with a miss; disagreeing graphs %v",
-		seed, count, compared, liveKinds, storedKinds, yes, no, missed, 100*float64(missed)/float64(max(compared, 1)), disagreeing)
+	t.Logf("seed %d, %d graphs, %d compared: live answers %v, stored answers %v; %d graphs give a yes, %d a no; %d graphs (%.1f%%) end with a miss, %d with a landing set missing; disagreeing graphs %v",
+		seed, count, compared, liveKinds, storedKinds, yes, no, missed, 100*float64(missed)/float64(max(compared, 1)), landingsMissed, disagreeing)
 	if yes*4 < count || no == 0 {
 		t.Errorf("seed %d, %d graphs: %d give a yes and %d a no; the comparison needs a yes in at least a quarter of the graphs and a no in some",
 			seed, count, yes, no)
@@ -215,7 +218,7 @@ func (rig diffRig) compare(t *testing.T, g diffGraph, count int, cold bool) diff
 		t.Fatalf("seed %d, graph %d of %d: the close's decisions failed: %v\n%s", g.seed, g.index, count, err, g)
 	}
 	final := decisions[len(decisions)-1].decision
-	tally := diffTally{compared: true, misses: final.misses.any(), live: live, stored: final.answers}
+	tally := diffTally{compared: true, misses: final.misses.any(), landingsMissed: len(final.misses.keys.landings) > 0, live: live, stored: final.answers}
 	var problems, decided []string
 	for _, stored := range decisions {
 		misses := stored.decision.misses.any()
@@ -276,7 +279,7 @@ func (closed diffClosed) changed() bool {
 //
 // If this test fails because it is brittle, delete it.
 func TestThePatchAndTheStatusChangeCloseEachGraphAlike(t *testing.T) {
-	t.Parallel()
+	// Not parallel: its graphs fill every parallel slot, so a case beside it would count their time against its own case cap.
 	seed, count := closeDifferentialRun(t)
 	graphs := make([]diffGraph, 0, 3*count)
 	schedules := make([]diffSchedule, count)
