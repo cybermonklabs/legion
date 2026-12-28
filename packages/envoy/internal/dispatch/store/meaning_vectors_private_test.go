@@ -1,13 +1,16 @@
 package store
 
 import (
+	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -167,7 +170,6 @@ func TestNoNameHoldsTheKeyOfAPrivateProject(t *testing.T) {
 	moved.prepare(t, 1, "preparing")
 	moved.step(t)
 	embedded, deleted := moved.writeMeanwhile(t)
-	moved.jobs(t)
 	moved.holdsKey(t, "with the partition detached", true)
 	if err := db.DropMeaningVectorPartition(ctx, moved.key); err != nil {
 		t.Fatal(err)
@@ -213,4 +215,91 @@ func TestNoNameHoldsTheKeyOfAPrivateProject(t *testing.T) {
 	cancelled.repair(t)
 	cancelled.requireVectors(t, "cancelled during the move", cancelled.partition, embedded, deleted)
 	cancelled.holdsKey(t, "cancelled during the move", true)
+}
+
+func TestThePartitionJobTakesAwayThePartitionOfAHiddenProject(t *testing.T) {
+	t.Parallel()
+	const inDefault = "meaning_vectors_default"
+	db := openLabelTestStore(t)
+	changeRow(t, db, `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
+	settled := func(stage string, want bool) {
+		t.Helper()
+		if got, err := db.MeaningVectorWorkSettled(t.Context()); err != nil || got != want {
+			t.Errorf("%s: settled = %t (%v), want %t", stage, got, err, want)
+		}
+	}
+
+	halfway := seedPartitionedProject(t, db, "MVHALF", 6)
+	halfway.jobs(t)
+	halfway.prepare(t, 1, "preparing")
+	halfway.step(t)
+	halfway.step(t)
+	embedded, deleted := halfway.writeMeanwhile(t)
+	settled("with a move stopped halfway", false)
+	if err := db.attachMissingMeaningVectorPartitions(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	halfway.holdsKey(t, "control: after a job that only makes partitions", true)
+	halfway.jobs(t)
+	halfway.holdsKey(t, "after the job that ends the move", false)
+	settled("after the job that ends the move", true)
+	halfway.repair(t)
+	halfway.requireVectors(t, "after the job that ends the move", inDefault, embedded, deleted)
+
+	whole := seedPartitionedProject(t, db, "MVWHOLE", 3)
+	whole.jobs(t)
+	changeRow(t, db, `update projects set visibility = 'private' where key = $1`, whole.key)
+	settled("with a private project whose move nobody began", false)
+	whole.jobs(t)
+	whole.holdsKey(t, "after the job that makes the whole move", false)
+	whole.requireVectors(t, "after the job that makes the whole move", inDefault, "", "")
+	changeRow(t, db, `update projects set visibility = 'public' where key = $1`, whole.key)
+	whole.jobs(t)
+	whole.holdsKey(t, "public again", true)
+	whole.requireVectors(t, "public again", whole.partition, "", "")
+}
+
+//nolint:paralleltest // it replaces the process-wide logger to read what the job says of each project.
+func TestThePartitionOfOneHiddenProjectHoldsUpNoOther(t *testing.T) {
+	const inDefault = "meaning_vectors_default"
+	db := openLabelTestStore(t)
+	again, busy, free := seedPartitionedProject(t, db, "MVAGAIN", 3), seedPartitionedProject(t, db, "MVBUSY", 3), seedPartitionedProject(t, db, "MVFREE", 3)
+	free.jobs(t)
+	for _, hidden := range []partitionedProject{again, busy, free} {
+		hidden.prepare(t, 1, "preparing")
+	}
+	added := seedPartitionedProject(t, db, "MVNEW", 2)
+	changeRow(t, db, `create function public.cancel_preparation() returns trigger language plpgsql as $$ begin
+			insert into public.project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
+			values (new.project_key, 2, 'cancelled', 'alice@example.test', now()) on conflict do nothing;
+			return null;
+		end $$;
+		create trigger cancel_preparation after insert on public.meaning_vectors_default
+			for each row when (new.project_key = 'MVAGAIN') execute function public.cancel_preparation()`)
+	holder, err := db.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.WithoutCancel(t.Context())) }()
+	readerExec(t, holder, `lock table public.`+busy.partition+` in access share mode`)
+	var logs logtest.Buffer
+	logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
+
+	free.jobs(t)
+	assertMeaningVectorPartitionLog(t, logs.String(), busy.key, "INFO")
+	busy.holdsKey(t, "with the partition held by another transaction", true)
+	free.holdsKey(t, "beside a busy partition", false)
+	free.requireVectors(t, "beside a busy partition", inDefault, "", "")
+	added.requireVectors(t, "a new project beside a busy partition", added.partition, "", "")
+
+	assertMeaningVectorPartitionLog(t, logs.String(), again.key, "INFO")
+	again.holdsKey(t, "public again during its move", true)
+	again.requireVectors(t, "public again during its move", again.partition, "", "")
+
+	if err := holder.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	busy.jobs(t)
+	busy.holdsKey(t, "after the job that comes next", false)
+	busy.requireVectors(t, "after the job that comes next", inDefault, "", "")
 }
