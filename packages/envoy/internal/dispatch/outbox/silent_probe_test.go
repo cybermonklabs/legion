@@ -88,16 +88,16 @@ func scanUntilItsProbe(ctx context.Context, t *testing.T, database *store.Store,
 func TestAScanThatEndsWaitsForNoProbeOfItsBatches(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		ended string
-		end   func(t *testing.T, database *store.Store, outbox *Outbox, stop context.CancelFunc)
-		want  scanEnd
+		ended    string
+		end      func(t *testing.T, database *store.Store, outbox *Outbox, stop context.CancelFunc)
+		natsLost bool
 	}{
-		{"by a shutdown", func(_ *testing.T, _ *store.Store, _ *Outbox, stop context.CancelFunc) { stop() }, scanEnd{}},
+		{"by a shutdown", func(_ *testing.T, _ *store.Store, _ *Outbox, stop context.CancelFunc) { stop() }, false},
 		{"by another batch that found NATS lost", func(t *testing.T, database *store.Store, outbox *Outbox, _ context.CancelFunc) {
 			seedSecondIssue(t, database, "T-2")
 			appendMessage(t, database, "T-2")
 			outbox.wake <- struct{}{}
-		}, scanEnd{natsLost: true}},
+		}, true},
 	} {
 		t.Run(row.ended, func(t *testing.T) {
 			t.Parallel()
@@ -110,8 +110,8 @@ func TestAScanThatEndsWaitsForNoProbeOfItsBatches(t *testing.T) {
 
 			row.end(t, database, outbox, stop)
 
-			if got := testwait.Receive(t, "the scan to return with the probe unanswered", scanned); got != row.want {
-				t.Fatalf("the scan ended %+v, want %+v", got, row.want)
+			if got := testwait.Receive(t, "the scan to return with the probe unanswered", scanned); got.fenced || got.natsLost != row.natsLost {
+				t.Fatalf("the scan ended %+v, want NATS lost %t and no lost hold", got, row.natsLost)
 			}
 		})
 	}
@@ -157,8 +157,8 @@ func TestABatchThatLostNATSAndTheHoldEndsItsScanAsNATSLost(t *testing.T) {
 	holdRow(t, database, uuid.New())
 	fail()
 
-	if got, want := testwait.Receive(t, "the scan to return", scanned), (scanEnd{natsLost: true}); got != want {
-		t.Fatalf("the scan ended %+v, want %+v", got, want)
+	if got := testwait.Receive(t, "the scan to return", scanned); got.fenced || !got.natsLost {
+		t.Fatalf("the scan ended %+v, want NATS lost and no lost hold", got)
 	}
 }
 
