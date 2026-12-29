@@ -60,9 +60,13 @@ func TestProtectedConsumerNamesHoldEachDaemonDurable(t *testing.T) {
 			names := consumernames.DaemonDurables(project)
 			grant := pc.Deny(natsgrant.Listener("m"), natsgrant.SessionListenerOwner("m"))
 			for _, consumer := range consumers {
+				// The private wake reader is the %2 alternate of its family name (projectWakeName).
 				name := consumer.Name
+				if name == projectWakeName(project, true) {
+					name = projectWakeName(project, false)
+				}
 				if !slices.Contains(names, name) {
-					t.Errorf("daemon durable %s absent from its family: %v", name, names)
+					t.Errorf("daemon durable %s absent from its family: %v", consumer.Name, names)
 				}
 				for _, fixed := range []string{name, name + "%2"} {
 					deny := "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS." + fixed

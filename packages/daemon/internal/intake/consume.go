@@ -1783,11 +1783,6 @@ func WakeConsumerName(project string) string {
 	return consumernames.DaemonConsumerName(project, consumernames.DaemonWake)
 }
 
-// projectWakeConsumerName names the project's public wake reader.
-func projectWakeConsumerName(project string) string {
-	return consumernames.DaemonConsumerName(project, consumernames.DaemonProjectWake)
-}
-
 // projectWakeName names the reader of the project's public or private wake subject: the
 // unsuffixed name, or its fixed alternate %2 (consumernames.DaemonProjectWakeName).
 func projectWakeName(project string, private bool) string {

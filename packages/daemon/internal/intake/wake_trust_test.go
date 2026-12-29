@@ -135,9 +135,9 @@ func keepsTheSharedPathAndAppliesEachTrustedWakeOnce(t *testing.T, subject strin
 		family = "private.*.notifications.legion.*.wake"
 	}
 	line := logLine(logs.String(), "refused a project wake outside the committed boundary",
-		"subject_family="+family, fmt.Sprintf("stream_seq=%d", malformed.Sequence))
+		"consumer="+project+" subject_family="+family, fmt.Sprintf("stream_seq=%d", malformed.Sequence))
 	if line == "" || strings.Contains(line, subject) {
-		t.Errorf("project wake refusal must name only family %s at sequence %d:\n%s", family, malformed.Sequence, logs)
+		t.Errorf("project wake refusal must name reader %s and only family %s at sequence %d:\n%s", project, family, malformed.Sequence, logs)
 	}
 	put(legionWakeSubject, "shared-and-project", good)
 	sharedSeq := put(legionWakeSubject, "shared-only", good)

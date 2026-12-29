@@ -1036,7 +1036,9 @@ func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
 	return info.Config.Subjects, nil
 }
 
-const streamConfigGeneration = 10
+// Generation 11 adds the private project wake family, private.*.notifications.legion.*.wake;
+// its retention durable is keep-to-max-age-g11. Generation 10 is INFRA-9586's (#15475).
+const streamConfigGeneration = 11
 
 const streamGenerationKey = "dispatch.stream-generation"
 
