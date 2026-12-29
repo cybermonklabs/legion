@@ -133,7 +133,7 @@ const WITH_REQUEST =
 test(
   "a module the program does not build against is a rig error naming the build's error",
   ...rowWithLimit(() => {
-    const module = apiModule(WITH_REQUEST);
+    const module = apiModule(WITH_REQUEST, UPLOAD_RECOVERY_DECLARATIONS.withRecovery);
     const docs = path.join(module, "internal/dispatch/docs");
     mkdirSync(docs, { recursive: true });
     writeFileSync(
