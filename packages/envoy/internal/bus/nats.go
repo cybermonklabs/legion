@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/natsconn"
 )
 
 type ConnectOption interface{ apply(*connectOpts) }
@@ -116,7 +117,7 @@ func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 		settings = append(settings, detectSilentCuts(o.silentCutPingInterval))
 	}
 	if o.promptReconnect {
-		settings = append(settings, promptRedial(o.redialWait))
+		settings = append(settings, natsconn.PromptReconnect(o.redialWait), nats.IgnoreAuthErrorAbort())
 	}
 	if o.writeDeadline > 0 {
 		settings = append(settings, nats.FlusherTimeout(o.writeDeadline))
@@ -238,7 +239,7 @@ func WithLogger(logger *slog.Logger) DialOption {
 }
 
 func WithConnectInBackground() DialOption {
-	return func(o *connectOpts) { o.background = true }
+	return func(o *connectOpts) { o.background, o.promptReconnect = true, true }
 }
 
 func WithSilentCutDetection() DialOption {
@@ -367,6 +368,7 @@ type Client struct {
 	consumerAnswered            atomic.Bool
 	sessionReaderHandle         *SessionConsumers
 	sessionReaderOnce           sync.Once
+	deleteFinished              atomic.Pointer[func(sessionID string)]
 	beforeRequestWait           func(loss <-chan struct{})
 	replyWaitBegins             atomic.Pointer[func()]
 	beforeConfirmedPublish      atomic.Pointer[func(requestCtx context.Context)]
@@ -484,7 +486,8 @@ type Client struct {
 // returns the connection before it has connected (a core subscription made on it before then is
 // sent once it connects), WithSilentCutDetection, WithPromptReconnect, WithWriteDeadline,
 // WithInboxPrefix, WithLogger, WithReconnectErrClock, and, for a test, WithClock, WithDialClock,
-// WithReconnectWait and WithRedialWait.
+// WithReconnectWait and WithRedialWait. WithConnectInBackground implies WithPromptReconnect, whose
+// connection stays open however often a server refuses it.
 //
 // For JetStream-backed publishing or a durable consumer, use Connect; to reconcile the stream
 // this codebase owns, ConnectOwningStream.

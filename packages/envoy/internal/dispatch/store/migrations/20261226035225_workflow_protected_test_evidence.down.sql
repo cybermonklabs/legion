@@ -1,0 +1,1 @@
+alter table workflow_run_reports drop column protected_test_evidence;
