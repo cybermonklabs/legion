@@ -25,4 +25,4 @@ case ${1-} in
 esac
 
 cd scripts/search-measure
-exec python3 -B -m unittest -v "${modules[@]}"
+exec python3 -B -m unittest -v --durations 0 "${modules[@]}"
