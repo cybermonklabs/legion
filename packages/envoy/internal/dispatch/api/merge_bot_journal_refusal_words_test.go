@@ -2,16 +2,14 @@ package api
 
 import (
 	"net/http"
-	"slices"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// The refusal's words name no issue and no number, so nothing in them tells that they are about a layer that the reader
-// does not see.
-func TestAJournalEntryKeepsItsRefusalsWordsFromAReaderWhoMissesALayer(t *testing.T) {
+func TestAJournalEntryOfAPullRequestTheReaderMayNotSeeIsLeftOutWhole(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	seedPeople(t, database, "alice", "bob")
@@ -23,33 +21,36 @@ func TestAJournalEntryKeepsItsRefusalsWordsFromAReaderWhoMissesALayer(t *testing
 	seedReadPullRequest(t, database, "acme/widgets", 8, "visible-head")
 	const words = "Required status check is expected."
 	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
-	staging := stagingDayRow(t, database, "acme/widgets", day, []mergebot.Member{{Number: 8, Head: "visible-head"}, {Number: 7007, Head: "hidden-head", Lower: 8}})
-	seedExec(t, database, "two refused merges", `insert into merge_bot_merges (repo, staging, action, main_before, intended_at, refused_kind, refused_reason, refused_at, layers) values
-		('acme/widgets', $1, 'failure_posted', 'base', $2::timestamptz + interval '1 hour', $3, $4, $2::timestamptz + interval '1 hour', '[{"number":8,"head":"visible-head","commit":""},{"number":7007,"head":"hidden-head","commit":""}]'),
-		('acme/widgets', $1, 'failure_posted', 'base', $2::timestamptz + interval '2 hours', $3, $4, $2::timestamptz + interval '2 hours', '[{"number":8,"head":"visible-head","commit":""}]')`,
-		staging, day, mergebot.RefusedByGitHub, words)
+	mixed := stagingDayRow(t, database, "acme/widgets", day, []mergebot.Member{{Number: 8, Head: "visible-head"}, {Number: 7007, Head: "hidden-head", Lower: 8}})
+	readable := stagingDayRow(t, database, "acme/widgets", day.Add(time.Minute), []mergebot.Member{{Number: 8, Head: "visible-head"}})
+	// The second entry lists no hidden pull request, but it names the staging that tested one.
+	seedExec(t, database, "three refused merges", `insert into merge_bot_merges (repo, staging, action, main_before, intended_at, refused_kind, refused_reason, refused_at, layers)
+		select 'acme/widgets', staging::uuid, 'failure_posted', base, at, $4, $5, at, layers::jsonb from (values
+		($1, 'mixed-base', $3::timestamptz + interval '1 hour', '[{"number":8,"head":"visible-head","commit":""},{"number":7007,"head":"hidden-head","commit":""}]'),
+		($1, 'inherited-base', $3::timestamptz + interval '2 hours', '[{"number":8,"head":"visible-head","commit":""}]'),
+		($2, 'readable-base', $3::timestamptz + interval '3 hours', '[{"number":8,"head":"visible-head","commit":""}]')) refused(staging, base, at, layers)`,
+		mixed.String(), readable.String(), day, mergebot.RefusedByGitHub, words)
 	type entry struct {
-		layers []int
-		words  string
+		staging, base, kind, words string
+		layers                     []int
 	}
-	for login, want := range map[string][]entry{
-		"alice": {{[]int{8, 7007}, words}, {[]int{8}, words}},
-		"bob":   {{[]int{8}, ""}, {[]int{8}, words}},
-	} {
+	all := []entry{
+		{mixed.String(), "mixed-base", mergebot.RefusedByGitHub, words, []int{8, 7007}},
+		{mixed.String(), "inherited-base", mergebot.RefusedByGitHub, words, []int{8}},
+		{readable.String(), "readable-base", mergebot.RefusedByGitHub, words, []int{8}},
+	}
+	for login, want := range map[string][]entry{"alice": all, "bob": all[2:]} {
 		response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/journal?repo=acme/widgets&day=2026-12-07", nil, login)
 		requireTaken(t, "read the journal as "+login, response, http.StatusOK)
 		var got []entry
 		for _, answered := range decodeBody[mergeBotJournalV2](t, response).Entries {
-			if answered.RefusedKind != mergebot.RefusedByGitHub {
-				t.Errorf("%s reads the refusal's kind %q, want %q", login, answered.RefusedKind, mergebot.RefusedByGitHub)
-			}
 			var layers []int
 			for _, layer := range answered.Layers {
 				layers = append(layers, layer.Number)
 			}
-			got = append(got, entry{layers, answered.RefusedReason})
+			got = append(got, entry{answered.Staging, answered.MainBefore, answered.RefusedKind, answered.RefusedReason, layers})
 		}
-		if !slices.EqualFunc(got, want, func(a, b entry) bool { return slices.Equal(a.layers, b.layers) && a.words == b.words }) {
+		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s reads the entries %v, want %v", login, got, want)
 		}
 	}
