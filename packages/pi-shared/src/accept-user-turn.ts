@@ -1,4 +1,5 @@
 import { NO_ROUTE_RETRY_LONGEST_MS } from "@legion/contracts";
+import type { WriteReceipt } from "@legion/contracts/dispatch-api-constants";
 import { lazySchema } from "@legion/contracts/lazy-schema";
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
 import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery";
@@ -37,6 +38,7 @@ export type UserTurnRefusal =
 export interface AcceptedUserTurnDelivery {
   readonly delivery: DispatchDelivery;
   readonly turn: AcceptedUserTurn;
+  readonly writeReceipt?: WriteReceipt | undefined;
 }
 
 export type UserTurnAcceptFrame = Pick<
@@ -73,6 +75,7 @@ export interface UserTurnAcceptOptions {
   readonly checkRecipient: () => void;
   readonly warn: (refusal: UserTurnRefusal) => void;
   readonly retained?: UserTurnAcceptance | undefined;
+  readonly writeReceipt?: "required" | undefined;
 }
 
 export function isUserTurnCandidate(
@@ -150,6 +153,11 @@ function turnFromAccept(accepted: unknown): AcceptedUserTurn | undefined {
   return { body: parsed.data.body, messageId: parsed.data.id, mode: parsed.data.delivery };
 }
 
+function heldReceipt(answer: { readonly write_receipt?: unknown }): WriteReceipt | undefined {
+  const held = answer.write_receipt;
+  return held === "pending" || held === "written" ? held : undefined;
+}
+
 /**
  * Takes a person's direct Send or Aside as this session's turn. It answers the turn Dispatch
  * accepted; `"withdrawn"` when Dispatch refused the take because a Stop of this session withdrew
@@ -218,9 +226,20 @@ export async function acceptUserTurn(
       request?.key,
     ] as const;
     let accepted: unknown;
+    let writeReceipt: WriteReceipt | undefined;
     if (delivery.resource === "comment") {
-      const { comment_id: id, ...answer } = await dispatch.acceptCommentDelivery(...args);
+      const promise =
+        options.writeReceipt === undefined ? {} : { writeReceipt: options.writeReceipt };
+      const { comment_id: id, ...answer } = await dispatch.acceptCommentDelivery(
+        delivery.id,
+        delivery.attempt,
+        { ...take, ...promise },
+        options.checkRecipient,
+        timing,
+        request?.key
+      );
       accepted = { id, ...answer };
+      writeReceipt = heldReceipt(answer);
     } else {
       const { message_id: id, ...answer } = await dispatch.acceptMessageDelivery(...args);
       accepted = { id, ...answer };
@@ -241,7 +260,7 @@ export async function acceptUserTurn(
       options.warn({ delivery, reason: "no-body" });
       return undefined;
     }
-    return { delivery, turn };
+    return writeReceipt === undefined ? { delivery, turn } : { delivery, turn, writeReceipt };
   } catch (error) {
     if (
       error instanceof DispatchServiceError &&
