@@ -43,6 +43,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   One goroutine writes the start and the end of each turn into the journal, in the order in which the program says them, and no prompt starts while one of them waits to be written.
   The content or the ID of a message proves that the conversation shows it, and a time only limits the search.
   A saved report goes to the daemon as its file has it, again and again until it has a final answer, and `dispatch start-task` waits for that answer.
+  The daemon sends it to Dispatch only under a launch that its own record gives to the role that asks, because Dispatch lets the daemon report for each session.
   The end of a turn goes to the daemon after each report that the turn saved has Dispatch's final answer, and later ends wait behind it.
   A saved wait holds an end back in the same way, unless the daemon says that it takes no waits, and a saved file that cannot be read holds back `dispatch start-task` but no end.
   The journal gives the key of each saved report and wait to exactly one end, also after a restart, and an answered wait is deleted only after that.

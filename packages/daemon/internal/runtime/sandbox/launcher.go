@@ -168,6 +168,8 @@ func (s *launcherSession) ServeLauncher(conn net.Conn, reader *bufio.Reader, wri
 			go s.startTask(serving, value)
 		case shimwire.LauncherTurnEnded:
 			go s.turnEnded(serving, value)
+		case shimwire.LauncherSavedReport:
+			go s.savedReport(serving, value)
 		default:
 			return
 		}

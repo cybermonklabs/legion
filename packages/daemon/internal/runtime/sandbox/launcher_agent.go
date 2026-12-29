@@ -2,8 +2,11 @@ package sandbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -12,14 +15,19 @@ import (
 const (
 	startTaskAnswerBound = 25 * time.Second
 	turnEndedSaveBound   = 25 * time.Second
+	savedReportBound     = 25 * time.Second
 
 	startTaskUndecided = "The daemon cannot say yet if this task may start. Ask again."
 )
 
-var errTurnEndsNotSaved = errors.New("this daemon saves no turn ends")
+var (
+	errTurnEndsNotSaved = errors.New("this daemon saves no turn ends")
+	errReportsNotSent   = errors.New("this daemon sends no saved reports")
+)
 
 // AgentRuns decides what the launcher of an agent program asks. TurnEnded returns nil only after the
-// end is saved, because the launcher then forgets it. AgentStateTold runs in the reader of the
+// end is saved, because the launcher then forgets it. SendReport sends a report that an agent saved,
+// and returns an error while there is no final answer to it. AgentStateTold runs in the reader of the
 // launcher's connection, so it must not wait for anything.
 type AgentRuns interface {
 	// Ordered records a run the daemon is about to order, and returns only when that record stands.
@@ -28,6 +36,7 @@ type AgentRuns interface {
 	Ordered(ctx context.Context, token claim.Token, podUID string, generation uint64, conversation string) error
 	StartTask(ctx context.Context, token claim.Token, ask shimwire.LauncherStartTask) shimwire.LauncherStartTaskAnswer
 	TurnEnded(ctx context.Context, token claim.Token, ended shimwire.LauncherTurnEnded) error
+	SendReport(ctx context.Context, token claim.Token, file json.RawMessage) (status int, body string, err error)
 	AgentStateTold(token claim.Token, podUID string, connection uint64, child shimwire.LauncherChild)
 }
 
@@ -85,6 +94,42 @@ func (s *launcherSession) saveTurnEnd(ctx context.Context, ended shimwire.Launch
 	saving, cancel := context.WithTimeout(ctx, turnEndedSaveBound)
 	defer cancel()
 	return s.owner.agentRuns.TurnEnded(saving, s.token, ended)
+}
+
+func (s *launcherSession) savedReport(ctx context.Context, saved shimwire.LauncherSavedReport) {
+	answer := shimwire.LauncherSavedReportAnswer{ID: saved.ID}
+	status, body, err := s.sendReport(ctx, saved)
+	if err != nil {
+		answer.Error = err.Error()
+		s.owner.log.Warn("launcher: a saved report has no final answer; the launcher sends it again",
+			"launcher", s.token, "pod", s.podUID, "error", err)
+	} else {
+		answer.Status, answer.Body = status, body
+		if size, err := shimwire.FrameLen(answer); err != nil || size > shimwire.MaxFrameBytes {
+			answer.Body = receiptWithoutItsReport(body)
+		}
+	}
+	s.answer(ctx, answer)
+}
+
+func (s *launcherSession) sendReport(ctx context.Context, saved shimwire.LauncherSavedReport) (status int, body string, err error) {
+	if err := saved.Validate(); err != nil {
+		return 0, "", err
+	}
+	if s.owner.agentRuns == nil {
+		return 0, "", errReportsNotSent
+	}
+	sending, cancel := context.WithTimeout(ctx, savedReportBound)
+	defer cancel()
+	return s.owner.agentRuns.SendReport(sending, s.token, saved.Request)
+}
+
+func receiptWithoutItsReport(body string) string {
+	var receipt report.Receipt
+	_ = json.Unmarshal([]byte(body), &receipt)
+	receipt.Facts = report.Facts{}
+	short, _ := json.Marshal(receipt)
+	return string(short)
 }
 
 func (s *launcherSession) answer(ctx context.Context, frame shimwire.Frame) {

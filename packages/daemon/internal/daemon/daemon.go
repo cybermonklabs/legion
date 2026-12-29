@@ -332,6 +332,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.repository, plan.launchRepository = workflow.issueRepository, workflow.issueLaunchRepository
 		plan.recordedRepository = recordedRepositoryOf(workflow.recordedIssue)
 		plan.enqueue = workflow.enqueueOutbox
+		if sender, ok := workflow.dispatch.(reportBodies); ok && plan.agentRuns != nil {
+			plan.agentRuns.sends(savedReports{launches: st, dispatch: sender, log: log})
+		}
 		plan.ensureWorkspace = workflow.ensureWorkspace
 		plan.prepareReview = workflow.ensureReviewObjects
 		plan.roleFile, plan.controllerRoleFile = workflow.roleFiles.read, workflow.roleFiles.controller

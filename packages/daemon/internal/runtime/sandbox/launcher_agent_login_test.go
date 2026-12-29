@@ -3,6 +3,7 @@ package sandbox
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"slices"
@@ -228,6 +229,10 @@ func (a *tellingAgentRuns) StartTask(context.Context, claim.Token, shimwire.Laun
 
 func (a *tellingAgentRuns) TurnEnded(context.Context, claim.Token, shimwire.LauncherTurnEnded) error {
 	return nil
+}
+
+func (a *tellingAgentRuns) SendReport(context.Context, claim.Token, json.RawMessage) (int, string, error) {
+	return 0, "", errReportsNotSent
 }
 
 func (a *tellingAgentRuns) AgentStateTold(_ claim.Token, _ string, _ uint64, child shimwire.LauncherChild) {
