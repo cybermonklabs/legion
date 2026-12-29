@@ -21,13 +21,18 @@ import { askThreadQuery, inboxQuery, inboxRowSnapshotAt, whoAmIQuery } from "../
 import type { AskRead, InboxRow, MyReplyRow } from "../../api/types";
 import { BarAction, type BarActionProps } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
-import { type ControlSize, controlPadding } from "../../components/control-names";
+import {
+  barActionOrMoreIn,
+  type ControlSize,
+  controlPadding,
+} from "../../components/control-names";
 import type { DisplayMenuProps, DisplayMenuSection } from "../../components/DisplayMenu";
 import { EmptyState } from "../../components/EmptyState";
 import type { FilterChip } from "../../components/filter-chips";
 import {
   armAtRowMarks,
   armHandOff,
+  causedByReader,
   FOCUS_ENDS_WITH_PRESS,
   firstFocusableIn,
   focusLost,
@@ -51,8 +56,9 @@ import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { PageError } from "../../components/PageError";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import { pillClassName } from "../../components/Pill";
-import { RefreshFailed } from "../../components/RefreshFailed";
+import { QueryError } from "../../components/QueryError";
 import { useReadButton } from "../../components/read-button";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { SearchBox, type SearchBoxProps } from "../../components/SearchBox";
 import { SegmentedControl, type SegmentedControlProps } from "../../components/SegmentedControl";
 import {
@@ -294,7 +300,7 @@ import {
   useSearchFocusAcrossLayouts,
 } from "./useInboxLayout";
 import { useInboxSelection } from "./useInboxSelection";
-import { type InboxThreadRows, useInboxThreadRows } from "./useInboxThreadRows";
+import { type InboxThreadRows, type RowsRead, useInboxThreadRows } from "./useInboxThreadRows";
 import { canListThreadRows } from "./write-scope";
 
 /** One of the **Filter** panel's controls that opens a popover of its own: one of the four
@@ -896,7 +902,12 @@ function heldRow(
 
 const NOTHING_MATCHES_FILTERS = "Nothing matches these filters";
 
-/** What the Inbox says when no band has a row. Done with a page still to read says only that
+/** What a field whose values are its own, not the rows', knows of the rows: everything. */
+const EVERY_ROW_READ: RowsRead = { failed: false, more: false, reading: false };
+
+/** What the Inbox says when no band has a row. Where a read that lists the rows failed
+ *  (`InboxThreadRows.rowsRead`) it says nothing: that failure's own line stands over the list, and
+ *  what the read holds is unknown. Otherwise, Done with a page still to read says only that
  *  nothing in what it has loaded matches, whatever narrowed it: **Show more** stands under the
  *  line, and a match can be on the page behind it. Then typed text comes first: a reader who has
  *  narrowed the list is told why it is empty before anything else is, whatever view, filter or
@@ -920,6 +931,7 @@ function emptyStateMessage({
   agentTitle,
   answeredBy,
   credentials,
+  failed,
   fields,
   more,
   selection,
@@ -932,8 +944,9 @@ function emptyStateMessage({
   /** Done's **Answered by**, as `?answered_by=` reads: empty is no narrowing. */
   answeredBy: readonly InboxAnsweredBy[];
   credentials: CredentialRequests;
+  failed: boolean;
   fields: boolean;
-  /** Whether Done has another page to read (`InboxThreadRows.showMore`). */
+  /** Whether another page of the rows drawn is still to read (`InboxThreadRows.rowsRead`). */
   more: boolean;
   /** Who the list is filtered to, as `?assignee=` reads: empty is the cleared filter. */
   selection: readonly string[];
@@ -942,6 +955,7 @@ function emptyStateMessage({
   /** What the search box narrows by, as the list reads it: `searchWords` of the capped `?q=`. */
   words: readonly string[];
 }): string | undefined {
+  if (failed) return undefined;
   if (show === "done" && more) return DONE_WORDS.emptyLoaded;
   if (words.length > 0) return "Nothing matches this text";
   if (show === "done") {
@@ -1273,6 +1287,9 @@ function InboxBody({
    *  reaches into the page under it, and the Inbox's own hand-off owns the focus lost in it
    *  (`useInboxHandOff`). */
   const regionRef = useRef<HTMLElement>(null);
+  const doneReadLeft = useFocusHandOff((left) =>
+    causedByReader(left) ? barActionOrMoreIn(regionRef.current, "New message") : null
+  );
   /** The reading column, where `h`, `o`, `y`, Enter and `1`-`9` act while it is on. Written by
    *  `holdPane` below rather than handed to the wrapper, so the column's unmount is seen. */
   const paneRef = useRef<HTMLDivElement | null>(null);
@@ -1688,7 +1705,8 @@ function InboxBody({
   // The thread side of this list: the Inbox, or Done's dismissed threads and answered asks.
   const threads = useInboxThreadRows({ asksOnly, keptAt, listRef, show });
   // A list that can hold a thread waits for its read before selecting a row or saying it is empty.
-  const threadRowsPending = !threads.ready && canListThreadRows(filters, selection, viewer ?? "");
+  const threadRowsPending =
+    threads.rowsRead.reading && (done || canListThreadRows(filters, selection, viewer ?? ""));
   /** Every row this list could hold before its five fields narrow it: what the bar counts. */
   const candidates = [...askRows, ...threads.rows];
   /** Whether the row with this id is still in the reader's Inbox, whatever this list's filters,
@@ -3991,9 +4009,8 @@ function InboxBody({
     // Every general field can count rows from either read: an ask's thread takes its starter's
     // type too. In Done a refused read leaves the other's rows standing, but no general field
     // shows a partial count. Answered by counts only the answers read and can still count that.
-    const threadsCounted = threads.answered && threads.dismissedError === undefined;
     const answersCounted = threads.answered && threads.answersError === undefined;
-    const allCounted = threadsCounted && answersCounted;
+    const counted = !threads.rowsRead.failed && !threads.rowsRead.reading;
     return (
       <>
         {INBOX_FILTER_FIELDS.map((field) => {
@@ -4004,19 +4021,34 @@ function InboxBody({
             (row) => matchesOtherFields(row, field),
             viewer
           );
+          const noun = DIMENSION_LABELS[field].toLowerCase();
+          // A field with a vocabulary of its own says nothing about the rows: its values stand
+          // whatever the reads did.
+          const rowsRead =
+            INBOX_FILTER_VOCABULARY[field] === undefined ? threads.rowsRead : EVERY_ROW_READ;
           // Done counts the loaded pages while Show more has more to read. Until every read
           // supplying these values has answered, offer the values without a count, never a
           // misleading zero or the other source's rows alone.
           return (
             <MultiSelect
               {...filterPanel(field)}
-              emptyMessage={`No matching ${DIMENSION_LABELS[field].toLowerCase()}.`}
+              emptyMessage={`No matching ${noun}.`}
+              error={
+                rowsRead.failed ? `Could not load every row, so a ${noun} may be missing.` : null
+              }
               key={field}
               label={DIMENSION_LABELS[field]}
+              loadingMessage={
+                rowsRead.reading
+                  ? `Loading ${noun}s…`
+                  : rowsRead.more
+                    ? `More rows to read, so a ${noun} may be missing.`
+                    : undefined
+              }
               onChange={(next) => chooseField(field, next)}
-              optionDetail={(value) => (allCounted ? `${counts.get(value) ?? 0}` : undefined)}
+              optionDetail={(value) => (counted ? `${counts.get(value) ?? 0}` : undefined)}
               optionDetailLabel={(value) =>
-                allCounted ? `${counts.get(value) ?? 0} rows` : undefined
+                counted ? `${counts.get(value) ?? 0} rows` : undefined
               }
               optionLabel={(value) => dimensionValueLabel(field, value)}
               options={fieldOptions(field, candidates, viewer, chosen)}
@@ -4039,12 +4071,12 @@ function InboxBody({
           onChange={chooseAssignees}
           optionDetail={(value) => {
             const you = value === viewer;
-            if (!allCounted) return you ? "you" : undefined;
+            if (!counted) return you ? "you" : undefined;
             return `${you ? "you · " : ""}${assigneeCounts.get(value) ?? 0}`;
           }}
           optionDetailLabel={(value) => {
             // While the thread read is out, the detail as drawn names the row: "you" or none.
-            if (!allCounted) return undefined;
+            if (!counted) return undefined;
             return `${value === viewer ? "you, " : ""}${assigneeCounts.get(value) ?? 0} rows`;
           }}
           optionLabel={(value) => (value === UNASSIGNED_FILTER_VALUE ? "Unassigned" : value)}
@@ -4559,21 +4591,30 @@ function InboxBody({
         </p>
       )}
       {threads.answersError === undefined ? null : (
-        <p className={`text-sm ${dangerText}`} data-done-answers-failed="" role="alert">
-          {DONE_WORDS.answersFailed} {threads.answersError.message}
-        </p>
+        <div data-done-answers-failed="" ref={doneReadLeft}>
+          <QueryError
+            {...threads.answersRetry}
+            message={`${DONE_WORDS.answersFailed} ${threads.answersError.message}`}
+          />
+        </div>
       )}
       {threads.dismissedError === undefined ? null : (
-        <p className={`text-sm ${dangerText}`} data-done-dismissed-failed="" role="alert">
-          {DONE_WORDS.dismissedFailed} {threads.dismissedError.message}
-        </p>
+        <div data-done-dismissed-failed="" ref={doneReadLeft}>
+          <QueryError
+            {...threads.dismissedRetry}
+            message={`${DONE_WORDS.dismissedFailed} ${threads.dismissedError.message}`}
+          />
+        </div>
       )}
       {/* A refused read of the Agree marks holds every Agree it leaves unknown
           (`DoneMarks.known`), and this line says why. */}
       {threads.marks.error === undefined ? null : (
-        <p className={`text-sm ${dangerText}`} data-done-marks-failed="" role="alert">
-          {DONE_WORDS.marksFailed} {threads.marks.error.message}
-        </p>
+        <div data-done-marks-failed="" ref={doneReadLeft}>
+          <QueryError
+            {...threads.marksRetry}
+            message={`${DONE_WORDS.marksFailed} ${threads.marks.error.message}`}
+          />
+        </div>
       )}
       {dismissWrite.kept === undefined ? null : (
         <KeptNoteNotice data-inbox-dismiss-kept="" kept={dismissWrite.kept} />
@@ -4804,8 +4845,9 @@ function InboxBody({
       agentTitle,
       answeredBy: answeredByChosen,
       credentials,
+      failed: threads.rowsRead.failed,
       fields: INBOX_FILTER_FIELDS.some((field) => (filters[field] ?? []).length > 0),
-      more: threads.showMore !== undefined,
+      more: threads.rowsRead.more,
       selection,
       show,
       viewer,
@@ -4840,7 +4882,7 @@ function InboxBody({
           ref: listScroller,
         }}
       >
-        {threads.refused ? (
+        {threads.refused && !done ? (
           <ThreadsRefused focus />
         ) : threadRowsPending ? (
           <LoadingSkeleton label="Loading your inbox" />
@@ -5056,7 +5098,7 @@ function InboxBody({
         rootRef={listRef}
         scroller={mode === "columns" ? listScroller : scroller}
       >
-        {threads.refused ? <ThreadsRefused /> : null}
+        {threads.refused && !done ? <ThreadsRefused /> : null}
         {done ? (
           <DismissedWindow
             box={mode === "columns" ? listScroller : scroller}

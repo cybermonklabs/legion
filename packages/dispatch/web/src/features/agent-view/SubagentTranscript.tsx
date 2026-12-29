@@ -7,8 +7,10 @@ import type { AgentStreamSubagent } from "@legion/contracts";
 import { agentStreamSubagentEnded } from "@legion/contracts/agent-stream";
 import { Button, TextButton } from "@legion/design/ui";
 import { type ReactNode, type Ref, type RefObject, useMemo } from "react";
+import { causedByReader } from "../../components/focus-place";
 import { ownRead, useReadButton } from "../../components/read-button";
 import { TruncatedText } from "../../components/TruncatedText";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault, dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
@@ -102,9 +104,10 @@ export function SubagentTranscript({
   const contentIds = useMemo(() => messages.map(messageKey), [messages]);
   const { historyMessages } = transcript.conversation;
   const failed = transcript.read === "failed" || transcript.read === "no-answer";
+  const againLeft = useFocusHandOff((left) => (causedByReader(left) ? viewRef.current : null));
   const retry = useReadButton({
-    landing: () => viewRef.current,
     reads: [ownRead(transcript.retrying, failed ? READ_FAILED : undefined)],
+    ref: againLeft,
     start: transcript.retry,
     words: { busy: "Trying again…", idle: "Try again" },
   });

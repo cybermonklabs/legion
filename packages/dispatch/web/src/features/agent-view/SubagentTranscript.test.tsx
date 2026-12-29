@@ -454,10 +454,36 @@ describe("a subagent's transcript", () => {
     await afterFrameAndTasks();
     expect(again).not.toBeInTheDocument();
     expect(within(child).queryByRole("button", { name: "Try again" })).toBeNull();
-    expect(child).toContainElement(document.activeElement as HTMLElement);
+    expect(child).toHaveFocus();
     expect(view.reads()).toEqual([CURSOR, CURSOR, CURSOR]);
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(transcript()).toBeNull());
+  });
+
+  test("Try again returns focus to its transcript when the answer has no recorded turn", async () => {
+    const user = userEvent.setup();
+    const answered = Promise.withResolvers<PageAnswer>();
+    let reads = 0;
+    const view = openLiveView(
+      () => {
+        reads += 1;
+        if (reads === 1) throw new ApiError(503, { code: "STREAM_UNAVAILABLE" });
+        return answered.promise;
+      },
+      ENTRIES,
+      [SESSION],
+      { inMain: true }
+    );
+    view.frame(subagents(1, scout()));
+    const child = await openFromPill(/Map the relay/u);
+    const again = await within(child).findByRole("button", { name: "Try again" });
+    await pressHeld(user, again, { name: "Try again", sent: () => reads - 1 });
+    await act(async () => answered.resolve(page([])));
+    await within(child).findByText(/No transcript is recorded yet/u);
+    await afterFrameAndTasks();
+    expect(again).not.toBeInTheDocument();
+    expect(child).toHaveFocus();
+    expect(reads).toBe(2);
   });
 
   test("a second subagent opened over the first shows none of the first's rows, and one Escape from where the press left focus reaches the parent's own history entry", async () => {
