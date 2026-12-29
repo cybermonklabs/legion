@@ -66,7 +66,7 @@ func TestBuildRefusesProductionMarkerBeforeWritesAndRecordsTermination(t *testin
 			t.Setenv("POD_NAMESPACE", "example-builds")
 			t.Setenv("POD_SERVICE_ACCOUNT", "example-builder")
 
-			request := `{"repo":"github.com/example/input","attempt":1,"engine":{"hash":"` + strings.Repeat("1", 64) + `"},"sources":{"revision":1,"sources":[]},"test":true,"buckets":` + tc.buckets + `,"testBuckets":{"example-east":"east-test","example-west":"west-test"},"productionBuckets":{"example-east":"east-production","example-west":"west-production"}}`
+			request := `{"repo":"github.com/example/input","repositoryId":1234,"attempt":1,"engine":{"hash":"` + strings.Repeat("1", 64) + `"},"sources":{"revision":1,"sources":[]},"test":true,"buckets":` + tc.buckets + `,"testBuckets":{"example-east":"east-test","example-west":"west-test"},"productionBuckets":{"example-east":"east-production","example-west":"west-production"}}`
 			termination := filepath.Join(t.TempDir(), "termination-log")
 			err := runBuildWithTerminationLog(t.Context(), []string{"list", "--request", request}, io.Discard, io.Discard, termination)
 			if err == nil || reads.Load() != tc.reads || writes.Load() != 0 || identityReads.Load() != 0 {
@@ -84,17 +84,18 @@ func TestBuildRefusesProductionMarkerBeforeWritesAndRecordsTermination(t *testin
 
 func TestBuildBucketFlagsReachTheBuilderAndCannotOverrideAnExplicitPair(t *testing.T) {
 	t.Parallel()
-	req := `{"repo":"github.com/example/input","attempt":1,"engine":{"hash":"` + strings.Repeat("1", 64) +
+	req := `{"repo":"github.com/example/input","repositoryId":1234,"attempt":1,"engine":{"hash":"` + strings.Repeat("1", 64) +
 		`"},"sources":{"revision":1,"sources":[]},"test":true,"buckets":{"west":"fixture-west","central":"fixture-central"}}`
 	args := []string{
 		"render", "--kind", "list", "--request", req, "--job-name", "example-list",
 		"--namespace", "builds", "--image", "example.test/builder@sha256:" + strings.Repeat("0", 64),
+		"--disk-profile", writeDiskProfile(t, "list", "fixture-spot"),
 		"--service-account", "example-builder", "--chain", "fixture", "--spot-class", "fixture-spot",
 		"--test-buckets", "west=fixture-west,central=fixture-central",
 		"--production-buckets", "west=fixture-west-prod,central=fixture-central-prod",
 	}
 	var manifest, stderr bytes.Buffer
-	if err := runBuild(t.Context(), args, &manifest, &stderr); err != nil {
+	if err := run(t.Context(), append([]string{"build"}, args...), &manifest, &stderr); err != nil {
 		t.Fatalf("render with explicit buckets: %v (%s)", err, &stderr)
 	}
 	var job struct {
@@ -113,8 +114,8 @@ func TestBuildBucketFlagsReachTheBuilderAndCannotOverrideAnExplicitPair(t *testi
 		t.Fatalf("job has %d containers", len(job.Spec.Template.Spec.Containers))
 	}
 	argv := job.Spec.Template.Spec.Containers[0].Args
-	want := "--test-buckets central=fixture-central,west=fixture-west --production-buckets central=fixture-central-prod,west=fixture-west-prod"
-	if len(argv) != 8 || strings.Join(argv[4:], " ") != want {
+	want := "--test-buckets central=fixture-central,west=fixture-west --production-buckets central=fixture-central-prod,west=fixture-west-prod --required-disk-bytes=1073741824"
+	if len(argv) != 9 || strings.Join(argv[4:], " ") != want {
 		t.Fatalf("rendered builder args = %q", argv)
 	}
 	argv[5] = "central=fixture-central,west=unexpected-fixture"
@@ -126,8 +127,9 @@ func TestBuildBucketFlagsReachTheBuilderAndCannotOverrideAnExplicitPair(t *testi
 
 func TestRenderFetchProbePinsWorkerWithNativeSpotPlacement(t *testing.T) {
 	t.Parallel()
-	request := `{"repo":"github.com/example/input","attempt":1,"engine":{"hash":"` + strings.Repeat("1", 64) +
+	request := `{"repo":"github.com/example/input","repositoryId":1234,"attempt":1,"engine":{"hash":"` + strings.Repeat("1", 64) +
 		`"},"commit":"` + strings.Repeat("2", 40) + `","brokerURL":"https://broker.example.test","test":true,
+		"sources":{"revision":1,"sources":[{"repo":"github.com/example/input","repositoryId":1234,"defaultBranch":"main"}]},
 		"buckets":{"west":"west-test","central":"central-test"},
 		"testBuckets":{"west":"west-test","central":"central-test"},
 		"productionBuckets":{"west":"west-prod","central":"central-prod"}}`
@@ -136,10 +138,11 @@ func TestRenderFetchProbePinsWorkerWithNativeSpotPlacement(t *testing.T) {
 			args := []string{
 				"render", "--kind", "fetch-probe", "--request", request, "--job-name", "example-probe",
 				"--namespace", "builds", "--image", "example.test/builder@sha256:" + strings.Repeat("0", 64),
+				"--disk-profile", writeDiskProfile(t, "fetch-probe", "build-nosandbox-spot"),
 				"--service-account", "example-builder", "--chain", "fixture", workerFlag, "central-worker",
 			}
 			var manifest, stderr bytes.Buffer
-			if err := runBuild(t.Context(), args, &manifest, &stderr); err != nil {
+			if err := run(t.Context(), append([]string{"build"}, args...), &manifest, &stderr); err != nil {
 				t.Fatalf("render pinned fetch probe: %v (%s)", err, &stderr)
 			}
 			var job struct {
@@ -164,4 +167,16 @@ func TestRenderFetchProbePinsWorkerWithNativeSpotPlacement(t *testing.T) {
 			}
 		})
 	}
+}
+
+func writeDiskProfile(t *testing.T, mode, class string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "build-disk-profile.json")
+	body := `{"version":1,"repositoryId":1234,"engineHash":"` + strings.Repeat("1", 64) +
+		`","mode":"` + mode + `","computeClass":"` + class +
+		`","requestBytes":2147483648,"limitBytes":3221225472,"requiredBytes":1073741824,"availableBytes":4294967296}`
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }

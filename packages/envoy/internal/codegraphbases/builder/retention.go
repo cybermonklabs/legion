@@ -20,11 +20,11 @@ const (
 )
 
 // Prune starts the deletion grace period for each generation outside the retention windows.
-func Prune(ctx context.Context, store *codegraphbases.Store, bucket, repo string, engine codegraphbases.Engine, now time.Time) error {
+func Prune(ctx context.Context, store *codegraphbases.Store, bucket, repo string, repositoryID int64, engine codegraphbases.Engine, now time.Time) error {
 	now = now.UTC()
 	firstDay := utcDay(now).AddDate(0, 0, 1-dailyRetention)
 	recent := now.Add(-fullRetention)
-	return store.UpdateIndex(ctx, bucket, repo, engine, func(index *codegraphbases.Index) (bool, error) {
+	return store.UpdateIndex(ctx, bucket, repo, repositoryID, engine, func(index *codegraphbases.Index) (bool, error) {
 		kept := make([]bool, len(index.Entries))
 		seen := make(map[time.Time]bool)
 		for i := len(index.Entries) - 1; i >= 0; i-- {
@@ -39,7 +39,7 @@ func Prune(ctx context.Context, store *codegraphbases.Store, bucket, repo string
 				listed = append(listed, entry)
 				continue
 			}
-			index.Retired = append(index.Retired, codegraphbases.RetiredEntry{Generation: entry.Generation, LeftAt: now})
+			index.Retired = append(index.Retired, codegraphbases.RetiredEntry{Generation: entry.Generation, RunSequence: entry.RunSequence, LeftAt: now})
 		}
 		changed := len(listed) != len(index.Entries)
 		index.Entries = listed
@@ -48,13 +48,13 @@ func Prune(ctx context.Context, store *codegraphbases.Store, bucket, repo string
 }
 
 // Retire removes every listed generation while preserving its download grace period.
-func Retire(ctx context.Context, store *codegraphbases.Store, bucket, repo string, engine codegraphbases.Engine, now time.Time) error {
-	return store.UpdateIndex(ctx, bucket, repo, engine, func(index *codegraphbases.Index) (bool, error) {
+func Retire(ctx context.Context, store *codegraphbases.Store, bucket, repo string, repositoryID int64, engine codegraphbases.Engine, now time.Time) error {
+	return store.UpdateIndex(ctx, bucket, repo, repositoryID, engine, func(index *codegraphbases.Index) (bool, error) {
 		if len(index.Entries) == 0 {
 			return false, nil
 		}
 		for _, entry := range index.Entries {
-			index.Retired = append(index.Retired, codegraphbases.RetiredEntry{Generation: entry.Generation, LeftAt: now.UTC()})
+			index.Retired = append(index.Retired, codegraphbases.RetiredEntry{Generation: entry.Generation, RunSequence: entry.RunSequence, LeftAt: now.UTC()})
 		}
 		index.Entries = nil
 		return true, nil
@@ -64,12 +64,12 @@ func Retire(ctx context.Context, store *codegraphbases.Store, bucket, repo strin
 // BucketGC prunes the index and collects eligible generation objects. It reads
 // the index after listing objects so that a concurrent append can protect them.
 // The count includes objects kept by the index or grace period and replacements seen at deletion.
-func BucketGC(ctx context.Context, store *codegraphbases.Store, bucket, repo string, engine codegraphbases.Engine, now time.Time) (int, error) {
-	prefix, err := codegraphbases.GenerationsPrefix(repo, engine.Hash)
+func BucketGC(ctx context.Context, store *codegraphbases.Store, bucket, repo string, repositoryID int64, engine codegraphbases.Engine, now time.Time) (int, error) {
+	prefix, err := codegraphbases.GenerationsPrefix(repo, repositoryID, engine.Hash)
 	if err != nil {
 		return 0, err
 	}
-	if err := Prune(ctx, store, bucket, repo, engine, now); err != nil {
+	if err := Prune(ctx, store, bucket, repo, repositoryID, engine, now); err != nil {
 		return 0, err
 	}
 	b := store.Client.Bucket(bucket)
@@ -77,7 +77,7 @@ func BucketGC(ctx context.Context, store *codegraphbases.Store, bucket, repo str
 	if err != nil {
 		return 0, err
 	}
-	index, _, err := store.ReadIndex(ctx, bucket, repo, engine.Hash)
+	index, _, err := store.ReadIndex(ctx, bucket, repo, repositoryID, engine.Hash)
 	if err != nil && !errors.Is(err, storage.ErrObjectNotExist) {
 		return 0, err
 	}

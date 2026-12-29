@@ -3,7 +3,11 @@ package builder
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -11,6 +15,7 @@ import (
 
 	"cloud.google.com/go/storage"
 	"github.com/sjawhar/envoy/internal/codegraphbases"
+	"github.com/sjawhar/envoy/internal/codegraphbases/jobspec"
 	"google.golang.org/api/googleapi"
 )
 
@@ -42,7 +47,7 @@ func TestPublicationInterruptedPodsAndLateRun(t *testing.T) {
 				if !exists {
 					t.Fatal("interrupted publication left no manifest")
 				}
-				idx, _, err := store.ReadIndex(t.Context(), bucket, publicationRepo, engine.Hash)
+				idx, _, err := store.ReadIndex(t.Context(), bucket, publicationRepo, publicationRepositoryID, engine.Hash)
 				if sequence == 1 && !errors.Is(err, storage.ErrObjectNotExist) || sequence > 1 && (err != nil || len(idx.Entries) != sequence-1) {
 					t.Fatalf("interrupted publication changed the index: %+v, %v", idx, err)
 				}
@@ -91,7 +96,7 @@ func TestPublicationInterruptedPodsAndLateRun(t *testing.T) {
 				t.Fatal("equal-sequence publication wrote a manifest")
 			}
 			for _, at := range []time.Time{now.Add(24 * time.Hour), now.Add(24*time.Hour + time.Second)} {
-				if _, err := BucketGC(t.Context(), store, bucket, publicationRepo, engine, at); err != nil {
+				if _, err := BucketGC(t.Context(), store, bucket, publicationRepo, publicationRepositoryID, engine, at); err != nil {
 					t.Fatal(err)
 				}
 				for _, id := range []int{1, 3, 5} {
@@ -110,6 +115,7 @@ func TestAppendedGenerationKeepsSuccessWhenPruningFails(t *testing.T) {
 	fake, store := newPublicationStore(t)
 	engine := publicationEngine()
 	old := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	fake.advance(old)
 	publishFixture(t, store, publicationWest, publicationEntry(1, 1, old), "old base")
 	target := publicationEntry(2, 2, old.Add(time.Minute))
 	indexName := publicationIndex(engine)
@@ -117,9 +123,9 @@ func TestAppendedGenerationKeepsSuccessWhenPruningFails(t *testing.T) {
 		fake.beforeWrite(publicationWest, indexName, func() { fake.refuseWrite(publicationWest, indexName) })
 	})
 	var diag bytes.Buffer
-	b := jobStorage{store: store, request: Request{Repo: publicationRepo, Engine: engine}, stderr: &diag}
+	b := jobStorage{store: store, request: Request{Repo: publicationRepo, RepositoryID: publicationRepositoryID, Engine: engine}, stderr: &diag}
 	prepared := preparePublicationFixture(t, target, "appended base")
-	result, written, err := b.publish(t.Context(), publicationWest, "example-build", preparedBuild{entry: target, generation: prepared})
+	result, written, err := b.publish(t.Context(), publicationWest, "example-build", fixturePodUID, preparedBuild{entry: target, generation: prepared})
 	if err != nil || result.Result != "ok" || result.Entry != target.Generation || written <= 0 {
 		t.Errorf("completed append reported as %+v, %d bytes, %v", result, written, err)
 	}
@@ -128,6 +134,36 @@ func TestAppendedGenerationKeepsSuccessWhenPruningFails(t *testing.T) {
 	}
 	if !strings.Contains(diag.String(), "prune") || !strings.Contains(diag.String(), publicationWest) {
 		t.Errorf("retention failure missing from diagnostics: %q", &diag)
+	}
+}
+
+func TestPublicationWritesParseTraceForThePod(t *testing.T) {
+	t.Parallel()
+	fake, store := newPublicationStore(t)
+	engine := publicationEngine()
+	b := jobStorage{store: store, request: Request{Repo: publicationRepo, RepositoryID: publicationRepositoryID, Engine: engine}, stderr: io.Discard}
+	base := publishFixture(t, store, publicationWest, publicationEntry(1, 1, fake.now()), "parent base")
+	entry := publicationEntry(2, 2, fake.now())
+	entry.Kind = string(jobspec.Update)
+	entry.Run = "cgb-update-2"
+	entry.Parent = &base.Generation
+	trace := filepath.Join(t.TempDir(), "trace.zst")
+	const traceBytes = "fixture compressed trace"
+	if err := os.WriteFile(trace, []byte(traceBytes), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const jobName = "example-update"
+	ops := b.operations(jobspec.Update, entry.Generation, jobName, fixturePodUID)
+	result, _, err := ops.publish(t.Context(), publicationWest, preparedBuild{
+		entry: entry, generation: preparePublicationFixture(t, entry, "delta base"), trace: trace,
+	})
+	if err != nil || result.Result != "ok" || result.Entry != entry.Generation {
+		t.Fatalf("publication result = %+v, %v", result, err)
+	}
+	name := publicationRunPrefix + engine.Hash + "/example-update/" + fixturePodUID + ".parse-trace.zst"
+	object, ok := fake.object(publicationWest, name)
+	if !ok || string(object.body) != traceBytes {
+		t.Fatalf("trace at %s = %q, exists = %v", name, object.body, ok)
 	}
 }
 
@@ -142,11 +178,11 @@ func TestSkippedPublicationLeavesIndexUntouched(t *testing.T) {
 	if !ok {
 		t.Fatal("fixture has no index")
 	}
-	b := jobStorage{store: store, request: Request{Repo: publicationRepo, Engine: engine}, stderr: &bytes.Buffer{}}
+	b := jobStorage{store: store, request: Request{Repo: publicationRepo, RepositoryID: publicationRepositoryID, Engine: engine}, stderr: &bytes.Buffer{}}
 	target := publicationEntry(3, 3, old.Add(2*time.Minute))
 	target.Commit = head.Commit
 	prepared := preparePublicationFixture(t, target, "recreated base")
-	result, written, err := b.publish(t.Context(), publicationWest, "example-build", preparedBuild{entry: target, generation: prepared})
+	result, written, err := b.publish(t.Context(), publicationWest, "example-build", fixturePodUID, preparedBuild{entry: target, generation: prepared})
 	if err != nil || result.Result != "skipped" || result.Entry != "" || written != 0 {
 		t.Fatalf("unchanged target reported as %+v, %d bytes, %v", result, written, err)
 	}
@@ -170,7 +206,7 @@ func TestPublicationUnchangedHeadRequiresUsableNamedGenerations(t *testing.T) {
 			case "usable":
 				want = "skipped"
 			case "withdrawn":
-				if err := store.Withdraw(t.Context(), publicationWest, publicationRepo, engine, head.Generation); err != nil {
+				if err := store.Withdraw(t.Context(), publicationWest, publicationRepo, publicationRepositoryID, engine, head.Generation); err != nil {
 					t.Fatal(err)
 				}
 			case "lost named database":
@@ -200,7 +236,7 @@ func TestPublicationRereadsWithdrawalOnFirstIndexWrite(t *testing.T) {
 	engine := publicationEngine()
 	entry := publicationEntry(1, 1, fake.now())
 	fake.beforeWrite(publicationWest, publicationIndex(engine), func() {
-		if err := store.Withdraw(t.Context(), publicationWest, publicationRepo, engine, entry.Generation); err != nil {
+		if err := store.Withdraw(t.Context(), publicationWest, publicationRepo, publicationRepositoryID, engine, entry.Generation); err != nil {
 			t.Errorf("withdraw before first publication: %v", err)
 		}
 	})
@@ -214,13 +250,52 @@ func TestPublicationRereadsWithdrawalOnFirstIndexWrite(t *testing.T) {
 	}
 }
 
+func TestPublicationStampsTheWinningIndexAfterPreconditionFailure(t *testing.T) {
+	t.Parallel()
+	fake, store := newPublicationStore(t)
+	engine := publicationEngine()
+	indexName := publicationEnginePrefix + engine.Hash + "/index.json"
+	first := time.Date(2027, 1, 1, 5, 0, 0, 0, time.FixedZone("fixture west", -7*60*60))
+	fake.advance(first)
+	entry := publicationEntry(2, 2, first.Add(-time.Hour).UTC())
+	fake.beforeWrite(publicationWest, indexName, func() {
+		if err := store.Withdraw(t.Context(), publicationWest, publicationRepo, publicationRepositoryID, engine, publicationGeneration(1)); err != nil {
+			t.Errorf("concurrent index write: %v", err)
+		}
+		fake.advance(first.Add(time.Second))
+	})
+
+	written := publishFixture(t, store, publicationWest, entry, "database")
+	if got := fake.preconditions(publicationWest, indexName); got != 1 {
+		t.Fatalf("index write conflicts = %d, want 1", got)
+	}
+	latest, ok := fake.object(publicationWest, indexName)
+	if !ok {
+		t.Fatalf("no stored index at %s", indexName)
+	}
+	var payload struct {
+		Entries []struct {
+			Generation  string `json:"generation"`
+			PublishedAt string `json:"publishedAt"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(latest.body, &payload); err != nil {
+		t.Fatal(err)
+	}
+	const want = "2027-01-01T12:00:01Z"
+	if len(payload.Entries) != 1 || payload.Entries[0].Generation != entry.Generation || payload.Entries[0].PublishedAt != want ||
+		written.PublishedAt.Format(time.RFC3339Nano) != want {
+		t.Fatalf("stored index = %s, returned time = %v, want %s for %s", latest.body, written.PublishedAt, want, entry.Generation)
+	}
+}
+
 func TestPublicationSourcesRevisionRaceThenEqualAndDelayedList(t *testing.T) {
 	fake, store := newPublicationStore(t)
 	name := "v1/sources.json"
 	publish := func(revision int64, branch string) (bool, error) {
 		list := codegraphbases.Sources{Revision: revision}
 		if branch != "" {
-			list.Sources = []codegraphbases.Source{{Repo: publicationRepo, DefaultBranch: branch}}
+			list.Sources = []codegraphbases.Source{{Repo: publicationRepo, RepositoryID: publicationRepositoryID, DefaultBranch: branch}}
 		}
 		return store.PublishSources(t.Context(), publicationWest, list)
 	}
@@ -238,7 +313,8 @@ func TestPublicationSourcesRevisionRaceThenEqualAndDelayedList(t *testing.T) {
 		}
 	}
 	list, _, err := store.ReadSources(t.Context(), publicationWest)
-	if err != nil || list.Revision != 5 || len(list.Sources) != 1 || list.Sources[0].DefaultBranch != "revision-five" {
+	if err != nil || list.Revision != 5 || len(list.Sources) != 1 || list.Sources[0].DefaultBranch != "revision-five" ||
+		list.Sources[0].RepositoryID != publicationRepositoryID {
 		t.Fatalf("current list = %+v, %v", list, err)
 	}
 	if got := fake.preconditions(publicationWest, name); got != 1 {

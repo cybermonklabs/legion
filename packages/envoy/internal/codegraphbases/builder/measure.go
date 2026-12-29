@@ -2,7 +2,6 @@ package builder
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -11,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 
-	"cloud.google.com/go/storage"
 	"github.com/sjawhar/envoy/internal/codegraphbases"
 	"github.com/sjawhar/envoy/internal/codegraphbases/jobspec"
 )
@@ -94,23 +92,12 @@ func (report *measurementReport) measureJobMemory() {
 	report.readMemory("/sys/fs/cgroup", body)
 }
 
-func writeMeasurements(ctx context.Context, client *storage.Client, bucket, repo, engine, job, generation string, report measurementReport) error {
-	base, err := codegraphbases.RunResultObjectName(repo, engine, job)
+func writeMeasurements(ctx context.Context, store *codegraphbases.Store, bucket, repo string, repositoryID int64, engine, job, generation string, report measurementReport) error {
+	name, err := codegraphbases.MeasurementsObjectName(repo, repositoryID, engine, job, generation)
 	if err != nil {
 		return err
 	}
-	name := strings.TrimSuffix(base, ".json") + "." + generation + ".measurements.json"
-	body, err := json.Marshal(report)
-	if err != nil {
-		return err
-	}
-	writer := client.Bucket(bucket).Object(name).If(storage.Conditions{DoesNotExist: true}).NewWriter(ctx)
-	writer.ContentType = "application/json"
-	if _, err := writer.Write(body); err != nil {
-		_ = writer.CloseWithError(err)
-		return err
-	}
-	return writer.Close()
+	return store.WriteReceipt(ctx, bucket, name, report)
 }
 
 func (j *buildJob) saveMeasurements(ctx context.Context, generation string, store *codegraphbases.Store, report *measurementReport, diag io.Writer) error {
@@ -122,6 +109,6 @@ func (j *buildJob) saveMeasurements(ctx context.Context, generation string, stor
 		fmt.Fprintln(diag, "cgroup memory peak unavailable:", report.CgroupError)
 	}
 	return j.writeToBuckets(func(bucket string) error {
-		return writeMeasurements(ctx, store.Client, bucket, j.request.Repo, j.request.Engine.Hash, j.result.Job, generation, *report)
+		return writeMeasurements(ctx, store, bucket, j.request.Repo, j.request.RepositoryID, j.request.Engine.Hash, j.result.Job, generation, *report)
 	}, "write measurements")
 }

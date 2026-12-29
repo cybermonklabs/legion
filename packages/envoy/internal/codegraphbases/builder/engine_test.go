@@ -62,7 +62,7 @@ mkdir -p "$dir"
 printf 'sealed data\n' > "$dir/codegraph.db"
 chmod 400 "$dir/codegraph.db"
 : > "$dir/lease"
-printf '{"repo":"github.com/example/repo","generation":"%s","commit":"1234567890abcdef1234567890abcdef12345678","parent":%s}\n' "$8" "$parent" | tee "$dir/manifest.json"
+printf '{"repo":"github.com/example/repo","repositoryId":123456789,"generation":"%s","commit":"1234567890abcdef1234567890abcdef12345678","parent":%s}\n' "$8" "$parent" | tee "$dir/manifest.json"
 if [ "$8" = 00000000-0000-4000-8000-000000000005 ]; then
   sed 's/1234567890abcdef1234567890abcdef12345678/2234567890abcdef1234567890abcdef12345678/' "$dir/manifest.json" > "$dir/other-manifest.json"
   mv "$dir/other-manifest.json" "$dir/manifest.json"
@@ -149,8 +149,10 @@ func TestCodegraphBuildUsesFreshGenerationAndPrivateSettings(t *testing.T) {
 				t.Fatal(err)
 			}
 			wantConfig, err := json.Marshal(map[string]any{
-				"store":        in.Store,
-				"repositories": []map[string]string{{"repo": "github.com/example/repo", "defaultBranch": "trunk", "sourceClone": in.SourceClone}},
+				"store": in.Store,
+				"repositories": []map[string]any{{
+					"repo": "github.com/example/repo", "repositoryId": publicationRepositoryID, "defaultBranch": "trunk", "sourceClone": in.SourceClone,
+				}},
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -300,7 +302,7 @@ func buildFixtureInputs(t *testing.T) BuildInputs {
 	t.Helper()
 	return BuildInputs{
 		Store: t.TempDir(), SourceClone: t.TempDir(), Repo: "github.com/example/repo", Branch: "trunk",
-		Commit: fixtureCommit, Generation: fixtureGeneration,
+		RepositoryID: publicationRepositoryID, Commit: fixtureCommit, Generation: fixtureGeneration,
 	}
 }
 
