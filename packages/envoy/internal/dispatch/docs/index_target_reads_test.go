@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -70,57 +72,56 @@ func TestAVersionIndexReusesTheTargetsItsMentionPlanRead(t *testing.T) {
 
 func TestAVersionIndexFindsANewIssueInAnUntouchedUnlinkedBlock(t *testing.T) {
 	t.Parallel()
-	fixture := newVersionIndexFixture(t, 4<<10)
-	third := versionIndexRendering(t, fixture.rendered.markdown+"\nUnchanged awaits DOC-120.\n")
-	fixture.versionAt = fixture.writeVersion(t, 3, third.markdown)
-	if err := fixture.index(t.Context(), 3, third, func(tx pgx.Tx) error { return tx.Commit(t.Context()) }); err != nil {
-		t.Fatal(err)
+	f := newSparseIndexFixture(t, func(string) string {
+		return "Lead paragraph.\n\nTarget paragraph.\n\nUnchanged awaits DOC-120.\n\nTail paragraph.\n"
+	})
+	collect := func(stage, sql string, args ...any) []string {
+		t.Helper()
+		rows, err := f.service.store.Pool.Query(t.Context(), sql, args...)
+		if err != nil {
+			t.Fatalf("%s: %v", stage, err)
+		}
+		found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("%s: %v", stage, err)
+		}
+		return found
 	}
-	var before int
-	if err := fixture.database.Pool.QueryRow(t.Context(), `select count(*) from refs where from_kind = 'artifact' and from_id = $1 and to_kind = 'issue' and to_id = 'DOC-120'`, fixture.artifactID).Scan(&before); err != nil {
-		t.Fatal(err)
+	const documentRefs = `select to_kind || ':' || to_id from refs where from_kind = 'artifact' and from_id = $1 order by 1`
+	const blockLinks = `select block_id || ' ' || kind || ' ' || to_kind || ':' || to_id from block_refs where artifact_id = $1 order by 1`
+	if held, links := collect("read the document's references", documentRefs, f.id), collect("read the document's block links", blockLinks, f.id); len(held) != 0 || len(links) != 0 {
+		t.Fatalf("before DOC-120 exists the document holds references %q and block links %q, want none", held, links)
 	}
-	if before != 0 {
-		t.Fatal("the unresolved issue already has a reference")
-	}
-	if _, err := fixture.database.Pool.Exec(t.Context(), `
+	if _, err := f.service.store.Pool.Exec(t.Context(), `
 		insert into issues (key, project_key, number, title, created_by, rank)
 		values ('DOC-120', 'DOC', 120, 'Created later', '{"kind":"user","id":"alice"}', 'V')
 	`); err != nil {
-		t.Fatal(err)
+		t.Fatalf("create DOC-120: %v", err)
 	}
-	if strings.Count(third.markdown, "Paragraph 0 holds") != 1 {
-		t.Fatal("the fixture does not hold the paragraph to change")
+	_, indexed := f.edit(t, false)
+	if derived, whole := f.reads.derived.Load(), f.reads.whole.Load(); derived != 1 || whole != 0 {
+		t.Fatalf("the edit's index streamed the stored blocks %d times and read them whole %d times, want one derived stream", derived, whole)
 	}
-	fourth := versionIndexRendering(t, strings.Replace(third.markdown, "Paragraph 0 holds", "Paragraph 0 follows", 1))
-	fixture.versionAt = fixture.writeVersion(t, 4, fourth.markdown)
-	id := third.offsets[len(third.offsets)-1].ID
-	if fourth.offsets[len(fourth.offsets)-1].ID != id {
-		t.Fatal("the unchanged mention block changed id")
+	if indexed.tree != nil || indexed.document == nil {
+		t.Fatalf("the edit indexed tree %t, document %t; want the room's sparse rendering", indexed.tree != nil, indexed.document != nil)
 	}
-	tx, err := fixture.database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
+	var mention []string
+	for _, block := range indexed.offsets {
+		if strings.Contains(indexed.markdown[block.From:block.To], "DOC-120") {
+			mention = append(mention, block.ID)
+		}
 	}
-	defer func() { _ = tx.Rollback(t.Context()) }()
-	queued, ledger := queueWrites(t.Context(), tx)
-	if _, _, err := fixture.service.indexDocument(queued, tx, fixture.artifactID, 4, fixture.versionAt, fourth.markdown, fourth, nil, false); err != nil {
-		t.Fatal(err)
+	if len(mention) != 1 {
+		t.Fatalf("the indexed rendering holds DOC-120 in blocks %q, want one", mention)
 	}
-	if err := ledger.writes.Send(queued); err != nil {
-		t.Fatal(err)
+	var changed int
+	if err := f.service.store.Pool.QueryRow(t.Context(), `select changed_version from document_blocks where artifact_id = $1 and block_id = $2`, f.id, mention[0]).Scan(&changed); err != nil {
+		t.Fatalf("read the row of block %s: %v", mention[0], err)
 	}
-	var documentRefs, links, changed int
-	if err := tx.QueryRow(t.Context(), `
-		select
-			(select count(*) from refs where from_kind = 'artifact' and from_id = $1::text and to_kind = 'issue' and to_id = 'DOC-120'),
-			(select count(*) from block_refs where artifact_id = $1::uuid and block_id = $2 and to_kind = 'issue' and to_id = 'DOC-120'),
-			(select changed_version from document_blocks where artifact_id = $1::uuid and block_id = $2)
-	`, fixture.artifactID, id).Scan(&documentRefs, &links, &changed); err != nil {
-		t.Fatal(err)
-	}
-	if documentRefs != 1 || links != 1 || changed != 3 {
-		t.Fatalf("new issue in untouched block: document refs %d, block links %d, changed at %d; want 1, 1, 3", documentRefs, links, changed)
+	held, links := collect("read the document's references", documentRefs, f.id), collect("read the document's block links", blockLinks, f.id)
+	if !slices.Equal(held, []string{"issue:DOC-120"}) || !slices.Equal(links, []string{mention[0] + " mentions issue:DOC-120"}) || changed != 2 {
+		t.Fatalf("new issue in untouched block %s: document refs %q, block links %q, changed at %d; want [issue:DOC-120], [%s mentions issue:DOC-120], 2",
+			mention[0], held, links, changed, mention[0])
 	}
 }
 
