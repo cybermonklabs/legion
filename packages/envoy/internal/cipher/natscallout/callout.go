@@ -1,6 +1,7 @@
 package natscallout
 
 import (
+	"os"
 	"context"
 	"errors"
 	"fmt"
@@ -505,6 +506,7 @@ func admit(account string, protected *natsgrant.ProtectedConsumers, req Request,
 		return nil, refused
 	}
 	expires, live := loginEnd(req.IssuedAt, now, decision.Expires)
+	fmt.Fprintf(os.Stderr, "DIAG %s admit iat_unix=%d now=%s now_unix=%d exp_unix=%d decision_expires=%s live=%t\n", time.Now().UTC().Format("15:04:05.000000"), req.IssuedAt.Unix(), now.UTC().Format("15:04:05.000000"), now.Unix(), expires.Unix(), decision.Expires.UTC().Format("15:04:05.000000"), live)
 	if !live {
 		return nil, refuse(labelTokenNotLive, "the login has no time left")
 	}
