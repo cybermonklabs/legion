@@ -27,7 +27,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeSession, SessionPath: "session_id",
 		NoCommand: "program-only:unsubscribe-requests",
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, sessionIDMalformedRefusal, unsubscribeRequestMissingRefusal,
+			undeclaredKeyRefusal, ownerBusyRefusal, sessionIDMalformedRefusal, unsubscribeRequestMissingRefusal,
 			unsubscribeRequestNotTheSessionRefusal,
 		},
 	}
