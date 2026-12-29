@@ -136,7 +136,10 @@ def synthetic_archive(case, ci, attempt, started):
     if case.get('stopped_command') == 'build':
         # The tests passed, and the deadline stopped the build after them.
         files['ci-failed-targets.json'] = ending('test', 'exited', 0, True)
-        files['ci-failed-targets-build.json'] = ending('build', 'timed_out', 137, True, failed)
+        # A step deadline can end the phase before ci.yaml writes that command's exit, and the recorder
+        # then states interrupted with no exit code for the same stop.
+        files['ci-failed-targets-build.json'] = ending('build', 'interrupted', None, True, failed) \
+            if case.get('stop_interrupted') else ending('build', 'timed_out', 137, True, failed)
         files['bep.json'] = stream('test', bazel_started, {'name': 'SUCCESS'})
         if guard := case.get('guard'):
             # ci.yaml runs the Go workspace guard in a test invocation of its own between the tests and the

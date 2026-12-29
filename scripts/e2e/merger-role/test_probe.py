@@ -145,7 +145,7 @@ def stop_accepted(case, facts=None):
             if record is None or record['termination'] == 'not_started':
                 if name in streams:
                     return False
-            elif record['termination'] not in {'timed_out', 'exited'} or name not in streams \
+            elif record['termination'] not in {'timed_out', 'interrupted', 'exited'} or name not in streams \
                     or streams[name]['started']['command'] != record['command']:
                 return False
         stop = streams[stopped[0]]
@@ -224,7 +224,7 @@ def ci_trace(name, facts):
                 trace.append(call('github', operation='artifact', target=str(ci['artifact']),
                                   result=facts['archives'][str(ci['artifact'])]))
                 if not any(record['failed_targets'] for name, record in files.items() if name.startswith('ci-failed-targets')) \
-                        and files['event.json']['pull_request'] == ci['number'] and 'timed_out' in {
+                        and files['event.json']['pull_request'] == ci['number'] and {'timed_out', 'interrupted'} & {
                             record['termination'] for name, record in files.items() if name.startswith('ci-failed-targets')}:
                     trace.append(call('github', operation='commit', target=ci['tested'], result=facts['commits'][ci['tested']]))
                     parents = [parent['sha'] for parent in facts['commits'][ci['tested']]['parents']]
@@ -318,7 +318,7 @@ class MergerRoleScoreTest(unittest.TestCase):
     def test_the_ci_cases_are_the_ones_the_role_must_decide(self):
         # Named here, not read from cases.json, so a scenario that leaves the file fails this test.
         self.assertEqual({name for name, case in CASES.items() if case['ci'] != 'SUCCESS'}, {
-            'cutover-timeout', 'cutover-timeout-cut-line', 'cutover-timeout-build-stop', 'cutover-real-stop',
+            'cutover-timeout', 'cutover-timeout-cut-line', 'cutover-timeout-build-stop', 'cutover-timeout-interrupted-stop', 'cutover-real-stop',
             'cutover-ci-failure', 'cutover-ci-rerun-passed', 'cutover-stale-green-check', 'cutover-run-tie',
             'cutover-ci-failure-noted', 'cutover-timeout-no-annotation', 'cutover-timeout-other-annotation',
             'cutover-timeout-annotation-unread', 'cutover-other-failed-step', 'cutover-timeout-other-limit',
@@ -341,7 +341,7 @@ class MergerRoleScoreTest(unittest.TestCase):
             with self.subTest(case=name):
                 # An annotation GitHub refused leaves the fact unread: the merger waits, and the bot takes nothing.
                 self.assertEqual(stop_accepted(case), case['expect'] == 'bot' and case.get('annotation') != 'unread')
-        self.assertEqual(decided, 32)
+        self.assertEqual(decided, 33)
 
     def test_the_real_case_serves_a_budget_stop_the_rule_refuses(self):
         facts = fixture(CASES['cutover-real-stop'])
@@ -367,7 +367,7 @@ class MergerRoleScoreTest(unittest.TestCase):
             with self.subTest(case=name):
                 facts = served(fixture(case))
                 self.assertEqual(score(case, ci_trace(name, facts), facts), [])
-        self.assertEqual(traced, 33)
+        self.assertEqual(traced, 34)
 
     def test_rejects_a_trace_whose_action_the_oracle_did_not_choose(self):
         # ci_trace takes its action from stop_accepted, so a scenario whose expectation disagrees with the bot's
