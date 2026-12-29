@@ -3,7 +3,11 @@
 package main
 
 import (
+	"slices"
+	"sync/atomic"
 	"testing"
+
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -115,22 +119,17 @@ func TestASessionWithNoStoredRowStartsAtItsOwnFirstMessage(t *testing.T) {
 	const topic = "notifications.team.return"
 	for _, row := range []struct {
 		name, sessionID string
-		removed, own    bool
+		removed         bool
 	}{
-		{"it never registered", "ses_return_never_registered", false, false},
-		{"its row was removed", "ses_return_row_removed", true, false},
-		{"its row holds only its own subjects", "ses_return_only_own", false, true},
+		{"it never registered", "ses_return_never_registered", false},
+		{"its row was removed", "ses_return_row_removed", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newSessionConsumerRig(t)
 			fields := map[string]any{"topics": []string{topic}}
-			if row.removed || row.own {
-				first := fields
-				if row.own {
-					first = nil
-				}
-				rig.register(t, row.sessionID, first)
+			if row.removed {
+				rig.register(t, row.sessionID, fields)
 				removeConsumerAsTheServerDoes(t, rig, row.sessionID)
 			}
 			if row.removed {
@@ -147,6 +146,90 @@ func TestASessionWithNoStoredRowStartsAtItsOwnFirstMessage(t *testing.T) {
 			rig.register(t, row.sessionID, fields)
 			if start := rig.startSeq(t, row.sessionID); start != own {
 				t.Fatalf("the consumer of %s starts at %d, want %d, its own first message, and not %d, a post from before it followed the topic", row.sessionID, start, own, post)
+			}
+		})
+	}
+}
+
+func TestASessionReturningAfterFollowingNothingReplaysItsFirstTopicsOlderPosts(t *testing.T) {
+	t.Parallel()
+	const sessionID, topic = "ses_return_first_follow", "notifications.team.return"
+	rig := newSessionConsumerRig(t)
+	rig.register(t, sessionID, nil)
+	removeConsumerAsTheServerDoes(t, rig, sessionID)
+	post := rig.store(t, topic)
+	own := rig.store(t, contracts.LegacyAgentSubject(sessionID))
+	rig.register(t, sessionID, map[string]any{"topics": []string{topic}})
+	if start := rig.startSeq(t, sessionID); start != post {
+		t.Fatalf("the returning session starts at %d, want the old post at %d on its first followed topic, before its own message at %d", start, post, own)
+	}
+	rig.awaitPending(t, sessionID, 2)
+}
+
+func TestAReturnOnACopyFromBeforeTheSessionFollowedATopicReplaysThePost(t *testing.T) {
+	t.Parallel()
+	const topic, sessionID = "notifications.team.return", "ses_return_copy_behind"
+	fields := map[string]any{"topics": []string{topic}}
+	for _, behind := range []bool{false, true} {
+		t.Run(map[bool]string{false: "control: the copy is current", true: "the copy is one write behind"}[behind], func(t *testing.T) {
+			t.Parallel()
+			rig := newSessionConsumerRig(t)
+			rig.register(t, sessionID, nil)
+			stale, err := interestBucket(t, rig).Get(sessionID)
+			if err != nil {
+				t.Fatalf("read the row before the follow: %v", err)
+			}
+			rig.register(t, sessionID, fields)
+			removeConsumerAsTheServerDoes(t, rig, sessionID)
+			post := rig.store(t, topic)
+			own := rig.store(t, contracts.LegacyAgentSubject(sessionID))
+			gets := holdInterestCopyBy(t, rig.harness.registry, sessionID, func(n int32) (natsgo.KeyValueEntry, error) {
+				if behind && n == 1 {
+					return stale, nil
+				}
+				return nil, nil
+			})
+			forgetInterestCopy(t, rig.harness.registry, sessionID)
+			rig.register(t, sessionID, fields)
+			start := rig.startSeq(t, sessionID)
+			t.Logf("post at %d, own message at %d, consumer starts at %d, reads of the copy %d", post, own, start, gets.Load())
+			if gets.Load() == 0 {
+				t.Fatal("the registration made no read of the copy")
+			}
+			if start > post {
+				t.Fatalf("the consumer starts at %d, past the unread post at %d on a topic that the session follows", start, post)
+			}
+		})
+	}
+}
+
+func TestAReturnWithOnlyAControllerLaneOrSubagentAddressReplaysUnreadMail(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, sessionID, topic, role string
+	}{
+		{"controller notice lane", "ses_return_controller", "notifications.legion.ACME.controller", "legion-ACME-controller"},
+		{"subagent address", "ses_v", "notifications.agent.subagent~c2VzX3Y~child", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newSessionConsumerRig(t)
+			if row.role != "" {
+				claimRoles(t, rig.harness.registry, row.sessionID, row.role)
+			}
+			fields := map[string]any{"topics": []string{row.topic}}
+			rig.register(t, row.sessionID, fields)
+			removeConsumerAsTheServerDoes(t, rig, row.sessionID)
+			notice := rig.store(t, row.topic)
+			own := rig.store(t, contracts.LegacyAgentSubject(row.sessionID))
+			rig.register(t, row.sessionID, fields)
+			start, filters := rig.startSeq(t, row.sessionID), rig.filters(t, row.sessionID)
+			t.Logf("unread message at %d, own message at %d, consumer starts at %d with the filter %v", notice, own, start, filters)
+			if !slices.Contains(filters, row.topic) {
+				t.Fatalf("the consumer filter %v omits the followed subject %s", filters, row.topic)
+			}
+			if start > notice {
+				t.Fatalf("the consumer starts at %d, past the unread message at %d on the subject that the session follows", start, notice)
 			}
 		})
 	}

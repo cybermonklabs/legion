@@ -53,9 +53,9 @@ const (
 	// registration. A deployment running the default windows derives a threshold above this
 	// floor, since the reaper's pass and the sweep's own period come on top of the horizon; one
 	// that derives nothing keeps the hour, under which the server may remove a consumer the
-	// sweep would have recorded. With no saved place, a returning session whose row retains
-	// topics starts at the stream's first sequence, whether or not the reaper stopped its row;
-	// a session with no retained topics starts on its own subjects (Prepare).
+	// sweep would have recorded. With no saved place, a returning session with a stored row
+	// starts at the stream's first sequence, whether or not the reaper stopped its row;
+	// a session with no stored row starts on its own subjects (Prepare).
 	SessionConsumerInactiveThreshold = 1 * time.Hour
 )
 

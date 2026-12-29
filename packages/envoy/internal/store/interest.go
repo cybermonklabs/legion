@@ -53,7 +53,7 @@ func (item Interest) Wire() listenerwire.Interest {
 // one the session last registered through (mergeForUpsert), or none. A stopped row names no
 // listener, and a row with no topics names none either: every registration stores the session's
 // agent subject in its row, so such a row is one an emptying removal left (Registry.Remove), a
-// session that follows nothing, which every reader takes as it takes a session with no row.
+// session that follows nothing.
 func (item Interest) Owner() string {
 	if len(item.Topics) == 0 {
 		return ""
@@ -62,8 +62,8 @@ func (item Interest) Owner() string {
 }
 
 func keepsTopic(sessionID, topic string) bool {
-	return !strings.HasPrefix(topic, contracts.AgentTopicPrefix) && !contracts.UnderPerSessionFormPrefix(topic) &&
-		bus.CanFilterOn(topic) && !bus.ReachesPrivateStreamSubject(sessionID, topic, nil)
+	return !strings.HasPrefix(topic, contracts.AgentTopicPrefix) && bus.CanFilterOn(topic) &&
+		!bus.ReachesPrivateStreamSubject(sessionID, topic, nil)
 }
 
 func keptTopics(sessionID string, topics []string) []string {
@@ -156,6 +156,8 @@ type InterestPlan struct {
 	LeftOut    []string
 	Revision   uint64
 	WasStopped bool
-	Stored     bool
-	read       interestRead
+	// Stored reports that the bucket held a row of the session, one marked stopped or that this build
+	// cannot decode included. Revision does not say so: a removed row's marker has a revision too.
+	Stored bool
+	read   interestRead
 }

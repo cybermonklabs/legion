@@ -139,3 +139,13 @@ func swapRegistryInterestHandle(t *testing.T, registry *store.Registry, swap fun
 	handle := reflect.NewAt(kv.Type(), unsafe.Pointer(kv.UnsafeAddr())).Elem()
 	handle.Set(reflect.ValueOf(swap(handle.Interface().(bus.KeyValue))))
 }
+
+func forgetInterestCopy(t *testing.T, registry *store.Registry, sessionID string) {
+	t.Helper()
+	fields := reflect.ValueOf(registry).Elem()
+	mu := (*sync.RWMutex)(unsafe.Pointer(fields.FieldByName("mu").UnsafeAddr()))
+	mu.Lock()
+	defer mu.Unlock()
+	cache := fields.FieldByName("cache")
+	reflect.NewAt(cache.Type(), unsafe.Pointer(cache.UnsafeAddr())).MethodByName("Forget").Call([]reflect.Value{reflect.ValueOf(sessionID)})
+}

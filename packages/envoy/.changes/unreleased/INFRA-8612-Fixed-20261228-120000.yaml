@@ -4,6 +4,8 @@ body: |-
   topics while it was away, also when it comes back before the listener has marked it as stopped.
   Before, those messages could be skipped in silence. The session's plugin leaves out the messages
   that it had already shown.
+  A returning session that first follows a topic can also be sent its older posts. Its plugin
+  drops posts from before that follow, allowing up to two seconds for clock differences.
 time: 2026-12-28T12:00:00Z
 custom:
   Issue: INFRA-8612

@@ -977,18 +977,18 @@ func TestARandomScheduleTellsEachLossOnceAndNothingElse(t *testing.T) {
 			listener, host := s.listeners[0], s.hosts[1]
 			listener.rig.sessionID = host.id
 			listener.rig.comeBack(t, expiryReturn{epoch: "epoch-2", topics: host.topics, confirms: true})
+			s.logf("register %s through %s with epoch-2 before its consumer is removed", host.id, listener.name)
 			s.wind(listener)
 			post := listener.rig.store(t, expiryRandomTopic)
+			s.logf("store %s at %d before %s returns", expiryRandomTopic, post, host.id)
 			for _, recipient := range s.hosts[1:3] {
 				recipient.mail = append(recipient.mail, &randomMail{sequence: post, storedAt: s.time.now()})
 			}
 			own := listener.rig.store(t, contracts.LegacyAgentSubject(host.id))
+			s.logf("store %s at %d before %s returns", contracts.LegacyAgentSubject(host.id), own, host.id)
 			host.mail = append(host.mail, &randomMail{sequence: own, storedAt: s.time.now()})
-			awaitSessionConsumerStored(t, s.conn, host.id)
-			if err := s.js.DeleteConsumer(bus.Stream, fixedConsumerName(t, host.id)); err != nil {
-				t.Fatalf("remove the consumer of %s: %v", host.id, err)
-			}
-			listener.rig.awaitNoConsumer(t, host.id)
+			removeConsumerAsTheServerDoes(t, listener.rig.sessionConsumerRig, host.id)
+			s.logf("the server removes %s's consumer before it returns", host.id)
 			host.live, host.unmarked = false, true
 			s.register(listener, host, false, false)
 			for range expiryRandomSteps {
