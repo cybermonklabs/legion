@@ -119,6 +119,7 @@
      A `bep.json` that names the command `test` needs a build stream in the artifact as well, `test-build.json` or `build.json`: a test stream with no build stream of its own does not qualify.
      The stopped stream is the stream of the record that says `timed_out`.
      Read each stream line by line, where a line ends with a newline: a last line cut short without one is not read, and is not a failure.
+     Where a record states `stopped_at`, read its stream only to that many bytes: ci.yaml snapshots each stream before its cleanup, because Bazel can outlive the step and the cleanup can make it report failures the command did not have, and the record counts to that bound.
      Each line read must be one JSON event, each stream must hold exactly one `started` event and no more than one `finished` event, and each test result and test summary must carry a status.
      No stream may show a failed target (an aspect’s failure does not count), a failed action, or a test result or summary with status `FAILED`, `TIMEOUT`, `REMOTE_FAILURE` or `FAILED_TO_BUILD`.
      No stream may hold an aborted event, except that the stopped stream may hold aborted events with reason `USER_INTERRUPTED` or `INCOMPLETE`.
