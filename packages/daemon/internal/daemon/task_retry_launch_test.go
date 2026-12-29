@@ -435,6 +435,7 @@ func TestAnOperatorRetryOfAStoppedTaskWorkerStartsItsNextLaunch(t *testing.T) {
 				stale, r.took.Launch, taskRetryStopsOf(r, successor.Locator.Incarnation), next.Launch, r.say("after the stale start ran"),
 				next.Launch, successor.Generation, next.BindingID)
 		}
+		t.Errorf("diagnostic: the stale row %d ran and the successor stood; print the daemon log", stale)
 	})
 
 	t.Run("the retry answers 202 and a physical restart follows", func(t *testing.T) {
