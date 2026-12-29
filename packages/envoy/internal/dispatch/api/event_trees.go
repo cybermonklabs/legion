@@ -34,6 +34,7 @@ func attachEventTrees(events []model.Event, reader *displayTreeReader) {
 }
 
 func eventDisplayTrees(event model.Event) map[string]json.RawMessage {
+	event.Trees = nil
 	reader := builtDisplayTrees(true)
 	events := []model.Event{event}
 	attachEventTrees(events, reader)

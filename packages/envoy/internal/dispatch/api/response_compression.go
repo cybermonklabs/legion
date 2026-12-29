@@ -18,7 +18,6 @@ const (
 	compressibleMinimum = 1024
 )
 
-// command sets it around its whole root handler too (refuseContentSniffing), which is what
 func compressAnswers(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Add("Vary", "Accept-Encoding")
@@ -28,6 +27,7 @@ func compressAnswers(handler http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		answer := &compressingWriter{ResponseWriter: w}
+		defer answer.release()
 		handler(answer, r)
 		if err := answer.finish(); err != nil {
 			if accesslog.MarkClosedByClient(w) {
@@ -303,6 +303,13 @@ func (w *compressingWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 }
 
 func (w *compressingWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *compressingWriter) release() {
+	if w.gzip != nil {
+		releaseGzip(w.gzip)
+		w.gzip = nil
+	}
+}
 
 func (w *compressingWriter) finish() error {
 	if w.gzip != nil {

@@ -243,7 +243,8 @@ const (
 	plainDocumentName = "a document's name is plain text"
 	plainTaskGuidance = "it is taken out of the task's text or of an attribute, and text_tree draws the text"
 	plainCutWords     = "it is plain words cut from a stored text: a section's heading or a table's cell"
-	plainProgramWords = "a program writes it: a label, a cause, a description or a line of a log"
+	plainFixedWord    = "it is one word of a fixed set"
+	plainProgramWords = "a program writes it: a label, a cause, a description or a line about a CI run"
 	plainUndrawn      = "no page draws it as Markdown"
 )
 
@@ -282,14 +283,14 @@ var plainTextFields = []plainTextField{
 	{report.TaskSlot{}, "CancelReason", plainUndrawn},
 	{issueCloseState{}, "Reason", plainUndrawn},
 	{displaymodel.CheckResultSupersession{}, "Reason", plainUndrawn},
-	{displaymodel.CheckResult{}, "Verdict", plainProgramWords},
+	{displaymodel.CheckResult{}, "Verdict", plainFixedWord},
 	{displaymodel.Decision{}, "Heading", plainCutWords},
 	{model.BlockTableCell{}, "Text", plainCutWords},
 	{artifactSectionChange{}, "Heading", plainCutWords},
 	{artifactSectionChange{}, "AfterHeading", plainCutWords},
 	{model.CheckResultRetracted{}, "Reason", plainUndrawn},
 	{model.CheckCI{}, "Line", plainProgramWords},
-	{model.SpecCheckPredicate{}, "Verdict", plainProgramWords},
+	{model.SpecCheckPredicate{}, "Verdict", plainFixedWord},
 	{model.AskResolution{}, "DispatchWords", plainUndrawn},
 	{displaymodel.SessionAnswerWithTrees{}, "DispatchWords", plainUndrawn},
 	{askRewriteRead{}, "Reason", plainUndrawn},
@@ -303,7 +304,7 @@ var plainTextFields = []plainTextField{
 	{report.Facts{}, "RatingReason", plainUndrawn},
 	{report.StepRecord{}, "RatingReason", plainUndrawn},
 	{model.PlanRating{}, "Reason", plainUndrawn},
-	{report.Facts{}, "Verdict", plainProgramWords},
+	{report.Facts{}, "Verdict", plainFixedWord},
 	{report.ReviewCheckReadiness{}, "Reason", plainProgramWords},
 	{report.TaskCheck{}, "Reason", plainProgramWords},
 	{wire.PendingEntry{}, "Reason", plainUndrawn},
@@ -323,9 +324,9 @@ var plainTextFields = []plainTextField{
 	{legionBoardWaiting{}, "Reason", plainProgramWords},
 	{mergeBotShadowDifferenceV2{}, "Reason", plainProgramWords},
 	{mergeBotJournalEntryV2{}, "RefusedReason", plainProgramWords},
-	{mergeBotStagingV2{}, "Verdict", plainProgramWords},
-	{mergeBotTreeCheckV2{}, "Verdict", plainProgramWords},
-	{newIssueSettings{}, "Label", plainProgramWords},
+	{mergeBotStagingV2{}, "Verdict", plainFixedWord},
+	{mergeBotTreeCheckV2{}, "Verdict", plainFixedWord},
+	{newIssueSettings{}, "Label", "it is the name of the label that a new issue gets"},
 	{routeIndexEntry{}, "Description", plainProgramWords},
 	{routeIndexV2Entry{}, "Description", plainProgramWords},
 	{toolspec.ToolField{}, "Description", plainProgramWords},
@@ -394,27 +395,15 @@ var wordsThatNameAText = []string{
 }
 
 // TestEachTextOfAReadHasATreeOrAReason fails for a field of a read's answer that is named as a text
-// is and stands neither in storedTextRegistry nor in plainTextFields, so a read cannot start to send
-// a stored text without its tree unnoticed.
+// is and stands neither in storedTextRegistry nor in plainTextFields.
 func TestEachTextOfAReadHasATreeOrAReason(t *testing.T) {
 	t.Parallel()
-	judged := map[string]bool{}
-	judge := func(row any, field string) {
-		holder := reflect.TypeOf(row)
-		held, _ := holder.FieldByName(field)
-		for _, position := range held.Index[:len(held.Index)-1] {
-			holder = holder.Field(position).Type
-			for holder.Kind() == reflect.Pointer {
-				holder = holder.Elem()
-			}
-		}
-		judged[holder.String()+"."+field] = true
-	}
+	judged := make(map[string]bool, len(storedTextRegistry)+len(plainTextFields))
 	for _, entry := range storedTextRegistry {
-		judge(entry.row, entry.field)
+		judged[reflect.TypeOf(entry.row).String()+"."+entry.field] = true
 	}
 	for _, entry := range plainTextFields {
-		judge(entry.row, entry.field)
+		judged[reflect.TypeOf(entry.row).String()+"."+entry.field] = true
 	}
 	unjudged := map[string]string{}
 	for _, route := range (&server{}).routes() {

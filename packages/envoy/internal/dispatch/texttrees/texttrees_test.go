@@ -227,6 +227,62 @@ func TestStoreModesAndReadKeysSpanModesInOneRoundTrip(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // testing.AllocsPerRun counts every allocation of the process, and panics in a parallel test.
+func TestATextRepeatedInOneStoreIsReadForDisplayOnce(t *testing.T) {
+	ctx := context.Background()
+	table := texttrees.New(storetest.Open(t).Pool)
+	prompt := strings.Repeat("Probe the **built** page <!-- twice --> and say what `each` row draws.\n\n", 200)
+	once := []texttrees.ModeText{{Mode: pmdoc.DisplayLatest, Text: prompt}, {Mode: pmdoc.DisplayBody, Text: prompt}}
+	const tasks = 24
+	many := slices.Repeat(once, tasks)
+	plain := slices.Repeat([]string{prompt}, tasks)
+	for _, c := range []struct {
+		name  string
+		store func(repeated bool) error
+	}{
+		{"one mode", func(repeated bool) error {
+			if repeated {
+				return table.Store(ctx, pmdoc.DisplayLatest, plain...)
+			}
+			return table.Store(ctx, pmdoc.DisplayLatest, prompt)
+		}},
+		{"several modes", func(repeated bool) error {
+			if repeated {
+				return table.StoreModes(ctx, many)
+			}
+			return table.StoreModes(ctx, once)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			allocations := func(repeated bool) float64 {
+				return testing.AllocsPerRun(3, func() {
+					if err := c.store(repeated); err != nil {
+						t.Fatal(err)
+					}
+				})
+			}
+			single, repeated := allocations(false), allocations(true)
+			for _, text := range once {
+				if _, held := pmdoc.HeldDisplayTree(pmdoc.TextSum(text.Text), text.Mode); held {
+					t.Fatalf("the display cache holds the text in mode %d, so the stores read it from there and this test shows nothing", text.Mode)
+				}
+			}
+			if repeated > 2*single {
+				t.Errorf("a store of one text %d times over allocated %.0f times, want about the %.0f of a store of it once", tasks, repeated, single)
+			}
+		})
+	}
+	stored, err := table.ReadKeys(ctx, []texttrees.Key{keyOf(prompt, pmdoc.DisplayLatest), keyOf(prompt, pmdoc.DisplayBody)})
+	if err != nil {
+		t.Fatalf("read the trees of both modes: %v", err)
+	}
+	for _, text := range once {
+		if got, want := stored[keyOf(prompt, text.Mode)], pmdoc.DisplayJSON(prompt, text.Mode); !bytes.Equal(got, want) {
+			t.Errorf("mode %d stored a tree of %d bytes, want the %d bytes of its own reading", text.Mode, len(got), len(want))
+		}
+	}
+}
+
 func TestOverlappingStoresInOppositeOrdersBothLand(t *testing.T) {
 	table := texttrees.New(storetest.Open(t).Pool)
 	const rounds, size = 100, 64

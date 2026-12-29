@@ -2,8 +2,8 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"strconv"
 	"time"
@@ -197,7 +197,7 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 			if seesUnknownReplySource != nil {
 				changed, err := d.server.projectEventRelationships(d.ctx, &event.Event, viewer, seesUnknownReplySource)
 				if err == nil && changed {
-					event.Encoded, err = encodeLiveEvent(event.Event)
+					event.Event.Trees = eventDisplayTrees(event.Event)
 				}
 				if err != nil {
 					endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not project an event", err: err})
@@ -364,10 +364,11 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEv
 				return err
 			}
 		}
-		frames[i].wire.Event, err = encodeLiveEvent(event)
+		prepared, err := prepareLiveEvent(d.ctx, event)
 		if err != nil {
 			return err
 		}
+		frames[i].wire.Event = &prepared.Event
 	}
 	return nil
 }
@@ -467,19 +468,23 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, publi
 	if len(missed) != behind {
 		return eventReplay{lag: lag}, errSocketEventLogChanged
 	}
+	return prepareEventReplay(ctx, missed, from, published, complete, lag)
+}
+
+func prepareEventReplay(ctx context.Context, missed []model.Event, from, published int64, complete bool, lag replayLag) (eventReplay, error) {
 	replayed := make([]relayedEvent, 0, len(missed))
 	size := 0
 	for _, event := range missed {
-		encoded, err := encodeLiveEvent(event)
+		prepared, err := prepareLiveEvent(ctx, event)
 		if err != nil {
 			return eventReplay{lag: lag}, err
 		}
-		size += len(encoded)
+		size += prepared.Bytes
 		if size > maxLiveReplayBytes {
 			lag.bytes = lagAtLeast(size)
 			return eventReplay{start: published, after: published, lag: lag}, nil
 		}
-		replayed = append(replayed, relayedEvent{Event: event, Encoded: encoded})
+		replayed = append(replayed, prepared)
 	}
 	lag.bytes = lagExactly(size)
 	return eventReplay{events: replayed, complete: complete, start: from, after: published, lag: lag}, nil
@@ -578,14 +583,15 @@ func liveEventsStart(sub string, since int64, replayComplete bool) LiveEventsSta
 	return LiveEventsStart{Type: "events_start", Sub: sub, Since: strconv.FormatInt(since, 10), ReplayComplete: replayComplete}
 }
 
-func liveEventFrame(sub string, event relayedEvent) LiveEventFrame {
-	return LiveEventFrame{
-		Type: "event", Sub: sub, ID: strconv.FormatInt(event.Event.ID, 10), Event: event.Encoded,
-	}
+type streamingEventFrame struct {
+	Type  string       `json:"type"`
+	Sub   string       `json:"sub"`
+	ID    string       `json:"id"`
+	Event *model.Event `json:"event"`
 }
 
 type queuedLiveEvent struct {
-	wire      LiveEventFrame
+	wire      streamingEventFrame
 	epoch     <-chan struct{}
 	position  int64
 	createdAt time.Time
@@ -593,14 +599,21 @@ type queuedLiveEvent struct {
 
 func liveEventFrameAt(sub string, event relayedEvent, epoch <-chan struct{}) queuedLiveEvent {
 	return queuedLiveEvent{
-		wire:      liveEventFrame(sub, event),
+		wire:      streamingEventFrame{Type: "event", Sub: sub, ID: strconv.FormatInt(event.Event.ID, 10), Event: &event.Event},
 		epoch:     epoch,
 		position:  event.Event.ID,
 		createdAt: event.Event.CreatedAt,
 	}
 }
 
-func encodeLiveEvent(event model.Event) ([]byte, error) {
+func prepareLiveEvent(ctx context.Context, event model.Event) (relayedEvent, error) {
+	if err := ctx.Err(); err != nil {
+		return relayedEvent{}, err
+	}
 	event.Trees = eventDisplayTrees(event)
-	return json.Marshal(event)
+	counter := &jsonStream{ctx: ctx, out: io.Discard}
+	if err := counter.encode(event); err != nil {
+		return relayedEvent{}, err
+	}
+	return relayedEvent{Event: event, Bytes: counter.count}, nil
 }

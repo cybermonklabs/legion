@@ -207,7 +207,7 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	attachEventTrees(events, reader)
 	reader.resolve()
-	WriteJSON(w, http.StatusOK, logPage[model.Event]{Items: events, Total: nil, Limit: query.Limit, Offset: query.Offset})
+	writeEventsJSON(w, r, logPage[model.Event]{Items: events, Total: nil, Limit: query.Limit, Offset: query.Offset})
 }
 
 type ownerEventsRead struct {
@@ -363,6 +363,13 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), trees)
 	attachEventTrees(events.Items, reader)
 	reader.resolve()
+	if trees {
+		if limited {
+			w.Header().Set("Cache-Control", "private, no-store")
+		}
+		s.writeStreamingList(w, r, kept, scopedEventPage(events), !limited)
+		return
+	}
 	if limited {
 		w.Header().Set("Cache-Control", "private, no-store")
 		WriteJSON(w, http.StatusOK, scopedEventPage(events))
@@ -407,7 +414,7 @@ func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 	if _, limited := restrictedPersonViewer(r.Context()); limited {
 		w.Header().Set("Cache-Control", "private, no-store")
 	}
-	WriteJSON(w, http.StatusOK, scopedEventPage(events))
+	writeEventsJSON(w, r, scopedEventPage(events))
 }
 
 func (s *server) listReferencesV2(w http.ResponseWriter, r *http.Request) {

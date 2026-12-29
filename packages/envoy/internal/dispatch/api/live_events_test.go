@@ -330,7 +330,7 @@ func TestTheEventFeedSendsNoReplayPastItsBounds(t *testing.T) {
 // pad from the backlog's encodings, read and encoded as the replay reads and encodes them.
 func TestTheEventFeedReplaysExactlyItsByteBoundAndNotOneByteMore(t *testing.T) {
 	t.Parallel()
-	for name, past := range map[string]int{"exactly the byte bound": 0, "one byte past it": 1} {
+	for name, past := range map[string]int{"one byte below the bound": -1, "exactly the byte bound": 0, "one byte past it": 1} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held()}, nil)
@@ -653,7 +653,11 @@ func (stream *gatedStream) SendWait(ctx context.Context, frame any) error {
 		return ctx.Err()
 	}
 	if queued, ok := frame.(queuedLiveEvent); ok {
-		frame = queued.wire
+		encoded, err := json.Marshal(queued.wire.Event)
+		if err != nil {
+			return err
+		}
+		frame = LiveEventFrame{Type: queued.wire.Type, Sub: queued.wire.Sub, ID: queued.wire.ID, Event: encoded}
 	}
 	select {
 	case stream.frames <- frame:
@@ -1023,11 +1027,11 @@ func liveFixtureEventFrame(t *testing.T) LiveEventFrame {
 	pmdoc.SetBlockIDGenerator(func() string { return liveFixtureBlockID })
 	defer pmdoc.SetBlockIDGenerator(nil)
 	event := liveFixtureEvent()
-	encoded, err := encodeLiveEvent(event)
+	prepared, err := prepareLiveEvent(t.Context(), event)
 	if err != nil {
-		t.Fatalf("encode the event frame: %v", err)
+		t.Fatalf("prepare the event frame: %v", err)
 	}
-	return liveEventFrame("events-1", relayedEvent{Event: event, Encoded: encoded})
+	return liveEventFrame("events-1", prepared)
 }
 
 // Every /ws/live event frame carries the display trees of the stored text its payload holds, in
@@ -1057,9 +1061,6 @@ func TestALiveEventFrameCarriesItsTrees(t *testing.T) {
 	}
 }
 
-// An event frame's event is byte for byte the event's own encoding (json.Marshal of the event the
-// log reads back, its display trees among them), so a page reads every event as it always has;
-// the socket's writer keeps those bytes.
 func TestAnEventFrameCarriesTheEventsOwnBytes(t *testing.T) {
 	t.Parallel()
 	event := liveFixtureEvent()
@@ -1069,7 +1070,18 @@ func TestAnEventFrameCarriesTheEventsOwnBytes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode the event: %v", err)
 	}
-	frame := liveEventFrame("events-1", relayedEvent{Event: event, Encoded: encoded})
+	prepared, err := prepareLiveEvent(t.Context(), event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var streamed bytes.Buffer
+	if err := (&jsonStream{ctx: t.Context(), out: &streamed}).encode(liveEventFrameAt("events-1", prepared, nil).wire); err != nil {
+		t.Fatal(err)
+	}
+	var frame LiveEventFrame
+	if err := json.Unmarshal(streamed.Bytes(), &frame); err != nil {
+		t.Fatal(err)
+	}
 	if frame.Type != "event" || frame.Sub != "events-1" || frame.ID != "42" {
 		t.Fatalf("frame = %+v, want events-1's event 42", frame)
 	}

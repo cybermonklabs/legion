@@ -96,8 +96,8 @@ func (g *eventGapReread) due() <-chan time.Time {
 }
 
 type relayedEvent struct {
-	Event   model.Event
-	Encoded []byte
+	Event model.Event
+	Bytes int
 }
 
 type eventStreamRelay struct {
@@ -348,12 +348,14 @@ func (r *eventStreamRelay) read(ctx context.Context, g *relayGeneration, checkRe
 		}
 		relayed := make([]relayedEvent, len(committed))
 		for index, event := range committed {
-			encoded, err := encodeLiveEvent(event)
+			prepared, err := prepareLiveEvent(ctx, event)
 			if err != nil {
-				slog.Warn("dispatch: the event stream relay could not encode a committed event; retrying", "id", event.ID, "error", err)
+				if ctx.Err() == nil {
+					slog.Warn("dispatch: the event stream relay could not encode a committed event; retrying", "id", event.ID, "error", err)
+				}
 				return 0, events.GapNone, false
 			}
-			relayed[index] = relayedEvent{Event: event, Encoded: encoded}
+			relayed[index] = prepared
 		}
 		r.publish(g, relayed)
 		if len(committed) < maxEventReplay {

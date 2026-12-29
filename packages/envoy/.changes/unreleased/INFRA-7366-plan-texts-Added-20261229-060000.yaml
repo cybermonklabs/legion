@@ -2,8 +2,12 @@ kind: Added
 body: |-
   With `Dispatch-Trees: 1`, the reads that send a plan's words also send their display trees:
   `text_tree` and `role_prompt_tree` beside a task's `text` and `role_prompt` in an issue's workflow,
-  in its attempts' definitions and in a project's finished plans, and the same two by their path in
-  `trees` of a `plan.recorded` event.
+  in its attempts' definitions and in a project's finished plans. A `plan.recorded` event carries the
+  same two by their path in `trees`: an event read sends them with the header, and a frame of
+  `/ws/live` always does, as it does for every other event.
+  These reads stream complete tree-bearing payloads without retaining their expanded JSON.
+  Content-derived ETags keep their identity and gzip semantics, and live events remain one
+  complete WebSocket message each. Replay keeps its existing allowance without limiting live events.
 time: 2026-12-29T06:00:00Z
 custom:
   Issue: INFRA-7366

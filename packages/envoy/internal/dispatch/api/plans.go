@@ -1027,7 +1027,7 @@ func (s *server) listProjectPlans(w http.ResponseWriter, r *http.Request) {
 		read.Total, read.FinishedTotal = &finished.Total, &finished.FinishedTotal
 	}
 	if wantsDisplayTrees(r) {
-		WriteJSON(w, http.StatusOK, projectPlansRead{
+		writeStreamingJSON(w, r, http.StatusOK, projectPlansRead{
 			Project: read.Project, Issues: finishedIssueReads(read.Issues), Total: read.Total, FinishedTotal: read.FinishedTotal,
 		})
 		return

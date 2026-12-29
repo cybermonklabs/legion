@@ -400,6 +400,9 @@ func (socket *liveSocket) writeFrame(ctx context.Context, frame any) bool {
 		socket.closeForCaller(ctx)
 		return false
 	}
+	if _, ok := frame.(streamingEventFrame); ok {
+		return socket.writeStreamingEvent(ctx, frame)
+	}
 	var relayMillis int64
 	var measured bool
 	if agent, ok := frame.(LiveAgentFrame); ok && agent.timing.closing != 0 {
@@ -419,6 +422,33 @@ func (socket *liveSocket) writeFrame(ctx context.Context, frame any) bool {
 	}
 	if measured && socket.relayLatency != nil {
 		socket.relayLatency.Observe(float64(relayMillis) / 1000)
+	}
+	return true
+}
+
+func (socket *liveSocket) writeStreamingEvent(ctx context.Context, frame any) bool {
+	_ = socket.conn.SetWriteDeadline(time.Now().Add(liveSocketWriteWait))
+	message, err := socket.conn.NextWriter(gws.TextMessage)
+	if err != nil {
+		socket.endReads(0)
+		return false
+	}
+	out := &jsonStream{ctx: ctx, out: message}
+	if err := out.encode(frame); err != nil {
+		switch {
+		case ctx.Err() != nil:
+			socket.closeForCaller(ctx)
+		case out.err != nil:
+			socket.endReads(0)
+		default:
+			slog.Error("dispatch: live socket closed: an event did not encode", "error", err)
+			socket.close(gws.CloseInternalServerErr, "")
+		}
+		return false
+	}
+	if err := message.Close(); err != nil {
+		socket.endReads(0)
+		return false
 	}
 	return true
 }

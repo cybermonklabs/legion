@@ -117,7 +117,8 @@ func StoreFor(ctx context.Context, st *store.Store, mode pmdoc.DisplayMode, text
 	return For(st).Store(ctx, mode, texts...)
 }
 
-// Store reads each of texts for display in mode and stores the trees (StoreModeTrees).
+// Store reads each of texts for display in mode and stores the trees (StoreModeTrees). A text
+// repeated among them is read once.
 //
 // An empty text has no tree (pmdoc.DisplayJSON) and no row, and neither has one whose encoding
 // failed: a reader shown no tree falls back to the markdown beside it, exactly as it does for a
@@ -126,32 +127,38 @@ func (t Table) Store(ctx context.Context, mode pmdoc.DisplayMode, texts ...strin
 	if t.pool == nil {
 		return errNoPool
 	}
-	trees := make([]ModeTree, 0, len(texts))
+	trees, read := make([]ModeTree, 0, len(texts)), make(map[Key]struct{}, len(texts))
 	for _, text := range texts {
-		trees = appendStoredTree(trees, text, mode)
+		trees = appendStoredTree(trees, read, text, mode)
 	}
 	return t.StoreModeTrees(ctx, trees)
 }
 
 // StoreModes reads each of texts in its own mode and stores the trees in one statement
-// (StoreModeTrees).
+// (StoreModeTrees). A text repeated among them in one mode is read once: a recorded plan carries
+// its role's prompt once for each task of the role.
 func (t Table) StoreModes(ctx context.Context, texts []ModeText) error {
 	if t.pool == nil {
 		return errNoPool
 	}
-	trees := make([]ModeTree, 0, len(texts))
+	trees, read := make([]ModeTree, 0, len(texts)), make(map[Key]struct{}, len(texts))
 	for _, text := range texts {
-		trees = appendStoredTree(trees, text.Text, text.Mode)
+		trees = appendStoredTree(trees, read, text.Text, text.Mode)
 	}
 	return t.StoreModeTrees(ctx, trees)
 }
 
-func appendStoredTree(trees []ModeTree, text string, mode pmdoc.DisplayMode) []ModeTree {
+func appendStoredTree(trees []ModeTree, read map[Key]struct{}, text string, mode pmdoc.DisplayMode) []ModeTree {
+	key := Key{Sum: pmdoc.TextSum(text), Mode: mode}
+	if _, repeated := read[key]; repeated {
+		return trees
+	}
+	read[key] = struct{}{}
 	tree := pmdoc.DisplayTreeToStore(text, mode)
 	if tree == nil {
 		return trees
 	}
-	return append(trees, ModeTree{Key: Key{Sum: pmdoc.TextSum(text), Mode: mode}, Tree: tree})
+	return append(trees, ModeTree{Key: key, Tree: tree})
 }
 
 // StoreModeTrees stores each of trees, keyed by its sum, the mode it was read in and the display
@@ -161,8 +168,7 @@ func appendStoredTree(trees []ModeTree, text string, mode pmdoc.DisplayMode) []M
 //
 // The whole batch is one statement, whatever modes it spans. A request that writes several
 // texts - an ask's question and every option's label and description - stores them in one round
-// trip, and a tree repeated among them is sent once. A tree with no bytes is no reading and is
-// left out.
+// trip. Repeated keys keep their first non-empty tree.
 //
 // The statement inserts its rows in the order of their keys, the sum and then the mode, which is
 // the primary key's order, whatever order trees holds. Two stores of overlapping texts run at once

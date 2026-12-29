@@ -103,6 +103,17 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), trees)
 	attachEventTrees(events, reader)
 	reader.resolve()
+	if trees {
+		if limited {
+			w.Header().Set("Cache-Control", "private, no-store")
+		}
+		if atCut && !limited {
+			s.writePastStreamingList(w, r, cut, scopedEvents(events))
+		} else {
+			s.writeStreamingList(w, r, kept, scopedEvents(events), issueHeld && !limited)
+		}
+		return
+	}
 	if limited {
 		w.Header().Set("Cache-Control", "private, no-store")
 		WriteJSON(w, http.StatusOK, scopedEvents(events))
@@ -209,7 +220,7 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	attachEventTrees(events, reader)
 	reader.resolve()
-	WriteJSON(w, http.StatusOK, events)
+	writeEventsJSON(w, r, events)
 }
 
 func parseEventListOptions(r *http.Request) (eventListOptions, error) {

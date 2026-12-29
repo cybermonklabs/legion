@@ -125,6 +125,18 @@ func answersJSON(header http.Header) bool {
 	return strings.EqualFold(strings.TrimSpace(mediaType), "application/json")
 }
 
+func setAnswerValidator(header http.Header, ifNoneMatch []string, tag string) bool {
+	header.Set("ETag", tag)
+	revalidateEachUse(header)
+	if !ifNoneMatchMatches(ifNoneMatch, tag) {
+		return false
+	}
+	header.Del("Content-Type")
+	header.Del("Content-Encoding")
+	header.Del("Content-Length")
+	return true
+}
+
 func (w *taggingWriter) WriteHeader(status int) {
 	switch {
 	case status < http.StatusOK:
@@ -207,12 +219,7 @@ func (w *taggingWriter) finish(ifNoneMatch []string) {
 	sum := sha256.Sum256(body)
 	tag := quotedTag(sum[:])
 	header := w.Header()
-	header.Set("ETag", tag)
-	revalidateEachUse(header)
-	if ifNoneMatchMatches(ifNoneMatch, tag) {
-		header.Del("Content-Type")
-		header.Del("Content-Encoding")
-		header.Del("Content-Length")
+	if setAnswerValidator(header, ifNoneMatch, tag) {
 		w.ResponseWriter.WriteHeader(http.StatusNotModified)
 		w.releaseHeld()
 		return

@@ -10,10 +10,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-type planTaskRead struct {
-	model.PlanTask
+type planTaskTrees struct {
 	TextTree       displaymodel.DisplayTree `json:"text_tree,omitempty"`
 	RolePromptTree displaymodel.DisplayTree `json:"role_prompt_tree,omitempty"`
+}
+
+func (t *planTaskTrees) shape(reader *displayTreeReader, text string, rolePrompt *string) {
+	reader.text(&t.TextTree, text)
+	reader.textOf(&t.RolePromptTree, rolePrompt)
+}
+
+type planTaskRead struct {
+	model.PlanTask
+	planTaskTrees
 }
 
 type planRecordRead struct {
@@ -29,21 +38,14 @@ func newPlanRecordRead(record *model.PlanRecord, reader *displayTreeReader) *pla
 	for index, task := range record.Tasks {
 		line := &read.Tasks[index]
 		line.PlanTask = task
-		reader.text(&line.TextTree, task.Text)
-		reader.textOf(&line.RolePromptTree, task.RolePrompt)
+		line.shape(reader, task.Text, task.RolePrompt)
 	}
 	return read
 }
 
 type attemptPlanTaskRead struct {
 	report.AttemptPlanTask
-	TextTree       displaymodel.DisplayTree `json:"text_tree,omitempty"`
-	RolePromptTree displaymodel.DisplayTree `json:"role_prompt_tree,omitempty"`
-}
-
-func (t *attemptPlanTaskRead) shape(reader *displayTreeReader) {
-	reader.text(&t.TextTree, t.Text)
-	reader.textOf(&t.RolePromptTree, t.RolePrompt)
+	planTaskTrees
 }
 
 type finishedIssueRead struct {

@@ -112,6 +112,17 @@ The three share one module, which pins their dependency versions, and one image;
   Its marking triggers and the guards of its own tables fire in every session, and each process whose roles include `worker` runs the worker that counts the marked asks again.
   A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to ten of the twelve counted tables unmarked: after one, the operator runs `insert into public.backlink_pending (kind, key) values ('everything', '')`.
 
+- Plan and workflow reads with display trees, and event reads with those trees, preserve every occurrence while streaming one immutable shaped value.
+  A content-derived validator hashes a first serialization with the selected content coding and compressor completion, then a nonmatching read streams the same value without another database read.
+  Those validators remain coding-specific; routes with their own validators keep their existing validator rules.
+  Historical event reads remove unavailable payload members before serialization without copying the expanded tree-bearing answer.
+  The activity-feed answer cache retains at most 1 MiB from a streamed encoding; a larger answer is still returned whole.
+
+- The live-event relay and socket queues retain structured events and shared display-tree fragments, never expanded event encodings.
+  One event remains one text WebSocket message, even when its transport uses continuation frames.
+  The writer rejects an expired access epoch before output and advances event progress only after the complete message closes successfully.
+  Replay counts exact event bytes without the socket wrapper against its existing 16 MiB allowance; that allowance does not limit live events.
+
 - A source's question-map scope, revisions, body and copy sources share one read-only repeatable-read snapshot, so a concurrent edit cannot pair a new validator with an older answer.
   For `GET /api/v1/references/questions`, opening statements share the transaction's begin round trip, and copy-source reads share its commit round trip; without pending copies, the transaction commits separately.
   `GET /api/v2/asks?source=` uses an ordinary read-only repeatable-read transaction.

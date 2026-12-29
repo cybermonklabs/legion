@@ -101,7 +101,7 @@ func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 			line := &read.Attempts[index]
 			line.TaskAttempt = attempt
 			line.Definition.AttemptPlanTask = attempt.Definition
-			line.Definition.shape(trees)
+			line.Definition.shape(trees, attempt.Definition.Text, attempt.Definition.RolePrompt)
 			line.Report = newRunReportRead(attempt.Report, trees)
 		}
 		for index, ask := range answer.Asks {
@@ -113,11 +113,10 @@ func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		trees.resolve()
-		// workflowIssueAsks keeps the same ask rows in the same order and adds their waits.
 		for index := range read.Asks {
 			read.Asks[index].workflowAskRead = read.People.Asks[index]
 		}
-		WriteJSON(w, http.StatusOK, read)
+		writeStreamingJSON(w, r, http.StatusOK, read)
 		return
 	}
 	WriteJSON(w, http.StatusOK, answer)

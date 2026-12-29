@@ -31,6 +31,7 @@ type pastAnswer struct {
 	held             *bytes.Buffer
 	status           int
 	answeredInternal bool
+	streaming        bool
 }
 
 func serveAtCut(w http.ResponseWriter, r *http.Request, route string, absent []asof.AbsentField, cut asof.Cut, source accesslog.CutSource, next http.HandlerFunc) {
@@ -91,6 +92,7 @@ var refusedAnswerHeaders = []string{
 func (a *pastAnswer) refuse() {
 	a.mu.Lock()
 	a.refused = true
+	a.decided = true
 	a.mu.Unlock()
 	a.answeredInternal = true
 	header := a.Header()
@@ -144,7 +146,7 @@ func (a *pastAnswer) WriteHeader(status int) {
 		a.refuse()
 		return
 	}
-	if len(members) == 0 || status == http.StatusNotModified || status == http.StatusNoContent {
+	if a.streaming || len(members) == 0 || status == http.StatusNotModified || status == http.StatusNoContent {
 		a.ResponseWriter.WriteHeader(status)
 		return
 	}

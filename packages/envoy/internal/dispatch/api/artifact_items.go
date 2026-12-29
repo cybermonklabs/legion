@@ -124,5 +124,5 @@ func (s *server) listArtifactEvents(w http.ResponseWriter, r *http.Request) {
 	if _, limited := restrictedPersonViewer(r.Context()); limited {
 		w.Header().Set("Cache-Control", "private, no-store")
 	}
-	WriteJSON(w, http.StatusOK, scopedEvents(events))
+	writeEventsJSON(w, r, scopedEvents(events))
 }

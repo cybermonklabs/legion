@@ -366,8 +366,13 @@ func TestAnEventCarriesTheTreeOfEachTextItsPayloadHolds(t *testing.T) {
 		{"a changed issue", "issue.updated", issue, map[string]json.RawMessage{"payload.components.reason": latest(reason)}},
 		{"a closed issue", "issue.closed", issue, map[string]json.RawMessage{"payload.components.reason": latest(reason)}},
 		{"a recorded plan", model.PlanRecordedEventType,
-			model.PlanRecordedEventPayload{PlanRecord: model.PlanRecord{Tasks: []model.PlanTask{{ID: "default"}, {Text: reason, RolePrompt: &reason}}}},
-			map[string]json.RawMessage{"payload.tasks.1.text": latest(reason), "payload.tasks.1.role_prompt": latest(reason)}},
+			model.PlanRecordedEventPayload{PlanRecord: model.PlanRecord{Tasks: []model.PlanTask{
+				{ID: "default"}, {Text: reason, RolePrompt: &reason}, {Text: quoted, RolePrompt: &reason},
+			}}},
+			map[string]json.RawMessage{
+				"payload.tasks.1.text": latest(reason), "payload.tasks.1.role_prompt": latest(reason),
+				"payload.tasks.2.text": latest(quoted), "payload.tasks.2.role_prompt": latest(reason),
+			}},
 		{"a released claim", "issue.released", model.IssueClaimEventPayload{Reason: "closed"}, nil},
 		{"a reply to a whole message", "message.answered", model.MessageEventPayload{ReplyBody: quoted},
 			map[string]json.RawMessage{"payload.reply_body": body(quoted)}},
