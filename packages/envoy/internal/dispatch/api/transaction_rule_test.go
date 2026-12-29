@@ -111,7 +111,9 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 				t.Fatalf("%s behind the held owner lock: status=%d body=%s, want 503 TRANSACTION_TIMEOUT",
 					write.name, response.Code, response.Body.String())
 			}
-			backendGone()
+			if !backendGone() {
+				return
+			}
 
 			if err := holder.Rollback(ctx); err != nil {
 				t.Fatalf("let the issue's owner lock go: %v", err)
@@ -177,7 +179,9 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 				t.Fatalf("%s behind the held room lock: status=%d body=%s, want 503 TRANSACTION_TIMEOUT",
 					write.name, response.Code, response.Body.String())
 			}
-			backendGone()
+			if !backendGone() {
+				return
+			}
 			requireOwnerLockFree(t, database, issue.Key)
 
 			if err := room.Rollback(ctx); err != nil {
@@ -326,7 +330,9 @@ func testLockCancellationRetiresTheBoundedBackend(t *testing.T, lock string) {
 	default:
 		t.Fatalf("backend %d did not report the injected PostgreSQL cancellation", callPID)
 	}
-	backendGone()
+	if !backendGone() {
+		return
+	}
 	testwait.Receive(t, "the canceled transaction's PostgreSQL connection cleanup", cleanupDone)
 	count := proxy.cancelDials.Load()
 	t.Logf("backend %d opened %d additional PostgreSQL cancel connections after driver cleanup", callPID, count)
@@ -374,7 +380,9 @@ func TestAKeyedDeleteStoppedInItsCommitStepAnswersTransactionTimeout(t *testing.
 		t.Fatalf("a keyed delete the bound stopped in its commit step, before its COMMIT: status=%d body=%s, want 503 TRANSACTION_TIMEOUT: "+
 			"nothing was written", response.Code, response.Body.String())
 	}
-	backendGone()
+	if !backendGone() {
+		return
+	}
 	if after := readTransactionRuleRows(t, database, issue.Key, document.ID); after != before {
 		t.Fatalf("a keyed delete that answered 503 TRANSACTION_TIMEOUT changed the document's rows from %+v to %+v", before, after)
 	}
@@ -406,7 +414,7 @@ var (
 	errBackendReadLate = errors.New("timely PostgreSQL backend retirement unproved")
 )
 
-func observeBackendRetirement(t *testing.T, database *store.Store, pid uint32, by time.Time) func() {
+func observeBackendRetirement(t *testing.T, database *store.Store, pid uint32, by time.Time) func() bool {
 	t.Helper()
 	const lastSampleGrace = 100 * time.Millisecond
 	type result struct {
@@ -420,15 +428,16 @@ func observeBackendRetirement(t *testing.T, database *store.Store, pid uint32, b
 		sample, err := waitForBackendRetirement(ctx, database, pid, by)
 		observed <- result{sample, err}
 	}()
-	return sync.OnceFunc(func() {
+	return sync.OnceValue(func() bool {
 		t.Helper()
 		report := testwait.Receive(t, "the PostgreSQL backend observation", observed)
 		if report.err != nil {
 			t.Error(report.err)
-			return
+			return false
 		}
 		t.Logf("backend %d sample started %s and arrived %s relative to cutoff: session=%v locks=%v",
 			pid, report.sample.started.Sub(by), report.sample.received.Sub(by), report.sample.session, report.sample.locks)
+		return true
 	})
 }
 
