@@ -1264,14 +1264,22 @@ func (st *step) requestGroup(at time.Time) (group int, judged bool) {
 }
 
 func (st *step) judgedShare(p *population) float64 {
-	if len(st.groups) == 0 || p.routes.groupCount() == 0 {
+	if len(st.groups) == 0 {
 		return 1
+	}
+	window := st.winEnd.Sub(st.winStart).Seconds()
+	if p.routes.groupCount() == 0 {
+		judged := 0.0
+		for _, s := range st.groups {
+			judged += s.To.Sub(s.From).Seconds()
+		}
+		return judged / window
 	}
 	judged := 0.0
 	for _, s := range st.groups {
 		judged += p.routes.running(s.Group) * s.To.Sub(s.From).Seconds()
 	}
-	return judged / (p.routes.total * st.winEnd.Sub(st.winStart).Seconds())
+	return judged / (p.routes.total * window)
 }
 
 func (st *step) requestTarget() float64 {

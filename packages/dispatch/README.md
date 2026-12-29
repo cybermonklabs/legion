@@ -422,7 +422,10 @@ Its inputs are the harness's own. `DATABASE_URL`, when set, is used as given: it
 `127.0.0.1`, `localhost`, `[::1]` or a Unix socket directory, and it is emptied and reseeded on
 every start.
 A URL that names several hosts, or holds a query key the command does not know, such as `hostaddr` or `service`, is refused.
-Unset, the command runs `packages/envoy/scripts/dev-postgres.sh`, which creates, starts or reuses the `dispatch-pg` container, or refuses one whose image, shared memory size or
+By default the command also starts the real secrets broker (`e2e/harness-real-broker.ts` decides that), which names its own database after the one in the URL's path.
+So that broker also refuses white space, the query key `dbname`, and a database name with anything but letters, digits, `_`, `.` and `-`.
+Before the path, it refuses a bracket without its partner, and a pair that is empty or holds `/`, `?` or another bracket: in a password, write a single bracket as `%5B` or `%5D`.
+With `DATABASE_URL` unset, the command runs `packages/envoy/scripts/dev-postgres.sh`, which creates, starts or reuses the `dispatch-pg` container, or refuses one whose image, shared memory size or
 server settings are incompatible ([Local Postgres](../../docs/site/src/content/docs/dispatch/server/local-postgres.md)).
 The command then creates database `dispatch_local` in it once.
 That script runs the container from its pinned image, pgvector on PostgreSQL 18 with `pg_textsearch` 1.5.1 preloaded.
@@ -446,7 +449,8 @@ To try the refusal of an approval request here, set it to the key of an issue th
 Then give a child of that issue a spec.
 
 A spec runs against the instance with the printed command, which sets
-`DISPATCH_E2E_REUSE_SERVERS=1`, the five ports and the same `DATABASE_URL`; each spec empties the
+`DISPATCH_E2E_REUSE_SERVERS=1`, the five ports, the same `DATABASE_URL` and, where you gave that
+URL, `PGPORT`; each spec empties the
 database and the
 fake Envoy, so restart the command to reseed it. `bun run build:web` while it runs refreshes the
 SPA, which the server reads from `web/dist` on each request. `docker rm -f -v dispatch-pg` removes
@@ -648,7 +652,7 @@ A monitoring batch the browser accepts on page exit can still be lost depending 
 The dashboard uses Datadog Browser RUM Slim: it records views, actions and vitals, but ships neither session replay nor profiling code.
 Dispatch starts without browser RUM if the set is incomplete or the site is unsupported.
 It logs one startup warning with the affected setting names, not their values.
-If all four settings and the test override are empty, Dispatch disables RUM without a warning.
+If all four settings are empty, Dispatch disables RUM without a warning.
 If the page has no RUM configuration, correct the settings and restart the Dispatch pods before measuring.
 
 A post-roll read covers one or more deployments of production's Dispatch, which a deployment file gives.

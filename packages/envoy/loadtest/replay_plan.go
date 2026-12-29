@@ -141,6 +141,7 @@ type replayOptions struct {
 }
 
 type replayFlags struct {
+	cmd                   string
 	inputs, mix, keysFile *string
 	rate, reads, uploads  *float64
 	from, to              *time.Duration
@@ -149,6 +150,7 @@ type replayFlags struct {
 
 func registerReplayFlags(fs *flag.FlagSet) *replayFlags {
 	return &replayFlags{
+		cmd:      fs.Name(),
 		inputs:   fs.String("replay-inputs", "", "replay bundle directory (required by replay-plan, and by run with -source replay)"),
 		rate:     fs.Float64("replay-rate", 0.05, "rate factor F: the share of issues replayed, whole (0 < F <= 1)"),
 		reads:    fs.Float64("replay-reads", 1, "read actions before each write (a fraction is a Bernoulli draw)"),
@@ -165,6 +167,9 @@ func (f *replayFlags) options(rngSeed uint64) (replayOptions, error) {
 	o := replayOptions{inputs: *f.inputs, rate: *f.rate, reads: *f.reads, uploads: *f.uploads, from: *f.from, to: *f.to, roster: *f.roster, rngSeed: rngSeed}
 	switch {
 	case o.inputs == "":
+		if f.cmd == "replay-plan" {
+			return o, fmt.Errorf("-replay-inputs is required")
+		}
 		return o, fmt.Errorf("-replay-inputs is required with -source replay")
 	case !finite(o.rate) || o.rate <= 0 || o.rate > 1:
 		return o, fmt.Errorf("-replay-rate must be more than 0 and at most 1")

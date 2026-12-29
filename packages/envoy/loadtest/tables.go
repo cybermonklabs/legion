@@ -1209,7 +1209,7 @@ func replayTable(md *markdown, steps []stepData) {
 		return
 	}
 	md.line("\n## Replay\n")
-	md.line("F is the rate factor, rho the read actions per write, U the share of diff versions re-sent as uploads. Cores at full rate are Dispatch's CPU-seconds over the window divided by the window and by F; idle-corrected takes Dispatch's cores over the 30 s before the window off first. Substitutes are anchored quotes / version contents the client could not take from the log.\n")
+	md.line("F is the rate factor, rho the read actions per write, U the share of named versions with a diff re-sent as whole-document uploads. Cores at full rate are Dispatch's CPU-seconds over the window divided by the window and by F; idle-corrected takes Dispatch's cores over the 30 s before the window off first. Substitutes are anchored quotes / version contents the client could not take from the log.\n")
 	md.header("step", "F", "rho", "U", "window s", "Dispatch CPU s", "cores at full rate", "idle-corrected", "saturated",
 		"writes sent / planned", "failures", "substitutes quote / edit")
 	opt := func(p *float64, d int) string {

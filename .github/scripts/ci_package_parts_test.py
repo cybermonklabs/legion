@@ -1,0 +1,207 @@
+import json
+import os
+import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+
+SCRIPT = Path(__file__).absolute().with_name('ci-package-parts.py')
+ROUTER = runpy.run_path(str(SCRIPT))
+LAYOUT = sorted(f'//packages/dispatch:e2e_layout_shard_{number}' for number in range(1, 25))
+WEB = '//packages/dispatch:browser_cover_operator_test'
+DISPATCH = '//packages/envoy/cmd/dispatch:dispatch_test'
+API = '//packages/envoy/internal/dispatch/api:api_test'
+WRITER = '//packages/envoy/infra/writerhold:writerhold_test'
+
+
+def selection(groups):
+    return sorted(label for group in groups.values() for label in group)
+
+
+class RoutingTest(unittest.TestCase):
+    def assert_parts(self, **expected):
+        labels = selection(expected)
+        packages = {label[2:].partition(':')[0] for label in labels}
+        parts = ROUTER['plan'](packages)
+        self.assertCountEqual(parts, expected.keys())
+        self.assertEqual(ROUTER['divide'](labels, parts), expected)
+
+    def test_mixed_web(self):
+        self.assert_parts(
+            layout=LAYOUT, web=[WEB], scripts=['//packages/envoy/scripts:smoke_test'],
+            infra=['//packages/envoy/infra/writerholder:test', '//packages/envoy/infra:go_vet_live'],
+            writer=[WRITER], client=['//packages/envoy-client:client_test'], programs=[DISPATCH],
+            tools=['//:root_test', '//packages/daemon:test', '//packages/dispatch-old:e2e_layout_shard_1',
+                   '//packages/envoy-client-old:test', '//scripts:test'],
+            other=['//packages/envoy/infrastructure:test', '//packages/envoy/scripts-old:test',
+                   '//packages/envoy:go_vet_linux'],
+        )
+
+    def test_dispatch_and_api(self):
+        self.assert_parts(programs=[DISPATCH], other=[API])
+        self.assert_parts(programs=[DISPATCH], api=[API],
+                          other=['//packages/envoy/cmdline:test', '//packages/envoy/internal/bus:test',
+                                 '//packages/envoy/internal/dispatch/apiv2:test'])
+        self.assert_parts(infra=[WRITER], other=[DISPATCH])
+
+    def test_web_only(self):
+        self.assert_parts(layout=LAYOUT, other=[WEB])
+        self.assert_parts(layout=LAYOUT, other=[WEB, '//packages/envoy-client:client_test'])
+
+    def test_dispatch_api_and_cross_platform_vets(self):
+        self.assert_parts(layout=LAYOUT, web=[WEB], programs=[DISPATCH],
+                          vets=['//packages/envoy:code_rules_vet', '//packages/envoy:code_rules_vet_tag_sets',
+                                '//packages/envoy:go_vet_cipher_no_google', '//packages/envoy:go_vet_darwin',
+                                '//packages/envoy:go_vet_linux'],
+                          other=[API, '//packages/envoy:receiver_image_test'])
+
+    def test_web_plugins_and_api_do_not_share_the_root_checks(self):
+        self.assert_parts(layout=LAYOUT, web=[WEB], scripts=['//packages/envoy/scripts:smoke_test'],
+                          api=[API], tools=['//:root_test', '//scripts:test'], programs=[DISPATCH],
+                          plugins=['//packages/claude-envoy:test', '//packages/contracts:test', '//packages/pi-envoy:test'],
+                          other=['//packages/envoy/infra:go_vet_live'])
+
+    def test_small_jobs_stay_together(self):
+        for packages in [set(), {'', 'scripts', 'packages/envoy-client'}, {'packages/envoy/infra'},
+                         {'packages/envoy/cmd/dispatch'}, {'packages/envoy/internal/dispatch/api'},
+                         {'packages/envoy/cmd/dispatch', 'packages/envoy/infrastructure'},
+                         {'packages/dispatch-old', 'packages/envoy/scripts-old'}]:
+            with self.subTest(packages=packages):
+                self.assertEqual(ROUTER['plan'](packages), [])
+
+    def test_rejects_duplicates_and_patterns(self):
+        for labels, parts in [([WEB, WEB], ['other']), ([WEB], ['other', 'other']),
+                              ([WEB], ['other', '../../unexpected']), ([WEB], ['web']),
+                              *[([label], ['other']) for label in ('//...', '//...:all', '//pkg:all',
+                                                                  '//pkg:all-targets', '//pkg:*', '//p/../q:test',
+                                                                  '//p//q:test', '///pkg:test', '//pkg:two words')]]:
+            with self.subTest(labels=labels, parts=parts), self.assertRaises(SystemExit):
+                ROUTER['divide'](labels, parts)
+
+
+class PackagePartsCommandTest(unittest.TestCase):
+    groups = {'layout': LAYOUT, 'web': [WEB], 'infra': ['//packages/envoy/infra:go_vet_live'],
+              'writer': [WRITER], 'tools': ['//:root_test'], 'other': []}
+
+    def git(self, *args):
+        return subprocess.check_output(['git', '-c', 'user.name=test', '-c', 'user.email=test@example.com', *args],
+                                       cwd=self.repo, env=self.env, text=True).strip()
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.repo = self.root / 'merge'
+        workspace = self.root / 'base'
+        self.env = dict(PATH=os.environ['PATH'], GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1',
+                        RUNNER_TEMP=str(self.root), GITHUB_WORKSPACE=str(workspace),
+                        GITHUB_RUN_ID='123', GITHUB_RUN_ATTEMPT='2')
+        self.make_merge(workspace)
+        self.env.update(LEGION_BASE_SHA=self.base, TESTED_SHA=self.merge,
+                        LEGION_PACKAGE_PARTS=json.dumps(list(self.groups)))
+        self.selected = self.root / 'affected-targets.txt'
+        self.selection = ''.join(label + '\n' for label in selection(self.groups))
+        self.selected.write_text(self.selection)
+        self.results = self.root / 'package-results'
+        self.results.mkdir()
+
+    def make_merge(self, workspace):
+        scripts = self.repo / '.github/scripts'
+        scripts.mkdir(parents=True)
+        self.git('init', '-q')
+        for script in (SCRIPT, SCRIPT.with_name('ci-required.py')):
+            shutil.copyfile(script, scripts / script.name)
+        packages = [self.repo / 'packages/dispatch', self.repo / 'packages/envoy/infra/writerhold']
+        for package in [self.repo, *packages]:
+            package.mkdir(parents=True, exist_ok=True)
+            (package / 'BUILD.bazel').touch()
+        self.git('add', '.')
+        self.base = self.git('commit-tree', self.git('write-tree'), '-m', 'base')
+        self.git('worktree', 'add', '-q', '--detach', str(workspace), self.base)
+        self.script = workspace / '.github/scripts' / SCRIPT.name
+        (scripts / 'ci-required.py').write_text('raise SystemExit("ran the head selector")\n')
+        for package in packages:
+            (package / 'changed').touch()
+        self.git('add', '.')
+        tree = self.git('write-tree')
+        head = self.git('commit-tree', tree, '-p', self.base, '-m', 'head')
+        self.merge = self.git('commit-tree', tree, '-p', self.base, '-p', head, '-m', 'merge')
+        self.git('update-ref', 'HEAD', self.merge)
+
+    def command(self, *args, fails=False, **env):
+        result = subprocess.run([sys.executable, '-I', self.script, *args], cwd=self.repo, env=self.env | env,
+                                text=True, capture_output=True)
+        if fails:
+            self.assertNotEqual(result.returncode, 0, result)
+            return result.stderr
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_plan_uses_base_selector_and_committed_owners(self):
+        (self.repo / 'packages/dispatch/BUILD.bazel').unlink()
+        plan = self.command('plan', self.base, self.merge)
+        self.assertEqual(json.loads(plan), list(self.groups))
+        self.assertEqual(self.command('plan', self.merge, self.merge), '')
+        self.command('plan', 'HEAD', self.merge, fails=True)
+        self.command('plan', self.base, self.base, fails=True)
+
+    def take_parts(self, groups):
+        selected = ''.join(label + '\n' for label in selection(groups))
+        for name, labels in groups.items():
+            folder = self.results / f'bazel-bep-part-2-{name}'
+            self.selected.write_text(selected)
+            self.command('take', LEGION_PACKAGE_PART=name, BEP_DIR=str(folder))
+            self.assertEqual(self.selected.read_text().splitlines(), labels)
+        self.selected.write_text(self.selection)
+
+    def test_check_recovers_exact_nonempty_lists(self):
+        self.take_parts(self.groups)
+        folders = self.command('check').splitlines()
+        expected = {f'bazel-bep-part-2-{name}': labels for name, labels in self.groups.items() if labels}
+        self.assertCountEqual(folders, expected.keys())
+        for folder in folders:
+            self.assertEqual((self.root / f'{folder}.txt').read_text().splitlines(), expected[folder])
+
+    def test_wrong_stale_or_duplicate_manifest(self):
+        self.take_parts(self.groups)
+        path = self.results / 'bazel-bep-part-2-web/part.json'
+        valid = json.loads(path.read_text())
+        for change in [{'labels': []}, {'labels': [WRITER]}, {'labels': [WEB, WEB]}, {'part': 'writer'},
+                       {'head': self.base}, {'base': self.merge}, {'run': '122'}, {'attempt': '1'}]:
+            with self.subTest(change=change):
+                path.write_text(json.dumps(valid | change))
+                self.command('check', fails=True)
+
+    def test_parts_taken_from_a_shorter_selection_cannot_pass(self):
+        self.take_parts(self.groups | {'layout': LAYOUT[1:]})
+        self.command('check', fails=True)
+
+    def test_missing_or_extra_artifact_even_for_empty_part(self):
+        self.take_parts(self.groups)
+        empty = self.results / 'bazel-bep-part-2-other'
+        shutil.copytree(empty, self.results / 'duplicate')
+        self.command('check', fails=True)
+        shutil.rmtree(self.results / 'duplicate')
+        (empty / 'part.json').unlink()
+        self.command('check', fails=True)
+        empty.rmdir()
+        self.command('check', fails=True)
+
+    def test_cannot_narrow_the_plan(self):
+        folder = self.results / 'bazel-bep-part-2-other'
+        self.env['LEGION_PACKAGE_PARTS'] = '["other"]'
+        self.command('take', fails=True, LEGION_PACKAGE_PART='other', BEP_DIR=str(folder))
+        self.assertEqual(self.selected.read_text(), self.selection)
+        folder.mkdir()
+        receipt = dict(part='other', labels=selection(self.groups), head=self.merge, base=self.base,
+                       run='123', attempt='2')
+        (folder / 'part.json').write_text(json.dumps(receipt))
+        self.command('check', fails=True)
+
+
+if __name__ == '__main__':
+    unittest.main()

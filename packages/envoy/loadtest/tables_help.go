@@ -390,9 +390,10 @@ use has no series until it opens. A scrape that fails (the GET fails or answers 
 text does not parse, or it holds no dispatch_* series) counts as a failed read and a skipped metrics
 sample. This tree's Dispatch serves /metrics on its HTTP port and does not listen on that separate
 port. So on the local stack the table shows zero scraped samples and "-" in the columns for the
-metrics themselves. A cluster.sh step or replay scrapes the HTTP port (-metrics), so it has them. A
-skipped scrape is not one of
-the failed reads of the Resources mark. run.log shows the first three failed scrapes and their
+metrics themselves. A cluster.sh step or replay scrapes the HTTP port (-metrics). Of the series this
+table reads, this tree's Dispatch serves only dispatch_db_pool_in_use_conns, so it can fill "pool in
+use max"; columns that need the other series show "-". A skipped scrape is not one of the failed
+reads of the Resources mark. run.log shows the first three failed scrapes and their
 total. Under -allow-foreign without -metrics, every sample is skipped.
 
   step: The step name. [name; config.step]

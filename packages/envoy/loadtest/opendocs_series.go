@@ -155,7 +155,10 @@ const openDocsSeriesHelp = `series.json, which open-docs-day writes too, holds:
              limit_text, the text of memory.max when it is not a number
 ended is restart (its restart count rose), oom_killed (a run's container restarted after the kernel
 killed it for its memory), gone (a run's pod that left, or whose good samples stop over 30 s before
-the drive's end), rollout (in a day only) or running (none of these). A day infers rollout and
+the drive's end), rollout (in a day only) or running (none of these). In a run, restart, oom_killed
+and a pod leaving come only from -snapshot-before and -snapshot-after (which cluster.sh passes);
+without both snapshots, a restarted or OOM-killed process reads running, or gone when its good
+samples stop over 30 s before the drive's end. A day infers rollout and
 running from its samples: with no rise seen in the restart count, a last working-set sample at most
 120 s before -to is running and an older one is rollout, so telemetry that was lost can read as a
 rollout. Fewer than two samples of the restart count show no rise.`

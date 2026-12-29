@@ -718,8 +718,8 @@ func (row *latencyRow) cells(withSchedule bool) []string {
 const serverLatencyHelp = `Each judged route passes at p95 <= 300 ms, p99 <= 1,000 ms and at most one error in 1,000 requests.
 An error is a 5xx or an answer cut short, and with --window a 429 too. Under the table one line gives
 how many requests waited 100 ms or more for a pooled connection (db_wait_ms), and the longest wait.
-A judged route with no request line in the window fails, and one malformed request line in it fails
-the run.
+A judged route with no request line in the window fails. A malformed request line that --from and
+--to do not exclude fails the run, even when --window would exclude it.
 
 --scheduled holds each listed route that is judged to the generator's schedule as well. It passes only
 with at least one scheduled request, 200s for at least 95% of its scheduled requests, no 304 (the run

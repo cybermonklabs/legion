@@ -310,8 +310,10 @@ restart-report.json. "The start" is the start of the listener that stayed up.
   backlog_published, backlog_publish_errors
                                      published and publish_errors of backlog.json
   backlog_envelopes_received_once, _received_more_than_once, _missing, _missing_ids
-                                     the envelopes of backlog.json's id range, by how often they were
-                                     received (missing: by no session), and the first 20 missing ids
+                                     the envelopes of backlog.json's id range, by how many sessions
+                                     received them (missing: no session), and the first 20 missing ids;
+                                     a second copy of the same stream sequence to the same session is
+                                     skipped before this count and appears only in duplicate_counts
   duplicate_counts, duplicates       the frames whose stream sequence their session already had: how
                                      many, and the frames, cut to 500 but never by a shown_twice one
 A session's backlog is each frame it received that was stored from the kill to the first answer, or

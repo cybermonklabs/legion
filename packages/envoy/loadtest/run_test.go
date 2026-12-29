@@ -7,11 +7,13 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -212,5 +214,32 @@ func TestRunLoadChecksStepNameBeforeLoadingInputs(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+func TestJudgedShareScalesUngroupedBaselineByGroupJudgedSpans(t *testing.T) {
+	t.Parallel()
+	winStart := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	winEnd := winStart.Add(10 * time.Minute)
+	baseline := &population{name: "baseline", requests: 100, routes: routeMix{total: 10}}
+	emptyBaseline := &population{name: "empty", requests: 0, routes: routeMix{}}
+	grouped := &population{name: "loop", requests: 50, routes: routeMix{total: 10, groups: []float64{2, 4, 4}}}
+	st := &step{
+		winStart: winStart,
+		winEnd:   winEnd,
+		groups:   groupSpans(2, winStart, winEnd, 2*time.Minute),
+		pops:     []*population{baseline, grouped},
+	}
+	if got := st.judgedShare(baseline); math.Abs(got-0.8) > 1e-9 {
+		t.Fatalf("ungrouped baseline judgedShare = %g, want 0.8 (8m judged of 10m window)", got)
+	}
+	if got := st.judgedShare(emptyBaseline); math.Abs(got-0.8) > 1e-9 {
+		t.Fatalf("empty ungrouped baseline judgedShare = %g, want 0.8", got)
+	}
+	if got := st.judgedShare(grouped); math.Abs(got-0.48) > 1e-9 {
+		t.Fatalf("grouped loop judgedShare = %g, want 0.48", got)
+	}
+	if got := st.requestTarget(); math.Abs(got-104) > 1e-9 {
+		t.Fatalf("requestTarget = %g, want 104 (100*0.8 + 50*0.48)", got)
 	}
 }
