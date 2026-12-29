@@ -2394,16 +2394,14 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   `context deadline exceeded`, with the daemon's error line `NATS refused the daemon a permission:
   its NATS user lacks that grant` naming the subject. With subject
   `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` it is the stored-message get
-  ([Envoy](/legion/dispatch/envoy/#the-nats-grant-a-legion-daemon-needs)). A deployment gets that
-  grant with the envoy-infra plugin release that carries it: until that release is applied, a
-  consumer whose oldest message the daemon does not hold is `unavailable`. The same get
-  confirms the Dispatch consumer idle; when it does not answer within its bound, from a missing
-  grant or a loaded NATS server, a reconcile reads the consumer as not idle and holds the roots its
-  listing shows behind their log, and the hold poller releases them on the consumer's own count
-  (WARN lines `the Dispatch consumer's next stored message could not be read` say which, naming
-  both causes). That count can miss a message the server has stored and not yet counted, so a held
-  root can be released a moment early. With `scoped_nats_intake` on, the hold poller keeps the roots
-  held until a read answers.
+  ([Envoy](/legion/dispatch/envoy/#the-nats-grant-a-legion-daemon-needs)).
+
+When recovery cannot confirm the last matching Dispatch event, it falls back to the stream's last
+sequence and logs `the last stored message for the Dispatch consumer could not be read`. On shared
+intake, look for `read Dispatch stream coverage for a quiet consumer` if a hold persists while the
+consumer reports no waiting messages. This means the daemon could not confirm the hold's target
+sequence. Check the logged `error` and any NATS permission refusal for the leader probe on
+`$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<consumer>-probe-leader`.
 
 ## A message the intake gave up
 

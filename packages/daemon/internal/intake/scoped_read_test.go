@@ -153,14 +153,14 @@ func TestScopedReadFindsTheLastMessageOnItsFilterAtTheStreamLeader(t *testing.T)
 	}
 }
 
-// The daemon's STREAM.INFO reads stay behind two functions, one for the stream and one for the count of a
-// filter's messages, so a later server-derived read replaces one call.
-func TestTheIntakeReadsTheStreamsInfoOnlyInItsTwoFunctions(t *testing.T) {
+func TestTheIntakeReadsTheStreamsInfoOnlyInItsTwoReaders(t *testing.T) {
 	t.Parallel()
 	dir := testcheckout.Dir(t)
 	sites := streamReadSites(t, dir, nil)
-	if len(sites.inside) != len(streamInfoReaders) {
-		t.Fatalf("UNKNOWN: the walk found %v in %v, want one stream read in each", sites.inside, streamInfoReaders)
+	for _, reader := range streamInfoReaders {
+		if calls := sites.inside[reader]; len(calls) != 1 {
+			t.Errorf("UNKNOWN: the walk found %v in %s, want one stream read", calls, reader)
+		}
 	}
 	if len(sites.outside) != 0 {
 		t.Fatalf("intake code reads stream info outside %v: %v", streamInfoReaders, sites.outside)
@@ -195,9 +195,17 @@ var plantedStreamLiteral = func(ctx context.Context, js jetstream.JetStream) {
 	}
 }
 
-var streamInfoReaders = []string{"readNotificationStream", "holdsNone"}
+const intakePackage = "github.com/sjawhar/legion/daemon/internal/intake"
 
-type streamReads struct{ inside, outside []string }
+var streamInfoReaders = []string{
+	intakePackage + ".readNotificationStream",
+	"(*" + intakePackage + ".Consumers).taskStreamSequenceMissing",
+}
+
+type streamReads struct {
+	inside  map[string][]string
+	outside []string
+}
 
 func streamReadSites(t *testing.T, dir string, overlay map[string][]byte) streamReads {
 	t.Helper()
@@ -213,11 +221,16 @@ func streamReadSites(t *testing.T, dir string, overlay map[string][]byte) stream
 		t.Fatalf("UNKNOWN: cannot load the intake package's types: %d packages", len(loaded))
 	}
 	pkg := loaded[0]
-	var sites streamReads
+	sites := streamReads{inside: make(map[string][]string)}
 	for _, file := range pkg.Syntax {
 		for _, decl := range file.Decls {
-			fn, isFunc := decl.(*ast.FuncDecl)
-			inside := isFunc && fn.Recv == nil && slices.Contains(streamInfoReaders, fn.Name.Name)
+			var owner string
+			if fn, ok := decl.(*ast.FuncDecl); ok {
+				if symbol, ok := pkg.TypesInfo.Defs[fn.Name].(*types.Func); ok {
+					owner = symbol.FullName()
+				}
+			}
+			inside := slices.Contains(streamInfoReaders, owner)
 			ast.Inspect(decl, func(node ast.Node) bool {
 				call, ok := node.(*ast.CallExpr)
 				if !ok {
@@ -234,7 +247,7 @@ func streamReadSites(t *testing.T, dir string, overlay map[string][]byte) stream
 				at := pkg.Fset.Position(call.Pos())
 				site := fmt.Sprintf("%s:%d %s", filepath.Base(at.Filename), at.Line, method.FullName())
 				if inside {
-					sites.inside = append(sites.inside, site)
+					sites.inside[owner] = append(sites.inside[owner], site)
 				} else {
 					sites.outside = append(sites.outside, site)
 				}
