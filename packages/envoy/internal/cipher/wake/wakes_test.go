@@ -49,13 +49,10 @@ type hub struct {
 func startHub(t *testing.T) *hub {
 	t.Helper()
 	grant := natsgrant.BrokerWake()
-	permissions, err := json.Marshal(testnats.Grant{
+	permissions := testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
 		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	}.Config()
 	server, _ := testnats.StartConfig(t, fmt.Sprintf(`jetstream {}
 authorization {
   users = [

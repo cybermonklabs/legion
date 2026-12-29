@@ -42,13 +42,10 @@ func wakingBrokerEnv(t *testing.T, databaseURL string) []string {
 func startWakeHub(t *testing.T, keys testnats.CalloutKeys, token string) (url string, js nats.JetStreamContext) {
 	t.Helper()
 	grant := natsgrant.BrokerWake()
-	permissions, err := json.Marshal(testnats.Grant{
+	permissions := testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
 		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	}.Config()
 	server, url := testnats.StartConfig(t, fmt.Sprintf(`jetstream {}
 authorization {
   users = [

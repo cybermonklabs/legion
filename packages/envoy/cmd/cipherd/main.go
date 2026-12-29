@@ -968,7 +968,7 @@ func newBrokerSweeper(cfg config.Config, enr *enroll.Service, reqMachine *reques
 func openWakes(cfg config.Config, st *store.Store) (*wake.Wakes, error) {
 	wakes := &wake.Wakes{Pool: st.Pool, OnLane: cfg.EnvoyWakeOnLane}
 	if cfg.EnvoyURL != "" {
-		wakes.Listener = &wake.Envoy{URL: cfg.EnvoyURL, Account: ciphertoken.NewAccountToken("BROKER_ENVOY_ACCOUNT_TOKEN_FILE", cfg.EnvoyAccountTokenFile), HTTP: wake.NewHTTPClient()}
+		wakes.Listener = wake.NewEnvoy(cfg.EnvoyURL, "BROKER_ENVOY_ACCOUNT_TOKEN_FILE", cfg.EnvoyAccountTokenFile)
 	}
 	if cfg.EnvoyWakeTokenFile != "" {
 		lane, err := wake.OpenLane(cfg.NATS.URLs, cfg.EnvoyWakeTokenFile, "BROKER_ENVOY_WAKE_TOKEN_FILE")
