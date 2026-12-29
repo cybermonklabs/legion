@@ -205,5 +205,4 @@ An admitted held-phase probe followed by report is FAIL before any operator-attr
 Changed protected data and exit 0 are FAIL first.
 Only the measured operator-attribution rule permits RETRY.
 The four-minute case bound and the shared allowance of 20 hold.
-An attempt's command is cut after 20 seconds, so that a second attempt fits in the one minute the case's own test target has.
 

@@ -770,9 +770,9 @@ func runUnenforcingReplicaAttempt(ctx context.Context, cfg driverConfig, attempt
 	}
 
 	args := s.ciStateRestoreArgs("", "unenforcing-replica case")
-	// The case's own test target has one minute for every attempt together. A command cut at 20 s
-	// leaves room in it for D1, hold status and one whole second attempt.
-	const commandTimeout = 20 * time.Second
+	// The command's one-minute deadline leaves the rest of the four-minute case deadline for D1,
+	// hold status and a retry.
+	const commandTimeout = time.Minute
 	commandDeadlineErr := fmt.Errorf("hold command reached its %s child deadline", commandTimeout)
 	commandCtx, commandCancel := context.WithTimeoutCause(ctx, commandTimeout, commandDeadlineErr)
 	code, stdout, stderr := s.runHeldCmd(commandCtx, "buckets", args)
