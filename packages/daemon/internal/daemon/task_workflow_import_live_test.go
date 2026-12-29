@@ -4,6 +4,8 @@ package daemon
 
 import (
 	"bytes"
+	"compress/gzip"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -20,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -101,6 +105,8 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 	var holdImportReply atomic.Bool
 	var readRetainedHead atomic.Bool
 	var holdReportReply atomic.Bool
+	pendingReports := make(chan string, 1)
+	reportPath := "/api/v2/issues/" + r.key + "/runs/" + run + "/reports"
 	hasPullHead := func(snapshot dispatch.WorkflowSnapshot, head string) bool {
 		return slices.ContainsFunc(snapshot.PullRequests, func(pull dispatch.WorkflowPull) bool {
 			return strings.EqualFold(pull.Repository, liveRepo) && pull.Number == r.number && pull.Head == head
@@ -119,7 +125,20 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 			}
 			reply.Body = io.NopCloser(bytes.NewReader(body))
 			var snapshot dispatch.WorkflowSnapshot
-			if err := json.Unmarshal(body, &snapshot); err != nil {
+			switch encoding := reply.Header.Get("Content-Encoding"); encoding {
+			case "", "identity":
+				err = json.Unmarshal(body, &snapshot)
+			case "gzip":
+				reader, openErr := gzip.NewReader(bytes.NewReader(body))
+				if openErr != nil {
+					return openErr
+				}
+				defer reader.Close()
+				err = json.NewDecoder(reader).Decode(&snapshot)
+			default:
+				return fmt.Errorf("workflow snapshot uses unsupported content encoding %q", encoding)
+			}
+			if err != nil {
 				return err
 			}
 			attempt, found := taskAttemptOf(snapshot, run)
@@ -129,14 +148,30 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 			}
 			return nil
 		}
-		if reply.Request.Method != http.MethodPut || reply.StatusCode != http.StatusOK {
+		if reply.Request.Method != http.MethodPut {
+			return nil
+		}
+		if reply.StatusCode == http.StatusServiceUnavailable && reply.Request.URL.Path == reportPath {
+			body, err := io.ReadAll(reply.Body)
+			_ = reply.Body.Close()
+			if err != nil {
+				return err
+			}
+			reply.Body = io.NopCloser(bytes.NewReader(body))
+			select {
+			case pendingReports <- string(body):
+			default:
+			}
+			return nil
+		}
+		if reply.StatusCode != http.StatusOK {
 			return nil
 		}
 		var held chan struct{}
 		switch {
 		case isImport(reply.Request) && holdImportReply.Load():
 			held = afterCommit
-		case reply.Request.URL.Path == "/api/v2/issues/"+r.key+"/runs/"+run+"/reports" && holdReportReply.Load():
+		case reply.Request.URL.Path == reportPath && holdReportReply.Load():
 			held = afterReport
 		default:
 			return nil
@@ -170,7 +205,7 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 		t.Fatal("the earlier Dispatch writer did not stop before changing to the candidate binary")
 	}
 	r.dispatch.binary = candidateDispatch
-	r.dispatch.start()
+	r.dispatch.acceptProofsAt(relay.URL)
 	earlierHead := strings.Repeat("a", len(r.head))
 	if earlierHead == r.head {
 		t.Fatal("the recorded earlier head must differ from the synchronized head")
@@ -199,13 +234,90 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 		return snapshot
 	}
 	startedTester := func() bool {
-		return slices.ContainsFunc(r.d.claims(), func(c api.OperatorClaim) bool { return c.Token == tester && c.Session != "" })
+		return slices.ContainsFunc(r.d.claims(), func(c api.OperatorClaim) bool {
+			return c.Issue == r.key && c.Role == claim.RoleTester && c.Session != ""
+		})
 	}
-	dispatchTxnBlocked, releaseDispatchTxn := holdTaskImportAtCommit(t, r.dispatch.database, r.key)
+	readAttempts := func() []map[string]any {
+		var snapshot struct {
+			Attempts []map[string]any `json:"attempts"`
+		}
+		r.dispatch.user(http.MethodGet, "/api/v2/issues/"+r.key+"/workflow", nil, http.StatusOK, &snapshot)
+		return snapshot.Attempts
+	}
+	readLaunches := func(q interface {
+		QueryRow(context.Context, string, ...any) pgx.Row
+	}) string {
+		t.Helper()
+		var launches string
+		if err := q.QueryRow(t.Context(), `select coalesce(jsonb_agg(to_jsonb(l) order by run_id, launch), '[]')::text
+			from workflow_run_launches l where issue_key = $1`, r.key).Scan(&launches); err != nil {
+			t.Fatal(err)
+		}
+		return launches
+	}
+	baselineAttempts := readAttempts()
+	if _, found := taskAttemptOf(read(), run); !found {
+		t.Fatal("the original writer's attempt is missing from the pre-boot workflow")
+	}
+	baselineLaunches := readLaunches(provider)
+	control, err := provider.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	controlID := uuid.NewString()
+	if _, err := control.Exec(t.Context(), `insert into workflow_run_launches
+		(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
+		values ($1, $2, 1, 'early-tester-control', 'step', 3, 1, $3, $2)`,
+		r.key, controlID, string(tester)); err != nil {
+		_ = control.Rollback(t.Context())
+		t.Fatal(err)
+	}
+	plantedLaunches := readLaunches(control)
+	if err := control.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if plantedLaunches == baselineLaunches || !strings.Contains(plantedLaunches, controlID) || readLaunches(provider) != baselineLaunches {
+		t.Fatal("early-start control did not expose one planted launch and restore the baseline")
+	}
+	t.Log("early-start control detected a planted launch binding and rolled it back")
+	assertNoImport := func(stage string) {
+		t.Helper()
+		if !reflect.DeepEqual(readAttempts(), baselineAttempts) || readLaunches(provider) != baselineLaunches {
+			t.Fatalf("%s: workflow attempts or stored launch bindings changed before import committed", stage)
+		}
+		var starts int
+		if err := r.st.Pool().QueryRow(t.Context(), `select count(*) from step_starts
+			where issue = $1 and kind = 'step' and role = 'tester'`, r.key).Scan(&starts); err != nil {
+			t.Fatal(err)
+		}
+		if starts != 0 {
+			t.Fatalf("%s: observed %d tester start records", stage, starts)
+		}
+		for _, event := range daemonMessages(t, h.logs.String(), "supervise: launched") {
+			token, ok := event["claim"].(string)
+			if !ok {
+				t.Fatal("process launch log contains no claim token")
+			}
+			c, found, err := r.st.ReadClaim(t.Context(), claim.Token(token))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if found && c.Issue == r.key && c.Role == claim.RoleTester {
+				t.Fatalf("%s: launched tester %s before import committed", stage, token)
+			}
+		}
+	}
+	heldImportTxn, releaseDispatchTxn := holdTaskImportAtCommit(t, r.dispatch.database, r.key)
 	boot()
-	r.await("Dispatch to reach the import transaction's commit", time.Minute, func() bool { return dispatchTxnBlocked() })
-	if got := read(); len(got.Attempts) != 0 || startedTester() || !sameRollbackPane(original, h.pane(worker)) {
-		t.Fatalf("candidate made work or replaced the original process before import: %+v", got.Attempts)
+	var importTxn string
+	r.await("Dispatch to reach the import transaction's commit", time.Minute, func() bool {
+		importTxn = heldImportTxn()
+		return importTxn != ""
+	})
+	assertNoImport("held import")
+	if startedTester() || !sameRollbackPane(original, h.pane(worker)) {
+		t.Fatal("candidate started a tester or replaced the original process before import")
 	}
 	if got := read(); !hasPullHead(got, earlierHead) {
 		t.Fatalf("Dispatch did not read the earlier head %s before synchronization: %+v", earlierHead, got.PullRequests)
@@ -237,14 +349,13 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 	if err != nil || observed.RowsAffected() != 1 {
 		t.Fatalf("record the synchronized head in Dispatch: rows %d, error %v", observed.RowsAffected(), err)
 	}
-	if got := read(); !hasPullHead(got, r.head) || len(got.Attempts) != 0 {
-		t.Fatalf("Dispatch did not read the synchronized head %s during the blocked import: pulls %+v, attempts %+v", r.head, got.PullRequests, got.Attempts)
+	if got := read(); !hasPullHead(got, r.head) {
+		t.Fatalf("Dispatch did not read the synchronized head %s during the blocked import: pulls %+v", r.head, got.PullRequests)
 	}
 	assertLocalHeadStaysStale()
-	var positionalStarts int
-	if err := r.st.Pool().QueryRow(t.Context(), `select count(*) from step_starts
-		where issue = $1 and kind = 'step' and role = 'tester'`, r.key).Scan(&positionalStarts); err != nil || positionalStarts != 0 {
-		t.Fatalf("the changed Dispatch head caused %d positional tester starts during the blocked import: %v", positionalStarts, err)
+	assertNoImport("synchronized head during the blocked import")
+	if current := h.pane(worker); !sameRollbackPane(original, current) || taskImportWorkspace(t, current) != originalWorkspace {
+		t.Fatal("the original pane or its workspace changed during the import boot before the worker's turn was released")
 	}
 	r.implementerCall.release()
 	if result := r.implementerCall.awaitResult(t, time.Minute); result.isError {
@@ -257,23 +368,80 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 	if len(r.dispatch.handoffs(r.key)) != 0 || startedTester() {
 		t.Fatal("the report or a successor appeared before the issue import committed")
 	}
-	firstDaemon := killTaskImportDaemon(t, h)
-	r.await("the killed daemon's Dispatch transaction to roll back", time.Minute, func() bool { return !dispatchTxnBlocked() })
-	if got := read(); len(got.Attempts) != 0 {
-		t.Fatalf("the interrupted Dispatch transaction left attempts: %+v", got.Attempts)
+	if current := heldImportTxn(); current != importTxn {
+		t.Fatalf("the import transaction changed before the crash: held %q, want %q", current, importTxn)
 	}
+	firstDaemon := killTaskImportDaemon(t, h)
+	r.await("the killed daemon's Dispatch transaction to roll back", time.Minute, func() bool { return heldImportTxn() == "" })
+	assertNoImport("interrupted import")
 	releaseDispatchTxn()
 	holdImportReply.Store(true)
+	bootStart := time.Now()
 	boot()
 	testwait.ReceiveWithin(t, time.Minute, "the reply of the committed import", "Dispatch must commit before the reply is interrupted", afterCommit)
 	committed := read()
 	attempt := assertImportedWriterPlacement(t, committed, run, original, wantPlacement)
-	if attempt.Report != nil || startedTester() {
-		t.Fatalf("the committed import did work before applying the original writer's report: %+v", committed.Attempts)
+	if len(attempt.Launches) != 1 || attempt.Report != nil || startedTester() {
+		t.Fatalf("the committed import added a launch, applied a report or started a tester: %+v", committed.Attempts)
 	}
-	if current := h.pane(worker); !sameRollbackPane(original, current) || taskImportWorkspace(t, current) != originalWorkspace {
-		t.Fatal("the first daemon crash changed the original worker or its workspace")
+	workerClaim := func() api.OperatorClaim {
+		for _, c := range r.d.claims() {
+			if c.Token == worker {
+				return c
+			}
+		}
+		t.Fatalf("the daemon serves no claim %s", worker)
+		return api.OperatorClaim{}
 	}
+	r.await("the worker's turn end to reach the boot after the crash", 2*time.Minute, func() bool {
+		c := workerClaim()
+		return !c.InTurn && c.LastTurnEnd != nil && c.LastTurnEnd.After(bootStart)
+	})
+	r.await("the worker to relaunch once onto the candidate plugin", time.Minute, func() bool {
+		c := workerClaim()
+		return c.Generation == original.Claim.Generation+1 && c.PluginContract == input.Client.Contract &&
+			c.State == string(api.ClaimRunning) && c.Locator != nil && c.Locator.Tmux != nil
+	})
+	current := h.pane(worker)
+	if current.Claim.Token != original.Claim.Token ||
+		current.Claim.Issue != original.Claim.Issue || current.Claim.Role != original.Claim.Role ||
+		current.Claim.Generation != original.Claim.Generation+1 || current.Claim.PluginContract != input.Client.Contract ||
+		current.Session != original.Session || current.Claim.SessionFile != original.Claim.SessionFile ||
+		taskImportWorkspace(t, current) != originalWorkspace {
+		t.Fatal("the plugin refresh after the first daemon crash changed the original worker or its workspace")
+	}
+	const (
+		refreshHeld    = "supervise: the process speaks another plugin contract; its relaunch waits for the agent's turn to end"
+		refreshStarted = "supervise: the process speaks another plugin contract; relaunching it onto the current plugin"
+		workerLaunched = "supervise: launched"
+	)
+	var lifecycle []string
+	for _, event := range daemonMessages(t, h.logs.String(), "") {
+		if event["claim"] != string(worker) {
+			continue
+		}
+		switch event["msg"] {
+		case refreshHeld, refreshStarted:
+			if event["incarnation"] != original.Claim.Locator.Incarnation ||
+				event["pluginContract"] != float64(original.Claim.PluginContract) ||
+				event["daemonApiVersion"] != float64(input.Client.Contract) {
+				t.Fatalf("stale-plugin handling did not refer to the original worker: %v", event)
+			}
+		case workerLaunched:
+			if event["generation"] != float64(current.Claim.Generation) ||
+				event["incarnation"] != current.Claim.Locator.Incarnation || event["resumed"] != true {
+				t.Fatalf("the worker launch did not resume the original session: %v", event)
+			}
+		default:
+			continue
+		}
+		lifecycle = append(lifecycle, fmt.Sprint(event["msg"]))
+	}
+	if !slices.Equal(lifecycle, []string{refreshHeld, refreshStarted, workerLaunched}) {
+		t.Fatalf("the import replay did not keep the original process until its normal stale-plugin refresh: %v", lifecycle)
+	}
+	t.Logf("the original worker %s stayed on launch %d through the held import and resumed the same session on launch %d after its stale-plugin wait",
+		worker, original.Claim.Generation, current.Claim.Generation)
 	localStage, err := store.ReadTaskWorkflowImport(t.Context(), r.st.Pool(), r.key)
 	if err != nil || localStage.Imported {
 		t.Fatalf("the daemon marked an unreceived import as complete: %+v, error %v", localStage, err)
@@ -287,6 +455,35 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	holdImportReply.Store(false)
+	boot()
+	var refusal string
+	r.await("Dispatch to keep the retained report pending until it holds the repository ID", time.Minute, func() bool {
+		select {
+		case refusal = <-pendingReports:
+			return true
+		default:
+			return false
+		}
+	})
+	if !strings.Contains(refusal, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE") ||
+		!strings.Contains(refusal, "holds no repository ID for "+liveRepo) || !strings.Contains(refusal, "/webhook/github") {
+		t.Fatalf("the pending report's refusal does not name the missing evidence and its recovery record: %s", refusal)
+	}
+	t.Logf("PUT %s = %d %s", reportPath, http.StatusServiceUnavailable, refusal)
+	if waiting, found := taskAttemptOf(read(), run); !found || waiting.Report != nil || startedTester() {
+		t.Fatalf("the pending report left a receipt, lost the original attempt, or started work: %+v, found %t", waiting, found)
+	}
+	if staged, err := store.ReadTaskWorkflowReports(t.Context(), r.st.Pool(), r.key); err != nil || len(staged) != 1 || staged[0].Attempt != run {
+		t.Fatalf("the daemon did not keep the pending report: %+v, %v", staged, err)
+	}
+	pendingDaemon := killTaskImportDaemon(t, h)
+	const repositoryID, pullID = int64(1_000_001), int64(1_000_001_000_001)
+	recovered, err := provider.Exec(t.Context(), `update pull_request_heads set pull_repository_id = $4, pull_request_id = $5
+		where repo = $1 and number = $2 and issue_key = $3 and attribution_complete`,
+		liveRepo, r.number, r.key, repositoryID, pullID)
+	if err != nil || recovered.RowsAffected() != 1 {
+		t.Fatalf("seed the pull's repository and pull IDs in Dispatch's attributed row: rows %d, error %v", recovered.RowsAffected(), err)
+	}
 	holdReportReply.Store(true)
 	boot()
 	testwait.ReceiveWithin(t, time.Minute, "the accepted report's reply", "Dispatch must commit the report before the reply is interrupted", afterReport)
@@ -307,15 +504,38 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 	if err != nil || len(pending) != 1 || pending[0].Attempt != run {
 		t.Fatalf("the daemon did not keep the report awaiting its reply: %+v, %v", pending, err)
 	}
+	readLocalReceipt := func(stage string) *report.Receipt {
+		t.Helper()
+		var raw []byte
+		if err := r.st.Pool().QueryRow(t.Context(), `select receipt from task_workflow_import_reports
+			where issue = $1 and attempt = $2::uuid and launch = $3 and session = $4`,
+			r.key, run, int64(original.Claim.Generation), original.Session).Scan(&raw); err != nil {
+			t.Fatalf("%s: read the local report receipt for attempt %s launch %d session %s: %v",
+				stage, run, original.Claim.Generation, original.Session, err)
+		}
+		if raw == nil {
+			return nil
+		}
+		var stored report.Receipt
+		if err := json.Unmarshal(raw, &stored); err != nil {
+			t.Fatalf("%s: decode the local report receipt: %v", stage, err)
+		}
+		if stored.ID != kept.ID || !stored.ForLaunch(r.key, run, original.Claim.Generation, original.Session) ||
+			!stored.Facts.SameAs(kept.Facts) {
+			t.Fatalf("%s: local report receipt %+v does not match Dispatch receipt %+v", stage, stored, *kept)
+		}
+		return &stored
+	}
 	reportDaemon := killTaskImportDaemon(t, h)
 	holdReportReply.Store(false)
 	boot()
+	var localBeforeRestart *report.Receipt
 	r.await("the daemon to persist the recovered report receipt", time.Minute, func() bool {
-		pending, err := store.ReadTaskWorkflowReports(t.Context(), r.st.Pool(), r.key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return len(pending) == 0
+		localBeforeRestart = readLocalReceipt("after report acknowledgment")
+		return localBeforeRestart != nil
+	})
+	writeTaskImportEvidence(t, out, "task-import-local-receipt-before-restart.json", map[string]any{
+		"local": localBeforeRestart, "dispatch": kept,
 	})
 	r.await("the daemon to read the original attempt and the synchronized head from Dispatch", time.Minute, readRetainedHead.Load)
 	assertLocalHeadStaysStale()
@@ -333,17 +553,31 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 	if err != nil || !os.SameFile(workspaceIdentity, heldWorkspace) {
 		t.Fatalf("the recovered daemon replaced workspace %q: %v", originalWorkspace, err)
 	}
-	recoveredAttempt := assertImportedWriterPlacement(t, read(), run, original, wantPlacement)
+	recoveredPlacement := wantPlacement
+	recoveredPlacement.RepositoryID, recoveredPlacement.PullID = repositoryID, pullID
+	recoveredAttempt := assertImportedWriterPlacement(t, read(), run, original, recoveredPlacement)
 	if got := taskImportCheckoutHead(r, originalWorkspace); got != checkoutHead {
 		t.Fatalf("importing the report moved the original checkout from %s to %s", checkoutHead, got)
 	}
-	if recoveredAttempt.Report == nil || recoveredAttempt.Report.ID != kept.ID || len(r.dispatch.handoffs(r.key)) != 1 {
-		t.Fatal("the next boot lost or replaced the original report")
+	if recoveredAttempt.Report == nil || recoveredAttempt.Report.ID != kept.ID ||
+		!recoveredAttempt.Report.ForLaunch(r.key, run, original.Claim.Generation, original.Session) ||
+		!recoveredAttempt.Report.Facts.SameAs(kept.Facts) || len(r.dispatch.handoffs(r.key)) != 1 {
+		t.Fatal("the next boot lost or replaced the original Dispatch report")
 	}
+	writeTaskImportEvidence(t, out, "task-import-dispatch-receipt-after-restart.json", map[string]any{
+		"dispatch": recoveredAttempt.Report,
+	})
+	localAfterRestart := readLocalReceipt("after the final boot")
+	if localAfterRestart == nil {
+		t.Fatalf("after the final boot: the daemon's local report receipt %s is null", kept.ID)
+	}
+	writeTaskImportEvidence(t, out, "task-import-local-receipt-after-restart.json", map[string]any{
+		"local": localAfterRestart, "dispatch": recoveredAttempt.Report,
+	})
 	evidence := map[string]any{"writer": input.Server.Commit, "candidate": input.Client.Commit,
 		"attempt": run, "session": original.Session, "launch": kept.Launch, "receipt": kept.ID, "commit": kept.Commit,
 		"boots": h.bootCount, "pause": standing.ID, "workspace": originalWorkspace, "checkoutHead": checkoutHead,
-		"launchPlacement": wantPlacement, "killedDaemons": []int{firstDaemon, secondDaemon, reportDaemon},
+		"launchPlacement": wantPlacement, "killedDaemons": []int{firstDaemon, secondDaemon, pendingDaemon, reportDaemon},
 		"writerDispatch": oldDigest, "candidateDispatch": newDigest}
 	evidence["staleLocalHead"], evidence["synchronizeHead"] = earlierHead, r.head
 	writeTaskImportEvidence(t, out, "task-import-retained.json", evidence)
@@ -411,7 +645,7 @@ func assertImportedWriterPlacement(t *testing.T, snapshot dispatch.WorkflowSnaps
 	return attempt
 }
 
-func holdTaskImportAtCommit(t *testing.T, database, issue string) (blocked func() bool, release func()) {
+func holdTaskImportAtCommit(t *testing.T, database, issue string) (held func() string, release func()) {
 	t.Helper()
 	ctx := t.Context()
 	conn, err := pgx.Connect(ctx, database)
@@ -434,15 +668,24 @@ func holdTaskImportAtCommit(t *testing.T, database, issue string) (blocked func(
 		select pg_advisory_lock(7201, 4187);`); err != nil {
 		t.Fatal(err)
 	}
-	blocked = func() bool {
-		var waiting bool
-		err := conn.QueryRow(ctx, `select exists (select 1 from pg_locks
-			where locktype = 'advisory' and database = (select oid from pg_database where datname = current_database())
-			and classid = 7201 and objid = 4187 and objsubid = 2 and not granted)`).Scan(&waiting)
+	held = func() string {
+		var waiting []string
+		err := conn.QueryRow(ctx, `select coalesce(array_agg(concat_ws(':', l.pid, a.backend_start, a.xact_start)), '{}')
+			from pg_locks l join pg_stat_activity a on a.pid = l.pid
+			where l.locktype = 'advisory' and l.database = (select oid from pg_database where datname = current_database())
+			and l.classid = 7201 and l.objid = 4187 and l.objsubid = 2 and not l.granted`).Scan(&waiting)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return waiting
+		switch len(waiting) {
+		case 0:
+			return ""
+		case 1:
+			return waiting[0]
+		default:
+			t.Fatalf("more than one Dispatch transaction reached the held import: %v", waiting)
+			return ""
+		}
 	}
 	release = func() {
 		if _, err := conn.Exec(ctx, `drop trigger test_hold_task_import on workflow_task_imports;
@@ -451,7 +694,7 @@ func holdTaskImportAtCommit(t *testing.T, database, issue string) (blocked func(
 			t.Fatal(err)
 		}
 	}
-	return blocked, release
+	return held, release
 }
 
 func killTaskImportDaemon(t *testing.T, harness *twoTreeHarness) int {
