@@ -1337,6 +1337,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// replay would come first by itself, but a refused run would then claim its key, and
 		// the same intent sent again without the header would be answered the key reused.
 		handler = s.withinGoingRun(handler, keyedWrite)
+		handler = authorizeKeyedBeforeRun(route.AuthorizeBeforeRun, handler)
 		handler = s.gateDelegatedWrite(route, decoder, handler)
 		// Just inside the project check, once the project the row writes is known and a
 		// credential named for another project was refused it, and outside the keyed layer, so a

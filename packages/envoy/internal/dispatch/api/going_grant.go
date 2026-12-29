@@ -106,15 +106,23 @@ func (s *server) gateRunGrant(route apiRoute, next http.HandlerFunc) http.Handle
 	}
 }
 
+func (s *server) signedRunGrant(w http.ResponseWriter, r *http.Request, rule callerRule) (goingGrant, bool) {
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
+		return goingGrant{}, false
+	}
+	grant, named := s.goingGrantOf(r, actor, human)
+	if !named || grant.kind == goingGrantToken {
+		s.refuseCaller(w, r, rule)
+		return goingGrant{}, false
+	}
+	return grant, true
+}
+
 func (s *server) gateSignedRunGrant(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		actor, human, ok := s.admittedCaller(w, r)
+		grant, ok := s.signedRunGrant(w, r, route.Caller)
 		if !ok {
-			return
-		}
-		grant, named := s.goingGrantOf(r, actor, human)
-		if !named || grant.kind == goingGrantToken {
-			s.refuseCaller(w, r, route.Caller)
 			return
 		}
 		next(w, r.WithContext(context.WithValue(r.Context(), runGrantKey{}, grant)))
