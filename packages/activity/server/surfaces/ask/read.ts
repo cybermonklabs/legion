@@ -403,7 +403,6 @@ export function readModel(model: ReadModel, request: ReadRequest): ReadResult {
         if (result.held) throw new HttpError(503, "source_unavailable", issueEventsUnavailable);
         return result;
       };
-      // A hold established without marker origins must refuse before the origin lookup.
       if (issueTimelineVisibility(model.db).held)
         authorize(issueTimelineProjects(model.db, cte, params, project, false));
       const projects = issueTimelineProjects(model.db, cte, params, project, {

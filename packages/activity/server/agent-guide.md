@@ -127,8 +127,12 @@ To read the rest, page through `GET /api/timeline/transcript` with its cursor. W
 To stop a question, send `POST /api/ask/cancel?id=<id>` with `Content-Type: application/json`. You can read or cancel only your own questions. Each caller can run two questions at a time, and the service runs at most eight; a start beyond either limit returns 429 `ask_busy`. Questions are temporary and are lost when the service restarts. If a question is no longer available (404 `ask_not_found`), ask it again.
 
 Status, cancel and follow-up return 503 `source_unavailable` while a hold covers the saved query's scope or a copied event's certified origin. A count of zero has the same scope as a count with matches.
-This applies to exploratory issue events and verified Dispatch events. A root or related issue named in the request still counts if the snapshot has no row for it. If the latest archived placement of a missing named issue still has an active hold, a new event read also fails with `source_unavailable`.
-An all-projects read with server-parsed issue focus checks the focused issues. A filter chosen by the model leaves the all-projects scope in force. A fresh all-projects answer can use a certified snapshot of the remaining public projects after an earlier exclusion.
+This applies to exploratory issue events and verified Dispatch events.
+A root or related issue named in the request still counts if the snapshot has no row for it.
+If the latest archived placement of a missing named issue still has an active hold, a new event read also fails with `source_unavailable`.
+An all-projects read with server-parsed issue focus checks the focused issues.
+A filter chosen by the model leaves the all-projects scope in force.
+A fresh all-projects answer can use a certified snapshot of the remaining public projects after an earlier exclusion.
 After a certified restoration, the original answer is available when its original project witnesses match, any new project has a witness and all copied issue events are visible again.
 A 409 `answer_scope_unverified` means Activity could not identify what the saved answer covered. A 409 `answer_visibility_unverified` means Activity could not verify the saved evidence.
 Ask again without `previous`.

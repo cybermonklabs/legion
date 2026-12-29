@@ -148,7 +148,6 @@ function sameWitnesses(saved: VisibleProject[] | null, current: VisibleProject[]
   );
 }
 
-/** Named scope can establish a hold without changing the evidence needed for restoration. */
 function namedIssueScopeHeld(db: Database, named: NamedIssueScope | undefined) {
   if (!named?.issueKeys.length || !hasModelObject(db, "issue_timeline_project_holds")) return false;
   return (

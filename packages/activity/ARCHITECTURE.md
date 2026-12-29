@@ -382,7 +382,8 @@ For a valid question it starts one Ask `surfaceProcess` and returns the job imme
 The child checks project, issue and session names against the snapshot before any model call, then plans, reads and answers.
 Each of its read model reads uses one generation in one transaction, and a newer generation restarts that read once.
 When Ask reads issue events or verified Dispatch events, the child saves the keys and projects named by the request alongside the resolved issue and project dependencies.
-An absent named key remains in the scope used for holds. An all-projects request remains unbounded unless the server parsed a deterministic issue focus.
+An absent named key remains in the scope used for holds.
+An all-projects request remains unbounded unless the server parsed a deterministic issue focus.
 In that same transaction, the child checks for holds before reading event payloads, then records the identities and field digest of the events, project witnesses and the withdrawal position.
 The Dispatch proof covers every event included in the count, including rows beyond the display limit.
 The answer byte limit applies only to the result.
