@@ -366,17 +366,13 @@ func (s State) Hash() string {
 }
 
 func (s State) snapshot() [sha256.Size]byte {
-	return s.snapshotOf(currentRuns(s))
+	return s.snapshotOf(projectRuns(s))
 }
 
-func (s State) snapshotOf(runs []projectedRun) [sha256.Size]byte {
+func (s State) snapshotOf(view runView) [sha256.Size]byte {
 	h := sha256.New()
-	reported := make(map[checkRunID]bool, len(runs))
-	for _, run := range runs {
-		reported[run.CheckRunID] = true
-	}
-	s.hashNames(h, supersededActionRuns(s, reported))
-	hashCurrentRuns(h, s, runs)
+	s.hashNames(h, supersededActionRuns(s, view))
+	hashCurrentRuns(h, s, view.runs)
 	var snapshot [sha256.Size]byte
 	h.Sum(snapshot[:0])
 	return snapshot
@@ -842,7 +838,7 @@ func (w *Writer) RecordHeadRuns(ctx context.Context, head contracts.CIHead, list
 func (s *Store) wholeListing(listing HeadListing) func(*State) bool {
 	return func(st *State) bool {
 		changed := !st.RunsWhole
-		for name := range st.names() {
+		for name := range st.rowNames() {
 			changed = st.keepRows(name, rowRuns(*st, name)) || changed
 		}
 		for _, run := range listing.Runs {
@@ -2077,7 +2073,7 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 func (check Check) placedBy(copied Check) Check {
 	check.AppID = cmp.Or(check.AppID, copied.AppID)
 	check.SuiteID = cmp.Or(check.SuiteID, copied.SuiteID)
-	if _, begun := startOf(copied); begun {
+	if _, begun := startOf(&copied); begun {
 		check.StartedAt = cmp.Or(check.StartedAt, copied.StartedAt)
 	}
 	check.RunAttempt = cmp.Or(check.RunAttempt, copied.RunAttempt)
@@ -3188,7 +3184,7 @@ func (s *Store) mergeRun(run Check) bool {
 func (s *Store) mergeWindowResult(current []projectedRun) windowResult {
 	var newest windowResult
 	for _, run := range current {
-		if run.Name == checknames.MergeWindowCheck && s.mergeRun(run.Check) && run.CheckRunID >= newest.id {
+		if run.Name == checknames.MergeWindowCheck && s.mergeRun(*run.Check) && run.CheckRunID >= newest.id {
 			newest = windowResult{id: run.CheckRunID, status: run.Status, conclusion: run.Conclusion}
 		}
 	}

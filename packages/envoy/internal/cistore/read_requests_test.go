@@ -512,7 +512,7 @@ func suiteGaps(st State) []suiteGap {
 func settlesInTheReleaseBefore(st State) bool {
 	runs := make([]projectedRun, 0, len(st.Checks))
 	for _, check := range st.Checks {
-		runs = append(runs, projectedRun{Check: check})
+		runs = append(runs, projectedRun{Check: &check})
 	}
 	return readyWithRuns(st, runs) && len(suiteGaps(st)) == 0
 }

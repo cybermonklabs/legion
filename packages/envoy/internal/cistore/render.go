@@ -160,7 +160,7 @@ func summaryOf(s State) (Summary, []projectedRun) {
 		}
 	}
 	view := projectRuns(s)
-	snapshot := s.snapshotOf(view.runs)
+	snapshot := s.snapshotOf(view)
 	sort.Slice(checkRuns, func(i, j int) bool { return checkRuns[i].Name < checkRuns[j].Name })
 	sort.Slice(concludedRuns, func(i, j int) bool { return concludedRuns[i].Name < concludedRuns[j].Name })
 	failed := group(groups[catFailed])
@@ -208,7 +208,7 @@ func (s *Summary) reportRuns(st State, view runView) {
 	s.RunCounts = countsOf(s.CheckRunDetails)
 	s.FailingChecks = make([]FailingCheck, 0)
 	for _, run := range runs {
-		if !run.unresolved && classify(run.Check) == catFailed {
+		if !run.unresolved && classify(*run.Check) == catFailed {
 			s.FailingChecks = append(s.FailingChecks, FailingCheck{Name: run.Name, URL: run.URL})
 		}
 	}

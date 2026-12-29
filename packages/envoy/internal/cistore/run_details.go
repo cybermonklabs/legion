@@ -56,8 +56,8 @@ func runDetails(st State, runs []projectedRun) []CheckRunDetail {
 		}
 		details = append(details, CheckRunDetail{
 			Name: run.Name, ID: uint64(run.CheckRunID), Status: run.Status, Conclusion: run.Conclusion,
-			Group: classify(run.Check).name(), Disposition: disposition,
-			AppID: checkAppID(run.Check), CheckSuiteID: run.SuiteID, URL: run.URL,
+			Group: classify(*run.Check).name(), Disposition: disposition,
+			AppID: checkAppID(*run.Check), CheckSuiteID: run.SuiteID, URL: run.URL,
 			Workflow: facts.Name, WorkflowPath: facts.Path, WorkflowRunID: facts.RunID, WorkflowEvent: facts.Event,
 			RunAttempt: placedAttempt(st, run.Check),
 		})
