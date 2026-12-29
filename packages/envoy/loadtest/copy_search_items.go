@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log"
 	"sync"
@@ -249,48 +248,23 @@ func (mp *copyMultiplier) searchShards(ctx context.Context, sources []copySearch
 }
 
 func (mp *copyMultiplier) writeSearchShards(ctx context.Context, shards []copySearchShard, workers int, locked bool) error {
-	ctx, stop := context.WithCancelCause(ctx)
-	defer stop(nil)
-	queue := make(chan copySearchShard)
-	var running sync.WaitGroup
 	var stopping sync.Mutex
-	for range workers {
-		running.Go(func() {
-			for shard := range queue {
-				if _, err := mp.runStep(ctx, copyStepSearch, shard.source.kind, shard.number, func(tx pgx.Tx) error {
-					if _, err := tx.Exec(ctx, "set local plan_cache_mode = force_custom_plan"); err != nil {
-						return err
-					}
-					if locked {
-						if _, err := tx.Exec(ctx, "select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)"); err != nil {
-							return err
-						}
-					}
-					return shard.write(ctx, tx)
-				}); err != nil {
-					stop(fmt.Errorf("write shard %d of the %s rows of search_items: %w", shard.number, shard.source.kind, err))
-					return
-				}
-				stopping.Lock()
-				err := mp.stopper.step()
-				stopping.Unlock()
-				if err != nil {
-					stop(err)
-					return
+	return inParallel(ctx, workers, shards, func(ctx context.Context, shard copySearchShard) error {
+		if _, err := mp.runStep(ctx, copyStepSearch, shard.source.kind, shard.number, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, "set local plan_cache_mode = force_custom_plan"); err != nil {
+				return err
+			}
+			if locked {
+				if _, err := tx.Exec(ctx, "select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)"); err != nil {
+					return err
 				}
 			}
-		})
-	}
-	for _, shard := range shards {
-		select {
-		case queue <- shard:
-		case <-ctx.Done():
+			return shard.write(ctx, tx)
+		}); err != nil {
+			return fmt.Errorf("write shard %d of the %s rows of search_items: %w", shard.number, shard.source.kind, err)
 		}
-	}
-	close(queue)
-	running.Wait()
-	if err := context.Cause(ctx); err != nil && !errors.Is(err, context.Canceled) {
-		return err
-	}
-	return ctx.Err()
+		stopping.Lock()
+		defer stopping.Unlock()
+		return mp.stopper.step()
+	})
 }

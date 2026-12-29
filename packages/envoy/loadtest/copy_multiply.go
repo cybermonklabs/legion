@@ -10,6 +10,7 @@ import (
 	"log"
 	"math"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -47,8 +48,10 @@ const (
 	copyStepShift      = "shift"
 	copyStepTitleCheck = "title-check"
 	copyStepDropIndex  = "dropindex"
+	copyStepTexts      = "texts"
 	copyStepReplicate  = "replicate"
 	copyStepRooms      = "rooms"
+	copyStepRoomShard  = "rooms shard"
 	copyStepBuildIndex = "buildindex"
 	copyStepNumbers    = "numbers"
 	copyStepRebuild    = "rebuild"
@@ -721,6 +724,9 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 	if err := mp.finishSeededKind(ctx); err != nil {
 		return err
 	}
+	if err := mp.writeTexts(ctx, logger, opts, tables); err != nil {
+		return err
+	}
 	indexesBuilt, err := progress.done(ctx, copyStepBuildIndex, "", 0)
 	if err != nil {
 		return err
@@ -1232,7 +1238,7 @@ func (meta *copyTableMeta) replicaFrom() string {
 	return from
 }
 
-func (meta *copyTableMeta) replicaInsertSQL(rule copyTableRule, remapped []copyColumn, deferred []string, shift string) string {
+func (meta *copyTableMeta) replicaInsertSQL(rule copyTableRule, remapped []copyColumn, deferred []string, shift, rows string) string {
 	var cols, exprs []string
 	pkWritten := len(meta.PK) > 0
 	for _, c := range meta.Columns {
@@ -1254,6 +1260,13 @@ func (meta *copyTableMeta) replicaInsertSQL(rule copyTableRule, remapped []copyC
 				expr = fmt.Sprintf("coalesce(rm.c%d, %s)", i, expr)
 			}
 		}
+		if v, ok := copyTextVectors[meta.Name]; ok && c.Name == v.column {
+			for i, rc := range remapped {
+				if rc.Name == v.of {
+					expr = fmt.Sprintf("case when rm.c%d is null then %s else rm.vector end", i, expr)
+				}
+			}
+		}
 		if meta.Name == "search_text_versions" && c.Name == "search" {
 			bodyExpr := `t."body"`
 			for i, rc := range remapped {
@@ -1262,16 +1275,19 @@ func (meta *copyTableMeta) replicaInsertSQL(rule copyTableRule, remapped []copyC
 					break
 				}
 			}
-			expr = fmt.Sprintf(`case t.kind when 'issue' then issue_search_vector(loadtest_copy.ids(t.id, $1), %s, (select %s from public.artifact_versions a where a.artifact_id = loadtest_copy.uid(t.spec_artifact_id, $1) and a.number = t.spec_version)) else search_vector('', search_text(%s)) end`, bodyExpr, versions.TextOf("a"), bodyExpr)
+			expr = fmt.Sprintf(`case when t.kind = 'issue' then issue_search_vector(loadtest_copy.ids(t.id, $1), %s, (select %s from public.artifact_versions a where a.artifact_id = loadtest_copy.uid(t.spec_artifact_id, $1) and a.number = t.spec_version)) when rm.k is null then t.search else search_vector('', search_text(%s)) end`, bodyExpr, versions.TextOf("a"), bodyExpr)
 		}
 		cols = append(cols, quoteIdent(c.Name))
 		exprs = append(exprs, expr)
 	}
 	from := meta.replicaFrom()
 	if len(remapped) > 0 {
-		from += " left join loadtest_copy_remap rm on rm.k = " + meta.sourceKey() + "::text"
+		from += " left join " + copyTextsTable(meta.Name) + " rm on rm.r = $1 and rm.k = " + meta.sourceKey() + "::text"
 	}
 	where := "$1::integer > 0"
+	if rows != "" {
+		where += " and " + rows
+	}
 	if rule.ReplicaWhere != "" {
 		where += " and (" + rule.ReplicaWhere + ")"
 	}
@@ -1342,24 +1358,28 @@ func (mp *copyMultiplier) replicate(ctx context.Context, table string, r int) er
 				return err
 			}
 		}
-		remapped, err := mp.remapTexts(ctx, tx, meta, rule, r)
-		if err != nil {
+		if _, err := tx.Exec(ctx, "set local work_mem = '1GB'"); err != nil {
 			return err
 		}
-		insert := meta.replicaInsertSQL(rule, remapped, mp.deferred[table], copyShiftLiteral(mp.rec.TimeShiftSeconds))
-		restore, err := pauseTriggers(ctx, tx, copyPausedTriggers[table], nil)
-		if err != nil {
-			return err
+		insert := func(rows string) string {
+			return meta.replicaInsertSQL(rule, copyTextColumns(meta, rule), mp.deferred[table], copyShiftLiteral(mp.rec.TimeShiftSeconds), rows)
 		}
-		if _, err := tx.Exec(ctx, insert, r); err != nil {
-			return fmt.Errorf("%w\n%s", err, insert)
-		}
-		if len(copyPausedTriggers[table]) > 0 {
-			if _, err := tx.Exec(ctx, "set constraints all immediate"); err != nil {
-				return fmt.Errorf("run the deferred triggers, which Postgres wants done before a trigger is enabled: %w", err)
+		live, paused := "", copyPausedTriggers[table]
+		if stored, ok := copyStoredRows[table]; ok {
+			var names []string
+			if err := tx.QueryRow(ctx, `select coalesce(array_agg(tgname::text), '{}') from pg_trigger
+				where tgrelid = $1::regclass and not tgisinternal and tgtype & 1 = 1`, quoteIdent(table)).Scan(&names); err != nil {
+				return err
 			}
+			if err := writePaused(ctx, tx, names, r, insert(stored.where), fmt.Sprintf("%s %s where $1::integer > 0 and %s", stored.then, meta.replicaFrom(), stored.where)); err != nil {
+				return err
+			}
+			live = "not " + stored.where
 		}
-		return restore()
+		if v, ok := copyTextVectors[table]; ok {
+			paused = append(slices.Clone(paused), v.trigger)
+		}
+		return writePaused(ctx, tx, paused, r, insert(live))
 	})
 	if err != nil {
 		return err
@@ -1370,125 +1390,47 @@ func (mp *copyMultiplier) replicate(ctx context.Context, table string, r int) er
 	return mp.stopper.step()
 }
 
-const copyRemapCandidate = `[A-Z][A-Z0-9]{1,9}-[0-9]|dispatch://|https?://|agent/|[0-9a-f]{8}-[0-9a-f]{4}-`
-
-const copyRemapBatch = 500
-
-func (mp *copyMultiplier) remapTexts(ctx context.Context, tx pgx.Tx, meta *copyTableMeta, rule copyTableRule, r int) ([]copyColumn, error) {
-	if len(meta.PK) == 0 {
-		return nil, nil
+// writePaused writes one replica's rows with the triggers named off.
+func writePaused(ctx context.Context, tx pgx.Tx, triggers []string, r int, statements ...string) error {
+	restore, err := pauseTriggers(ctx, tx, triggers, nil)
+	if err != nil {
+		return err
 	}
-	var textCols []copyColumn
-	for _, name := range rule.TextCols {
-		c := meta.column(name)
-		if c.UDT == "text" || c.UDT == "varchar" || c.UDT == "_text" {
-			textCols = append(textCols, c)
+	for _, statement := range statements {
+		if _, err := tx.Exec(ctx, statement, r); err != nil {
+			return fmt.Errorf("%w\n%s", err, statement)
 		}
 	}
-	if len(textCols) == 0 {
-		return nil, nil
-	}
-	if err := mp.loadRemapper(ctx, tx); err != nil {
-		return nil, err
-	}
-	defs := []string{"k text primary key"}
-	names := []string{"k"}
-	for i, c := range textCols {
-		typ := "text"
-		if c.UDT == "_text" {
-			typ = "text[]"
-		}
-		defs = append(defs, fmt.Sprintf("c%d %s", i, typ))
-		names = append(names, fmt.Sprintf("c%d", i))
-	}
-
-	selects := []string{meta.sourceKey() + "::text"}
-	var where []string
-	for _, c := range textCols {
-		col := "t." + quoteIdent(c.Name)
-		selects = append(selects, col)
-		where = append(where, fmt.Sprintf("%s::text ~ $2", col))
-	}
-	declare := fmt.Sprintf("declare loadtest_copy_remap_rows no scroll cursor for select %s %s where $1::integer > 0 and (%s)",
-		strings.Join(selects, ", "), meta.replicaFrom(), strings.Join(where, " or "))
-	if _, err := tx.Exec(ctx, declare, r, copyRemapCandidate); err != nil {
-		return nil, fmt.Errorf("read texts to remap: %w\n%s", err, declare)
-	}
-	fetch := fmt.Sprintf("fetch forward %d from loadtest_copy_remap_rows", copyRemapBatch)
-
-	created := false
-	for {
-		rows, err := tx.Query(ctx, fetch, pgx.QueryExecModeSimpleProtocol)
-		if err != nil {
-			return nil, fmt.Errorf("read texts to remap: %w\n%s", err, declare)
-		}
-		var changed [][]any
-		pageCount := 0
-		for rows.Next() {
-			vals, err := rows.Values()
-			if err != nil {
-				rows.Close()
-				return nil, err
-			}
-			pageCount++
-			row := make([]any, len(textCols)+1)
-			row[0] = vals[0]
-			differs := false
-			for i := range textCols {
-				switch old := vals[i+1].(type) {
-				case string:
-					if nv := mp.remap.remapText(old, r); nv != old {
-						row[i+1] = nv
-						differs = true
-					}
-				case []any:
-					out := make([]string, len(old))
-					elementDiffers := false
-					for j, e := range old {
-						s, _ := e.(string)
-						out[j] = mp.remap.remapText(s, r)
-						elementDiffers = elementDiffers || out[j] != s
-					}
-					if elementDiffers {
-						row[i+1] = out
-						differs = true
-					}
-				}
-			}
-			if differs {
-				changed = append(changed, row)
-			}
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return nil, err
-		}
-		if len(changed) > 0 {
-			if !created {
-				if _, err := tx.Exec(ctx, "create temporary table loadtest_copy_remap ("+strings.Join(defs, ", ")+") on commit drop"); err != nil {
-					return nil, err
-				}
-				created = true
-			}
-			if _, err := tx.CopyFrom(ctx, pgx.Identifier{"loadtest_copy_remap"}, names, pgx.CopyFromRows(changed)); err != nil {
-				return nil, fmt.Errorf("write remapped texts: %w", err)
-			}
-		}
-		if pageCount < copyRemapBatch {
-			break
+	if len(triggers) > 0 {
+		if _, err := tx.Exec(ctx, "set constraints all immediate"); err != nil {
+			return fmt.Errorf("run the deferred triggers, which Postgres wants done before a trigger is enabled: %w", err)
 		}
 	}
-	if _, err := tx.Exec(ctx, "close loadtest_copy_remap_rows"); err != nil {
-		return nil, err
-	}
-	if !created {
-		return nil, nil
-	}
-	return textCols, nil
+	return restore()
 }
 
+const copyRoomShards = 256
+
 func (mp *copyMultiplier) rooms(ctx context.Context, r int) error {
-	_, err := mp.runStep(ctx, copyStepRooms, "", r, func(tx pgx.Tx) error {
+	if done, err := mp.progress.done(ctx, copyStepRooms, "", r); err != nil || done {
+		return err
+	}
+	shards := make([]int, copyRoomShards)
+	for i := range shards {
+		shards[i] = i
+	}
+	if err := inParallel(ctx, min(copyTextWorkers, runtime.GOMAXPROCS(0)), shards, func(ctx context.Context, shard int) error {
+		return mp.roomShard(ctx, r, shard)
+	}); err != nil {
+		return err
+	}
+	_, err := mp.runStep(ctx, copyStepRooms, "", r, func(pgx.Tx) error { return nil })
+	return err
+}
+
+func (mp *copyMultiplier) roomShard(ctx context.Context, r, shard int) error {
+	first := fmt.Sprintf("%02x", shard)
+	_, err := mp.runStep(ctx, copyStepRoomShard, first, r, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 		select ra.id::text, rv.body
 		from loadtest_copy.src_artifacts s
@@ -1496,8 +1438,9 @@ func (mp *copyMultiplier) rooms(ctx context.Context, r int) error {
 		join artifacts ra on ra.id = loadtest_copy.uid(sa.id, $1)
 		join lateral (select `+versions.TextOf("v")+` as body from artifact_versions v where v.artifact_id = sa.id order by v.number desc limit 1) sv on true
 		join lateral (select `+versions.TextOf("v")+` as body from artifact_versions v where v.artifact_id = ra.id order by v.number desc limit 1) rv on true
-		where sa.kind = 'doc' and rv.body is not null and sv.body is distinct from rv.body
-		order by ra.id`, r)
+		where s.id between ($2 || '000000-0000-0000-0000-000000000000')::uuid and ($2 || 'ffffff-ffff-ffff-ffff-ffffffffffff')::uuid
+			and sa.kind = 'doc' and rv.body is not null and sv.body is distinct from rv.body
+		order by ra.id`, r, first)
 		if err != nil {
 			return err
 		}
@@ -1643,12 +1586,12 @@ func (mp *copyMultiplier) rebuild(ctx context.Context) error {
 	return nil
 }
 
-func (mp *copyMultiplier) loadRemapper(ctx context.Context, tx pgx.Tx) error {
+func (mp *copyMultiplier) loadRemapper(ctx context.Context) error {
 	if mp.remap != nil {
 		return nil
 	}
 	x := &copyRemapper{issues: map[string][]string{}, uuids: map[[16]byte]struct{}{}, projectDocs: map[string]struct{}{}}
-	rows, err := tx.Query(ctx, `select old_key, r, new_key from loadtest_copy.issue_map order by old_key, r`)
+	rows, err := mp.db.Pool.Query(ctx, `select old_key, r, new_key from loadtest_copy.issue_map order by old_key, r`)
 	if err != nil {
 		return err
 	}
@@ -1670,7 +1613,7 @@ func (mp *copyMultiplier) loadRemapper(ctx context.Context, tx pgx.Tx) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	rows, err = tx.Query(ctx, `select id from loadtest_copy.uuid_set`)
+	rows, err = mp.db.Pool.Query(ctx, `select id from loadtest_copy.uuid_set`)
 	if err != nil {
 		return err
 	}
@@ -1686,7 +1629,7 @@ func (mp *copyMultiplier) loadRemapper(ctx context.Context, tx pgx.Tx) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	rows, err = tx.Query(ctx, `select project_key || '/' || slug from loadtest_copy.project_docs`)
+	rows, err = mp.db.Pool.Query(ctx, `select project_key || '/' || slug from loadtest_copy.project_docs`)
 	if err != nil {
 		return err
 	}
@@ -1729,12 +1672,19 @@ func (x *copyRemapper) Questions() (map[string]text.Ref, error) { return nil, ni
 // Items is mentions.Resolver's: a short id stays as written.
 func (x *copyRemapper) Items([]mentions.Prefix) (map[int]string, error) { return nil, nil }
 
-func (x *copyRemapper) remapText(body string, r int) string {
+type copySpan struct {
+	at   int
+	text string
+}
+
+// spans finds the references of a text, and replaced writes them as one replica holds them. The
+// parse takes nearly all the time, and it is the same for each replica.
+func (x *copyRemapper) spans(body string) []copySpan {
 	located, err := mentions.Mentions(body, text.Origins{}, x)
-	if err != nil || len(located) == 0 {
-		return body
+	if err != nil {
+		return nil
 	}
-	var out strings.Builder
+	var spans []copySpan
 	at := 0
 	for _, loc := range located {
 		if loc.Offset < at {
@@ -1744,19 +1694,25 @@ func (x *copyRemapper) remapText(body string, r int) string {
 		if span == "" && loc.IssueKey != "" && strings.HasPrefix(body[loc.Offset:], loc.IssueKey) {
 			span = loc.IssueKey
 		}
-		if span == "" {
+		if span == "" || x.remapSpan(span, 1) == span {
 			continue
 		}
-		mapped := x.remapSpan(span, r)
-		if mapped == span {
-			continue
-		}
-		out.WriteString(body[at:loc.Offset])
-		out.WriteString(mapped)
+		spans = append(spans, copySpan{at: loc.Offset, text: span})
 		at = loc.Offset + len(span)
 	}
-	if at == 0 {
+	return spans
+}
+
+func (x *copyRemapper) replaced(body string, spans []copySpan, r int) string {
+	if len(spans) == 0 {
 		return body
+	}
+	var out strings.Builder
+	at := 0
+	for _, span := range spans {
+		out.WriteString(body[at:span.at])
+		out.WriteString(x.remapSpan(span.text, r))
+		at = span.at + len(span.text)
 	}
 	out.WriteString(body[at:])
 	return out.String()

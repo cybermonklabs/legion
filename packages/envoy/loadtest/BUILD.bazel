@@ -179,6 +179,7 @@ go_library(
         "copy_scrub.go",
         "copy_search_items.go",
         "copy_steps.go",
+        "copy_texts.go",
         "copy_title_check.go",
         "copy_version_forms.go",
         "copy_version_text.go",
@@ -916,7 +917,7 @@ go_test(
 # gazelle:exclude copy_complete_test.go
 # gazelle:exclude copy_guard_test.go
 # gazelle:exclude copy_refusals_test.go
-# gazelle:exclude copy_remap_test.go
+# gazelle:exclude copy_texts_test.go
 # keep
 go_test(
     name = "loadtest_copy_complete_test",
@@ -925,7 +926,7 @@ go_test(
         "copy_complete_test.go",
         "copy_guard_test.go",
         "copy_refusals_test.go",
-        "copy_remap_test.go",
+        "copy_texts_test.go",
         "copy_source_test.go",
         "copy_test_target_test.go",
         "testmain_test.go",

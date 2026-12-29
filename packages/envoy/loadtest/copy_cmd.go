@@ -49,6 +49,7 @@ type copyOptions struct {
 	Probe            copyTargetProbe
 	StopAfterSteps   int
 	SearchShardRows  int
+	TextShardBlocks  int64
 	TitleCheckAccept []string
 	EndBy            time.Time
 	IndexAllowance   time.Duration
