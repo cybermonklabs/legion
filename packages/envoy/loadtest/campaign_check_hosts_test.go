@@ -312,6 +312,90 @@ func TestCampaignWithOneCheckAndNoControlsChecksNoCloneAndRunsEachSecondRunAlone
 	}
 }
 
+func TestCampaignPinsTheDryRunsRecallToTheNamedShapesFirstRun(t *testing.T) {
+	for _, outcome := range []string{"measures-late", "job-fails", "pod-dies", "void-cpu"} {
+		t.Run(outcome, func(t *testing.T) {
+			tc := newTestCampaign(t, map[string][]string{"large-48/first": {outcome}})
+			err := tc.run(append(testDryRunStart(tc.start), "-one-recall-check", "-no-controls", "-recall-host", "large-48")...)
+			if len(tc.cluster.creates) == 0 {
+				t.Fatalf("the pinned dry run made no Jobs: %v", err)
+			}
+			st := tc.stateNow()
+			host := jobOfState(st, "large-48", shapeKindFirst)
+			if host == nil {
+				t.Fatal("the pinned shape has no first run")
+			}
+			for _, j := range st.Jobs {
+				if j.Role == campaignRoleShape && slices.Contains(j.Args, "--pause-after-measured") != (j.Name == host.Name) {
+					t.Errorf("%s's %s run pauses %t, want only %s", j.Shape, j.Kind, slices.Contains(j.Args, "--pause-after-measured"), host.Name)
+				}
+				if j.Role == campaignRoleRecall && j.Host != host.Name {
+					t.Errorf("recall ran on %s, want only the pinned host %s", j.Host, host.Name)
+				}
+			}
+			if outcome == "job-fails" || outcome == "pod-dies" {
+				rc := copyOfState(st, 1, tableCopyPrepared).Recall
+				if err == nil || !strings.Contains(tc.out.String(), "-recall-host large-48") || len(rc.Attempts) != 0 || st.CheckFault == "" {
+					t.Errorf("the lost pinned host ended with %v, attempts %d and check fault %q, want its check still owed by name", err, len(rc.Attempts), st.CheckFault)
+				}
+			} else if rc := copyOfState(st, 1, tableCopyPrepared).Recall; len(rc.Attempts) == 0 {
+				t.Errorf("the pinned host paused but ran no check: %v\n%s", err, &tc.out)
+			}
+		})
+	}
+}
+
+func TestCampaignRefusesARecallHostOutsideItsDryRunTable(t *testing.T) {
+	for _, test := range []struct {
+		dry, one bool
+		host     string
+	}{{false, true, "large-48"}, {true, false, "large-48"}, {true, true, "missing-shape"}} {
+		tc := newTestCampaign(t, nil)
+		args := slices.Clone(tc.start)
+		if test.dry {
+			args = testDryRunStart(args)
+		}
+		if test.one {
+			args = append(args, "-one-recall-check")
+		}
+		err := tc.run(append(args, "-recall-host", test.host)...)
+		if err == nil || !strings.Contains(err.Error(), "-recall-host") || !strings.Contains(err.Error(), test.host) || len(tc.cluster.creates) != 0 {
+			t.Errorf("dry=%t one=%t host=%s ended with %v and creates %v", test.dry, test.one, test.host, err, tc.cluster.creates)
+		}
+	}
+}
+
+func TestCampaignReservesRecallLifeOnlyForThePinnedHost(t *testing.T) {
+	for _, test := range []struct {
+		life, host string
+		taken      bool
+	}{{"9h30m", "", false}, {"9h30m", "seed-shared", true}, {"6h30m", "seed-shared", true}, {"6h29m", "seed-shared", false}} {
+		t.Run(test.life+"/"+test.host, func(t *testing.T) {
+			tc := newTestCampaign(t, nil)
+			table := testShapeTable()
+			shared, ep := testTableShapeAt(table, 0), testTableShapeAt(table, 5)
+			shared["name"], shared["run_life"] = "seed-shared", "10h"
+			ep["run_life"] = test.life
+			table["shapes"] = []any{shared, ep}
+			tc.start = append(testDryRunStart(tc.start), "-table", writeShapeTable(t, t.TempDir(), table),
+				"-first-wave-waits", "seed-shared", "-clone", "30m", "-warmup", "30m", "-window", "15m",
+				"-headroom", "1.2", "-headroom-duration", "15m", "-prewarm-duration", "1h", "-prewarm-at", "50m",
+				"-recall-time", "45m", "-one-recall-check", "-no-controls")
+			if test.host != "" {
+				tc.start = append(tc.start, "-recall-host", test.host)
+			}
+			tc.cluster.crashWhen = func(st *campaignState) bool {
+				return slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool { return j.Role == campaignRoleShape && j.State == jobCreating })
+			}
+			err := tc.run(tc.start...)
+			taken := errors.Is(err, errFakeCampaignCrash)
+			if taken != test.taken || (!test.taken && (err == nil || !strings.Contains(err.Error(), "ep-32-cache"))) {
+				t.Errorf("ep-32-cache life %s with host %q ended with %v, want taken %t", test.life, test.host, err, test.taken)
+			}
+		})
+	}
+}
+
 func TestCampaignDryRunRunsTheCheckThroughItsRoute(t *testing.T) {
 	dry := func(outcomes map[string][]string, change func(*testCampaign)) (*testCampaign, error) {
 		tc := newTestCampaign(t, outcomes)

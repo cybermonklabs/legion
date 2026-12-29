@@ -5828,9 +5828,15 @@ part_named_prepare() {
 prepare_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-named-prepare
-LOADTEST_RUN_NAME=own7 FAKE_MIGRATE=carries FAKE_SEARCH_BUILD=runs run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+LOADTEST_RUN_NAME=own7 FAKE_MIGRATE=carries FAKE_SEARCH_BUILD=runs run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --m1-life 1h
 ((RC == 0)) || fail "prepare under a name of its own exited $RC: $(cat "$tmp/out")"
+local m1_end clone_end
+m1_end=$(jq -r .m1_delete_after "$fake/runner/work/copy/prepare.json")
+clone_end=$(scratch_verbs | cut -d' ' -f4 | grep -E '^[0-9]{4}-' | tr -d '\n')
+{ [ "$m1_end" = "$clone_end" ] && grep -qF -- "$m1_end" "$tmp/out" && [ -n "$m1_end" ]; } ||
+  fail "prepare's notes and prepare.json do not name the 1x clone's delete time $clone_end: $m1_end"
 named_calls_hold prepare
+end_run_created prepare
 pass "prepare under a name of its own names and selects only what its manifests hold under that name"
 }
 
@@ -5842,6 +5848,7 @@ export LOADTEST_CLUSTER_ROOT=$tmp/root-named-shape
 LOADTEST_RUN_NAME=own7 run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --neighbour-profile "$nprofile" \
   --prewarm restart,stop:DISPATCH_MEANING_PREWARM_SCOPE=rerank --prewarm-duration 1m --prewarm-at 30s
 ((RC == 0)) || fail "shape under a name of its own exited $RC: $(cat "$tmp/out")"
+end_run_created shape
 named_calls_hold shape
 pass "shape under a name of its own names and selects only what its manifests hold under that name"
 }
@@ -5855,6 +5862,7 @@ LOADTEST_RUN_NAME=own7 FAKE_CALIBRATE_PROFILE=$nprofile run_cluster calibrate "$
 ((RC == 0)) || fail "calibrate under a name of its own exited $RC: $(cat "$tmp/out")"
 named_calls_hold calibrate
 pass "calibrate under a name of its own names and selects only what its manifests hold under that name"
+end_run_created calibrate
 }
 
 part_github_fake_up() {
@@ -9481,6 +9489,11 @@ for bad in "|--prod-address <ip> is required" "--prod-address $cloudsql_prod_add
   read -r -a flags <<<"${bad%%|*}"
   run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_base[@]}" "${flags[@]}"
   { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "prepare took '${bad%%|*}': $(cat "$tmp/out")"
+done
+for bad in 29m 30s 1h30m 0h; do
+  run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --m1-life "$bad"
+  { ((RC != 0)) && grep -qF -- '--m1-life' "$tmp/out" && no_create; } ||
+    fail "prepare took --m1-life $bad or made resources before refusing it: $(cat "$tmp/out")"
 done
 for flag in --mark-sql --guard-sql --neighbour-prefix; do
   flags=()
