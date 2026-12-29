@@ -5339,3 +5339,249 @@ describe("report command replaces first-send", () => {
     expect(fetchCalled).toBe(false);
   });
 });
+
+describe("historical 200 response handling", () => {
+  test("dispatch report with 200 historical exits nonzero with clear message", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+
+    const { io, stdout, stderr } = collectIo();
+    io.fetchImpl = async () =>
+      new Response(JSON.stringify({ status: "historical" }), { status: 200 });
+
+    const code = await runReportCommand(
+      ["--body", JSON.stringify({ outcome: "completed" })],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+
+    expect(code).not.toBe(0);
+    const combined = stdout.join("") + stderr.join("");
+    expect(combined).toContain("historical");
+    expect(combined).toContain("launch");
+  });
+
+  test("dispatch report with ordinary 200 exits zero (control)", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+
+    const { io } = collectIo();
+    io.fetchImpl = async () =>
+      new Response(JSON.stringify({ status: "accepted" }), { status: 200 });
+
+    const code = await runReportCommand(
+      ["--body", JSON.stringify({ outcome: "completed" })],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+
+    expect(code).toBe(0);
+  });
+
+  test("dispatch resend with 200 historical exits zero with clear message", async () => {
+    const dir = tempDir();
+    const key = newIdempotencyKey();
+    const fields = {
+      key,
+      kind: "report" as const,
+      method: "PUT",
+      path: "/api/v2/issues/INFRA-100/runs/attempt-1/reports",
+      body: JSON.stringify({ status: "DONE" }),
+      issue: "INFRA-100",
+      attempt: "attempt-1",
+      launch: 1,
+      binding_id: "bind-1",
+      session: "test-session-1",
+      saved_at: new Date().toISOString(),
+    };
+    saveRequest(dir, fields);
+
+    const { io, stdout, stderr } = collectIo();
+    io.fetchImpl = async () =>
+      new Response(JSON.stringify({ status: "historical" }), { status: 200 });
+
+    const code = await runResendCommand(
+      [join(dir, `${key}.json`)],
+      { DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      io
+    );
+
+    expect(code).toBe(0);
+    const combined = stdout.join("") + stderr.join("");
+    expect(combined).toContain("historical");
+    expect(combined).toContain("launch");
+  });
+
+  test("dispatch resend with ordinary 200 exits zero without historical message (control)", async () => {
+    const dir = tempDir();
+    const key = newIdempotencyKey();
+    const fields = {
+      key,
+      kind: "report" as const,
+      method: "PUT",
+      path: "/api/v2/issues/INFRA-100/runs/attempt-1/reports",
+      body: JSON.stringify({ status: "DONE" }),
+      issue: "INFRA-100",
+      attempt: "attempt-1",
+      launch: 1,
+      binding_id: "bind-1",
+      session: "test-session-1",
+      saved_at: new Date().toISOString(),
+    };
+    saveRequest(dir, fields);
+
+    const { io, stdout, stderr } = collectIo();
+    io.fetchImpl = async () =>
+      new Response(JSON.stringify({ status: "accepted" }), { status: 200 });
+
+    const code = await runResendCommand(
+      [join(dir, `${key}.json`)],
+      { DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      io
+    );
+
+    expect(code).toBe(0);
+    const combined = stdout.join("") + stderr.join("");
+    expect(combined).not.toContain("historical");
+  });
+
+  test("dispatch resend already-answered with historical saved answer exits zero", async () => {
+    const dir = tempDir();
+    const key = newIdempotencyKey();
+    const fields = {
+      key,
+      kind: "report" as const,
+      method: "PUT",
+      path: "/api/v2/issues/INFRA-100/runs/attempt-1/reports",
+      body: JSON.stringify({ status: "DONE" }),
+      issue: "INFRA-100",
+      attempt: "attempt-1",
+      launch: 1,
+      binding_id: "bind-1",
+      session: "test-session-1",
+      saved_at: new Date().toISOString(),
+    };
+    saveRequest(dir, fields);
+    writeFileSync(
+      join(dir, `${key}.answer.json`),
+      JSON.stringify({ status: 200, body: '{"status":"historical"}', at: new Date().toISOString() })
+    );
+
+    let fetchCalled = false;
+    const { io, stdout } = collectIo();
+    io.fetchImpl = async () => {
+      fetchCalled = true;
+      return new Response("", { status: 200 });
+    };
+
+    const code = await runResendCommand(
+      [join(dir, `${key}.json`)],
+      { DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      io
+    );
+
+    expect(code).toBe(0);
+    expect(fetchCalled).toBe(false);
+    expect(stdout.join("")).toContain("already answered");
+  });
+
+  test("dispatch resend receipt returning historical exits zero with clear message", async () => {
+    const dir = tempDir();
+    const key = newIdempotencyKey();
+    const fields = {
+      key,
+      kind: "report" as const,
+      method: "PUT",
+      path: "/api/v2/issues/INFRA-100/runs/attempt-1/reports",
+      body: JSON.stringify({ status: "DONE" }),
+      issue: "INFRA-100",
+      attempt: "attempt-1",
+      launch: 1,
+      binding_id: "bind-1",
+      session: "test-session-1",
+      saved_at: new Date().toISOString(),
+    };
+    saveRequest(dir, fields);
+
+    let callCount = 0;
+    const { io, stdout, stderr } = collectIo();
+    io.fetchImpl = async (_input, init) => {
+      callCount++;
+      if (init?.method === "PUT") {
+        return new Response(JSON.stringify({ code: "KEY_COMMITTED" }), { status: 409 });
+      }
+      return new Response(JSON.stringify({ status: "historical" }), { status: 200 });
+    };
+
+    const code = await runResendCommand(
+      [join(dir, `${key}.json`)],
+      { DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      io
+    );
+
+    expect(code).toBe(0);
+    const combined = stdout.join("") + stderr.join("");
+    expect(combined).toContain("historical");
+    expect(combined).toContain("launch");
+  });
+});
+
+describe("resend reads file under lock", () => {
+  test("file replaced after lock cannot send stale content", async () => {
+    const dir = tempDir();
+    const key = newIdempotencyKey();
+    const originalBody = JSON.stringify({ original: true });
+    const fields = {
+      key,
+      kind: "report" as const,
+      method: "PUT",
+      path: "/api/v2/issues/INFRA-100/runs/attempt-1/reports",
+      body: originalBody,
+      issue: "INFRA-100",
+      attempt: "attempt-1",
+      launch: 1,
+      binding_id: "bind-1",
+      session: "test-session-1",
+      saved_at: new Date().toISOString(),
+    };
+    saveRequest(dir, fields);
+
+    const replacedBody = JSON.stringify({ replaced: true, launch: 1, binding_id: "bind-1" });
+    const replacedFields = {
+      ...fields,
+      body: replacedBody,
+      key: newIdempotencyKey(),
+    };
+    writeFileSync(join(dir, `${key}.json`), `${JSON.stringify({ v: 1, ...replacedFields })}\n`);
+
+    let sentBody = "";
+    let sentKey = "";
+    const { io } = collectIo();
+    io.fetchImpl = async (_input, init) => {
+      sentBody = typeof init?.body === "string" ? init.body : "";
+      const headers = init?.headers;
+      if (headers && typeof headers === "object" && !Array.isArray(headers)) {
+        sentKey = (headers as Record<string, string>)["Idempotency-Key"] ?? "";
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+
+    const code = await runResendCommand(
+      [join(dir, `${key}.json`)],
+      { DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      io
+    );
+
+    expect(code).toBe(0);
+    expect(sentBody).toBe(replacedBody);
+    expect(sentKey).toBe(replacedFields.key);
+  });
+});

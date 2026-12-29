@@ -1,6 +1,6 @@
 import { dlopen, FFIType } from "bun:ffi";
 import { afterEach, describe, expect, test } from "bun:test";
-import { closeSync, mkdtempSync, openSync, rmSync } from "node:fs";
+import { closeSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { IDEMPOTENCY_REPLAYED_HEADER } from "@legion/contracts/dispatch-api-constants";
@@ -1184,5 +1184,73 @@ describe("stale credential retry and transient receipt guard", () => {
       const bodyLeaks = (result.answer?.body ?? "").includes(token);
       expect(bodyLeaks).toBe(false);
     }
+  });
+});
+
+describe("file read under lock ordering", () => {
+  test("lock held with absent data file refuses with lock error, not read error", async () => {
+    const dir = tempDir();
+    // Use a file path that does NOT exist as a data file
+    const absentFilePath = join(dir, "absent-request.json");
+
+    // Create and hold the lock file
+    const lockFd = openSync(`${absentFilePath}.lock`, "a");
+    expect(flockSyscall(lockFd, LOCK_EX | LOCK_NB)).toBe(0);
+
+    try {
+      let httpHits = 0;
+      const result = await resendSavedRequest(absentFilePath, {
+        credential: bearerCredential("test-token"),
+        dispatchUrl: "http://dispatch.test",
+        fetchImpl: async () => {
+          httpHits++;
+          return new Response("{}", { status: 200 });
+        },
+      });
+
+      expect(result.sent).toBe(false);
+      // After fix: lock check comes first, so error mentions "lock"
+      // Before fix: file read comes first, so error mentions "cannot read"
+      expect(result.refusalReason).toContain("lock");
+      expect(httpHits).toBe(0);
+    } finally {
+      closeSync(lockFd);
+    }
+  });
+
+  test("re-read under lock sees current file content", async () => {
+    const dir = tempDir();
+    const { filePath, fields } = sampleReport(dir);
+
+    // Now overwrite the file with a different body (simulating replacement before lock)
+    const replacedBody = JSON.stringify({ replaced: true, launch: 1, binding_id: "bind-1" });
+    const replacedKey = newIdempotencyKey();
+    const replacedFields: SavedReportFields = {
+      ...fields,
+      body: replacedBody,
+      key: replacedKey,
+    };
+    // Write to the same path so the read (wherever it happens) sees the new content
+    writeFileSync(filePath, `${JSON.stringify({ v: 1, ...replacedFields })}\n`);
+
+    let sentBody = "";
+    let sentKey = "";
+    const result = await resendSavedRequest(filePath, {
+      credential: bearerCredential("test-token"),
+      dispatchUrl: "http://dispatch.test",
+      fetchImpl: async (_input, init) => {
+        sentBody = typeof init?.body === "string" ? init.body : "";
+        const headers = init?.headers;
+        if (headers && typeof headers === "object" && !Array.isArray(headers)) {
+          sentKey = (headers as Record<string, string>)["Idempotency-Key"] ?? "";
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      },
+    });
+
+    expect(result.sent).toBe(true);
+    // The sent body and key must match the CURRENT file content (replaced), not the original
+    expect(sentBody).toBe(replacedBody);
+    expect(sentKey).toBe(replacedKey);
   });
 });
