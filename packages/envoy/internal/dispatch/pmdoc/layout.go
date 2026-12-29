@@ -28,18 +28,15 @@ const (
 const blockMarkerClass = blockEmptyParagraph | blockBulletList | blockOrderedList
 
 func RenderWithLayout(doc *Node) (string, []BlockOffset, *Layout, error) {
-	return withLayout(renderDocument(doc, maxSpanCells, true, true, 0))
+	return renderWithLayout(doc, true)
 }
 
 func (d ValidDocument) RenderWithLayout() (string, []BlockOffset, *Layout, error) {
-	return withLayout(renderDocument(d.doc, maxSpanCells, false, true, 0))
+	return renderWithLayout(d.doc, false)
 }
 
-func (d ValidDocument) RenderWriteWithLayout(before *Node) (string, []BlockOffset, *Layout, error) {
-	return withLayout(WriteOver(before).render(d.doc, maxSpanCells, false, true))
-}
-
-func withLayout(r *renderer, err error) (string, []BlockOffset, *Layout, error) {
+func renderWithLayout(doc *Node, validate bool) (string, []BlockOffset, *Layout, error) {
+	r, err := renderDocument(doc, maxSpanCells, validate, true)
 	if err != nil {
 		return "", nil, nil, err
 	}

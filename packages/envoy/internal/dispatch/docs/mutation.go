@@ -245,7 +245,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	var offsets []pmdoc.BlockOffset
 	var layout *pmdoc.Layout
 	if err == nil {
-		markdown, offsets, layout, err = writtenRendering(opts.rendered, op.read.warm(), before.Node(), tree)
+		markdown, offsets, layout, err = writtenRendering(opts.rendered, op.read.warm(), tree)
 	}
 	if err != nil {
 		return joinedSchemaError(err, start)
@@ -404,7 +404,7 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 				}
 				rendered = true
 			}
-			markdown, offsets, renderErr := writeMarkdownWithOffsets(retry.batch.beforeTree, retry.valid)
+			markdown, offsets, renderErr := documentMarkdownValidWithOffsets(retry.valid)
 			if renderErr != nil {
 				return joinedSchemaError(renderErr, func() error { return outside })
 			}
@@ -472,15 +472,15 @@ func (s *Service) logExcusedBlocks(room string, excused []pmdoc.StoredMisread) {
 	}
 }
 
-func writtenRendering(written *renderedTree, warm bool, before *pmdoc.Node, tree pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {
+func writtenRendering(written *renderedTree, warm bool, tree pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {
 	if written != nil && written.tree != nil && (written.layout != nil || !warm) &&
 		written.tree.EqualWithBlockIDs(tree.Node()) {
 		return written.markdown, written.offsets, written.layout, nil
 	}
 	if warm {
-		return writeRenderingWithLayout(before, tree)
+		return documentRenderingValidWithLayout(tree)
 	}
-	markdown, offsets, err := writeMarkdownWithOffsets(before, tree)
+	markdown, offsets, err := documentMarkdownValidWithOffsets(tree)
 	return markdown, offsets, nil, err
 }
 
@@ -1922,7 +1922,7 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, batch edit
 	if !outcome.Changed {
 		return outcome, written, renderedTree{}, nil
 	}
-	markdown, offsets, layout, err := writeRenderingWithLayout(batch.beforeTree, written)
+	markdown, offsets, layout, err := documentRenderingValidWithLayout(written)
 	if err != nil {
 		return EditOutcome{}, pmdoc.ValidDocument{}, renderedTree{}, err
 	}

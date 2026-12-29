@@ -175,7 +175,7 @@ func sqlStateShaped(code string) bool {
 	return true
 }
 
-var ErrDocumentTooLarge = pmdoc.ErrDocumentTooLarge
+var ErrDocumentTooLarge = errors.New("document too large to store")
 
 func IsTooLarge(err error) bool {
 	return errors.Is(err, ErrDocumentTooLarge) || errors.Is(err, pmdoc.ErrTooManyElements)
@@ -398,8 +398,8 @@ func layoutRenderingOf(tree *pmdoc.Node) (*layoutRendering, error) {
 	return layoutRenderingWith(markdown, offsets, layout), nil
 }
 
-func writeRenderingWithLayout(before *pmdoc.Node, tree pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {
-	markdown, offsets, layout, err := tree.RenderWriteWithLayout(before)
+func documentRenderingValidWithLayout(tree pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {
+	markdown, offsets, layout, err := tree.RenderWithLayout()
 	countDocumentRender(markdown)
 	return markdown, offsets, layout, documentSchemaError(err)
 }
@@ -411,12 +411,6 @@ func documentMarkdownValid(tree pmdoc.ValidDocument) (string, error) {
 
 func documentMarkdownValidWithOffsets(tree pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, error) {
 	markdown, offsets, err := tree.RenderWithBlockOffsets()
-	countDocumentRender(markdown)
-	return markdown, offsets, documentSchemaError(err)
-}
-
-func writeMarkdownWithOffsets(before *pmdoc.Node, tree pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, error) {
-	markdown, offsets, err := tree.RenderWriteWithBlockOffsets(before)
 	countDocumentRender(markdown)
 	return markdown, offsets, documentSchemaError(err)
 }

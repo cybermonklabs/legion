@@ -165,7 +165,7 @@ func ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
 	if err != nil {
 		return nil, WrittenReadBack{}, err
 	}
-	return withWrittenReadBack(live, doc)
+	return withWrittenReadBack(doc)
 }
 
 func ParseWrittenAsReplacement(markdown string) (*Node, WrittenReadBack, error) {
@@ -174,11 +174,11 @@ func ParseWrittenAsReplacement(markdown string) (*Node, WrittenReadBack, error) 
 		return nil, WrittenReadBack{}, err
 	}
 	EnsureBlockIDs(doc)
-	return withWrittenReadBack(nil, settledWithoutDefinitions(doc, definitions.found))
+	return withWrittenReadBack(settledWithoutDefinitions(doc, definitions.found))
 }
 
-func withWrittenReadBack(before, doc *Node) (*Node, WrittenReadBack, error) {
-	read, misread, refused, err := documentMisread(before, doc)
+func withWrittenReadBack(doc *Node) (*Node, WrittenReadBack, error) {
+	read, misread, refused, err := documentMisread(doc)
 	if err := refuseMisread(misread, refused, err); err != nil {
 		return nil, WrittenReadBack{}, err
 	}
@@ -657,10 +657,8 @@ type BlockReadBack struct {
 	Block *Node
 }
 
-func ReadBackBlock(block *Node) BlockReadBack { return (*Write)(nil).ReadBackBlock(block) }
-
-func (w *Write) ReadBackBlock(block *Node) BlockReadBack {
-	doc, back, err := w.readBlockAlone(block)
+func ReadBackBlock(block *Node) BlockReadBack {
+	doc, back, err := readBlockAlone(block)
 	if err != nil {
 		return BlockReadBack{Read: err, Shape: err}
 	}
@@ -674,13 +672,13 @@ func (w *Write) ReadBackBlock(block *Node) BlockReadBack {
 	return read
 }
 
-func (w *Write) readBlockAlone(block *Node) (alone, back *Node, err error) {
+func readBlockAlone(block *Node) (alone, back *Node, err error) {
 	alone = readAlone(block)
-	r, err := w.render(alone, 0, true, false)
+	markdown, err := renderSpanless(alone)
 	if err != nil {
 		return alone, nil, err
 	}
-	if back, err = ParseRendering(r.b.String()); err != nil {
+	if back, err = ParseRendering(markdown); err != nil {
 		return alone, nil, renderedNesting(block, err)
 	}
 	return alone, back, nil

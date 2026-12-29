@@ -186,7 +186,7 @@ func prepareHeavyWrite(t *testing.T, what, body string, whole bool) func() count
 		if whole {
 			tree, err = parseForWrite(body, nil, wholeWriteBudget())
 			if err == nil {
-				_, misread, refused, readErr := documentMisread(nil, tree)
+				_, misread, refused, readErr := documentMisread(tree)
 				err = refuseMisread(misread, refused, readErr)
 			}
 		} else {

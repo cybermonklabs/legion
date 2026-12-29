@@ -336,7 +336,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 	position := inlinePosition{atLineStart: context.startsLine, atTextStart: true}
 	segment := 0
 	for index, n := range nodes {
-		if r.err != nil || r.limit > 0 && r.pastLimit() {
+		if r.err != nil {
 			return fused
 		}
 		switch n.Type {
@@ -568,7 +568,6 @@ func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone boo
 		nodes, index = nodes[index:index+1], 0
 	}
 	r.inlineCodeFence, r.inlineCodePadded = inlineCodeFence(nodes, index)
-	r.spare += 2 * len(r.inlineCodeFence)
 	r.writeSyntax(r.inlineCodeFence)
 	if r.inlineCodePadded {
 		r.writeSyntax(" ")
@@ -709,7 +708,8 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 				lineStart = -1
 			}
 		}
-		if byteOffset == 0 && context.flankFirst || byteOffset+width == len(value) && context.flankLast {
+		flank := byteOffset == 0 && context.flankFirst || byteOffset+width == len(value) && context.flankLast
+		if flank {
 			r.writeText(value[segmentStart:byteOffset])
 			if context.pairBackslash && escapedByBackslashes(r.b.Bytes(), r.b.Len()) {
 				r.writeSyntax(`\`)

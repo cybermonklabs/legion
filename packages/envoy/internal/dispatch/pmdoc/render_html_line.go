@@ -94,7 +94,7 @@ func (r *renderer) writeInlineHTML(value, prefix string, onBreakLine bool) {
 			r.writeSyntax(line)
 		}
 		aboveFrom = r.htmlLine
-		if !more || r.stopped() {
+		if !more {
 			break
 		}
 		rest = after

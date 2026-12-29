@@ -11,18 +11,10 @@ import (
 )
 
 func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlineContext) {
-	from, limit, spare := r.b.Len(), r.limit, r.spare
-	defer func() { r.limit, r.spare = limit, spare }()
-	if limit > 0 {
-		r.spareTexts(nodes)
-	}
+	from := r.b.Len()
 	fused := r.writeInlineRun(nodes, prefix, context, runSpelling{})
-	if r.err != nil {
-		return
-	}
-	r.limit = 0
 	needs := runNeedsOf(nodes, context, fused, r.misflanked(from))
-	if needs == (runNeeds{}) {
+	if r.err != nil || needs == (runNeeds{}) {
 		return
 	}
 	labels, signature := referencedLabels(nodes), inlineSignature(nodes)

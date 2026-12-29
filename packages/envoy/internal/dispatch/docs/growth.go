@@ -2,7 +2,6 @@ package docs
 
 import (
 	"fmt"
-	"strconv"
 	"sync"
 
 	"github.com/reearth/ygo/crdt"
@@ -61,7 +60,8 @@ func (r rendering) size() pmdoc.DocumentSize {
 
 func weigh(before, after rendering) error {
 	if after.bytes > pmdoc.MaxDocumentBytes && after.bytes > before.bytes {
-		return pmdoc.TooLong(strconv.Itoa(after.bytes), before.bytes)
+		return fmt.Errorf("%w: a markdown document is at most %s (%d bytes), and this change would make the document's markdown %d bytes (it was %d); shorten the change, or split the document",
+			ErrDocumentTooLarge, binarySize(pmdoc.MaxDocumentBytes), pmdoc.MaxDocumentBytes, after.bytes, before.bytes)
 	}
 	size := after.size()
 	if size.TooHeavy() && heavier(before.size(), size) {

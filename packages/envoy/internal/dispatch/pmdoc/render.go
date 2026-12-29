@@ -36,7 +36,6 @@ type renderer struct {
 	footnoteLabels                     footnoteLabelSet
 	bareEmptyCode, wroteBlankEmptyCode bool
 	spanBudget                         int
-	limit, spare                       int
 	err                                error
 	blockOffsets                       []BlockOffset
 	layout                             *Layout
@@ -52,6 +51,14 @@ type BlockOffset struct {
 
 func Render(doc *Node) (string, error) {
 	r, err := render(doc, maxSpanCells)
+	if err != nil {
+		return "", err
+	}
+	return r.b.String(), nil
+}
+
+func renderSpanless(doc *Node) (string, error) {
+	r, err := render(doc, 0)
 	if err != nil {
 		return "", err
 	}
@@ -81,16 +88,8 @@ func (d ValidDocument) RenderWithBlockOffsets() (string, []BlockOffset, error) {
 	return renderWithBlockOffsets(d.doc, false)
 }
 
-func (d ValidDocument) RenderWriteWithBlockOffsets(before *Node) (string, []BlockOffset, error) {
-	r, err := WriteOver(before).render(d.doc, maxSpanCells, false, false)
-	if err != nil {
-		return "", nil, err
-	}
-	return r.b.String(), r.blockOffsets, nil
-}
-
 func renderWithBlockOffsets(doc *Node, validate bool) (string, []BlockOffset, error) {
-	r, err := renderDocument(doc, maxSpanCells, validate, false, 0)
+	r, err := renderDocument(doc, maxSpanCells, validate, false)
 	if err != nil {
 		return "", nil, err
 	}
@@ -98,10 +97,10 @@ func renderWithBlockOffsets(doc *Node, validate bool) (string, []BlockOffset, er
 }
 
 func render(doc *Node, spanCells int) (*renderer, error) {
-	return renderDocument(doc, spanCells, true, false, 0)
+	return renderDocument(doc, spanCells, true, false)
 }
 
-func renderDocument(doc *Node, spanCells int, validate, recordLayout bool, limit int) (r *renderer, err error) {
+func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *renderer, err error) {
 	defer recoverPanic(&r, &err, "rendering a document")
 	if doc == nil || doc.Type != "doc" {
 		if doc == nil {
@@ -125,10 +124,10 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool, limit
 		return r, nil
 	}
 	labels := definedFootnoteLabels(doc)
-	r = renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout, limit)
+	r = renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout)
 	blankEmptyCode := r.wroteBlankEmptyCode
 	if r.err == nil && r.wroteBlankEmptyCode && holdsBrowserOnlyShape(r.b.Bytes()) {
-		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout, limit)
+		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout)
 	}
 	if r.err != nil {
 		return nil, r.err
@@ -139,13 +138,13 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool, limit
 	return r, nil
 }
 
-func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool, limit int) *renderer {
-	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells, limit: limit}
+func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
+	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells}
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))
 	}
 	r.blocks(doc.Children, "")
-	if r.stopped() {
+	if r.err != nil {
 		return r
 	}
 	if doc.Children[0].Type == "hr" {
@@ -282,7 +281,7 @@ func (r *renderer) block(n *Node, prefix string) {
 			r.blockOffsets[blockOffset].To = r.b.Len()
 		}
 	}()
-	if r.stopped() {
+	if r.err != nil {
 		return
 	}
 	switch n.Type {
@@ -554,7 +553,7 @@ func (r *renderer) itemBlocks(blocks []*Node, spread bool, prefix, indent string
 
 func (r *renderer) writeCodeText(node *Node, prefix string) {
 	value := node.Text
-	for offset := 0; offset < len(value) && !r.stopped(); {
+	for offset := 0; offset < len(value); {
 		newline := strings.IndexByte(value[offset:], '\n')
 		if newline < 0 {
 			r.writeText(value[offset:])
