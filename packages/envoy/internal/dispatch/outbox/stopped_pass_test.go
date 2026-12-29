@@ -621,6 +621,22 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 			check: terminalReached,
 		},
 		{
+			name: "a relay whose attempt a later release took, behind one that had not answered",
+			chains: func(p *stoppedPass) []*chain {
+				p.beforeTurn = map[string]model.IntentOutcome{"second": {LeftToLaterRelease: true, Unsent: true}}
+				return []*chain{p.relayChain("T-1", "first", "second")}
+			},
+			after: func(_ *testing.T, p *stoppedPass) { close(p.relays["first"]) },
+			want:  [][]sendState{{lost, waiting}},
+			sent:  []int64{1},
+			check: func(t *testing.T, _ *stoppedPass, chains []*chain) {
+				t.Helper()
+				if settled := (Deps{}).settleEvent(chains[0].sends[1].event, false); settled.state != blocked {
+					t.Errorf("the event of the attempt a later release took settled %s, want it blocked on that release's send", settled.state)
+				}
+			},
+		},
+		{
 			name: "a terminal relay settled without a send before its turn, behind one whose connection was lost",
 			chains: func(p *stoppedPass) []*chain {
 				p.beforeTurn = map[string]model.IntentOutcome{"second": {Settled: true, State: model.IntentRefused, Unsent: true}}

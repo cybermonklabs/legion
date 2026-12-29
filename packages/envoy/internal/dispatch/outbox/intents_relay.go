@@ -15,6 +15,11 @@ import (
 
 var errIntentSettledUnsent = errors.New("delivery intent relay: settled without a send")
 
+// errIntentLeftToLaterRelease answers a relay whose attempt a later release took after the batch
+// read it (model.IntentOutcome's LeftToLaterRelease). The batch waits as for a mention still being
+// sent (sendState waiting): nothing failed, and the event's next read leaves the intent out.
+var errIntentLeftToLaterRelease = errors.New("delivery intent relay: a later release sends this attempt")
+
 // relayIntentDestination relays one intent destination inside an event batch (sendChains): it
 // checks the hold's deadline first, then relays the intent with turn - its turn on its chain
 // (model.SendTurn), nil where no turn applies - in a goroutine (relayWithTurn) answering on a
@@ -57,6 +62,10 @@ func relayIntentDestination(
 				return
 			}
 			answer <- nil
+			return
+		}
+		if outcome.LeftToLaterRelease {
+			answer <- errIntentLeftToLaterRelease
 			return
 		}
 		failure := intentRetryError{text: outcome.Error}

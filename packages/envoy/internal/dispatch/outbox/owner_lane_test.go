@@ -338,9 +338,11 @@ func TestAnOwnerLeftForTheBatchsEndIsSettledOnce(t *testing.T) {
 	}
 }
 
-// A batch whose copy decision waits for a lock on the comment's attempts holds the scan's statement
-// gate, so a second batch waits at the gate rather than being refused a second connection
-// (poolguard.ErrNestedAcquire), and both publish once the lock is given back.
+// A batch whose copy decision waits for a lock in its read of the comment's attempts holds the
+// scan's statement gate, so a second batch waits at the gate rather than being refused a second
+// connection (poolguard.ErrNestedAcquire), and both publish once the lock is given back. The lock is
+// on comment_mentions, which that read joins and no earlier read of the batch does: the read of the
+// events' intents reads the attempts' creation too.
 func TestACopyDecisionWaitingOnTheAttemptsDoesNotFailTheBatchBesideIt(t *testing.T) {
 	t.Parallel()
 	ctx := poolguard.WithTransactionTracking(context.Background())
@@ -363,11 +365,11 @@ func TestACopyDecisionWaitingOnTheAttemptsDoesNotFailTheBatchBesideIt(t *testing
 
 	lock, err := database.Pool.Begin(context.Background())
 	if err != nil {
-		t.Fatalf("begin the transaction holding the attempts: %v", err)
+		t.Fatalf("begin the transaction holding the mentions: %v", err)
 	}
 	defer lock.Rollback(context.Background())
-	if _, err := lock.Exec(context.Background(), `lock table comment_deliveries in access exclusive mode`); err != nil {
-		t.Fatalf("lock the attempts: %v", err)
+	if _, err := lock.Exec(context.Background(), `lock table comment_mentions in access exclusive mode`); err != nil {
+		t.Fatalf("lock the mentions: %v", err)
 	}
 
 	decision := backendMatching("from comment_deliveries d")
@@ -402,7 +404,7 @@ func TestACopyDecisionWaitingOnTheAttemptsDoesNotFailTheBatchBesideIt(t *testing
 		}
 	})
 	if err := lock.Commit(context.Background()); err != nil {
-		t.Fatalf("release the attempts: %v", err)
+		t.Fatalf("release the mentions: %v", err)
 	}
 
 	end := testwait.Receive(t, "the scan returning", ended)
