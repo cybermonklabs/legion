@@ -6,16 +6,15 @@ import (
 )
 
 const (
-	statusNotTakenYet = "A status that you wrote and that the daemon has not taken yet does not count until read_record shows it."
-	endChildRule      = "End a child with your own status write in Dispatch. " +
-		"Write done with a reason when the child's work is done, folded into another issue or no longer needed: " +
-		"dispatch issue-update --issue <KEY> --status done --reason '<why>'. " +
-		"For a fold, name the carrier in the reason: the issue that carries the work. " +
-		"Before the done of a fold, move each issue that is blocked_by the child onto the carrier: " +
+	statusNotTakenYet = "Check read_record before you rely on Legion having applied that status."
+	endChildRule      = "The child's managing architect records a fold in Dispatch. " +
+		"From the current parent's proven session, run dispatch issue-update --issue <child> --status done --folded-into <carrier> --reason '<why>'. " +
+		"The carrier is the issue that takes over the work. The fold leaves the child's check results and open defects as recorded. " +
+		"Before the fold, move each issue that is blocked_by the child onto the carrier: " +
 		"dispatch issue blocker add --issue <dependent> --blocked-by <carrier> first, then dispatch issue blocker remove --issue <dependent> --blocked-by <child>. " +
 		"Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. " +
 		"Before done on a running child, have its worker push the work that the carrier needs. " +
-		"Done stops workers the close does not keep. " +
+		"A fold ends the child's remaining work. An ordinary close can keep workers. " +
 		"It keeps the agent and session of a retro it starts or finds open. " +
 		"A merged child's production-check worker is also kept. " +
 		"The pod stays while an agent it keeps still needs it. " +
@@ -29,12 +28,13 @@ const (
 		"A restart is backlog, then rerun_child. " +
 		"Say why in a dispatch comment. " +
 		"Write no status on a child that is already done, because a move out of done ends an open production check. " +
-		"After each move, read the child back (dispatch read --issue <KEY>). " +
-		"When the daemon set the move back, write it again."
-	endChildWords     = statusNotTakenYet + " " + endChildRule
-	otherProjectChild = "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
+		"After each move, read the child back (dispatch read --issue <KEY>)."
+	endChildWords          = endChildRule + " " + statusNotTakenYet
+	StartChildWords        = "For a child you manage in triage or backlog that was never set to todo, register its plan with register_plan, then set it to todo in Dispatch."
+	RedistributeChildWords = "Do not detach a child or give it away yourself. Ask an authorized person or the project controller to move a child outside this tree or remove its parent in Dispatch."
+	otherProjectChild      = "A child of another project is not yours to end: it runs as the top of a tree of its own, in its own project, " +
 		"once it has the legion label, and its own architect or a person moves it."
-	childrenLeave     = otherProjectChild + " A child you released and a child you did not release leave by the same status write. " + endChildRule
+	childrenLeave     = otherProjectChild + " " + endChildRule
 	waitingOnChildren = "WAITING_ON_CHILDREN"
 )
 
@@ -88,7 +88,7 @@ func awaitingChildrenWords(parent string, t Task, cause string, open []OpenChild
 	if place := childrenReturnPlace(t); place != t.At {
 		back = fmt.Sprintf(", as %s unless its pull request merged meanwhile", startNamed(t, place))
 	}
-	return words + fmt.Sprintf(" The wait ends when no child under %[1]s is open: each one released and run until it leaves the workflow, closed, moved to icebox, or moved out from under %[1]s to an issue outside its tree or to no parent."+
+	return words + fmt.Sprintf(" The wait ends when no child under %[1]s is open. A child leaves the workflow when it closes, or when an authorized person or the project controller moves it to icebox, moves it outside this tree or removes its parent in Dispatch: ask them for such a move, and do not write it yourself. "+StartChildWords+
 		" Then %[1]s goes back to the start it held by itself%[4]s, on a task that names each child that merged during the wait; the return asks for no forward merge, and each testing round of %[1]s runs on its head merged with the tip of the pull request's base branch."+
 		" It holds no admission slot while it waits, and request_backward_move, sign_off and stop_task on it are refused (%[2]s)."+
 		" %[3]s",

@@ -18,18 +18,18 @@ const serverFrame = "github.com/nats-io/nats-server/v2/server."
 type lateWrites struct {
 	consumerSave   string
 	streamCleanups []string
-	savesAtOnce    bool
+	saveGrace      time.Duration
 }
 
 var knownServers = map[string]lateWrites{
 	"2.10.29": {
 		consumerSave:   "(*consumerFileStore).writeState",
 		streamCleanups: []string{"(*fileStore).Delete", "(*stream).stop"},
-		savesAtOnce:    true,
 	},
 	"2.15.4": {
 		consumerSave:   "(*consumerFileStore).writeState",
 		streamCleanups: []string{"(*fileStore).Delete"},
+		saveGrace:      100 * time.Millisecond,
 	},
 }
 
@@ -41,18 +41,16 @@ func requireKnownServer(t testing.TB) lateWrites {
 	if !ok {
 		t.Fatalf("testnats does not know how nats-server %s names the functions that write in its store directory after a stop or a stream's delete: "+
 			"read server/filestore.go and server/stream.go of that version for the function that saves a consumer's state ((*consumerFileStore).writeStateLocked in 2.15.4), "+
-			"for each that starts the removal of a deleted stream ((*fileStore).Delete in 2.15.4), and for whether the shutdown can leave a save running at once (savesAtOnce: "+
-			"it can in 2.10.29, and in 2.15.4 only after a wait of 100 ms), add the version to knownServers in packages/envoy/internal/testnats/consumer_saves.go, "+
+			"for each that starts the removal of a deleted stream ((*fileStore).Delete in 2.15.4), and for how long the shutdown waits for a consumer's save before it leaves the save running "+
+			"(saveGrace: 100 ms in 2.15.4, zero in 2.10.29, which does not wait), add the version to knownServers in packages/envoy/internal/testnats/consumer_saves.go, "+
 			"and run the control tests of %s, which show whether the names still find their goroutines", natsserver.VERSION, controlTests)
 	}
 	return known
 }
 
-const saveGrace = 100 * time.Millisecond
-
 func awaitConsumerSaves(shutdown time.Duration) {
 	server := knownServers[natsserver.VERSION]
-	if shutdown < saveGrace && !server.savesAtOnce {
+	if shutdown < server.saveGrace {
 		return
 	}
 	save := serverFrame + server.consumerSave
