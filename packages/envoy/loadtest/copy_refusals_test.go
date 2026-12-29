@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -43,11 +45,11 @@ func TestTheCopyRefusesATableNoRuleNames(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	unruled, err := copyTablesWithNoRule(ctx, database.Pool)
+	unruled, err := copyCatalogRuleFailures(ctx, database.Pool, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(unruled, []string{"copy_unruled_widgets"}) {
+	if !slices.Equal(unruled, []string{`table "copy_unruled_widgets" has no copy rule`}) {
 		t.Errorf("the tables no rule names are %v, want only copy_unruled_widgets (the partition %s takes meaning_vectors' rule)", unruled, partition)
 	}
 
@@ -57,12 +59,95 @@ func TestTheCopyRefusesATableNoRuleNames(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "copy_unruled_widgets") || strings.Contains(err.Error(), partition) {
 		t.Fatalf("the copy of a database holding a table no rule names answered %v, want a refusal naming copy_unruled_widgets and not %s", err, partition)
 	}
-	var steps int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from public.loadtest_copy_progress where step <> $1`, copyStepCensus).Scan(&steps); err != nil {
+	progress := copyProgress{pool: database.Pool, copyID: "refused"}
+	if err := progress.ensure(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if steps != 0 || countTable(t, ctx, database.Pool, "issues") != 1 {
-		t.Errorf("the refused copy recorded %d steps past its census and left %d issues, want none and the source's 1", steps, countTable(t, ctx, database.Pool, "issues"))
+	if steps := countTable(t, ctx, database.Pool, "loadtest_copy_progress"); steps != 0 || countTable(t, ctx, database.Pool, "issues") != 1 {
+		t.Errorf("the refused copy wrote %d progress rows or changed the source's issue count", steps)
+	}
+}
+
+func TestTheCopyRefusesUnclassifiedLiveColumnsBeforeWriting(t *testing.T) {
+	t.Parallel()
+	for _, image := range []bool{false, true} {
+		t.Run(fmt.Sprintf("image_migrated=%t", image), func(t *testing.T) {
+			database := storetest.Open(t)
+			ctx := t.Context()
+			writeSmallCopySource(t, database, "COL", 1)
+			opts := copyOptions{Multiple: 2, SkipMigrate: true, RecoveryPoint: time.Now().UTC()}
+			if image {
+				applyCopyBehaviorMigration(t, database)
+				installSupportedCopyLedger(t, database, 0)
+				opts = imageMigratedCopyOptions(t, database.Pool.Config().ConnString())
+				opts.Multiple = 2
+				opts.AfterCopyFills = []string{"search_items"}
+			}
+			if _, err := database.Pool.Exec(ctx, `alter table issues add column unclassified_private_words text;
+				alter table issues add column unclassified_private_uuid uuid;
+				alter table issues add column unclassified_private_key integer`); err != nil {
+				t.Fatal(err)
+			}
+			_, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts)
+			for _, column := range []string{"unclassified_private_words", "unclassified_private_uuid", "unclassified_private_key"} {
+				if err == nil || !strings.Contains(err.Error(), `"issues"`) || !strings.Contains(err.Error(), `"`+column+`"`) {
+					t.Errorf("live column %s was not refused by table and name: %v", column, err)
+				}
+			}
+			progress := copyProgress{pool: database.Pool, copyID: "refused"}
+			if err := progress.ensure(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if steps := countTable(t, ctx, database.Pool, "loadtest_copy_progress"); steps != 0 || countTable(t, ctx, database.Pool, "issues") != 1 {
+				t.Errorf("the schema refusal wrote %d progress rows or changed the source's issue count", steps)
+			}
+		})
+	}
+}
+
+func TestTheCopyClassifiesColumnsAfterMigrations(t *testing.T) {
+	t.Parallel()
+	for _, dropped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("migration_drops_column=%t", dropped), func(t *testing.T) {
+			database := storetest.Open(t)
+			ctx := t.Context()
+			writeSmallCopySource(t, database, "MIGC", 1)
+			if _, err := database.Pool.Exec(ctx, `alter table merge_bot_stagings add column first_failure jsonb`); err != nil {
+				t.Fatal(err)
+			}
+			if dropped {
+				if _, err := database.Pool.Exec(ctx, `delete from schema_migrations where version = 20261224115352`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			opts := copyOptions{CopyID: "migration-catalog", Multiple: 2, RecoveryPoint: time.Now().UTC(), StopAfterSteps: 1}
+			_, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts)
+			if dropped {
+				if !errors.Is(err, errCopyStopped) {
+					t.Fatalf("a column dropped by migration prevented the copy: %v", err)
+				}
+				var present bool
+				if err := database.Pool.QueryRow(ctx, `select exists (select from pg_attribute
+					where attrelid = 'merge_bot_stagings'::regclass and attname = 'first_failure' and not attisdropped)`).Scan(&present); err != nil || present {
+					t.Errorf("migration left first_failure present=%t: %v", present, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), `"merge_bot_stagings"`) || !strings.Contains(err.Error(), `"first_failure"`) {
+				t.Fatalf("a column that stays was not refused: %v", err)
+			}
+			progress := copyProgress{pool: database.Pool, copyID: opts.CopyID}
+			if err := progress.ensure(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if steps := countTable(t, ctx, database.Pool, "loadtest_copy_progress"); steps != 0 {
+				t.Errorf("schema refusal wrote %d progress rows", steps)
+			}
+			var title string
+			if err := database.Pool.QueryRow(ctx, `select title from issues where key = 'MIGC-1'`).Scan(&title); err != nil || title != copySmallTitles[0] {
+				t.Errorf("schema refusal changed the source row: title=%q, %v", title, err)
+			}
+		})
 	}
 }
 
