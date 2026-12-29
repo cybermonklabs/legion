@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use std::fs;
 use std::io::{BufRead as _, Read as _, Write as _};
+use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 
 /// The size of each shared library.
@@ -17,6 +18,9 @@ const LIBRARY: u64 = 1 << 20;
 
 /// The line of a source whose compile leaves a record that does not say all that it read.
 const NOT_ALL: &str = "-- not all";
+
+/// The start of a line of a source whose compile looks for a path by itself. The path is the rest of the line.
+const LOOKS_FOR: &str = "-- looks for ";
 
 fn sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
@@ -43,6 +47,18 @@ fn lakeside() {
     }
 }
 
+/// What a compile writes of a path that it looked for: with its content where a file is there.
+fn looked_for(path: &str) -> Value {
+    let path = std::env::current_dir().unwrap().join(path);
+    let (state, dev, ino) = match (fs::read(&path), fs::metadata(&path)) {
+        (Ok(bytes), Ok(there)) => {
+            (format!("file:{}", sha256(&bytes)), there.dev().to_string(), there.ino().to_string())
+        }
+        _ => ("absent".to_owned(), String::new(), String::new()),
+    };
+    json!([path, "open", "e", state, dev, ino, "0", ""])
+}
+
 /// Compiles a module that asks nothing of its imports, and adds its name and its identity to the file `LOG`.
 fn lean(args: &[String]) {
     let after = |flag: &str| args.iter().position(|arg| arg == flag).map(|at| &args[at + 1]).unwrap();
@@ -55,7 +71,8 @@ fn lean(args: &[String]) {
         fs::write(after(file), &source).unwrap();
     }
     fs::write(given("--qtimes="), "").unwrap();
-    fs::write(given("--reads="), json!({"version": 10, "reads": []}).to_string()).unwrap();
+    let reads: Vec<Value> = source.lines().filter_map(|line| line.strip_prefix(LOOKS_FOR)).map(looked_for).collect();
+    fs::write(given("--reads="), json!({"version": 10, "reads": reads}).to_string()).unwrap();
     let imports: Vec<(&str, u8)> = imports(&source).into_iter().map(|module| (module, 2)).collect();
     // As a real record has it: the digest of the olean that this compile wrote, which is the source here. Another source
     // gives another record, so a module that imports this one and cannot be kept on its keys compiles again.

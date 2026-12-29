@@ -270,3 +270,26 @@ fn a_module_is_kept_where_the_record_below_says_all() {
     let ran = project.run_after(|project| project.write("Use.M0", "import Fast\n-- two\n"));
     assert_eq!(names(&ran), ["Use.M0"], "the one that imports it is kept");
 }
+
+/// A compile looks for a path that leads through a file, which is another answer of the engine than where nothing is. The module
+/// is kept while that stays so, and compiles once the path leads to a file, and again once nothing at all is on the way.
+#[test]
+fn a_module_that_looks_for_a_path_through_a_file_is_kept_while_that_is_one() {
+    let project = Project::new("through", "-- one\n", 1);
+    let item = project.0.join("root/item");
+    fs::write(&item, "a file").unwrap();
+    project.write("Use.M0", "import Fast\n-- looks for item/child\n");
+    assert_eq!(names(&project.run().0), ["Fast", "Use.M0"], "all of them compile from nothing");
+    let kept = |project: &Project| assert_eq!(project.run().0, BTreeMap::new(), "nothing changed");
+    kept(&project);
+    let ran = project.run_after(|_| {
+        fs::remove_file(&item).unwrap();
+        fs::create_dir(&item).unwrap();
+        fs::write(item.join("child"), "a file").unwrap();
+    });
+    assert_eq!(names(&ran), ["Use.M0"], "the path leads to a file now");
+    kept(&project);
+    let ran = project.run_after(|_| fs::remove_dir_all(&item).unwrap());
+    assert_eq!(names(&ran), ["Use.M0"], "nothing is on the way now");
+    kept(&project);
+}

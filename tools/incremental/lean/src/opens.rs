@@ -2,7 +2,7 @@
 //! write what is there, and which error it is where nothing is. No question of the engine says it.
 
 use incremental::message::{Answer, Question};
-use incremental::world::{Moment, Since, World};
+use incremental::world::{Moment, NO_DIRECTORY, Since, World};
 use incremental::{On, Result};
 use std::ffi::CString;
 use std::fs::Metadata;
@@ -27,6 +27,15 @@ pub fn answer(path: &Path) -> Answer {
         }
     };
     Answer::Found(format!("to read: {}, to write: {}", can(libc::R_OK), can(libc::W_OK)))
+}
+
+/// The engine's answer about the file at `path`, of which a compile says that nothing is there. The compile does not say why,
+/// and the engine has another answer where the path leads through something that is no directory.
+pub fn nothing_at(path: &Path) -> Answer {
+    match path.metadata() {
+        Err(error) if error.kind() == io::ErrorKind::NotADirectory => Answer::Found(NO_DIRECTORY.to_owned()),
+        _ => Answer::Absent,
+    }
 }
 
 /// When a compile began, to see what changed since then. Its record does not say which error it got, nor which rights it
@@ -132,6 +141,20 @@ mod tests {
             dir.mode("deep", 0o600);
             assert_eq!(dir.says("deep/none"), "to read: error 13, to write: error 13");
         }
+    }
+
+    #[test]
+    fn nothing_is_there_as_the_engine_says_it() {
+        let dir = Dir::new("nothing");
+        std::os::unix::fs::symlink("file/x", dir.0.join("link")).unwrap();
+        let world = World::new(&dir.0);
+        let missing = ["none", "none/x", "file/x", "file/x/y", "link", "deep/none"];
+        for path in missing {
+            let says = world.answer(&Question::File(path.to_owned()));
+            assert_eq!(Some(nothing_at(&dir.0.join(path))), says, "{path}");
+        }
+        let count = missing.iter().filter(|path| nothing_at(&dir.0.join(path)) == Answer::Absent).count();
+        assert_eq!(count, 3, "and three of them lead through a file");
     }
 
     #[test]

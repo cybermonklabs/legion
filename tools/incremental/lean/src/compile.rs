@@ -9,7 +9,7 @@ use crate::dec::Dec;
 use crate::graph::{Edge, Graph, Node};
 use crate::opens::{self, Began};
 use crate::project::{Lib, Module, Project, hex, sha256};
-use incremental::message::{Answer, Asked, Output, Question};
+use incremental::message::{Asked, Output, Question};
 use incremental::place::{Below, ROOT};
 use incremental::{Error, Result};
 use serde_json::Value;
@@ -1370,7 +1370,10 @@ fn reads_of(
         };
         if seen.insert(asked.clone()) {
             used.push(match asked {
-                (0, name) => Asked::Got(Question::File(name), Answer::Absent),
+                (0, name) => {
+                    let nothing = opens::nothing_at(&project.root.join(&name));
+                    Asked::Got(Question::File(name), nothing)
+                }
                 (1, name) => Asked::Alone(Question::File(name)),
                 (_, name) => Asked::Alone(Question::Dir(name)),
             });
