@@ -129,9 +129,9 @@ func TestAQueryWithNoIndexablePartAtACutFindsTheVersionsThenWithoutTheWord(t *te
 
 const cutReadsBound = 1.5
 
-// phraseFilled is the full phrase corpus's template (searchcorpus.PhraseFilled). A server restored
-// from //bazel/postgres:search_corpus_snapshot holds it; elsewhere the first test that asks writes
-// it through this binary's test server, on the real clock.
+// phraseFilled is the full phrase corpus's template (searchcorpus.PhraseFilled). The case
+// requires a server restored from //bazel/postgres:search_corpus_snapshot (FromArchive).
+// The race copy writes a smaller corpus through its own test server, on the real clock.
 func phraseFilled(t *testing.T) storetest.Filled {
 	return searchcorpus.PhraseFilled(phraseServer(t), searchcorpus.WaitClock{})
 }
@@ -161,8 +161,17 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.OpenFilled(t, phraseFilled(t))
+	if err := searchcorpus.FromArchive(ctx, database); err != nil {
+		t.Fatal(err)
+	}
 	corpus, err := searchcorpus.ReadPhrase(ctx, database)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := corpus.CheckNeedles(searchcorpus.PhraseFull); err != nil {
+		t.Fatal(err)
+	}
+	if err := corpus.CheckDigest(ctx, database); err != nil {
 		t.Fatal(err)
 	}
 	if err := searchcorpus.CheckRestored(ctx, database, corpus.Relations); err != nil {
@@ -172,7 +181,7 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	census, err := searchcorpus.CheckPhrase(ctx, database, cut)
+	census, err := searchcorpus.CheckPhrase(ctx, database, cut, searchcorpus.PhraseFull)
 	if err != nil {
 		t.Fatal(err)
 	}
