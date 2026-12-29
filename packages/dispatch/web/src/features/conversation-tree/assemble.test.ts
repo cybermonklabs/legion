@@ -431,3 +431,12 @@ test("the map lists a question nested under a post, with no requirement under it
     [rowIdOf("ask", "a-nested"), true, true],
   ]);
 });
+
+test("the answer row of a live question is live, and the answer row of a question that is gone or deleted is removed with it", () => {
+  expect(assembleTree(sampleNodes()).rows.get(ANSWER)?.state).toBe("live");
+  for (const state of ["gone", "deleted"] as const) {
+    expect(assembleTree(withState(sampleNodes(), IDS.q1, { state })).rows.get(ANSWER)?.state).toBe(
+      state
+    );
+  }
+});

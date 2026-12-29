@@ -228,6 +228,17 @@ test("Reject of a requirement is one batch with the check that serves only it, b
   });
 });
 
+test("a requirement that is gone reads rejected on its status line, as the server's word for it says", async () => {
+  const page = samplePage();
+  const nodes = page.nodes.map((node) =>
+    node.id === IDS.r1 ? { ...node, state: "gone" as const } : node
+  );
+  await withTree(server({ ...page, nodes }), async ({ row }) => {
+    await waitFor(() => expect(stateOf(row(R1))).toBe("gone"));
+    expect(statusOf(row(R1))).toStartWith(TREE_WORDS.rejected);
+  });
+});
+
 test("an agent's row is named by the title the issue's asks carry for its session, as the Inbox names it, though its own node carries none", async () => {
   const given = server();
   const titled = { ...AGENT, origin: { session_title: "Architect of the log" } };

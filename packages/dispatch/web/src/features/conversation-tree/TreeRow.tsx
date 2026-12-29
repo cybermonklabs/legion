@@ -31,7 +31,7 @@ import type { NodePlace, NodeResolution } from "./conversation-wire";
 import { TreeAnswer, TreeOptions } from "./TreeAnswer";
 import { type BulletAct, type BulletItem, TreeBulletMenu } from "./TreeBulletMenu";
 import { NodeActor } from "./tree-names";
-import { TREE_WORDS } from "./tree-words";
+import { stateWord, TREE_WORDS } from "./tree-words";
 
 export type RowAct = "accept" | "edit" | "reject";
 
@@ -422,7 +422,7 @@ function RemovedLine({ row }: { readonly row: Row }): ReactNode {
   const { by, at } = removalOf(row);
   return (
     <span className="shrink-0 whitespace-nowrap text-xs text-page-quiet" data-tree-state={state}>
-      {TREE_WORDS.states[state]}
+      {stateWord(row.kind, state)}
       {by === undefined ? null : (
         <>
           <span className="group-data-[fit-who]/fit:sr-only">
@@ -520,7 +520,7 @@ function StatusLine({
             className={`shrink-0 text-xs ${row.state === "proposed" ? "font-semibold text-page-waiting-text" : "text-page-quiet"}`}
             data-tree-state={row.state}
           >
-            {TREE_WORDS.states[row.state]}
+            {stateWord(row.kind, row.state)}
           </span>
         )}
         {waits ? (
@@ -670,7 +670,7 @@ function FoldMark({ folded }: { readonly folded: boolean }): ReactNode {
 }
 
 function menuHead(row: Row): string {
-  const state = TREE_WORDS.states[row.state];
+  const state = stateWord(row.kind, row.state);
   const kind = TREE_WORDS.kinds[row.kind];
   return state === "" ? kind : `${kind} · ${state}`;
 }
