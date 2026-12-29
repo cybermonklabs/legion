@@ -834,7 +834,15 @@ func TestAnOperatorRetryOfAStoppedTaskWorkerStartsItsNextLaunch(t *testing.T) {
 				"want it to read its stopped claim and go on", early, other, stopped.StoppedStartRow, taskRetryStart, r.say("after the stop"))
 		}
 		heldRead, releaseRead := r.front.hold(taskRetryWorkflowRead(r.issue))
-		r.retry("the retry")
+		mark, queued := r.mark(), r.phaseStarts()
+		if status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(r.token)+"/retry", nil, true); status != http.StatusAccepted {
+			t.Fatalf("the operator's retry of %s = %d; body %s, want 202. %s", r.token, status, body, r.say("after the retry"))
+		}
+		if legacy := len(r.linesAfter(mark, taskRetryLegacyRestart)); legacy != 0 || r.phaseStarts() != queued {
+			t.Fatalf("the retry of %s restarted its phase the legacy way %d times, leaving %d phase start rows (%d before it), while the row %d "+
+				"waits in the claim's outbox lane. %s; want the retry to give the task back to its reconcile",
+				r.token, legacy, r.phaseStarts(), queued, early, r.say("after the retry"))
+		}
 		testwait.Receive(t, "the read the retry queued of the workflow of "+r.issue, heldRead)
 		if waiting := r.claim(r.token); waiting.State != supervise.StateQueued || waiting.StopHolds() || waiting.LastStartRow <= early {
 			t.Fatalf("the premise does not stand: the retry did not leave the worker queued with its stop lifted past row %d. %s",
