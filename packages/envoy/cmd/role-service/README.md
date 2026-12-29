@@ -32,8 +32,10 @@ Each states its scope in `authority`, with `on_behalf_of` as the last member: `<
 
 - **A Legion daemon** needs a row in `ENVOY_ROLE_TRUSTED_SCOPES`.
   It is named by its project's token (`listenerwire.LegionProjectToken`), such as `infra` for the project `INFRA`, and a row with another name is refused.
-  Its scope names that one project, because the listener refuses any other from a daemon.
-  The auth service gives no daemon the right to send yet, so NATS refuses its publish: the daemon's NATS client reports `Permissions Violation for Publish`, the send gets no answer, and this service logs nothing.
+  Its scope is `named` and names that one project, because the listener refuses any other from a daemon, and a row with another scope is refused.
+  The auth service gives the right to send only to a daemon whose entry is `daemon/-/-`, for each project of its account.
+  NATS refuses the publish of any other daemon: its NATS client reports `Permissions Violation for Publish`, the send gets no answer, and this service logs nothing.
+  The same entry lets a daemon ask who holds a role, but this release of the service answers no such question.
 
 - **An operator** needs a row too, but no entry of the auth service lets an operator publish a send.
 
@@ -64,7 +66,7 @@ A hub with no auth callout gets no role service: there each client could speak f
 | --- | --- | --- |
 | The role service | `role-service/-/*=<account>` | It takes sends, hands them over and answers them. |
 | A Dispatch | `dispatch/<machine id>/*=<account>`, the entry that it has already | It may send as `dispatch`, `<machine id>`. A machine id that holds a dot gives no right to send. |
-| A Legion daemon | `daemon/-/*=<account>`, the entry that it has already | Nothing: the auth service gives no daemon the right to send yet. |
+| A Legion daemon | `daemon/-/-=<account>`. With `daemon/-/*` it cannot send. `daemon/-/-` also lets the daemon read the events of private projects only where they are its own. | It may send as `daemon`, `<project token>`, for each project of its account, once it has its row in `ENVOY_ROLE_TRUSTED_SCOPES` too. |
 | A listener | `listener/<machine id>/*=<account>` or `webhook-listener/<machine id>/*=<account>`, the entry that it has already | It takes hand-overs. |
 
 A Dispatch and a session need no setting of the role service: the entry gives the one its right, and its own token the other.
@@ -76,7 +78,7 @@ Move in this order, so that each program finds what it uses:
 2. The listeners.
    Wait until one has `envoy_listener_role_pass_subscribed` at 1.
    The Envoy image's label `org.cybermonklabs.envoy.role-rules` tells a deployment beforehand what the image's listener does with role sends, so that it can refuse one that takes no hand-overs: `0` takes them, and an image with no label does not.
-   The release whose listener promises more raises the value (`native.RoleRules`, which lists what each value promises), with the label in `docker/Dockerfile` and in `image_targets.bzl`.
+   The release whose listener promises more raises the value (`rolerules.RoleRules`, which lists what each value promises), with the label in `docker/Dockerfile`.
 
 3. The role service.
    Wait until `/readyz` answers 200.
@@ -155,12 +157,25 @@ The listener's answer becomes the send's answer:
 | An acceptance that names no message, or that a send answer cannot carry, and a refusal whose body cannot be read | `unavailable`, `maybe_stored` |
 | Any other refusal | an error with the listener's status and text |
 
+Two messages of sessions under one id that name no source session count as one, whoever sent them, where their text, payload, `in_reply_to`, `supersedes`, `urgency` and `expects_reply` are the same, because nothing in the stored message tells the senders apart.
+So the second is answered as a repeat of the first, and not with `key_taken`.
+`expires_at` does not count, because a sender may compute it anew for each try.
+The role does not count either: the same message under one id to two roles that one session holds reaches that session once.
+A Legion daemon's key is an exception: a session that sends the daemon's words under it gets `key_taken`.
+The daemon itself is known by its words under that key, on this way and on the listener's own route, where the stored copy names the daemon's own session or none.
+A message of Dispatch is known by its source event, and not by these fields.
+
 The service waits `native.RolePassWait` for that answer, so a caller waits longer.
 No answer in that time is `unavailable`, `maybe_stored`: the caller repeats the send under the same id.
 With no listener, or with 32 sends already running, the answer is `unavailable` at once and nothing was handed over.
 
 A message of Dispatch does not overtake an older one that is kept for the role without a keep time of its own.
-Where one still waits when the role's holder is back, the listener hands that one over first.
+A session's message to a project's controller has such a time: the listener keeps it for 3 hours where that session is proven and named as its source.
+So a later message of Dispatch can reach a controller that comes back before it.
+A stack whose Legion daemon says that it answers for its stopped agents is an exception, and no daemon says so today.
+There the daemon takes a comment or a message for a stopped agent at once, so the agent can have it before an older event.
+Everywhere else it is kept behind the older one, and the listener reports a wake for the role.
+Where an older message still waits when the role's holder is back, the listener hands that one over first.
 If that takes longer than the 4 seconds that a send has, the answer is `unavailable` and nothing of the new message is stored.
 If the holder goes silent again meanwhile, the new message is kept behind the older one, and the answer is `stored`.
 The answer is `maybe_stored` instead where the listener cannot settle within 2 seconds whether a new holder has the message, or where an earlier forward of it may be stored already.
@@ -169,9 +184,12 @@ A kept message that NATS can read and no listener can hand over holds the later 
 That listener ends it, with a notice to its sender.
 A message that Dispatch sends again does not wait for its own kept copy.
 A message also does not wait where NATS lists a kept message of the role, or the record of how far they are handed over, and cannot read it, because the listener could then hand none of them over.
+The same holds for another role's kept message that lies before this role's next one, because the listener finds that one by reading the kept messages of all roles in turn.
 It is forwarded, or kept and answered `stored` where the role has no live holder.
 A kept message that had not reached the holder yet can arrive after newer ones once NATS reads the lane again.
-The listener logs `listener role send does not wait for its role's kept messages: NATS lists a message of their lane and cannot read it`: check the storage of the stream's leader.
+The listener logs `listener role send does not wait for its role's kept messages: NATS lists a kept message, of this role or another, and cannot read it`: check the storage of the stream's leader.
+A damaged message with a keep time of its own does hold others up: the listener tries it again for up to 10 minutes while it hands the role's messages over.
+In that time a message can wait behind an older one that NATS can read, and one for a role whose holder is silent can be answered `maybe_stored`.
 
 ## HTTP routes
 
@@ -206,8 +224,8 @@ The log line of a send has the same `caller_kind`, `outcome` and `reason`, and t
 | `unavailable`, `too_many_sends` | 32 sends ran in this process already. | With `no_answer` beside it, repair the slow listener. Alone, run more processes of this service. |
 | `unavailable`, `unreadable_answer` | A listener's answer, a refusal among them, is one that this release cannot read or pass on. | Compare the releases of the two. |
 | `unavailable`, `sender_rate_limited` | One sender spent its limit at the listener. | Find the `caller` in the log. The service itself needs nothing. |
-| `unavailable`, `listener_unavailable` | The listener answered `503`: it is at its own bound, it stops, or NATS did not answer it. | Read which in the listener's log line. A few at a listener's restart are normal. |
-| `unavailable`, `listener_maybe_stored` | NATS did not confirm the listener's write, or the listener kept the message and could not tell whether the role's new holder has it. | Check JetStream, and read the listener's `kept role drain` lines for the role. The callers repeat the send under the same id. |
+| `unavailable`, `listener_unavailable` | The listener answered `503`: it is at its own bound, it stops, NATS did not answer it, or the stream is full and refused to keep a message of Dispatch. | Read which in the listener's log line. A few at a listener's restart are normal. |
+| `unavailable`, `listener_maybe_stored` | NATS did not confirm the listener's write, the listener kept the message and could not tell whether the role's new holder has it, or the stream knows the message and no copy of it can be read. | Check JetStream, and read the listener's `kept role drain` lines for the role. The callers repeat the send under the same id. |
 | `unavailable`, `listener_failed` | The listener answered another `5xx`, such as `500` for a role record that it cannot read and `504` for a message that was not stored in time. | Read the listener's log line. `listener role send ended behind an older message that is kept for its role` names the event that is in the way (`older_event_id`, `older_sequence`) and its age: read the listeners' `kept role drain` lines for that role. `listener role send ended because it could not read its role's kept messages` has NATS's error: check JetStream. |
 | `unavailable`, `listener_publish_denied` | NATS denied the listener's own publish. | Check the listener's entry in `BROKER_NATS_SERVICES` and the release of the auth service. |
 | `error`, `invalid_request` | The request, its envelope or its id is wrong, or its source is not the caller's own. | Correct the caller's program. The log's `error` says what is wrong. |

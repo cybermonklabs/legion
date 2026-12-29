@@ -64,21 +64,19 @@ func passedRepeat(ctx context.Context, item contracts.Envelope) func(held contra
 			return held.Source == "dispatch" && (item.SourceEventID != "" && held.SourceEventID == item.SourceEventID ||
 				!strings.HasPrefix(held.DedupeKey, bus.PublishDedupePrefix) || namesMention(item, held.DedupeKey))
 		}
-	case native.RoleCallerDaemon:
-		return func(held contracts.Envelope) bool {
-			return contracts.IsLegionDaemonKey(item.DedupeKey) && sameTextOfNoSession(item, held)
-		}
 	case native.RoleCallerSession:
 		return func(held contracts.Envelope) bool {
-			return item.SourceSession == "" && !contracts.IsLegionDaemonKey(item.DedupeKey) && sameTextOfNoSession(item, held)
+			return item.SourceSession == "" && held.SourceSession == "" && !contracts.IsLegionDaemonKey(item.DedupeKey) && sameMessage(item, held)
 		}
 	}
 	return nil
 }
 
-func sameTextOfNoSession(item, held contracts.Envelope) bool {
-	return held.Source == item.Source && held.SourceSession == "" &&
-		held.PayloadSummary == item.PayloadSummary && held.Payload == item.Payload
+func sameMessage(item, held contracts.Envelope) bool {
+	return held.Source == item.Source &&
+		held.PayloadSummary == item.PayloadSummary && held.Payload == item.Payload &&
+		held.InReplyTo == item.InReplyTo && held.Supersedes == item.Supersedes &&
+		held.Urgency == item.Urgency && held.ExpectsReply == item.ExpectsReply
 }
 
 func namesMention(item contracts.Envelope, key string) bool {
@@ -169,8 +167,7 @@ func passedPublishRequest(envelope contracts.Envelope) (listenerwire.PublishRequ
 	return request, err
 }
 
-func (s *roleSend) keepForNextHolder() (keptRoleCopy, error) {
-	retention := bus.ForwardKeep(s.item.Topic, s.retention)
+func (s *roleSend) keepForNextHolder(retention bus.Keep) (keptRoleCopy, error) {
 	if s.vouched == nil {
 		return keepForNextHolder(*s.d.delivery, s.role, s.item, retention)
 	}
@@ -211,12 +208,13 @@ func (s *roleSend) behindKept(ctx context.Context) bool {
 }
 
 func (s *roleSend) readOlderKept(ctx context.Context) (*olderKept, error) {
-	client, lane := s.d.delivery.client, keptLane{role: s.role}
-	head, err := readKeptLaneHead(ctx, client, lane)
+	cfg, lane := *s.d.delivery, keptLane{role: s.role}
+	head, err := readKeptLaneHead(ctx, cfg.client, lane)
 	if err != nil || !head.left {
 		return nil, err
 	}
-	stored, err := nextKeptCopyOn(ctx, client, lane, head.cursor.Kept)
+	stored, searched, err := nextKeptCopyOn(ctx, cfg, lane, head.cursor.Kept, s.searched)
+	s.searched = searched
 	if err != nil {
 		return nil, err
 	}
@@ -232,7 +230,7 @@ func (s *roleSend) passUnreadKept(err error) {
 		return
 	}
 	s.warnedUnread = true
-	s.d.delivery.logger.LogEvent(slog.LevelWarn, "listener role send does not wait for its role's kept messages: NATS lists a message of their lane and cannot read it",
+	s.d.delivery.logger.LogEvent(slog.LevelWarn, "listener role send does not wait for its role's kept messages: NATS lists a kept message, of this role or another, and cannot read it",
 		slog.String("role", s.role), slog.String("event_id", s.item.EventID), slog.String("error", err.Error()))
 }
 

@@ -13,7 +13,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
@@ -227,6 +229,9 @@ type Executor struct {
 	Store    secretstore.Reader
 	GitHub   secrets.GitHubApp
 	Bindings map[string]Binding
+	// Log takes the github_quota_refusal and github_quota_inspection_gap lines of each 403 or 429
+	// GitHub gives an App operation (githubrate.LogRefusal); nil writes them to slog's default.
+	Log *slog.Logger
 }
 
 func (e *Executor) Do(ctx context.Context, caller string, call Call) (Answer, error) {
@@ -252,6 +257,8 @@ func (e *Executor) Do(ctx context.Context, caller string, call Call) (Answer, er
 	}
 	defer response.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(response.Body, wire.AppOperationAnswerLimit+1))
+	githubrate.LogRefusal(e.Log, githubrate.AppKey(binding.AppID), binding.AppID, call.Request.Path, response.StatusCode, response.Header,
+		body, err == nil && len(body) <= wire.AppOperationAnswerLimit, time.Now())
 	switch {
 	case err != nil:
 		return Answer{}, secrets.AppFailure(ctx, ErrIncomplete, call.Request, err)

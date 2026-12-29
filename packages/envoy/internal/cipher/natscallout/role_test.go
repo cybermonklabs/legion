@@ -60,9 +60,14 @@ func sessionAnswer(t testing.TB, s *session) natsgrant.Permissions {
 	t.Helper()
 	grant, err := natsgrant.Session(s.id)
 	require.NoError(t, err)
+	return joined(grant, roleSends(t, s))
+}
+
+func roleSends(t testing.TB, s *session) natsgrant.Permissions {
+	t.Helper()
 	sends, err := natsgrant.RoleSession(s.id, roleContextID(t, s))
 	require.NoError(t, err)
-	return joined(grant, sends)
+	return sends
 }
 
 func roleSubjects(t testing.TB, s *session) (send, reply string) {
@@ -742,6 +747,7 @@ func TestOnlyTheRoleServicesUserAndAccountGetItsGrant(t *testing.T) {
 	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
 		"role-service": {account: roleServiceAccount, issued: now, expiry: now.Add(time.Hour)},
 		"foreign":      {account: foreign, issued: now, expiry: now.Add(time.Hour)},
+		"two-hours":    {account: roleServiceAccount, issued: now, expiry: now.Add(2 * time.Hour)},
 	})}
 	deps.Now = func() time.Time { return now }
 	services := roleServices(t)
@@ -759,6 +765,10 @@ func TestOnlyTheRoleServicesUserAndAccountGetItsGrant(t *testing.T) {
 	requireNotListed(t, err, "service not listed: "+roleServiceAccount)
 	_, err = Decide(t.Context(), deps, services, request("role-service", "foreign"))
 	requireNotListed(t, err, "service not listed: "+foreign+" as user role-service")
+	_, err = Decide(t.Context(), deps, services, request("role-service", "two-hours"))
+	var refusal *Refusal
+	require.ErrorAs(t, err, &refusal)
+	require.Equal(t, labelTokenTooLong, refusal.Label, "the token's own life is judged, not the login's")
 }
 
 func TestOnlyAnAllProjectListenerEntryHoldsTheHandOver(t *testing.T) {

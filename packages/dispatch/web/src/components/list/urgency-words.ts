@@ -1,13 +1,5 @@
 import type { AskUrgency } from "../../api/types";
-import { askBlockTint, askUrgencyAccent, badgeHigh, badgeLow, badgeMed } from "../../theme/classes";
-import { badgeBlocking } from "../../theme/shell-classes";
-
-export const URGENCY_BADGES: Record<AskUrgency, { bg: string; text: string }> = {
-  blocking: badgeBlocking,
-  high: badgeHigh,
-  low: badgeLow,
-  med: badgeMed,
-};
+import { askBlockTint, askUrgencyAccent } from "../../theme/classes";
 
 export const URGENCY_LABELS: Record<AskUrgency, string> = {
   blocking: "Blocking",
@@ -24,9 +16,9 @@ export function askUrgency(value: string): AskUrgency {
 
 const PAGE_URGENCY_ACCENT: Record<AskUrgency, string> = {
   blocking: "border-l-page-failed",
-  high: "border-l-page-waiting",
+  high: "border-l-page-hair",
   low: "border-l-page-hair",
-  med: "border-l-page-question",
+  med: "border-l-page-hair",
 };
 
 export function urgencyAccent(urgency: AskUrgency, surface: "main" | "page"): string {

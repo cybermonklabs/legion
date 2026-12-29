@@ -733,7 +733,7 @@ func TestAnEventDoesNotWaitForAKeptMessageThatNATSCannotRead(t *testing.T) {
 		waits   bool
 	}{
 		{"the last one, which the holder has already", bustest.LastRead, bus.KeptRoleSubject(passRole), false},
-		{"the next one, where the last one can be read", bustest.NextRead, bus.KeptRoleSubject(passRole), true},
+		{"the next one, where the last one can be read", bustest.NextRead, bus.KeptTopicPrefix + ">", true},
 		{"the lane's cursor", bustest.LastRead, bus.KeptRoleCursorSubject(passRole), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -753,7 +753,7 @@ func TestAnEventDoesNotWaitForAKeptMessageThatNATSCannotRead(t *testing.T) {
 			}
 			reads.Fail(row.read, row.subject, -1)
 			receivePassed(t, "the second event", rig.start(t, passOf(t, passDispatch(), second))).require(t, "the second event", http.StatusOK)
-			if logged := logLines(rig.harness.logs.String(), "listener role send does not wait for its role's kept messages: NATS lists a message of their lane and cannot read it"); len(logged) != 1 {
+			if logged := logLines(rig.harness.logs.String(), "listener role send does not wait for its role's kept messages: NATS lists a kept message, of this role or another, and cannot read it"); len(logged) != 1 {
 				t.Fatalf("the log has %d lines on the message that NATS cannot read, want 1: %v", len(logged), logged)
 			}
 			reads.Heal()
@@ -766,11 +766,15 @@ func TestAnEventDoesNotWaitForAKeptMessageThatNATSCannotRead(t *testing.T) {
 
 func TestAnEventGoesOnWhereNATSCannotReadTheKeptMessageThatItWaitsFor(t *testing.T) {
 	t.Parallel()
-	for name, read := range map[string]bustest.ReadKind{
-		"the last one": bustest.LastRead,
-		"the next one, where the last one can be read": bustest.NextRead,
+	for _, row := range []struct {
+		name    string
+		read    bustest.ReadKind
+		subject string
+	}{
+		{"the last one", bustest.LastRead, bus.KeptRoleSubject(passRole)},
+		{"the next one, where the last one can be read", bustest.NextRead, bus.KeptTopicPrefix + ">"},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			reads := bustest.StartUnreadableReads(t, testnats.URL(t))
 			rig := newPassRigWith(t, rolePassMaxInFlight, privateRigOptions{url: reads.URL()})
@@ -793,12 +797,12 @@ func TestAnEventGoesOnWhereNATSCannotReadTheKeptMessageThatItWaitsFor(t *testing
 			rig.comesBack(t)
 			request := passOf(t, passDispatch(), second)
 			answered := rig.waitsBehindKept(t, request)
-			reads.Fail(read, bus.KeptRoleSubject(passRole), -1)
+			reads.Fail(row.read, row.subject, -1)
 			testwait.Receive(t, "the second event's second forward", secondTry)
 			rig.requireWindowEnds(t, "the second event", answered)
 			for line, want := range map[string]int{
-				"listener role send does not wait for its role's kept messages: NATS lists a message of their lane and cannot read it": 1,
-				"listener role send ended behind an older message that is kept for its role":                                           0,
+				"listener role send does not wait for its role's kept messages: NATS lists a kept message, of this role or another, and cannot read it": 1,
+				"listener role send ended behind an older message that is kept for its role":                                                            0,
 			} {
 				if logged := logLines(rig.harness.logs.String(), line); len(logged) != want {
 					t.Fatalf("the log has %d lines %q, want %d: %v", len(logged), line, want, logged)
@@ -822,7 +826,7 @@ func TestAnEventForASilentHolderIsKeptAtOnceWhereNATSCannotReadTheKeptLane(t *te
 		drained bool
 	}{
 		{"the lane's cursor", bustest.LastRead, bus.KeptRoleCursorSubject(passRole), true},
-		{"the next kept message", bustest.NextRead, bus.KeptRoleSubject(passRole), false},
+		{"the next kept message", bustest.NextRead, bus.KeptTopicPrefix + ">", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,10 +20,13 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -48,6 +53,7 @@ func withoutOwnID(t *testing.T, item contracts.Envelope) map[string]any {
 func TestAHandOverAnswersAndStoresAsThePublishRouteDoesForItsCaller(t *testing.T) {
 	t.Parallel()
 	const privateRole = "legion-priv-priv-9-reviewer"
+	subagent := contracts.TaskSubagentPrefix + base64.RawURLEncoding.EncodeToString([]byte(passSender)) + "~Worker"
 	for _, row := range []struct {
 		name      string
 		role      string
@@ -60,6 +66,7 @@ func TestAHandOverAnswersAndStoresAsThePublishRouteDoesForItsCaller(t *testing.T
 		connected bool
 		arrange   func(t *testing.T, rig *passRig)
 		subject   string
+		keepFor   time.Duration
 		status    int
 		stored    int
 		says      string
@@ -69,6 +76,7 @@ func TestAHandOverAnswersAndStoresAsThePublishRouteDoesForItsCaller(t *testing.T
 		{name: "a live holder", arrange: func(t *testing.T, rig *passRig) { rig.claimed(t, passHolder, passRole, "INFRA") },
 			subject: contracts.LegacyAgentSubject(passHolder), status: http.StatusOK, stored: 2, says: passHolder},
 		{name: "no holder", status: http.StatusAccepted, stored: 2},
+		{name: "a controller without a holder", role: contracts.ControllerRoleToken("infra"), keepFor: directControllerKeepWindow, status: http.StatusAccepted, stored: 2},
 		{name: "a lapsed holder", arrange: func(t *testing.T, rig *passRig) {
 			rig.claimed(t, passHolder, passRole, "INFRA")
 			rig.deregister(t, passHolder, "")
@@ -85,11 +93,11 @@ func TestAHandOverAnswersAndStoresAsThePublishRouteDoesForItsCaller(t *testing.T
 			rig.makePrivate(t, "PRIV")
 		}, role: "reviewers", subject: contracts.LegacyAgentSubject(passHolder), status: http.StatusOK, stored: 2, hides: passHolder},
 		{name: "another session as the source", session: passOther, status: http.StatusForbidden, says: "source_session"},
+		{name: "a task subagent's address as the source", session: subagent, status: http.StatusForbidden, says: subagent},
 		{name: "no source session", session: "-", status: http.StatusNotFound, code: listenerwire.CodeRoleNotKept},
 		{name: "Dispatch as the source", source: "dispatch", status: http.StatusBadRequest},
 		{name: "a mode that the holder does not take", payload: `{"delivery":{"mode":"steer"}}`,
 			arrange: func(t *testing.T, rig *passRig) { rig.claimed(t, passHolder, passRole, "INFRA") }, status: http.StatusForbidden, says: `"reason":"capability"`},
-		{name: "an empty message", message: " ", status: http.StatusBadRequest},
 		{name: "a reserved key", key: roleForwardDedupePrefix + "own-", status: http.StatusBadRequest},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -117,7 +125,7 @@ func TestAHandOverAnswersAndStoresAsThePublishRouteDoesForItsCaller(t *testing.T
 				row.key = bus.PublishDedupePrefix
 			}
 			if row.subject == "" {
-				row.subject = bus.KeptRoleSubject(row.role)
+				row.subject = keptLane{role: row.role, keepFor: row.keepFor}.subject()
 			}
 			if row.arrange != nil {
 				row.arrange(t, rig)
@@ -164,8 +172,57 @@ func TestAHandOverAnswersAndStoresAsThePublishRouteDoesForItsCaller(t *testing.T
 			}
 			if row.status == http.StatusAccepted {
 				rig.requireKeptWakes(t, row.role, 2)
+				for i, stored := range rig.stored(t, row.subject) {
+					until, want := []passedAs{routed, passed}[i].taken.KeptUntil, stored.Time.Add(cmp.Or(row.keepFor, listenerRoleKeepWindow)).UnixMilli()
+					if until != want {
+						t.Errorf("send %d was answered kept until %d, want %d", i, until, want)
+					}
+				}
 			}
 		})
+	}
+}
+
+func TestAMessageThatNoReaderTakesIsRefusedOverTheRouteAndTheHandOver(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	nanoseconds := time.Now().Add(time.Hour).UnixNano()
+	for _, row := range []struct {
+		name          string
+		change        func(item *contracts.Envelope)
+		fields        map[string]any // of the route's request, beside what it takes from the envelope
+		route, handed string         // what each refusal names
+	}{
+		{"a blank text", func(item *contracts.Envelope) { item.PayloadSummary = " " }, nil, "message", "payload_summary is blank"},
+		{"a time in nanoseconds", func(item *contracts.Envelope) { item.ExpiresAt = &nanoseconds },
+			map[string]any{"expires_at": nanoseconds}, "expires_at", "expires_at must be a whole number"},
+	} {
+		sound := passEnvelope(passRole, "agent", passSender, "no-reader-"+id.New(), "both ways")
+		item := sound
+		row.change(&item)
+		var handed map[string]any
+		if err := json.Unmarshal(encodedPass(t, passOf(t, passSession(passSender, "INFRA"), sound)), &handed); err != nil {
+			t.Fatal(err)
+		}
+		handed["envelope"] = string(marshalListenerEnvelope(t, item))
+		body, err := json.Marshal(handed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, way := range []struct {
+			name, says string
+			answer     passedAs
+		}{
+			{"the publish route", row.route, rig.route(t, rig.token, item, row.fields)},
+			{"the hand-over", row.handed, rig.askRaw(t, body)},
+		} {
+			if way.answer.status != http.StatusBadRequest || !strings.Contains(way.answer.body, way.says) {
+				t.Errorf("%s answered %s with %d %s, want 400 and %q", way.name, row.name, way.answer.status, way.answer.body, way.says)
+			}
+		}
+	}
+	if copies := rig.keptCopies(t, passRole); len(copies) != 0 {
+		t.Errorf("the lane holds %+v, want nothing", copies)
 	}
 }
 
@@ -174,6 +231,15 @@ func TestOneIDOverTheRouteAndTheHandOverStoresOneMessage(t *testing.T) {
 	rig := newPassRig(t)
 	rig.broker.Says("daemon", daemonAnswer("INFRA", "ada@example.com", rig.caller.JKT()))
 	n := 0
+	routeAsSession := func(t *testing.T, item contracts.Envelope) passedAs { return rig.route(t, rig.token, item, nil) }
+	notice := func(role string) contracts.Envelope {
+		item := passEnvelope(role, "agent", "", "legion-notice:"+id.New(), "one notice")
+		item.Payload = `{"notice":1}`
+		return item
+	}
+	routeAsDaemon := func(t *testing.T, item contracts.Envelope) passedAs {
+		return rig.route(t, "daemon", item, map[string]any{"keep": false, "handoff": false})
+	}
 	for _, sender := range []struct {
 		name   string
 		caller native.VerifiedDelegatedCaller
@@ -181,32 +247,41 @@ func TestOneIDOverTheRouteAndTheHandOverStoresOneMessage(t *testing.T) {
 		route  func(t *testing.T, item contracts.Envelope) passedAs
 
 		routeKnowsItsRepeat bool
+		toController        bool
 	}{
 		{"a session's idempotency key", passSession(passSender, "INFRA"),
 			func(role string) contracts.Envelope {
 				return passEnvelope(role, "agent", passSender, bus.PublishDedupePrefix+id.New(), "one id")
 			},
-			func(t *testing.T, item contracts.Envelope) passedAs { return rig.route(t, rig.token, item, nil) }, true},
+			routeAsSession, true, false},
 		{"a session's dedupe key", passSession(passSender, "INFRA"),
 			func(role string) contracts.Envelope {
 				return passEnvelope(role, "agent", passSender, "own-key-"+id.New(), "one id")
 			},
-			func(t *testing.T, item contracts.Envelope) passedAs { return rig.route(t, rig.token, item, nil) }, true},
-		{"the daemon's notice", passDaemon("INFRA"),
+			routeAsSession, true, false},
+		{"a session's message to a controller", passSession(passSender, "INFRA"),
 			func(role string) contracts.Envelope {
-				item := passEnvelope(role, "agent", "", "legion-notice:"+id.New(), "one notice")
-				item.Payload = `{"notice":1}`
-				return item
+				return passEnvelope(role, "agent", passSender, "to-a-controller-"+id.New(), "one id")
 			},
+			routeAsSession, true, true},
+		{"the daemon's notice", passDaemon("INFRA"), notice, routeAsDaemon, true, false},
+		{"the notice of a daemon that names itself on its own route", passDaemon("INFRA"), notice,
 			func(t *testing.T, item contracts.Envelope) passedAs {
-				return rig.route(t, "daemon", item, map[string]any{"keep": false, "handoff": false})
-			}, false},
+				item.SourceSession = ciphertoken.LegionDaemonSessionPrefix + "INFRA"
+				return routeAsDaemon(t, item)
+			}, true, false},
+		{"the notice of a daemon that names itself both ways", passDaemon("INFRA"),
+			func(role string) contracts.Envelope {
+				item := notice(role)
+				item.SourceSession = ciphertoken.LegionDaemonSessionPrefix + "INFRA"
+				return item
+			}, routeAsDaemon, true, false},
 		{"Dispatch's post", passDispatch(),
 			func(role string) contracts.Envelope {
 				item := passEnvelope(role, "dispatch", "", bus.PublishDedupePrefix+id.New(), "one post")
 				item.SourceEventID = bus.DispatchPostEventID(deliveredPost)
 				return item
-			}, rig.routeAsDispatch, false},
+			}, rig.routeAsDispatch, false, false},
 	} {
 		for _, held := range []bool{true, false} {
 			if !held && sender.caller.Kind == native.RoleCallerDaemon {
@@ -215,8 +290,13 @@ func TestOneIDOverTheRouteAndTheHandOverStoresOneMessage(t *testing.T) {
 			for _, routeFirst := range []bool{true, false} {
 				n++
 				role, holder := fmt.Sprintf("legion-infra-infra-%d-reviewer", 900+n), fmt.Sprintf("ses_pass_one_id_%d", n)
+				kept := keptLane{role: role}
+				if sender.toController {
+					role = contracts.ControllerRoleToken(fmt.Sprintf("one%d", n))
+					kept = keptLane{role: role, keepFor: directControllerKeepWindow}
+				}
 				t.Run(fmt.Sprintf("%s, held %t, route first %t", sender.name, held, routeFirst), func(t *testing.T) {
-					subject, status := bus.KeptRoleSubject(role), http.StatusAccepted
+					subject, status := kept.subject(), http.StatusAccepted
 					if held {
 						subject, status = contracts.LegacyAgentSubject(holder), http.StatusOK
 						rig.claimed(t, holder, role, "INFRA")
@@ -238,6 +318,55 @@ func TestOneIDOverTheRouteAndTheHandOverStoresOneMessage(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+func TestAHandOverToAControllerKeepsOnlyAProvedSessionsMessageLonger(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		caller native.VerifiedDelegatedCaller
+		item   func(role string) contracts.Envelope
+	}{
+		"Dispatch's post":  {passDispatch(), passPost},
+		"an issue's event": {passDispatch(), passEvent},
+		"a session without a name": {passSession(passSender, "INFRA"), func(role string) contracts.Envelope {
+			return passEnvelope(role, "agent", "", "no-name-"+id.New(), "a message that names no session")
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPassRig(t)
+			rig.deps.keepRoleWithoutSourceSession = true
+			role := contracts.ControllerRoleToken("infra")
+			rig.send(t, passOf(t, row.caller, row.item(role))).require(t, "the message to the controller", http.StatusAccepted)
+			rig.one(t, bus.KeptRoleSubject(role))
+			if longer := rig.copies(t, bus.KeptRoleForSubject(directControllerKeepWindow, role)); len(longer) != 0 {
+				t.Fatalf("the stream keeps %+v for %s, want nothing there", longer, directControllerKeepWindow)
+			}
+		})
+	}
+}
+
+func TestADaemonsHandOverUnderAnOutboxKeyOwesNoReceiptAndKeepsNothing(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	rig.broker.Says("daemon", daemonAnswer("INFRA", "ada@example.com", rig.caller.JKT()))
+	item := func() contracts.Envelope {
+		return passEnvelope(passRole, "agent", "", "legion-outbox:"+id.New(), "the daemon's task")
+	}
+	rig.send(t, passOf(t, passDaemon("INFRA"), item())).require(t, "the daemon's task for a role that nobody holds", http.StatusNotFound)
+	if kept := rig.keptCopies(t, passRole); len(kept) != 0 {
+		t.Fatalf("the stream keeps %+v, want nothing", kept)
+	}
+	rig.claimed(t, passHolder, passRole, "INFRA")
+	rig.route(t, "daemon", item(), nil).require(t, "the daemon's task on its own route", http.StatusOK)
+	rig.send(t, passOf(t, passDaemon("INFRA"), item())).require(t, "the daemon's task, handed over", http.StatusOK)
+	forwards := rig.stored(t, contracts.LegacyAgentSubject(passHolder))
+	if len(forwards) != 2 {
+		t.Fatalf("the holder was sent %d messages, want 2", len(forwards))
+	}
+	if routed, passed := forwards[0].Keep.Receipt, forwards[1].Keep.Receipt; routed.Project != "INFRA" || passed != (bus.KeptReceipt{}) {
+		t.Fatalf("the route's forward owes the receipt %+v and the hand-over's %+v, want one to INFRA and none", routed, passed)
 	}
 }
 
@@ -307,6 +436,17 @@ func TestARepeatOverTheHandOverIsKnownAsItsCallersOwnOnlyByWhatThatCallerWrote(t
 		rig.route(t, rig.token, forged, nil).require(t, "the session's forged notice", http.StatusOK)
 		rig.send(t, passOf(t, passDaemon("INFRA"), item)).requireKeyTaken(t, "the daemon's notice", "a forged notice")
 	})
+	t.Run("the words of another project's daemon under the daemon's key", func(t *testing.T) {
+		t.Parallel()
+		rig := newPassRig(t)
+		rig.broker.Says("other-daemon", daemonAnswer("OTHER", "ada@example.com", rig.caller.JKT()))
+		rig.claimed(t, passHolder, passRole, "INFRA")
+		item := passEnvelope(passRole, "agent", "", "legion-notice:"+id.New(), "the daemon's notice")
+		others := item
+		others.SourceSession = ciphertoken.LegionDaemonSessionPrefix + "OTHER"
+		rig.route(t, "other-daemon", others, map[string]any{"keep": false, "handoff": false}).require(t, "the other daemon's notice", http.StatusOK)
+		rig.send(t, passOf(t, passDaemon("INFRA"), item)).requireKeyTaken(t, "the daemon's notice", item.PayloadSummary)
+	})
 	t.Run("another post under Dispatch's key", func(t *testing.T) {
 		t.Parallel()
 		rig := newPassRig(t)
@@ -324,11 +464,17 @@ func TestARepeatOverTheHandOverIsKnownAsItsCallersOwnOnlyByWhatThatCallerWrote(t
 		rig := newPassRig(t)
 		rig.claimed(t, passHolder, passRole, "INFRA")
 		item := passEnvelope(passRole, "agent", "", "unsigned-"+id.New(), "the first sender's words")
+		item.InReplyTo, item.Supersedes, item.Urgency, item.ExpectsReply = "an-earlier-event", "an-older-event", "high", contracts.ExpectsReplyOptional
 		first := rig.send(t, passOf(t, passSession(passSender, "INFRA"), item)).require(t, "the send", http.StatusOK)
 		rig.send(t, passOf(t, passSession(passSender, "INFRA"), item)).requireOwnRepeat(t, "the same send again", first.taken.EventID)
 		for name, change := range map[string]func(item *contracts.Envelope){
 			"other words":                          func(item *contracts.Envelope) { item.PayloadSummary = "other words" },
 			"another payload":                      func(item *contracts.Envelope) { item.Payload = `{"other":true}` },
+			"an answer to another message":         func(item *contracts.Envelope) { item.InReplyTo = "another-event" },
+			"no answer to any message":             func(item *contracts.Envelope) { item.InReplyTo = "" },
+			"another message replaced":             func(item *contracts.Envelope) { item.Supersedes = "another-event" },
+			"another urgency":                      func(item *contracts.Envelope) { item.Urgency = "low" },
+			"no reply expected":                    func(item *contracts.Envelope) { item.ExpectsReply = contracts.ExpectsReplyUnset },
 			"the same words from a session's name": func(item *contracts.Envelope) { item.SourceSession = passOther },
 		} {
 			next := item
@@ -373,7 +519,7 @@ func TestARepeatOverTheHandOverIsKnownAsItsCallersOwnOnlyByWhatThatCallerWrote(t
 			if err != nil {
 				t.Fatal(err)
 			}
-			if passedRepeat(ctx, item)(held) {
+			if senderOf((&http.Request{}).WithContext(ctx), item).mayRead(held) {
 				t.Errorf("the comment counts as the message of %s that names its key", name)
 			}
 		}
@@ -929,7 +1075,7 @@ func TestAHandOverWhoseTryMayBeStoredIsAnsweredMaybeStored(t *testing.T) {
 		rig.loseAKeepsAck(t)
 		exceptions := exceptionProbe(t, rig.harness.client)
 		request := passOf(t, passSession(passSender, "INFRA"), words("kept, and not acknowledged"))
-		rig.requireMaybeStored(t, "the send", request, rig.send(t, request), outcomeBusUnavailable, sendDeliveryFailed)
+		rig.requireMaybeStored(t, "the send", request, rig.send(t, request), outcomeBusUnavailable, sendFailed)
 		stored := rig.one(t, bus.KeptRoleSubject(passRole))
 		if _, err := exceptions.NextMsg(100 * time.Millisecond); !errors.Is(err, natsgo.ErrTimeout) {
 			t.Fatalf("the send raised an exception that says it reached nobody (%v)", err)
@@ -1027,19 +1173,106 @@ func TestAHandOverWhoseTryMayBeStoredIsAnsweredMaybeStored(t *testing.T) {
 		request := passOf(t, passSession(passSender, "INFRA"), words("held already"))
 		rig.requireMaybeStored(t, "the send", request, rig.send(t, request), outcomeStoredCopyUnreadable, sendFailed)
 	})
+	t.Run("a forward, and another sender's message is kept for the role under the id", func(t *testing.T) {
+		t.Parallel()
+		rig := newPassRig(t)
+		key := "shared-" + id.New()
+		rig.send(t, passOf(t, passSession(passOther, "INFRA"), passEnvelope(passRole, "agent", passOther, key, "the first sender's words"))).
+			require(t, "the first sender's send", http.StatusAccepted)
+		rig.logsRead = rig.harness.logs.Len()
+		rig.holdDrains(t)
+		rig.claimed(t, passHolder, passRole, "INFRA")
+		stored, release := rig.loseAForwardsAck(t)
+		request := passOf(t, passSession(passSender, "INFRA"), passEnvelope(passRole, "agent", passSender, key, "the second sender's words"))
+		answered := rig.start(t, request)
+		testwait.Receive(t, "the forward that is stored", stored)
+		rig.released(t, passHolder, passRole)
+		release()
+		rig.requireMaybeStored(t, "the send", request, receivePassed(t, "the send", answered), outcomeBusUnavailable, sendDeliveryFailed)
+		if held := rig.one(t, contracts.LegacyAgentSubject(passHolder)); held.PayloadSummary != "the second sender's words" {
+			t.Fatalf("%s holds %q, want the send that was answered maybe_stored", passHolder, held.PayloadSummary)
+		}
+		takenFromTheHoldersMail := func(item contracts.Envelope) bool { return strings.HasPrefix(item.DedupeKey, takenFrameKeyPrefix) }
+		if sent := slices.DeleteFunc(rig.copies(t, bus.KeptRoleSubject(passRole)), takenFromTheHoldersMail); len(sent) != 1 || sent[0].PayloadSummary != "the first sender's words" {
+			t.Fatalf("the sends kept %+v, want the first sender's message alone", sent)
+		}
+	})
+	t.Run("a forward, and the role's daemon has another sender's message under the id", func(t *testing.T) {
+		t.Parallel()
+		rig := newPassRig(t)
+		const agent, next = "ses_pass_stopped_agent", "ses_pass_next"
+		rig.legionAnswers(t, "infra", "INFRA-9", "reviewer", passRole, agent)
+		key := "shared-" + id.New()
+		rig.send(t, passOf(t, passSession(passOther, "INFRA"), passEnvelope(passRole, "agent", passOther, key, "the first sender's words"))).
+			require(t, "the first sender's send", http.StatusOK)
+		rig.logsRead = rig.harness.logs.Len()
+		rig.claimed(t, next, passRole, "INFRA")
+		stored, release := rig.loseAForwardsAck(t)
+		request := passOf(t, passSession(passSender, "INFRA"), passEnvelope(passRole, "agent", passSender, key, "the second sender's words"))
+		answered := rig.start(t, request)
+		testwait.Receive(t, "the forward that is stored", stored)
+		rig.released(t, next, passRole)
+		release()
+		rig.requireMaybeStored(t, "the send", request, receivePassed(t, "the send", answered), outcomeBusUnavailable, sendDeliveryFailed)
+		if held := rig.one(t, contracts.LegacyAgentSubject(next)); held.PayloadSummary != "the second sender's words" {
+			t.Fatalf("%s holds %q, want the send that was answered maybe_stored", next, held.PayloadSummary)
+		}
+	})
+	t.Run("a keep that the stream holds already and nobody can read", func(t *testing.T) {
+		t.Parallel()
+		reads := bustest.StartUnreadableReads(t, testnats.URL(t))
+		rig := newPassRigWith(t, rolePassMaxInFlight, privateRigOptions{url: reads.URL()})
+		request := passOf(t, passSession(passSender, "INFRA"), words("kept already"))
+		rig.send(t, request).require(t, "the first send", http.StatusAccepted)
+		rig.logsRead = rig.harness.logs.Len()
+		reads.Fail(bustest.NextRead, bus.KeptTopicPrefix+">", -1)
+		rig.requireMaybeStored(t, "the same send again", request, rig.send(t, request), outcomeStoredCopyUnreadable, sendFailed)
+		reads.Heal()
+		rig.one(t, bus.KeptRoleSubject(passRole))
+	})
+	t.Run("a hand-off to the role's daemon that the stream holds already and nobody can read", func(t *testing.T) {
+		t.Parallel()
+		rig := newPassRig(t)
+		rig.legionAnswers(t, "infra", "INFRA-9", "reviewer", passRole, "ses_pass_stopped_agent")
+		rig.deps.handoff.retain = func(context.Context, string, []byte, string) (bus.StoredAck, error) {
+			return bus.StoredAck{Duplicate: true, Sequence: 1 << 40}, nil
+		}
+		request := passOf(t, passSession(passSender, "INFRA"), words("handed off already"))
+		rig.requireMaybeStored(t, "the send", request, rig.send(t, request), outcomeStoredCopyUnreadable, sendFailed)
+	})
 	t.Run("control: a keep that went nowhere", func(t *testing.T) {
 		t.Parallel()
 		rig := newPassRig(t)
-		delivery := *rig.deps.delivery
-		delivery.keepPublish = func(context.Context, string, contracts.Envelope, string, bus.Keep) (bus.StoredAck, error) {
-			return bus.StoredAck{}, natsgo.ErrNoResponders
-		}
-		rig.deps.delivery = &delivery
+		rig.keepAnswers(func() (bus.StoredAck, error) { return bus.StoredAck{}, natsgo.ErrNoResponders })
 		request := passOf(t, passSession(passSender, "INFRA"), words("kept nowhere"))
 		if answer := rig.send(t, request).require(t, "the send", http.StatusNotFound); answer.refusal.Reason != roles.Unclaimed || answer.refusal.Code != "" {
 			t.Fatalf("the send answered %s, want a refusal that says unclaimed", answer.body)
 		}
 	})
+}
+
+func TestDispatchTriesAgainAfterAKeepThatStoredNothing(t *testing.T) {
+	t.Parallel()
+	for kept, item := range map[string]contracts.Envelope{"an event": passEvent(passRole), "a comment": passPost(passRole)} {
+		for fault, err := range map[string]error{
+			"refused":      fmt.Errorf("%w: %w", bus.ErrStreamFull, &natsgo.APIError{Code: http.StatusServiceUnavailable, ErrorCode: 10077, Description: "maximum messages exceeded"}),
+			"not answered": natsgo.ErrNoResponders,
+		} {
+			t.Run(kept+" whose keep is "+fault, func(t *testing.T) {
+				t.Parallel()
+				rig := newPassRig(t)
+				answering := rig.deps.delivery
+				rig.keepAnswers(func() (bus.StoredAck, error) { return bus.StoredAck{}, err })
+				request := passOf(t, passDispatch(), item)
+				if answer := rig.send(t, request).require(t, "the send", http.StatusServiceUnavailable); answer.refusal.Code != "" {
+					t.Fatalf("the send answered %s, want a 503 that says nothing is stored", answer.body)
+				}
+				rig.deps.delivery = answering
+				rig.send(t, request).require(t, "the same send again", http.StatusAccepted)
+				rig.one(t, bus.KeptRoleSubject(passRole))
+			})
+		}
+	}
 }
 
 func TestASessionsHandOverIsReadByItsExactlyNamedMembers(t *testing.T) {

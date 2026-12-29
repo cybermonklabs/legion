@@ -99,6 +99,7 @@ type schemaAdmission struct {
 	documentSince int
 	writable      bool
 	revoked       bool
+	editor        bool
 	canWrite      SocketWriteCheck
 	earlierPage   bool
 	deletes       int64
@@ -169,6 +170,27 @@ func (a *schemaAdmissions) writable(admission *schemaAdmission, room, token stri
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return admission.writable && !admission.revoked && admission.key == schemaAdmissionKey{room: room, token: token}
+}
+
+func (a *schemaAdmissions) answered(admission *schemaAdmission, writable bool) {
+	if admission == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	admission.editor = writable
+}
+
+func (a *schemaAdmissions) editors() int64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var editors int64
+	for admission := range a.sockets {
+		if admission.editor && !admission.end.refusesMessage() {
+			editors++
+		}
+	}
+	return editors
 }
 
 // revokeUnless closes every writable socket that fleet no longer admits: it cancels the socket's
@@ -250,10 +272,6 @@ type schemaRecheckCounts struct {
 	passes, closed atomic.Int64
 }
 
-// errSchemaRevoked is the cause a re-check cancels a revoked socket's own context with. ygo
-// reads CloseCode off the cause and sends the peer that close frame before it closes the
-// connection; what that send waits for and what a peer too slow to take it reads instead are in
-// docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once".
 var errSchemaRevoked error = schemaRevoked{}
 
 // schemaRevoked is that cause's type: an error whose CloseCode ygo sends.

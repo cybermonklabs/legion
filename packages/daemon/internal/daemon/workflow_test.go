@@ -76,8 +76,12 @@ func TestTheProjectsReviewOnGitHubReachesTheEngineAndThePrompts(t *testing.T) {
 				if want == "" {
 					t.Fatalf("the %s's composition for %q is empty", role, review)
 				}
-				if got := composedText(t, p.prompts, role); got != want {
+				startup := composedText(t, p.prompts, role)
+				if startup != want {
 					t.Errorf("the %s's prompt at boot does not match its composition for %q", role, review)
+				}
+				if role == claim.RoleReviewer && strings.Contains(startup, "/pulls/<n>/reviews") {
+					t.Error("the reviewer’s startup prompt offers a GitHub review before the task supplies its verified pull")
 				}
 			}
 		})
@@ -169,7 +173,7 @@ func openWorkflowLoggedOnLogins(t *testing.T, apps config.GitHubApps, tokens log
 		Projects:   map[string]config.Project{"demo": {}},
 		GitHubApps: apps,
 	}
-	_, err := openWorkflow(context.Background(), cfg, nil, stateTestRun, "project-id", dispatch.BearerTransport("dispatch-token", nil), nil, newRepositories(cfg.Project, cfg.RepositoryRenames), appauth.NewInstalled(), log, keyProofStops{tokens}, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, nil)
+	_, err := openWorkflow(context.Background(), cfg, nil, stateTestRun, "project-id", dispatch.BearerTransport("dispatch-token", nil), nil, newRepositories(cfg.Project, cfg.RepositoryRenames), appauth.NewInstalled(), log, keyProofStops{tokens}, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, nil, func() {})
 	return err
 }
 
