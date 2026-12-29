@@ -26,7 +26,6 @@ import {
   recordQueued,
 } from "./codex-inbox"
 import { processStartTime } from "./codex-process-reads"
-import { codexThreadGone } from "./codex-session-record"
 
 export interface CodexTakes {
   queue(
@@ -146,10 +145,7 @@ export function codexTakes(
     const read = async () =>
       (await ask(sessionId, () => records.of(sessionId).whereShown(identity, held.thread))).value
     const isOther = held.thread !== thread
-    const takesOut =
-      isOther &&
-      ((await codexThreadGone(stateDirectory, held.thread, held.process)) ||
-        (await read()).turn?.state === "interrupted")
+    const takesOut = isOther && (await read()).turn?.state === "interrupted"
     const isFound = await findInput(command, held, takesOut)
     if (isFound) stored.add(held.id)
     const { turn, isShown } = await read()
