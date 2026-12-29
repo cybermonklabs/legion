@@ -450,17 +450,23 @@ def capture(args):
             if packages is not None:
                 print(f"Bun registration capture scope: {json.dumps(sorted(packages))}", flush=True)
             labels_by_side = resolve_selections(graphs, args.target, packages)
-            for (side, commit, executable), labels in zip(sides, labels_by_side, strict=True):
-                git(tree, "checkout", "--quiet", "--force", "--detach", commit)
-                print(f"Bun registration capture on {side}: {len(labels)} public test actions", flush=True)
-                startup = (executable, "--batch", f"--output_base={output_base}")
-                effective_output = output_base
-                if labels:
-                    effective_output = Path(subprocess.check_output(
-                        [*startup, "info", "output_base"], cwd=tree, text=True,
-                    ).strip()).resolve(strict=True)
-                manifest[side] = capture_side(root, work, bundle, side, commit, trusted, recorder, labels,
-                                              tree, effective_output, startup, legacy=not present and side == "base")
+            server = None
+            try:
+                for (side, commit, executable), labels in zip(sides, labels_by_side, strict=True):
+                    git(tree, "checkout", "--quiet", "--force", "--detach", commit)
+                    print(f"Bun registration capture on {side}: {len(labels)} public test actions", flush=True)
+                    startup = (executable, "--max_idle_secs=60", f"--output_base={output_base}")
+                    effective_output = output_base
+                    if labels:
+                        server = startup
+                        effective_output = Path(subprocess.check_output(
+                            [*startup, "info", "output_base"], cwd=tree, text=True,
+                        ).strip()).resolve(strict=True)
+                    manifest[side] = capture_side(root, work, bundle, side, commit, trusted, recorder, labels,
+                                                  tree, effective_output, startup, legacy=not present and side == "base")
+            finally:
+                if server is not None:
+                    subprocess.run([*server, "shutdown"], cwd=tree, check=True, timeout=15)
         (bundle / "manifest.json").write_text(json.dumps(manifest, sort_keys=True) + "\n", encoding="utf-8")
         bundle.replace(out)
         for item in out.rglob("*"):
@@ -494,7 +500,7 @@ def main():
         parser.error("--target must be an exact public label, such as //scripts:bun_test_same_code")
     try:
         capture(args)
-    except (CaptureError, OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.CalledProcessError) as error:
+    except (CaptureError, OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as error:
         print(f"Bun registration capture UNKNOWN: {error}", file=sys.stderr)
         return 1
     return 0
