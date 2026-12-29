@@ -496,6 +496,8 @@ const lateNoCompletionPhase = "names no completionPhase for this claim"
 
 const lateQuietWatch = 3 * time.Second
 
+const lateArrivalSettle = 5 * time.Second
+
 const lateNoImportedLaunch = "does not serve an imported launch"
 
 const lateAcceptedReport = "accepted"
@@ -589,6 +591,7 @@ func (r *lateCompletionLive) implementerCompletes() {
 		r.implementMark = mark
 		r.noOperatorDeliveryReached(implementer)
 		line = r.oneAnsweredInTheTurn("the implementer's completion", mark, implementer)
+		r.everyArrivalWasAnswered("step 1's completion of implementing", mark, r.answersSince(mark, implementer))
 	}
 	r.note("daemon: %s", answeredLine(line))
 	if result.isError || line.Attrs["status"] != float64(http.StatusOK) || line.Attrs["commit"] != r.head {
@@ -640,6 +643,7 @@ func (r *lateCompletionLive) finishedImplementerRepeats() {
 				len(described), strings.Join(described, "\n"))
 		}
 		r.note("read back: the turn the engine's task began has ended, and the daemon answered one request in it, the completion of step 1: %s", answeredLine(whole[0]))
+		r.everyArrivalWasAnswered("the whole turn the engine's task began", r.implementMark, whole)
 	}
 	r.note("read back: requests the daemon answered for the implementer's claim in that turn: %d", len(lines))
 	if r.twoTreeInputs == nil {

@@ -372,6 +372,29 @@ func (r *lateCompletionLive) arrivalsSince(mark time.Time) []lateArrival {
 	return since
 }
 
+func (r *lateCompletionLive) everyArrivalWasAnswered(what string, mark time.Time, answered []loggedRecord) {
+	r.t.Helper()
+	testwait.Holds(lateArrivalSettle, 100*time.Millisecond, func() bool {
+		return len(r.completionsSince(mark)) >= len(r.arrivalsSince(mark))
+	})
+	arrived, carried := r.arrivalsSince(mark), r.completionsSince(mark)
+	if len(arrived) == len(answered) && len(carried) == len(answered) {
+		r.note("read back: %d completion requests reached the daemon's address in %s, counted where they arrive, and the daemon answered the same %d, so no attempt it never answered went unread",
+			len(arrived), what, len(carried))
+		return
+	}
+	reached := make([]string, 0, len(arrived))
+	for _, arrival := range arrived {
+		reached = append(reached, fmt.Sprintf("from %s at %s", arrival.from, arrival.at.Format(time.RFC3339Nano)))
+	}
+	lines := make([]string, 0, len(carried))
+	for _, line := range carried {
+		lines = append(lines, answeredLine(line))
+	}
+	r.t.Fatalf("%d completion requests reached the daemon's address in %s and the daemon answered %d of them, of which %d belong to the claim this step reads; want one request for each of the %d answers this step wants, so that an attempt the daemon never answered, such as one a proxy or the tool itself repeated, is read here:\nrequests:\n%s\nanswers:\n%s",
+		len(arrived), what, len(carried), len(answered), len(answered), strings.Join(reached, "\n"), strings.Join(lines, "\n"))
+}
+
 func (r *lateCompletionLive) noOperatorDeliveryReached(token claim.Token) {
 	r.t.Helper()
 	delivered := r.logs(func(l loggedRecord) bool {
