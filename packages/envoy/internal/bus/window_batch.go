@@ -292,7 +292,7 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
 	covered := 0
 	cover := func() {
 		if stored := min(outcome.Stored, len(answers)); stored > covered {
-			w.answers.cover(answers[covered:stored])
+			w.answers.cover(answers[covered:stored], w.client.windowTime().Now())
 			covered = stored
 		}
 	}
