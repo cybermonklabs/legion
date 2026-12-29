@@ -17,6 +17,7 @@ import {
   useAuiState,
 } from "@assistant-ui/react";
 import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
+import { GrowingTextarea } from "@legion/design/ui";
 import { armsListTabExit, cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { TextRange } from "@legion/proof-editor/textarea-history";
 import {
@@ -62,7 +63,6 @@ import {
   card,
   dangerText,
   disclosureButtonText,
-  inputClasses,
   linkHoverText,
   linkText,
   primaryButtonBg,
@@ -105,7 +105,6 @@ import type { Activity } from "./activity";
 import { BackgroundResult } from "./BackgroundResult";
 import { AGENT_EVENT_PART, type AgentEventData, type ToolThreadPart } from "./conversation";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
-import { FittedTextarea } from "./FittedTextarea";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
 import { readNativeQuestion } from "./native-question";
 import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./ReferenceTriggers";
@@ -845,11 +844,13 @@ function historyRowsKey(
 type LiveMessageBoxProps = ComponentPropsWithoutRef<typeof ComposerPrimitive.Input> & {
   box: RefObject<HTMLTextAreaElement | null>;
   composer: ThreadComposerRuntime;
+  label: string;
 };
 
 function LiveMessageBox({
   box,
   composer,
+  label,
   onChange,
   onCompositionEnd,
   ...input
@@ -878,16 +879,6 @@ function LiveMessageBox({
     },
   });
   useAuiEvent("composer.send", () => resetTextareaHistory(box.current, ""));
-  const [, setWidth] = useState(0);
-  useEffect(() => {
-    const node = box.current;
-    if (node === null) return;
-    const observer = new ResizeObserver(([entry]) => {
-      if (entry !== undefined) setWidth(Math.round(entry.contentRect.width));
-    });
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [box]);
   return (
     <ComposerPrimitive.Input
       {...input}
@@ -901,7 +892,7 @@ function LiveMessageBox({
         remember(event);
       }}
       ref={attachHistory}
-      render={<FittedTextarea />}
+      render={<GrowingTextarea label={label} />}
     />
   );
 }
@@ -1186,13 +1177,14 @@ export function AgentThread({
           />
           <div className="flex items-end gap-2 group-data-[keyboard=up]/live:flex-wrap">
             {}
-            <div className="relative min-w-0 flex-1 group-data-[keyboard=up]/live:basis-full">
+            <div
+              className={`relative min-w-0 flex-1 group-data-[keyboard=up]/live:basis-full ${BOX_WITH_KEYBOARD}`}
+            >
               <LiveMessageBox
-                aria-label={placeholder}
                 box={inputRef}
-                className={`block max-h-[40dvh] min-h-11 w-full overflow-y-auto rounded-lg px-3 py-2 text-sm ${BOX_WITH_KEYBOARD} ${inputClasses(false)}`}
                 composer={composer}
                 data-agent-message=""
+                label={placeholder}
                 onBlur={() => setTyping(false)}
                 onFocus={() => setTyping(true)}
                 onKeyDownCapture={(event) => {
@@ -1204,7 +1196,6 @@ export function AgentThread({
                   }
                 }}
                 placeholder=""
-                rows={1}
                 submitMode="enter"
                 title={boxTextEmpty ? placeholder : undefined}
               />
