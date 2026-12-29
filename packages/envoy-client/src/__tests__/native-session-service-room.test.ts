@@ -78,6 +78,17 @@ describe("a record that holds 32 gaps", () => {
   });
 });
 
+test("a copy that a receipt confirms as handled is no loss, though it is gone by then", async () => {
+  const { service, program, store } = bench();
+  await program.signIn();
+  store(1);
+  const { through } = await program.page();
+  service.loseCopy(SESSION, 1n);
+  expect(await program.receipt({ place: through.get(SESSION) })).toMatchObject({ seq: 1n });
+  expect(service.gaps(SESSION)).toEqual([]);
+  expect(await program.known()).toMatchObject({ gaps: false });
+});
+
 test("a loss that a receipt finds takes no name of a gap that the receipt ends", async () => {
   const { service, program, store } = bench();
   await program.signIn();
