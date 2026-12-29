@@ -503,7 +503,7 @@ func countKeysOnce(body io.Reader) (int, error) {
 		}
 		seen[issue.Key] = true
 	}
-	_, err := decoder.Token()
+	_, err = decoder.Token()
 	return len(seen), err
 }
 
