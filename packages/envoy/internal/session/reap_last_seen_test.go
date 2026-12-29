@@ -134,15 +134,19 @@ func TestTheReaperWritesTheDeletedEntrysHeartbeatBeforeTheDelete(t *testing.T) {
 	r.requireHeartbeat(t, r.heartbeat)
 }
 
+func leaveNoRevisions(registry *SessionRegistry) {
+	registry.StopWatch()
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	_, epoch := registry.watcher.Handle()
+	registry.cache.BeginRead(kvwatch.Read{Epoch: epoch + 1})
+}
+
 // If this test fails because it is brittle, delete it.
 func TestAnUnfencedCandidateGetsTheJudgedEntrysHeartbeat(t *testing.T) {
 	t.Parallel()
 	r := newReapHeartbeatRig(t, false)
-	r.registry.StopWatch()
-	r.registry.mu.Lock()
-	_, epoch := r.registry.watcher.Handle()
-	r.registry.cache.BeginRead(kvwatch.Read{Epoch: epoch + 1})
-	r.registry.mu.Unlock()
+	leaveNoRevisions(r.registry)
 	judged := r.heartbeat + (20 * time.Minute).Milliseconds()
 	value, err := json.Marshal(SessionEntry{SessionID: "ses_reap_heartbeat", MachineID: "test-machine", Port: 1, UpdatedAt: judged})
 	if err != nil {
