@@ -3,10 +3,9 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { closeSync, mkdtempSync, openSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { IDEMPOTENCY_REPLAYED_HEADER } from "@legion/contracts/dispatch-api-constants";
 import { bearerCredential, type RequestCredential } from "../bearer";
 import { brokerCredential } from "../broker-credential";
-import { brokerStandIns } from "./broker-stand-ins";
-import { IDEMPOTENCY_REPLAYED_HEADER } from "@legion/contracts/dispatch-api-constants";
 import {
   parseResendArgv,
   RESEND_COMMAND,
@@ -23,6 +22,7 @@ import {
   saveAnswer,
   saveRequest,
 } from "../dispatch-saved-request";
+import { brokerStandIns } from "./broker-stand-ins";
 
 const flockLib = process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib" : "libc.so.6";
 const { flock: flockSyscall } = dlopen(flockLib, {
@@ -608,8 +608,12 @@ describe("resendSavedRequest", () => {
 });
 
 describe("broker credential loopback in resend", () => {
-  const { podEnvironment, stubBroker, stubDispatch, tempDir: brokerTempDir } =
-    brokerStandIns("resend-broker");
+  const {
+    podEnvironment,
+    stubBroker,
+    stubDispatch,
+    tempDir: brokerTempDir,
+  } = brokerStandIns("resend-broker");
 
   function brokerSampleReport(dir: string): {
     filePath: string;
@@ -688,15 +692,9 @@ describe("broker credential loopback in resend", () => {
         receivedDPoPs.push(headers?.DPoP ?? "");
         receivedUrls.push(String(input));
         if (method === "PUT") {
-          return new Response(
-            JSON.stringify({ code: "KEY_COMMITTED" }),
-            { status: 409 }
-          );
+          return new Response(JSON.stringify({ code: "KEY_COMMITTED" }), { status: 409 });
         }
-        return new Response(
-          JSON.stringify({ receipt: "r-fetched" }),
-          { status: 200 }
-        );
+        return new Response(JSON.stringify({ receipt: "r-fetched" }), { status: 200 });
       },
     });
 
@@ -727,10 +725,9 @@ describe("broker credential loopback in resend", () => {
         const headers = init?.headers as Record<string, string> | undefined;
         const auth = headers?.Authorization ?? "";
         const secret = auth.replace("DPoP ", "");
-        return new Response(
-          JSON.stringify({ code: "FORBIDDEN", error: `bad token ${secret}` }),
-          { status: 403 }
-        );
+        return new Response(JSON.stringify({ code: "FORBIDDEN", error: `bad token ${secret}` }), {
+          status: 403,
+        });
       },
     });
 
@@ -795,15 +792,11 @@ describe("broker credential loopback in resend", () => {
         const auth = headers?.Authorization ?? "";
         const secret = auth.replace("DPoP ", "");
         if (method === "PUT") {
-          return new Response(
-            JSON.stringify({ code: "KEY_COMMITTED" }),
-            { status: 409 }
-          );
+          return new Response(JSON.stringify({ code: "KEY_COMMITTED" }), { status: 409 });
         }
-        return new Response(
-          JSON.stringify({ receipt: "r-1", debug: `token was ${secret}` }),
-          { status: 200 }
-        );
+        return new Response(JSON.stringify({ receipt: "r-1", debug: `token was ${secret}` }), {
+          status: 200,
+        });
       },
     });
 
@@ -858,10 +851,7 @@ describe("credential rotation redaction on exception", () => {
         fetchImpl: async (_input, init) => {
           const method = init?.method ?? "GET";
           if (method === "PUT") {
-            return new Response(
-              JSON.stringify({ code: "KEY_COMMITTED" }),
-              { status: 409 }
-            );
+            return new Response(JSON.stringify({ code: "KEY_COMMITTED" }), { status: 409 });
           }
           throw new Error(`${marker} ${secretA} ${secretB}`);
         },
@@ -897,10 +887,7 @@ describe("credential rotation redaction on exception", () => {
         fetchImpl: async (_input, init) => {
           const method = init?.method ?? "GET";
           if (method === "PUT") {
-            return new Response(
-              JSON.stringify({ code: "KEY_COMMITTED" }),
-              { status: 409 }
-            );
+            return new Response(JSON.stringify({ code: "KEY_COMMITTED" }), { status: 409 });
           }
           throw new Error(`${marker} ${secretA} ${secretB}`);
         },
@@ -1177,23 +1164,18 @@ describe("stale credential retry and transient receipt guard", () => {
         const secret = auth.replace("Bearer ", "");
         if (method === "PUT") {
           if (credential.presented.length <= 1) {
-            return new Response(
-              JSON.stringify({ code: "UNAUTHORIZED", echo: secret }),
-              { status: 401 }
-            );
+            return new Response(JSON.stringify({ code: "UNAUTHORIZED", echo: secret }), {
+              status: 401,
+            });
           }
           return new Response(JSON.stringify({ code: "KEY_COMMITTED" }), { status: 409 });
         }
         if (credential.presented.length <= 3) {
-          return new Response(
-            JSON.stringify({ code: "UNAUTHORIZED", echo: secret }),
-            { status: 401 }
-          );
+          return new Response(JSON.stringify({ code: "UNAUTHORIZED", echo: secret }), {
+            status: 401,
+          });
         }
-        return new Response(
-          JSON.stringify({ receipt: "done", echo: secret }),
-          { status: 200 }
-        );
+        return new Response(JSON.stringify({ receipt: "done", echo: secret }), { status: 200 });
       },
     });
 

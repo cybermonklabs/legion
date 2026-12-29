@@ -1,13 +1,12 @@
-import type { RequestCredential } from "./bearer";
 import { join } from "node:path";
 import { LauncherWaitBodySchema } from "@legion/contracts/launcher";
+import type { RequestCredential } from "./bearer";
 import { OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
 import {
   type ActiveDispatchConfig,
   type DispatchEnvironment,
   dispatchSettings,
 } from "./dispatch-config";
-import type { EnvoyConfig } from "./envoy-config";
 import {
   declareWait,
   isLauncherManaged,
@@ -23,6 +22,7 @@ import {
   type SavedWaitFields,
   saveRequest,
 } from "./dispatch-saved-request";
+import type { EnvoyConfig } from "./envoy-config";
 import type { LauncherAgentIdentity } from "./launcher-client";
 import { LAUNCHER_SOCKET_VARIABLE, LauncherSocket } from "./launcher-client";
 
@@ -43,11 +43,10 @@ async function resolveWorkerCredential(
   session: string | undefined,
   command: string
 ): Promise<{ readonly config: ActiveDispatchConfig } | { readonly reason: string }> {
-  const resolution = await dispatchSettings(
-    env as DispatchEnvironment,
-    NO_FILE,
-    { session, tokenFiles: true }
-  );
+  const resolution = await dispatchSettings(env as DispatchEnvironment, NO_FILE, {
+    session,
+    tokenFiles: true,
+  });
   if (resolution.enabled) return { config: resolution };
   if (env.DISPATCH_TOKEN === "") {
     return { reason: "no credential (DISPATCH_TOKEN is not set or empty)" };
@@ -305,13 +304,11 @@ export async function startTask(
         const agentIdentity = await queryAgentIdentity(socket);
         const launcherSession = agentIdentity.session;
 
-        if (
-          env.DISPATCH_SESSION_ID !== undefined &&
-          env.DISPATCH_SESSION_ID !== launcherSession
-        ) {
+        if (env.DISPATCH_SESSION_ID !== undefined && env.DISPATCH_SESSION_ID !== launcherSession) {
           return {
             state: "refused",
-            reason: "session identity conflict: env.DISPATCH_SESSION_ID does not match the launcher session",
+            reason:
+              "session identity conflict: env.DISPATCH_SESSION_ID does not match the launcher session",
           };
         }
 

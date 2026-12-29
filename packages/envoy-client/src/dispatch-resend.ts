@@ -1,8 +1,8 @@
-import { type RequestCredential } from "./bearer";
 import { dlopen, FFIType } from "bun:ffi";
 import { closeSync, openSync } from "node:fs";
 import { dirname } from "node:path";
 import { IDEMPOTENCY_REPLAYED_HEADER } from "@legion/contracts/dispatch-api-constants";
+import type { RequestCredential } from "./bearer";
 import {
   isAllowedReportPath,
   isAnswerNotKept,

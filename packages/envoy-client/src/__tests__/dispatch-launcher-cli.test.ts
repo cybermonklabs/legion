@@ -23,7 +23,6 @@ import {
 } from "@legion/contracts/launcher";
 import { until } from "@legion/test-fixtures/wait";
 import type { Subprocess } from "bun";
-import { brokerStandIns } from "./broker-stand-ins";
 import { type DispatchCliIo, runDispatchCli, startTask } from "../dispatch-cli";
 import {
   isAgentCommand,
@@ -46,6 +45,7 @@ import {
 } from "../dispatch-saved-request";
 import type { LauncherWireLine } from "../launcher-client";
 import { LAUNCHER_SOCKET_VARIABLE } from "../launcher-client";
+import { brokerStandIns } from "./broker-stand-ins";
 
 const dirs: string[] = [];
 const servers: (Server | NetServer)[] = [];
@@ -4584,10 +4584,9 @@ describe("broker credential loopback in startTask", () => {
     const fetchImpl = async (url: string | URL | Request, init?: RequestInit) => {
       const auth = (init?.headers as Record<string, string>)?.Authorization ?? "";
       const secret = auth.replace("DPoP ", "");
-      return new Response(
-        JSON.stringify({ error: `forbidden: token ${secret} invalid` }),
-        { status: 403 }
-      );
+      return new Response(JSON.stringify({ error: `forbidden: token ${secret} invalid` }), {
+        status: 403,
+      });
     };
 
     const env = {
@@ -4621,10 +4620,9 @@ describe("broker credential loopback in startTask", () => {
       if (callCount <= 2) {
         return new Response("retry", { status: 503 });
       }
-      return new Response(
-        JSON.stringify({ text: "done", read_at: "2026-12-29T10:00:00Z" }),
-        { status: 200 }
-      );
+      return new Response(JSON.stringify({ text: "done", read_at: "2026-12-29T10:00:00Z" }), {
+        status: 200,
+      });
     };
 
     const env = {
@@ -4653,10 +4651,9 @@ describe("broker credential loopback in startTask", () => {
       if (callCount === 1) {
         return new Response(JSON.stringify({ error: "token expired" }), { status: 401 });
       }
-      return new Response(
-        JSON.stringify({ text: "refreshed", read_at: "2026-12-29T10:00:00Z" }),
-        { status: 200 }
-      );
+      return new Response(JSON.stringify({ text: "refreshed", read_at: "2026-12-29T10:00:00Z" }), {
+        status: 200,
+      });
     };
 
     const env = {
