@@ -5788,11 +5788,18 @@ func (s *Service) recordActor(t *testing.T, room string, actor model.Actor) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit %s's recorded edit: %v", actor.ID, err)
 	}
-	state := s.lockState(room)
-	state.creditSeq.Add(1)
-	state.lastActor = new(actor)
-	state.unsettled = true
-	s.unlockState(room, state)
+}
+
+func pendingSettlementActor(t *testing.T, service *Service, artifactID string) *model.Actor {
+	t.Helper()
+	owed, named, err := readOwedSettlement(context.Background(), service.store.Pool, artifactID)
+	if err != nil {
+		t.Fatalf("read the pending settlement of %s: %v", artifactID, err)
+	}
+	if !owed {
+		return nil
+	}
+	return named
 }
 
 func seedServiceText(t *testing.T, service *Service, artifactID, markdown string) {

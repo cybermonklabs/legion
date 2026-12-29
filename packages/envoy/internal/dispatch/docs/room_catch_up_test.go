@@ -177,16 +177,19 @@ func replaceStoredHistory(t *testing.T, database *store.Store, artifactID, markd
 	if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
 		t.Fatalf("lock the document: %v", err)
 	}
-	persist := NewPgVersioned(database)
+	persist := newTakingProcess(database)
 	stored, err := readHistoryHead(ctx, tx, artifactID)
 	if err != nil {
 		t.Fatalf("read the head and the generation the rebuild replaces: %v", err)
 	}
-	if _, err := persist.RebuildTx(ctx, tx, artifactID, persistence.Version(stored.head), stored.generation, seed); err != nil {
+	if _, err := persist.RebuildTx(ctx, tx, artifactID, persistence.Version(stored.head), stored.generation, seed, judged(t, persist, tx, artifactID)); err != nil {
 		t.Fatalf("rebuild the stored history: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the rebuild: %v", err)
+	}
+	if err := persist.owners.ReleaseAll(ctx, database.Pool); err != nil {
+		t.Fatalf("give up the rebuilt document: %v", err)
 	}
 }
 
@@ -374,15 +377,14 @@ func TestARemoteUpdateCreditsNoLocalPeerAndAttributesNoAskBlock(t *testing.T) {
 	state.mu.Lock()
 	credited := state.creditSeq.Load() - before
 	inflight := len(state.inflight)
-	lastActor := state.lastActor
 	_, observed := state.askBlocks["bob-ask"]
 	author, attributed := state.askAuthors["bob-ask"]
 	state.mu.Unlock()
 	if credited != 0 || inflight != 0 {
 		t.Fatalf("the catch-up credited %d edit(s) to task A's peers (%d in flight), want none", credited, inflight)
 	}
-	if lastActor != nil && actorKey(*lastActor) == actorKey(alice) {
-		t.Fatalf("task A's latest edit source is %+v, the connected peer who wrote nothing", *lastActor)
+	if source := pendingSettlementActor(t, pair.taskA, pair.artifactID); source != nil && actorKey(*source) == actorKey(alice) {
+		t.Fatalf("the document's latest edit source is %+v, the connected peer who wrote nothing", *source)
 	}
 	if !observed {
 		t.Fatal("task A's room did not observe the ask block the catch-up brought in, so nothing here is tested")
@@ -444,7 +446,7 @@ func TestACompactionLeavesACurrentRoomOpen(t *testing.T) {
 	for keystroke := range 3 {
 		requireRoomStillWrites(t, pair.taskA, pair.artifactID, uint64(keystroke+1))
 	}
-	if deleted, err := pair.taskB.persistence.Compact(context.Background(), pair.artifactID, 1); err != nil || deleted == 0 {
+	if deleted, err := takeFromAnyOwner(pair.taskB.persistence.pgVersioned()).Compact(context.Background(), pair.artifactID, 1); err != nil || deleted == 0 {
 		t.Fatalf("compact the document on task B = %d rows, %v, want some folded", deleted, err)
 	}
 
@@ -677,9 +679,10 @@ func TestARoomLeftBehindWhileTheListenerWasDownIsCaughtUpOnTheReconnect(t *testi
 	pair.leaveTaskABehind(t, 2, model.Actor{Kind: "user", ID: "bob"}, "Bob writes while the listener is redialing.\n")
 	close(up)
 	testwait.Receive(t, "the room sync to reconnect", connected)
-	if roomBehind(t, pair.taskA, pair.artifactID) {
-		t.Fatal("task A's room is still behind the head after the reconnect's sweep")
-	}
+	testwait.Until(t, "task A's room to reach the stored head after the reconnect", func() (string, bool) {
+		behind := roomBehind(t, pair.taskA, pair.artifactID)
+		return fmt.Sprintf("task A's room behind the stored head: %t", behind), !behind
+	})
 	if pair.taskA.srv.GetDoc(pair.artifactID) != room {
 		t.Fatal("task A's room was replaced rather than caught up")
 	}

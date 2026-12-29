@@ -36,16 +36,9 @@ func TestAnUploadsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 		return err
 	}
 
-	gone := registerProcess(t, service.store, service.buildCommit)
-	refused("a live process that is no member", upload(func() {}), roomUnanswered, uploadAfterAnswer)
-	gone()
-	gone = registerProcess(t, service.store, service.buildCommit+"-next")
+	gone := registerProcess(t, service.store, service.buildCommit+"-next")
 	refused("a live process of another build", upload(func() {}), roomOtherBuild, uploadAfterDeploy)
 	gone()
-
-	leave := silentMember(t, service)
-	refused("a member this process cannot hear", upload(func() {}), roomUnanswered, uploadAfterAnswer)
-	leave()
 
 	refused("another rebuild of the document", upload(func() { service.rebuilding.Store(artifactID, struct{}{}) }), roomRebuilding, readThenUpload)
 	service.rebuilding.Delete(artifactID)
@@ -78,7 +71,7 @@ func TestAnUploadsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 	}
 }
 
-func TestAnUploadsRebuildIsRefusedByARoomLoadingInAnotherProcess(t *testing.T) {
+func TestAnUploadsRebuildPassesARoomLoadingInAnotherProcess(t *testing.T) {
 	t.Parallel()
 	pair := newSeededProcessPair(t, "Text.\n")
 	pair.runRoomSync(t)
@@ -86,15 +79,19 @@ func TestAnUploadsRebuildIsRefusedByARoomLoadingInAnotherProcess(t *testing.T) {
 
 	let, loaded := holdRoomLoad(t, pair.taskB, pair.artifactID)
 	_, err := attemptRebuild(pair.taskA, pair.artifactID, capRebuildUpload, func() {})
-	rebuildRefused(t, pair.taskA, pair.artifactID, "a room loading in another process", err, roomOpenElsewhere, closeThenUpload, history)
+	if err != nil {
+		t.Fatalf("rebuild with no live owner while B loads: %v", err)
+	}
+	if after := historyCountOf(t, pair.taskA, pair.artifactID); after.rows != 1 || after.head != history.head+1 {
+		t.Fatalf("rebuilt history = %+v, want one row at head %d", after, history.head+1)
+	}
 	let()
 	if err := testwait.Receive(t, "task B's load to return once its hook was let go", loaded); err != nil {
 		t.Fatalf("load task B's room: %v", err)
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestAnUploadsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
+func TestAnUploadsRebuildIgnoresASilentLegacyListener(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
@@ -104,15 +101,16 @@ func TestAnUploadsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
 	history := historyCountOf(t, service, artifactID)
 	silentMember(t, service)
 
-	var started time.Time
-	_, err := attemptRebuild(service, artifactID, capRebuildUpload, func() { started = time.Now() })
-	if waited := time.Since(started); waited < roomQueryWait {
-		t.Fatalf("the rebuild answered %v after the write read the document, want it to wait %v for the silent member's answer", waited, roomQueryWait)
+	_, err := attemptRebuild(service, artifactID, capRebuildUpload, func() {})
+	if err != nil {
+		t.Fatalf("rebuild beside a silent legacy listener: %v", err)
 	}
-	rebuildRefused(t, service, artifactID, "a member silent past the wait", err, roomUnanswered, uploadAfterAnswer, history)
+	if after := historyCountOf(t, service, artifactID); after.rows != 1 || after.head != history.head+1 {
+		t.Fatalf("rebuilt history = %+v, want one row at head %d", after, history.head+1)
+	}
 }
 
-func TestAnUploadsRebuildCountsAProcessOnTwoListenerConnectionsOnce(t *testing.T) {
+func TestAnUploadsRebuildIgnoresDuplicateLegacyListenerConnections(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
@@ -123,7 +121,12 @@ func TestAnUploadsRebuildCountsAProcessOnTwoListenerConnectionsOnce(t *testing.T
 	registerProcess(t, service.store, service.buildCommit)
 	registerProcess(t, service.store, service.buildCommit)
 	_, err := attemptRebuild(service, artifactID, capRebuildUpload, func() {})
-	rebuildRefused(t, service, artifactID, "a live process hidden by a stale listener connection", err, roomUnanswered, uploadAfterAnswer, history)
+	if err != nil {
+		t.Fatalf("rebuild beside duplicate listener connections: %v", err)
+	}
+	if after := historyCountOf(t, service, artifactID); after.rows != 1 || after.head != history.head+1 {
+		t.Fatalf("rebuilt history = %+v, want one row at head %d", after, history.head+1)
+	}
 }
 
 func attemptRebuild(service *Service, artifactID string, kind capRebuildKind, meanwhile func()) (kept *lossCheck, err error) {

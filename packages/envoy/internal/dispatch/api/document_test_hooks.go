@@ -18,6 +18,7 @@ type documentTestHooks interface {
 	YjsState(ctx context.Context, artifactID string) (docs.YjsState, error)
 	HoldRoomPersistence(artifactID string, duration time.Duration) error
 	HoldRoomPersistenceUntilFlush(artifactID string, duration time.Duration) error
+	ReleaseRoomPersistenceHold(artifactID string) error
 	ArmLiveWritePause(artifactID string, point docs.LiveWritePausePoint) error
 	AwaitLiveWriteParked(ctx context.Context, artifactID string, point docs.LiveWritePausePoint) error
 	ReleaseLiveWritePause(artifactID string, point docs.LiveWritePausePoint) (bool, error)
@@ -27,6 +28,10 @@ type documentTestHooks interface {
 	ArmWritePause(artifactID string, point docs.WritePausePoint) error
 	AwaitWriteParked(ctx context.Context, artifactID string, point docs.WritePausePoint) error
 	ReleaseWritePause(artifactID string, point docs.WritePausePoint) (bool, error)
+	ArmCompactionPause(artifactID string, point docs.CompactionPausePoint) error
+	AwaitCompactionParked(ctx context.Context, artifactID string, point docs.CompactionPausePoint) error
+	ReleaseCompactionPause(artifactID string, point docs.CompactionPausePoint) (bool, error)
+	ForceCompaction(ctx context.Context, artifactID string, hold time.Duration) (docs.ForcedCompaction, error)
 	PauseWrite(ctx context.Context, artifactID string, point docs.WritePausePoint)
 	ReadTaskProgressWorker() (docs.TaskProgressWorkerState, error)
 	PauseTaskProgressWorker(ctx context.Context) (docs.TaskProgressWorkerState, error)
@@ -68,11 +73,13 @@ func writeDocumentTestHookError(w http.ResponseWriter, r *http.Request, err erro
 		writeError(w, r, apicode.PausePointInput, err.Error()+`; want "before-token" or "after-token-read"`)
 	case errors.Is(err, docs.ErrWritePausePoint):
 		writeError(w, r, apicode.PausePointInput, err.Error()+`; want "after-read"`)
+	case errors.Is(err, docs.ErrCompactionPausePoint):
+		writeError(w, r, apicode.PausePointInput, err.Error()+`; want "after-fold"`)
 	case errors.Is(err, docs.ErrLiveWritePauseArmed), errors.Is(err, docs.ErrSocketPauseArmed), errors.Is(err, docs.ErrWritePauseArmed),
-		errors.Is(err, docs.ErrTaskProgressPauseArmed):
+		errors.Is(err, docs.ErrTaskProgressPauseArmed), errors.Is(err, docs.ErrCompactionPauseArmed):
 		writeError(w, r, apicode.PauseArmed, err.Error())
 	case errors.Is(err, docs.ErrLiveWritePauseNotArmed), errors.Is(err, docs.ErrSocketPauseNotArmed), errors.Is(err, docs.ErrWritePauseNotArmed),
-		errors.Is(err, docs.ErrTaskProgressPauseNotArmed):
+		errors.Is(err, docs.ErrTaskProgressPauseNotArmed), errors.Is(err, docs.ErrCompactionPauseNotArmed):
 		writeError(w, r, apicode.PauseNotArmed, err.Error())
 	default:
 		writeError(w, r, apicode.TestHookFailed, err.Error())
@@ -169,8 +176,9 @@ func (s *server) getYjsState(w http.ResponseWriter, r *http.Request) {
 }
 
 type holdPersistenceInput struct {
-	Duration   string `json:"duration" required:"true"`
+	Duration   string `json:"duration,omitempty"`
 	UntilFlush bool   `json:"until_flush,omitempty"`
+	Release    bool   `json:"release,omitempty"`
 }
 
 func (s *server) holdRoomPersistence(w http.ResponseWriter, r *http.Request) {
@@ -181,6 +189,14 @@ func (s *server) holdRoomPersistence(w http.ResponseWriter, r *http.Request) {
 	var input holdPersistenceInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	if input.Release {
+		if err := hooks.ReleaseRoomPersistenceHold(r.PathValue("id")); err != nil {
+			writeDocumentTestHookError(w, r, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	duration, err := time.ParseDuration(input.Duration)

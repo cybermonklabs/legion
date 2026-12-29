@@ -216,7 +216,7 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	sent, err := docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID)
+	signals, err := docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -233,7 +233,7 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.publish(ctx, event)
-	s.deps.Docs.CountRoomSyncSends(sent)
+	s.deps.Docs.PublishRoomSignals(signals)
 	if err := s.deps.Docs.Evict(context.WithoutCancel(ctx), artifact.ID); err != nil {
 		slog.Error("dispatch: close the editor room of a removed document", "artifact", artifact.ID, "error", err)
 	}

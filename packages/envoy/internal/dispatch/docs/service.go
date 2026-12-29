@@ -28,6 +28,8 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -90,6 +92,9 @@ type Deps struct {
 	MaxDocConnections             int
 	DeferBlockIndexBlocks         int
 	TestHooks                     bool
+	Rooms                         roombus.Transport
+	RoomRereadOff                 bool
+	RoomDropLegacy                []string
 	SafeDeleteHooks               *safedeletehooks.Switches
 	EditNoticeQuiet               time.Duration
 	ShutdownDrainDeadline         clock.Deadline
@@ -120,7 +125,7 @@ type VersionedStore interface {
 	AppendGuardedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, [][2]uint64, error)
 	AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *RoomFlush, updates []BrowserUpdate) (first persistence.Version, stored int, err error)
 	AppendUpdateTx(ctx context.Context, tx pgx.Tx, room string, update []byte, contentChanged bool) (persistence.Version, error)
-	RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, generation int64, seed []byte) (RebuildReport, error)
+	RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, generation int64, seed []byte, claim roomowner.Claim) (RebuildReport, error)
 	Head(ctx context.Context, room string) (persistence.Version, error)
 	DocumentStamp(ctx context.Context, room string) (DocumentStamp, error)
 	DocumentStamps(ctx context.Context, rooms []string) ([]DocumentStamp, error)
@@ -278,6 +283,10 @@ type Service struct {
 	catchUps                    *roomCatchUps
 	awarenessRelay              *awarenessRelay
 	roomQueries                 *roomQueries
+	roomBus                     *roombus.Bus
+	roomFaults                  *roombus.Faults
+	roomReread                  *roomReread
+	roomOwners                  *roomowner.Owners
 	hostname                    string
 	logger                      *slog.Logger
 	beforePeerApply             func(room string)
@@ -396,17 +405,23 @@ func (s *Service) applyCaptured(ctx context.Context, room string, origin any, mu
 var errRoomReplaced = errors.New("document room was replaced")
 
 func (s *Service) applySuppressed(ctx context.Context, room string, want *crdt.Doc, mutate func(doc *crdt.Doc, origin any) error) (*suppressSlot, []byte, error) {
+	return s.applyHeld(ctx, room, want, func(doc *crdt.Doc, origin any) error {
+		release, open := s.srv.holdOpen(room, doc)
+		if !open {
+			return errRoomReplaced
+		}
+		defer release()
+		return mutate(doc, origin)
+	})
+}
+
+func (s *Service) applyHeld(ctx context.Context, room string, want *crdt.Doc, mutate func(doc *crdt.Doc, origin any) error) (*suppressSlot, []byte, error) {
 	slot := s.prepareSuppressedPersistence(room)
 	origin := &identityClosureOrigin{slot: slot}
 	updates, err := s.applyCaptured(ctx, room, origin, func(doc *crdt.Doc) error {
 		if want != nil && doc != want {
 			return errRoomReplaced
 		}
-		release, open := s.srv.holdOpen(room, doc)
-		if !open {
-			return errRoomReplaced
-		}
-		defer release()
 		return mutate(doc, origin)
 	})
 	if len(updates) == 0 {
@@ -645,10 +660,34 @@ func New(deps Deps) *Service {
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
 		"max_live_rooms", roomCap, "max_doc_connections", connectionCap)
 	service.metered.register(deps.Metrics, service)
+	transport := deps.Rooms
+	if transport == nil {
+		transport = roombus.Unreachable()
+	}
+	if deps.TestHooks {
+		var err error
+		if err := CheckLegacyRoomChannels(deps.RoomDropLegacy); err != nil {
+			panic(err)
+		}
+		service.roomFaults, err = roombus.NewFaults(roombus.FaultSettings{
+			RereadOff: deps.RoomRereadOff, DropLegacy: deps.RoomDropLegacy,
+		})
+		if err != nil {
+			panic(err)
+		}
+	}
+	service.roomBus = roombus.New(transport, processID, roombus.Options{
+		Faults: service.roomFaults, Metrics: deps.Metrics, Logger: deps.Logger, Clock: serviceClock,
+	})
+	service.roomOwners = roomowner.New(processID, service.roomBus.Probe)
+	pg := persist.pgVersioned()
+	pg.processID, pg.owners, pg.roomBus = processID, service.roomOwners, service.roomBus
+	pg.openHere = func(room string) bool { return service.srv.GetDoc(room) != nil }
 	service.catchUps = newRoomCatchUps(service)
 	service.roomSyncSender = newRoomSyncSender(service)
 	service.awarenessRelay = newAwarenessRelay(service)
 	service.roomQueries = newRoomQueries(service)
+	service.roomReread = newRoomReread(service)
 	if end := deps.RoomQueryDeadline; !end.IsZero() {
 		service.roomQueries.waitEach = func() time.Duration {
 			span, bounded := end.Within(clock.Real(), roomQueryWait)
@@ -668,6 +707,7 @@ func New(deps Deps) *Service {
 	}
 	if deps.TestHooks {
 		service.hooks = newTestHooks()
+		pg.duringCompactionFold = service.parkCompaction
 	}
 	service.compactions = startCompactionQueue(serviceClock, service.compactionStep)
 	if deps.NoCompactionQueue {
@@ -841,6 +881,14 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	}()
 	defer func() {
 		_ = s.awarenessRelay.Close()
+		if s.store != nil {
+			releasing, cancel := duty.LeaseCall()
+			defer cancel()
+			if err := s.roomOwners.ReleaseAll(releasing, s.store.Pool); err != nil {
+				s.log().Warn("dispatch: give up the document rooms at shutdown", "error", err)
+			}
+		}
+		s.roomBus.Flush(ctx)
 		s.roomSyncSender.close()
 	}()
 	s.compactions.shutDown()
@@ -1008,8 +1056,6 @@ func (s *Service) Quiesce(ctx context.Context) error {
 		state.roomGeneration = s.nextRoomGeneration()
 		s.stopSettleTimer(state.settle)
 		state.settleFailures = 0
-		state.lastActor = nil
-		state.unsettled = false
 		state.mu.Unlock()
 		if err := s.evictRoom(ctx, room, state); err != nil && firstErr == nil {
 			firstErr = err
@@ -1018,15 +1064,8 @@ func (s *Service) Quiesce(ctx context.Context) error {
 	})
 	s.waitSettles(ctx)
 	s.waitEvictions(ctx)
-	s.rooms.Range(func(key, value any) bool {
-		room := key.(string)
-		state := value.(*roomState)
-		state.mu.Lock()
-		if !state.released && s.srv.GetDoc(room) == nil && state.settling == 0 && !s.isSettleTimerArmed(state.settle) {
-			state.lastActor = nil
-			state.unsettled = false
-		}
-		s.unlockState(room, state)
+	s.rooms.Range(func(key, _ any) bool {
+		s.releaseIfUnused(key.(string))
 		return true
 	})
 	if err := ctx.Err(); err != nil {
@@ -1417,7 +1456,7 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 	}
 	resolveInFlightRuns(inFlight, true)
 	inFlight = nil
-	ledger.countRoomSyncSends()
+	ledger.publishSignals()
 	if advanced {
 		s.noteStoredUpdates(room, int64(appended[len(appended)-1]))
 	}
@@ -1825,11 +1864,6 @@ const issueDocumentsStatement = `
 	from artifacts a join issues i on i.key = a.issue_key
 	where a.issue_key = $1 and a.kind = 'doc'`
 
-const residentIssuesStatement = `
-	select a.id::text, coalesce(i.closed_at is null, true)
-	from artifacts a left join issues i on i.key = a.issue_key
-	where a.id = any($1::uuid[]) and a.kind = 'doc'`
-
 func (s *Service) readRoomIssueStates(ctx context.Context, sql string, arg any) ([]roomIssueState, error) {
 	rows, err := s.store.Pool.Query(ctx, sql, arg)
 	if err != nil {
@@ -1900,68 +1934,6 @@ func (s *Service) residentLoadedRooms() []string {
 		return true
 	})
 	return rooms
-}
-
-func (s *Service) recheckResidentIssues(ctx context.Context) {
-	rooms := s.residentLoadedRooms()
-	seen := make(map[string]struct{}, len(rooms))
-	for _, room := range rooms {
-		seen[room] = struct{}{}
-	}
-	s.rooms.Range(func(key, _ any) bool {
-		room := key.(string)
-		if _, held := seen[room]; !held {
-			seen[room] = struct{}{}
-			rooms = append(rooms, room)
-		}
-		return true
-	})
-	if len(rooms) == 0 {
-		return
-	}
-	started := time.Now()
-	states, err := s.readRoomIssueStates(ctx, residentIssuesStatement, rooms)
-	if err != nil {
-		if ctx.Err() == nil {
-			s.log().Error("dispatch: read the open state of the resident documents' issues", "rooms", len(rooms), "error", err)
-		}
-		return
-	}
-	for _, state := range states {
-		s.setRoomIssueOpen(ctx, state.room, issueRead{open: state.open, at: started}, false)
-	}
-}
-
-const residentArtifactsStatement = `select a.id::text from artifacts a where a.id = any($1::uuid[]) and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null) and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)`
-
-func (s *Service) recheckRemovedRooms(ctx context.Context) {
-	rooms := s.residentLoadedRooms()
-	if len(rooms) == 0 {
-		return
-	}
-	rows, err := s.store.Pool.Query(ctx, residentArtifactsStatement, rooms)
-	var held []string
-	if err == nil {
-		held, err = pgx.CollectRows(rows, pgx.RowTo[string])
-	}
-	if err != nil {
-		if ctx.Err() == nil {
-			s.log().Error("dispatch: read which of the resident documents still exist", "rooms", len(rooms), "error", err)
-		}
-		return
-	}
-	if len(held) == len(rooms) {
-		return
-	}
-	stands := make(map[string]struct{}, len(held))
-	for _, room := range held {
-		stands[room] = struct{}{}
-	}
-	for _, room := range rooms {
-		if _, there := stands[room]; !there {
-			s.documentRemoved(ctx, room)
-		}
-	}
 }
 
 func (s *Service) refuseClosedIssueAppend(room string, instance *roomInstance, started time.Time) {
@@ -2124,10 +2096,6 @@ func (s *Service) recordIssueChangeLocked(state *roomState, read issueRead) issu
 		state.roomGeneration = s.nextRoomGeneration()
 		state.settleFailures = 0
 		s.stopSettleTimer(state.settle)
-	}
-	if change.closesRoom() && !change.open {
-		state.lastActor = nil
-		state.unsettled = false
 	}
 	return change
 }

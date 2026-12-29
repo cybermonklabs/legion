@@ -397,7 +397,7 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open rooms pool: %v", err)
 		}
-		lost, err := pair.taskA.lostAtStoredHead(ctx, rooms, &liveWrite{artifactID: pair.artifactID, generation: genOld, loss: check}, true)
+		lost, err := pair.taskA.lostAtStoredHead(ctx, rooms, &liveWrite{artifactID: pair.artifactID, generation: genOld, loss: check})
 		if err != nil {
 			t.Fatalf("lostAtStoredHead: %v", err)
 		}

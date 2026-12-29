@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
+	"math"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -26,13 +27,21 @@ const (
 	maxAwarenessClientsPerRoom = maxRoomConnections * maxAwarenessClientsPerSocket
 	awarenessTombstoneAge      = time.Nanosecond
 	maxAwarenessBytesPerRoom   = maxAwarenessClientsPerRoom * roomSyncPayloadLimit
+	// awarenessOrderKept is how long after its first hearing a message can be heard again: the room
+	// bus opens one that is sealed up to a minute ahead of this process's clock or behind it.
+	awarenessOrderKept = 2 * time.Minute
 )
 
+// awarenessMessage says with Outage that its sender has no connection to the room bus and hears the
+// other processes on Postgres alone. Order numbers the states that one process sends, from 1. A
+// build that does not know a key ignores it, and the build that sends no Order uses one path.
 type awarenessMessage struct {
 	Sender string `json:"s"`
 	Room   string `json:"r"`
 	Data   string `json:"d,omitempty"`
 	Query  bool   `json:"q,omitempty"`
+	Outage bool   `json:"o,omitempty"`
+	Order  uint64 `json:"n,omitempty"`
 }
 
 type awarenessEntry struct {
@@ -89,7 +98,9 @@ func varUintLen(v uint64) int {
 type awarenessHost interface {
 	roomAwareness(room string) (*awareness.Awareness, bool)
 	injectAwareness(ctx context.Context, room string, update []byte) error
-	notifyAwareness(ctx context.Context, payload string) error
+	notifyAwareness(ctx context.Context, room, payload string) error
+	roomBusDown() bool
+	roomsWithReaders() []string
 	relayClock() clock.Clock
 	relaySender() string
 	hasLocalConnection(room string) bool
@@ -109,15 +120,33 @@ type awarenessWindows struct {
 	beforeRaise        func(room string, batch map[uint64]awarenessEntry)
 }
 
+type heardClient struct {
+	sender string
+	client uint64
+}
+
+type heardState struct {
+	order uint64
+	live  bool
+	at    time.Time
+}
+
 type awarenessRelay struct {
-	host      awarenessHost
-	mu        sync.Mutex
-	pending   map[string]map[uint64]awarenessEntry
-	flushing  map[string]bool
-	inbound   map[string]map[uint64]int
-	local     map[string]map[uint64]uint64
-	sends     duty.Work
-	oversized atomic.Uint64
+	host       awarenessHost
+	mu         sync.Mutex
+	pending    map[string]map[uint64]awarenessEntry
+	flushing   map[string]bool
+	inbound    map[string]map[uint64]int
+	local      map[string]map[uint64]uint64
+	heard      map[string]map[heardClient]heardState
+	heardSwept time.Time
+	// applying keeps the two paths from applying at once: a state that one took as new must be in the
+	// room before the other applies the removal that follows it.
+	applying   sync.Mutex
+	order      atomic.Uint64
+	busChanges atomic.Uint64
+	sends      duty.Work
+	oversized  atomic.Uint64
 }
 
 func newAwarenessRelay(host awarenessHost) *awarenessRelay {
@@ -127,6 +156,7 @@ func newAwarenessRelay(host awarenessHost) *awarenessRelay {
 		flushing: make(map[string]bool),
 		inbound:  make(map[string]map[uint64]int),
 		local:    make(map[string]map[uint64]uint64),
+		heard:    make(map[string]map[heardClient]heardState),
 	}
 }
 
@@ -289,9 +319,8 @@ func (r *awarenessRelay) send(room string, batch map[uint64]awarenessEntry) {
 	ctx, cancel := r.host.relayClock().WithTimeout(context.Background(), roomSyncSendTimeout)
 	defer cancel()
 	for _, payload := range payloads {
-		if err := r.host.notifyAwareness(ctx, payload); err != nil {
+		if err := r.host.notifyAwareness(ctx, room, payload); err != nil {
 			r.host.log().Warn("dispatch: relay a document room's awareness to the other processes", "room", room, "error", err)
-			return
 		}
 	}
 }
@@ -374,7 +403,10 @@ func (r *awarenessRelay) resolve(room string, batch map[uint64]awarenessEntry) {
 }
 
 func (r *awarenessRelay) awarenessNotifications(room string, batch map[uint64]awarenessEntry) []string {
-	framing, err := json.Marshal(awarenessMessage{Sender: r.host.relaySender(), Room: room, Data: "-"})
+	outage := r.host.roomBusDown()
+	framing, err := json.Marshal(awarenessMessage{
+		Sender: r.host.relaySender(), Room: room, Data: "-", Outage: outage, Order: math.MaxUint64,
+	})
 	if err != nil {
 		r.host.log().Error("dispatch: frame a document room's awareness notification", "room", room, "error", err)
 		return nil
@@ -394,7 +426,9 @@ func (r *awarenessRelay) awarenessNotifications(room string, batch map[uint64]aw
 			return
 		}
 		update := encodeAwarenessEntries(group)
-		payload, err := json.Marshal(awarenessMessage{Sender: r.host.relaySender(), Room: room, Data: base64.StdEncoding.EncodeToString(update)})
+		payload, err := json.Marshal(awarenessMessage{
+			Sender: r.host.relaySender(), Room: room, Data: base64.StdEncoding.EncodeToString(update), Outage: outage, Order: r.order.Add(1),
+		})
 		if err != nil {
 			r.host.log().Error("dispatch: encode a document room's awareness notification", "room", room, "error", err)
 		} else {
@@ -421,16 +455,40 @@ func (r *awarenessRelay) awarenessNotifications(room string, batch map[uint64]aw
 }
 
 func (r *awarenessRelay) query(room string) {
-	payload, err := json.Marshal(awarenessMessage{Sender: r.host.relaySender(), Room: room, Query: true})
+	r.sends.Go(func() { r.ask(room) })
+}
+
+func (r *awarenessRelay) ask(room string) {
+	payload, err := json.Marshal(awarenessMessage{Sender: r.host.relaySender(), Room: room, Query: true, Outage: r.host.roomBusDown()})
 	if err != nil {
 		r.host.log().Error("dispatch: encode a document room's awareness query", "room", room, "error", err)
 		return
 	}
+	ctx, cancel := r.host.relayClock().WithTimeout(context.Background(), roomSyncSendTimeout)
+	defer cancel()
+	if err := r.host.notifyAwareness(ctx, room, string(payload)); err != nil {
+		r.host.log().Warn("dispatch: ask the other processes for a document room's awareness", "room", room, "error", err)
+	}
+}
+
+// busConnectionChanged asks again for the awareness of each room that a browser here reads: what the
+// other processes sent on the bus while this one had no connection is gone.
+func (r *awarenessRelay) busConnectionChanged() {
+	if r.busChanges.Add(1) > 1 {
+		return
+	}
 	r.sends.Go(func() {
-		ctx, cancel := r.host.relayClock().WithTimeout(context.Background(), roomSyncSendTimeout)
-		defer cancel()
-		if err := r.host.notifyAwareness(ctx, string(payload)); err != nil {
-			r.host.log().Warn("dispatch: ask the other processes for a document room's awareness", "room", room, "error", err)
+		for {
+			seen := r.busChanges.Load()
+			for _, room := range r.host.roomsWithReaders() {
+				if r.sends.Stopped() {
+					return
+				}
+				r.ask(room)
+			}
+			if r.busChanges.CompareAndSwap(seen, 0) {
+				return
+			}
 		}
 	})
 }
@@ -490,23 +548,75 @@ func (r *awarenessRelay) received(ctx context.Context, payload string) {
 		r.host.log().Debug("dispatch: drop an awareness notification that does not decode", "room", message.Room, "error", err)
 		return
 	}
-	if !r.host.holdsRoomForReaders(message.Room) {
-		return
-	}
 	entries, err := decodeAwarenessEntries(update)
 	if err != nil {
 		r.host.log().Debug("dispatch: drop an awareness notification the relay cannot read", "room", message.Room, "error", err)
 		return
 	}
+	r.applying.Lock()
+	defer r.applying.Unlock()
+	entries = r.unheard(message, entries)
+	if len(entries) == 0 || !r.host.holdsRoomForReaders(message.Room) {
+		return
+	}
 	defer r.mark(message.Room, entries, -1)
 	r.mark(message.Room, entries, 1)
-	err = r.host.injectAwareness(ctx, message.Room, update)
+	states := make([][]byte, len(entries))
+	for i, entry := range entries {
+		states[i] = entry.raw
+	}
+	err = r.host.injectAwareness(ctx, message.Room, encodeAwarenessEntries(states))
 	if err != nil && !errors.Is(err, context.Canceled) {
 		r.host.log().Debug("dispatch: apply another process's awareness to a document room", "room", message.Room, "error", err)
 	}
 	if aw, resident := r.host.roomAwareness(message.Room); resident {
 		reclaimAwarenessSlots(r.host.log(), message.Room, aw)
 	}
+}
+
+// unheard notes what message says of each client, and returns the entries that its sender sent after
+// what this process last heard of that client from it. The clients' clocks cannot tell: a browser
+// that reconnects announces the clock it left at, which a late copy of its last state holds too.
+func (r *awarenessRelay) unheard(message awarenessMessage, entries []awarenessEntry) []awarenessEntry {
+	now := r.host.relayClock().Now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if now.Sub(r.heardSwept) >= awarenessExpiry {
+		r.heardSwept = now
+		for room, clients := range r.heard {
+			maps.DeleteFunc(clients, func(_ heardClient, state heardState) bool { return now.Sub(state.at) > awarenessOrderKept })
+			if len(clients) == 0 {
+				delete(r.heard, room)
+			}
+		}
+	}
+	clients := r.heard[message.Room]
+	if clients == nil {
+		clients = make(map[heardClient]heardState)
+		r.heard[message.Room] = clients
+	}
+	return slices.DeleteFunc(entries, func(entry awarenessEntry) bool {
+		client := heardClient{sender: message.Sender, client: entry.client}
+		if message.Order != 0 && message.Order <= clients[client].order {
+			return true
+		}
+		clients[client] = heardState{order: message.Order, live: !entry.removed, at: now}
+		return false
+	})
+}
+
+// hearsRemote reports whether another process has a browser in the document, also where this process
+// has no room of it. False proves nothing: a browser that announced no awareness is not heard.
+func (r *awarenessRelay) hearsRemote(room string) bool {
+	now := r.host.relayClock().Now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, state := range r.heard[room] {
+		if state.live && now.Sub(state.at) < awarenessExpiry {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *awarenessRelay) answer(room string) {
@@ -667,8 +777,37 @@ func (s *Service) injectAwareness(ctx context.Context, room string, update []byt
 	return s.srv.Inject(ctx, cluster.Inbound{Room: room, Kind: cluster.KindAwareness, Data: update})
 }
 
-func (s *Service) notifyAwareness(ctx context.Context, payload string) error {
+// notifyAwareness sends payload on the room bus and on Postgres, where the build before this one
+// listens. A process that hears both copies applies the first.
+func (s *Service) notifyAwareness(ctx context.Context, room, payload string) error {
+	s.roomBus.PublishAwareness(room, []byte(payload))
 	return s.roomSyncSender.Notify(ctx, documentAwarenessChannel, payload)
+}
+
+// AwarenessHeard applies what another process sent on the room bus.
+func (s *Service) AwarenessHeard(ctx context.Context, _ string, body []byte) {
+	s.awarenessRelay.received(ctx, string(body))
+}
+
+// roomBusConnectionChanged is for each change of the room bus's connection, a lost one too. It only
+// records the work.
+func (s *Service) roomBusConnectionChanged() {
+	s.awarenessRelay.busConnectionChanged()
+}
+
+func (s *Service) roomBusDown() bool {
+	return !s.roomBus.Connected()
+}
+
+func (s *Service) roomsWithReaders() []string {
+	var rooms []string
+	s.rooms.Range(func(key, _ any) bool {
+		if room := key.(string); s.hasLocalConnection(room) {
+			rooms = append(rooms, room)
+		}
+		return true
+	})
+	return rooms
 }
 
 func (s *Service) relaySender() string {

@@ -144,6 +144,10 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 	if storedHistoryReplaced(roomStand{through: through, generation: instance.cursor.historyGeneration()}, bounds) {
 		return catchUpReplaced, nil
 	}
+	return s.applyStoredRows(ctx, room, live, instance, rows, above)
+}
+
+func (s *Service) applyStoredRows(ctx context.Context, room string, live *crdt.Doc, instance *roomInstance, rows []storedRow, above []int64) (catchUpOutcome, error) {
 	versions := make([]int64, 0, len(rows))
 	updates := make([][]byte, 0, len(rows))
 	var guardedParts [][]byte
@@ -155,7 +159,7 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 		versions = append(versions, row.version)
 		kept, cut, err := splitGuardedBlob(row.update, row.markers)
 		if err != nil {
-			err = fmt.Errorf("cut the guarded part of a stored update a catch-up applies: %w", err)
+			err = fmt.Errorf("cut the guarded part of a stored update: %w", err)
 			s.failRoom(room, err)
 			return 0, err
 		}
@@ -172,7 +176,7 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 		guarded, err = mergeUpdates(guardedParts)
 	}
 	if err != nil {
-		err = fmt.Errorf("merge the stored updates a catch-up applies: %w", err)
+		err = fmt.Errorf("merge the stored updates: %w", err)
 		s.failRoom(room, err)
 		return 0, err
 	}
@@ -181,7 +185,7 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 		return catchUpGone, nil
 	}
 	if err != nil {
-		err = fmt.Errorf("apply the stored updates a catch-up read: %w", err)
+		err = fmt.Errorf("apply the stored updates: %w", err)
 		s.failRoom(room, err)
 		return 0, err
 	}
@@ -191,7 +195,7 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 	}
 	if parks(live) {
 		pending := live.PendingStats()
-		s.log().Error("dispatch: a document room holds updates it cannot place after catching up to the stored head",
+		s.log().Error("dispatch: a document room holds stored updates it cannot place",
 			"room", room, "versions", versions, "pending_items", pending.Items, "pending_delete_ranges", pending.DeleteRanges)
 	}
 	if applied == nil {
@@ -199,7 +203,7 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 	}
 	if err := s.srv.BroadcastUpdate(withOwnerVerified(WithoutRecoveryWait(ctx)), room, applied); err != nil &&
 		!errors.Is(err, websocket.ErrRoomNotFound) && !errors.Is(err, websocket.ErrServerShutdown) && !errors.Is(err, ErrServiceUnavailable) {
-		err = fmt.Errorf("broadcast the stored updates a catch-up applied: %w", err)
+		err = fmt.Errorf("broadcast the applied stored updates: %w", err)
 		s.failRoom(room, err)
 		return 0, err
 	}
@@ -334,12 +338,16 @@ func (c *roomCatchUps) request(room string, cause catchUpCause) {
 	c.pending[room] = true
 	lane := c.lane
 	c.mu.Unlock()
-	lane.push(func(ctx context.Context) {
+	if !lane.push(func(ctx context.Context) {
 		c.mu.Lock()
 		delete(c.pending, room)
 		c.mu.Unlock()
 		c.catchUpFor(ctx, room, c.service.hooks.takeKeptForLoad(c.service, room))
-	})
+	}) {
+		c.mu.Lock()
+		delete(c.pending, room)
+		c.mu.Unlock()
+	}
 }
 
 func (c *roomCatchUps) headNotified(_ context.Context, payload string) {
@@ -396,14 +404,6 @@ func (c *roomCatchUps) noteDecided(room string) {
 	if c.decided != nil {
 		c.decided(room)
 	}
-}
-
-func (c *roomCatchUps) sweep(ctx context.Context) {
-	c.service.hooks.countListenStand()
-	c.service.roomLoads.Range(func(room, _ any) bool {
-		c.catchUpFor(ctx, room.(string), catchUpSwept)
-		return true
-	})
 }
 
 func (c *roomCatchUps) woke(ctx context.Context) {

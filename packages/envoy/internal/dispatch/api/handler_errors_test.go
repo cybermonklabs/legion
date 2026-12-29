@@ -26,6 +26,28 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestARebuildQueryRefusalAnswersDocumentLive(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		err    error
+		status int
+		code   string
+	}{
+		{"the owner did not judge the rebuild", fmt.Errorf("%w: %w: the owner did not answer", docs.ErrDocumentLive, docs.ErrDocumentTooLarge), http.StatusConflict, "DOCUMENT_LIVE"},
+		{"the document exceeds its cap", docs.ErrDocumentTooLarge, http.StatusRequestEntityTooLarge, "CAP_EXCEEDED"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			request := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts/document/edits", nil)
+			(&server{}).writeHandlerError(response, request, row.err)
+			if response.Code != row.status || !strings.Contains(response.Body.String(), `"code":"`+row.code+`"`) {
+				t.Fatalf("refusal = %d %s, want %d %s", response.Code, response.Body.String(), row.status, row.code)
+			}
+		})
+	}
+}
+
 const closedByClientLine = `level=DEBUG msg="dispatch: request closed by its client"`
 
 func captureDebugLog(t *testing.T) *logBuffer {

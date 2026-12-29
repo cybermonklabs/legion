@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -352,7 +353,8 @@ func TestAwarenessClientsThatLeaveFreeTheRoomsBoundAtOnce(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestAnAwarenessBatchIsSplitAcrossNotificationsWithinTheLimit(t *testing.T) {
 	t.Parallel()
-	relay := newAwarenessRelay(&Service{processID: "00000000-0000-0000-0000-000000000001"})
+	const sender = "00000000-0000-0000-0000-000000000001"
+	relay := newAwarenessRelay(&Service{processID: sender, roomBus: roombus.New(roombus.Unreachable(), sender, roombus.Options{})})
 	room := "00000000-0000-0000-0000-000000000002"
 	batch := make(map[uint64]awarenessEntry)
 	for client := uint64(1); client <= 5; client++ {
@@ -503,11 +505,15 @@ func (h *closingRelayHost) roomAwareness(string) (*awareness.Awareness, bool) { 
 
 func (h *closingRelayHost) injectAwareness(context.Context, string, []byte) error { return nil }
 
-func (h *closingRelayHost) notifyAwareness(_ context.Context, payload string) error {
+func (h *closingRelayHost) notifyAwareness(_ context.Context, _, payload string) error {
 	h.sent <- payload
 	<-h.sendOn
 	return nil
 }
+
+func (h *closingRelayHost) roomBusDown() bool { return false }
+
+func (h *closingRelayHost) roomsWithReaders() []string { return nil }
 
 func (h *closingRelayHost) relayClock() clock.Clock { return clock.Real() }
 

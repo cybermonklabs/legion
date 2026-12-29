@@ -29,11 +29,12 @@ const (
 	scheduleRoomClient    uint64 = 1 << 32
 	scheduleBrowserClient uint64 = 1 << 33
 	scheduleCount                = 10_000
+	twoPathScheduleCount         = 2_000
 	scheduleCountEnv             = "DISPATCH_RELAY_SCHEDULES"
 	scheduleDrainRounds          = 10_000
 )
 
-var relayScheduleRegressions = []uint64{21, 3047, 14360, 23434}
+var relayScheduleRegressions = map[int][]uint64{1: {21, 3047, 14360, 23434}}
 
 type relayClient struct {
 	id    uint64
@@ -42,17 +43,27 @@ type relayClient struct {
 	at    int
 }
 
-type relayProcess struct {
-	name       string
-	aw         *awareness.Awareness
-	relay      *awarenessRelay
-	peer       *relayProcess
-	browser    *awareness.Awareness
-	sched      *relaySchedule
-	windows    awarenessWindows
-	flushes    []func()
+type relayLane struct {
 	inbox      []string
 	delivering bool
+}
+
+type relayProcess struct {
+	name    string
+	aw      *awareness.Awareness
+	relay   *awarenessRelay
+	peer    *relayProcess
+	browser *awareness.Awareness
+	sched   *relaySchedule
+	windows awarenessWindows
+	flushes []func()
+	lanes   []relayLane
+}
+
+func (p *relayProcess) hears(payload string) {
+	for lane := range p.lanes {
+		p.lanes[lane].inbox = append(p.lanes[lane].inbox, payload)
+	}
 }
 
 func (p *relayProcess) roomAwareness(room string) (*awareness.Awareness, bool) {
@@ -66,13 +77,20 @@ func (p *relayProcess) injectAwareness(_ context.Context, room string, update []
 	if room != scheduleRoom {
 		return nil
 	}
+	if len(p.lanes) > 1 {
+		p.sched.park("between a notification taken as new and its apply to the room")
+	}
 	return p.sched.applies(p, update, "the other process's relay")
 }
 
-func (p *relayProcess) notifyAwareness(_ context.Context, payload string) error {
-	p.peer.inbox = append(p.peer.inbox, payload)
+func (p *relayProcess) notifyAwareness(_ context.Context, _, payload string) error {
+	p.peer.hears(payload)
 	return nil
 }
+
+func (p *relayProcess) roomBusDown() bool { return false }
+
+func (p *relayProcess) roomsWithReaders() []string { return []string{scheduleRoom} }
 
 func (p *relayProcess) relayClock() clock.Clock { return clock.Real() }
 
@@ -132,9 +150,11 @@ const (
 type relayOp struct {
 	kind   relayOpKind
 	proc   int
+	lane   int
 	client int
 	echoed int
 	move   bool
+	lost   bool
 }
 
 var relayOpDraw = [...]relayOpKind{
@@ -161,7 +181,7 @@ type relaySchedule struct {
 	failures []string
 }
 
-func newRelaySchedule(seed uint64) *relaySchedule {
+func newRelaySchedule(seed uint64, paths int) *relaySchedule {
 	s := &relaySchedule{seed: seed, rand: rand.New(rand.NewPCG(seed, 0x9e3779b97f4a7c15))}
 	for i := range s.procs {
 		process := &relayProcess{
@@ -169,6 +189,7 @@ func newRelaySchedule(seed uint64) *relaySchedule {
 			aw:      awareness.New(scheduleRoomClient + uint64(i)),
 			browser: awareness.New(scheduleBrowserClient + uint64(i)),
 			sched:   s,
+			lanes:   make([]relayLane, paths),
 		}
 		process.windows = awarenessWindows{
 			beforeWatch: func(_ string, aw *awareness.Awareness) {
@@ -221,6 +242,10 @@ func newRelaySchedule(seed uint64) *relaySchedule {
 			}
 		default:
 			op.proc = s.rand.IntN(2)
+			if op.kind == opDeliver && paths > 1 {
+				op.lane = s.rand.IntN(paths)
+				op.lost = s.loses(op.lane)
+			}
 		}
 		s.ops = append(s.ops, op)
 	}
@@ -240,6 +265,20 @@ func (s *relaySchedule) echoed(client int) int {
 	return others[s.rand.IntN(len(others))]
 }
 
+func (s *relaySchedule) loses(lane int) bool { return lane == 1 && s.rand.IntN(4) == 0 }
+
+func (p *relayProcess) appliesOtherPath(payload string) bool {
+	var message awarenessMessage
+	if err := json.Unmarshal([]byte(payload), &message); err != nil || message.Query {
+		return false
+	}
+	if !p.relay.applying.TryLock() {
+		return true
+	}
+	p.relay.applying.Unlock()
+	return false
+}
+
 func (s *relaySchedule) play() {
 	for len(s.ops) > 0 || len(s.threads) > 0 {
 		pick := s.rand.IntN(len(s.threads) + min(len(s.ops), 1))
@@ -257,9 +296,10 @@ func (s *relaySchedule) play() {
 
 func (s *relaySchedule) drain() {
 	for round := 0; ; round++ {
+		proc, lane, undelivered := s.withNotification()
 		if round > scheduleDrainRounds {
 			s.fail(fmt.Sprintf("the schedule never came to rest: %d threads, %d flushes and %d notifications after %d rounds of draining",
-				len(s.threads), len(s.procs[0].flushes)+len(s.procs[1].flushes), len(s.procs[0].inbox)+len(s.procs[1].inbox), round))
+				len(s.threads), len(s.procs[0].flushes)+len(s.procs[1].flushes), undelivered, round))
 			return
 		}
 		switch {
@@ -267,8 +307,8 @@ func (s *relaySchedule) drain() {
 			s.resume(s.threads[0], "drain: ")
 		case len(s.procs[0].flushes) > 0 || len(s.procs[1].flushes) > 0:
 			s.begin(relayOp{kind: opFlush, proc: s.withFlush()})
-		case len(s.procs[0].inbox) > 0 || len(s.procs[1].inbox) > 0:
-			s.begin(relayOp{kind: opDeliver, proc: s.withNotification()})
+		case undelivered > 0:
+			s.begin(relayOp{kind: opDeliver, proc: proc, lane: lane, lost: s.loses(lane)})
 		default:
 			return
 		}
@@ -282,11 +322,17 @@ func (s *relaySchedule) withFlush() int {
 	return 1
 }
 
-func (s *relaySchedule) withNotification() int {
-	if len(s.procs[0].inbox) > 0 {
-		return 0
+func (s *relaySchedule) withNotification() (proc, lane, undelivered int) {
+	for i, process := range s.procs {
+		for j := range process.lanes {
+			waiting := len(process.lanes[j].inbox)
+			if waiting > 0 && undelivered == 0 {
+				proc, lane = i, j
+			}
+			undelivered += waiting
+		}
 	}
-	return 1
+	return proc, lane, undelivered
 }
 
 func (s *relaySchedule) begin(op relayOp) {
@@ -339,7 +385,7 @@ func (s *relaySchedule) begin(op relayOp) {
 			s.fail(fmt.Sprintf("encode %s's query: %v", process.name, err))
 			return
 		}
-		process.peer.inbox = append(process.peer.inbox, string(payload))
+		process.peer.hears(string(payload))
 		s.note(fmt.Sprintf("%s: asks %s for its local clients' states", process.name, process.peer.name))
 	case opPurge:
 		s.start(fmt.Sprintf("%s: the room's tombstones are freed", process.name), nil, func() {
@@ -354,18 +400,28 @@ func (s *relaySchedule) begin(op relayOp) {
 		process.flushes = process.flushes[1:]
 		s.start(fmt.Sprintf("%s: the coalescing window ends and its batch is sent", process.name), nil, flush)
 	case opDeliver:
-		if process.delivering {
-			s.note(fmt.Sprintf("%s: its awareness lane is still handling the notification before this one", process.name))
+		lane := &process.lanes[op.lane]
+		if lane.delivering {
+			s.note(fmt.Sprintf("%s: its awareness lane %d is still handling the notification before this one", process.name, op.lane))
 			return
 		}
-		if len(process.inbox) == 0 {
-			s.note(fmt.Sprintf("%s: nothing has arrived on its awareness lane", process.name))
+		if len(lane.inbox) == 0 {
+			s.note(fmt.Sprintf("%s: nothing has arrived on its awareness lane %d", process.name, op.lane))
 			return
 		}
-		payload := process.inbox[0]
-		process.inbox = process.inbox[1:]
-		process.delivering = true
-		s.start(fmt.Sprintf("%s: handles %s", process.name, describeNotification(payload)), func() { process.delivering = false }, func() {
+		payload := lane.inbox[0]
+		if op.lost {
+			lane.inbox = lane.inbox[1:]
+			s.note(fmt.Sprintf("%s: lane %d loses %s", process.name, op.lane, describeNotification(payload)))
+			return
+		}
+		if process.appliesOtherPath(payload) {
+			s.note(fmt.Sprintf("%s: its awareness lane %d waits until the other lane has applied its notification", process.name, op.lane))
+			return
+		}
+		lane.inbox = lane.inbox[1:]
+		lane.delivering = true
+		s.start(fmt.Sprintf("%s: handles, on lane %d, %s", process.name, op.lane, describeNotification(payload)), func() { lane.delivering = false }, func() {
 			process.relay.received(context.Background(), payload)
 		})
 	}
@@ -595,8 +651,8 @@ func relayNotificationUpdate(message awarenessMessage) ([]awarenessEntry, error)
 	return decodeAwarenessEntries(update)
 }
 
-func playRelaySchedule(seed uint64) string {
-	schedule := newRelaySchedule(seed)
+func playRelaySchedule(seed uint64, paths int) string {
+	schedule := newRelaySchedule(seed, paths)
 	schedule.play()
 	if len(schedule.failures) == 0 {
 		return ""
@@ -606,12 +662,21 @@ func playRelaySchedule(seed uint64) string {
 
 func TestEveryInterleavingOfARoomsAwarenessSettlesOnBothProcesses(t *testing.T) {
 	t.Parallel()
-	for _, seed := range relayScheduleRegressions {
-		if report := playRelaySchedule(seed); report != "" {
+	playRelaySchedules(t, relaySchedules(t, scheduleCount), 1)
+}
+
+func TestEveryInterleavingOfARoomsAwarenessOnBothPathsSettlesOnBothProcesses(t *testing.T) {
+	t.Parallel()
+	playRelaySchedules(t, relaySchedules(t, twoPathScheduleCount), 2)
+}
+
+func playRelaySchedules(t *testing.T, count, paths int) {
+	t.Helper()
+	for _, seed := range relayScheduleRegressions[paths] {
+		if report := playRelaySchedule(seed, paths); report != "" {
 			t.Fatalf("a schedule that once broke an invariant breaks it again:\n%s", report)
 		}
 	}
-	count := relaySchedules(t)
 	workers := min(runtime.GOMAXPROCS(0), count)
 	var (
 		group   sync.WaitGroup
@@ -621,7 +686,7 @@ func TestEveryInterleavingOfARoomsAwarenessSettlesOnBothProcesses(t *testing.T) 
 	for worker := range workers {
 		group.Go(func() {
 			for seed := uint64(worker) + 1; seed <= uint64(count); seed += uint64(workers) {
-				report := playRelaySchedule(seed)
+				report := playRelaySchedule(seed, paths)
 				if report == "" {
 					continue
 				}
@@ -638,20 +703,21 @@ func TestEveryInterleavingOfARoomsAwarenessSettlesOnBothProcesses(t *testing.T) 
 		}
 	}
 	if report != "" {
-		t.Fatalf("a schedule breaks an invariant; add %d to relayScheduleRegressions once it is fixed:\n%s", lowest, report)
+		t.Fatalf("a schedule breaks an invariant; add %d to relayScheduleRegressions[%d] once it is fixed:\n%s", lowest, paths, report)
 	}
-	t.Logf("%d schedules on %d workers, and the %d seeds that once failed", count, workers, len(relayScheduleRegressions))
+	t.Logf("%d schedules on %d workers with each notification on %d paths, and the %d seeds that once failed",
+		count, workers, paths, len(relayScheduleRegressions[paths]))
 }
 
-func relaySchedules(t *testing.T) int {
+func relaySchedules(t *testing.T, count int) int {
 	t.Helper()
 	raw := os.Getenv(scheduleCountEnv)
 	if raw == "" {
-		return scheduleCount
+		return count
 	}
-	count, err := strconv.Atoi(raw)
-	if err != nil || count < 1 {
+	asked, err := strconv.Atoi(raw)
+	if err != nil || asked < 1 {
 		t.Fatalf("%s is %q, want a count of one or more", scheduleCountEnv, raw)
 	}
-	return count
+	return asked
 }

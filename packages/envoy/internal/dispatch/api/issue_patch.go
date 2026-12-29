@@ -1085,9 +1085,13 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 			return issueWriteResult{}, err
 		}
 	}
+	if closing || reopening {
+		ledger.IssueOpenChanged(key)
+	}
 	if err := writeReopenedAbove(ctx, tx, above); err != nil {
 		return issueWriteResult{}, err
 	}
+	ledger.IssueOpenChanged(above.keys()...)
 	if previousClaim != nil {
 		if err := writeIssueClaim(ctx, tx, key, nil); err != nil {
 			return issueWriteResult{}, err

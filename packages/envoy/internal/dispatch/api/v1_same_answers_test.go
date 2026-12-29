@@ -391,6 +391,7 @@ var v1AnswerQueryFilters = map[string]map[string]string{
 	"/api/v1/artifacts/{id}/_test/live-write-pauses/{point}": {"wait": "test hook wait"},
 	"/api/v1/artifacts/{id}/_test/socket-pauses/{point}":     {"wait": "test hook wait"},
 	"/api/v1/artifacts/{id}/_test/write-pauses/{point}":      {"wait": "test hook wait"},
+	"/api/v1/artifacts/{id}/_test/compaction-pauses/{point}": {"wait": "test hook wait"},
 	"/api/v1/agents/pods":                                    {"id": "the drive session whose pod is read"},
 	"/api/v1/inbox":                                          {"assignee": "me selects the caller"},
 	"/api/v1/projects/{key}/legion/observations":             {"from": "window start", "to": "window end"},

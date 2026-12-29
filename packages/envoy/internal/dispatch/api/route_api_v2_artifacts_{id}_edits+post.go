@@ -43,6 +43,7 @@ var _ = declareRow(func(s *server) routeRow {
 			undeclaredKeyRefusal, documentMissingRefusal, issueClosedRefusal, documentDeletedRefusal, artifactNotDocumentRefusal,
 			documentPreconditionRefusal, quoteAmbiguousRefusal, editLostRefusal, targetMissingRefusal, earlierPageRefusedRefusal,
 			deletedSinceReadRefusal, askBlockRefusedRefusal, ciCheckRuleBrokenRefusal, checkBranchesInvalidRefusal, documentPastSizeBoundRefusal,
+			documentLiveRefusal,
 			apicode.Refusal{Condition: apicode.EditOpInvalid, Code: apicode.InvalidOp},
 			apicode.Refusal{Condition: apicode.ReplaceFieldsInvalid, Code: apicode.ReplaceFields},
 			apicode.Refusal{Condition: apicode.QuoteSpansBlocks, Code: apicode.TargetSpansBlocks},
@@ -59,4 +60,5 @@ var editDecodeCapDescription = routeDescriptionNumbers.Sprintf("A live document 
 	"deleted, so an edit can leave a live state past the %d items ygo decodes in one update even with small text. When "+
 	"no process may hold the document's room, Dispatch then replaces the stored history with a single update, keeps "+
 	"saved versions, block IDs, anchors and margin records, and applies the edit. When a process may hold the room, or "+
-	"another rebuild of the document runs, the edit is refused with the cause and the next step", docs.MaxUpdateItems())
+	"another rebuild of the document runs, the edit is refused with the cause and the next step. A rebuild whose owner "+
+	"cannot confirm that no room is live is 409 DOCUMENT_LIVE", docs.MaxUpdateItems())

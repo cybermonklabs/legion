@@ -189,7 +189,7 @@ func TestARoomReloadsWhenItsDocumentsGenerationRises(t *testing.T) {
 
 	t.Run("prune and regrow past V", func(t *testing.T) {
 		pair, alice, first, V := setupBehind(t)
-		if err := NewPgVersioned(pair.database).PruneAfter(ctx, pair.artifactID, persistence.Version(V-1), nil); err != nil {
+		if err := newTakingProcess(pair.database).PruneAfter(ctx, pair.artifactID, persistence.Version(V-1), nil); err != nil {
 			t.Fatalf("prune below the room's cursor: %v", err)
 		}
 		regrow(t, pair, 981, "Base line.\n\nRegrown one.\n", "Base line.\n\nRegrown one.\n\nRegrown two.\n")
@@ -206,7 +206,7 @@ func TestARoomReloadsWhenItsDocumentsGenerationRises(t *testing.T) {
 
 	t.Run("prune and regrow to V", func(t *testing.T) {
 		pair, alice, first, V := setupBehind(t)
-		if err := NewPgVersioned(pair.database).PruneAfter(ctx, pair.artifactID, persistence.Version(V-1), nil); err != nil {
+		if err := newTakingProcess(pair.database).PruneAfter(ctx, pair.artifactID, persistence.Version(V-1), nil); err != nil {
 			t.Fatalf("prune below the room's cursor: %v", err)
 		}
 		regrow(t, pair, 982, "Base line.\n\nRegrown to the same head.\n")

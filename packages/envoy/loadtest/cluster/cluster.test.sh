@@ -2,7 +2,7 @@
 # If this test fails because it is brittle, delete it.
 set -euo pipefail
 
-readonly -a cluster_test_parts=(refusals path typing open-docs units daemons waits render module-archives stored-order-overlays)
+readonly -a cluster_test_parts=(refusals path typing open-docs units daemons waits render module-archives stored-order-overlays replicas roll outage counts)
 readonly cluster_test_part=${1-}
 if [ "$#" -eq 1 ] && [ "$cluster_test_part" = --parts ]; then
   printf '%s\n' "${cluster_test_parts[@]}"
@@ -573,7 +573,7 @@ cat >"$bin/kubectl" <<'EOF'
 set -u
 printf . >>"$FAKE_DIR/kubectl-count"
 printf '%s\n' "$*" >>"$FAKE_DIR/kubectl.log"
-verb="" sel="" ctr="" prev="" has_ns=false seen=false cmd=()
+verb="" sel="" ctr="" pod="" prev="" has_ns=false seen=false cmd=()
 for a in "$@"; do
   if $seen; then
     cmd+=("$a")
@@ -583,6 +583,7 @@ for a in "$@"; do
     [ "$prev" = -n ] && [ "$a" = "$FAKE_NS" ] && has_ns=true
     [ "$prev" = -l ] && sel=$a
     [ "$prev" = -c ] && ctr=$a
+    if [ "$verb" = exec ] && [ -z "$pod" ] && [[ $a != -* ]]; then pod=$a; fi
     if [ -z "$verb" ] && [ "$prev" != -n ] && [[ $a != -* ]]; then verb=$a; fi
   fi
   prev=$a
@@ -622,6 +623,13 @@ flags_name_dir() {
   done
   ((n > 0)) || { echo "fake kubectl exec: a start given credentials gives its job no -…-file flag" >&2; return 1; }
 }
+# change_pods FILTER: jq's FILTER over every pod list this fake answers from.
+change_pods() {
+  local file
+  for file in "$FAKE_DIR/pods.json" "$FAKE_DIR"/pods.role.*.json; do
+    jq "$1" "$file" >"$file.$$" && mv -f -- "$file.$$" "$file"
+  done
+}
 case $verb in
   get)
     case "$*" in
@@ -641,6 +649,15 @@ case $verb in
         print_json_file "$file"
         ;;
       # The drive's pod while its Job lasts (the fake create below writes it, its delete removes it).
+      # A pod of the NATS StatefulSet outlasts its scale to 0 by one read.
+      *"-o name"*role=nats | *role=nats*"-o name"*)
+        if [ -f "$FAKE_DIR/nats-lingers" ]; then
+          rm -f -- "$FAKE_DIR/nats-lingers"
+          echo pod/nats-2
+        else
+          jq -r '.items[] | select(.metadata.deletionTimestamp == null) | "pod/\(.metadata.name)"' "$FAKE_DIR/pods.role.nats.json"
+        fi
+        ;;
       *"-o name"*) [[ $sel != *dispatch-loadtest/role=drive ]] || [ ! -f "$FAKE_DIR/pods.role.drive.json" ] || echo pod/drive-x7k2p ;;
       *jsonpath*) printf 'runner\trunner: requests {"cpu":"8"}, limits {"cpu":"8"}\n' ;;
       *) echo "No resources found in $FAKE_NS namespace." >&2 ;;
@@ -810,6 +827,11 @@ case $verb in
         printf '%s\n%s' '{"error":"role \"-identity-probe\" is no role a claim can name","expected":["role"]}' 400
         ;;
       *"/healthz")
+        printf '%s\n' "$pod" >>"$FAKE_DIR/healthz.log"
+        if [ "$pod" = "${FAKE_LATE_POD:-}" ] && [ "$(grep -cxF -- "$pod" "$FAKE_DIR/healthz.log")" = 1 ]; then
+          echo '{"ok":true,"nats":false,"schema_version":20261101182501}'
+          exit 0
+        fi
         echo '{"ok":true,"nats":true,"schema_version":20261101182501}'
         # FAKE_QUIET: two good reads of an idle Dispatch, 40 s apart, after any quiet check's start.
         if [ -n "${FAKE_QUIET:-}" ] && [ -f "$FAKE_DIR/lock.json" ]; then
@@ -818,6 +840,14 @@ case $verb in
               "$at" >>"$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$FAKE_DIR/lock.json")/cgroup.jsonl"
           done
         fi
+        ;;
+      # The notification count: the Postgres pod's own script, here, with the fake psql below.
+      'sh -c seconds=$1; shift'*)
+        PATH="$FAKE_DIR/pod-bin:$PATH" "${cmd[@]}"
+        exit $?
+        ;;
+      *"from pg_stat_statements"*)
+        echo '[{"database":"dispatch","calls":9,"query":"select pg_notify($1, $2)"},{"database":"dispatch","calls":4,"query":"select count(*) from pg_stat_activity"}]'
         ;;
       "nats --server nats://nats.$FAKE_NS.svc:4222 stream info "*" --json") echo '{"config":{"num_replicas":3}}' ;;
       # The fixture's marker stream is listed while the fake fixturebuckets has made it and no stream
@@ -967,7 +997,30 @@ case $verb in
     ;;
   rollout)
     ;;
-  scale | wait | patch) ;;
+  scale)
+    # NATS stopped: its pods go. NATS back: they return, and the listener has restarted without it.
+    case "$*" in
+      *" scale statefulset nats --replicas 0")
+        : >"$FAKE_DIR/nats-lingers"
+        change_pods '(.items[] | select(.metadata.labels["dispatch-loadtest/role"] == "nats") | .metadata.deletionTimestamp) = "2026-10-28T10:00:00Z"'
+        ;;
+      *" scale statefulset nats --replicas 3")
+        change_pods 'del(.items[].metadata.deletionTimestamp)
+          | (.items[] | select(.metadata.labels["dispatch-loadtest/role"] == "listener") | .status.containerStatuses[0])
+            |= (.restartCount += 1 | .lastState = {terminated: {reason: "Error"}})'
+        : >"$FAKE_DIR/nats-back"
+        ;;
+    esac
+    ;;
+  patch)
+    # A patch of Dispatch's image replaces its pods; any other patch of it replaces none.
+    if [[ $* == *" patch deployment dispatch "* ]]; then
+      printf '%s\n' "${*: -1}" >>"$FAKE_DIR/dispatch-patches"
+      [[ ${*: -1} != *'"image"'* ]] ||
+        change_pods '(.items[].metadata.name) |= ({"dispatch-5d9c": "dispatch-8r4b", "dispatch-7k2q": "dispatch-9m4x"}[.] // .)'
+    fi
+    ;;
+  wait) ;;
   *)
     echo "fake kubectl: unexpected call: $*" >&2
     exit 1
@@ -1176,10 +1229,12 @@ case $1 in
   # /work to FAKE_DIR/drive/work): it records how its token reached it (the file's mode, its
   # directory's mode and its content) in FAKE_DIR/drive-credentials, prints the holding line,
   # writes open-docs.json from the -mix rows, -multiple times, and exits 0.
-  # FAKE_DRIVE_SAMPLED=FILE holds until FILE holds a good sample, at most 60 s.
+  # FAKE_DRIVE_SAMPLED=FILE holds until FILE holds a good sample, and FAKE_DRIVE_HOLD=FILE until FILE
+  # exists or a TERM comes, at most 60 s. With -markers it writes the marker files too.
   open-docs)
-    mix="" token_file="" multiple=1 prev=""
+    mix="" token_file="" multiple=1 markers="" termed="" prev=""
     for a in "$@"; do
+      [ "$a" != -markers ] || markers=1
       case $prev in
         -mix) mix=$a ;;
         -token-file) token_file=$a ;;
@@ -1196,9 +1251,11 @@ case $1 in
     echo "open-docs: seeding $(jq length <<<"$docs") documents" >&2
     printf 'open-docs: holding %s documents, %s sockets\n' "$(jq length <<<"$docs")" "$(jq 'map(.sockets) | add' <<<"$docs")"
     # Keep the drive alive on TERM until it writes open-docs.json.
-    trap ':' TERM
+    trap 'termed=1' TERM
     for ((naps = 0; naps < 1200; naps++)); do
-      if [ -n "${FAKE_DRIVE_SAMPLED:-}" ]; then
+      if [ -n "${FAKE_DRIVE_HOLD:-}" ]; then
+        [ -z "$termed" ] && [ ! -e "$FAKE_DRIVE_HOLD" ] || break
+      elif [ -n "${FAKE_DRIVE_SAMPLED:-}" ]; then
         ! grep -qF '"error":""' "$FAKE_DRIVE_SAMPLED" 2>/dev/null || break
       else
         break
@@ -1210,7 +1267,17 @@ case $1 in
       warmup_s: 300, duration_s: 3600, person_prefix: "opendocs", started: $now, holding_at: $now, ended: $now, documents: $docs,
       sockets: [$docs[] as $d | range($d.sockets) as $k | {doc: $d.id, caller: "opendocs-\($d.id)-\($k)", process: "dispatch-5d9c", opened: $now, closed: $now}]}' \
       >"$out/open-docs.json"
+    if [ -n "$markers" ]; then
+      echo '{"nonce":7,"documents":[]}' >"$out/markers.json"
+      echo '{"id":"doc-0-0","text":"lgm0000000071x"}' >"$out/stored-text.jsonl"
+    fi
     exit 0
+    ;;
+  # The fake cgroup-merge of a NATS outage: 20 minutes of Postgres at 1 to 20 of its 40 cores, and
+  # one that no sample covers.
+  cgroup-merge)
+    [[ $2 != */outage ]] ||
+      jq -n '{roles: {postgres: {limit_cores: 40, minutes: ([range(1; 21) | {cores: .}] + [null])}}}' >"$2/cgroup.json"
     ;;
   # The fake open-docs-series: series.json in -out, its target the -drive report's documents, its
   # window -from and -to (else fixed times), two readings of the drive's documents, and one Dispatch
@@ -1373,6 +1440,32 @@ fi
 exec $real_sleep "\$@"
 EOF
 
+# The Postgres pod's psql: a session that has listened is told of three notifications after its first
+# statement. FAKE_PSQL_LOST=1: the session ends before its last statement.
+mkdir -p "$fake/pod-bin"
+cat >"$fake/pod-bin/psql" <<'EOF'
+#!/usr/bin/env bash
+told=""
+while IFS= read -r line; do
+  case $line in
+    'listen "'*) printf '%s\n' "$line" >>"$FAKE_DIR/listens" ;;
+    *began*) echo 'began 2026-10-28 10:00:00+00' ;;
+    *ended*)
+      : >"$FAKE_DIR/count-ended"
+      echo 'ended 2026-10-28 10:00:02+00'
+      ;;
+    'select 1;')
+      echo 1
+      [ -z "${FAKE_PSQL_LOST:-}" ] || { : >"$FAKE_DIR/count-ended"; exit 2; }
+      [ -n "$told" ] || printf 'Asynchronous notification "%s" with payload "{}" received from server process with PID 9.\n' \
+        dispatch_doc_head dispatch_doc_query dispatch_doc_head
+      told=1
+      ;;
+  esac
+done
+EOF
+chmod +x "$fake/pod-bin/psql"
+
 real_jq=$(PATH=$real_path command -v jq)
 cat >"$tmp/jq-stand-in" <<EOF
 #!/usr/bin/env bash
@@ -1418,7 +1511,7 @@ unset FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER \
   FAKE_PG_DF_SEQ FAKE_PG_DF_DELAY FAKE_RC_UNTIL_STOP FAKE_RC_UNTIL_KILL \
   FAKE_RUNNER_EXEC_FAIL FAKE_RUNNER_EXEC_FAIL_AT_STOP FAKE_RUNNER_EXEC_FAIL_AT_KILL FAKE_RUNNER_EXEC_FAIL_AT_START \
   FAKE_SLEEP_GATE FAKE_SLEEP_HOLD FAKE_MINT_TOKEN FAKE_DAEMON_START_NAPS \
-  FAKE_DRIVE_SAMPLED
+  FAKE_DRIVE_SAMPLED FAKE_DRIVE_HOLD FAKE_PSQL_LOST FAKE_LATE_POD
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
 export LOADTEST_REPLAY_ISSUE=INFRA-639
@@ -1478,13 +1571,13 @@ write_manifest "$seeded"
 write_pods() {
   local role roles
   local filter='if $role == "" then . else .items |= map(select(.metadata.labels["dispatch-loadtest/role"] == $role)) end'
-  jq -n '
+  jq -n --argjson replicas "${1:-1}" '
     def c($name): {name: $name, restartCount: 0, lastState: {}};
     def pod($name; $role; $containers): {metadata: {name: $name, labels: {"dispatch-loadtest/role": $role}},
       spec: {nodeName: "node-1", containers: [$containers[] | {name, image: "example.io/x@sha256:00", resources: {}}]},
       status: {phase: "Running", containerStatuses: $containers}};
     {items: [
-      pod("dispatch-5d9c"; "dispatch"; [c("envoy-dispatch"), c("pprof")]),
+      (["dispatch-5d9c", "dispatch-7k2q"][:$replicas][] | pod(.; "dispatch"; [c("envoy-dispatch"), c("pprof")])),
       pod("postgres-0"; "postgres"; [c("postgres")]),
       pod("nats-0"; "nats"; [c("nats"), c("reloader")]),
       pod("nats-1"; "nats"; [c("nats"), c("reloader")]),
@@ -1509,7 +1602,8 @@ reset_fake() {
     "$fake/identity-probes" "$fake/clock" \
     "$fake/naps.log" "$fake/daemon-start-holds" "$fake/daemon-start-releases" \
     "$fake/drive-job.log" "$fake/drive-credentials" \
-    "$fake/pods.role.drive.json"
+    "$fake/pods.role.drive.json" "$fake/healthz.log" \
+    "$fake/dispatch-patches" "$fake/nats-lingers" "$fake/nats-back" "$fake/listens" "$fake/count-ended" "$fake/drive-release"
   rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive"
   write_pods
   echo '1600000 100000' >"$fake/cpu.max"
@@ -3185,6 +3279,282 @@ pass "up waits for each daemon until it writes its pidfile, however many naps it
 rm -- "$bin/jq"
 hash -r
 
+}
+
+part_replicas() {
+
+local bad run_dir pod
+export LOADTEST_CLUSTER_ROOT=$tmp/root-replicas
+dispatch_scales() { sed -n "s/^-n $ns scale deployment dispatch --replicas //p" "$fake/kubectl.log" | tr '\n' ' '; }
+
+for bad in 0 2x; do
+  reset_fake
+  run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --dispatch-replicas "$bad"
+  [[ $RC == 1 ]] && grep -qF -- "up: --dispatch-replicas '$bad' is not a whole number from 1 to 9" "$tmp/out" ||
+    fail "up did not refuse --dispatch-replicas '$bad'"
+  checker_refused "--dispatch-replicas '$bad'"
+done
+pass "up refuses a replica count that is not a whole number from 1 to 9 before it creates anything"
+
+reset_fake
+write_pods 2
+FAKE_LATE_POD=dispatch-7k2q run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --dispatch-replicas 2
+((RC == 0)) || fail "up --dispatch-replicas 2 exited $RC"
+run_dir=$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")
+jq -e '.dispatch_replicas == 2' "$run_dir/state.json" >/dev/null ||
+  fail "state.json does not keep the replica count: $(jq -c .dispatch_replicas "$run_dir/state.json")"
+[ "$(dispatch_scales)" = "2 " ] || fail "up scaled Dispatch to '$(dispatch_scales)', not once to 2"
+for pod in dispatch-5d9c dispatch-7k2q; do
+  grep -qxF -- "$pod" "$fake/healthz.log" || fail "up did not read the health of $pod: $(tr '\n' ' ' <"$fake/healthz.log")"
+done
+[ "$(grep -cxF -- dispatch-7k2q "$fake/healthz.log")" -ge 2 ] ||
+  fail "up went on while dispatch-7k2q had no bus connection: $(tr '\n' ' ' <"$fake/healthz.log")"
+pass "up --dispatch-replicas 2 keeps the count in state.json, starts Dispatch on 2 pods and waits until each pod's /healthz reports the bus"
+
+sampled() { grep -qF -- "-n $ns exec $1 -c $2 -- sh -c while :; do" "$fake/kubectl.log"; }
+for pod in dispatch-5d9c dispatch-7k2q; do
+  wait_for "the sampler to read Dispatch's container of $pod" sampled "$pod" envoy-dispatch
+  wait_for "the sampler to read the pprof container of $pod" sampled "$pod" pprof
+done
+sed -i 's/dispatch-7k2q/dispatch-9m4x/' "$fake/pods.json" "$fake/pods.role.dispatch.json"
+wait_for "the sampler to read the pod that replaced dispatch-7k2q" sampled dispatch-9m4x envoy-dispatch
+pass "the sampler reads each Dispatch pod, and a pod that replaces one"
+
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  NS=$ns
+  mkdir -p -- "$tmp/pod-logs"
+  COPY_PODS=$(<"$fake/pods.json")
+  save_pod_logs "$tmp/pod-logs" 2026-10-28T10:00:00Z
+  for pod in dispatch-5d9c dispatch-9m4x; do
+    [ "$(<"$tmp/pod-logs/$pod.log")" = 'fake log line' ] || fail "a step keeps no log of $pod: $(ls "$tmp/pod-logs")"
+  done
+  [ "$(wc -l <"$tmp/pod-logs/dispatch.log")" = 2 ] || fail "dispatch.log does not hold the lines of both pods"
+)
+pass "a step keeps each Dispatch pod's log, and all of their lines in dispatch.log"
+
+: >"$fake/kubectl.log"
+run_cluster redeploy --namespace "$ns" --dispatch-commit "$commit_ok"
+((RC == 0)) || fail "redeploy of a copy with 2 replicas exited $RC"
+[ "$(dispatch_scales)" = "0 2 " ] || fail "redeploy scaled Dispatch to '$(dispatch_scales)', not to 0 and back to the 2 that state.json keeps"
+pass "a later start of the copy uses the replica count of state.json"
+
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down of the run with 2 replicas exited $RC"
+}
+
+part_roll() {
+
+local run_dir odir od_pid rc mark image patch
+local commit_new=cccccccccccccccccccccccccccccccccccccccc
+
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  NS=$ns
+  RUN_DIR=$tmp/crash-check
+  mkdir -p -- "$RUN_DIR/rolls"
+  row() { printf '%s\t%s\t%s\t%s\t%s\n' "$@"; }
+  dispatch_row() { row dispatch "$1" envoy-dispatch "${2:-0}" "${3:--}"; }
+  # crash_case WHAT WANT BEFORE ROLLED AFTER [OUTAGE]: WANT is what the one failure names, or
+  # nothing when the check must pass.
+  crash_case() {
+    local what=$1 want=$2 dir
+    dir=$(mktemp -d "$RUN_DIR/case.XXXXXX")
+    rm -f -- "$RUN_DIR"/rolls/*
+    printf '%s\n' "$3" >"$dir/before.tsv"
+    touch -d '1 minute ago' -- "$dir/before.tsv"
+    [ -z "$4" ] || printf '%s\n' "$4" >"$RUN_DIR/rolls/one.tsv"
+    [ -z "${roll_at:-}" ] || touch -d "$roll_at" -- "$RUN_DIR/rolls/one.tsv"
+    printf '%s\n' "$5" >"$dir/after.tsv"
+    crash_check "$dir/before.tsv" "$dir/after.tsv" "$dir" "${6:-}" 2>/dev/null
+    if [ -z "$want" ]; then
+      [ ! -e "$dir/step-failed.json" ] || fail "the crash check fails $what: $(<"$dir/step-failed.json")"
+      return 0
+    fi
+    jq -e --arg want "$want" '(.reasons | length) == 1 and (.reasons[0].detail | contains($want))' "$dir/step-failed.json" >/dev/null 2>&1 ||
+      fail "the crash check of $what does not name '$want' alone: $(cat "$dir/step-failed.json" 2>/dev/null)"
+  }
+  old=$(dispatch_row dispatch-5d9c; dispatch_row dispatch-7k2q)
+  new=$(dispatch_row dispatch-8r4b; dispatch_row dispatch-9m4x)
+  crash_case 'two pods that stayed' '' "$old" '' "$old"
+  crash_case 'the second pod restarted' 'pod dispatch-7k2q restarted during the step: restartCount 0 -> 1' \
+    "$old" '' "$(dispatch_row dispatch-5d9c; dispatch_row dispatch-7k2q 1 OOMKilled)"
+  crash_case 'a pod replaced with no roll' 'pod dispatch-7k2q was replaced by dispatch-9m4x' \
+    "$old" '' "$(dispatch_row dispatch-5d9c; dispatch_row dispatch-9m4x)"
+  crash_case 'two pods that a roll replaced' '' "$old" "$old" "$new"
+  roll_at='2 minutes ago' crash_case 'a pod replaced after an earlier roll' 'pod dispatch-7k2q was replaced by dispatch-9m4x' \
+    "$old" "$old" "$(dispatch_row dispatch-5d9c; dispatch_row dispatch-9m4x)"
+  crash_case 'a pod that restarted before its roll' 'pod dispatch-7k2q restarted before the roll replaced it: restartCount 0 -> 1' \
+    "$old" "$(dispatch_row dispatch-5d9c; dispatch_row dispatch-7k2q 1 OOMKilled)" "$new"
+  crash_case 'a pod that restarted after the roll made it' 'pod dispatch-9m4x restarted during the step: restartCount 0 -> 1' \
+    "$old" "$old" "$(dispatch_row dispatch-8r4b; dispatch_row dispatch-9m4x 1 Error)"
+  up=$(row listener listener-6b8f envoy-listener 0 -)
+  crash_case 'a listener restart with NATS up' 'pod listener-6b8f restarted during the step' \
+    "$up" '' "$(row listener listener-6b8f envoy-listener 1 Error)"
+  crash_case 'a listener restart without NATS' '' "$up" '' "$(row listener listener-6b8f envoy-listener 2 Error)" outage
+  crash_case 'a listener killed for its memory without NATS' 'OOMKilled' \
+    "$up" '' "$(row listener listener-6b8f envoy-listener 2 OOMKilled)" outage
+)
+pass "the crash check reads each Dispatch pod, passes the pods that a roll of the step replaced and the listener's restart in a NATS outage, and fails every other restart or replacement"
+
+export LOADTEST_CLUSTER_ROOT=$tmp/root-roll FAKE_FAST_SLEEP="1 10"
+reset_fake
+write_pods 2
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --dispatch-replicas 2
+((RC == 0)) || fail "up --dispatch-replicas 2 exited $RC"
+run_dir=$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")
+grep -A3 '^  strategy:$' "$fake/applied.yaml" | tr -s ' \n' ' ' | grep -qF 'type: RollingUpdate rollingUpdate: maxSurge: 0' ||
+  fail "dispatch.yaml does not replace a pod without a surge: $(grep -A4 '^  strategy:$' "$fake/applied.yaml")"
+run_cluster seed --namespace "$ns"
+((RC == 0)) || fail "seed exited $RC"
+
+odir=$run_dir/steps/od-roll
+FAKE_DRIVE_HOLD=$fake/drive-release bash "$cluster" open-docs --namespace "$ns" od-roll --multiple 1 --warmup 0 --duration 2m >"$tmp/open-docs.out" 2>&1 &
+od_pid=$!
+wait_for "the drive to hold its documents" grep -qs '^open-docs: holding ' "$fake/drive/work/logs/drive.log"
+mark=$(wc -l <"$fake/kubectl.log")
+run_cluster roll --namespace "$ns" --dispatch-commit "$commit_new"
+((RC == 0)) || fail "roll exited $RC"
+awk -v m="$mark" 'NR > m && (/ scale deployment / || /drop database/ || / delete /) { bad = 1 } END { exit bad }' "$fake/kubectl.log" ||
+  fail "the roll stopped a deployment or changed the database: $(tail -n "+$mark" "$fake/kubectl.log")"
+jq -e --arg c "$commit_new" '.dispatch_commit == $c' "$run_dir/state.json" >/dev/null || fail "the roll did not record its commit"
+image=$(jq -r .images.dispatch "$run_dir/state.json")
+patch=$(head -n1 "$fake/dispatch-patches")
+jq -e --arg image "$image" '.spec.template.spec.containers == [{name: "envoy-dispatch", image: $image}]
+  and (.spec.template.metadata.annotations["kubectl.kubernetes.io/restartedAt"] | length) > 0 and .spec.minReadySeconds == 60' <<<"$patch" >/dev/null ||
+  fail "the roll did not patch Dispatch to the image of its commit ($image): $patch"
+jq -e '. == {spec: {minReadySeconds: null}}' <<<"$(tail -n1 "$fake/dispatch-patches")" >/dev/null ||
+  fail "the roll left its wait between two pods on the deployment: $(tail -n1 "$fake/dispatch-patches")"
+: >"$fake/drive-release"
+rc=0
+wait "$od_pid" || rc=$?
+((rc == 0)) || fail "open-docs over a roll exited $rc: $(<"$tmp/open-docs.out")"
+[ ! -e "$odir/step-failed.json" ] || fail "open-docs failed for the pods that the roll replaced: $(<"$odir/step-failed.json")"
+grep -q -- "^open-docs-series .* -snapshot-rolled $odir/containers-rolled.tsv " "$fake/loadgen.log" ||
+  fail "open-docs-series was not given the pods that the roll replaced: $(grep '^open-docs-series ' "$fake/loadgen.log")"
+[ "$(cut -f1,2 "$odir/containers-rolled.tsv" | sort -u | tr '\t\n' ' ;')" = \
+  "dispatch dispatch-5d9c;dispatch dispatch-7k2q;pprof dispatch-5d9c;pprof dispatch-7k2q;" ] ||
+  fail "containers-rolled.tsv does not hold the containers of the two old pods: $(<"$odir/containers-rolled.tsv")"
+pass "roll moves a running copy to a commit's image with no surge and one pod at a time, keeps the database, and the open-docs run it happens in passes"
+
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down of the rolled run exited $RC"
+}
+
+part_outage() {
+
+local run_dir odir od_pid bad want
+export LOADTEST_CLUSTER_ROOT=$tmp/root-outage FAKE_FAST_SLEEP="1 10"
+nats_scales() { sed -n "s/^-n $ns scale statefulset nats --replicas //p" "$fake/kubectl.log" | tr '\n' ' '; }
+
+reset_fake
+: >"$fake/kubectl.log"
+while IFS='|' read -r bad want; do
+  # shellcheck disable=SC2086 # each line is several arguments
+  run_cluster open-docs --namespace "$ns" od-refused --multiple 1 $bad
+  [[ $RC == 1 ]] && grep -qF -- "$want" "$tmp/out" || fail "open-docs $bad was not refused with '$want'"
+done <<'EOF'
+--nats-down 15x|--nats-down '15x' is not a whole number of s, m or h
+--nats-down 15m --duration 19m|--nats-down 15m needs a --duration of 5 minutes more
+--nats-down 2s --duration 10m --count-notifications|--count-notifications and --nats-down
+EOF
+[ ! -s "$fake/kubectl.log" ] || fail "open-docs read or changed the namespace before it refused its arguments"
+pass "open-docs refuses a NATS outage of another shape, one its measured time does not hold, and one beside the notification count"
+
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+((RC == 0)) || fail "up exited $RC"
+run_dir=$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")
+run_cluster seed --namespace "$ns"
+((RC == 0)) || fail "seed exited $RC"
+printf '{"at":"2026-10-28T10:00:00Z","role":"%s","error":""}\n' postgres dispatch >>"$run_dir/cgroup.jsonl"
+
+odir=$run_dir/steps/od-outage
+: >"$fake/kubectl.log"
+FAKE_DRIVE_HOLD=$fake/nats-back run_cluster open-docs --namespace "$ns" od-outage --multiple 1 --warmup 0 --duration 10m --nats-down 2s
+((RC == 0)) || fail "open-docs --nats-down exited $RC"
+[ "$(nats_scales)" = "0 3 " ] || fail "open-docs --nats-down scaled NATS to '$(nats_scales)', not to 0 and back to 3"
+[ "$(grep -c -- 'role=nats -o name' "$fake/kubectl.log")" -ge 2 ] || fail "the outage began while a NATS pod was still there"
+[ ! -e "$odir/step-failed.json" ] || fail "the outage run failed for what it expects: $(<"$odir/step-failed.json")"
+jq -e '(.window_end | fromdate) - (.window_start | fromdate) >= 2' "$odir/outage/meta.json" >/dev/null ||
+  fail "outage/meta.json does not hold the outage's window: $(cat "$odir/outage/meta.json" 2>/dev/null)"
+[ "$(jq -r .role "$odir/outage/cgroup.jsonl" | sort -u)" = postgres ] ||
+  fail "the outage's minutes are not of Postgres alone: $(cat "$odir/outage/cgroup.jsonl" 2>/dev/null)"
+jq -e '.postgres_cpu_p95_percent == 47.5 and .minutes == 20 and .unsampled_minutes == 1 and .listener_restarts == 1' "$odir/outage.json" >/dev/null ||
+  fail "outage.json does not hold the nearest-rank p95 of the minutes and the listener's restart: $(cat "$odir/outage.json" 2>/dev/null)"
+pass "open-docs --nats-down stops NATS for its time, starts it again, accepts the listener's restart, and writes the window and Postgres's minutes"
+
+: >"$fake/kubectl.log"
+FAKE_DRIVE_HOLD=$fake/drive-release bash "$cluster" open-docs --namespace "$ns" od-killed --multiple 1 --warmup 0 --duration 10m --nats-down 1m >"$tmp/open-docs.out" 2>&1 &
+od_pid=$!
+wait_for "the outage to stop NATS" grep -qF -- "scale statefulset nats --replicas 0" "$fake/kubectl.log"
+kill -TERM "$od_pid"
+wait "$od_pid" || true
+[ "$(nats_scales)" = "0 3 " ] || fail "a TERM in the outage left NATS at '$(nats_scales)'"
+[ ! -e "$fake/pods.role.drive.json" ] || fail "a TERM in the outage left the drive's Job"
+pass "a TERM in the outage starts NATS again and ends the drive"
+
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down of the outage run exited $RC"
+}
+
+part_counts() {
+
+local run_dir odir start want
+export LOADTEST_CLUSTER_ROOT=$tmp/root-counts FAKE_FAST_SLEEP="1 10"
+hooks() { awk '$1 == "-" && $2 == "name:" && $3 == "DISPATCH_TEST_HOOKS" { getline; print $2 }' "$fake/applied.yaml" | tail -n1; }
+
+reset_fake
+write_pods 2
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --dispatch-replicas 2
+((RC == 0)) || fail "up exited $RC"
+run_dir=$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")
+grep -qxF -- '            - shared_preload_libraries=pg_textsearch,pg_stat_statements' "$fake/applied.yaml" ||
+  fail "the copy's Postgres does not preload pg_stat_statements beside pg_textsearch"
+[ "$(hooks)" = '"0"' ] || fail "the copy's Dispatch starts with DISPATCH_TEST_HOOKS $(hooks), not \"0\""
+run_cluster seed --namespace "$ns"
+((RC == 0)) || fail "seed exited $RC"
+
+odir=$run_dir/steps/od-count
+FAKE_DRIVE_HOLD=$fake/count-ended run_cluster open-docs --namespace "$ns" od-count --multiple 1 --warmup 0 --duration 4s --count-notifications
+((RC == 0)) || fail "open-docs --count-notifications exited $RC"
+[ ! -e "$odir/step-failed.json" ] || fail "the count failed its step: $(<"$odir/step-failed.json")"
+[ "$(wc -l <"$fake/listens")" = 7 ] || fail "the session did not listen on seven channels: $(<"$fake/listens")"
+jq -e '.channels == {dispatch_doc_head: 2, dispatch_doc_changed: 0, dispatch_doc_awareness: 0, dispatch_issue_open_changed: 0,
+    dispatch_doc_removed: 0, dispatch_doc_query: 1, dispatch_doc_answer: 0}
+  and .total == 3 and .seconds == 2 and .pg_stat_activity_calls == 4 and (.began | length) > 0 and (.ended | length) > 0' "$odir/notifications.json" >/dev/null ||
+  fail "notifications.json does not count each channel: $(cat "$odir/notifications.json" 2>/dev/null)"
+(($(line_of 'pg_stat_statements_reset()') < $(line_of 'sh -c seconds='))) || fail "the statements were not reset before the count"
+jq -e 'length == 2' "$odir/pg-stat-statements.json" >/dev/null || fail "open-docs kept no pg_stat_statements"
+pass "open-docs --count-notifications listens on the seven channels in the Postgres pod and writes a count for each, zeros too, with the statements of that time"
+
+rm -f -- "$fake/count-ended"
+FAKE_PSQL_LOST=1 FAKE_DRIVE_HOLD=$fake/count-ended run_cluster open-docs --namespace "$ns" od-lost --multiple 1 --warmup 0 --duration 4s --count-notifications
+jq -e '.reasons | map(select(.kind == "open_docs" and (.detail | contains("notification count")))) | length == 1' "$run_dir/steps/od-lost/step-failed.json" >/dev/null ||
+  fail "a session that ended before its time is no failure of the step"
+[ ! -e "$run_dir/steps/od-lost/notifications.json" ] || fail "a session that ended before its time left a count"
+pass "a count whose session ended early is a failure of the step and no count"
+
+odir=$run_dir/steps/od-markers
+run_cluster open-docs --namespace "$ns" od-markers --multiple 1 --markers
+((RC == 0)) || fail "open-docs --markers exited $RC"
+start=$(grep -F ' /work/loadgen open-docs ' "$fake/kubectl.log" | tail -n1)
+want=" open-docs -url http://dispatch-pods.$ns.svc:8766 -multiple 1 .* -updates-per-minute 1 -markers -out /work/out$"
+[[ $start =~ $want ]] || fail "the marker drive does not dial each Dispatch pod: $start"
+grep -A40 '^  name: dispatch-pods$' "$fake/applied.yaml" | sed '/^---$/q' | grep -qx '  clusterIP: None' ||
+  fail "no headless Service dispatch-pods names each Dispatch pod"
+[ "$(hooks)" = '"1"' ] || fail "the marker run's Dispatch has DISPATCH_TEST_HOOKS $(hooks), which the state reads need as \"1\""
+for want in markers.json stored-text.jsonl; do
+  cmp -s -- "$fake/drive/work/out/$want" "$odir/$want" || fail "open-docs --markers did not copy $want back"
+done
+run_cluster open-docs --namespace "$ns" od-plain --multiple 1
+((RC == 0)) || fail "open-docs after a marker run exited $RC"
+[ "$(hooks)" = '"0"' ] || fail "the run after a marker run keeps DISPATCH_TEST_HOOKS $(hooks)"
+pass "open-docs --markers spreads the drive over the Dispatch pods, turns the test hooks on for its own run alone, and keeps the marker files"
+
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down of the count's run exited $RC"
 }
 
 "part_${cluster_test_part//-/_}"

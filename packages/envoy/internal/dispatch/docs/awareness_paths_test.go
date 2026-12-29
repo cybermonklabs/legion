@@ -1,0 +1,431 @@
+package docs
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+type earlierAwarenessMessage struct {
+	Sender string `json:"s"`
+	Room   string `json:"r"`
+	Data   string `json:"d,omitempty"`
+	Query  bool   `json:"q,omitempty"`
+}
+
+type outageMark struct {
+	Outage bool `json:"o"`
+}
+
+func readAwarenessPayload(t *testing.T, payload string) (earlierAwarenessMessage, outageMark) {
+	t.Helper()
+	var message earlierAwarenessMessage
+	if err := json.Unmarshal([]byte(payload), &message); err != nil {
+		t.Fatalf("the build before this one cannot read the awareness payload %s: %v", payload, err)
+	}
+	var mark outageMark
+	if err := json.Unmarshal([]byte(payload), &mark); err != nil {
+		t.Fatalf("read the outage mark of the awareness payload %s: %v", payload, err)
+	}
+	return message, mark
+}
+
+func TestAwarenessSentWhileTheBusIsDownIsMarkedAsOutageTraffic(t *testing.T) {
+	t.Parallel()
+	pair := newProcessPair(t)
+	heard := make(chan string, 64)
+	listenerB := newRoomSync(pair.taskB)
+	relay := listenerB.awareness
+	listenerB.awareness = func(ctx context.Context, payload string) {
+		relay(ctx, payload)
+		heard <- payload
+	}
+	runRoomSync(t, listenerB)
+	bob := pair.openReader(t, pair.serverB, "bob")
+	alice := pair.openReader(t, pair.serverA, "alice")
+	setAwareness(t, alice, aliceClient, cursorOf("alice", 1))
+
+	queried, stated := false, false
+	for !queried || !stated {
+		payload := testwait.Receive(t, fmt.Sprintf("task B to hear task A's query (heard: %t) and its state (heard: %t)", queried, stated), heard)
+		message, mark := readAwarenessPayload(t, payload)
+		if message.Room != pair.artifactID {
+			t.Fatalf("the build before this one reads the room %q of the awareness payload %s, want %q", message.Room, payload, pair.artifactID)
+		}
+		if !mark.Outage {
+			t.Fatalf("a process with no connection to the bus sent %s with no outage mark", payload)
+		}
+		if message.Sender != pair.taskA.processID {
+			continue
+		}
+		switch {
+		case message.Query:
+			queried = true
+		case message.Data != "":
+			stated = true
+		default:
+			t.Fatalf("the build before this one reads neither a query nor a state in the awareness payload %s", payload)
+		}
+	}
+	requireAwareness(t, bob, holdsAwareness(aliceClient, cursorOf("alice", 1)), "alice's cursor, sent as outage traffic by task A, reaching bob on task B")
+}
+
+func tapPostgresAwareness(t *testing.T, pair processPair) <-chan string {
+	t.Helper()
+	listener, err := pair.database.Pool.Listener(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("connect a listener for the awareness channel: %v", err)
+	}
+	if _, err := listener.Exec(testwait.Context(t), "listen "+documentAwarenessChannel); err != nil {
+		t.Fatalf("listen on the awareness channel: %v", err)
+	}
+	payloads := make(chan string, 256)
+	ctx, stop := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			notification, err := listener.WaitForNotification(ctx)
+			if err != nil {
+				return
+			}
+			select {
+			case payloads <- notification.Payload:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	testcleanup.Add(t, func() {
+		stop()
+		<-stopped
+		_ = listener.Close(context.Background())
+	})
+	return payloads
+}
+
+func tapBusAwareness(t *testing.T, pair processPair) <-chan string {
+	t.Helper()
+	subject, err := envoybus.RoomSubject(pair.artifactID, string(roombus.KindAwareness))
+	if err != nil {
+		t.Fatalf("name the document's awareness subject: %v", err)
+	}
+	payloads := make(chan string, 256)
+	tap, err := pair.roomsB.Subscribe(subject, envoybus.QueueBound{Messages: 256, Bytes: 4 << 20}, func(message envoybus.RoomMessage) {
+		select {
+		case payloads <- string(message.Data):
+		default:
+			t.Errorf("the test read no awareness message on %s", message.Subject)
+		}
+	}, func(message envoybus.RoomMessage) {
+		t.Errorf("the tap dropped an awareness message on %s", message.Subject)
+	})
+	if err != nil {
+		t.Fatalf("tap the document's awareness subject: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = tap.Close() })
+	return payloads
+}
+
+func awaitRelayedState(t *testing.T, payloads <-chan string, sender *Service, client uint64, path string) string {
+	t.Helper()
+	for {
+		payload := testwait.Receive(t, fmt.Sprintf("a state of client %d on %s", client, path), payloads)
+		if message, _ := readAwarenessPayload(t, payload); message.Sender != sender.processID || message.Query {
+			continue
+		}
+		if _, clients := relayedOf(t, payload); slices.Contains(clients, client) {
+			return payload
+		}
+	}
+}
+
+func lastStateOnOnePath(t *testing.T, pair processPair, client uint64) string {
+	t.Helper()
+	payload, err := json.Marshal(earlierAwarenessMessage{
+		Sender: pair.taskA.processID,
+		Room:   pair.artifactID,
+		Data:   base64.StdEncoding.EncodeToString(awarenessStates(client, 1, 1, `{"user":{"name":"last"}}`)),
+	})
+	if err != nil {
+		t.Fatalf("encode the last state of client %d: %v", client, err)
+	}
+	return string(payload)
+}
+
+func TestAPeerSeesOneCursorChangeOnce(t *testing.T) {
+	t.Parallel()
+	pair := newBusProcessPair(t)
+	postgres, bus := tapPostgresAwareness(t, pair), tapBusAwareness(t, pair)
+	alice := pair.openReader(t, pair.serverA, "alice")
+	bob := pair.openReader(t, pair.serverB, "bob")
+
+	setAwareness(t, alice, aliceClient, cursorOf("alice", 1))
+	onPostgres := awaitRelayedState(t, postgres, pair.taskA, aliceClient, documentAwarenessChannel)
+	onBus := awaitRelayedState(t, bus, pair.taskA, aliceClient, "the bus")
+	if onPostgres != onBus {
+		t.Fatalf("task A sent alice's cursor change as %s on Postgres and as %s on the bus, want one payload on both", onPostgres, onBus)
+	}
+	if _, mark := readAwarenessPayload(t, onBus); mark.Outage {
+		t.Fatalf("task A, connected to the bus, sent %s with the outage mark", onBus)
+	}
+
+	const lastOnPostgres, lastOnBus uint64 = 7_001, 7_002
+	if err := pair.taskA.roomSyncSender.Notify(testwait.Context(t), documentAwarenessChannel, lastStateOnOnePath(t, pair, lastOnPostgres)); err != nil {
+		t.Fatalf("send the last state on Postgres: %v", err)
+	}
+	pair.taskA.roomBus.PublishAwareness(pair.artifactID, []byte(lastStateOnOnePath(t, pair, lastOnBus)))
+	last := map[string]any{"user": map[string]any{"name": "last"}}
+	requireAwareness(t, bob, holdsAwareness(lastOnPostgres, last), "the state sent on Postgres after alice's change reaching bob")
+	requireAwareness(t, bob, holdsAwareness(lastOnBus, last), "the state sent on the bus after alice's change reaching bob")
+
+	seen := 0
+	for len(bob.Awareness) > 0 {
+		for _, entry := range <-bob.Awareness {
+			if entry.Client == aliceClient {
+				seen++
+			}
+		}
+	}
+	if seen != 1 {
+		t.Fatalf("task B took alice's one cursor change from both paths and sent it to bob's browser %d times, want once", seen)
+	}
+}
+
+func TestACursorThatLeftStaysGoneUntilItsBrowserReturns(t *testing.T) {
+	t.Parallel()
+	pair := newBusProcessPair(t)
+	alice := pair.openReader(t, pair.serverA, "alice")
+	bob := pair.openReader(t, pair.serverB, "bob")
+
+	if err := pair.taskA.SetRoomFaults(roombus.FaultSettings{Hold: []roombus.Kind{roombus.KindAwareness}}); err != nil {
+		t.Fatalf("hold task A's awareness back from the bus: %v", err)
+	}
+	setAwareness(t, alice, aliceClient, cursorOf("alice", 1))
+	requireAwareness(t, bob, holdsAwareness(aliceClient, cursorOf("alice", 1)), "alice's cursor reaching bob on Postgres")
+	alice.Close()
+	requireAwareness(t, bob, func(states map[uint64]json.RawMessage) bool {
+		_, present := states[aliceClient]
+		return !present
+	}, "alice's leaving reaching bob on Postgres")
+	if held := pair.taskA.RoomFaultState().Held; held < 2 {
+		t.Fatalf("the bus holds %d of task A's awareness messages back, want alice's cursor and her leaving at least", held)
+	}
+
+	if err := pair.taskA.SetRoomFaults(roombus.FaultSettings{}); err != nil {
+		t.Fatalf("let task A's awareness out on the bus: %v", err)
+	}
+	const lastOnBus uint64 = 7_002
+	pair.taskA.roomBus.PublishAwareness(pair.artifactID, []byte(lastStateOnOnePath(t, pair, lastOnBus)))
+	requireAwareness(t, bob, holdsAwareness(lastOnBus, map[string]any{"user": map[string]any{"name": "last"}}),
+		"the state sent on the bus after the late copies reaching bob")
+	shown := 0
+	for len(bob.Awareness) > 0 {
+		for _, entry := range <-bob.Awareness {
+			if entry.Client == aliceClient && !entry.Removed() {
+				shown++
+			}
+		}
+	}
+	if shown != 1 {
+		t.Fatalf("bob's browser was shown alice's one cursor change %d times, want once: its copy on the bus came after she left", shown)
+	}
+
+	returned := pair.openReader(t, pair.serverA, "alice")
+	setAwareness(t, returned, aliceClient, cursorOf("alice", 2))
+	requireAwareness(t, bob, holdsAwareness(aliceClient, cursorOf("alice", 2)), "alice's cursor reaching bob once she returned at the clock she left at")
+	setAwareness(t, returned, aliceClient, cursorOf("alice", 3))
+	requireAwareness(t, bob, holdsAwareness(aliceClient, cursorOf("alice", 3)), "alice's next cursor, at a higher clock, reaching bob")
+}
+
+func TestEachChangeOfTheBusConnectionAsksForTheOpenRoomsAwareness(t *testing.T) {
+	t.Parallel()
+	pair := newBusProcessPair(t)
+	unread := createIssueDocument(t, pair.database, 2, "# No reader")
+	if err := pair.taskA.warmLiveDocument(context.Background(), unread); err != nil {
+		t.Fatalf("load task A's room of a document with no reader: %v", err)
+	}
+	postgres := tapPostgresAwareness(t, pair)
+	pair.openReader(t, pair.serverA, "alice")
+	pair.openReader(t, pair.serverB, "bob")
+
+	pair.busServer.Stop(t)
+	requireAwarenessQueries(t, postgres, pair, true, "once their bus connections ended")
+	pair.busServer.Start(t)
+	requireAwarenessQueries(t, postgres, pair, false, "once their bus connections were back")
+}
+
+func requireAwarenessQueries(t *testing.T, payloads <-chan string, pair processPair, outage bool, when string) {
+	t.Helper()
+	asked := make(map[string]bool, 2)
+	for !asked[pair.taskA.processID] || !asked[pair.taskB.processID] {
+		payload := testwait.Receive(t, fmt.Sprintf("both processes to ask for the open room's awareness %s, with the outage mark %t (task A asked: %t, task B: %t)",
+			when, outage, asked[pair.taskA.processID], asked[pair.taskB.processID]), payloads)
+		message, mark := readAwarenessPayload(t, payload)
+		if message.Room != pair.artifactID {
+			t.Fatalf("a process sent %s, though the only room with a reader is %s", payload, pair.artifactID)
+		}
+		if message.Query && mark.Outage == outage {
+			asked[message.Sender] = true
+		}
+	}
+}
+
+func TestAProcessHearsABrowserThatOnlyAnotherProcessHolds(t *testing.T) {
+	t.Parallel()
+	pair := newProcessPair(t)
+	runAwareness(t, pair.taskA)
+	handledB := runAwareness(t, pair.taskB)
+	alice := pair.openReader(t, pair.serverA, "alice")
+	if pair.taskB.awarenessRelay.hearsRemote(pair.artifactID) {
+		t.Fatal("task B hears a browser before one announced itself")
+	}
+
+	setAwareness(t, alice, aliceClient, cursorOf("alice", 1))
+	waitForAwarenessState(t, handledB, pair.artifactID, "alice's state reaching task B, which holds no room")
+	if !pair.taskB.awarenessRelay.hearsRemote(pair.artifactID) {
+		t.Fatal("task B does not hear alice's browser, whose cursor task A sent it")
+	}
+	if slices.Contains(pair.taskB.srv.Rooms(), pair.artifactID) {
+		t.Fatal("hearing alice's browser loaded a room on task B, where nobody reads the document")
+	}
+	if pair.taskA.awarenessRelay.hearsRemote(pair.artifactID) {
+		t.Fatal("task A counts its own browser as one of another process")
+	}
+
+	alice.Close()
+	testwait.Until(t, "task B to stop hearing alice's browser once she left task A", func() (bool, bool) {
+		hears := pair.taskB.awarenessRelay.hearsRemote(pair.artifactID)
+		return hears, !hears
+	})
+}
+
+type hearingRelayHost struct {
+	closingRelayHost
+	clock *clocktest.Fake
+}
+
+func (h *hearingRelayHost) relayClock() clock.Clock { return h.clock }
+
+func numberedAwareness(t *testing.T, sender, room string, order uint64, entries ...[]byte) string {
+	t.Helper()
+	payload, err := json.Marshal(map[string]any{
+		"s": sender, "r": room, "n": order, "d": base64.StdEncoding.EncodeToString(encodeAwarenessEntries(entries)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(payload)
+}
+
+func TestAHeardBrowserIsForgottenAtItsRemovalOrItsExpiry(t *testing.T) {
+	t.Parallel()
+	const room, silent = "00000000-0000-0000-0000-000000000005", "00000000-0000-0000-0000-000000000006"
+	now := clocktest.New(time.Unix(1_800_000_000, 0))
+	relay := newAwarenessRelay(&hearingRelayHost{clock: now})
+	hear := func(room string, order uint64, entry []byte) {
+		t.Helper()
+		relay.received(context.Background(), numberedAwareness(t, "another-process", room, order, entry))
+	}
+	require := func(want bool, when string) {
+		t.Helper()
+		if got := relay.hearsRemote(room); got != want {
+			t.Fatalf("%s, the relay hears another process's browser: %t, want %t", when, got, want)
+		}
+	}
+	const live = `{"user":{"name":"alice"}}`
+
+	hear(room, 2, relayStateEntry(aliceClient, 5, live))
+	hear(room, 1, awarenessRemoval(aliceClient, 5))
+	require(true, "after a late removal that was sent before the state it heard")
+	hear(room, 3, awarenessRemoval(aliceClient, 5))
+	require(false, "after the browser's removal")
+	hear(room, 2, relayStateEntry(aliceClient, 5, live))
+	require(false, "after a late copy of the state that the removal ended")
+	hear(room, 4, relayStateEntry(aliceClient, 5, live))
+	require(true, "after the browser came back at the clock it left at")
+
+	now.Advance(awarenessExpiry / 2)
+	hear(room, 5, relayStateEntry(aliceClient, 6, live))
+	now.Advance(awarenessExpiry - time.Nanosecond)
+	require(true, "just before the expiry of the browser's last renewal")
+	now.Advance(time.Nanosecond)
+	require(false, "at the expiry of the browser's last renewal")
+
+	now.Advance(2 * time.Minute)
+	hear(silent, 6, relayStateEntry(aliceClient, 1, live))
+	relay.mu.Lock()
+	kept := len(relay.heard)
+	relay.mu.Unlock()
+	if kept != 1 {
+		t.Fatalf("the relay keeps what it heard of %d rooms, want the one heard since a replay of the other's messages ended", kept)
+	}
+}
+
+type readingRelayHost struct {
+	hearingRelayHost
+	applied []string
+}
+
+func (h *readingRelayHost) holdsRoomForReaders(string) bool { return true }
+
+func (h *readingRelayHost) injectAwareness(_ context.Context, _ string, update []byte) error {
+	entries, err := decodeAwarenessEntries(update)
+	for _, entry := range entries {
+		h.applied = append(h.applied, fmt.Sprintf("%d at %d, removed %t", entry.client, entry.clock, entry.removed))
+	}
+	return err
+}
+
+func TestAnAwarenessMessageHeardAgainChangesNothing(t *testing.T) {
+	t.Parallel()
+	const (
+		room = "00000000-0000-0000-0000-000000000007"
+		live = `{"user":{"name":"someone"}}`
+	)
+	now := clocktest.New(time.Unix(1_800_000_000, 0))
+	host := &readingRelayHost{hearingRelayHost: hearingRelayHost{clock: now}}
+	relay := newAwarenessRelay(host)
+	for _, step := range []struct {
+		what    string
+		after   time.Duration
+		sender  string
+		order   uint64
+		entries [][]byte
+		want    []string
+	}{
+		{"a state", 0, "a", 1, [][]byte{relayStateEntry(1001, 5, live)}, []string{"1001 at 5, removed false"}},
+		{"its copy on the other path", 0, "a", 1, [][]byte{relayStateEntry(1001, 5, live)}, nil},
+		{"the removal", 0, "a", 2, [][]byte{awarenessRemoval(1001, 5)}, []string{"1001 at 5, removed true"}},
+		{"a late copy of the state", 0, "a", 1, [][]byte{relayStateEntry(1001, 5, live)}, nil},
+		{"a replay of the state as late as the bus opens one", 2 * time.Minute, "a", 1, [][]byte{relayStateEntry(1001, 5, live)}, nil},
+		{"a return at the clock the browser left at", 0, "a", 3, [][]byte{relayStateEntry(1001, 5, live)}, []string{"1001 at 5, removed false"}},
+		{"a move at a higher clock", 0, "a", 5, [][]byte{relayStateEntry(1001, 6, live)}, []string{"1001 at 6, removed false"}},
+		{
+			"a message sent before that move, with a browser not heard of yet", 0, "a", 4,
+			[][]byte{relayStateEntry(1001, 5, live), relayStateEntry(2002, 1, live)},
+			[]string{"2002 at 1, removed false"},
+		},
+		{"the first message of another process", 0, "b", 1, [][]byte{relayStateEntry(1001, 7, live)}, []string{"1001 at 7, removed false"}},
+		{"a message of the build before, which has no number", 0, "c", 0, [][]byte{relayStateEntry(1001, 8, live)}, []string{"1001 at 8, removed false"}},
+		{"the next message of the build before", 0, "c", 0, [][]byte{relayStateEntry(1001, 9, live)}, []string{"1001 at 9, removed false"}},
+	} {
+		now.Advance(step.after)
+		host.applied = nil
+		relay.received(context.Background(), numberedAwareness(t, step.sender, room, step.order, step.entries...))
+		if !slices.Equal(host.applied, step.want) {
+			t.Fatalf("%s: the room was given %q, want %q", step.what, host.applied, step.want)
+		}
+	}
+}

@@ -62,7 +62,7 @@ func TestAFirstAppendToADocumentWithNoRowKeepsItsRoomOpen(t *testing.T) {
 
 		release := holdCatchUpLane(t, pair.taskA)
 		drain(notes.reads)
-		if err := NewPgVersioned(pair.database).PruneAfter(ctx, pair.artifactID, persistence.Version(head-1), nil); err != nil {
+		if err := newTakingProcess(pair.database).PruneAfter(ctx, pair.artifactID, persistence.Version(head-1), nil); err != nil {
 			t.Fatalf("prune the document: %v", err)
 		}
 		if generation, rowHead := docRoomStateRow(t, pair.database, pair.artifactID); generation != 1 || rowHead != head-1 {

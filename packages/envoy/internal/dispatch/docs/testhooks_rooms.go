@@ -66,18 +66,19 @@ const (
 )
 
 type testHooks struct {
-	mu            sync.Mutex
-	counters      map[string]*RoomCounters
-	listenStands  int64
-	catchUpCauses map[string]catchUpCause
-	forLoads      map[string]keptForLoad
-	holds         map[string]time.Time
-	flushHolds    map[string]chan struct{}
-	pauses        map[livePauseKey]*livePause
-	socketPauses  map[socketPauseKey]*livePause
-	writePauses   map[writePauseKey]*livePause
-	taskProgress  *taskProgressWorker
-	answers       map[string]*answerLog
+	mu               sync.Mutex
+	counters         map[string]*RoomCounters
+	listenStands     int64
+	catchUpCauses    map[string]catchUpCause
+	forLoads         map[string]keptForLoad
+	holds            map[string]time.Time
+	flushHolds       map[string]chan struct{}
+	pauses           map[livePauseKey]*livePause
+	socketPauses     map[socketPauseKey]*livePause
+	writePauses      map[writePauseKey]*livePause
+	compactionPauses map[compactionPauseKey]*livePause
+	taskProgress     *taskProgressWorker
+	answers          map[string]*answerLog
 }
 
 type keptForLoad struct {
@@ -154,16 +155,17 @@ func (p *livePause) hold(ctx context.Context) {
 
 func newTestHooks() *testHooks {
 	return &testHooks{
-		counters:      make(map[string]*RoomCounters),
-		catchUpCauses: make(map[string]catchUpCause),
-		forLoads:      make(map[string]keptForLoad),
-		holds:         make(map[string]time.Time),
-		flushHolds:    make(map[string]chan struct{}),
-		pauses:        make(map[livePauseKey]*livePause),
-		socketPauses:  make(map[socketPauseKey]*livePause),
-		writePauses:   make(map[writePauseKey]*livePause),
-		taskProgress:  newTaskProgressWorker(),
-		answers:       make(map[string]*answerLog),
+		counters:         make(map[string]*RoomCounters),
+		catchUpCauses:    make(map[string]catchUpCause),
+		forLoads:         make(map[string]keptForLoad),
+		holds:            make(map[string]time.Time),
+		flushHolds:       make(map[string]chan struct{}),
+		pauses:           make(map[livePauseKey]*livePause),
+		socketPauses:     make(map[socketPauseKey]*livePause),
+		writePauses:      make(map[writePauseKey]*livePause),
+		compactionPauses: make(map[compactionPauseKey]*livePause),
+		taskProgress:     newTaskProgressWorker(),
+		answers:          make(map[string]*answerLog),
 	}
 }
 
@@ -237,7 +239,6 @@ func (s *Service) heldAwarenessClients(artifactID string) (int, error) {
 	return len(entries), nil
 }
 
-// applies each such update meanwhile, and sends it to no socket before its store (send_hold.go).
 func (s *Service) HoldRoomPersistence(artifactID string, duration time.Duration) error {
 	h := s.hooks
 	if h == nil {
@@ -259,6 +260,15 @@ func (s *Service) HoldRoomPersistenceUntilFlush(artifactID string, duration time
 	defer h.mu.Unlock()
 	h.holds[artifactID] = time.Now().Add(duration)
 	h.flushHolds[artifactID] = make(chan struct{})
+	return nil
+}
+
+// ReleaseRoomPersistenceHold ends a hold before its duration expires.
+func (s *Service) ReleaseRoomPersistenceHold(artifactID string) error {
+	if s.hooks == nil {
+		return ErrTestHooksOff
+	}
+	s.hooks.releaseFlushHold(artifactID)
 	return nil
 }
 
