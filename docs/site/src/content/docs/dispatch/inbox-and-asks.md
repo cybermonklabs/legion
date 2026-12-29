@@ -462,9 +462,9 @@ trying** for a broadcast or for a comment to several recipients, the dialog says
 not confirmed it and that it may have been delivered (a broadcast) or posted (a comment), never
 that it was not sent. **Send** with the same text then tries it again under its key, as **Retry**
 does elsewhere. Once the server answers, the dialog shows where the message went, for each
-recipient: sent, stored for later, failed with its error, or left out with its reason. It updates
-as each delivery settles. **Done** closes the dialog and puts the focus back where you were: the
-**New message** control, or the row you were on.
+recipient: sent, stored for later, failed with its reason and when Dispatch tried it, or left out
+with its reason. It updates as each delivery settles. **Done** closes the dialog and puts the focus
+back where you were: the **New message** control, or the row you were on.
 
 When you close the dialog without discarding, any stopped or refused one-recipient issue comments
 appear in **Pending changes**. After a reload, it also shows stopped or refused broadcasts.
@@ -682,8 +682,13 @@ It also holds **Reaches N**: every agent session that receives this ask's answer
   someone added. Each follower receives the answer, edits, resolution, and every reply directly.
   **Unfollow** removes one, after you confirm.
 - **Via issue subscription** (or **via document subscription**). Sessions subscribed to everything
-  on the issue or document. **Unsubscribe** stops delivery to one, after you confirm. A session
-  subscribed through a wider topic shows that topic and has no control.
+  on the issue or document. **Unsubscribe** asks the agent's program to end the subscription, after
+  you confirm. The session moves to the front of this group and reads **Unsubscribe requested** in
+  place of the button until its program reports that it ended the subscription, or until Envoy no
+  longer knows the session. Until the report the answer and replies can still reach it. A session
+  that also follows the ask is listed under **Followers** alone, without this mark. [The issue's
+  header](/legion/dispatch/issues-and-projects/#the-header) says what to do when a request stays. A
+  session subscribed through a wider topic shows that topic and has no control.
 
 Each row shows the session as Dispatch shows every agent: its name, which opens its live view, and
 its [running mark](/legion/dispatch/agents/#how-dispatch-shows-an-agent). A session that reads
