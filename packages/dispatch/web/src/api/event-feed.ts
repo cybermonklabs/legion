@@ -15,7 +15,7 @@ import { askThreadsIssue, eventRefreshTargets, unknownEventTargets } from "./eve
 import { liveSocketFor } from "./live-socket";
 import { inboxKey } from "./queries";
 import { countHeldRefreshes, TEST_HOOKS } from "./query-activity";
-import { hearLiveEvent } from "./query-client";
+import { DispatchQueryClient, hearLiveEvent } from "./query-client";
 import {
   type RefreshTarget,
   refreshOnFocus,
@@ -172,7 +172,7 @@ export function useEventFeed({
       since: () => (cursor === null ? null : cursor.toString()),
       onStart: (since, afterGap, replayComplete) => {
         const resumed = cursor !== null;
-        if (cursor === null) {
+        if (cursor === null || !replayComplete) {
           cursor = eventPosition(since);
         }
         const missedReplay = !replayComplete && (resumed || afterGap);
@@ -214,6 +214,15 @@ export function useEventFeed({
         try {
           prependEventToLog(queryClient, event);
           hearLiveEvent(queryClient, event, viewer);
+          if (
+            event.type === "ask.answered" &&
+            event.issue_key !== null &&
+            event.payload.state === "answered" &&
+            event.payload.answer !== null &&
+            queryClient instanceof DispatchQueryClient
+          ) {
+            queryClient.recordAskAnswer(["asks", event.issue_key], event.payload.id);
+          }
           markCorrectedPost(queryClient, event, viewer);
           markAskThreadsSeededByAnInFlightInbox(queryClient, targets, askThreadsIssue(event));
         } catch (error) {

@@ -2,10 +2,10 @@
 # Tests for `check-private-names.sh`: every spelling the guard refuses, the identifiers and the
 # English word it must pass, what it skips, its two modes (the repository, and named paths such as
 # the built site), how it reads a relative path, what a public-only run says on stdout, and file
-# names. The deployment's own term list, the script's fourth rule, has a harness of its own,
-# check-private-names-terms.test.sh, and check-pr-text.sh's reading of a pull request's text three,
-# check-private-names-pr-{text,lists,reads}.test.sh; the fixtures, the name pieces and the stand-in
-# GitHub API they read are check-private-names-test-lib.sh's.
+# names. The fourth rule, the deployment's term list, has its own check-private-names-terms.test.sh
+# harness. Pull request text has four, check-private-names-pr-{text,history,lists,reads}.test.sh.
+# These harnesses share the fixtures, name pieces and stand-in GitHub API in
+# check-private-names-test-lib.sh.
 #
 # Every case names itself by an index or a neutral label, never the assembled form, since
 # `check`'s PASS/FAIL line is this script's own stdout — the CI log; the last case runs the guard
@@ -46,6 +46,37 @@ echo "case: a clean repository"
 root=$(fixture clean)
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
+
+echo "case: an empty repository listing is incomplete"
+empty="$work/empty-repository"
+git init -q "$empty"
+mkdir "$empty/named"
+git -C "$empty" ls-files -z --cached --others --exclude-standard > "$work/empty-listing"
+check "the empty repository's Git listing has no entries" "$(test ! -s "$work/empty-listing" && echo true || echo false)"
+status=0
+out=$(PRIVATE_NAME_SCAN_ROOT="$empty" "$check_script" 2>&1) || status=$?
+check "zero repository paths give an unknown verdict" \
+  "$(is "$status:$(contains "$out" 'UNKNOWN:.*repository'):$(contains "$out" '^check-private-names: no file or path names')" 2:true:false)"
+status=0
+out=$(cd "$empty" && PRIVATE_NAME_SCAN_ROOT="$empty" "$check_script" named 2>&1) || status=$?
+check "an explicitly named empty directory still passes" \
+  "$(is "$status:$(contains "$out" '0 files under named')" 0:true)"
+
+printf 'Read the %s notes.\n' "$planted" > "$empty/notes.md"
+git -C "$empty" add notes.md
+printf '*\n' > "$empty/.git/info/exclude"
+status=0
+out=$(PRIVATE_NAME_SCAN_ROOT="$empty" "$check_script" 2>&1) || status=$?
+check "the normal index exposes a finding in the tracked file" \
+  "$(is "$status:$(contains "$out" 'notes.md:1:.*PRIVATE_NAME_TERMS')" 1:true)"
+GIT_INDEX_FILE="$work/empty-index" git -C "$empty" read-tree --empty
+GIT_INDEX_FILE="$work/empty-index" git -C "$empty" ls-files -z --cached --others --exclude-standard > "$work/hidden-listing"
+check "the alternate index lists nothing while the tracked file remains" \
+  "$(test -f "$empty/notes.md" && test ! -s "$work/hidden-listing" && echo true || echo false)"
+status=0
+out=$(PRIVATE_NAME_SCAN_ROOT="$empty" GIT_INDEX_FILE="$work/empty-index" "$check_script" 2>&1) || status=$?
+check "an empty listing over a marked file gives an unknown verdict" \
+  "$(is "$status:$(contains "$out" 'UNKNOWN:.*repository'):$(contains "$out" '^check-private-names: no file or path names')" 2:true:false)"
 
 echo "case: every spelling of the deployment repository and its project key is refused"
 mentions=(
@@ -458,8 +489,8 @@ check "names docs-pages.yaml's site_names job, over the built site" \
   "$(contains "$out" "docs-pages\.yaml's site_names job over the built site")"
 check "names the two publish jobs that scan release notes" \
   "$(contains "$out" "the publish jobs in worker-image\.yaml and release-envoy-listener\.yaml over their changelog entries")"
-check "names the publisher that scans the packed Pi Legion package" \
-  "$(contains "$out" "worker-image\.yaml's publish job over the whole packed pi-legion package")"
+check "names the publisher that scans the packed Pi Legion and Pi Dispatch packages" \
+  "$(contains "$out" "worker-image\.yaml's publish job over the whole packed pi-legion and pi-dispatch packages")"
 check "names the Claude Code plugin paths and the packed Codex plugin" \
   "$(contains "$out" "the packed Claude Code plugin's dist/ and legion/, less the community skills it bundles, and over the whole packed Codex plugin\.")"
 check "names the command that checks it by hand" "$(contains "$out" "$by_hand")"
@@ -521,6 +552,25 @@ check "the linked violation is reported at its logical path" \
   "$(is "$status:$(contains "$out" 'docs/planted\.md:1: names a private internal host')" 1:true)"
 check "the clean link and lockfile pass" "$(is "$(contains "$out" 'docs/(clean\.md|go\.sum):')" false)"
 check "the runfiles tree is not copied" "$(test ! -e "$run_tmp/root" && echo true || echo false)"
+
+echo "case: a prefilter worker's failed search refuses the scan"
+# Fail grep only inside a prefilter worker. Other searches still use the real grep.
+mkdir -p "$work/prefilter-fails"
+{
+  printf '#!/usr/bin/env bash\nREAL_GREP=%q\n' "$(command -v grep)"
+  cat <<'GREP'
+[ -z "${PRIVATE_NAME_SCAN_SLOT:-}" ] || { echo "grep: the case refuses this search" >&2; exit 2; }
+exec "$REAL_GREP" "$@"
+GREP
+} > "$work/prefilter-fails/grep"
+chmod +x "$work/prefilter-fails/grep"
+status=0
+out=$(PATH="$work/prefilter-fails:$PATH" run_bazel_scan 2>&1) || status=$?
+check "a failed prefilter worker refuses the scan" "$(is "$status" 2)"
+check "names the prefilter search that failed" \
+  "$(contains "$out" '^check-private-names: the search with xargs failed (exit 123)$')"
+
+echo "case: an unresolved runfile refuses the scan"
 ln -s "$runroot/docs/no-such-input" "$runroot/docs/broken.md"
 status=0
 out=$(run_bazel_scan 2>&1) || status=$?

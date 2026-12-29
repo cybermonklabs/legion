@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/roles"
 )
 
@@ -28,6 +29,7 @@ type roleForward struct {
 	sessionID   string
 	holderEpoch uint64
 	resolvedAt  time.Time
+	origin      string
 }
 
 type roleForwarder struct {
@@ -100,7 +102,13 @@ func (f *roleForwarder) publish(sessionID string) {
 			forward = refreshed
 		}
 		subject := contracts.LegacyAgentSubject(forward.sessionID)
-		wait, err := f.cfg.forwardRole(context.Background(), subject, forward.forwarded(), forward.msgID(subject), listenerLaneForwardTimeout, bus.Keep{})
+		item, keep := forward.forwarded(), bus.ForwardKeep(forward.origin, bus.Keep{})
+		keep.OriginDropped = originDropReport(f.cfg, originCopyLane, forward.origin)
+		wait, err := f.cfg.forwardRole(context.Background(), subject, item, forward.msgID(subject), listenerLaneForwardTimeout, keep)
+		if originCopyTooLarge(err) {
+			go f.endTooLarge(forward, err)
+			continue
+		}
 		if err != nil {
 			f.finish(forward, err)
 			continue
@@ -128,7 +136,7 @@ func refreshStaleRoleForward(cfg listenerDeliveryHandlerConfig, forward roleForw
 		slog.String("session_id", forward.sessionID),
 		slog.String("topic", item.Topic),
 		slog.Duration("age", cfg.now().Sub(forward.resolvedAt)))
-	return resolveRoleForward(cfg, item)
+	return resolveRoleForward(cfg, item, forward.origin)
 }
 
 func (f *roleForwarder) release() {
@@ -138,6 +146,13 @@ func (f *roleForwarder) release() {
 
 func (f *roleForwarder) finish(forward roleForward, err error) {
 	finishRoleForward(f.cfg, forward, err)
+	f.release()
+}
+
+func (f *roleForwarder) endTooLarge(forward roleForward, err error) {
+	f.cfg.attemptCache.Clear(bus.MsgIDKey(forward.item), forward.sessionID)
+	role, _ := roleframe.RoleOfTopic(forward.item.Topic)
+	endLaneMessage(f.cfg, role, forward.origin, forward.item, err)
 	f.release()
 }
 
@@ -182,22 +197,24 @@ type roleLane struct {
 	stopWatch func()
 }
 
-func startRoleLane(cfg config.Service, edge *edgeGrant, handler nats.MsgHandler, forwards *roleForwarder, met *metrics.Registry, logger *logging.Logger, start *natsStart) (roleLane, error) {
+func startRoleLane(cfg config.Service, edge *edgeGrant, handler nats.MsgHandler, forwards *roleForwarder, met *metrics.Registry, logger *logging.Logger, start *natsStart) roleLane {
 	if edge != nil {
 		logger.Info("role lane not subscribed: an edge listener takes no role message; a shared listener forwards each to its holder's agent subject")
-		return roleLane{forwards: forwards}, nil
+		return roleLane{forwards: forwards}
 	}
-	client, queue, err := bus.ConnectRoleLane(cfg.NATSURLs, cfg.MachineID, handler, start.options()...)
-	if err != nil {
-		return roleLane{}, err
-	}
+	var queue string
+	client := openStartConnection(logger, start, "role lane connection failed; retrying", "core role subscription failed", roleLaneRefusedLine, func() (*bus.Client, error) {
+		laneClient, laneQueue, err := bus.ConnectRoleLane(cfg.NATSURLs, cfg.MachineID, handler, start.options()...)
+		queue = laneQueue
+		return laneClient, err
+	})
 	logger.Info("role lane subscribed", slog.String("subject", contracts.RoleTopicPrefix+">"), slog.String("queue", queue))
 	met.NewGaugeFunc("envoy_role_lane_slow_consumers", "Slow-consumer errors the role lane's connection has reported", func() int64 {
 		return int64(client.SlowConsumers())
 	})
 	watchCtx, stopWatch := context.WithCancel(context.Background())
 	go watchRoleLaneSlowConsumers(watchCtx, client, logger, roleLaneSlowConsumerInterval)
-	return roleLane{client: client, forwards: forwards, stopWatch: stopWatch}, nil
+	return roleLane{client: client, forwards: forwards, stopWatch: stopWatch}
 }
 
 func (l roleLane) drain(logger *logging.Logger, timeout time.Duration) {

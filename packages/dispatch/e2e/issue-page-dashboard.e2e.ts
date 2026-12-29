@@ -353,6 +353,7 @@ test("the bare address opens Dashboard, and a bare address naming a node opens C
 
       await gotoIssue(page, presetPath(key, "conversation"));
       await expectConversation(page, `/conversation ${at}`);
+      await expectOpeningLanded(page);
       await pressView(page, "dashboard", width);
       await expect(page).toHaveURL(new RegExp(`${presetPath(key, "dashboard")}$`));
       await expectDashboard(page, `the Dashboard control ${at}`);

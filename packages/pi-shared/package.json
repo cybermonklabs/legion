@@ -49,6 +49,10 @@
       "types": "./src/startup-turn.ts",
       "bun": "./src/startup-turn.ts"
     },
+    "./host-agent-registry": {
+      "types": "./src/host-agent-registry.ts",
+      "bun": "./src/host-agent-registry.ts"
+    },
     "./subagent-session": {
       "types": "./src/subagent-session.ts",
       "bun": "./src/subagent-session.ts"
@@ -61,6 +65,14 @@
       "types": "./src/agent-stream.ts",
       "bun": "./src/agent-stream.ts"
     },
+    "./agent-stream-children": {
+      "types": "./src/agent-stream-children.ts",
+      "bun": "./src/agent-stream-children.ts"
+    },
+    "./loop-slice": {
+      "types": "./src/loop-slice.ts",
+      "bun": "./src/loop-slice.ts"
+    },
     "./delivery-pictures": {
       "types": "./src/delivery-pictures.ts",
       "bun": "./src/delivery-pictures.ts"
@@ -72,6 +84,10 @@
     "./accept-user-turn": {
       "types": "./src/accept-user-turn.ts",
       "bun": "./src/accept-user-turn.ts"
+    },
+    "./stop-told": {
+      "types": "./src/stop-told.ts",
+      "bun": "./src/stop-told.ts"
     },
     "./shell-command": {
       "types": "./src/shell-command.ts",
@@ -133,10 +149,6 @@
       "types": "./src/stall-limits.ts",
       "bun": "./src/stall-limits.ts"
     },
-    "./stall-watchdog": {
-      "types": "./src/stall-watchdog.ts",
-      "bun": "./src/stall-watchdog.ts"
-    },
     "./workspace-recreated": {
       "types": "./src/workspace-recreated.ts",
       "bun": "./src/workspace-recreated.ts"
@@ -169,9 +181,21 @@
       "types": "./test/host-registry.ts",
       "bun": "./test/host-registry.ts"
     },
+    "./test/host-stub": {
+      "types": "./test/host-stub.ts",
+      "bun": "./test/host-stub.ts"
+    },
     "./test/image-manifest": {
       "types": "./test/image-manifest.ts",
       "bun": "./test/image-manifest.ts"
+    },
+    "./test/inventory": {
+      "types": "./test/inventory.ts",
+      "bun": "./test/inventory.ts"
+    },
+    "./test/lazy-schema-checks": {
+      "types": "./test/lazy-schema-checks.ts",
+      "bun": "./test/lazy-schema-checks.ts"
     },
     "./test/omp-harness": {
       "types": "./test/omp-harness.ts",
@@ -180,6 +204,14 @@
     "./test/omp-natives": {
       "types": "./test/omp-natives.ts",
       "bun": "./test/omp-natives.ts"
+    },
+    "./test/recorded-dispatch": {
+      "types": "./test/recorded-dispatch.ts",
+      "bun": "./test/recorded-dispatch.ts"
+    },
+    "./test/report-process": {
+      "types": "./test/report-process.ts",
+      "bun": "./test/report-process.ts"
     },
     "./test/skills-guard": {
       "types": "./test/skills-guard.ts",

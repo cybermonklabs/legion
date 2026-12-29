@@ -3,208 +3,29 @@ package docs
 import (
 	"context"
 	"errors"
-	"slices"
 	"testing"
 
-	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-func queueProbe(t *testing.T, service *Service) {
-	t.Helper()
-	if _, err := service.store.Pool.Exec(context.Background(), `create table ledger_queue_probe (step int primary key)`); err != nil {
-		t.Fatalf("create the probe table: %v", err)
-	}
-}
-
-func probedSteps(t *testing.T, service *Service) []int {
-	t.Helper()
-	rows, err := service.store.Pool.Query(context.Background(), `select step from ledger_queue_probe order by step`)
-	if err != nil {
-		t.Fatalf("read the probe table: %v", err)
-	}
-	steps, err := pgx.CollectRows(rows, pgx.RowTo[int])
-	if err != nil {
-		t.Fatalf("read the probe table: %v", err)
-	}
-	return steps
-}
-
-func probeStep(n int, ran *[]int) WriteStep {
-	return func(b *store.WriteBatch) error {
-		b.Queue("probe", `insert into ledger_queue_probe (step) values ($1)`, n).Exec(func(pgconn.CommandTag) error {
-			*ran = append(*ran, n)
-			return nil
-		})
-		return nil
-	}
-}
-
-func joinProbe(t *testing.T, service *Service) (pgx.Tx, *Ledger) {
-	t.Helper()
+func TestADiscardedLedgerRefusesAWrite(t *testing.T) {
+	t.Parallel()
+	service, _ := newTestService(t)
 	tx, err := service.store.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
-	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
+	defer tx.Rollback(context.Background())
 	_, ledger := service.Join(context.Background(), tx)
-	testcleanup.Add(t, ledger.Discard)
-	return tx, ledger
-}
-
-func TestLedgerQueueRunsItsStepsInOrderAtCommit(t *testing.T) {
-	t.Parallel()
-	service, _ := newTestService(t)
-	queueProbe(t, service)
-	_, ledger := joinProbe(t, service)
-	var ran []int
-	for _, n := range []int{3, 1, 2} {
-		if err := ledger.Queue(probeStep(n, &ran)); err != nil {
-			t.Fatalf("queue step %d: %v", n, err)
-		}
-	}
-	if len(ran) != 0 {
-		t.Fatalf("steps ran when queued: %v", ran)
-	}
-	var lateErr error
-	if err := ledger.Queue(func(*store.WriteBatch) error {
-		lateErr = ledger.Queue(probeStep(9, &ran))
-		return nil
-	}); err != nil {
-		t.Fatalf("queue the step that queues another: %v", err)
-	}
-	if err := ledger.Commit(context.Background()); err != nil {
-		t.Fatalf("commit: %v", err)
-	}
-	if !errors.Is(lateErr, ErrQueueSealed) {
-		t.Fatalf("a step queued during the write phase: %v, want ErrQueueSealed", lateErr)
-	}
-	if !slices.Equal(ran, []int{3, 1, 2}) {
-		t.Fatalf("steps ran in order %v, want the queue's order [3 1 2]", ran)
-	}
-	if got := probedSteps(t, service); !slices.Equal(got, []int{1, 2, 3}) {
-		t.Fatalf("committed rows %v, want [1 2 3]", got)
-	}
-	if err := ledger.Queue(probeStep(4, &ran)); !errors.Is(err, ErrQueueSealed) {
-		t.Fatalf("a step queued after Commit: %v, want ErrQueueSealed", err)
-	}
-}
-
-func TestLedgerQueueStopsAtTheFirstFailingStepAndRollsBack(t *testing.T) {
-	t.Parallel()
-	service, _ := newTestService(t)
-	queueProbe(t, service)
-	_, ledger := joinProbe(t, service)
-	refused := &ErrInvalidOp{Field: "probe", Reason: "the step's own refusal"}
-	var ran []int
-	for _, step := range []WriteStep{
-		probeStep(1, &ran),
-		func(*store.WriteBatch) error { return refused },
-		probeStep(2, &ran),
-	} {
-		if err := ledger.Queue(step); err != nil {
-			t.Fatalf("queue: %v", err)
-		}
-	}
-	err := ledger.Commit(context.Background())
-	var invalid *ErrInvalidOp
-	if err != error(refused) || !errors.As(err, &invalid) || invalid != refused {
-		t.Fatalf("commit returned %v, want the failing step's typed error unchanged", err)
-	}
-	if !slices.Equal(ran, []int{1}) {
-		t.Fatalf("steps that ran: %v, want only the one before the failure", ran)
-	}
-	if got := probedSteps(t, service); len(got) != 0 {
-		t.Fatalf("a failed write phase left rows %v", got)
-	}
-	if err := ledger.Queue(probeStep(3, &ran)); !errors.Is(err, ErrQueueSealed) {
-		t.Fatalf("a step queued after a failed Commit: %v, want ErrQueueSealed", err)
-	}
-}
-
-func refusingStep(refused error) WriteStep {
-	return func(b *store.WriteBatch) error {
-		b.Queue("refused probe", `update ledger_queue_probe set step = step where step < 0`).Exec(func(pgconn.CommandTag) error {
-			return refused
-		})
-		return nil
-	}
-}
-
-func TestLedgerBatchStopsAtARefusingCallbackAndRollsBack(t *testing.T) {
-	t.Parallel()
-	service, _ := newTestService(t)
-	queueProbe(t, service)
-	_, ledger := joinProbe(t, service)
-	refused := &ErrInvalidOp{Field: "probe", Reason: "the callback's refusal"}
-	var ran []int
-	for _, step := range []WriteStep{probeStep(1, &ran), refusingStep(refused), probeStep(2, &ran)} {
-		if err := ledger.Queue(step); err != nil {
-			t.Fatalf("queue: %v", err)
-		}
-	}
-	err := ledger.Commit(context.Background())
-	if err != error(refused) {
-		t.Fatalf("commit returned %v, want the callback's typed error unchanged", err)
-	}
-	if !slices.Equal(ran, []int{1}) {
-		t.Fatalf("callbacks that ran: %v, want only the one before the refusal", ran)
-	}
-	if got := probedSteps(t, service); len(got) != 0 {
-		t.Fatalf("a refused write phase left rows %v", got)
-	}
-}
-
-func TestLedgerBatchReturnsItsFirstFailingStatement(t *testing.T) {
-	t.Parallel()
-	service, _ := newTestService(t)
-	queueProbe(t, service)
-	_, ledger := joinProbe(t, service)
-	refused := &ErrInvalidOp{Field: "probe", Reason: "a later refusal"}
-	var ran []int
-	for _, step := range []WriteStep{probeStep(1, &ran), probeStep(1, &ran), refusingStep(refused), probeStep(2, &ran)} {
-		if err := ledger.Queue(step); err != nil {
-			t.Fatalf("queue: %v", err)
-		}
-	}
-	err := ledger.Commit(context.Background())
-	if !store.ReadSQLState(err).Is(pgerrcode.UniqueViolation) || errors.Is(err, refused) {
-		t.Fatalf("commit returned %v, want the duplicate insert's unique violation", err)
-	}
-	if !slices.Equal(ran, []int{1}) {
-		t.Fatalf("callbacks that ran: %v, want only the first insert's", ran)
-	}
-	if got := probedSteps(t, service); len(got) != 0 {
-		t.Fatalf("a failed write phase left rows %v", got)
-	}
-}
-
-func TestLedgerDiscardRunsNothingItQueued(t *testing.T) {
-	t.Parallel()
-	service, _ := newTestService(t)
-	queueProbe(t, service)
-	tx, ledger := joinProbe(t, service)
-	var ran []int
-	if err := ledger.Queue(probeStep(1, &ran)); err != nil {
-		t.Fatalf("queue: %v", err)
-	}
 	ledger.Discard()
-	if err := tx.Commit(context.Background()); err != nil {
-		t.Fatalf("commit the bare transaction: %v", err)
+	step := func(*store.WriteBatch) error { return nil }
+	if err := ledger.Queue(step); !errors.Is(err, writequeue.ErrSealed) {
+		t.Fatalf("a write queued after Discard: %v, want ErrSealed", err)
 	}
-	if len(ran) != 0 {
-		t.Fatalf("Discard ran steps %v", ran)
-	}
-	if got := probedSteps(t, service); len(got) != 0 {
-		t.Fatalf("Discard left rows %v", got)
-	}
-	if err := ledger.Queue(probeStep(2, &ran)); !errors.Is(err, ErrQueueSealed) {
-		t.Fatalf("a step queued after Discard: %v, want ErrQueueSealed", err)
+	if err := ledger.AfterWrites(step); !errors.Is(err, writequeue.ErrSealed) {
+		t.Fatalf("a step queued after the writes, after Discard: %v, want ErrSealed", err)
 	}
 }
 
@@ -263,11 +84,11 @@ func TestOwnPendingAppendsKeepTheRoomAtTheHead(t *testing.T) {
 	}
 	head := func() int64 {
 		t.Helper()
-		cursor, err := currentUpdateCursor(context.Background(), service.store.Pool, artifactID)
+		stored, _, err := currentHistoryHead(context.Background(), service.store.Pool, artifactID)
 		if err != nil {
 			t.Fatalf("read the head: %v", err)
 		}
-		return cursor
+		return stored.head
 	}
 	before := head()
 	var forks []bool

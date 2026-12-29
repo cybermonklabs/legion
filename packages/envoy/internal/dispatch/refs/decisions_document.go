@@ -17,11 +17,11 @@ const retiredVersionAboveMark = `(select v.number from artifact_versions v where
 
 // kept for one release: decisions-documents-fn
 func DecisionsDocumentOf(issue string, atCut bool) string {
-	owedAgain := RetiredOwedAgain
+	documents, owedAgain := RoleDocumentCandidates(issue, "decisions", RetiredDecisionsSlug), RetiredOwedAgain
 	if atCut {
-		owedAgain = `(` + retiredVersionAboveMark + `)`
+		documents, owedAgain = `artifacts`, `(`+retiredVersionAboveMark+`)`
 	}
-	return `from artifacts a
+	return `from ` + documents + ` a
 		where a.issue_key = ` + issue + ` and a.kind = 'doc'
 		  and ` + DecisionsDocumentShape + `
 		  and not exists (

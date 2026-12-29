@@ -6,70 +6,60 @@ go_test_part) runs the tests its `-test.run` names, and its package's own `<dir>
 them (the alone rows, the plugin-pack tests, the store-form counts, the web fixture, the test
 groups), or a plain part runs what the race build cannot run (the `!race` rows, the source
 guards, the pg_stat_statements rows). The lists are written by hand, so a test that is
-renamed, moved or added later would leave a list naming nothing, or would run in no target or in
-two, and stay green. This program holds the targets' lists, read from Bazel, to these rules:
+renamed, moved or added later would leave a list naming nothing, or would run in no target, and
+stay green. This program holds the targets' lists, read from Bazel, to these rules, none of which
+refuses a test that two targets run:
 
 1. Each name of a part's `-test.run` is a test its package declares: a top-level Test, Fuzz or
    Example (TestMain apart) of a _test.go file that a linux/amd64 build compiles under some tag
    set of the listed packages' test files (go_build_tags.compiled_files), so a tagged part's names
-   (the e2e rows) count. An alternative written as a pattern (`TestTable.*`) must match one. A
-   target's flags are read as Go reads them (read_args). So is each name a package's
-   test_groups.bzl can give a group (TEST_GROUPS, group_names): its last group, which the package's
-   own `<dir>_test` runs by skipping the others, is in no target's `-test.run` or `-test.skip`, so
-   the args alone never show a name of it that no test declares. A `-test.run` of `^$` names no
-   test: it is a benchmark part's (docs_bench_test), which runs its package's benchmarks once and
-   no test, and it must give a `-test.bench`, since without one the target runs nothing. Each
-   alternative of a target's `-test.bench`, up to its first `/` (top_levels), must match a
-   Benchmark its package declares, as one of a `-test.run` must match a test (`.` matches each): go
-   test runs no benchmark for a name that matches none, and passes.
-2. Each test agentmodels_omp_test.go declares is a name of the plugin-pack part: that whole file
-   is the plugin-pack part's.
+   (the e2e rows) count. A slash-separated selector names its top-level test; the subtest names
+   below it are not checked against the source. An alternative written as a pattern
+   (`TestTable.*`) must match one. A target's args are tokenized as Bazel tokenizes them before
+   its flags are read as Go reads them (target_args, read_args).
+   So is each name a package's test_groups.bzl can give a group (TEST_GROUPS, group_names): its
+   last group, which the package's own `<dir>_test` runs by skipping the others, is in no target's
+   `-test.run` or `-test.skip`, so the args alone never show a name of it that no test declares.
+   A `-test.run` of `^$` names no test: it is a benchmark part's (docs_bench_test), which runs
+   its package's benchmarks once and no test, and it must give a `-test.bench`, since without
+   one the target runs nothing. Each alternative of a target's `-test.bench`, up to its first
+   `/` (top_levels), must match a Benchmark its package declares, as one of a `-test.run` must
+   match a test (`.` matches each): go test runs no benchmark for a name that matches none,
+   and passes.
+2. Each test agentmodels_omp_test.go declares is a name of the plugin-pack part, whole and not by
+   its subtests: that whole file is the plugin-pack part's.
 3. A test only a plain run covers (race_impossible_tests_of: every test of a `//go:build !race`
    file, and every test whose own body reads raceEnabled) of a package a race target runs (a
    go_test with race = "on") is run by a plain target: one of the package with race not on that
    runs the package's tests with no -test.run (its `<dir>_test`, or a part that runs it whole),
-   or a part of the package whose names match it. A tagged wrapper runs only its tag's tests, so
-   it covers none of these.
-4. Each name of a target's `-test.skip` is a test its package declares, and each test it takes is
-   run by another Go test target of the package by its `-test.run` and not excluded by its
-   `-test.skip`, or by a model's Go test at the CI depth. Each model Go test's `run` must name
-   declared tests too. A name renamed or dropped from both routes would run nowhere.
-5. A test a part names by its `-test.run` runs in no other Go test target of the package in the
-   same build (run_of: the race setting, the gotags, gc_goopts and x_defs, and the run's
-   -test.count, -test.cpu and -test.fuzz): no other part of that build names it, and a target of
-   that build that runs the package with no -test.run and hands tests to its parts by a
-   `-test.skip` takes it in that skip, every part's names, not only those it hands over by name.
-   Rule 4 holds the skip to the parts' lists from the other side, so a list dropped from the skip,
-   or a name two lists take, runs once, not twice. A part of another build runs a test again on
-   purpose (pmdoc's tables without inlining, the stamped merge-order tests, a two-build scenario
-   under its tag), and the race build compiles no test of a `//go:build !race` file.
-   What rule 5 does not check: a target with no -test.skip runs every test of its package, its
-   parts' too, so a skip deleted whole goes unseen; two targets that both run the package with no
-   -test.run are not compared; a tagged wrapper (--tagged) is no part; and a build is read from the
-   target's attributes and every _test.go file of its directory, not its srcs, env, services or
-   data.
-6. Each public `telemetry_containers_*_test` part reserves `resources:memory:1500` or more:
+   or a part of the package whose names match it whole, with no slash. A tagged wrapper runs only
+   its tag's tests, so it covers none of these.
+4. Each name of a target's `-test.skip` is a test its package declares, and all that it takes, a
+   whole test or a subtest, is run by one other Go test target of the package by its `-test.run`
+   and not excluded by its `-test.skip`, or by a model's Go test at the CI depth. So parts that
+   each run a listed subtest do not cover a skip of the whole test, whose next subtest would run
+   nowhere: the target skips the listed subtests. A subtest that the other target skips in turn
+   needs a target of its own. A race target covers no test that only a plain run covers. Each
+   model Go test's `run` must name declared tests too.
+5. Each public `telemetry_containers_*_test` part reserves `resources:memory:1500` or more:
    a part whose store runs two ClickHouse replicas reserves more.
    When the package is present, the graph must contain at least one such public test, so an empty
    enumeration cannot pass.
 
-The targets are every go_test, sh_test, service_test and timed_service_test of //packages/... and
-//tools/... (go_test_rules), read from the one answer every graph check reads
-(bazel_patterns.RuleGraph.load): bazel/test-inventory.sh, which the ci job runs on each pull
-request and merge-bot staging push, names through --rules FILE the answer its own graph checks
-read. Without --rules, or where FILE does not exist yet, it asks Bazel. A go_test
-tagged ci-inner is the inner test of a wrapper (bazel/go/defs.bzl, and
-packages/envoy/scripts/defs.bzl's two-build scenarios), which only the wrapper's public test runs,
-so it is no target here: the public test (a tools, tagged or deadline sh_test, or a service owner's
-service_test or timed_service_test) is, by its own label, read as its inner (the inner's package,
-race and build) with the arguments it passes the inner (its effective -test.run and -test.skip). A
-shell service test holds no inner Go test, so it is no target here either.
+The targets are every go_test, sh_test, service_test and timed_service_test, standalone
+go_test_binary and by-hand sh_binary of //packages/... and //tools/... (go_test_rules), read from
+the one answer every graph check reads (bazel_patterns.RuleGraph.load): bazel/test-inventory.sh,
+which the ci job runs on each pull request and merge-bot staging push, names through --rules FILE
+the answer its own graph checks read. Without --rules, or where FILE does not exist yet, it asks
+Bazel. A go_test tagged ci-inner is the inner test of a wrapper (bazel/go/defs.bzl, and
+packages/envoy/scripts/defs.bzl's two-build scenarios), which only the wrapper's public test runs.
+A by-hand sh_binary owns the untagged binary its data holds too. Each public entry point is read
+as its binary's package, race, gotags and sources with the effective arguments it passes. A shell
+service test holds no inner Go test, so it is no target here either.
 
-Two holes need no rule here, since the targets cannot make them: a name an alone list holds that
+One hole needs no rule here, since the targets cannot make it: a name an alone list holds that
 another package declares too (each package's own target skips only its own list, not the
-module's), and a by-name file (a _test.go file whose tests a plain part's -test.run names, such as
-the pg_stat_statements rows') that lost its `//go:build !race` (its tests
-would then run twice, in the race target and in their part, not nowhere).
+module's).
 
 Usage: go_name_lists.py [--rules FILE] [--findings FILE]   (run from the repository's root)
 BAZEL names the Bazel command to run (default: bazel). Prints each problem, and exits 1 on any.
@@ -94,7 +84,7 @@ from typing import NamedTuple
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(REPO_ROOT / "bazel")]
 import bazel_patterns  # noqa: E402
-from bazel_patterns import flag_value, manifest_of  # noqa: E402
+from bazel_patterns import LABEL_VARIABLE, bazel_args, flag_value, manifest_of, named_test_args  # noqa: E402
 from go_build_tags import compiled, compiled_files  # noqa: E402
 
 
@@ -102,14 +92,11 @@ from go_build_tags import compiled, compiled_files  # noqa: E402
 GOOS, GOARCH = "linux", "amd64"
 PLUGIN_PACK_FILE = Path("packages/daemon/internal/daemon/agentmodels_omp_test.go")
 PLUGIN_PACK_TARGET = "//packages/daemon/internal/daemon:daemon_plugin_pack_test"
+SHARD_PARTITION_CHECK = "//bazel/go:shard-partition-check.sh"
 TELEMETRY_PACKAGE = "packages/envoy/internal/dispatch/telemetry"
 TELEMETRY_MEMORY_MB = 1500
 TELEMETRY_MEMORY_TAG = f"resources:memory:{TELEMETRY_MEMORY_MB}"
 RESERVATION_TAG = "resources:memory:"
-
-LABEL_VARIABLE = re.compile(r"\$\((?:rootpaths?|locations?|execpaths?|rlocationpaths?) ([^)\s]+)\)")
-
-
 
 GO_TEST_FUNC = re.compile(r"^func ((?:Test|Fuzz|Example)(?:[^\Wa-z]\w*)?)\(", re.M)
 
@@ -467,7 +454,7 @@ def module_of(directory: Path) -> Path:
 
 @cache
 def file_test_names(path: Path) -> tuple[frozenset[str], frozenset[str]]:
-    """Parse each compiled source once for the declared and build-specific name checks."""
+    """(the test names, the benchmark names) the file at `path` declares, each file parsed once."""
     code = go_code_only(path.read_text(errors="replace"))
     return frozenset(name for _, name in tests_of(code)), frozenset(GO_BENCHMARK_FUNC.findall(code))
 
@@ -502,11 +489,12 @@ def declared_by_package(packages: set) -> tuple:
 
 
 def built_tests(builds: set) -> dict:
-    """{(package, gotags, race): frozenset of test names} for each build of `builds` (rule 5): the
-    tests of the package's _test.go files that `go list` lists under the build's gotags, and under
-    the race tag too for a race build, as the race build sets it, with CGO_ENABLED=1. A test of a
-    `//go:build !race` file is no test of a race build, a test of a file of another tag is none of
-    an untagged build, and a test that a race file and a !race file both declare is one of each."""
+    """{(package, gotags, race): frozenset of test names} for each build of `builds`: the tests of the
+    package's _test.go files that `go list` lists under the build's gotags, and under the race tag too
+    for a race build, as the race build sets it, with CGO_ENABLED=1. A test of a `//go:build !race`
+    file is no test of a race build, a test of a file of another tag is none of an untagged build, and
+    a test that a race file and a !race file both declare is one of each. The daemon Go Job
+    (scripts/e2e/lib/daemon-go-job-envoy.py) reads it; no rule here does."""
     listing = {build: (module_of(Path(build[0])), tuple(sorted({*build[1], *(("race",) if build[2] else ())})))
                for build in builds if Path(build[0]).is_dir()}
     dirs: dict = {}
@@ -523,8 +511,6 @@ def built_tests(builds: set) -> dict:
                 names.update(file_test_names(path)[0])
         tests[build] = frozenset(names)
     return tests
-
-
 
 
 TEST_GROUPS = "**/test_groups.bzl"
@@ -841,9 +827,10 @@ def go_test_rules(saved=None, *, graph=None) -> dict:
     """{label: rule as the query prints it} for each Go test target (GO_TEST_KIND), read from the
     graph the other graph checks read (bazel_patterns.RuleGraph.load, from the file `saved` names
     where bazel/test-inventory.sh shares one), not from a query of its own:
-    kind("(go|sh|service|timed_service)_test rule", //packages/... + //tools/...) except
-    labels(binaries, kind("^rig_binaries rule$", //packages/...)), and except the service and test
-    of each service test that leaves out, and of theirs."""
+    kind("(go|sh|service|timed_service)_test|go_test_binary|sh_binary|service_test_binary rule",
+    //packages/... + //tools/...) except labels(binaries, kind("^rig_binaries rule$",
+    //packages/...)), and except the service and test of each service test that leaves out, and
+    of theirs."""
     if graph is None:
         try:
             graph = bazel_patterns.RuleGraph.load(saved)
@@ -871,16 +858,17 @@ def go_test_rules(saved=None, *, graph=None) -> dict:
 
 
 class GoTest(NamedTuple):
-    """A Go test target as CI runs it: its package, the arguments its go test binary gets, whether
-    it is a race build, the wrapper's build tag, the binary's build options (build_of), and its
-    Bazel source labels. A tagged wrapper runs only the tests its tag adds."""
+    """A public Go test run: its binary's package, effective arguments, race setting, wrapper
+    tag, gotags and sources. opt_in marks a by-hand entry point, and a target tagged ci-excluded: CI
+    runs neither. A tagged wrapper runs only the tests its tag adds."""
 
     package: str
     args: list
     race: bool
     tag: str | None
-    build: tuple
+    gotags: tuple
     sources: tuple = ()
+    opt_in: bool = False
 
 
 def absolute(label: str, package: str) -> str:
@@ -904,21 +892,7 @@ def strings(attributes: dict, name: str) -> list:
 
 def env_of(attributes: dict) -> dict:
     """A rule's env, a string dict, as streamed_jsonproto prints it."""
-    return string_dict(attributes, "env")
-
-
-def string_dict(attributes: dict, name: str) -> dict:
-    return {entry.get("key"): entry.get("value", "") for entry in attributes.get(name, {}).get("stringDictValue", [])}
-
-
-def build_of(attributes: dict) -> tuple:
-    """What a go_test compiles its binary with beside its sources and race (rule 5): its gotags, as
-    a set, since their order changes nothing, its gc_goopts and its x_defs. Two builds that differ in
-    any of them are two programs, so a test may run in each: pmdoc's tables with inlining and
-    without it, the merge-order shape tests stamped and unstamped, a two-build scenario's inner
-    under the scenario's tag."""
-    return (tuple(sorted(set(strings(attributes, "gotags")))), tuple(strings(attributes, "gc_goopts")),
-            tuple(sorted(string_dict(attributes, "x_defs").items())))
+    return {entry.get("key"): entry.get("value", "") for entry in attributes.get("env", {}).get("stringDictValue", [])}
 
 
 def check_model_inner(label, package, data, held, inners, raw):
@@ -944,25 +918,49 @@ def check_model_inner(label, package, data, held, inners, raw):
                     "for a CI Go test in the model manifest")
 
 
+def target_args(label: str, args) -> list:
+    """A target's args as Bazel tokenizes them. Quoting Bazel refuses is a problem of the target, and
+    its words stand as they are written."""
+    try:
+        return bazel_args(args)
+    except ValueError as error:
+        problems.append(f"{label}: Bazel cannot tokenize its args: {error}")
+        return list(args)
+
+
 def go_tests(saved=None, *, graph=None) -> dict:
-    """Each Go test target CI runs, by its public label: label -> GoTest.
+    """Each public Go test run, including by-hand entry points, by label: label -> GoTest.
 
     A caller can supply an already evaluated, scoped graph instead of the full CI inventory.
 
     A go_test not tagged ci-inner is itself. An sh_test holds its inner in data and names it in
-    its args or LEGION_WRAPPED_TEST. A service_test or timed_service_test holds the inner in data;
-    its args are the Go arguments, or the tagged/checked wrapper's arguments. A timed service
-    has the deadline and service executable before those arguments. Internal service and runner
-    tests are not independent targets.
+    its args or LEGION_WRAPPED_TEST. A by-hand sh_binary owns its untagged go_test_binary the
+    same way. A service_test or timed_service_test holds the inner in data; its args are the Go
+    arguments, or the tagged/checked wrapper's arguments. A timed service has the deadline and
+    service executable before those arguments. Internal service and runner tests are not
+    independent targets.
     """
     tests, inners, wrappers, services = {}, {}, [], []
     internal, rules = set(), go_test_rules(saved, graph=graph)
+    by_hand = {label for label, rule in rules.items()
+               if rule.get("ruleClass") == "sh_binary"
+               and "//bazel/go:by-hand.sh" in strings(attributes_of(rule), "srcs")}
+    held_by_hand = {
+        inner
+        for label in by_hand
+        for item in strings(attributes_of(rules[label]), "data")
+        if (inner := absolute(item, label[2:].partition(":")[0])) in rules
+        and rules[inner].get("ruleClass") == "go_test_binary"
+    }
+    opt_in = by_hand | {label for label, rule in rules.items()
+                        if "ci-excluded" in strings(attributes_of(rule), "tags")}
     telemetry_parts = 0
     for label, rule in rules.items():
         package = label[2:].partition(":")[0]
         attributes = attributes_of(rule)
 
-        if "//bazel/go:shard-partition-check.sh" in strings(attributes, "srcs"):
+        srcs = strings(attributes, "srcs")
+        if SHARD_PARTITION_CHECK in srcs:
             continue
         tags = strings(attributes, "tags")
         if (label.startswith(f"//{TELEMETRY_PACKAGE}:telemetry_containers_")
@@ -974,9 +972,13 @@ def go_tests(saved=None, *, graph=None) -> dict:
                 problems.append(f"{label}: its public target lacks {TELEMETRY_MEMORY_TAG} or more")
         if rule.get("ruleClass") in ("go_test", "go_test_binary"):
             test = GoTest(package, strings(attributes, "args"),
-                          attributes.get("race", {}).get("stringValue") == "on", None, build_of(attributes),
-                          tuple(strings(attributes, "srcs")))
-            (inners if "ci-inner" in tags else tests)[label] = test
+                          attributes.get("race", {}).get("stringValue") == "on", None,
+                          bazel_patterns.built_gotags(strings(attributes, "gotags")),
+                          tuple(srcs))
+            if "ci-inner" in tags or label in held_by_hand:
+                inners[label] = test
+            else:
+                tests[label] = test._replace(args=target_args(label, test.args))
         elif rule.get("ruleClass") in ("service_test", "timed_service_test", "service_test_binary"):
             kind = rule["ruleClass"]
             for attr in ("test", "service"):
@@ -984,11 +986,15 @@ def go_tests(saved=None, *, graph=None) -> dict:
                 if value:
                     internal.add(absolute(value, package))
             services.append((label, package, kind, strings(attributes, "args"), strings(attributes, "data")))
-        elif rule.get("ruleClass") == "sh_test":
+        elif rule.get("ruleClass") == "sh_test" or label in by_hand:
             env = env_of(attributes)
+            variable = LABEL_VARIABLE.fullmatch(env.get("LEGION_WRAPPED_TEST", ""))
+            wrapped_label = absolute(variable.group(1), package) if variable else None
+            if wrapped_label == SHARD_PARTITION_CHECK and "//bazel/tools:with-tools.sh" in srcs:
+                continue
             wrappers.append((label, package, strings(attributes, "args"), strings(attributes, "data"),
-                             env.get("LEGION_WRAPPED_TEST", ""), env.get("MODELS_GO_TEST_BINARY")))
-    for label, package, args, data, wrapped, model_binary in wrappers:
+                             wrapped_label, env.get("MODELS_GO_TEST_BINARY")))
+    for label, package, args, data, wrapped_label, model_binary in wrappers:
         if label in internal:
             continue
         held = [item for item in data if item in inners]
@@ -997,9 +1003,12 @@ def go_tests(saved=None, *, graph=None) -> dict:
             continue
         if not held:
             continue
-        named = [at for at, word in enumerate(args)
-                 if (variable := LABEL_VARIABLE.fullmatch(word)) and absolute(variable.group(1), package) in held]
-        in_env = (variable := LABEL_VARIABLE.fullmatch(wrapped)) and absolute(variable.group(1), package) in held
+        args = target_args(label, args)
+        named = [(at, target)
+                 for at, word in enumerate(args)
+                 if (variable := LABEL_VARIABLE.fullmatch(word))
+                 and (target := absolute(variable.group(1), package)) in held]
+        in_env = wrapped_label if wrapped_label in held else None
         if len(named) + bool(in_env) != 1:
             how = ("in no $(rootpath ...) and its env in no LEGION_WRAPPED_TEST" if not named and not in_env
                    else "in more than one $(rootpath ...)" if len(named) > 1
@@ -1008,22 +1017,19 @@ def go_tests(saved=None, *, graph=None) -> dict:
                             "so what it passes the inner cannot be read: name the inner once, ahead of the "
                             "inner's arguments")
             continue
-        if in_env:
-
+        if in_env is not None:
             if len(args) > 1 and args[0].isdigit() and LABEL_VARIABLE.fullmatch(args[1]):
                 args = args[2:]
-            inner = inners[absolute(LABEL_VARIABLE.fullmatch(wrapped).group(1), package)]
+            inner = inners[in_env]
             tests[label] = inner._replace(args=args)
             continue
-        at = named[0]
-        inner = inners[absolute(LABEL_VARIABLE.fullmatch(args[at]).group(1), package)]
+        at, inner_label = named[0]
+        inner = inners[inner_label]
         before, passed = args[:at], args[at + 1:]
         tag = None
         if "--tagged" in before and before.index("--tagged") + 2 < len(before):
             tag = before[before.index("--tagged") + 2]
-        if "--test" in before and before.index("--test") + 1 < len(before):
-            passed = ["-test.run", f"^{before[before.index('--test') + 1]}$"] + passed
-        tests[label] = inner._replace(args=passed, tag=tag)
+        tests[label] = inner._replace(args=named_test_args(before) + passed, tag=tag)
     for label, package, kind, args, data in services:
         if label in internal:
             continue
@@ -1033,6 +1039,7 @@ def go_tests(saved=None, *, graph=None) -> dict:
         if len(held) != 1:
             problems.append(f"{label}: its data holds {len(held)} inner Go tests, expected one")
             continue
+        args = target_args(label, args)
         service = rules.get(label, {})
         if kind == "timed_service_test":
             service_label = attributes_of(service).get("service", {}).get("stringValue", "")
@@ -1064,18 +1071,33 @@ def go_tests(saved=None, *, graph=None) -> dict:
             before, args = args[:at], args[at + 1:]
             if "--tagged" in before and before.index("--tagged") + 2 < len(before):
                 tag = before[before.index("--tagged") + 2]
-            if "--test" in before and before.index("--test") + 1 < len(before):
-                args = ["-test.run", f"^{before[before.index('--test') + 1]}$"] + args
+            args = named_test_args(before) + args
         tests[label] = inner._replace(args=args, tag=tag)
     if graph is None and Path(TELEMETRY_PACKAGE).is_dir() and not telemetry_parts:
         problems.append(f"//{TELEMETRY_PACKAGE}: no container parts were found in the test graph")
-    return tests
+    return {label: test._replace(opt_in=label in opt_in) for label, test in tests.items()}
 
 
 def alternatives(pattern: str) -> list:
-    """The alternatives of an anchored `^(A|B)$` (bazel/go/defs.bzl's anchored), else the pattern."""
-    whole = re.fullmatch(r"\^\((.*)\)\$", pattern)
-    return whole.group(1).split("|") if whole and "(" not in whole.group(1) else [pattern]
+    """The alternatives of an anchored `^(A|B)$` (bazel/go/defs.bzl's anchored) or `^(?:A|B)$`, else the
+    pattern."""
+    whole = re.fullmatch(r"\^\((?:\?:)?(?!\?)([^(]*)\)\$", pattern)
+    return whole.group(1).split("|") if whole else [pattern]
+
+
+def unread_filter(pattern: str) -> str | None:
+    """Why this check cannot read a Go testing selector, or None where it can. Go takes a list whose group
+    has a flag or a name (`^(?i:A|B)$`), which alternatives does not split, so a name of it that no test
+    has would pass; and forms that Python's re does not compile."""
+    for top in top_levels(pattern):
+        if re.fullmatch(r"\^\(\?(?!:)[^(]*\)\$", top):
+            return "a group with a flag or a name, whose names it does not look up one by one"
+        for alternative in alternatives(top):
+            try:
+                re.compile(alternative)
+            except re.error as error:
+                return str(error) if alternative == pattern else f"{error} of {alternative!r}"
+    return None
 
 
 def matched(pattern: str, names: set) -> set:
@@ -1084,8 +1106,8 @@ def matched(pattern: str, names: set) -> set:
 
 def select_go_names(names: set, run: str | None, skip: str | None) -> set:
     """Apply a Go target's run and skip patterns to the candidate top-level names."""
-    selected = matched(run, names) if run else names
-    return selected - matched(skip, selected) if skip else selected
+    selected = set().union(*(matched(top, names) for top in top_levels(run))) if run else set(names)
+    return {name for name in selected if not skipped_selection(name, (), skip)}
 
 
 
@@ -1096,12 +1118,11 @@ PLAIN_NAME = re.compile(r"\w+")
 NO_TESTS = "^$"
 
 
-def top_levels(pattern: str) -> list:
-    """The patterns go test matches a top-level benchmark's name against for a `-test.bench`, as
-    testing's splitRegexp reads it: each alternative of a `|` outside brackets and parentheses, up
-    to its first `/` outside them, since a sub-benchmark's name comes after a `/`
-    (`BenchmarkKeystroke/enter`). `^(A|B)$` is one, whose `|` is inside parentheses."""
-    tops, start, cut, brackets, parens, i = [], 0, None, 0, 0, 0
+@cache
+def selector_levels(pattern: str) -> tuple:
+    """Split Go testing selectors at slashes and alternatives outside brackets and parentheses. A
+    list of exact names below the top level gives one selection for each name (exact_names)."""
+    selections, levels, start, brackets, parens, i = [], [], 0, 0, 0, 0
     while i < len(pattern):
         character = pattern[i]
         if character == "[":
@@ -1112,14 +1133,97 @@ def top_levels(pattern: str) -> list:
             parens += 1 if character == "(" else -1
         elif character == "\\":
             i += 1
-        elif character == "/" and brackets == parens == 0 and cut is None:
-            cut = i
-        elif character == "|" and brackets == parens == 0:
-            tops.append(pattern[start:i if cut is None else cut])
-            start, cut = i + 1, None
+        elif character in "/|" and brackets == parens == 0:
+            levels.append(pattern[start:i])
+            start = i + 1
+            if character == "|":
+                selections.append(tuple(levels))
+                levels = []
         i += 1
-    tops.append(pattern[start:len(pattern) if cut is None else cut])
-    return tops
+    selections.append(tuple(levels + [pattern[start:]]))
+    return tuple((top, *names) for top, *below in selections
+                 for names in itertools.product(*map(exact_names, below)))
+
+
+def top_levels(pattern: str) -> list:
+    """The top-level pattern of each alternative of a Go testing selector, each pattern once."""
+    return list(dict.fromkeys(levels[0] for levels in selector_levels(pattern)))
+
+
+@cache
+def literal_pattern(pattern: str) -> str | None:
+    """Read an anchored exact name; leave patterns Go would rewrite unresolved."""
+    if (not pattern.startswith("^") or not pattern.endswith("$")
+            or any(character.isspace() or not character.isprintable() for character in pattern)):
+        return None
+    body, literal, at = pattern[1:-1], [], 0
+    while at < len(body):
+        character = body[at]
+        if character == "\\":
+            at += 1
+            if at == len(body) or body[at].isalnum():
+                return None
+            literal.append(body[at])
+        elif character == "[" and at + 2 < len(body) and body[at + 2] == "]":
+            if body[at + 1] in "^-\\":
+                return None
+            literal.append(body[at + 1])
+            at += 2
+        elif character in ".+*?()|[]{}^$":
+            return None
+        else:
+            literal.append(character)
+        at += 1
+    return "".join(literal)
+
+
+def exact_names(level: str) -> list:
+    """`^one$` and `^two$` for `^(one|two)$` or `^(?:one|two)$`, else the level as it is written."""
+    listed = alternatives(level)
+    if listed == [level]:
+        return [level]
+    names = [f"^{name}$" for name in listed]
+    return names if all(literal_pattern(name) is not None for name in names) else [level]
+
+
+def patterns_overlap(first: str, second: str) -> bool:
+    """Only distinct exact names prove two level patterns disjoint."""
+    left, right = literal_pattern(first), literal_pattern(second)
+    return left is None or right is None or left == right
+
+
+def selection_covers(outer, inner) -> bool:
+    """Whether an outer selector certainly includes every case of an inner selector."""
+    return len(outer) <= len(inner) and all(
+        left == right or (literal_pattern(left) is not None
+                          and literal_pattern(left) == literal_pattern(right))
+        for left, right in zip(outer, inner))
+
+
+def skipped_selection(name: str, selection: tuple, skip: str | None) -> bool:
+    """Whether a skip excludes every case a subtest selection can run. Go reads the first alternative
+    that matches a case, and one deeper than the case leaves it running."""
+    for top, *below in selector_levels(skip) if skip else ():
+        if not re.search(top, name) or not all(map(patterns_overlap, below, selection)):
+            continue
+        if len(below) > len(selection):
+            return False
+        if selection_covers(below, selection):
+            return True
+    return False
+
+
+def skip_takes_part(name: str, selection: tuple, skip: str | None) -> bool:
+    """Whether a skip no deeper than a subtest selection can exclude a case of it."""
+    return any(re.search(top, name) and len(below) <= len(selection)
+               and all(map(patterns_overlap, below, selection))
+               for top, *below in (selector_levels(skip) if skip else ()))
+
+
+def case_name(name: str, selection: tuple) -> str:
+    """A test's selection for a person to read: `TestA/one`, with a level that is no exact name as it
+    is written."""
+    return "/".join((name, *(literal_pattern(level) or level for level in selection)))
 
 
 def named(pattern: str, have: set) -> list:
@@ -1134,6 +1238,22 @@ def named(pattern: str, have: set) -> list:
              else matched(f"^(?:{alternative})$", have)) for alternative in listed]
 
 
+def undeclared(pattern: str, have: set) -> list:
+    """The top-level alternatives of a Go testing selector that name nothing of `have`."""
+    return [alternative for top in top_levels(pattern) for alternative, hit in named(top, have) if not hit]
+
+
+def selections(pattern: str, have: set) -> dict:
+    """What a Go testing selector takes of each test of `have` it names: test -> the levels below it
+    of each alternative, () for the whole test."""
+    found: dict = {}
+    for top, *below in selector_levels(pattern):
+        for _, hit in named(top, have):
+            for name in hit:
+                found.setdefault(name, []).append(tuple(below))
+    return found
+
+
 GO_TEST_BOOL_FLAGS = frozenset({"test.artifacts", "test.benchmem", "test.failfast", "test.fullpath", "test.fuzzworker",
                                 "test.paniconexit0", "test.short", "test.v"})
 GO_BOOLS = frozenset({"1", "t", "T", "TRUE", "true", "True", "0", "f", "F", "FALSE", "false", "False"})
@@ -1145,7 +1265,7 @@ GO_TEST_VALUE_FLAGS = frozenset({
     "test.gocoverdir", "test.list", "test.memprofile", "test.memprofilerate", "test.mutexprofile",
     "test.mutexprofilefraction", "test.outputdir", "test.parallel", "test.run", "test.shuffle", "test.skip",
     "test.testlogfile", "test.timeout", "test.trace"})
-READ_FLAGS = ("-test.run", "-test.skip", "-test.bench", "-test.count", "-test.cpu", "-test.fuzz")
+READ_FLAGS = ("-test.run", "-test.skip", "-test.bench")
 
 
 def go_flag(args, flag: str) -> str | None:
@@ -1215,18 +1335,6 @@ def read_args(label: str, args) -> list:
     return read
 
 
-def run_of(test: GoTest) -> tuple:
-    """What two targets of one package must share for a test both run to run twice (rule 5): the race
-    build, the rest of the build (build_of), and the run's shape: its -test.count, where 1, go
-    test's default, is none; its -test.cpu, where an empty one is go test's default; and its
-    -test.fuzz, where an empty one fuzzes nothing. A test run ten times, on other GOMAXPROCS
-    values, or fuzzed is another run of it."""
-    count = flag_value(test.args, "-test.count")
-    count = None if count is None or count.strip() == "1" else count.strip()
-    return (test.race, test.build, count, (flag_value(test.args, "-test.cpu") or "").strip() or None,
-            flag_value(test.args, "-test.fuzz") or None)
-
-
 def model_go_tests() -> list:
     """The model manifest's Go test patterns and whether a CI property runs each one."""
     manifest = json.loads(Path("tests/models/manifest.json").read_text())
@@ -1254,23 +1362,40 @@ def main() -> str | None:
              for label, test in go_tests(given.get("--rules")).items()}
     group_files = sorted(Path("packages").glob(TEST_GROUPS))
     model_tests = model_go_tests()
+    # The targets of a package are held against one another, so without one of them the rules below would
+    # find faults in the others that are none.
+    refused = set()
+    for label, test in sorted(rules.items()):
+        for flag in READ_FLAGS:
+            if (pattern := flag_value(test.args, flag)) and (reason := unread_filter(pattern)):
+                problems.append(f"{label}: this check cannot read its {flag} {pattern!r} ({reason}), so it checks no "
+                                f"target of {test.package}: write the list with anchored() of bazel/go/defs.bzl")
+                refused.add(test.package)
+    for model, name, package, pattern, _ in model_tests:
+        if reason := unread_filter(pattern):
+            problems.append(f"tests/models/manifest.json: this check cannot read the run {pattern!r} of {model} "
+                            f"go_tests {name} ({reason}), so it checks no target of {package}: write the names as "
+                            "^(TestA|TestB)$")
+            refused.add(package)
+    any_race = any(test.race for test in rules.values())
+    rules = {label: test for label, test in rules.items() if test.package not in refused}
+    model_tests = [test for test in model_tests if test[2] not in refused]
     needed = {test[2] for test in model_tests}
     needed |= {
         test.package
         for test in rules.values()
-        if any(flag_value(test.args, flag) is not None for flag in ("-test.run", "-test.skip", "-test.bench"))
+        if any(flag_value(test.args, flag) is not None for flag in READ_FLAGS)
     } | {groups.parent.as_posix() for groups in group_files}
     declared, benchmarks = declared_by_package(needed)
-    names_of = {}
+    selections_of: dict = {}
 
-    for label, (package, args, *_) in sorted(rules.items()):
+    for label, test in sorted(rules.items()):
+        package, args = test.package, test.args
         bench = flag_value(args, "-test.bench")
-        for top in top_levels(bench) if bench else ():
-            for alternative, hit in named(top, benchmarks[package]):
-                if not hit:
-                    problems.append(f"{label}: its -test.bench names {alternative}, which no _test.go file of "
-                                    f"{package} that a linux/amd64 build compiles declares as a benchmark, so it runs "
-                                    "none: follow the rename, or take the name out of the list")
+        for alternative in undeclared(bench, benchmarks[package]) if bench else ():
+            problems.append(f"{label}: its -test.bench names {alternative}, which no _test.go file of "
+                            f"{package} that a linux/amd64 build compiles declares as a benchmark, so it runs "
+                            "none: follow the rename, or take the name out of the list")
         pattern = flag_value(args, "-test.run")
         if pattern is None:
             continue
@@ -1279,13 +1404,17 @@ def main() -> str | None:
                 problems.append(f"{label}: its -test.run ^$ runs no test, and it gives no -test.bench, so it runs "
                                 "nothing: give it the benchmarks it runs, or a list of its tests")
             continue
-        for alternative, hit in named(pattern, declared[package]):
-            if not hit:
-                problems.append(f"{label}: its -test.run names {alternative}, which no _test.go file of {package} "
-                                "that a linux/amd64 build compiles declares as a test: follow the rename, or take "
-                                "the name out of the list")
-            skip = flag_value(args, "-test.skip")
-            names_of.setdefault(label, set()).update(hit - (matched(skip, hit) if skip else set()))
+        for alternative in undeclared(pattern, declared[package]):
+            problems.append(f"{label}: its -test.run names {alternative}, which no _test.go file of {package} "
+                            "that a linux/amd64 build compiles declares as a test: follow the rename, or take "
+                            "the name out of the list")
+        skip = flag_value(args, "-test.skip")
+        selections_of[label] = {}
+        for name, found in selections(pattern, declared[package]).items():
+            if kept := [selection for selection in found if not skipped_selection(name, selection, skip)]:
+                selections_of[label][name] = kept
+    whole_of = {label: {name for name, found in selected.items() if () in found}
+                for label, selected in selections_of.items()}
 
     for groups in group_files:
         package = groups.parent.as_posix()
@@ -1299,51 +1428,57 @@ def main() -> str | None:
                                 "that a linux/amd64 build compiles declares as a test: follow the rename, or take "
                                 "the name out of the group")
 
-    if PLUGIN_PACK_FILE.is_file():
+    if not PLUGIN_PACK_FILE.is_file():
+        problems.append(f"{PLUGIN_PACK_FILE} is gone: follow the plugin-pack tests in this check")
+    elif PLUGIN_PACK_FILE.parent.as_posix() not in refused:
         whole = {name for _, name in tests_of(go_code_only(PLUGIN_PACK_FILE.read_text()))}
-        for name in sorted(whole - names_of.get(PLUGIN_PACK_TARGET, set())):
+        for name in sorted(whole - whole_of.get(PLUGIN_PACK_TARGET, set())):
             problems.append(f"{PLUGIN_PACK_FILE} declares {name}, which {PLUGIN_PACK_TARGET} does not name: the "
                             "whole file is the plugin-pack part's, so its list names every test of it")
-    else:
-        problems.append(f"{PLUGIN_PACK_FILE} is gone: follow the plugin-pack tests in this check")
-    model_names: dict = {}
+    model_selections: dict = {}
     for model, name, package, pattern, in_ci in model_tests:
-        for alternative, hit in named(pattern, declared[package]):
-            if not hit:
-                problems.append(f"tests/models/manifest.json: {model} go_tests {name} names {alternative}, which "
-                                f"no _test.go file of {package} that a linux/amd64 build compiles declares")
-            if in_ci:
-                model_names.setdefault(package, set()).update(hit)
+        for alternative in undeclared(pattern, declared[package]):
+            problems.append(f"tests/models/manifest.json: {model} go_tests {name} names {alternative}, which "
+                            f"no _test.go file of {package} that a linux/amd64 build compiles declares")
+        if in_ci:
+            for test, found in selections(pattern, declared[package]).items():
+                model_selections.setdefault((package, test), []).extend(found)
+
+    race = {label for label, test in rules.items() if test.race}
+    if not any_race:
+        problems.append('no go_test of //packages/... or //tools/... sets race = "on", so the rule of the tests '
+                        "only a plain run covers reads no race target")
+    plain_only: dict = {}
+    for package in sorted({rules[label].package for label in race}):
+        try:
+            plain_only[package] = set().union(*map(race_impossible_tests_of, sorted(Path(package).glob("*_test.go"))))
+        except ValueError as error:
+            problems.append(str(error))
 
     for label, (package, args, *_) in sorted(rules.items()):
         pattern = flag_value(args, "-test.skip")
         if pattern is None:
             continue
-        elsewhere = set().union(model_names.get(package, set()), *(names for other, names in names_of.items()
-                                  if other != label and rules[other].package == package))
-        for alternative, hit in named(pattern, declared[package]):
-            if not hit:
-                problems.append(f"{label}: its -test.skip names {alternative}, which no _test.go file of {package} "
-                                "that a linux/amd64 build compiles declares as a test: follow the rename, or take "
-                                "the name out of the list")
-            for test in sorted(hit - elsewhere):
-                problems.append(f"{label}: its -test.skip takes {test}, which no other Go test target of {package} "
-                                "runs by its -test.run without skipping it and no CI model test runs, so no target "
-                                "runs it: name it in the part that runs it, or take it out of the skip")
+        for alternative in undeclared(pattern, declared[package]):
+            problems.append(f"{label}: its -test.skip names {alternative}, which no _test.go file of {package} "
+                            "that a linux/amd64 build compiles declares as a test: follow the rename, or take "
+                            "the name out of the list")
+        parts = [part for part in selections_of if rules[part].package == package]
+        for name, found in sorted(selections(pattern, declared[package]).items()):
+            routes = [(selection, flag_value(rules[part].args, "-test.skip")) for part in parts
+                      if not (rules[part].race and name in plain_only.get(package, ()))
+                      for selection in selections_of[part].get(name, ())]
+            routes += [(selection, None) for selection in model_selections.get((package, name), ())]
+            for taken in dict.fromkeys(found):
+                if not any(selection_covers(selection, taken) and not skip_takes_part(name, taken, skip)
+                           for selection, skip in routes):
+                    problems.append(f"{label}: its -test.skip takes {case_name(name, taken)}, which no other Go test "
+                                    f"target of {package} runs by its -test.run without skipping it and no CI model "
+                                    "test runs, so all or part of it runs in no target: name all of it in the part "
+                                    "that runs it, or take it out of the skip")
 
-    race = {label for label, test in rules.items() if test.race}
-    if not race:
-        problems.append('no go_test of //packages/... or //tools/... sets race = "on", so the rule of the tests '
-                        "only a plain run covers reads no race target")
     plain = {label for label, test in rules.items() if not test.race and test.tag is None}
-    for package in sorted({rules[label].package for label in race}):
-        try:
-            only_plain = set()
-            for path in sorted(Path(package).glob("*_test.go")):
-                only_plain |= race_impossible_tests_of(path)
-        except ValueError as error:
-            problems.append(str(error))
-            continue
+    for package, only_plain in plain_only.items():
         if not only_plain:
             continue
 
@@ -1354,41 +1489,15 @@ def main() -> str | None:
                 continue
             if flag_value(rules[label].args, "-test.run") is None:
                 skip = flag_value(rules[label].args, "-test.skip")
-                covered |= only_plain - (matched(skip, only_plain) if skip else set())
+                covered |= select_go_names(only_plain, None, skip)
             else:
-                covered |= names_of.get(label, set())
+                covered |= whole_of.get(label, set())
         race_labels = ", ".join(sorted(label for label in race if rules[label].package == package))
         for name in sorted(only_plain - covered):
             problems.append(f"//{package}: {name} runs only in a plain build (`//go:build !race`, or its body reads "
                             f"raceEnabled), the race build of {race_labels} runs the package, and no plain target "
                             "runs it: name it in a plain part of the package (its _norace_test)")
 
-    parts_of: dict = {}
-    for label, test in sorted(rules.items()):
-        if test.tag is None and label in names_of:
-            parts_of.setdefault(test.package, []).append(label)
-    build_tests = built_tests({(rules[label].package, rules[label].build[0], rules[label].race)
-                               for parts in parts_of.values() for label in parts})
-    runs = {label: names_of[label] & build_tests[(rules[label].package, rules[label].build[0], rules[label].race)]
-            for parts in parts_of.values() for label in parts}
-    for package, parts in sorted(parts_of.items()):
-        for label, test in sorted(rules.items()):
-            skip = flag_value(test.args, "-test.skip")
-            if test.package != package or test.tag is not None or label in names_of or skip is None:
-                continue
-            for part in parts:
-                if run_of(rules[part]) != run_of(test):
-                    continue
-                skipped = set().union(*(hit for _, hit in named(skip, runs[part])))
-                for name in sorted(runs[part] - skipped):
-                    problems.append(f"{label}: its -test.skip does not take {name}, which {part} runs by its -test.run "
-                                    "in the same build, so CI runs it in both: take it in the skip, or out of the "
-                                    "part's list")
-        for first, second in itertools.combinations(parts, 2):
-            if run_of(rules[first]) == run_of(rules[second]):
-                for name in sorted(runs[first] & runs[second]):
-                    problems.append(f"//{package}: {name} is in the -test.run of both {first} and {second}, which "
-                                    "run it in the same build, so CI runs it twice: take it out of one of the lists")
     return given.get("--findings")
 
 

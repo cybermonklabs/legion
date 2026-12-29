@@ -35,6 +35,7 @@ import {
   SILENT_SESSION,
   seedInbox,
 } from "./inbox-search";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { stubbed } from "./stub/stub-test";
 
 const test = stubbed(seedInbox);
@@ -261,7 +262,10 @@ test.describe("inbox search", () => {
     await page.goto("/?assignee=carol");
     await expect(page.getByRole("region", { name: "Credential requests" })).toBeVisible();
     await expect(rows(page)).toHaveCount(0);
-    await expect(emptyState(page)).toHaveCount(0);
+    await expect(emptyState(page)).toHaveText(/^Nothing matches these filters/);
+    await expect(
+      emptyState(page).getByRole("button", { exact: true, name: "Clear filters" })
+    ).toBeVisible();
 
     await page.goto("/?assignee=carol&q=zzzq");
     await expect(rows(page)).toHaveCount(0);
@@ -493,9 +497,9 @@ stepped.describe("inbox search", () => {
 });
 
 test.describe("inbox search without a reading column", () => {
-  test("the box narrows the short rows at 1024 px and at 390 px", async ({ page, scene }) => {
+  test("the box narrows the short rows at 1022 px and at 390 px", async ({ page, scene }) => {
     for (const size of [
-      { height: 900, width: 1024 },
+      { height: 900, width: PHONE_LAYOUT_WIDTH },
       { height: 844, width: 390 },
     ]) {
       await page.setViewportSize(size);

@@ -3,11 +3,14 @@ package main
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -15,9 +18,11 @@ import (
 const censusRunnerPIDQuery = `select pid from pg_stat_activity where datname = current_database() and application_name = $1`
 
 // The decisions snapshot is the second connection of census --store. It keeps the
-// command's unbounded statement timeout after the first store snapshot closes.
+// command's unbounded statement timeout after the first store snapshot closes. The test reads and
+// holds on a pool that keeps the role's normal default, so of the statements that do not wait only
+// the census's own connect, begin and set local run at the short one.
 //
-//nolint:paralleltest // its statements around the census's wait run under the 200 ms role default storetest.SetRoleDefault sets (storetest.LockWaitRoleDefault), a wall-clock bound parallel tests' load could push one past.
+//nolint:paralleltest // the census starts under the 200 ms role default storetest.SetRoleDefault sets (storetest.LockWaitRoleDefault), a wall-clock bound parallel tests' load could reach before the census lifts it.
 func TestTheDecisionsCensusRunsWithNoStatementTimeout(t *testing.T) {
 	ctx := context.Background()
 	staleDatabase := storetest.Open(t)
@@ -32,16 +37,21 @@ func TestTheDecisionsCensusRunsWithNoStatementTimeout(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = stale.Close(context.Background()) })
 	database := storetest.Open(t)
+	own := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["statement_timeout"] = strconv.FormatInt(store.RoleStatementTimeout.Milliseconds(), 10) + "ms"
+	})
 	storetest.SetRoleDefault(t, database, storetest.LockWaitRoleDefault)
 	var unrelatedPID uint32
-	err = database.Pool.QueryRow(ctx, censusRunnerPIDQuery, decisionsCensusApplicationName).Scan(&unrelatedPID)
+	err = storetest.WithoutStatementTimeout(ctx, own.Pool, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, censusRunnerPIDQuery, decisionsCensusApplicationName).Scan(&unrelatedPID)
+	})
 	if err == nil {
 		t.Fatalf("the census lookup sees unrelated backend %d (stale backend %d), want no backend before this census starts", unrelatedPID, stale.PgConn().PID())
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("check for an unrelated census backend: %v", err)
 	}
-	holder, err := database.Pool.Begin(ctx)
+	holder, err := own.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the transaction that holds artifact_versions: %v", err)
 	}
@@ -68,7 +78,9 @@ func TestTheDecisionsCensusRunsWithNoStatementTimeout(t *testing.T) {
 		default:
 		}
 		var pid uint32
-		err := database.Pool.QueryRow(ctx, censusRunnerPIDQuery, decisionsCensusApplicationName).Scan(&pid)
+		err := storetest.WithoutStatementTimeout(ctx, own.Pool, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, censusRunnerPIDQuery, decisionsCensusApplicationName).Scan(&pid)
+		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return 0, false
 		}

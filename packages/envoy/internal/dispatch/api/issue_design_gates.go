@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -14,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 type issueDesignGate struct {
@@ -85,14 +84,9 @@ func (s *server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(r.Context())
 	var issue string
-	if err := store.LockOwnerAndRead(r.Context(), tx, store.IssueOwner(r.PathValue("key")), `
-		select key from issues where key = $1
-	`, []any{r.PathValue("key")}, &issue); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeError(w, r, apicode.IssueNotFound, fmt.Sprintf("no issue %s", r.PathValue("key")))
-			return
-		}
-		s.writeHandlerError(w, r, err)
+	err = lockFoundIssueAndRead(r.Context(), tx, key, `select key from issues where key = $1`, &issue)
+	if err != nil {
+		s.writeHandlerError(w, r, issueNotFoundOf(err, key))
 		return
 	}
 	var stored issueDesignGates
@@ -182,7 +176,8 @@ func writeDesignGates(ctx context.Context, tx pgx.Tx, issue string, gates []issu
 		)`)
 		args = append(args, steps, documents, holds)
 	}
-	if !left.equal(found) {
+	changed := !left.equal(found)
+	if changed {
 		writes = append(writes, `changed as (insert into design_gate_changes (issue) values ($1::text))`)
 	}
 	with := ""
@@ -208,6 +203,15 @@ func writeDesignGates(ctx context.Context, tx pgx.Tx, issue string, gates []issu
 	var open *bool
 	if err := tx.QueryRow(ctx, statement, args...).Scan(&publishedAt, &open); err != nil {
 		return nil, nil, err
+	}
+	scopeChanged, err := taskApprovalGateScopeChanged(ctx, tx, issue, found.gates, gates)
+	if err != nil {
+		return nil, nil, err
+	}
+	if scopeChanged {
+		if err := workflowstore.TaskDesignReadinessChanged(ctx, tx, issue); err != nil {
+			return nil, nil, err
+		}
 	}
 	return &publishedAt, open, nil
 }

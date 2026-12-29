@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type goingReviewInput struct {
@@ -24,12 +26,7 @@ type goingReviewInput struct {
 }
 
 func (s *server) signedGoingPerson(w http.ResponseWriter, r *http.Request) (string, model.Actor, goingGrant, bool) {
-	caller, ok := r.Context().Value(resolvedCallerKey{}).(resolvedCaller)
-	if !ok {
-		s.writeAuthenticationError(w, r, identity.ErrNoIdentity)
-		return "", model.Actor{}, goingGrant{}, false
-	}
-	person, ok := s.actingResolvedPerson(w, r, caller.actor, caller.err)
+	person, ok := s.actingPersonWithCredential(w, r)
 	if !ok {
 		return "", model.Actor{}, goingGrant{}, false
 	}
@@ -37,9 +34,9 @@ func (s *server) signedGoingPerson(w http.ResponseWriter, r *http.Request) (stri
 	if !ok {
 		return "", model.Actor{}, goingGrant{}, false
 	}
-	grant, err := s.goingGrantFor(r, caller.actor, caller.human)
-	if err != nil || grant.kind == goingGrantToken {
-		writeError(w, r, apicode.OAuthScopeRequired, "sign in yourself to review or undo a command run")
+	grant, err := grantedRun(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return "", model.Actor{}, goingGrant{}, false
 	}
 	return id, person, grant, true
@@ -132,7 +129,11 @@ func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.GoingPlanReviewInput, "send the displayed plan and version with an approve or reject decision")
 		return
 	}
-	plan, err := s.keepGoingReview(r.Context(), id, person, signIn, input)
+	var plan *goingplan.Plan
+	err := s.withinReviewLimit(r.Context(), goingCallTime, func(ctx context.Context) (err error) {
+		plan, err = s.keepGoingReview(ctx, goingCallTime, id, person, signIn, input)
+		return err
+	})
 	var refused goingplan.Refusal
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -147,12 +148,33 @@ func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *server) keepGoingReview(ctx context.Context, id string, person model.Actor, signIn goingGrant, input goingReviewInput) (*goingplan.Plan, error) {
+func (s *server) withinReviewLimit(ctx context.Context, limit time.Duration, review func(context.Context) error) error {
+	err := store.Within(ctx, s.log(), limit, "the review of a command run's plan", review)
+	var commit *commitUnknownError
+	unknown := errors.As(err, &commit)
+	if !errors.Is(err, store.ErrLimitReached) {
+		if unknown {
+			return commit.err
+		}
+		return err
+	}
+	if unknown {
+		return errorf(apicode.TransactionOutcomeUnknown,
+			"the review ran past its limit of %s while its commit ran, so it may have been applied: read the plan to see", limit)
+	}
+	return errorf(apicode.TransactionTimeout,
+		"the review ran past its limit of %s and was stopped before its commit, so nothing was written, and sending it again is safe", limit)
+}
+
+func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id string, person model.Actor, signIn goingGrant, input goingReviewInput) (*goingplan.Plan, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
+	if err := store.AllowIdle(ctx, tx, limit); err != nil {
+		return nil, err
+	}
 	login := model.CanonicalLogin(person.ID)
 	state, until, err := goingrun.LockOwned(ctx, tx, id, login)
 	if err != nil {
@@ -169,7 +191,10 @@ func (s *server) keepGoingReview(ctx context.Context, id string, person model.Ac
 		return nil, errorf(apicode.GoingPlanChanged, "read the current plan before reviewing it")
 	}
 	caller, err := s.goingGrantCallerOn(ctx, tx, id, until, true)
-	if err != nil || !caller.actor.SameAs(person) {
+	if err != nil {
+		return nil, endedSignInRefusal(err, "the run's original credential no longer permits approval")
+	}
+	if !caller.actor.SameAs(person) {
 		return nil, errorf(apicode.GoingPlanChanged, "the run's original credential no longer permits approval")
 	}
 	reader, err := s.goingPlanBackend(ctx, tx, caller.actor)
@@ -226,7 +251,7 @@ func (s *server) keepGoingReview(ctx context.Context, id string, person model.Ac
 		return nil, err
 	}
 	if _, err := s.goingGrantCallerOn(ctx, tx, id, until, true); err != nil {
-		return nil, errorf(apicode.GoingPlanChanged, "the run's original sign-in ended during review")
+		return nil, endedSignInRefusal(err, "the run's original sign-in ended during review")
 	}
 	if err := s.confirmGoingSignInOn(ctx, tx, signIn); err != nil {
 		return nil, err
@@ -238,7 +263,7 @@ func (s *server) keepGoingReview(ctx context.Context, id string, person model.Ac
 	if err := reader.release(ctx, &next); err != nil {
 		return nil, err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := commitMarkingUnknown(ctx, tx); err != nil {
 		return nil, err
 	}
 	return &next, nil
@@ -247,10 +272,20 @@ func (s *server) keepGoingReview(ctx context.Context, id string, person model.Ac
 func (s *server) confirmGoingSignInOn(ctx context.Context, q queryer, grant goingGrant) error {
 	if grant.kind == goingGrantSignIn {
 		if err := s.goingSignInStands(ctx, q, grant, true, currentGoingMembership); err != nil {
-			return errorf(apicode.GoingPlanChanged, "your sign-in ended")
+			return endedSignInRefusal(err, "your sign-in ended")
 		}
 	}
 	return nil
+}
+
+// endedSignInRefusal refuses the plan with message where err, from a check of a credential, says that the
+// credential no longer stands or that its sign-in has to be confirmed first. Any other err is a check that
+// failed, which says nothing about the credential, so a retry has to run it again.
+func endedSignInRefusal(err error, message string) error {
+	if goingApprovalDenied(err) || errors.Is(err, identity.ErrSignInUnavailable) {
+		return errorf(apicode.GoingPlanChanged, "%s", message)
+	}
+	return err
 }
 
 func goingRowRefusal(code, message string) json.RawMessage {

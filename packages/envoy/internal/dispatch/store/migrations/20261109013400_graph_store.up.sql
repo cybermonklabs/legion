@@ -1,39 +1,6 @@
--- 20261109013400_graph_store.up.sql
 -- replaces: 20261109013400_graph_store.up.sql sha256:150a742994aab3335efb35ead71bad287b5d5b1d8b80d6a6909334f2168835f9
---
--- The node and tuple store. A node is a thing Dispatch holds; a tuple is one fact stated about
--- it at one moment, by one writer, caused by one event. Nothing updates a tuple and nothing
--- deletes one: a relation that ends is a second tuple with `asserted` false, and an attribute
--- that changes is a second tuple carrying the new value. Every table Dispatch reads today stays
--- where it is and becomes the projection of these two.
---
--- `source_event` holds an `events.id` and is `not null`. It holds 0 for a write no event
--- recorded, the one sentinel this store has: `events.id` is a `bigserial` (`0001_init.up.sql`),
--- so no event ever carries 0, and the value reads as "no event recorded this write".
---
--- `to_kind = 'value'` marks an attribute: `to_id` then holds the value itself rather than an
--- address, and a value has no length bound (a block's text is one). A btree key is bounded at
--- about 2,704 bytes on an 8 KiB page and an insert over that bound fails the statement, so no
--- index below keys a column that may hold a value. The two read indexes that carry `to_id` are
--- partial on `to_kind <> 'value'`, and the index that serves an attribute read keys the node and
--- the attribute name alone. A read of a current value binds `to_kind = 'value'`, so the planner
--- takes `graph_tuples_values` for it.
---
--- Four read indexes, and none keyed on the far end with the near end after it. A current read
--- into one node, and the backlink counts, read `graph_tuples_as_of_in`, which holds a node's
--- inbound tuples by kind; an index keyed on the far end and then the near end cost a
--- `delivered_to` tuple 8.1 WAL records where these four cost 6.1. `graph_tuples_current` leaves
--- `delivered_to` out too, the one kind written once for every delivery: a read of it out of a
--- node takes `graph_tuples_as_of_out`, and every other current read out of one node walks
--- `graph_tuples_current` where its own predicate proves that kind absent.
---
--- Neither table is partitioned. A marked single-statement CREATE INDEX CONCURRENTLY builds an
--- index without holding off ordinary table writes; internal/dispatch/store/README.md owns its
--- admitted shape. A
--- range-partitioned log would prune nothing, because a current read out of a node constrains no
--- `seq`, and PostgreSQL refuses a default partition on a hash-partitioned table.
 -- replaces: 20261109013400_graph_store.up.sql sha256:dc9850be5c749161ff06f5ff38b7af3c9ea736cdd240b41fb1b03e0dcfc5158b
-
+-- replaces: 20261109013400_graph_store.up.sql sha256:e4ef646605d4f42ad68526f49afc559f1fdd5c381f441b60acafd2cc566593d8
 create table graph_nodes (
   kind text not null,
   id text not null,

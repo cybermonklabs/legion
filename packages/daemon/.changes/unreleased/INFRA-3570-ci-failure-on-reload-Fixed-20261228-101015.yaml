@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  A CI failure that Dispatch records while the daemon runs is told again: the implementer hears it, or the
+  tester or reviewer when no implementer is assigned, or the architect when neither is. Each failure of a
+  check at a head is told once, across reloads and restarts, and no one is told while a merger or retro
+  attempt runs.
+time: 2026-12-28T10:10:15Z
+custom:
+    Issue: INFRA-3570

@@ -10,49 +10,45 @@ readonly check="${OPERATOR_MINTERS_SCRIPT:-$script_dir/operator-token-minters.sh
 readonly row_files=(run-1 run-2 code rbac-1 rbac-2 rbac-3 rbac-4 rbac-5 iam-1 iam-2 iam-3 iam-4 iam-5
   iam-6 iam-7 pool-1 pool-2 pool-3 admission-1 admission-2 admission-3 admission-4 admission-5 become
   fence-1 fence-2 fence-3 fence-4)
-# The harness puts the three trailing matrix parts on the first three shards, beside light rows.
-readonly split_matrices=(fence-2 admission-4 admission-2)
-readonly row_file_schedule=(fence-4 become admission-1 fence-2 admission-4 admission-2 run-2 iam-1 pool-2 run-1 pool-1 iam-5
-  iam-3 iam-6 fence-1 pool-3 rbac-2 rbac-3 iam-2 iam-7 code fence-3 rbac-4 iam-4 admission-3 rbac-1
-  admission-5 rbac-5)
+readonly parts=(
+  iam-6:1 iam-5:2 fence-4:1 iam-4:2 fence-3:1 fence-3:2 iam-7:3 rbac-3:1 rbac-1:1 iam-2:1 code:1 pool-2:2
+  become:1 pool-1:2 run-1:2 rbac-2:1 fence-2:1 fence-2:2 admission-5:2 pool-3:1 fence-1:2 iam-4:1 iam-7:1
+  rbac-4:1 pool-2:1 admission-5:1 run-2:2 iam-6:3
+
+  iam-5:3 admission-4:2 admission-4:1 iam-6:2 pool-3:2 fence-1:1 run-2:1 fence-2:5 fence-2:4 fence-2:3
+  admission-3:1 iam-3:1 admission-2:1 iam-5:1 pool-1:1 iam-1:2 iam-7:2 admission-1:1 rbac-5:1 run-2:3 rbac-3:2
+  iam-1:1 run-1:1 run-1:3 iam-3:2 run-1:4 rbac-1:2)
+declare -A slice_counts=()
+for name in "${parts[@]%:*}"; do slice_counts[$name]=$((${slice_counts[$name]:-0} + 1)); done
+numbered="$(for name in "${!slice_counts[@]}"; do seq -f "$name:%g" "${slice_counts[$name]}"; done | sort)"
+if [ "$(printf '%s\n' "${parts[@]}" | sort)" != "$numbered" ]; then
+  echo "FAIL: the parts of a row file are not numbered from 1 to their count, each once, so some of its rows would run in no part: ${parts[*]}" >&2
+  exit 1
+fi
 on_disk=("$script_dir"/operator-token-minters/test-rows-*.sh)
 on_disk=("${on_disk[@]##*/test-rows-}")
 on_disk=("${on_disk[@]%.sh}")
-if [ "$(printf '%s\n' "${row_files[@]}" | sort)" != "$(printf '%s\n' "${row_file_schedule[@]}" | sort)" ] ||
+if [ "$(printf '%s\n' "${row_files[@]}" | sort)" != "$(printf '%s\n' "${!slice_counts[@]}" | sort)" ] ||
   [ "$(printf '%s\n' "${row_files[@]}" | sort)" != "$(printf '%s\n' "${on_disk[@]}" | sort)" ]; then
-  echo "FAIL: the row files in reading order (${row_files[*]}), in start order (${row_file_schedule[*]}) and on disk (${on_disk[*]}) differ" >&2
+  echo "FAIL: the row files in reading order (${row_files[*]}), in the parts (${!slice_counts[*]}) and on disk (${on_disk[*]}) differ" >&2
   exit 1
 fi
 part=""
-matrix_slice=all
+slice=all
 if [ "$#" -gt 1 ]; then
-  echo "usage: operator-token-minters.test.sh [--parts | PART]" >&2
+  echo "usage: operator-token-minters.test.sh [--parts | PART | ROW-FILE]" >&2
   echo "operator-token-minters.test.sh: $# arguments, where it takes one at most; --parts lists the part names" >&2
   exit 2
 elif [ "${1-}" = --parts ]; then
-  for name in "${row_file_schedule[@]}"; do
-    case " ${split_matrices[*]} " in *" $name "*) name+=-first ;; esac
-    printf '%s\n' "$name"
-  done
-  printf '%s-rest\n' "${split_matrices[@]}"
+  printf '%s\n' "${parts[@]}"
   exit 0
 elif [ "$#" -eq 1 ]; then
-  requested=$1
-  for name in "${split_matrices[@]}"; do
-    case "$requested" in
-      "$name"-first|"$name"-rest)
-        matrix_slice=${requested##*-}
-        requested=$name
-        break ;;
-    esac
-  done
-  for name in "${row_file_schedule[@]}"; do
-    [ "$requested" != "$name" ] || part="$requested"
-  done
-  [ -n "$part" ] || {
+  part=${1%:*}
+  [ "$part" = "$1" ] || slice=${1##*:}
+  if [[ " ${row_files[*]} " != *" $part "* ]] || { [ "$slice" != all ] && [[ " ${parts[*]} " != *" $1 "* ]]; }; then
     echo "operator-token-minters.test.sh: no part $1; --parts lists the part names" >&2
     exit 2
-  }
+  fi
 fi
 slots="${OPERATOR_MINTERS_TEST_SLOTS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}"
 [[ $slots =~ ^[1-9][0-9]*$ ]] || {
@@ -80,8 +76,6 @@ readonly ci_gsa=ci-runner@example-project.iam.gserviceaccount.com
 readonly grade_ci=grade-ci@example-grade.iam.gserviceaccount.com
 readonly grade_ci_res="//iam.googleapis.com/projects/example-grade/serviceAccounts/$grade_ci"
 readonly grade_res="//cloudresourcemanager.googleapis.com/projects/example-grade"
-readonly applier=applier@example-project.iam.gserviceaccount.com
-readonly applier_res="//iam.googleapis.com/projects/example-project/serviceAccounts/applier@example-project.iam.gserviceaccount.com"
 readonly relay=relay@example-project.iam.gserviceaccount.com
 readonly relay_res="//iam.googleapis.com/projects/example-project/serviceAccounts/relay@example-project.iam.gserviceaccount.com"
 readonly route_pair=envoy-route/envoy-route-password-reader
@@ -207,6 +201,25 @@ grade_member() {
   mkdir -p "$world/numbers"
   echo 222222222222 >"$world/numbers/example-grade"
 }
+edge_unread="UNKNOWN live: Workload Identity on fleet member edge: it is no GKE cluster, so its own cloud's authorizers and token issuer may grant beside the RBAC read here; --rbac-only-member edge says it has none"
+need_cluster() {
+  local item="$1"
+  [ ! -d "$world/clusters/$1" ] || return 0
+  case "$1" in
+    other-cluster) add_cluster other-cluster us-east1 ;;
+    edge-cluster)
+      edge_member
+      wants "$edge_unread"
+      ;;
+    grade-cluster) grade_member ;;
+  esac
+}
+readonly -A cluster_suffix=(
+  ["operator-cluster"]=""
+  ["other-cluster"]=" on cluster $project/us-east1/other-cluster"
+  ["edge-cluster"]=" on fleet member $project/global/edge"
+  ["grade-cluster"]=" on cluster example-grade/us-east1/grade-cluster"
+)
 cluster_admin() { subject_grant "$1" "$2" "*" "*" "*" "*" "" ""; }
 grade_step="live: Workload Identity on fleet member grade (cluster example-grade/us-east1/grade-cluster)"
 # shellcheck disable=SC2034 # test-rows-pool-1.sh and test-rows-pool-3.sh read it
@@ -227,6 +240,12 @@ hook_config() {
          elif $selector == "legion" then {namespaceSelector: {matchLabels: {"kubernetes.io/metadata.name": "legion"}}}
          else {} end)
       + (if $rules != null then {rules: $rules} else {} end)]}]'
+}
+item_hook() {
+  local file="$world/clusters/$1/webhooks.json" config
+  config="$(hook_config "${@:2}")"
+  [ -e "$file" ] || echo '[]' >"$file"
+  edit "$file" '. + ($config | map(.metadata.name = $n))' --argjson config "$config" --arg n "$item"
 }
 readonly comment_delivery=comment-delivery@example-project.iam.gserviceaccount.com
 readonly comment_delivery_res="//iam.googleapis.com/projects/$project/serviceAccounts/$comment_delivery"
@@ -250,7 +269,7 @@ script_copy() {
   rm -rf "$copy"
   mkdir -p "$copy"
   cp "$check" "$copy/operator-token-minters.sh"
-  cp -r "$(dirname "$check")/operator-token-minters" "$copy/"
+  cp -r --no-preserve=mode "$(dirname "$check")/operator-token-minters" "$copy/"
   printf '%s' "$copy/operator-token-minters.sh"
 }
 fence_check="$(script_copy fence-check)"
@@ -322,7 +341,6 @@ fence_edit() {
   [ "$where" = live ] || edit "$world/render.json" ".items |= map($program)" "$@"
   [ "$where" = declared ] || edit "$world/clusters/operator-cluster/admission-policies.json" "map($program)" "$@"
 }
-# shellcheck disable=SC2120 # the row files pass ARGS; this file's one call, in fence_pod_change_shared, passes none
 fence_run() { run_script="${run_script:-$fence_check}" run --broker-workload dispatch/envoy-broker --db-secret dispatch/envoy-broker-db "$@"; }
 credit_line() { echo "CREDIT $1: $2, its use on envoy-broker-* pods refused by the ValidatingAdmissionPolicy $3 (bound Deny, failurePolicy Fail), declared and live alike"; }
 fence_residual="$(jq -r .residual.text "$fence_contract")"
@@ -376,27 +394,20 @@ become_shared() {
       "deploy/bot-$i with ${way#*=} in ci"
   done
 }
-fence_pod_change_shared() {
-  local sub="$1" credit="$2" entry verb who right what
-  shift 2
+pod_change() {
+  local verb="$1" who="$2" sub="${3:-}" right
   right="pods${sub:+/$sub}"
-  what="patch or update of $right in dispatch, each on a ServiceAccount of its own"
-  fence_world
-  for entry in "$@"; do
-    IFS='|' read -r verb who <<<"$entry"
-    subject_grant operator-cluster "$(sa_subject legion "$who")" "$verb" "" pods "$sub" dispatch ""
+  subject_grant operator-cluster "$(sa_subject legion "$who")" "$verb" "" pods "$sub" dispatch ""
+  wants "FINDING system:serviceaccount:legion:$who: $verb $right in dispatch"
+  uncredited+=("system:serviceaccount:legion:$who: $verb $right in dispatch")
+}
+uncredited=()
+want_uncredited() {
+  local grant
+  for grant in "${uncredited[@]}"; do
+    ! has_prefix "CREDIT $grant" || fail "the grant is credited: $grant"
   done
-  # shellcheck disable=SC2119 # fence_run's ARGS are flags for the check; this run takes none
-  fence_run
-  want_status 1 "$what"
-  want_recorded "$what"
-  for entry in "$@"; do
-    IFS='|' read -r verb who <<<"$entry"
-    want_line "FINDING system:serviceaccount:legion:$who: $verb $right in dispatch" "legion/$who with $verb $right in dispatch"
-    ! has_prefix "CREDIT system:serviceaccount:legion:$who: $verb $credit" ||
-      fail "legion/$who with $verb $right in dispatch: the grant is credited"
-  done
-  want_fence_credits "$what"
+  uncredited=()
 }
 
 readonly container_admin=(
@@ -818,19 +829,10 @@ planted_problems() {
       if ((who "\t" right) in want) { seen[who "\t" right] = 1; next }
       if (who in planted) {
         split(right, w, " ")
-        if (mode != "lines" && (right in owned || !((who "\t" w[1] " " w[2]) in stem))) print "misread: " $0
+        if (right in owned || !((who "\t" w[1] " " w[2]) in stem)) print "misread: " $0
       } else if (mode == "only") print "unplanted: " $0
     }
     END { for (k in want) if (!(k in seen)) { sub(/\t/, ": ", k); print "missing: FINDING " k } }' "$planted" - <<<"$output"
-}
-want_own_principals() {
-  local entry principal
-  local -A seen=()
-  for entry in "${OWN_FINDINGS[@]}"; do
-    principal="${entry%%$'\t'*}"
-    [ -z "${seen["p$principal"]:-}" ] || fail "$1: two entries of OWN_FINDINGS share the principal $principal"
-    seen["p$principal"]=1
-  done
 }
 want_planted() {
   local problems last first moved
@@ -838,7 +840,7 @@ want_planted() {
   [ -z "$problems" ] || fail "$1: ${problems//$'\n'/; }"
   want_status 1 "$1"
   first="${OWN_FINDINGS[0]%%$'\t'*}" last="${OWN_FINDINGS[-1]}"
-  if [ "$2" != lines ] && [ "$first" != "${last%%$'\t'*}" ]; then
+  if [ "$first" != "${last%%$'\t'*}" ]; then
     moved="${output/$'\n'"FINDING ${last/$'\t'/: }"$'\n'/$'\n'"FINDING $first: ${last#*$'\t'}"$'\n'}"
     [ "$moved" != "$output" ] || fail "$1: the control could not move the line 'FINDING ${last/$'\t'/: }'"
     problems="$(output="$moved" planted_problems "$2")"
@@ -846,13 +848,6 @@ want_planted() {
       fail "$1: the control, the finding of ${last%%$'\t'*} moved onto $first, read as: ${problems:-nothing}"
   fi
   OWN_FINDINGS=()
-}
-new_container_rows() {
-  base_world
-  plant_permissions "$project_res" "serviceAccount:$worker_gsa" "$@"
-  run
-  want_planted "$* held by $worker_gsa, each through a role of its own" lines
-  [ "$(count_prefix 'UNKNOWN ')" -eq 0 ] || fail "$* held by $worker_gsa: an UNKNOWN beside the findings"
 }
 recorded_differ() {
   local last="${output##*$'\n'}" findings unknowns printed_findings printed_unknowns
@@ -880,52 +875,153 @@ want_recorded() {
   differ="$(recorded_differ)"
   [ -z "$differ" ] || fail "$1: $differ"
 }
+claims=()
+wants() { claims+=("$item"$'\t'line$'\t'"$1"); }
+wants_start() { claims+=("$item"$'\t'start$'\t'"$1"); }
+wants_unread() { claims+=("$item"$'\t'unread$'\t'"UNKNOWN live: $1: $2"); }
+wants_with() { claims+=("$item"$'\t'with$'\t'"$1"$'\x1f'"$2"); }
+owns() { claims+=("$item"$'\t'owns$'\t'"$1"); }
+prints_nothing() { claims+=("$item"$'\t'nothing$'\t'); }
+names_a_line() {
+  local claim
+  for claim in "${claims[@]}"; do
+    [[ "$claim" != "$1"$'\t'* || "$claim" == "$1"$'\t'owns$'\t'* ]] || return 0
+  done
+  return 1
+}
+shared() {
+  local want="$1" what="$2" plant="$3" item
+  shift 3
+  claims=()
+  "${shared_world:-base_world}"
+  for item in "$@"; do
+    "$plant" "$item"
+    names_a_line "$item" || fail "$what: the item $item names no line, and does not say that it prints none"
+  done
+  "${shared_run:-run}"
+  want_status "$want" "$what ($*)"
+  want_recorded "$what ($*)"
+  want_claims "$what"
+}
+fence_shared() {
+  shared_world=fence_world shared_run=fence_run shared "$@"
+  want_fence_credits "$2"
+}
+holds() {
+  local cluster="$1" ns="$2" right verb group resource sub gns name
+  shift 2
+  need_cluster "$cluster"
+  add_sa "$cluster" "$ns" "$item"
+  for right in "$@"; do
+    IFS='|' read -r verb group resource sub gns name <<<"$right"
+    subject_grant "$cluster" "$(sa_subject "$ns" "$item")" "$verb" "$group" "$resource" "$sub" "$gns" "$name"
+  done
+  holder="system:serviceaccount:$ns:$item" holder_at="${cluster_suffix[$cluster]}"
+}
+finds_with() { wants_with "FINDING $holder: $1" "$2$holder_at"; }
+finds() {
+  local line
+  for line in "$@"; do wants "FINDING $holder: $line$holder_at"; done
+}
+item_gsa() { holder="serviceAccount:$item@${1:-$project}.iam.gserviceaccount.com" holder_at=""; }
+alone() {
+  local entry
+  plant_permissions "$1" "$holder" "${@:2}"
+  for entry in "${OWN_FINDINGS[@]}"; do wants "FINDING ${entry/$'\t'/: }"; done
+  OWN_FINDINGS=()
+}
+claim_holds() {
+  case "$1" in
+    line) [ "$3" = "$2" ] ;;
+    with) [[ $3 == "${2%%$'\x1f'*}"* && $3 == *"${2#*$'\x1f'}" ]] ;;
+    nothing) return 1 ;;
+    *) [[ $3 == "$2"* ]] ;;
+  esac
+}
+want_claims() {
+  local claim item kind text line
+  local -A owners
+  for claim in "${claims[@]}"; do
+    item="${claim%%$'\t'*}" text="${claim#*$'\t'}" kind="${claim#*$'\t'}"
+    kind="${kind%%$'\t'*}" text="${text#*$'\t'}"
+    case "$kind" in
+      line) want_line "$text" "$1 ($item)" ;;
+      start | unread) [[ $'\n'$output == *$'\n'"$text"* ]] || fail "$1 ($item): no line that starts with '$text'" ;;
+      with) want_line_with "${text%%$'\x1f'*}" "${text#*$'\x1f'}" "$1 ($item)" ;;
+    esac
+    [ "$kind" != unread ] || [[ ! $text =~ ^UNKNOWN\ (live:\ [^:]+:\ ) ]] || ! has_prefix "PASS ${BASH_REMATCH[1]}" ||
+      fail "$1 ($item): the step passed: PASS ${BASH_REMATCH[1]}"
+  done
+  while IFS= read -r line; do
+    [[ $line == "FINDING "* || $line == "UNKNOWN "* ]] || continue
+    owners=()
+    for claim in "${claims[@]}"; do
+      item="${claim%%$'\t'*}" text="${claim#*$'\t'}"
+      ! claim_holds "${text%%$'\t'*}" "${text#*$'\t'}" "$line" || owners["$item"]=1
+    done
+    [ "${#owners[@]}" -eq 1 ] || fail "$1: the line of ${!owners[*]:-no item}, where it has to be one item's: $line"
+  done <<<"$output"
+}
 rows=0
 passed() {
   rows=$((rows + 1))
   echo "PASS: $1"
 }
-row() { [ -z "${OPERATOR_MINTERS_TEST_ROWS:-}" ] || [[ " $OPERATOR_MINTERS_TEST_ROWS " == *" $1 "* ]]; }
+asked() {
+  local id
+  for id in "$@"; do
+    [ -n "${OPERATOR_MINTERS_TEST_ROWS:-}" ] && [[ " $OPERATOR_MINTERS_TEST_ROWS " != *" $id "* ]] || return 0
+  done
+  return 1
+}
+in_slice() {
+  dealt=$((dealt + 1))
+  [ "$slice" = all ] || (((dealt - 1) % ${slice_counts[$part]} == slice - 1))
+}
+row() { matrix_row="" && asked "$@" && in_slice; }
+matrix() { matrix_row="$1" && asked "$1"; }
 each() {
-  local fn="$1" i=0 failed=0 each_slots=$((slots < 8 ? slots : 8)) each_done
-  local -A each_running=()
+  local fn="$1" i=0 each_slots=$((slots < 8 ? slots : 8)) item finished rc failure
+  local -A running=()
+  local -a failed=()
   shift
-  for item in "$@"; do
-    i=$((i + 1))
-    {
-      set +e
+  if [ -n "$matrix_row" ] && [ "$slice" != all ]; then
+    local -a mine=()
+    for item in "$@"; do
+      ! in_slice || mine+=("$item")
+    done
+    set -- "${mine[@]}"
+    echo "($matrix_row) part $slice of ${slice_counts[$part]} runs $fn on: ${*:-none}"
+  fi
+  while (( $# || ${#running[@]} )); do
+    if (( $# && ${#running[@]} < each_slots )); then
+      item=$1
+      shift
+      i=$((i + 1))
       (
         set -e
         world="$temporary_dir/world-$fn-$i" "$fn" "$item"
-      ) >"$temporary_dir/$fn-$i.out" 2>&1
-      echo "$?" >"$temporary_dir/$fn-$i.status"
-    } &
-    each_running[$!]=1
-    if [ "${#each_running[@]}" -ge "$each_slots" ]; then
-      wait -n -p each_done "${!each_running[@]}"
-      unset "each_running[$each_done]"
+      ) >"$temporary_dir/$fn-$i.out" 2>&1 &
+      running[$!]=$i
+      continue
     fi
-  done
-  wait
-  for ((i = 1; i <= $#; i++)); do
-    if [ "$(cat "$temporary_dir/$fn-$i.status")" != 0 ]; then
-      cat "$temporary_dir/$fn-$i.out" >&2
-      failed=$((failed + 1))
+    rc=0
+    finished=""
+    if (( ${#running[@]} > 1 )); then
+      wait -n -p finished "${!running[@]}" 2>/dev/null || rc=$?
     fi
+    if [ -z "${finished:-}" ]; then
+      for finished in "${!running[@]}"; do break; done
+      rc=0
+      wait "$finished" || rc=$?
+    fi
+    [ "$rc" -eq 0 ] || failed["${running[$finished]}"]=1
+    unset "running[$finished]"
   done
-  [ "$failed" -eq 0 ] || { echo "FAIL: $failed of the $# items of $fn failed" >&2; exit 1; }
-}
-
-# Keep each matrix in one place; its two Bazel parts run disjoint slices of the list.
-each_split() {
-  local prefix=$1 fn=$2
-  shift 2
-  case "$matrix_slice" in
-    first) set -- "${@:1:prefix}" ;;
-    rest) set -- "${@:prefix+1}" ;;
-  esac
-  each "$fn" "$@"
-  printf '%s (%s) passed: %s\n' "$fn" "$matrix_slice" "$*"
+  for failure in "${!failed[@]}"; do
+    cat "$temporary_dir/$fn-$failure.out" >&2
+  done
+  [ "${#failed[@]}" -eq 0 ] || { echo "FAIL: ${#failed[@]} of the $i items of $fn failed" >&2; exit 1; }
 }
 
 cpus_first() { printf '%s\n' "${1%%[,-]*}"; }
@@ -947,7 +1043,7 @@ run_row_file() {
     readonly passed_file="$test_root/rows-$name.passed"
     temporary_dir="$test_root/rows-$name"
     world="$temporary_dir/world"
-    rows=0
+    rows=0 dealt=0
     mkdir "$temporary_dir"
     # shellcheck source=/dev/null # operator-token-minters/test-rows-NAME.sh, one of row_files
     . "$script_dir/operator-token-minters/test-rows-$name.sh"
@@ -957,7 +1053,7 @@ run_row_file() {
   echo "$(($(now_ms) - started))" >"$test_root/rows-$name.ms"
 }
 running=0
-for name in "${row_file_schedule[@]}"; do
+for name in "${row_files[@]}"; do
   [ -z "$part" ] || [ "$name" = "$part" ] || continue
   if [ "$running" -ge "$slots" ]; then
     wait -n || true

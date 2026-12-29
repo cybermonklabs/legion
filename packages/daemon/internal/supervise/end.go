@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -13,10 +15,22 @@ var ErrInTurn = wait.New("the claim's agent is in a turn, and the daemon's end c
 
 var ErrPauseEnded = errors.New("the pause this end names has ended, so nothing was ended")
 
+func endFenced(c Claim, request RequestEnd) bool {
+	if request.PodUID != "" && locatorPod(c.Locator) != request.PodUID {
+		return true
+	}
+	at := request.TurnStart
+	return at != nil && c.LastTurnStart.Truncate(time.Microsecond).After(*at)
+}
+
 func endSession(m *Machine, ctx context.Context, ev Event) error {
 	request := ev.(RequestEnd)
+	if endFenced(m.claim, request) {
+		return nil
+	}
 	reason := request.Reason
-	if m.pauseEnded(request) && !m.startCutShort() {
+	cutShort := m.startCutShort()
+	if m.pauseEnded(request) && !cutShort {
 		m.log.Info("supervise: the pause this end names has ended; nothing is ended", "pause", request.Pause, "reason", reason)
 		return fmt.Errorf("end %s for pause %d: %w", m.claim.Token, request.Pause, ErrPauseEnded)
 	}
@@ -24,6 +38,7 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 	if request.ProjectRelease {
 		kind, cut = releaseEnd, "the daemon ended the session in its turn: the project release's bound passed"
 	}
+	release := request.Release && !request.ProjectRelease
 	if m.claim.State == StateWorking {
 		if !m.deadTurn() && request.CutsTurn {
 			m.log.Info("supervise: the end cuts the claim's turn off", "reason", reason, "projectRelease", request.ProjectRelease)
@@ -32,7 +47,7 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 					return fmt.Errorf("take back the task of %s before its end: %w", m.claim.Token, err)
 				}
 			}
-			return m.endNow(ctx, kind)
+			return m.endNow(ctx, kind, release)
 		}
 		if !m.deadTurn() {
 			m.log.Info("supervise: the daemon's end reached a claim in a turn; it cuts off no turn and changes nothing", "reason", reason)
@@ -40,6 +55,9 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 		}
 		m.log.Info("supervise: the daemon's end reached a claim stored working over a process the daemon found gone; ending it here",
 			"reason", reason, "incarnation", m.claim.Locator.Incarnation)
+		if err := m.oweLaunchOfPauseEnd(ctx, request, cutShort); err != nil {
+			return err
+		}
 		if kind == releaseEnd {
 			return m.endOverADeadProcess(ctx, releaseEnd)
 		}
@@ -50,7 +68,61 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 	}
 	m.log.Info("supervise: ending the claim's session", "reason", reason, "state", m.claim.State,
 		"process", m.claim.Locator != nil, "projectRelease", request.ProjectRelease)
-	return m.endNow(ctx, kind)
+	if err := m.oweLaunchOfPauseEnd(ctx, request, cutShort); err != nil {
+		return m.cutShortEndFailed(request, cutShort, err)
+	}
+	if err := m.endNow(ctx, kind, release); err != nil {
+		return m.cutShortEndFailed(request, cutShort, err)
+	}
+	return nil
+}
+
+func (m *Machine) cutShortEndFailed(request RequestEnd, cutShort bool, err error) error {
+	if !cutShort {
+		return err
+	}
+	if m.launchRecordsNoProcess() {
+		m.startMu.Lock()
+		m.startStopped = true
+		m.startMu.Unlock()
+	}
+	m.cutShortEnd = &request
+	m.arm(TimerPause, m.deps.Timeouts.Probe, "")
+	m.log.Warn("supervise: the end of the start it cut short failed; the claim's next decision, at the probe interval at the latest, ends it again",
+		"pause", request.Pause, "state", m.claim.State, "retry", m.deps.Timeouts.Probe, "error", err)
+	return err
+}
+
+func (m *Machine) endCutShortAgain(ctx context.Context) error {
+	request := m.cutShortEnd
+	m.cutShortEnd = nil
+	if request == nil || !m.startCutShort() {
+		return nil
+	}
+	m.log.Info("supervise: ending again the start an end cut short", "pause", request.Pause, "reason", request.Reason)
+	return endSession(m, ctx, *request)
+}
+
+func (m *Machine) oweLaunchOfPauseEnd(ctx context.Context, request RequestEnd, cutShort bool) error {
+	if request.Pause == 0 || !m.pauseEndOwesLaunch() || cutShort && m.pauseEnded(request) {
+		return nil
+	}
+	err := m.owePauseLaunch(ctx, request.Pause)
+	if cutShort && errors.Is(err, ErrPauseEnded) {
+		m.log.Info("supervise: the pause ended while its end cut the claim's start short; the start is ended, and the pause owes it nothing",
+			"pause", request.Pause)
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("end %s for pause %d: %w", m.claim.Token, request.Pause, err)
+	}
+	return nil
+}
+
+func (m *Machine) pauseEndOwesLaunch() bool {
+	p := m.claim.Pending
+	return m.launchMet() || slices.Contains(booting, m.claim.State) || m.claim.DeathCharged ||
+		m.deadTurn() && p != nil || p != nil && p.ConfirmedAt.IsZero()
 }
 
 func (m *Machine) pauseEnded(request RequestEnd) bool {
@@ -74,11 +146,11 @@ func (m *Machine) startCutShort() bool {
 	return m.startStopped && m.launchRecordsNoProcess()
 }
 
-func (m *Machine) endNow(ctx context.Context, kind endKind) error {
+func (m *Machine) endNow(ctx context.Context, kind endKind, release bool) error {
 	if m.claim.Locator == nil {
 		return m.ended(ctx, kind, stopOwed)
 	}
-	if err := m.makeStop(ctx, processStop{loc: cloneLocator(m.claim.Locator)}); err != nil {
+	if err := m.makeStop(ctx, processStop{loc: cloneLocator(m.claim.Locator), release: release}); err != nil {
 		return fmt.Errorf("end %s: %w", m.claim.Token, err)
 	}
 	return m.ended(ctx, kind, stopMade)
@@ -104,6 +176,10 @@ func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error
 	m.claim.State = StateQueued
 	m.claim.EndKeptTask = m.endKeepsTask(kind)
 	m.claim.ProjectReleaseStopped = kind == releaseEnd
+	if kind == askedStopEnd {
+		m.claim.StoppedStartRow = stopMarkOf(max(m.stopRow, m.claim.LastStartRow))
+		m.stopRow = 0
+	}
 	if p := m.claim.Pending; p != nil && p.Phase != "" && !m.claim.EndKeptTask {
 		m.endRetires = p.ID
 	}
@@ -140,11 +216,112 @@ const (
 	stopEnd
 	closeEnd
 	exitEnd
+	// askedStopEnd is the stop a person (legion claims stop) or the project's controller asked for. It ends the
+	// session as stopEnd does, and it also marks the claim stopped (Claim.StopHolds), so that no start route
+	// starts the role again until a start that lifts the mark.
+	askedStopEnd
 )
+
+// StopHolds reports whether the stop mark that a person's or the controller's stop wrote still holds. A stop
+// writes StoppedStartRow as the outbox's last row id at the stop (Deps.StopRow), or the claim's own last start
+// row when that is later or no row id was read, and -1 for a claim with neither. A start row at or below the
+// mark was queued before the stop: running it raises LastStartRow to no more than the mark, so the mark still
+// holds and the start is refused (R36, "No older queued start, wait or retry starts stopped work"). A start row
+// written after the stop raises LastStartRow past the mark and lifts it, as does an asked retry or an asked
+// fresh session, which clear it. While it holds, the message wake, a person's answer, the boot and admission's
+// owed entry write no start for the claim.
+func (c Claim) StopHolds() bool {
+	return c.StoppedStartRow != 0 && c.LastStartRow <= max(c.StoppedStartRow, 0)
+}
+
+func stopMarkOf(row int64) int64 {
+	if row > 0 {
+		return row
+	}
+	return -1
+}
+
+// ErrStopHolds refuses a start of a claim a person or the controller stopped while its stop mark holds
+// (Claim.StopHolds). It is a kind of ErrStartStopped, so the outbox finishes the row without acting.
+var ErrStopHolds = fmt.Errorf("%w: a person or the controller stopped the claim, and no start written after the stop has reached it", ErrStartStopped)
+
+func (m *Machine) stopHeldStart(request string) error {
+	if !m.claim.StopHolds() {
+		return nil
+	}
+	m.log.Info("supervise: a person or the controller stopped this claim, and this start was written before the stop; it starts nothing",
+		"request", request, "lastStartRow", m.claim.LastStartRow, "stoppedStartRow", m.claim.StoppedStartRow)
+	return fmt.Errorf("%s %s: %w", request, m.claim.Token, ErrStopHolds)
+}
+
+// LiftStop clears a claim's recorded stop.
+func (m *Machine) LiftStop(ctx context.Context) error {
+	return m.liftStopAt(ctx, nil)
+}
+
+// LiftStopBefore lifts a held stop only when the take was reserved after its outbox position.
+func (m *Machine) LiftStopBefore(ctx context.Context, takePosition int64) error {
+	return m.liftStopAt(ctx, &takePosition)
+}
+
+func (m *Machine) liftStopAt(ctx context.Context, takePosition *int64) error {
+	m.mu.Lock()
+	defer m.unlock()
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if takePosition != nil && m.claim.StopHolds() && *takePosition <= max(m.claim.StoppedStartRow, 0) {
+		return ErrStopHolds
+	}
+	if m.claim.StoppedStartRow == 0 {
+		return nil
+	}
+	m.log.Info("supervise: a new task lifts the stop of this claim", "lastStartRow", m.claim.LastStartRow,
+		"stoppedStartRow", m.claim.StoppedStartRow)
+	if err := m.liftStop(ctx); err != nil {
+		return err
+	}
+	return m.persist(ctx)
+}
+
+// liftStop lifts the claim's stop mark (StopHolds) for a start written after the stop. The store keeps the greater
+// of its stored mark and a claim write's, so that a save from a snapshot older than a stop does not lower it; the
+// lift is therefore its own write (Deps.LiftStop), made before the mark leaves the claim.
+func (m *Machine) liftStop(ctx context.Context) error {
+	mark := m.claim.StoppedStartRow
+	if mark == 0 {
+		return nil
+	}
+	if m.deps.LiftStop != nil {
+		if err := m.deps.LiftStop(ctx, m.claim.Token, mark); err != nil {
+			return fmt.Errorf("lift the stop mark %d of %s: %w", mark, m.claim.Token, err)
+		}
+	}
+	m.claim.StoppedStartRow = 0
+	return nil
+}
+
+// askedStopKind is the end a stop asked by by makes: a person's or the controller's stop marks the claim
+// stopped, except the daemon's own controller, which its keeper starts again.
+func (m *Machine) askedStopKind(ctx context.Context, by Asker) (endKind, error) {
+	if by == AskedByDaemon || m.claim.Role == claim.RoleController {
+		return stopEnd, nil
+	}
+	m.stopRow = 0
+	if m.deps.StopRow == nil {
+		return askedStopEnd, nil
+	}
+	row, err := m.deps.StopRow(ctx)
+	if err != nil {
+		return stopEnd, fmt.Errorf("stop %s: read the outbox's last row, which the stop mark holds back: %w", m.claim.Token, err)
+	}
+	m.stopRow = row
+	return askedStopEnd, nil
+}
 
 func (k endKind) cause() string {
 	switch k {
-	case stopEnd:
+	case stopEnd, askedStopEnd:
 		return endStopped
 	case closeEnd, exitEnd:
 		return noEnd
@@ -156,7 +333,7 @@ func (m *Machine) endKeepsTask(kind endKind) bool {
 	switch kind {
 	case closeEnd, deadEnd, releaseEnd:
 		return true
-	case stopEnd, exitEnd:
+	case stopEnd, askedStopEnd, exitEnd:
 		return !m.claim.treeRoot()
 	}
 	return false
@@ -197,7 +374,7 @@ func freshSessionOf(m *Machine, ctx context.Context, ev Event) error {
 	if err != nil {
 		return &RefusedError{State: m.claim.State, Request: "fresh session", Err: err}
 	}
-	if err := m.mayForget(ctx, "fresh session"); err != nil {
+	if _, err := m.mayForget(ctx, "fresh session"); err != nil {
 		return err
 	}
 	if m.claim.State == StateWorking && !m.deadTurn() {
@@ -213,9 +390,10 @@ func freshSessionOf(m *Machine, ctx context.Context, ev Event) error {
 		}
 	case m.claim.State != StateQueued:
 		m.keepWakePlace()
-		if err := m.endNow(ctx, daemonEnd); err != nil {
+		if err := m.endNow(ctx, daemonEnd, false); err != nil {
 			return err
 		}
 	}
-	return m.revive(ctx, "fresh session", exemptWake(ev) && m.keptPlace.IsZero(), true, nil, StartWork{}, why, nil)
+	session := reviveSession{replacementReason: why, newCodexHome: true, liftsStop: true}
+	return m.revive(ctx, "fresh session", exemptWake(ev) && m.keptPlace.IsZero(), true, nil, StartWork{}, session, nil)
 }

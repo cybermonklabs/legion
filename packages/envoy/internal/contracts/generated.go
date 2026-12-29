@@ -249,8 +249,9 @@ const SearchDegradedMeaningTimeout = "meaning_timeout"
 
 // SearchDegradedIndexesBuilding marks the answer of a search of the present that ran while a
 // search index it reads was missing or still being built: it answered from the indexes that were
-// built (the api package's searchIndexesMissing); runSearch marks the answer. An answer already
-// marked for its meaning half keeps that mark. Generated from SEARCH_DEGRADED_INDEXES_BUILDING.
+// built, or, in a process that moves its database to BM25, from the built-in read (the api package's
+// searchRead); runSearch marks the answer. An answer already marked for its meaning half keeps
+// that mark. Generated from SEARCH_DEGRADED_INDEXES_BUILDING.
 const SearchDegradedIndexesBuilding = "indexes_building"
 
 // SearchOperatorPhrase, SearchOperatorOr and SearchOperatorExclude are the operator forms
@@ -354,8 +355,9 @@ const GoingRequestTTL = 3600000 * time.Millisecond
 // server's check and every caller that sends the header name it once.
 const GoingRunHeader = "Dispatch-Going-Run"
 
-// MaxIssueBlockers bounds blocked_by input before deduplication. Generated from
-// MAX_ISSUE_BLOCKERS in packages/contracts so the server and tool schemas share the limit.
+// MaxIssueBlockers is the limit on the blockers of one issue. The server's write rule says which it
+// counts. Generated from MAX_ISSUE_BLOCKERS in packages/contracts so the server and tool schemas
+// share the limit.
 const MaxIssueBlockers = 20
 
 // MaxIssueAdvances bounds the `advances` input of an issue write before deduplication: the most
@@ -507,10 +509,12 @@ var DispatchEventTypes = []string{
 	"issue.closed",
 	"issue.created",
 	"issue.deployed",
+	"issue.eligibility_changed",
 	"issue.pull_request_attribution_changed",
 	"issue.pull_request_closed",
 	"issue.released",
 	"issue.role_holders_changed",
+	"issue.stopped",
 	"issue.updated",
 	"merge_bot.group_recorded",
 	"merge_window.stack_lending_changed",
@@ -527,9 +531,11 @@ var DispatchEventTypes = []string{
 	"project.controller_changed",
 	"project.created",
 	"project.updated",
+	"pull_request.finalized",
 	"references.published",
 	"result.recorded",
 	"result.retracted",
+	"result.superseded",
 	"role.undelivered",
 	"settings.architecture_source.updated",
 	"settings.project_default_assignee.updated",
@@ -545,6 +551,11 @@ var DispatchEventTypes = []string{
 	"user_agent_state.updated",
 	"user_state.updated",
 	"user_thread_state.updated",
+	"workflow.report.accepted",
+	"workflow.task.changed",
+	"workflow.task.github_readiness.changed",
+	"workflow.wait.acknowledged",
+	"workflow.wait.declared",
 }
 
 // DispatchTextEventTypes is each event type, sorted, that can change the text Dispatch's keyword
@@ -740,8 +751,8 @@ const StepTaskRule = "lowercase letters, digits and hyphens, starting with a let
 // CommitIDPattern is the form of a whole commit id as GitHub and git name one: lowercase
 // hexadecimal, 40 digits in a repository whose objects are named in SHA-1 and 64 in one named in
 // SHA-256. CommitIDRule says it in words, which the refusal of either side gives. Generated from
-// COMMIT_ID_PATTERN and COMMIT_ID_RULE_WORDS in packages/contracts; envoy's commitid package holds
-// every Dispatch route, reader and writer of a commit to them, so client and server cannot drift.
+// COMMIT_ID_PATTERN and COMMIT_ID_RULE_WORDS in packages/contracts; ValidCommitID holds every
+// Dispatch route, reader and writer of a commit to them, so client and server cannot drift.
 const CommitIDPattern = "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
 const CommitIDRule = "40 lowercase hex characters, or 64 for a SHA-256 repository"
 
@@ -885,7 +896,7 @@ func AllowsDispatchTiming(method, route string) bool {
 	switch method {
 	case "GET":
 		switch route {
-		case "/api/v1/asks/{id}", "/api/v1/comments/{id}", "/api/v1/issues/{key}/comments", "/api/v1/issues/{key}/messages", "/api/v1/artifacts/{id}/comments", "/api/v1/agents/{session_id}/messages":
+		case "/api/v1/asks/{id}", "/api/v1/comments/{id}", "/api/v1/issues/{key}/comments", "/api/v1/issues/{key}/messages/{id}", "/api/v1/issues/{key}/messages", "/api/v1/artifacts/{id}/comments", "/api/v1/agents/{session_id}/messages":
 			return true
 		}
 	case "POST":
@@ -1140,8 +1151,8 @@ const DispatchDelegationOnlyToken = "DELEGATION_ONLY_TOKEN"
 // carries a cut (as_of) to GET /ws/live, to GET /ws/doc/{room} or to a read that holds no past
 // answer, except GET /api/v1/whoami, GET /api/v2/me and the caller-introspection routes. A route
 // that answers as_of answers as of the cut, the two identity reads name the cut, and
-// caller-introspection routes (currently GET /api/v2/openapi) answer with no cut. No /api/v2 route
-// answers as_of. The refused route ran nothing rather than answer with the present.
+// caller-introspection routes answer with no cut. The refused route ran nothing rather than
+// answer with the present.
 // Generated from DISPATCH_AS_OF_TOKEN_NOT_SERVED in packages/contracts so the server's refusal and
 // every client's reading of it cannot drift apart.
 const DispatchAsOfTokenNotServed = "AS_OF_TOKEN_NOT_SERVED"

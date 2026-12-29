@@ -26,6 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
+var issueRowWithProgressStatementAtCut = issueRowStatements[issueRowForm{progress: true, atCut: true}]
+
 func issueRowAtCutSelect(progress string) string {
 	return issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, prioritiesLiveAtCutTerm+`,
 		`+issueAdvancesTermsAtCut, issueComponentsTermsAtCut, progress, true)
@@ -455,10 +457,19 @@ func (b cutBulk) write(t *testing.T, database *store.Store, template cutBulkTemp
 		if index == 0 {
 			kind = "issue.created"
 		}
-		statements = append(statements, cutBulkStatement{`insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		// Each event's id goes to issue_last_event in the statement that appends it, as
+		// events.Broker.QueueAppendWithLogins writes it, so events_issue_last_event_insert finds
+		// each issue's row current and reads no events.
+		statements = append(statements, cutBulkStatement{`with appended as (
+			insert into events (issue_key, seq, type, actor, payload, notify, created_at)
 			select ` + key + `, ` + fmt.Sprint(index+1) + `, '` + kind + `', $1::jsonb,
-				$2::jsonb || jsonb_build_object('key', ` + key + `, 'parent', ` + state.parent + `, 'blocked_by', ` + state.blocked + `, 'title', ` + b.title + `),
-				$3::boolean, ` + state.at + series, []any{template.actor, template.payload, template.notify}})
+				$2::jsonb || jsonb_build_object('key', ` + key + `, 'parent', ` + state.parent + `, 'blocked_by', ` + state.blocked + `, 'title', ` + b.title + `, 'rank', lpad(n::text, 12, '0')),
+				$3::boolean, ` + state.at + series + `
+			returning issue_key, id
+		)
+		insert into issue_last_event as stored (key, project_key, last_event_id)
+		select issue_key, '` + b.project + `', id from appended
+		` + store.IssueLastEventOnConflict("stored"), []any{template.actor, template.payload, template.notify}})
 	}
 	statements = append(statements, cutBulkStatement{`insert into issue_links (issue_key, kind, target_key, created_at)
 		select ` + key + `, 'blocked_by', target, ` + newest.at + series + `
@@ -466,6 +477,25 @@ func (b cutBulk) write(t *testing.T, database *store.Store, template cutBulkTemp
 		cutBulkStatement{`select issue_resolved_recompute(array(select ` + key + series + `), false),
 			priority_members_recompute(array(select ` + key + series + ` where ` + newest.parent + ` is not null), null, true)`, nil})
 	runCutBulk(t, database, fmt.Sprintf("write %d issues of %s from %d", b.count, b.project, b.first), statements)
+}
+
+// requireLastEventsCurrent fails unless issue_last_event holds, for each issue with an event, the
+// issue's project and its largest events.id, as the broker and events_issue_last_event_insert keep it.
+func requireLastEventsCurrent(t *testing.T, database *store.Store) {
+	t.Helper()
+	var missing, wrong int64
+	if err := database.Pool.QueryRow(t.Context(), `
+		select count(*) filter (where l.key is null),
+			count(*) filter (where l.key is not null and (l.last_event_id <> e.id or l.project_key <> i.project_key))
+		from (select issue_key, max(id) as id from events where issue_key is not null group by issue_key) e
+		join issues i on i.key = e.issue_key
+		left join issue_last_event l on l.key = e.issue_key
+	`).Scan(&missing, &wrong); err != nil {
+		t.Fatalf("compare issue_last_event with the events: %v", err)
+	}
+	if missing != 0 || wrong != 0 {
+		t.Fatalf("issue_last_event has no row for %d issues with events and another newest event or project for %d", missing, wrong)
+	}
 }
 
 type cutBulkStatement struct {
@@ -494,14 +524,30 @@ func runCutBulk(t *testing.T, database *store.Store, what string, statements []c
 	}
 }
 
+// cutBulkInsert also turns off search_coverage_embeddings_insert, which refreshes the search
+// coverage row of each issue one at a time (search_coverage_issue_refresh): the tests that write
+// through cutBulk read no search coverage table.
 func cutBulkInsert(insert cutBulkStatement, keys string) []cutBulkStatement {
 	return []cutBulkStatement{
+		{`alter table embeddings disable trigger search_coverage_embeddings_insert`, nil},
 		{`alter table issues disable trigger issues_issue_resolved_insert, disable trigger issues_priority_members_insert,
-			disable trigger meaning_vectors_issue_insert, disable trigger task_progress_owe_issues`, nil},
+			disable trigger meaning_vectors_issue_insert, disable trigger task_progress_owe_issues,
+			disable trigger issues_embeddings_enqueue, disable trigger search_coverage_issues_rows`, nil},
 		insert,
+		{`with enqueued as (
+			insert into embeddings (kind, id, text_snapshot, content_hash, project_key)
+			select 'issue', i.key, text.snapshot, encode(sha256(convert_to(text.snapshot, 'UTF8')), 'hex'), i.project_key
+			from issues i
+			cross join lateral (select issue_embedding_text(i.title, issue_embedding_spec(i.key)) as snapshot) text
+			where i.key = any(` + keys + `)
+			returning 1
+		)
+		select pg_notify('dispatch_embeddings', '') where exists (select from enqueued)`, nil},
 		{cutBulkOwnerRepairs(keys), nil},
 		{`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert,
-			enable trigger meaning_vectors_issue_insert, enable trigger task_progress_owe_issues`, nil},
+			enable trigger meaning_vectors_issue_insert, enable trigger task_progress_owe_issues,
+			enable trigger issues_embeddings_enqueue, enable trigger search_coverage_issues_rows`, nil},
+		{`alter table embeddings enable trigger search_coverage_embeddings_insert`, nil},
 	}
 }
 
@@ -628,7 +674,11 @@ func (l boundedLimits) hold(tb testing.TB, form string, read *boundedRead, bound
 	}
 }
 
-const boundedSeedIssues = 3000
+// boundedSeedIssues leaves two levels deep at the first reading each index in boundedIndexes and
+// each other index the reads use that the steps grow (requireTwoLevels). The last of them to split
+// is events_artifact_id_seq_key: the seed's rows all hold (null, 1) and deduplicate, and its first
+// leaf splits at its 1,284th row, some 200 rows below the seed.
+const boundedSeedIssues = 1500
 
 var boundedIndexes = []string{"events_issue_state", "issues_pkey", "events_issue_parent", "events_issue_blocked_by"}
 
@@ -869,11 +919,11 @@ func (r *boundedRig) requireTwoLevels() {
 // bound, since it builds the state of each of the N and M issues, and must pass every other bound
 // and answer what main's statement answers at every reading, as it does in ao-same.
 //
-// Before the first reading the database holds a few thousand unrelated issues, each with its event
-// and its link, so the indexes the reads use are two levels deep already (boundedSeedIssues). Every
-// row a step adds goes straight into issues, events and issue_links in the shapes the server writes
-// (cutBulk), each payload a copy of one the handler wrote, and each step ends in a vacuum and an
-// analyze of those tables (settleTables).
+// Before the first reading the database holds 1,500 unrelated issues, each with its event and its
+// link, so the indexes the reads use that the steps grow are two levels deep already
+// (boundedSeedIssues). Every row a step adds goes straight into issues, events and issue_links in
+// the shapes the server writes (cutBulk), each payload a copy of one the handler wrote, and each
+// step ends in a vacuum and an analyze of those tables (settleTables).
 // If this test fails because it is brittle, delete it.
 func TestTheIssueReadAtACutReadsBlocksInProportionToItsCandidates(t *testing.T) {
 	t.Parallel()
@@ -990,6 +1040,7 @@ func TestTheIssueReadAtACutReadsBlocksInProportionToItsCandidates(t *testing.T) 
 	}
 	rig.measure(afterTheCandidates)
 	rig.requireTwoLevels()
+	requireLastEventsCurrent(t, database)
 
 	every := []boundedBound{noiseBound, inlineBound, toastedBound, proportionalBound}
 	for _, read := range rig.candidates.reads {

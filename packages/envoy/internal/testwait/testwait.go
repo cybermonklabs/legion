@@ -31,10 +31,21 @@ func Eventually(t testing.TB, what string, holds func() bool) {
 	}
 }
 
+// BeforeDeadline is the end of a wait that must still report before go test's alarm: the test
+// binary's deadline less the second that Eventually keeps for its report, and the words that name
+// that end. With no deadline (-test.timeout 0), bounded is false and there is no end.
+func BeforeDeadline(t testing.TB) (end time.Time, description string, bounded bool) {
+	deadline, bounded := deadlineOf(t)
+	if !bounded {
+		return time.Time{}, "", false
+	}
+	return deadline.Add(-eventuallySpare), shared.DeadlineLess(eventuallySpare), true
+}
+
 func eventuallyEnd(t testing.TB, now time.Time) (end time.Time, when, description string) {
 	end, when, description = now.Add(time.Minute), afterTheMinute, "Eventually's one minute"
-	if deadline, bounded := deadlineOf(t); bounded && deadline.Add(-eventuallySpare).Before(end) {
-		end, when, description = deadline.Add(-eventuallySpare), aSecondBeforeTheDeadline, shared.DeadlineLess(eventuallySpare)
+	if last, lastDescription, bounded := BeforeDeadline(t); bounded && last.Before(end) {
+		end, when, description = last, aSecondBeforeTheDeadline, lastDescription
 	}
 	return end, when, description
 }
@@ -227,6 +238,31 @@ func Context(t testing.TB) context.Context {
 	ctx, cancel := context.WithDeadline(context.Background(), end)
 	t.Cleanup(cancel)
 	return ctx
+}
+
+// ReadingContext gives the context a wait's readings run under. A wait asks once more after the
+// moment it gives up and prints that last reading, so a reading under Context, whose deadline is
+// that moment, would fail in the one attempt the give-up prints. This one ends CleanupShare later,
+// still inside the binary's own alarm, and bounds no wait; under -timeout 0 it is Context's. It is
+// here rather than in one package because the waits of several packages read through it.
+func ReadingContext(t testing.TB) context.Context {
+	end, bounded := GiveUpAt(t)
+	if !bounded {
+		return Context(t)
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), end.Add(CleanupShare()))
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// MainReadingContext is ReadingContext for a reading of InHelper's, whose code has no t: it ends
+// CleanupShare after MainGiveUpAt, and the caller cancels it once the wait returns.
+func MainReadingContext() (context.Context, context.CancelFunc) {
+	end, bounded := MainGiveUpAt()
+	if !bounded {
+		return context.WithCancel(context.Background())
+	}
+	return context.WithDeadline(context.Background(), end.Add(CleanupShare()))
 }
 
 func Span(t testing.TB, d time.Duration, why string) {

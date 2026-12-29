@@ -51,6 +51,7 @@ import {
 } from "./api";
 import { openAskRecipients } from "./ask-card";
 import { recordClipboard } from "./clipboard";
+import { CONTROL_HEIGHT } from "./design-audits";
 import { seedDismissedThreads } from "./dismissed-seed";
 import { documentEditor, placeCaret } from "./editor";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
@@ -102,7 +103,9 @@ import {
   valuesOf,
 } from "./inbox-view";
 import { modKey } from "./keyboard-palette";
+import { keptWrites } from "./keyed-writes";
 import { inboxRead } from "./pick-writes";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { searchable } from "./search";
 import { navigateInApp } from "./sends";
 import { sessionIds } from "./session-ids";
@@ -574,7 +577,9 @@ test("the project List, the Board and the Agents page open the rows their parame
 
   const expectCarded = async (address: string, expected: readonly string[], why: string) => {
     await page.goto(address);
-    await expect(page.getByRole("region", { name: "Project board" })).toBeVisible();
+    await expect(page.getByRole("region", { exact: true, name: "Project board" })).toBeVisible({
+      timeout: 0,
+    });
     await expect
       .poll(
         () =>
@@ -820,7 +825,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await page.goto("/?assignee=everyone&group=none");
   for (const sort of ["newest", "priority", "urgency", "type", "project", "assignee"] as const) {
     const menu = await openDisplayMenu(page, "View", main);
-    await menu.getByRole("group", { name: "Sort by" }).locator(`input[value="${sort}"]`).click();
+    await displayChoice(menu, "Sort by", sort).click();
     await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
     expect(await drawnIds(page), `the ${sort} sort`).toEqual(sortedIds(rows, sort, at));
   }
@@ -835,7 +840,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
     "none",
   ] as const) {
     const menu = await openDisplayMenu(page, "View", main);
-    await menu.getByRole("group", { name: "Group by" }).locator(`input[value="${group}"]`).click();
+    await displayChoice(menu, "Group by", group).click();
     await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
     const expected =
       group === "none"
@@ -854,10 +859,12 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await pressDone(page, "inbox");
   await expect(page).not.toHaveURL(/[?&]show=/);
   const menu = await openDisplayMenu(page, "View", main);
-  await menu.getByRole("group", { name: "Thread order" }).locator("input").last().click();
-  await expect(
-    menu.getByRole("group", { name: "Thread order" }).locator("input").last()
-  ).toBeChecked();
+  const lastOrder = menu
+    .getByRole("radiogroup", { name: "Thread order" })
+    .getByRole("radio")
+    .last();
+  await lastOrder.click();
+  await expect(lastOrder).toBeChecked();
   await page.keyboard.press("Escape");
 
   await page.goto("/?assignee=everyone&group=type");
@@ -902,7 +909,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await expect(page, "Clear filters took the section off").toHaveURL(/[?&]section=needs-you(&|$)/);
 
   const copied = await recordClipboard(page);
-  await page.setViewportSize({ height: 900, width: 1024 });
+  await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
   await page.goto("/?assignee=everyone&group=none");
   const listed = main.locator("[data-inbox-row]");
   await expect(listed).toHaveCount(rows.length);
@@ -939,11 +946,6 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await page.keyboard.press("Enter");
   await expect(readingViewOf(page, ledger.id), "the Enter key, which opens the row").toBeVisible();
   await expect(
-    paneScroller(page),
-    "the Enter key, which leaves the focus on the view"
-  ).toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect(
     view.locator("[data-ask-answer]"),
     "the Enter key, into the answer box"
   ).toBeFocused();
@@ -953,6 +955,11 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
     readingViewOf(page, ledger.id).locator("[data-inbox-snooze]"),
     "the h key"
   ).toBeFocused();
+  const readingMore = view.getByRole("button", { exact: true, name: "More" });
+  await expect(readingMore).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Escape");
+  await expect(readingMore, "Escape closes More and returns focus to its trigger").toBeFocused();
+  await expect(readingMore).toHaveAttribute("aria-expanded", "false");
   await page.keyboard.press("Escape");
   await expect(ask).toBeFocused();
   await page.keyboard.press("y");
@@ -987,7 +994,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await page.locator("body").focus();
   await page.keyboard.press("g");
   await page.keyboard.press("i");
-  await expect(page, "the g i keys").toHaveURL(/\/$/);
+  await expect(page, "the g i keys").toHaveURL(/\/\?sort=assignee&group=none$/);
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/?assignee=everyone&group=none");
   await rowOf(order[0] ?? "")
@@ -1049,7 +1056,7 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
   await expect(page).toHaveURL(/[?&]size=100/);
 
   const menu = await openDisplayMenu(page, "View", main);
-  await menu.getByRole("group", { name: "Group by" }).locator('input[value="status"]').click();
+  await displayChoice(menu, "Group by", "status").click();
   await expect(page).toHaveURL(/[?&]group=status/);
   await page.keyboard.press("Escape");
 
@@ -1149,7 +1156,7 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
 
   const board = page.getByRole("button", { exact: true, name: "Board" });
   await board.click();
-  await expect(page.getByRole("region", { name: "Project board" })).toBeVisible();
+  await expect(page.getByRole("region", { exact: true, name: "Project board" })).toBeVisible();
   await page.goto("/projects/CORE/issues?needs-you=1&unread=1");
   const boardChips = control(controlRow(main), CONTROL.chip);
   const boardTrigger = control(controlRow(main), CONTROL.panelTrigger);
@@ -1231,7 +1238,7 @@ test("k-keep: the priorities page keeps its search, column filter and chip, grou
   await expect(rows).toHaveCount(3);
 
   const menu = await openDisplayMenu(page, "View", table);
-  await menu.getByRole("group", { name: "Group by" }).locator('input[value="owner"]').click();
+  await displayChoice(menu, "Group by", "owner").click();
   await expect(page).toHaveURL(/[?&]p\.group=owner/);
   await page.keyboard.press("Escape");
   await expect(
@@ -1280,7 +1287,7 @@ test("k-keep: the priorities page keeps its search, column filter and chip, grou
   await expect(statusChip).toHaveCount(0);
   await expect(workChips, "the Status filter's chip stayed in the bar").toHaveCount(0);
   const workMenu = await openDisplayMenu(page, "View", main);
-  await workMenu.getByRole("group", { name: "Group by" }).locator('input[value="status"]').click();
+  await displayChoice(workMenu, "Group by", "status").click();
   await expect(page).toHaveURL(/[?&]w\.group=status/);
   await page.keyboard.press("Escape");
   await control(work, CONTROL.columnsMenu).click();
@@ -1317,8 +1324,12 @@ test("k-keep: each page's own bindings still run", async ({ page }) => {
   await page.keyboard.press("g");
   await page.keyboard.press("i");
   await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
+  const selected = page.locator("[data-inbox-selected]");
+  await expect(selected).toHaveCount(1);
+  const first = (await selected.getAttribute("data-inbox-row")) ?? "";
   await page.locator("body").focus();
   await page.keyboard.press("j");
+  await expect(selected).not.toHaveAttribute("data-inbox-row", first);
   await page.keyboard.press("x");
   await expect(control(page.getByTestId("main-content"), CONTROL.selectionBar)).toBeVisible();
   await page.goto("/projects/CORE/issues");
@@ -1993,11 +2004,8 @@ test("k-keep: the search bar keeps its narrowings, its groups, its count, its re
     ],
     [
       "Author",
-      filters.getByRole("searchbox", { name: "Author" }),
-      async () => {
-        await filters.getByRole("searchbox", { name: "Author" }).fill("bob");
-        await page.keyboard.press("Enter");
-      },
+      filters.getByRole("button", { exact: true, name: "Author" }),
+      () => pick("Author", "bob"),
       ["CORE-3: Harbour pilot", "OPS-1: Harbour crane"],
     ],
     [
@@ -2548,8 +2556,10 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
   );
   await expect(page).toHaveURL(/[?&]show=inbox(&|$)/);
   await blocked.click();
-  await expect(page, "Blocked on you changed the Inbox view").not.toHaveURL(/[?&]show=/);
   await expect(page).toHaveURL(/[?&]section=needs-you(&|$)/);
+  await expect(page, "Blocked on you changed the explicit Inbox view").toHaveURL(
+    /[?&]show=inbox(&|$)/
+  );
   for (const param of ["assignee", "type", "priority", "urgency", "project", "q"]) {
     await expect(page, `Blocked on you left ?${param}= on`).not.toHaveURL(
       new RegExp(`[?&]${param}=`)
@@ -2584,6 +2594,7 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
 
   await all.click();
   await expect(page).not.toHaveURL(/section=/);
+  await expect(page).toHaveURL(/[?&]show=inbox(&|$)/);
   await expect(page).toHaveURL(/[?&]sort=urgency(&|$)/);
   await expect(all).toHaveAttribute("aria-pressed", "true");
   await expect(rows).toHaveCount(mine.length + 2);
@@ -2860,7 +2871,7 @@ test("a bulk action that takes the marked rows out of the project List's view ha
       const topOf = (row: HTMLElement) => row.getBoundingClientRect().top;
       listed.sort((one, other) => topOf(one) - topOf(other));
       const seen = (row: HTMLElement) => {
-        const mark = row.querySelector('input[type="checkbox"]');
+        const mark = row.querySelector('[role="checkbox"]');
         if (mark === null || frame === undefined) return false;
         const own = mark.getBoundingClientRect();
         const above = Math.max(0, frame.top);
@@ -3206,7 +3217,7 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
       const topOf = (row: HTMLElement) => row.getBoundingClientRect().top;
       listed.sort((one, other) => topOf(one) - topOf(other));
       const seen = (row: HTMLElement) => {
-        const mark = row.querySelector('input[type="checkbox"]');
+        const mark = row.querySelector('[role="checkbox"]');
         if (mark === null || frame === undefined) return false;
         const own = mark.getBoundingClientRect();
         const above = Math.max(0, frame.top);
@@ -3223,7 +3234,7 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
   const landing = (marked: string) =>
     page.evaluate((key) => {
       const frame = document.querySelector<HTMLElement>('[data-testid="issues-table-scroll"]');
-      const mark = document.querySelector(`[data-issue-row="${key}"] input[type="checkbox"]`);
+      const mark = document.querySelector(`[data-issue-row="${key}"] [role="checkbox"]`);
       const markTop = mark === null ? null : Math.round(mark.getBoundingClientRect().top);
       const scrollTop = Math.round(frame?.scrollTop ?? 0);
       const scrollY = Math.round(window.scrollY);
@@ -3235,8 +3246,7 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
       const clip = frame?.getBoundingClientRect();
       const top = Math.max(0, clip?.top ?? 0);
       const bottom = Math.min(window.innerHeight, clip?.bottom ?? window.innerHeight);
-      const kind =
-        focused instanceof HTMLInputElement ? focused.type : focused.tagName.toLowerCase();
+      const kind = focused.getAttribute("role") ?? focused.tagName.toLowerCase();
       const label =
         focused.getAttribute("aria-label") ||
         (focused as HTMLInputElement).labels?.[0]?.textContent?.trim() ||
@@ -3257,8 +3267,7 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
     page.evaluate(() => {
       const named = (element: Element | null) => {
         if (element === null || element === document.body) return "the body";
-        const kind =
-          element instanceof HTMLInputElement ? element.type : element.tagName.toLowerCase();
+        const kind = element.getAttribute("role") ?? element.tagName.toLowerCase();
         const label =
           element.getAttribute("aria-label") ||
           (element as HTMLInputElement).labels?.[0]?.textContent?.trim() ||
@@ -3637,7 +3646,8 @@ test("Enter on a value of the shared multi-select keeps the option the list mark
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
-  for (let label = 1; label <= 20; label += 1) {
+  const labelCount = 20;
+  for (let label = 1; label <= labelCount; label += 1) {
     const labelled = await createIssue({ project: "CORE", title: `Labelled ${label}` });
     await patchIssue(labelled.key, { labels: [`lab-${String(label).padStart(2, "0")}`] });
   }
@@ -3704,17 +3714,37 @@ test("Enter on a value of the shared multi-select keeps the option the list mark
     await trigger.focus();
     await page.keyboard.press("Enter");
     const listbox = page.getByRole("listbox", { name: "Labels options" });
-    await expect(listbox.getByRole("option")).toHaveCount(20);
-    for (let step = 0; step < 6; step += 1) {
+    const options = listbox.getByRole("option");
+    await expect(options).toHaveCount(labelCount);
+    const rowHeight = await page.evaluate(
+      ({ coarse, fine }) => (matchMedia("(pointer: coarse)").matches ? coarse : fine),
+      CONTROL_HEIGHT
+    );
+    expect(
+      await options.evaluateAll((rows) => [
+        ...new Set(rows.map((row) => Math.round(row.getBoundingClientRect().height))),
+      ]),
+      `${where}: its options are not each one row of the control height`
+    ).toEqual([rowHeight]);
+    const atTheBottom = async () => {
+      const sight = await activeOptionSight();
+      return sight.name !== "no option" && Math.abs(sight.shownBottom - sight.bottom) <= 1;
+    };
+    let presses = 0;
+    while (presses < labelCount && !(await atTheBottom())) {
       await page.keyboard.press("ArrowDown");
       await nextFrames(page);
+      presses += 1;
     }
-    await expect
-      .poll(
-        () => activeOptionSight().then((sight) => Math.abs(sight.shownBottom - sight.bottom) <= 1),
-        { message: `${where}: six ArrowDown left the active option off the bottom of its box` }
-      )
-      .toBe(true);
+    expect(
+      await atTheBottom(),
+      `${where}: ${presses} ArrowDown left the active option off the bottom of its box`
+    ).toBe(true);
+    expect(
+      presses,
+      `${where}: the active option stood at the box's bottom before any ArrowDown`
+    ).toBeGreaterThan(0);
+    expect(presses, `${where}: the box showed every option`).toBeLessThan(labelCount);
     const marked = await activeOptionSight();
     const option = page.locator(`[id="${marked.id}"]`);
     const foot = listbox.locator("xpath=..").getByRole("button", { name: "Clear labels" });
@@ -4048,7 +4078,7 @@ test("a double click or two clicks on a marked row's held Start next while Take 
         .slice(0, 40);
       const row = focused.closest("[data-issue-row]")?.getAttribute("data-issue-row");
       const control = row == null ? words : words.replace(row, "").trim();
-      const name = `${focused.tagName.toLowerCase()} "${control}"`;
+      const name = `${focused.getAttribute("role") ?? focused.tagName.toLowerCase()} "${control}"`;
       if (row === undefined || row === null) return `${name} in no row`;
       return `${name} in ${slots[row] ?? `row ${row}`}`;
     }, slots);
@@ -4148,6 +4178,9 @@ test("a double click or two clicks on a marked row's held Start next while Take 
         holding = false;
         for (const route of held.splice(0)) await route.continue();
       }
+      await expect
+        .poll(() => keptWrites(page), { message: `${where}: a held save has no answer yet` })
+        .toBe(0);
       await expect(bar).toHaveCount(0);
       await expect(page.locator(`[data-issue-row="${upper}"]`)).toHaveCount(0);
       await expect(page.locator(`[data-issue-row="${lower}"]`)).toHaveCount(0);
@@ -4158,7 +4191,7 @@ test("a double click or two clicks on a marked row's held Start next while Take 
         body: JSON.stringify({ size, press, above, upper, lower, after, landing }),
         contentType: "application/json",
       });
-      if (landing !== 'input "Select" in the row after the marked two') {
+      if (landing !== 'checkbox "Select" in the row after the marked two') {
         wrongSuccessors.push(`${where}: focus did not land on the successor ${after} (${landing})`);
       }
       expect(capturedWrites(), `${where}: the held press later sent another write`).toEqual(
@@ -4203,7 +4236,7 @@ test("Take out of epic with the row marked last cut by the table box's bottom ed
       const topOf = (row: HTMLElement) => row.getBoundingClientRect().top;
       listed.sort((one, other) => topOf(one) - topOf(other));
       const seen = (row: HTMLElement) => {
-        const mark = row.querySelector('input[type="checkbox"]');
+        const mark = row.querySelector('[role="checkbox"]');
         if (mark === null || frame === undefined) return false;
         const own = mark.getBoundingClientRect();
         const above = Math.max(0, frame.top);
@@ -4222,7 +4255,7 @@ test("Take out of epic with the row marked last cut by the table box's bottom ed
       const element =
         key === null
           ? document.activeElement
-          : document.querySelector(`[data-issue-row="${CSS.escape(key)}"] input[type="checkbox"]`);
+          : document.querySelector(`[data-issue-row="${CSS.escape(key)}"] [role="checkbox"]`);
       if (!(element instanceof HTMLElement) || element === document.body) {
         return { text: "the body", whole: false };
       }
@@ -4839,7 +4872,7 @@ test("Take out of epic with the row now at the place of the row marked last cut 
       const topOf = (row: HTMLElement) => row.getBoundingClientRect().top;
       listed.sort((one, other) => topOf(one) - topOf(other));
       const seen = (row: HTMLElement) => {
-        const mark = row.querySelector('input[type="checkbox"]');
+        const mark = row.querySelector('[role="checkbox"]');
         if (mark === null || frame === undefined) return false;
         const own = mark.getBoundingClientRect();
         return (
@@ -5054,6 +5087,69 @@ test("with the agent list refused, the project List's header filters keep each c
 test.describe("with touch on, as on a phone", () => {
   test.use({ hasTouch: true });
 
+  // SLOW(>=2s): a View menu opened by touch, each of its rows measured and one tapped.
+  test("at 390 px each choice of a View menu is 44 px high with a 16 px mark, and a tap at its far end chooses it", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 664, width: 390 });
+    await createProject({ key: "CORE", name: "Core" });
+    await createIssue({ project: "CORE", title: "One issue" });
+    await page.goto("/projects/CORE/issues");
+    const menu = await openDisplayMenu(page, "View");
+    const choices = menu.getByRole("radio");
+    await expect(choices.first()).toBeVisible();
+    const sizes = await choices.evaluateAll((marks) =>
+      marks.map((mark) => {
+        const box = mark.getBoundingClientRect();
+        return `${box.width}x${box.height} in ${mark.closest("label")?.getBoundingClientRect().height}`;
+      })
+    );
+    expect(new Set(sizes)).toEqual(new Set(["16x16 in 44"]));
+    const other = menu
+      .locator("label")
+      .filter({ has: page.getByRole("radio", { checked: false }) });
+    const row = other.first();
+    const name = (await row.textContent()) ?? "";
+    const box = await row.boundingBox();
+    if (box === null) throw new Error(`the choice ${name} is not drawn`);
+    await page.touchscreen.tap(box.x + box.width - 4, box.y + 2);
+    await expect(menu.getByRole("radio", { exact: true, name })).toBeChecked();
+  });
+
+  // SLOW(>=2s): the project List opened twice, its View menu opened in a tall and a short window.
+  test("a View menu whose chosen option lies below its edge opens with that option wholly in sight and focused", async ({
+    page,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    await createIssue({ project: "CORE", title: "One issue" });
+    const cut: string[] = [];
+    for (const height of [900, 360]) {
+      await page.setViewportSize({ height, width: 1440 });
+      await page.goto("/projects/CORE/issues?group=updated");
+      const menu = await openDisplayMenu(page, "View");
+      const chosen = displayChoice(menu, "Group by", "updated");
+      await expect(chosen).toBeChecked();
+      await expect(chosen).toBeFocused();
+      const { below, panel, row } = await chosen.evaluate((mark) => {
+        const box = mark.closest("[role='dialog']");
+        if (box === null) throw new Error("the option is in no menu");
+        const panel = box.getBoundingClientRect();
+        const row = mark.getBoundingClientRect();
+        return {
+          below: box.scrollHeight - box.clientHeight,
+          panel: { bottom: panel.bottom, top: panel.top },
+          row: { bottom: row.bottom, top: row.top },
+        };
+      });
+      expect(below, "UNKNOWN: the menu holds every option without a scroll").toBeGreaterThan(0);
+      if (row.top < panel.top || row.bottom > panel.bottom)
+        cut.push(
+          `${height} px high: the option at ${row.top} to ${row.bottom}, the menu at ${panel.top} to ${panel.bottom}`
+        );
+    }
+    expect(cut).toEqual([]);
+  });
+
   // SLOW(>=2s): ninety issues of an epic seeded, and one Take out of epic read once the box settles.
   // If this test fails because it is brittle, delete it.
   test("at 390 Take out of epic with the rows marked last far below the view and not drawn lands the focus on a checkbox wholly in the box's sight, or on the table, by no more than the least scroll @webkit", async ({
@@ -5109,7 +5205,7 @@ test.describe("with touch on, as on a phone", () => {
         const head = node?.querySelector("thead")?.getBoundingClientRect();
         const marks: Record<string, { bottom: number; top: number }> = {};
         for (const row of document.querySelectorAll<HTMLElement>("[data-issue-row]")) {
-          const own = row.querySelector('input[type="checkbox"]')?.getBoundingClientRect();
+          const own = row.querySelector('[role="checkbox"]')?.getBoundingClientRect();
           if (own !== undefined)
             marks[row.getAttribute("data-issue-row") ?? ""] = { bottom: own.bottom, top: own.top };
         }
@@ -5117,10 +5213,9 @@ test.describe("with touch on, as on a phone", () => {
         return {
           bottom: Math.min(window.innerHeight, frame?.bottom ?? 0),
           boxScroll: node?.scrollTop ?? 0,
-          focusedRow:
-            focused instanceof HTMLInputElement && focused.type === "checkbox"
-              ? (focused.closest("[data-issue-row]")?.getAttribute("data-issue-row") ?? null)
-              : null,
+          focusedRow: focused?.matches('[role="checkbox"]')
+            ? (focused.closest("[data-issue-row]")?.getAttribute("data-issue-row") ?? null)
+            : null,
           onTable: focused !== null && focused === node?.querySelector("table"),
           focusedName: focused?.getAttribute("aria-label") ?? focused?.tagName ?? "nothing",
           marks,
@@ -5293,8 +5388,7 @@ test("after Take out of epic with the rows marked last far above the view lands,
       if (
         record.landed === null &&
         barGone &&
-        active instanceof HTMLInputElement &&
-        active.type === "checkbox" &&
+        active?.matches('[role="checkbox"]') === true &&
         node.contains(active)
       ) {
         record.landed = active;
@@ -5444,6 +5538,9 @@ test("with Take out of epic's writes held and both marks then unticked, the proj
         `${where}: once the rows left the focus is on ${focus.body ? "the page body" : focus.name}`
       );
     }
+    await expect
+      .poll(() => keptWrites(page), { message: `${where}: a held save has no answer yet` })
+      .toBe(0);
   }
   expect(wrong, wrong.join("; ")).toEqual([]);
 });

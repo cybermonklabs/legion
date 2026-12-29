@@ -9,8 +9,16 @@ import {
 
 export type WorkerTask =
   | { readonly kind: "resolve"; readonly transcript: string; readonly sessionID: string }
+  | { readonly kind: "asked-wait"; readonly transcript: string; readonly sessionID: string }
   | { readonly kind: "direct-start"; readonly transcript: string; readonly sessionID: string }
-  | { readonly kind: "direct-address" | "direct-received" | "direct-written" | "direct-close" }
+  | {
+      readonly kind:
+        | "direct-address"
+        | "direct-received"
+        | "direct-written"
+        | "direct-written-close"
+        | "direct-close";
+    }
   | {
       readonly kind: "record";
       readonly sessionFile: string | undefined;
@@ -34,6 +42,20 @@ async function answer(request: WorkerRequest): Promise<string> {
   switch (request.kind) {
     case "resolve":
       return resolveEnvoySession(request.transcript, request.sessionID);
+    case "asked-wait": {
+      const real = globalThis.setTimeout;
+      const asked: (number | undefined)[] = [];
+      globalThis.setTimeout = ((run: () => void, ms?: number) => {
+        asked.push(ms);
+        return real(run, 0);
+      }) as unknown as typeof setTimeout;
+      try {
+        await resolveEnvoySession(request.transcript, request.sessionID);
+      } finally {
+        globalThis.setTimeout = real;
+      }
+      return JSON.stringify(asked);
+    }
     case "direct-start":
       received = Promise.withResolvers<string>();
       written = Promise.withResolvers<void>();
@@ -63,6 +85,9 @@ async function answer(request: WorkerRequest): Promise<string> {
     case "direct-written":
       written.resolve();
       return "";
+    case "direct-written-close":
+      written.resolve();
+      return answer({ ...request, kind: "direct-close" });
     case "direct-close": {
       const link = directLink;
       directLink = undefined;

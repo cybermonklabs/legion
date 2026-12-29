@@ -809,6 +809,7 @@ func processesResuming(t *testing.T, session string) []int {
 	if err != nil {
 		t.Fatal(err)
 	}
+	entries = slices.CompactFunc(entries, func(a, b os.DirEntry) bool { return a.Name() == b.Name() })
 	var found []int
 	for _, entry := range entries {
 		pid, err := strconv.Atoi(entry.Name())

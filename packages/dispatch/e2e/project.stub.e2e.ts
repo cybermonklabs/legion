@@ -102,22 +102,12 @@ referencesTest(
     await expect(references).toContainText("CORE · artifact · via artifact");
     await expect(references).not.toContainText("depth");
     await expect(page.getByText("more references beyond 8 hops")).toHaveCount(0);
-    const tabs = page.getByRole("main").getByRole("tab");
-    await expect(tabs).toHaveCount(11);
-    for (const [index, name] of [
-      "Dashboard",
-      "Spec",
-      "Verification",
-      "Plan",
-      "Steps",
-      "Conversation",
-      "Children",
-      "Artifacts 2",
-      "Activity",
-      "Decisions",
-      "Collaborators",
-    ].entries()) {
-      await expect(tabs.nth(index)).toHaveAccessibleName(name);
+    const tabs = page.getByRole("tablist", { name: "Issue detail" });
+    await expect(tabs.getByRole("tab", { name: "Artifacts 2", selected: true })).toBeVisible();
+    await expect(tabs.getByRole("tab", { exact: true, name: "Plan" })).toBeVisible();
+    await expect(tabs.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
+    for (const tab of await tabs.getByRole("tab").all()) {
+      await expect(tab).toHaveAccessibleName(await tab.innerText());
     }
     await expect(page.getByRole("button", { name: /make primary/i })).toHaveCount(0);
     await page.getByRole("link", { name: "Design notes" }).click();

@@ -252,6 +252,7 @@ func (r *controllerSandboxRig) boot() {
 	r.d = startDaemonLogging(r.t, cfg, overrides{
 		listen: heldSocketListen(r.apiSocket, cfg.Port), streamListen: heldSocketListen(r.streamSocket, cfg.WorkerStreamPort),
 		runtime: r.runtimeFor(cfg), clock: stillClock{}, workflowTokens: &workflowTokenRecorder{},
+		orphanSweep: 50 * time.Millisecond,
 	}, logger)
 	r.d.client.Timeout = controllerSandboxStep
 }
@@ -597,7 +598,7 @@ func (p *controllerSandboxPods) podReady(pod, uid string, roles map[string]strin
 		p.logf("the pod %s/%s holds no controller launcher token", pod, uid)
 		return
 	}
-	p.launchers.podReady(p.kube.prefix, pod, uid, "", map[string]string{role: token}, nil, func(_, dir string, processes *idleRigPodProcesses) {
+	p.launchers.podReady(p.kube.prefix, pod, uid, map[string]string{role: token}, nil, func(_, dir string, processes *idleRigPodProcesses) {
 		processes.run(func(ctx context.Context) { p.watchGenerations(ctx, processes, dir) })
 	})
 }
@@ -841,24 +842,26 @@ func (s *controllerSandboxShim) register() error {
 		return fmt.Errorf("write the session's row: %w", err)
 	}
 	var registration api.ControllerRegisterResponse
-	deadline := time.Now().Add(time.Minute)
-	for {
-		status, err := s.post("/legion/v1/claims/register", claim.RegisterRequest{
+	var status int
+	var err error
+	asked, ended := false, false
+	if !testwait.Holds(time.Minute, 200*time.Millisecond, func() bool {
+		if ended = asked && s.isEnded(); ended {
+			return true
+		}
+		asked = true
+		status, err = s.post("/legion/v1/claims/register", claim.RegisterRequest{
 			BootToken: s.bootToken, SessionID: controllerSandboxSession, OmpSessionFile: controllerSandboxSessionFile,
 			AgentID: controllerSandboxSession, PluginContract: api.DaemonAPIVersion(),
 		}, &registration)
-		if err == nil && status == http.StatusOK {
-			break
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("register generation %d: %d %v", s.generation, status, err)
-		}
-		time.Sleep(200 * time.Millisecond)
-		if s.isEnded() {
-			return fmt.Errorf("register generation %d: the shim has ended: %d %v", s.generation, status, err)
-		}
+		return err == nil && status == http.StatusOK
+	}) {
+		return fmt.Errorf("register generation %d: %d %v", s.generation, status, err)
 	}
-	status, err := s.post("/legion/v1/claims/ready", claim.ReadyRequest{
+	if ended {
+		return fmt.Errorf("register generation %d: the shim has ended: %d %v", s.generation, status, err)
+	}
+	status, err = s.post("/legion/v1/claims/ready", claim.ReadyRequest{
 		ClaimToken: registration.ClaimToken, SessionID: controllerSandboxSession, Secret: registration.Secret, Generation: s.generation,
 	}, nil)
 	if err != nil || status != http.StatusNoContent {

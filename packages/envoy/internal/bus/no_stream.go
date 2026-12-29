@@ -9,6 +9,9 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/natsconn"
 )
 
 func sentAgainWhileNoStream[T any](ctx context.Context, send func() (T, error), willNotTake func(context.Context) bool) (T, error) {
@@ -17,10 +20,19 @@ func sentAgainWhileNoStream[T any](ctx context.Context, send func() (T, error), 
 		if !isNoStreamResponse(err) || willNotTake(ctx) {
 			return value, err
 		}
-		if nearEnd(ctx) || pause(ctx, noStreamPause(sent, rand.Int64N)) != nil || nearEnd(ctx) {
+		if nearEnd(ctx) || noStreamClockOf(ctx).Sleep(ctx, noStreamPause(sent, rand.Int64N)) != nil || nearEnd(ctx) {
 			return value, err
 		}
 	}
+}
+
+type noStreamClockKey struct{}
+
+func noStreamClockOf(ctx context.Context) clock.Clock {
+	if c, ok := ctx.Value(noStreamClockKey{}).(clock.Clock); ok {
+		return c
+	}
+	return clock.Real()
 }
 
 func isNoStreamResponse(err error) bool {
@@ -40,7 +52,7 @@ func nearEnd(ctx context.Context) bool {
 }
 
 func noStreamPause(sent int, draw func(n int64) int64) time.Duration {
-	return promptRedialWait(sent, draw)
+	return natsconn.PromptRedialWait(sent, draw)
 }
 
 func streamGone(ctx context.Context, owner *Client, read func() error, listed func(context.Context) (bool, error)) bool {

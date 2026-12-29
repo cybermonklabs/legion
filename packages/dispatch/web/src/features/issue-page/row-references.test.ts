@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 
 import type { Actor } from "../../api/types";
 import { chipWords } from "./node-row-chip";
-import { NODE_TYPE_NAMES } from "./page-words";
+import { NODE_REFERENCES_WORDS, NODE_TYPE_NAMES, PRESET_NAMES } from "./page-words";
 import {
   citedReferences,
   knownIssueKeys,
@@ -170,6 +170,33 @@ test("an issue reads as its status mark and key, its title in its name, and a po
   });
 });
 
+test("a reference still being read reads as its kind, and one read with no name as written", () => {
+  const kinds = [
+    ["dispatch://CORE-1/spec#b-r1", PRESET_NAMES.spec],
+    ["dispatch://CORE-2/spec#b-r1", NODE_TYPE_NAMES.document],
+    ["dispatch://CORE-1/artifact/plan-md#b-t1", NODE_TYPE_NAMES.document],
+    ["dispatch://CORE-1/ask/ask-1", NODE_TYPE_NAMES.ask],
+    ["dispatch://CORE-1/comment/c-1", NODE_TYPE_NAMES.comment],
+    ["dispatch://CORE-1/message/m-1", NODE_TYPE_NAMES.message],
+    ["dispatch://CORE/component/relay", NODE_TYPE_NAMES.component],
+    ["dispatch://CORE/artifact/runbook-md/ask/ask-2#b-b1", NODE_TYPE_NAMES.ask],
+    ["dispatch://role/reviewer", NODE_REFERENCES_WORDS.kinds.role],
+    ["dispatch://person/bob@example.com", NODE_REFERENCES_WORDS.kinds.person],
+    ["dispatch://agent/01a1bb84-93b2-74d6-9d65-fb75e08653ce", NODE_REFERENCES_WORDS.kinds.session],
+    ["dispatch://CORE-9", "CORE-9"],
+  ] as const;
+  const written = kinds.map(([reference]) => reference);
+  const found = rowReferences(written.join(" "), []);
+  const wordsWith = (unread: ReadonlySet<string>) =>
+    found.map((one) =>
+      rowReferenceWords(one, { names: new Map(), statuses: NO_STATUSES, unread }, ISSUE)
+    );
+  expect(wordsWith(new Set(written))).toEqual(
+    kinds.map(([, words]) => ({ key: undefined, words }))
+  );
+  expect(wordsWith(new Set())).toEqual(written.map((words) => ({ key: undefined, words })));
+});
+
 test("a reference is named by its citation, else its chip's line, else its published name", () => {
   const deleted = "dispatch://CORE-1/comment/c-deleted";
   const block = "dispatch://CORE-1/spec#b-r1";
@@ -243,7 +270,7 @@ test("the pass links what painted words cite, and names it again when the names 
       link.querySelector("svg")?.getAttribute("data-status-glyph"),
       link.textContent,
     ])
-  ).toEqual([[CORE_7_NAME, "In progress", "◐", " CORE-7"]]);
+  ).toEqual([[CORE_7_NAME, "In progress", "in_progress", " CORE-7"]]);
   linkRowReferences(
     root,
     { issues: knownIssueKeys(NAMES), names: NAMES, statuses: STATUSES },
@@ -278,7 +305,7 @@ test("a status change redraws a row's mark and name, and an issue with no status
     { issues: knownIssueKeys(NAMES), names: NAMES, statuses: STATUSES },
     ISSUE
   );
-  expect(drawn()).toEqual([CORE_7_NAME, "◐", 1, " CORE-7"]);
+  expect(drawn()).toEqual([CORE_7_NAME, "in_progress", 1, " CORE-7"]);
   const mark = link().querySelector("svg");
   linkRowReferences(
     root,
@@ -291,7 +318,7 @@ test("a status change redraws a row's mark and name, and an issue with no status
   linkRowReferences(root, { issues: knownIssueKeys(NAMES), names: NAMES, statuses: done }, ISSUE);
   expect(drawn()).toEqual([
     "CORE-7, Done, The header draws the approval of each step",
-    "✓",
+    "done",
     1,
     " CORE-7",
   ]);

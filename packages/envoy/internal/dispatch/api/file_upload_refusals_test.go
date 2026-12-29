@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// (refuseUploadBeforeItsObject) only where a store stands, and its comment says that check makes
 func forEachFileStore(t *testing.T, check func(t *testing.T, handler http.Handler, database *store.Store, issueKey string, memory *filestest.Memory)) {
 	t.Helper()
 	for _, withStore := range []bool{false, true} {

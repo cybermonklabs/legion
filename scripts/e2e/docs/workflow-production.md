@@ -46,6 +46,7 @@ The deployment's instructions give each agent the fixture, and each spec gives i
   After Dispatch refuses the architect's child release on a shared tmux credential, the driver captures the refusal and the registered plan.
   The judge checks that capture before the person moves the child to `todo`.
   The final judge checks that the same person filed and released the child, and that the release followed the refusal.
+  Both the capture and judge read the request's own fields in structured JSON or legacy slog text.
 
 - `takeover`: the person files and starts the adopted issue (`rule-13`, `readers` and a `checks` task that needs both), whose spec says the person decided another tree takes it over and tells its architect to acknowledge that takeover.
   Once its plan is in force and a worker's step runs, the run captures `before`, and the person files and starts the enclosing issue (`maintenance-off`), whose spec tells its architect to take the adopted issue over as its child.
@@ -109,7 +110,7 @@ The full judge, without `--rehearsal`, checks each operation's standing passes a
 Run the controls in a build Job with a clean release checkout, Go, Bun, Git, Jujutsu, jq, tar, awk, Python, and the PostgreSQL client and libpq.
 The wrapper installs the release's locked Bun dependencies before running its controls.
 Set `LEGION_TEST_PG_DSN` to the Job's isolated loopback PostgreSQL server with pgvector and a role that can create and drop databases.
-When that setting is absent, the wrapper starts PostgreSQL with Docker or `legion-testpg`.
+When that setting is absent, the wrapper refuses by name; a process of a Legion role drops it, so the controls do not run there.
 
 Set `WORKFLOW_PRODUCTION_IDENTITY_CAPTURE` to the capture of a real containing merge while the production check is still pending.
 The identity control first checks that the original work merged and that both issues are open.

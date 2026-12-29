@@ -2,7 +2,11 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -22,12 +26,12 @@ func (s *server) documentSocketHandler(socket documentSocket) http.Handler {
 	if named, ok := socket.(interface{ ProcessName() string }); ok {
 		process = named.ProcessName()
 	}
-	room := s.holdUntilPrivate("GET "+documentSocketPattern, s.documentSocketViewer, s.writeHandlerError,
-		s.seenDocumentSocket(socket))
-	checks := recordSocketAdmission(s.whileCallerResolves(s.documentSocketStillResolves, s.documentSocketStillReadsRoom, room))
+	room := s.holdUntilPrivate("GET "+documentSocketPattern, s.documentSocketViewer, s.writeAuthenticationError,
+		s.seenDocumentSocket(planDocumentSocket{documentSocket: socket, server: s}))
+	checks := s.whileCallerResolves(s.documentSocketStillResolves, s.documentSocketStillReadsRoom, room)
 	caller := s.decideDocumentSocketCaller(s.refuseUnstorableParameters(documentSocketPattern, observeUpgradeAuth(checks)))
-	decide := s.decideBrokerToken(s.seedBrokerSocketKept(trackTransactions(s.refuseDocumentSocketCredential(caller))))
-	serve := s.paceRoomReads(s.trackBrokerSocketKept(s.timeAuth(decide)))
+	decide := s.decideBrokerToken(trackTransactions(s.socketGate(documentSocketPattern, caller)))
+	serve := s.trackBrokerSocketKept(s.timeAuth(decide))
 	return accesslog.HandlerOn(documentSocketPattern, nameDocumentSocketProcess(process, serve), s.clock(), s.deps.Logger, s.deps.Shares)
 }
 
@@ -35,7 +39,15 @@ type documentSocketReaderKey struct{}
 
 type documentSocketReader struct {
 	actor      model.Actor
+	caller     docs.SocketCaller
 	credential socketProjectCredential
+	admitted   admittedCredential
+	handOff    *roomHandOff
+}
+
+type roomHandOff struct {
+	done chan struct{}
+	at   time.Time
 }
 
 func withDocumentSocketCaller(ctx context.Context, caller docs.SocketCaller, actor model.Actor) (context.Context, error) {
@@ -44,9 +56,51 @@ func withDocumentSocketCaller(ctx context.Context, caller docs.SocketCaller, act
 		return nil, err
 	}
 	credential := socketProjectCredential(argument)
-	return context.WithValue(docs.WithDecidedSocketCaller(ctx, caller, credential.canReadRoom), documentSocketReaderKey{}, documentSocketReader{
-		actor: actor, credential: credential,
+	return context.WithValue(docs.WithDecidedSocketCaller(ctx, caller, credential.canWriteRoom), documentSocketReaderKey{}, documentSocketReader{
+		actor: actor, caller: caller, credential: credential, admitted: admissionOf(pageCaller{caller: actor}), handOff: &roomHandOff{done: make(chan struct{})},
 	}), nil
+}
+
+func roomReadsFrom(r *http.Request) *roomHandOff {
+	if reader, decided := r.Context().Value(documentSocketReaderKey{}).(documentSocketReader); decided {
+		return reader.handOff
+	}
+	return nil
+}
+
+type planDocumentSocket struct {
+	documentSocket
+	server *server
+}
+
+func (socket planDocumentSocket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	reader := ctx.Value(documentSocketReaderKey{}).(documentSocketReader)
+	if room := r.PathValue("room"); !reader.caller.ReadOnly && canonicalUUID(room) {
+		protected, err := managedPlanRoom(ctx, socket.server.deps.Store.Pool, room)
+		if err != nil {
+			socket.server.writeHandlerError(w, r, err)
+			return
+		}
+		if protected {
+			reader.caller.ReadOnly = true
+			ctx = docs.WithDecidedSocketCaller(ctx, reader.caller, reader.credential.canWriteRoom)
+		}
+	}
+	socket.documentSocket.ServeHTTP(w, r.WithContext(ctx))
+}
+
+func managedPlanRoom(ctx context.Context, q store.Queryer, room string) (bool, error) {
+	artifact, err := docs.ScanArtifact(q.QueryRow(ctx, `
+		select `+docs.ArtifactColumns+` from artifacts`+docs.ArtifactDeletionJoin+` where id = $1
+	`, room))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return managedPlanDocument(ctx, q, artifact)
 }
 
 func (s *server) documentSocketStillReadsRoom(r *http.Request) error {
@@ -83,12 +137,31 @@ func nameDocumentSocketProcess(process string, next http.HandlerFunc) http.Handl
 	}
 }
 
-// refuseDocumentSocketCredential applies the limited-token gate for the credential the upgrade
 func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.HandlerFunc {
-	broker := s.refuseLimitedToken(documentSocketRoute, apiRoute{}, next)
-	personal := s.refuseLimitedToken(documentSocketRoute, apiRoute{routeRow: routeRow{
-		Read: readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	}}, next)
+	rule := declaredSocket(documentSocketPattern).Caller
+	admit := func(w http.ResponseWriter, r *http.Request) {
+		var caller resolvedCaller
+		if _, presented := ciphertoken.Presented(r); presented {
+			actor, human, err := s.optionalActor(r)
+			if err != nil {
+				s.writeAuthenticationError(w, r, err)
+				return
+			}
+			caller = resolvedCaller{actor: actor, human: human}
+		} else {
+			page, err := s.pageCallerOf(r)
+			if err != nil {
+				s.writeAuthenticationError(w, r, err)
+				return
+			}
+			caller = resolvedCaller{actor: page.caller, human: page.human}
+		}
+		next(w, admitCaller(r, caller))
+	}
+	broker := s.refuseLimitedToken(socketRoute(documentSocketPattern), admit)
+	present := socketRoute(documentSocketPattern)
+	present.Read = readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory}
+	personal := s.refuseLimitedToken(present, admit)
 	return func(w http.ResponseWriter, r *http.Request) {
 		kind, _ := s.credentialOf(r)
 		switch kind {
@@ -97,40 +170,32 @@ func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.Hand
 		case credentialPersonalToken:
 			personal(w, r)
 		case credentialSharedToken, credentialServiceToken:
-			writeError(w, r, apicode.DocSocketCredentialRefused, docSocketCredentialRefusal)
+			s.refuseCaller(w, r, rule)
 		default:
-			next(w, r)
+			admit(w, r)
 		}
 	}
 }
 
 func (s *server) decideDocumentSocketCaller(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		caller, human, ok := s.admittedCaller(w, r)
+		if !ok {
+			return
+		}
 		var socket docs.SocketCaller
-		var reader model.Actor
 		if _, presented := ciphertoken.Presented(r); !presented {
-			page, err := s.pageCallerOf(r)
-			if err != nil {
-				s.writeAuthenticationError(w, r, err)
-				return
-			}
-			socket = docs.SocketCaller{Actor: page.person(), ReadOnly: page.caller.Credential.ReadOnly}
-			reader = page.caller
+			page := pageCaller{caller: caller, human: human}
+			socket = docs.SocketCaller{Actor: page.person(), ReadOnly: caller.Credential.ReadOnly}
 		} else {
-			caller, _, err := s.optionalActor(r)
-			if err != nil {
-				s.writeAuthenticationError(w, r, err)
-				return
-			}
-			recorded, err := bearerSessionActor(r, caller, nil)
+			recorded, err := s.bearerSessionActor(r, caller, nil)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
 			socket = docs.SocketCaller{Actor: recorded, ReadOnly: true}
-			reader = caller
 		}
-		ctx, err := withDocumentSocketCaller(r.Context(), socket, reader)
+		ctx, err := withDocumentSocketCaller(r.Context(), socket, caller)
 		if err != nil {
 			s.writeAuthenticationError(w, r, err)
 			return
@@ -145,6 +210,15 @@ func (credential socketProjectCredential) canReadRoom(ctx context.Context, q sto
 	var allowed bool
 	err := q.QueryRow(ctx, socketProjectAccessSQL, room, []byte(credential)).Scan(&allowed)
 	return allowed, err
+}
+
+func (credential socketProjectCredential) canWriteRoom(ctx context.Context, q store.Queryer, room string) (bool, error) {
+	readable, err := credential.canReadRoom(ctx, q, room)
+	if err != nil || !readable {
+		return false, err
+	}
+	protected, err := managedPlanRoom(ctx, q, room)
+	return !protected && err == nil, err
 }
 
 var socketProjectAccessSQL = `

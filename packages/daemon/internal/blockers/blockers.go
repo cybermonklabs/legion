@@ -16,19 +16,15 @@ import (
 )
 
 type Row struct {
-	Status             string
-	Blockers           []string
-	Seq                int64
-	Merge              *record.BlockerMerge
-	Accepted           map[string]string
-	acceptedGeneration uint64
+	Status            string
+	Blockers          []string
+	CancelledCloseSeq int64
 }
 
 func Rows(mirrored []record.DispatchIssueRow) map[string]Row {
 	rows := make(map[string]Row, len(mirrored))
 	for _, row := range mirrored {
-		rows[row.Key] = Row{Status: row.Status, Blockers: row.Blockers, Seq: row.Seq, Merge: row.Merge,
-			Accepted: row.Accepted, acceptedGeneration: row.AcceptedGeneration}
+		rows[row.Key] = Row{Status: row.Status, Blockers: row.Blockers, CancelledCloseSeq: row.CancelledCloseSeq}
 	}
 	return rows
 }
@@ -63,10 +59,16 @@ func Unfinished(rows map[string]Row, key string) []string {
 	return UnfinishedOf(rows, rows[key].Blockers)
 }
 
+// completedByClose reports whether the blocker's done stands as completion. A close its managing
+// parent cancelled ends the issue without finishing the work, so a dependent still waits on it.
+func (row Row) completedByClose() bool {
+	return row.Status == record.DoneStatus && row.CancelledCloseSeq == 0
+}
+
 func UnfinishedOf(rows map[string]Row, blockedBy []string) []string {
 	unfinished := []string{}
 	for _, blocker := range blockedBy {
-		if !finished(rows, blocker) {
+		if row, ok := rows[blocker]; !ok || !row.completedByClose() {
 			unfinished = append(unfinished, blocker)
 		}
 	}
@@ -86,42 +88,102 @@ func LineWaitsOn(rows map[string]Row, entry record.LineEntry) []string {
 	}
 }
 
-func Blocked(rows map[string]Row, issues []record.Issue, line []record.LineEntry, facts record.LineFacts) []record.BlockedIssue {
-	more := ChildRows(issues, facts)
-	blocked := make([]record.BlockedIssue, 0, len(line)+len(more))
-	at := make(map[string]int, len(line)+len(more))
-	add := func(row record.BlockedIssue) {
-		index, named := at[row.Issue]
-		if !named {
-			row.BlockedBy = slices.Clip(row.BlockedBy)
-			at[row.Issue] = len(blocked)
-			blocked = append(blocked, row)
-			return
-		}
-		for _, wait := range row.BlockedBy {
-			if !slices.Contains(blocked[index].BlockedBy, wait) {
-				blocked[index].BlockedBy = append(blocked[index].BlockedBy, wait)
-			}
-		}
-		if row.Cycle != "" {
-			blocked[index].Cycle = row.Cycle
+type blockedRows struct {
+	rows []record.BlockedIssue
+	at   map[string]int
+}
+
+func newBlockedRows(size int) *blockedRows {
+	return &blockedRows{rows: make([]record.BlockedIssue, 0, size), at: make(map[string]int, size)}
+}
+
+func (b *blockedRows) add(row record.BlockedIssue) {
+	index, named := b.at[row.Issue]
+	if !named {
+		row.BlockedBy = slices.Clip(row.BlockedBy)
+		b.at[row.Issue] = len(b.rows)
+		b.rows = append(b.rows, row)
+		return
+	}
+	for _, wait := range row.BlockedBy {
+		if !slices.Contains(b.rows[index].BlockedBy, wait) {
+			b.rows[index].BlockedBy = append(b.rows[index].BlockedBy, wait)
 		}
 	}
+	if row.Cycle != "" {
+		b.rows[index].Cycle = row.Cycle
+	}
+}
+
+func (b *blockedRows) waits(issue string, on []string) {
+	if len(on) > 0 {
+		b.add(record.BlockedIssue{Issue: issue, BlockedBy: on})
+	}
+}
+
+func (b *blockedRows) withChildren(issues []record.Issue, facts record.LineFacts) []record.BlockedIssue {
+	for _, row := range ChildRows(issues, facts) {
+		b.add(row)
+	}
+	slices.SortFunc(b.rows, func(x, y record.BlockedIssue) int { return cmp.Compare(x.Issue, y.Issue) })
+	return b.rows
+}
+
+func Blocked(rows map[string]Row, issues []record.Issue, line []record.LineEntry, facts record.LineFacts) []record.BlockedIssue {
+	blocked := newBlockedRows(len(line))
 	for _, entry := range line {
-		if waits := LineWaitsOn(rows, entry); len(waits) > 0 {
-			add(record.BlockedIssue{Issue: entry.Issue.Key, BlockedBy: waits})
+		blocked.waits(entry.Issue.Key, LineWaitsOn(rows, entry))
+	}
+	for _, issue := range issues {
+		blocked.waits(issue.Key, Holds(rows, issue))
+	}
+	return blocked.withChildren(issues, facts)
+}
+
+// ShownBlocked lists the waits the state names, and so the issues its slots summary leaves out of
+// those that wait for a slot. An issue whose slot Dispatch's typed answer decides is named with the
+// blockers that answer showed, not with the daemon's own copy of its links. No admission decision
+// reads this list: Dispatch can refuse an issue and show none of its blockers.
+func ShownBlocked(rows map[string]Row, issues []record.Issue, slots []record.Slot, line []record.LineEntry,
+	facts record.LineFacts,
+) []record.BlockedIssue {
+	slotted := make(map[string]struct{}, len(slots))
+	for _, slot := range slots {
+		slotted[slot.Issue] = struct{}{}
+	}
+	blocked := newBlockedRows(len(line))
+	for _, entry := range line {
+		key := entry.Issue.Key
+		seen, typed := facts.VisibleBlockersOf(entry.Issue)
+		if !typed || entry.Kind == record.LineWaitingOnIssue {
+			blocked.waits(key, LineWaitsOn(rows, entry))
+		}
+		if typed && !entry.Holds && entry.Kind != record.LineReturning {
+			blocked.waits(key, seen.Keys)
 		}
 	}
 	for _, issue := range issues {
-		if waits := Holds(rows, issue); len(waits) > 0 {
-			add(record.BlockedIssue{Issue: issue.Key, BlockedBy: waits})
+		_, typed := facts.VisibleBlockersOf(issue)
+		if _, holds := slotted[issue.Key]; !typed || !holds {
+			blocked.waits(issue.Key, ShownHolds(rows, issue, facts))
 		}
 	}
-	for _, row := range more {
-		add(row)
+	return blocked.withChildren(issues, facts)
+}
+
+// ShownHolds names what the state says holds a child's first phase, by the rule of ShownBlocked.
+func ShownHolds(rows map[string]Row, issue record.Issue, facts record.LineFacts) []string {
+	if _, typed := facts.VisibleBlockersOf(issue); !Holdable(issue) || typed && record.OutOfWorkflow(issue.Status) {
+		return nil
 	}
-	slices.SortFunc(blocked, func(a, b record.BlockedIssue) int { return cmp.Compare(a.Issue, b.Issue) })
-	return blocked
+	return shownLinks(rows, issue, facts)
+}
+
+func shownLinks(rows map[string]Row, issue record.Issue, facts record.LineFacts) []string {
+	if seen, typed := facts.VisibleBlockersOf(issue); typed {
+		return seen.Keys
+	}
+	return Unfinished(rows, issue.Key)
 }
 
 func ChildRows(issues []record.Issue, facts record.LineFacts) []record.BlockedIssue {
@@ -184,6 +246,13 @@ func startedIssues(issues []record.Issue, slots []record.Slot, facts record.Line
 	return started
 }
 
+func startedIssueLinks(rows map[string]Row, issue string, facts record.LineFacts) []string {
+	if waits, hasTaskAdmission := facts.TaskIssueWaits[issue]; hasTaskAdmission {
+		return waits
+	}
+	return Unfinished(rows, issue)
+}
+
 func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) record.StartedWait {
 	rule := facts.Rule.OrMain()
 	if !facts.KeepsSlot(issue) || (rule.BindsPastReview && record.PastReviewSlotPhase(record.StandsAt(issue))) {
@@ -200,7 +269,7 @@ func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) re
 	}
 	var waits record.StartedWait
 	if rule.LinkWaitGivesBack {
-		waits.Issues = UnfinishedStarted(rows, issue.Key)
+		waits.Issues = slices.Clone(startedIssueLinks(rows, issue.Key, facts))
 	}
 	for _, child := range facts.ChildWaits[issue.Key].Open {
 		if !slices.Contains(waits.Issues, child.Key) {
@@ -229,6 +298,13 @@ func startedWaits(rows map[string]Row, issues []record.Issue, started map[string
 func JudgeLine(ctx context.Context, tx pgx.Tx, store record.Store, project string, issues []record.Issue,
 	slots []record.Slot, facts record.LineFacts, rows map[string]Row, now time.Time,
 ) (map[string]Row, record.LineFacts, []record.LineEntry, []record.HeldIssue, error) {
+	return JudgeLineForAdmission(ctx, tx, store, project, issues, slots, facts, rows, now, nil)
+}
+
+// JudgeLineForAdmission lets task promotion judge the supplied candidates' first-phase holds.
+func JudgeLineForAdmission(ctx context.Context, tx pgx.Tx, store record.Store, project string, issues []record.Issue,
+	slots []record.Slot, facts record.LineFacts, rows map[string]Row, now time.Time, taskReady func(record.Issue) bool,
+) (map[string]Row, record.LineFacts, []record.LineEntry, []record.HeldIssue, error) {
 	facts.Now = now
 	if rows == nil {
 		rows = map[string]Row{}
@@ -236,10 +312,6 @@ func JudgeLine(ctx context.Context, tx pgx.Tx, store record.Store, project strin
 	started := startedIssues(issues, slots, facts)
 	judged := Judged(issues, nil)
 	for _, issue := range issues {
-		if row := rows[issue.Key]; row.Accepted != nil && row.acceptedGeneration != issue.Generation {
-			row.Accepted, row.acceptedGeneration = nil, issue.Generation
-			rows[issue.Key] = row
-		}
 		if _, begun := started[issue.Key]; begun {
 			judged = append(judged, issue.Key)
 		}
@@ -249,6 +321,13 @@ func JudgeLine(ctx context.Context, tx pgx.Tx, store record.Store, project strin
 		return rows, facts, nil, nil, err
 	}
 	facts.Held = HeldIssues(rows, issues)
+	if taskReady != nil {
+		for _, issue := range issues {
+			if len(facts.Held[issue.Key]) != 0 && taskReady(issue) {
+				delete(facts.Held, issue.Key)
+			}
+		}
+	}
 	facts.ChildWaits = record.ChildWaitsOf(facts)
 	facts.Waits = startedWaits(rows, issues, started, facts)
 	line, held := record.Waiting(issues, slots, facts)
@@ -260,9 +339,18 @@ func JudgeLine(ctx context.Context, tx pgx.Tx, store record.Store, project strin
 	if err != nil {
 		return rows, facts, nil, nil, err
 	}
+	facts.VisibleBlockers, err = store.VisibleBlockers(ctx, tx, project)
+	if err != nil {
+		return rows, facts, nil, nil, err
+	}
 	facts.RankCurrent, facts.RankFallback, facts.RankRefresh, facts.RankRanked, facts.RankReason = false, false, false, 0, ""
 	decision, unread := facts.RankState.Decision, facts.RankState.Unread
 	switch {
+	case decision != nil && decision.Project == project && decision.Committed != nil && unread == nil:
+		waiting := SlotWaiters(line, ShownBlocked(rows, issues, slots, line, facts))
+		line = decision.OrderLine(line, waiting, slots)
+		facts.RankCurrent, facts.RankRanked = true, len(line)
+		return rows, facts, line, held, nil
 	case unread != nil && unread.Reason == record.RankReasonNoRoute:
 		facts.RankReason = unread.Reason
 		line, facts.RankFallback = record.LineBeforeRank(issues, line, facts), true

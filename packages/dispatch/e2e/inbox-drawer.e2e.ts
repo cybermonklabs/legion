@@ -340,6 +340,12 @@ for (const targetRows of [1, 2] as const) {
       await page.mouse.move(0, 0);
       await expect(row).toHaveCount(1);
       await expect(control).toBeFocused();
+      const held = await drawerReading(page, seed.targetId);
+      console.log("drawer while hand-on is held", JSON.stringify(held));
+      expect(
+        Math.abs(held.drawerTop - before.drawerTop),
+        "drawer scroll while hand-on is held"
+      ).toBeLessThanOrEqual(1);
       released.resolve();
       await expect
         .poll(async () => (await getAsk(seed.targetId)).ask)

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The first release of `@sjawhar/pi-dispatch`, the Oh My Pi plugin for Dispatch. It ships the
+  `dispatch` command in `bin/dispatch`, which its extension puts first on the session's `PATH`,
+  and the Dispatch skills: `asking-well`, `dispatch-decision-support`, `dispatch-first`,
+  `dispatch-writing-specs`, `spec-statement-review` and `using-dispatch`.
+time: 2026-12-25T06:17:50Z
+custom:
+    Issue: INFRA-9958

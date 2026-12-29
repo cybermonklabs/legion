@@ -1,12 +1,16 @@
+//go:build testhooks
+
 package main
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -128,7 +133,7 @@ func (h *causeHook) call(sessionID string) {
 type causeHooks struct {
 	afterStoredRowRead, afterFilterUpdate, beforeRepairPlan, afterRepairPlan causeHook
 	beforeConsumerDelete, beforeDeleteRepair, afterDeleteRepairFence         causeHook
-	beforeNextPull                                                           causeHook
+	beforeNextPull, beforeRelayPass, afterRunDropped                         causeHook
 }
 
 type causeRigConfig struct {
@@ -141,6 +146,22 @@ type causeRigConfig struct {
 	deliveryURL    string
 	relayClock     *clocktest.Fake
 	grantNow       func() time.Time
+	debugLogs      bool
+}
+
+const causePullExpires = time.Hour
+
+func shortenCausePull(payload []byte) ([]byte, error) {
+	var request map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &request); err != nil {
+		return nil, err
+	}
+	if string(request["expires"]) != strconv.FormatInt(int64(causePullExpires), 10) || string(request["idle_heartbeat"]) != "15000000000" {
+		return nil, fmt.Errorf("a cause rig's pull expiry and heartbeat = %s and %s, want %s and 15 s", request["expires"], request["idle_heartbeat"], causePullExpires)
+	}
+	request["expires"] = json.RawMessage("2000000000")
+	request["idle_heartbeat"] = json.RawMessage("500000000")
+	return json.Marshal(request)
 }
 
 type causeRig struct {
@@ -217,11 +238,14 @@ func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *cause
 		interests = testnats.Connect(t, cfg.interestURL)
 	}
 	harness := newListenerDeliveryHarnessOver(t, client, interests, nil, cfg.storeOptions, cfg.sessionOptions...)
+	if cfg.debugLogs {
+		harness.config.logger = logging.NewWithWriter("test", harness.logs, logging.WithLevel(slog.LevelDebug))
+	}
 	deliveryURL := url
 	if cfg.deliveryURL != "" {
 		deliveryURL = cfg.deliveryURL
 	}
-	consumers := newSessionConsumerRigOnHarness(t, harness, url, deliveryURL, nil, nil)
+	consumers := newSessionConsumerRigOnHarness(t, harness, url, deliveryURL, nil, []bus.ConnectOption{bus.WithPullExpires(causePullExpires)})
 	met := metrics.New()
 	counters := newProductionCheckCounters(met)
 	consumers.deps.checkCounters = counters
@@ -243,6 +267,8 @@ func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *cause
 	known := openKnownSessionsOn(t, client.Conn, time.Now, cfg.knownOptions...)
 	consumers.deps.known = known
 	relay := relayRigOver(t, consumers, url, relayPauseFirst, relayPauseMax, nil)
+	relay.relays.beforeOwnershipDrain = func() { hooks.beforeRelayPass.call("") }
+	relay.relays.beforeGapSettle = func(sessionID string, _ relayCancelReason, _ uint64) { hooks.afterRunDropped.call(sessionID) }
 	if cfg.relayClock != nil {
 		relay.relays.clock = cfg.relayClock
 	}
@@ -302,6 +328,8 @@ type causeCase struct {
 	a        *causeRig
 	wire     *causeWire
 	lastFrom int
+	heldPull func()
+	heldLoop func()
 }
 
 func newCauseCase(t *testing.T, cfg causeRigConfig) *causeCase {
@@ -411,8 +439,37 @@ func (c *causeCase) fullThenUnchanged(t *testing.T, s *causeSession, cause strin
 func (c *causeCase) fullThenUnchangedAfterRestart(t *testing.T, s *causeSession, cause string) {
 	t.Helper()
 	c.register(t, s, "the registration after "+cause, wantFullPath)
+	c.resumeRelayLoop()
 	c.wire.awaitPull(t, s.consumer, c.lastFrom)
 	c.register(t, s, "the heartbeat after the full registration that followed "+cause, wantUnchangedPath)
+}
+
+func (c *causeCase) holdRelayLoop(t *testing.T) {
+	t.Helper()
+	reached, held, bound := make(chan struct{}, 1), make(chan struct{}), testwait.Context(t)
+	c.a.hooks.beforeRelayPass.set(func(string) {
+		select {
+		case reached <- struct{}{}:
+		default:
+		}
+		select {
+		case <-held:
+		case <-bound.Done():
+		}
+	})
+	c.heldLoop = sync.OnceFunc(func() {
+		c.a.hooks.beforeRelayPass.set(nil)
+		close(held)
+	})
+	t.Cleanup(c.heldLoop)
+	c.a.relays.enqueue("ses_cause_loop_wake_"+id.New(), relayCheck, 0, relayConsumerFloor{})
+	testwait.Receive(t, "A's relay loop to hold before its next pass", reached)
+}
+
+func (c *causeCase) resumeRelayLoop() {
+	if c.heldLoop != nil {
+		c.heldLoop()
+	}
 }
 
 func (c *causeCase) holdBetweenPulls(t *testing.T, s *causeSession) (release func()) {
@@ -432,6 +489,7 @@ func (c *causeCase) holdBetweenPulls(t *testing.T, s *causeSession) (release fun
 		}
 	})
 	release = func() { released.Do(func() { close(held) }) }
+	c.heldPull = release
 	t.Cleanup(func() {
 		c.a.hooks.beforeNextPull.set(nil)
 		release()
@@ -442,6 +500,31 @@ func (c *causeCase) holdBetweenPulls(t *testing.T, s *causeSession) (release fun
 		return err == nil && info.NumWaiting == 0
 	})
 	return release
+}
+
+type heldPullCase struct {
+	*causeCase
+	pulls *testnats.UnansweredRelay
+	held  atomic.Bool
+}
+
+func newHeldPullCase(t *testing.T, s *causeSession, wireSubjects ...string) *heldPullCase {
+	t.Helper()
+	c, url := &heldPullCase{}, testnats.URL(t)
+	c.pulls = testnats.StartPublishRewriteRelayOn(t, url, causePullSubject(s.consumer), func(payload []byte) ([]byte, error) {
+		if c.held.Load() {
+			return payload, nil
+		}
+		return shortenCausePull(payload)
+	})
+	c.causeCase = newCauseCaseOn(t, url, causeRigConfig{deliveryURL: c.pulls.URL()}, wireSubjects...)
+	return c
+}
+
+func (c *heldPullCase) holdBetweenPulls(t *testing.T, s *causeSession) {
+	t.Helper()
+	c.causeCase.holdBetweenPulls(t, s)
+	c.held.Store(true)
 }
 
 func (c *causeCase) awaitCachedRow(t *testing.T, s *causeSession, what string, holds func(topics []string) bool) {

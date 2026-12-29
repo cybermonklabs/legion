@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -145,8 +146,9 @@ func TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			server, uri := testnats.StartConfig(t, listenerGrant(bus.LegionWakeTopic), []string{"-js"}, false)
-			client, err := bus.ConnectOwningStream([]string{asListenerUser(t, uri)}, bus.WithReplicas(1))
+			server, uri := testnats.StartConfig(t, listenerGrantConfig(bus.LegionWakeTopic), []string{"-js"}, false)
+			uri = asListenerUser(t, uri)
+			client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 			if err != nil {
 				t.Fatalf("connect the listener's user: %v", err)
 			}
@@ -158,7 +160,8 @@ func TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack(t *testing.T) {
 			handler := durableTestHandler(t, wireTestRoleForwarder(t, cfg))
 			seen := make(chan *natsgo.MsgMetadata, 2)
 			item := listenerTestEnvelope(followedTeamTopic, "followed-grant")
-			run := startEnvelopeDeliveryThrough(t, harness, func(msg *natsgo.Msg) {
+			acks := watchAcks(t, uri)
+			run := startEnvelopeDeliveryThrough(t, harness, func(_ context.Context, msg *natsgo.Msg) {
 				meta, err := msg.Metadata()
 				if err != nil {
 					t.Errorf("read followed delivery metadata: %v", err)
@@ -185,9 +188,14 @@ func TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack(t *testing.T) {
 				if first.NumDelivered != 1 || info.NumAckPending != 1 {
 					t.Fatalf("delivery %d left %d ack pending, want delivery 1 left pending for redelivery", first.NumDelivered, info.NumAckPending)
 				}
-				if err := server.Reload(t, listenerGrant()); err != nil {
+				sentBack := acks.answer(t, run.consumer, first.Sequence.Stream, 1)
+				if !sentBack.waited(durableRetryDelay) {
+					t.Fatalf("the handler sent %s to the denied delivery, want a NAK asking the server to wait %s", sentBack, durableRetryDelay)
+				}
+				if err := server.Reload(t, listenerGrantConfig()); err != nil {
 					t.Fatalf("give the listener its wake grant: %v", err)
 				}
+				acks.redeliverNow(t, sentBack)
 				second := testwait.Receive(t, "the handler to settle the redelivery", seen)
 				if second.NumDelivered != 2 || second.Sequence.Stream != first.Sequence.Stream {
 					t.Errorf("redelivery = %+v, want the second delivery of stream seq %d", second, first.Sequence.Stream)

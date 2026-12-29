@@ -1,5 +1,6 @@
 import {
   DISPATCH_HANDOFF_BODY_MAX,
+  DISPATCH_KEY_PATTERN,
   type LegionStepRole,
   type SchemaApi,
   zodSchemaApi,
@@ -11,18 +12,19 @@ import {
 } from "@legion/contracts/dispatch-tools-constants";
 import {
   LEGION_PHASE_BACKWARD_TARGETS,
+  LEGION_PHASES,
   LEGION_PLAN_RATING_LEAST,
   LEGION_PLAN_RATING_MOST,
   LEGION_PLAN_REASON_MAX,
-  LEGION_REVIEW_EVENTS,
   LegionInstant,
   type LegionIssue,
   legionHandoffReportRules,
   legionPlanRatingLoneField,
   legionPlanRatingScale,
   legionPlanReasonRules,
-  legionReviewBodyMissing,
 } from "@legion/contracts/legion-api";
+import type { DispatchClient } from "@legion/envoy-client/dispatch-http";
+import { messageFor } from "@legion/envoy-client/errors";
 import { z } from "zod";
 import {
   type DaemonRestartRetry,
@@ -30,7 +32,17 @@ import {
   type LegionDaemonClient,
   retryWhileDaemonRestarts,
 } from "./daemon-client";
-import { type HandoffReporter, type StepCopy, stepCopy } from "./handoff-record";
+import {
+  type HandoffReporter,
+  type StepCopy,
+  stepCopy,
+  taskReportStepCopy,
+} from "./handoff-record";
+import {
+  TASK_REPORT_CONFIRMATION_REQUIRED,
+  type TaskReportIdentity,
+  TaskReportStore,
+} from "./task-report-store";
 
 export interface ClaimCapability {
   readonly sessionID: string;
@@ -49,9 +61,9 @@ export const PHASE_OPS = [
   "request_backward_move",
   "ready_for_update",
   "declare_wait",
+  "acknowledge_wait",
   "read_build",
   "report_defect",
-  "submit_review",
 ] as const;
 export type PhaseOp = (typeof PHASE_OPS)[number];
 
@@ -60,7 +72,8 @@ export function isPhaseOp(op: string): op is PhaseOp {
 }
 
 function namesCheck(args: Readonly<Record<string, unknown>>): boolean {
-  return args["check_opened_at"] !== undefined;
+  const { check_opened_at: openedAt } = args;
+  return openedAt !== undefined;
 }
 
 const requiredString = (op: PhaseOp, field: string) => {
@@ -122,37 +135,19 @@ const handoffReport = legionHandoffReportRules(z.string({ error: REPORT_REFUSAL 
   long: `handoff_complete's report holds at most ${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes`,
 });
 
-const REVIEW_COMMENT_REFUSAL =
-  "submit_review's comments each give `path`, `line` (a whole number of 1 or more), `side` LEFT or RIGHT where it names one, and `body`";
+const reportPullRequest = z.object({
+  pull_request: z
+    .strictObject({
+      repository: z.string().regex(/^[^/\s]+\/[^/\s]+$/),
+      number: z.number().int().positive(),
+      repository_id: z.number().int().positive().optional(),
+      pull_id: z.number().int().positive().optional(),
+      merge_commit: z.string().regex(COMMIT_ID_PATTERN).optional(),
+    })
+    .optional(),
+});
 
-const reviewComment = z.strictObject(
-  {
-    path: z.string({ error: REVIEW_COMMENT_REFUSAL }).min(1, { error: REVIEW_COMMENT_REFUSAL }),
-    line: z
-      .number({ error: REVIEW_COMMENT_REFUSAL })
-      .int({ error: REVIEW_COMMENT_REFUSAL })
-      .min(1, { error: REVIEW_COMMENT_REFUSAL }),
-    side: z.enum(["LEFT", "RIGHT"], { error: REVIEW_COMMENT_REFUSAL }).optional(),
-    body: z.string({ error: REVIEW_COMMENT_REFUSAL }).min(1, { error: REVIEW_COMMENT_REFUSAL }),
-  },
-  { error: REVIEW_COMMENT_REFUSAL }
-);
-
-const REVIEWED_PULL_REQUEST_REFUSAL =
-  "submit_review's pull_request names `repo`, as owner/name, and `number`, a whole number of 1 or more";
-
-const reviewedPullRequest = z.strictObject(
-  {
-    repo: z
-      .string({ error: REVIEWED_PULL_REQUEST_REFUSAL })
-      .regex(/^[^/\s]+\/[^/\s]+$/, { error: REVIEWED_PULL_REQUEST_REFUSAL }),
-    number: z
-      .number({ error: REVIEWED_PULL_REQUEST_REFUSAL })
-      .int({ error: REVIEWED_PULL_REQUEST_REFUSAL })
-      .min(1, { error: REVIEWED_PULL_REQUEST_REFUSAL }),
-  },
-  { error: REVIEWED_PULL_REQUEST_REFUSAL }
-);
+const reportedMerge = z.object({ head: z.string().regex(COMMIT_ID_PATTERN) });
 
 function returnTo(op: "handoff_complete" | "request_backward_move") {
   const error = `${op}'s return_to is a whole number of 1 or more: the place of a step of your task, 1 for its first`;
@@ -192,12 +187,20 @@ export const PhaseOpArguments = z.discriminatedUnion(
         .optional(),
     }),
     operation("declare_wait", {
-      waiting_on: requiredString("declare_wait", "waiting_on"),
+      waiting_on: requiredString("declare_wait", "waiting_on").optional(),
+      wait_id: z.string().uuid().optional(),
+      ask_id: z.string().uuid().optional(),
+      ask_revision: z.number().int().positive().optional(),
       wake_at: rfc3339String(
         "declare_wait",
         "wake_at",
         "declare_wait's wake_at must be an RFC 3339 time with seconds"
       ),
+    }),
+    operation("acknowledge_wait", {
+      wait_id: z.string().uuid(),
+      answer_event_id: z.number().int().positive().optional(),
+      deadline_event_id: z.number().int().positive().optional(),
     }),
     operation("handoff_complete", {
       summary: requiredString("handoff_complete", "summary"),
@@ -216,19 +219,45 @@ export const PhaseOpArguments = z.discriminatedUnion(
       plan_reason: planReason.optional(),
       return_to: returnTo("handoff_complete").optional(),
       report: handoffReport.optional(),
+      task_report: z
+        .strictObject(
+          {
+            issue: z.string().regex(DISPATCH_KEY_PATTERN).optional(),
+            run: requiredString("handoff_complete", "task_report.run"),
+            launch: z.number().int().min(1),
+            binding_id: z
+              .string()
+              .check(z.uuid({ error: "Copy task_report.binding_id from the current task." })),
+            report_write_route: z.enum(["reports"]).optional(),
+            after_receipt: z
+              .string()
+              .check(
+                z.uuid({ error: "Copy after_receipt from the returned report's task identity." })
+              )
+              .optional(),
+            phase: z.enum(LEGION_PHASES),
+            branch: requiredString("handoff_complete", "task_report.branch").optional(),
+            pull_request: z
+              .strictObject(
+                {
+                  state: requiredString("handoff_complete", "task_report.pull_request.state"),
+                  head: requiredString(
+                    "handoff_complete",
+                    "task_report.pull_request.head"
+                  ).optional(),
+                },
+                { error: "Copy task_report.pull_request from the current task." }
+              )
+              .optional(),
+          },
+          { error: "Copy task_report from the current task." }
+        )
+        .optional(),
       failed_tasks: z
         .array(requiredString("handoff_complete", "failed_tasks input"))
         .min(1)
         .refine((tasks) => new Set(tasks).size === tasks.length, {
           error: "failed_tasks must name distinct implementation inputs",
-        })
-        .optional(),
-      merged_pull_request: z
-        .strictObject({
-          repo: z.string().regex(/^[^/\s]+\/[^/\s]+$/),
-          number: z.number().int().positive(),
-          head: z.string().regex(COMMIT_ID_PATTERN),
-          merge_commit: z.string().regex(COMMIT_ID_PATTERN),
         })
         .optional(),
     })
@@ -272,17 +301,6 @@ export const PhaseOpArguments = z.discriminatedUnion(
         .string({ error: DEFECT_CHECK_REFUSAL })
         .refine((value) => value.trim() !== "", { error: DEFECT_CHECK_REFUSAL })
         .optional(),
-    }),
-    operation("submit_review", {
-      event: z.enum(LEGION_REVIEW_EVENTS, {
-        error: "submit_review's event is approve, request_changes or comment",
-      }),
-      body: z.string({ error: "submit_review's body is text" }).optional(),
-      head: z.string().regex(COMMIT_ID_PATTERN).optional(),
-      comments: z.array(reviewComment, { error: REVIEW_COMMENT_REFUSAL }).optional(),
-      pull_request: reviewedPullRequest.optional(),
-    }).refine((args) => !legionReviewBodyMissing(args.event, args.body), {
-      error: "submit_review's body is required for request_changes and comment",
     }),
   ],
   {
@@ -342,69 +360,45 @@ function hostField(api: SchemaApi<z.ZodType>, name: string, declared: z.core.$Zo
 
 export const PHASE_OP_SENTENCES = {
   readRecord:
-    "read_record returns the record of `issue` from the daemon's record route for that issue, your own issue when you leave `issue` out. " +
-    "A held issue names in `heldFrom` the phase the hold took it out of, and in `holdReason` why it is held when its hold has a reason: " +
-    "`task-stopped` (its owner stopped its task with stop_task). A failed claim carries `failure`: the " +
-    "`cause` word for what failed it, the `detail` sentence beside that word, `at`, when it failed, and " +
-    "`attempts`, the four counts it failed with. A todo written on a root held `task-stopped` starts its task again at its " +
-    "first step (a task that never started waits for its gate and its line, as any task does before its first step). " +
-    "`submittedReviews` lists, newest first, each review the daemon posted as the review App for a claim of the issue (`submit_review`): " +
-    "the pull request (`repo`, `number`), `reviewId`, `event`, the `head` it read, the `claim` and `session` whose review it is, the round's `entry` and `submittedAt`. " +
-    "Nothing else says that a review App review is a role's. ",
+    "read_record reads your issue unless you specify `issue`. " +
+    "For a held issue, `heldFrom` gives the previous phase if known. " +
+    "`holdReason: task-stopped` means the owner stopped a task, or Legion stopped it because a role or model is no longer defined. " +
+    "When a person sets a root held for a stopped task to `todo`, the task restarts at its first step. " +
+    "If it never started, its gate and prerequisites still apply. A missing role or model keeps the task stopped.\n\n" +
+    "Read a failed claim's `failure` for its cause, detail, time and attempt counts.\n\n",
   requestBackwardMove:
-    "request_backward_move returns an issue to an earlier phase (`to`, `reason`, `return_to`, `task`). A phase worker moves its own issue. " +
-    "The architect that owns an issue in accepting moves it, named by `issue`, back to the phase of an earlier step of its task; `task` names the task, and an architect's move that names none is refused TASK_REQUIRED, naming the tasks, where two or more tasks of the issue each have a step that started and has not ended, or two or more stand at accepting. " +
-    "A move back counts no review round: only a review's request for changes or the fail of a step of the type review counts one. " +
-    "A move to `step` goes to the one earlier step that runs as `step`. Where two do, `return_to` names the one, by its place in the task. ",
+    "For a plan with ordered steps, use request_backward_move to return a task to an earlier phase. Set `to` to that phase. Give a `reason`. " +
+    "Phase workers can move only their own issue. The owning architect specifies `issue` to move a task from `accepting`. " +
+    "The architect must specify `task` if multiple tasks have started steps that have not ended, or if multiple tasks are in `accepting`. " +
+    "If multiple earlier steps have phase `step`, set `return_to` to the target step's position, counting from 1. " +
+    "A backward move does not count as a review round. " +
+    "For a retained merge assignment, return only unmerged work with an irreconcilable conflict or a required check that fails on the change alone. " +
+    "Give both conflicting intents or the failing check's evidence in `reason`. " +
+    "For a bound merge task, send conflict evidence directly to the assigned worker who can act. " +
+    "Return a required check that fails on the change alone with the bound task report that handoff_complete describes. Do not use this positional return.\n\n",
   reportDefect:
-    "report_defect (`issue`, `defect`, `head`, and `check` where the defect is about a check) records a defect of the change of `issue`, found once its task's last step passed: " +
-    "`defect` says what is wrong, with its evidence, `head` is the whole commit id the pull request's head stood at when you saw it (" +
+    "report_defect records a defect on an open issue under the daemon's phase or retro authority. It does not end your step. " +
+    "A `Task report identity:` line does not grant that authority. If you have only a bound retro or merge task, send incidental defect evidence to the architect. " +
+    "Specify `issue`. A phase worker can report only on its own issue. " +
+    "The implementer can report in `retro`. The merger can report in `merging`, or in `verifying` until it completes the merge. " +
+    "Other workers can report during an open retro the daemon's phase workflow assigns to them. " +
+    "The owning architect can report in `retro`, `merging` or `verifying`. " +
+    "The architect can also report on a stopped task held from `retro` or `merging`. " +
+    "On the positional path, use `request_backward_move` before these stages to return work for a fix instead of filing a defect for a later change. " +
+    "Put the problem and evidence in `defect` without a Dispatch decision block. " +
+    "Set `head` to the pull request head where you found the defect (" +
     COMMIT_ID_RULE_WORDS +
-    "), " +
-    "and `check` is the block id of the issue's check it is about; the answer is the defect's id, whether the daemon `recorded` it, found it the " +
-    "`same` as one it holds or `joined` it to one, and `nextChange`, the change that will carry it, and the call moves no phase, so go on with your step. " +
-    "The daemon refuses it before the issue's last step passed (DEFECT_BEFORE_LAST_STEP), from a role or an issue that may not report it " +
-    "(DEFECT_CALLER_NOT_ALLOWED), with no text, one too long or one holding a decision block (DEFECT_TEXT_REQUIRED, DEFECT_TEXT_TOO_LONG, " +
-    "DEFECT_TEXT_DECISION_BLOCK), with no head or one that is no full lower-case commit (DEFECT_HEAD_REQUIRED), with a check that is no block id " +
-    "(DEFECT_CHECK_INVALID), on an issue that closed (DEFECT_ISSUE_CLOSED), in a tree that lingers after it left the workflow (TREE_LINGERING), " +
-    "on an issue that already holds twenty open reported defects (DEFECT_LIMIT_REACHED: withdraw one or fold this into one that stands), " +
-    "for a key that is no issue key (INVALID_ISSUE) and for an issue it has not recorded (ISSUE_NOT_FOUND); each refusal records nothing. ",
+    "). If the defect concerns a check, set `check` to its block ID. " +
+    "The result gives the defect ID. Read `nextChange` to see which change carries it. " +
+    "`state` is `recorded` for a new defect, `same` for a matching defect, or `joined` if a check already tracks it. " +
+    "In a retro after a merge into another issue's branch or a join branch, leave requirements covered by an open sibling issue pending. " +
+    "Send only the other unmet requirements to the root architect. " +
+    "On `DEFECT_LIMIT_REACHED`, 20 reported defects are open. Tell the architect if one already covers this defect or can be withdrawn.\n\n",
   readBuild:
-    "read_build reports the build this process runs: the plugin package and version the process loaded, and the contract that build speaks. " +
-    "It also reports the contract the daemon states on its answer to the health route. " +
-    "That contract is null where the daemon stated none, where the daemon refused the health route and where no answer reached this process at all, and a note of its own says which. " +
-    "The two numbers can differ, and the answer shows both. " +
-    "Report the version this call answers, never the one at the plugin's path on the image. " +
-    "In a pod, an Oh My Pi role relaunched onto the daemon's contract loads the build that relaunch installed under the role's own state home, " +
-    "and a Claude Code role installs no plugin: it loads its pod image's own claude-envoy. " +
-    "read_build reads no project state. ",
-  submitReview:
-    "submit_review (`event`: approve, request_changes or comment; `body`; `comments`, each with `path`, `line`, `side` LEFT or RIGHT where it names one, and `body`; `pull_request` with `repo` and `number`; optional `head`) " +
-    "posts your review as the review App on your task's pull request. With `pull_request`, you can name your task's pull request, an open pull request linked to your task, or your assigned pull request. " +
-    "When you do not name a pull request, the tool sends the head your pane read (`LEGION_REVIEW_HEAD`). " +
-    "For a named pull request, `head` is the full commit you read. If you omit it, the daemon uses the head of the reviewer's matching assignment, or the pull request's recorded head if none matches. " +
-    "The daemon clears the exact matching assignment when it records a confirmed review for a named target or returns that review for an identical request. " +
-    "The answer gives the review's `reviewId` and `head`. REVIEW_HEAD_MOVED refuses a head the record has left. " +
-    "The daemon records whose review it is and the head it read, so the review's body carries no marker of either. " +
-    "Only an approval may leave `body` out. Submit the review first, then call handoff_complete with your report. " +
-    "The daemon refuses a role that submits no review this way (REVIEW_ROLE_FORBIDDEN: only the reviewer and a role whose step is of the review type do), " +
-    "an event that is none of the three (REVIEW_EVENT_INVALID), a request for changes or a comment with no body (REVIEW_BODY_REQUIRED), " +
-    "a comment with no path or body, a line below 1 or a side that is neither LEFT nor RIGHT (REVIEW_COMMENT_INVALID), " +
-    "a task with no pull request (REVIEW_NO_PULL_REQUEST), a pull request the review may not be of (REVIEW_PULL_REQUEST_NOT_ASSIGNED), " +
-    "and ambiguous recovery after a lost answer (REVIEW_SUBMISSION_AMBIGUOUS: the review may already be posted). " +
-    "If GitHub did not confirm the review, GITHUB_WRITE_FAILED asks you to submit the same request again. " +
-    "A retry recovers one exact review. If an unknown create has no visible match, wait two minutes before another create is permitted. ",
+    "read_build reports the package and version this process loaded and the API contract it supports. " +
+    "Cite that version instead of the version at a path on disk. " +
+    "If Legion cannot read the daemon's contract, `daemonContract` is null and `daemonContractNote` explains why.\n\n",
 } as const;
-
-export const STALE_ENTRY_INSTRUCTION =
-  "End this turn without completing. The daemon has queued the task of the entry the phase is on to this claim, and it comes as your next prompt. " +
-  "That task is work of its own: do what it asks at the head it names and complete it with a report of its own, never this completion's " +
-  "report, commit or verdict";
-
-export const RUN_SUPERSEDED_INSTRUCTION = "end this turn without completing and tell the architect";
-
-export const NOT_CURRENT_STEP_INSTRUCTION =
-  "end this turn without completing; the daemon sends you any next task itself";
 
 export function legionToolDescription(host: {
   readonly envoyPublish: string;
@@ -412,106 +406,144 @@ export function legionToolDescription(host: {
   readonly after?: string;
 }): string {
   return (
-    "Perform the workflow operation the Legion daemon assigned this role. The daemon advances phases; this tool cannot spawn workers. " +
+    "Report your assigned workflow work with `legion`. Legion starts workers and advances phases.\n\n" +
     (host.before ?? "") +
-    "handoff_complete (phase workers alone: the daemon refuses an architect's completion, with ACCEPTANCE_IS_SIGN_OFF where nothing else refuses it first, since an architect accepts with sign_off, the architect's own operation, and no architect runs on Claude Code; " +
-    "the daemon accepts a completion only from the role working the current step of its task, " +
-    "or a role's first completion of the phase it left, which it records and which moves nothing, " +
-    "and the checking role's report that gives `check_opened_at` and `look_id`, or the report of the retro Legion runs after the close or beside the merge, which only the retro's agent makes) reports this phase complete: `summary` (two sentences for the " +
-    "architect), `verdict` pass|fail from the tester or a role of the issue's plan on a phase completion (the daemon refuses a verdict from " +
-    "any other role there: only a tester or a role of the issue's plan reports a verdict) and pass|pending|fail on a production check report (pending: production does not carry the merge " +
-    "yet, or carries it with a requirement only the deploy can show still unobserved. On the check's last look, pending closes the check as not run). " +
-    "A fail, the tester's or a role of the issue's plan's, may name `return_to`, the place of a step of the task its issue runs, 1 for its first: the step the task goes back " +
-    "to; without it, the task goes back to the first implementation step before the step that failed, and stops where there is none. A completion names it only with the verdict " +
-    "fail (RETURN_TO_NEEDS_FAIL). A place below 1 is refused (INVALID_RETURN_TO), and so is a step the task cannot go back to " +
-    "(RETURN_REFUSED). " +
-    "A testing or review step in a task with no implementer attests its implementation inputs. A failed report names every failed input " +
-    "with `failed_tasks`, a list of task ids; all other inputs passed that read. A multi-input failure without identities is refused " +
-    "(FAILED_TASKS_REQUIRED). Legion returns those of them whose own pull request has not merged to their last implementation step, then asks this step to check the updated inputs in its existing session. " +
-    "When the work you attest reads several inputs, name the unmerged input whose work can carry the fix. " +
-    "Work whose own pull request merged is on main, and no return takes it back: a failure that names only such inputs is refused (FAILED_INPUTS_ON_MAIN), unspent; pass the step instead, a reviewer after approving the pull request, and tell the architect what fails on main. " +
-    "A planning, implementing, testing or reviewing phase completes with `report`, its handoff report: the text of one JSON object of at most " +
-    `${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, holding \`head\`, the commit the work it reports was done against, its whole id of ${COMMIT_ID_RULE_WORDS}, and the fields your role's instructions give. ` +
-    "The daemon writes it as the phase's handoff record on the Dispatch issue, naming your session as the step's, and hands it to the next step. " +
-    "This call reads the phase the daemon's record names for your claim's completion (`completionPhase`), the phase you work or, once the issue has moved on, the one your run left, " +
-    "and sends `commit`, the head your report names; in implementing, the implementer's must be the commit its " +
-    "working copy stands on, `@-`, pushed to its task's branch at origin (`legion/<issue>@origin` for the task that holds the issue's own branch), so push the branch first. " +
-    "If your custom check's brief says to use the issue's working copy for read-only inspection, give `report` as JSON text with `head` set to the commit you checked. The tool sends that commit without opening a task working copy or writing a handoff report. " +
-    "Other plan steps and a retro before the merge omit `report` and send the commit the working copy stands on. A phase you left, completed with no report, sends its working copy commit too. The tool " +
-    `refuses, posting nothing, a \`report\` that is not one JSON object or is longer than ${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, a record of the issue that names no \`completionPhase\` for your claim (upgrade the daemon where it is older than that key; a newer daemon names none where your claim runs no run of the issue), a planning, implementing, testing or reviewing phase you work with no \`report\`, an implement report naming no head, and, in implementing, an ` +
-    "implementer's `@-` not yet on that branch at origin, or an implement report whose head is not that pushed `@-`, each naming the remedy. " +
-    "Once the daemon records the task's pull request merged and GitHub deleted its branch, a completion whose `@-` is the merged head and whose report names it is not refused for that, and one whose `@-` is another commit is refused naming that head. " +
-    "That deleted-branch exception permits completion of the merged work, not resolution of a next change without its own pull request. " +
-    "After GitHub reports a pull request merged, the merger calls handoff_complete with `merged_pull_request`: `repo` (owner/name), `number`, `head` and `merge_commit` from GitHub. This needs only `summary` beside it. The daemon reads GitHub before it records the merge. " +
-    "A production check report gives `check_opened_at` and `look_id`. " +
-    "Copy both from the task of its look, the `Production check of <KEY>` task. " +
-    "`check_opened_at` is the RFC 3339 opening time in that task. Keep its stored microseconds unchanged. " +
-    "`look_id` is the look id in that task. Only that task gives the look id. " +
-    "Only `check_opened_at` selects a check report. Without it, the tool prepares a phase completion, or a retro's report where the rule on retro reports below says so. " +
-    "In `done`, the daemon refuses a call without `check_opened_at` unless the claim serves a retro (CHECK_LOOK_NOT_SERVED). " +
-    "In `verifying`, it refuses a call without `check_opened_at` from a claim that serves a look (CHECK_LOOK_NOT_SERVED). " +
-    "A step's completion gives no `look_id`. This tool refuses a step's completion that gives one. " +
-    "A report carries its verdict and its summary. It carries no `report` and no commit. This tool reads no record first. " +
-    "A pending report gives `wake_at` when it asks for another look. " +
-    "The daemon examines a report in this order and refuses it at the first problem: " +
-    "1. CHECK_NOT_OPEN: no open check matches `check_opened_at`. " +
-    "2. CHECK_ROLE_MISMATCH: the check is the check of another role. " +
-    "3. CHECK_LOOK_ID_REQUIRED: the report gives no `look_id`. " +
-    "4. CHECK_LOOK_NOT_OPEN: the `look_id` is not the id of the current look. " +
-    "Then the daemon refuses a wake on a pass, a fail or the last look (CHECK_WAKE_UNEXPECTED). " +
-    "It refuses a pending on any other look without a wake (CHECK_WAKE_REQUIRED). A report ends no phase. " +
-    `A retro's completion may carry \`plan_rating\` (a whole number from ${LEGION_PLAN_RATING_LEAST} to ${LEGION_PLAN_RATING_MOST}) and \`plan_reason\`, which the retro's task asks for, and the daemon records them. ` +
-    "A completion without them is taken. A rating on any other completion is taken and not recorded. The daemon refuses a malformed rating (PLAN_RATING_INPUT). " +
-    "The report of a retro that Legion runs after the issue's close, or beside the merge, carries `summary` and no `verdict`, no `report` and no commit. " +
-    "The tool sends a completion with no `verdict` as that report only where the daemon's record says your claim serves that retro (`completionRetroReport`) and one of these holds: the completion carries `plan_rating`, the record names no phase for your claim (`completionPhase`), or a root architect sends it. " +
-    "So where the record names a `completionPhase` for your claim, a completion with no rating takes the phase path, since once that report is recorded it is your next phase completion, but a root architect's completion with no `verdict` goes as that retro's report, rated or not. " +
-    "A root architect's completion whose record says its claim serves no retro takes the phase path, rated or not, where the record names the phase retro for it (a run of the line before the retro of no phase, whose retro the root architect does as the owner of a task with no implementation step), and is refused where the record names another phase or none. " +
-    "The daemon refuses the report when that retro is not open (RETRO_NOT_OPEN) or is another agent's (RETRO_AGENT_MISMATCH). " +
-    "The daemon refuses " +
-    "HANDOFF_REPORT_REQUIRED (a phase that ends with a handoff record completed with no `report`), HANDOFF_REPORT_INVALID (a `report` that is not one JSON object, or is too long), " +
-    "HANDOFF_REPORT_UNEXPECTED (a `report` on a completion that ends with no handoff record), " +
-    "HANDOFF_RETRY_CHANGED (this completion was sent before with another report: send it again with the report it first carried), " +
-    "DISPATCH_WRITE_FAILED (Dispatch did not take the record: send the same completion again), " +
-    "HANDOFF_NOT_THE_STEPS_WORKER (another claim of your role works the step: end this turn without " +
-    "completing), " +
-    "HANDOFF_STALE_ENTRY (this completion is of a phase entry behind the one your role's phases row names, because the phase was entered " +
-    `again while your turn ran, and nothing was recorded. ${STALE_ENTRY_INSTRUCTION}), ` +
-    "HANDOFF_RUN_SUPERSEDED (a later refused start of your step supersedes the run this " +
-    `completion is read against, and nothing was recorded; ${RUN_SUPERSEDED_INSTRUCTION}), ` +
-    "HANDOFF_NOT_CURRENT_STEP (this completion is not of your task's own current run at the step it stands at: a run of another " +
-    "of its steps, a role its line has no step for, or a step whose start waits for its agent, and no completion fact " +
-    `was recorded; ${NOT_CURRENT_STEP_INSTRUCTION}), the implementer's completion of implementing with no open ` +
-    "pull request on its task's branch (`legion/<issue>` for the task that holds the issue's own branch) and none recorded " +
-    "merged, or with the open one at another head than its commit (HANDOFF_NO_PULL_REQUEST: for an open one at another head, which " +
-    "the refusal names, with `<copy>` your task's working copy (the directory the `Working copy:` line of your task names, " +
-    '`"$LEGION_WORKSPACE"` for the task that holds the issue\'s own branch) and `<branch>` its branch: when that head holds your ' +
-    'commit, `jj -R <copy> git fetch`, then, if it succeeds, `jj -R <copy> new \'exactly(remote_bookmarks(exact:"<branch>", exact:"origin"), 1)\'`, and complete again with your report\'s `head` set to it; ' +
-    "when your commit is newer, GitHub did not move the pull request onto your push, so carry it with an empty " +
-    "commit of your own (`jj -R <copy> new --no-edit --insert-after @- -m '<issue>: carry the pull request to the pushed commit'`), " +
-    "push it and complete at that new `@-` with a report that names it; one naming a closed pull request is the architect's to " +
-    "decide). " +
-    "For repository work with no own open or eligible merged pull request, open a new one and complete there. " +
-    "For a next change after a retained predecessor merge, with no own pull request and only an external record corrected, " +
-    "send the architect the exact changed record, its version and evidence. Stop without an empty commit, empty pull request or completion claim. " +
-    "The refusal's message names that route's steps, the independent results included. " +
-    "The previous merge does not authorize this completion. " +
-    "A change's own pull request merged before `merging` keeps the ordinary task steps. " +
-    "A refused completion moves nothing. Follow its remedy. Complete again only when that remedy calls for completion. " +
+    "handoff_complete reports the work from your current task. Give `summary`: two sentences for the architect.\n\n" +
+    "If your task has a `Task report identity:` line, copy its entire object into `task_report`. " +
+    "Do not change `run`, `launch`, `binding_id` or `phase`. Keep optional fields as supplied. " +
+    "If the identity includes a source `issue`, keep it inside `task_report`. Do not copy it to the top-level `issue` field. " +
+    "Use the current task's identity only, even if your session received another task. " +
+    "If the task has no identity line, omit `task_report`. The daemon then processes the handoff.\n\n" +
+    "For a bound task, give `verdict: pass` or `verdict: fail` if the task requires a verdict. " +
+    "Review and acceptance tasks require a verdict. " +
+    "For an ordinary bound test task, Dispatch uses the check evidence at the reported revision. " +
+    "For a failed task with multiple attested inputs, give each failed input's task slug in `failed_tasks`. " +
+    "Do not use `return_to` in a task-form plan.\n\n" +
+    "For a bound production task, send `summary`, the copied `task_report` and `verdict: pass` or `verdict: fail`. " +
+    "Set `report` to JSON text with `head` equal to the recorded merge commit named in the brief. " +
+    "Omit `check_opened_at`, `look_id`, `wake_at` and `failed_tasks`. Do not report a verdict without live evidence. " +
+    "If you can name a deadline for another observation, use `declare_wait` with `waiting_on` and `wake_at`.\n\n" +
+    "Dispatch verifies the reporting session against the saved launch. An `accepted` receipt records the report. " +
+    "`applied` means the report took effect. `returned` gives the reason the report did not apply. " +
+    "A `historical` receipt records old work without advancing the current task. " +
+    "If the response is lost, repeat the same call. For a correction, copy the identity from the return notice, including `after_receipt`.\n\n" +
+    "For a plan with ordered steps, Legion can record your first late completion without advancing the phase. " +
+    "Architects use `sign_off` to accept these steps. A root architect can report the retro of a merging task without an implementation step.\n\n" +
+    "On those steps, testers and roles defined by the plan give `verdict` as `pass` or `fail`. Other roles omit `verdict`. " +
+    "Include `return_to` only with `verdict: fail`. Give the target step's position in the task, counting from 1. " +
+    "Without `return_to`, an ordinary failure returns to the earliest implementation step before the failed step. If there is none, the failed step runs again.\n\n" +
+    "A test or review task without implementation checks the implementation tasks that supplied its work. " +
+    "Follow dependencies through tasks without implementation. Stop each path at its first implementation task. " +
+    "List every failed implementation task ID once in `failed_tasks`. " +
+    "Legion records passes for the other inputs except those already back for a fix at the commits you checked. " +
+    "If the step checks only one input, you can omit `failed_tasks` on failure. Legion then uses that input's ID. " +
+    "If only the combined work fails, name an input not on main whose work can carry the fix. " +
+    "On these steps, the built-in reviewer requests changes before completing a failed review and omits `verdict`. " +
+    "For a review role defined by the plan, use `verdict: fail`.\n\n" +
+    "Legion can return a failed input to its last implementation step if its work is not on main. " +
+    "Merging into a join branch or another issue's branch does not put the work on main. " +
+    "Once the repaired inputs are ready, Legion asks the first testing or review step to check the updated inputs in its existing session. " +
+    "On `FAILED_INPUTS_ON_MAIN`, tell the architect what failed on main and pass the step instead. " +
+    "On this retained path, if you are the reviewer and the target is still open, approve it before you complete.\n\n" +
+    "For a plan that uses ordered steps, use the following rules to place subordinate plan blocks. " +
+    "Before completing as a planner, put your `plan_task` blocks in `plan.md` under the owner's task block. Keep that block unchanged. " +
+    "See `dispatch doc-edit --help` for plan writes. " +
+    "Set each block's `parent` to `dispatch://<issue>/artifact/plan-md#b-<task>`. Use the id in your Task: line, or `default` for the project's default task. " +
+    "If your task is `default` and its `:::plan_task{#default}` block is missing, create it at the top level. Use the text of your start task and omit `steps`. " +
+    "Do not set `steps`, `owner` or `merges` on your subordinate blocks.\n\n" +
+    "When you complete `planning`, `implementing`, `testing` or `reviewing`, send `report` as a string containing one JSON object. " +
+    `The limit is ${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes. ` +
+    `Put the full commit ID you worked against in \`head\` (${COMMIT_ID_RULE_WORDS}). Add the fields your role asks for. ` +
+    "In a tester's report, use the head where you tested and recorded results. Do not use a newer head you did not assess. " +
+    "For a bound review or test task, use the revision bound to your launch.\n" +
+    "For a plan with ordered steps, you can use the cleanup head where you recorded valid reused results.\n" +
+    "In an ordinary test handoff, give `implementerProof` with `verdict` (`verified` or `rejected`) and `how`. " +
+    "A missing implementer pass rejects its proof, not your test result. Use `how` to explain missing or inadequate proof. " +
+    "Give `failures` as entries with `check` and `evidence`. If there is no check, name the requirement or test in `check`. Give the count as `failed`. " +
+    "Use the report for the phase you worked, even if the task has moved on. " +
+    "A custom `step` normally omits `report`. Omit `report` for a retro that runs as a phase. The tool reads the working-copy commit. " +
+    "If your custom check's brief says to use the issue's working copy for read-only inspection, give `report` as JSON text with `head` set to the commit you checked. The tool sends that commit without opening a task working copy or writing a handoff report.\n\n" +
+    "For implementation, push your working copy's `@-` to the task branch at `origin`. Set the report's `head` to that commit. " +
+    "When the assignment calls for a pull request, use an open pull request at that head or your task's own pull request with a recorded merge at that head. " +
+    "When you open a pull request for a bound task, include `pull_request` in the JSON `report`. Give its repository and number from GitHub. " +
+    "When the assignment calls only for a push, report the exact head and omit `pull_request`. Leave `task_report` as supplied by the assignment.\n" +
+    "A merge into a join branch or another issue's branch does not qualify. " +
+    "After GitHub deletes a merged branch, a bound task uses the pull request in its task identity. An earlier task uses Dispatch's verified merge for the pull request assigned to its imported launch. " +
+    "Stand on the recorded head and name it in `report`. If the branch has already merged and the earlier launch has no saved pull number, ask the architect to assign the remaining work with the exact pull request. " +
+    "If `@-` differs, preserve your newer work before following the tool's recovery instructions. " +
+    "An early eligible merge keeps the ordinary steps. The previous change's merge cannot complete a new change.\n\n" +
+    "Only a retained merge assignment sends an ordinary summary with `handoff_complete`. " +
+    "Send it before a direct merge or submission to another route, or when queued. This records no merge. " +
+    "A bound merger reporting a confirmed protected merge sends `summary`, its copied `task_report` and `report` with `head` and `pull_request` containing `repository`, `number` and `merge_commit`. " +
+    "Report only the assigned pull request's matching protected merge and finalization in Dispatch. " +
+    "Omit `verdict`, `return_to` and `failed_tasks` from that merge report. " +
+    "The bound report takes no `return_to`. It takes `verdict: fail` only to return the merged work for a required check that fails on the change alone. " +
+    "For that return, send a `summary` that names the failed check and each distinct defect, a `report` whose `head` is the assigned head, and at most the merged task in `failed_tasks`. " +
+    "Send other refusals directly to the assigned worker who can act. " +
+    "If a tester must identify a failed input, the merger sends the protected merge refusal and its cause directly to that tester first. " +
+    "Use Envoy. The message records no refusal in Dispatch's workflow. The tester's report determines the named return. " +
+    "Notify the architect only if it has a decision or no assigned worker can act. " +
+    "For a task with no `Task report identity:` line, report nothing of the merge to Legion: Dispatch records the delivery and Legion reads it from Dispatch. " +
+    "If the response is lost, resend the same report. Do not repeat the merge.\n\n" +
+    "Only for a retained `Production check of <KEY>` look task, copy its `check_opened_at` and `look_id`. " +
+    "Keep the opening time's format (RFC 3339) and microseconds. `check_opened_at` selects the production check path. " +
+    "Use `look_id` only with `check_opened_at`. " +
+    "Use `summary` and a `verdict` of `pass`, `fail` or `pending`. Omit `task_report`, `report`, `return_to` and `failed_tasks`. " +
+    "Report `pending` if production is not running the merge or a requirement still needs evidence from production. " +
+    "Give `wake_at` as an RFC 3339 time with seconds for `pending` before the last look. " +
+    "Omit `wake_at` for `pass` or `fail`, or if the task says this is the last look. " +
+    "A last-look `pending` closes the check as not run. " +
+    "A `pass` or `fail` closes the check. These reports complete no phase.\n\n" +
+    "The daemon first checks the opening time, then the assigned role, then whether `look_id` names the current look. " +
+    "Use the current look task to correct the opening time or ID. Only the assigned role can report. " +
+    "On `CHECK_LOOK_NOT_SERVED`, use the production-check fields if you serve a look in `verifying`. " +
+    "In `done`, the daemon accepts a completion without `check_opened_at` only from the assigned retro agent.\n\n" +
+    "For a retro after the close or beside the merge, the assigned agent sends `summary` without `verdict`, `report` or `failed_tasks`. " +
+    `To rate the plan, send both \`plan_rating\` and \`plan_reason\`. Use an integer from ${LEGION_PLAN_RATING_LEAST} to ${LEGION_PLAN_RATING_MOST} and a nonblank reason of up to ${PLAN_REASON_MOST} characters. ` +
+    "For a bound retro, include its copied `task_report`. The rating applies to the retro that holds the task. " +
+    "On the unbound path, Legion ignores valid ratings on other steps and production checks. A merge report accepts no rating. " +
+    "An unbound retro report may omit the rating. If you also have a phase to complete, include the rating to select the retro report. " +
+    "A root architect's assigned unbound retro report takes priority with or without a rating. " +
+    "If the root architect only has a `retro` phase, complete that phase instead.\n\n" +
+    "If the daemon refuses a compatibility completion:\n" +
+    "- `DISPATCH_WRITE_FAILED`: resend the same completion. `HANDOFF_RETRY_CHANGED`: resend the original report.\n" +
+    "- `HANDOFF_NOT_THE_STEPS_WORKER` or `HANDOFF_NOT_CURRENT_STEP`: end the turn without completing. Legion sends any next task.\n" +
+    "- `HANDOFF_STALE_ENTRY`: your completion refers to a different step start than Legion's record. Follow the refusal and end the turn without completing. " +
+    "Tell the architect if the refusal says your run is ahead of the record. If a new task arrives, do its work afresh and use its normal completion fields.\n" +
+    "- `HANDOFF_RUN_SUPERSEDED`: end the turn without completing and tell the architect.\n" +
+    "- `HANDOFF_NO_PULL_REQUEST`: open a pull request for repository work. If the existing one has another head, follow the refusal's commands. " +
+    "Run them in the working copy named in your task. If the pull request contains your commit, complete at its head. " +
+    "If your pushed commit is newer, push the empty commit the refusal asks for and complete at that new `@-`. " +
+    "Ask the architect what to do if the pull request is closed.\n" +
+    "- If a new change after a recorded merge only corrects an external record, follow the refusal's independent-check instructions. " +
+    "Use that route only if the new change has no pull request. Send the architect the exact record, its version and your evidence. " +
+    "Stop without an empty commit, an empty pull request or a completion claim.\n\n" +
     "ready_for_update answers the daemon's update message on this issue's pod: `round` is the round id that message names, and the " +
     "daemon takes your answer for that round alone. " +
-    "The merger pushes the merge of the base it made. " +
-    "Push every commit you want kept to your task's branch " +
-    "first. Then let each subagent and each background job that you started finish, or stop it. Commit and push what it made " +
-    "before you answer. The daemon replaces the pod and its disk when the round ends. A kept volume stays with its Sandbox " +
-    "through the round, but a reset or a change of its disk shape still deletes it, so push first there too. If the daemon " +
-    "finds work that origin does not hold, it keeps the pod and says so; push that work. A round over a drift that breaks the " +
-    "pod replaces the pod anyway. The round ends at the moment the message " +
-    "names. It can end earlier, once every role has answered, no role is in a turn and each role's last report names no running " +
-    "subagent or background job. No answer delays that moment, and the end of a turn is no answer. If a subagent or a background " +
-    "job finishes after you answer, commit and push what it made. Then call ready_for_update again with the same round. " +
-    "The call ends no phase. The daemon holds your next task until your process comes back on the new pod, in this same session. " +
+    "Treat the time in the message as your deadline. Save work in this order.\n" +
+    "1. Push existing commits you want to keep and deliverable work to your assigned branch if safe and permitted. If you are the merger, include your merge of the base. " +
+    "If you cannot safely use the assigned branch, follow the pod's recovery procedure. Save only your own work on a new branch outside `legion/`. " +
+    "Record the repository, full branch ref and exact commit on the Dispatch task. A recovery push does not deliver work, advance a review or complete a handoff.\n" +
+    "2. Let each subagent and background job you started finish. Stop any that cannot finish by the deadline. " +
+    "Commit and push the output you take into your own work as in step 1. Have each subagent commit and push its own work as in step 1 before you answer.\n" +
+    "3. Answer with `ready_for_update`, then end your turn.\n\n" +
+    "If a subagent or a background job finishes after you answer, save its output as in steps 1 and 2. " +
+    "Answer again with `ready_for_update` and the same `round` before ending that turn. " +
+    "The daemon replaces the pod and its disk when the round ends. A kept volume stays with its Sandbox through the round, " +
+    "but a reset or a change of its disk shape still deletes it, so push first there too. If the daemon finds work that origin does not hold, " +
+    "it keeps the pod and says so. Save your work as in step 1. A round over a drift that breaks the pod replaces the pod anyway. " +
+    "The round ends at the moment the message names. It can end earlier, once every role has answered, no role is in a turn and each role's " +
+    "last report names no running subagent or background job. No answer delays that moment, and the end of a turn is no answer. " +
+    "The call ends no phase. The daemon holds your next task until your process comes back on the new pod, in this same session.\n\n" +
+    "`declare_wait` does not complete a step. For a worker wait, give `waiting_on` and `wake_at`. " +
+    "Use an RFC 3339 time with seconds. Give a time at most 24 hours ahead. A past time is due immediately.\n\n" +
+    "Only the issue's architect can declare or acknowledge a wait on a person. " +
+    "For `declare_wait`, give `wait_id`, `ask_id`, `ask_revision` and `wake_at`. " +
+    "Make a new UUID for `wait_id`. Copy `ask_id` and `ask_revision` from the issue's workflow. Use `wake_at` for the deadline. " +
+    "Use the same `wait_id` on retry. " +
+    "When the wait wakes, call `acknowledge_wait` with `wait_id` and exactly one of `answer_event_id` or `deadline_event_id`. Copy the event ID from the task.\n\n" +
     (host.after ?? "") +
-    `What a later phase needs goes in your report; a question for another live role goes to its role topic with ${host.envoyPublish}.`
+    `Put information for the next step in your report. Ask another live role on its role topic with ${host.envoyPublish}.`
   );
 }
 
@@ -541,6 +573,7 @@ export interface PhaseOpRuntime {
   readonly branchHead: (step: StepCopy) => Promise<string>;
   readonly onWaitDeclared?: (id: string) => void | Promise<void>;
   readonly restart?: DaemonRestartRetry;
+  readonly dispatch?: () => Promise<DispatchClient | undefined>;
 }
 
 export async function mintClaimGrant(
@@ -613,6 +646,15 @@ export async function readBuild(runtime: {
   };
 }
 
+async function architectDispatch(runtime: PhaseOpRuntime): Promise<DispatchClient> {
+  if (runtime.claim.role !== "architect") {
+    throw new Error("Only the architect of this issue can declare or acknowledge a person wait.");
+  }
+  const dispatch = await runtime.dispatch?.();
+  if (!dispatch) throw new Error("Dispatch is not configured for this session.");
+  return dispatch;
+}
+
 export async function executePhaseOp(
   runtime: PhaseOpRuntime,
   input: unknown
@@ -633,6 +675,21 @@ export async function executePhaseOp(
       return { record: await recordFrom(daemon, claim, issue) };
     }
     case "declare_wait": {
+      const { ask_id, ask_revision, wait_id } = args;
+      if (ask_id !== undefined || ask_revision !== undefined || wait_id !== undefined) {
+        if (ask_id === undefined || ask_revision === undefined || wait_id === undefined) {
+          throw new Error("A person wait requires ask_id, ask_revision and wait_id together.");
+        }
+        const dispatch = await architectDispatch(runtime);
+        const wait = await dispatch.writePersonWait(
+          claim.issue,
+          wait_id,
+          { ask_id, ask_revision, deadline: args.wake_at },
+          runtime.restart?.signal
+        );
+        return { wait };
+      }
+      if (!args.waiting_on) throw new Error("declare_wait requires waiting_on for a worker wait");
       const answer = await daemon.declareWait({
         claimToken: claim.claimToken,
         sessionId: claim.sessionID,
@@ -642,6 +699,29 @@ export async function executePhaseOp(
       });
       await runtime.onWaitDeclared?.(answer.wait.id);
       return answer;
+    }
+    case "acknowledge_wait": {
+      const { answer_event_id, deadline_event_id } = args;
+      const eventId = answer_event_id ?? deadline_event_id;
+      if (
+        eventId === undefined ||
+        (answer_event_id !== undefined && deadline_event_id !== undefined)
+      ) {
+        throw new Error("Send exactly one of answer_event_id or deadline_event_id with wait_id.");
+      }
+      const dispatch = await architectDispatch(runtime);
+      const wait = await dispatch.writePersonWait(
+        claim.issue,
+        args.wait_id,
+        {
+          disposition: "received",
+          ...(answer_event_id === undefined
+            ? { deadline_event_id: eventId }
+            : { answer_event_id: eventId }),
+        },
+        runtime.restart?.signal
+      );
+      return { wait };
     }
     case "handoff_complete": {
       const named = args.issue?.trim() ?? "";
@@ -659,6 +739,9 @@ export async function executePhaseOp(
         throw new Error(
           "handoff_complete names return_to without the verdict fail: only the completion of a step that failed, with the verdict fail, names the step its task returns to; send it again without return_to"
         );
+      }
+      if (args.task_report !== undefined) {
+        return completeTaskReport(runtime, args, args.task_report);
       }
       const { plan_rating: planRating, plan_reason: planReason } = args;
       const rating =
@@ -733,30 +816,6 @@ export async function executePhaseOp(
       });
     case "read_build":
       return readBuild(runtime);
-    case "submit_review": {
-      const { comments, pull_request: pullRequest } = args;
-      // biome-ignore lint/complexity/useLiteralKeys: claude-envoy disallows dot access on ProcessEnv.
-      const head =
-        pullRequest === undefined ? (runtime.env ?? process.env)["LEGION_REVIEW_HEAD"] : args.head;
-      if (pullRequest === undefined && (head === undefined || !COMMIT_ID_PATTERN.test(head))) {
-        throw new Error(
-          `submit_review requires LEGION_REVIEW_HEAD, the whole commit your review pane read (${COMMIT_ID_RULE_WORDS}). Use the review pane that supplies legion review-read.`
-        );
-      }
-      return retryWhileDaemonRestarts(
-        "submit_review",
-        async () =>
-          daemon.reviewSubmit({
-            grantId: await mintClaimGrant(daemon, claim),
-            event: args.event,
-            ...(head === undefined ? {} : { head }),
-            body: args.body ?? "",
-            ...(comments === undefined ? {} : { comments }),
-            ...(pullRequest === undefined ? {} : { pullRequest }),
-          }),
-        runtime.restart
-      );
-    }
   }
 }
 
@@ -765,35 +824,178 @@ interface PlanRatingGiven {
   readonly planReason: string;
 }
 
+type Completion = Extract<z.infer<typeof PhaseOpArguments>, { op: "handoff_complete" }>;
+
+export async function replayPendingTaskReports(options: {
+  readonly session: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly dispatch: () => Promise<DispatchClient | undefined>;
+  readonly signal?: AbortSignal;
+  readonly warn: (message: string) => void;
+}): Promise<void> {
+  try {
+    const store = new TaskReportStore(options.env ?? process.env, options.session);
+    await store.replay(options);
+  } catch (error) {
+    if (!options.signal?.aborted) {
+      options.warn(`Could not replay pending task reports: ${messageFor(error)}`);
+    }
+  }
+}
+
+async function completeTaskReport(
+  runtime: PhaseOpRuntime,
+  args: Completion,
+  task: NonNullable<Completion["task_report"]>
+): Promise<Readonly<Record<string, unknown>>> {
+  const { phase } = task;
+  const { role, sessionID } = runtime.claim;
+  const retro = role === "retro" && phase === "step";
+  const body = JSON.parse(args.report ?? "{}");
+  const pull = reportPullRequest.safeParse(body);
+  if (!pull.success) {
+    throw new Error(
+      "A result pull request requires a valid repository and number. Any supplied GitHub IDs must be positive integers."
+    );
+  }
+  const suppliedPull = pull.data.pull_request;
+  const pullRequest =
+    suppliedPull === undefined
+      ? undefined
+      : {
+          repository: suppliedPull.repository,
+          number: suppliedPull.number,
+          ...(suppliedPull.repository_id === undefined
+            ? {}
+            : { repository_id: suppliedPull.repository_id }),
+          ...(suppliedPull.pull_id === undefined ? {} : { pull_id: suppliedPull.pull_id }),
+          ...(suppliedPull.merge_commit === undefined
+            ? {}
+            : { merge_commit: suppliedPull.merge_commit }),
+        };
+  const hasMerge = pullRequest?.merge_commit !== undefined;
+  const merger = role === "merger" && phase === "step";
+  if (
+    (phase !== "planning" &&
+      phase !== "implementing" &&
+      phase !== "testing" &&
+      phase !== "reviewing" &&
+      phase !== "step") ||
+    namesCheck(args) ||
+    args.verdict === "pending" ||
+    args.wake_at !== undefined ||
+    (!retro && args.plan_rating !== undefined)
+  ) {
+    throw new Error(
+      "task_report only reports a regular task. Follow the task's own instructions for production checks, retros and merges."
+    );
+  }
+  if (
+    retro &&
+    (args.verdict !== undefined || args.report !== undefined || args.failed_tasks !== undefined)
+  ) {
+    throw new Error("A retro task report carries no verdict, handoff report or failed_tasks.");
+  }
+  if (hasMerge && !merger) {
+    throw new Error("Only a bound merger can report a pull request's merge commit.");
+  }
+  if (
+    hasMerge &&
+    (args.verdict !== undefined || args.return_to !== undefined || args.failed_tasks !== undefined)
+  ) {
+    throw new Error("A merger reports its protected merge with summary, task_report and report.");
+  }
+  const route = task.report_write_route;
+  if (route !== "reports") throw new Error(TASK_REPORT_CONFIRMATION_REQUIRED);
+  const issue = task.issue ?? runtime.claim.issue;
+  const identity: TaskReportIdentity = [
+    sessionID,
+    issue,
+    task.run,
+    task.launch,
+    task.binding_id,
+    task.after_receipt ?? null,
+  ];
+  const store = new TaskReportStore(runtime.env ?? process.env, sessionID);
+  const callerInput = JSON.stringify({
+    summary: args.summary,
+    verdict: args.verdict,
+    report: args.report,
+    return_to: args.return_to,
+    failed_tasks: args.failed_tasks,
+    plan_rating: args.plan_rating,
+    plan_reason: args.plan_reason,
+  });
+  let pending = store.find(identity, callerInput);
+  const submission = {
+    launch: task.launch,
+    binding_id: task.binding_id,
+    ...(task.after_receipt === undefined ? {} : { after_receipt: task.after_receipt }),
+    summary: args.summary,
+  };
+  if (pending === undefined && hasMerge) {
+    const merge = reportedMerge.safeParse(body);
+    if (!merge.success || pullRequest?.merge_commit === undefined) {
+      throw new Error(
+        "A merger's report must name the pull request and the full head and merge commit IDs."
+      );
+    }
+    pending = store.save(identity, route, callerInput, {
+      ...submission,
+      commit: merge.data.head,
+      pull_request: pullRequest,
+    });
+  } else if (pending === undefined && retro) {
+    const { plan_rating: rating, plan_reason: reason } = args;
+    pending = store.save(identity, route, callerInput, {
+      ...submission,
+      ...(rating === undefined || reason === undefined ? {} : { rating, rating_reason: reason }),
+    });
+  } else if (pending === undefined) {
+    const env =
+      task.issue === undefined
+        ? (runtime.env ?? { LEGION_ISSUE: issue })
+        : { ...runtime.env, LEGION_ISSUE: issue };
+    const { commit, report } = await runtime.handoffReport(
+      {
+        phase,
+        completionPhase: phase,
+        step: taskReportStepCopy(env, phase, task.branch, task.pull_request),
+        deferMissingBookmark: true,
+      },
+      role,
+      args.report
+    );
+    pending = store.save(identity, route, callerInput, {
+      ...submission,
+      ...(args.verdict === undefined ? {} : { verdict: args.verdict }),
+      ...(commit === undefined ? {} : { commit }),
+      ...(report === undefined ? {} : { body: report }),
+      ...(args.return_to === undefined ? {} : { return_to: args.return_to }),
+      ...(args.failed_tasks === undefined ? {} : { failed_tasks: args.failed_tasks }),
+      ...(pullRequest === undefined ? {} : { pull_request: pullRequest }),
+    });
+  }
+  const receipt = await store.send(
+    pending,
+    runtime.dispatch,
+    runtime.dispatch,
+    runtime.restart?.signal
+  );
+  if (receipt === undefined) {
+    throw new Error(
+      "Dispatch is not configured for this session. The task report is saved for replay."
+    );
+  }
+  return receipt;
+}
+
 async function completeHandoff(
   runtime: PhaseOpRuntime,
-  args: Extract<z.infer<typeof PhaseOpArguments>, { op: "handoff_complete" }>,
+  args: Completion,
   rating: PlanRatingGiven | undefined
 ): Promise<Readonly<Record<string, unknown>>> {
   const { daemon, claim } = runtime;
-  if (args.merged_pull_request !== undefined) {
-    if (
-      claim.role !== "merger" ||
-      namesCheck(args) ||
-      args.verdict !== undefined ||
-      args.report !== undefined ||
-      args.wake_at !== undefined ||
-      args.failed_tasks !== undefined ||
-      rating !== undefined
-    ) {
-      throw new Error(
-        "Only the merger may report a merged_pull_request. Send only summary and merged_pull_request."
-      );
-    }
-    const { repo, number, head, merge_commit: mergeCommit } = args.merged_pull_request;
-    return daemon.handoffComplete({
-      grantId: await mintClaimGrant(daemon, claim),
-      summary: args.summary,
-      verdict: "",
-      commit: head,
-      mergedPullRequest: { repo, number, mergeCommit },
-    });
-  }
   const rootArchitect = claim.role === "architect" && claim.issue === claim.tree;
   if (namesCheck(args)) {
     if (rootArchitect) throw new Error(ROOT_COMPLETION_REFUSAL);
@@ -868,8 +1070,26 @@ async function completeHandoff(
       ...rating,
     });
   }
+  const repository = record.repo;
+  const mergedPullForBranch =
+    runtime.dispatch === undefined || repository === undefined
+      ? {}
+      : {
+          mergedPullForBranch: async (branch: string, head: string) =>
+            (await runtime.dispatch?.())?.mergedWorkflowPull(claim.issue, {
+              claim: claim.claimToken,
+              launch: claim.generation,
+              repository,
+              branch,
+              head,
+            }),
+        };
   const report = await runtime.handoffReport(
-    record.tasks === undefined ? record : { ...record, step: claimStep(runtime, record) },
+    {
+      ...record,
+      ...(record.tasks === undefined ? {} : { step: claimStep(runtime, record) }),
+      ...mergedPullForBranch,
+    },
     claim.role,
     args.report
   );

@@ -48,7 +48,7 @@ func (s sqruff) Run(ctx context.Context, env run.Env, side run.Side, _ run.Plan)
 	}
 	docker := onPath("docker")
 
-	out, err := adapterCommand(ctx, side.Root, docker, "sqruff", sqruffVersionCommand(docker, s.image)...)
+	out, err := adapterCommand(ctx, run.Work{Step: "version"}, side.Root, docker, "sqruff", sqruffVersionCommand(docker, s.image)...)
 	if err != nil {
 		return run.Result{}, err
 	}
@@ -57,7 +57,7 @@ func (s sqruff) Run(ctx context.Context, env run.Env, side run.Side, _ run.Plan)
 		return run.Result{}, err
 	}
 
-	out, err = adapterCommand(ctx, side.Root, docker, "sqruff", sqruffCommand(docker, s.image, side.Root, config, side.Files)...)
+	out, err = adapterCommand(ctx, run.Work{Step: "lint"}, side.Root, docker, "sqruff", sqruffCommand(docker, s.image, side.Root, config, side.Files)...)
 	if err != nil {
 		return run.Result{}, err
 	}

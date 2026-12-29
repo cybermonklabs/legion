@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package session
 
 import (
@@ -20,70 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-type reapKnownWrites struct {
-	nats.KeyValue
-	sent, stored, lost atomic.Int64
-	beforeHead         func() error
-	loseHead           atomic.Bool
-}
-
-func (p *reapKnownWrites) wrap(kv bus.KeyValue) bus.KeyValue {
-	p.KeyValue = kv.Legacy()
-	return bus.NewKeyValue(p, watchHandleFor(p, kv.WatchHandle()), kv.Streams())
-}
-func (p *reapKnownWrites) Create(key string, value []byte) (uint64, error) {
-	return p.write(key, func() (uint64, error) { return p.KeyValue.Create(key, value) })
-}
-func (p *reapKnownWrites) Update(key string, value []byte, revision uint64) (uint64, error) {
-	return p.write(key, func() (uint64, error) { return p.KeyValue.Update(key, value, revision) })
-}
-func (p *reapKnownWrites) Put(key string, value []byte) (uint64, error) {
-	return p.write(key, func() (uint64, error) { return p.KeyValue.Put(key, value) })
-}
-func (p *reapKnownWrites) Delete(key string, opts ...nats.DeleteOpt) error {
-	_, err := p.write(key, func() (uint64, error) { return 0, p.KeyValue.Delete(key, opts...) })
-	return err
-}
-func (p *reapKnownWrites) write(key string, call func() (uint64, error)) (uint64, error) {
-	p.sent.Add(1)
-	if key == "ses_reap_heartbeat" && p.beforeHead != nil {
-		if err := p.beforeHead(); err != nil {
-			return 0, err
-		}
-	}
-	revision, err := call()
-	if err == nil {
-		p.stored.Add(1)
-		if key == "ses_reap_heartbeat" && p.loseHead.CompareAndSwap(true, false) {
-			p.lost.Add(1)
-			return 0, nats.ErrTimeout
-		}
-	}
-	return revision, err
-}
-
-type reapEntryDelete struct {
-	nats.KeyValue
-	before func()
-	calls  atomic.Int64
-}
-
-func (p *reapEntryDelete) wrap(kv bus.KeyValue) bus.KeyValue {
-	p.KeyValue = kv.Legacy()
-	return bus.NewKeyValue(p, watchHandleFor(p, kv.WatchHandle()), kv.Streams())
-}
-func (p *reapEntryDelete) Delete(key string, opts ...nats.DeleteOpt) error {
-	p.reached()
-	return p.KeyValue.Delete(key, opts...)
-}
-
-func (p *reapEntryDelete) reached() {
-	p.calls.Add(1)
-	if p.before != nil {
-		p.before()
-	}
-}
 
 type reapHeartbeatRig struct {
 	client             *bus.Client
@@ -110,7 +48,7 @@ func newReapHeartbeatRig(t *testing.T, chunked bool) *reapHeartbeatRig {
 	}
 	r := &reapHeartbeatRig{client: client, stamp: stamp, knownWrites: &reapKnownWrites{}, deletes: &reapEntryDelete{}, met: metrics.New(), logs: &lockedWriter{}}
 	r.counter = r.met.NewCounter("envoy_known_session_reap_writes_total", "Known-record bucket writes sent by the session reaper.")
-	r.registry = reapingRegistry(t, r.client, &clock{}, WithSessionClock(stamp.Now), WithSessionLogger(slog.New(slog.NewTextHandler(r.logs, nil))), WithSessionBucketWrap(r.deletes.wrap))
+	r.registry = reapingRegistry(t, r.client, time.Now, WithSessionClock(stamp.Now), WithSessionLogger(slog.New(slog.NewTextHandler(r.logs, nil))), WithSessionBucketWrap(r.deletes.wrap))
 	r.known = openKnownOn(t, r.client.Conn, stamp.Now, WithKnownSessionTimers(clocktest.New(stamp.Now())), WithKnownSessionBucketWrap(r.knownWrites.wrap),
 		WithKnownSessionTouches(KnownSessionTouches{Sessions: func() []ListedSession { return nil }, Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}))
 	r.knownRows = rawKnown(t, r.client.Conn)
@@ -196,15 +134,19 @@ func TestTheReaperWritesTheDeletedEntrysHeartbeatBeforeTheDelete(t *testing.T) {
 	r.requireHeartbeat(t, r.heartbeat)
 }
 
+func leaveNoRevisions(registry *SessionRegistry) {
+	registry.StopWatch()
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	_, epoch := registry.watcher.Handle()
+	registry.cache.BeginRead(kvwatch.Read{Epoch: epoch + 1})
+}
+
 // If this test fails because it is brittle, delete it.
 func TestAnUnfencedCandidateGetsTheJudgedEntrysHeartbeat(t *testing.T) {
 	t.Parallel()
 	r := newReapHeartbeatRig(t, false)
-	r.registry.StopWatch()
-	r.registry.mu.Lock()
-	_, epoch := r.registry.watcher.Handle()
-	r.registry.cache.BeginRead(kvwatch.Read{Epoch: epoch + 1})
-	r.registry.mu.Unlock()
+	leaveNoRevisions(r.registry)
 	judged := r.heartbeat + (20 * time.Minute).Milliseconds()
 	value, err := json.Marshal(SessionEntry{SessionID: "ses_reap_heartbeat", MachineID: "test-machine", Port: 1, UpdatedAt: judged})
 	if err != nil {
@@ -315,13 +257,14 @@ func TestADeleteAnotherListenerMakesDuringTheReapersKnownWriteReachesOnDelete(t 
 	deletes := &lapseRecorder{}
 	t.Cleanup(r.registry.OnDelete(deletes.record))
 	changes, _ := watchSessionChanges(t, r.registry)
-	var deleted atomic.Bool
+	var deleted, removed atomic.Bool
 	r.knownWrites.beforeHead = func() error {
 		if deleted.CompareAndSwap(false, true) {
 			if err := r.entries.Delete("ses_reap_heartbeat"); err != nil {
 				t.Fatalf("another listener's delete of the entry: %v", err)
 			}
 			awaitSessionChange(t, changes, func(c sessionChange) bool { return c.SessionID == "ses_reap_heartbeat" && !c.live }, "the copy's removal of the entry another listener deleted")
+			removed.Store(true)
 		}
 		return nil
 	}
@@ -330,6 +273,9 @@ func TestADeleteAnotherListenerMakesDuringTheReapersKnownWriteReachesOnDelete(t 
 	}
 	if !deleted.Load() {
 		t.Fatal("the reaper wrote no known record, so no delete landed during that write")
+	}
+	if !removed.Load() {
+		t.Fatal("the pass ended before OnChange reported the copy's removal of the entry another listener deleted")
 	}
 	if got := deletes.read(); !slices.Equal(got, []string{"ses_reap_heartbeat"}) {
 		t.Errorf("OnDelete reported %v, want [ses_reap_heartbeat]: another listener's delete during the reaper's known-record write", got)

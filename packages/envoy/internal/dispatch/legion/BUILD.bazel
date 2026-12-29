@@ -1,6 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # gazelle:build_tags odatrace
+# gazelle:build_tags testhooks
 
 go_library(
     name = "legion",
@@ -29,6 +30,7 @@ go_library(
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/processes",
@@ -49,6 +51,7 @@ go_test(
         "board_rules_test.go",
         "client_test.go",
         "crowded_test.go",
+        "durable_acks_test.go",
         "forced_order_quiet_test.go",
         "golden_state_test.go",
         "hold_takeover_test.go",
@@ -70,6 +73,7 @@ go_test(
         "state_token_test.go",
         "tree_test.go",
         "waiting_line_test.go",
+        "whole_read_hooks_test.go",
         "whole_read_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/legion/legion_test.tsv",
@@ -81,15 +85,17 @@ go_test(
     ],
     deadline = 3600,  # keep
     embed = [":legion"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/envoybus/envoybustest",
+        "//packages/envoy/eventline",
+        "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",

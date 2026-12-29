@@ -25,7 +25,6 @@ func TestLateMergedFailureStillRejoins(t *testing.T) {
 		start.Rows = nil
 		start.Evidence = nil
 		report := msTesterReport("t", "t1", []string{"a"})
-		report.Read = AttestationRead{Task: "t", Position: 1, Entry: 1, Attempt: 1, Head: "t1", Inputs: []Input{{Key: "a", Head: "a1"}}}
 		got, effects := Step(start, NewReport(200, report))
 		if d := recordedDefects(effects); len(d) != 1 || d[0].Task != "a" {
 			t.Fatalf("current failure recorded %+v, want a's defect", d)
@@ -50,7 +49,6 @@ func TestALateFailureOfMergedWorkStandsWithoutMovingSteps(t *testing.T) {
 			t.Parallel()
 			start := doneAttesting(PullRequestMerged, PullRequestOpen)
 			report := cFails("a")
-			report.Read = AttestationRead{}
 			report.Role = role
 			from := Testing
 			if role == Reviewer {
@@ -104,8 +102,7 @@ func TestALateReviewNamingMergedWorkRejoinsOnSettle(t *testing.T) {
 	report := msReviewerReport("c", "c1", "rec-late")
 	report.FailedTasks = []string{"a"}
 	got, effects := Step(start, NewReport(200, report))
-	kinds := slices.DeleteFunc(effectKinds(effects), func(k EffectKind) bool { return k == EffectReadInputs })
-	if want := []EffectKind{EffectRecordDefect, EffectReportStep, EffectStartCarriedTask}; !slices.Equal(kinds, want) {
+	if kinds, want := effectKinds(effects), []EffectKind{EffectRecordDefect, EffectReportStep, EffectStartCarriedTask}; !slices.Equal(kinds, want) {
 		t.Fatalf("late review effects = %v, want its defect, report and carried start: %v", kinds, want)
 	}
 	c := taskIn(t, got, "c")

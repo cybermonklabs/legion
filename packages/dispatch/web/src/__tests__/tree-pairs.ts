@@ -109,6 +109,8 @@ const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "MessageThreadV2.body",
   "PostCorrectionV2.body",
   "ReferenceRowV2.name",
+  "WorkflowAskRead.question",
+  "WorkflowIssueAskRead.question",
 ];
 
 export const TREE_PAIRS = {
@@ -119,14 +121,6 @@ export const TREE_PAIRS = {
 export const TREE_PAIR_KINDS: Readonly<Record<string, readonly string[]>> = {
   "ReferenceTarget.name": ["constraint", "interaction", "lens", "lens_kind", "risk"],
 };
-
-export function pairSchema(pair: string): string {
-  return pair.slice(0, pair.indexOf("."));
-}
-
-export function pairField(pair: string): string {
-  return pair.slice(pair.indexOf(".") + 1);
-}
 
 export const TREE_HOLDERS: Readonly<Record<string, readonly string[]>> = {
   answer: ["asks", "entries"],

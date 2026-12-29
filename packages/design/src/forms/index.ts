@@ -1,3 +1,4 @@
+export { appendIssueRing, issueRing } from "./issue-ring";
 export { Kind, type KindProps } from "./Kind";
 export {
   IssueLink,

@@ -11,6 +11,7 @@ import {
   useParentStatusMove,
 } from "../issue/parent-status/useParentStatusMove";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { useStableMutationOptions } from "../writes/stable-mutation-options";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { type IssueStatus, moveIssue, moveIssueToLane, type PriorityLane } from "./board-model";
 
@@ -101,12 +102,14 @@ export function useBoardMoves(
   };
   const patch = useKeyedWrite({ ...write, scope: { id: `board:${project}` } });
   const placed = useKeyedWrite(write);
-  const check = useMutation({
-    mutationKey: boardMoveMutationKey(project),
-    mutationFn: (turn: () => Promise<void>) => turn(),
-    networkMode: "always",
-    scope: { id: `board:${project}` },
-  });
+  const check = useMutation(
+    useStableMutationOptions({
+      mutationKey: boardMoveMutationKey(project),
+      mutationFn: (turn: () => Promise<void>) => turn(),
+      networkMode: "always",
+      scope: { id: `board:${project}` },
+    })
+  );
   const { mutateAsync: patchMove } = patch;
   const { mutateAsync: placedMove } = placed;
   const { mutateAsync: inScope } = check;

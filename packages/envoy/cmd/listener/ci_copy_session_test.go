@@ -31,7 +31,7 @@ func TestSessionRelaysCICopyReferenceWithoutChangingItsResumeStream(t *testing.T
 			name, maxAge = "expired copy", 100*time.Millisecond
 		}
 		t.Run(name, func(t *testing.T) {
-			rig := newRelayRig(t)
+			rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 			ctx := testwait.Context(t)
 			js := rig.harness.client.JS()
 			if _, err := js.AddStream(&natsgo.StreamConfig{
@@ -82,6 +82,7 @@ func TestSessionRelaysCICopyReferenceWithoutChangingItsResumeStream(t *testing.T
 			rig.subscribe(t, consumerRegistration(follower, "resume", contracts.LegacyAgentSubject(follower), kind))
 			other := startSessionStandIn(t, rig.url, wildcard, answerDone)
 			rig.subscribe(t, consumerRegistration(wildcard, "resume", contracts.LegacyAgentSubject(wildcard), "notifications.github.acme.widgets.>"))
+			rig.relays.setOwned(true)
 			initial := client.receive(t, 1)[0]
 			isReceipt := func(got relayedFrame) bool {
 				return got.seq == receiptSeq && got.item.Topic == receipt.Topic && got.item.Source == receipt.Source &&
@@ -180,10 +181,10 @@ func TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject(t *testing.T) {
 				"ALIAS":     {repositories: []string{"acme/old-widgets"}, readAt: now},
 				"CANONICAL": {repositories: []string{"acme/widgets"}, readAt: now},
 			}}
-			if verdict := edgeFrameVerdict(repositories, "ses_test", []string{"ALIAS"}, alias, got.Data); verdict.action != frameDrop {
+			if verdict := edgeFrameVerdict(repositories, []string{"ALIAS"}, storedScope("ses_test", alias, got.Data)); verdict.action != frameDrop {
 				t.Fatalf("a session with only alias project access received the private copy: %+v", verdict)
 			}
-			if verdict := edgeFrameVerdict(repositories, "ses_test", []string{"CANONICAL"}, alias, got.Data); verdict.action != framePass {
+			if verdict := edgeFrameVerdict(repositories, []string{"CANONICAL"}, storedScope("ses_test", alias, got.Data)); verdict.action != framePass {
 				t.Fatalf("canonical project could not read the mapped alias: %+v", verdict)
 			}
 		})
@@ -201,7 +202,7 @@ func TestRegisteredCIFollowerReplaysCopiesPublishedWhileDisconnected(t *testing.
 	)
 	for _, row := range []string{"just registered", "disconnected", "live-only control"} {
 		t.Run(row, func(t *testing.T) {
-			rig := newRelayRig(t)
+			rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 			js := rig.harness.client.JS()
 			for _, stream := range []natsgo.StreamConfig{
 				{Name: "ENVOY_CI_COPIES", Subjects: []string{"envoy.ci.copies.>"}},
@@ -219,7 +220,7 @@ func TestRegisteredCIFollowerReplaysCopiesPublishedWhileDisconnected(t *testing.
 			}
 			handler := webhook.GitHubHandler(ciLaneSecret, "@legion", "", rig.harness.client, nil,
 				bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
-				webhook.WithCICopies(true, func() int64 { return testCopyEpoch(t, js) }, func(context.Context) {}),
+				webhook.WithCICopies(true, func() int64 { return testCopyEpoch(t, js) }, func(context.Context) (int64, error) { return testCopyEpoch(t, js), nil }),
 				webhook.WithCISessionFollowers(registered))
 			self := contracts.LegacyAgentSubject(session)
 			registerFollowedSession(t, rig.sessionConsumerRig, session, "before-webhook", self, filter)
@@ -253,6 +254,7 @@ func TestRegisteredCIFollowerReplaysCopiesPublishedWhileDisconnected(t *testing.
 			}
 			client := startSessionStandIn(t, rig.url, session, answerDone)
 			rig.subscribe(t, consumerRegistration(session, "after-webhook", self, filter))
+			rig.relays.setOwned(true)
 			first := client.receive(t, 1)[0]
 			second := client.receive(t, 1)[0]
 			if first.item.Topic != copyTopic || first.item.Payload != body || second.item.Topic != receiptTopic || second.seq <= first.seq {

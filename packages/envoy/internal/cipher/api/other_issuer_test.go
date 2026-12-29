@@ -51,7 +51,7 @@ func otherIssuerAnswers(t *testing.T) map[string]string {
 	for _, route := range api.KeySetRoutes() {
 		path := concretePath(route.Pattern)
 		switch route.Class {
-		case api.KeySetOperator:
+		case api.KeySetOperator, api.KeySetHoldRead:
 			answers[route.Method+" "+route.Pattern] = bearer(hold.url, route.Method, path, tokenOf(holdOperatorAccount, "", holdNATSAudience))
 		case api.KeySetService:
 			answers[route.Method+" "+route.Pattern] = bearer(ts.URL, route.Method, path, tokenOf(daemonAccount, "", podAudience))
@@ -99,6 +99,8 @@ func TestEachRouteAnswersAOneIssuerTokenOfAnotherIssuer(t *testing.T) {
 		"GET /v1/nats-hold":                                     "403 not_operator",
 		"GET /v1/nats-hold/cutover":                             "403 not_operator",
 		"GET /v1/nats-hold/records":                             "403 not_operator",
+		"GET /v1/nats/sessions":                                 "403 not_operator",
+		"GET /v1/nats/sessions/{session}/path":                  "403 not_operator",
 		"GET /v1/pending":                                       "401 ACCOUNT_TOKEN_INVALID",
 		"GET /v1/person-signins":                                "401 ACCOUNT_TOKEN_INVALID",
 		"GET /v1/project-repositories":                          "401 ACCOUNT_TOKEN_INVALID",
@@ -127,6 +129,7 @@ func TestEachRouteAnswersAOneIssuerTokenOfAnotherIssuer(t *testing.T) {
 		"PUT /v1/nats-hold":                                     "403 not_operator",
 		"PUT /v1/nats-hold/cutover":                             "403 not_operator",
 		"PUT /v1/nats-hold/records":                             "403 not_operator",
+		"PUT /v1/nats/sessions/{session}/path":                  "403 not_operator",
 	}
 	got := otherIssuerAnswers(t)
 	var mismatched []string

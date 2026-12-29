@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -233,7 +234,13 @@ func (s *server) createComment(w http.ResponseWriter, r *http.Request) {
 }
 
 type commentRecovery struct {
-	CommentID string `json:"comment_id"`
+	CommentID    string `json:"comment_id"`
+	JoinedThread string `json:"joined_thread,omitempty"`
+}
+
+type replayedComment struct {
+	model.Comment
+	JoinedThread string `json:"joined_thread,omitempty"`
 }
 
 func (s *server) replayComment(w http.ResponseWriter, r *http.Request, point commentRecovery, stored []byte) {
@@ -252,7 +259,7 @@ func (s *server) replayComment(w http.ResponseWriter, r *http.Request, point com
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeRefreshed(w, r, http.StatusCreated, stored, hydrated[0])
+	s.writeRefreshed(w, r, http.StatusCreated, stored, replayedComment{Comment: hydrated[0], JoinedThread: point.JoinedThread})
 }
 
 func (s *server) normalizeCommentThreadTarget(
@@ -371,10 +378,10 @@ func (s *server) threadHeadFrom(
 }
 
 func (s *server) describeAsk(
-	ctx context.Context, tx pgx.Tx, owner owner, askID *string,
+	ctx context.Context, q queryer, owner owner, askID *string,
 ) (commentThreadTarget, error) {
 	target := commentThreadTarget{AskID: askID}
-	err := tx.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		select a.question, `+asks.NodeStateOf("a")+`, a.state = '`+asks.StateOpen+`', `+inboxsql.ApprovalMoved+`,
 		       case when a.author->>'kind' = 'session' then a.author->>'id' end
 		from asks a
@@ -546,13 +553,13 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeComment(w, r, owner, input)
+	s.validateAndWriteComment(w, r, owner, input)
 }
 
-func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owner, input commentInput) {
+func (s *server) validateAndWriteComment(w http.ResponseWriter, r *http.Request, owner owner, input commentInput) {
 	input.Body = pmdoc.LineFeeds(input.Body)
 	if input.Suggestion != nil {
-		input.Suggestion.ReplaceWith = pmdoc.LineFeeds(input.Suggestion.ReplaceWith)
+		input.Suggestion.ReplaceWith = lineending.ToLF(input.Suggestion.ReplaceWith)
 	}
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
@@ -588,8 +595,20 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	mentionTargets := parties.targets
+	s.writeComment(w, r, owner, validatedComment{input: input, actor: actor, visibility: visibility, delivery: delivery, parties: parties})
+}
 
+type validatedComment struct {
+	input      commentInput
+	actor      model.Actor
+	visibility string
+	delivery   string
+	parties    commentParties
+}
+
+func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owner, validated validatedComment) {
+	input, actor, visibility, delivery, parties := validated.input, validated.actor, validated.visibility, validated.delivery, validated.parties
+	mentionTargets := parties.targets
 	isSuggestion := input.Suggestion != nil
 	// A suggestion is the one comment write a closed issue refuses (refuseClosed).
 	write := takenWhenClosed
@@ -598,6 +617,11 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	}
 	if len(mentionTargets) > 0 {
 		if err := s.refuseOwnerBeforeResolving(r.Context(), owner, write); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	} else if owner.IssueKey != nil {
+		if err := s.refuseMissingIssueOnPool(r.Context(), *owner.IssueKey); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -644,6 +668,11 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	replyRoot := threadTarget.ReplyRoot
 	turn := threadTarget.replyTurn(actor, input.Turn)
 	rowID := commentRowID()
+	joinedThread, err := joinedThreadBy(r.Context(), tx, actor, threadTarget, rowID)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	markKind := docs.MarkComment
 	if input.Suggestion != nil {
 		markKind = docs.MarkSuggestion
@@ -705,7 +734,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		return
 	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		return queueRequestKeyRecovery(r.Context(), b, commentRecovery{CommentID: rowID})
+		return queueRequestKeyRecovery(r.Context(), b, commentRecovery{CommentID: rowID, JoinedThread: joinedThread})
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -877,7 +906,22 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	comment.Deliveries = attempts
 	WriteJSON(w, http.StatusCreated, withAdvice(commentWriteResponse{
 		shapedComment: newShapedComment(comment, wantsDisplayTrees(r)), AskWaitingOn: waitingOn, People: people,
+		JoinedThread: joinedThread,
 	}, advice))
+}
+
+func joinedThreadBy(ctx context.Context, q queryer, actor model.Actor, target commentThreadTarget, rowID string) (string, error) {
+	if actor.Kind != "session" || target.AskID != nil {
+		return "", nil
+	}
+	if target.ReplyTo == nil {
+		return rowID, nil
+	}
+	state, err := readThreadFollowState(ctx, q, *target.ReplyTo, actor.ID)
+	if err != nil || state.following() {
+		return "", err
+	}
+	return *target.ReplyTo, nil
 }
 
 type issueComment struct {
@@ -886,34 +930,33 @@ type issueComment struct {
 }
 
 func (s *server) queueIssueComment(
-	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, key string, author model.Actor, body string,
+	ctx context.Context, tx pgx.Tx, queue writeQueue, owner owner, author model.Actor, body string,
 ) (*model.Event, string, error) {
-	body = pmdoc.LineFeeds(body)
+	body = lineending.ToLF(body)
 	if strings.TrimSpace(body) == "" {
-		return nil, "", fmt.Errorf("the comment that %s leaves on %s has no body", author.ID, key)
+		return nil, "", fmt.Errorf("the comment that %s leaves on %s%s has no body", author.ID, deref(owner.IssueKey), deref(owner.ArtifactID))
 	}
 	if err := blockBoundError(itemblocks.Check("body", body)); err != nil {
 		return nil, "", err
 	}
 	id := commentRowID()
-	owner := issueOwner(key)
 	comment := model.Comment{
-		ID: id, IssueKey: owner.IssueKey, Author: author, Body: body,
+		ID: id, IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID, Author: author, Body: body,
 		Mentions: []model.Mention{}, Deliveries: []model.CommentDelivery{},
 	}
 	reads, err := readNewComment(ctx, tx, comment)
 	if err != nil {
 		return nil, "", err
 	}
-	stored, err := queueCommentRow(ctx, tx, ledger, &comment, graphstore.VisibilityProject, "", reads)
+	stored, err := queueCommentRow(ctx, tx, queue, &comment, graphstore.VisibilityProject, "", reads)
 	if err != nil {
 		return nil, "", err
 	}
-	references, err := s.queueCommentReferences(ctx, tx, ledger, comment, reads)
+	references, err := s.queueCommentReferences(ctx, tx, queue, comment, reads)
 	if err != nil {
 		return nil, "", err
 	}
-	created, err := s.queueCommentCreated(ctx, tx, ledger, owner, &comment, "", commentThreadTarget{}, "", references, commentResolution{}, stored, reads)
+	created, err := s.queueCommentCreated(ctx, tx, queue, owner, &comment, "", commentThreadTarget{}, "", references, commentResolution{}, stored, reads)
 	return created, body, err
 }
 
@@ -954,7 +997,7 @@ func readNewComment(ctx context.Context, tx pgx.Tx, comment model.Comment) (comm
 }
 
 func queueCommentRow(
-	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, comment *model.Comment, visibility, suggestionKind string, reads commentReads,
+	ctx context.Context, tx pgx.Tx, queue writeQueue, comment *model.Comment, visibility, suggestionKind string, reads commentReads,
 ) (commentStoreWrite, error) {
 	author, err := encodeJSON(comment.Author)
 	if err != nil {
@@ -978,7 +1021,7 @@ func queueCommentRow(
 		return commentStoreWrite{}, err
 	}
 	if !stored.unprojected {
-		if err := ledger.Queue(func(b *store.WriteBatch) error {
+		if err := queue.Queue(func(b *store.WriteBatch) error {
 			graphstore.QueueNodes(b, stored.written)
 			return nil
 		}); err != nil {
@@ -987,7 +1030,7 @@ func queueCommentRow(
 	}
 	nodeKind, nodeAddress := stored.rowNode()
 	quote, occurrence := replyQuote(comment.ReplyBlock)
-	if err := queueExec(ledger, `
+	if err := queueExec(queue, `
 		insert into comments (id, issue_key, artifact_id, author, body, anchor, reply_to, ask_id, turn, suggestion, replies_to_block,
 		                      replies_to_quote, replies_to_occurrence, answers, node_kind, node_address, created_at)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
@@ -998,16 +1041,16 @@ func queueCommentRow(
 	return stored, nil
 }
 
-func (s *server) queueCommentReferences(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, comment model.Comment, reads commentReads) (model.ReferenceChanges, error) {
+func (s *server) queueCommentReferences(ctx context.Context, tx pgx.Tx, queue writeQueue, comment model.Comment, reads commentReads) (model.ReferenceChanges, error) {
 	pending := refs.PendingSource{IssueKey: comment.IssueKey, ArtifactID: comment.ArtifactID, ReplyTo: comment.ReplyTo, AskID: comment.AskID}
 	if comment.Anchor != nil {
 		pending.AnchorArtifactID = &comment.Anchor.ArtifactID
 	}
-	return s.queueItemReferences(ctx, tx, ledger, comment.Author, refs.ItemComment, comment.ID, comment.Body, pending, comment.CreatedAt, true, &reads.item)
+	return s.queueItemReferences(ctx, tx, queue, comment.Author, refs.ItemComment, comment.ID, comment.Body, pending, comment.CreatedAt, true, &reads.item)
 }
 
 func (s *server) queueCommentCreated(
-	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, owner owner, comment *model.Comment, artifactName string,
+	ctx context.Context, tx pgx.Tx, queue writeQueue, owner owner, comment *model.Comment, artifactName string,
 	thread commentThreadTarget, waitingOn string, references model.ReferenceChanges, resolved commentResolution,
 	stored commentStoreWrite, reads commentReads,
 ) (*model.Event, error) {
@@ -1020,7 +1063,7 @@ func (s *server) queueCommentCreated(
 	if comment.AskID != nil {
 		payload.AskSessions = askSessions(reads.followers, thread.AskAuthorSession, comment.Author)
 	}
-	event, err := s.queueLoggedEvent(ledger, owner.event("comment.created", comment.Author, payload),
+	event, err := s.queueLoggedEvent(queue, owner.event("comment.created", comment.Author, payload),
 		events.ThreadLoginsOf(commentThread(*comment)), "comment", comment.ID)
 	if err != nil {
 		return nil, err
@@ -1031,7 +1074,7 @@ func (s *server) queueCommentCreated(
 			return nil, err
 		}
 	}
-	if err := ledger.Queue(func(b *store.WriteBatch) error {
+	if err := queue.Queue(func(b *store.WriteBatch) error {
 		if !stored.unprojected {
 			graphstore.QueueCaused(b, stored.written, graphstore.LatestEvent)
 			if err := graphstore.QueueAuthored(b, graphstore.KindComment, comment.ID, comment.Author, comment.CreatedAt, graphstore.LatestEvent); err != nil {

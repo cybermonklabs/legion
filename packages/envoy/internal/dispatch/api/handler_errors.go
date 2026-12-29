@@ -169,6 +169,12 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteJSON(w, status, conflict.body(code))
 		return
 	}
+	var fileBase *fileBaseMismatch
+	if errors.As(err, &fileBase) {
+		body, status := fileUploadPreconditionBody(r, fileBase.kind, fileBase.name, fileBase.named, fileBase.standing)
+		WriteJSON(w, status, body)
+		return
+	}
 	var deleted *artifactDeletedRefusal
 	if errors.As(err, &deleted) {
 		code, status := refusalPair(r, apicode.ArtifactDeleted)

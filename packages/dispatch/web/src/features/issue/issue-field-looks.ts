@@ -1,4 +1,4 @@
-import type { PageOfIssueSummary } from "@legion/contracts/dispatch-api-v2";
+import type { IssueListPageV2 } from "@legion/contracts/dispatch-api-v2";
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { isPages } from "../../api/corrected-post";
 import { inboxKey, projectDefaultAssigneesQuery } from "../../api/queries";
@@ -148,7 +148,7 @@ function lookOf(
 }
 
 function listRows(data: unknown): readonly IssueSummary[] {
-  if (isPages<IssueSummaryPage | PageOfIssueSummary>(data)) {
+  if (isPages<IssueSummaryPage | IssueListPageV2>(data)) {
     return data.pages.flatMap((page) => ("items" in page ? page.items : page.issues) ?? []);
   }
   return Array.isArray(data) ? (data as IssueSummary[]) : [];
@@ -279,7 +279,7 @@ export function shownOn(
     );
   }
   if (cache === "list") {
-    const shown = (rows: readonly IssueSummary[]) =>
+    const shown = <R extends IssueSummary>(rows: readonly R[]) =>
       mapRows(rows, (row) =>
         showings.reduce(
           (issue, showing) =>
@@ -287,7 +287,7 @@ export function shownOn(
           row
         )
       );
-    if (isPages<IssueSummaryPage | PageOfIssueSummary>(data)) {
+    if (isPages<IssueSummaryPage | IssueListPageV2>(data)) {
       const pages = mapRows(data.pages, (page) => {
         if ("items" in page) {
           const rows = page.items ?? [];

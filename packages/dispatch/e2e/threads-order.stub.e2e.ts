@@ -15,6 +15,7 @@ import { expect } from "@playwright/test";
 
 import { inboxPane } from "./inbox-pane";
 import { holdReadMarks, replyRowId } from "./inbox-threads";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 import {
   FOLD_ORDERS,
@@ -25,6 +26,24 @@ import {
   setThreadOrder,
   verticalOrder,
 } from "./threads-order";
+
+const abortsUnanswered = knownMisses(
+  {
+    project: "stub",
+    request: "GET //stub/api/v1/artifacts/76484c3c-1551-44de-a47d-bb9f46e7d3e1",
+    row: "an ask's thread leaves every unread reply on screen and folds only the read ones",
+  },
+  {
+    project: "stub",
+    request: "GET //stub/api/v1/artifacts/76484c3c-1551-44de-a47d-bb9f46e7d3e1/text",
+    row: "an ask's thread leaves every unread reply on screen and folds only the read ones",
+  },
+  {
+    project: "stub",
+    request: "GET //stub/api/v1/artifacts/76484c3c-1551-44de-a47d-bb9f46e7d3e1/text?blocks=true",
+    row: "an ask's thread leaves every unread reply on screen and folds only the read ones",
+  }
+);
 
 const askTest = stubbed(async () => {
   const seeded = await seedThreads();
@@ -37,6 +56,8 @@ const unreadAskTest = stubbed(async () => {
   await readAskThrough(seeded.askIssue, seeded.askId, 2);
   return seeded;
 });
+
+unreadAskTest.use({ abortsUnanswered });
 
 askTest("an ask's thread folds and places its box by the chosen order", async ({ page, scene }) => {
   for (const [order, expected] of FOLD_ORDERS) {

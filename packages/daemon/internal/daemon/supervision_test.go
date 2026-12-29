@@ -199,8 +199,8 @@ func TestRunLaunchesWithThePromptInstructionsAndSecretsItWasGiven(t *testing.T) 
 	if err != nil {
 		t.Fatalf("boot wrote no deployment instructions: %v", err)
 	}
-	if want := "# Deployment instructions (" + cfg.Project + ")\n\nNever push to main.\n"; string(written) != want {
-		t.Fatalf("deployment instructions = %q, want %q", written, want)
+	if _, body, found := strings.Cut(string(written), "\n\n"); !found || body != "Never push to main.\n" {
+		t.Fatalf("deployment instructions = %q, want a heading before the supplied instructions", written)
 	}
 
 	token := d.spawn(architect())
@@ -209,14 +209,22 @@ func TestRunLaunchesWithThePromptInstructionsAndSecretsItWasGiven(t *testing.T) 
 	if spec.Prompt.DeploymentInstructionsPath != materialized {
 		t.Errorf("the launch reads instructions from %q, want %q", spec.Prompt.DeploymentInstructionsPath, materialized)
 	}
-	if len(spec.Prompt.RolePromptPaths) != 1 {
-		t.Fatalf("role prompts = %v, want one", spec.Prompt.RolePromptPaths)
+	if want := composedRootArchitect(t, cfg.StateDir); !slices.Equal(spec.Prompt.RolePromptPaths, want) {
+		t.Errorf("role prompts = %q, want the root architect's composed parts, %q", spec.Prompt.RolePromptPaths, want)
 	}
-	if prompt, err := os.ReadFile(spec.Prompt.RolePromptPaths[0]); err != nil || string(prompt) != "Reply ready and wait." {
-		t.Errorf("the role prompt file holds %q (%v), want the operator's prompt", prompt, err)
+	shipped := t.TempDir()
+	if _, err := prompts.New(shipped); err != nil {
+		t.Fatalf("write the shipped prompts: %v", err)
 	}
-	if !strings.HasPrefix(spec.Prompt.RolePromptPaths[0], cfg.StateDir+string(filepath.Separator)) {
-		t.Errorf("the role prompt %s is outside the state directory", spec.Prompt.RolePromptPaths[0])
+	for _, path := range spec.Prompt.RolePromptPaths {
+		part := strings.TrimPrefix(path, cfg.StateDir)
+		want, err := os.ReadFile(filepath.Join(shipped, part))
+		if err != nil {
+			t.Fatalf("read the shipped prompt part %s: %v", part, err)
+		}
+		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("the launched role prompt %s holds %q (%v), want the shipped part's %q", part, got, err, want)
+		}
 	}
 	project, _ := claim.ProjectToken(cfg.Project)
 	if want := "`notifications.role." + string(token) + "`"; !strings.Contains(spec.Prompt.Addressing, want) {
@@ -1254,8 +1262,11 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 		want supervise.Event
 	}{
 		{stream.Hello{Claim: token, Generation: 3}, supervise.StreamHello{Claim: token, Generation: 3}},
+		{stream.Hello{Claim: token, Generation: 3, TurnEnds: true}, supervise.StreamHello{Claim: token, Generation: 3, TurnEnds: true}},
 		{stream.TurnStart{Claim: token, DeliveryID: "d1"}, supervise.StreamTurnStart{Claim: token, DeliveryID: "d1"}},
 		{stream.TurnEnd{Claim: token}, supervise.StreamTurnEnd{Claim: token}},
+		{stream.TurnEnd{Claim: token, Number: 3}, supervise.StreamTurnEnd{Claim: token, Number: 3}},
+		{stream.TurnEnd{Claim: token, Number: 3, Generation: 5}, supervise.StreamTurnEnd{Claim: token, Number: 3, Generation: 5}},
 		{stream.ToolStep{Claim: token, Tool: "bash", CallID: "toolu_turn1_0",
 			ArgsBytes: 21, ArgsHash: "1eab1ef18bb109ae", ConnSequence: 4},
 			supervise.StreamToolStep{Claim: token, Tool: "bash", CallID: "toolu_turn1_0",

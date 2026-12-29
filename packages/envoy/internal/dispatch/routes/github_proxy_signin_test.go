@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -31,6 +32,7 @@ func captureDebugLog(t *testing.T) *logBuffer {
 	t.Helper()
 	logged := &logBuffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	t.Cleanup(accesslog.SetOutput(logged))
 	return logged
 }
 
@@ -70,7 +72,7 @@ func heldOnlyBy(t *testing.T, written, line, login string) {
 // request during the sign-in read or during the restricted-member read after it, the request's
 // line reads 499 with accesslog.ClosedByClient's one debug line, no WARN or ERROR line is written.
 //
-//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through captureDebugLog).
+//nolint:paralleltest // captureDebugLog replaces the default logger and accesslog output.
 func TestTheGitHubProxyReadsItsClientsCloseAs499(t *testing.T) {
 	closedRead := func() *http.Request {
 		request := httptest.NewRequest(http.MethodGet, gitHubProxyRead, nil)
@@ -113,9 +115,7 @@ func TestTheGitHubProxyReadsItsClientsCloseAs499(t *testing.T) {
 			handler := row.handler(t)
 			logged := captureDebugLog(t)
 			response, written, line := proxyReadLines(t, logged, handler, closedRead())
-			if !strings.Contains(line, " status=499 ") {
-				t.Errorf("its access-log line does not read status=499: %s", line)
-			}
+			carries(t, line, "status=499")
 			if faults := append(linesHolding(written, " level=WARN "), linesHolding(written, " level=ERROR ")...); len(faults) > 0 {
 				t.Errorf("it wrote %d WARN or ERROR lines for a client that left, want none:\n%s", len(faults), strings.Join(faults, "\n"))
 			}
@@ -138,7 +138,7 @@ func TestTheGitHubProxyReadsItsClientsCloseAs499(t *testing.T) {
 // as docs.LoggedFault renders it, never the error's text, which can name the person: here a login
 // no request carries. A sign-in refused 401 writes no such line.
 //
-//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through captureDebugLog).
+//nolint:paralleltest // captureDebugLog replaces the default logger and accesslog output.
 func TestTheGitHubProxysSignInFailureLogsOneWarnNamingItsCause(t *testing.T) {
 	for _, row := range []struct {
 		name    string
@@ -174,9 +174,7 @@ func TestTheGitHubProxysSignInFailureLogsOneWarnNamingItsCause(t *testing.T) {
 			})
 			logged := captureDebugLog(t)
 			response, written, line := proxyReadLines(t, logged, handler, httptest.NewRequest(http.MethodGet, gitHubProxyRead, nil))
-			if !strings.Contains(line, fmt.Sprintf(" status=%d ", row.answers)) {
-				t.Errorf("its access-log line does not read status=%d: %s", row.answers, line)
-			}
+			carries(t, line, fmt.Sprintf("status=%d", row.answers))
 			if !strings.Contains(response.Body.String(), `"code":"`+row.code+`"`) || response.Code != row.answers {
 				t.Errorf("answered %d %s, want %d %s", response.Code, response.Body.String(), row.answers, row.code)
 			}
@@ -212,7 +210,7 @@ func TestTheGitHubProxysSignInFailureLogsOneWarnNamingItsCause(t *testing.T) {
 // proxy answers 500 and writes one ERROR line that names the cause as docs.LoggedFault renders it,
 // here a passed deadline, and no part of the error's text.
 //
-//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through captureDebugLog).
+//nolint:paralleltest // captureDebugLog replaces the default logger and accesslog output.
 func TestTheGitHubProxysRestrictedMemberReadFailureLogsItsCause(t *testing.T) {
 	handler := storeRouterWith(t, storetest.Open(t), func(*peoplestore.PgPeopleStore) identity.Identity {
 		return signInStub(func(*http.Request) (string, error) { return signedInLogin, nil })
@@ -223,9 +221,7 @@ func TestTheGitHubProxysRestrictedMemberReadFailureLogsItsCause(t *testing.T) {
 	t.Cleanup(cancel)
 	response, written, line := proxyReadLines(t, logged, handler, request.WithContext(passed))
 
-	if !strings.Contains(line, " status=500 ") {
-		t.Errorf("its access-log line does not read status=500: %s", line)
-	}
+	carries(t, line, "status=500")
 	if body := response.Body.String(); response.Code != http.StatusInternalServerError || !strings.Contains(body, `"code":"`+apicode.InternalError.Name()+`"`) {
 		t.Errorf("answered %d %s, want 500 %s", response.Code, body, apicode.InternalError.Name())
 	}

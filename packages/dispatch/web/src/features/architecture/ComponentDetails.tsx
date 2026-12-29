@@ -1,4 +1,4 @@
-import { Badge, IconButton } from "@legion/design/ui";
+import { Badge, Button, IconButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type MouseEventHandler, type ReactNode, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -9,7 +9,6 @@ import type {
   ArchitectureTreeDependency,
   ArchitectureTreeIssue,
 } from "../../api/types";
-import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { Timestamp } from "../../components/list/age";
 import { StatusPill } from "../../components/list/status";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -104,7 +103,7 @@ export function ComponentDetails({
       data-testid="component-details"
       ref={section}
     >
-      <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+      <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1 [overflow-wrap:anywhere]">
         <h2 className={`text-xl font-semibold ${textPrimaryOnSurface}`} id={headingId}>
           {component.title}
         </h2>
@@ -138,14 +137,19 @@ export function ComponentDetails({
           )}
           {done.length === 0 ? null : (
             <div className="mt-2">
-              <DisclosureToggle
-                expanded={showDone}
-                label={`${showDone ? "Hide" : "Show"} ${done.length} done`}
-                onToggle={() => setShowDone((current) => !current)}
-                textClassName={textSecondaryOnSurface}
-              />
+              <Button
+                aria-expanded={showDone}
+                icon={showDone ? "chevron-down" : "chevron-right"}
+                onClick={() => setShowDone((current) => !current)}
+                variant="ghost"
+              >
+                {`${showDone ? "Hide" : "Show"} ${done.length} done`}
+              </Button>
               {showDone ? (
-                <ul aria-label={`Done work on ${component.title}`} className="space-y-1">
+                <ul
+                  aria-label={`Done work on ${component.title}`}
+                  className="space-y-1 xl:any-pointer-coarse:mt-2"
+                >
                   {workRows(done)}
                 </ul>
               ) : null}
@@ -172,7 +176,7 @@ export function ComponentDetails({
         </div>
       )}
       <dl
-        className={`mt-2 grid gap-x-4 gap-y-1 text-sm sm:grid-cols-[auto_1fr] ${textSecondaryOnSurface}`}
+        className={`mt-2 grid gap-x-4 gap-y-1 text-sm [overflow-wrap:anywhere] sm:grid-cols-[auto_1fr] ${textSecondaryOnSurface}`}
       >
         <dt className="font-medium">Repository</dt>
         <dd>
@@ -274,7 +278,7 @@ function WorkRow({
             </TruncatedText>
           </Link>
         </div>
-        <StatusPill>{statusText(issue.status)}</StatusPill>
+        <StatusPill status={issue.status}>{statusText(issue.status)}</StatusPill>
         <Timestamp at={issue.updated_at} className={`text-xs ${textMutedOnSurface}`} />
         {(issue.external_links ?? []).map((link) => (
           <span className="flex items-center" key={link.url}>
@@ -337,7 +341,7 @@ function IssueChildren({
                 {child.key} · {child.title}
               </TruncatedText>
             </Link>
-            <StatusPill>{statusText(child.status)}</StatusPill>
+            <StatusPill status={child.status}>{statusText(child.status)}</StatusPill>
             {placement.kind === "elsewhere" ? (
               <Link
                 className={`text-xs ${textSecondaryOnSurface} ${linkHoverText}`}

@@ -16,12 +16,14 @@ import { type HeldNotifications, holdNotifications } from "../../__tests__/commi
 import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { graphNode } from "../../__tests__/graph-fixture";
 import { focusedName, pressHeld } from "../../__tests__/held-press";
 import { pressAsInputMethod, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
+import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { signedInClient } from "../../__tests__/reloaded-write";
 import { answerIssuePatches, answerRoute } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -29,6 +31,8 @@ import { ApiError, api, NetworkError, type WriteBounds } from "../../api/client"
 import { issueQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
+  GraphEdge,
+  GraphReferences,
   Issue,
   IssueDetails,
   StatusChangeAnswer,
@@ -103,7 +107,7 @@ const details: IssueDetails = {
   last_seen: null,
   open_asks: [],
   progress: { tasks: null, children: null },
-  referenced_by_count: 0,
+  referenced_by_count: null,
   route_holder: null,
   route_status: null,
   route_status_reason: null,
@@ -440,6 +444,8 @@ const issue: IssueDetails = {
   title: "Pin the issue from its header",
 };
 
+const closedIssue: IssueDetails = { ...issue, closed_at: issue.updated_at, status: "done" };
+
 const unpinnedState = stateForIssue(undefined, issue.key);
 
 const unpinned: UserState = { [issue.key]: unpinnedState };
@@ -498,6 +504,7 @@ function renderHeader(client: QueryClient, ui: ReactNode, initialSubscribers: Su
     putIssueState,
     q: within(view.container),
     reads,
+    rerender: view.rerender,
     unmount: () => {
       view.unmount();
       getMyState.mockRestore();
@@ -708,6 +715,52 @@ async function openSubscribers(user: UserEvent): Promise<HTMLElement> {
   return screen.getByRole("button", { name: "Unsubscribe" });
 }
 
+test("Unsubscribe hands the focus on when an earlier read of the subscribers was paused at its landing", async () => {
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockResolvedValue(undefined);
+  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const view = renderHeader(
+    client,
+    <main>
+      <Header state={unpinnedState} />
+    </main>,
+    [planner]
+  );
+  const key = ["subscribers", "CORE-1"];
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const opener = await openSubscribers(view.user);
+    act(() => opener.focus());
+    await view.user.keyboard("{Enter}");
+    act(() =>
+      within(view.q.getByRole("dialog", { name: "Unsubscribe" }))
+        .getByRole("button", { name: "Confirm" })
+        .focus()
+    );
+    view.subscribers.mockResolvedValue([]);
+    await pauseRead(client, key);
+    await view.user.keyboard("{Enter}");
+    await waitFor(() => expect(unsubscribe).toHaveBeenCalledTimes(1));
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(opener).toHaveFocus();
+
+    resumeReads();
+    await waitFor(() => expect(opener).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(
+      view.q.queryByRole("link", { name: "Add one in Settings" })
+    );
+  } finally {
+    resumeReads();
+    stopFixup();
+    view.unmount();
+    client.clear();
+    unsubscribe.mockRestore();
+    agents.mockRestore();
+  }
+});
+
 test("an Unsubscribe the reader stopped is read again, and the read that draws the agent gone hands the focus on", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockRejectedValue(
@@ -858,7 +911,7 @@ test("a choice of the parent-status question hands the focus on once its write l
     await view.user.keyboard("{Enter}");
     const dialog = within(await view.q.findByRole("dialog", { name: "Move CORE-1 to Done?" }));
     const choice = dialog.getByRole("button", { name: "Move them with it" });
-    await waitFor(() => expect(choice).toBeEnabled());
+    await waitFor(() => expect(choice).not.toHaveAttribute("aria-disabled"));
     act(() => choice.focus());
     await view.user.keyboard("{Enter}");
     await waitFor(() => expect(choice).toHaveTextContent("Saving…"));
@@ -928,7 +981,7 @@ test("a choice of the parent-status question that lands with no answer hands the
     await view.user.keyboard("{Enter}");
     const dialog = within(await view.q.findByRole("dialog", { name: "Move CORE-1 to Done?" }));
     const choice = dialog.getByRole("button", { name: "Move them with it" });
-    await waitFor(() => expect(choice).toBeEnabled());
+    await waitFor(() => expect(choice).not.toHaveAttribute("aria-disabled"));
     act(() => choice.focus());
     await view.user.keyboard("{Enter}");
     await waitFor(() => expect(choice).toHaveTextContent("Saving…"));
@@ -1223,6 +1276,136 @@ test.each([
   }
 });
 
+const routeRule = "A message route must be role:[a-z0-9-]+ or session:[0-9a-f-]{16,}.";
+const closedReason = {
+  parent: "This issue is closed. Reopen it to change the parent.",
+  route: "This issue is closed. Reopen it to change the message route.",
+};
+
+function expectRefused(button: HTMLElement, reason: string): void {
+  expect(button).toHaveAttribute("aria-disabled", "true");
+  expect(button).toHaveAccessibleDescription(reason);
+  expect(button).toHaveAttribute("title", reason);
+}
+
+test("Save route is held while the rule refuses the route, says why, and saves it by no press and no Enter in the box", async () => {
+  const view = renderHeldPatch();
+  try {
+    await openIssueDetails(view.user);
+    await view.user.click(view.q.getByRole("button", { name: "Messages default to no route" }));
+    const box = view.q.getByRole("textbox", { name: "Message route" });
+    const save = view.q.getByRole("button", { name: "Save route" });
+    expect(save).not.toHaveAttribute("aria-disabled");
+    await view.user.type(box, "nobody{Enter}");
+    expectRefused(save, routeRule);
+    await view.user.click(save);
+    expect(document.activeElement === save).toBe(true);
+    await view.user.keyboard("{Enter}");
+    expect(box).toBeInTheDocument();
+    expect(view.patch).not.toHaveBeenCalled();
+
+    await view.user.clear(box);
+    await view.user.type(box, "role:a");
+    expect(save).not.toHaveAttribute("aria-disabled");
+    expect(save).not.toHaveAttribute("title");
+  } finally {
+    await view.finish();
+  }
+});
+
+test.each([
+  ["Save route", "Messages default to no route", "Message route", "role:a", closedReason.route],
+  ["Save parent", "None, set parent issue", "Parent", "CORE-2", closedReason.parent],
+])(
+  "%s is held once the issue closes under its editor, and says why",
+  async (name, opener, field, value, reason) => {
+    const view = renderHeldPatch();
+    try {
+      await openIssueDetails(view.user);
+      await view.user.click(view.q.getByRole("button", { name: opener }));
+      await view.user.type(view.q.getByRole("textbox", { name: field }), value);
+      const save = view.q.getByRole("button", { name });
+      expect(save).not.toHaveAttribute("aria-disabled");
+      view.rerender(<Header shown={closedIssue} state={unpinnedState} />);
+      expectRefused(save, reason);
+      await view.user.click(save);
+      expect(save).toBeInTheDocument();
+      expect(view.patch).not.toHaveBeenCalled();
+    } finally {
+      await view.finish();
+    }
+  }
+);
+
+test.each([
+  ["Save route", "Messages default to no route", "Message route", "role:a", /^Messages default to/],
+  ["Save parent", "None, set parent issue", "Parent", "CORE-2", /parent issue$/],
+])(
+  "%s is busy and held in an editor opened again while its write runs",
+  async (name, opener, field, value, again) => {
+    const view = renderHeldPatch();
+    try {
+      await openIssueDetails(view.user);
+      await view.user.click(view.q.getByRole("button", { name: opener }));
+      await view.user.type(view.q.getByRole("textbox", { name: field }), `${value}{Enter}`);
+      await waitFor(() => expect(view.patch).toHaveBeenCalledTimes(1));
+      await view.user.click(
+        within(view.q.getByTestId("issue-details")).getByRole("button", { name: again })
+      );
+      const save = view.q.getByRole("button", { name });
+      expect(save).toHaveAttribute("aria-disabled", "true");
+      expect(save).toHaveAttribute("aria-busy", "true");
+      await view.user.click(save);
+      expect(save).toBeInTheDocument();
+      await view.user.type(view.q.getByRole("textbox", { name: field }), "1{Enter}");
+      expect(save).toBeInTheDocument();
+      expect(view.patch).toHaveBeenCalledTimes(1);
+    } finally {
+      await view.finish();
+    }
+  }
+);
+
+test.each([
+  ["None, set parent issue", null],
+  ["Edit parent issue", "CORE-7"],
+])(
+  "%s on a closed issue takes the focus, says why it is held and opens no editor",
+  async (name, parent) => {
+    const view = renderHeldPatch({ ...closedIssue, parent });
+    try {
+      await openIssueDetails(view.user);
+      const opener = view.q.getByRole("button", { name });
+      expectRefused(opener, closedReason.parent);
+      act(() => opener.focus());
+      expect(document.activeElement === opener).toBe(true);
+      await view.user.keyboard("{Enter}");
+      await view.user.click(opener);
+      expect(view.q.queryByRole("textbox", { name: "Parent" })).toBeNull();
+    } finally {
+      await view.finish();
+    }
+  }
+);
+
+test.each([
+  [639, "Close"],
+  [640, "Close issue"],
+])("at %d px wide, Close issue draws the words %s", async (width, words) => {
+  const { happyDOM } = window as unknown as {
+    happyDOM: { setViewport(size: { width: number }): void };
+  };
+  const was = window.innerWidth;
+  happyDOM.setViewport({ width });
+  const view = renderHeldPatch();
+  try {
+    expect(view.q.getByRole("button", { name: "Close issue" }).textContent).toBe(words);
+  } finally {
+    await view.finish();
+    happyDOM.setViewport({ width: was });
+  }
+});
+
 test("a read of the state asked while the header's pin is out does not put back the unpinned state its answer replaced", async () => {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -1460,6 +1643,67 @@ test.each([
       expect(focusedControl()).toBe(`button ${editor.openerAgain}`);
     } finally {
       unmount();
+    }
+  }
+);
+
+function citation(number: number): GraphEdge {
+  const id = `33333333-3333-4333-8333-${`${number}`.padStart(12, "0")}`;
+  return {
+    created_at: "2026-11-16T10:00:00Z",
+    direction: "in",
+    excerpt: { text: `Citing comment ${number}.` },
+    kind: "mentions",
+    node: graphNode({
+      id,
+      issue_key: "CORE-2",
+      kind: "comment",
+      project: "CORE",
+      ref: `dispatch://CORE-2/comment/${id}`,
+    }),
+    source_seq: number,
+  };
+}
+
+const unknownCitation = { ...citation(99), kind: "cited_by_a_newer_build" } as unknown as GraphEdge;
+
+test.each([
+  ["the rows of a list longer than the new page draws at once", 21],
+  ["none for a list with nothing in it", 0],
+] as const)(
+  "Referenced by names no number until its list is read, and then counts %s",
+  async (_name, count) => {
+    const answer = Promise.withResolvers<GraphReferences>();
+    const getReferences = spyOn(api, "getReferences").mockReturnValue(answer.promise);
+    const { unmount, user } = header();
+    try {
+      const row = within(await openIssueDetails(user)).getByTestId("issue-details-referenced-by");
+      const control = within(row).getByRole("button", { name: "Referenced by" });
+      expect(control.textContent).toBe("Referenced by");
+      expect(control).toHaveAttribute("aria-expanded", "false");
+      expect(getReferences, "the closed list was read").not.toHaveBeenCalled();
+
+      await user.click(control);
+      const list = await screen.findByRole("region", { name: "Referenced by" });
+      expect(control).toHaveAttribute("aria-expanded", "true");
+      expect(control, "the list still loads").toHaveAccessibleName("Referenced by");
+      expect(control.textContent).toBe("Referenced by");
+
+      await act(async () =>
+        answer.resolve({
+          edges: [
+            ...Array.from({ length: count }, (_, index) => citation(index + 1)),
+            unknownCitation,
+          ],
+          node: graphNode({ id: base.key, issue_key: base.key, kind: "issue" }),
+        })
+      );
+      await waitFor(() => expect(control).toHaveAccessibleName(`Referenced by (${count})`));
+      expect(control.textContent).toBe(`Referenced by (${count})`);
+      expect(within(list).queryAllByText(/^Citing comment \d+\.$/)).toHaveLength(count);
+    } finally {
+      unmount();
+      getReferences.mockRestore();
     }
   }
 );

@@ -42,7 +42,6 @@ import {
   DONE,
   inboxPane,
   inboxRow,
-  paneScroller,
   pressChangeAnswer,
   readingView,
   selectedRow,
@@ -53,7 +52,7 @@ import { holdReadMarks, replyRowId } from "./inbox-threads";
 import { specBlockRef } from "./issue-layout-seed-text";
 import { viewportAt } from "./issue-page";
 import { openedRecord, threadsPath } from "./issue-page-threads";
-import { isPhone } from "./reading-pane";
+import { isPhone, PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { standingValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
@@ -131,6 +130,8 @@ interface Surface {
   open(page: Page, seed: AskTodaySeed): Promise<Locator>;
 }
 
+const INBOX_PHONE_SURFACE = `Inbox reading view at ${PHONE_LAYOUT_WIDTH} px`;
+
 const SURFACES: readonly Surface[] = [
   {
     id: (seed) => seed.asks.byOption.id,
@@ -144,10 +145,10 @@ const SURFACES: readonly Surface[] = [
   },
   {
     id: (seed) => seed.asks.byOption.id,
-    name: "Inbox reading view at 1279 px",
+    name: INBOX_PHONE_SURFACE,
     question: ASK_TODAY.optionQuestion,
     async open(page, seed) {
-      await narrow(page);
+      await page.setViewportSize(viewportAt(PHONE_LAYOUT_WIDTH));
       await page.goto("/");
       const row = inboxRow(page, seed.asks.byOption.id);
       await expect(row).toBeVisible();
@@ -476,8 +477,9 @@ test("each surface draws the ask with the one ask body", async ({ page }) => {
         await expect(thread).toContainText(ASK_TODAY.reply);
         await expectOrdered([
           body.getByText(surface.question, { exact: true }).first(),
+          ...options,
+          other,
           thread,
-          body.locator(OPTION).first(),
           body.locator(ANSWER),
         ]);
       }
@@ -816,20 +818,33 @@ test("the reading pane keeps its approval view and the block draws the body with
   await expect(button(approval, "Show diff")).toBeVisible();
 });
 
-async function expectRealOptionDigits(page: Page, row: Locator, card: Locator): Promise<void> {
+async function expectOptionDigits(page: Page, row: Locator, card: Locator): Promise<void> {
   const options = card.locator(OPTION);
   const other = card.getByRole("radio", { exact: true, name: "Other" });
   await expect(options).toHaveCount(2);
-  for (const digit of [1, 2, 3, 4, 5, 6, 7, 8, 9]) {
+  for (const [index, digit] of ["1", "2"].entries()) {
     await row.focus();
-    await page.keyboard.press(String(digit));
-    await expect(options.nth(digit === 1 ? 0 : 1)).toBeChecked();
+    await page.keyboard.press(digit);
+    await expect(options.nth(index)).toBeChecked();
     await expect(other).not.toBeChecked();
   }
+  await row.focus();
+  await page.keyboard.press("3");
+  await expect(other).toBeChecked();
+  for (const digit of ["4", "5", "6", "7", "8", "9"]) {
+    await row.focus();
+    await page.keyboard.press(digit);
+    await expect(other).toBeChecked();
+    await expect(row).toBeFocused();
+  }
+  await page.keyboard.press("2");
+  await expect(options.nth(1)).toBeChecked();
 }
 
-// SLOW(>=2s): the full issue seed and the live document in the Inbox's reading pane, in the
-test("in the Inbox 1 to 9 pick only real options and Enter reaches the box", async ({ page }) => {
+// SLOW(>=2s): load the block question in the split pane, phone view, and drawer.
+test("in the Inbox digits pick the visible choices and the first Enter reaches the box", async ({
+  page,
+}) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
   const data = await seed();
   await wide(page);
@@ -839,12 +854,12 @@ test("in the Inbox 1 to 9 pick only real options and Enter reaches the box", asy
   const card = ask(inboxPane(page), data.records.block);
   const field = card.locator(ANSWER);
   await expect(field, "Enter must reach an already visible field").toBeVisible();
-  await expectRealOptionDigits(page, row, card);
+  await expectOptionDigits(page, row, card);
   await row.focus();
   await page.keyboard.press("Enter");
   await expect(field).toBeFocused();
 
-  await narrow(page);
+  await page.setViewportSize(viewportAt(PHONE_LAYOUT_WIDTH));
   await page.goto("/?assignee=everyone");
   const short = inboxRow(page, data.records.block);
   await expect(short).toBeVisible();
@@ -854,10 +869,7 @@ test("in the Inbox 1 to 9 pick only real options and Enter reaches the box", asy
   await page.keyboard.press("Enter");
   await expect(readingView(page)).toHaveAttribute("data-inbox-reading-row", data.records.block);
   const opened = ask(readingView(page), data.records.block).locator(ANSWER);
-  await expect(opened, "Enter must reach an already visible field").toBeVisible();
-  await expect(paneScroller(page), "the view's scroller holds the focus").toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect(opened).toBeFocused();
+  await expect(opened, "the first Enter opens the question and focuses its answer").toBeFocused();
 
   await wide(page);
   await page.goto("/agents");
@@ -867,7 +879,7 @@ test("in the Inbox 1 to 9 pick only real options and Enter reaches the box", asy
   const drawerCard = ask(drawerRow, id);
   const drawerField = drawerCard.locator(ANSWER);
   await expect(drawerField, "Enter must reach an already visible field").toBeVisible();
-  await expectRealOptionDigits(page, drawerRow, drawerCard);
+  await expectOptionDigits(page, drawerRow, drawerCard);
   await drawerRow.focus();
   await expect(drawerRow).toBeFocused();
   await page.keyboard.press("Enter");
@@ -1191,10 +1203,25 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
       const scope = where === "spec" ? margin(page) : page.locator("#issue-decisions-panel");
       const card = scope.locator(CARD).filter({ hasText: data.decisions.second.heading });
       await expectNothingLater(page, traffic, () => expect(card).toBeVisible());
-      const reads = getPaths(traffic);
       expectReads(traffic, data, where);
+      const allAsks = `/api/v1/issues/${data.key}/asks?state=all`;
+      if (where === "spec") {
+        const cold = new Set(getPaths(traffic));
+        const before = traffic.requests.length;
+        await scope.getByRole("tab", { exact: true, name: "Comments" }).click();
+        await expectNothingLater(page, traffic, () => expect(card).toBeVisible());
+        expect(
+          traffic.requests
+            .slice(before)
+            .filter(({ method, path }) => method === "GET" && !cold.has(path))
+            .map(({ path }) => path),
+          "reaching the margin reads every ask once and nothing else new"
+        ).toEqual([allAsks]);
+      }
+      const reads = getPaths(traffic);
       const text = `/api/v1/artifacts/${data.decisionsDocumentId}/text`;
       if (where !== "spec") expect(reads).not.toContain(text);
+      const beforeChange = traffic.requests.length;
       await button(card, "Change").click();
       await page.mouse.move(0, 0);
       await card.getByRole("textbox", { name: "Your change" }).fill(CHANGE);
@@ -1202,11 +1229,23 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
         expect(card.getByRole("textbox", { name: "Your change" })).toHaveValue(CHANGE)
       );
       expect(getPaths(traffic)).toEqual(reads);
+      expect(
+        traffic.requests
+          .slice(beforeChange)
+          .filter(({ method, path }) => method === "GET" && path === allAsks),
+        `${where}: editing Change sends no all-asks GETs`
+      ).toHaveLength(0);
       traffic.reset();
       const sent = changePost(page, data.key);
       await button(card, "Send change").click();
-      await sent;
-      expect(getPaths(traffic)).toContain(text);
+      await expectNothingLater(page, traffic, async () => {
+        await sent;
+        expect(getPaths(traffic)).toContain(text);
+      });
+      expect(
+        traffic.requests.filter(({ method, path }) => method === "GET" && path === allAsks),
+        `${where}: sending Change sends no all-asks GETs`
+      ).toHaveLength(0);
     } finally {
       await page.close();
     }
@@ -1274,10 +1313,11 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     "/api/v2/me/inbox",
   ]);
   const project = data.key.split("-")[0];
+  const issueRead = `${issue}?artifacts=documents&versions=latest&referenced_by_count=none`;
   const issuePage = new Set([
-    issue,
-    `${issue}/asks?state=all`,
-    `${issue}/comments`,
+    issueRead,
+    `${issue}/asks?state=all&document=${data.specArtifactId}&include_issue_open=1`,
+    `${issue}/comments?artifact=${data.specArtifactId}&limit=100&order=activity`,
     `${api}/me/state`,
     `${api}/projects/${project}/architecture-sources`,
   ]);
@@ -1297,8 +1337,13 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       data.asks.approval.id,
     ].map(askRead)
   );
-  const replyPaneReads = new Set([askRead(data.records.thread), issue, `${issue}/messages`]);
+  const replyPaneReads = new Set([askRead(data.records.thread), issueRead, `${issue}/messages`]);
   const commentThreadRead = `${api}/comments/${data.threads.comment}`;
+  const threadReads = new Set([
+    commentThreadRead,
+    `${issue}/messages/${data.threads.message}`,
+    `${issue}/messages/${data.threads.daemon}`,
+  ]);
   const inbox =
     surface.startsWith("Inbox") || surface.startsWith("reading pane") || surface === "ThreadBody";
   const done = surface.startsWith("Done");
@@ -1306,6 +1351,11 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const specSurface =
     surface === "document ask block" || surface === "comments margin" || surface === "spec";
   const decisionsTab = surface === "decisions";
+  const decisionsRead = specSurface
+    ? `${issue}/decisions?view=spec-marks`
+    : decisionsTab
+      ? `${issue}/decisions`
+      : undefined;
   const citedByPersonAnswer = (sent: URL, path: string) =>
     path === askRead(data.asks.answered) ||
     (sent.pathname === `${api}/references` &&
@@ -1331,12 +1381,12 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     }
     if (inbox) {
       if (surface === "ThreadBody") return replyPaneReads.has(path);
-      if (surface === "Inbox reading view at 1279 px") {
+      if (surface === INBOX_PHONE_SURFACE) {
         return path === askRead(data.asks.byOption.id);
       }
       if (surface === "Inbox drawer") {
         if (path === `${api}/me/asks/by-session`) return true;
-        if (path === commentThreadRead) return true;
+        if (threadReads.has(path)) return true;
         return replyPaneReads.has(path) || askReads.has(path) || path === picture;
       }
       return false;
@@ -1353,8 +1403,8 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     if (askReads.has(path)) return true;
     if (specSurface && document.has(path)) return true;
     if (specSurface && path === askRead(data.decisions.person)) return true;
-    if (specSurface || decisionsTab) {
-      if (path === `${issue}/decisions`) return true;
+    if (decisionsRead !== undefined) {
+      if (path === decisionsRead) return true;
       if (sent.pathname === `${api}/reference-targets`) return true;
       const target = sent.searchParams.get("to");
       if (
@@ -1405,7 +1455,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   }
   if (surface === "ThreadBody") expect(paths).toContain(askRead(data.records.thread));
   if (done) expect(paths).toContain(askRead(data.records.changed));
-  if (decisionsTab || specSurface) expect(paths).toContain(`${issue}/decisions`);
+  if (decisionsRead !== undefined) expect(paths).toContain(decisionsRead);
 }
 
 interface Control {

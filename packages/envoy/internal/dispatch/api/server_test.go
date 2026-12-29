@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
 	"maps"
@@ -31,33 +32,24 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/cievents"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -68,33 +60,52 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerservertest"
+	sharedwait "github.com/sjawhar/envoy/testwait"
 )
 
 const apiTestParallelism = 8
 
-// TestMain sets the package's default -parallel (apiTestParallelism), sends the default log to
+type refusalPanics struct{ store.Conn }
+
+func (c refusalPanics) CheckContext(ctx context.Context, method string) error {
+	if err := c.Conn.CheckContext(ctx, method); err != nil {
+		panic(err)
+	}
+	return nil
+}
+
+func panicOnARefusalAtACut(inner store.Conn) store.Conn { return refusalPanics{Conn: inner} }
+
+// runTests sets the package's default -parallel (apiTestParallelism), sends the default log to
 // a file (sendDefaultLoggerToFile), and runs the tests through the Dispatch harness's Main, which
 // waits for their databases to drop and drops the templates the binary made for itself (Open's,
-// the server's, stays on the server), and through testnats.Main, which removes the shared NATS
-// server used by the CI verification route tests. Each merge-window harness's origin is a copy of
-// the one built for the binary (mergewindowtest.Run). The contract rows' broker databases are each a
+// the server's, stays on the server). Each merge-window harness's origin is a copy of
+// the one built for the binary (mergewindowtest.Main). The contract rows' broker databases are each a
 // test's own (brokerstoretest.URL), dropped in that test's cleanup, so no broker harness wraps the
-// run. Once the tests end it removes the counted test binary that the walks of the list of terms
-// share if they built it under go test (removeCountedWalkBuild). Under Bazel the tests run the
-// binary their target declares and leave it in place.
-func TestMain(m *testing.M) {
+// run. DISPATCH_API_ISSUE_LIST_CORPORA names the issue-list corpora made before the tests
+// (eagerIssueListCorpora), whose seeds then spend the target's time and not a case's.
+// listenerservertest.Run removes the listener binaries that listener_dispatch_sends_test.go builds.
+func runTests(m *testing.M) int {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
+	accesslog.SetOutput(io.Discard)
+	storetest.SetDefaultDecorators(asof.Decorate, panicOnARefusalAtACut)
 	if err := sendDefaultLoggerToFile(); err != nil {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
-	code := storetest.Run(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) })
-	removeCountedWalkBuild()
+	filled, from, err := eagerIssueListCorpora()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
+		return 1
+	}
+	code := listenerservertest.Run(func() int {
+		return storetest.RunEagerFrom(func() int { return mergewindowtest.Main(m) }, from, filled...)
+	})
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
 			strings.Join(undeclared, "\n\t"))
@@ -129,7 +140,12 @@ func TestMain(m *testing.M) {
 			fmt.Fprintf(os.Stderr, "\t%s\n", route)
 		}
 	}
-	os.Exit(code)
+	return code
+}
+
+// TestMain runs the tests under cmdtest.Run, which removes the servers that they built.
+func TestMain(m *testing.M) {
+	os.Exit(cmdtest.Run(func() int { return runTests(m) }))
 }
 
 func sendDefaultLoggerToFile() error {
@@ -159,7 +175,7 @@ func withDocumentService(t testing.TB, input DepsInput) DepsInput {
 	origins := text.ServerOrigins(input.ServerURL, input.ServedOrigins, input.FormerOrigins)
 	documents := docs.New(docs.Deps{Store: input.Store, Events: input.Events, Identity: input.Identity, Origins: origins})
 	testcleanup.Add(t, func() {
-		if err := documents.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, testwait.Context(t), documents); err != nil {
 			t.Errorf("shut the document service down: %v", err)
 		}
 	})
@@ -178,113 +194,63 @@ func TestNewDepsRefusesAnInputWithNoDocumentService(t *testing.T) {
 }
 
 type testServerOptions struct {
-	newIssueLabel            string
-	newIssueSession          string
-	specRoots                string
-	testHooks                bool
-	documentTestHooks        bool
-	searchItemsWorkerRuns    bool
-	servedOrigins            []string
-	formerOrigins            []string
-	pushPublicKey            string
-	pushEndpointOrigins      []string
-	store                    *store.Store
-	ciStamps                 CIStamps
-	telemetry                *telemetry.Reader
-	mergeWindowRepos         []string
-	mergeWindowQueueCaps     mergewindow.QueueCaps
-	noMergeBot               bool
-	conflictWorker           *conflicts.Client
-	app                      *auth.AppConfig
-	githubAPIBase            string
-	resultsGitHubTokenSource githubapp.RepositoryTokenSource
-	githubOAuth              *githuboauth.Client
-	settle                   time.Duration
-	deferBlockIndexBlocks    int
-	documentClock            clock.Clock
-	oidc                     ServiceTokenVerifier
-	admins                   []string
-	accessAccounts           []ServiceSubject
-	privacyStores            PrivacyStores
-	brokerTokens             func(*store.Store) *ciphertoken.Verifier
-	agentSecretsURL          string
-	identity                 identity.Identity
-	identityCache            *identity.Cache
-	identityCacheOff         bool
-	envoyURL                 string
-	envoyTimeout             time.Duration
-	persistence              func(*store.Store) docs.VersionedStore
-	documentSocket           bool
-	documentLogger           *slog.Logger
-	logger                   *slog.Logger
-	agentStream              agentstream.Source
-	agentPublisher           AgentPublisher
-	noAgentPublisher         bool
-	podView                  PodReader
-	embedder                 embed.Embedder
-	answerer                 Answerer
-	answerModel              string
-	files                    files.Store
-	largeFileStorage         string
-	lifetime                 context.Context
-	clock                    clock.Clock
-	credentialCheck          time.Duration
-	noCompactionQueue        bool
-	pageWaits                interface {
-		Sleep(ctx context.Context, d time.Duration) error
-	}
-	takeoverWindow               time.Duration
-	defineBound                  time.Duration
-	tracer                       pgx.QueryTracer
-	liveSocketAge                func() time.Duration
-	liveSocketClock              clock.Clock
-	liveSocketPingClock          clock.Clock
-	goingStreamPollClock         clock.Clock
-	bodyDrainClock               clock.Clock
-	liveKinds                    map[string]liveKind
-	dashboardEntry               string
-	rewriteDefine                *RewriteDefine
-	testModels                   map[string]reviewer.Model
-	buildCommit                  string
-	dashboardAssets              DashboardAssets
-	browserPeers                 bool
-	duplicateBound               time.Duration
-	referencesBound              time.Duration
-	issueMapWalkLimit            int
-	inboxStatementBound          time.Duration
-	searchHedgeAfter             time.Duration
-	searchAddedIssues            bool
-	slotWait                     time.Duration
-	cutStatementBound            time.Duration
-	claimWalkStatement           string
-	claimWalkBound               time.Duration
-	relay                        bool
-	processLiveWindow            time.Duration
-	afterIssueLoad               func(ctx context.Context, key string)
-	relatedBound                 time.Duration
-	metrics                      *metrics.Registry
-	shares                       *accesslog.Shares
-	issueCreateScope             bool
-	outageIssueProjects          []string
-	deployRecorderRows           DeployRecorderRows
-	projectRepositoryReaders     []ServiceSubject
-	sessionMoveConsumers         []ServiceSubject
-	exclusionRosterReaders       map[string]string
-	parentStatusRuleProjects     []string
-	listenerRosterUncached       bool
-	notices                      *pglisten.Hub
-	outboxPublisher              outbox.Publisher
-	ciRecords                    delivery.CIRecords
-	checkStatesCurrentHeadExpiry bool
-	questionMapETagKeys          [][]byte
-	questionBlocksCache          *refs.QuestionBlocksCache
-	questionMapHooks             *questionMapReadHooks
-	graphExcerptLogs             *slog.Logger
-	ciRecord                     *ciRecordRig
-	ciEvidence                   cievents.Reader
-	dispatchChecks               cievents.DispatchChecks
-	githubRate                   *githubrate.Counter
-	stagedCI                     bool
+	testHooks              bool
+	servedOrigins          []string
+	formerOrigins          []string
+	pushPublicKey          string
+	pushEndpointOrigins    []string
+	store                  *store.Store
+	telemetry              *telemetry.Reader
+	settle                 time.Duration
+	documentClock          clock.Clock
+	identity               identity.Identity
+	identityCache          *identity.Cache
+	identityCacheOff       bool
+	envoyURL               string
+	envoyTimeout           time.Duration
+	logger                 *slog.Logger
+	files                  files.Store
+	largeFileStorage       string
+	lifetime               context.Context
+	clock                  clock.Clock
+	credentialCheck        time.Duration
+	takeoverWindow         time.Duration
+	defineBound            time.Duration
+	tracer                 pgx.QueryTracer
+	liveSocketAge          func() time.Duration
+	liveSocketClock        clock.Clock
+	liveSocketPingClock    clock.Clock
+	goingStreamPollClock   clock.Clock
+	bodyDrainClock         clock.Clock
+	horizonClock           clock.Clock
+	routeRequests          *routeRequests
+	liveKinds              map[string]liveKind
+	dashboardEntry         string
+	rewriteDefine          *RewriteDefine
+	testModels             map[string]reviewer.Model
+	buildCommit            string
+	dashboardAssets        DashboardAssets
+	relay                  bool
+	metrics                *metrics.Registry
+	shares                 *accesslog.Shares
+	listenerRosterUncached bool
+	notices                *pglisten.Hub
+	outboxPublisher        outbox.Publisher
+	issuesTestOptions
+	deploysTestOptions
+	documentsTestOptions
+	searchTestOptions
+	checksTestOptions
+	deliveryTestOptions
+	githubTestOptions
+	docsTestOptions
+	identityTestOptions
+	agentsTestOptions
+	postsTestOptions
+	goingTestOptions
+	graphTestOptions
+	asksTestOptions
+	projectsTestOptions
 }
 
 const testTakeoverWindow = 750 * time.Millisecond
@@ -304,6 +270,8 @@ var testSigningKey = auth.SingleSigningKey("signing-key")
 func headerIdentity(database *store.Store) identity.HeaderIdentity {
 	return identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)}
 }
+
+var testServerPeople = []string{"alice", "bob"}
 
 func seedPeople(t testing.TB, database *store.Store, emails ...string) {
 	t.Helper()
@@ -326,10 +294,22 @@ func newTestHandlerWithStore(t *testing.T) (http.Handler, *store.Store) {
 	return handler, database
 }
 
-func newTestHandlerWithTestHooks(t *testing.T) (http.Handler, *store.Store) {
+func countRows(t *testing.T, database *store.Store, statement string, args ...any) int64 {
 	t.Helper()
-	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
-	return handler, database
+	var count int64
+	if err := database.Pool.QueryRow(context.Background(), statement, args...).Scan(&count); err != nil {
+		t.Fatalf("%s: %v", statement, err)
+	}
+	return count
+}
+
+func withAdmittedCaller(t testing.TB, served *server, request *http.Request) *http.Request {
+	t.Helper()
+	actor, human, err := served.optionalActor(request)
+	if err != nil {
+		t.Fatalf("the caller of %s %s does not resolve, so the caller gate would refuse it: %v", request.Method, request.URL.Path, err)
+	}
+	return request.WithContext(context.WithValue(request.Context(), admittedCallerKey{}, resolvedCaller{actor: actor, human: human}))
 }
 
 func testEnvoyAccountTokenFile(t testing.TB, envoyURL string) string {
@@ -338,7 +318,7 @@ func testEnvoyAccountTokenFile(t testing.TB, envoyURL string) string {
 		return ""
 	}
 	path := filepath.Join(t.TempDir(), "envoy-account-token")
-	if err := os.WriteFile(path, []byte("dispatch-test-account-token\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(testEnvoyAccountToken+"\n"), 0o600); err != nil {
 		t.Fatalf("write Dispatch's test account token: %v", err)
 	}
 	return path
@@ -386,160 +366,118 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	}
 	logs := testServerLogger(t)
 	settle := options.settle
-	if options.documentClock == nil && settle == 0 {
+	if settle == 0 && options.documentClock == nil {
 		settle = 20 * time.Millisecond
+	}
+	serverClock := options.clock
+	switch {
+	case serverClock == clock.Real():
+		serverClock = nil
+	case options.relay && serverClock == nil:
+		serverClock = clocktest.Held()
 	}
 	lifetime := options.lifetime
 	if lifetime == nil {
 		lifetime = t.Context()
 	}
 	database := options.store
+	// A database the server's own setup opened is dropped once the test ends, so its document
+	// service's Shutdown leaves the settlements it owes there (docs.Deps.ShutdownLeavesOwedSettlements).
+	// A server on a store the test passes shuts down as a production one does: a parent's database
+	// that a subtest's server ran on, or a template a Fill seeds, is read again after the server.
+	leaveOwed := database == nil
 	if database == nil {
 		database = storetest.Open(t)
 	}
-	if options.ciRecord != nil {
-		options.ciRecord.attach(database.Pool)
-	}
+	checksTestCIRecord(options.checksTestOptions, database)
 	if options.tracer != nil {
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, options.tracer, nil)}
 	}
 	broker := events.NewBroker()
-	var documentPersistence docs.VersionedStore
-	if options.persistence != nil {
-		documentPersistence = options.persistence(database)
-	}
-	var brokerTokens *ciphertoken.Verifier
-	if options.brokerTokens != nil {
-		brokerTokens = options.brokerTokens(database)
-	}
+	documentPersistence := docsTestPersistence(options.docsTestOptions, database)
+	brokerTokens := identityTestBrokerTokens(options.identityTestOptions, database)
 	origins := text.ServerOrigins(testServerURL, options.servedOrigins, options.formerOrigins)
-	var socketIdentity identity.Identity
-	if options.documentSocket || options.browserPeers {
-		socketIdentity = headerIdentity(database)
-	}
+	socketIdentity := docsTestSocketIdentity(options.docsTestOptions, database)
 	var safeDeleteHooks *safedeletehooks.Switches
 	if options.testHooks {
 		safeDeleteHooks = &safedeletehooks.Switches{}
 	}
-	documentService := docs.New(docs.Deps{
+	documentService := docs.New(docsTestServiceDeps(options.docsTestOptions, docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
-		Origins: origins, Logger: cmp.Or(options.documentLogger, logs), DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
-		NoCompactionQueue: options.noCompactionQueue,
-		SafeDeleteHooks:   safeDeleteHooks, TestHooks: options.documentTestHooks,
-	})
+		Origins: origins, Logger: logs, SafeDeleteHooks: safeDeleteHooks,
+		ShutdownLeavesOwedSettlements: leaveOwed, Metrics: options.metrics,
+	}))
 	atEnd(func() {
-		if err := docstest.Shutdown(t, testwait.Context(t), documentService); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
+		finishTestServerCleanup(t, "shutdown document service", documentService.Shutdown)
 	})
-	seedPeople(t, database, "alice", "bob")
+	seedPeople(t, database, testServerPeople...)
 	var people identity.Identity = headerIdentity(database)
 	if options.identity != nil {
 		people = options.identity
 	}
-	agentPublisher := options.agentPublisher
-	switch {
-	case options.noAgentPublisher:
-		agentPublisher = nil
-	case agentPublisher == nil:
-		agentPublisher = NewAgentPublishRecorder()
-	}
-	agentSecretsTokenFile := ""
-	if options.agentSecretsURL != "" {
-		agentSecretsTokenFile = accountTokenFile(t, credentialTestAccountToken)
-	}
-	questionMapKeys := options.questionMapETagKeys
-	if questionMapKeys == nil {
-		questionMapKeys = testSigningKey.Derive(QuestionMapETagKeyInfo)
-	}
+	postsInput := postsTestInput(options.postsTestOptions)
+	identityInput := identityTestInput(t, options.identityTestOptions, brokerTokens)
+	graphInput := graphTestInput(options.graphTestOptions)
 	deps, err := NewDeps(DepsInput{
-		Store:                    database,
-		Identity:                 people,
-		IdentityCache:            options.identityCache,
-		IdentityCacheOff:         options.identityCacheOff,
-		AgentTokens:              sharedAgentTokens(t, "agent-token"),
-		CIStamps:                 options.ciStamps,
-		Telemetry:                options.telemetry,
-		NewIssueLabel:            options.newIssueLabel,
-		NewIssueSession:          options.newIssueSession,
-		SpecForm:                 specFormOn(t, options.specRoots, origins, documentService),
-		ServerURL:                testServerURL,
-		PushPublicKey:            options.pushPublicKey,
-		PushEndpointOrigins:      options.pushEndpointOrigins,
-		ServedOrigins:            options.servedOrigins,
-		FormerOrigins:            options.formerOrigins,
-		Docs:                     documentService,
-		Events:                   broker,
-		MergeWindowRepos:         options.mergeWindowRepos,
-		ConflictWorker:           options.conflictWorker,
-		App:                      options.app,
-		GitHubAPIBase:            options.githubAPIBase,
-		ResultsGitHubTokenSource: options.resultsGitHubTokenSource,
-		GitHubTokenKeys:          testSigningKey,
-		GitHubOAuth:              options.githubOAuth,
-		TestHooksEnabled:         options.testHooks,
-		CredentialCheck:          options.credentialCheck,
-		EnvoyURL:                 options.envoyURL,
-		EnvoyTimeout:             options.envoyTimeout,
-		SafeDeleteHooks:          safeDeleteHooks,
-		EnvoyAccountTokenFile:    testEnvoyAccountTokenFile(t, options.envoyURL),
-		ListenerTakeoverWindow:   cmp.Or(options.takeoverWindow, testTakeoverWindow),
-		DefineBound:              options.defineBound,
-		HorizonStallAfter:        horizontest.StallWarning,
-		HorizonWarnEvery:         horizontest.StallWarning,
-		OIDC:                     options.oidc,
-		Admins:                   options.admins,
-		AccessAccounts:           options.accessAccounts,
-		PrivacyStores:            options.privacyStores,
-		BrokerTokens:             brokerTokens,
-		AgentSecretsURL:          options.agentSecretsURL,
-		AgentSecretsTokenFile:    agentSecretsTokenFile,
-		AgentStream:              options.agentStream,
-		AgentPublisher:           agentPublisher,
-		Embedder:                 options.embedder,
-		Answerer:                 options.answerer,
-		AnswerModel:              options.answerModel,
-		Files:                    options.files,
-		PodView:                  options.podView,
-		LargeFileStorage:         options.largeFileStorage,
-		DashboardEntry:           options.dashboardEntry,
-		RewriteDefine:            options.rewriteDefine,
-		TestModels:               options.testModels,
-		BuildCommit:              options.buildCommit,
-		QuestionMapETagKeys:      questionMapKeys,
-		DashboardAssets:          options.dashboardAssets,
-		Metrics:                  options.metrics,
-		Shares:                   options.shares,
-		IssueCreateScope:         options.issueCreateScope,
-		OutageIssueProjects:      options.outageIssueProjects,
-		DeployRecorderRows:       options.deployRecorderRows,
-		ProjectRepositoryReaders: options.projectRepositoryReaders,
-		SessionMoveConsumers:     options.sessionMoveConsumers,
-		ExclusionRosterReaders:   options.exclusionRosterReaders,
-		SearchHedgeAfter:         options.searchHedgeAfter,
-		SearchAddedIssues:        options.searchAddedIssues,
-		ParentStatusRule:         ParentStatusRule{projects: slices.Sorted(slices.Values(options.parentStatusRuleProjects))},
-		ListenerRosterUncached:   options.listenerRosterUncached,
-		MergeWindowQueueCaps:     options.mergeWindowQueueCaps,
-		Clock:                    options.clock,
-		Logger:                   cmp.Or(options.logger, logs),
-		CIEvidence:               options.ciEvidence,
-		DispatchChecks:           options.dispatchChecks,
-		GitHubRate:               options.githubRate,
-
-		StagedCI:                     options.stagedCI,
-		CIRecords:                    options.ciRecords,
-		CheckStatesCurrentHeadExpiry: options.checkStatesCurrentHeadExpiry,
+		Store:                  database,
+		Identity:               people,
+		IdentityCache:          options.identityCache,
+		IdentityCacheOff:       options.identityCacheOff,
+		AgentTokens:            sharedAgentTokens(t, "agent-token"),
+		ChecksDepsInput:        checksTestInput(options.checksTestOptions),
+		Telemetry:              options.telemetry,
+		IssuesDepsInput:        issuesTestInput(options.issuesTestOptions),
+		DocumentsDepsInput:     documentsTestInput(t, options.documentsTestOptions, origins, documentService),
+		ServerURL:              testServerURL,
+		PushPublicKey:          options.pushPublicKey,
+		PushEndpointOrigins:    options.pushEndpointOrigins,
+		ServedOrigins:          options.servedOrigins,
+		FormerOrigins:          options.formerOrigins,
+		Docs:                   documentService,
+		Events:                 broker,
+		DeliveryDepsInput:      deliveryTestInput(options.deliveryTestOptions),
+		GitHubDepsInput:        githubTestInput(options.githubTestOptions),
+		TestHooksEnabled:       options.testHooks,
+		CredentialCheck:        options.credentialCheck,
+		EnvoyURL:               options.envoyURL,
+		EnvoyTimeout:           options.envoyTimeout,
+		SafeDeleteHooks:        safeDeleteHooks,
+		EnvoyAccountTokenFile:  testEnvoyAccountTokenFile(t, options.envoyURL),
+		ListenerTakeoverWindow: cmp.Or(options.takeoverWindow, testTakeoverWindow),
+		DefineBound:            options.defineBound,
+		HorizonStallAfter:      horizontest.StallWarning,
+		HorizonWarnEvery:       horizontest.StallWarning,
+		IdentityDepsInput:      identityInput,
+		AgentsDepsInput:        agentsTestInput(options.agentsTestOptions),
+		PostsDepsInput:         postsInput,
+		SearchDepsInput:        searchTestInput(options.searchTestOptions),
+		GoingDepsInput:         goingTestInput(options.goingTestOptions),
+		Files:                  options.files,
+		LargeFileStorage:       options.largeFileStorage,
+		DashboardEntry:         options.dashboardEntry,
+		RewriteDefine:          options.rewriteDefine,
+		TestModels:             options.testModels,
+		BuildCommit:            options.buildCommit,
+		GraphDepsInput:         graphInput,
+		DashboardAssets:        options.dashboardAssets,
+		Metrics:                options.metrics,
+		Shares:                 options.shares,
+		DeploysDepsInput:       deploysTestInput(options.deploysTestOptions),
+		ProjectsDepsInput:      projectsTestInput(options.projectsTestOptions),
+		ListenerRosterUncached: options.listenerRosterUncached,
+		Clock:                  serverClock,
+		Logger:                 cmp.Or(options.logger, logs),
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	deps.LiveSocketAge = options.liveSocketAge
-	deps.SearchItemsWorkerRuns = options.searchItemsWorkerRuns
+	searchTestDeps(options.searchTestOptions, &deps)
 	deps.LiveSocketClock = options.liveSocketClock
 	deps.LiveSocketPingClock = options.liveSocketPingClock
 	deps.GoingStreamPollClock = options.goingStreamPollClock
 	deps.BodyDrainClock = options.bodyDrainClock
+	deps.HorizonClock = options.horizonClock
 	test, isTest := t.(*testing.T)
 	relaying := isTest && options.relay && options.notices == nil
 	var notices *noticeHub
@@ -547,39 +485,27 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		notices = newNoticeHub(database)
 	}
 	deps.Notices = options.notices
-	if options.pageWaits != nil {
-		deps.Attributor.WithPageWaits(options.pageWaits)
-	}
-	if options.noMergeBot {
-		deps.MergeBot = nil
-	}
+	deliveryTestDeps(options.deliveryTestOptions, &deps)
 	mux := http.NewServeMux()
 	registered := deps
 	registered.Docs = contentWriteRecorder{Service: documentService}
 	if notices != nil {
 		registered.Notices = notices.hub
 	}
-	served := register(routeCounting{mux}, lifetime, registered)
+	served := register(routeCounting{mux, options.routeRequests}, lifetime, registered)
 	maps.Copy(served.liveKinds, options.liveKinds)
-	served.duplicateBound = options.duplicateBound
-	served.referencesBound = cmp.Or(options.referencesBound, testReferencesClosureBound)
-	if options.issueMapWalkLimit > 0 {
-		served.issueMapWalkLimit = options.issueMapWalkLimit
-	}
-	served.inboxStatementBound = options.inboxStatementBound
-	served.cutStatementBound = options.cutStatementBound
-	served.slotWait = options.slotWait
-	served.claimWalkStatement = options.claimWalkStatement
-	served.claimWalkBound = options.claimWalkBound
-	served.processLiveWindow = options.processLiveWindow
-	served.afterIssueLoad = options.afterIssueLoad
-	if options.questionBlocksCache != nil {
-		served.questionBlocksCache = options.questionBlocksCache
-	}
-	served.questionMapHooks = options.questionMapHooks
-	served.graphExcerptLogs = cmp.Or(options.graphExcerptLogs, logs)
-	served.withRelatedBound(options.relatedBound)
-	registerQuietServerUntil(atEnd, database, served, documentService, mux, relaying)
+	issuesTestServed(options.issuesTestOptions, served)
+	graphTestServed(options.graphTestOptions, served)
+	issuesTestIssueMapLimit(options.issuesTestOptions, served)
+	asksTestServed(options.asksTestOptions, served)
+	searchTestServed(options.searchTestOptions, served)
+	issuesTestClaimWalk(options.issuesTestOptions, served)
+	checksTestServed(options.checksTestOptions, served)
+	issuesTestIssueLoad(options.issuesTestOptions, served)
+	graphTestQuestionMaps(options.graphTestOptions, served, logs)
+	searchTestRelatedBound(options.searchTestOptions, served)
+	documentClock, _ := options.documentClock.(*clocktest.Fake)
+	registerQuietServerUntil(atEnd, database, served, documentService, documentClock, mux, relaying)
 	atEnd(func() { waitBackgroundOf(t, served) })
 	if relaying {
 		notices.runUntil(test, atEnd)
@@ -660,19 +586,57 @@ func (h testServerHandler) WithGroup(name string) slog.Handler {
 	}
 }
 
-func waitBackgroundOf(t testing.TB, served *server) {
-	releaseHeld(t)
-	test, ok := t.(*testing.T)
-	if !ok {
-		served.waitBackground()
+func finishTestServerCleanup(t testing.TB, what string, finish func(context.Context) error) {
+	t.Helper()
+	end, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		if err := finish(context.Background()); err != nil {
+			t.Errorf("%s: %v", what, err)
+		}
 		return
 	}
-	waited := make(chan struct{})
-	go func() {
+	began := time.Now()
+	share := testwait.CleanupShare()
+	deadline := testwait.DeadlineGivingUpAt(end)
+	if late := began.Add(share); late.After(end) {
+		end = late
+	}
+	report := share / 2
+	if latest := deadline.Add(-share - report); latest.Before(end) {
+		end = latest
+	}
+	waitEnd := end.Add(report)
+	ctx, cancel := context.WithDeadline(context.Background(), end)
+	defer cancel()
+	finished := make(chan error, 1)
+	go func() { finished <- finish(ctx) }()
+	err, answered := testwait.Within(finished, time.Until(waitEnd))
+	if !answered {
+		sharedwait.Fail(t, fmt.Sprintf("testwait: %s: %s did not return within its cleanup allowance", t.Name(), what),
+			sharedwait.Wait{What: what, Began: began, End: waitEnd,
+				EndDescription: sharedwait.DeadlineLess(deadline.Sub(waitEnd))})
+		return
+	}
+	if err != nil {
+		t.Errorf("%s: %v", what, err)
+	}
+}
+
+func waitBackgroundOf(t testing.TB, served *server) {
+	t.Helper()
+	releaseHeld(t)
+	finishTestServerCleanup(t, "wait for the server's background work", func(context.Context) error {
 		served.waitBackground()
-		close(waited)
-	}()
-	testwait.Receive(test, "the server's background work to end", waited)
+		return nil
+	})
+}
+
+// registerJoined registers a server on mux with deps for the rest of the test, as Register does on
+// the test's context, and waits out its background work at the test's end (waitBackgroundOf).
+func registerJoined(t testing.TB, mux RouteMux, deps Deps) {
+	t.Helper()
+	served := register(mux, t.Context(), deps)
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 }
 
 func directServer(deps Deps) *server {
@@ -808,7 +772,7 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	rows, err := database.Pool.Query(ctx, `
 		select tablename from pg_tables
 		where schemaname = 'public'
-		  and tablename <> 'duty_holds'
+		  and tablename not in ('duty_holds', 'duty_lease_generations')
 	`)
 	if err != nil {
 		t.Fatalf("list tables: %v", err)
@@ -828,10 +792,11 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 			rows = `(select to_jsonb(e) - array['published_at', 'published_destinations', 'refused_destinations',
 				'attempt_count', 'next_attempt_at', 'publish_error', 'owed_keys', 'owed_seq'] as written from events e) t`
 		case "comment_deliveries", "message_deliveries":
-			rows = `(select to_jsonb(d) - 'claimed_at' as written from ` + pgx.Identifier{table}.Sanitize() + ` d) t`
+			rows = `(select case when d.state = 'pending' then to_jsonb(d) - 'claimed_at' else to_jsonb(d) end as written
+				from ` + pgx.Identifier{table}.Sanitize() + ` d) t`
 		case "delivery_intents":
-			rows = `(select to_jsonb(i) - array['claimed_at', 'first_tried_at', 'attempt_count', 'last_error',
-				'next_attempt_at'] as written from delivery_intents i) t`
+			rows = `(select case when i.state = 'pending' then to_jsonb(i) - array['claimed_at', 'first_tried_at', 'attempt_count', 'last_error',
+				'next_attempt_at'] else to_jsonb(i) end as written from delivery_intents i) t`
 		}
 		digests[index] = fmt.Sprintf(`(select count(*) || ':' || coalesce(sum(hashtextextended(t::text, 0)), 0) from %s)`, rows)
 	}
@@ -844,6 +809,73 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 		fingerprint[table] = values[index]
 	}
 	return fingerprint
+}
+
+func TestADatabaseFingerprintHashesEveryTableAndTellsAWriteApart(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	before := databaseFingerprint(t, database)
+
+	rows, err := database.Pool.Query(ctx, `select tablename from pg_tables where schemaname = 'public'`)
+	if err != nil {
+		t.Fatalf("list public tables: %v", err)
+	}
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read public table names: %v", err)
+	}
+	tables = slices.DeleteFunc(tables, func(table string) bool { return table == "duty_holds" || table == "duty_lease_generations" })
+	slices.Sort(tables)
+	if got := slices.Sorted(maps.Keys(before)); !slices.Equal(got, tables) {
+		t.Fatalf("fingerprinted tables = %q, want %q", got, tables)
+	}
+	for _, table := range tables {
+		relation := pgx.Identifier{table}.Sanitize()
+		switch table {
+		case "events":
+			relation = `(select to_jsonb(e) - array['published_at', 'published_destinations', 'refused_destinations',
+				'attempt_count', 'next_attempt_at', 'publish_error', 'owed_keys', 'owed_seq'] as written from events e)`
+		case "comment_deliveries", "message_deliveries":
+			relation = `(select to_jsonb(d) - 'claimed_at' as written from ` + relation + ` d)`
+		case "delivery_intents":
+			relation = `(select to_jsonb(i) - array['claimed_at', 'first_tried_at', 'attempt_count', 'last_error',
+				'next_attempt_at'] as written from delivery_intents i)`
+		}
+		var want string
+		if err := database.Pool.QueryRow(ctx, `select count(*) || ':' || coalesce(sum(hashtextextended(t::text, 0)), 0) from `+relation+` t`).Scan(&want); err != nil {
+			t.Fatalf("compute the per-table fingerprint of %s: %v", table, err)
+		}
+		if got := before[table]; got != want {
+			t.Errorf("fingerprint of %s = %q, want %q", table, got, want)
+		}
+	}
+
+	if _, err := database.Pool.Exec(ctx, `insert into duty_holds (name, holder, expires_at) values ('fingerprint-test', gen_random_uuid(), now() + interval '1 hour')`); err != nil {
+		t.Fatalf("insert an excluded duty hold: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into duty_lease_generations (name, generation) values ('fingerprint-test', 1)`); err != nil {
+		t.Fatalf("insert an excluded lease generation: %v", err)
+	}
+	if after := databaseFingerprint(t, database); !maps.Equal(before, after) {
+		t.Fatalf("an excluded duty hold or lease generation changed the fingerprint: before %v, after %v", before, after)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('HASH', 'Fingerprint test', 'alice')`); err != nil {
+		t.Fatalf("insert a project: %v", err)
+	}
+	after := databaseFingerprint(t, database)
+	if got := slices.Sorted(maps.Keys(after)); !slices.Equal(got, tables) {
+		t.Fatalf("fingerprinted tables after the insert = %q, want %q", got, tables)
+	}
+	for _, table := range tables {
+		if table == "projects" {
+			if after[table] == before[table] {
+				t.Errorf("fingerprint of %s did not change after the insert: %q", table, after[table])
+			}
+		} else if after[table] != before[table] {
+			t.Errorf("fingerprint of %s changed from %q to %q after the insert into projects", table, before[table], after[table])
+		}
+	}
 }
 
 func assertUnchanged(t *testing.T, request string, before, after map[string]string) {
@@ -1091,7 +1123,7 @@ func TestDocumentTextReportsUnavailableService(t *testing.T) {
 		Persistence: failingLoadStore{VersionedStore: docs.NewPgVersioned(database)},
 		Events:      broker,
 	})
-	testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 	deps, err := NewDeps(DepsInput{
 		Store:    database,
 		Identity: headerIdentity(database),
@@ -1102,7 +1134,7 @@ func TestDocumentTextReportsUnavailableService(t *testing.T) {
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	testcleanup.Add(t, Register(mux, t.Context(), deps).Wait)
+	registerJoined(t, mux, deps)
 
 	if response := dispatchRequest(t, mux, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -1136,6 +1168,10 @@ type failingLoadStore struct {
 
 func (failingLoadStore) Load(context.Context, string) (persistence.LoadResult, error) {
 	return persistence.LoadResult{}, errors.New("persistence unavailable")
+}
+
+func (failingLoadStore) LoadRoom(context.Context, string) (docs.StoredLoad, error) {
+	return docs.StoredLoad{}, errors.New("persistence unavailable")
 }
 
 func (failingLoadStore) DocumentStamp(context.Context, string) (docs.DocumentStamp, error) {
@@ -1261,7 +1297,7 @@ func TestExternalIssueResolutionAndAutoCreation(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestExternalIssueReferenceResolvesBothGitHubURLShapes(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database, _ := newTestServer(t, testServerOptions{})
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
@@ -1307,7 +1343,11 @@ func TestExternalIssueReferenceResolvesBothGitHubURLShapes(t *testing.T) {
 		t.Fatalf("resolved issue key = %q, want %q", got, issueLink.Key)
 	}
 
-	link(pullLink.Key, "https://github.com/owner/repo/pull/42")
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into issue_external_links (issue_key, url, kind) values ($1, 'https://github.com/owner/repo/pull/42', 'url')
+	`, pullLink.Key); err != nil {
+		t.Fatalf("store historical pull request link on %s: %v", pullLink.Key, err)
+	}
 	resolvedPull := dispatchRequest(
 		t,
 		handler,
@@ -1400,7 +1440,7 @@ func TestExternalIssueRejectsAMissingProject(t *testing.T) {
 }
 
 // An external ref already linked to an issue of one project is not imported into another: the
-// refusal names the issue it is linked to.
+// refusal names the issue it is linked to, that issue's project and the project asked for.
 func TestExternalIssueLinkedInAnotherProjectIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -1422,6 +1462,12 @@ func TestExternalIssueLinkedInAnotherProjectIsRefused(t *testing.T) {
 	if refused.Code != http.StatusBadRequest || responseCode(t, refused) != "EXTERNAL_PROJECT_MISMATCH" ||
 		!strings.Contains(refused.Body.String(), key) {
 		t.Fatalf("import owner/repo#1 into OTHER: status=%d body=%s, want 400 EXTERNAL_PROJECT_MISMATCH naming %s", refused.Code, refused.Body.String(), key)
+	}
+	besideTheKey := strings.ReplaceAll(refused.Body.String(), key, "")
+	for _, project := range []string{"CORE", "OTHER"} {
+		if !strings.Contains(besideTheKey, project) {
+			t.Errorf("import owner/repo#1 into OTHER: body=%s, want project %s named beside the issue %s", refused.Body.String(), project, key)
+		}
 	}
 	var issues int
 	if err := database.Pool.QueryRow(context.Background(), `select count(*) from issues`).Scan(&issues); err != nil {
@@ -1786,23 +1832,26 @@ func TestBearerReadRoutesDoNotRequireActor(t *testing.T) {
 		t.Fatalf("create comment: status=%d body=%s", comment.Code, comment.Body.String())
 	}
 
-	for _, target := range []string{
-		"/api/v1/projects",
-		"/api/v1/issues",
-		"/api/v1/issues/resolve?ref=" + issue.Key,
-		"/api/v1/issues/" + issue.Key,
-		"/api/v1/issues/" + issue.Key + "/events",
-		"/api/v1/issues/" + issue.Key + "/artifacts",
-		"/api/v1/asks/" + ask.ID,
-		"/api/v1/issues/" + issue.Key + "/comments",
-		"/api/v1/artifacts/" + issue.PrimaryArtifactID,
-		"/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text",
-		"/api/v1/artifacts/" + issue.PrimaryArtifactID + "/versions/1",
+	for _, read := range []struct {
+		name   string
+		target string
+	}{
+		{name: "the project list", target: "/api/v1/projects"},
+		{name: "the issue list", target: "/api/v1/issues"},
+		{name: "the issue reference lookup", target: "/api/v1/issues/resolve?ref=" + issue.Key},
+		{name: "the issue", target: "/api/v1/issues/" + issue.Key},
+		{name: "the issue's events", target: "/api/v1/issues/" + issue.Key + "/events"},
+		{name: "the issue's artifacts", target: "/api/v1/issues/" + issue.Key + "/artifacts"},
+		{name: "the ask", target: "/api/v1/asks/" + ask.ID},
+		{name: "the issue's comments", target: "/api/v1/issues/" + issue.Key + "/comments"},
+		{name: "the primary document", target: "/api/v1/artifacts/" + issue.PrimaryArtifactID},
+		{name: "the primary document's text", target: "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text"},
+		{name: "the primary document's first version", target: "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/versions/1"},
 	} {
-		t.Run(target, func(t *testing.T) {
-			response := agentRequest(t, handler, http.MethodGet, target, nil, "agent-token")
+		t.Run(read.name, func(t *testing.T) {
+			response := agentRequest(t, handler, http.MethodGet, read.target, nil, "agent-token")
 			if response.Code != http.StatusOK {
-				t.Fatalf("bearer read: status=%d body=%s", response.Code, response.Body.String())
+				t.Fatalf("bearer read %s: status=%d body=%s", read.target, response.Code, response.Body.String())
 			}
 		})
 	}
@@ -2078,7 +2127,7 @@ func TestArtifactSlugsDisambiguateNormalizedNameCollisions(t *testing.T) {
 
 func TestConcurrentStatusPatchesUseCommittedPreimage(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	handler, database, _ := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now())})
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
@@ -2390,10 +2439,11 @@ func newCookieServerOn(t *testing.T, database *store.Store, check time.Duration)
 	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	cookieIdentity := identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions}
 	broker := events.NewBroker()
+	// These tests never move the fake document clock, so no settlement runs during the test.
 	documentService := docs.New(docs.Deps{
-		Store: database, Events: broker, Identity: cookieIdentity, Settle: time.Hour,
+		Store: database, Events: broker, Identity: cookieIdentity, Clock: clocktest.New(time.Now()),
 	})
-	testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: cookieIdentity, AgentTokens: sharedAgentTokens(t, "agent-token"),
 		Docs: documentService, Events: broker, CredentialCheck: check,
@@ -2402,7 +2452,7 @@ func newCookieServerOn(t *testing.T, database *store.Store, check time.Duration)
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	handler := http.NewServeMux()
-	testcleanup.Add(t, Register(handler, t.Context(), deps).Wait)
+	registerJoined(t, handler, deps)
 	generation, err := sessions.EnsureSession(context.Background(), "alice@d.example")
 	if err != nil {
 		t.Fatalf("establish alice's session: %v", err)
@@ -2473,7 +2523,7 @@ func TestRevokedCookieIsRejectedAcrossDispatchSurfaces(t *testing.T) {
 }
 
 // The document socket refuses the shared agent token the HTTP API accepts: that token acts for no
-// person, and a personal bearer needs the person scope (decideDocumentSocketCaller). The
+// person, and a personal bearer needs the person scope (refuseDocumentSocketCredential). The
 // same room admits the person's cookie, and the token sent beside that cookie decides, so it is
 // refused too: a bearer is the connection's credential whatever rides beside it.
 func TestTheDocumentSocketRefusesTheSharedAgentToken(t *testing.T) {
@@ -2587,6 +2637,41 @@ func TestUnauthenticatedLargeIssueBodyIsRejectedBeforeDecoding(t *testing.T) {
 	}
 }
 
+const documentSettleReach = docs.DefaultSettle
+
+type settleReading[T any] struct {
+	Read  T
+	Ahead [][]time.Duration
+}
+
+func awaitSettledOn[T any](t testing.TB, what string, read func() (T, bool), clocks ...*clocktest.Fake) T {
+	t.Helper()
+	if len(clocks) == 0 {
+		return testwait.Until(t, what, read)
+	}
+	last := testwait.Until(t, what+", with no deadline left within reach on the document services' clocks", func() (settleReading[T], bool) {
+		value, holds := read()
+		reading := settleReading[T]{Read: value, Ahead: make([][]time.Duration, len(clocks))}
+		moved := false
+		for index, fake := range clocks {
+			_, moves := fake.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+				if len(armed) == 0 {
+					return time.Time{}, false
+				}
+				ahead := make([]time.Duration, len(armed))
+				for i, at := range armed {
+					ahead[i] = at.Sub(now)
+				}
+				reading.Ahead[index] = ahead
+				return armed[0], ahead[0] <= documentSettleReach
+			})
+			moved = moved || moves
+		}
+		return reading, holds && !moved
+	})
+	return last.Read
+}
+
 func awaitSettledDocuments(t *testing.T, database *store.Store) {
 	t.Helper()
 	awaitQuietDatabase(t, database, true)
@@ -2595,18 +2680,25 @@ func awaitSettledDocuments(t *testing.T, database *store.Store) {
 func awaitQuietDatabase(t *testing.T, database *store.Store, settled bool) {
 	t.Helper()
 	name := database.Pool.Config().ConnConfig.Database
-	if len(quietServersOn(name)) == 0 {
+	servers := quietServersOn(name)
+	if len(servers) == 0 {
 		t.Fatalf("awaitQuietDatabase: no test server is registered on database %s, so nothing tells the wait what runs there past a request (newRegisteredTestServer and newRepairFixtureOn register theirs)", name)
+	}
+	var clocks []*clocktest.Fake
+	for _, quiet := range servers {
+		if quiet.documentClock != nil {
+			clocks = append(clocks, quiet.documentClock)
+		}
 	}
 	ctx := testwait.Context(t)
 	what := "the work the servers on database " + name + " run past their requests to end and no other backend to hold an xid (busy at the last read)"
 	if settled {
 		what = "every document to settle, " + what
 	}
-	testwait.Until(t, what, func() (string, bool) {
+	awaitSettledOn(t, what, func() (string, bool) {
 		busy := quietBusy(t, ctx, database, name, settled)
 		return busy, busy == ""
-	})
+	}, clocks...)
 }
 
 func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name string, settled bool) string {
@@ -2692,10 +2784,11 @@ func workRunning(work *duty.Work) bool {
 }
 
 type quietServer struct {
-	served    *server
-	documents *docs.Service
-	handler   http.Handler
-	relaying  atomic.Bool
+	served        *server
+	documents     *docs.Service
+	documentClock *clocktest.Fake
+	handler       http.Handler
+	relaying      atomic.Bool
 }
 
 var quietServers = struct {
@@ -2703,14 +2796,10 @@ var quietServers = struct {
 	byDatabase map[string][]*quietServer
 }{byDatabase: map[string][]*quietServer{}}
 
-func registerQuietServer(t testing.TB, database *store.Store, served *server, documents *docs.Service) {
-	registerQuietServerUntil(cleanupsOf(t), database, served, documents, nil, false)
-}
-
-func registerQuietServerUntil(atEnd func(func()), database *store.Store, served *server, documents *docs.Service, handler http.Handler, relaying bool) {
+func registerQuietServerUntil(atEnd func(func()), database *store.Store, served *server, documents *docs.Service, documentClock *clocktest.Fake, handler http.Handler, relaying bool) {
 	served.readWorkers = &duty.Work{}
 	name := database.Pool.Config().ConnConfig.Database
-	entry := &quietServer{served: served, documents: documents, handler: handler}
+	entry := &quietServer{served: served, documents: documents, documentClock: documentClock, handler: handler}
 	entry.relaying.Store(relaying)
 	quietServers.Lock()
 	quietServers.byDatabase[name] = append(quietServers.byDatabase[name], entry)
@@ -2745,6 +2834,12 @@ func relayBesideOnce(t *testing.T, database *store.Store) {
 	if held {
 		return
 	}
+	ensureRelayBeside(t, database)
+}
+
+func ensureRelayBeside(t *testing.T, database *store.Store) {
+	t.Helper()
+	name := database.Pool.Config().ConnConfig.Database
 	quietServers.Lock()
 	servers := quietServers.byDatabase[name]
 	if len(servers) == 0 {
@@ -2775,15 +2870,6 @@ func relayBesideServing(t *testing.T, handler http.Handler) {
 	}
 }
 
-func databaseServing(t *testing.T, handler http.Handler) *store.Store {
-	t.Helper()
-	database, ok := storeServing(handler)
-	if !ok {
-		t.Fatalf("no registered test server answers through handler %T: a test that wraps its server's mux sets testServerOptions.relay on it", handler)
-	}
-	return database
-}
-
 func storeServing(handler http.Handler) (*store.Store, bool) {
 	quietServers.Lock()
 	defer quietServers.Unlock()
@@ -2802,15 +2888,6 @@ func scrape(t *testing.T, registry *metrics.Registry) string {
 	response := httptest.NewRecorder()
 	registry.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	return response.Body.String()
-}
-
-func warningLine(logged, marker string) string {
-	for line := range strings.SplitSeq(logged, "\n") {
-		if strings.Contains(line, marker) {
-			return line
-		}
-	}
-	return ""
 }
 
 func listedForTest(enabled bool, projects ...string) []string {

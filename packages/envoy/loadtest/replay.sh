@@ -21,9 +21,9 @@ cmd_replay_seed_patch_check() {
   mkdir -p -- "$BIN" "$LOGS"
   build_dispatch_at "$REPLAY_COMMIT" "$BIN/dispatch-seed" "$REPLAY_PATCH"
   local log=$LOGS/replay-seed-patch-check.log status=0
-  note "go test ./internal/dispatch/pmdoc -run TestLen16Seed in $BUILT_TREE, corpus $bundle; log $log"
+  note "go test -tags testhooks ./internal/dispatch/pmdoc -run TestLen16Seed in $BUILT_TREE, corpus $bundle; log $log"
   (cd -- "$BUILT_TREE" && GOWORK=off GOTOOLCHAIN=local LOADTEST_LEN16_CORPUS=$bundle \
-    go test ./internal/dispatch/pmdoc -run 'TestLen16Seed' -count=1 -v) >"$log" 2>&1 || status=$?
+    go test -tags testhooks ./internal/dispatch/pmdoc -run 'TestLen16Seed' -count=1 -v) >"$log" 2>&1 || status=$?
   grep -E 'len16 corpus:|^(--- |ok |FAIL|PASS)' -- "$log" || true
   ((status == 0)) || die "the len16 patch's tests failed (exit $status); see $log"
   note "the len16 patch's tests pass"
@@ -376,6 +376,9 @@ cmd_replay_get() {
   has_seed=$(jq '.seed != null' "$manifest")
   if [ "$has_seed" = true ]; then
     running postgres || die "Postgres is not running; stack.sh start first (replay-get restores the seed into it)"
+    local build_versions
+    build_versions=$(stack_build_migration_versions) || exit 1
+    seed_reuse_check "$build_versions" "$(jq -er .seed.migration "$manifest")" "manifest $manifest" manifest
   fi
   local started=$SECONDS
   replay_get_bundle "$manifest" "$REPLAY_DIR" "$from_dir" loadgen
@@ -392,11 +395,12 @@ cmd_replay_get() {
 build_key() {
   local build=$BIN/envoy-dispatch.json sha
   [ -f "$build" ] || die "no $build; run stack.sh setup first"
-  sha=$(jq -er .dispatch_binary_sha256 "$build")
+  sha=$(jq -er .dispatch_binary_sha256 "$build") || die "cannot read the Dispatch build record $build; run stack.sh setup again"
   BUILD_KEY=${sha:0:16}
   [[ $BUILD_KEY =~ ^[0-9a-f]{16}$ ]] || die "$build's dispatch_binary_sha256 '$sha' is not a sha256"
   BUILD_COMMIT=$(jq -r .dispatch_commit "$build")
-  BUILD_MIGRATION=$(jq -er .newest_migration "$build")
+  BUILD_MIGRATION=$(jq -er .newest_migration "$build") ||
+    die "cannot read the newest migration in the Dispatch build record $build; run stack.sh setup again"
 }
 
 # shellcheck disable=SC2016
@@ -425,7 +429,7 @@ cmd_replay_prepare() {
   { [ -f "$restored" ] && db_exists "$REPLAY_SEED_DB"; } ||
     die "no restored replay seed (database $REPLAY_SEED_DB and $restored); run stack.sh replay-get first"
   local seed_migration seed_sha
-  seed_migration=$(jq -er .migration "$restored")
+  seed_migration=$(sql "$REPLAY_SEED_DB" 'select max(version) from public.schema_migrations')
   seed_sha=$(jq -er .seed_dump_sha256 "$restored")
   ((BUILD_MIGRATION >= seed_migration)) ||
     die "this build (envoy-dispatch from $BUILD_COMMIT) has newest migration $BUILD_MIGRATION, older than the replay seed's $seed_migration; build a newer Dispatch (LOADTEST_DISPATCH_COMMIT=<rev> stack.sh setup)"
@@ -433,10 +437,12 @@ cmd_replay_prepare() {
     die "the restored replay seed's check did not pass (the manifest's seed.check.passed is not true); refusing to prepare it"
   local db=dispatch_replay_$BUILD_KEY rec=$REPLAY_DIR/prepared/$BUILD_KEY.json
   if [ -f "$rec" ] && db_exists "$db" && [ "$(jq -r .seed_dump_sha256 "$rec")" = "$seed_sha" ]; then
+    stack_seed_check "$db"
     touch_prepared "$rec"
     note "prepared template $db for this build (envoy-dispatch from $BUILD_COMMIT) exists; reused"
     return 0
   fi
+  stack_seed_check "$REPLAY_SEED_DB"
   local p
   for p in nats listener; do [ -x "$(binary_of "$p")" ] || die "no $(binary_of "$p"); run stack.sh setup first"; done
   local started=$SECONDS log=$LOGS/dispatch-replay-prepare-$BUILD_KEY.log
@@ -513,6 +519,7 @@ cmd_reset_replay() {
   seed_sha=$(jq -r .seed_dump_sha256 "$rec")
   { [ -f "$restored" ] && [ "$(jq -r .seed_dump_sha256 "$restored")" = "$seed_sha" ]; } ||
     die "prepared template $db was made from seed dump $seed_sha, not the restored one; run stack.sh replay-prepare"
+  stack_seed_check "$db"
   local last=$REPLAY_DIR/last-reset.json
   rm -f -- "$last"
   stop_one dispatch

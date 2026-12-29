@@ -491,7 +491,7 @@ func bridge(t *testing.T, legion, addr string) {
 	}
 
 	g.opened()
-	first.expect(t, stream.Hello{Claim: integrationClaim, Generation: integrationGeneration})
+	first.expect(t, stream.Hello{Claim: integrationClaim, Generation: integrationGeneration, TurnEnds: true})
 	testwait.Eventually(t, "the shim to spawn OMP after the ack", shim.childStarted)
 	ctx := context.Background()
 	await := testwait.Context(t)
@@ -503,12 +503,12 @@ func bridge(t *testing.T, legion, addr string) {
 	if err := conn.Prompt(ctx, runtime.NewSend("delivery-1"), "the first task"); err != nil {
 		t.Fatalf("Prompt(delivery-1): %v", err)
 	}
-	first.expect(t, stream.TurnStart{Claim: integrationClaim}, stream.TurnEnd{Claim: integrationClaim})
+	first.expect(t, stream.TurnStart{Claim: integrationClaim}, stream.TurnEnd{Claim: integrationClaim, Number: 1, Generation: integrationGeneration})
 
 	if err := conn.Prompt(ctx, runtime.NewSend("delivery-1"), "the first task"); err != nil {
 		t.Fatalf("Prompt(delivery-1) repeated: %v", err)
 	}
-	first.expect(t, stream.TurnStart{Claim: integrationClaim, DeliveryID: "delivery-1"}, stream.TurnEnd{Claim: integrationClaim})
+	first.expect(t, stream.TurnStart{Claim: integrationClaim, DeliveryID: "delivery-1"}, stream.TurnEnd{Claim: integrationClaim, Number: 2, Generation: integrationGeneration})
 	if got, want := childFrames(t, shim.stdinRecord), []string{"negotiate_protocol", "prompt delivery-1"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the fake OMP read %q, want %q: a repeated delivery reached it", got, want)
 	}
@@ -537,14 +537,14 @@ func bridge(t *testing.T, legion, addr string) {
 	_, hellosBefore := g.state()
 
 	second := listen(t, addr, g.resolve)
-	second.expect(t, stream.Hello{Claim: integrationClaim, Generation: integrationGeneration})
+	second.expect(t, stream.Hello{Claim: integrationClaim, Generation: integrationGeneration, TurnEnds: true})
 	if _, hellos := g.state(); hellos <= hellosBefore {
 		t.Fatalf("the restarted listener resolved no new hello (%d before, %d after)", hellosBefore, hellos)
 	}
 	for n := range gapTurns {
 		second.expect(t,
 			stream.TurnStart{Claim: integrationClaim, DeliveryID: fmt.Sprintf("gap-%d", n)},
-			stream.TurnEnd{Claim: integrationClaim})
+			stream.TurnEnd{Claim: integrationClaim, Number: uint64(3 + n), Generation: integrationGeneration})
 	}
 
 	conn, err = second.listener.Await(await, integrationClaim)
@@ -554,7 +554,7 @@ func bridge(t *testing.T, legion, addr string) {
 	if err := conn.Prompt(ctx, runtime.NewSend("delivery-2"), "the second task"); err != nil {
 		t.Fatalf("Prompt(delivery-2): %v", err)
 	}
-	second.expect(t, stream.TurnStart{Claim: integrationClaim}, stream.TurnEnd{Claim: integrationClaim})
+	second.expect(t, stream.TurnStart{Claim: integrationClaim}, stream.TurnEnd{Claim: integrationClaim, Number: 3 + gapTurns, Generation: integrationGeneration})
 	want := []string{"negotiate_protocol", "prompt delivery-1", "negotiate_protocol", "prompt delivery-2"}
 	if got := childFrames(t, shim.stdinRecord); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the fake OMP read %q, want %q", got, want)
@@ -600,7 +600,7 @@ func TestTheRealShimRedialsAHelloTheDaemonCouldNotResolve(t *testing.T) {
 
 	shim := startFakeOMPShim(t, legion, d.listener.Addr())
 
-	d.expect(t, stream.Hello{Claim: integrationClaim, Generation: integrationGeneration})
+	d.expect(t, stream.Hello{Claim: integrationClaim, Generation: integrationGeneration, TurnEnds: true})
 	testwait.Eventually(t, "the shim to spawn OMP after the redial's ack", shim.childStarted)
 	mu.Lock()
 	resolved := hellos

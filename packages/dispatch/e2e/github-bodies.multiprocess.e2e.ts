@@ -6,7 +6,8 @@
  *  @stack real the real webhook listener verifies each signed delivery and publishes it on the
  *  stack's own JetStream, which the rows read back */
 import { randomBytes } from "node:crypto";
-import type { NatsConnection } from "nats";
+import { githubSubject } from "@legion/contracts";
+import type { NatsConnection } from "@nats-io/nats-core";
 
 import {
   deliveryEnvelopes,
@@ -70,7 +71,7 @@ function expectBodyAsTheRunAsks(stored: StoredDeliveryEnvelope, delivery: Signed
 
 function nonCIDeliveries(fullName: string): { delivery: SignedDelivery; repository: boolean }[] {
   const over = repositoryOverrides(fullName);
-  const rows: [GithubEvent, string, boolean][] = [
+  const rows: [GithubEvent, string, boolean, Record<string, unknown>?][] = [
     ["pull_request", "recorded/pull_request-opened.json", true],
     ["pull_request", "recorded/pull_request-synchronize.json", true],
     ["pull_request", "pull_request.edited.mutated.json", true],
@@ -87,14 +88,15 @@ function nonCIDeliveries(fullName: string): { delivery: SignedDelivery; reposito
     ["issues", "recorded/issues-opened.json", true],
     ["push", "recorded/push.json", true],
     ["push", "push.commits.mutated.json", true],
+    ["push", "recorded/push.json", true, { ref: "refs/tags/body" }],
     ["merge_group", "recorded/merge_group-checks_requested.json", true],
     ["repository", "repository.privatized.provider-example.json", true],
     ["installation_repositories", "installation_repositories.removed.provider-example.json", false],
     ["installation", "installation.deleted.provider-example.json", false],
     ["github_app_authorization", "github_app_authorization.revoked.provider-example.json", false],
   ];
-  return rows.map(([event, example, repository]) => ({
-    delivery: githubDelivery(event, example, repository ? over : {}),
+  return rows.map(([event, example, repository, more = {}]) => ({
+    delivery: githubDelivery(event, example, { ...(repository ? over : {}), ...more }),
     repository,
   }));
 }
@@ -102,11 +104,20 @@ function nonCIDeliveries(fullName: string): { delivery: SignedDelivery; reposito
 test("EB-C1 only pull requests, reviews and pushes store a body projection when enabled", async () => {
   await waitForListener();
   const fullName = ownRepository("bodies");
+  const [owner = "", name = ""] = fullName.split("/");
+  const bodySubject = githubSubject(owner, name, "body");
   const nc = await stackBusConnection();
   try {
     for (const { delivery, repository } of nonCIDeliveries(fullName)) {
       await test.step(`${delivery.event} ${delivery.delivery}`, async () => {
         const stored = await postAndRead(nc, delivery);
+        const copies = stored.filter((copy) => copy.subject === bodySubject);
+        const carries =
+          githubBodiesRun &&
+          ["pull_request", "pull_request_review", "push"].includes(delivery.event);
+        expect(copies.length, `the body copies of the ${delivery.event} delivery`).toBe(
+          carries ? 1 : 0
+        );
         for (const copy of stored) {
           expectBodyAsTheRunAsks(copy, delivery);
           if (repository) {
@@ -131,37 +142,48 @@ test("EB-C2 a push past the hub's max payload is stored as its marker with the c
   const nc = await stackBusConnection();
   try {
     const stored = await postAndRead(nc, delivery);
-    expect(stored.map((copy) => copy.subject)).toEqual([
-      `notifications.github.${fullName.replace("/", ".")}.push.branch.main`,
-    ]);
-    const [{ envelope }] = stored as [StoredDeliveryEnvelope];
-    if (githubBodiesRun) {
-      expect(envelope.github_event).toBe("push");
-      expect(envelope.github_body, "a projection the hub cannot take").toBeUndefined();
-      expect(envelope.github_body_omitted).toMatchObject({
-        body_bytes: delivery.body.length,
-        delivery: delivery.delivery,
-        event: "push",
-        repository: fullName,
-        object_name: "refs/heads/main",
-        head_sha: "5555555555555555555555555555555555555555",
-        before: "6113728f27ae82c7b1a177c8d03f9e96e0adf246",
-        pusher: "scrubbed-login-1",
-        sender: "scrubbed-login-1",
+    const repository = `notifications.github.${fullName.replace("/", ".")}`;
+    expect(stored.map((copy) => copy.subject)).toEqual(
+      githubBodiesRun
+        ? [`${repository}.push.branch.main`, `${repository}.body`]
+        : [`${repository}.push.branch.main`]
+    );
+    for (const { envelope } of stored) {
+      if (githubBodiesRun) {
+        expect(envelope.github_event).toBe("push");
+        expect(envelope.github_body, "a projection the hub cannot take").toBeUndefined();
+        expect(envelope.github_body_omitted).toMatchObject({
+          body_bytes: delivery.body.length,
+          delivery: delivery.delivery,
+          event: "push",
+          repository: fullName,
+          object_name: "refs/heads/main",
+          head_sha: "5555555555555555555555555555555555555555",
+          before: "6113728f27ae82c7b1a177c8d03f9e96e0adf246",
+          pusher: "scrubbed-login-1",
+          sender: "scrubbed-login-1",
+          head_subject: "Third change, the head",
+        });
+        expect((envelope.github_body_omitted as Record<string, unknown>).body_omitted).toEqual(
+          expect.any(String)
+        );
+      } else {
+        expect(githubFields(envelope)).toEqual([]);
+      }
+      const payload = JSON.parse(envelope.payload as string) as Record<string, unknown>;
+      expect(payload).toMatchObject({
         head_subject: "Third change, the head",
+        kind: "push",
+        repo: fullName,
       });
-      expect((envelope.github_body_omitted as Record<string, unknown>).body_omitted).toEqual(
-        expect.any(String)
-      );
-    } else {
-      expect(githubFields(envelope)).toEqual([]);
     }
-    const payload = JSON.parse(envelope.payload as string) as Record<string, unknown>;
-    expect(payload).toMatchObject({
-      head_subject: "Third change, the head",
-      kind: "push",
-      repo: fullName,
-    });
+    if (githubBodiesRun) {
+      const [own, copy] = stored;
+      expect(
+        { ...copy.envelope, topic: own.envelope.topic },
+        "the body copy's marker envelope beside its push's, past their subjects"
+      ).toEqual(own.envelope);
+    }
   } finally {
     await nc.close();
   }

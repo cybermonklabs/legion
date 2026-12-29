@@ -157,6 +157,14 @@ func requirePrior(t *testing.T, start SessionConsumerStart, before *jetstream.Co
 		t.Errorf("the start reports the prior consumer as delivered to %d, created at %s and %d deliveries; want %d, %s and %d, the consumer's info before the call",
 			start.PriorDelivered, start.PriorCreated, start.PriorSent, before.Delivered.Stream, before.Created, before.Delivered.Consumer)
 	}
+	if at := start.Position; !at.Created.Equal(before.Created) || at.StreamID != start.StreamID || at.Start != before.Config.OptStartSeq || at.Stream != delivered || at.Consumer != sent || at.At.Before(before.TimeStamp) {
+		t.Errorf("the start's position is %+v, want the prior consumer's: begun at %d, delivered to %d by %d deliveries, at a time from %s on", at, before.Config.OptStartSeq, delivered, sent, before.TimeStamp)
+	}
+}
+
+func withoutPosition(start SessionConsumerStart) SessionConsumerStart {
+	start.Position = SessionPosition{}
+	return start
 }
 
 func requireNoPrior(t *testing.T, start SessionConsumerStart) {
@@ -182,7 +190,8 @@ func requireConsumerCreated(t *testing.T, consumers *SessionConsumers, session s
 
 // Every path that starts a session's consumer reports the stream's last sequence as the read that
 // settled the start read it (LastSeq), the consumer it found, as that consumer's info reported
-// it before the call kept, updated or created it again (PriorDelivered, PriorCreated, PriorSent),
+// it before the call, or, where the call had messages put back, as its last update answered
+// (PriorDelivered, PriorCreated, PriorSent),
 // and the consumer it left standing (CreatedAt), as that consumer's info reports it after
 // the call: the one it found where it kept or updated it, and a consumer created at another time
 // where it created one again.
@@ -228,7 +237,6 @@ func TestEveryStartReportsTheStreamsLastSequenceAndTheConsumersPriorDelivery(t *
 		if msg := next(t, pull); msg.StreamSeq != held {
 			t.Fatalf("first message = %d, want %d", msg.StreamSeq, held)
 		}
-		pull.Stop()
 		waitForAckPending(t, consumers, session, 1)
 		capture.take(t, replyAfterDelivery, consumerAPI("INFO", name))
 		waitForStoredState(t, owner, session)
@@ -240,7 +248,7 @@ func TestEveryStartReportsTheStreamsLastSequenceAndTheConsumersPriorDelivery(t *
 			t.Fatalf("restart at floor: %v", err)
 		}
 		if !start.Created || !start.Redeliver || start.StartSeq != held {
-			t.Fatalf("RestartAtFloor with a delivery awaiting an ack = %+v, want the consumer created again at %d to deliver it again", start, held)
+			t.Fatalf("RestartAtFloor with a delivery awaiting an ack while a pull request waits = %+v, want the consumer created again at %d to deliver it again", start, held)
 		}
 		if last := lastSeqRead(t, owner); start.LastSeq != last {
 			t.Errorf("the recreated consumer's start reports the stream's last sequence as %d, want %d, the stream's own", start.LastSeq, last)
@@ -310,9 +318,9 @@ func TestEveryStartReportsTheStreamsLastSequenceAndTheConsumersPriorDelivery(t *
 		pull.Stop()
 		waitForAckFloor(t, consumers, session, written)
 		publishStored(t, owner, contracts.LegacyAgentSubject("ses_start_listed_other"), "another session's")
-		listed, err := consumers.ListSessionConsumers(ctx)
-		if err != nil {
-			t.Fatalf("list: %v", err)
+		listed, complete, err := consumers.ListSessionConsumers(ctx)
+		if err != nil || !complete {
+			t.Fatalf("list: complete=%t, err=%v", complete, err)
 		}
 		if listed[session] == nil {
 			t.Fatalf("the list holds no consumer for %s", session)
@@ -369,7 +377,6 @@ func TestEveryStartReportsTheStreamsLastSequenceAndTheConsumersPriorDelivery(t *
 		if msg := next(t, pull); msg.StreamSeq != held {
 			t.Fatalf("first message = %d, want %d", msg.StreamSeq, held)
 		}
-		pull.Stop()
 		waitForAckPending(t, consumers, session, 1)
 		waitForStoredState(t, owner, session)
 		consumers.SetCreateFault(func(string) error { return errors.New("the create faulted") })

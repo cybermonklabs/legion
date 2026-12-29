@@ -3,12 +3,15 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
-import { setLiveSessions } from "./agents";
+import { openAgents, setLiveSessions } from "./agents";
 import { createAsk, createComment, createIssue, createProject, getInbox, patchIssue } from "./api";
 import { recordClipboard } from "./clipboard";
+import { indexedBlockAsk } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { clearAssigneeFilter, closeAssigneeFilter, pickAssignee } from "./inbox-filter";
-import { inboxList, inboxPane, paneScroller, selectedRow, selectRow } from "./inbox-pane";
+import { inboxList, inboxPane, inboxRow, paneScroller, selectedRow, selectRow } from "./inbox-pane";
+import { decisionBlock } from "./inbox-reading-pane";
+import { pressOnceTheShellListens } from "./keyboard";
 import {
   agentRowId,
   replyRowId,
@@ -34,6 +37,7 @@ import {
   runClockUntil,
   watchStoredPuts,
 } from "./keyed-writes";
+import { inboxRead } from "./pick-writes";
 import { hasReadingPane } from "./reading-pane";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -270,7 +274,7 @@ test.describe("inbox selection", () => {
       const page = await context.newPage();
       const inboxReads: string[] = [];
       page.on("request", (request) => {
-        if (request.method() === "GET" && new URL(request.url()).pathname === "/api/v1/inbox") {
+        if (request.method() === "GET" && inboxRead(new URL(request.url()))) {
           inboxReads.push(request.url());
         }
       });
@@ -628,8 +632,33 @@ test("l moves the focus into the reading pane, the keyboard scrolls the document
     const rows = page.locator("[data-inbox-row]");
     await goToRow(page, 0);
 
-    await page.keyboard.press("l");
     const scroller = paneScroller(page);
+    await expect
+      .poll(() => scroller.evaluate((node) => node.scrollHeight - node.clientHeight))
+      .toBeGreaterThan(1000);
+    const start = await scroller.evaluate((node) => ({
+      height: node.clientHeight,
+      top: node.scrollTop,
+    }));
+    await page.keyboard.press("Space");
+    const down = await scroller.evaluate((node) => node.scrollTop);
+    expect(down - start.top).toBeGreaterThanOrEqual(start.height / 2);
+    expect(down - start.top).toBeLessThanOrEqual(start.height);
+    await expect(rows.nth(0)).toBeFocused();
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.approvalAskId);
+    await page.keyboard.press("Shift+Space");
+    expect(await scroller.evaluate((node) => node.scrollTop)).toBeCloseTo(start.top, 0);
+    await page.keyboard.press("Shift+G");
+    expect(
+      await scroller.evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop)
+    ).toBeLessThanOrEqual(1);
+    await page.keyboard.press("g");
+    await page.keyboard.press("g");
+    expect(await scroller.evaluate((node) => node.scrollTop)).toBe(0);
+    await expect(rows.nth(0)).toBeFocused();
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.approvalAskId);
+
+    await page.keyboard.press("l");
     await expect(scroller).toBeFocused();
     const body = inboxPane(page).getByRole("region", { name: "Question body" });
     await expect(body).toHaveCount(1);
@@ -667,4 +696,212 @@ test("l moves the focus into the reading pane, the keyboard scrolls the document
   } finally {
     await context.close();
   }
+});
+
+const heldReadCases = [
+  { width: 390, origin: "list" },
+  { width: 1023, origin: "list" },
+  { width: 1024, origin: "split pane" },
+  { width: 390, origin: "open reading view" },
+  { width: 1023, origin: "open reading view" },
+  { width: 1024, origin: "drawer" },
+] as const;
+
+for (const { width, origin } of heldReadCases) {
+  // SLOW(>=2s): use a fresh indexed decision and hold the browser's real document request.
+  test(`0 chooses Other on a decision before its document read settles at ${width} from ${origin}`, async ({
+    page,
+  }) => {
+    await createProject({ key: "KEYS", name: "Keyboard controls" });
+    const options = Array.from({ length: 9 }, (_, index) => `Window ${index + 1}`);
+    const block = "loading-window";
+    const issue = await createIssue({
+      project: "KEYS",
+      spec: decisionBlock(block, "Which replay window should we use?", options).join("\n"),
+      title: "Pending replay",
+    });
+    const ask = await indexedBlockAsk(issue.key, block);
+    expect(ask.options).toHaveLength(9);
+    const intercepted = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    await page.setViewportSize({ height: 900, width });
+    const text = new RegExp(`/api/v1/artifacts/${issue.primary_artifact_id}/text(?:\\?|$)`);
+    await page.route(
+      text,
+      async (route) => {
+        intercepted.resolve();
+        await release.promise;
+        await route.continue();
+      },
+      { times: 1 }
+    );
+    const row = inboxRow(page, ask.id);
+    const card = page.getByTestId(`ask-${ask.id}`);
+    const other = card.getByRole("radio", { name: "Other", exact: true });
+    const answer = card.locator("[data-ask-answer]");
+    try {
+      if (origin === "drawer") {
+        await openAgents(page);
+        await pressOnceTheShellListens(page, "i");
+        await expect(page.getByRole("dialog", { name: "Inbox" })).toBeVisible();
+      } else {
+        await page.goto("/");
+      }
+      await expect(row).toBeVisible();
+      if (origin === "open reading view" || origin === "split pane") {
+        await selectRow(page, ask.id);
+      }
+      if (origin !== "list") await intercepted.promise;
+      if (origin === "drawer") await expect(other).not.toBeChecked();
+      else await expect(other).toHaveCount(0);
+      const stop = origin === "open reading view" ? page.getByTestId("inbox-pane-scroller") : row;
+      await stop.focus();
+      await expect(stop).toBeFocused();
+      await page.keyboard.press("0");
+      await intercepted.promise;
+      if (origin === "drawer") {
+        await expect(other).toBeChecked();
+        await expect(answer).toBeFocused();
+      } else {
+        await expect(other).toHaveCount(0);
+      }
+    } finally {
+      release.resolve();
+    }
+    await expect(other).toBeChecked();
+    await expect(answer).toBeFocused();
+    await page.keyboard.type("Use the new window.");
+    await expect(answer).toHaveValue("Use the new window.");
+  });
+}
+
+// SLOW(>=2s): index a real decision block, then exercise the same options in all Inbox layouts.
+test("k-other-key: nine picks the ninth option and zero picks Other and focuses its draft", async ({
+  page,
+}) => {
+  await createProject({ key: "KEYS", name: "Keyboard controls" });
+  const block = "mirror-window";
+  const issue = await createIssue({
+    project: "KEYS",
+    spec: decisionBlock(
+      block,
+      "Which window does the mirror replay?",
+      Array.from({ length: 9 }, (_, index) => `Window ${index + 1}`)
+    ).join("\n"),
+    title: "Mirror replay",
+  });
+  const ask = await indexedBlockAsk(issue.key, block);
+  expect(ask.options).toHaveLength(9);
+  expect(ask.options?.[8]?.label).toBe("Window 9");
+  for (const width of [390, 1023, 1024]) {
+    await test.step(`${width} px: the ninth option and Other get different keys`, async () => {
+      await page.setViewportSize({ height: 900, width });
+      await page.goto("/");
+      const row = inboxRow(page, ask.id);
+      await expect(row).toBeVisible();
+      const card = page.getByTestId(`ask-${ask.id}`);
+      if (width >= 1024) {
+        await selectRow(page, ask.id);
+        await expect(card.getByRole("radio", { name: "Window 9" })).toBeVisible();
+      }
+      await row.focus();
+      await page.keyboard.press("9");
+      const other = card.getByRole("radio", { name: "Other" });
+      const answer = card.locator("[data-ask-answer]");
+      await expect(card.getByRole("radio", { name: "Window 9" })).toBeChecked();
+      await expect(other).not.toBeChecked();
+      await expect(card.locator("label:has(input[type=radio]) kbd")).toHaveText(
+        ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
+      );
+      await expect(card.locator("label:has(input[type=radio]) kbd").last()).toBeVisible();
+
+      if (width < 1024) {
+        await page.goto("/");
+        await expect(row).toBeVisible();
+        await row.focus();
+        await page.keyboard.press("0");
+        await expect(other).toBeChecked();
+        await expect(answer).toBeFocused();
+        await card.getByRole("radio", { name: "Window 9" }).click();
+        await expect(other).not.toBeChecked();
+        await page.getByRole("button", { name: "Back to the Inbox list", exact: true }).focus();
+        await page.keyboard.press("0");
+        await expect(other).toBeChecked();
+        await expect(answer).toBeFocused();
+        await card.getByRole("radio", { name: "Window 9" }).click();
+        await expect(other).not.toBeChecked();
+      }
+
+      await other.click();
+      await expect(other).toBeChecked();
+      await expect(answer).toBeFocused();
+      const draft = "Wait until the mirror is current.";
+      await answer.fill(draft);
+      await card.getByRole("radio", { name: "Window 9" }).focus();
+      await other.click();
+      await expect(other).toBeChecked();
+      await expect(answer).toBeFocused();
+      await expect(answer).toHaveValue(draft);
+
+      await card.getByRole("radio", { name: "Window 9" }).focus();
+      await page.keyboard.press("0");
+      await expect(other).toBeChecked();
+      await expect(answer).toBeFocused();
+      await expect(answer).toHaveValue(draft);
+
+      const ninth = card.getByRole("radio", { name: "Window 9" });
+      await ninth.click();
+      await expect(other).not.toBeChecked();
+      await ninth.focus();
+      await page.keyboard.down("0");
+      await expect(other).toBeChecked();
+      await expect(answer).toBeFocused();
+      await page.keyboard.down("0");
+      await page.keyboard.up("0");
+      await expect(answer).toHaveValue("Wait until the mirror is current.");
+      await page.keyboard.press("End");
+      await page.keyboard.press("0");
+      await expect(answer).toHaveValue("Wait until the mirror is current.0");
+    });
+  }
+});
+
+// SLOW(>=2s): create a multiple-choice ask, then activate Other by click and digit.
+test("the Other checkbox still toggles in a multiple-choice Inbox question", async ({ page }) => {
+  await setLiveSessions([{ session_id: session.actor.id, title: "Mirror coordinator" }]);
+  await createProject({ key: "KEYS", name: "Keyboard controls" });
+  const issue = await createIssue({ project: "KEYS", title: "Mirror rollout locations" });
+  const ask = await createAsk(
+    issue.key,
+    {
+      multiple: true,
+      options: [{ label: "North" }, { label: "South" }],
+      question: "Where should it run?",
+    },
+    session
+  );
+  await page.setViewportSize({ height: 900, width: 390 });
+  await page.goto(`/?item=${ask.id}`);
+  const card = page.getByTestId(`ask-${ask.id}`);
+  const north = card.getByRole("checkbox", { name: "North" });
+  const other = card.getByRole("checkbox", { name: "Other" });
+  const answer = card.locator("[data-ask-answer]");
+  await north.click();
+  await other.click();
+  await expect(other).toBeChecked();
+  await expect(answer).toBeFocused();
+  await answer.fill("Keep a spare in the east.");
+  await other.click();
+  await expect(other).not.toBeChecked();
+  await expect(north).toBeChecked();
+  await north.focus();
+  await page.keyboard.press("3");
+  await expect(other).toBeChecked();
+  await expect(north).toBeChecked();
+  await expect(answer).toBeFocused();
+  await expect(answer).toHaveValue("");
+  await north.focus();
+  await page.keyboard.press("3");
+  await expect(other).not.toBeChecked();
+  await expect(north).toBeChecked();
 });

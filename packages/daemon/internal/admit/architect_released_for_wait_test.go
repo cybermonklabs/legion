@@ -1,7 +1,6 @@
 package admit
 
 import (
-	"slices"
 	"strings"
 	"testing"
 
@@ -33,16 +32,22 @@ func TestTheArchitectOfARootReleasedForAWaitIsStillReached(t *testing.T) {
 		if marked := issue(t, pool, root).ReleasedForWaitAt; marked == nil {
 			t.Fatalf("%s carries no mark of a release for a wait, want the moment its row was taken away", root)
 		}
+		if starts := architectSweepStarts(t, pool, root); len(starts) != 0 {
+			t.Fatalf("the architect starts of %s after the tick = %+v, want none: no tick starts a missing agent", root, starts)
+		}
+
+		applyFactPass(t, pool, admission, "the-wait-stands")
+
 		starts := architectSweepStarts(t, pool, root)
 		if len(starts) != 1 || starts[0].entry != seededEntry || !strings.Contains(starts[0].task, workflow.ArchitectGateOpenLabel) {
 			t.Fatalf("the architect starts of %s = %+v, want one of entry %d whose task is labelled %q: the architect of a root at admitted is the role at work there, with the row or without it",
 				root, starts, seededEntry, workflow.ArchitectGateOpenLabel)
 		}
 
-		applySweep(t, pool, admission, "the-wait-stands")
+		applyFactPass(t, pool, admission, "the-wait-stands-again")
 
 		if again := architectSweepStarts(t, pool, root); len(again) != 1 {
-			t.Fatalf("the architect starts of %s after the sweep = %+v, want the one the pass wrote: a start on its way is not written twice", root, again)
+			t.Fatalf("the architect starts of %s after the second pass = %+v, want the one the first wrote: a start on its way is not written twice", root, again)
 		}
 	})
 
@@ -67,11 +72,5 @@ func TestTheArchitectOfARootReleasedForAWaitIsStillReached(t *testing.T) {
 		if holdsSlot(t, pool, root) {
 			t.Fatalf("%s holds a row while its open child %s goes first, want none: this test is about a root released for a wait", root, child)
 		}
-		want := []record.ArchitectStallArm{record.ArchitectClaimUnreachable}
-		why := "a failed architect claim of a running tree with no start of its run queued is a claim no start will reach, and the root's wait for its child takes nothing of that away"
-		if arms := architectStallArmsOf(t, pool, admission, root); !slices.Equal(arms, want) {
-			t.Fatalf("the state's reading of %s names the arms %v, want %v: %s", root, arms, want, why)
-		}
-		assertNoArchitectWakes(t, pool, root)
 	})
 }

@@ -67,7 +67,6 @@ function useInboxListDrawn(): boolean {
             event.type === "observerRemoved" ||
             event.type === "observerOptionsUpdated" ||
             event.type === "added" ||
-            event.type === "removed" ||
             event.type === "updated")
         ) {
           onChange();

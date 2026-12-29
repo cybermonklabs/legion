@@ -25,7 +25,7 @@ func TestCommandBarRunGrantResolvesWithAnActingMark(t *testing.T) {
 	if kind != "header" || login != "alice" || token != nil {
 		t.Fatalf("grant = %q, %q, %v; want Alice's header identity and no token", kind, login, token)
 	}
-	caller, err := served.goingGrantCaller(t.Context(), run, time.Now().Add(time.Hour))
+	caller, err := served.goingGrantCallerOn(t.Context(), served.deps.Store.Pool, run, time.Now().Add(time.Hour), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,12 +54,20 @@ func TestCommandSignInFenceRefusesLapsedMembershipWithoutEndingTheSession(t *tes
 	if err := w.server.confirmGoingSignInOn(ctx, pool, grant); err != nil {
 		t.Fatalf("fresh membership: %v", err)
 	}
+	issue := createTestIssue(t, w.alice, commandWitnessProject, "Original ferry timetable")
+	path, _ := w.propose(t, "Rename the ferry timetable", e4Rename(t, issue, "Approved ferry timetable"))
+	plan := w.readPlan(t, path)
 	if _, err := pool.Exec(ctx, `update people set sub = null, confirmed_at = now() - interval '2 hours' where email = $1`, session.Login); err != nil {
 		t.Fatal(err)
 	}
 	var refusal *apiError
 	if err := w.server.confirmGoingSignInOn(ctx, pool, grant); !errors.As(err, &refusal) || refusal.code != apicode.GoingPlanChanged {
 		t.Fatalf("lapsed membership: %v, want GOING_PLAN_CHANGED", err)
+	}
+	refusal = nil
+	if _, err := w.server.keepGoingReview(ctx, goingCallTime, plan.Run, model.Actor{Kind: "user", ID: session.Login}, grant,
+		goingReviewInput{Decision: "approve", Plan: plan.Number, Version: plan.Version}); !errors.As(err, &refusal) || refusal.code != apicode.GoingPlanChanged {
+		t.Fatalf("review of a run whose person's membership lapsed: %v, want GOING_PLAN_CHANGED", err)
 	}
 	generation, found, err := cookieIdentity.Sessions.CurrentSessionGeneration(ctx, session.Login)
 	if err != nil || !found || generation != session.Generation {
@@ -81,7 +89,7 @@ func TestCommandBarRunGrantEndsWhenItsTokenExpires(t *testing.T) {
 	}
 	run := decodeBody[struct{ ID string }](t, res).ID
 	budgetEnds := time.Now().Add(time.Hour)
-	caller, err := served.goingGrantCaller(t.Context(), run, budgetEnds)
+	caller, err := served.goingGrantCallerOn(t.Context(), served.deps.Store.Pool, run, budgetEnds, false)
 	if err != nil || caller.actor.Credential == nil || caller.actor.Credential.TokenID != token.ID {
 		t.Fatalf("live token grant did not resolve the run's credential: %v", err)
 	}
@@ -108,7 +116,7 @@ func TestCommandBarRunGrantEndsWhenItsTokenExpires(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	_, err = served.goingGrantCaller(t.Context(), run, budgetEnds)
+	_, err = served.goingGrantCallerOn(t.Context(), served.deps.Store.Pool, run, budgetEnds, false)
 	var ended goingGrantEnded
 	if !errors.As(err, &ended) || ended.Reason != "TOKEN_EXPIRED" {
 		t.Fatalf("expired token grant: got %v, want TOKEN_EXPIRED", err)

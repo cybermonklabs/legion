@@ -46,7 +46,6 @@
     "/api/v1/priorities/{id}/history",
     "/api/v1/projects",
     "/api/v1/projects/{key}/architecture-sources",
-    "/api/v1/projects/{key}/artifacts",
     "/api/v1/projects/{key}/artifacts/{slug}",
     "/api/v1/projects/{key}/asks/waiting-count",
     "/api/v1/projects/{key}/legion/daemon",
@@ -60,7 +59,8 @@
     "/api/v1/whoami",
     "/api/v2/me",
     "/api/v2/me/inbox",
-    "/api/v2/me/push"
+    "/api/v2/me/push",
+    "/api/v2/projects/{key}/artifacts"
   ],
   "live": ["events", "legion_issue", "measures", "pipeline", "timeline"],
   "auth": ["/auth/whoami"]

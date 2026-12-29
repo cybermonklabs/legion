@@ -76,9 +76,12 @@ const readAsBeforeRewrite = "go -C packages/envoy test -count=1 -run '^TestTheDe
 // Every value that differs between runs - an id, a time, an envelope Dispatch minted, an event id
 // a write's answer names - is a placeholder of its own form, numbered within its entry
 // (normalizeReadAsBefore, normalizeEventIDs), so a changed state, error text, field or field order
-// still changes the entry.
+// still changes the entry. An attempt that its intent ended unsent also holds the intent's
+// first_tried_at and stopped_at, which the base did not serve.
+//
 // `go -C packages/envoy test -count=1 -run '^TestTheDeliveriesOfACommentAndAMessageReadAsBefore$' ./internal/dispatch/api -update`
-// writes the file.
+// writes the file without its Retry rows and with the create answer's recorded session_id null: both
+// go back in by hand.
 func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 	t.Parallel()
 	steer := []string{"steer"}
@@ -414,6 +417,7 @@ func awaitNoPendingAttempt(t *testing.T, rig *readAsBeforeRig) {
 			  and state = 'pending'
 			  and attempt_count >= 1
 			  and next_attempt_at is not null
+			  and created_at > now() - interval '24 hours'
 		`, allPosts); err != nil {
 			t.Fatalf("advance backed-off delivery intents: %v", err)
 		}
@@ -851,8 +855,9 @@ func (rig *readAsBeforeRig) deleteAs(t *testing.T, target string) {
 const readAsBeforeLastSeen = 1762000000000
 
 const (
-	readAsBeforeStopped = "stopped"
-	readAsBeforeGone    = "gone"
+	readAsBeforeStopped    = "stopped"
+	readAsBeforeGone       = "gone"
+	readAsBeforeUnreadable = "unreadable"
 )
 
 const (
@@ -951,6 +956,9 @@ func (l *readAsBeforeListener) writeRegistry(w http.ResponseWriter, r *http.Requ
 	session, known := l.sessions[id]
 	withStopped := slices.Contains(strings.Split(r.URL.Query().Get("include"), ","), envoy.StateStopped)
 	switch {
+	case session.registry == readAsBeforeUnreadable:
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"service starting"}`))
 	case !known || session.registry == readAsBeforeGone || (session.registry == readAsBeforeStopped && !withStopped):
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte(`{"error":"no live session ` + id + `","state":"gone"}`))

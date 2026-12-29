@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   createContext,
@@ -14,14 +15,8 @@ import { inboxKey } from "../../api/queries";
 import { readOut } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
+import { armHeldClick, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import {
-  secondaryButtonBorder,
-  secondaryButtonDisabledText,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-} from "../../theme/shell-classes";
 import { type IssueAssigneeWrite, useIssueAssignee } from "../issue/useIssueAssignee";
 import { useInboxWrites } from "./ask-writes";
 
@@ -251,15 +246,19 @@ export function AssignToMe({
   const held = useHeldThroughAnswer(write.pending);
   return (
     <>
-      <button
-        aria-label={write.pending ? `Assigning ${issueKey} to you…` : `Assign ${issueKey} to me`}
-        className={`min-h-11 shrink-0 rounded-lg px-2 py-1 text-xs font-medium md:min-h-8 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
-        data-inbox-assign=""
-        {...heldPress(held, () => write.submit(viewer))}
-        type="button"
-      >
-        {write.pending ? "Assigning…" : "Assign to me"}
-      </button>
+      <span className="inline-flex items-center xl:any-pointer-coarse:min-h-11">
+        <Button
+          aria-label={write.pending ? `Assigning ${issueKey} to you…` : `Assign ${issueKey} to me`}
+          data-inbox-assign=""
+          onClick={(event) => {
+            armHeldClick(event);
+            write.submit(viewer);
+          }}
+          pending={held}
+        >
+          {write.pending ? "Assigning…" : "Assign to me"}
+        </Button>
+      </span>
       {write.failed ? (
         <div className="basis-full">
           <QueryError
