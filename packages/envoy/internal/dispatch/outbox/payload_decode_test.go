@@ -185,3 +185,25 @@ func TestWriteRecipientAnswerForUndecodablePayloadStillFailsItsRead(t *testing.T
 		t.Fatalf("write recipients = %+v (%v), want the unchanged read failure", answer, err)
 	}
 }
+
+func TestOutboxPreservesUnknownPayloadMembersAndEventTypes(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	seedIssue(t, database, "TT-1", nil)
+	declared := appendEvent(t, database, broker, model.DeployRecorded.New(model.Event{IssueKey:new("TT-1")}, model.Actor{Kind:"session",ID:"writer"}, model.DeployRecordedEventPayload{Repo:"acme/widgets"}))
+	unknown := appendEvent(t, database, broker, model.Event{IssueKey:new("TT-1"), Type:"future.event", Actor:model.Actor{Kind:"session",ID:"writer"}, Payload:map[string]any{"future":"kept"}})
+	if _, err := database.Pool.Exec(t.Context(), `update events set payload = payload || '{"future":{"count":9007199254740993}}'::jsonb where id = $1`, declared.ID); err != nil { t.Fatal(err) }
+	publisher := &recordingPublisher{}
+	deps := Deps{Store:database,Publisher:publisher}
+	if _, err := scanBatch(t.Context(),deps,unfenced{},holding(t,deps).instance); err != nil { t.Fatal(err) }
+	found := map[int64]int{}
+	for _, item := range publisher.all() {
+		var event struct { ID int64 `json:"id"`; Payload map[string]json.RawMessage `json:"payload"` }
+		if err := json.Unmarshal([]byte(item.Payload),&event); err != nil { t.Fatal(err) }
+		found[event.ID]++
+		if event.ID == declared.ID && string(event.Payload["future"]) != `{"count":9007199254740993}` { t.Errorf("declared event lost its unknown member: %s",item.Payload) }
+		if event.ID == unknown.ID && string(event.Payload["future"]) != `"kept"` { t.Errorf("unknown event lost its payload: %s",item.Payload) }
+	}
+	if found[declared.ID]!=2 || found[unknown.ID]!=2 { t.Fatalf("published copies = %v, want two of each",found) }
+}

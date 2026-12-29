@@ -57,7 +57,7 @@ go_test(
         "//packages/contracts:fixtures/dispatch-events/check-state-changed.json",  # keep
         "//packages/contracts:src/dispatch-api-issues.ts",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep
-    ],
+    ] + glob(["testdata/event_payloads/*.json"]),  # keep
     embed = [":model"],
     deps = [
         "//packages/envoy/internal/contracts",

@@ -1,6 +1,7 @@
 package model
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -81,6 +82,7 @@ func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 	for _, kind := range contracts.DispatchEventTypes {
 		known[kind] = false
 	}
+	declaredMembers := map[string]map[string]bool{}
 	for _, path := range paths {
 		if strings.HasSuffix(path, "event_payloads_sources.json") {
 			continue
@@ -107,20 +109,40 @@ func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 			t.Errorf("%s (%s): %v", path, recorded.Type, err)
 			continue
 		}
+		if stored, declared := payload.(storedEventPayload); declared {
+			var members map[string]json.RawMessage
+			if err := json.Unmarshal(recorded.Payload, &members); err != nil { t.Fatal(err) }
+			if declaredMembers[recorded.Type] == nil { declaredMembers[recorded.Type] = map[string]bool{} }
+			value, err := json.Marshal(stored.value)
+			if err != nil { t.Fatal(err) }
+			var roundTrip map[string]json.RawMessage
+			if err := json.Unmarshal(value, &roundTrip); err != nil { t.Fatal(err) }
+			for name, before := range members {
+				declaredMembers[recorded.Type][name] = true
+				if after, exists := roundTrip[name]; !exists || !reflect.DeepEqual(recordedJSON(t, before), recordedJSON(t, after)) {
+					t.Errorf("%s (%s): declared payload lost or changed stored member %s", path, recorded.Type, name)
+				}
+			}
+			shape := reflect.TypeOf(stored.value)
+			for index := range shape.NumField() {
+				name, _, _ := strings.Cut(shape.Field(index).Tag.Get("json"), ",")
+				if name != "" && name != "-" {
+					if _, seen := declaredMembers[recorded.Type][name]; !seen { declaredMembers[recorded.Type][name] = false }
+				}
+			}
+		}
 		encoded, err := json.Marshal(payload)
 		if err != nil {
 			t.Errorf("%s: %v", path, err)
 			continue
 		}
-		var before, after any
-		if err := json.Unmarshal(recorded.Payload, &before); err != nil {
-			t.Fatal(err)
-		}
-		if err := json.Unmarshal(encoded, &after); err != nil {
-			t.Fatal(err)
-		}
-		if !reflect.DeepEqual(before, after) {
+		if !reflect.DeepEqual(recordedJSON(t, recorded.Payload), recordedJSON(t, encoded)) {
 			t.Errorf("%s (%s): stored value changed on round trip", path, recorded.Type)
+		}
+	}
+	for kind, members := range declaredMembers {
+		for name, seen := range members {
+			if !seen { t.Errorf("%s: no recording holds declared member %s", kind, name) }
 		}
 	}
 	for kind, recorded := range known {
@@ -128,4 +150,13 @@ func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 			t.Errorf("%s has no stored payload recording", kind)
 		}
 	}
+}
+
+func recordedJSON(t *testing.T, raw []byte) any {
+	t.Helper()
+	var value any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(&value); err != nil { t.Fatal(err) }
+	return value
 }
