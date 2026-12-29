@@ -1871,10 +1871,7 @@ export class AgentStreamPublisher {
         transcriptSources: this.#deps.transcriptSources(),
       };
     }
-    if (isImageCursor(before)) {
-      const piece = await this.#imagePiece(history, before);
-      return piece && { transcriptSources: this.#deps.transcriptSources(), ...piece };
-    }
+    if (isImageCursor(before)) return this.#imagePiece(history, before);
     const boundary = readHistoryCursor(history.secret, before);
     if (boundary === undefined) return undefined;
 
@@ -2016,8 +2013,12 @@ export class AgentStreamPublisher {
     const piece = imagePiece(history.sessionID, read.data, place, (offset) =>
       imageCursor(history.secret, { ...place, offset } satisfies ImagePlace)
     );
-    if (piece === undefined || read.transcriptSources === undefined) return piece;
-    return { ...piece, transcriptSources: read.transcriptSources };
+    return (
+      piece && {
+        ...piece,
+        transcriptSources: read.transcriptSources ?? this.#deps.transcriptSources(),
+      }
+    );
   }
 
   async #transcriptImage<M, Body>(

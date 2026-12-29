@@ -110,6 +110,11 @@ test("each piece of a picture names what the transcript comes from, or what the 
   host.sources = UNTOLD;
   expect(await piece(stream)).toEqual(["QUJD", UNTOLD]);
 
+  const asked = piece(stream);
+  stream.resetConversation();
+  host.sources = FORK;
+  expect(await asked).toEqual(["QUJD", UNTOLD]);
+
   const { stream: record } = session(UNTOLD);
   record.attachHistory(
     SESSION,
