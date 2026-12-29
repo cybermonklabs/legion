@@ -242,16 +242,26 @@ func TestEveryContentWriteRouteTakesTheDeleteCount(t *testing.T) {
 	t.Logf("%d routes declared WritesContent, each read in the committed documents, and %d request bodies of the other routes", declared, bodies)
 }
 
-var reachedRoutes = struct {
+type routeRequests struct {
 	sync.Mutex
 	requests map[string]int
 	answered map[string]int
-}{requests: map[string]int{}, answered: map[string]int{}}
+}
+
+func newRouteRequests() *routeRequests {
+	return &routeRequests{requests: map[string]int{}, answered: map[string]int{}}
+}
+
+var reachedRoutes = newRouteRequests()
+
+func (counts *routeRequests) requestsTo(route string) int {
+	counts.Lock()
+	defer counts.Unlock()
+	return counts.requests[route]
+}
 
 func requestsTo(route string) int {
-	reachedRoutes.Lock()
-	defer reachedRoutes.Unlock()
-	return reachedRoutes.requests[route]
+	return reachedRoutes.requestsTo(route)
 }
 
 func answeredTo(route string) int {
@@ -260,13 +270,21 @@ func answeredTo(route string) int {
 	return reachedRoutes.answered[route]
 }
 
-type routeCounting struct{ *http.ServeMux }
+type routeCounting struct {
+	*http.ServeMux
+	own *routeRequests
+}
 
 func (mux routeCounting) Handle(pattern string, handler http.Handler) {
 	mux.ServeMux.Handle(pattern, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reachedRoutes.Lock()
 		reachedRoutes.requests[pattern]++
 		reachedRoutes.Unlock()
+		if mux.own != nil {
+			mux.own.Lock()
+			mux.own.requests[pattern]++
+			mux.own.Unlock()
+		}
 		status := &statusSeen{ResponseWriter: w}
 		handler.ServeHTTP(status, r)
 		if status.code >= 200 && status.code < 300 {
