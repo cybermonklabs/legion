@@ -3,6 +3,7 @@ import type {
   AgentStreamPlanFrame,
   AgentStreamPlanStatus,
   AgentStreamSubagent,
+  AgentStreamSubagentState,
   AgentStreamSubagentsFrame,
 } from "@legion/contracts";
 import { agentStreamSubagentEnded } from "@legion/contracts/agent-stream";
@@ -43,19 +44,51 @@ export function currentEntry({ entries }: AgentStreamPlanFrame): AgentStreamPlan
   );
 }
 
-export function planWords({ entries }: AgentStreamPlanFrame): string {
+export function planCount({ entries }: AgentStreamPlanFrame): {
+  readonly done: number;
+  readonly total: number;
+} {
   const counted = entries.filter((entry) => entry.status !== "abandoned");
-  const done = counted.filter((entry) => entry.status === "completed");
-  return `${done.length}/${counted.length} done`;
+  return {
+    done: counted.filter((entry) => entry.status === "completed").length,
+    total: counted.length,
+  };
 }
 
-export function runningWords({ subagents }: AgentStreamSubagentsFrame): string {
-  return `${subagents.filter(({ state }) => state === "running").length} running`;
+export function planWords(plan: AgentStreamPlanFrame): string {
+  const { done, total } = planCount(plan);
+  return `${done}/${total} done`;
 }
 
-export function subagentsWords(frame: AgentStreamSubagentsFrame): string {
+function countIn({ subagents }: AgentStreamSubagentsFrame, wanted: AgentStreamSubagentState) {
+  return `${subagents.filter(({ state }) => state === wanted).length} ${wanted}`;
+}
+
+export function runningWords(frame: AgentStreamSubagentsFrame): string {
+  return countIn(frame, "running");
+}
+
+export function failedWords(frame: AgentStreamSubagentsFrame): string {
+  return countIn(frame, "failed");
+}
+
+export function subagentCountWords(frame: AgentStreamSubagentsFrame): string {
   const total = frame.subagents.length + (frame.omitted ?? 0);
-  return `${total} ${total === 1 ? "subagent" : "subagents"} · ${runningWords(frame)}`;
+  return `${total} ${total === 1 ? "subagent" : "subagents"}`;
+}
+
+const TELLING_STATES: readonly AgentStreamSubagentState[] = [
+  "running",
+  "failed",
+  "pending",
+  "incomplete",
+];
+
+export function tellingState({ subagents }: AgentStreamSubagentsFrame): AgentStreamSubagentState {
+  return (
+    TELLING_STATES.find((state) => subagents.some((subagent) => subagent.state === state)) ??
+    "completed"
+  );
 }
 
 export function splitSubagents(subagents: readonly AgentStreamSubagent[]): {

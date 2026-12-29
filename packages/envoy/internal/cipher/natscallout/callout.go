@@ -198,7 +198,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		return nil, err
 	}
 	hub := newNATSHub(rs.maxWaiting+rs.maxRefusing+1, clk)
-	options := []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithPromptReconnect(), bus.WithRefusedSubscriptions(), bus.WithConnectionChanges(hub.hear)}
+	options := []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithRefusedSubscriptions(), bus.WithConnectionChanges(hub.hear)}
 	if rs.redialWait != nil {
 		options = append(options, bus.WithRedialWait(rs.redialWait))
 	}
