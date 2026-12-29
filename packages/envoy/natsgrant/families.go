@@ -19,6 +19,9 @@ const (
 	writerCatchupStore  = "kind:" + KindCatchupStore
 	writerFanout        = "kind:" + KindFanout
 	writerRoleStorage   = "kind:role-storage"
+	writerRoleMove      = "kind:role-move"
+	writerOwner         = "kind:owner"
+	writerEndTool       = "kind:end-tool"
 	writerStoreOperator = "OperatorHeldIn"
 )
 
@@ -56,14 +59,15 @@ func protectedFamilies() []protectedFamily {
 		return family(pattern, slices.Concat(others, sessionListenerBuilders(), []string{"static:gke", "static:envoy-hub"})...)
 	}
 	listenerWritten := func(pattern string, others ...string) protectedFamily {
-		return sessionListenerWritten(pattern, append(others, "Dispatch", "static:dispatch", "static:dispatch-stg")...)
+		return sessionListenerWritten(pattern, slices.Concat(others, []string{"Dispatch", "static:dispatch", "static:dispatch-stg"})...)
 	}
+	edge := []string{"Edge", "static:edge-a", "static:edge-b"}
 	list := captured(envoyLane+"list.*", envoyLane+"list.>", writerCatchupStore)
 	list.unheard = true
-	refused := sessionListenerWritten(bus.RefusedMessageEndSubjectPrefix+">", "Edge")
+	refused := sessionListenerWritten(bus.RefusedMessageEndSubjectPrefix+">", edge...)
 	refused.Capture = bus.RefusedMessageEndSubjectPrefix + "*"
 	rows := []protectedFamily{
-		family(strings.TrimSuffix(native.SessionMailboxPrefix, "session.")+">", writerRoleStorage, writerFanout, writerHeldOperator, writerStoreOperator, "kind:role-move"),
+		family(strings.TrimSuffix(native.SessionMailboxPrefix, "session.")+">", writerRoleStorage, writerFanout, writerHeldOperator, writerStoreOperator, writerRoleMove),
 		family(native.AgentInputCutSubject, writerHeldOperator, writerStoreOperator),
 		family(native.ContextPrefix + ">"),
 		captured(native.RetirePrefix+"*", native.RetirePrefix+">", writerFanout),
@@ -80,21 +84,24 @@ func protectedFamilies() []protectedFamily {
 		family(envoyLane + "mark.*.*"),
 		family(envoyLane + "ownerwake.>"),
 		family(topology.ControlPrefix+">", writerCatchupStore, writerFanout),
+		family(topology.ControlPrefix+"catchup.>", writerCatchupStore),
+		family(topology.ControlPrefix+"fanout.>", writerFanout),
 		family(bus.KeptSessionPrefix + ">"),
 		family(bus.KeptDaemonPrefix+">", writerRoleStorage),
 		listenerWritten(bus.KeptTopicPrefix + "fence.>"),
 		listenerWritten(bus.KeptTopicPrefix + "role.>"),
 		listenerWritten(bus.KeptExpiredSubjectPrefix+">", writerRoleStorage),
-		listenerWritten(bus.KeptTopicPrefix+"for.>", "kind:role-move"),
-		listenerWritten(bus.KeptTopicPrefix+"cursor.>", "kind:role-move"),
-		listenerWritten(bus.KeptTopicPrefix+"for.*.cursor.>", "kind:role-move"),
-		sessionListenerWritten(bus.SessionResumeSubjectPrefix+">", "Edge"),
+		listenerWritten(bus.KeptTopicPrefix+"for.>", writerRoleMove),
+		listenerWritten(bus.KeptRoleForSubjects(">")),
+		listenerWritten(bus.KeptTopicPrefix+"cursor.>", writerRoleMove),
+		listenerWritten(bus.KeptTopicPrefix+"for.*.cursor.>", writerRoleMove),
+		sessionListenerWritten(bus.SessionResumeSubjectPrefix+">", edge...),
 		listenerWritten(bus.TakeoverSubjectPrefix + ">"),
-		listenerWritten(bus.ExceptionTopicPrefix+contracts.AgentTopicPrefix+">", "Edge"),
+		listenerWritten(bus.ExceptionTopicPrefix+contracts.AgentTopicPrefix+">", edge...),
 		listenerWritten(bus.ExceptionTopicPrefix + bus.NotificationTopicPrefix + "team.>"),
-		listenerWritten(bus.ExceptionTopicPrefix+contracts.RoleTopicPrefix+">", "Edge"),
-		listenerWritten(bus.DeliverSubjectPrefix+">", "Edge"),
-		family(bus.RelayReplyPrefix+">", "Edge"),
+		listenerWritten(bus.ExceptionTopicPrefix+contracts.RoleTopicPrefix+">", edge...),
+		listenerWritten(bus.DeliverSubjectPrefix+">", edge...),
+		family(bus.RelayReplyPrefix+">", edge...),
 		listenerWritten(envoyLane+"notice.>", writerCatchupStore, writerRoleStorage),
 		listenerWritten(bus.LegionWakeTopic, writerRoleStorage),
 		listenerWritten(contracts.LegionWakeSubject("*"), writerFanout, writerRoleStorage),
@@ -105,24 +112,28 @@ func protectedFamilies() []protectedFamily {
 		family(native.MailboxFencePrefix+">", writerFanout),
 		family(bus.MailboxHoldBarrier, writerHeldOperator, writerStoreOperator),
 		family(native.SessionMailboxPrefix+">", writerFanout),
-		family(native.RoleMailboxPrefix+">", writerRoleStorage, "kind:role-move", writerHeldOperator, writerStoreOperator),
+		family(native.RoleMailboxPrefix+">", writerRoleStorage, writerRoleMove, writerHeldOperator, writerStoreOperator),
+		family(native.RoleMailboxPrefix+"*.*.*.>", writerRoleStorage, writerRoleMove),
+		family(native.RoleMailboxPrefix+"hold.barrier", writerHeldOperator, writerStoreOperator),
 		family(native.RoleMailboxPrefix+"*.hold.barrier", writerHeldOperator, writerStoreOperator),
-		sessionListenerWritten(kvSubjects+native.PresenceBucket+".>", writerCatchupStore, writerHeldOperator, writerStoreOperator, "Edge"),
+		sessionListenerWritten(kvSubjects+native.PresenceBucket+".>", append([]string{writerCatchupStore, writerHeldOperator, writerStoreOperator}, edge...)...),
 		family(kvSubjects+native.PresenceBucket+"."+native.ReadServiceKey, writerCatchupStore, writerHeldOperator, writerStoreOperator),
+		sessionListenerWritten(kvSubjects+native.PresenceBucket+"._listeners", append([]string{writerHeldOperator, writerStoreOperator}, edge...)...),
 		family(kvSubjects+"envoy_session_records.>", writerCatchupStore, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+native.FanoutBucket+".>", writerFanout, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+topology.FanoutLivenessBucket+".>", writerFanout, writerHeldOperator, writerStoreOperator),
-		family(kvSubjects+bus.RoleLeasesBucket+".>", writerRoleStorage, "kind:role-move", writerHeldOperator, writerStoreOperator),
-		family(kvSubjects+bus.RoleSuccessionBucket+".>", writerRoleStorage, "kind:role-move", writerHeldOperator, writerStoreOperator),
-		family(kvSubjects+"envoy_role_outcomes.>", writerRoleStorage, "kind:role-move", writerHeldOperator, writerStoreOperator),
-		family(kvSubjects+"envoy_role_groups.>", writerRoleStorage, "kind:role-move", "Topology", writerHeldOperator, writerStoreOperator),
-		family(kvSubjects+"envoy_role_groups_copy.>", writerRoleStorage, "kind:role-move", "Topology", writerHeldOperator, writerStoreOperator),
-		family(kvSubjects+"envoy_role_groups.proof.pod_logins", "kind:role-move", writerHeldOperator, writerStoreOperator),
+		family(kvSubjects+bus.RoleLeasesBucket+".>", writerRoleStorage, writerRoleMove, writerHeldOperator, writerStoreOperator),
+		family(kvSubjects+bus.RoleSuccessionBucket+".>", writerRoleStorage, writerRoleMove, writerHeldOperator, writerStoreOperator),
+		family(kvSubjects+"envoy_role_outcomes.>", writerRoleStorage, writerRoleMove, writerHeldOperator, writerStoreOperator),
+		family(kvSubjects+"envoy_role_groups.>", writerRoleStorage, writerRoleMove, "Topology", writerHeldOperator, writerStoreOperator),
+		family(kvSubjects+"envoy_role_groups_copy.>", writerRoleStorage, writerRoleMove, "Topology", writerHeldOperator, writerStoreOperator),
+		family(kvSubjects+"envoy_role_groups.proof.pod_logins", writerRoleMove, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+native.TransfersBucket+".>", "kind:"+KindSessionMove, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+bus.PrivateProjectsBucket+".>", "Dispatch", writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+"envoy_privacy_answer.>", "Dispatch", writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+"envoy_access_list.>", "Dispatch", writerHeldOperator, writerStoreOperator),
-		family(kvSubjects+native.MarksBucket+".>", "kind:owner", writerFanout, "kind:end-tool", writerHeldOperator, writerStoreOperator),
+		family(kvSubjects+native.MarksBucket+".>", writerOwner, writerFanout, writerEndTool, writerHeldOperator, writerStoreOperator),
+		family(kvSubjects+native.MarksBucket+"."+native.MarkKindComplete+".*", writerOwner, writerHeldOperator, writerStoreOperator),
 	}
 	stores := holdMarkedBuckets()
 	for _, row := range rows {

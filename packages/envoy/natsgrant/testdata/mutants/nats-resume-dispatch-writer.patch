@@ -3,12 +3,12 @@
 # must fail: TestEarlyFamilyExports
 --- a/packages/envoy/natsgrant/families.go
 +++ b/packages/envoy/natsgrant/families.go
-@@ -88,7 +88,7 @@
- 		listenerWritten(bus.KeptTopicPrefix+"for.>", "kind:role-move"),
- 		listenerWritten(bus.KeptTopicPrefix+"cursor.>", "kind:role-move"),
- 		listenerWritten(bus.KeptTopicPrefix+"for.*.cursor.>", "kind:role-move"),
--		sessionListenerWritten(bus.SessionResumeSubjectPrefix+">", "Edge"),
-+		listenerWritten(bus.SessionResumeSubjectPrefix+">", "Edge"),
+@@ -95,7 +95,7 @@
+ 		listenerWritten(bus.KeptRoleForSubjects(">")),
+ 		listenerWritten(bus.KeptTopicPrefix+"cursor.>", writerRoleMove),
+ 		listenerWritten(bus.KeptTopicPrefix+"for.*.cursor.>", writerRoleMove),
+-		sessionListenerWritten(bus.SessionResumeSubjectPrefix+">", edge...),
++		listenerWritten(bus.SessionResumeSubjectPrefix+">", edge...),
  		listenerWritten(bus.TakeoverSubjectPrefix + ">"),
- 		listenerWritten(bus.ExceptionTopicPrefix+contracts.AgentTopicPrefix+">", "Edge"),
+ 		listenerWritten(bus.ExceptionTopicPrefix+contracts.AgentTopicPrefix+">", edge...),
  		listenerWritten(bus.ExceptionTopicPrefix + bus.NotificationTopicPrefix + "team.>"),

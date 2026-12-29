@@ -36,7 +36,7 @@ A hub at that level or above takes a sign-in from no auth service that lacks the
 
 - `mailbox.>`, `agentinput.cut`, `context.>`, `retire.>`, `list.>`, `fanout.>` and `authority.>`;
 
-- `deadletter.*.*`, `deadletter.r.*.*`, `catchup.witness`, `catchup.visibility`, `control.>` and `hold.barrier`;
+- `deadletter.*.*`, `deadletter.r.*.*`, `catchup.witness`, `catchup.visibility`, `control.>`, `control.catchup.>`, `control.fanout.>` and `hold.barrier`;
 
 - `brokerwake.>`, `mark.*.*`, `mark.owner.>`, `ownerwake.>`, `kept.session.>` and `kept.daemon.>`.
 
@@ -50,15 +50,15 @@ The four listener grants and `Edge` are exempt from the denies of `notifications
 No grant gives a listener the right to write presence yet.
 The read service's own key, `$KV.envoy_presence._read_service`, is denied to the listeners too.
 Only the daemons and Dispatch write `notifications.envoy.github_rate.>`.
-The separate mailbox rows reserve `notifications.envoy.mailbox.session.>` and `notifications.envoy.mailbox.fence.>` to fan-out, `notifications.envoy.mailbox.role.>` to role storage and `role-move`, and the barriers `notifications.envoy.mailbox.hold.barrier` and `notifications.envoy.mailbox.role.*.hold.barrier` to the held operator.
+The separate mailbox rows reserve `notifications.envoy.mailbox.session.>` and `notifications.envoy.mailbox.fence.>` to fan-out, `notifications.envoy.mailbox.role.>` to role storage and `role-move`, and the barriers `notifications.envoy.mailbox.hold.barrier`, `notifications.envoy.mailbox.role.hold.barrier` and `notifications.envoy.mailbox.role.*.hold.barrier` to the held operator.
 The wider mailbox deny remains, with `role-move` exempt.
 No login but these publishes what a listener writes for the roles and sessions that it serves:
 
 | Subjects | Writers |
 | --- | --- |
-| `notifications.envoy.kept.role.>`, `notifications.envoy.takeover.>`, `notifications.envoy.exceptions.notifications.team.>` | The listeners, Dispatch's too |
+| `notifications.envoy.kept.role.>`, `notifications.envoy.kept.for.*.role.>`, `notifications.envoy.takeover.>`, `notifications.envoy.exceptions.notifications.team.>` | The listeners, Dispatch's too |
 | `notifications.envoy.kept.expired.>`, `notifications.legion.wake` | The listeners, Dispatch's too, and role storage |
-| `notifications.envoy.kept.for.>`, `notifications.envoy.kept.cursor.>` | The listeners, Dispatch's too, and `role-move` |
+| `notifications.envoy.kept.cursor.>`, `notifications.envoy.kept.for.*.cursor.>` | The listeners, Dispatch's too, and `role-move` |
 | `notifications.envoy.resume.>` | The listeners that serve sessions, the edge listener's too, not the one beside Dispatch |
 | `notifications.envoy.deliver.>`, `notifications.envoy.exceptions.notifications.agent.>`, `notifications.envoy.exceptions.notifications.role.>` | The listeners, Dispatch's and the edge listener's too |
 | `notifications.envoy.relayreply.>` | The edge listener, which alone serves relay sockets |
@@ -70,6 +70,7 @@ The store-key families have denies too, with the held operator exempt beside eac
 | Keys | Writers outside a hold |
 | --- | --- |
 | `$KV.envoy_presence.>` | The read service and the listeners that serve sessions, not the listener beside Dispatch or a login that sessions share |
+| `$KV.envoy_presence._listeners` | The listeners that serve sessions, which share it |
 | `$KV.envoy_session_records.>` | The read service |
 | `$KV.envoy_fanout.>`, `$KV.envoy_fanout_liveness.>` | Fan-out |
 | `$KV.envoy_role_leases.>`, `$KV.envoy_role_succession.>`, `$KV.envoy_role_outcomes.>` | Role storage and `role-move` |
@@ -78,10 +79,13 @@ The store-key families have denies too, with the held operator exempt beside eac
 | `$KV.envoy_transfers.>` | `session-move` |
 | `$KV.envoy_private_projects.>`, `$KV.envoy_privacy_answer.>`, `$KV.envoy_access_list.>` | Dispatch |
 | `$KV.envoy_session_marks.>` | The mark's owner; fan-out and `end-tool` only end a mark |
+| `$KV.envoy_session_marks.complete.*` | The owner |
 
 A hold marks a store with its barrier key, `$KV.<store>.hold.barrier` or `$KV.<store>.hold.barrier.*`.
 Each store of the table above and each other store that a hold marks (`holdMarkedBuckets` in `natsgrant/families.go`) has a deny of both, from which only the held operator is exempt: a store's own writer is refused its barrier key.
 The denies name each store, because a wildcard over all stores would tie every new store to the level.
+The held operator is also denied each role message whose subject carries the number of its stream, `notifications.envoy.mailbox.role.<n>.<project>.<role>.<copy>`.
+A role message without that number has as many tokens as the numbered barrier, so no deny can keep the held operator from it and leave it the barrier.
 These keys, and the barriers of the role mail streams, have no row in the layout's table: its crossings carry whole stores and streams, and a row belongs with the change that narrows them.
 The transfers row permits no crossing from a service account until the declaration places `session-move` and that row names its account.
 The project-wake rows name role storage as a writer but give it no writer account until the declaration has that crossing.
@@ -638,14 +642,11 @@ The relay receipts, and the subscription to the relay subjects, are the relay so
 relay subject and publishes each receipt the client sends on the receipt subject of the machine
 that relayed the frame, under which that machine's session relay names it. Since every edge machine
 publishes every machine's receipts and subscribes every session's relay subject, which carries
-each frame's receipt subject, one edge machine can forge a receipt for another machine's frame. It
-is not the only user that can: every grant built on the listener grant (`Listener`,
-`ListenerHost`, `WebhookListener`, `WebhookListenerHost`, `Dispatch` and `Host`) publishes `notifications.>`, the receipt family included, but for the lanes it denies, and `ListenerHost`, `WebhookListenerHost` and `Host`
-also subscribe `notifications.>`, so they read each frame's
-receipt subject as it is relayed and can answer it too. A forged `done` acknowledges a frame its
-session then never receives. For an edge machine and a `ListenerHost` user that adds nothing past
-the reach below, since each can already update or delete any session consumer; a `Host` user holds
-no session-consumer call, so for it the receipt is reach it would not have otherwise.
+each frame's receipt subject, one edge machine can forge a receipt for another machine's frame.
+A forged `done` acknowledges a frame its session then never receives.
+For an edge machine that adds nothing past the reach below, since each can already update or delete any session consumer.
+The grants built on the listener grant are denied the receipts.
+`ListenerHost`, `WebhookListenerHost` and `Host` subscribe `notifications.>`, so they read each frame's receipt subject as it is relayed, but cannot answer it.
 
 An edge listener holds itself to that list. It keeps no role message for a role's next holder and
 hands no kept lane over, so a publish to a role no session holds is answered 404 with its refusal's
@@ -822,7 +823,7 @@ resume record: the floor its consumer starts again at. Only a listener that hold
 (`bus.SessionConsumers`), and this set holds none of them, so no Dispatch path publishes there. A
 user that could would write a whole record, a floor and the stream's id, which
 `$JS.API.STREAM.INFO` reads. A session that comes back would then start past the messages stored
-while it was away. The listener sets and `HostPermissions` keep the lane. This set keeps the kept
+while it was away. The sets of the listeners that serve sessions keep the lane. This set keeps the kept
 lane, `notifications.envoy.kept.>`, and the wake subjects, `notifications.legion.wake` and each
 project's `notifications.legion.<project>.wake`, since this user publishes them.
 The outbox keeps a role route's copy on the kept lane.

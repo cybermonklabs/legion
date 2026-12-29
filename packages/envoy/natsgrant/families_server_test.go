@@ -34,6 +34,8 @@ func earlyFamilySubjects() map[string][]string {
 		"notifications.envoy.catchup.witness":                  {"notifications.envoy.catchup.witness"},
 		"notifications.envoy.catchup.visibility":               {"notifications.envoy.catchup.visibility"},
 		"notifications.envoy.control.>":                        {"notifications.envoy.control.catchup.witness", "notifications.envoy.control.fanout.fence.0"},
+		"notifications.envoy.control.catchup.>":                {"notifications.envoy.control.catchup.visibility"},
+		"notifications.envoy.control.fanout.>":                 {"notifications.envoy.control.fanout.fence.0"},
 		"notifications.envoy.hold.barrier":                     {"notifications.envoy.hold.barrier"},
 		"notifications.envoy.brokerwake.>":                     {"notifications.envoy.brokerwake.s", "notifications.envoy.brokerwake.a.b"},
 		"notifications.envoy.mark.*.*":                         {"notifications.envoy.mark.INFRA.s"},
@@ -44,6 +46,7 @@ func earlyFamilySubjects() map[string][]string {
 		"notifications.envoy.kept.role.>":                      {"notifications.envoy.kept.role.example"},
 		"notifications.envoy.kept.expired.>":                   {"notifications.envoy.kept.expired.example"},
 		"notifications.envoy.kept.for.>":                       {"notifications.envoy.kept.for.5.role.example"},
+		"notifications.envoy.kept.for.*.role.>":                {"notifications.envoy.kept.for.5.role.example"},
 		"notifications.envoy.resume.>":                         {"notifications.envoy.resume.ses_a"},
 		"notifications.envoy.takeover.>":                       {"notifications.envoy.takeover.example"},
 		"notifications.envoy.exceptions.notifications.agent.>": {"notifications.envoy.exceptions.notifications.agent.ses_a"},
@@ -57,6 +60,7 @@ func earlyFamilySubjects() map[string][]string {
 		"notifications.envoy.kept.fence.>":                     {"notifications.envoy.kept.fence.r"},
 		"notifications.envoy.notice.>":                         {"notifications.envoy.notice._.s"},
 		"$KV.envoy_presence.>":                                 {"$KV.envoy_presence.example.ses_a"},
+		"$KV.envoy_presence._listeners":                        {"$KV.envoy_presence._listeners"},
 		"$KV.envoy_presence._read_service":                     {"$KV.envoy_presence._read_service"},
 		"notifications.envoy.mailbox.fence.>":                  {"notifications.envoy.mailbox.fence.0"},
 		"notifications.envoy.mailbox.hold.barrier":             {"notifications.envoy.mailbox.hold.barrier"},
@@ -81,6 +85,9 @@ func earlyFamilySubjects() map[string][]string {
 		"$KV.envoy_privacy_answer.>":                           {"$KV.envoy_privacy_answer.answer"},
 		"$KV.envoy_access_list.>":                              {"$KV.envoy_access_list.example"},
 		"$KV.envoy_session_marks.>":                            {"$KV.envoy_session_marks.mark.example.ses_a"},
+		"$KV.envoy_session_marks.complete.*":                   {"$KV.envoy_session_marks.complete.example"},
+		"notifications.envoy.mailbox.role.*.*.*.>":             {"notifications.envoy.mailbox.role.0.EXAMPLE.architect.c1"},
+		"notifications.envoy.mailbox.role.hold.barrier":        {"notifications.envoy.mailbox.role.hold.barrier"},
 		"notifications.envoy.mailbox.role.*.hold.barrier":      {"notifications.envoy.mailbox.role.0.hold.barrier"},
 	}
 	for _, store := range barrierStores() {
@@ -92,16 +99,32 @@ func earlyFamilySubjects() map[string][]string {
 
 // Each identity acts with every subject allowed and the denies of the newest level that do not exempt it,
 // since this module builds no grant for most of the stores' writers.
-func TestAWriterIsRefusedTheBarrierOfItsOwnStore(t *testing.T) {
+func TestAWriterIsRefusedWhatAnotherOneWritesBesideIt(t *testing.T) {
 	const heldOperator = "Operator(held)"
-	rows := []struct{ identity, own, barrier string }{
-		{"kind:role-storage", "$KV.envoy_role_leases.example", "$KV.envoy_role_leases.hold.barrier"},
-		{"kind:role-storage", "$KV.envoy_role_outcomes.example", "$KV.envoy_role_outcomes.hold.barrier"},
-		{"kind:role-storage", "notifications.envoy.mailbox.role.0.example", "notifications.envoy.mailbox.role.0.hold.barrier"},
-		{"kind:role-move", "$KV.envoy_role_groups.group.small", "$KV.envoy_role_groups.hold.barrier"},
-		{"Dispatch", "$KV.envoy_access_list.example", "$KV.envoy_access_list.hold.barrier"},
-		{"kind:fanout", "$KV.envoy_fanout.readiness", "$KV.envoy_fanout.hold.barrier"},
-		{"Listener", "$KV.envoy_presence.example.ses_a", "$KV.envoy_presence.hold.barrier"},
+	barriers := func(store string) []string {
+		return []string{"$KV." + store + ".hold.barrier", "$KV." + store + ".hold.barrier.example"}
+	}
+	rows := []struct {
+		identity, own, writer string
+		refused               []string
+	}{
+		{"kind:role-storage", "$KV.envoy_role_leases.example", heldOperator, barriers("envoy_role_leases")},
+		{"kind:role-storage", "$KV.envoy_role_outcomes.example", heldOperator, barriers("envoy_role_outcomes")},
+		{"kind:role-storage", "notifications.envoy.mailbox.role.0.EXAMPLE.architect.c1", heldOperator, []string{"notifications.envoy.mailbox.role.0.hold.barrier"}},
+		{"kind:role-storage", "notifications.envoy.mailbox.role.EXAMPLE.architect.c1", heldOperator, []string{"notifications.envoy.mailbox.role.hold.barrier"}},
+		{"kind:role-move", "$KV.envoy_role_groups.group.small", heldOperator, barriers("envoy_role_groups")},
+		{"Dispatch", "$KV.envoy_access_list.example", heldOperator, barriers("envoy_access_list")},
+		{"kind:fanout", "$KV.envoy_fanout.readiness", heldOperator, barriers("envoy_fanout")},
+		{"Listener", "$KV.envoy_presence.example.ses_a", heldOperator, barriers("envoy_presence")},
+		{"kind:role-move", "notifications.envoy.kept.for.5.cursor.example", "Dispatch", []string{"notifications.envoy.kept.for.5.role.example"}},
+		{"kind:fanout", "$KV.envoy_session_marks.mark.example.ses_a", "kind:owner", []string{"$KV.envoy_session_marks.complete.example"}},
+		{"kind:end-tool", "$KV.envoy_session_marks.mark.example.ses_a", "kind:owner", []string{"$KV.envoy_session_marks.complete.example"}},
+		{heldOperator, "notifications.envoy.mailbox.role.0.hold.barrier", "kind:role-storage", []string{"notifications.envoy.mailbox.role.0.EXAMPLE.architect.c1"}},
+		{heldOperator, "notifications.envoy.mailbox.role.hold.barrier", "kind:role-move", []string{"notifications.envoy.mailbox.role.0.EXAMPLE.architect.c1"}},
+		{"kind:fanout", "notifications.envoy.control.fanout.fence.0", "kind:catchup-store", []string{"notifications.envoy.control.catchup.visibility"}},
+		{"kind:catchup-store", "$KV.envoy_presence._read_service", "Listener", []string{"$KV.envoy_presence._listeners"}},
+		{"Listener", "$KV.envoy_presence._listeners", "kind:catchup-store", []string{"$KV.envoy_presence._read_service"}},
+		{"kind:catchup-store", "notifications.envoy.control.catchup.visibility", "kind:fanout", []string{"notifications.envoy.control.fanout.fence.0"}},
 	}
 	records := natslevel.Records()
 	seeds := map[string]string{}
@@ -120,27 +143,23 @@ func TestAWriterIsRefusedTheBarrierOfItsOwnStore(t *testing.T) {
 		seeds[identity] = seed
 		users = append(users, testnats.GrantedUser{Public: public, Grant: intakeTestGrant(grant)})
 	}
-	add(heldOperator)
 	for _, row := range rows {
 		add(row.identity)
+		add(row.writer)
 	}
 	server := testnats.StartGranted(t, users...)
 	js, err := testnats.Connect(t, server.AdminURL).JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	_, err = js.AddStream(&nats.StreamConfig{Name: earlyFamilyStream, Storage: nats.MemoryStorage, Subjects: []string{"notifications.envoy.>", "$KV.>"}})
 	require.NoError(t, err)
-	operator, operatorErrs := intakeSeedConnection(t, server.URL(), seeds[heldOperator])
 	for _, row := range rows {
-		t.Run(row.identity+"/"+row.barrier, func(t *testing.T) {
+		t.Run(row.identity+"/"+row.own+"/"+row.refused[0], func(t *testing.T) {
 			conn, errs := intakeSeedConnection(t, server.URL(), seeds[row.identity])
+			writer, writerErrs := intakeSeedConnection(t, server.URL(), seeds[row.writer])
 			require.NotNil(t, publishAnswer(t, conn, errs, row.own, row.identity), "%s is refused its own %s", row.identity, row.own)
-			barriers := []string{row.barrier}
-			if strings.HasPrefix(row.barrier, "$KV.") {
-				barriers = append(barriers, row.barrier+".example")
-			}
-			for _, barrier := range barriers {
-				require.Nil(t, publishAnswer(t, conn, errs, barrier, row.identity), "%s publishes %s", row.identity, barrier)
-				require.NotNil(t, publishAnswer(t, operator, operatorErrs, barrier, heldOperator), "the held operator is refused %s", barrier)
+			for _, subject := range row.refused {
+				require.Nil(t, publishAnswer(t, conn, errs, subject, row.identity), "%s publishes %s", row.identity, subject)
+				require.NotNil(t, publishAnswer(t, writer, writerErrs, subject, row.writer), "%s is refused %s", row.writer, subject)
 			}
 		})
 	}

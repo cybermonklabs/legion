@@ -9,6 +9,7 @@ import (
 
 	"github.com/nats-io/nkeys"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/staticcensus"
 )
@@ -382,7 +383,7 @@ func TestTheReleasedFamiliesRefuseAHubUserThatReachesARow(t *testing.T) {
 	)
 	undenied := natsgrant.Listener("example-host")
 	denied := natsgrant.FamilyDeny(undenied, natsgrant.FamilyGrantListener)
-	mailboxes := []string{mailbox + ">", mailbox + "fence.>", barrier, mailbox + "session.>", mailbox + "role.>", mailbox + "role.*.hold.barrier"}
+	mailboxes := []string{mailbox + ">", mailbox + "fence.>", barrier, mailbox + "session.>", mailbox + "role.>", mailbox + "role.*.*.*.>", mailbox + "role.hold.barrier", mailbox + "role.*.hold.barrier"}
 	rows := func(publisher string, captures ...string) []staticcensus.CapturePublishers {
 		var census []staticcensus.CapturePublishers
 		for _, capture := range captures {
@@ -404,6 +405,7 @@ func TestTheReleasedFamiliesRefuseAHubUserThatReachesARow(t *testing.T) {
 			census: rows("static:gke", mailboxes...),
 			refused: slices.Concat(refusedOf(mailbox+">", "the static user gke"), refusedOf(mailbox+"fence.>", "the static user gke"),
 				refusedOf(mailbox+"session.>", "the static user gke"), refusedOf(mailbox+"role.>", "the static user gke"),
+				refusedOf(mailbox+"role.*.*.*.>", "the static user gke"), refusedOf(mailbox+"role.hold.barrier", "the static user gke"),
 				refusedOf(mailbox+"role.*.hold.barrier", "the static user gke"))},
 		{name: "that listener with them", user: "gke", captured: mailbox + ">", grant: denied, census: rows("", mailboxes...)},
 		{name: "a listener on a row that names it", user: "gke", captured: notice, grant: denied, census: rows("static:gke", notice)},
@@ -423,5 +425,26 @@ func TestTheReleasedFamiliesRefuseAHubUserThatReachesARow(t *testing.T) {
 				t.Fatalf("the census is %v, refusing %q; want %v, refusing %q", census, refused, c.census, c.refused)
 			}
 		})
+	}
+}
+
+func TestTheReleasedFamiliesAdmitTheEdgeListenersOfAHubsFile(t *testing.T) {
+	grant, err := natsgrant.Edge("edge-a", []string{"PRIV"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conf := func(user string) string {
+		return authConfOf(grantedUser(user, userA, natsgrant.FamilyDeny(grant, natsgrant.FamilyGrantEdge)))
+	}
+	captured := append(bus.StreamCarriedSubjects(), "$KV.>")
+	for _, user := range []string{"edge-a", "edge-b"} {
+		if _, err := staticcensus.StaticUserCensus(conf(user), staticcensus.ReleasedFamilies(), captured); err != nil {
+			t.Errorf("the census refuses %s: %v", user, err)
+		}
+	}
+	_, err = staticcensus.StaticUserCensus(conf("edge-c"), staticcensus.ReleasedFamilies(), captured)
+	want := slices.Concat(refusedOf("notifications.envoy.resume.>", "the static user edge-c"), refusedOf("notifications.envoy.exceptions.notifications.agent.>", "the static user edge-c"))
+	if err == nil || !slices.Equal(strings.Split(err.Error(), "\n"), want) {
+		t.Errorf("the census of a user that no row names is %v, not %q", err, want)
 	}
 }

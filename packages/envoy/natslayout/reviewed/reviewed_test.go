@@ -344,12 +344,14 @@ func TestBothTablesNameTheSameWriters(t *testing.T) {
 	}
 	wantReviewedAlone := []string{
 		"$O.envoy_intake_bodies.>", "envoy.intake.deliveries.>", "envoy.intake.deliveries.fence",
-		"notifications.envoy.control.catchup.>", "notifications.envoy.control.catchup.visibility", "notifications.envoy.control.catchup.witness",
+		"notifications.envoy.control.catchup.visibility", "notifications.envoy.control.catchup.witness",
 		"notifications.envoy.fanout.>",
 	}
 	wantReleasedAlone := []string{
-		"notifications.envoy.control", "notifications.envoy.fanout.owner", "notifications.envoy.kept.fence",
-		"notifications.envoy.mailbox.role.*.hold.barrier", "notifications.envoy.mark.*", "notifications.envoy.mark.owner", "notifications.envoy.ownerwake",
+		"$KV.envoy_presence._listeners", "$KV.envoy_session_marks.complete", "notifications.envoy.control", "notifications.envoy.control.fanout",
+		"notifications.envoy.fanout.owner", "notifications.envoy.kept.fence", "notifications.envoy.kept.for.*.role", "notifications.envoy.mailbox.role.*.*",
+		"notifications.envoy.mailbox.role.*.hold.barrier", "notifications.envoy.mailbox.role.hold.barrier", "notifications.envoy.mark.*",
+		"notifications.envoy.mark.owner", "notifications.envoy.ownerwake",
 	}
 	identities := map[string]string{
 		"Listener": IdentityListener, "ListenerHost": IdentityListener,

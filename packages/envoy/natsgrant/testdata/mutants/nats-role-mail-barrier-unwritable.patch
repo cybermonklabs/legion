@@ -4,12 +4,12 @@
 # must fail: TestLoginLevelRecordNewest
 --- a/packages/envoy/natsgrant/families.go
 +++ b/packages/envoy/natsgrant/families.go
-@@ -105,7 +105,7 @@
+@@ -112,7 +112,7 @@
  		family(native.MailboxFencePrefix+">", writerFanout),
  		family(bus.MailboxHoldBarrier, writerHeldOperator, writerStoreOperator),
  		family(native.SessionMailboxPrefix+">", writerFanout),
--		family(native.RoleMailboxPrefix+">", writerRoleStorage, "kind:role-move", writerHeldOperator, writerStoreOperator),
-+		family(native.RoleMailboxPrefix+">", writerRoleStorage, "kind:role-move"),
+-		family(native.RoleMailboxPrefix+">", writerRoleStorage, writerRoleMove, writerHeldOperator, writerStoreOperator),
++		family(native.RoleMailboxPrefix+">", writerRoleStorage, writerRoleMove),
+ 		family(native.RoleMailboxPrefix+"*.*.*.>", writerRoleStorage, writerRoleMove),
+ 		family(native.RoleMailboxPrefix+"hold.barrier", writerHeldOperator, writerStoreOperator),
  		family(native.RoleMailboxPrefix+"*.hold.barrier", writerHeldOperator, writerStoreOperator),
- 		sessionListenerWritten(kvSubjects+native.PresenceBucket+".>", writerCatchupStore, writerHeldOperator, writerStoreOperator, "Edge"),
- 		family(kvSubjects+native.PresenceBucket+"."+native.ReadServiceKey, writerCatchupStore, writerHeldOperator, writerStoreOperator),

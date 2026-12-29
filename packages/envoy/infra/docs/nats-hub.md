@@ -1971,9 +1971,9 @@ queue of each level that it offers, and keeps the one that the hub accepts.
   release has no record of.
 - `envoy-infra barrier-read` reads the level in that release. Today it does not, so set no level on a hub
   that serves clients.
-- You can stay at the new level. **On a hub that has the stream ENVOY_NOTIFICATIONS, level 1 is
-  one-way.** That stream already captures subject families whose deny level 0 does not promise, so the
-  hub never goes back to level 0.
+- You can stay at the new level.
+  **On a hub that has the stream ENVOY_NOTIFICATIONS, each level of this release above 0 is one-way.**
+  That stream already captures subject families whose deny the level below does not promise, so the hub never goes back.
 
 **To raise the level:**
 
@@ -1991,8 +1991,8 @@ whose deny the lower level does not promise:
 - The listener's own list of the subjects of ENVOY_NOTIFICATIONS does not hold it.
 - No layout step of the hub needs the level.
 
-On a hub that has ENVOY_NOTIFICATIONS, level 1 always fails this check. Never lower level 1 there. Where
-the check passes, set `loginLevel` to the lower level, `0` at the lowest, and apply. Never unset it. A
+On a hub that has ENVOY_NOTIFICATIONS, each level of this release above 0 always fails this check.
+Never lower the level there. Where the check passes, set `loginLevel` to the lower level, `0` at the lowest, and apply. Never unset it. A
 file with no level lets in every auth service, those from before the levels included, and the component
 cannot see that the hub had a level.
 
@@ -2019,7 +2019,7 @@ refuses. Take the first of these ways that applies:
    hub does not change.
 2. Where no such release exists, and nothing needs the level by the check above, lower it, and take the
    auth service back to a release that offers the lower level. Apply the hub first and then the auth
-   service. Sign-ins fail until the second apply. This way never applies to level 1 on a hub that has
+   service. Sign-ins fail until the second apply. This way never applies on a hub that has
    ENVOY_NOTIFICATIONS: only ways 1 and 3 remain there.
 3. Otherwise repair the fault in a new release of the auth service, and deploy that release.
 

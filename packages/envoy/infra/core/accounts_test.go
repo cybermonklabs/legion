@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
 	"github.com/sjawhar/envoy/natslayout/verify"
-	"github.com/sjawhar/envoy/natslevel"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -138,19 +137,6 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *tes
 	for _, barrier := range barriers {
 		withoutBarriers = strings.ReplaceAll(withoutBarriers, `, "`+barrier+`"`, "")
 	}
-	records := natslevel.Records()
-	var added []string
-	for _, deny := range records[len(records)-1].Denies {
-		if !slices.ContainsFunc(records[0].Denies, func(old natslevel.Deny) bool { return old.Subject == deny.Subject }) {
-			added = append(added, deny.Subject)
-		}
-	}
-	withoutBarriers = regexp.MustCompile(`"deny": \[[^]]*\]`).ReplaceAllStringFunc(withoutBarriers, func(list string) string {
-		for _, subject := range added {
-			list = strings.ReplaceAll(list, `, "`+subject+`"`, "")
-		}
-		return list
-	})
 	reads := `, "` + strings.Join(controlReads, `", "`) + `"]`
 	require.Equal(t, 1, strings.Count(withoutBarriers, reads), "the render's lists that end in the two reads")
 	replies := `, "` + natsgrant.DispatchReplyPrefix("example-dispatch") + `.>"`
