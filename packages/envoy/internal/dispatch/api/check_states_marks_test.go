@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const (
@@ -949,6 +950,7 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		writeHead(t, rig.database, ciJobRepository, 72, eachHeadH3, "open", sentinel)
 		rig.ageHead(t, 70)
 		settleOwed(t, rig.checkStatesRig)
+		start := lastMark(t, rig.database)
 		rig.record(70, eachHeadH1, checkStatesJob, 701, "in_progress", "")
 		rig.awaitDueMark(t, rig.issue)
 		recordKey := cistore.Key(ciSettlementOwner, ciSettlementName, "70", eachHeadH1)
@@ -958,9 +960,14 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		}
 		rig.awaitWatchPast(t, 81)
 		var deadline time.Time
-		if err := rig.database.Pool.QueryRow(testwait.Context(t), `select coalesce(ci_record_expires_at, 'epoch') from pull_request_heads
-			where repo = $1 and number = 70`, ciJobRepository).Scan(&deadline); err != nil {
-			t.Fatalf("read the CI record deadline of #70: %v", err)
+		var attachedEarly int
+		if err := rig.database.Pool.QueryRow(testwait.Context(t), `select
+			(select coalesce(ci_record_expires_at, 'epoch') from pull_request_heads where repo = $1 and number = 70),
+			(select count(*) from check_states_owed where issue_key = $2 and id > $3)`, ciJobRepository, sentinel, start).Scan(&deadline, &attachedEarly); err != nil {
+			t.Fatalf("read the CI record deadline of #70 and the marks of %s: %v", sentinel, err)
+		}
+		if attachedEarly != 0 {
+			t.Fatalf("after the run's first write of H1 began, %d marks of %s, whose pull request no write touches, were made: the CI record watch attached again, and an attach can skip a write of H1", attachedEarly, sentinel)
 		}
 		if want := latest.Created().Add(rig.listener.ttl).Truncate(time.Microsecond); deadline.Before(want) {
 			t.Fatalf("the CI record watch applied a later write but left the CI record deadline of #70 at %s, before the %s of the write of H1 at revision %d: it lost that write's update",
@@ -997,10 +1004,11 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 			t.Fatalf("before the verify %d marks of %s and %d of %s are due in all, want only the %d and %d of the run's completed write of H1", dueAttributed, rig.issue, dueLinks, linked, completedAttributed, completedLinks)
 		}
 		var watermark int64
+		drain := eventuallyContext(t)
 		testwait.Eventually(t, "a settle of the writes of the former head H1 before the verify that leaves no mark due", func() bool {
-			settleOwed(t, rig.checkStatesRig)
+			rig.checkStatesRig.settler.pass(poolguard.WithTransactionTracking(drain))
 			var left int
-			if err := rig.database.Pool.QueryRow(testwait.Context(t),
+			if err := rig.database.Pool.QueryRow(drain,
 				`select count(*) filter (where due_at <= now()), coalesce(max(id), 0) from check_states_owed`).Scan(&left, &watermark); err != nil {
 				t.Fatalf("read the marks left before the verify: %v", err)
 			}
@@ -1189,22 +1197,40 @@ func (w *committedWrites) since(t *testing.T) []uint64 {
 // awaitWatchPast writes a CI record of the pull request number, whose open head at H2 only this
 // call writes and no issue holds, and waits for the CI record watch to apply it: only that apply
 // sets the head's CI record deadline. The watch applies the bucket's writes one at a time in their
-// stream order, so once it applied this one it had applied every write committed before it, unless
-// it attached again in between, and each attach marks every issue with an open head. The wait is
-// testwait.Eventually's, which gives up after a minute, or a second before the test binary's
-// deadline where that is sooner, so it ends also under -test.timeout 0.
+// stream order, so once it applied this one it had applied every earlier write the stream still
+// held when the watch read it, unless it attached again in between, and each attach marks every
+// issue with an open head. The bucket keeps one entry for each key, so a write that a later write
+// of its key replaced before the watch read it is never applied; the later write carries its
+// facts. The wait is testwait.Eventually's, which gives up after a minute, or a second before the
+// test binary's deadline where that is sooner, so it ends also under -test.timeout 0, and each of
+// its readings ends by eventuallyContext.
 func (r *ciSettlementRig) awaitWatchPast(t *testing.T, number int) {
 	t.Helper()
 	writeHead(t, r.database, ciJobRepository, number, eachHeadH2, "open", "")
 	r.record(number, eachHeadH2, "barrier-job", uint64(900+number), "in_progress", "")
+	reading := eventuallyContext(t)
 	testwait.Eventually(t, fmt.Sprintf("the CI record watch applying the write of #%d, after every write before it", number), func() bool {
 		var applied bool
-		if err := r.database.Pool.QueryRow(testwait.Context(t), `select ci_record_expires_at is not null from pull_request_heads
+		if err := r.database.Pool.QueryRow(reading, `select ci_record_expires_at is not null from pull_request_heads
 			where repo = $1 and number = $2`, ciJobRepository, number).Scan(&applied); err != nil {
 			t.Fatalf("read the CI record deadline of #%d: %v", number, err)
 		}
 		return applied
 	})
+}
+
+// eventuallyContext bounds the readings of a testwait.Eventually wait that starts now: it ends five
+// seconds after Eventually's minute, or at the test's give-up time where that is sooner, so a
+// reading that blocks cannot hold the wait past its bound, also under -test.timeout 0.
+func eventuallyContext(t *testing.T) context.Context {
+	t.Helper()
+	end := time.Now().Add(time.Minute + 5*time.Second)
+	if giveUp, bounded := testwait.GiveUpAt(t); bounded && giveUp.Before(end) {
+		end = giveUp
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), end)
+	testcleanup.Add(t, cancel)
+	return ctx
 }
 
 type seedStatement struct {
