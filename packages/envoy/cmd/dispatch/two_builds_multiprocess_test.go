@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -29,9 +31,9 @@ func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 	current.createProject(t, project, "Two builds share rooms")
 	issue, artifactID := createDocument(t, current, project, "Both builds keep each edit", "Room bridge.\n")
 	sides := builds.documentSides(t)
+	page := roomProofSharedPage(sides[0].manifest, sides[1].manifest)
 	open := func(side int, id, scope string) *roomProofBrowser {
 		t.Helper()
-		page := sides[side].page
 		return openRoomProofBrowser(t, sides[side].process, id, dispatchTestLogin, "?"+page.query.Encode(), page.token, scope)
 	}
 	older, newer := open(0, artifactID, "read-write"), open(1, artifactID, "read-write")
@@ -122,15 +124,21 @@ func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 	rollbackRoomIssueChange(t, builds.dispatchPair, issue)
 	for side, writer := range []*dispatchProcess{previous, current} {
 		rolledBack := fmt.Sprintf("bridge-rolled-back-%d", side)
+		waitForSettled(t, builds, artifactID)
 		roomProofRefuseCommit(t, builds, writer, "doc_updates", fmt.Sprintf("new.artifact_id = '%s'::uuid", artifactID),
 			http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits",
 			fmt.Sprintf(`{"ops":[{"op":"insert","after":"end","markdown":%q}]}`, rolledBack+"\n"))
+		testwait.Receive(t, "the browser on the "+builds.buildName(writer)+" to end after that build's edit was refused at its commit", browsers[side].ended)
+		roomProofRequireOpen(t, browsers[1-side])
+		browsers[side] = open(side, artifactID, "read-write")
+		older, newer = browsers[0], browsers[1]
 		roomProofRefuseCommit(t, builds, writer, "issues", fmt.Sprintf("new.key = '%s'", issue),
 			http.MethodPatch, "/api/v1/issues/"+issue, `{"status":"done"}`)
-		for index, browser := range []*roomProofBrowser{older, newer} {
+		roomProofRequireOpen(t, older, newer)
+		for index, browser := range browsers {
 			marker := fmt.Sprintf("bridge-after-rollback-%d-%d", side, index)
 			browser.append(t, marker)
-			[]*roomProofBrowser{newer, older}[index].contains(t, marker)
+			browsers[1-index].contains(t, marker)
 		}
 		if strings.Contains(storedDocumentText(t, builds, artifactID), rolledBack) ||
 			strings.Contains(renderDocument(older.doc), rolledBack) || strings.Contains(renderDocument(newer.doc), rolledBack) {
@@ -297,12 +305,21 @@ func (f *cursorFence) probe(t *testing.T, route string, receiver *roomProofBrows
 	receiver.awaitAwareness(t, client, state)
 }
 
+func roomProofSharedPage(one, other blockManifest) pageParameters {
+	version, creatable := max(one.Version, other.Version), min(one.creatable(), other.creatable())
+	token := strconv.Itoa(version)
+	return pageParameters{
+		query: url.Values{"schema_version": {token}, "schema_creatable": {strconv.Itoa(creatable)}},
+		token: token, version: version, creatable: creatable,
+	}
+}
+
 func roomProofRequireOpen(t *testing.T, browsers ...*roomProofBrowser) {
 	t.Helper()
 	for _, browser := range browsers {
 		select {
 		case <-browser.ended:
-			t.Fatal("an uncommitted or repeated issue transition closed a correctly admitted browser")
+			t.Fatal("a refused commit or a repeated issue transition closed a correctly admitted browser")
 		default:
 		}
 	}

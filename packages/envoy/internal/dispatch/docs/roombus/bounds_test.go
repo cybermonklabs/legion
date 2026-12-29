@@ -3,6 +3,7 @@
 package roombus_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -77,10 +78,12 @@ func TestAFloodPastEachReceiveBoundIsDroppedAndCounted(t *testing.T) {
 			consumer := newStopped()
 			defer consumer.release()
 			var relayDrops atomic.Int32
+			var refused atomic.Pointer[roombus.Query]
 			countClock := clocktest.New(time.Now())
 			a := startProcessWith(t, url, "process-a", receiver{
 				relayed:      func(roombus.Relay) { consumer.handle() },
 				relayDropped: func(string) { relayDrops.Add(1) },
+				queryRefused: func(query roombus.Query) { refused.Store(&query) },
 				signalled:    func(roombus.Signal) { consumer.handle() },
 				heard:        func(string, []byte) { consumer.handle() },
 				queried: func(context.Context, roombus.Query) (roombus.Answer, bool) {
@@ -116,13 +119,19 @@ func TestAFloodPastEachReceiveBoundIsDroppedAndCounted(t *testing.T) {
 					Process string `json:"p"`
 					Refused bool   `json:"refused"`
 				}
+				last := bytes.Replace(body, []byte(`"id":"q"`), []byte(`"id":"last"`), 1)
 				var answer refusal
-				_, err := b.Request(testwait.Context(t), row.subject, body, envoybus.QueueBound{Messages: 8, Bytes: 1 << 20}, func(m envoybus.RoomMessage) bool {
+				_, err := b.Request(testwait.Context(t), row.subject, last, envoybus.QueueBound{Messages: 8, Bytes: 1 << 20}, func(m envoybus.RoomMessage) bool {
 					require.NoError(t, json.Unmarshal(m.Data, &answer))
 					return true
 				})
 				require.NoError(t, err)
-				require.Equal(t, refusal{ID: "q", Process: "process-a", Refused: true}, answer)
+				require.Equal(t, refusal{ID: "last", Process: "process-a", Refused: true}, answer)
+				if row.kind == "owner" {
+					require.Equal(t, &roombus.Query{ID: "last", Sender: "process-b", Room: document, Kind: roombus.QueryHolds, Owner: "process-a"}, refused.Load())
+				} else {
+					require.Nil(t, refused.Load())
+				}
 			}
 			consumer.release()
 			testwait.Eventually(t, "the released consumer to take what was queued", func() bool {

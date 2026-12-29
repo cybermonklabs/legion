@@ -178,6 +178,7 @@ The three share one module, which pins their dependency versions, and one image;
   Publishing only adds to a bounded queue, which drops what does not fit, so no save waits for the bus.
   Each process rereads the stored state of all its rooms every 10 seconds, so a room follows a change whose every message was lost within 15 seconds while Postgres answers.
   At most eight rooms do that work at once, and a room that waits for a settlement gives its place to another; a room that needs the same document's lock still waits for it.
+  Lock attempts use at most eight connections; at most six may retry, leaving two places for first attempts, whose 10 ms wait doubles to a two-second bound on retries.
   Catch-up reads use the rooms pool, so a settlement holding a shared connection cannot form a cycle with a catch-up holding the room lock.
 
 - A document has at most one owner, the process that may compact, prune or rebuild its stored history: the `doc_room_state` row names it beside a fence, which rises each time a process takes the document.
@@ -190,9 +191,11 @@ The three share one module, which pins their dependency versions, and one image;
   The owner also reports a browser that it hears, through awareness, on another process, and a rebuild is refused while one is there.
   A rebuild also refuses a browser heard by the process making the request, even when that process does not own the document.
   A holds question carries the ownership fence its asker read, so a late question releases no later claim.
-  The owner remembers each judged holds question for two minutes; a repeated question or a full history releases nothing.
+  The owner remembers each judged or refused holds question for two minutes; a repeated question or a full history releases nothing.
+  A question lost before the process read it counts as late, not as repeated.
   A browser that announced no awareness is not heard, so the report can refuse a rebuild and cannot prove one safe.
   Each room keeps at most 8,000 remote awareness replay records; at that bound, a refused live client still counts as a possible remote browser until its awareness expires.
+  For each sender whose message was refused, it retains the highest refused order for two minutes, so a replay cannot restore a client once record space is free.
 
 - A settlement keeps its room open from its first change of the room until that change is committed or given up, so the room cannot close and load again without the change.
 

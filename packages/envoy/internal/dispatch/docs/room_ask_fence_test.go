@@ -3,7 +3,9 @@ package docs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,6 +19,11 @@ import (
 )
 
 func ownerQueryProcesses(t *testing.T) processPair {
+	t.Helper()
+	return ownerQueryProcessesHearing(t, func(owner *Service) roombus.Receiver { return owner })
+}
+
+func ownerQueryProcessesHearing(t *testing.T, receiverOf func(owner *Service) roombus.Receiver) processPair {
 	t.Helper()
 	database := storetest.Open(t)
 	room := createDocument(t, database, "# First")
@@ -33,7 +40,8 @@ func ownerQueryProcesses(t *testing.T) processPair {
 	takeQueryOwner(t, a, room)
 	ctx, stop := context.WithCancel(testwait.Context(t))
 	ended := make(chan error, 1)
-	go func() { ended <- a.roomBus.Run(ctx, a) }()
+	receiver := receiverOf(a)
+	go func() { ended <- a.roomBus.Run(ctx, receiver) }()
 	testcleanup.Add(t, func() {
 		stop()
 		if err := testwait.Receive(t, "the owner's room bus to stop", ended); err != nil {
@@ -55,15 +63,25 @@ func queryStanding(t *testing.T, pair processPair) roomowner.Standing {
 	return standing
 }
 
-func sendOwnerQuestion(t *testing.T, pair processPair, body []byte) roombus.Answer {
+type ownerAnswer struct {
+	roombus.Answer
+	Refused bool `json:"refused"`
+}
+
+func ownerSubject(t *testing.T, pair processPair) string {
 	t.Helper()
 	subject, err := envoybus.RoomSubject(pair.taskA.processID, string(roombus.KindOwner))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var answer roombus.Answer
+	return subject
+}
+
+func sendOwnerQuestion(t *testing.T, pair processPair, body []byte) ownerAnswer {
+	t.Helper()
+	var answer ownerAnswer
 	var decoded error
-	_, err = pair.roomsB.Request(testwait.Context(t), subject, body, envoybus.QueueBound{Messages: 1, Bytes: 64 << 10}, func(message envoybus.RoomMessage) bool {
+	_, err := pair.roomsB.Request(testwait.Context(t), ownerSubject(t, pair), body, envoybus.QueueBound{Messages: 1, Bytes: 64 << 10}, func(message envoybus.RoomMessage) bool {
 		decoded = json.Unmarshal(message.Data, &answer)
 		return true
 	})
@@ -74,6 +92,55 @@ func sendOwnerQuestion(t *testing.T, pair processPair, body []byte) roombus.Answ
 		t.Fatalf("answer process = %q, want the owner %q", answer.Process, pair.taskA.processID)
 	}
 	return answer
+}
+
+const stallingQuestion = "stalls-the-owner"
+
+type stalledOwner struct {
+	*Service
+	entered, released chan struct{}
+}
+
+func (o *stalledOwner) Queried(ctx context.Context, query roombus.Query) (roombus.Answer, bool) {
+	if query.ID != stallingQuestion {
+		return o.Service.Queried(ctx, query)
+	}
+	o.entered <- struct{}{}
+	<-o.released
+	return roombus.Answer{}, false
+}
+
+func (o *stalledOwner) fillQueue(t *testing.T, pair processPair) (empty func()) {
+	t.Helper()
+	release := sync.OnceFunc(func() { close(o.released) })
+	testcleanup.Add(t, release)
+	subject := ownerSubject(t, pair)
+	send := func(query roombus.Query) {
+		t.Helper()
+		body, err := json.Marshal(query)
+		if err == nil {
+			err = pair.roomsB.Publish(subject, body)
+		}
+		if err != nil {
+			t.Fatalf("send the owner a question: %v", err)
+		}
+	}
+	probe := func() error {
+		return pair.taskB.roomBus.Probe(testwait.Context(t), pair.taskA.processID)
+	}
+	send(roombus.Query{ID: stallingQuestion, Sender: pair.taskB.processID})
+	testwait.Receive(t, "the owner to stall on a question", o.entered)
+	ignored := roombus.Query{Sender: pair.taskA.processID}
+	testwait.Eventually(t, "the owner's full queue to refuse a question", func() bool {
+		for range 256 {
+			send(ignored)
+		}
+		return errors.Is(probe(), roombus.ErrRefused)
+	})
+	return func() {
+		release()
+		testwait.Eventually(t, "the owner to empty its queue", func() bool { return probe() == nil })
+	}
 }
 
 func TestAHoldsQuestionCannotReleaseANewerClaim(t *testing.T) {
@@ -170,10 +237,11 @@ func TestAHoldsQuestionKeepsALoadingOwnersClaim(t *testing.T) {
 func TestARepeatedHoldsQuestionReleasesNothing(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name   string
-		occupy func(t *testing.T, pair processPair) (leave func())
+		name    string
+		occupy  func(t *testing.T, pair processPair, owner *stalledOwner) (leave func())
+		refused bool
 	}{
-		{"first judged while the owner's room was loading", func(t *testing.T, pair processPair) func() {
+		{"first judged while the owner's room was loading", func(t *testing.T, pair processPair, _ *stalledOwner) func() {
 			let, loaded := holdRoomLoad(t, pair.taskA, pair.artifactID)
 			return func() {
 				let()
@@ -184,8 +252,8 @@ func TestARepeatedHoldsQuestionReleasesNothing(t *testing.T) {
 					t.Fatalf("evict the owner's loaded room: %v", err)
 				}
 			}
-		}},
-		{"first judged while a browser was on another process", func(t *testing.T, pair processPair) func() {
+		}, false},
+		{"first judged while a browser was on another process", func(t *testing.T, pair processPair, _ *stalledOwner) func() {
 			browser := pair.openReader(t, newTestServer(t, pair.taskB), "bob")
 			setAwareness(t, browser, bobClient, cursorOf("bob", 1))
 			testwait.Eventually(t, "the owner to hear the other process's browser", func() bool {
@@ -197,18 +265,29 @@ func TestARepeatedHoldsQuestionReleasesNothing(t *testing.T) {
 					return !pair.taskA.awarenessRelay.hearsRemote(pair.artifactID)
 				})
 			}
-		}},
+		}, false},
+		{"first refused while the owner's queue was full", func(t *testing.T, pair processPair, owner *stalledOwner) func() {
+			return owner.fillQueue(t, pair)
+		}, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			pair := ownerQueryProcesses(t)
+			owner := &stalledOwner{entered: make(chan struct{}, 1), released: make(chan struct{})}
+			pair := ownerQueryProcessesHearing(t, func(service *Service) roombus.Receiver {
+				owner.Service = service
+				return owner
+			})
 			before := queryStanding(t, pair)
-			body, err := json.Marshal(roombus.Query{ID: "asked-while-open", Sender: pair.taskB.processID, Room: pair.artifactID, Kind: roombus.QueryHolds, Owner: before.Owner, Fence: before.Fence})
+			body, err := json.Marshal(roombus.Query{ID: "asked-again", Sender: pair.taskB.processID, Room: pair.artifactID, Kind: roombus.QueryHolds, Owner: before.Owner, Fence: before.Fence})
 			if err != nil {
 				t.Fatal(err)
 			}
-			leave := test.occupy(t, pair)
-			if answer := sendOwnerQuestion(t, pair, body); !answer.Holds && !answer.HearsRemote {
+			leave := test.occupy(t, pair, owner)
+			answer := sendOwnerQuestion(t, pair, body)
+			if answer.Refused != test.refused {
+				t.Fatalf("the first answer = %+v, want refused %t", answer, test.refused)
+			}
+			if !answer.Refused && !answer.Holds && !answer.HearsRemote {
 				t.Fatalf("the first answer = %+v, want the document open", answer)
 			}
 			leave()
@@ -234,44 +313,83 @@ func TestARepeatedHoldsQuestionReleasesNothing(t *testing.T) {
 
 func TestAHoldsQuestionPastTheRememberedBoundReleasesNothing(t *testing.T) {
 	t.Parallel()
-	service, room, fake := newFakeSettleService(t)
+	for _, refused := range []bool{false, true} {
+		name := "judged past the bound"
+		if refused {
+			name = "refused past the bound"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			service, room, fake := newFakeSettleService(t)
+			takeQueryOwner(t, service, room)
+			owned := processPair{database: service.store, artifactID: room, taskA: service}
+			before := queryStanding(t, owned)
+			question := func(id string, fence int64) roombus.Query {
+				return roombus.Query{ID: id, Sender: "asker", Room: room, Kind: roombus.QueryHolds, Owner: service.processID, Fence: fence}
+			}
+			ask := func(id string, fence int64) roombus.Answer {
+				t.Helper()
+				answer, answered := service.Queried(testwait.Context(t), question(id, fence))
+				if !answered {
+					t.Fatalf("the owner left question %q unanswered", id)
+				}
+				return answer
+			}
+			requireKept := func(when string) {
+				t.Helper()
+				if answer := ask("past-the-bound", before.Fence); !answer.Holds {
+					t.Fatalf("%s, the answer = %+v, want the document held", when, answer)
+				}
+				if after := queryStanding(t, owned); after != before || !service.roomOwners.Owns(room) {
+					t.Fatalf("%s, the question changed ownership from %+v to %+v", when, before, after)
+				}
+			}
+			for n := range roomQuestionLimit {
+				if answer := ask(strconv.Itoa(n), before.Fence+1); answer.Holds {
+					t.Fatalf("question %d of %d was judged past the bound: %+v", n+1, roomQuestionLimit, answer)
+				}
+			}
+
+			fake.Advance(time.Minute)
+			if refused {
+				service.QueryRefused(question("past-the-bound", before.Fence))
+			} else {
+				requireKept("with every remembered question unexpired")
+			}
+			fake.Advance(time.Minute + time.Nanosecond)
+			requireKept("repeated once the older questions expired")
+
+			fake.Advance(time.Minute)
+			if answer := ask("0", before.Fence); answer.Holds || answer.HearsRemote {
+				t.Fatalf("an expired question's answer = %+v, want the empty room", answer)
+			}
+			if after := queryStanding(t, owned); after.Owner != "" || after.Fence != before.Fence || service.roomOwners.Owns(room) {
+				t.Fatalf("an expired question left ownership %+v, want fence %d released", after, before.Fence)
+			}
+		})
+	}
+}
+
+func TestARefusedQuestionThatCanReleaseNothingIsNotRemembered(t *testing.T) {
+	t.Parallel()
+	service, room, _ := newFakeSettleService(t)
 	takeQueryOwner(t, service, room)
 	owned := processPair{database: service.store, artifactID: room, taskA: service}
 	before := queryStanding(t, owned)
-	ask := func(id string, fence int64) roombus.Answer {
-		t.Helper()
-		answer, answered := service.Queried(testwait.Context(t), roombus.Query{ID: id, Sender: "asker", Room: room, Kind: roombus.QueryHolds, Owner: service.processID, Fence: fence})
-		if !answered {
-			t.Fatalf("the owner left question %q unanswered", id)
-		}
-		return answer
+	question := roombus.Query{ID: "one-question", Sender: "asker", Room: room, Kind: roombus.QueryHolds, Owner: service.processID, Fence: before.Fence}
+	share, unfenced := question, question
+	share.Kind, unfenced.Fence = roombus.QueryShare, 0
+	service.QueryRefused(share)
+	service.QueryRefused(unfenced)
+	if after := queryStanding(t, owned); after != before || !service.roomOwners.Owns(room) {
+		t.Fatalf("the refused questions changed ownership from %+v to %+v", before, after)
 	}
-	requireKept := func(when string) {
-		t.Helper()
-		if answer := ask("past-the-bound", before.Fence); !answer.Holds {
-			t.Fatalf("%s, the answer = %+v, want the document held", when, answer)
-		}
-		if after := queryStanding(t, owned); after != before || !service.roomOwners.Owns(room) {
-			t.Fatalf("%s, the question changed ownership from %+v to %+v", when, before, after)
-		}
-	}
-	for n := range roomQuestionLimit {
-		if answer := ask(strconv.Itoa(n), before.Fence+1); answer.Holds {
-			t.Fatalf("question %d of %d was judged past the bound: %+v", n+1, roomQuestionLimit, answer)
-		}
-	}
-
-	fake.Advance(time.Minute)
-	requireKept("with every remembered question unexpired")
-	fake.Advance(time.Minute + time.Nanosecond)
-	requireKept("repeated once the older questions expired")
-
-	fake.Advance(time.Minute)
-	if answer := ask("0", before.Fence); answer.Holds || answer.HearsRemote {
-		t.Fatalf("an expired question's answer = %+v, want the empty room", answer)
+	answer, answered := service.Queried(testwait.Context(t), question)
+	if !answered || answer.Holds || answer.HearsRemote {
+		t.Fatalf("the first question that can release = %+v, answered %t, want the empty room", answer, answered)
 	}
 	if after := queryStanding(t, owned); after.Owner != "" || after.Fence != before.Fence || service.roomOwners.Owns(room) {
-		t.Fatalf("an expired question left ownership %+v, want fence %d released", after, before.Fence)
+		t.Fatalf("the first question that can release left ownership %+v, want fence %d released", after, before.Fence)
 	}
 }
 

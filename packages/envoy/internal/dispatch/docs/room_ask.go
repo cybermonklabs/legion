@@ -105,3 +105,11 @@ func (s *Service) Queried(ctx context.Context, query roombus.Query) (roombus.Ans
 	}
 	return answer, true
 }
+
+// QueryRefused counts a holds question that could have given up a document as judged, so that it
+// gives up nothing when the bus brings it again.
+func (s *Service) QueryRefused(query roombus.Query) {
+	if query.Kind == roombus.QueryHolds && query.Fence > 0 {
+		_, _ = s.roomQuestionHistory.judge(query.ID, s.clock.Now())
+	}
+}

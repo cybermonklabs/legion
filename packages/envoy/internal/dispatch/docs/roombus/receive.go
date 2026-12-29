@@ -25,12 +25,17 @@ var receiveBounds = map[Kind]envoybus.QueueBound{
 	KindOwner:     queryBound,
 }
 
-// Receiver applies what the other processes say. RelayDropped holds up the relays behind it and
-// Reread the losses behind it, so both only record the work. Each other method has one goroutine for
-// its kind; Queried has two, one for the document's queries and one for the owner's.
+// Receiver applies what the other processes say. RelayDropped holds up the relays behind it,
+// QueryRefused the owner's queries behind it and Reread the losses behind it, so each only records
+// the work. Each other method has one goroutine for its kind; Queried has two, one for the
+// document's queries and one for the owner's.
 //
 // Queried reports false when this process holds no room of the document, and then nothing is
 // answered. A process that the query names as Owner reports true always: its asker waits for it.
+//
+// QueryRefused gets each query to this process as the owner that came past the bound of waiting
+// queries, before its asker hears of the refusal. It can run beside Queried, and the bus can bring
+// the same query again, to Queried, once there is room.
 //
 // Reread says that messages may have been lost: the connection is back, or a queue was past its
 // bound. One loss can call it more than once.
@@ -40,6 +45,7 @@ type Receiver interface {
 	Signalled(ctx context.Context, signal Signal)
 	AwarenessHeard(ctx context.Context, room string, body []byte)
 	Queried(ctx context.Context, query Query) (Answer, bool)
+	QueryRefused(query Query)
 	Reread()
 }
 
@@ -191,9 +197,14 @@ func (r *reception) answer(ctx context.Context, kind Kind, m envoybus.RoomMessag
 }
 
 func (r *reception) refuse(kind Kind, m envoybus.RoomMessage) {
-	if query, ok := r.asked(kind, m); ok {
-		r.reply(m, query, wireAnswer{Refused: true})
+	query, ok := r.asked(kind, m)
+	if !ok {
+		return
 	}
+	if kind == KindOwner {
+		r.receiver.QueryRefused(query)
+	}
+	r.reply(m, query, wireAnswer{Refused: true})
 }
 
 func (r *reception) reply(m envoybus.RoomMessage, query Query, answer wireAnswer) {

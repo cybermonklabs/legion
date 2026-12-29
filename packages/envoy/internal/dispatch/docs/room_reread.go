@@ -25,7 +25,8 @@ const (
 	roomRereadInterval = 10 * time.Second
 	roomWorkLimit      = 1_024
 	lockWaitPlaces     = 8
-	lockWaitSlice      = 100 * time.Millisecond
+	lockRetryPlaces    = 6
+	lockWaitSlice      = 10 * time.Millisecond
 	lockWaitSliceMax   = 2 * time.Second
 )
 
@@ -84,12 +85,14 @@ type roomReread struct {
 	work      *roomwork.Queue[roomWorkKey, roomWork]
 	keeper    *roomKeeper
 	lockWaits *semaphore.Weighted
+	retries   *semaphore.Weighted
 }
 
 func newRoomReread(service *Service) *roomReread {
 	r := &roomReread{
 		service: service, asked: make(chan struct{}, 1), keeper: newRoomKeeper(service),
 		lockWaits: semaphore.NewWeighted(lockWaitPlaces),
+		retries:   semaphore.NewWeighted(lockRetryPlaces),
 	}
 	r.work = roomwork.New(roomWorkLimit, mergeRoomWork, r.perform)
 	return r
@@ -251,6 +254,12 @@ func (r *roomReread) underLock(ctx context.Context, lock, held func(tx pgx.Tx) e
 }
 
 func (r *roomReread) tryUnderLock(ctx context.Context, wait time.Duration, lock, held func(tx pgx.Tx) error) (locked bool, err error) {
+	if wait > lockWaitSlice {
+		if err := r.retries.Acquire(ctx, 1); err != nil {
+			return false, err
+		}
+		defer r.retries.Release(1)
+	}
 	if err := r.lockWaits.Acquire(ctx, 1); err != nil {
 		return false, err
 	}

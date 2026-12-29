@@ -132,6 +132,12 @@ type heardState struct {
 	at    time.Time
 }
 
+type awarenessRefusal struct {
+	order  uint64
+	at     time.Time
+	liveAt time.Time
+}
+
 type browserPlace struct {
 	sender string
 	page   *pageAwareness
@@ -148,10 +154,10 @@ func (o heardOwner) stands(now time.Time) bool {
 }
 
 type heardRoom struct {
-	states   map[heardClient]heardState
-	owners   map[uint64]heardOwner
-	untold   map[uint64]struct{}
-	overflow time.Time
+	states  map[heardClient]heardState
+	owners  map[uint64]heardOwner
+	untold  map[uint64]struct{}
+	refused map[string]awarenessRefusal
 }
 
 func (h heardRoom) follows(entry awarenessEntry, place browserPlace, came bool, now time.Time) bool {
@@ -744,7 +750,10 @@ func (r *awarenessRelay) heardIn(name string) heardRoom {
 	room, known := r.heard[name]
 	if !known {
 		room = heardRoom{
-			states: make(map[heardClient]heardState), owners: make(map[uint64]heardOwner), untold: make(map[uint64]struct{}),
+			states:  make(map[heardClient]heardState),
+			owners:  make(map[uint64]heardOwner),
+			untold:  make(map[uint64]struct{}),
+			refused: make(map[string]awarenessRefusal),
 		}
 		r.heard[name] = room
 	}
@@ -773,20 +782,21 @@ func (r *awarenessRelay) takeTurn(name string) (end func()) {
 }
 
 func (r *awarenessRelay) forget(name string) {
+	room := r.heard[name]
+	now := r.host.relayClock().Now()
+	maps.DeleteFunc(room.refused, func(_ string, refusal awarenessRefusal) bool { return now.Sub(refusal.at) >= awarenessOrderKept })
 	_, taken := r.turns[name]
 	_, sending := r.flushing[name]
 	if taken || sending {
 		return
 	}
-	room := r.heard[name]
 	maps.DeleteFunc(room.untold, func(client uint64, _ struct{}) bool {
 		_, owned := room.owners[client]
 		_, waits := r.pending[name][client]
 		_, listed := r.local[name][client]
 		return !owned && !waits && !listed
 	})
-	if len(room.states) == 0 && len(room.owners) == 0 && len(room.untold) == 0 &&
-		(room.overflow.IsZero() || r.host.relayClock().Now().Sub(room.overflow) >= awarenessExpiry) {
+	if len(room.states) == 0 && len(room.owners) == 0 && len(room.untold) == 0 && len(room.refused) == 0 {
 		delete(r.heard, name)
 	}
 }
@@ -806,15 +816,23 @@ func (r *awarenessRelay) unheard(message awarenessMessage, entries []awarenessEn
 		}
 	}
 	room := r.heardIn(message.Room)
+	refusal := room.refused[message.Sender]
+	stale := message.Order != 0 && message.Order <= refusal.order && now.Sub(refusal.at) < awarenessOrderKept
 	entries = slices.DeleteFunc(entries, func(entry awarenessEntry) bool {
 		client := heardClient{sender: message.Sender, client: entry.client}
 		before, known := room.states[client]
+		if !known && stale {
+			dropped++
+			return true
+		}
 		if !known && len(room.states) >= maxAwarenessRecordsPerRoom {
 			dropped++
+			refusal.order = max(refusal.order, message.Order)
+			refusal.at = now
 			if !entry.removed {
-				room.overflow = now
-				r.heard[message.Room] = room
+				refusal.liveAt = now
 			}
+			room.refused[message.Sender] = refusal
 			return true
 		}
 		if message.Order != 0 && message.Order <= before.order {
@@ -839,8 +857,10 @@ func (r *awarenessRelay) hearsRemote(room string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	heard := r.heard[room]
-	if !heard.overflow.IsZero() && now.Sub(heard.overflow) < awarenessExpiry {
-		return true
+	for _, refusal := range heard.refused {
+		if !refusal.liveAt.IsZero() && now.Sub(refusal.liveAt) < awarenessExpiry {
+			return true
+		}
 	}
 	for _, state := range heard.states {
 		if state.live && now.Sub(state.at) < awarenessExpiry {

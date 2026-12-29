@@ -89,6 +89,7 @@ type receiver struct {
 	signalled    func(roombus.Signal)
 	heard        func(room string, body []byte)
 	queried      func(context.Context, roombus.Query) (roombus.Answer, bool)
+	queryRefused func(roombus.Query)
 	reread       func()
 }
 
@@ -121,6 +122,12 @@ func (r receiver) Queried(ctx context.Context, query roombus.Query) (roombus.Ans
 		return roombus.Answer{}, false
 	}
 	return r.queried(ctx, query)
+}
+
+func (r receiver) QueryRefused(query roombus.Query) {
+	if r.queryRefused != nil {
+		r.queryRefused(query)
+	}
 }
 
 func (r receiver) Reread() {

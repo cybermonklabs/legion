@@ -24,7 +24,6 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -400,21 +399,6 @@ func parkSocketAfterItsIssueRead(service *Service, artifactID string) (parked ch
 func awaitSocketParked(t *testing.T, parked <-chan struct{}) {
 	t.Helper()
 	testwait.Receive(t, "the socket's admission to park after its read of the issue", parked)
-}
-
-type dialedBrowser struct {
-	peer *docspeer.Peer
-	err  error
-}
-
-func connectBrowserAsync(serverURL, artifactID, login string) chan dialedBrowser {
-	dialed := make(chan dialedBrowser, 1)
-	go func() {
-		peer, err := docspeer.DialContext(context.Background(), socketURL(serverURL, artifactID),
-			http.Header{"X-Dispatch-User": []string{login}}, artifactID, crdt.New())
-		dialed <- dialedBrowser{peer: peer, err: err}
-	}()
-	return dialed
 }
 
 func awaitConnectedBrowser(t *testing.T, dialed <-chan dialedBrowser, login string) *docstest.Peer {
