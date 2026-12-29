@@ -111,7 +111,9 @@ func TestDeployRecorderPolicyRefusesInvalidAndDuplicateRows(t *testing.T) {
 	for _, value := range []string{
 		"workflow==acme/widgets=worker",
 		"workflow=session=widgets=worker",
-		"workflow=session=acme/widgets=*",
+		"workflow=session=acme/widgets=work*",
+		"workflow=session=*=worker",
+		"one=session=acme/widgets=* two=other=Acme/Widgets=*",
 		"one=session=Acme/Widgets=worker two=other=acme/widgets=worker",
 	} {
 		if _, err := ParseDeployRecorderRows(value); err == nil {
@@ -122,6 +124,37 @@ func TestDeployRecorderPolicyRefusesInvalidAndDuplicateRows(t *testing.T) {
 	service := "workflow"
 	if empty.allows(model.Actor{Proven: true, Service: &service, ID: "session"}, "acme/widgets", "worker") {
 		t.Fatal("an unset policy admitted a recorder")
+	}
+}
+
+func TestADeployRecorderRowCanNameEveryProgramOfItsRepositoryAlone(t *testing.T) {
+	const (
+		recorder = "acme/deployment/.github/workflows/deploy.yaml@refs/heads/main"
+		database = "acme/deployment/.github/workflows/database.yaml@refs/heads/main"
+	)
+	rows := mustDeployRecorderRows(t, recorder+"=deploys=Acme/Widgets=* "+database+"=database-deploys=acme/widgets=database")
+	for _, post := range []struct {
+		what, service, session, repo, program string
+		allowed                               bool
+	}{
+		{"a program that no row names", recorder, "deploys", "acme/widgets", "added-later", true},
+		{"another program that no row names", recorder, "deploys", "acme/widgets", "worker", true},
+		{"another repository", recorder, "deploys", "acme/gadgets", "worker", false},
+		{"a repository whose name begins alike", recorder, "deploys", "acme/widgets-next", "worker", false},
+		{"a program with a row of its own", recorder, "deploys", "acme/widgets", "database", false},
+		{"that program by the recorder that its row names", database, "database-deploys", "acme/widgets", "database", true},
+		{"any other program by that recorder", database, "database-deploys", "acme/widgets", "worker", false},
+		{"another session of the workflow", recorder, "deploys-2", "acme/widgets", "worker", false},
+		{"another workflow under the session's name", database, "deploys", "acme/widgets", "worker", false},
+	} {
+		actor := model.Actor{Kind: "session", ID: post.session, Service: &post.service, Proven: true}
+		if got := rows.allows(actor, post.repo, post.program); got != post.allowed {
+			t.Errorf("%s: allowed %t, want %t", post.what, got, post.allowed)
+		}
+		actor.Proven = false
+		if rows.allows(actor, post.repo, post.program) {
+			t.Errorf("%s: allowed to a caller whose credential proves no session", post.what)
+		}
 	}
 }
 

@@ -66,9 +66,7 @@ func (r *unreadRemovalRig) serve(t *testing.T, pull *firstSourcePull, beforeComm
 	t.Helper()
 	fake := newFakeGitHub(t)
 	serveFirstSourcePullWith(t, fake, unreadRemovalNumber, pull, beforeCommits)
-	reconcile := NewReconcile(r.pool, fake.newTestClient(), nil, NewAttributor())
-	reconcile.readsEveryWord = true
-	return reconcile
+	return NewReconcile(r.pool, fake.newTestClient(), nil, NewAttributor())
 }
 
 func (r *unreadRemovalRig) read(reconcile *Reconcile) error {

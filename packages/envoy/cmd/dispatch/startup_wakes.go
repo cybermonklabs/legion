@@ -108,6 +108,7 @@ func (state *startupState) configureWakes() {
 	announcerAnnouncedWake := wakeFor(jobStartupAnnouncer, startup.AnnouncedChannel)
 	keptCountsWake := wakeFor(jobKeptCounts, refs.KeptCountsChannel)
 	itemClaimMarksWake := wakeFor(jobItemClaimMarks, store.ItemClaimMarksChannel)
+	unreadWordsWake := wakeFor(jobUnreadWords, delivery.UnreadWordsChannel)
 	state.wakes = startupWakes{
 		ciServing:              wakeFor(jobCIReconcile, cievents.ServingChannel),
 		embeddings:             embeddingsWake,
@@ -142,5 +143,6 @@ func (state *startupState) configureWakes() {
 		eventStore:             eventStoreWake,
 		keptCounts:             keptCountsWake,
 		itemClaimMarks:         itemClaimMarksWake,
+		unreadWords:            unreadWordsWake,
 	}
 }

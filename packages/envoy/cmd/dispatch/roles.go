@@ -74,6 +74,7 @@ const (
 	jobMergeGroupCancel
 	jobArchitectureImport
 	jobDeliveryReconcile
+	jobUnreadWords
 	jobDeployFanOut
 	jobPushSender
 	jobDeliveryIntakes
@@ -157,6 +158,7 @@ var jobs = [...]struct {
 	jobMergeGroupCancel:               {"merge-group cancel", workerRole, nil, nil},
 	jobArchitectureImport:             {"architecture import", workerRole, []string{"architecture import"}, []string{"architecture-import"}},
 	jobDeliveryReconcile:              {"delivery reconcile", workerRole, []string{"delivery reconcile"}, []string{"delivery-reconcile"}},
+	jobUnreadWords:                    {"unread pull request words", workerRole, nil, nil},
 	jobDeployFanOut:                   {"deploy fan-out", workerRole, nil, nil},
 	jobPushSender:                     {"push sender", workerRole, push.LeaseCallers(), push.Duties()},
 	jobDeliveryIntakes:                {"delivery intakes", workerRole, delivery.IntakeLeaseCallers(), delivery.IntakeDuties()},

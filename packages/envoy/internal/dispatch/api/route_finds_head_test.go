@@ -52,8 +52,6 @@ func TestEachIssueRouteStoresTheHeadThatItFinds(t *testing.T) {
 		{"a read of the checks", http.MethodGet, "/checks", http.StatusOK, func(*testing.T, *store.Store, string) any { return nil }},
 		{"a result", http.MethodPost, "/results", http.StatusCreated, func(*testing.T, *store.Store, string) any { return resultBody("k1", "pass", headCommit, nil) }},
 		{"a patch that closes", http.MethodPatch, "", http.StatusOK, func(*testing.T, *store.Store, string) any { return map[string]any{"status": "done"} }},
-		// The check of the close stores the head, and its attribution is an event of the issue: the sequence that the caller
-		// read is not the last one any more when the write is judged.
 		{"a marked write that closes", http.MethodPost, "/status-writes", http.StatusConflict, func(t *testing.T, database *store.Store, key string) any {
 			return map[string]any{
 				"status": "done", "write_id": uuid.NewString(),

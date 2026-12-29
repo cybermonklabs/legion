@@ -1,16 +1,22 @@
 package delivery
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/attributiontext"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const pushedHead = "5555555555555555555555555555555555555555"
@@ -19,6 +25,7 @@ type changingPull struct {
 	*unreadRemovalRig
 	firstSourcePull
 	key                PullRequestKey
+	opened             time.Time
 	sha                string
 	fake               *fakeGitHub
 	reads, commitReads atomic.Int32
@@ -33,6 +40,8 @@ func newChangingPull(t *testing.T, pull firstSourcePull) *changingPull {
 		unreadRemovalRig: newUnreadRemovalRig(t), firstSourcePull: pull, fake: newFakeGitHub(t),
 		key: PullRequestKey{Repo: gadgetsRepo, Number: unreadRemovalNumber}, sha: firstSourceHead(unreadRemovalNumber),
 	}
+	p.opened = time.Now().UTC().Truncate(time.Second).Add(-12 * time.Hour)
+	p.updated = p.opened.Format(time.RFC3339)
 	path := fmt.Sprintf("GET /repos/acme/gadgets/pulls/%d", unreadRemovalNumber)
 	p.fake.handle(path, func(w http.ResponseWriter, _ *http.Request) {
 		p.reads.Add(1)
@@ -88,27 +97,43 @@ func (p *changingPull) event(t *testing.T, action string) {
 
 func (p *changingPull) push(t *testing.T, commits ...string) {
 	t.Helper()
-	p.sha, p.updated, p.commits = pushedHead, firstSourceMerged.Add(time.Hour).Format(time.RFC3339), commits
+	p.sha, p.updated, p.commits = pushedHead, p.opened.Add(time.Hour).Format(time.RFC3339), commits
 	p.event(t, "synchronize")
 }
 
-func (p *changingPull) pass(t *testing.T, everyWord bool) {
+func (p *changingPull) readHeads(t *testing.T) {
 	t.Helper()
-	p.passAt(t, everyWord, time.Now())
-}
-
-func (p *changingPull) passAt(t *testing.T, everyWord bool, now time.Time) {
-	t.Helper()
-	p.reconcile.readsEveryWord = everyWord
-	if err := p.reconcile.reconcileObservedItemClaims(p.ctx, now); err != nil {
-		t.Fatalf("read the owed words: %v", err)
+	if err := p.reconcile.reconcilePullRequestHeads(p.ctx, time.Now()); err != nil {
+		t.Fatalf("read the heads: %v", err)
 	}
 }
 
+func (p *changingPull) pass(t *testing.T) {
+	t.Helper()
+	readUnreadWords(p.ctx, p.reconcile, time.Now().Add(time.Minute))
+}
+
+func readUnreadWords(ctx context.Context, reconcile *Reconcile, now time.Time) time.Time {
+	return reconcile.unreadWords(func() githubrate.QuotaSnapshot { return githubrate.QuotaSnapshot{} }).pass(ctx, now)
+}
+
+func listUnread(t *testing.T, ctx context.Context, pool *store.Pool, limit int, now time.Time) []PullRequestKey {
+	t.Helper()
+	rows, err := pool.Query(ctx, unreadPullRequests, limit, now, []string{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unread, err := pgx.CollectRows(rows, pgx.RowToStructByPos[PullRequestKey])
+	if err != nil {
+		t.Fatalf("list the unread pull requests: %v", err)
+	}
+	return unread
+}
+
 type itemWordsState struct {
-	unread, refused  bool
-	readHead, owed   string
-	inPass, inSwitch bool
+	unread, refused bool
+	readHead, owed  string
+	due             bool
 }
 
 func (p *changingPull) requireWords(t *testing.T, when string, want itemWordsState) {
@@ -119,19 +144,71 @@ func (p *changingPull) requireWords(t *testing.T, when string, want itemWordsSta
 		from pull_request_items where repo = $1 and number = $2`, p.key.Repo, p.key.Number).Scan(&got.unread, &got.refused, &got.readHead, &got.owed); err != nil {
 		t.Fatalf("%s, read the item: %v", when, err)
 	}
-	for _, everyWord := range []bool{false, true} {
-		listed, err := ListObservedUnreadPullRequests(p.ctx, p.pool, 10, time.Now().Add(48*time.Hour), everyWord)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if everyWord {
-			got.inSwitch = slices.Contains(listed, p.key)
-		} else {
-			got.inPass = slices.Contains(listed, p.key)
-		}
-	}
+	got.due = slices.Contains(listUnread(t, p.ctx, p.pool, 10, time.Now().Add(time.Hour)), p.key)
 	if got != want {
 		t.Errorf("%s, the item = %+v, want %+v", when, got, want)
+	}
+}
+
+func TestEveryNewHeadHasItsCommitsReadWithItsEvent(t *testing.T) {
+	t.Parallel()
+	p := newChangingPull(t, firstSourcePull{title: "Work", commits: []string{"feat: work"}})
+	p.branch = "legion/" + strings.ToLower(p.own)
+	woken := listenConn(t, p.ctx, p.pool, UnreadWordsChannel)
+	for i, head := range []struct {
+		when   string
+		store  func()
+		hidden bool
+	}{
+		{"once its first head is read", func() { p.event(t, "opened") }, false},
+		{"once the pushed head is read", func() { p.push(t, "feat: work\n\nDispatch: "+hiddenIssue) }, true},
+	} {
+		head.store()
+		if got := int(p.commitReads.Load()); got != i {
+			t.Errorf("the event asked GitHub for commits though its branch names the issue: %d reads so far, want %d", got, i)
+		}
+		p.recordRun(t, unreadRemovalNumber)
+		nextNotification(t, woken, "the event to wake the reader")
+		p.pass(t)
+		if got := int(p.commitReads.Load()); got != i+1 {
+			t.Errorf("%s GitHub was asked for commits %d times, want %d", head.when, got, i+1)
+		}
+		p.requireWords(t, head.when, itemWordsState{readHead: p.sha})
+		p.requireHidden(t, head.when, head.hidden)
+	}
+}
+
+func TestAPushHidesNoPullRequestThatWasRead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, message string
+		refusal       int
+		want          itemWordsState
+		hidden        bool
+	}{
+		{"the pushed commit names a hidden issue", "feat: work\n\nDispatch: " + hiddenIssue, 0, itemWordsState{readHead: pushedHead}, true},
+		{"the pushed commit names nobody", "feat: more work", 0, itemWordsState{readHead: pushedHead}, false},
+		{"GitHub refuses the pushed commits", "feat: more work", http.StatusForbidden,
+			itemWordsState{unread: true, refused: true, readHead: firstSourceHead(unreadRemovalNumber), owed: pushedHead, due: true}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := newChangingPull(t, firstSourcePull{title: "Work", commits: []string{"feat: work"}})
+			p.branch = "legion/" + strings.ToLower(p.own)
+			p.event(t, "opened")
+			p.recordRun(t, unreadRemovalNumber)
+			p.requireHidden(t, "before its first commits are read", true)
+			p.pass(t)
+			p.requireHidden(t, "once its first commits are read", false)
+
+			p.push(t, tc.message)
+			p.requireWords(t, "after the push", itemWordsState{readHead: firstSourceHead(unreadRemovalNumber), owed: pushedHead, due: true})
+			p.requireHidden(t, "after the push", false)
+			p.refusal = tc.refusal
+			p.pass(t)
+			p.requireWords(t, "once the pushed commits were asked for", tc.want)
+			p.requireHidden(t, "once the pushed commits were asked for", tc.hidden)
+		})
 	}
 }
 
@@ -142,26 +219,26 @@ func TestALinkedPullRequestKeepsItsLastDecisionUntilItsPushedWordsAreRead(t *tes
 	p.link(t, p.own, firstSourceURL(unreadRemovalNumber))
 	p.event(t, "opened")
 	p.recordRun(t, unreadRemovalNumber)
-	p.requireWords(t, "never read whole", itemWordsState{unread: true, inSwitch: true})
+	p.requireWords(t, "never read whole", itemWordsState{unread: true, due: true})
 	p.requireHidden(t, "never read whole", true)
 
 	asked, minted := p.reads.Load(), p.fake.tokenMints.Load()
-	p.pass(t, false)
+	p.readHeads(t)
 	if reads, mints := p.reads.Load(), p.fake.tokenMints.Load(); reads != asked || mints != minted {
-		t.Errorf("a pass asked GitHub for a linked pull request %d times and for %d tokens, want neither", reads-asked, mints-minted)
+		t.Errorf("the pass over the heads asked GitHub for a linked pull request %d times and for %d tokens, want neither", reads-asked, mints-minted)
 	}
 
-	p.pass(t, true)
+	p.pass(t)
 	p.requireWords(t, "read whole", itemWordsState{readHead: first})
 	p.requireHidden(t, "read whole", false)
 
 	asked = p.reads.Load()
 	p.push(t, "feat: work\n\nDispatch: HIDE-1")
-	p.requireWords(t, "after a push", itemWordsState{readHead: first, owed: pushedHead, inSwitch: true})
+	p.requireWords(t, "after a push", itemWordsState{readHead: first, owed: pushedHead, due: true})
 	p.requireHidden(t, "after a push", false)
-	p.pass(t, false)
+	p.readHeads(t)
 	if got := p.reads.Load(); got != asked {
-		t.Errorf("the push and a pass asked GitHub %d times, want 0", got-asked)
+		t.Errorf("the push and a pass over the heads asked GitHub %d times, want 0", got-asked)
 	}
 
 	p.link(t, hiddenIssue, firstSourceURL(unreadRemovalNumber)+"/files")
@@ -171,7 +248,7 @@ func TestALinkedPullRequestKeepsItsLastDecisionUntilItsPushedWordsAreRead(t *tes
 	p.drain(t)
 	p.requireHidden(t, "with that link removed", false)
 
-	p.pass(t, true)
+	p.pass(t)
 	p.requireWords(t, "after the pushed words were read", itemWordsState{readHead: pushedHead})
 	p.requireHidden(t, "after the pushed words were read", true)
 }
@@ -205,7 +282,7 @@ func TestAnItemHoldsWhenItWasFirstUnread(t *testing.T) {
 	push := func() {
 		t.Helper()
 		pushes++
-		p.sha, p.updated = fmt.Sprintf("%040x", 0x9a5000+pushes), firstSourceMerged.Add(time.Duration(pushes)*time.Hour).Format(time.RFC3339)
+		p.sha, p.updated = fmt.Sprintf("%040x", 0x9a5000+pushes), p.opened.Add(time.Duration(pushes)*time.Hour).Format(time.RFC3339)
 		p.event(t, "synchronize")
 	}
 
@@ -214,7 +291,7 @@ func TestAnItemHoldsWhenItWasFirstUnread(t *testing.T) {
 	first := began("never read whole")
 	push()
 	keeps("after a push to words that were never read", first)
-	p.pass(t, true)
+	p.pass(t)
 	if held := since("read whole"); held != nil {
 		t.Errorf("read whole, the item is unread since %s", held)
 	}
@@ -227,10 +304,10 @@ func TestAnItemHoldsWhenItWasFirstUnread(t *testing.T) {
 	push()
 	keeps("after a second push", second)
 	p.refusal = http.StatusForbidden
-	p.pass(t, true)
+	p.pass(t)
 	keeps("after a refused read", second)
 	p.refusal = 0
-	p.passAt(t, true, time.Now().Add(time.Hour))
+	readUnreadWords(p.ctx, p.reconcile, time.Now().Add(time.Hour))
 	if held := since("read whole again"); held != nil {
 		t.Errorf("read whole again, the item is unread since %s", held)
 	}
@@ -253,7 +330,7 @@ func TestAnEventThatReadsTheCommitsReadsThePullRequestWhole(t *testing.T) {
 	}
 
 	p.sha, p.firstSourcePull = first, opened
-	p.updated = firstSourceMerged.Add(time.Minute).Format(time.RFC3339)
+	p.updated = p.opened.Add(time.Minute).Format(time.RFC3339)
 	p.event(t, "edited")
 	p.requireWords(t, "after an event older than the push", itemWordsState{readHead: pushedHead})
 	p.requireHidden(t, "after an event older than the push", true)
@@ -278,9 +355,9 @@ func TestAPushAsksGitHubOnlyForWhatItsAttributionReads(t *testing.T) {
 			p.event(t, "opened")
 			asked := p.reads.Load()
 			p.push(t, "feat: more work")
-			p.pass(t, false)
+			p.readHeads(t)
 			if got := p.reads.Load() - asked; got != tc.reads {
-				t.Errorf("a push and a pass asked GitHub %d times, want %d", got, tc.reads)
+				t.Errorf("a push and a pass over the heads asked GitHub %d times, want %d", got, tc.reads)
 			}
 		})
 	}
@@ -307,12 +384,12 @@ func TestARefusedReadOfPushedWordsHidesAndAFailedOneDoesNot(t *testing.T) {
 			p.refusal = tc.status
 			p.push(t, "feat: work")
 			p.requireWords(t, "after the push", itemWordsState{
-				unread: tc.refused, refused: tc.refused, readHead: first, owed: pushedHead, inSwitch: true,
+				unread: tc.refused, refused: tc.refused, readHead: first, owed: pushedHead, due: true,
 			})
 			p.requireHidden(t, "after the push", tc.refused)
 
 			p.refusal = 0
-			p.passAt(t, true, time.Now().Add(time.Hour))
+			readUnreadWords(p.ctx, p.reconcile, time.Now().Add(time.Hour))
 			p.requireWords(t, "once GitHub answers", itemWordsState{readHead: pushedHead})
 			p.requireHidden(t, "once GitHub answers", false)
 		})
@@ -344,16 +421,40 @@ func TestAnEventReadsOnlyACommitListThatProvesItselfWhole(t *testing.T) {
 			p.recordRun(t, unreadRemovalNumber)
 			want := itemWordsState{readHead: p.sha}
 			if !tc.whole {
-				want = itemWordsState{unread: true, inSwitch: true}
+				want = itemWordsState{unread: true, due: true}
 			}
 			p.requireWords(t, "after its event", want)
 			p.requireHidden(t, "after its event", !tc.whole)
 
-			p.pass(t, true)
+			p.pass(t)
 			p.requireWords(t, "after a read that knows the number of commits", itemWordsState{readHead: p.sha})
 			p.requireHidden(t, "after a read that knows the number of commits", false)
 		})
 	}
+}
+
+func TestARestrictedMemberWaitsForTheWholeReadWhileNothingIsPrivate(t *testing.T) {
+	t.Parallel()
+	p := newChangingPull(t, firstSourcePull{title: "Work", branch: "work"})
+	p.commits = slices.Repeat([]string{"feat: work\n\nDispatch: " + p.own}, pullRequestCommitsLimit+1)
+	claimMarkExec(t, p.pool, `update projects set visibility = 'public'`)
+	require := func(when string, hidden bool) {
+		t.Helper()
+		p.drain(t)
+		for _, member := range []struct {
+			name         string
+			full, hidden bool
+		}{{"a restricted member", false, hidden}, {"a full member", true, false}} {
+			use, err := ReadGitHubItemUse(p.ctx, p.pool, p.key.Repo, "number", strconv.Itoa(p.key.Number), []string{deliveryProject, "GDGT"}, member.full, member.full)
+			if err != nil || use.Hidden != member.hidden {
+				t.Errorf("%s, %s gets %+v, %v; want hidden %t", when, member.name, use, err, member.hidden)
+			}
+		}
+	}
+	p.event(t, "opened")
+	require("after its event", true)
+	p.pass(t)
+	require("once every commit is read", false)
 }
 
 func TestStoredCommitKeysProveNothingThatTheItemHasNotRead(t *testing.T) {
@@ -367,7 +468,7 @@ func TestStoredCommitKeysProveNothingThatTheItemHasNotRead(t *testing.T) {
 		gadgetsRepo, unreadRemovalNumber, attributiontext.Version)
 	change := func(hours int, title string) {
 		t.Helper()
-		p.title, p.updated = title, firstSourceMerged.Add(time.Duration(hours)*time.Hour).Format(time.RFC3339)
+		p.title, p.updated = title, p.opened.Add(time.Duration(hours)*time.Hour).Format(time.RFC3339)
 		asked := p.commitReads.Load()
 		p.event(t, "edited")
 		if reads := p.commitReads.Load(); reads != asked {
@@ -375,10 +476,10 @@ func TestStoredCommitKeysProveNothingThatTheItemHasNotRead(t *testing.T) {
 		}
 	}
 	change(1, "Other work")
-	p.requireWords(t, "after an event that took the stored keys", itemWordsState{unread: true, inSwitch: true})
+	p.requireWords(t, "after an event that took the stored keys", itemWordsState{unread: true, due: true})
 	p.requireHidden(t, "after an event that took the stored keys", true)
 
-	p.pass(t, true)
+	p.pass(t)
 	p.requireWords(t, "after a whole read", itemWordsState{readHead: p.sha})
 	change(2, "More work")
 	p.requireWords(t, "after an event that took the keys of the whole read", itemWordsState{readHead: p.sha})
@@ -388,11 +489,12 @@ func TestStoredCommitKeysProveNothingThatTheItemHasNotRead(t *testing.T) {
 func TestAPassStoresAnObservedPullRequestThatStaysHidden(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, branch string
-		missing      bool
+		name, branch   string
+		missing        bool
+		reads, commits int32
 	}{
-		{"its branch names a hidden issue", strings.ToLower(hiddenIssue), false},
-		{"GitHub holds no such pull request", "work", true},
+		{"its branch names a hidden issue", strings.ToLower(hiddenIssue), false, 2, 1},
+		{"GitHub holds no such pull request", "work", true, 1, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -408,11 +510,11 @@ func TestAPassStoresAnObservedPullRequestThatStaysHidden(t *testing.T) {
 			if err := QueueObservedPullRequest(p.ctx, p.pool, p.key.Repo, p.key.Number); err != nil {
 				t.Fatal(err)
 			}
-			p.requireWords(t, "queued", itemWordsState{unread: true, inPass: true, inSwitch: true})
+			p.requireWords(t, "queued", itemWordsState{unread: true, due: true})
 			for pass := range 2 {
-				p.pass(t, false)
-				if reads, commits := p.reads.Load(), p.commitReads.Load(); reads != 1 || commits != 0 {
-					t.Errorf("after pass %d GitHub was asked %d times, %d of them for commits, want once for the pull request alone", pass+1, reads, commits)
+				p.pass(t)
+				if reads, commits := p.reads.Load(), p.commitReads.Load(); reads != tc.reads || commits != tc.commits {
+					t.Errorf("after pass %d GitHub was asked %d times, %d of them for commits, want %d and %d", pass+1, reads, commits, tc.reads, tc.commits)
 				}
 			}
 			var stored bool

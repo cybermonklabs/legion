@@ -77,6 +77,8 @@ func deployRepository(value string) (string, error) {
 	return strings.ToLower(owner + "/" + repo), nil
 }
 
+const everyDeployProgram = "*"
+
 type deployRecorderRow struct{ repo, program string }
 type deployRecorderOwner struct{ service, session string }
 
@@ -84,7 +86,8 @@ type deployRecorderOwner struct{ service, session string }
 // Its zero value grants nothing.
 type DeployRecorderRows map[deployRecorderRow]deployRecorderOwner
 
-// ParseDeployRecorderRows parses whitespace-separated SERVICE=SESSION=REPO=PROGRAM entries.
+// ParseDeployRecorderRows parses whitespace-separated SERVICE=SESSION=REPO=PROGRAM entries. A * for the program, which no
+// program is named, stands for each program of the repository that has no entry of its own.
 func ParseDeployRecorderRows(value string) (DeployRecorderRows, error) {
 	rows := make(DeployRecorderRows)
 	for i, entry := range strings.Fields(value) {
@@ -93,7 +96,7 @@ func ParseDeployRecorderRows(value string) (DeployRecorderRows, error) {
 			return nil, fmt.Errorf("entry %d must be SERVICE=SESSION=REPO=PROGRAM", i+1)
 		}
 		repo, err := deployRepository(fields[2])
-		if err != nil || !deployProgram.MatchString(fields[3]) {
+		if err != nil || fields[3] != everyDeployProgram && !deployProgram.MatchString(fields[3]) {
 			return nil, fmt.Errorf("entry %d must name a valid repository and program", i+1)
 		}
 		row := deployRecorderRow{repo, fields[3]}
@@ -107,6 +110,9 @@ func ParseDeployRecorderRows(value string) (DeployRecorderRows, error) {
 
 func (rows DeployRecorderRows) allows(actor model.Actor, repo, program string) bool {
 	owner, ok := rows[deployRecorderRow{repo, program}]
+	if !ok {
+		owner, ok = rows[deployRecorderRow{repo, everyDeployProgram}]
+	}
 	return ok && actor.Proven && actor.Service != nil && *actor.Service == owner.service && actor.ID == owner.session
 }
 

@@ -2,9 +2,11 @@ package storetest
 
 import (
 	"context"
+	"strconv"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -22,6 +24,7 @@ const (
 	// LockWaitPastTheDefault is how long the holder keeps the lock once the waiter has queued
 	// behind it: past LockWaitRoleDefault, so a wait that default bounded ends first.
 	LockWaitPastTheDefault = 500 * time.Millisecond
+	warmUpBound            = time.Minute
 	lockWaitSpanWhy        = "no state shows whether the role's default statement_timeout will cut a wait that queued behind the lock, since the waiter stays queued either way; synctest.Wait does not reach a Postgres backend; and the one later action, the holder's release, ends the wait, so the holder keeps the lock past that default before it lets go"
 )
 
@@ -47,7 +50,9 @@ type LockWait struct {
 //
 // Each side's transaction runs on a connection that has already run each of its statements once
 // (lockWaitConnection, testdb.Warm), so no prepare round runs under 200 ms: a cut prepare would
-// fail the hold, or end a wait that never queued.
+// fail the hold, or end a wait that never queued. That warm-up runs under warmUpBound and not under
+// the role's default, which the connection has back before the timed run. A lock wait decides in SQL
+// whether to lift the bound, so it sends the same statements under both.
 func RequireLockWaitsPastTheRolesDefault(t *testing.T, database *store.Store, waits []LockWait) {
 	t.Helper()
 	ctx := context.Background()
@@ -113,7 +118,19 @@ func lockWaitConnection(t *testing.T, slow *store.Store, statements func(context
 		t.Fatalf("take a connection for the lock-wait subtest: %v", err)
 	}
 	testcleanup.Add(t, connection.Release)
+	for {
+		_, err = connection.Exec(context.Background(), "set statement_timeout = "+strconv.FormatInt(warmUpBound.Milliseconds(), 10))
+		if !store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+			break
+		}
+	}
+	if err != nil {
+		t.Fatalf("give the warm-up its own statement_timeout: %v", err)
+	}
 	testdb.Warm(t, connection, statements)
+	if _, err := connection.Exec(context.Background(), "reset statement_timeout"); err != nil {
+		t.Fatalf("give the connection the role's default statement_timeout back: %v", err)
+	}
 	return connection
 }
 
