@@ -22,13 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func signal(ch chan struct{}) {
-	select {
-	case ch <- struct{}{}:
-	default:
-	}
-}
-
 func fillWithPages(t *testing.T, service *Service, serverURL string, ids []string) {
 	t.Helper()
 	for _, id := range ids {
