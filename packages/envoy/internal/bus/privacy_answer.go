@@ -75,7 +75,7 @@ func readPrivacyAnswerOnce(ctx context.Context, client *Client, replies replyPre
 	if err != nil {
 		return LeaderEntry{}, err
 	}
-	stored, err := readStoredMessage[fullStoredMessage](privacyAnswerStream, answer.Data)
+	stored, err := readStoredMessage[storedAnswer](privacyAnswerStream, answer.Data)
 	if err != nil {
 		return LeaderEntry{}, err
 	}

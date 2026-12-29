@@ -1,9 +1,24 @@
 # Which tests a CI job ran
 
-On a GitHub pull request, `ci` builds what the affected small tests need, runs those tests and then builds the other affected targets, until the first failure.
+On a GitHub pull request, the required `ci` check runs the changed modules' vets and the small, non-manual tests in each changed Bazel package.
+The nearest `BUILD` or `BUILD.bazel` above a changed path determines its package, including for deletions and both sides of a rename.
+The comparison base's `.github/scripts/ci-required.py` lists the module vets and names each test it omits because it fails on `main`.
+Remove a label from `KNOWN_FAILURES` with its repair.
+The required check fails if a required test from the comparison base still exists under the same rule label but is no longer a small, non-manual test.
+Keep a small test at that label and add larger coverage under a new label, or first get an exception for that exact label reviewed and merged separately in `DEMOTION_EXCEPTIONS` on `main`.
+The check reports removed or renamed tests without blocking the change.
+For a nonempty selection, both package checks require a complete Bazel event file and one passing attempt per shard for each selected test in the configuration Bazel announced.
+They reject `FLAKY` and retries even when the final attempt passed.
+The separate `Full CI` workflow has two jobs, neither required for merging.
+`Larger package tests` runs the non-manual medium, large and enormous tests of the changed packages without omissions for failures on `main`.
+`Full selection` keeps the affected small tests, including those omitted from the required check, and checks the test inventory.
+It builds what the affected small tests need, runs those tests and then builds the other affected targets.
+Each build stops at its first error, but the job keeps that failure and uses the remaining time for the later steps.
 A merge-bot staging push and a push to `main` build first, and run the tests only after a build without a failure.
 The `bazel-bep` artifact contains Bazel's Build Event Protocol (BEP) records: `bep.json` for the tests and `build.json` for the build.
+In `Full CI`, download `bazel-bep` for `Full selection` and `bazel-bep-larger` for `Larger package tests`.
 If a pull request's first build did not pass, `test-build.json` holds its records.
+If a pull request affects `//bazel/go:check_go_work_sum`, `Full selection` runs that test in a command of its own after the small tests, and `go-work-sum-bep.json` holds its records.
 On any other run, after a build that let no test start, `bep.json` holds the build's records.
 Each `testSummary` event names the target and its overall status.
 Each `testResult` event names the target, run, shard and attempt.
@@ -11,6 +26,7 @@ Each `testResult` event names the target, run, shard and attempt.
 Cached reports describe the earlier execution, not a test run on this pull request.
 
 The artifact puts `test.log` and `test.xml` for failed attempts under `failed-tests/` and available XML reports for passing attempts under `test-reports/`.
+The artifact of `Full selection` holds neither file for `//bazel/go:check_go_work_sum`; if that test fails, its output is in the job's log.
 For a local run, Bazel writes these files under the directory reported by `bazel info bazel-testlogs`.
 For a benchmark part such as `pmdoc_bench_test`, `test.xml` can list benchmarks as errors with `failures="0"`; use Bazel's target status instead.
 
@@ -26,8 +42,10 @@ This step fails the job on its own, and does not change the result of `Build and
 
 Download `bazel-bep` from the run and read `ci-failed-targets.json` for the tests and `ci-failed-targets-build.json` for the build.
 If a pull request's first build did not pass, `ci-failed-targets-test-build.json` describes it, and `ci-failed-targets.json` also names its failures.
-`bazel test` builds a failed part again.
+`bazel test` takes the same selection, retries failed prerequisites and builds any that the first build did not finish.
 If that second attempt succeeds, the job still fails, and the target's row has the phase `test-build`.
+If `Full selection` started the command for `//bazel/go:check_go_work_sum`, `ci-failed-targets-guard.json` describes it, and `ci-failed-targets.json` also names its failures, with the phase `guard`.
+So `ci-failed-targets.json` can name a failure although its own `exit_code` is 0.
 After an interruption or a passed deadline, no later command starts.
 On any other run, after a build that let no test start, `ci-failed-targets.json` describes the build and is the only record.
 The `ci` job publishes it for pull requests and merge-bot staging pushes.
@@ -54,10 +72,10 @@ If the job did not save the file's size at that moment, no event counts.
 `events_read` is false if no event of the file counts: then an empty list does not say that nothing failed.
 
 `failed_targets` lists confirmed `test_failure` and `build_failure` rows by label, configuration and Bazel status.
-The `phase` of a row is `test-build` for a pull request's first build, `test` or `build`.
+The `phase` of a row is `test-build` for a pull request's first build, `test`, `guard` or `build`.
 A build failure that `bazel test` repeats has one row, with the phase `test`.
-A pull request's job writes its records after the tests and again at its end.
-If the second write cannot read the whole event file of a command, because it was cut or removed, it keeps the failed targets and the first error that the first write named for that command.
+`Full selection` writes its records after the tests, after the command for `//bazel/go:check_go_work_sum` if that ran, and again at its end.
+If a later write cannot read the whole event file of a command, because it was cut or removed, it keeps the failed targets and the first error that an earlier write named for that command.
 `first_error` has the phase and the text of the first error that Bazel printed, with the output of the action that failed.
 It is null if there is none: Bazel prints no such text for a failed test.
 The text can also hold the log of a test that failed at the same time, and it ends early if the action printed a line that starts like one of Bazel's own, such as `INFO` or `Target`.
