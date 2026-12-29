@@ -6,7 +6,7 @@ body: |-
   to the command, its working directory and its output. An edit's row opens to each file's
   changed lines with their line numbers, colored for the file's language where the view knows
   it, and the count of lines left out; an edit that did not complete also shows the tool's own
-  words. The call's raw arguments show only behind its "raw" control. A call of another kind, or from a plugin that sends no kind, keeps its row as before.
+  words. The call's raw arguments show only behind its "raw" control.
 time: 2026-12-29T07:51:04Z
 custom:
   Issue: LINUX-2501

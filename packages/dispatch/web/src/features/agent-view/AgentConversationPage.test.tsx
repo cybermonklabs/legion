@@ -1942,7 +1942,7 @@ test.each(["live", "on replay", "in earlier turns"])(
   }
 );
 
-test("calls of kinds the view draws no part for yet, and their results, draw as they do without the new fields", async () => {
+test("a read and a question that carry their kind draw their own rows, and without it draw as calls with no kind, the older ask as its question", async () => {
   const html =
     '<form><p>Ship it?</p><label><input type="radio" name="go" value="yes">Yes</label></form>';
   const calls = [
@@ -2012,35 +2012,34 @@ test("calls of kinds the view draws no part for yet, and their results, draw as 
     ),
   ];
   const drawn = async (described: boolean) => {
-    const user = userEvent.setup();
     answeringView(journal(described));
     const thread = await screen.findByTestId("agent-thread");
     const rows = await within(thread).findAllByTestId("agent-tool-call");
-    expect(rows).toHaveLength(calls.length);
-    for (const row of rows) await user.click(within(row).getByRole("button"));
-    await within(thread).findAllByTestId("agent-tool-result");
-    const copy = thread.cloneNode(true);
-    if (!(copy instanceof HTMLElement)) throw new Error("the thread did not copy");
-    for (const each of copy.querySelectorAll("*")) {
-      for (const name of [
-        "aria-controls",
-        "aria-describedby",
-        "aria-labelledby",
-        "data-block-id",
-        "for",
-        "id",
-      ]) {
-        each.removeAttribute(name);
-      }
-    }
-    const markup = copy.innerHTML;
+    const read = rows.map((row) => ({
+      kind: row.dataset.kind ?? null,
+      question:
+        row.querySelector('[data-testid="agent-native-question"], [data-testid="agent-question"]')
+          ?.textContent ?? null,
+      words: [...within(row).getByTestId("agent-tool-header").children]
+        .map((part) => part.textContent ?? "")
+        .filter((text) => text !== "")
+        .slice(0, 2),
+    }));
     cleanup();
-    return markup;
+    return read;
   };
-  const today = await drawn(false);
-  expect(today).toContain("Ship it?");
-  expect(today).toContain("a.ts\nb.ts");
-  expect(await drawn(true)).toBe(today);
+  expect(await drawn(false)).toEqual([
+    { kind: null, question: null, words: ["read", "failed"] },
+    {
+      kind: null,
+      question: expect.stringContaining("Ship it?"),
+      words: ["Question from the agent", "running"],
+    },
+  ]);
+  expect(await drawn(true)).toEqual([
+    { kind: "read", question: null, words: ["notes.md", "failed"] },
+    { kind: "question", question: "Ship it?Yes", words: ["Question from the agent", "running"] },
+  ]);
 });
 
 test("trusted legacy Oh My Pi background results fold without inferring a status", async () => {
