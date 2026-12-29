@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -392,17 +393,18 @@ func loadFollowers(ctx context.Context, db store.Queryer, ids []string, found *l
 	if len(ids) == 0 {
 		return nil
 	}
+<<<<<<< a627d55131bf7fa1b8083929a1aa5b18bd9ebb08
 	rows, err := db.Query(ctx, followersQuery, ids)
+=======
+	followers, err := asks.FollowersOfEachUnchecked(ctx, db, ids)
+>>>>>>> b02c4be7910f82981d9208896394830f842a35f3
 	if err != nil {
 		return fmt.Errorf("load the batch's ask followers: %w", err)
 	}
-	var askID, sessionID string
-	_, err = pgx.ForEachRow(rows, []any{&askID, &sessionID}, func() error {
-		found.asks[askID] = append(found.asks[askID], sessionID)
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("load the batch's ask followers: %w", err)
+	for askID, sessions := range followers {
+		for _, follower := range sessions {
+			found.asks[askID] = append(found.asks[askID], follower.SessionID)
+		}
 	}
 	return nil
 }

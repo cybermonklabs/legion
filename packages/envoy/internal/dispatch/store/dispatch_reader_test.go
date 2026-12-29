@@ -40,6 +40,7 @@ var dispatchReaderNeverRead = slices.Concat([]string{
 	"push_subscriptions.endpoint",
 	"push_subscriptions.p256dh",
 	"qualified_need_activation.fence",
+	"workflow_launch_task_texts.text",
 	"workflow_run_launches.binding_id",
 	"workflow_run_report_acceptances.original_reply",
 	"workflow_run_report_acceptances.request_digest",
@@ -72,7 +73,7 @@ var readerColumnsOfReplacedTexts = []string{
 	"server_processes.keyword_spec_vectors",
 }
 
-var withheldAfterTheCutover = append([]string{"passkey_links.token_sha256", "workflow_run_launches.binding_id"}, readerTaskWorkflowWithheld...)
+var withheldAfterTheCutover = append([]string{"passkey_links.token_sha256", "workflow_launch_task_texts.text", "workflow_run_launches.binding_id"}, readerTaskWorkflowWithheld...)
 
 var readerColumnsBeforeTheCutover = []string{"priority_members.newest_event_hour", "pull_request_heads.ci_read_whole_sha"}
 
@@ -427,7 +428,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				alter table server_processes add column keyword_spec_vectors integer not null default 0;
 				alter table server_processes add column excerpts_owed_by_document boolean;
 			`)
-			if err := migrateSubset(t, t.Context(), st, migrationFiles, func(version int) bool {
+			if _, err := st.applyPending(t.Context(), shippedMigrations(t), func(version int) bool {
 				return version > readerGrantVersion && version <= readerNewestOnMainAtTheCutoversMerge &&
 					version != readerTaskRunStartsGrantVersion && version != readerRunReportsGrantVersion
 			}); err != nil {

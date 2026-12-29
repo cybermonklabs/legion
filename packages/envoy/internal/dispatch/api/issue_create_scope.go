@@ -8,9 +8,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func issueCreateScopeRefusal(message string) *apiError {
+func issueCreateScopeRefusal(message string) *apicode.Refused {
 	refusal := missingScopeError(model.ScopeIssueCreate, message)
-	refusal.code = apicode.IssueCreateScopeRequired
+	refusal.Code = apicode.IssueCreateScopeRequired
 	return refusal
 }
 

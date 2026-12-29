@@ -182,8 +182,8 @@ func TestReplyDuringAMentionRetrySendStillRecordsTheDeliveryReceipt(t *testing.T
 	var served *server
 	var database *store.Store
 	handler, database, _, served = newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, relay: true, clock: clocktest.Held()})
-	served.deps.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
-		return outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: database}, ids)
+	served.deps.ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: database}, ids)
 	}
 	issue := createInteractionIssue(t, handler, "TEST", "Mention retry answered mid-send", "before")
 	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{

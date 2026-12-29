@@ -28,6 +28,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -993,7 +994,7 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 	}
 	for login, sees := range map[string]bool{"alice": false, "bob": true} {
 		response := dispatchRequest(t, world.handler, http.MethodGet, withAsOf(t, "/api/v1/asks/open?author_session=asks-out-of-sight&since="+since, cut), nil, login)
-		if answer := decodeBody[openAsksResponse](t, response); answer.OpenedSince != sees || (answer.Count == 1) != sees {
+		if answer := decodeBody[askroutes.OpenAsksResponse](t, response); answer.OpenedSince != sees || (answer.Count == 1) != sees {
 			t.Errorf("at the cut, the private project's ask as %s: opened_since %v and %d asks, want it seen: %v", login, answer.OpenedSince, answer.Count, sees)
 		}
 	}
@@ -1212,7 +1213,7 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 	ask("QUIET", 5, since.Add(-time.Hour), "asks-rarely", false)
 	sinceThen := "&since=" + url.QueryEscape(since.Format(time.RFC3339))
 	const project, agent = "/api/v1/asks/open?project=", "/api/v1/asks/open?author_session="
-	want := map[string]openAsksResponse{
+	want := map[string]askroutes.OpenAsksResponse{
 		project + "BUSY" + sinceThen:      {Count: 40, OpenedSince: true},
 		project + "QUIET":                 {Count: 5},
 		project + "QUIET" + sinceThen:     {Count: 5},
@@ -1223,7 +1224,7 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 	read := func(target string, tables ...string) rowsRead {
 		t.Helper()
 		took := recorder.readAtTheCut(t, handler, database, target, cut, tables...)
-		var answer openAsksResponse
+		var answer askroutes.OpenAsksResponse
 		if err := json.Unmarshal([]byte(took.answer), &answer); err != nil {
 			t.Fatalf("decode GET %s: %v", target, err)
 		}
@@ -1451,7 +1452,7 @@ func TestAnAnswersPollWithASinceAfterTheCutAnswersNothing(t *testing.T) {
 
 // TestAReplyBlockAtACutIsLeftOut: no record gives at a cut the block a reply names. The block
 // index keeps no record of the blocks of a comment or a message at the cut, and no record gives a
-// part of an ask either (reason P, leaveOutAskParts), whether or not the ask changed after the
+// part of an ask either (reason P, asks.LeaveOutParts), whether or not the ask changed after the
 // cut (one ask answered after it, one not). So every route that shows a reply to such a block
 // leaves out the block's text and whether it is removed, and names both absent (reason E), for a
 // comment or a message edited after the cut and for a comment that was not. A read with display
@@ -1664,7 +1665,7 @@ func TestAPostsReplyBlockIsLeftOutAtACutThoughNoEventFollowsIt(t *testing.T) {
 
 // TestAnAsksPartsAreLeftOutAtEveryCut: an ask's revision and the part ids of its options and of
 // its answer come from the block index now, and no record gives them at a cut. An answer at a cut
-// leaves them out and names them absent (reason P, leaveOutAskParts) for every ask, also for one
+// leaves them out and names them absent (reason P, asks.LeaveOutParts) for every ask, also for one
 // that did not change after the cut: an ask with options, one with no option, and one answered
 // before the cut. Each route that gives the ask leaves them out (its own read, the issue's ask
 // list, the issue read's open asks and the inbox), and so does each of its events in the issue's

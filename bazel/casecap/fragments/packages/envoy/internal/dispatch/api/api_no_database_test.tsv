@@ -90,7 +90,6 @@
 ["TestDeliveryPipelineProductionCardMergesJobNames"]	300
 ["TestDeliveryResolvesAnUnresponsiveHolderAndRefusesAGoneOne"]	300
 ["TestDiffAgainstAPagesRevsAfterReconnect"]	300
-["TestDirectPersonLoginAcceptsOnlyUsersActingForThemselves"]	300
 ["TestDispatchQueuedPublishesStopWaitingAtExitDeadline"]	300
 ["TestDocumentsNearestRanksByExactDistanceAndFoldsOnlyASCII"]	300
 ["TestEachPipelineInputChangesTheVersion"]	300
