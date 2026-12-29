@@ -34,20 +34,28 @@ function useShownId(id: string, shown: boolean, setId: (id: string | undefined) 
   }, [id, setId, shown]);
 }
 
-export type TabsProps = Omit<ComponentPropsWithRef<"div">, "defaultValue"> & {
-  readonly onValueChange?: (value: string) => void;
+export type TabsProps<Value extends string = string> = Omit<
+  ComponentPropsWithRef<"div">,
+  "defaultValue"
+> & {
+  readonly onValueChange?: (value: Value) => void;
 } & (
-    | { readonly value: string; readonly defaultValue?: never }
-    | { readonly value?: never; readonly defaultValue: string }
+    | { readonly value: Value; readonly defaultValue?: never }
+    | { readonly value?: never; readonly defaultValue: Value }
   );
 
-export function Tabs({ defaultValue, onValueChange, value, ...props }: TabsProps) {
-  const [chosen, setChosen] = useState(defaultValue ?? "");
+export function Tabs<Value extends string>({
+  defaultValue,
+  onValueChange,
+  value,
+  ...props
+}: TabsProps<Value>) {
+  const [chosen, setChosen] = useState<string>(defaultValue ?? "");
   const [tabId, setTabId] = useState<string>();
   const [panelId, setPanelId] = useState<string>();
   const select = (next: string) => {
     setChosen(next);
-    onValueChange?.(next);
+    onValueChange?.(next as Value);
   };
   return (
     <TabsContext
