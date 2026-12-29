@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -177,6 +178,7 @@ func TestTheParentLookupGoesThroughTheRelay(t *testing.T) {
 func TestAgentGhFallsBackToItsOwnerTokenOnlyWhenCipherIsUnreachable(t *testing.T) {
 	t.Parallel()
 	const (
+		repo          = "example-org/widgets"
 		uri           = "/repos/example-org/widgets/commits/main"
 		writeURI      = "/repos/example-org/widgets/issues"
 		writeBody     = `{"title":"fixture"}`
@@ -205,11 +207,14 @@ func TestAgentGhFallsBackToItsOwnerTokenOnlyWhenCipherIsUnreachable(t *testing.T
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env, upstream := ghRelayRig(t)
-			if tc.explicitEnv != "" {
-				env[tc.explicitEnv] = explicitToken
-			}
 			method, path, body := http.MethodGet, uri, ""
 			args := []string{"api", uri[1:]}
+			if tc.explicitEnv != "" {
+				env[tc.explicitEnv] = explicitToken
+				env["GH_HOST"] = "github.com"
+				path = "/repos/" + repo
+				args = leakguard.ParentLookupArgs(repo)
+			}
 			if tc.write {
 				method, path, body = http.MethodPost, writeURI, writeBody
 				args = []string{"api", "--method", "POST", writeURI[1:], "-f", "title=fixture"}
@@ -252,6 +257,15 @@ func TestAgentGhFallsBackToItsOwnerTokenOnlyWhenCipherIsUnreachable(t *testing.T
 			})}
 			t.Cleanup(func() { _ = server.Close() })
 			go func() { _ = server.Serve(listener) }()
+
+			if tc.explicitEnv != "" {
+				refused := ghRelayRun(t, env, "api", path[1:])
+				direct := upstream.relayTake()
+				if refused.code != 2 || !strings.Contains(refused.stderr, "unset "+tc.explicitEnv) || len(direct) != 0 || len(requests) != 0 {
+					t.Fatalf("ordinary gh with %s = exit %d, %d direct and %d session requests, stderr %q",
+						tc.explicitEnv, refused.code, len(direct), len(requests), refused.stderr)
+				}
+			}
 
 			run := ghRelayRun(t, env, args...)
 			select {
