@@ -38,6 +38,7 @@ import type { Agent, MessageRead, UserAgentStates } from "../../api/types";
 import { AgentWorkspaceNavigation, WorkspaceLink } from "../refs/WorkspaceLink";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { focusPageMain } from "../shell/roving";
+import { ShortcutHelp } from "../shell/ShortcutHelp";
 import { useAgentWorkspace } from "./agent-workspace";
 import * as conversation from "./conversation";
 import { liveViewsOf } from "./live-views";
@@ -981,6 +982,32 @@ describe("a subagent's transcript in the workspace", () => {
     act(() => focusPageMain(screen.getByRole("main")));
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(childOf(PLANNER)).toBeNull());
+  });
+
+  test("Escape with a dialog open over the view closes the dialog and leaves the subagent open, after a press on the dialog's text", async () => {
+    const child = await oneView();
+    await userEvent.click(await within(child).findByText("The relay passes pages through."));
+    let closed = false;
+    render(
+      <KeymapProvider>
+        <MemoryRouter>
+          <ShortcutHelp
+            onClose={() => {
+              closed = true;
+            }}
+            snapshot={[]}
+          />
+        </MemoryRouter>
+      </KeymapProvider>
+    );
+    const dialog = screen.getByRole("dialog", { name: "Keyboard shortcuts" });
+    await userEvent.click(within(dialog).getByText("Keyboard shortcuts"));
+    act(() => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    });
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(closed).toBe(true));
+    expect(childOf(PLANNER)).not.toBeNull();
   });
 
   test("Escape goes back after Try again was pressed and answered", async () => {
