@@ -156,13 +156,14 @@ func issueSummaryRead(rows, from, columns string, reads listingReads, joins stri
 }
 
 type listingValues struct {
-	parent, priorityColumns, repoColumns, joins string
+	parent, priorityColumns, repoColumns, rankRevision, joins string
 }
 
 var listingValuesWalked = listingValues{
 	parent:          `i.parent_key`,
 	priorityColumns: refs.IssuePriorityColumns,
 	repoColumns:     refs.IssueRepoColumns,
+	rankRevision:    store.StoredIssueRankRevision("i.key"),
 	joins: issueComponentsJoin + `
 	` + refs.IssueRepoJoin + `
 	` + refs.IssuePriorityJoin,
@@ -438,7 +439,7 @@ func issueSummaryColumns(advances string, values listingValues) string {
 	       ` + advances + `,
 	       ` + issueMovedColumns + `,
 	       ` + values.priorityColumns + `,
-	       i.assignee, i.route, i.updated_at, i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, i.created_by, i.created_at,
+	       i.assignee, i.route, i.updated_at, i.last_seq, ` + values.rankRevision + `, i.created_by, i.created_at,
 	       coalesce(spec.id, ''),
 	       ` + issueClaimColumns + `,
 	       case when i.closed_at is null then coalesce(open_asks.total, 0) else 0 end,
