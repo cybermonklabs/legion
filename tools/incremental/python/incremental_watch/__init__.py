@@ -32,6 +32,8 @@ Nothing names these:
 - a file of the system or of what is installed: `open("/etc/hosts")`;
 - what is no file, directory, variable or program: `time.time()`, `os.cpu_count()`;
 - the time of a file, of which only the content counts: `os.path.getmtime("words.txt")`;
+- the size of a file that a started program asks for and does not read:
+  `subprocess.run(["test", "-s", "words.txt"])`;
 - a look past `os`: `posix.stat("maybe.txt")`;
 - a variable that C code takes without the C library's `getenv`: `environ[0]`;
 - a call of the kernel whose number C code computes, or that is another one than `openat`:
