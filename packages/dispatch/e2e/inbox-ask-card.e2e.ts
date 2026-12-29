@@ -1,5 +1,5 @@
 /** @stack real the card draws the server's ask, its thread, its issue and its approval request */
-import { setLiveSessions } from "./agents";
+import { type FakeSession, setLiveSessions } from "./agents";
 import {
   createAsk,
   createComment,
@@ -9,8 +9,11 @@ import {
   getInbox,
   patchIssue,
   requestApproval,
+  rewriteAsk,
   withOpenedAsk,
 } from "./api";
+import { badgeOf, rewriteRule, rewriteText } from "./ask-card";
+import { releaseModelCalls, setModelRules } from "./fake-model-helpers";
 import { listTrigger, pickFromList } from "./filters";
 import { dragDividerTo, inboxPane, readingView, selectRow } from "./inbox-pane";
 import { asSession, replyRowId, THREAD_SESSION } from "./inbox-threads";
@@ -440,28 +443,132 @@ test("at 1024 and 1280 px the approval's foot holds its box, then Reaches and ev
   }
 });
 
-// SLOW(>=2s): one question seeded, then read at 390 and at 1440 with a badge put in its place.
-test("a rewrite badge in the asker's line moves nothing: below 768 px it takes the place of asked and the time, at 1440 it stands after them", async ({
+const REWRITE_WIDTHS = [390, 1024, 1440] as const;
+const LONG_ASKER: FakeSession = {
+  ...THREAD_SESSION,
+  title: "Release bot for the refused-lease handover of the ledger mirror",
+};
+
+async function seedRewrites(width: number): Promise<{ broken: string; kept: string }> {
+  const ids = { broken: "", kept: "" };
+  for (const which of ["kept", "broken"] as const) {
+    const issue = await createIssue({
+      force: true,
+      project: "CARD",
+      spec: `# Lease mirror\n\nThe mirror retries refused leases.\n`,
+      title: `Lease mirror ${width} ${which}`,
+    });
+    const ask = await createAsk(
+      issue.key,
+      { options: OPTIONS, question: `${QUESTION} (${width} ${which})` },
+      asSession(LONG_ASKER)
+    );
+    ids[which] = ask.id;
+  }
+  return ids;
+}
+
+interface BylineSpots {
+  readonly line: Readonly<Record<"asked" | "asker" | "time", number>>;
+  readonly lineRight: number;
+  readonly nameCut: boolean;
+  readonly option: Box;
+  readonly question: Box;
+  readonly spills: boolean;
+  readonly time: Box;
+}
+
+async function bylineSpots(card: Locator, what: string): Promise<BylineSpots> {
+  const spot = (selector: string, name: string) =>
+    boxOf(card.locator(selector).first(), `${what}: ${name}`);
+  const asked = await spot("[data-byline-asked]", "asked");
+  const asker = await spot("[data-byline-name]", "the asker");
+  const time = await spot("[data-byline-time] time", "the time");
+  const drawn = await card
+    .locator("[data-byline-line]")
+    .first()
+    .evaluate((line) => {
+      const name = line.querySelector("[data-byline-name] a");
+      return {
+        nameCut: name !== null && name.scrollWidth > name.clientWidth,
+        right: line.getBoundingClientRect().right,
+        spills: line.scrollWidth > line.clientWidth,
+      };
+    });
+  return {
+    line: { asked: asked.top, asker: asker.top, time: time.top },
+    lineRight: drawn.right,
+    nameCut: drawn.nameCut,
+    option: await spot("[data-ask-option]", "the first answer control"),
+    question: await spot("[data-ask-question]", "the question"),
+    spills: drawn.spills,
+    time,
+  };
+}
+
+async function holdsByline(card: Locator, before: BylineSpots, what: string): Promise<void> {
+  const now = await bylineSpots(card, what);
+  expect(now.question, `${what}: the question`).toEqual(before.question);
+  expect(now.option, `${what}: the first answer control`).toEqual(before.option);
+  expect(now.line, `${what}: asker, asked and time on the line they were on`).toEqual(
+    before.line
+  );
+  expect(now.spills, `${what}: the asker's line runs past its box`).toBe(false);
+  const badge = await boxOf(badgeOf(card), `${what}: the badge`);
+  expect(badge.left, `${what}: the badge after the time`).toBeGreaterThanOrEqual(
+    now.time.right - 0.5
+  );
+  expect(badge.right, `${what}: the badge inside the asker's line`).toBeLessThanOrEqual(
+    now.lineRight + 0.5
+  );
+}
+
+// SLOW(>=2s): six questions seeded, each read at 390, 1024 or 1440 while the stand-in model
+// rewrites one and breaks the other.
+test("while a card is rewriting, rewritten or failed, its byline keeps asked and the time, and the question and first control stay where they were, at 390, 1024 and 1440 px", async ({
   page,
 }) => {
-  const { id } = await seedQuestion();
-  for (const width of [390, 1440]) {
-    const card = await openCard(page, width, id);
-    const spots = async () => ({
-      name: await boxOf(card.locator("[data-byline-name]"), "the asker"),
-      question: await boxOf(card.locator("[data-ask-question]"), "the question"),
-    });
-    const asked = card.locator("[data-byline-asked]");
-    const before = await spots();
-    await expect(asked).toBeVisible();
-    await card.locator("[data-byline-badge]").evaluate((slot) => {
-      const pill = document.createElement("span");
-      pill.textContent = "Rewritten";
-      slot.append(pill);
-    });
-    if (width < 768) await expect(asked).toBeHidden();
-    else await expect(asked).toBeVisible();
-    expect(await spots(), `${width} px with the badge`).toEqual(before);
+  await setLiveSessions([LONG_ASKER]);
+  await createProject({ key: "CARD", name: "Card" });
+  const seeded = new Map<number, { broken: string; kept: string }>();
+  for (const width of REWRITE_WIDTHS) seeded.set(width, await seedRewrites(width));
+  await setModelRules(
+    REWRITE_WIDTHS.flatMap((width) => [
+      rewriteRule(
+        rewriteText(
+          `${QUESTION} (${width} kept)`,
+          OPTIONS.map((option, at) =>
+            at === 1 ? { ...option, description: "The lease goes back on the next cycle." } : option
+          )
+        ),
+        { contains: `(${width} kept)`, held: true }
+      ),
+      rewriteRule(rewriteText(`${QUESTION} (${width} broken)`, OPTIONS.slice(0, 1)), {
+        contains: `(${width} broken)`,
+      }),
+    ])
+  );
+  for (const width of REWRITE_WIDTHS) {
+    const ids = seeded.get(width);
+    if (ids === undefined) throw new Error(`no questions seeded for ${width} px`);
+    const kept = await openCard(page, width, ids.kept);
+    const before = await bylineSpots(kept, `${width} px before a rewrite`);
+    expect(before.spills, `${width} px: the asker's line runs past its box`).toBe(false);
+    if (width === 390) {
+      expect(before.nameCut, "390 px: the long name is the part that gives way").toBe(true);
+    }
+    await rewriteAsk(ids.kept);
+    await expect(badgeOf(kept)).toHaveText("Rewriting…");
+    await holdsByline(kept, before, `${width} px rewriting`);
+    await expect.poll(releaseModelCalls).toBeGreaterThan(0);
+    await expect(badgeOf(kept)).toHaveText("Rewritten", { timeout: 20_000 });
+    await holdsByline(kept, before, `${width} px rewritten`);
+
+    const broken = await openCard(page, width, ids.broken);
+    const unbroken = await bylineSpots(broken, `${width} px before a failed rewrite`);
+    await rewriteAsk(ids.broken);
+    await expect(badgeOf(broken)).toHaveText("Rewrite failed", { timeout: 20_000 });
+    await holdsByline(broken, unbroken, `${width} px failed`);
   }
 });
 
