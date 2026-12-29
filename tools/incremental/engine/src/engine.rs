@@ -135,8 +135,9 @@ struct Held {
     standpoint: Option<NoteNo>,
     asks: Asks,
     before: Vec<NoteNo>,
-    /// What earlier runs asked, with the answer of now, where its own run may not ask it ([`Unit::carry_runs`]).
-    carried: Vec<NoteNo>,
+    /// What earlier runs asked, with the answer of now, where its own run may not ask it: how many runs ago, and the note
+    /// ([`Unit::carry_runs`]). The latest first.
+    carried: Vec<(usize, NoteNo)>,
     /// What the engine found for the questions of the newest record that it answers itself.
     seen: Map<QuestionNo, Answer>,
     at: Moment,
@@ -162,6 +163,8 @@ struct Candidate<'u> {
     standpoint: Option<NoteNo>,
     /// Each with why it may not be used, whatever is found today.
     records: Vec<(Rc<Record>, Option<String>)>,
+    /// [`Unit::carry_runs`].
+    carry_runs: usize,
 }
 
 impl Candidate<'_> {
@@ -1110,36 +1113,76 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// Whether the run of this record counts as one of the last of its unit: this plug-in and version made it, and it is
+    /// complete.
+    fn is_a_run_of_now(&self, record: &Record) -> bool {
+        let is_of_now = (&record.maker.plugin, &record.maker.version) == (&self.maker.plugin, &self.maker.version);
+        is_of_now && record.complete == Complete::Yes
+    }
+
+    /// What the last runs of this unit asked, in the lists of their records, each with how many runs before the next one
+    /// that was, the latest first ([`Unit::carry_runs`]). It is taken from each record that is there. So a record that is
+    /// gone takes nothing away that a later one has, and neither do two runs at once, of which none has what the other asked.
+    fn of_last_runs(&self, unit: &str, runs: usize) -> Vec<(usize, &Notes)> {
+        let mut lists = Vec::new();
+        let records = self.store.records(unit).iter().chain(self.store.older(unit));
+        for (later, record) in records.filter(|record| self.is_a_run_of_now(record)).take(runs).enumerate() {
+            let itself = record.notes.len() - record.carried.len();
+            let before = std::iter::repeat_n(0, itself).chain(record.carried.iter().copied());
+            let before = before.map(|before| before.saturating_add(later + 1));
+            lists.extend(before.zip(&record.notes).filter(|(before, _)| *before <= runs));
+        }
+        lists.sort_by_key(|(before, _)| *before);
+        lists
+    }
+
+    /// Why no record of this unit says all that its last runs asked, where that is so: a damaged file can have a later one.
+    fn lost(&self, unit: &Unit) -> Option<String> {
+        let (at, path) = self.store.damaged.as_ref().filter(|_| unit.carry_runs > 0)?;
+        let mut records = self.store.records(&unit.unit).iter().chain(self.store.older(&unit.unit));
+        let newest = records.find(|record| self.is_a_run_of_now(record))?;
+        (newest.at_ms < *at).then(|| format!("{path} is damaged, and it can have the record of a later run"))
+    }
+
+    /// Why this record does not say all that the last runs of the unit asked, where that is so ([`Unit::carry_runs`]).
+    fn lacks(&self, candidate: &Candidate, record: &Record) -> Option<String> {
+        let lists = self.of_last_runs(candidate.unit, candidate.carry_runs);
+        if lists.is_empty() {
+            return None;
+        }
+        let facts = &self.store.facts;
+        let question_of = |note: &NoteNo| facts.notes.get(*note).question;
+        let has: Set<QuestionNo> =
+            record.notes.iter().flat_map(|list| list.iter()).chain(&candidate.before).map(question_of).collect();
+        let mut asked = lists.iter().flat_map(|(_, list)| list.iter()).map(question_of);
+        let other = asked.find(|question| !has.contains(question))?;
+        Some(format!("another run asked {}, and this one did not", text(facts.questions.get(other))))
+    }
+
     /// Finds the answers of now to what the last runs of these units asked, for those that run and carry it into the record
-    /// of that run ([`Unit::carry_runs`]). These are the last N runs of this plug-in and version with a complete record, and
-    /// each question that they asked themselves, once. The plug-in is asked in one request for all.
+    /// of that run ([`Unit::carry_runs`]), each question once. The plug-in is asked in one request for all.
     fn carry(&mut self, units: &[Unit]) -> Result<()> {
-        let (facts, maker) = (&self.store.facts, &self.maker);
+        let facts = &self.store.facts;
         let mut carried = Vec::new();
         let mut of_asker: BTreeMap<Option<AskerNo>, Vec<QuestionNo>> = BTreeMap::new();
         for unit in units.iter().filter(|unit| unit.carry_runs > 0) {
             // One that is held again may run already, and has its answers from before it started.
             let runs = |held: &&Held| held.kept.is_none() && held.carried.is_empty();
             let Some(held) = self.held.get(&unit.unit).filter(runs) else { continue };
-            let records = self.store.records(&unit.unit).iter().chain(self.store.older(&unit.unit));
-            let counts = |record: &&Rc<Record>| {
-                let is_of_now = (&record.maker.plugin, &record.maker.version) == (&maker.plugin, &maker.version);
-                is_of_now && record.complete == Complete::Yes
-            };
-            let records = records.filter(counts).take(unit.carry_runs);
             let mut questions: Set<QuestionNo> =
                 held.before.iter().map(|note| facts.notes.get(*note).question).collect();
-            let notes = records.flat_map(|record| record.asked_and_carried().0).flat_map(|list| list.iter());
-            let new = notes.map(|note| facts.notes.get(*note).question).filter(|question| questions.insert(*question));
-            let new: Vec<QuestionNo> = new.collect();
-            of_asker.entry(held.asker).or_default().extend(&new);
+            let lists = self.of_last_runs(&unit.unit, unit.carry_runs).into_iter();
+            let notes = lists.flat_map(|(before, list)| list.iter().map(move |note| (before, *note)));
+            let all = notes.map(|(before, note)| (before, facts.notes.get(note).question));
+            let new: Vec<(usize, QuestionNo)> = all.filter(|(_, question)| questions.insert(*question)).collect();
+            of_asker.entry(held.asker).or_default().extend(new.iter().map(|(_, question)| *question));
             carried.push((&unit.unit, held.asker, new));
         }
         self.find_all(&of_asker)?;
         for (unit, asker, questions) in carried {
-            let note = |question| {
+            let note = |(before, question)| {
                 let answer = self.answer(asker, question).clone();
-                self.store.facts.notes.number(Note { question, answer, for_all: None })
+                (before, self.store.facts.notes.number(Note { question, answer, for_all: None }))
             };
             let notes = questions.into_iter().map(note).collect();
             self.held.entry(unit.clone()).and_modify(|held| held.carried = notes);
@@ -1302,11 +1345,13 @@ impl<'a> Engine<'a> {
             let of_same = |record: &&Rc<Record>| record.notes[0].starts_with(&before);
             let older = self.store.older(&unit.unit).iter().filter(of_same).take(OLDER);
             let records = self.store.records(&unit.unit).iter().chain(older);
-            let records = records.map(|record| (record.clone(), self.excluded(record, withdrawn)));
+            let lost = self.lost(unit);
+            let why_not = |record: &Record| self.excluded(record, withdrawn).or_else(|| lost.clone());
+            let records = records.map(|record| (record.clone(), why_not(record)));
             // A run that failed is never kept, and says nothing of what changed since a good one: it is asked last.
             let (good, failed): (Vec<_>, Vec<_>) = records.partition(|(record, _)| record.ended == Ended::Done);
             let records = good.into_iter().chain(failed).collect();
-            Candidate { unit: &unit.unit, asker, asks, before, standpoint, records }
+            Candidate { unit: &unit.unit, asker, asks, before, standpoint, records, carry_runs: unit.carry_runs }
         });
         Ok(candidates.collect())
     }
@@ -1515,20 +1560,24 @@ impl<'a> Engine<'a> {
     /// The verdict, and the record that holds.
     fn decide(&self, candidate: &Candidate, looks: &Map<*const NoteNo, Look>) -> (Verdict, Option<Rc<Record>>) {
         let Candidate { unit, asker, records, .. } = candidate;
-        let entries = records.iter().map(|(record, excluded)| Entry {
-            excluded: excluded.clone(),
-            changed: || {
-                let same = candidate.sees_the_same(record);
-                record.notes.iter().find_map(|list| {
-                    let look = &looks[&list.as_ptr()];
-                    let mut depends = look.depends.iter().filter(|(_, for_all)| !(same && *for_all));
-                    let changed = depends.find(|(place, _)| {
-                        let note = self.store.facts.notes.get(list[*place]);
-                        !holds(&note.answer, self.answer(*asker, note.question))
-                    });
-                    changed.map(|(place, _)| *place).or(look.fails).map(|place| list[place])
-                })
-            },
+        let changed = |record: &Record| {
+            let same = candidate.sees_the_same(record);
+            record.notes.iter().find_map(|list| {
+                let look = &looks[&list.as_ptr()];
+                let mut depends = look.depends.iter().filter(|(_, for_all)| !(same && *for_all));
+                let changed = depends.find(|(place, _)| {
+                    let note = self.store.facts.notes.get(list[*place]);
+                    !holds(&note.answer, self.answer(*asker, note.question))
+                });
+                changed.map(|(place, _)| *place).or(look.fails).map(|place| list[place])
+            })
+        };
+        let entries = records.iter().map(|(record, excluded)| {
+            // Whether it lacks something takes longer to find than whether something changed, and says less.
+            let changed = if excluded.is_none() { changed(record) } else { None };
+            let is_open = excluded.is_none() && changed.is_none();
+            let lacks = if is_open { self.lacks(candidate, record) } else { None };
+            Entry { excluded: excluded.clone().or(lacks), changed: move || changed }
         });
         let verdict = match decide(entries) {
             // Where something changed, it says that.
@@ -2259,7 +2308,7 @@ impl<'a> Engine<'a> {
         let question_of = |note: &NoteNo| facts.notes.get(*note).question;
         let itself: Set<QuestionNo> = notes.iter().flat_map(|list| list.iter()).map(question_of).collect();
         let carried = self.held[&unit].carried.iter().copied();
-        let carried: Vec<NoteNo> = carried.filter(|note| !itself.contains(&question_of(note))).collect();
+        let carried: Vec<(usize, NoteNo)> = carried.filter(|(_, note)| !itself.contains(&question_of(note))).collect();
         let mut complete = match ran.complete {
             Complete::Unsaid if asks_all => Complete::Yes,
             said => said,
@@ -2339,8 +2388,9 @@ impl<'a> Engine<'a> {
         let is_steady =
             |note: &NoteNo| changed.is_some_and(|all| !all.contains_key(&(None, facts.notes.get(*note).question)));
         let standpoint = held.standpoint.filter(is_steady);
-        let is_carried = !carried.is_empty();
-        notes.extend(is_carried.then(|| carried.into()));
+        let carried: Vec<&[(usize, NoteNo)]> = carried.chunk_by(|one, other| one.0 == other.0).collect();
+        notes.extend(carried.iter().map(|list| list.iter().map(|(_, note)| *note).collect::<Notes>()));
+        let carried = carried.iter().map(|list| list[0].0).collect();
         self.held.entry(unit.clone()).and_modify(|held| (held.ended, held.moved) = (true, moved));
         let (maker, id) = (self.maker.clone(), String::new());
         let (took_ms, ended) = (ran.took_ms, ran.ended);
@@ -2358,7 +2408,7 @@ impl<'a> Engine<'a> {
             observed_by: ran.observed_by,
             outputs,
             notes,
-            carried: is_carried,
+            carried,
         })
     }
 

@@ -400,7 +400,11 @@ pub fn write_records(facts: &Facts, maker: &Maker, at_ms: u64, records: &[Record
         rest.maybe(record.standpoint, |to, note| to.count(table.note(note)));
         rest.number(record.under);
         rest.number(record.took_ms);
-        rest.0.push(u8::from(record.ended != Ended::Done) | u8::from(record.carried) << 1);
+        rest.0.push(u8::from(record.ended != Ended::Done) | u8::from(!record.carried.is_empty()) << 1);
+        if !record.carried.is_empty() {
+            rest.count(record.carried.len());
+            record.carried.iter().for_each(|runs| rest.count(*runs));
+        }
         rest.maybe(
             match &record.complete {
                 Complete::Yes => None,
@@ -453,6 +457,12 @@ pub fn write_records(facts: &Facts, maker: &Maker, at_ms: u64, records: &[Record
     to.finish(RECORDS)
 }
 
+/// Whether a file has what was written under this name, by whichever version.
+pub fn is_whole(name: &str, bytes: &[u8]) -> bool {
+    let end = bytes.iter().position(|byte| *byte == b'\n');
+    end.is_some_and(|end| digest(&bytes[end + 1..]) == name)
+}
+
 /// Reads a file of records with this name.
 pub fn read_records(facts: &mut Facts, name: &str, bytes: &[u8]) -> Result<Vec<Record>> {
     let mut from = Reader::open(RECORDS, Some(name), bytes)?;
@@ -471,13 +481,14 @@ fn records(from: &mut Reader, facts: &mut Facts, name: &str) -> Option<Vec<Recor
         let (unit, of) = (from.string()?, from.maybe(Reader::string)?);
         let standpoint = from.maybe(|from| from.one_of(&notes))?;
         let (under, took_ms) = (from.number()?, from.number()?);
-        let (ended, carried) = match from.byte()? {
+        let (ended, carries) = match from.byte()? {
             0 => (Ended::Done, false),
             1 => (Ended::Failed, false),
             2 => (Ended::Done, true),
             3 => (Ended::Failed, true),
             _ => return None,
         };
+        let carried = if carries { from.all(|from| usize::try_from(from.number()?).ok())? } else { Vec::new() };
         let complete = from.maybe(Reader::string)?.map_or(Complete::Yes, Complete::No);
         let observed_by = match from.byte()? {
             0 => None,
@@ -492,6 +503,9 @@ fn records(from: &mut Reader, facts: &mut Facts, name: &str) -> Option<Vec<Recor
         })?;
         let outputs = outputs.into_iter().collect();
         let notes = from.all(|from| from.one_of(&lists))?;
+        if carried.len() >= notes.len() {
+            return None;
+        }
         let mut first = notes.first()?.iter().map(|note| facts.question(*note));
         if first.next() != Some(&Question::MayKeep(unit.clone())) || first.next() != Some(&Question::Asks(unit.clone()))
         {

@@ -1,5 +1,5 @@
-//! A unit with `"older": N` also rests on what its last N complete records asked themselves (contract, draft 21). Its
-//! units are given as a plug-in gives them, so this file names no field of the engine that is new with the word.
+//! A unit with `"older": N` rests on what its last N runs with a complete record asked (contract, draft 21, cases 52 and
+//! 53). Its units are given as a plug-in gives them, so this file names no field of the engine that is new with the word.
 #![allow(missing_docs)]
 
 mod common;
@@ -9,10 +9,12 @@ use incremental::drive::{End, drive};
 use incremental::engine::Engine;
 use incremental::file::write_records;
 use incremental::message::{Answer, Asked, Complete, Full, Given, Question, Ran, Verdict, Why};
-use incremental::store::Maker;
+use incremental::store::{Maker, Store};
 use incremental::world::World;
 use serde_json::{Value, json};
 use std::cell::Cell;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -48,6 +50,34 @@ fn shown(scratch: &Scratch) -> Vec<Value> {
 fn carried(record: &Value) -> Vec<(Value, Value)> {
     let pairs = record.get("carried").and_then(Value::as_array).cloned().unwrap_or_default();
     pairs.into_iter().map(|pair| (pair[0].clone(), pair[1].clone())).collect()
+}
+
+/// How many runs before that of this record each question was asked last that it carries, as `show` prints it.
+fn runs_ago(record: &Value) -> Vec<(Value, u64)> {
+    let carried = record.get("carried").and_then(Value::as_array).cloned().unwrap_or_default();
+    carried.into_iter().map(|one| (one[0].clone(), one[2].as_u64().unwrap())).collect()
+}
+
+/// Runs `u` with a new engine on this store, whatever its records say.
+fn force(scratch: &Scratch, store: Store, plugin: &mut Closures) {
+    plugin.root = Some(scratch.path(""));
+    let mut engine = Engine::new(World::new(scratch.path("")), store, Some(plugin), Maker::default()).unwrap();
+    engine.force(vec!["u".to_owned()]);
+    let ends = drive(&mut engine, &[], 1).unwrap();
+    assert!(matches!(ends["u"], End::Ran(..)), "{ends:?}");
+}
+
+/// The files of the records of `u`, that of the newest first.
+fn files(scratch: &Scratch) -> Vec<PathBuf> {
+    let name = |record: &Value| record["id"].as_str().unwrap().split(':').next().unwrap().to_owned();
+    shown(scratch).iter().map(|record| scratch.store_dir().join("records").join(name(record))).collect()
+}
+
+/// Leaves half of a file.
+fn damage(file: &Path) {
+    let bytes = fs::read(file).unwrap();
+    fs::remove_file(file).unwrap();
+    fs::write(file, &bytes[..bytes.len() / 2]).unwrap();
 }
 
 /// The answer of the engine to a file question today, as `show` prints it.
@@ -331,6 +361,179 @@ fn a_carried_question_of_the_plugin_that_changes_during_the_run_makes_the_next_r
 }
 
 /// The name of a file of the newest record of `u`, written anew at a fixed time.
+/// Case 52: the record that asked `a` is gone before the next run, which takes `a` from the record between them.
+#[test]
+fn a_record_that_is_gone_takes_no_question_away() {
+    for how in ["removed", "damaged"] {
+        let scratch = Scratch::new();
+        scratch.write("a", "1");
+        scratch.write("b", "1");
+        let asks = Cell::new(&["a", "b"][..]);
+        let mut plugin = plugin(3, &asks);
+        scratch.drive(&mut plugin);
+        asks.set(&["b"]);
+        scratch.write("b", "2");
+        assert!(ran_for(&scratch.drive(&mut plugin)["u"], &file("b")));
+        let first = files(&scratch).pop().unwrap();
+        if how == "removed" {
+            fs::remove_file(first).unwrap()
+        } else {
+            damage(&first)
+        }
+        scratch.write("b", "3");
+        assert!(matches!(scratch.drive(&mut plugin)["u"], End::Ran(..)), "{how}");
+        assert_eq!(runs_ago(&shown(&scratch)[0]), [(json!(file("a")), 2)], "{how}");
+        scratch.write("a", "2");
+        let ends = scratch.drive(&mut plugin);
+        assert!(ran_for(&ends["u"], &file("a")), "{how}: a changed, which its third last run asked: {ends:?}");
+    }
+}
+
+/// Only the newest record is left each time, and the number is above that of the records that a decision looks at.
+#[test]
+fn a_question_goes_after_n_runs_also_where_only_the_newest_record_is_left() {
+    let scratch = Scratch::new();
+    scratch.write("a", "1");
+    scratch.write("b", "0");
+    let asks = Cell::new(&["a", "b"][..]);
+    let mut plugin = plugin(20, &asks);
+    scratch.drive(&mut plugin);
+    asks.set(&["b"]);
+    for run in 1..=21_u64 {
+        force(&scratch, scratch.store(), &mut plugin);
+        let expected = if run <= 20 { vec![(json!(file("a")), run)] } else { Vec::new() };
+        assert_eq!(runs_ago(&shown(&scratch)[0]), expected, "run {run} after the one that asked a");
+        files(&scratch).into_iter().skip(1).for_each(|file| fs::remove_file(file).unwrap());
+    }
+}
+
+#[test]
+fn a_question_that_a_later_run_asked_again_counts_from_there() {
+    let scratch = Scratch::new();
+    scratch.write("a", "1");
+    scratch.write("b", "1");
+    let asks = Cell::new(&[][..]);
+    let mut plugin = plugin(5, &asks);
+    for asked in [&["a", "b"][..], &["b"], &["a", "b"], &["b"]] {
+        asks.set(asked);
+        force(&scratch, scratch.store(), &mut plugin);
+    }
+    assert_eq!(runs_ago(&shown(&scratch)[0]), [(json!(file("a")), 1)]);
+}
+
+/// Two engines with one store run the unit at once: neither record has what the other run asked.
+#[test]
+fn two_runs_at_once_take_no_question_from_each_other() {
+    let scratch = Scratch::new();
+    for name in ["a", "b", "c"] {
+        scratch.write(name, "1");
+    }
+    let asks = Cell::new(&["b"][..]);
+    let mut plugin = plugin(3, &asks);
+    scratch.drive(&mut plugin);
+    let beside = scratch.path("../beside");
+    drop(Store::open(&beside).unwrap());
+    let records = |store: &Path| names(&store.join("records"));
+    let copy = |from: &Path, to: &Path| {
+        let there = records(to);
+        for name in records(from).into_iter().filter(|name| !there.contains(name)) {
+            fs::copy(from.join("records").join(&name), to.join("records").join(&name)).unwrap();
+        }
+    };
+    copy(&scratch.store_dir(), &beside);
+    asks.set(&["a", "b"]);
+    force(&scratch, scratch.store(), &mut plugin);
+    asks.set(&["b", "c"]);
+    force(&scratch, Store::open(&beside).unwrap(), &mut plugin);
+    copy(&beside, &scratch.store_dir());
+    assert_eq!(records(&scratch.store_dir()).len(), 3);
+    asks.set(&["b"]);
+    let ends = scratch.drive(&mut plugin);
+    assert!(ran_without(&ends["u"], "another run asked"), "no record has what both asked: {ends:?}");
+    let mut both: Vec<Value> = carried(&shown(&scratch)[0]).into_iter().map(|(question, _)| question).collect();
+    both.sort_by_key(ToString::to_string);
+    assert_eq!(both, [json!(file("a")), json!(file("c"))]);
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!(ends["u"], KEPT, "its new record has both: {ends:?}");
+}
+
+/// Case 53: after a step back, the record of the first run says nothing of `b`, which a later run asked.
+#[test]
+fn an_earlier_record_does_not_hold_without_what_a_later_run_asked() {
+    for older in [10, 0] {
+        let scratch = Scratch::new();
+        scratch.write("a", "1");
+        scratch.write("b", "1");
+        let asks = Cell::new(&["a"][..]);
+        let mut plugin = plugin(older, &asks);
+        scratch.drive(&mut plugin);
+        asks.set(&["b"]);
+        scratch.write("a", "2");
+        assert!(ran_for(&scratch.drive(&mut plugin)["u"], &file("a")));
+        asks.set(&["a"]);
+        scratch.write("a", "1");
+        scratch.write("b", "2");
+        let ends = scratch.drive(&mut plugin);
+        if older == 0 {
+            assert_eq!(ends["u"], KEPT, "without the word the first record holds, as before: {ends:?}");
+            continue;
+        }
+        assert!(matches!(ends["u"], End::Ran(..)), "b changed, which its last run asked: {ends:?}");
+        assert_eq!(carried(&shown(&scratch)[0]), [(json!(file("b")), now(&scratch, "b"))]);
+        let ends = scratch.drive(&mut plugin);
+        assert_eq!(ends["u"], KEPT, "it runs once, and the new record has both: {ends:?}");
+    }
+}
+
+#[test]
+fn an_earlier_record_that_has_all_the_questions_holds_after_a_step_back() {
+    let scratch = Scratch::new();
+    scratch.write("a", "1");
+    scratch.write("b", "1");
+    let asks = Cell::new(&["a", "b"][..]);
+    let mut plugin = plugin(10, &asks);
+    scratch.drive(&mut plugin);
+    asks.set(&["b"]);
+    scratch.write("a", "2");
+    assert!(ran_for(&scratch.drive(&mut plugin)["u"], &file("a")));
+    scratch.write("a", "1");
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!(ends["u"], KEPT, "all is as at the first run, which asked both: {ends:?}");
+}
+
+/// Case 52, where it is the last run whose record is gone. A damaged file says that something was there.
+#[test]
+fn a_unit_runs_where_a_damaged_file_can_have_its_last_run() {
+    for (older, how, runs) in
+        [(3, "damaged", true), (0, "damaged", false), (3, "of another version", false), (3, "removed", false)]
+    {
+        let scratch = Scratch::new();
+        scratch.write("a", "1");
+        scratch.write("b", "1");
+        let asks = Cell::new(&["b"][..]);
+        let mut plugin = plugin(older, &asks);
+        scratch.drive(&mut plugin);
+        asks.set(&["a", "b"]);
+        force(&scratch, scratch.store(), &mut plugin);
+        let last = files(&scratch).remove(0);
+        match how {
+            "damaged" => damage(&last),
+            "removed" => fs::remove_file(&last).unwrap(),
+            _ => {
+                let bytes = fs::read(&last).unwrap();
+                let end = bytes.iter().position(|byte| *byte == b'\n').unwrap();
+                fs::remove_file(&last).unwrap();
+                fs::write(&last, [b"incremental records 999 x", &bytes[end..]].concat()).unwrap();
+            }
+        }
+        scratch.write("a", "2");
+        let ends = scratch.drive(&mut plugin);
+        assert_eq!(ran_without(&ends["u"], "is damaged"), runs, "older {older}, {how}: {ends:?}");
+        let ends = scratch.drive(&mut plugin);
+        assert_eq!(ends["u"], KEPT, "older {older}, {how}: it runs once: {ends:?}");
+    }
+}
+
 fn written_anew(scratch: &Scratch) -> String {
     let store = scratch.store();
     let record = store.records("u")[0].clone();
@@ -354,12 +557,7 @@ fn without_the_word_a_record_is_written_as_before_it() {
 
 /// What the record of `u` carries after one more run of it.
 fn carried_by(scratch: &Scratch, plugin: &mut Closures) -> Vec<(Value, Value)> {
-    plugin.root = Some(scratch.path(""));
-    let mut engine =
-        Engine::new(World::new(scratch.path("")), scratch.store(), Some(plugin), Maker::default()).unwrap();
-    engine.force(vec!["u".to_owned()]);
-    drive(&mut engine, &[], 1).unwrap();
-    drop(engine);
+    force(scratch, scratch.store(), plugin);
     carried(&shown(scratch)[0])
 }
 
