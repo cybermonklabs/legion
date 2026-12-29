@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/marks/judge.go
 +++ b/packages/envoy/internal/fanout/marks/judge.go
-@@ -238,9 +238,7 @@
+@@ -240,9 +240,7 @@
  	if last.IsMove {
  		reason = native.MarkEndMoved
  	}
@@ -8,6 +8,6 @@
 -		return false, err
 -	}
 +	_, _ = w.store.End(ctx, w.reading, reason, w.now())
- 	_, ended := w.reading.Judge(w.owners)
- 	w.next.endedID = ended.ID
- 	return true, nil
+ 	if _, ended := w.reading.Judge(w.owners); !w.isOver {
+ 		w.next.endedID = ended.ID
+ 	}

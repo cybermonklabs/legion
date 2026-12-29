@@ -25,6 +25,7 @@ type work struct {
 	noAnswer     error
 	isLost       bool
 	isSpoiled    bool
+	isOver       bool
 	verdict      *native.Answer
 	isDone       bool
 	reading      markstore.Reading
@@ -77,25 +78,25 @@ func (w *work) settles(ctx context.Context) (isUnread bool, err error) {
 	}
 	w.stores, w.next = w.slice.Stores(), w.known
 	w.next.compared, w.next.hasPassed, w.next.isHeldBack = nil, true, false
+	w.next.judged = cmp.Or(w.known.judged, w.stores)
 	w.noAnswer = w.readsAnswer(ctx)
 	w.next.revision = max(w.known.revision, w.stored.Revision)
-	if isSilent {
+	if !isSilent {
+		w.reading, err = w.store.Read(ctx, w.of.Owner, w.of.Session)
+	}
+	if isSilent || err != nil {
 		w.leavesEnded()
 		w.isAbout(cmp.Or(w.answer.ID, w.known.id))
-		err := w.judges(ctx)
-		return err == nil, err
+		err = errors.Join(err, w.judges(ctx))
+		return isSilent && err == nil, err
 	}
-	if w.reading, err = w.store.Read(ctx, w.of.Owner, w.of.Session); err != nil {
-		w.leavesEnded()
-		w.isAbout(cmp.Or(w.answer.ID, w.known.id))
-		return false, errors.Join(err, w.judges(ctx))
-	}
+	w.next.isHeldBack = w.reading.IsOwnerGone()
 	standing, mark := w.reading.Judge(w.owners)
 	isMissing := w.reading.Mark.Data == nil && !w.reading.Mark.IsUnreadable
 	if standing == marks.Stands && mark.ID == w.known.endedID {
 		w.known.endedID, w.next.endedID = "", ""
 	}
-	isOver := w.leavesEnded()
+	w.leavesEnded()
 	switch w.next.stands = standing == marks.Stands; {
 	case w.next.stands:
 		w.hasSpoken, w.next.at = true, mark.At
@@ -109,7 +110,7 @@ func (w *work) settles(ctx context.Context) (isUnread bool, err error) {
 	switch {
 	case standing == marks.Unknown && !isMissing:
 		w.isUnreadable = true
-	case !w.next.stands && w.id != "" && w.reading.Ends(w.id), w.id == "" && (standing != marks.Unknown || isOver):
+	case !w.next.stands && w.id != "" && w.reading.Ends(w.id), w.id == "" && (standing != marks.Unknown || w.isOver):
 		if standing == marks.Ended && mark.ID == w.id {
 			w.next.endedID = w.id
 		}
@@ -120,12 +121,10 @@ func (w *work) settles(ctx context.Context) (isUnread bool, err error) {
 
 // leavesEnded leaves an answer aside whose mark has ended, and which could not be removed yet. The servers can have lost
 // that end since, and then the mark stands again under its answer.
-func (w *work) leavesEnded() bool {
-	if w.known.endedID == "" || w.answer.ID != w.known.endedID {
-		return false
+func (w *work) leavesEnded() {
+	if w.isOver = w.known.endedID != "" && w.answer.ID == w.known.endedID; w.isOver {
+		w.answer = native.Answer{}
 	}
-	w.answer = native.Answer{}
-	return true
 }
 
 // isAbout takes id as the mark that the work is about. That is the one that the answer names for as long as there is one,
@@ -133,6 +132,9 @@ func (w *work) leavesEnded() bool {
 func (w *work) isAbout(id string) {
 	if w.id = id; w.known.id != id {
 		w.next.waitsFor = Position{}
+		if w.known.id != "" {
+			w.next.judged = w.stores
+		}
 	}
 	w.next.id = id
 }
@@ -241,8 +243,9 @@ func (w *work) ends(ctx context.Context) (hasEnded bool, err error) {
 	if _, err = w.store.End(ctx, w.reading, reason, w.now()); err != nil {
 		return false, err
 	}
-	_, ended := w.reading.Judge(w.owners)
-	w.next.endedID = ended.ID
+	if _, ended := w.reading.Judge(w.owners); !w.isOver {
+		w.next.endedID = ended.ID
+	}
 	return true, nil
 }
 
@@ -277,7 +280,7 @@ func (w *work) waitsAnyway() bool {
 	case w.isSpoiled:
 		return w.hasSpoken || w.isAnswered()
 	case w.isForeign():
-		return w.isLost || w.known.answer.ID == w.answer.ID && w.known.judged != w.stores
+		return w.isLost || w.next.judged != w.stores
 	default:
 		return w.isAnswered() && !w.isNoneIn(w.stores)
 	}
@@ -317,10 +320,7 @@ func (w *work) compares(ctx context.Context) (isReady bool, err error) {
 // operator's word that the owner is gone: that word takes the answers away once the servers lose the mark, and an owner
 // that has come back may not have seen it yet.
 func (w *work) mayFreeze() bool {
-	if w.next.isHeldBack = w.reading.IsOwnerGone(); w.next.isHeldBack {
-		return false
-	}
-	return w.reading.Store != "" && (w.hasSpoken || w.isLost)
+	return !w.next.isHeldBack && w.reading.Store != "" && (w.hasSpoken || w.isLost)
 }
 
 func (w *work) isListed() bool {
@@ -432,7 +432,7 @@ func (w *work) gone(ctx context.Context) error {
 	switch {
 	case known == nil:
 	case left != nil || known.asks != w.known.asks:
-		*known = mark{asks: known.asks, asked: w.known.asked}
+		*known = mark{asks: known.asks, asked: w.known.asked, judged: w.next.judged}
 		if left != nil {
 			known.endedID = w.next.endedID
 		}

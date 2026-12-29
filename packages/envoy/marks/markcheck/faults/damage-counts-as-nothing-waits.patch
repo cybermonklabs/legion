@@ -1,11 +1,11 @@
 --- a/packages/envoy/internal/fanout/marks/judge.go
 +++ b/packages/envoy/internal/fanout/marks/judge.go
-@@ -275,7 +275,7 @@
+@@ -278,7 +278,7 @@
  	case w.isUnreadable, !w.isListed():
  		return true
  	case w.isSpoiled:
 -		return w.hasSpoken || w.isAnswered()
 +		return false
  	case w.isForeign():
- 		return w.isLost || w.known.answer.ID == w.answer.ID && w.known.judged != w.stores
+ 		return w.isLost || w.next.judged != w.stores
  	default:

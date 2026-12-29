@@ -3,6 +3,7 @@ package markcheck
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"sync"
@@ -58,10 +59,12 @@ func (e *entry) becomes(next marks.Agent, pass int64) {
 type book struct {
 	mu sync.Mutex
 	of map[string]*entry
+	// unrecorded holds the agents that the runtime lists and the record does not.
+	unrecorded map[string]*agent
 }
 
 func newBook(agents ...*agent) *book {
-	b := &book{of: map[string]*entry{}}
+	b := &book{of: map[string]*entry{}, unrecorded: map[string]*agent{}}
 	for _, a := range agents {
 		b.of[a.session] = &entry{agent: a}
 	}
@@ -72,6 +75,42 @@ func (b *book) sessions() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return slices.Sorted(maps.Keys(b.of))
+}
+
+// loses has the owner's agent of session gone, from the record and from the runtime.
+func (b *book) loses(session string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.of, session)
+}
+
+// comesBack has the record come back from a backup, in which session had the row as, or none where as is nil.
+func (b *book) comesBack(session string, as *marks.Agent) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := b.of[session]
+	delete(b.of, session)
+	if as == nil {
+		b.unrecorded[session] = now.agent
+	} else {
+		b.of[session] = &entry{Agent: *as, agent: now.agent, version: now.version + 1}
+	}
+}
+
+// lists makes a row for each agent that the runtime lists and the record does not have.
+func (b *book) lists() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for session, agent := range b.unrecorded {
+		b.of[session] = &entry{agent: agent}
+	}
+	clear(b.unrecorded)
+}
+
+func (b *book) isUnrecorded(session string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.unrecorded[session] != nil
 }
 
 func (b *book) see(session string) entry {
@@ -123,6 +162,8 @@ type owner struct {
 
 	passes, gaps, heard, unread atomic.Int64
 	isOff, hasNoRoom            atomic.Bool
+	// isBlind says that the runtime gives the owner no answer about its agents.
+	isBlind atomic.Bool
 
 	// isBehind says that each look at complete is answered by a server that is behind: it brings what complete was.
 	isBehind atomic.Bool
@@ -213,9 +254,16 @@ func (o *owner) resumes(session string) {
 
 func (o *owner) step(ctx context.Context) error {
 	var failures []error
+	if !o.isBlind.Load() {
+		o.book.lists()
+	}
 	for _, session := range o.book.sessions() {
 		o.goesOn()
-		if o.decides(session) {
+		read := o.book.see(session)
+		if err := o.reaches(ctx, "has read the record of "+session); err != nil {
+			return err
+		}
+		if o.decides(session, read) {
 			failures = append(failures, o.loop.Look(ctx, session))
 		}
 	}
@@ -223,10 +271,13 @@ func (o *owner) step(ctx context.Context) error {
 }
 
 // decides is what the program asks of its record, and whether the loop has a mark to look at for it at once.
-func (o *owner) decides(session string) bool {
-	e, isOff := o.book.see(session), o.isOff.Load()
+func (o *owner) decides(session string, e entry) bool {
+	isOff := o.isOff.Load()
 	change := func(next marks.Agent) bool {
 		return next.State != e.State && o.book.changes(session, e, func(now *entry) { now.becomes(next, o.passes.Load()) })
+	}
+	if e.State != marks.AgentStarting && !o.isBlind.Load() && e.agent.frozen() && change(e.FoundSuspended()) {
+		return true
 	}
 	switch e.State {
 	case marks.AgentRunning:
@@ -266,6 +317,9 @@ func (r ownerRecords) Sessions(context.Context) (sessions []string, _ error) {
 
 func (r ownerRecords) Load(_ context.Context, session string) (markowner.Row, bool, error) {
 	r.goesOn()
+	if r.book.isUnrecorded(session) {
+		return nil, false, fmt.Errorf("the runtime lists an agent for %s that has no row", session)
+	}
 	e := r.book.see(session)
 	return ownerRow{r.owner, session, e}, e.agent != nil, nil
 }
@@ -317,24 +371,24 @@ func (k ownerKeys) Restart(ctx context.Context) error {
 	return errors.Join(k.side.Restart(ctx), k.reaches(ctx, "has started its reader anew"))
 }
 
-func (k ownerKeys) Changes(ctx context.Context, kind string, wait time.Duration) ([]markstore.Look, error) {
+func (k ownerKeys) Changes(ctx context.Context, kind string, wait time.Duration) (markstore.Brought, error) {
 	k.goesOn()
 	if kind != native.MarkKindMark {
 		return k.side.Changes(ctx, kind, wait)
 	}
 	k.reading.Lock()
-	looks, err := k.side.Changes(ctx, kind, wait)
+	brought, err := k.side.Changes(ctx, kind, wait)
 	k.mu.Lock()
-	for _, look := range looks {
+	for _, look := range brought.Looks {
 		k.brought[look.Key.Session] = true
 	}
 	k.mu.Unlock()
 	k.reading.Unlock()
-	k.heard.Add(int64(len(looks)))
-	for _, look := range looks {
+	k.heard.Add(int64(len(brought.Looks)))
+	for _, look := range brought.Looks {
 		err = errors.Join(err, k.hasRead(ctx, look))
 	}
-	return looks, err
+	return brought, err
 }
 
 func (k ownerKeys) Look(ctx context.Context, kind, session string) (markstore.Look, error) {

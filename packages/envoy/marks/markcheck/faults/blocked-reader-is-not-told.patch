@@ -1,11 +1,11 @@
 --- a/packages/envoy/marks/markstore/owner.go
 +++ b/packages/envoy/marks/markstore/owner.go
-@@ -202,7 +202,7 @@
+@@ -209,7 +209,7 @@
  		if err = kvpublish.GrantRefusal(over.conn, before, next); err != nil {
- 			return nil, &Refused{Op: op, Err: err}
+ 			return Brought{}, &Refused{Op: op, Err: err}
  		}
--		return nil, o.behind(ctx, op, over, bucket)
-+		return nil, nil
+-		err = o.behind(ctx, op, over, bucket)
++		err = nil
+ 		return Brought{IsThrough: err == nil}, err
  	}
- 	if err == nil && len(looks) > 0 {
- 		if batch, err = reader.FetchNoWait(readerBatch); err == nil {
+ 	if err == nil && len(brought.Looks) > 0 {

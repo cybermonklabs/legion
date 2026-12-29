@@ -1,11 +1,11 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -356,7 +356,7 @@
+@@ -407,7 +407,7 @@
  		return a.judgeOwedEnd(found, isKnown, mark, before)
- 	case a.MarkEndedAs != "":
+ 	case a.MarkEndedAs != "" || a.IsMarkOver:
  		return ActNone
 -	case isKnown && a.isEndedBy(mark):
 +	case isKnown && mark.State == native.MarkStateEnded:
  		return ActEnded
- 	case isKnown && mark.State == native.MarkStateStands && a.stands(mark.ID, store):
- 		if mark.ID == a.OpenID && store != "" {
+ 	case a.State == AgentStarting && a.EndID() == "" && isKnown && mark.State == native.MarkStateEnded:
+ 		return ActNone

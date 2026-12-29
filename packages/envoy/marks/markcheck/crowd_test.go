@@ -125,11 +125,11 @@ func (w *world) putsAll(messages iter.Seq2[*nats.Msg, error]) {
 }
 
 func (c *crowd) hears(ctx context.Context) error {
-	looks, err := c.side.Changes(ctx, native.MarkKindMail, time.Second)
+	brought, err := c.side.Changes(ctx, native.MarkKindMail, time.Second)
 	now := time.Now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for _, look := range looks {
+	for _, look := range brought.Looks {
 		answer, err := native.DecodeAnswer(look.Data)
 		switch _, isKnown := c.wakes[look.Key.Session]; {
 		case err != nil || isKnown:

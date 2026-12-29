@@ -730,6 +730,29 @@ func TestAnEndThatTheSliceHasWrittenStaysKnownWhereItsAnswerCannotBeRemoved(t *t
 		r.passes(time.Minute)
 		require.Nil(r, r.answer())
 	})
+	bubble(t, func(r *rig) {
+		r.frozen()
+		r.arrives()
+		r.works()
+		r.slice.fail("write mail", errNoLeader)
+		r.store.put(session, r.ended(first))
+		r.marks.MarkChanged(owner, session)
+		r.failsWith(errNoLeader)
+		r.set(second)
+		r.passes(5 * time.Second)
+		require.Zero(r, r.marks.Measure().WaitsSince, "that answer is one to the mark before")
+		r.lists(session, marks.List{IsEnded: true, Log: "log-1"})
+		r.passes(5 * time.Second)
+		require.Equal(r, []string{second, native.MarkStateEnded}, []string{r.standing().ID, r.standing().State})
+		r.marks.StoreIsSilent()
+		r.passes(10 * time.Minute)
+		_ = r.takesFailures()
+		require.Zero(r, r.marks.Measure().WaitsSince, "the end of the next mark takes the one before it not back")
+		r.slice.heals()
+		r.marks.StoreAnswers()
+		r.passes(time.Minute)
+		require.Nil(r, r.answer())
+	})
 }
 
 func TestAnAnswerAboutMailUnderTheRoleServicesPlaceholderCountsAsDamage(t *testing.T) {
@@ -866,6 +889,72 @@ func TestAnAnswerThatNobodyCanDecode(t *testing.T) {
 			require.Equal(r, r.waits(first), r.answer(), name)
 		})
 	}
+}
+
+// A later release can compare its own answer only with the stores under which it was written, and nobody else can read
+// those there. So a change of them wakes, and what the slice sees first is none.
+func TestAChangeOfTheStoresUnderALaterFormWakesWhateverElseFailed(t *testing.T) {
+	t.Parallel()
+	later := []byte(`{"id":"` + first + `","state":"later","more":1}`)
+	changes := func(r *rig) {
+		r.slice.mu.Lock()
+		r.slice.stores.Mailbox, r.slice.record.Place = "mailbox-2", rules.Copy{Number: 7, Mailbox: "mailbox-2"}
+		r.slice.mu.Unlock()
+		r.marks.Started()
+	}
+	begins := func(r *rig) {
+		r.has(session, 7)
+		r.slice.record.Place.Number = 7
+		r.stores(mailOf(session), later)
+		r.store.put(session, r.mark(first))
+	}
+	bubble(t, func(r *rig) {
+		begins(r)
+		r.slice.mu.Lock()
+		delete(r.slice.newest, session)
+		r.slice.mu.Unlock()
+		r.marks.MarkChanged(owner, session)
+		r.passes(time.Second)
+		r.has(session, 7)
+		r.marks.Progressed()
+		r.passes(5 * time.Second)
+		_ = r.takesFailures()
+		require.Equal(r, string(later), string(r.slice.values[mailOf(session)].Data), "nothing has changed since the slice saw it")
+		changes(r)
+		r.works()
+		require.Equal(r, r.waits(first), r.answer())
+	})
+	bubble(t, func(r *rig) {
+		begins(r)
+		r.slice.fail("read mail", errNoLeader)
+		r.marks.MarkChanged(owner, session)
+		r.failsWith(errNoLeader)
+		changes(r)
+		r.passes(time.Second)
+		_ = r.takesFailures()
+		require.Equal(r, string(later), string(r.slice.values[mailOf(session)].Data), "nobody can read it yet")
+		r.slice.heals()
+		r.passes(5 * time.Second)
+		_ = r.takesFailures()
+		require.Equal(r, native.AnswerStateWaits, r.answer().State, "they changed while its answer could not be read")
+	})
+	bubble(t, func(r *rig) {
+		begins(r)
+		r.stores(mailOf(session), r.encoded(r.none(second, 7)))
+		r.store.put(session, r.mark(second))
+		r.marks.MarkChanged(owner, session)
+		r.works()
+		r.slice.fail("read mail", errNoLeader)
+		changes(r)
+		r.passes(time.Second)
+		_ = r.takesFailures()
+		r.stores(mailOf(session), later)
+		r.store.put(session, r.mark(first))
+		r.slice.heals()
+		r.passes(5 * time.Second)
+		_ = r.takesFailures()
+		require.Equal(r, string(later), string(r.slice.values[mailOf(session)].Data), "that was before this mark")
+	})
 }
 
 func TestAWaitStaysKnownWhereTheEndOfAListIsLostBeforeItsAnswerGoes(t *testing.T) {
@@ -1722,6 +1811,48 @@ func TestCallsThatHangForOneClassHoldBackNoOther(t *testing.T) {
 		r.passes(2 * time.Second)
 		_ = r.takesFailures()
 		wakes(r, "beside agents that have heard already, and whose records cannot be read")
+	})
+	bubble(t, func(r *rig) {
+		r.frozen()
+		names := make([]string, 40)
+		for i := range names {
+			names[i] = fmt.Sprintf("ses_unread_%d", i)
+			r.has(names[i], 7)
+			r.stores(mailOf(names[i]), r.encoded(r.none(first, 7)))
+			r.sets(names[i], first)
+		}
+		r.works()
+		r.marks.StoreIsSilent()
+		r.slice.mu.Lock()
+		r.slice.unknown = true
+		r.slice.mu.Unlock()
+		for _, name := range names {
+			r.marks.NewestRose(name)
+		}
+		r.passes(300 * time.Millisecond)
+		r.slice.fail("record", errNoLeader)
+		r.slice.mu.Lock()
+		r.slice.unknown = false
+		r.slice.mu.Unlock()
+		for _, name := range names {
+			r.has(name, 8)
+			r.marks.NewestRose(name)
+		}
+		r.passes(300 * time.Millisecond)
+		for _, name := range names {
+			require.Equal(r, native.AnswerStateWaits, r.answerOf(name).State)
+			r.slice.hang("read mail " + name)
+		}
+		r.passes(time.Second)
+		_ = r.takesFailures()
+		wakes(r, "beside agents that have heard already, and whose marks nobody has read since")
+		r.slice.heals()
+		r.passes(time.Minute)
+		_ = r.takesFailures()
+		read := r.store.count("read")
+		r.marks.StoreAnswers()
+		r.passes(time.Second)
+		require.GreaterOrEqual(r, r.store.count("read")-read, len(names), "each of those marks is still read")
 	})
 	bubble(t, func(r *rig) {
 		r.frozen()

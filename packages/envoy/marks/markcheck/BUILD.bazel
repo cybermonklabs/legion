@@ -329,6 +329,12 @@ _FAULTS = [
         "the mark is tried once a second",
     ),
     (
+        "mark-without-a-reason-in-the-record-is-ended",
+        "//packages/envoy/marks",
+        "TestLoss17TheOwnersRecordsComeBackFromABackup",
+        "a1 is started",
+    ),
+    (
         "missing-answer-says-that-nothing-waits",
         "//packages/envoy/marks/markowner",
         "TestSuspend4NoAgentIsFrozenWhileAPartDoesNotServe",
@@ -449,6 +455,12 @@ _FAULTS = [
         "a1 has its message",
     ),
     (
+        "own-end-takes-a-new-id",
+        "//packages/envoy/marks",
+        "TestEnds1TheOperatorEndsAMarkThatItsOwnerDoesNotKnow",
+        "fan-out finds the end of the mark that its answer names",
+    ),
+    (
         "owner-ends-once",
         "//packages/envoy/marks/markowner",
         "TestSuspend6AFullStoreRefusesAMarkAndAnEndAndNoWake",
@@ -527,16 +539,28 @@ _FAULTS = [
         "the owner gives the suspend of a1 up",
     ),
     (
+        "sleeping-agent-whose-record-is-at-rest-is-left",
+        "//packages/envoy/marks",
+        "TestLoss18AnAgentThatSleepsAgainstItsRecordIsStarted",
+        "is started",
+    ),
+    (
         "store-starts-at-one",
         "//packages/envoy/topology",
         "TestLoss16ALateEndOfALostStoreEndsNoMarkOfTheNextOne",
         "an end that was decided in the lost store",
     ),
     (
+        "suspend-between-the-two-reads-is-undone",
+        ":markcheck",
+        "TestSuspend13AnotherProcessFreezesTheAgentBetweenTheTwoReads",
+        "the agent sleeps on",
+    ),
+    (
         "undecodable-answer-loses-its-id",
         "//packages/envoy/internal/fanout/marks",
         "TestLoss11AnAnswerThatNobodyCanDecode",
-        "nobody has ended the mark that the answer names",
+        "mail waits under that mark",
     ),
     (
         "undecodable-value-is-left-standing",

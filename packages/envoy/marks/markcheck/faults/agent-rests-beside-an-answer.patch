@@ -1,11 +1,11 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -611,7 +611,7 @@
- 	id := left.MarkID(ended.ID, agent.EndID())
- 	isThere := id != "" && id == ended.ID && !goesSoon(ended)
+@@ -610,7 +610,7 @@
  	switch {
--	case drain == marks.DrainDone && agent.IsOver():
+ 	case unread != nil && !isThere && (id == "" || id != agent.EndID()):
+ 		return unread
+-	case unread == nil && drain == marks.DrainDone && agent.IsOver():
 +	case agent.IsOver():
  		return row.Save(ctx, agent.Rest(), "")
- 	case drain != marks.DrainLeft, id == "" && (row == nil || !agent.IsAtRest()), store == "", isThere && (row == nil || agent.IsOver()):
- 		return nil
+ 	case unread == nil && drain != marks.DrainLeft, id == "" && (row == nil || agent.IsOver()), store == "",
+ 		isThere && !goesSoon(ended) && (row == nil || agent.IsOver()):

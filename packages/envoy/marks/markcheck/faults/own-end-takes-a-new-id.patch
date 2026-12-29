@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/agent.go
++++ b/packages/envoy/marks/agent.go
+@@ -167,7 +167,7 @@
+ 	if end.ID == native.UndecodableMarkID {
+ 		end.ID = ""
+ 	}
+-	return cmp.Or(a.EndID(), end.ID, id)
++	return cmp.Or(a.EndID(), id)
+ }
+ 
+ // Ended is the agent once end, by somebody else, was found. The owner's own end still follows (endOver).

@@ -148,7 +148,7 @@ func TestAStoredAnswerCarriesItsIDWhateverElseItHolds(t *testing.T) {
 	require.Equal(t, answer.ID, marks.AnswerID(twice), "a decoder and AnswerID name the same mark")
 }
 
-func TestBothAnswersAreGoneOnceTheirKeysSayItOrTwoLooksDo(t *testing.T) {
+func TestBothAnswersAreGoneOnceTwoLooksShowTheSame(t *testing.T) {
 	t.Parallel()
 	const one, two = "11111111111111111111111111111111", "22222222222222222222222222222222"
 	never, removed := marks.Found{}, marks.Found{Revision: 8}
@@ -157,24 +157,37 @@ func TestBothAnswersAreGoneOnceTheirKeysSayItOrTwoLooksDo(t *testing.T) {
 	}
 	garbage := marks.Found{Data: []byte(`{}`), Revision: 9}
 	held := marks.Found{Data: []byte(`{"id":"` + native.UndecodableMarkID + `","state":"none"}`), Revision: 9}
+	heldUpTo := marks.Found{Data: []byte(`{"id":"` + native.UndecodableMarkID + `","state":"none","up_to":{"copy":7,"stores":"0123456789abcdef0123456789abcdef"}}`), Revision: 9}
 	for name, row := range map[string]struct {
 		left           marks.Left
 		first, second  marks.Drain
 		id, idOfTheTwo string
 	}{
-		"both were removed":          {marks.Left{Mail: removed, Roles: removed}, marks.DrainDone, marks.DrainDone, "", ""},
-		"one never held an answer":   {marks.Left{Mail: removed, Roles: never}, marks.DrainAgain, marks.DrainDone, "", ""},
-		"a server cannot read one":   {marks.Left{Mail: never, Roles: removed}, marks.DrainAgain, marks.DrainDone, "", ""},
+		"both were removed":          {marks.Left{Mail: removed, Roles: removed}, marks.DrainAgain, marks.DrainDone, "", ""},
+		"neither held an answer":     {marks.Left{Mail: never, Roles: never}, marks.DrainAgain, marks.DrainDone, "", ""},
 		"one is left":                {marks.Left{Mail: never, Roles: is(two)}, marks.DrainLeft, marks.DrainLeft, two, two},
 		"two are left":               {marks.Left{Mail: is(one), Roles: is(two)}, marks.DrainLeft, marks.DrainLeft, one, two},
 		"one names no mark":          {marks.Left{Mail: garbage, Roles: removed}, marks.DrainLeft, marks.DrainLeft, "", ""},
-		"the role service holds one": {marks.Left{Mail: removed, Roles: held}, marks.DrainDone, marks.DrainDone, "", ""},
+		"the role service holds one": {marks.Left{Mail: removed, Roles: held}, marks.DrainAgain, marks.DrainDone, "", ""},
 		"the same under fan-out's":   {marks.Left{Mail: held, Roles: removed}, marks.DrainLeft, marks.DrainLeft, "", ""},
 		"another form of that":       {marks.Left{Mail: removed, Roles: is(native.UndecodableMarkID)}, marks.DrainLeft, marks.DrainLeft, "", ""},
+		"fan-out's form of that":     {marks.Left{Mail: removed, Roles: heldUpTo}, marks.DrainLeft, marks.DrainLeft, "", ""},
 	} {
-		require.Equal(t, row.first, row.left.Judge(nil), name)
-		require.Equal(t, row.second, row.left.Judge(&marks.Left{}), name)
+		require.Equal(t, row.first, row.left.Judge(nil, ""), name)
+		require.Equal(t, row.second, row.left.Judge(&row.left, ""), name)
 		require.Equal(t, row.id, row.left.MarkID(), name)
 		require.Equal(t, row.idOfTheTwo, row.left.MarkID("", two, one), name)
 	}
+	now := marks.Left{Mail: removed, Roles: removed}
+	for name, before := range map[string]marks.Left{
+		"a server that is behind has shown an earlier removal": {Mail: marks.Found{Revision: 5}, Roles: removed},
+		"one that cannot read the answer has shown none":       {Mail: removed, Roles: never},
+	} {
+		require.Equal(t, marks.DrainAgain, now.Judge(&before, ""), name)
+	}
+	other := marks.Left{Mail: never, Roles: is(two)}
+	require.Equal(t, marks.DrainLeft, other.Judge(nil, two))
+	require.Equal(t, marks.DrainAgain, other.Judge(nil, one), "one look can have missed the answer to the mark that has ended")
+	require.Equal(t, marks.DrainAgain, other.Judge(&marks.Left{Mail: removed, Roles: is(two)}, one))
+	require.Equal(t, marks.DrainLeft, other.Judge(&other, one))
 }

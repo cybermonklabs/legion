@@ -674,6 +674,74 @@ func twoAsleep(t *testing.T) *rigCase {
 	return c
 }
 
+// The owner's database comes back from a backup that is older than the suspend of a1, and than a2 itself. Both sleep, and
+// the runtime does not say so.
+func TestLoss17TheOwnersRecordsComeBackFromABackup(t *testing.T) {
+	t.Parallel()
+	c := begin(t)
+	c.sleepers("a1", "a2")
+	c.owner.ends()
+	c.owner.book.comesBack("a1", &marks.Agent{})
+	c.owner.book.comesBack("a2", nil)
+	for _, session := range []string{"a1", "a2"} {
+		c.publishes(directPrefix+session, "now")
+	}
+	c.owner = c.startOwner("owner-2", ownerA, c.owner.book, func(o *owner) { o.isBlind.Store(true) })
+	c.hasStarted("a1", "now")
+	require.Equal(t, []string{"mark: stands, and the record does not name it"}, c.owner.book.see("a1").whys)
+	c.passes(3)
+	c.keepsRoles(errMarked, "a2")
+	standing, _ := c.standing(ownerA, "a2")
+	require.Equal(t, marks.Stands, standing, "the runtime lists an agent for that mark")
+	require.Equal(t, native.AnswerStateWaits, c.mail(ownerA, "a2").State, "the hour alert counts its mail")
+	c.owner.isBlind.Store(false)
+	c.hasStarted("a2", "now")
+}
+
+// No look can find that these four sleep: an operator has ended the marks of a1 and a2, the store has lost that of a3, and
+// a4 is suspended by a call from before the restore.
+func TestLoss18AnAgentThatSleepsAgainstItsRecordIsStarted(t *testing.T) {
+	t.Parallel()
+	c := begin(t)
+	sessions := []string{"a1", "a2", "a3", "a4"}
+	c.sleepers(sessions...)
+	c.owner.resumes("a4")
+	c.runs("a4")
+	c.rests("a4")
+	c.owner.ends()
+	slept := map[string]string{"a1": c.owner.book.see("a1").MarkID, "a2": c.owner.book.see("a2").MarkID}
+	c.owner.book.comesBack("a1", &marks.Agent{})
+	c.owner.book.comesBack("a2", &marks.Agent{State: marks.AgentSuspending, MarkID: slept["a2"], MarkStore: c.owner.book.see("a2").MarkStore})
+	c.owner.book.comesBack("a3", &marks.Agent{})
+	c.lose(marksStore)
+	for session, id := range slept {
+		text, err := native.EncodeMark(native.Mark{State: native.MarkStateEnded, ID: id, At: time.Now(), Host: "host", Reason: native.MarkEndOperator})
+		require.NoError(t, err)
+		c.puts(markKey(ownerA, session), string(text))
+	}
+	c.owner = c.startOwner("owner-2", ownerA, c.owner.book)
+	c.hasStarted("a1", "")
+	c.hasStarted("a2", "")
+	c.hasStarted("a3", "")
+	for session, id := range slept {
+		require.Equal(t, id, c.ended(session).ID, "no mark goes again over the end of an operator")
+	}
+	c.agents["a4"].freezes()
+	testwait.Eventually(t, "a4 runs again", func() bool { return c.agents["a4"].begun() == 2 && !c.agents["a4"].frozen() })
+	c.publishes(directPrefix+"a4", "now")
+	testwait.Eventually(t, "a4 has its message", func() bool { return c.agents["a4"].has("now") })
+	c.rests("a4")
+}
+
+func (c *rigCase) hasStarted(session, text string) {
+	c.t.Helper()
+	c.started(c.owner, session)
+	if text != "" {
+		testwait.Eventually(c.t, session+" has its message", func() bool { return c.agents[session].has(text) })
+	}
+	c.rests(session)
+}
+
 // A later release, or damage, has written what nobody can decode over the answers of three agents: a1 has lost its mark, that
 // of a2 stands, and that of a3 has ended.
 func TestLoss11AnAnswerThatNobodyCanDecode(t *testing.T) {
@@ -697,7 +765,6 @@ func TestLoss11AnAnswerThatNobodyCanDecode(t *testing.T) {
 	}
 	testwait.Eventually(t, "mail can have waited for the agent whose mark stands", func() bool { return waits("a2") })
 	testwait.Eventually(t, "nothing is left of a mark that has ended", func() bool { return c.text(mailKey(ownerA, "a3")) == "" })
-	require.Equal(t, named, c.text(mailKey(ownerA, "a1")), "nobody has ended the mark that the answer names")
 	c.publishes(directPrefix+"a1", "now")
 	testwait.Eventually(t, "mail waits under that mark", func() bool { return waits("a1") })
 	c.owner = c.startOwner("owner-2", ownerA, c.owner.book)
@@ -791,7 +858,7 @@ func TestLoss13AReaderOfTheOwnerThatStandsStillIsTold(t *testing.T) {
 	for _, kind := range []string{native.MarkKindMail, native.MarkKindRoles} {
 		testwait.Eventually(t, "a process that then stops takes the answers of "+kind, func() bool {
 			came, err := stopped.Changes(testwait.Context(t), kind, c.ages.pass)
-			return err == nil && len(came) == 0
+			return err == nil && came.IsThrough
 		})
 	}
 
@@ -818,7 +885,7 @@ func TestLoss13AReaderOfTheOwnerThatStandsStillIsTold(t *testing.T) {
 func TestLoss14NoAgentFreezesWhileItsOwnerCountsAsGone(t *testing.T) {
 	t.Parallel()
 	operatorsProgram(t)
-	c := begin(t)
+	c := begin(t, func(w *world) { w.comparesEachMinute = true })
 	a := c.agent("a1", statement{topics: []string{"news"}})
 	c.owns(a)
 	c.passes(2)

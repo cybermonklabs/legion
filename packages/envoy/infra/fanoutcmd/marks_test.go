@@ -220,7 +220,6 @@ func TestMarksEndWritesNothingOverAMarkThatHasChanged(t *testing.T) {
 
 			code, stdout, stderr := command.run(t, "end", "alpha", "ses_a")
 			require.Equal(t, 1, code, stdout)
-			require.Contains(t, stderr, "The store has not taken this end. It holds ")
 			require.Equal(t, row.stands == marks.Stands, strings.Contains(stderr, "ses_a is still suspended"), stderr)
 			standing, mark := h.standing(t, "alpha", "ses_a")
 			require.Equal(t, row.stands, standing)

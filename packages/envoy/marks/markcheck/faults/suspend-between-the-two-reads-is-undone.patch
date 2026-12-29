@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/markcheck/owner.go
++++ b/packages/envoy/marks/markcheck/owner.go
+@@ -126,7 +126,7 @@
+ 	b.mu.Lock()
+ 	defer b.mu.Unlock()
+ 	now := b.of[session]
+-	if now == nil || now.version != read.version {
++	if now == nil {
+ 		return false
+ 	}
+ 	change(now)

@@ -8,9 +8,13 @@ body: |-
   (`marks.Agent.IsAtRest`), also for an agent that it deletes (`marks.Agent.Delete`). The record names each mark before
   the loop writes it (`marks.Agent.OpenID`), and a suspend has one mark: where that is lost, the suspend is given up.
   An answer goes only with the end of the mark that it names. So an agent is at rest, and can be suspended again, only once
-  both answers are gone (`marks.Agent.Rest`). A key that shows neither an answer nor a number needs a second look, so the
-  first suspend of a session takes `marks.SecondLookAfter` longer. An end by an operator counts whatever mark it names. An owner that is
-  back takes away the word that it is gone (`native.Complete.IsOwnerGone`) in its first pass.
+  two looks `marks.SecondLookAfter` apart have found both answers gone (`marks.Left.Judge`). A suspend takes that much longer.
+  An end by an operator counts whatever mark it names. An owner that is back takes away the word that it is gone
+  (`native.Complete.IsOwnerGone`) in its first pass.
+  An owner no longer ends a mark because its record does not name it, since the record can have come back from before the
+  suspend. It starts the agent, and ends the mark once the agent has reported back (`marks.Agent.Adopts`). The program
+  compares its records with its runtime in each pass, and starts an agent that sleeps against its record
+  (`marks.Agent.FoundSuspended`).
   An end by an operator or by fan-out (`markstore.Store.End`) no longer goes after 72 hours. It stays until the owner
   has written its own over it.
   `markowner.Options.Stalled` tells of a reader of the owner that stands still.

@@ -166,7 +166,7 @@ func (c *takeover) isRefused(f *fanout) {
 
 func TestSuspend4NoAgentIsFrozenWhileAPartDoesNotServe(t *testing.T) {
 	t.Parallel()
-	c := begin(t, func(w *world) { w.withoutMarks, w.ages.giveUp = true, time.Second })
+	c := begin(t, func(w *world) { w.withoutMarks, w.ages.giveUp = true, 3*time.Second })
 	a := c.agent("a1", statement{})
 	c.owns(a)
 	c.givesUp("a1", "")
@@ -514,6 +514,30 @@ func TestWakeOneSlowSessionHoldsNoOtherBack(t *testing.T) {
 	testwait.Eventually(t, "the other agent has its message while the slow one is held", func() bool { return other.has("now") })
 	release()
 	c.freezesAtLast("a1")
+}
+
+// Owner-2 reads "suspending" in the record, and that the runtime has suspended the agent.
+func TestSuspend13AnotherProcessFreezesTheAgentBetweenTheTwoReads(t *testing.T) {
+	t.Parallel()
+	c := begin(t)
+	a := c.agent("a1", news)
+	c.owns(a)
+	isAsked, answers := c.hold("fanout-1 writes none")
+	c.owner.suspends("a1")
+	isAsked()
+	hasRead, goesOn := c.hold("owner-2 has read the record of a1")
+	other := c.startOwner("owner-2", ownerA, c.owner.book)
+	hasRead()
+	require.Equal(t, marks.AgentSuspending, c.owner.book.see("a1").State)
+	answers()
+	testwait.Eventually(t, "a1 is frozen", a.frozen)
+	goesOn()
+	before := other.passes.Load()
+	testwait.Eventually(t, "owner-2 has passed", func() bool { return other.passes.Load() >= before+3 })
+	require.Zero(t, a.begun(), "the agent sleeps on")
+	require.True(t, a.frozen())
+	c.publishes(topicPrefix+"news", "now")
+	testwait.Eventually(t, "the agent has the message", func() bool { return a.has("now") })
 }
 
 func TestWakeNoMarkIsTriedWithoutAPauseWhileItsStoreIsGone(t *testing.T) {

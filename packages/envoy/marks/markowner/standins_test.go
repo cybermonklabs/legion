@@ -31,9 +31,6 @@ var (
 	errRights = errors.New("the owner may not write this key")
 )
 
-// removed is the number of the removal of each answer from before a test.
-const removed = 1
-
 // hub is the owner's keys in memory. next holds what the next looks at a key find in place of its value, as from
 // a server that is behind.
 type hub struct {
@@ -61,10 +58,7 @@ type hub struct {
 	writes []string
 	// keepsAnswers says that no service runs, so that each answer stays after the end of its mark.
 	keepsAnswers bool
-	// isNew says that no session was ever suspended, so that the key of an answer shows no number. Else it shows that of
-	// the removal of an earlier one.
-	isNew  bool
-	looked map[native.MarkKeyName]int
+	looked       map[native.MarkKeyName]int
 
 	began    time.Time
 	acts     map[string]int
@@ -129,10 +123,7 @@ func (h *hub) Look(ctx context.Context, kind, session string) (markstore.Look, e
 	if h.isDown {
 		return markstore.Look{}, errDown
 	}
-	found, isThere := h.values[key]
-	if !isThere && !h.isNew && kind != native.MarkKindMark && kind != native.MarkKindComplete {
-		found.Revision = removed
-	}
+	found := h.values[key]
 	if next := h.next[key]; len(next) > 0 {
 		found, h.next[key] = next[0], next[1:]
 	}
@@ -152,28 +143,30 @@ func (h *hub) wrote() []string {
 	return slices.Clone(h.writes)
 }
 
-func (h *hub) Changes(ctx context.Context, kind string, wait time.Duration) ([]markstore.Look, error) {
+func (h *hub) Changes(ctx context.Context, kind string, wait time.Duration) (markstore.Brought, error) {
 	select {
 	case look := <-h.news[kind]:
 		looks := []markstore.Look{look}
 		for len(looks) < 257 && len(h.news[kind]) > 0 {
 			looks = append(looks, <-h.news[kind])
 		}
-		return looks, nil
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return markstore.Brought{Looks: looks, IsThrough: len(h.news[kind]) == 0 && len(h.behind) == 0}, nil
 	case <-time.After(wait + h.late):
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		if kind != native.MarkKindMark || len(h.behind) == 0 {
-			return nil, nil
+			return markstore.Brought{IsThrough: true}, nil
 		}
 		behind := h.behind[0]
 		h.behind = h.behind[1:]
 		if behind == nil {
-			return nil, nil
+			return markstore.Brought{IsThrough: true}, nil
 		}
-		return nil, behind
+		return markstore.Brought{}, behind
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return markstore.Brought{}, ctx.Err()
 	}
 }
 
@@ -430,7 +423,7 @@ const caughtUp = 0
 func begins(t *testing.T, arrange func(*rig), test func(*rig)) {
 	t.Helper()
 	synctest.Test(t, func(t *testing.T) {
-		h := &hub{store: "one", revision: removed, values: map[native.MarkKeyName]marks.Found{}, next: map[native.MarkKeyName][]marks.Found{},
+		h := &hub{store: "one", values: map[native.MarkKeyName]marks.Found{}, next: map[native.MarkKeyName][]marks.Found{},
 			news: map[string]chan markstore.Look{}, looked: map[native.MarkKeyName]int{}, acts: map[string]int{}}
 		for _, kind := range []string{native.MarkKindMark, native.MarkKindMail, native.MarkKindRoles} {
 			h.news[kind] = make(chan markstore.Look, 10_000)
@@ -518,6 +511,14 @@ func (r *rig) encoded(answer native.Answer) []byte {
 	return data
 }
 
+// passesOnce waits for the next pass.
+func (r *rig) passesOnce() {
+	r.Helper()
+	for before := r.passes; r.passes == before; {
+		r.after(time.Second)
+	}
+}
+
 // restsAfterALoss is rests once the mark was written again. Both answers are to the one before, whose end the key does not
 // show, and a second look comes before the owner writes that.
 func (r *rig) restsAfterALoss() {
@@ -586,11 +587,12 @@ func (r *rig) loses(kind string) {
 	delete(r.values, keyOf(kind, session))
 }
 
+// suspends has the agent suspend, whose mark comes once two looks have found neither answer.
 func (r *rig) suspends() {
 	r.Helper()
 	require.Equal(r, marks.AgentSuspending, r.record.changes(marks.Agent.Suspend).State)
 	require.NoError(r, r.loop.Look(r.Context(), session))
-	synctest.Wait()
+	r.after(marks.SecondLookAfter + marks.SecondLookAfter/5)
 }
 
 func (r *rig) freezes() {
@@ -653,9 +655,9 @@ func (p *late) Store(ctx context.Context) (string, error) {
 	return p.hub.Store(ctx)
 }
 
-func (p *late) Changes(ctx context.Context, _ string, _ time.Duration) ([]markstore.Look, error) {
+func (p *late) Changes(ctx context.Context, _ string, _ time.Duration) (markstore.Brought, error) {
 	<-ctx.Done()
-	return nil, ctx.Err()
+	return markstore.Brought{}, ctx.Err()
 }
 
 func (p *late) Sessions(ctx context.Context) ([]string, error) {

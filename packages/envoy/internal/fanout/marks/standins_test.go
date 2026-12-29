@@ -599,6 +599,8 @@ func (r *rig) speaks() {
 }
 
 func (r *rig) stores(at key, data []byte) {
+	r.slice.mu.Lock()
+	defer r.slice.mu.Unlock()
 	r.slice.revision++
 	r.slice.values[at] = markstore.Value{Data: data, Revision: r.slice.revision}
 }

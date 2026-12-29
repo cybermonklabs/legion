@@ -170,7 +170,7 @@ func AnsweredMark(kind string, stored []byte) (id string, isLeft bool) {
 		return id, true
 	}
 	answer, err := native.DecodeAnswer(stored)
-	return "", kind != native.MarkKindRoles || err != nil || answer.State != native.AnswerStateNone
+	return "", kind != native.MarkKindRoles || err != nil || answer != (native.Answer{ID: native.UndecodableMarkID, State: native.AnswerStateNone})
 }
 
 // DecodeAnswer decodes the stored answer of kind. One of fan-out's names a mark, and "nothing waits" also the copy up to
@@ -195,8 +195,7 @@ type Left struct{ Mail, Roles Found }
 type Drain int
 
 const (
-	// DrainAgain is a second look after SecondLookAfter: the keys show no answer, and one of them no number either. So does
-	// a server that cannot read the answer.
+	// DrainAgain is a second look after SecondLookAfter: the keys show no answer, or none to the mark whose end is there.
 	DrainAgain Drain = iota
 	// DrainLeft is an answer that is left.
 	DrainLeft
@@ -205,18 +204,24 @@ const (
 )
 
 // Judge judges whether both answers to a session's marks are gone. An owner asks before the first mark of a suspend, and
-// before an agent whose mark is over is at rest. A removal leaves a number behind, and a key that never held an answer has
-// none. before is the look for which it was told DrainAgain, else nil.
-func (l Left) Judge(before *Left) Drain {
-	_, isMailLeft := AnsweredMark(native.MarkKindMail, l.Mail.Data)
-	_, isRolesLeft := AnsweredMark(native.MarkKindRoles, l.Roles.Data)
-	if isMailLeft || isRolesLeft {
+// before an agent whose mark is over is at rest. before is the look at least SecondLookAfter ago for which it was told
+// DrainAgain, else nil. Only a second look that finds the same proves it. A server that is behind shows no answer yet, or
+// the removal of an earlier one, and one that cannot read an answer shows a key that never held any.
+//
+// owed is the mark whose end the owner has written, empty for none. An answer to it is proven gone in the same way, also
+// where one to another mark is left: the end of that other one would take the place of an end that its service still needs.
+func (l Left) Judge(before *Left, owed string) Drain {
+	mail, isMailLeft := AnsweredMark(native.MarkKindMail, l.Mail.Data)
+	roles, isRolesLeft := AnsweredMark(native.MarkKindRoles, l.Roles.Data)
+	isLeft, isSame := isMailLeft || isRolesLeft, before != nil && l.Mail.equal(before.Mail) && l.Roles.equal(before.Roles)
+	switch {
+	case isLeft && (isSame || owed == "" || mail == owed || roles == owed):
 		return DrainLeft
-	}
-	if before != nil || l.Mail.Revision > 0 && l.Roles.Revision > 0 {
+	case isSame:
 		return DrainDone
+	default:
+		return DrainAgain
 	}
-	return DrainAgain
 }
 
 // MarkID is a mark that an answer is left of: the first of ids that one is of, else any. It is empty where no answer

@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/agent.go
++++ b/packages/envoy/marks/agent.go
+@@ -439,7 +439,7 @@
+ func (a Agent) judgeOwedEnd(found Found, isKnown bool, mark native.Mark, before *Found) Act {
+ 	isEnded := isKnown && mark.State == native.MarkStateEnded
+ 	switch {
+-	case found.Data != nil && !isEnded && !a.IsDeleted && !a.HasMark(mark.ID):
++	case found.Data != nil && !isEnded && false:
+ 		return ActAdopt
+ 	case found.Data != nil && !isEnded:
+ 		return ActEnd

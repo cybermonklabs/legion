@@ -120,6 +120,7 @@ func (m *Marks) next(order []class) (of Name, as class, idle <-chan struct{}) {
 			}
 			delete(m.due[as], of)
 			delete(m.failed, of)
+			delete(m.unread, of)
 			m.busy[of] = as
 			return of, as, nil
 		}

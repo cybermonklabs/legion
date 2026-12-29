@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/agent.go
++++ b/packages/envoy/marks/agent.go
+@@ -229,7 +229,7 @@
+ // record says of an end by somebody else and of what is owed stays. "Suspending" explains no suspended agent: the owner
+ // suspends one only once the record says so.
+ func (a Agent) FoundSuspended() Agent {
+-	if !a.IsDeleted && a.State != AgentSuspended {
++	if !a.IsDeleted && a.State != AgentSuspended && !a.IsAtRest() {
+ 		a.State = AgentStarting
+ 	}
+ 	return a

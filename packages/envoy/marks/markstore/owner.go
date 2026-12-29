@@ -167,6 +167,13 @@ func (o *Owner) Look(ctx context.Context, kind, session string) (Look, error) {
 	return look, nil
 }
 
+// Brought is what one wait for the owner's reader has brought. IsThrough says that the reader had nothing left to bring
+// after that: it had come to the end of its store.
+type Brought struct {
+	Looks     []Look
+	IsThrough bool
+}
+
 // Changes waits for what the owner's reader brings next in the store that holds the keys of kind, and returns
 // nothing where wait passes first. It makes a wake fast, and no more: a value can come late, go to another
 // process of the owner, be left out where the server cannot read it, or stay behind a block of the store that
@@ -174,47 +181,49 @@ func (o *Owner) Look(ctx context.Context, kind, session string) (Look, error) {
 // that does not run in each of its passes. An owner that may not ask its reader is Refused: without that, each
 // wake would wait for a pass and nobody would know why. A reader that has values to bring and brings none is
 // Behind.
-func (o *Owner) Changes(ctx context.Context, kind string, wait time.Duration) ([]Look, error) {
+func (o *Owner) Changes(ctx context.Context, kind string, wait time.Duration) (Brought, error) {
 	op := fmt.Sprintf("read the changes of the %s keys under %s", kind, o.name)
 	bucket, err := o.bucket(kind)
 	if err != nil {
-		return nil, &Refused{Op: op, Err: err}
+		return Brought{}, &Refused{Op: op, Err: err}
 	}
 	over, err := o.client(ctx, op)
 	if err != nil {
-		return nil, err
+		return Brought{}, err
 	}
 	at, before := connection{conn: over.conn}, over.conn.LastError()
 	reader, err := o.reader(ctx, over, bucket)
 	if err != nil {
-		return nil, &Outage{Op: op, Err: err}
+		return Brought{}, &Outage{Op: op, Err: err}
 	}
 	waiting, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	batch, err := reader.Fetch(1, jetstream.FetchContext(waiting))
 	if err != nil {
-		return nil, &Outage{Op: op, Err: err}
+		return Brought{}, &Outage{Op: op, Err: err}
 	}
-	looks, err := looksOf(batch, bucket, at)
-	isEmpty := len(looks) == 0 && (err == nil || errors.Is(err, context.DeadlineExceeded))
+	brought, err := broughtBy(batch, bucket, at)
+	isEmpty := len(brought.Looks) == 0 && (err == nil || errors.Is(err, context.DeadlineExceeded))
 	if isEmpty && ctx.Err() == nil {
 		next := "$JS.API.CONSUMER.MSG.NEXT.KV_" + bucket + "." + topology.OwnerReaderName(o.name)
 		if err = kvpublish.GrantRefusal(over.conn, before, next); err != nil {
-			return nil, &Refused{Op: op, Err: err}
+			return Brought{}, &Refused{Op: op, Err: err}
 		}
-		return nil, o.behind(ctx, op, over, bucket)
+		err = o.behind(ctx, op, over, bucket)
+		return Brought{IsThrough: err == nil}, err
 	}
-	if err == nil && len(looks) > 0 {
+	if err == nil && len(brought.Looks) > 0 {
 		if batch, err = reader.FetchNoWait(readerBatch); err == nil {
-			var more []Look
-			more, err = looksOf(batch, bucket, at)
-			looks = append(looks, more...)
+			var more Brought
+			if more, err = broughtBy(batch, bucket, at); len(more.Looks) > 0 {
+				brought = Brought{Looks: append(brought.Looks, more.Looks...), IsThrough: more.IsThrough}
+			}
 		}
 	}
 	if err != nil {
-		return looks, &Outage{Op: op, Err: err}
+		return brought, &Outage{Op: op, Err: err}
 	}
-	return looks, nil
+	return brought, nil
 }
 
 func (o *Owner) behind(ctx context.Context, op string, over *client, bucket string) error {
@@ -231,8 +240,7 @@ func (o *Owner) behind(ctx context.Context, op string, over *client, bucket stri
 }
 
 // Restart sets the owner's reader in the store of marks back to the first number, so that Changes brings every
-// key again. An owner calls it in each pass: so it finds a mark that its record does not expect, as one that
-// an old process wrote late.
+// key again. So an owner finds a mark that its record does not expect, as one that an old process wrote late.
 func (o *Owner) Restart(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
 	defer cancel()
@@ -349,17 +357,16 @@ func (o *Owner) key(kind, session string) (bucket, key string, err error) {
 	return bucket, key, err
 }
 
-func looksOf(batch jetstream.MessageBatch, bucket string, at connection) (looks []Look, err error) {
+func broughtBy(batch jetstream.MessageBatch, bucket string, at connection) (brought Brought, err error) {
 	for msg := range batch.Messages() {
-		key, ok := native.ParseMarkKey(strings.TrimPrefix(msg.Subject(), "$KV."+bucket+"."))
-		if !ok {
-			continue
-		}
 		meta, err := msg.Metadata()
 		if err != nil {
-			return looks, err
+			return brought, err
 		}
-		looks = append(looks, Look{Key: key, Found: found(meta.Sequence.Stream, msg.Headers(), msg.Data()), connection: at})
+		brought.IsThrough = meta.NumPending == 0
+		if key, ok := native.ParseMarkKey(strings.TrimPrefix(msg.Subject(), "$KV."+bucket+".")); ok {
+			brought.Looks = append(brought.Looks, Look{Key: key, Found: found(meta.Sequence.Stream, msg.Headers(), msg.Data()), connection: at})
+		}
 	}
-	return looks, batch.Error()
+	return brought, batch.Error()
 }

@@ -90,7 +90,11 @@ module suspended_marks_small {
   }
   action becomes(x: S::World): bool = all { x != S::w, S::w' = plain(x) }
 
-  action init = S::w' = plain({ ...S::ready, scope: Set("a"), scene: "small" })
+  // It begins with an agent at work, or with one that sleeps, which a search by chance seldom reaches.
+  action init = {
+    nondet start = Set(S::ready, { ...S::settle(S::suspend(S::ready, "P")), silent: S::ready.silent }).oneOf()
+    S::w' = plain({ ...start, scope: Set("a"), scene: "small" })
+  }
   // The owner's processes are alike, so the one that begins an act is always called P. While P is within an act,
   // the other one can take its name, and with it its turn to begin.
   action changesTurn = all { S::w.ops.get("P").kind != "idle",

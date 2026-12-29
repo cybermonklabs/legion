@@ -1,11 +1,10 @@
 --- a/packages/envoy/internal/fanout/marks/judge.go
 +++ b/packages/envoy/internal/fanout/marks/judge.go
-@@ -317,7 +317,7 @@
- // operator's word that the owner is gone: that word takes the answers away once the servers lose the mark, and an owner
- // that has come back may not have seen it yet.
- func (w *work) mayFreeze() bool {
--	if w.next.isHeldBack = w.reading.IsOwnerGone(); w.next.isHeldBack {
-+	if w.next.isHeldBack = false; w.next.isHeldBack {
- 		return false
+@@ -90,7 +90,6 @@
+ 		err = errors.Join(err, w.judges(ctx))
+ 		return isSilent && err == nil, err
  	}
- 	return w.reading.Store != "" && (w.hasSpoken || w.isLost)
+-	w.next.isHeldBack = w.reading.IsOwnerGone()
+ 	standing, mark := w.reading.Judge(w.owners)
+ 	isMissing := w.reading.Mark.Data == nil && !w.reading.Mark.IsUnreadable
+ 	if standing == marks.Stands && mark.ID == w.known.endedID {

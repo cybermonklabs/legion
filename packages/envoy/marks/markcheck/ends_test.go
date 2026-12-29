@@ -164,6 +164,22 @@ func TestEnds1TheOperatorEndsAMarkTwiceBeforeFanOutHasReadThat(t *testing.T) {
 	testwait.Eventually(t, "fan-out finds the end of the mark that its answer names", func() bool { return c.mail(ownerA, "a1") == nil })
 }
 
+// The owner has no record of the session, and puts its own end over the operator's before fan-out has read that one.
+func TestEnds1TheOperatorEndsAMarkThatItsOwnerDoesNotKnow(t *testing.T) {
+	t.Parallel()
+	operatorsProgram(t)
+	c := begin(t)
+	c.sleepers("a1")
+	c.owner.ends()
+	c.fanout.ends()
+	c.owner.book.loses("a1")
+	c.operatorEnds("a1")
+	c.owner = c.startOwner("owner-2", ownerA, c.owner.book)
+	testwait.Eventually(t, "the owner's own end takes the place of the operator's", func() bool { return c.ended("a1").Reason == native.MarkEndDeleted })
+	c.startFanout("fanout-2", 0, 1)
+	testwait.Eventually(t, "fan-out finds the end of the mark that its answer names", func() bool { return c.mail(ownerA, "a1") == nil })
+}
+
 func TestEnds2ASessionsOwnEndWhileFanOutIsStopped(t *testing.T) {
 	t.Parallel()
 	operatorsProgram(t)

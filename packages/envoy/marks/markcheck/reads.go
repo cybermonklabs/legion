@@ -428,10 +428,11 @@ type agent struct {
 	leaves   bool
 	listID   string
 	starts   int
-	back     int
-	got      []string
-	atFreeze []string
-	gaps     int
+	// asked counts the owner's requests to start, and back is the last one that a heartbeat has followed.
+	asked, back int
+	got         []string
+	atFreeze    []string
+	gaps        int
 }
 
 func (w *world) startAgent(r *reads, session string, said statement) *agent {
@@ -451,9 +452,9 @@ func (w *world) startAgent(r *reads, session string, said statement) *agent {
 
 func (a *agent) works(ctx context.Context) error {
 	a.mu.Lock()
-	isIdle, listID, start := a.isFrozen || a.isAway, a.listID, a.starts
+	isIdle, listID, asked := a.isFrozen || a.isAway, a.listID, a.asked
 	if a.hasMoved && !isIdle {
-		a.back, isIdle = start, true
+		a.back, isIdle = asked, true
 	}
 	a.mu.Unlock()
 	if isIdle {
@@ -477,7 +478,7 @@ func (a *agent) works(ctx context.Context) error {
 		a.mu.Unlock()
 		return nil
 	}
-	a.back = max(a.back, start)
+	a.back = max(a.back, asked)
 	leaves := a.leaves
 	a.mu.Unlock()
 	if leaves {
@@ -507,11 +508,15 @@ func (a *agent) freezes() {
 	a.atFreeze = slices.Clone(a.got)
 }
 
+// startsAgain starts an agent that is frozen, and nothing where it runs. Either one reports back with its next heartbeat.
 func (a *agent) startsAgain() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.isFrozen {
+		a.starts++
+	}
 	a.isFrozen = false
-	a.starts++
+	a.asked++
 }
 
 func (a *agent) endsSession() {
@@ -539,7 +544,7 @@ func (a *agent) follows(topics ...string) {
 func (a *agent) hasReportedBack() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return !a.isFrozen && a.back >= a.starts
+	return !a.isFrozen && a.back >= a.asked
 }
 
 func (a *agent) frozen() bool {

@@ -70,7 +70,7 @@ type mark struct {
 	at        time.Time
 	stands    bool
 	isMissing bool
-	// isHeldBack says that "nothing waits" was not written, since an operator says that the owner is gone.
+	// isHeldBack says that no "nothing waits" may be written, since an operator says that the owner is gone.
 	isHeldBack bool
 	// answer is the last one that the bucket was known to hold, and revision a number that it had there at least. A
 	// lower one in the bucket says that the servers have lost it.
@@ -79,7 +79,7 @@ type mark struct {
 	// endedID is a mark that has ended by an end that names it, and whose answer could not be removed. That stays true
 	// however long the removal fails, and the end can go by its age meanwhile.
 	endedID string
-	// judged are the stores under which the answer was judged last.
+	// judged are the stores under which the mark was judged last or, before that, those that the slice saw first with it.
 	judged      Stores
 	asks, asked uint64
 	waitsFor    Position

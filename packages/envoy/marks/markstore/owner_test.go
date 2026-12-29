@@ -148,7 +148,7 @@ func changes(t *testing.T, side *markstore.Owner, kind string, want int) map[str
 	testwait.Until(t, fmt.Sprintf("%d %s keys from the reader", want, kind), func() (int, bool) {
 		brought, err := side.Changes(testwait.Context(t), kind, 200*time.Millisecond)
 		require.NoError(t, err)
-		for _, found := range brought {
+		for _, found := range brought.Looks {
 			came[found.Key.Kind+"."+found.Key.Session] = found
 		}
 		return len(came), len(came) >= want
@@ -362,7 +362,7 @@ func TestALookThatNobodyAnswersIsAnOutage(t *testing.T) {
 	require.ErrorAs(t, err, &outage)
 
 	brought, err := silent("$JS.API.CONSUMER.MSG.NEXT."+stream+"."+topology.OwnerReaderName(owner)).Changes(testwait.Context(t), native.MarkKindMark, 300*time.Millisecond)
-	require.Empty(t, brought)
+	require.Equal(t, markstore.Brought{}, brought)
 	var behind *markstore.Behind
 	require.ErrorAs(t, err, &behind)
 	require.WithinDuration(t, time.Now(), behind.Created, time.Minute)
@@ -459,7 +459,7 @@ func TestAReaderThatTheOwnerMayNotAskIsRefused(t *testing.T) {
 		for range 2 {
 			refused := testwait.Until(t, "the refusal arrives while Changes waits", func() (refused *markstore.Refused, isRefused bool) {
 				brought, err := side.Changes(testwait.Context(t), kind, 300*time.Millisecond)
-				require.Empty(t, brought)
+				require.Empty(t, brought.Looks)
 				return refused, errors.As(err, &refused)
 			})
 			require.ErrorContains(t, refused, "$JS.API.CONSUMER.MSG.NEXT.KV_"+bucket+"."+topology.OwnerReaderName(owner))
@@ -497,18 +497,21 @@ func TestAnOwnersProcessesOnThreeServers(t *testing.T) {
 		require.NoError(t, sides[0].Restart(testwait.Context(t)))
 		took, err := sides[1].Changes(testwait.Context(t), native.MarkKindMark, 5*time.Second)
 		require.NoError(t, err)
-		require.NotEmpty(t, took)
-		for {
-			rest, err := sides[0].Changes(testwait.Context(t), native.MarkKindMark, 300*time.Millisecond)
+		require.NotEmpty(t, took.Looks)
+		require.False(t, took.IsThrough, "values are left")
+		for isThrough := false; !isThrough; {
+			rest, err := sides[0].Changes(testwait.Context(t), native.MarkKindMark, 5*time.Second)
 			require.NoError(t, err)
-			for _, found := range rest {
-				require.NotEqual(t, took[0].Key, found.Key)
+			require.NotEmpty(t, rest.Looks, "the wait that brings the last value says so")
+			for _, found := range rest.Looks {
+				require.NotEqual(t, took.Looks[0].Key, found.Key)
 			}
-			if len(rest) == 0 {
-				break
-			}
+			isThrough = rest.IsThrough
 		}
-		require.Equal(t, took[0].Found, look(t, sides[0], native.MarkKindMark, took[0].Key.Session).Found)
+		none, err := sides[0].Changes(testwait.Context(t), native.MarkKindMark, 300*time.Millisecond)
+		require.NoError(t, err)
+		require.Equal(t, markstore.Brought{IsThrough: true}, none)
+		require.Equal(t, took.Looks[0].Found, look(t, sides[0], native.MarkKindMark, took.Looks[0].Key.Session).Found)
 	})
 
 	t.Run("a look from before a newer mark cannot end it, also over another server", func(t *testing.T) {
@@ -552,7 +555,7 @@ func TestAnOwnersProcessesOnThreeServers(t *testing.T) {
 		brought := testwait.Until(t, "the delete from the reader", func() (markstore.Look, bool) {
 			came, err := sides[0].Changes(testwait.Context(t), native.MarkKindMark, time.Second)
 			require.NoError(t, err)
-			for _, one := range came {
+			for _, one := range came.Looks {
 				if one.Key.Session == "ses_deleted" && one.Revision == ack.Sequence {
 					return one, true
 				}

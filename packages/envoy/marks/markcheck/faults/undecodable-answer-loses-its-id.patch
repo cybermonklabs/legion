@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/marks/judge.go
 +++ b/packages/envoy/internal/fanout/marks/judge.go
-@@ -162,7 +162,7 @@
+@@ -164,7 +164,7 @@
  	case noAnswer == nil:
  		w.answer = answer
  	case w.stored.Data != nil:

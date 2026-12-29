@@ -83,11 +83,12 @@ type sleeper struct {
 	by *turn
 }
 
-// knownAnswer is empty under a mark that has ended, and endedID is that mark. It counts again once the mark stands again,
-// as where the servers have lost its end.
+// knownAnswer is empty under a mark that has ended, and endedID is that mark for as long as an answer to it is stored. It
+// counts again once the mark stands again, as where the servers have lost its end.
 type knownAnswer struct {
 	native.Answer
 	revision uint64
+	isStored bool
 	endedID  string
 }
 
@@ -274,8 +275,10 @@ func (t *turn) End(ctx context.Context, at markstore.Reading, reason string, whe
 
 func (k knownAnswer) sees(mark native.Mark) knownAnswer {
 	switch {
+	case mark.State == native.MarkStateEnded && mark.ID == k.ID && !k.isStored:
+		return knownAnswer{}
 	case mark.State == native.MarkStateEnded && mark.ID == k.ID:
-		return knownAnswer{revision: k.revision, endedID: mark.ID}
+		return knownAnswer{revision: k.revision, isStored: true, endedID: mark.ID}
 	case mark.State == native.MarkStateStands && mark.ID == k.endedID:
 		k.endedID = ""
 	}
@@ -530,7 +533,9 @@ func (w *world) mayFreeze(session string, data []byte) {
 func (t *turn) learns(session string, value markstore.Value) {
 	s := t.sleepers[session]
 	was := s.known[t]
+	was.isStored = value.Data != nil
 	if value.Revision < was.revision {
+		s.known[t] = was
 		return
 	}
 	answer, _ := native.DecodeAnswer(value.Data)
@@ -542,7 +547,7 @@ func (t *turn) learns(session string, value markstore.Value) {
 	default:
 		was.endedID = ""
 	}
-	s.known[t] = knownAnswer{answer, value.Revision, was.endedID}
+	s.known[t] = knownAnswer{answer, value.Revision, was.isStored, was.endedID}
 }
 
 // isEarlierThan reports whether mail has waited under the mark of answer since before it says so.

@@ -84,7 +84,8 @@ func (s *AgentState) UnmarshalText(text []byte) error {
 // whose mark is over names it until both answers are gone. One that runs with IsMarkOver and without a mark has an answer
 // left that names none. UnmarkedIn is the store that has refused a mark of the agent
 // for good, since it holds a value there that nobody can read: the agent is started without one. SuspendedAt is the time
-// of the first mark of this suspend, which each later one keeps. Mail and Roles are the answers "nothing waits" to this
+// of the first mark of this suspend, which each later one keeps, and goes once the agent has reported back: one that runs
+// with it has never been frozen. Mail and Roles are the answers "nothing waits" to this
 // mark that the owner has kept, and on which it froze the agent. IsDeleted says that the owner deletes the agent
 // (Delete).
 //
@@ -192,6 +193,48 @@ func (a Agent) Answers(end native.Mark, id string) Agent {
 	return a
 }
 
+// Opens is the record that names id, the mark that its owner is about to write in store. at is the time of the first mark
+// of the suspend.
+func (a Agent) Opens(id, store string, at time.Time) Agent {
+	a.OpenID, a.OpenStore = id, store
+	if a.SuspendedAt.IsZero() {
+		a.SuspendedAt = at.UTC().Truncate(time.Millisecond)
+	}
+	return a
+}
+
+// Unmarked is the agent once store has refused its mark for good.
+func (a Agent) Unmarked(store string) Agent {
+	a.UnmarkedIn = store
+	return a
+}
+
+// Over is the agent once the store has taken the owner's own end of its mark (ActOver).
+func (a Agent) Over() Agent {
+	a.IsMarkOver = true
+	return a
+}
+
+// Adopts is the record of an agent that runs, by the record, once a mark stands that the record does not name (ActAdopt). The
+// record can be the one that is wrong: where it came back from before the suspend, the agent is frozen, and without its
+// mark nothing would wake it. So the owner starts the agent, which does nothing to one that runs, and owes that mark its
+// end from when the agent has reported back. A mark that nobody can decode is replaced by one with id.
+func (a Agent) Adopts(mark native.Mark, id, store string) Agent {
+	return Agent{State: AgentStarting, MarkID: cmp.Or(mark.ID, id), MarkStore: store, OperatorEndedAt: a.OperatorEndedAt}
+}
+
+// FoundSuspended is the record of the agent once the owner's runtime shows it suspended. Where no suspend of the record
+// explains that, the record is from before that suspend, or a suspend from before the record has only now taken effect.
+// Nothing in the store has to tell of it, since the mark can be lost as well. So the owner starts such an agent. What the
+// record says of an end by somebody else and of what is owed stays. "Suspending" explains no suspended agent: the owner
+// suspends one only once the record says so.
+func (a Agent) FoundSuspended() Agent {
+	if !a.IsDeleted && a.State != AgentSuspended {
+		a.State = AgentStarting
+	}
+	return a
+}
+
 // Marked is the agent once its open mark stands (ActMarked).
 func (a Agent) Marked() Agent {
 	a.MarkID, a.MarkStore, a.OpenID, a.OpenStore = a.OpenID, a.OpenStore, "", ""
@@ -259,7 +302,7 @@ func (a Agent) Start() Agent {
 // a call that the agent sent after it. Only one that is starting changes.
 func (a Agent) ReportBack() Agent {
 	if a.State == AgentStarting {
-		a.State, a.UnmarkedIn = AgentRunning, ""
+		a.State, a.UnmarkedIn, a.SuspendedAt = AgentRunning, "", time.Time{}
 	}
 	return a
 }
@@ -283,6 +326,9 @@ const (
 	ActMarked
 	// ActEnd is the mark ended.
 	ActEnd
+	// ActAdopt is a mark taken into the record that does not name it (Agent.Adopts), in the change that starts the agent.
+	// Where the owner has no such agent any more, the mark is ended instead.
+	ActAdopt
 	// ActStart is a suspended agent started. One that is suspending goes on working, and one that is
 	// starting already is not started again.
 	ActStart
@@ -315,6 +361,8 @@ func (a Act) String() string {
 		return "marked"
 	case ActEnd:
 		return "end"
+	case ActAdopt:
+		return "adopt"
 	case ActStart:
 		return "start"
 	case ActEnded:
@@ -348,16 +396,21 @@ func (a Act) String() string {
 // answered and been lost, and after a second write that answer would freeze the agent over mail that came in between. So
 // the suspend is given up where that mark is lost, or where two looks do not show it. The open mark of any other agent is
 // written again under the same id: such an agent is started once that mark stands, and no answer freezes it.
+//
+// An agent that starts without a mark of its own (FoundSuspended) gets one where the key holds none. Over an end no mark
+// goes again.
 func (a Agent) JudgeMark(store string, found Found, before *Found) Act {
 	mark, err := native.DecodeMark(found.Data)
 	isKnown := found.Data != nil && err == nil
 	switch {
 	case a.State == AgentRunning:
 		return a.judgeOwedEnd(found, isKnown, mark, before)
-	case a.MarkEndedAs != "":
+	case a.MarkEndedAs != "" || a.IsMarkOver:
 		return ActNone
 	case isKnown && a.isEndedBy(mark):
 		return ActEnded
+	case a.State == AgentStarting && a.EndID() == "" && isKnown && mark.State == native.MarkStateEnded:
+		return ActNone
 	case isKnown && mark.State == native.MarkStateStands && a.stands(mark.ID, store):
 		if mark.ID == a.OpenID && store != "" {
 			return ActMarked
@@ -386,6 +439,8 @@ func (a Agent) stands(id, store string) bool {
 func (a Agent) judgeOwedEnd(found Found, isKnown bool, mark native.Mark, before *Found) Act {
 	isEnded := isKnown && mark.State == native.MarkStateEnded
 	switch {
+	case found.Data != nil && !isEnded && !a.IsDeleted && !a.HasMark(mark.ID):
+		return ActAdopt
 	case found.Data != nil && !isEnded:
 		return ActEnd
 	case isEnded && a.isUnanswered(mark):

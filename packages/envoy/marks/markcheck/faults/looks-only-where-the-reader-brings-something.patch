@@ -34,9 +34,9 @@
  		})
  	}
 @@ -456,6 +464,11 @@
- 	err = l.follows(kind, still, looks, err)
+ 	err = l.follows(kind, still, brought, err)
  	newest := map[string]seen{}
- 	for _, look := range looks {
+ 	for _, look := range brought.Looks {
 +		if kind == native.MarkKindMark {
 +			l.mu.Lock()
 +			l.brought[look.Key.Session] = true

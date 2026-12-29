@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/marks/judge.go
 +++ b/packages/envoy/internal/fanout/marks/judge.go
-@@ -272,7 +272,7 @@
+@@ -275,7 +275,7 @@
  // waitsAnyway reports whether mail has to count as waiting whatever the numbers of the copies say.
  func (w *work) waitsAnyway() bool {
  	switch {

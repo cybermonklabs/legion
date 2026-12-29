@@ -1,11 +1,11 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -354,7 +354,7 @@
+@@ -405,7 +405,7 @@
  	switch {
  	case a.State == AgentRunning:
  		return a.judgeOwedEnd(found, isKnown, mark, before)
--	case a.MarkEndedAs != "":
-+	case a.MarkEndedAs != "" || found.Data != nil && err != nil:
+-	case a.MarkEndedAs != "" || a.IsMarkOver:
++	case a.MarkEndedAs != "" || a.IsMarkOver || found.Data != nil && err != nil:
  		return ActNone
  	case isKnown && a.isEndedBy(mark):
  		return ActEnded

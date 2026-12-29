@@ -352,7 +352,7 @@ module suspended_marks_owner_test {
     .then(marks("P")).then(do(copy(w, "F"))).then(answers("F")).then(hearsBoth("P")).then(do(loseQuietly(w, "a"))).then(goesDown)
     .expect(w.records.get("a").st == "suspended" and w.marks.get("a").st == "ended")
     .then(whole(operatorEnds(w, "a"), "O")).then(do(start(w, "P"))).then(learns("P")).then(asks("P", "mark"))
-    .expect(w.records.get("a").st == "starting")
+    .expect(w.records.get("a").st == "starting" and w.marks.get("a").st == "ended")
   // The operator runs his command twice before a service has read the first end.
   run operatorEndsTwiceTest = from(asleep).then(goesDown).then(whole(operatorEnds(w, "a"), "O")).then(whole(operatorEnds(w, "a"), "O"))
     .then(answers("F"))
