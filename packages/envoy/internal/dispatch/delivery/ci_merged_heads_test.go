@@ -309,7 +309,7 @@ func TestAMergeWhoseRecordReadFailsIsHandedBackAndKeptOnRedelivery(t *testing.T)
 	startIntake(t, intake)
 	awaitBoundDurable(t, client)
 
-	merge := closeEnvelope(105, head, true)
+	merge := withTestIDs(closeEnvelope(105, head, true), marksRepo, 105)
 	merge["head_repo"] = marksRepo
 	merge["title"] = "A change"
 	merge["body"] = "Follows ACME-1."
