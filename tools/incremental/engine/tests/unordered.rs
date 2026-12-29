@@ -102,16 +102,14 @@ fn a_unit_that_reads_where_a_unit_that_runs_writes_waits_for_it() {
     assert!(matches!(said["make"], Now::Runs(_)), "{said:?}");
     assert!(matches!(said["first"], Now::Holds(_)), "{said:?}");
     assert_eq!(said["use"], Now::Waits("make".to_owned()), "{said:?}");
-    // Here the run decides `use` before `make` writes `made.txt`, and keeps it on what it read before; the next run runs
-    // it. A run that decides it after `make` wrote runs it at once, as one does where the load of the project read
-    // `made.txt` and the units are decided again: what it does turns on the order, and so the status can't say.
-    // TO TURN ROUND once the run orders a unit after one at whose output an answer of its own rests: a run after one that
-    // ended well runs nothing, so this run runs `use` and the next keeps it.
+    // The run starts `make` as soon as it can and decides `use` after that, so it sees the new `made.txt` and runs at once.
+    // Nothing orders the two: in a project where `use` is decided before `make` starts, it is kept on what it read before,
+    // and the next run runs it. So the status can't say which.
     let ends = scratch.drive(&mut plugin);
-    assert_eq!(ends["use"], KEPT, "{ends:?}");
-    let next = scratch.drive(&mut plugin);
-    assert!(ran_for(&next["use"], &own("param", "use")), "{next:?}");
+    assert!(ran_for(&ends["use"], &own("param", "use")), "{ends:?}");
     assert_eq!(scratch.read("use.txt"), "used 2");
+    let next = scratch.drive(&mut plugin);
+    assert!(next.values().all(|end| *end == KEPT), "{next:?}");
 }
 
 #[test]

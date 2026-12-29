@@ -2747,3 +2747,33 @@ fn a_circle_of_needs_is_refused_before_anything_runs() {
     assert!(error.to_string().contains("need each other"), "{error}");
     assert!(!ran.get(), "a unit ran, though the build can never end");
 }
+
+/// Where a unit can start, the engine starts it before it decides about those that are ready later, and it goes on with these
+/// while that one runs. If it waited for the end first, all that it did not do before the start would come after it.
+#[test]
+fn the_others_are_decided_while_a_unit_runs() {
+    for jobs in [1, 4] {
+        let scratch = Scratch::new();
+        scratch.write("in", "1");
+        let mut units = vec![unit("changed"), unit("first"), needs("second", &["first"])];
+        units.extend((0..1000).map(|no| needs(&format!("other{no:04}"), &["second"])));
+        let run = |name: &str| done(name, vec![Asked::Alone(file(if name == "changed" { "in" } else { "same" }))]);
+        let mut plugin = Closures::new(units, |_, question| yes(question), run);
+        // It has room for more than one request, and the end of `changed` comes only when nothing else is left to do.
+        (plugin.takes, plugin.slowest) = (4, Some("changed".to_owned()));
+        runs_then_keeps(&scratch, &mut plugin);
+        scratch.write("in", "2");
+        plugin.asked.borrow_mut().clear();
+        plugin.started.borrow_mut().clear();
+        plugin.without_run.borrow_mut().clear();
+        plugin.asked_by_slowest = None;
+        let ends = drive(&mut scratch.engine(&mut plugin), &[], jobs).unwrap();
+        assert!(matches!(ends["changed"], End::Ran(..)), "{:?}", ends["changed"]);
+        assert_eq!(plugin.started.borrow().len(), 1, "only `changed` runs");
+        // Each unit that is kept is told with the number of starts before it.
+        let kept_later = plugin.without_run.borrow().iter().filter(|(started, _)| *started == 1).count();
+        assert!(kept_later >= 1001, "{jobs} at a time: only {kept_later} were decided after the start");
+        let (while_it_ran, all) = (plugin.asked_by_slowest.unwrap(), plugin.asked.borrow().len());
+        assert!(while_it_ran > 1000, "{jobs} at a time: only {while_it_ran} of {all} questions came before its end");
+    }
+}
