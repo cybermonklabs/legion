@@ -181,8 +181,11 @@ const FIT_STEPS = ["label", "dot", "tight", "kind", "when", "who"] as const;
 function overflows(line: HTMLElement): boolean {
   const right = line.getBoundingClientRect().right;
   for (const child of line.children) {
-    if (getComputedStyle(child).display === "none") continue;
+    const style = getComputedStyle(child);
+    if (style.display === "none") continue;
     if (child.getBoundingClientRect().right > right + 0.5) return true;
+    const spills = style.overflowX === "visible" && child.clientWidth > 0;
+    if (spills && child.scrollWidth > child.clientWidth + 0.5) return true;
   }
   return false;
 }
@@ -209,7 +212,12 @@ function useFitSteps(line: RefObject<HTMLElement | null>, drawn: string): void {
       fit();
     });
     watch.observe(fields);
-    return () => watch.disconnect();
+    const words = new MutationObserver(fit);
+    words.observe(element, { characterData: true, childList: true, subtree: true });
+    return () => {
+      watch.disconnect();
+      words.disconnect();
+    };
   }, [drawn, line]);
 }
 
@@ -248,8 +256,14 @@ function ByLine({
   readonly row: Row;
   readonly note: string | undefined;
 }): ReactNode {
+  const line = useRef<HTMLSpanElement | null>(null);
+  useFitSteps(line, `${row.state}|${note ?? ""}`);
   return (
-    <span className="col-span-full flex min-w-0 py-1 text-xs text-page-muted" data-tree-field="by">
+    <span
+      className="group/fit col-span-full flex min-w-0 py-1 text-xs text-page-muted"
+      data-tree-field="by"
+      ref={line}
+    >
       <span className="min-w-0">
         {row.state === "deleted" ? (
           <RemovedLine row={row} />
@@ -272,7 +286,7 @@ function ByLine({
       <span className="sr-only" data-tree-note={row.id} role="status">
         {note}
       </span>
-      <NarrowKind row={row} />
+      <NarrowKind fits={row.state === "deleted"} row={row} />
     </span>
   );
 }
