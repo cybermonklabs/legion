@@ -1,7 +1,8 @@
 kind: Changed
 body: |-
   `internal/visible` judges whether a session may see a copy of a message now, and cuts out what the text says of projects that the session may not see.
-  The listener's rule for private projects moved there, and the listener calls it: which messages it relays, withholds or gives back stays as before.
+  The listener calls it for private-project visibility and for the project facts used to judge expired mail, with no second private-project rule.
+  What the listener relays, withholds or gives back stays as before, except that a copy is no longer stored without its origin header where that header alone shows a GitHub, Slack, team or meeting event, or the daemon's input to a session, and only that header takes the copy past the server's max payload.
   The function also covers what no program asks it yet: a list of private projects that is not whole, members who see only some projects, the projects of a Slack channel, a team or a meeting, and the mail of a session that was replaced.
   Rights that are read-only or approve-only, or whose scope word opens no mail, get nothing.
 time: 2026-12-29T07:30:00Z

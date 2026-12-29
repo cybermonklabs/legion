@@ -120,10 +120,13 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 		{"no entry, no list", blind, "ses_unadmitted", infraEvent, nil, frameGiveBack},
 		{"no copy at all", nil, "ses_infra", privEvent, nil, framePass},
 	} {
-		got := relays(row.copied).privateWithholds(row.session, bus.SessionMessage{Subject: row.subject, Data: row.data})
+		msg := bus.SessionMessage{Subject: row.subject, Data: row.data}
+		relay := relays(row.copied)
+		got := relay.privateWithholds(row.session, msg)
 		if got.action != row.want {
 			t.Errorf("%s: action %d (%q), want %d", row.name, got.action, got.reason, row.want)
 		}
+		requireRecordedVerdict(t, row.name, relay, row.session, msg, got)
 	}
 }
 

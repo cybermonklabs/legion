@@ -6,7 +6,7 @@
 # must fail: TestJudge/quote-of-an-unnamed-project
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -172,7 +172,7 @@
+@@ -166,7 +166,7 @@
  	if err != nil || ofNone || copied.Text.Owner == "" {
  		return Verdict{Answer: Whole, Data: copied.Text.Data}
  	}
@@ -14,4 +14,4 @@
 +	return Verdict{Answer: Whole, Data: copied.Text.Data}
  }
  
- func cut(reader Reader, private PrivateList, text frameprojects.Text) Verdict {
+ // JudgeProjects judges named, the projects read from a copy. A non-nil readErr means that those facts

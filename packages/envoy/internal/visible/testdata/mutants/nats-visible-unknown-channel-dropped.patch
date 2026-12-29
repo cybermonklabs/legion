@@ -4,8 +4,8 @@
 # must fail: TestJudge/projects-not-stated
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -161,7 +161,7 @@
- 		worst = max(worst, reader.seesEvery(private))
+@@ -155,7 +155,7 @@
+ 		worst = max(worst, reader.seesBeyondRights())
  	}
  	if !copied.ProjectsKnown {
 -		worst = max(worst, min(unread, reader.seesEvery(private)))

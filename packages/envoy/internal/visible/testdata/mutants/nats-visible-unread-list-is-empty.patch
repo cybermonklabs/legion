@@ -4,7 +4,7 @@
 # must fail: TestJudge/mention-list-unread
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -226,8 +226,6 @@
+@@ -243,8 +243,6 @@
  		return unread
  	case named:
  		return seen

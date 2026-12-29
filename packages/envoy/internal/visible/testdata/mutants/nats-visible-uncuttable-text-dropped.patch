@@ -6,7 +6,7 @@
 # must fail: TestJudge/quote-that-cannot-be-cut-rights-unread
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -189,7 +189,7 @@
+@@ -206,7 +206,7 @@
  		quoteWaits = sees == unread
  		return sees == seen
  	})

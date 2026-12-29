@@ -148,17 +148,11 @@ func Judge(reader Reader, private PrivateList, copied Copy) Verdict {
 	if copied.TopicClosed || !reader.ScopeOpensMail {
 		return Verdict{Answer: Withheld}
 	}
-	named, err := copied.projects(reader)
+	named, err := copied.ProjectFacts(reader)
 	ofNone := err == nil && len(named)+len(copied.Projects) == 0
-	worst := reader.seesProjectsOf(copied, private)
+	worst := max(reader.seesProjectsOf(copied, private), reader.projectSight(private, named, err))
 	if reader.Member != FullMember && (copied.isOf(githubEvents) || ofNone && copied.ProjectsKnown && !reader.isAddressedBy(copied.Subject)) {
 		worst = max(worst, reader.seesBeyondRights())
-	}
-	for _, project := range named {
-		worst = max(worst, reader.sees(project, private))
-	}
-	if err != nil {
-		worst = max(worst, reader.seesEvery(private))
 	}
 	if !copied.ProjectsKnown {
 		worst = max(worst, min(unread, reader.seesEvery(private)))
@@ -173,6 +167,29 @@ func Judge(reader Reader, private PrivateList, copied Copy) Verdict {
 		return Verdict{Answer: Whole, Data: copied.Text.Data}
 	}
 	return cut(reader, private, copied.Text)
+}
+
+// JudgeProjects judges named, the projects read from a copy. A non-nil readErr means that those facts
+// could not be read, so any project can decide whether the copy may be shown.
+func JudgeProjects(reader Reader, private PrivateList, named []string, readErr error) Verdict {
+	switch reader.projectSight(private, named, readErr) {
+	case hidden:
+		return Verdict{Answer: Withheld, Err: readErr}
+	case unread:
+		return Verdict{Answer: NotNow}
+	}
+	return Verdict{Answer: Whole}
+}
+
+func (r Reader) projectSight(private PrivateList, named []string, readErr error) sight {
+	worst := seen
+	for _, project := range named {
+		worst = max(worst, r.sees(project, private))
+	}
+	if readErr != nil {
+		worst = max(worst, r.seesEvery(private))
+	}
+	return worst
 }
 
 func cut(reader Reader, private PrivateList, text frameprojects.Text) Verdict {

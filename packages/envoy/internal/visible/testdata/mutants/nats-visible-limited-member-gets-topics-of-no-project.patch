@@ -3,7 +3,7 @@
 # must fail: TestJudge/limited-other-topic-of-no-project
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -304,7 +304,7 @@
+@@ -321,7 +321,7 @@
  }
  
  func (r Reader) isAddressedBy(subject string) bool {

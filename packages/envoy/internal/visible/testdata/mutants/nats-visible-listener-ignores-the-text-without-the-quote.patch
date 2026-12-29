@@ -3,7 +3,7 @@
 # must fail: TestThePrivateRuleCutsWhatItsReaderMayNotSee
 --- a/packages/envoy/cmd/listener/private_frames.go
 +++ b/packages/envoy/cmd/listener/private_frames.go
-@@ -57,7 +57,7 @@
+@@ -38,7 +38,7 @@
  	switch {
  	case verdict.Answer == visible.Whole:
  		return framePasses()

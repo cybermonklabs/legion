@@ -3,7 +3,7 @@
 # must fail: TestJudge/own-project-list-partial
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -222,8 +222,6 @@
+@@ -239,8 +239,6 @@
  	switch {
  	case !named && public == hidden:
  		return hidden

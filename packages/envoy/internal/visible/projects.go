@@ -10,7 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
-func (c Copy) projects(reader Reader) ([]string, error) {
+// ProjectFacts returns the projects of the copy's subjects and text for reader. An error means that
+// those facts cannot place the copy in a project, so any project can decide whether it may be shown.
+func (c Copy) ProjectFacts(reader Reader) ([]string, error) {
 	text := c.Text
 	form, isForm := contracts.PerSessionFormOf(c.Subject)
 	agent := strings.HasPrefix(c.Subject, contracts.AgentTopicPrefix)

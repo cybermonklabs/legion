@@ -7,7 +7,7 @@
 # must fail: TestJudge/limited-team-topic-on-own-subject
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -289,7 +289,7 @@
+@@ -306,7 +306,7 @@
  
  func (c Copy) isOf(kind eventKind) bool {
  	return slices.Contains(kind.sources, c.Text.Source) || slices.ContainsFunc(kind.topics, func(prefix string) bool {

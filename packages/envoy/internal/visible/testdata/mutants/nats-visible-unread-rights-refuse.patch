@@ -4,7 +4,7 @@
 # must fail: TestJudge/ambiguous-text-rights-unread
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -230,10 +230,8 @@
+@@ -247,10 +247,8 @@
  		return unread
  	case !slices.Contains(private.Projects, project):
  		return public

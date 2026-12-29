@@ -1,21 +1,5 @@
 package main
 
-// private_frames.go is the relay's half of the private rule (private_projects.go) on every
-// listener but an edge one: a frame of a private project reaches a session registered with a broker
-// token only where that token names the project, so a topic the session stored before the project
-// became private, a wildcard such as notifications.dispatch.issue.> among them, and a role it
-// claimed then hand it nothing of the project from that moment, not from its next registration. A
-// session registered with no broker token is a service's and is relayed every frame.
-//
-// The token's projects are read from the session's replicated entry (session.SessionEntry.Projects,
-// BrokerToken and CredentialAt), which every registration and every role claim that lands with a
-// broker token writes, and which a registration refused for a private project's topic over a
-// missing interest row narrows to the projects its token names (dropRefusedStored), never from
-// memory of this replica: one task relays every session consumer of a machine id, and the
-// registration may have reached another replica, or this one before a restart. The replica reads
-// that entry from its session cache, so a credential another replica writes takes effect here once
-// the cache's watcher delivers it.
-
 import (
 	"encoding/json"
 
@@ -37,12 +21,9 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 	if m.private == nil {
 		return framePasses()
 	}
-	var held sessionScope
-	if entry, err := m.sessions.Get(sessionID); err == nil {
-		held = entryScope(entry)
-		if held.known && !entry.BrokerToken && len(entry.Projects) == 0 {
-			return framePasses()
-		}
+	held, service := m.privateScope(sessionID)
+	if service {
+		return framePasses()
 	}
 	var private visible.PrivateList
 	if projects, readable := m.private.current(); readable {
@@ -66,4 +47,13 @@ func privateFrameVerdict(held sessionScope, private visible.PrivateList, scope c
 		return frameGivesBack()
 	}
 	return frameDrops(withheldPrivateProject)
+}
+
+func (m *sessionRelays) privateScope(sessionID string) (scope sessionScope, service bool) {
+	entry, err := m.sessions.Get(sessionID)
+	if err != nil {
+		return sessionScope{}, false
+	}
+	scope = entryScope(entry)
+	return scope, scope.known && !entry.BrokerToken && len(entry.Projects) == 0
 }

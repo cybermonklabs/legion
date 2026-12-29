@@ -4,7 +4,7 @@
 # must fail: TestJudge/instruction-to-the-replaced-session-on-its-agent-subject
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -297,7 +297,7 @@
+@@ -314,7 +314,7 @@
  	if len(sessions) == 0 {
  		return false
  	}

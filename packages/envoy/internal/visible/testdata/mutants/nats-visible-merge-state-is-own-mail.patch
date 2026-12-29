@@ -4,11 +4,11 @@
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
 @@ -151,7 +151,7 @@
- 	named, err := copied.projects(reader)
+ 	named, err := copied.ProjectFacts(reader)
  	ofNone := err == nil && len(named)+len(copied.Projects) == 0
- 	worst := reader.seesProjectsOf(copied, private)
+ 	worst := max(reader.seesProjectsOf(copied, private), reader.projectSight(private, named, err))
 -	if reader.Member != FullMember && (copied.isOf(githubEvents) || ofNone && copied.ProjectsKnown && !reader.isAddressedBy(copied.Subject)) {
 +	if reader.Member != FullMember && (copied.isOf(githubEvents) && !strings.HasPrefix(copied.Subject, native.GithubMergeStatePrefix) || ofNone && copied.ProjectsKnown && !reader.isAddressedBy(copied.Subject)) {
  		worst = max(worst, reader.seesBeyondRights())
  	}
- 	for _, project := range named {
+ 	if !copied.ProjectsKnown {

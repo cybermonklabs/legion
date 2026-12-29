@@ -12,4 +12,4 @@
 +	if copied.TopicClosed {
  		return Verdict{Answer: Withheld}
  	}
- 	named, err := copied.projects(reader)
+ 	named, err := copied.ProjectFacts(reader)

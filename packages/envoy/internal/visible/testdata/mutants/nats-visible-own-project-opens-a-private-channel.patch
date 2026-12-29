@@ -5,7 +5,7 @@
 # must fail: TestJudge/limited-channel-of-an-own-project-list-partial
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -264,7 +264,10 @@
+@@ -281,7 +281,10 @@
  func (r Reader) seesProjectsOf(copied Copy, private PrivateList) sight {
  	worst, public := seen, r.seesBeyondRights()
  	if copied.isOf(channelEvents) {

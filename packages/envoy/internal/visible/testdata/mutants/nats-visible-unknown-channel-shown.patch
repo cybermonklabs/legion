@@ -4,13 +4,13 @@
 # must fail: TestJudge/projects-not-stated
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -159,9 +159,6 @@
+@@ -154,9 +154,6 @@
+ 	if reader.Member != FullMember && (copied.isOf(githubEvents) || ofNone && copied.ProjectsKnown && !reader.isAddressedBy(copied.Subject)) {
+ 		worst = max(worst, reader.seesBeyondRights())
  	}
- 	if err != nil {
- 		worst = max(worst, reader.seesEvery(private))
--	}
 -	if !copied.ProjectsKnown {
 -		worst = max(worst, min(unread, reader.seesEvery(private)))
- 	}
+-	}
  	switch worst {
  	case hidden:
+ 		return Verdict{Answer: Withheld, Err: err}

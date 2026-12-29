@@ -3,7 +3,7 @@
 # must fail: TestJudge/origin-of-a-private-project
 --- a/packages/envoy/internal/visible/projects.go
 +++ b/packages/envoy/internal/visible/projects.go
-@@ -37,9 +37,6 @@
+@@ -39,9 +39,6 @@
  	}
  	if !agent {
  		named = append(named, contracts.SubjectProjects(c.Subject)...)

@@ -3,7 +3,7 @@
 # must fail: TestJudge/quote-of-an-unnamed-project-list-unread
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -186,7 +186,6 @@
+@@ -203,7 +203,6 @@
  		return sees == seen
  	}, func() bool {
  		sees := reader.seesEvery(private)

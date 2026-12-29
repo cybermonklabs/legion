@@ -5,7 +5,7 @@
 # must fail: TestJudge/inherited-private-event
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -231,7 +231,7 @@
+@@ -248,7 +248,7 @@
  	case !slices.Contains(private.Projects, project):
  		return public
  	case r.RightsKnown:

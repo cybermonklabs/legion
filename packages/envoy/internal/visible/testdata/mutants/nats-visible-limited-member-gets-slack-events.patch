@@ -6,7 +6,7 @@
 # must fail: TestJudge/limited-slack-source-on-own-subject
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -264,9 +264,6 @@
+@@ -281,9 +281,6 @@
  func (r Reader) seesProjectsOf(copied Copy, private PrivateList) sight {
  	worst, public := seen, r.seesBeyondRights()
  	if copied.isOf(channelEvents) {
