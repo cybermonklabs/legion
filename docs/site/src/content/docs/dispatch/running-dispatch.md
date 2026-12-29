@@ -653,8 +653,9 @@ the pass ends, in place of the attempt before it. A pass records nothing when it
 nothing and met no failure: for example, the sweep before NATS connects, an architecture import
 with no source to read, or a delivery reconcile with no delivery settings, no pull request to read
 again and no repository a project defaults to. While a server runs the delivery intake,
-a push of a source's branch imports that source at once, and the architecture import reads a
-source only once an hour has passed since its last successful sync,
+a push of a source's branch imports that source at once. The architecture import leaves a source
+alone for an hour after its last sync, if that sync succeeded, and reads at each pass a source
+whose last sync failed for another reason than its notes,
 so while pushes keep every source synced its newest attempt can be any age on a healthy server.
 A sync refuses the notes when one does not parse or a note or the set is over its size limit;
 while the architecture folder keeps its tree, a later sync by a server of the same version records

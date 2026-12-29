@@ -299,8 +299,7 @@ passes. Dispatch serves while NATS is down or refuses its credential, so a
 `200` alone would keep an image whose NATS connection fails; such an image is
 rolled back instead, as it was when Dispatch exited at boot without NATS. A
 NATS outage fails the check for the previous image too, so its rollback then
-reports that it did not become healthy. After health succeeds, the deployer
-reads `DISPATCH_SERVER_URL` from `compose/.env` and checks that `/auth/start`
+reports that it did not become healthy. After health succeeds, the deployer checks that `/auth/start`
 emits exactly `$DISPATCH_SERVER_URL/auth/callback`. It persists the new
 `ENVOY_IMAGE_TAG` only after both checks. A pull that fails changes no container.
 A deploy that fails after the new image starts restores the previous reference and restarts
