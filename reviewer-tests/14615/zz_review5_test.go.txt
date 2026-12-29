@@ -1,0 +1,77 @@
+package main
+
+import (
+	"fmt"
+	"math"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// One message is owed to so many stopped sessions that reading their floors outlasts the walk's half of a cycle.
+func TestReviewAWidelyFollowedMessageIsRecordedInTheEnd(t *testing.T) {
+	const followers, roundTrip = 640, 400 * time.Millisecond
+	const topic = "notifications.team.review-popular"
+	ctx := testwait.Context(t)
+	rig, proxy, _ := reviewWideRig(t)
+	var records storedRecords
+	name := func(i int) string { return fmt.Sprintf("ses_review_follower_%04d", i) }
+	for i := range followers {
+		records.follows(name(i), []string{topic}, time.Now())
+	}
+	fillBuckets(t, testnats.Connect(t, rig.url), records)
+	if observed, err := rig.deps.known.Observe(ctx, untilGiveUp(t)); err != nil || !observed.CaughtUp {
+		t.Fatalf("SETUP: %+v %v", observed, err)
+	}
+	message := rig.store(t, topic)
+	start := time.Now().Add(walkedAge)
+	for cycle := 1; cycle <= 3; cycle++ {
+		proxy.SetLatency(roundTrip)
+		began := time.Now()
+		err := rig.relays.walkExpiry(ctx, start.Add(time.Duration(cycle)*presenceInterval))
+		took := time.Since(began)
+		proxy.SetLatency(0)
+		recorded := 0
+		for i := range followers {
+			if record, found, err := rig.deps.known.Read(ctx, name(i)); err == nil && found && record.Expiry != nil && len(record.Expiry.Owed) > 0 {
+				recorded++
+			}
+		}
+		t.Logf("cycle %d took %s: %d of %d followers recorded, place %d, message %d: %v", cycle, took.Round(time.Millisecond), recorded, followers, rig.readPlace(t).Through, message, err)
+		if cycle == 3 && recorded == 0 {
+			t.Errorf("three cycles recorded nobody, so the next one starts again from nothing")
+		}
+	}
+}
+
+// A refill meets a message that the server cannot load, with other sessions' mail between it and the settled one. The
+// front then passes that other mail alone, and the session has lost nothing.
+func TestReviewAStuckRefillTellsNoLossWhileItsMessageIsStored(t *testing.T) {
+	rig, misses := missedReadsRig(t)
+	rig.join(t, expirySession)
+	settled := rig.store(t, rig.inbox())
+	var between uint64
+	for range 3 {
+		between = rig.storeBeside(t)
+	}
+	next := rig.store(t, rig.inbox())
+	rig.pass(t, walkedAge)
+	rig.requireOwed(t, "SETUP: after the walk", settled)
+	misses.add(missedRead{sequence: settled + 1, subject: rig.inbox(), asks: pastEveryMessage, times: math.MaxInt})
+	rig.relays.settleAnswered(rig.sessionID, session.ExpiryKey{StreamID: rig.streamID(t), Sequence: settled})
+	t.Logf("the search's place is %+v; the unloadable message is %d", rig.readExpiry(t, rig.sessionID).Open, next)
+	rig.ageOut(t, between)
+	told := 0
+	for range 4 {
+		if rig.comeBack(t, expiryReturn{resume: &rig.resume}).gap {
+			told++
+		}
+	}
+	t.Logf("an older host is told %d times in 4 registrations while %d is still stored", told, next)
+	if told != 0 {
+		t.Errorf("the session lost nothing and was told %d times", told)
+	}
+}

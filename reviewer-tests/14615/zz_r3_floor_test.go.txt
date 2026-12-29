@@ -1,0 +1,153 @@
+package main
+
+import (
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func zzRecreate(t *testing.T, js natsgo.JetStreamContext) {
+	info, err := js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Errorf("info: %v", err)
+		return
+	}
+	for key, value := range info.Config.Metadata {
+		if len(value) == 32 {
+			info.Config.Metadata[key] = strings.Repeat("ab", 16)
+		}
+	}
+	if err := js.DeleteStream(bus.Stream); err != nil {
+		t.Errorf("delete: %v", err)
+	}
+	if _, err := js.AddStream(&info.Config); err != nil {
+		t.Errorf("add: %v", err)
+	}
+}
+
+func TestZZAFloorOfTheOldStreamOnTheNewOne(t *testing.T) {
+	for _, between := range []bool{false, true} {
+		t.Run(map[bool]string{false: "stream replaced after the stop", true: "stream replaced between the two reads"}[between], func(t *testing.T) {
+			ctx := testwait.Context(t)
+			url := testnats.URL(t)
+			proxy := testnats.StartProxy(t, url)
+			client := relayRigClient(t, proxy.URL(), bus.WithKeepInterval(backgroundReadsHeld))
+			rig := expiryRigOn(t, newRelayRigUnownedOn(t, client, proxy.URL(), relayPauseFirst, relayPauseMax))
+			direct := testnats.Connect(t, url)
+			js, err := direct.JetStream()
+			if err != nil {
+				t.Fatal(err)
+			}
+			rig.join(t, "ses_zz_floor")
+			standIn := rig.attach(t, answerDone)
+			var read uint64
+			for range 5 {
+				rig.store(t, rig.inbox())
+				read = rig.finish(t, standIn)
+			}
+			old := rig.streamID(t)
+			awaitSessionConsumerStored(t, direct, rig.sessionID)
+			if between {
+				var once atomic.Bool
+				if _, err := direct.Subscribe("$JS.API.CONSUMER.INFO."+bus.Stream+".>", func(m *natsgo.Msg) {
+					if once.CompareAndSwap(false, true) {
+						time.Sleep(100 * time.Millisecond)
+						go zzRecreate(t, js)
+					}
+				}); err != nil {
+					t.Fatal(err)
+				}
+				direct.Flush()
+				proxy.SetLatency(1500 * time.Millisecond)
+			}
+			rig.deps.consumers.keepSettledPosition(ctx, rig.sessionID)
+			proxy.SetLatency(0)
+			standIn.close()
+			if !between {
+				zzRecreate(t, js)
+			}
+			fresh := rig.streamID(t)
+			t.Logf("read through %d; stream %s, then %s; settled %+v", read, old, fresh, rig.readExpiry(t, rig.sessionID).Settled)
+			if fresh == old {
+				t.Fatal("SETUP: the stream's identity did not change")
+			}
+			rig.pass(t, 0)
+			lost := rig.store(t, rig.inbox())
+			rig.pass(t, walkedAge)
+			t.Logf("new mail %d; owed %v", lost, expirySequences(rig.readExpiry(t, rig.sessionID).Owed))
+			beside := rig.storeBeside(t)
+			rig.ageOut(t, beside)
+			answer := rig.comeBack(t, expiryReturn{confirms: true})
+			t.Logf("back: gap %t key %+v", answer.gap, answer.key)
+			if !answer.gap {
+				t.Errorf("message %d of the new stream expired unread and the session is told nothing", lost)
+			}
+		})
+	}
+}
+
+func TestZZTheFirstNoticeOfAHostThatConfirms(t *testing.T) {
+	for _, held := range []bool{false, true} {
+		t.Run(map[bool]string{false: "as it comes", true: "the relay first"}[held], func(t *testing.T) {
+			probe := &bucketWriteProbe{}
+			rig := expiryRigOn(t, expiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
+			rig.join(t, "ses_zz_mode")
+			standIn := rig.attach(t, func(relayedFrame) []string { return nil })
+			lost := rig.store(t, rig.inbox())
+			t.Logf("the old host is sent %d and dies without an answer", standIn.receive(t, 1)[0].seq)
+			rig.pass(t, walkedAge)
+			rig.requireOwed(t, "SETUP", lost)
+			rig.ageOut(t, lost)
+			next := rig.store(t, rig.inbox())
+			_ = next
+			if held {
+				var once atomic.Bool
+				rig.deps.afterRegistrationUnlock = func(string) {
+					if !once.CompareAndSwap(false, true) {
+						return
+					}
+					for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+						record, ok := rig.deps.known.Get(rig.sessionID)
+						if ok && record.Expiry != nil && len(record.Expiry.Reports)+len(record.Expiry.Lost) == 0 && !record.Expiry.Owes(session.ExpiryKey{StreamID: rig.streamID(t), Sequence: lost}) {
+							t.Logf("HOLD: the relay told and cleared the loss before the registration's record write")
+							return
+						}
+					}
+					t.Logf("HOLD: ran out; the relay did not clear the loss")
+				}
+			}
+			first := rig.comeBack(t, expiryReturn{epoch: "epoch-2", confirms: true})
+			t.Logf("first registration that confirms: gap %t key %+v", first.gap, first.key)
+			for end := time.After(3 * time.Second); end != nil; {
+				select {
+				case frame := <-standIn.frames:
+					t.Logf("frame of %d: headers %v", frame.seq, frame.msg.Header)
+				case <-end:
+					end = nil
+				}
+			}
+			standIn.close()
+			probe.set(func() { probe.beforeSend = nil })
+			record := rig.readExpiry(t, rig.sessionID)
+			t.Logf("entry: confirms %t; record: reports %+v lost %+v owed %+v", rig.entryConfirms(t), record.Reports, record.Lost, record.Owed)
+			again := rig.comeBack(t, expiryReturn{epoch: "epoch-3", confirms: true})
+			t.Logf("the host died before it showed the frame, and is back: gap %t key %+v", again.gap, again.key)
+			second := startSessionStandIn(t, rig.url, rig.sessionID, answerDone)
+			told := again.gap
+			for _, frame := range second.collect(t, 1, 15*time.Second) {
+				t.Logf("frame of %d: headers %v", frame.seq, frame.msg.Header)
+				told = told || frame.msg.Header.Get("Envoy-Gap") != ""
+			}
+			if !told {
+				t.Errorf("the loss of %d is told by no key and no frame", lost)
+			}
+		})
+	}
+}

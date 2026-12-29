@@ -1,0 +1,68 @@
+package main
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/session"
+)
+
+func TestZZAnAnswerIsWholeBeforeItsNoticeEnds(t *testing.T) {
+	const hold = 3 * time.Second
+	for _, limit := range []time.Duration{0, 2 * time.Second} {
+		t.Run(map[bool]string{true: "a client with no limit", false: "a client that gives up before the write ends"}[limit == 0], func(t *testing.T) {
+			probe := &bucketWriteProbe{}
+			rig := expiryRigOn(t, expiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
+			rig.join(t, expirySession)
+			lost := rig.store(t, rig.inbox())
+			rig.pass(t, walkedAge)
+			rig.ageOut(t, lost)
+			server := httptest.NewServer(rig.mux)
+			t.Cleanup(server.Close)
+			var writes atomic.Int32
+			probe.set(func() {
+				probe.beforeSend = func(kind, key string) error {
+					n := writes.Add(1)
+					record, _ := rig.deps.known.Get(rig.sessionID)
+					if record.Expiry != nil && len(record.Expiry.Reports) > 0 {
+						t.Logf("HOLD: write %d (%s) after the notice is held for %s", n, kind, hold)
+						time.Sleep(hold)
+					}
+					return nil
+				}
+			})
+			ctx := context.Background()
+			if limit > 0 {
+				limited, cancel := context.WithTimeout(ctx, limit)
+				defer cancel()
+				ctx = limited
+			}
+			began := time.Now()
+			request, _ := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/v1/interests/subscribe", strings.NewReader(rig.registration(t, expiryReturn{epoch: "epoch-2"})))
+			response, err := http.DefaultClient.Do(request)
+			var body []byte
+			headers := time.Since(began)
+			if err == nil {
+				body, err = io.ReadAll(response.Body)
+				response.Body.Close()
+			}
+			got := err == nil && strings.Contains(string(body), `"gap":true`)
+			t.Logf("headers after %s, whole answer after %s: the client has the gap %t (%v)", headers.Round(time.Millisecond), time.Since(began).Round(time.Millisecond), got, err)
+			time.Sleep(hold + time.Second)
+			probe.set(func() { probe.beforeSend = nil })
+			record := rig.readExpiry(t, rig.sessionID)
+			t.Logf("record: reports %+v lost %+v", record.Reports, record.Lost)
+			again := rig.comeBack(t, expiryReturn{epoch: "epoch-3"})
+			t.Logf("the client registers again: gap %t", again.gap)
+			if !got && !again.gap {
+				t.Errorf("the client never had the answer, and the loss of %d is told no more", lost)
+			}
+		})
+	}
+}

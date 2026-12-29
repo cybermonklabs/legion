@@ -1,0 +1,76 @@
+package main
+
+import (
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func zzEntryOfAnotherListener(t *testing.T, rig *expiryRig) {
+	t.Helper()
+	kv, err := rig.harness.client.JS().KeyValue(bus.SessionBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := kv.Get(rig.sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := map[string]json.RawMessage{}
+	if err := json.Unmarshal(stored.Value(), &entry); err != nil {
+		t.Fatal(err)
+	}
+	entry["confirms_gap"] = json.RawMessage("true")
+	if _, err := kv.Update(rig.sessionID, mustJSON(t, entry), stored.Revision()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestZZARelayWhoseCopyOfTheEntryIsOld(t *testing.T) {
+	for _, stale := range []bool{false, true} {
+		t.Run(map[bool]string{false: "control: its copy has the new entry", true: "its copy is behind"}[stale], func(t *testing.T) {
+			rig := newExpiryRig(t)
+			lost := rig.store(t, rig.inbox())
+			rig.pass(t, walkedAge)
+			rig.requireOwed(t, "SETUP", lost)
+			rig.ageOut(t, lost)
+			if stale {
+				rig.deps.sessions.StopWatch()
+			}
+			zzEntryOfAnotherListener(t, rig)
+			if !stale {
+				testwait.Eventually(t, "SETUP: the copy to take the entry", func() bool {
+					entry, err := rig.deps.sessions.Get(rig.sessionID)
+					return err == nil && entry.ConfirmsGap
+				})
+			}
+			entry, err := rig.deps.sessions.Get(rig.sessionID)
+			t.Logf("copy says confirms %t (%v); bucket says %t", entry.ConfirmsGap, err, rig.entryConfirms(t))
+			if err != nil || entry.ConfirmsGap == stale {
+				t.Fatal("SETUP: the copy is not as the row wants it")
+			}
+			host := rig.attach(t, func(relayedFrame) []string { return nil })
+			rig.store(t, rig.inbox())
+			frame := host.receive(t, 1)[0]
+			t.Logf("the new host's first frame: %v", frame.msg.Header)
+			time.Sleep(2 * time.Second)
+			host.close()
+			record := rig.readExpiry(t, rig.sessionID)
+			t.Logf("record after it: reports %+v lost %+v", record.Reports, record.Lost)
+			again := rig.comeBack(t, expiryReturn{epoch: "epoch-3", confirms: true})
+			t.Logf("the host died before it showed the frame, and is back: gap %t key %+v", again.gap, again.key)
+			told := again.gap
+			second := startSessionStandIn(t, rig.url, rig.sessionID, answerDone)
+			for _, frame := range second.collect(t, 1, 15*time.Second) {
+				t.Logf("frame of %d: %v", frame.seq, frame.msg.Header)
+				told = told || frame.msg.Header.Get(bus.RelayHeaderGap) != ""
+			}
+			if !told {
+				t.Errorf("the loss of %d is told by no key and no frame", lost)
+			}
+		})
+	}
+}

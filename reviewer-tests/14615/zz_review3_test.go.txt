@@ -1,0 +1,104 @@
+package main
+
+import (
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// One session with many topics reads the message it was owed and stops. The next message for it must not hold the walk
+// before the mail of another session.
+func TestReviewOneWideSessionHoldsTheWalkForAllOthers(t *testing.T) {
+	for _, row := range []struct {
+		topics    int
+		roundTrip time.Duration
+	}{{5, 10 * time.Millisecond}, {682, 10 * time.Millisecond}, {2015, 2 * time.Millisecond}, {2015, 10 * time.Millisecond}} {
+		t.Run(fmt.Sprintf("%d topics at %s", row.topics, row.roundTrip), func(t *testing.T) {
+			ctx := testwait.Context(t)
+			rig, proxy, leave := reviewWideRig(t)
+			const other = "ses_review_other"
+			const otherTopic = "notifications.team.review-other"
+			rig.join(t, other, otherTopic)
+			leave()
+
+			topics := make([]string, row.topics)
+			for i := range topics {
+				topics[i] = fmt.Sprintf("notifications.team.review-wide-%04d", i)
+			}
+			rig.join(t, "ses_review_wide", topics...)
+			first := rig.store(t, topics[0])
+			start := time.Now().Add(walkedAge)
+			if err := rig.relays.walkExpiry(ctx, start); err != nil {
+				t.Fatalf("SETUP: first walk: %v", err)
+			}
+			t.Logf("before it reads, the wide session is owed %v", expirySequences(rig.readExpiry(t, "ses_review_wide").Owed))
+			rig.storeBeside(t)
+			rig.deps.clock, rig.relays.clock, rig.deps.consumers.clock = clock.Real(), clock.Real(), clock.Real()
+			proxy.SetLatency(row.roundTrip)
+			standIn := rig.attach(t, answerDone)
+			if read := rig.finish(t, standIn); read != first {
+				t.Fatalf("SETUP: read %d, want %d", read, first)
+			}
+			standIn.close()
+			leave()
+			proxy.SetLatency(0)
+			held := rig.readExpiry(t, "ses_review_wide")
+			t.Logf("after it stopped: owed %v settled %+v open %+v", expirySequences(held.Owed), held.Settled, held.Open)
+
+			wide := rig.store(t, topics[1])
+			lost := rig.store(t, otherTopic)
+			for cycle := 1; cycle <= 3; cycle++ {
+				proxy.SetLatency(row.roundTrip)
+				began := time.Now()
+				err := rig.relays.walkExpiry(ctx, start.Add(time.Duration(cycle)*presenceInterval))
+				took := time.Since(began)
+				proxy.SetLatency(0)
+				t.Logf("cycle %d took %s: place %d, wide session's mail %d, other session's mail %d: %v", cycle, took.Round(time.Millisecond), rig.readPlace(t).Through, wide, lost, err)
+			}
+			if place := rig.readPlace(t).Through; place < lost {
+				t.Errorf("after 3 cycles the walk stands at %d, before %d: the other session's mail %d is recorded for nobody", place, wide, lost)
+			}
+			rig.ageOut(t, lost)
+			answer := rig.comeBackAs(t, other, otherTopic)
+			t.Logf("the other session comes back without a resume point: gap %t key %+v", answer.gap, answer.key)
+			if answer.key == nil {
+				t.Fatalf("the other session is not told of %d", lost)
+			}
+			holds := false
+			for _, key := range rig.reported(t, other, *answer.key) {
+				t.Logf("the notice covers %+v", key)
+				holds = holds || key.Sequence == lost
+			}
+			if !holds {
+				t.Errorf("the other session's notice does not cover %d", lost)
+			}
+		})
+	}
+}
+
+func (r *expiryRig) comeBackAs(t *testing.T, sessionID string, topics ...string) expiryAnswer {
+	t.Helper()
+	r.sessionID = sessionID
+	return r.comeBack(t, expiryReturn{topics: topics, confirms: true})
+}
+
+// reviewWideRig is expiryReadAheadRig with a stop that reads the server past the proxy.
+func reviewWideRig(t *testing.T) (*expiryRig, *testnats.Proxy, func()) {
+	t.Helper()
+	url := testnats.URL(t)
+	proxy := testnats.StartProxy(t, url)
+	client := relayRigClient(t, proxy.URL(), bus.WithKeepInterval(backgroundReadsHeld))
+	rig := expiryRigOn(t, newRelayRigUnownedOn(t, client, proxy.URL(), relayPauseFirst, relayPauseMax))
+	direct := testnats.Connect(t, url)
+	return rig, proxy, func() {
+		t.Helper()
+		awaitSessionConsumerStored(t, direct, rig.sessionID)
+		rig.deregister(t, rig.sessionID, "")
+		rig.awaitNoConsumer(t, rig.sessionID)
+	}
+}

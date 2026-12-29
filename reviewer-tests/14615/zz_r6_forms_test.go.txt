@@ -1,0 +1,56 @@
+package main
+
+import (
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestZZFormsOfACIFollow(t *testing.T) {
+	reference, receipt := expiryCIMail(t)
+	const base = "notifications.github.acme.widgets.ci."
+	for _, topic := range []string{base + ">", reference.Topic, base + "workflow_job.*", base + "workflow_job.>", base + "*.completed", base + "*.*"} {
+		t.Run(topic, func(t *testing.T) {
+			rig := newExpiryRig(t, topic)
+			rig.storeRaw(t, reference.Topic, marshalListenerEnvelope(t, reference))
+			last := rig.storeRaw(t, receipt.Topic, marshalListenerEnvelope(t, receipt))
+			rig.pass(t, walkedAge)
+			rig.ageOut(t, last)
+			back := expiryReturn{topics: []string{topic}, resume: &rig.resume, confirms: true}
+			first := rig.comeBack(t, back)
+			t.Logf("zz_r6 %s: told %t", topic, first.gap)
+			if first.gap {
+				rig.requireNoLoss(t, "at its confirmation", back.confirming(first.key))
+			}
+		})
+	}
+}
+
+func TestZZFactsThatAnotherBuildWrote(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		changes bool
+	}{{"the same facts", false}, {"facts of a build with another rule", true}} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newExpiryRig(t)
+			first, second := rig.storeProjectMail(t, "ACME"), rig.storeProjectMail(t, "ACME")
+			rig.pass(t, walkedAge)
+			rig.requireOwed(t, "after the walk", first)
+			if row.changes {
+				if err := rig.deps.known.UpdateExpiry(testwait.Context(t), rig.sessionID, func(record *session.KnownSession, _ uint64) error {
+					facts := &record.Expiry.Owed[0].AccessFacts
+					facts.EdgeRules = append(append([]session.ExpiryAccessRule{}, facts.EdgeRules...), session.ExpiryAccessRule{Project: "ACME"})
+					return nil
+				}); err != nil {
+					t.Fatalf("SETUP: %v", err)
+				}
+			}
+			rig.answered(t, first)
+			rig.pass(t, walkedAge)
+			rig.ageOut(t, second)
+			answer := rig.comeBack(t, expiryReturn{resume: &rig.resume, confirms: true})
+			t.Logf("zz_r6 %s: the second message, expired unread, is told %t", row.name, answer.gap)
+		})
+	}
+}

@@ -1,0 +1,73 @@
+package main
+
+import (
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// A session with many topics loses one message that the walk had recorded for it, and comes back.
+func TestReviewAWideSessionIsToldOfItsLoss(t *testing.T) {
+	for _, row := range []struct {
+		topics    int
+		roundTrip time.Duration
+	}{{5, 10 * time.Millisecond}, {24, 0}, {64, 0}, {157, 0}, {24, 10 * time.Millisecond}, {64, 10 * time.Millisecond}, {157, 10 * time.Millisecond}, {24, 2 * time.Millisecond}, {64, 2 * time.Millisecond}, {157, 2 * time.Millisecond}, {255, 2 * time.Millisecond}, {682, 2 * time.Millisecond}} {
+		t.Run(fmt.Sprintf("%d topics at %s", row.topics, row.roundTrip), func(t *testing.T) {
+			ctx := testwait.Context(t)
+			rig, proxy, leave := reviewWideRig(t)
+			topics := make([]string, row.topics)
+			for i := range topics {
+				topics[i] = fmt.Sprintf("notifications.team.review-wide-%04d", i)
+			}
+			rig.join(t, "ses_review_wide", topics...)
+			leave()
+			lost := rig.store(t, topics[0])
+			if err := rig.relays.walkExpiry(ctx, time.Now().Add(walkedAge)); err != nil {
+				t.Fatalf("SETUP: walk: %v", err)
+			}
+			rig.requireOwed(t, "SETUP: after the walk", lost)
+			rig.ageOut(t, lost)
+			rig.storeBeside(t)
+			rig.deps.clock, rig.relays.clock, rig.deps.consumers.clock = clock.Real(), clock.Real(), clock.Real()
+			told := false
+			for attempt := 1; attempt <= 3 && !told; attempt++ {
+				proxy.SetLatency(row.roundTrip)
+				began := time.Now()
+				answer := rig.comeBack(t, expiryReturn{topics: topics, resume: &rig.resume, confirms: true})
+				took := time.Since(began)
+				proxy.SetLatency(0)
+				t.Logf("registration %d took %s: gap %t key %+v", attempt, took.Round(time.Millisecond), answer.gap, answer.key)
+				told = answer.gap
+			}
+			if !told {
+				t.Errorf("three registrations in a row tell the session nothing of its lost message %d", lost)
+			}
+		})
+	}
+}
+
+// The answer that told a loss does not reach the host, and the session loses its access to that project. Mail that it
+// may read then expires unread.
+func TestReviewAForbiddenReportSilencesALaterPermittedLoss(t *testing.T) {
+	access, rig := privateExpiryRig(t)
+	back := expiryReturn{resume: &rig.resume, confirms: true}
+	first := rig.storeProjectMail(t, "PRIV")
+	rig.pass(t, walkedAge)
+	rig.ageOut(t, first)
+	rig.requireLoss(t, "SETUP: while PRIV is permitted", back, first)
+	access.makePrivate(t, "PRIV")
+	second := rig.storeProjectMail(t, "INFRA")
+	rig.pass(t, walkedAge)
+	rig.ageOut(t, second)
+	for attempt := 1; attempt <= 3; attempt++ {
+		answer := rig.comeBack(t, back)
+		t.Logf("registration %d after the loss of %d: gap %t key %+v", attempt, second, answer.gap, answer.key)
+		if answer.gap {
+			return
+		}
+	}
+	t.Errorf("the session may read INFRA, lost its message %d, and three registrations in a row tell it nothing; its record: %+v", second, rig.readExpiry(t, rig.sessionID))
+}

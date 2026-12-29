@@ -1,0 +1,104 @@
+package launcher
+
+import (
+	"context"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+)
+
+// A committed line must come back where a crash left the local file cut inside it (a kept disk after a node's crash).
+func TestZZATornLocalFileGetsItsCommittedLineBack(t *testing.T) {
+	a, b, c3 := "{\"n\":1}\n", "{\"n\":2}\n", "{\"n\":3}\n"
+	for _, row := range []struct {
+		name string
+		make func(t *testing.T, c *keeperRig, dsn string) *claudeKeeper
+	}{
+		{"CONTROL no blank line in the middle", func(t *testing.T, c *keeperRig, dsn string) *claudeKeeper {
+			write(t, c.transcript, a+b, time.Now())
+			c.save()
+			appendTo(t, c.transcript, c3)
+			c.save()
+			return c.k
+		}},
+		{"a shorter rewrite before", func(t *testing.T, c *keeperRig, dsn string) *claudeKeeper {
+			write(t, c.transcript, "{\"long\":\"rows that a rewrite replaces, longer than what follows\"}\n", time.Now())
+			c.save()
+			write(t, c.transcript, a+b, time.Now())
+			c.save()
+			appendTo(t, c.transcript, c3)
+			c.save()
+			return c.k
+		}},
+		{"a restart that found a line not saved yet", func(t *testing.T, c *keeperRig, dsn string) *claudeKeeper {
+			write(t, c.transcript, a, time.Now())
+			c.save()
+			appendTo(t, c.transcript, b)
+			k := keeperOnDisk(t, c, dsn, 2)
+			k.save(context.Background())
+			appendTo(t, c.transcript, c3)
+			k.save(context.Background())
+			return k
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, dsn := testdb.DSNFile(t, "zz_torn")
+			c := newKeeperRig(t, dsn)
+			row.make(t, c, dsn)
+			c.wantConversation("before the crash", `{"n":1}`, `{"n":2}`, `{"n":3}`)
+			local, err := os.ReadFile(c.transcript)
+			if err != nil {
+				t.Fatal(err)
+			}
+			torn := string(local)[:strings.LastIndex(string(local), `{"n":3}`)+4]
+			write(t, c.transcript, torn, time.Now())
+			k := keeperOnDisk(t, c, dsn, 9)
+			got, _ := os.ReadFile(c.transcript)
+			if !strings.Contains(string(got), `{"n":3}`) {
+				t.Errorf("after the restart the local file holds %q, without the committed line 3", got)
+			}
+			// Claude Code goes on in its file, whatever that holds.
+			appendTo(t, c.transcript, "{\"n\":4}\n")
+			k.save(context.Background())
+			stored, _, err := ompsessions.Read(context.Background(), c.conn, c.transcript)
+			if err != nil || !strings.Contains(string(stored), `{"n":3}`) {
+				t.Errorf("after the next save the database holds %q (%v): the committed line 3 is gone there too", stored, err)
+			}
+		})
+	}
+}
+
+func TestZZAHugeStoredLengthIsAnErrorAndNoPanic(t *testing.T) {
+	dsn, file := testdb.DSNFile(t, "zz_huge")
+	c := newKeeperRig(t, file)
+	write(t, c.transcript, "{\"n\":1}\n", time.Now())
+	c.save()
+	db, err := pgx.Connect(context.Background(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close(context.Background())
+	if _, err := db.Exec(context.Background(), "UPDATE omp_session_files SET byte_len = 4611686018427387904 WHERE path = $1", c.transcript); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("the launcher panics: %v", r)
+		}
+	}()
+	env := []string{"CLAUDE_CONFIG_DIR=" + c.k.configDir, claudelaunch.SessionVariable + "=" + c.k.session,
+		ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + file}
+	k, err := newClaudeKeeper(env, c.transcript, "", c.log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k.own(c.k.fence.Claim, 2, claudelaunch.NewSessionID())
+	defer k.close()
+	t.Logf("the start answers: %v", k.open(context.Background(), nil))
+}
