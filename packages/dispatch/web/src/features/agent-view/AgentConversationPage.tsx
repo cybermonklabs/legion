@@ -617,7 +617,7 @@ export function AgentConversationPage({
           <span className="flex shrink-0 items-center">
             <ContextRing
               onOpenChange={setContextOpen}
-              open={contextOpen}
+              open={contextOpen && front}
               usage={conversation.context}
             />
           </span>
