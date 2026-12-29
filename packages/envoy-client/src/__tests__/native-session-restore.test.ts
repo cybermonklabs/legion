@@ -10,6 +10,7 @@ import {
   page,
   Rig,
   STORED,
+  saveAll,
   session,
   withOptions,
 } from "../../test/native/session-bench";
@@ -114,6 +115,7 @@ for (const noList of [false, true]) {
     });
     if (noList) {
       rig.answer("list", { status: "no_list" });
+      saveAll(rig);
       expect(rig.acts.filter((act) => act.kind === "whole")).toHaveLength(1);
       rig.event({ kind: "whole", words: [{ id: "all", topic: "U", kind: "follow" }] }).run();
       expect(rig.last("list").request).toMatchObject({

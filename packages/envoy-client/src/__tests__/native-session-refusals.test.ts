@@ -1,5 +1,13 @@
 import { expect, test } from "bun:test";
-import { answer, type Refusals, remember, restore, seen } from "../native/session-refusals";
+import { encodeSessionRefuseRequest } from "@legion/contracts/envoy-native";
+import {
+  answer,
+  type Refusals,
+  refusalOf,
+  remember,
+  restore,
+  seen,
+} from "../native/session-refusals";
 
 const spot = { seq: 5n, log_seq: 50n, log_id: "l1" };
 
@@ -31,4 +39,19 @@ test("LO1: restoration drops numbers and keeps refusal reasons by message id", (
     spot: { seq: 8n },
     reason: { kind: "newer_format", format: 3 },
   });
+});
+
+test("NF1: a format that no request can carry is refused without its number", () => {
+  const bare = { kind: "newer_format" as const };
+  for (const [format, reason] of [
+    [2 ** 53 - 1, { ...bare, format: 2 ** 53 - 1 }],
+    [2 ** 53, bare],
+    [1e30, bare],
+    [1.5, bare],
+  ] as const) {
+    expect(refusalOf({ ...bare, format })).toEqual(reason);
+    const refusal = { mailbox_id: "m1", session: "s", seq: 1n, reason };
+    encodeSessionRefuseRequest({ request_id: "0".repeat(32), ...refusal });
+  }
+  expect(refusalOf({ kind: "unreadable" })).toEqual({ kind: "unreadable" });
 });

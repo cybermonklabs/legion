@@ -61,7 +61,6 @@ test("FO6: a second follow before that save shares its loss, so the topic is tol
   ]);
   const again = host.start().answer("list", { status: "no_list" });
   host.saveAll(again);
-  host.whole(again, [first, { ...first, id: "t2" }]);
   again.answer("list", { ...changed, list: { ...winner, list_seq: 9n } });
   host.saveAll(again);
   expect(host.told().on).toEqual(["T"]);

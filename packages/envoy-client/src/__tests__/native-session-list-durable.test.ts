@@ -7,8 +7,8 @@ import {
   list,
   messages,
   page,
-  serve,
   STORED,
+  serve,
 } from "../../test/native/session-bench";
 import { SessionRecord } from "../../test/native/session-record";
 import { heartbeatFence } from "../native/session";
@@ -32,7 +32,7 @@ test("FO4: a rolled-back smaller saved list adopts all the service's standing to
   expect(rig.last("list").request).toMatchObject({ request: { start: true, add: [], remove: [] } });
 });
 
-test("FO5: the completed whole-list save keeps its mark and topics until the restarted page gap is saved", () => {
+test("FO5: the completed whole-list save keeps its mark until the restarted page's gap is saved, and then a word of its own ends it", () => {
   const host = new SessionRecord({
     changes: [],
     isNew: false,
@@ -50,6 +50,8 @@ test("FO5: the completed whole-list save keeps its mark and topics until the res
   expect(rig.given()[0]?.item).toMatchObject({ kind: "gap", followsSlept: true });
   expect(host.options.savedList?.topics).toEqual(["T"]);
   host.saveGap(rig);
+  expect(host.options.listWasAsked).toBe(true);
+  expect(host.save(rig).listAskIsOver).toBe(true);
   expect(host.options.listWasAsked).toBe(false);
   ack(rig);
   ack(rig);

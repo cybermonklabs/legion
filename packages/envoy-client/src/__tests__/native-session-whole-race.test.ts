@@ -44,7 +44,6 @@ for (const cut of ["before-topics", "before-list", "after-list"] as const) {
     if (cut !== "after-list") {
       rig.answer("list", { status: "no_list" });
       host.saveAll(rig);
-      if (cut === "before-topics") host.whole(rig, [topic]);
       rig.answer("list", changed);
       expect(rig.state.whole).toBeDefined();
       host.whole(rig, [topic]);

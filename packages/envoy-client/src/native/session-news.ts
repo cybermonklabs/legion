@@ -9,10 +9,6 @@ export interface TopicChange {
   readonly id: string;
   readonly topic: string;
   readonly kind: "follow" | "unfollow";
-  /**
-   * The host's word that an earlier follow of this topic was answered, saved with the change.
-   * The `save` that names the topic in `takenOn` takes it off every follow of the topic that waits, in the host and here.
-   */
   readonly wasFollowed?: true;
 }
 

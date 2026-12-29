@@ -1,6 +1,8 @@
 import type { HeartbeatMail } from "@legion/contracts/envoy-native";
 import {
+  askEndFailed,
   change,
+  endAsk,
   heartbeat as followsBeat,
   newFollows,
   reconnect as reconnectFollows,
@@ -342,8 +344,12 @@ function take(turn: Turn, event: SessionEvent): void {
         update(turn, { follows: saveNews(turn.state.follows, event.id), saving: undefined });
       return;
     case "save-failed":
-      if (turn.state.saving?.id === event.id)
-        update(turn, { saving: { id: event.id, until: turn.now + PUT_OFF_MS } });
+      if (turn.state.saving?.id === event.id) {
+        const follows = askEndFailed(turn.state.follows, event.id);
+        const isOver = follows !== turn.state.follows;
+        const again = { id: event.id, until: turn.now + PUT_OFF_MS };
+        update(turn, { follows, saving: isOver ? undefined : again });
+      }
       return;
     case "heartbeat":
       heartbeat(turn, event);
@@ -399,6 +405,8 @@ function stampChanges(turn: Turn): void {
 }
 
 function save(turn: Turn): void {
+  if (!turn.state.row.entries.some(({ item }) => "gap" in item))
+    update(turn, { follows: endAsk(turn.state.follows) });
   const first = turn.state.follows.news[0];
   const saving = turn.state.saving;
   if (

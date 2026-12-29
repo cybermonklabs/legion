@@ -73,16 +73,18 @@ for (const refused of [false, true]) {
 
 test("FO4: not-known whole recovery retries save after five seconds before signing in empty", () => {
   const rig = new Rig().event({ kind: "up" }).run().answer("list", { status: "no_list" });
+  saveAll(rig);
   expect(rig.acts.filter((act) => act.kind === "whole")).toHaveLength(1);
   rig.event({ kind: "whole", words: "not-known" }).run();
   const saving = saves(rig).at(-1);
   if (saving?.kind !== "save") throw new Error("no loss save");
   expect(saving.news.followsGone).toBe(true);
   expect(rig.calls("list")).toHaveLength(1);
+  const before = saves(rig).length;
   rig.event({ kind: "save-failed", id: saving.id }).run().advance(4999);
-  expect(saves(rig)).toHaveLength(1);
+  expect(saves(rig)).toHaveLength(before);
   rig.advance(5000);
-  expect(saves(rig)).toHaveLength(2);
+  expect(saves(rig)).toHaveLength(before + 1);
   expect(rig.calls("list")).toHaveLength(1);
   rig.event({ kind: "saved", id: saving.id }).run();
   expect(rig.last("list").request).toMatchObject({
@@ -123,6 +125,7 @@ for (const isCrashed of [false, true]) {
 for (const crashed of [false, true]) {
   test(`FO5: slept-topic gap ${crashed ? "after restart" : "after whole storage"} retains its durable association`, () => {
     let rig = new Rig().event({ kind: "up" }).run().answer("list", { status: "no_list" });
+    saveAll(rig);
     rig.event({ kind: "whole", words: [{ id: "t", topic: "T", kind: "follow" }] }).run();
     rig.answer("list", {
       status: "stored",
@@ -346,8 +349,8 @@ for (const start of ["change", "restart", "whole", "known-whole"] as const) {
             .run()
             .answer("list", { status: "no_list" })
         : withOptions({ isNew: false, changes: pending }).start();
-    if (start === "whole") rig.event({ kind: "whole", words: pending }).run();
     saveAll(rig);
+    if (start === "whole") rig.event({ kind: "whole", words: pending }).run();
     rig.answer("list", {
       status: "stored",
       list: { ...list, list_id: "later-list", topics: ["B"] },
@@ -513,7 +516,7 @@ test("FO4: while the save of the recovered list fails, nothing signs in and no p
 });
 
 test.each([
-  { what: "no_list", answer: { status: "no_list" }, isAsked: false },
+  { what: "no_list", answer: { status: "no_list" }, isMarked: true },
   {
     what: "a lower list",
     answer: {
@@ -521,11 +524,11 @@ test.each([
       context_id: "c",
       list: { ...list, list_seq: 12n, topics: [] },
     },
-    isAsked: true,
+    isMarked: false,
   },
 ])(
   "FO6: a page asked for before $what is not the first one after the whole list",
-  ({ answer, isAsked }) => {
+  ({ answer, isMarked }) => {
     const at = { logId: "l1", listSeq: 9_000_000n };
     const rig = withOptions({ isNew: false, changes: [], savedList: { at, topics: ["T"] } });
     const high = { ...list, list_seq: 9_000_000n, topics: ["T"] };
@@ -537,7 +540,7 @@ test.each([
     rig.event({ kind: "changes", changes: [{ id: "v", topic: "V", kind: "follow" }] }).run();
     rig.answer("list", answer);
     saveAll(rig);
-    if (isAsked) {
+    if (!isMarked) {
       rig.event({ kind: "whole", words: [{ id: "t", topic: "T", kind: "follow" }] }).run();
       rig.answer("list", answer);
     }
@@ -547,13 +550,17 @@ test.each([
       .event({ kind: "answer", call: early, answer: { request_id: `${early}`, result: lost } })
       .run();
     expect(rig.given()).toHaveLength(before);
-    expect(rig.state.follows.listWasAsked).toBe(true);
+    expect(rig.state.follows.listWasAsked).toBe(isMarked);
     saveAll(rig);
     rig.answer("list", { ...STORED, list: { ...high, list_seq: 9_000_001n } });
     saveAll(rig);
     expect(rig.last("mail").call).toBeGreaterThan(early);
     rig.answer("mail", lost);
-    expect(rig.given().at(before)).toMatchObject({ item: { kind: "gap", followsSlept: true } });
+    expect(rig.given().at(before)?.item).toEqual({
+      kind: "gap",
+      gap: gap(),
+      ...(isMarked ? { followsSlept: true } : {}),
+    });
     giveGap(rig, "handled");
     expect(messages(rig)).toEqual(["m1"]);
   }

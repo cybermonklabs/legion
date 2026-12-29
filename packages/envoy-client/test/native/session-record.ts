@@ -51,10 +51,16 @@ export class SessionRecord {
   }
 
   whole(rig: Rig, words: readonly TopicChange[]): void {
-    const { changes, isNew } = this.options;
+    this.untilAsked(rig);
+    const { changes } = this.options;
     const fresh = words.filter(({ id }) => !changes.some((old) => old.id === id));
-    this.options = { ...this.options, changes: [...fresh, ...changes], listWasAsked: !isNew };
+    this.options = { ...this.options, changes: [...fresh, ...changes] };
     rig.event({ kind: "whole", words }).run();
+  }
+
+  untilAsked(rig: Rig): void {
+    while (rig.state.follows.whole === "saving-mark") this.save(rig);
+    if (rig.state.whole === undefined) throw new Error("the host is not asked for its list");
   }
 
   /** The write of an open `save`, of whose end the library has not heard. */
@@ -104,7 +110,6 @@ export class SessionRecord {
       .reverse()
       .find(({ item }) => item.kind === "gap");
     if (act?.item.kind !== "gap") throw new Error("no gap");
-    if (act.item.followsSlept) this.options = { ...this.options, listWasAsked: false };
     rig.event({ kind: "word", call: act.call, word: "handled" }).run();
   }
 

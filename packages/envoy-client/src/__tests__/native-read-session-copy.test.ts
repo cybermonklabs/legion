@@ -1,11 +1,7 @@
 import { expect, test } from "bun:test";
-import {
-  agentInputSubject,
-  encodeSessionRefuseRequest,
-  type SessionMessageCopy,
-} from "@legion/contracts/envoy-native";
+import { agentInputSubject, type SessionMessageCopy } from "@legion/contracts/envoy-native";
 import { envelopeText } from "../../test/native/envelope-text";
-import { readSessionCopy, refusalOf } from "../native/read-session-copy";
+import { readSessionCopy } from "../native/read-session-copy";
 import { taskSubagentAddress } from "../task-subagent-address";
 
 const session = "01a267a6-17fb-7979-a5bc-036fb89fb69a";
@@ -156,23 +152,9 @@ test("NF6: the direct address without a project enforces them too", () => {
   }
 });
 
-test("NF1: a newer format above the range of a request is refused without its number", () => {
-  const formats = [2 ** 53 - 1, 2 ** 53, 1e30];
-  const refusals = formats.map((format) => {
-    const read = readSessionCopy(session, { ...copy(), body: JSON.stringify({ format }) }, []);
-    expect(read).toMatchObject({ kind: "unreadable", reason: { kind: "newer_format", format } });
-    if (read.kind !== "unreadable") throw new Error("the copy is readable");
-    const reason = refusalOf(read.reason);
-    encodeSessionRefuseRequest({
-      request_id: "0".repeat(32),
-      mailbox_id: "m1",
-      session,
-      seq: 1n,
-      reason,
-    });
-    return reason;
-  });
-  const bare = { kind: "newer_format" };
-  expect(refusals).toEqual([{ ...bare, format: 2 ** 53 - 1 }, bare, bare]);
-  expect(refusalOf({ kind: "unreadable" })).toEqual({ kind: "unreadable" });
+test("NF1: the host hears the exact number of a newer format, however high", () => {
+  for (const format of [2 ** 53 - 1, 2 ** 53, 1e30])
+    expect(
+      readSessionCopy(session, { ...copy(), body: JSON.stringify({ format }) }, [])
+    ).toMatchObject({ kind: "unreadable", reason: { kind: "newer_format", format } });
 });
