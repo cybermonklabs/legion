@@ -102,7 +102,11 @@ func (r *outbox) describeRoleNotice(row record.OutboxRow, topic string, payload 
 }
 
 func (r *outbox) writeRoleNotice(ctx context.Context, tx pgx.Tx, row record.OutboxRow, notice roleNotice) error {
-	superseded, err := earlierHolder(ctx, tx, notice.role, notice.published)
+	var superseded *supervise.SupersededError
+	err := store.Transact(context.Background(), r.pool, func(ctx context.Context, other pgx.Tx) (err error) {
+		superseded, err = earlierHolder(ctx, other, notice.role, notice.published)
+		return err
+	})
 	if err != nil {
 		return err
 	}
