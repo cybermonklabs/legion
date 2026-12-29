@@ -139,7 +139,7 @@ fn run_once(
         plugin.loaded = Some((since.0, since.1, vec![what.question(reads)]));
     }
     drive(&mut scratch.engine(&mut plugin), &[], 1).map_err(|error| match error.early() {
-        Some(early) => format!("{} made {} anew", early.unit, early.read),
+        Some(early) => format!("{} made {} anew", early.unit.as_deref().unwrap_or("another run"), early.read),
         None => format!("REFUSED: {error}"),
     })
 }

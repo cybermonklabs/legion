@@ -37,7 +37,7 @@ const HARMLESS: &[c_long] = &[
     SYS_pkey_mprotect, SYS_remap_file_pages, SYS_mbind, SYS_set_mempolicy, SYS_get_mempolicy,
     // processes, threads, signals
     SYS_unshare, SYS_exit, SYS_exit_group, SYS_wait4, SYS_waitid,
-    SYS_pidfd_send_signal, SYS_rt_sigprocmask, SYS_rt_sigreturn,
+    SYS_rt_sigprocmask, SYS_rt_sigreturn,
     SYS_rt_sigpending, SYS_rt_sigtimedwait, SYS_rt_sigsuspend,
     SYS_sigaltstack, SYS_pause, SYS_restart_syscall, SYS_futex, SYS_futex_waitv, SYS_set_robust_list,
     SYS_get_robust_list, SYS_set_tid_address, SYS_rseq, SYS_getpid, SYS_getppid, SYS_gettid,
@@ -88,6 +88,11 @@ const RET: u16 = 0x06;
 /// a priority is not here: it stops also for the caller's own (`World::priority`).
 const OF_A_PROCESS: &[(c_long, u32)] =
     &[(SYS_getpgid, 0), (SYS_getsid, 0), (SYS_sched_rr_get_interval, 0), (SYS_prlimit64, 0)];
+
+/// The signals that a thread gets for a fault of its own, so never while it waits for a call. Each program in Rust has
+/// a handler for some of them, and no such handler counts. So the record names it where one process sends another such
+/// a signal ([`crate::world::World::take`]).
+pub const OF_A_FAULT: [c_int; 6] = [SIGILL, SIGTRAP, SIGBUS, SIGFPE, SIGSEGV, SIGSYS];
 
 pub struct Filter(Vec<Insn>);
 
@@ -160,14 +165,13 @@ pub fn build(stop: u32, blind: &[c_long]) -> Filter {
     block(&mut p, SYS_ioctl, &[i(LD, 0, 0, 24), i(JGE, 0, 2, 0x8900), i(JGT, 1, 0, 0x89ff), no, go]);
     // clone stops where it makes a process and no thread. clone3 has its flags in memory, so it always stops.
     block(&mut p, SYS_clone, &[i(LD, 0, 0, 16), i(JSET, 0, 1, CLONE_THREAD as u32), go, no]);
-    // rt_sigaction stops where it sets a handler for a signal that can come at any moment while the work goes on. A traced
-    // call is not ended by one.
+    // rt_sigaction stops where it sets a handler. A signal ends a call that the recorder has not taken yet, but none
+    // that a tracer watches. Without a new handler it only asks for the one that is there.
     if stop == RET_USER_NOTIF {
-        let signals = [SIGALRM, SIGCHLD, SIGIO, SIGPROF, SIGUSR1, SIGUSR2, SIGVTALRM].map(|signal| signal as u32);
         let mut body = vec![i(LD, 0, 0, 16)];
-        body.extend(signals.iter().enumerate().map(|(at, signal)| i(JEQ, (signals.len() - at) as u8, 0, *signal)));
-        // Without a new handler it only asks for the one that is there.
-        body.extend([go, i(LD, 0, 0, 24), i(JEQ, 0, 1, 0), go, i(LD, 0, 0, 28), no]);
+        let to_go = |at: usize| (OF_A_FAULT.len() - at + 3) as u8;
+        body.extend(OF_A_FAULT.iter().enumerate().map(|(at, signal)| i(JEQ, to_go(at), 0, *signal as u32)));
+        body.extend([i(LD, 0, 0, 24), i(JEQ, 0, 3, 0), i(LD, 0, 0, 28), i(JEQ, 0, 1, 0), go, no]);
         block(&mut p, SYS_rt_sigaction, &body);
     } else {
         block(&mut p, SYS_rt_sigaction, &[go]);
@@ -262,5 +266,20 @@ mod tests {
         assert_eq!(blind.answer(SYS_openat as u32, ARCH_X86_64, [0; 6]), RET_ALLOW);
         assert_eq!(blind.answer(SYS_execve as u32, ARCH_X86_64, [0; 6]), RET_USER_NOTIF);
         assert_eq!(filter.answer(SYS_read as u32, 0x4000_0003, [0; 6]), RET_USER_NOTIF, "a 32-bit call");
+    }
+
+    #[test]
+    fn a_new_handler_stops_where_a_signal_can_end_a_call() {
+        for (stop, wants) in [(RET_USER_NOTIF, RET_USER_NOTIF), (RET_TRACE, RET_ALLOW)] {
+            let filter = build(stop, &[]);
+            // The address of the handler is in one half of the number, or in the other.
+            for (handler, signal) in [0x7f00_0000_0000, 0x1000, 0].iter().flat_map(|at| (1..=64).map(move |s| (*at, s)))
+            {
+                let wants = if handler == 0 || OF_A_FAULT.contains(&signal) { RET_ALLOW } else { wants };
+                let args = [signal as u64, handler, 0, 8, 0, 0];
+                let answer = filter.answer(SYS_rt_sigaction as u32, ARCH_X86_64, args);
+                assert_eq!(answer, wants, "a handler at {handler:#x} for {signal}");
+            }
+        }
     }
 }

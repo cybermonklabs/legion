@@ -483,6 +483,31 @@ pub enum Ended {
     Failed,
     /// It did not run to its end, because of another unit in its process. The engine asks for it again.
     NotRun,
+    /// It did not run, because another run in this project may have changed what it reads or made it since it was decided.
+    /// The engine looks at all anew, takes the records that came since, and decides the unit once more.
+    Again,
+}
+
+/// What the engine wants to do with the outputs of a unit, and so what another run may not do meanwhile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Use {
+    /// It leaves them as they are and says that they are good: nobody may write them.
+    Keep,
+    /// It puts them back: nobody may read or write them.
+    PutBack,
+}
+
+/// Whether another run in this project keeps the engine from a [`Use`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Claim {
+    /// None does, and none was there since the unit was decided.
+    Mine,
+    /// None does now, but one was there: the unit has to be decided once more.
+    Again,
+    /// One does.
+    Busy,
 }
 
 /// Who saw everything that a process did.

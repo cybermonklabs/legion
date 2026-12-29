@@ -39,6 +39,7 @@ fn main() {
         let line = line.expect("an order");
         let mut words = line.split_whitespace();
         let (order, what) = (words.next().unwrap_or(""), words.next().unwrap_or("").to_owned());
+        let piped = || std::process::Stdio::piped();
         match order {
             "begin" | "end" => {
                 if let Some(at) = &mark_at {
@@ -65,16 +66,30 @@ fn main() {
             "helper" => {
                 let line = "while read what; do test -n \"$kept\" || read kept < $what; echo $kept; done";
                 let mut started = std::process::Command::new("/bin/sh");
-                let started =
-                    started.args(["-c", line]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
-                helper = Some(started.spawn().expect("a helper"));
+                helper = Some(started.args(["-c", line]).stdin(piped()).stdout(piped()).spawn().expect("a helper"));
+            }
+            // Another program that answers so.
+            "starts" => {
+                let mut started = std::process::Command::new(&what);
+                helper = Some(started.args(words).stdin(piped()).stdout(piped()).spawn().expect("a helper"));
             }
             "ask" => {
                 let one = helper.as_mut().expect("a helper");
-                writeln!(one.stdin.as_mut().expect("its input"), "{what}").expect("the helper takes it");
+                // At once, since a helper can take what it reads for the whole line.
+                let line = format!("{what}\n");
+                one.stdin.as_mut().expect("its input").write_all(line.as_bytes()).expect("the helper takes it");
                 let mut said = [0u8; 1];
                 while said != *b"\n" {
                     std::io::Read::read_exact(one.stdout.as_mut().expect("its output"), &mut said).expect("an answer");
+                }
+            }
+            // Asks the helper, which ends without an answer, and writes on until then. No call of this stops.
+            "ask-the-last" => {
+                let one = helper.as_mut().expect("a helper");
+                let said = std::os::fd::AsRawFd::as_raw_fd(one.stdout.as_ref().expect("its output"));
+                let mut poll = libc::pollfd { fd: said, events: 0, revents: 0 };
+                while unsafe { libc::poll(&raw mut poll, 1, 0) } == 0 {
+                    let _ = one.stdin.as_mut().expect("its input").write_all(b"\n");
                 }
             }
             "lock" => drop(std::fs::File::open(&what).expect("a file").try_lock()),

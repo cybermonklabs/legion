@@ -130,6 +130,77 @@ def test_what_python_opens_itself_is_not_noted_twice(root: pathlib.Path, library
     assert [line for line in raw if str(root) in line] == []
 
 
+LISTS = "import os\nfor entry in os.scandir({}): {}"
+OPENED = "os.open('notes', os.O_RDONLY)"
+
+
+@pytest.mark.parametrize("place", ["'notes'", OPENED])
+@pytest.mark.parametrize("look", ["entry.stat()", "entry.stat(follow_symlinks=False)"])
+def test_a_look_by_an_entry_of_a_directory_is_a_read(
+    place: str, look: str, root: pathlib.Path, stages: Stages
+) -> None:
+    (root / "notes/deep").mkdir()
+    # In the second stage too: Python's code is searched for these looks once in a process.
+    for one in stages(*[LISTS.format(place, look)] * 2):
+        files = [file for file in one["files"] if file != "notes"]  # which it opens to list it
+        assert (files, one["dirs"], one["missed"]) == (["notes/one.txt"], ["notes"], [])
+
+
+def test_an_entry_of_which_nobody_asks_more_than_its_kind_is_no_read(stages: Stages) -> None:
+    (one,) = stages(LISTS.format("'notes'", "entry.is_file(), entry.is_dir(), entry.inode()"))
+    assert (one["files"], one["dirs"]) == ([], ["notes"])
+
+
+def test_an_entry_that_is_gone_when_it_is_asked_is_a_look_that_found_nothing(
+    root: pathlib.Path, stages: Stages
+) -> None:
+    (one,) = stages("""
+        import os, subprocess
+        (entry,) = os.scandir("notes")
+        subprocess.run(["rm", "notes/one.txt"], check=True)
+        try:
+            entry.stat()
+        except FileNotFoundError:
+            pass
+    """)
+    assert one["files"] == [] and one["missed"] == []
+
+
+def test_a_module_from_a_directory_that_was_listed_is_no_read(
+    root: pathlib.Path, stages: Stages
+) -> None:
+    """The import system asks for the time of the source. The host looks at the code itself."""
+    (root / "notes/plugin.py").write_text("")
+    (one,) = stages("""
+        import os, sys
+        list(os.scandir("notes"))
+        sys.path.insert(0, "notes")
+        import plugin
+    """)
+    assert one["files"] == []
+
+
+@pytest.mark.parametrize(
+    "work",
+    [
+        LISTS.format("'notes'", "entry.stat()"),
+        LISTS.format(OPENED, "entry.stat()"),
+        f"import os\nos.close(os.open('one.txt', os.O_RDONLY, dir_fd={OPENED}))",
+        f"import os\nos.stat('one.txt', dir_fd={OPENED})",
+    ],
+)
+def test_what_the_host_does_in_a_stage_is_no_use_of_it(work: str, stages: Stages) -> None:
+    host = f"""
+        import sys
+        from incremental_watch import _hooks
+        _hooks.own = ("/the/host/",)
+        sys.host = compile({work!r}, "/the/host/work.py", "exec")
+    """
+    (one, two) = stages("import sys; exec(sys.host, {})", work, before=host)
+    assert "notes/one.txt" not in one["files"]
+    assert "notes/one.txt" in two["files"]
+
+
 def test_the_looks_of_the_watch_leave_no_note(root: pathlib.Path, library: str) -> None:
     for name in ("old", "gone", "from"):
         (root / "notes" / name).write_text("old")
@@ -500,10 +571,17 @@ def test_no_notes_stay_behind(root: pathlib.Path, stages: Stages) -> None:
     assert list((root.parent / "scratch").glob("*.notes")) == []
 
 
-def test_c_code_of_the_load(root: pathlib.Path, library: str) -> None:
-    (root / "project.py").write_text(
-        "import sqlite3; sqlite3.connect('file:words.txt?mode=ro', uri=True).close()\n"
-    )
+@pytest.mark.parametrize(
+    ("line", "file"),
+    [
+        ("import sqlite3; sqlite3.connect('file:words.txt?mode=ro', uri=True)", "words.txt"),
+        ("import os; [entry.stat() for entry in os.scandir('notes')]", "notes/one.txt"),
+    ],
+)
+def test_what_python_does_not_announce_in_the_load(
+    line: str, file: str, root: pathlib.Path, library: str
+) -> None:
+    (root / "project.py").write_text(line)
     host = root.parent / "host.py"
     host.write_text(
         textwrap.dedent("""
@@ -526,7 +604,7 @@ def test_c_code_of_the_load(root: pathlib.Path, library: str) -> None:
     )
     assert not done.returncode, done.stderr
     asked, missed = json.loads(done.stdout)
-    assert {"file": "words.txt"} in asked
+    assert {"file": file} in asked
     assert missed == []
 
 

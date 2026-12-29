@@ -45,6 +45,11 @@ const TICK: Duration = Duration::from_millis(50);
 pub struct World {
     places: Places,
     seen: RefCell<Stamps>,
+    /// Of each file that nobody may write, by device and inode: the first stamp that this process saw and that still holds
+    /// ([`Stamp::holds`]), and the most links that it saw the file with since then: the one that is left when the last other
+    /// link is removed says nothing of the removal. [`World::seen`] has the last stamp, which says nothing of a moment
+    /// before it.
+    first: RefCell<HashMap<(u64, u64), (Stamp, u64)>>,
     accepted: Vec<String>,
     /// The variables that the plug-in gets beside `PATH`, or `None` where it gets all.
     given: Option<Vec<String>>,
@@ -349,6 +354,14 @@ impl Stamp {
         let since = time.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
         self.changed >= (since.as_secs().cast_signed(), i64::from(since.subsec_nanos()))
     }
+
+    /// Whether a file whose stamp is now `now`, with `links` links, has the content that it had with this stamp: the stamp is
+    /// the same, or only the time of a change moved, of a file that nobody may write and that has more than one link. A link
+    /// that is made to it elsewhere moves that time: a cache that links its objects into several places. Named limit: who
+    /// gives the file the right to write, edits it, sets its times back and takes the right away again hides the edit.
+    pub(crate) fn holds(&self, now: &Self, links: u64) -> bool {
+        self == now || (links > 1 && now.mode & 0o222 == 0 && Self { changed: now.changed, ..*self } == *now)
+    }
 }
 
 /// A moment from which on something is watched.
@@ -452,8 +465,10 @@ impl Walk<'_> {
         self.is = self.is.max(is);
     }
 
+    /// Whether what is there changed since the moment. For a file that the process saw before it, a link to it that was made
+    /// or removed is no change ([`Stamp::holds`]).
     fn changed(&self, there: &Metadata) -> bool {
-        Stamp::of(there).since(self.moment.time)
+        Stamp::of(there).since(self.moment.time) && !(there.is_file() && self.world.held_since(there, self.moment.time))
     }
 
     /// Where the path ends, if something is there. A link at the end is followed where `to_the_end` says so.
@@ -544,6 +559,7 @@ impl World {
         Self {
             places: Places::new(root.into()),
             seen: RefCell::default(),
+            first: RefCell::default(),
             accepted: Vec::new(),
             given: None,
             command: Vec::new(),
@@ -826,14 +842,55 @@ impl World {
 
     /// Keeps other engines out of this directory for as long as the lock lives. They would write the same outputs.
     pub fn lock(&self) -> Result<File> {
-        let root = File::open(self.root()).on(self.root().display())?;
-        match root.try_lock() {
-            Ok(()) => Ok(root),
-            Err(TryLockError::WouldBlock) => {
-                Err(Error::new(format!("another engine works in {}", self.root().display())))
-            }
+        let root = self.opened()?;
+        self.wait_for(|| root.try_lock())?;
+        Ok(root)
+    }
+
+    /// The same, but none where another engine is here now.
+    pub fn lock_if_alone(&self) -> Result<Option<File>> {
+        let root = self.opened()?;
+        Ok(self.is_free(root.try_lock())?.then_some(root))
+    }
+
+    /// Lets in those that take the lock in this way too: each asks for its units ([`crate::plugin::Plugin::claim`]). Where nobody
+    /// else is here, `alone` comes first, and nobody else comes in until it ends.
+    ///
+    /// The directory is opened once for both. A program that another thread starts has all that this process has open until it
+    /// runs its own code, so a lock that is let go by closing its file can live on there, and would keep out this engine too.
+    pub fn lock_beside<T>(&self, alone: impl FnOnce() -> Result<T>) -> Result<(File, Option<T>)> {
+        let root = self.opened()?;
+        self.wait_for(|| root.try_lock_shared())?;
+        let did = if self.is_free(root.try_lock())? { Some(alone()?) } else { None };
+        // Also where it could not be made stronger, since it can be lost then.
+        self.wait_for(|| root.try_lock_shared())?;
+        Ok((root, did))
+    }
+
+    fn opened(&self) -> Result<File> {
+        File::open(self.root()).on(self.root().display())
+    }
+
+    fn is_free(&self, lock: std::result::Result<(), TryLockError>) -> Result<bool> {
+        match lock {
+            Ok(()) => Ok(true),
+            Err(TryLockError::WouldBlock) => Ok(false),
             Err(TryLockError::Error(error)) => Err(error).on(self.root().display()),
         }
+    }
+
+    /// An engine that was killed can still have its lock for a moment, in a program that it was just starting.
+    fn wait_for(&self, lock: impl Fn() -> std::result::Result<(), TryLockError>) -> Result<()> {
+        for pause in PAUSES {
+            if self.is_free(lock())? {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(pause));
+        }
+        if self.is_free(lock())? {
+            return Ok(());
+        }
+        Err(Error::new(format!("another engine works in {}", self.root().display())))
     }
 
     /// Takes what an earlier engine saw.
@@ -918,7 +975,7 @@ impl World {
                 Err(error) if error.kind() == ErrorKind::NotFound && !self.place(path).is_symlink() => Ok(digest(&[])),
                 found => found,
             },
-            Question::Tree(path) => content(&self.place(path), &mut |object| object.digest()),
+            Question::Tree(path) => content(&self.place(path), &mut |object| self.object(object)),
             Question::Variable(name) => {
                 return Some(self.hide(question, self.variable(name)).unwrap_or(Answer::Unknown));
             }
@@ -1284,9 +1341,22 @@ impl World {
         question_of(&at.strip_prefix(self.root()).unwrap_or(&at).to_string_lossy(), content)
     }
 
-    /// Whether this content is where the output has to be.
-    pub fn has(&self, output: &Below, content: &str) -> bool {
-        self.answer(&self.question(output, content)) == Some(Answer::Found(content.to_owned()))
+    /// Whether this content is where the output has to be. Fails where what is there can't be read for another reason than
+    /// that it is not there, naming the part that can't be read: nobody can tell what would be put over it.
+    pub fn has(&self, output: &Below, content: &str) -> std::result::Result<bool, Unread> {
+        match self.answer(&self.question(output, content)) {
+            Some(Answer::Found(found)) if found == content => return Ok(true),
+            Some(Answer::Found(found)) if found != REFUSED => return Ok(false),
+            Some(Answer::Absent) => return Ok(false),
+            _ => {}
+        }
+        // The answer keeps no error: it is read again, to name the part and say why.
+        let at = self.places.at(output).unwrap_or_default();
+        match content_where(&at, &mut |object| object.digest()) {
+            Ok(found) => Ok(found == content),
+            Err(unread) if matches!(unread.error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(false),
+            Err(unread) => Err(unread),
+        }
     }
 
     fn file(&self, path: &Path) -> io::Result<String> {
@@ -1295,6 +1365,7 @@ impl World {
             return Ok(kind(there.file_type()).to_owned());
         }
         let stamp = Stamp::of(&there);
+        self.see_first(&stamp, there.nlink());
         if let Some((_, content)) = self.seen.borrow().get(path).filter(|(seen, _)| *seen == stamp) {
             return Ok(content.clone());
         }
@@ -1307,6 +1378,41 @@ impl World {
             self.learned.set(true);
         }
         Ok(content)
+    }
+
+    /// Notes this look at a file in [`World::first`].
+    fn see_first(&self, stamp: &Stamp, links: u64) {
+        if stamp.mode & 0o222 != 0 {
+            return;
+        }
+        let mut first = self.first.borrow_mut();
+        let (then, most) = first.entry(stamp.file).or_insert((*stamp, links));
+        *most = links.max(*most);
+        if !then.holds(stamp, *most) {
+            (*then, *most) = (*stamp, links);
+        }
+    }
+
+    /// Whether this process saw this file before the moment, and it still holds what it held then ([`Stamp::holds`]).
+    fn held_since(&self, there: &Metadata, moment: SystemTime) -> bool {
+        let now = Stamp::of(there);
+        self.first
+            .borrow()
+            .get(&now.file)
+            .is_some_and(|(then, most)| !then.since(moment) && then.holds(&now, there.nlink().max(*most)))
+    }
+
+    /// The digest of one object of a directory: a file's as for a question about that file alone, from what was seen of it
+    /// where its stamp is the same, so that a look without a run keeps the digests of a directory's files too. Whether the
+    /// file is a program the directory's digest says itself.
+    fn object(&self, object: Object) -> io::Result<String> {
+        match object {
+            Object::File(path) => {
+                let found = self.file(path)?;
+                Ok(found.strip_suffix(" x").map(str::to_owned).unwrap_or(found))
+            }
+            list @ Object::List(_) => list.digest(),
+        }
     }
 
     /// A variable as the plug-in has it: `PWD` names the root by its real path ([`environment`]).
@@ -1381,6 +1487,10 @@ pub fn files_read() -> Vec<PathBuf> {
 /// Why nobody can tell whether a file is written to, where that was found first.
 static CANNOT_TELL: OnceLock<String> = OnceLock::new();
 
+/// How long to wait between looks, in milliseconds, where a program that is just being started may still have what the process
+/// that starts it has open.
+const PAUSES: [u64; 8] = [1, 2, 4, 8, 16, 32, 64, 128];
+
 /// The files that somebody still had open for writing after all pauses, so that each costs them once: by device and inode, and
 /// by when it was made, since a new file can get the inode of one that is gone.
 static HELD: Mutex<BTreeSet<(u64, u64, Option<SystemTime>)>> = Mutex::new(BTreeSet::new());
@@ -1414,8 +1524,8 @@ fn open(path: &Path) -> io::Result<(File, bool)> {
     let known = held();
     let pauses: &[u64] = match known.len() {
         _ if known.contains(&of) => &[],
-        HELD_AT_LENGTH.. => &[1, 2, 4, 8],
-        _ => &[1, 2, 4, 8, 16, 32, 64, 128],
+        HELD_AT_LENGTH.. => &PAUSES[..4],
+        _ => &PAUSES,
     };
     drop(known);
     for pause in pauses {
@@ -1533,24 +1643,47 @@ impl Object<'_> {
 
 /// The content of the file or directory at a path. `digest` gives the digest of each part.
 pub fn content(path: &Path, digest: &mut dyn FnMut(Object) -> io::Result<String>) -> io::Result<String> {
-    let there = fs::metadata(path)?;
+    content_where(path, digest).map_err(|unread| unread.error)
+}
+
+/// A part of a file or directory that can't be read, and why.
+#[derive(Debug)]
+pub struct Unread {
+    /// The path of the part, as the error of the system names it.
+    pub path: PathBuf,
+    /// Why it can't be read.
+    pub error: io::Error,
+}
+
+/// [`content`], and where it fails, the part at which it does.
+fn content_where(
+    path: &Path,
+    digest: &mut dyn FnMut(Object) -> io::Result<String>,
+) -> std::result::Result<String, Unread> {
+    let there = fs::metadata(path).map_err(unread(path))?;
     if there.is_file() {
-        return Ok(digest(Object::File(path))? + if runs(&there) { " x" } else { "" });
+        return Ok(digest(Object::File(path)).map_err(unread(path))? + if is_executable(&there) { " x" } else { "" });
     }
     if !there.is_dir() {
-        return Err(io::Error::other(format!("{} is no file and no directory", path.display())));
+        return Err(unread(path)(io::Error::other(format!("{} is no file and no directory", path.display()))));
     }
     let mut list = Vec::new();
-    for entry in names(path)? {
-        let content = if entry.file_type()?.is_symlink() {
-            [LINK, fs::read_link(entry.path())?.as_os_str().as_bytes()].concat()
+    for entry in names(path).map_err(unread(path))? {
+        let part = entry.path();
+        let content = if entry.file_type().map_err(unread(&part))?.is_symlink() {
+            [LINK, fs::read_link(&part).map_err(unread(&part))?.as_os_str().as_bytes()].concat()
         } else {
-            content(&entry.path(), digest)?.into_bytes()
+            content_where(&part, digest)?.into_bytes()
         };
         add(&mut list, &entry.file_name().into_vec());
         add(&mut list, &content);
     }
-    Ok(format!("tree {}", digest(Object::List(&list))?))
+    Ok(format!("tree {}", digest(Object::List(&list)).map_err(unread(path))?))
+}
+
+/// Names the part where an error is.
+fn unread<'a>(path: &'a Path) -> impl FnOnce(io::Error) -> Unread + 'a {
+    move |error| Unread { path: path.to_owned(), error }
 }
 
 /// The name and the content of each entry of a list, or `None` where the bytes are no list.
@@ -1574,6 +1707,13 @@ fn take(list: &mut &[u8]) -> Option<Vec<u8>> {
     Some(part.to_vec())
 }
 
+/// The execute bit that a file's content counts with: its owner's, as git keeps it. The bits of the group and of the others
+/// differ between two checkouts of one commit.
+fn is_executable(there: &Metadata) -> bool {
+    there.permissions().mode() & 0o100 != 0
+}
+
+/// Whether somebody may run this file: what a search along `PATH` stops at.
 fn runs(there: &Metadata) -> bool {
     there.permissions().mode() & 0o111 != 0
 }

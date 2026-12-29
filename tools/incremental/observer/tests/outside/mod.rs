@@ -15,7 +15,15 @@ const NICE: &str = r#"{"host":"nice"}"#;
 fn held(d: &std::path::Path) {
     let lock = fs::File::create(d.join("l")).unwrap();
     lock.lock().unwrap();
-    hold(lock);
+    hold(d, lock);
+}
+
+/// The number of SIGALRM.
+const ALARM: &str = "14";
+
+/// What the record says where a signal ended a call for good.
+fn ended() -> Want {
+    gap("signal: one ended a call")
 }
 
 /// The number of a process that has ended, and that nobody else has.
@@ -30,7 +38,7 @@ pub fn cases() -> Vec<Case> {
     let name = format!("observer-{me}");
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let taken = port.local_addr().unwrap().to_string();
-    hold(port);
+    hold("".as_ref(), port);
     let shared = shared_listener();
     let mut all = vec![
         // Locks.
@@ -43,7 +51,7 @@ pub fn cases() -> Vec<Case> {
             &["unix-or-call", "{d}/sock"],
             gap("network: unix sock"),
         )
-        .setup(|d| serve(d.join("sock"))),
+        .setup(serve),
         odd("the same without a file", &["abstract-or-call", &name], gap("network: unix @")).setup({
             let name = name.clone();
             move |_| {
@@ -60,15 +68,14 @@ pub fn cases() -> Vec<Case> {
             &format!("chmod 700 sock; {} unix sock", super::ODD),
             gap("network: unix sock"),
         )
-        .setup(|d| serve(d.join("sock"))),
+        .setup(serve),
         sh(
             "a call through a link of its own",
             &format!("ln -s sock mine; {} unix mine", super::ODD),
             gap("network: unix mine"),
         )
-        .setup(|d| serve(d.join("sock"))),
-        odd("a call by an open directory", &["unix-by-fd", "{d}", "sock"], gap("network: unix sock"))
-            .setup(|d| serve(d.join("sock"))),
+        .setup(serve),
+        odd("a call by an open directory", &["unix-by-fd", "{d}", "sock"], gap("network: unix sock")).setup(serve),
         odd("a port that somebody else has", &["bind", &taken], gap("network: ")),
         odd("a port that a stranger shares with it", &["tcp-shared", &shared], gap(&format!("network: {shared}"))),
         // Other processes.
@@ -115,9 +122,19 @@ pub fn cases() -> Vec<Case> {
                 fs::write(d.join("s"), "").unwrap();
             }),
         // A signal that ends a call.
-        odd("a signal that ended a call", &["ended", "0"], gap("signal: one ended a call")).only_by("notify"),
-        odd("a signal after which the call was made again", &["ended", "restart"], Want::Same).only_by("notify"),
-        odd("a signal while a tracer watches", &["ended", "0"], Want::Same).only_by("trace"),
+        odd("a signal that ended a call", &["ended", "0", ALARM], ended()).only_by("notify"),
+        odd("a signal that ended the last call", &["ended", "0", ALARM, "exit_group"], ended()).only_by("notify"),
+        odd("a signal that ended the last call of a thread", &["ended", "0", ALARM, "exit"], ended()).only_by("notify"),
+        odd("a signal after which the call was made again", &["ended", "restart", ALARM], Want::Same).only_by("notify"),
+        odd("a signal while a tracer watches", &["ended", "0", ALARM], Want::Same).only_by("trace"),
+        odd(
+            "the same below a program that has a handler and waits",
+            &["waits", super::ODD, "ended", "restart", ALARM, "later"],
+            Want::Same,
+        )
+        .only_by("notify"),
+        sh("the same below a shell", &format!("{} ended restart {ALARM} later; echo", super::ODD), Want::Same)
+            .only_by("notify"),
         // What a program is born with.
         sh("a pipe that nobody reads any more", "yes 2> said | head -n 1 > first; cat said", Want::Same)
             .change(both(remove("said"), remove("first")))
@@ -153,6 +170,14 @@ pub fn cases() -> Vec<Case> {
     for line in ["cat /proc/self/stat > /dev/null", "cat /proc/self/sched > /dev/null 2>&1; true"] {
         all.push(has(sh("its own priority in /proc", line, Want::Same), NICE));
     }
+    // SIGHUP, SIGINT, SIGTERM, and one that only programs use.
+    for signal in ["1", "2", "15", "40"] {
+        all.push(odd("another signal that ended a call", &["ended", "0", signal], ended()).only_by("notify"));
+    }
+    for call in ["kill", "tkill", "tgkill", "rt_sigqueueinfo", "rt_tgsigqueueinfo", "pidfd_send_signal"] {
+        all.push(odd("a signal of a fault that is sent", &["sends", call], gap("signal: signal 11 was sent")));
+    }
+    all.push(sh("a program that ends itself so", "sh -c 'kill -SEGV $$'; echo $?", Want::Same));
     for call in ["alarm", "setitimer"] {
         let wait = odd("a wait for a lock with a timer", &["timed-lock", call, "{d}/l"], gap("lock: l"));
         all.push(wait.setup(file("l", "")));
@@ -184,7 +209,7 @@ fn shared_listener() -> String {
         assert_eq!(libc::listen(socket, 8), 0);
         let mut len = size;
         libc::getsockname(socket, (&raw mut at).cast(), &raw mut len);
-        hold(OwnedFd::from_raw_fd(socket));
+        hold("".as_ref(), OwnedFd::from_raw_fd(socket));
         format!("127.0.0.1:{}", u16::from_be(at.sin_port))
     }
 }

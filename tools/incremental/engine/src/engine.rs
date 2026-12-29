@@ -5,8 +5,8 @@ use crate::decide::{Decision, Entry, Failure, decide, holds};
 use crate::facts::{Facts, Map, Note, NoteNo, Notes, QuestionNo, Set};
 use crate::load;
 use crate::message::{
-    Answer, Asked, Asks, Before, Complete, Do, Ended, Fact, Full, Given, Kept, Load, Observer, Output, Question, Ran,
-    Unit, Unplaced, Verdict, Why,
+    Answer, Asked, Asks, Before, Claim, Complete, Do, Ended, Fact, Full, Given, Kept, Load, Observer, Output, Question,
+    Ran, Unit, Unplaced, Use, Verdict, Why,
 };
 use crate::place::{Below, Search};
 use crate::plugin::{Event, Plugin, Program};
@@ -101,6 +101,8 @@ pub struct Engine<'a> {
     forces_all: bool,
     /// The units whose result was given out, each under a withdrawal number.
     out: BTreeMap<String, u64>,
+    /// The outputs that were put back in their places as the result of a unit was given out ([`Engine::restored`]).
+    restored: BTreeMap<String, BTreeSet<String>>,
     open: HashMap<u64, Vec<String>>,
     next: u64,
     facts: Vec<Told>,
@@ -141,6 +143,10 @@ pub struct Engine<'a> {
     is_doubted: bool,
     /// Whether that was so once in this run: from then on no look serves on after a write.
     is_careful: bool,
+    /// Whether another run worked in this project beside this one ([`Engine::look_again`]).
+    is_beside: bool,
+    /// Whether an output of a settled unit was gone or another one then.
+    is_old: bool,
 }
 
 /// A unit about which a decision was made.
@@ -346,6 +352,7 @@ impl<'a> Engine<'a> {
             forced: BTreeSet::new(),
             forces_all: false,
             out: BTreeMap::new(),
+            restored: BTreeMap::new(),
             open: HashMap::new(),
             next: 0,
             facts: Vec::new(),
@@ -369,6 +376,8 @@ impl<'a> Engine<'a> {
             not_given: BTreeMap::new(),
             is_doubted: false,
             is_careful: false,
+            is_beside: false,
+            is_old: false,
         })
     }
 
@@ -529,8 +538,13 @@ impl<'a> Engine<'a> {
         self.moved();
         let others = self.loaded.iter().filter(|read| self.is_made_anew(read));
         let others: Vec<(Question, Option<At>)> = others.map(|read| (read.question.clone(), read.at.clone())).collect();
+        let is_beside = self.is_beside;
         others.iter().find_map(|(question, at)| {
-            let unit = self.maker_of(question, at.as_ref())?;
+            let unit = self.maker_of(question, at.as_ref());
+            // What another run made while this one waited for it is as what a unit of this one made.
+            if unit.is_none() && !is_beside {
+                return None;
+            }
             let read = match question {
                 Question::File(path) | Question::Link(path) | Question::Dir(path) | Question::Tree(path) => {
                     path.clone()
@@ -928,6 +942,54 @@ impl<'a> Engine<'a> {
         let above = place.ancestors().skip(1).filter_map(move |place| self.made.get(place));
         let below = self.made.range(place.to_owned()..).take_while(move |(one, _)| one.starts_with(place));
         above.chain(below.map(|(_, unit)| unit))
+    }
+
+    /// Looks at everything anew, because another run worked in this project since these units were decided: drops every
+    /// look, with all that was found with one, takes the records that came since, and forgets how these units were decided.
+    /// The plug-in holds the claims of these units, so what they read stays as it is from now on.
+    ///
+    /// False where what this run rests on is no longer so: an output of a unit that is settled already, or what the load of
+    /// the project had read. Then all units have to be decided again ([`Engine::takes_old`]).
+    pub fn look_again(&mut self, units: &[&str]) -> Result<bool> {
+        self.is_beside = true;
+        self.moved();
+        self.store.refresh()?;
+        units.iter().for_each(|unit| drop(self.held.remove(*unit)));
+        self.begin_looks()?;
+        // An output that can't be read now is not there: all units are decided again, as for one that is gone.
+        let is_there = |kept: &Kept| match kept {
+            Kept::Path(path, content) => matches!(self.world.has(path, content), Ok(true)),
+            Kept::Text(_) => true,
+        };
+        let outputs_are = self.settled.values().flat_map(|one| one.outputs.values()).all(is_there);
+        let load_is = !self.loaded.iter().any(|read| self.is_made_anew(read));
+        self.is_old |= !outputs_are;
+        Ok(outputs_are && load_is)
+    }
+
+    /// Whether an output of a settled unit was no longer there when this was looked at last ([`Engine::look_again`]). Says it
+    /// once, and forgets which units are settled: the next pass settles them again.
+    pub fn takes_old(&mut self) -> bool {
+        if self.is_old {
+            self.settled.clear();
+        }
+        std::mem::take(&mut self.is_old)
+    }
+
+    /// Asks the plug-in for these units ([`Plugin::claim`]). Without one, nobody else is known.
+    pub fn claim(&mut self, units: &[&str], what: Use) -> Result<Vec<Claim>> {
+        match self.plugin.as_deref_mut() {
+            Some(plugin) if !units.is_empty() => plugin.claim(units, what),
+            _ => Ok(vec![Claim::Mine; units.len()]),
+        }
+    }
+
+    /// Tells the plug-in that these units are done ([`Plugin::let_go`]).
+    pub fn let_go(&mut self, units: &[&str]) -> Result<()> {
+        match self.plugin.as_deref_mut() {
+            Some(plugin) if !units.is_empty() => plugin.let_go(units),
+            _ => Ok(()),
+        }
     }
 
     /// Says whether units run now that this engine did not start. Nobody hears when one of them ends.
@@ -1579,7 +1641,8 @@ impl<'a> Engine<'a> {
             return Verdict::Run(Why::Excluded(format!("the plug-in does not say where the place of {path} is")));
         }
         let is_there = |kept: &Kept| match kept {
-            Kept::Path(path, content) => self.world.has(path, content),
+            // An output that can't be read is restored, where nothing fails it first ([`Engine::unreadable`]).
+            Kept::Path(path, content) => matches!(self.world.has(path, content), Ok(true)),
             Kept::Text(_) => true,
         };
         if outputs.values().all(is_there) {
@@ -1659,6 +1722,18 @@ impl<'a> Engine<'a> {
         self.forbidden(record, withdrawn)
     }
 
+    /// Why a unit that [`Engine::hold`] said to keep or to restore fails: the content of an output can't be read for
+    /// another reason than that it is not there, so nobody can tell what would be put over it, nor what a run would replace.
+    /// Or nothing. It changes nothing.
+    pub fn unreadable(&self, outputs: &BTreeMap<String, Kept>) -> Option<Unplaced> {
+        outputs.iter().find_map(|(name, kept)| match kept {
+            Kept::Path(path, content) => {
+                self.world.has(path, content).err().map(|unread| Unplaced::read(name, &unread.path, &unread.error))
+            }
+            Kept::Text(_) => None,
+        })
+    }
+
     /// How the outputs of a unit that [`Engine::hold`] said to restore are put in their places, as the run puts them there
     /// and a status foresees it: each that is not there, with its place, its content and the directory that is made
     /// writable for it first, where one is. `writable` has the directories that are made writable before. It checks all
@@ -1667,11 +1742,14 @@ impl<'a> Engine<'a> {
         if let Some(why) = self.other_maker(unit, outputs) {
             return Placing::Runs(Why::Excluded(why));
         }
+        if let Some(unplaced) = self.unreadable(outputs) {
+            return Placing::Unplaced(unplaced);
+        }
         let places = self.world.places();
         let mut puts = Vec::new();
         for (name, kept) in outputs {
             let Kept::Path(path, content) = kept else { continue };
-            if self.world.has(path, content) {
+            if matches!(self.world.has(path, content), Ok(true)) {
                 continue;
             }
             let Some(at) = places.at(path).filter(|_| places.is_below(path)) else {
@@ -1791,6 +1869,7 @@ impl<'a> Engine<'a> {
             Placing::Unplaced(unplaced) => return Ok(Err(unplaced)),
             Placing::Puts(puts) => puts,
         };
+        let names: Vec<String> = puts.iter().map(|put| put.name.clone()).collect();
         for Put { name, at, content, chmod } in puts {
             // The engine writes here. While something runs, or is about to, no look from before serves a later decision.
             if self.open.is_empty() && !self.runs && !self.is_careful {
@@ -1819,6 +1898,9 @@ impl<'a> Engine<'a> {
         }
         self.settle_with(unit, outputs.clone());
         self.out.insert(unit.to_owned(), number);
+        if !names.is_empty() {
+            self.restored.entry(unit.to_owned()).or_default().extend(names);
+        }
         if let Some(record) = self.held.get(unit).and_then(|held| held.record.as_ref()) {
             self.store.uses(record);
         }
@@ -1826,6 +1908,12 @@ impl<'a> Engine<'a> {
             self.keep_later(again);
         }
         Ok(Ok(Verdict::Keep { observed_by, outputs }))
+    }
+
+    /// The outputs of this unit that this engine put back in their places, in all its passes. The others were there: a host
+    /// that writes files of its own beside a result can tell whether only those came back.
+    pub fn restored(&self, unit: &str) -> Vec<String> {
+        self.restored.get(unit).into_iter().flatten().cloned().collect()
     }
 
     /// Asks the plug-in to run these units. Gives the number of the request.
@@ -1853,7 +1941,7 @@ impl<'a> Engine<'a> {
         let outputs = done.into_iter().flat_map(|record| &record.outputs).filter_map(|(name, kept)| {
             let before = match kept {
                 Kept::Text(text) => Before::Text(text.clone()),
-                Kept::Path(path, content) if self.world.has(path, content) => {
+                Kept::Path(path, content) if matches!(self.world.has(path, content), Ok(true)) => {
                     Before::Path(self.world.places().at(path)?)
                 }
                 Kept::Path(_, content) => Before::Path(self.store.file(content)?),
@@ -1876,7 +1964,7 @@ impl<'a> Engine<'a> {
     /// its own known questions have the same answers, so a record with one of them is not complete.
     pub fn rescue(&mut self) -> Result<()> {
         for (_, (ran, outputs, used)) in std::mem::take(&mut self.ran) {
-            if ran.ended != Ended::NotRun
+            if !matches!(ran.ended, Ended::NotRun | Ended::Again)
                 && let Ok(record) = self.record(ran, outputs, used, &mut SharedLists::new(), None)
             {
                 self.keep_later(record);
@@ -2091,7 +2179,7 @@ impl<'a> Engine<'a> {
         let mut ran = Vec::with_capacity(units.len());
         for unit in units {
             let one = self.ran.remove(&unit).ok_or_else(|| Error::new(format!("nobody said how {unit} ended")))?;
-            if one.0.ended != Ended::NotRun {
+            if !matches!(one.0.ended, Ended::NotRun | Ended::Again) {
                 ran.push(one);
             }
         }
@@ -2487,12 +2575,13 @@ impl<'a> Engine<'a> {
         }
         of_maker.into_iter().try_for_each(|(maker, records)| self.store.write(&maker, records))?;
         // A record that is written is newer than all others of its unit.
-        for unit in ran {
-            if let Some(record) = self.store.records(&unit).first() {
-                self.made_now.insert(unit, record.clone());
+        for unit in &ran {
+            if let Some(record) = self.store.records(unit).first() {
+                self.made_now.insert(unit.clone(), record.clone());
             }
         }
-        Ok(())
+        // Not before: a run that finds a unit free has to find its record too.
+        self.let_go(&ran.iter().map(String::as_str).collect::<Vec<_>>())
     }
 
     /// Adds the answer for all to each note whose answer depends on the asker, where the asker has a standpoint. It is asked

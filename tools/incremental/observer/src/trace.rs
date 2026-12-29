@@ -89,7 +89,7 @@ fn serve(first: i32, world: &World) -> (i32, bool) {
         let (mut how, mut deliver) = (PTRACE_CONT, 0);
         match event {
             EVENT_SECCOMP => match stopped_call(tid) {
-                Some(call) => world.take(&call),
+                Some(call) => drop(world.take(&call)),
                 None => world.blind("a stopped call could not be read".to_owned()),
             },
             EVENT_STOP if [SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU].contains(&signal) => how = PTRACE_LISTEN,

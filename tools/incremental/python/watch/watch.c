@@ -52,9 +52,9 @@
 // path (it was removed), the note is lost. A note is written after the call, but X, C, v and n before it. What the caller
 // gave is read only where the call did not fail with EFAULT, or by a copy that the kernel makes (process_vm_readv), so
 // that a pointer that can't be read fails as it would without this library. In the process that called watch_begin (and
-// its forks), a call from the interpreter itself, the main program or libpython, with no directory descriptor is left
-// out where Python's own hooks hear it: a look always, an open, listing, mkdir, rename, link or removal where Python
-// announced it by an audit event just before, in the same thread (see `left_out`).
+// its forks), a call from the interpreter itself, the main program or libpython, is left out where Python's own hooks hear
+// it: a look always, an open, listing, mkdir, rename, link or removal where Python announced it by an audit event just
+// before, in the same thread (see `left_out`).
 //
 // A program that is started is looked at, by opening its file, unless what was found is kept already. A file that the
 // process has open is not opened: closing any descriptor of a file lets go of the locks (fcntl) that the process holds on
@@ -67,7 +67,8 @@
 //   program may forbid;
 // - a lock (fcntl) that a program holds on a directory itself is let go when its names are noted;
 // - constructors that run before this library's see INCREMENTAL_WATCH and this library in LD_PRELOAD;
-// - a process that outlives watch_end of its stage writes notes that the reader of the stage may have read already.
+// - a process that outlives watch_end of its stage writes notes that the reader of the stage may have read already;
+// - a library that dlopen looks for by a name without a slash, along its own search path, and does not find.
 #define _GNU_SOURCE
 #undef _FORTIFY_SOURCE
 #include <dirent.h>
@@ -383,6 +384,11 @@ static struct {
     void *(*failed)(void);
     void (*clear)(void);
 } python;
+static struct {
+    int (*tell)(const char *, const char *, ...);
+    int (*lock)(void);
+    void (*unlock)(int);
+} audit;
 
 // Who asks for a listing, by the file of its code: LISTS for the import system, LISTS | PACKAGES for importlib.metadata.
 static unsigned asker(const char *file, size_t size) {
@@ -455,6 +461,9 @@ static void hook_python(int always) {
                                     dlsym(RTLD_DEFAULT, "PyErr_Clear")};
         if (found.frame && found.code_of && found.attribute && found.text && found.drop && found.failed && found.clear)
             python = found;
+        __typeof__(audit) tells = {dlsym(RTLD_DEFAULT, "PySys_Audit"), dlsym(RTLD_DEFAULT, "PyGILState_Ensure"),
+                                   dlsym(RTLD_DEFAULT, "PyGILState_Release")};
+        if (python.clear && tells.tell && tells.lock && tells.unlock) audit = tells;
         hooked = add && add(hear_python, NULL) == 0;
     }
     if (interpreters < 0 && (always || hooked == 1)) {
@@ -479,54 +488,29 @@ static int left_out(unsigned what, int dir, const void *from) {
         announced = had & ~(LISTS | PACKAGES);
         return dir != AT_FDCWD ? 0 : had & PACKAGES ? 2 : 1;
     }
-    if (what == LOOKS || hooked != 1) return dir == AT_FDCWD;
-    if (had & what) announced = had & ~what;
-    return dir == AT_FDCWD && (had & what);
+    if (what == LOOKS || hooked != 1) return 1;
+    announced = had & ~what;
+    return !!(had & what);
 }
 
-// os.scandir gives DirEntry.stat, which Python does not announce: a look from the interpreter at a path in a directory that
-// it listed so is an r, since what it found counts. The directories, as their paths were given, by a hash. The entries can
-// live on into a later stage, so a directory stays there for the life of the process; past what the set holds, each look
-// counts. The watch's own listings (watch_own_listing) are not kept.
-#define SCANNED 1024
-#define PROBES 16
-static _Atomic uint64_t scanned[SCANNED];
-static _Atomic unsigned scans;
-static _Atomic int scanned_too_many;
+// os.scandir gives DirEntry.stat, which Python does not announce, and what it finds counts. The library knows such a look
+// by its place in Python's code, which it learned between watch_learn(1) and watch_learn(0), and tells it to Python's hooks
+// by an audit event of its own: "incremental_watch.entry" with the path, the directory descriptor or AT_FDCWD, and the
+// mode, or 0 where nothing was there.
+#define PLACES 16
+static uintptr_t entries[PLACES];
+static _Atomic int entry_count;
+static __thread int learning __attribute__((tls_model("initial-exec")));
 static __thread int own_listing __attribute__((tls_model("initial-exec")));
 static __thread unsigned announced_before __attribute__((tls_model("initial-exec")));
 
-static uint64_t directory_key(const char *path, size_t size) {
-    while (size && path[size - 1] == '/') size--;
-    return hash_of(0x9e3779b97f4a7c15u, path, size) | 1;
-}
-
-static void remember_scan(const char *path, const void *from) {
-    if (own_listing || !in_stage || hooked != 1 || !(announced & SCANS) || !path || !from_interpreter(from)) return;
-    uint64_t key = directory_key(path, strlen(path));
-    for (unsigned i = 0; i < PROBES; i++) {
-        uint64_t had = 0;
-        if (atomic_compare_exchange_strong(&scanned[(key + i) % SCANNED], &had, key)) {
-            atomic_fetch_add(&scans, 1);
-            return;
-        }
-        if (had == key) return;
-    }
-    atomic_store(&scanned_too_many, 1);
-}
-
-static int in_scanned(int dir, const char *path, const void *from) {
-    if (!atomic_load_explicit(&scans, memory_order_relaxed) && !atomic_load_explicit(&scanned_too_many, memory_order_relaxed))
-        return 0;
-    if (dir != AT_FDCWD || !path || !in_stage || !from_interpreter(from)) return 0;
-    if (atomic_load_explicit(&scanned_too_many, memory_order_relaxed)) return 1;
-    const char *slash = strrchr(path, '/');
-    if (!slash) return 0;
-    uint64_t key = directory_key(path, (size_t)(slash - path));
-    for (unsigned i = 0; i < PROBES; i++) {
-        uint64_t had = atomic_load_explicit(&scanned[(key + i) % SCANNED], memory_order_relaxed);
-        if (had == key) return 1;
-        if (!had) return 0;
+static int is_by_entry(const void *from) {
+    int count = atomic_load_explicit(&entry_count, memory_order_acquire);
+    for (int i = 0; i < count; i++)
+        if (entries[i] == (uintptr_t)from) return 1;
+    if (learning && count < PLACES && from_interpreter(from)) {
+        entries[count] = (uintptr_t)from;
+        atomic_store_explicit(&entry_count, count + 1, memory_order_release);
     }
     return 0;
 }
@@ -559,11 +543,15 @@ static long looked(long answer, int dir, const char *path, const void *from) {
     return answer;
 }
 
-// After a look of the stat family: an r where it found a file by a DirEntry.stat of os.scandir, else as `looked`.
+// After a look of the stat family: as `looked`, but in the process of a stage Python's hooks note one by DirEntry.stat.
 static long looked_stat(long answer, mode_t mode, int dir, const char *path, const void *from) {
     int error = errno;
-    if (answer || !S_ISREG(mode) || !in_scanned(dir, path, from)) return looked(answer, dir, path, from);
-    note_at('r', 0, dir, path, from);
+    if (!in_stage || !is_by_entry(from)) return looked(answer, dir, path, from);
+    if (listening() && (!answer || error == ENOENT || error == ENOTDIR)) {
+        int had = audit.lock();
+        if (audit.tell("incremental_watch.entry", "yiI", path, dir, (unsigned)mode)) python.clear();
+        audit.unlock(had);
+    }
     errno = error;
     return answer;
 }
@@ -602,7 +590,7 @@ static long made(long answer, char kind, unsigned what, int dir, const char *pat
 // it failed, what that depended on, of both names.
 static long moved(long answer, int od, const char *old, int nd, const char *new, unsigned flags, const void *from) {
     int error = errno;
-    if (left_out(RENAMES, nd, from) && od == AT_FDCWD) return answer;
+    if (left_out(RENAMES, nd, from)) return answer;
     if (answer == 0) {
         note_at('w', 0, nd, new, from);
         note_at(flags & RENAME_EXCHANGE ? 'w' : 'g', 0, od, old, from);
@@ -614,7 +602,7 @@ static long moved(long answer, int od, const char *old, int nd, const char *new,
 static long linked(long answer, int od, const char *old, int nd, const char *new, const void *from) {
     int error = errno;
     if (answer == 0) note_at('w', LINKS, nd, new, from);
-    else if (!(left_out(LINKS, nd, from) && od == AT_FDCWD))
+    else if (!left_out(LINKS, nd, from))
         failed_at(error, 0, 0, od, old, from), failed_at(error, 0, 0, nd, new, from);
     return answer;
 }
@@ -696,7 +684,7 @@ static void note_names(const char *folder, size_t size) {
 // Whoever comes while another still reads them reads them too: the first to change them has noted them. What Python's hooks
 // hear is theirs.
 static void names_before(int dir, const char *path, int replaces, const void *from) {
-    if (!listening() || !path || (in_stage && dir == AT_FDCWD && interpreters > 0 && from_interpreter(from))) return;
+    if (!listening() || !path || (in_stage && interpreters > 0 && from_interpreter(from))) return;
     struct stat s;
     long there = K4(SYS_newfstatat, dir, path, &s, AT_SYMLINK_NOFOLLOW);  // the kernel can read the path, or it is left alone
     if (there != -ENOENT && (there || !replaces)) return;
@@ -1258,12 +1246,13 @@ static int run_execve(const char *path, char *const argv[], char *const envp[]) 
     before = errno;
     if (env != envp) let_go(env);
     if (me && verdict >= 0) say('x', me, AT_FDCWD, path);
+    if (me) failed_at(before, 0, 0, AT_FDCWD, path, NULL);
     errno = before;
     return -1;
 }
 
-// Where PATH leads for a name, as execvp does it. A name that it gives nowhere is noted (p): a program that comes there
-// later changes what runs.
+// Where PATH leads for a name, as execvp does it. Each place where no program was is noted, s or l, and a name that it gives
+// nowhere (p): a program that comes there later changes what runs.
 static int find(const char *file, char *into) {
     if (strchr(file, '/')) {
         size_t n = strnlen(file, PATH_MAX - 1);
@@ -1279,7 +1268,10 @@ static int find(const char *file, char *into) {
             memcpy(into, at, n);
             size_t m = n ? (into[n] = '/', n + 1) : 0;
             memcpy(into + m, file, length + 1);
-            if (K4(SYS_faccessat, AT_FDCWD, into, X_OK, 0) == 0) return 1;
+            long got = K4(SYS_faccessat, AT_FDCWD, into, X_OK, 0);
+            if (got == 0) return 1;
+            if (got == -ENOENT || got == -ENOTDIR) failed_at((int)-got, 0, 0, AT_FDCWD, into, NULL);
+            else note_at('l', 0, AT_FDCWD, into, NULL);
         }
         if (!at[n]) return put('p', &(struct part){file, length}, 1), 0;
         at += n + 1;
@@ -1299,8 +1291,11 @@ static int run_execvpe(const char *file, char *const argv[], char *const envp[])
     real_(file, argv, env);
     before = errno;
     if (env != envp) let_go(env);
-    if (me && verdict >= 0 && (path = take_room())) {
-        if (find(file, path)) say('x', me, AT_FDCWD, path);
+    if (me && (path = take_room())) {
+        if (find(file, path)) {
+            if (verdict >= 0) say('x', me, AT_FDCWD, path);
+            failed_at(before, 0, 0, AT_FDCWD, path, NULL);
+        }
         give_room(path);
     }
     errno = before;
@@ -1331,6 +1326,7 @@ static int run_execveat(int dir, const char *path, char *const argv[], char *con
     before = errno;
     if (env != envp) let_go(env);
     if (me && verdict >= 0) say('x', me, dir, path);
+    if (me) failed_at(before, 0, 0, dir, path, NULL);
     errno = before;
     return -1;
 }
@@ -1384,6 +1380,7 @@ static int spawn(__typeof__(&posix_spawn) real, int search, pid_t *pid, const ch
     before = errno;
     if (env != envp) let_go(env);
     if (!answer && path && listening() && verdict >= 0) say('S', child, AT_FDCWD, path);
+    if (answer && path && listening()) failed_at(answer, 0, 0, AT_FDCWD, path, NULL);
     give_room(room);
     if (pid) *pid = child;
     errno = before;
@@ -1488,6 +1485,71 @@ OUT FILE *popen(const char *command, const char *mode) {
     return answer;
 }
 
+// dlopen and dlmopen read their caller's return address for its namespace, its RUNPATH and $ORIGIN, so these look first
+// and then jump on to the real ones. A name with a slash and no $: what the load will depend on, s where nothing is there,
+// else r where the file is not installed, as look_at_libraries notes a library once it is loaded. dlmopen into another
+// namespace loads a C library there without this one: the library is named (U).
+#define IN_NAMESPACE "dlmopen loads it into a namespace without this library"
+static void *no_dlopen(const char *file, int mode) { return (void)file, (void)mode, NULL; }
+static void *no_dlmopen(Lmid_t space, const char *file, int mode) { return (void)space, (void)file, (void)mode, NULL; }
+
+static void look_before_load(const char *file) {
+    if (!listening() || !file || !strchr(file, '/') || strchr(file, '$')) return;
+    struct stat s;
+    long there = K4(SYS_newfstatat, AT_FDCWD, file, &s, 0);
+    if (there == -ENOENT || there == -ENOTDIR) failed_at((int)-there, 0, 0, AT_FDCWD, file, NULL);
+    else if (!there && !installed(file)) note_at('r', 0, AT_FDCWD, file, NULL);
+}
+
+__attribute__((used)) void *dlopen_first(const char *file) {
+    REAL(dlopen, (void *)no_dlopen);
+    int before = errno;
+    look_before_load(file);
+    errno = before;
+    return (void *)real_;
+}
+
+__attribute__((used)) void *dlmopen_first(Lmid_t space, const char *file) {
+    REAL(dlmopen, (void *)no_dlmopen);
+    int before = errno;
+    if (space == LM_ID_BASE) look_before_load(file);
+    else if (listening() && file && strchr(file, '/')) say_whole('U', (struct part){"", 0}, AT_FDCWD, file, IN_NAMESPACE);
+    else if (listening() && file)
+        put('U', (struct part[]){{file, strlen(file)}, {": ", 2}, {IN_NAMESPACE, sizeof IN_NAMESPACE - 1}}, 3);
+    errno = before;
+    return (void *)real_;
+}
+
+__asm__(".text\n"
+        ".p2align 4\n"
+        ".globl dlopen\n"
+        ".type dlopen, @function\n"
+        "dlopen:\n"
+        "    endbr64\n"
+        "    push %rdi\n"
+        "    push %rsi\n"
+        "    sub $8, %rsp\n"
+        "    call dlopen_first\n"
+        "    add $8, %rsp\n"
+        "    pop %rsi\n"
+        "    pop %rdi\n"
+        "    jmp *%rax\n"
+        ".size dlopen, .-dlopen\n"
+        ".p2align 4\n"
+        ".globl dlmopen\n"
+        ".type dlmopen, @function\n"
+        "dlmopen:\n"
+        "    endbr64\n"
+        "    push %rdi\n"
+        "    push %rsi\n"
+        "    push %rdx\n"
+        "    call dlmopen_first\n"
+        "    pop %rdx\n"
+        "    pop %rsi\n"
+        "    pop %rdi\n"
+        "    jmp *%rax\n"
+        ".size dlmopen, .-dlmopen\n");
+
 // Files, directories, looks, variables.
 
 // The mode of an open that makes a file, and before it the names in the directory `dir`.
@@ -1590,9 +1652,6 @@ OUT FILE *freopen64(const char *p, const char *m, FILE *f) {
 OUT DIR *opendir(const char *p) {
     REAL(opendir, NULL);
     DIR *answer = real_(p);
-    int error = errno;
-    if (answer || error != EFAULT) remember_scan(p, FROM);
-    errno = error;
     took(answer ? 0 : -1, 'd', LISTS | SCANS, AT_FDCWD, p, FROM);
     return answer;
 }
@@ -1670,11 +1729,12 @@ static int walk_old(const char *path, const struct stat *s, int flag) {
 static int walk_new(const char *path, const struct stat *s, int flag, struct FTW *f) {
     return walked(path, flag, ((__nftw_func_t)walking.function)(path, s, flag, f), f);
 }
-#define WALK(function_, flags_, ...) \
+#define WALK(function_, flags_, path_, ...) \
     __typeof__(walking) before = walking; \
     walking.function = (void *)function_, walking.flags = flags_; \
-    int answer = real_(__VA_ARGS__); \
+    int answer = real_(path_, __VA_ARGS__); \
     walking = before; \
+    if (answer == -1) failed_at(errno, 0, 0, AT_FDCWD, path_, NULL); \
     return answer
 #define AS(type, function) ((type)(void (*)(void))function)
 OUT int ftw(const char *p, __ftw_func_t f, int n) {
@@ -1704,17 +1764,20 @@ OUT int old_nftw64(const char *p, __nftw64_func_t f, int n, int flags) {
 FIRST(nftw);
 FIRST(nftw64);
 
-// fts: a directory that it is about to read, by the path from the directory where fts is then.
+// fts: a directory that it is about to read, by the path from the directory where fts is then; an entry that it could not
+// look at (FTS_NS), what that depended on.
 OUT FTSENT *fts_read(FTS *f) {
     REAL(fts_read, NULL);
     FTSENT *e = real_(f);
     if (e && e->fts_info == FTS_D) note_at('d', LISTS, AT_FDCWD, e->fts_accpath, NULL);
+    else if (e && e->fts_info == FTS_NS) failed_at(e->fts_errno, 0, 0, AT_FDCWD, e->fts_accpath, NULL);
     return e;
 }
 OUT FTSENT64 *fts64_read(FTS64 *f) {
     REAL(fts64_read, NULL);
     FTSENT64 *e = real_(f);
     if (e && e->fts_info == FTS_D) note_at('d', LISTS, AT_FDCWD, e->fts_accpath, NULL);
+    else if (e && e->fts_info == FTS_NS) failed_at(e->fts_errno, 0, 0, AT_FDCWD, e->fts_accpath, NULL);
     return e;
 }
 
@@ -1895,6 +1958,32 @@ OUT int remove(const char *p) {
     return (int)made(real_(p), 'g', REMOVES, AT_FDCWD, p, FROM);
 }
 
+// chdir: the directory, l, where it worked, by its path from the directory that it left, which is read before; where it
+// failed, what that depended on.
+static char *chdir_leaves(void) {
+    char *room = listening() ? take_room() : NULL;
+    if (room && (K2(SYS_getcwd, room, PATH_MAX) <= 0 || room[0] != '/')) give_room(room), room = NULL;
+    return room;
+}
+static long went_into(long answer, char *left, const char *path, const void *from) {
+    int error = errno;
+    if (answer == 0 && left && path && *path == '/') note_at('l', 0, AT_FDCWD, path, from);
+    else if (answer == 0 && left && path && *path) {
+        size_t at = strlen(left), size = strnlen(path, PATH_MAX);
+        if (left[at - 1] != '/') left[at++] = '/';
+        memcpy(left + at, path, size), left[at + size] = 0;
+        note_at('l', 0, AT_FDCWD, left, from);
+    } else if (answer < 0) failed_at(error, 0, 0, AT_FDCWD, path, from);
+    give_room(left);
+    errno = error;
+    return answer;
+}
+OUT int chdir(const char *p) {
+    REAL(chdir, -1);
+    char *left = chdir_leaves();
+    return (int)went_into(real_(p), left, p, FROM);
+}
+
 OUT char *getenv(const char *n) {
     REAL(getenv, NULL);
     note_at('v', 0, AT_FDCWD, n, FROM);
@@ -1955,6 +2044,10 @@ long watched_syscall(long number, ...) {
     switch (number) {
     case SYS_execve: return run_execve(first, (char *const *)a[1], (char *const *)a[2]);
     case SYS_execveat: return run_execveat(dir, second, (char *const *)a[2], (char *const *)a[3], (int)a[4]);
+    case SYS_chdir: {
+        char *left = chdir_leaves();
+        return went_into(kernel_answer(K1(SYS_chdir, a[0])), left, first, from);
+    }
     case SYS_open: if (a[1] & O_CREAT) names_before(AT_FDCWD, first, 0, from); break;
     case SYS_openat: if (a[2] & O_CREAT) names_before(dir, second, 0, from); break;
     case SYS_openat2: names_before(dir, second, 0, from); break;  // its flags are in memory that may not be there
@@ -2194,12 +2287,18 @@ OUT void watch_note(char kind, const char *text) {
 }
 
 /// Between watch_own_listing(1) and watch_own_listing(0), the calls of this thread are the watch's own, made inside one of
-/// Python's audit hooks: a directory that it lists with os.scandir does not make a look there a read, and what Python had
-/// announced before is kept aside for the call that it announced.
+/// Python's audit hooks: what Python had announced before is kept aside for the call that it announced.
 OUT void watch_own_listing(int on) {
     if (on && !own_listing) announced_before = announced;
     if (!on && own_listing) announced = announced_before;
     own_listing = on;
+}
+
+/// Between watch_learn(1) and watch_learn(0), which a watch_begin comes before, this thread looks at paths by entries of
+/// os.scandir alone, in each way that Python has. How many places in Python's code are known then: 0 where none can be told.
+OUT int watch_learn(int on) {
+    learning = on && audit.tell;
+    return atomic_load(&entry_count);
 }
 
 /// Where the answers about programs and libraries are kept from one run to the next. 0, or errno.
@@ -2233,7 +2332,7 @@ OUT int watch_keep(const char *directory) {
 struct stand_in {
     const char *name;
     void *ours;
-    int interpreter;  // it goes into the interpreter's tables too: all but the looks, which are left out there anyway
+    int interpreter;  // it goes into the interpreter's tables too: all but the looks that no entry of os.scandir makes
 };
 
 void *watch_dlsym(void *, const char *);
@@ -2261,20 +2360,21 @@ __asm__(".text\n"
 
 #define STAND(name, interpreter) {#name, (void *)name, interpreter}
 static const struct stand_in stand_ins[] = {
-    STAND(__fxstatat, 0), STAND(__fxstatat64, 0), STAND(__lxstat, 0), STAND(__lxstat64, 0), STAND(__open, 1),
+    STAND(__fxstatat, 1), STAND(__fxstatat64, 1), STAND(__lxstat, 1), STAND(__lxstat64, 1), STAND(__open, 1),
     STAND(__open64, 1), STAND(__open64_2, 1), STAND(__open_2, 1), STAND(__openat64_2, 1), STAND(__openat_2, 1),
-    STAND(__realpath_chk, 0), STAND(__xstat, 0), STAND(__xstat64, 0), STAND(access, 0), STAND(canonicalize_file_name, 0),
-    STAND(creat, 1), STAND(creat64, 1), {"dlsym", (void *)watch_dlsym, 0}, STAND(eaccess, 0), STAND(euidaccess, 0),
+    STAND(__realpath_chk, 0), STAND(__xstat, 1), STAND(__xstat64, 1), STAND(access, 0), STAND(canonicalize_file_name, 0),
+    STAND(chdir, 1), STAND(creat, 1), STAND(creat64, 1), STAND(dlmopen, 1), STAND(dlopen, 1),
+    {"dlsym", (void *)watch_dlsym, 0}, STAND(eaccess, 0), STAND(euidaccess, 0),
     STAND(execl, 1), STAND(execle, 1), STAND(execlp, 1), STAND(execv, 1), STAND(execve, 1), STAND(execveat, 1),
     STAND(execvp, 1), STAND(execvpe, 1), STAND(faccessat, 0), STAND(fdopendir, 1), STAND(fexecve, 1), STAND(fopen, 1),
-    STAND(fopen64, 1), STAND(freopen, 1), STAND(freopen64, 1), STAND(fstatat, 0), STAND(fstatat64, 0),
+    STAND(fopen64, 1), STAND(freopen, 1), STAND(freopen64, 1), STAND(fstatat, 1), STAND(fstatat64, 1),
     STAND(fts64_read, 1), STAND(fts_read, 1), STAND(ftw, 1), STAND(ftw64, 1), STAND(getdents64, 1), STAND(getenv, 1),
-    STAND(glob, 1), STAND(glob64, 1), STAND(link, 1), STAND(linkat, 1), STAND(lstat, 0), STAND(lstat64, 0),
+    STAND(glob, 1), STAND(glob64, 1), STAND(link, 1), STAND(linkat, 1), STAND(lstat, 1), STAND(lstat64, 1),
     STAND(mkdir, 1), STAND(mkdirat, 1), STAND(nftw, 1), STAND(nftw64, 1), STAND(open, 1), STAND(open64, 1),
     STAND(openat, 1), STAND(openat64, 1), STAND(opendir, 1), STAND(popen, 1), STAND(posix_spawn, 1),
     STAND(posix_spawn_file_actions_addopen, 1), STAND(posix_spawnp, 1), STAND(readlink, 0), STAND(readlinkat, 0),
     STAND(realpath, 0), STAND(remove, 1), STAND(rename, 1), STAND(renameat, 1), STAND(renameat2, 1), STAND(rmdir, 1),
-    STAND(scandir, 1), STAND(scandir64, 1), STAND(scandirat, 1), STAND(secure_getenv, 1), STAND(stat, 0), STAND(stat64, 0),
+    STAND(scandir, 1), STAND(scandir64, 1), STAND(scandirat, 1), STAND(secure_getenv, 1), STAND(stat, 1), STAND(stat64, 1),
     STAND(statx, 0), STAND(symlink, 1), STAND(symlinkat, 1), STAND(syscall, 0), STAND(system, 1), STAND(unlink, 1),
     STAND(unlinkat, 1),
 };
@@ -2425,8 +2525,8 @@ static int put_in_tables(struct dl_phdr_info *info, size_t size, void *state) {
 }
 
 /// Puts this library's functions into the tables of each library that was loaded since the last call, for a process that
-/// was not started with it: the interpreter (main program and libpython) gets all but the looks, the C library, the loader
-/// and this library none. A call of `dlsym` for one of these names from such a library finds ours. How many libraries were
+/// was not started with it: the interpreter (main program and libpython) gets all but the looks that no entry of os.scandir
+/// makes, the C library, the loader and this library none. A call of `dlsym` for one of these names from such a library finds ours. How many libraries were
 /// changed, or -errno.
 OUT int watch_tables(void) {
     int before = errno;
