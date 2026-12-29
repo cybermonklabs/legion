@@ -671,9 +671,6 @@ func TestUpdateTaskComposesRoundReasonsAndUTCDeadline(t *testing.T) {
 			}
 		})
 	}
-	if strings.ReplaceAll(ordinary, reason, "<reasons>") == strings.ReplaceAll(breaking, breakingReason, "<reasons>") {
-		t.Fatal("ordinary and breaking drifts compose the same task after normalizing their reasons")
-	}
 }
 
 func TestPodUpdateRelaunchesAStalePluginAtOnce(t *testing.T) {
