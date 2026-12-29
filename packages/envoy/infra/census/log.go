@@ -54,13 +54,19 @@ func parseLog(log string) (Reading, map[string]Health, error) {
 	if err != nil {
 		return fail()
 	}
-	var machine []byte
+	var machine, files []byte
 	for _, line := range strings.Split(string(body), "\n") {
 		if strings.HasPrefix(line, "census-json-v1 ") {
 			if machine != nil {
 				return fail()
 			}
 			machine = []byte(strings.TrimPrefix(line, "census-json-v1 "))
+		}
+		if strings.HasPrefix(line, filesPrefix) {
+			if files != nil {
+				return fail()
+			}
+			files = []byte(strings.TrimPrefix(line, filesPrefix))
 		}
 	}
 	if machine == nil {
@@ -72,7 +78,7 @@ func parseLog(log string) (Reading, map[string]Health, error) {
 	}
 	var object map[string]json.RawMessage
 	_ = json.Unmarshal(machine, &object)
-	if err := validateServers(object["servers"]); err != nil || record.SchemaVersion != 1 || record.Unknown == nil {
+	if err := validateServers(object["servers"], false); err != nil || record.SchemaVersion != 1 || record.Unknown == nil {
 		return fail()
 	}
 	health := make(map[string]Health, len(record.Servers))
@@ -82,6 +88,11 @@ func parseLog(log string) (Reading, map[string]Health, error) {
 	reading := Reading{StartedAt: record.StartedAt, FinishedAt: record.FinishedAt, Servers: record.Servers}
 	if len(record.Unknown) > 0 {
 		return Reading{}, health, errors.New("census machine record reports unknown observations")
+	}
+	if files != nil {
+		if err := readFiles(files, reading.Servers); err != nil {
+			return fail()
+		}
 	}
 	return reading, health, nil
 }

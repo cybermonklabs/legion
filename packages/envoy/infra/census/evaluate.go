@@ -124,6 +124,20 @@ func evaluate(reading Reading, dropKinds, dropUsers []string, holdListing *natsv
 	}
 	return nil
 }
+func endedClientsLost(reading Reading, rule natsversion.HubRule) *Reason {
+	for _, server := range reading.Servers {
+		if server.ClosedWindow.Complete {
+			continue
+		}
+		now, _ := utc(server.VarzAfter.Now)
+		since, _ := utc(server.ClosedWindow.Since)
+		lookback := EndedClientLookback(rule, natsversion.HubBuild{Version: server.VarzAfter.Version, GitCommit: server.VarzAfter.GitCommit})
+		if !since.Before(now.Add(-lookback)) {
+			return &Reason{Code: ReasonClosedWindow, Message: fmt.Sprintf("server %s lists ended connections only since %s, and on its build a client can still publish for %s after its end", server.Name, server.ClosedWindow.Since, lookback)}
+		}
+	}
+	return nil
+}
 func lookbackOf(value string) (time.Duration, bool) {
 	if !decimal(value) {
 		return 0, false

@@ -1,0 +1,14 @@
+# nats-level-required-names-ignored: the callers named rules do not raise the required level.
+# package: ./infra/barrierread/
+# must fail: TestLoginLevelTheReadNeedsItsOwnDeniesAndEachNamedRule
+--- a/packages/envoy/infra/barrierread/level.go
++++ b/packages/envoy/infra/barrierread/level.go
+@@ -105,7 +105,7 @@
+ 			return 0, err
+ 		}
+ 	}
+-	for _, rule := range in.Rules {
++	for _, rule := range []string{} {
+ 		if err := take("rule", rule, j.firstRule); err != nil {
+ 			return 0, err
+ 		}

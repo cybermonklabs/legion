@@ -100,22 +100,29 @@ func claim(ctx context.Context, req Request, deps dependencies, awaited *string)
 		if err != nil {
 			return operationFailure(ctx, "cannot list census Jobs")
 		}
-		waiting := false
+		waiting, holdRead := false, false
 		for i := range jobs.Items {
 			job := &jobs.Items[i]
 			ended, transition := terminal(job)
-			remove := req.HoldID != "" && ((!ended && job.Annotations[holdAnnotation] != req.HoldID) || (ended && job.Name == jobName))
-			if ended && job.Name == jobName && req.HoldID == "" {
-				remove = !transition.IsZero() && !deps.clock.Now().Before(transition.Add(terminalGrace))
+			if ended && job.Name != jobName {
+				continue
 			}
-			if remove {
-				*awaited = job.Name
-				if err := deleteJob(ctx, deps.kube, req.CensusNamespace, job.Name, job.UID); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
-					return operationFailure(ctx, "cannot delete the census Job by its UID")
+			waiting, *awaited = true, job.Name
+			remove := ended || job.Annotations[holdAnnotation] != req.HoldID
+			if req.HoldID == "" {
+				remove = ended && !transition.IsZero() && !deps.clock.Now().Before(transition.Add(terminalGrace))
+			}
+			if !remove || job.DeletionTimestamp != nil {
+				continue
+			}
+			if req.HoldID != "" && !holdRead {
+				if _, reason := readHold(ctx, req, deps); reason != nil {
+					return Result{NoReading: reason}, nil
 				}
-				waiting = true
-			} else if !ended || job.Name == jobName {
-				waiting, *awaited = true, job.Name
+				holdRead = true
+			}
+			if err := deleteJob(ctx, deps.kube, req.CensusNamespace, job.Name, job.UID); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+				return operationFailure(ctx, "cannot delete the census Job by its UID")
 			}
 		}
 		if waiting {
@@ -166,6 +173,10 @@ func claim(ctx context.Context, req Request, deps dependencies, awaited *string)
 			}
 			overlap = other.Name
 			if req.HoldID != "" && other.Annotations[holdAnnotation] != req.HoldID {
+				if _, reason := readHold(ctx, req, deps); reason != nil {
+					_ = deleteJob(ctx, deps.kube, req.CensusNamespace, jobName, created.UID)
+					return Result{NoReading: reason}, nil
+				}
 				if err := deleteJob(ctx, deps.kube, req.CensusNamespace, other.Name, other.UID); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
 					_ = deleteJob(ctx, deps.kube, req.CensusNamespace, jobName, created.UID)
 					return operationFailure(ctx, "cannot remove foreign scheduled census by UID")
@@ -281,8 +292,14 @@ func finish(ctx context.Context, req Request, deps dependencies, before safety, 
 		}
 		reason = evaluate(reading, req.DropKinds, req.DropUsers, holdListing)
 	}
+	if reason == nil {
+		reason = endedClientsLost(reading, deps.rule)
+	}
 	if reason != nil {
 		return Result{NoReading: reason, Health: health}, nil
+	}
+	if req.HoldID != "" {
+		reading.Hold = &HoldReading{ID: req.HoldID, Phase: after.hold.phase}
 	}
 	result := Success(retainRecent(reading))
 	result.Health = health

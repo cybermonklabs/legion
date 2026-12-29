@@ -127,6 +127,9 @@ Older census logs give no reading.
 In a hold (`census.Request.HoldID`), a census also gives no reading where a server runs a build that the hub rule does not mark with `fix-closed-client-teardown`: without that fix a server can hide a program that the hold ended and that still writes.
 A census with no hold's id and the gate take a reading from any build, and each reading names each server's build.
 The command retains every open connection and each required recent closed connection.
+When `census-files-v1` is present, it also keeps each server's login level, the answering and other login-service connection names separately, and admitted clients' totals by kind and level tag for the last 30 minutes.
+A full closed list must cover one minute on a marked teardown-fixed build, or 30 minutes on other builds.
+A supplied `census.Request.HoldID` must match a broker row in `prepare` or `held`; a released or absent row refuses it, before another caller's census Job is deleted.
 Output above the transport bound gives no reading rather than truncated evidence.
 
 The same plugin exposes `envoy-infra:index:declaredGraphDigest`, which takes secret `authConf` content, calls the shared declared-graph helper and reads no cluster.

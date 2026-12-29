@@ -6,14 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/exec"
-	"regexp"
 	"strings"
 )
 
-// NewRelease is the Release the commands read: the registry through `docker buildx imagetools
-// inspect` and GitHub through `gh api`, with the calls and formats of daemon-release-gate.sh's
-// read_pin and compare_revision. It needs a registry read of the auth image and a GitHub token
-// that reads cybermonklabs/legion.
+// NewRelease is the Release the commands read: GitHub through `gh api`, with the call and format of
+// daemon-release-gate.sh's compare_revision. It needs a GitHub token that reads cybermonklabs/legion.
 func NewRelease() Release {
 	return toolRelease{run: runTool}
 }
@@ -31,85 +28,6 @@ func runTool(ctx context.Context, name string, args ...string) ([]byte, error) {
 		return nil, fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, line)
 	}
 	return stdout.Bytes(), nil
-}
-
-const (
-	mediaTypeFormat   = "{{json .Manifest.MediaType}}"
-	platformsFormat   = "{{range .Manifest.Manifests}}{{.Platform.OS}}/{{.Platform.Architecture}}{{if .Platform.Variant}}/{{.Platform.Variant}}{{end}} {{end}}"
-	imageLabelsFormat = "{{json .Image.Config.Labels}}"
-)
-
-var platformName = regexp.MustCompile(`^[a-z0-9._-]+/[a-z0-9._-]+(/[a-z0-9._-]+)?$`)
-
-func platformLabelsFormat(platform string) (string, error) {
-	if !platformName.MatchString(platform) {
-		return "", fmt.Errorf("the platform %q, which is no os/architecture", platform)
-	}
-	return `{{json (index .Image "` + platform + `").Config.Labels}}`, nil
-}
-
-const imageRevisionLabel = "org.opencontainers.image.revision"
-
-func (r toolRelease) inspect(ctx context.Context, image, format string) ([]byte, error) {
-	return r.run(ctx, "docker", "buildx", "imagetools", "inspect", image, "--format", format)
-}
-
-// Revisions reads a single image's revision label, or, for an image index, which holds no image
-// config of its own, each platform's but the unknown/unknown attestations.
-func (r toolRelease) Revisions(ctx context.Context, imageID string) ([]string, error) {
-	answer, err := r.inspect(ctx, imageID, mediaTypeFormat)
-	if err != nil {
-		return nil, err
-	}
-	var mediaType string
-	if err := json.Unmarshal(answer, &mediaType); err != nil {
-		return nil, fmt.Errorf("the media type of %s is no JSON string: %w", imageID, err)
-	}
-	switch {
-	case strings.Contains(mediaType, "image.index"), strings.Contains(mediaType, "manifest.list"):
-		answer, err := r.inspect(ctx, imageID, platformsFormat)
-		if err != nil {
-			return nil, err
-		}
-		var revisions []string
-		for _, platform := range strings.Fields(string(answer)) {
-			if platform == "unknown/unknown" {
-				continue
-			}
-			format, err := platformLabelsFormat(platform)
-			if err != nil {
-				return nil, fmt.Errorf("the index %s names %w", imageID, err)
-			}
-			revision, err := r.revision(ctx, imageID, format)
-			if err != nil {
-				return nil, err
-			}
-			revisions = append(revisions, revision)
-		}
-		if len(revisions) == 0 {
-			return nil, fmt.Errorf("the index %s names no platform but unknown/unknown", imageID)
-		}
-		return revisions, nil
-	case strings.Contains(mediaType, "image.manifest"), strings.Contains(mediaType, "distribution.manifest.v2"):
-		revision, err := r.revision(ctx, imageID, imageLabelsFormat)
-		if err != nil {
-			return nil, err
-		}
-		return []string{revision}, nil
-	}
-	return nil, fmt.Errorf("%s has the media type %q, which is neither an image nor an index", imageID, mediaType)
-}
-
-func (r toolRelease) revision(ctx context.Context, imageID, format string) (string, error) {
-	answer, err := r.inspect(ctx, imageID, format)
-	if err != nil {
-		return "", err
-	}
-	var labels map[string]string
-	if err := json.Unmarshal(answer, &labels); err != nil {
-		return "", fmt.Errorf("the labels of %s are no JSON object: %w", imageID, err)
-	}
-	return labels[imageRevisionLabel], nil
 }
 
 // Compare is GitHub's comparison of base...head: ahead and identical only with nothing of base

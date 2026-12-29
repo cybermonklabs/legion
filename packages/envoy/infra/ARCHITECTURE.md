@@ -62,6 +62,10 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   Its live mode and the census command share one UID-fenced Job starter, while its output mode binds a reading to the consuming run, attempt and commit.
   Both modes use the same connection and guarded-window evaluator.
 
+- The deployed-grant checks take the login level from what each declared hub server reports in the same census run.
+  Except in a hold that is `held`, `barrier-read` also refuses while an old client is left.
+  A render or a roll of the login service's Deployment proves no server's level, so the static rules and roll checks remain prerequisites only.
+
 - The census reads writer holds through the broker, not its database.
   The broker admits a listed Google hold reader only on the literal hold-row GET and answers a verified row with the database clock from its transaction.
   Every census hold read requests verified-snapshot mode through `natsholdwire.SnapshotHeader` (`X-Envoy-Hold-Snapshot: 1`) and requires the matching acknowledgment before accepting a `200` row or `404 no_row`.

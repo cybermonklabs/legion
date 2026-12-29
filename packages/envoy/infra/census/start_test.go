@@ -171,7 +171,7 @@ func censusRunPod(name, labelUID, jobName, ownerUID string) corev1.Pod {
 func TestStartClaimsOneJobAndDeletesOnlyItsUID(t *testing.T) {
 	t.Run("clones template and cleans owned UID", func(t *testing.T) {
 		w := newStartWorld(t)
-		w.req.HoldID = "own"
+		holdOwnRow(t, w)
 		var created batchv1.Job
 		var deleted metav1.DeleteOptions
 		w.hook = func(out http.ResponseWriter, r *http.Request) bool {
@@ -206,7 +206,9 @@ func TestStartClaimsOneJobAndDeletesOnlyItsUID(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			w := newStartWorld(t)
-			w.req.HoldID = row.hold
+			if row.hold != "" {
+				holdOwnRow(t, w)
+			}
 			var created batchv1.Job
 			w.hook = func(out http.ResponseWriter, r *http.Request) bool {
 				if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/jobs") {
@@ -649,7 +651,7 @@ func TestStartFirstDeleteBoundNamesTheObservedJob(t *testing.T) {
 	for _, blocked := range []bool{false, true} {
 		t.Run(fmt.Sprintf("first delete blocked=%t", blocked), func(t *testing.T) {
 			w := newStartWorld(t)
-			w.req.HoldID = "own"
+			holdOwnRow(t, w)
 			const observed = "nats-census-29000000"
 			w.fixture.AddJob(batchv1.Job{ObjectMeta: metav1.ObjectMeta{
 				Name: observed, UID: "foreign-uid", Labels: map[string]string{"app": "nats-census"},
@@ -853,19 +855,26 @@ func TestStartAsksForThePatchedBuildInAHoldAlone(t *testing.T) {
 		{"higher upstream", `"version":"2.15.4"`, `"version":"2.99.0"`, "2.99.0", "abc1234"},
 		{"wrong commit", `"gitCommit":"abc1234"`, `"gitCommit":"bad1234"`, "2.15.4", "bad1234"},
 	} {
-		for _, phase := range []string{"no hold id", "prepare", "held", "released"} {
+		for _, phase := range []string{"no hold id", "no hold id and an identity to drop", "prepare", "held", "released"} {
 			t.Run(build.name+", "+phase, func(t *testing.T) {
 				w := newStartWorld(t)
-				if phase != "no hold id" {
+				outside := strings.HasPrefix(phase, "no hold id")
+				if !outside {
 					holdOwnRowIn(t, w, phase)
+				} else if phase != "no hold id" {
+					w.req.DropKinds, w.req.DropUsers = []string{"operator"}, []string{"example-dropped"}
 				}
 				w.fixture.SetLog(framed(replaced(t, fixtureBody(t), build.from, build.to)))
 				result := w.run(t)
 				w.requireNoJobLeft(t)
-				if phase == "no hold id" {
+				if outside {
 					require.NotNil(t, result.Reading, "%+v", result.NoReading)
 					after := result.Reading.Servers[0].VarzAfter
 					require.Equal(t, []string{build.version, build.commit}, []string{after.Version, after.GitCommit})
+					return
+				}
+				if phase == "released" {
+					noReading(t, result, ReasonHoldInactive)
 					return
 				}
 				noReading(t, result, ReasonServerBuild)

@@ -42,28 +42,7 @@ func OpenKubectl(target Target) (Source, error) {
 	return openKubectl(target, nil, serviceAccountCA)
 }
 
-// JSONReader reads a cluster's objects through kubectl's get: Cluster reads the context it reads
-// through, as Source's does, and GetJSON is `kubectl get <args> --output json` in the namespace
-// given, which a read of more than one namespace names per call. GetJSON refuses until Cluster has
-// read the context (ErrClusterNotRead).
-type JSONReader interface {
-	Cluster(ctx context.Context) (Cluster, error)
-	GetJSON(ctx context.Context, namespace string, args ...string) ([]byte, error)
-}
-
-// OpenKubectlJSON is the JSONReader the barrier and step reads read a stack through: kubectl, as
-// the caller's kubeconfig allows it, under target's context; target's namespace is the one
-// Cluster's own read runs in.
-func OpenKubectlJSON(target Target) (JSONReader, error) {
-	return openKubectl(target, nil, serviceAccountCA)
-}
-
-type kubectlReader interface {
-	Source
-	JSONReader
-}
-
-func openKubectl(target Target, env []string, caFile string) (kubectlReader, error) {
+func openKubectl(target Target, env []string, caFile string) (Source, error) {
 	path, err := exec.LookPath(target.Kubectl)
 	if err != nil {
 		return nil, fmt.Errorf("find %s: %w", target.Kubectl, err)
@@ -96,15 +75,6 @@ func (k *kubectlSource) kubectl(ctx context.Context, args ...string) ([]byte, er
 		return nil, ErrClusterNotRead
 	}
 	return k.run(ctx, k.Namespace, args...)
-}
-
-// GetJSON is `kubectl get <args> --output json` in namespace, in place of the target's. It refuses,
-// running nothing, until Cluster has read the context (ErrClusterNotRead).
-func (k *kubectlSource) GetJSON(ctx context.Context, namespace string, args ...string) ([]byte, error) {
-	if !k.clusterRead {
-		return nil, ErrClusterNotRead
-	}
-	return k.run(ctx, namespace, append(append([]string{"get"}, args...), "--output", "json")...)
 }
 
 func (k *kubectlSource) run(ctx context.Context, namespace string, args ...string) ([]byte, error) {

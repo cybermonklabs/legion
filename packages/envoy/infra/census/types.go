@@ -5,11 +5,14 @@ import (
 	"time"
 )
 
+// ReadTimeout is the bound of one census, from its first claim attempt through its final cleanup.
+const ReadTimeout = 15 * time.Minute
+
 const (
 	jobName          = "nats-census-read"
 	cronJobName      = "nats-census"
 	holdAnnotation   = "envoy-infra.sjawhar.dev/census-hold-id"
-	readBound        = 15 * time.Minute
+	readBound        = ReadTimeout
 	terminalGrace    = 2 * time.Minute
 	pollInterval     = time.Second
 	maxEnvelopeBytes = 450 * 1024
@@ -54,7 +57,7 @@ func (result Result) Validate() error {
 func reasonCode(code ReasonCode) bool {
 	switch code {
 	case ReasonInvalidInput, ReasonReadFailed, ReasonRunningCensus, ReasonJobFailed, ReasonJobDeadline, ReasonHoldUnreadable, ReasonHoldActive,
-		ReasonHoldChanged, ReasonHoldRecentRelease, ReasonTokenMint, ReasonTokenExpiry, ReasonCensusOutput, ReasonServerMissing,
+		ReasonHoldInactive, ReasonHoldChanged, ReasonHoldRecentRelease, ReasonTokenMint, ReasonTokenExpiry, ReasonCensusOutput, ReasonServerMissing,
 		ReasonServerRecentChange, ReasonClosedRecent, ReasonClosedWindow, ReasonServerBuild:
 		return true
 	default:
@@ -68,15 +71,17 @@ type Reading struct {
 	FinishedAt         string          `json:"finishedAt"`
 	GuardLookbackNanos string          `json:"guardLookbackNanos"`
 	Servers            []ServerReading `json:"servers"`
+	Hold               *HoldReading    `json:"hold,omitempty"`
 }
 type ServerReading struct {
-	Name         string       `json:"name"`
-	ID           string       `json:"id"`
-	VarzBefore   *Varz        `json:"varzBefore"`
-	VarzAfter    *Varz        `json:"varzAfter"`
-	Healthz      Health       `json:"healthz"`
-	ClosedWindow ClosedWindow `json:"closedWindow"`
-	Connections  []Connection `json:"connections"`
+	Name         string        `json:"name"`
+	ID           string        `json:"id"`
+	VarzBefore   *Varz         `json:"varzBefore"`
+	VarzAfter    *Varz         `json:"varzAfter"`
+	Healthz      Health        `json:"healthz"`
+	ClosedWindow ClosedWindow  `json:"closedWindow"`
+	Connections  []Connection  `json:"connections"`
+	Login        *LoginReading `json:"login,omitempty"`
 }
 type Varz struct {
 	Version        string `json:"version"`
@@ -106,4 +111,6 @@ type Connection struct {
 	Start          string          `json:"start"`
 	Stop           string          `json:"stop"`
 	Reason         string          `json:"reason"`
+	LoginLevel     *int            `json:"loginLevel,omitempty"`
+	Named          bool            `json:"named,omitempty"`
 }
