@@ -110,6 +110,40 @@ func TestAnEarlierReleasesDatabaseMigratesWithoutPgTextsearch(t *testing.T) {
 	}
 }
 
+func TestEachBaselineChosenAloneRunsWithoutPgTextsearch(t *testing.T) {
+	t.Parallel()
+	migrations, err := EmbeddedMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var baselines []int
+	for _, migration := range migrations {
+		if migration.Baseline == nil || !createsTextsearch(migration) {
+			continue
+		}
+		baselines = append(baselines, migration.Version)
+		chosen := slices.Clone(baselines)
+		for _, covered := range migration.Baseline.Covers {
+			chosen = append(chosen, covered.Version)
+		}
+		t.Run(migration.Name, func(t *testing.T) {
+			t.Parallel()
+			store := openEmptyTestStore(t)
+			requireServerWithoutTextsearch(t, store)
+			applied, err := store.MigrateVersions(context.Background(), nil, chosen)
+			if err != nil {
+				t.Fatalf("run the baseline and the versions it covers on a server without pg_textsearch: %v", err)
+			}
+			if !slices.Contains(applied, migration.Version) {
+				t.Errorf("the run applied %d versions, and not the baseline", len(applied))
+			}
+		})
+	}
+	if len(baselines) == 0 {
+		t.Fatal("no embedded baseline creates pg_textsearch, so this test shows nothing")
+	}
+}
+
 func appliedMigrations(t *testing.T, store *Store) string {
 	t.Helper()
 	var state string

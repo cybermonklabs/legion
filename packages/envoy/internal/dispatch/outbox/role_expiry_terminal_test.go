@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func owedExpiry(t *testing.T, database *store.Store, eventID int64, role string, attempt int, sequence uint64, next *time.Duration) {
@@ -63,7 +63,7 @@ func TestAnEventWhoseKeepsAreAllRefusedEndsOnce(t *testing.T) {
 	owedExpiry(t, rig.database, one.ID, role, 1, 999993, nil)
 	owedExpiry(t, rig.database, one.ID, role, 2, lane[1].Sequence, new(time.Hour))
 
-	refusing := failingKeeps{Client: rig.client, role: role, err: bus.ErrRefused}
+	refusing := failingKeeps{Client: rig.client, role: role, err: envoybustest.ErrRefused}
 	holding(t, rig.withIssueMessages(t, rig.publisherOn(refusing))).passKeptExpiries(ctx, unfenced{})
 
 	if comments := undeliveredCount(t, rig.database, both.ID); comments != 1 {
@@ -87,29 +87,29 @@ func TestAnEventWhoseKeepsAreAllRefusedEndsOnce(t *testing.T) {
 }
 
 type refusingCopies struct {
-	*bus.Client
+	*envoybustest.Client
 	key string
 }
 
-func (p refusingCopies) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p refusingCopies) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return refusingCopiesWindow{Sender: p.Client.WindowUntil(deadline), key: p.key}
 }
 
 type refusingCopiesWindow struct {
-	bus.Sender
+	envoybustest.Sender
 	key string
 }
 
 func (w refusingCopiesWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
 	if strings.Contains(item.DedupeKey, w.key) {
-		return answered(bus.ErrRefused)
+		return answered(envoybustest.ErrRefused)
 	}
 	return w.Sender.PublishStoredAsync(subject, item, msgID)
 }
 
-func (w refusingCopiesWindow) Request(subject string, item contracts.Envelope, opts bus.RequestOptions) <-chan error {
+func (w refusingCopiesWindow) Request(subject string, item contracts.Envelope, opts envoybustest.RequestOptions) <-chan error {
 	if strings.Contains(item.DedupeKey, w.key) {
-		return answered(bus.ErrRefused)
+		return answered(envoybustest.ErrRefused)
 	}
 	return w.Sender.Request(subject, item, opts)
 }
@@ -130,7 +130,7 @@ func TestARefusedCopyDoesNotEndAnEventItsSiblingDelivers(t *testing.T) {
 			const holder = "ses_expiry_sibling_holder"
 			recv := rig.receiver(t, holder)
 			if held {
-				rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
+				rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 			}
 			const refusedKey = "agent.takeover.00112233445566778899aabbccddeeff"
 			owedExpiry(t, rig.database, event.ID, role, 1, 999994, nil)
@@ -163,5 +163,138 @@ func TestARefusedCopyDoesNotEndAnEventItsSiblingDelivers(t *testing.T) {
 				t.Fatalf("role %s's kept lane holds %d copies, want the sibling kept again", role, len(after))
 			}
 		})
+	}
+}
+
+// The keep reached the stream and its answer did not reach the outbox, so the expiry it answers for
+// stays owed. By the retry a session holds the role and is forwarded the event, or took it with its
+// mention of the role, and the stored copy ends its hour after that.
+func TestALostKeepsCopyEndsNothingOnceTheRoleIsOwedTheEventNoMore(t *testing.T) {
+	const holder = "ses_expiry_lost_keep"
+	for _, tc := range []struct {
+		keep    int
+		outcome string
+	}{{2, expiryForwarded}, {maxRoleKeeps, expiryForwarded}, {maxRoleKeeps, expirySkipped}} {
+		keep := tc.keep
+		t.Run(fmt.Sprintf("keep %d, then %s", keep, tc.outcome), func(t *testing.T) {
+			ctx := context.Background()
+			rig := newRoleRig(t)
+			role := fmt.Sprintf("expiry-lost-keep-%d-%s", keep, tc.outcome)
+			rig.silent(t, contracts.RoleTopicPrefix+role)
+			var event model.Event
+			var mentioning string
+			if tc.outcome == expirySkipped {
+				event, mentioning = mentioningComment(t, rig, role, "role:"+role, holder)
+			} else {
+				event = rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+			}
+			outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+			outbox.scan(ctx, unfenced{})
+			expireUpTo(t, rig, outbox, unfenced{}, role, event.ID, keep-2)
+
+			expire(t, rig.client, role, newestCopyOf(t, rig, role, event.ID))
+			outbox.deps.Publisher = lostKeepAck(rig.client)
+			outbox.passKeptExpiries(ctx, unfenced{})
+			outbox.deps.Publisher = rig.client
+			lane := keptLane(t, rig.client, role)
+			if rows := expiryRows(t, rig.database, event.ID, role); len(lane) != keep || len(rows) != keep-1 || rows[keep-2].settled {
+				t.Fatalf("after the lost answer role %s's kept lane holds %d copies and the outbox recorded %+v, want keep %d stored and the expiry before it still owed",
+					role, len(lane), rows, keep)
+			}
+
+			recv := rig.receiver(t, holder)
+			if mentioning != "" {
+				seedDelivery(t, rig.database, mentioning, "role:"+role, holder, "sent")
+			} else {
+				rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
+			}
+			if _, err := rig.database.Pool.Exec(ctx, `
+				update outbox_role_copy_expiries set next_attempt_at = now() where event_id = $1 and role = $2 and settled_at is null
+			`, event.ID, role); err != nil {
+				t.Fatalf("make the owed expiry's retry due: %v", err)
+			}
+			outbox.passKeptExpiries(ctx, unfenced{})
+			if tc.outcome == expiryForwarded {
+				handedNow(t, recv, "the retry of the lost keep with the role claimed")
+			}
+
+			expire(t, rig.client, role, lane[keep-1])
+			outbox.passKeptExpiries(ctx, unfenced{})
+
+			rows := expiryRows(t, rig.database, event.ID, role)
+			if len(rows) != keep-1 || rows[keep-2].outcome == nil || *rows[keep-2].outcome != tc.outcome {
+				t.Errorf("the outbox recorded %+v, want no expiry after the one settled %s", rows, tc.outcome)
+			}
+			if comments := undeliveredRecords(t, rig.database, "T-1"); len(comments) != 0 {
+				t.Errorf("T-1 holds the undelivered comments %+v, want none: the role is owed the event no more", comments)
+			}
+			if after := keptLane(t, rig.client, role); len(after) != keep {
+				t.Errorf("role %s's kept lane holds %d copies, want the %d from before the retry", role, len(after), keep)
+			}
+		})
+	}
+}
+
+func TestATakeoversCopyIsRecordedThoughTheFormerHolderHadTheEvent(t *testing.T) {
+	ctx := context.Background()
+	rig := newRoleRig(t)
+	const role, holder = "expiry-taken-over", "ses_expiry_taken_over"
+	outbox := holding(t, rig.deps())
+	event := expiredOnce(t, rig, outbox, role)
+	recv := rig.receiver(t, holder)
+	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
+	outbox.passKeptExpiries(ctx, unfenced{})
+	handedNow(t, recv, "the expired copy with the role claimed")
+
+	taken := envelopeOf(t, keptLane(t, rig.client, role)[0])
+	taken.DedupeKey = "agent.takeover.fedcba9876543210fedcba9876543210"
+	if err := rig.client.PublishStoredAs(ctx, envoybustest.KeptRoleSubject(role), taken, "takeover-after-forward"); err != nil {
+		t.Fatalf("store the takeover's copy: %v", err)
+	}
+	expire(t, rig.client, role, keptLane(t, rig.client, role)[1])
+	outbox.passKeptExpiries(ctx, unfenced{})
+
+	if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 2 || rows[0].outcome == nil || *rows[0].outcome != expiryForwarded || rows[1].attempt != 2 {
+		t.Fatalf("the outbox recorded %+v, want the first copy's expiry %s and the takeover copy's as attempt 2", rows, expiryForwarded)
+	}
+}
+
+func TestAFullExpiryPassRunsAgainBeforeTheOutboxWaits(t *testing.T) {
+	rig := newRoleRig(t)
+	const role, holder = "expiry-full-pass", "ses_expiry_full_pass"
+	// The holder wrote the events itself, so the pass settles each expiry and sends nothing.
+	written := routedEvents(t, rig.database, rig.broker, "T-1", role, model.Actor{Kind: "session", ID: holder}, batchSize+1)
+	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
+	for index, event := range written {
+		owedExpiry(t, rig.database, event.ID, role, 1, uint64(900_000+index), nil)
+	}
+	if _, err := rig.database.Pool.Exec(t.Context(), `update events set published_at = now()`); err != nil {
+		t.Fatalf("mark the events published: %v", err)
+	}
+	outbox := New(rig.deps())
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	hold, _ := outbox.tryHold(ctx)
+	if hold == nil {
+		t.Fatal("the outbox did not take the publisher hold")
+	}
+	t.Cleanup(func() { _ = hold.Release(context.Background()) })
+	owed := make(chan int, 1)
+	outbox.afterServeWait = func() {
+		var count int
+		if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from outbox_role_copy_expiries where settled_at is null`).Scan(&count); err != nil {
+			t.Errorf("count the expiries still owed: %v", err)
+		}
+		select {
+		case owed <- count:
+		default:
+		}
+		stop()
+	}
+
+	outbox.serve(ctx, hold, nil)
+
+	if left := <-owed; left != 0 {
+		t.Fatalf("the outbox waited with %d of %d due expiries still owed, want a pass that filled its claim to run again at once", left, len(written))
 	}
 }
