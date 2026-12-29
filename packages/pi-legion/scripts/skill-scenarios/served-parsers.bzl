@@ -3,12 +3,15 @@ served, and of this checkout, made once by actions Bazel caches rather than at e
 
 Two actions make each. The first plans (served-parsers.ts, served-parsers.sh): it reads the Go
 sources, picks the glue each program takes, and writes for each go build the files to add and the
-arguments. The second runs those builds (served-parsers-build.sh). It reads the plan, not the
-scripts that made it, so an edit of those scripts or of the packages they import runs no go build
-unless the plan changes, and a served commit, whose sources never change, is built once.
+arguments. It reads each source's module metadata with the SDK's go, and where a source's module
+path is not the templates', it writes the templates with their imports rewritten, by a helper it
+builds; it builds no parser. The second runs those builds (served-parsers-build.sh). It reads the
+plan, not the scripts that made it, so an edit of those scripts or of the packages they import
+builds no parser unless the plan changes, and a served commit, whose sources never change, is
+built once.
 
 The actions reach no network. Each served commit's source is a declared repository (MODULE.bazel's
-http_archive of this repository's archive of the commit, held to its digest), and its modules come
+archive of this repository at that commit, held to its digest), and its modules come
 from @go_module_proxy_served, the served commits' own GOPROXY=file:// tree, which holds them because
 MODULE.bazel names the commit's go.mod and go.sum (bazel/tools/served-modules/<commit>); the action
 fails where those checked-in files are not the commit's own. This checkout's builds read Go sources
@@ -31,21 +34,25 @@ def _parsers_actions(ctx, plans, plan_files, builds, build_files, go_srcs, mnemo
     planned = ctx.files.srcs + ctx.files._install_inputs + go_srcs
     listing = _listing(ctx, "files", planned)
     plan = ctx.actions.declare_directory(ctx.label.name + ".plan")
+    sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
+    sdk_files = [sdk.go, sdk.root_file, sdk.package_list]
+    sdk_trees = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers]
     ctx.actions.run(
         executable = ctx.executable._plan,
         arguments = [
             ctx.file._bun.path,
             ctx.file._publisher.path,
             ctx.file._install_archive.path,
+            sdk.go.path,
             plan.path,
             listing.path,
         ] + plans,
         inputs = depset(
-            [listing, ctx.file._bun, ctx.file._publisher] + planned + plan_files,
+            [listing, ctx.file._bun, ctx.file._publisher] + sdk_files + planned + plan_files,
             transitive = [
                 ctx.attr._install_archive[DefaultInfo].default_runfiles.files,
                 ctx.attr._install_archive[DefaultInfo].files,
-            ],
+            ] + sdk_trees,
         ),
         outputs = [plan],
         env = {"PATH": "/usr/bin:/bin"},
@@ -53,7 +60,6 @@ def _parsers_actions(ctx, plans, plan_files, builds, build_files, go_srcs, mnemo
         mnemonic = mnemonic + "Plan",
         progress_message = "Picking the glue of %{label}",
     )
-    sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
     go_listing = _listing(ctx, "go_files", go_srcs)
     seed = [ctx.file.seed] if ctx.file.seed else []
     output = ctx.actions.declare_directory(ctx.label.name)
@@ -69,8 +75,8 @@ def _parsers_actions(ctx, plans, plan_files, builds, build_files, go_srcs, mnemo
             seed[0].path if seed else "",
         ] + builds,
         inputs = depset(
-            [plan, go_listing, ctx.file._proxy, sdk.go, sdk.root_file, sdk.package_list] + go_srcs + build_files + seed,
-            transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
+            [plan, go_listing, ctx.file._proxy] + sdk_files + go_srcs + build_files + seed,
+            transitive = sdk_trees,
         ),
         tools = [ctx.executable._seedcache] if seed else [],
         outputs = [output],

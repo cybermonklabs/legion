@@ -433,9 +433,9 @@ func TestTheMigrateJobRunsTheAPIEntrysPodBeforeEveryEntry(t *testing.T) {
 	api, worker := terms[0], terms[1]
 	apiDemand := store.ConnectionsFor(roles.Of(roles.API, roles.Rooms), store.PoolSizes{})
 	require.Equal(t, apiDemand, api.ConnectionsPerPod, "the api entry's demand per pod")
-	require.Equal(t, apiDemand, api.MigrateJobConnections, "the Job counts beside the api entry, at its demand per pod")
-	require.Zero(t, worker.MigrateJobConnections, "the Job counts beside no other entry")
-	apiBudget := (int(api.PodsAtOneTime) + 1) * apiDemand
+	require.Equal(t, apiDemand, api.MigrateJobConnections, "the Jobs count beside the api entry, at its demand per pod")
+	require.Zero(t, worker.MigrateJobConnections, "the Jobs count beside no other entry")
+	apiBudget := (int(api.PodsAtOneTime) + 2) * apiDemand
 	workerBudget := int(worker.PodsAtOneTime) * worker.ConnectionsPerPod
 	require.Equal(t, apiBudget+workerBudget, total)
 	args.ConnectionBudget = &gcp.DispatchConnectionBudgetArgs{
@@ -461,7 +461,7 @@ func TestTheMigrateJobRunsTheAPIEntrysPodBeforeEveryEntry(t *testing.T) {
 	singleTimeouts := single.Named(t, deploymentType, "example-dispatch").RPC.GetCustomTimeouts()
 	singleContainer := podContainer(t, deploymentPodTemplate(t, single, "example-dispatch"), "envoy-dispatch")
 	jobURN := "urn:pulumi:s::p::" + dispatchType + "$" + dispatchMigrateJobType + "::migrate-" + roleDispatchName
-	for name, processes := range map[string]uint64{roleDispatchName: api.PodsAtOneTime + 1, roleDispatchWorker: worker.PodsAtOneTime} {
+	for name, processes := range map[string]uint64{roleDispatchName: api.PodsAtOneTime + 2, roleDispatchWorker: worker.PodsAtOneTime} {
 		deployment := m.Named(t, deploymentType, name)
 		require.Contains(t, deployment.RPC.GetDependencies(), jobURN, "%s depends on the migrate Job", name)
 		timeouts := deployment.RPC.GetCustomTimeouts()
@@ -479,10 +479,10 @@ func TestTheMigrateJobRunsTheAPIEntrysPodBeforeEveryEntry(t *testing.T) {
 	args.ConnectionBudget.Roles["server"]--
 	_, err = gcp.ResolveDispatch(args)
 	requireInputError(t, err, "connectionBudget.roles")
-	require.ErrorContains(t, err, fmt.Sprintf("connectionBudget.roles.server %d is under the %d connections role entry %q can hold with %d pods and the migrate Job at one time",
+	require.ErrorContains(t, err, fmt.Sprintf("connectionBudget.roles.server %d is under the %d connections role entry %q can hold with %d pods and 2 migrate Jobs at one time",
 		apiBudget-1, apiBudget, roleDispatchName, api.PodsAtOneTime))
-	require.ErrorContains(t, err, fmt.Sprintf("role entry %q: %d pods × %d connections + migrate Job 1 × %d = %d against roles.server %d",
-		roleDispatchName, api.PodsAtOneTime, apiDemand, apiDemand, apiBudget, apiBudget-1))
+	require.ErrorContains(t, err, fmt.Sprintf("role entry %q: new pods 2 × %[2]d + surge pods 1 × %[2]d + terminating pods 2 × %[2]d + migrate Jobs 2 × %[2]d = %[3]d against roles.server %[4]d",
+		roleDispatchName, apiDemand, apiBudget, apiBudget-1))
 	require.ErrorContains(t, err, fmt.Sprintf("raise roles.server to at least %d", apiBudget))
 }
 

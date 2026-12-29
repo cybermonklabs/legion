@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var routeDeleteCommentsId = declareRow(func(s *server) routeRow {
+var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodDelete, Pattern: "/comments/{id}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
@@ -33,7 +33,7 @@ var routeDeleteCommentsId = declareRow(func(s *server) routeRow {
 			Status: http.StatusOK, Response: model.Comment{},
 			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: editLostError{}}},
 		},
-		Scope: scopeProject, ProjectOf: projectPathComment,
+		Scope: scopeProject, ProjectOf: projectPathComment, HidesRow: missingCommentV2,
 		IDs:    v2CommentIDs(),
 		Reread: (*server).rereadDeletedComment,
 		Refusals: documentRefusals(

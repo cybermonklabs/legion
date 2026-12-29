@@ -3,6 +3,7 @@ package tmux
 import (
 	"context"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,11 +18,13 @@ func TestThePaneMarkerNamesTheTmuxTheBootResolved(t *testing.T) {
 	pinned := writeStubTmux(t, t.TempDir())
 
 	f := newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) { o.TmuxPath = pinned })
-	if _, err := f.Spawn(context.Background(), f.spec(t, claim.RoleTester)); err != nil {
+	spec := f.spec(t, claim.RoleTester)
+	if _, err := f.Spawn(context.Background(), spec); err != nil {
 		t.Fatalf("Spawn: %v", err)
 	}
-	if command := f.paneCommand(t); !strings.HasPrefix(command, pinned+" set-option ") {
-		t.Errorf("the pane's command = %q, want it to begin with the marker run by %s", command, pinned)
+	want := "export LEGION_GENERATION=" + strconv.FormatUint(spec.Generation, 10) + " && " + pinned + " set-option "
+	if command := f.paneCommand(t); !strings.HasPrefix(command, want) {
+		t.Errorf("the pane's command = %q, want prefix %q", command, want)
 	}
 }
 

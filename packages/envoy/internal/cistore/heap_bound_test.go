@@ -398,7 +398,7 @@ func runHeapBroker(t *testing.T) {
 }
 
 func serveHeapBucket(t testing.TB, in io.Reader, out io.Writer, storeDir string) error {
-	srv, err := natsserver.NewServer(&natsserver.Options{
+	srv, _ := testnats.StartOptions(t, &natsserver.Options{
 		Host:               testport.LoopbackIP().String(),
 		Port:               -1,
 		JetStream:          true,
@@ -407,17 +407,6 @@ func serveHeapBucket(t testing.TB, in io.Reader, out io.Writer, storeDir string)
 		NoSigs:             true,
 		NoLog:              true,
 	})
-	if err != nil {
-		return fmt.Errorf("make the NATS server: %w", err)
-	}
-	go srv.Start()
-	defer func() {
-		srv.Shutdown()
-		srv.WaitForShutdown()
-	}()
-	if !srv.ReadyForConnections(time.Minute) {
-		return errors.New("the NATS server did not accept connections within a minute")
-	}
 	var failed atomic.Int64
 	conn, err := natsgo.Connect(srv.ClientURL())
 	if err != nil {

@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 var issueMapWalkStatement = `
@@ -154,8 +157,28 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 		}
 		return rows.Err()
 	})
+	// The stored qualified needs of the walked issues' selected plans are waits as blocked_by
+	// links are: each gives an arrow of its own kind, or names its target outside the walk.
+	var planNeeds []workflowstore.QualifiedNeedEdge
+	second.Queue(workflowstore.QualifiedNeedsOfStatement, walked).Query(func(rows pgx.Rows) error {
+		var err error
+		planNeeds, err = workflowstore.ScanQualifiedNeedEdges(rows)
+		return err
+	})
 	if err := tx.SendBatch(ctx, second).Close(); err != nil {
 		return issueMapRows{}, err
+	}
+	// A need that names an issue the viewer may not see gives no arrow, no outside card and no
+	// plan_needed_by entry, and counts in no arrow's links.
+	planNeeds, err = withoutUnseenQualifiedNeeds(ctx, tx, planNeeds)
+	if err != nil {
+		return issueMapRows{}, err
+	}
+	for _, edge := range planNeeds {
+		links = append(links, issueMapLink{Waiter: edge.Waiter, Target: edge.Target, Kind: issueMapPlanNeedsKind})
+		if _, reached := indexes[edge.Target]; !reached {
+			outsideKeys[edge.Target] = true
+		}
 	}
 	outside := map[string]issueMapOutsideIssue{}
 	if len(outsideKeys) > 0 {
@@ -180,4 +203,24 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 		}
 	}
 	return issueMapRows{nodes: nodes, links: links, outside: outside}, nil
+}
+
+// withoutUnseenQualifiedNeeds takes out of edges each stored qualified need whose waiter or target
+// the request's viewer may not see (hiddenIssueKeys), and keeps the rest in their order. It reads
+// sight once, and only for a viewer who does not see every row and an edge to check.
+func withoutUnseenQualifiedNeeds(ctx context.Context, q store.Queryer, edges []workflowstore.QualifiedNeedEdge) ([]workflowstore.QualifiedNeedEdge, error) {
+	if len(edges) == 0 || !viewerHidesRows(ctx) {
+		return edges, nil
+	}
+	keys := make([]string, 0, 2*len(edges))
+	for _, edge := range edges {
+		keys = append(keys, edge.Waiter, edge.Target)
+	}
+	hidden, err := hiddenIssueKeys(ctx, q, keys)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(edges, func(edge workflowstore.QualifiedNeedEdge) bool {
+		return hidden[edge.Waiter] || hidden[edge.Target]
+	}), nil
 }

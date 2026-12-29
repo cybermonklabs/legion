@@ -4,16 +4,16 @@
     "body": "{\"code\":\"SUBSCRIBER_NOT_FOUND\",\"error\":\"session is not subscribed\"}\n"
   },
   "DELETE v1 issue of another stored project": {
-    "status": 204,
-    "body": ""
+    "status": 202,
+    "body": "{\"write_recipients\":{\"known\":false,\"items\":[],\"event_ids\":[8]}}\n"
   },
   "DELETE v1 issue: an exact topic": {
-    "status": 204,
-    "body": ""
+    "status": 202,
+    "body": "{\"write_recipients\":{\"known\":false,\"items\":[],\"event_ids\":[7]}}\n"
   },
   "DELETE v2 document: an exact topic": {
-    "status": 204,
-    "body": ""
+    "status": 202,
+    "body": "{\"write_recipients\":{\"known\":false,\"items\":[],\"event_ids\":[9]}}\n"
   },
   "DELETE v2 issue: every issue of the project alone": {
     "status": 409,

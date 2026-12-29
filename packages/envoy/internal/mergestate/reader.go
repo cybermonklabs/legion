@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -27,6 +26,7 @@ const (
 	lookupTimeout = 10 * time.Second
 	probeAfter    = 3
 	aloneDoubles  = 4
+	failedTurn    = 30 * time.Second
 )
 
 // RepositoryResolver answers the repositories that a topic's name can stand for.
@@ -34,10 +34,11 @@ type RepositoryResolver func(context.Context, PullRequest) ([]PullRequest, error
 
 // Reader asks GitHub for the pull requests whose records owe a read. One process calls Pass at a
 // time (Run), or two would each ask at the full pace. What the unexported fields remember may be
-// lost: the records are the only queue.
+// lost: the records are the only queue. Those fields are Pass's alone, so ResolveTopics can run
+// beside it.
 //
 // Installation answers the App installation that covers a repository, and ErrNoInstalledRepository
-// where none does. A nil one takes one installation for each owner.
+// where none does.
 type Reader struct {
 	Bucket       func() (Bucket, error)
 	GitHub       GitHub
@@ -46,86 +47,99 @@ type Reader struct {
 	NewResolver  func() RepositoryResolver
 	Installation func(ctx context.Context, owner, repo string) (int64, error)
 
-	start  time.Time
-	until  func() time.Time
-	recs   []Record
-	listed time.Time
-	of     map[repository]string
-	rest   map[string]time.Time
-	streak map[string]int
-	tried  map[PullRequest]try
-	broken int
+	start    time.Time
+	until    func() time.Time
+	recs     []Record
+	listed   time.Time
+	of       map[repository]int64
+	rest     map[int64]time.Time
+	streak   map[int64]int
+	tried    map[PullRequest]try
+	failures failures
+	counts   readTally
 }
 
 type try struct {
 	at    time.Time
+	next  time.Time
 	most  int
 	alone int
 }
 
+func (t try) failed() bool { return t.most > 0 || t.alone > 0 || !t.next.IsZero() }
+
 // Pass sends at most one query, and answers when to call it again.
 func (r *Reader) Pass(ctx context.Context) time.Time {
+	next, found := r.pass(ctx)
+	r.failures.count(found, r.now())
+	return next
+}
+
+func (r *Reader) pass(ctx context.Context) (next time.Time, found health) {
 	now := r.now()
 	soon := now.Add(PassInterval)
 	if r.tried == nil {
-		r.tried, r.rest, r.streak = map[PullRequest]try{}, map[string]time.Time{}, map[string]int{}
+		r.tried, r.rest, r.streak = map[PullRequest]try{}, map[int64]time.Time{}, map[int64]int{}
 	}
 	b, err := r.Bucket()
 	if err != nil {
-		r.broken++
 		r.log().Info("merge state pass skipped: the bucket is not bound", slog.String("error", err.Error()))
-		return soon
+		return soon, bucketLost
 	}
 	pulls, rested := r.pick(now)
 	if len(pulls) == 0 && rested.IsZero() || now.Sub(r.listed) >= PassInterval {
-		recs, err := records(ctx, b, AllKeys, r.log())
+		recs, err := records(ctx, b, pullKeys, r.log())
 		if err != nil {
-			r.broken++
 			r.log().Warn("merge state pass could not list the records", slog.String("error", err.Error()))
-			return soon
-		}
-		if tried, err := r.resolveTopics(ctx, b, recs); tried {
-			r.recs, r.listed = nil, time.Time{}
-			if err != nil {
-				r.broken++
-				r.log().Warn("merge state topic not written", slog.String("error", err.Error()))
-				return soon
-			}
-			return r.now()
+			return soon, bucketLost
 		}
 		r.recs, r.listed = recs, now
 		r.forget()
 		r.sort()
-		r.findInstallations(ctx, b, now)
+		if !slices.ContainsFunc(r.recs, func(rec Record) bool { return readable(&rec, now) }) {
+			return soon, well
+		}
+		found = r.findInstallations(ctx, b, now)
 		pulls, rested = r.pick(now)
 	}
 	if len(pulls) == 0 {
 		if rested.IsZero() || rested.After(soon) {
-			return soon
+			return soon, found
 		}
-		return rested
+		return rested, found
 	}
 	if r.until != nil && r.now().Add(readTimeout).After(r.until()) {
-		return r.now().Add(time.Second)
+		return r.now().Add(time.Second), found
 	}
 	r.recs = slices.DeleteFunc(r.recs, func(rec Record) bool { return slices.Contains(pulls, rec.PullRequest) })
-	if claimed, err := r.read(ctx, b, pulls); err != nil {
-		r.log().Warn("merge state read failed", slog.String("owner", pulls[0].Owner), slog.Int("pulls", len(pulls)), slog.String("error", err.Error()))
-		if !claimed {
-			r.broken++
-			r.recs, r.listed = nil, time.Time{}
-			return soon
+	reading, cancel := context.WithTimeout(ctx, readTimeout)
+	defer cancel()
+	q, err := r.claim(reading, b, pulls)
+	if err != nil {
+		r.log().Warn("merge state claim not written", slog.String("error", err.Error()))
+		r.recs, r.listed = nil, time.Time{}
+		return soon, max(found, bucketLost)
+	}
+	if len(q.pulls) > 0 {
+		if err := r.ask(reading, b, &q); err != nil {
+			r.log().Warn("merge state read failed", slog.String("owner", pulls[0].Owner), slog.Int("pulls", len(q.pulls)), slog.String("error", err.Error()))
+		}
+		switch q.result {
+		case answered:
+			found = well
+		case notSent, failed:
+			found = gitHubLost
 		}
 	}
-	return r.now()
+	return r.now(), found
 }
 
 func (r *Reader) pick(now time.Time) (pulls []PullRequest, rested time.Time) {
-	installation, first := "", -1
+	var installation int64
 	var firstRested time.Time
 	for i := range r.recs {
 		in := r.of[r.recs[i].repository()]
-		if in == "" || !readable(&r.recs[i], now) {
+		if in == 0 || !r.askable(&r.recs[i], now) {
 			continue
 		}
 		rest := later(r.rest[in], r.start)
@@ -135,29 +149,61 @@ func (r *Reader) pick(now time.Time) (pulls []PullRequest, rested time.Time) {
 			}
 			continue
 		}
-		if first < 0 || rest.Before(firstRested) {
-			installation, first, firstRested = in, i, rest
+		if installation == 0 || rest.Before(firstRested) {
+			installation, firstRested = in, rest
 		}
 	}
-	if first < 0 {
+	if installation == 0 {
 		return nil, rested
 	}
-	most := r.tried[r.recs[first].PullRequest].most
+	due := r.inTurn(installation, now)
+	most := r.tried[due[0].PullRequest].most
 	size := cmp.Or(most, QueryChunk)
 	if r.streak[installation] >= probeAfter {
 		size = 1
 	}
-	for i := first; i < len(r.recs) && len(pulls) < size; i++ {
-		rec := &r.recs[i]
-		if r.of[rec.repository()] == installation && r.tried[rec.PullRequest].most == most && readable(rec, now) {
+	for _, rec := range due {
+		if len(pulls) == size {
+			break
+		}
+		if r.tried[rec.PullRequest].most == most {
 			pulls = append(pulls, rec.PullRequest)
 		}
 	}
 	return pulls, time.Time{}
 }
 
+func (r *Reader) inTurn(installation int64, now time.Time) []*Record {
+	var due []*Record
+	overdue := false
+	for i := range r.recs {
+		rec := &r.recs[i]
+		if r.of[rec.repository()] != installation || !r.askable(rec, now) {
+			continue
+		}
+		due = append(due, rec)
+		last := r.tried[rec.PullRequest]
+		overdue = overdue || last.failed() && !now.Before(later(last.at, last.next).Add(failedTurn))
+	}
+	if overdue && r.streak[installation] == 0 {
+		return due
+	}
+	place := func(rec *Record) int {
+		if rec.Unknown > 0 && unknownWait(rec.Unknown) < LadderWait && !r.tried[rec.PullRequest].failed() {
+			return 0
+		}
+		return 1
+	}
+	slices.SortStableFunc(due, func(a, b *Record) int { return place(a) - place(b) })
+	return due
+}
+
 func readable(rec *Record, now time.Time) bool {
-	return validNumber(rec.Number) && !rec.TopicOnly && rec.Due(now)
+	return validNumber(rec.Number) && rec.Due(now)
+}
+
+func (r *Reader) askable(rec *Record, now time.Time) bool {
+	return readable(rec, now) && !now.Before(r.tried[rec.PullRequest].next)
 }
 
 func later(a, b time.Time) time.Time {
@@ -179,25 +225,14 @@ func (r *Reader) forget() {
 
 func (r *Reader) sort() {
 	type place struct {
-		rec       *Record
-		computing bool
-		asked     time.Time
+		rec   *Record
+		asked time.Time
 	}
 	places := make([]place, len(r.recs))
 	for i := range r.recs {
-		rec := &r.recs[i]
-		last := r.tried[rec.PullRequest]
-		failedSince := last.most > 0 || last.alone > 0
-		computing := rec.Unknown > 0 && unknownWait(rec.Unknown) < LadderWait && !failedSince
-		places[i] = place{rec, computing, last.at}
+		places[i] = place{&r.recs[i], r.tried[r.recs[i].PullRequest].at}
 	}
 	slices.SortFunc(places, func(a, b place) int {
-		if a.computing != b.computing {
-			if a.computing {
-				return -1
-			}
-			return 1
-		}
 		return cmp.Or(a.asked.Compare(b.asked), strings.Compare(a.rec.Owner, b.rec.Owner), strings.Compare(a.rec.Repo, b.rec.Repo),
 			cmp.Compare(len(a.rec.Number), len(b.rec.Number)), strings.Compare(a.rec.Number, b.rec.Number))
 	})
@@ -208,59 +243,59 @@ func (r *Reader) sort() {
 	r.recs = sorted
 }
 
-func (r *Reader) findInstallations(ctx context.Context, b Bucket, now time.Time) {
-	r.of = map[repository]string{}
+func (r *Reader) findInstallations(ctx context.Context, b Bucket, now time.Time) (found health) {
+	r.of = map[repository]int64{}
 	began := r.now()
-	broken := false
 	for i := range r.recs {
 		rec := &r.recs[i]
-		if _, known := r.of[rec.repository()]; known || !readable(rec, now) {
+		if _, known := r.of[rec.repository()]; known || !r.askable(rec, now) {
 			continue
 		}
 		if ctx.Err() != nil || r.now().Sub(began) >= lookupTimeout {
 			break
 		}
-		if r.Installation == nil {
-			r.of[rec.repository()] = strings.ToLower(rec.Owner)
-			continue
-		}
 		id, err := r.Installation(ctx, rec.Owner, rec.Repo)
 		if err == nil {
-			r.of[rec.repository()] = strconv.FormatInt(id, 10)
+			r.of[rec.repository()] = id
 			continue
 		}
-		r.of[rec.repository()] = ""
+		r.of[rec.repository()] = 0
 		r.log().Warn("merge state installation lookup failed", slog.String("repo", rec.Owner+"/"+rec.Repo), slog.String("error", err.Error()))
 		var held *HeldError
-		broken = broken || !errors.Is(err, ErrNoInstalledRepository) && !errors.As(err, &held)
-		if err := r.failLookup(b, r.recs[i:], rec.repository(), err, now); err != nil {
-			broken = true
+		if !errors.Is(err, ErrNoInstalledRepository) && !errors.As(err, &held) {
+			found = gitHubLost
+		}
+		if err := r.failLookup(ctx, b, r.recs[i:], rec.repository(), err, now); err != nil {
+			found = max(found, bucketLost)
 			r.log().Warn("merge state lookup failure not written", slog.String("repo", rec.Owner+"/"+rec.Repo), slog.String("error", err.Error()))
 		}
 	}
-	if broken {
-		r.broken++
-	}
+	return found
 }
 
-func (r *Reader) failLookup(b Bucket, recs []Record, of repository, cause error, now time.Time) error {
-	wait := LadderWait
-	if errors.Is(cause, ErrNoInstalledRepository) {
-		wait = UnresolvedWait
-	}
+func (r *Reader) failLookup(ctx context.Context, b Bucket, recs []Record, of repository, cause error, now time.Time) error {
+	notInstalled := errors.Is(cause, ErrNoInstalledRepository)
 	for i := range recs {
+		if ctx.Err() != nil {
+			return nil
+		}
 		p := recs[i].PullRequest
-		if recs[i].repository() != of || !readable(&recs[i], now) {
+		if recs[i].repository() != of || !r.askable(&recs[i], now) {
 			continue
 		}
 		last := r.tried[p]
 		last.at = r.now()
+		if !notInstalled {
+			last.next = last.at.Add(LadderWait)
+			r.tried[p] = last
+			continue
+		}
 		r.tried[p] = last
 		_, _, err := update(b, p, false, func(rec *Record) error {
 			if !rec.Due(now) {
 				return ErrUnchanged
 			}
-			rec.Fail(r.now(), wait)
+			rec.Fail(r.now(), UnresolvedWait)
 			return nil
 		})
 		if err != nil {
@@ -270,50 +305,56 @@ func (r *Reader) failLookup(b Bucket, recs []Record, of repository, cause error,
 	return nil
 }
 
-func (r *Reader) read(ctx context.Context, b Bucket, pulls []PullRequest) (claimed bool, err error) {
-	ctx, cancel := context.WithTimeout(ctx, readTimeout)
-	defer cancel()
-	began := r.now()
-	claims := make(map[PullRequest]Claim, len(pulls))
-	asked := make([]PullRequest, 0, len(pulls))
+func (r *Reader) claim(ctx context.Context, b Bucket, pulls []PullRequest) (query, error) {
+	q := query{claims: make(map[PullRequest]Claim, len(pulls)), began: r.now()}
 	for _, p := range pulls {
-		if len(asked) > 0 && (ctx.Err() != nil || r.now().Sub(began) >= claimTimeout) {
+		if len(q.pulls) > 0 && (ctx.Err() != nil || r.now().Sub(q.began) >= claimTimeout) {
 			break
 		}
 		claim, ok, err := take(b, p, r.now())
 		if err != nil {
-			return false, err
+			return query{}, err
 		}
 		if ok {
-			claims[p] = claim
-			asked = append(asked, p)
+			q.claims[p] = claim
+			q.pulls = append(q.pulls, p)
 		}
 	}
-	if len(asked) == 0 {
-		return true, nil
-	}
-	installation := r.of[asked[0].repository()]
-	q := query{pulls: asked, claims: claims, began: began, probe: r.streak[installation] >= probeAfter}
-	q.read, q.err = r.GitHub.MergeStates(ctx, asked)
+	return q, nil
+}
+
+func (r *Reader) ask(ctx context.Context, b Bucket, q *query) error {
+	installation := r.of[q.pulls[0].repository()]
+	q.probe = r.streak[installation] >= probeAfter
+	q.read, q.err = r.GitHub.MergeStates(ctx, installation, q.pulls)
 	q.ended, q.result = r.now(), resultOf(q.read, q.err)
 	r.settle(installation, q)
+	r.counts.add(r.log(), q)
 
 	var unanswered, lost error
 	written := 0
-	for _, p := range asked {
+	for _, p := range q.pulls {
 		change, err := r.outcome(p, q)
 		unanswered = cmp.Or(unanswered, err)
 		if lost != nil {
 			continue
 		}
-		if lost = settleClaim(b, p, claims[p], change); lost == nil {
-			written++
+		kept, err := settleClaim(b, p, q.claims[p], change)
+		if err != nil {
+			lost = err
+			continue
+		}
+		written++
+		if kept.OwedSeq != q.claims[p].Seq {
+			last := r.tried[p]
+			last.next = time.Time{}
+			r.tried[p] = last
 		}
 	}
 	if lost != nil {
-		lost = fmt.Errorf("%d of %d records not written: %w", len(asked)-written, len(asked), lost)
+		lost = fmt.Errorf("%d of %d records not written: %w", len(q.pulls)-written, len(q.pulls), lost)
 	}
-	return true, errors.Join(q.err, unanswered, lost)
+	return errors.Join(q.err, unanswered, lost)
 }
 
 type query struct {
@@ -351,29 +392,27 @@ func resultOf(read Read, err error) result {
 	return failed
 }
 
-func (r *Reader) settle(installation string, q query) {
+func (r *Reader) settle(installation int64, q *query) {
 	rest := later(q.ended.Add(QuerySpacing-q.read.Took), q.ended.Add(q.read.Took))
 	switch q.result {
 	case answered:
-		r.streak[installation], r.broken = 0, 0
+		r.streak[installation] = 0
 	case held:
 		var limited *HeldError
 		errors.As(q.err, &limited)
 		rest = later(rest, q.ended.Add(limited.Wait))
 	case notSent:
-		r.broken++
 		rest = q.ended.Add(LadderWait)
 	case failed:
-		r.broken++
 		r.streak[installation]++
 	}
 	r.rest[installation] = rest
 }
 
-func (r *Reader) outcome(p PullRequest, q query) (change func(*Record), unanswered error) {
+func (r *Reader) outcome(p PullRequest, q *query) (change func(*Record), unanswered error) {
 	last := r.tried[p]
-	last.at = q.began
-	change = func(rec *Record) { rec.GiveBack(q.claims[p], time.Time{}) }
+	last.at, last.next = q.began, time.Time{}
+	change = (*Record).GiveBack
 	switch {
 	case q.result == answered:
 		last.most, last.alone = 0, 0
@@ -391,8 +430,7 @@ func (r *Reader) outcome(p PullRequest, q query) (change func(*Record), unanswer
 	case q.result == failed && len(q.pulls) > 1:
 		last.most = (len(q.pulls) + 1) / 2
 	case q.result == failed:
-		next := q.ended.Add(LadderWait << min(last.alone, aloneDoubles))
-		change = func(rec *Record) { rec.GiveBack(q.claims[p], next) }
+		last.next = q.ended.Add(LadderWait << min(last.alone, aloneDoubles))
 		last.alone++
 		if !q.probe {
 			last.most = 1
@@ -400,77 +438,6 @@ func (r *Reader) outcome(p PullRequest, q query) (change func(*Record), unanswer
 	}
 	r.tried[p] = last
 	return change, unanswered
-}
-
-func (r *Reader) resolveTopics(ctx context.Context, b Bucket, recs []Record) (tried bool, lost error) {
-	var resolve RepositoryResolver
-	for _, rec := range recs {
-		if !validNumber(rec.Number) || !rec.TopicOnly || r.NewResolver == nil || !rec.Due(r.now()) {
-			continue
-		}
-		tried = true
-		if resolve == nil {
-			resolve = r.NewResolver()
-		}
-		err := resolveTopic(ctx, b, rec, resolve)
-		if err == nil {
-			continue
-		}
-		r.log().Warn("merge state repository resolution failed", "repo", rec.Owner+"/"+rec.Repo, "error", err)
-		wait := LadderWait
-		if errors.Is(err, ErrNoInstalledRepository) {
-			wait = UnresolvedWait
-		}
-		_, _, err = update(b, rec.PullRequest, false, func(current *Record) error {
-			if current.OwedSeq != rec.OwedSeq || current.Resolved {
-				return ErrUnchanged
-			}
-			current.NextReadAt = ms(r.now().Add(wait))
-			return nil
-		})
-		if err != nil {
-			return true, err
-		}
-	}
-	return tried, nil
-}
-
-func resolveTopic(ctx context.Context, b Bucket, topic Record, resolve RepositoryResolver) error {
-	canonicals, err := resolve(ctx, topic.PullRequest)
-	if err != nil {
-		return err
-	}
-	if len(canonicals) == 0 {
-		return fmt.Errorf("%w: merge-state topic resolves to no canonical repositories", ErrNoInstalledRepository)
-	}
-	for _, canonical := range canonicals {
-		canonical.TopicOnly = false
-		_, _, err := update(b, canonical, true, func(current *Record) error {
-			if current.Merged {
-				return nil
-			}
-			if current.Standing == nil {
-				current.Owe("")
-			}
-			current.InterestUntil = max(current.InterestUntil, topic.InterestUntil)
-			for _, session := range topic.Observed {
-				if !slices.Contains(current.Observed, session) {
-					current.Observed = append(current.Observed, session)
-				}
-			}
-			return nil
-		})
-		if err != nil {
-			return err
-		}
-	}
-	_, _, err = update(b, topic.PullRequest, false, func(current *Record) error {
-		if current.OwedSeq == topic.OwedSeq {
-			current.Resolved = true
-		}
-		return nil
-	})
-	return err
 }
 
 func take(b Bucket, p PullRequest, now time.Time) (Claim, bool, error) {
@@ -485,15 +452,15 @@ func take(b Bucket, p PullRequest, now time.Time) (Claim, bool, error) {
 	return claim, taken, err
 }
 
-func settleClaim(b Bucket, p PullRequest, claim Claim, change func(*Record)) error {
-	_, _, err := update(b, p, false, func(r *Record) error {
+func settleClaim(b Bucket, p PullRequest, claim Claim, change func(*Record)) (Record, error) {
+	kept, _, err := update(b, p, false, func(r *Record) error {
 		if r.Claim == nil || *r.Claim != claim {
 			return ErrUnchanged
 		}
 		change(r)
 		return nil
 	})
-	return err
+	return kept, err
 }
 
 func (r *Reader) now() time.Time {

@@ -8,6 +8,7 @@ go_library(
         "entry.go",
         "kvwatch.go",
         "marks.go",
+        "observation.go",
         "options.go",
         "read_listed.go",
         "repair.go",
@@ -20,6 +21,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/eventline",
         "//packages/envoy/internal/bus",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
@@ -31,7 +33,9 @@ go_test(
     size = "small",  # keep
     srcs = [
         "abandoned_watch_test.go",
+        "bus_callers_recovery_drive_test.go",
         "callers_loss_recovery_test.go",
+        "callers_recovery_drive_test.go",
         "caught_up_test.go",
         "create_request_wait_test.go",
         "end_close_test.go",
@@ -40,6 +44,7 @@ go_test(
         "keys_test.go",
         "kvwatch_test.go",
         "main_test.go",
+        "newest_read_loss_test.go",
         "newest_record_branches_test.go",
         "pending_count_test.go",
         "previous_stop_test.go",
@@ -70,6 +75,8 @@ go_test(
     race = "on",  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/eventline",
+        "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/goroutinetest",

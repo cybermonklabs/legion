@@ -39,16 +39,7 @@ func sfPre(joined string, t Task, rows []Row, evidence []Attestation) State {
 func sfPassed(line LineStep) Task {
 	return Task{ID: "t", Line: []LineStep{line}, At: 1, State: TaskPassed, Needs: []string{"u"},
 		PassedHead: "h", JoinedHead: "h",
-		JoinedInputs:      []Input{{Key: "head:t", Head: "h"}, {Key: "u", Head: "hu"}, {Key: "w", Head: "hw"}},
-		ReadCompared:      []Input{{Key: "u", Head: "hu"}, {Key: "w", Head: "hw"}},
-		ReadComparedKnown: true}
-}
-
-func sfRead(t Task) Task {
-	held := Input{Key: "attestation:w:u:1", Head: "ru"}
-	t.JoinedInputs = append([]Input{held}, t.JoinedInputs...)
-	t.ReadCompared = append([]Input{held}, t.ReadCompared...)
-	return t
+		JoinedInputs: []Input{{Key: "head:t", Head: "h"}, {Key: "u", Head: "hu"}, {Key: "w", Head: "hw"}}}
 }
 
 func sfAfterEvent(s State) State {
@@ -60,8 +51,7 @@ func sfAfterEvent(s State) State {
 func sfHold(b *Task) State {
 	s := State{Issue: "LEG-1", Tree: "LEG-1", Generation: 1, Attests: true,
 		Tasks: []Task{{ID: "a", Line: []LineStep{sfImplStep()}, At: 1, State: TaskRunning, Wait: WaitAttestation,
-			PassedHead: "h1", JoinedHead: "h1", JoinedInputs: []Input{{Key: "head:a", Head: "h1"}},
-			ReadComparedKnown: true}},
+			PassedHead: "h1", JoinedHead: "h1", JoinedInputs: []Input{{Key: "head:a", Head: "h1"}}}},
 		Runs: []Run{{Task: "a", Place: 1, Role: Implementer, Claim: "i", Entry: 1, Given: true}},
 		Rows: []Row{{Task: "a", Place: 1, Role: Implementer, Claim: "i", Commit: "h1", Completed: 2}}}
 	if b != nil {
@@ -83,7 +73,7 @@ func TestSettleFixpointTable(t *testing.T) {
 	}{
 		{
 			name:  "finish_owed",
-			start: sfAfterEvent(sfPre("hu", sfRead(sfPassed(sfImplStep())), nil, nil)),
+			start: sfAfterEvent(sfPre("hu", sfPassed(sfImplStep()), nil, nil)),
 			task:  2,
 			state: TaskDone,
 		},
@@ -116,8 +106,7 @@ func TestSettleFixpointTable(t *testing.T) {
 			name: "three_passes_two_tasks",
 			start: sfHold(&Task{ID: "b", Line: []LineStep{sfImplStep()}, At: 1, State: TaskRunning,
 				Wait: WaitAttestation, Needs: []string{"a"}, PassedHead: "hb", JoinedHead: "hb",
-				JoinedInputs: []Input{{Key: "a", Head: "h1"}, {Key: "head:b", Head: "hb"}},
-				ReadCompared: []Input{{Key: "a", Head: "h1"}}, ReadComparedKnown: true}),
+				JoinedInputs: []Input{{Key: "a", Head: "h1"}, {Key: "head:b", Head: "hb"}}}),
 			task:  1,
 			state: TaskDone,
 		},

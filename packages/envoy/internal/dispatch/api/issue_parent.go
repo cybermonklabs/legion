@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func parseIssueParent(raw json.RawMessage) (parent *string, provided bool, err error) {
@@ -38,7 +39,6 @@ const parentDepthCap = refs.IssueDepthCap
 
 var parentDepthCapSQL = strconv.Itoa(parentDepthCap)
 
-// that refuseParentTooDeep would have refused.
 var legionManagedStatusSQL = legionWalkSQL(`select i.key, i.parent_key, i.labels, i.project_key, 0 as depth from issues i where i.key = $1`)
 
 var legionManagedStatusOfRowSQL = legionWalkSQL(`select null::text as key, $1::text as parent_key, $2::text[] as labels, $3::text as project_key, 0 as depth`)
@@ -421,7 +421,7 @@ func (e openForeignChildrenError) Error() string {
 		}
 		named = ": " + strings.Join(children, ", ")
 	}
-	return fmt.Sprintf("%s has an open child of another project%s; it is accepted or closed only once each is done or in icebox",
+	return fmt.Sprintf("%s has an open child of another project%s; it is accepted only once each is done or in icebox, and closed only once each is done",
 		e.issue, named)
 }
 
@@ -429,15 +429,21 @@ func (e openForeignChildrenError) body(name string) foreignChildOpenError {
 	return foreignChildOpenError{Code: name, Error: e.Error(), Issues: e.children}
 }
 
-// refuseOpenForeignChildren refuses an acceptance write - a status of retro or done that carries
-func refuseOpenForeignChildren(ctx context.Context, tx pgx.Tx, key, project, caller string) error {
+// refuseOpenForeignChildren refuses the acceptance write of key, to retro or done, while a child of
+// another project is open: a close to done waits for each such child to be done, and a sign-off to
+// retro for each to be done or in icebox. The refusal lists the children the caller may see.
+func refuseOpenForeignChildren(ctx context.Context, tx pgx.Tx, key, project, caller, status string) error {
+	closed := []string{"done"}
+	if status != "done" {
+		closed = append(closed, "icebox")
+	}
 	rows, err := tx.Query(ctx, `
 		select i.key, i.project_key, i.status, p.visibility = 'private'
 		from issues i
 		join projects p on p.key = i.project_key
-		where i.parent_key = $1 and i.project_key <> $2 and i.status not in ('done', 'icebox')
+		where i.parent_key = $1 and i.project_key <> $2 and i.status <> all($3::text[])
 		order by i.key
-	`, key, project)
+	`, key, project, closed)
 	if err != nil {
 		return err
 	}
@@ -460,16 +466,15 @@ func seenForeignChildren(ctx context.Context, children []foreignChildOpen, calle
 	return seenByViewer(ctx, seenBy(ctx, caller, children, projectOf), projectOf)
 }
 
-type waitNode struct {
-	key  string
-	done bool
-}
-
 func assertParentLeavesNoDependencyCycle(ctx context.Context, tx pgx.Tx, child, parent string) error {
-	if err := assertNoWaitPath(ctx, tx, []waitNode{{key: child, done: true}}, waitNode{key: parent, done: true}); err != nil {
+	if err := assertNoWaitPath(ctx, tx, []workflowstore.DependencyNode{
+		{Issue: child, Milestone: workflowstore.IssueClose},
+	}, workflowstore.DependencyNode{Issue: parent, Milestone: workflowstore.IssueClose}); err != nil {
 		return err
 	}
-	return assertNoWaitPath(ctx, tx, []waitNode{{key: parent}}, waitNode{key: child})
+	return assertNoWaitPath(ctx, tx, []workflowstore.DependencyNode{
+		{Issue: parent, Milestone: workflowstore.IssueStart},
+	}, workflowstore.DependencyNode{Issue: child, Milestone: workflowstore.IssueStart})
 }
 
 func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller string, waits issueWaitsInput) error {
@@ -521,11 +526,11 @@ func refuseBlockedByTargets(ctx context.Context, tx pgx.Tx, issue, project, call
 }
 
 func assertBlockersLeaveNoWaitPath(ctx context.Context, tx pgx.Tx, issue string, targets []string) error {
-	from := make([]waitNode, len(targets))
+	from := make([]workflowstore.DependencyNode, len(targets))
 	for index, target := range targets {
-		from[index] = waitNode{key: target, done: true}
+		from[index] = workflowstore.DependencyNode{Issue: target, Milestone: workflowstore.IssueDelivery}
 	}
-	return assertNoWaitPath(ctx, tx, from, waitNode{key: issue})
+	return assertNoWaitPath(ctx, tx, from, workflowstore.DependencyNode{Issue: issue, Milestone: workflowstore.IssueStart})
 }
 
 type issueNeedsChange struct {
@@ -578,55 +583,6 @@ func writeNeedsChange(ctx context.Context, tx pgx.Tx, issue, project, caller str
 		select $1, 'blocked_by', target_key from unnest($2::text[]) as target_key
 	`, issue, change.Added)
 	return err
-}
-
-func assertNoWaitPath(ctx context.Context, tx pgx.Tx, from []waitNode, goal waitNode) error {
-	seen := map[waitNode]bool{}
-	frontier := from
-	for depth := 0; len(frontier) > 0; depth++ {
-		if depth > parentDepthCap {
-			return errorf(apicode.DependencyCycle, "the dependency graph is deeper than %d links", parentDepthCap)
-		}
-		var starts, dones []string
-		for _, node := range frontier {
-			halves := []waitNode{node, {key: node.key}}
-			if !node.done {
-				halves = halves[:1]
-			}
-			for _, half := range halves {
-				if half == goal {
-					return errorf(apicode.DependencyCycle, "%s would wait on itself through blocked_by and parent links", goal.key)
-				}
-				if seen[half] {
-					continue
-				}
-				seen[half] = true
-				if half.done {
-					dones = append(dones, half.key)
-				} else {
-					starts = append(starts, half.key)
-				}
-			}
-		}
-		rows, err := tx.Query(ctx, `
-			select parent_key, false from issues where key = any($1) and parent_key is not null
-			union
-			select target_key, true from issue_links where issue_key = any($1) and kind = 'blocked_by'
-			union
-			select key, true from issues where parent_key = any($2)
-		`, starts, dones)
-		if err != nil {
-			return err
-		}
-		frontier, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (waitNode, error) {
-			var node waitNode
-			return node, row.Scan(&node.key, &node.done)
-		})
-		if err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func stringPointersEqual(left, right *string) bool {

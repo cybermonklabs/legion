@@ -573,6 +573,7 @@ type forwarder struct {
 	url     string
 	mu      sync.Mutex
 	backend string
+	stalls  bool
 	closed  bool
 	open    map[net.Conn]struct{}
 }
@@ -616,18 +617,31 @@ func startForwarder(t *testing.T) *forwarder {
 func (f *forwarder) route(addr string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.backend = addr
+	f.backend, f.stalls = addr, false
+}
+
+func (f *forwarder) takeAway(stalls bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.backend, f.stalls = "", stalls
+	for conn := range f.open {
+		_ = conn.Close()
+	}
 }
 
 func (f *forwarder) pass(client net.Conn) {
 	defer client.Close()
 	f.mu.Lock()
-	backend := f.backend
+	backend, stalls := f.backend, f.stalls
 	f.mu.Unlock()
-	if backend == "" || !f.hold(client) {
+	if backend == "" && !stalls || !f.hold(client) {
 		return
 	}
 	defer f.release(client)
+	if stalls {
+		_, _ = io.Copy(io.Discard, client)
+		return
+	}
 	upstream, err := net.DialTimeout("tcp", backend, 5*time.Second)
 	if err != nil {
 		return

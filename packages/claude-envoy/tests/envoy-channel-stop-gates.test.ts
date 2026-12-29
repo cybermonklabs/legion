@@ -2,12 +2,16 @@ import { afterEach, expect, jest, spyOn, test } from "bun:test"
 import * as fsPromises from "node:fs/promises"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
-import { agentStreamControlSubject } from "@legion/contracts"
+import { agentStreamControlSubject, legacyAgentSubject } from "@legion/contracts"
 import { daemonContract } from "@legion/contracts/daemon-contract"
+import { keyedLayer } from "@legion/envoy-client/test/keyed-layer"
 import { createEnvoyClient, EnvoyApiError } from "@legion/envoy-client/transport"
 import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { loopbackHost } from "@legion/test-fixtures/loopback-host"
+import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { settled as waitSettled } from "@legion/test-fixtures/wait"
 import pkg from "../package.json" with { type: "json" }
 import { LIVE_VIEW_READ_FAILED } from "../src/agent-stream-runner"
@@ -39,9 +43,11 @@ import {
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
+import { personSendFrame } from "./dispatch-frames"
 import { startFakeMod } from "./fake-mod"
 import { sessionModSocket } from "./mod-socket-scratch"
 import { isolatePaneEnvironment } from "./pane-environment"
+import { recordedTakes } from "./recorded-takes"
 import { ROW_TIMEOUT_MS, startReopenServer } from "./reopen-server"
 import { reportReleaseFailures, rowReleases } from "./row-release"
 
@@ -675,3 +681,85 @@ test("control: a live view read that fails with no stop begun says so on stderr"
 
   expect(run.stderr()).toContain(`envoy-channel: ${LIVE_VIEW_READ_FAILED}model — `)
 }, 600_000)
+
+test("a stop closes the mod link before it ends the session, so the error of a command that still runs is posted and its message recorded", async () => {
+  useRowGuard(ROW_TIMEOUT_MS)
+  const sessionId = "ses_command_at_stop"
+  const messageId = "44444444-4444-4444-8444-444444444444"
+  const replies: string[] = []
+  const errorPosted = Promise.withResolvers<void>()
+  const dispatch = Bun.serve({
+    port: 0,
+    hostname: loopbackHost(),
+    fetch: keyedLayer(
+      async (request: Request) => {
+        const read = await readStandinBody(request)
+        if (read.refusal !== undefined) return read.refusal
+        const { pathname: path } = new URL(request.url)
+        if (path === `/api/v1/messages/${messageId}/deliveries/1/accept`) {
+          return Response.json({ message_id: messageId, body: "/compact", delivery: "steer" })
+        }
+        if (path !== `/api/v1/messages/${messageId}/reply`) {
+          return new Response(`unexpected request: ${request.method} ${path}`, { status: 404 })
+        }
+        replies.push(JSON.stringify(read.body))
+        errorPosted.resolve()
+        return Response.json({})
+      },
+      { judged: (response) => response.ok },
+    ),
+  })
+  releases.push(async () => {
+    dispatch.stop(true)
+  })
+  const run = await startReopenServer({
+    sessionId,
+    env: (stateDirectory) => ({
+      CLAUDE_CODE_SESSION_ID: sessionId,
+      CLAUDE_PLUGIN_DATA: stateDirectory,
+      DISPATCH_URL: dispatch.url.origin,
+      DISPATCH_TOKEN: fixtureSecret("dsp"),
+    }),
+    onRequest: async (method) => {
+      if (method === "DELETE") await errorPosted.promise
+    },
+    releases,
+  })
+  const socketPath = sessionModSocket(sessionId, { XDG_RUNTIME_DIR: run.stateDirectory })
+  const never = new Promise<never>(() => undefined)
+  const mod = await startFakeMod(socketPath, {
+    sessionId,
+    answers: { "command.run": () => never },
+  })
+  releases.push(mod.stop)
+  await waitFor(
+    async () => run.broker.subscribed.includes(agentStreamControlSubject(sessionId)),
+    "the session to serve its mod",
+    run.state,
+  )
+  run.broker.deliverRelay(sessionId, {
+    subject: legacyAgentSubject(sessionId),
+    seq: 1,
+    payload: personSendFrame({
+      session: sessionId,
+      eventId: "evt-command-at-stop",
+      messageId,
+      body: "/compact",
+    }),
+    reply: "_INBOX.1",
+  })
+  await waitFor(
+    async () => mod.madeOf("command.run").length > 0,
+    "the command on the wire",
+    () => `${run.state()}\nmod calls: ${mod.calls.map(({ call }) => call).join(", ")}`,
+  )
+  expect(replies).toEqual([])
+
+  run.server.kill("SIGTERM")
+  await run.server.exited
+  await run.stderrEnded
+
+  expect(run.stderr()).not.toContain("session deregistration failed")
+  expect(replies).toEqual([expect.stringContaining("mod link closed")])
+  expect(await recordedTakes(run.stateDirectory, sessionId)).toEqual(new Set([messageId]))
+})

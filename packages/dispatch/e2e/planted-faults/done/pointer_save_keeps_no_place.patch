@@ -1,5 +1,5 @@
 A Change answer pressed with the pointer keeps no place in Done. It fails done.e2e.ts "done
-items at 1440x900", "done items at 1280x900, the reading column's width", "done items at
+items at 1440x900", "done items at 1024x900, the reading column's width", "done items at
 768x1024" and "done items at 390x844 @phone @phone-only", each at "the question whose answer was
 changed, Change answer pressed with the pointer: after a save the list keeps its place, its
 scroll position and its row order" (at 1440 px the row moves to the top and the scroll goes to

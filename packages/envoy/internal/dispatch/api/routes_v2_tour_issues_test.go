@@ -3,6 +3,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"slices"
@@ -154,7 +155,7 @@ func issuesTourSteps() []tourStep {
 		},
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/tree", Status: http.StatusOK,
-			Setup: onIssue(nil, nil), Missing: []tourMissing{{Param: "key", Value: "NOPE-404", Code: apicode.NotFound}},
+			Setup: onIssue(nil, nil), Missing: issueMissing,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/pull-requests", Status: http.StatusOK,
@@ -320,7 +321,7 @@ func issuesTourSteps() []tourStep {
 			Missing: issueMissing,
 		},
 		{
-			Method: http.MethodDelete, Pattern: "/issues/{key}/subscribers/{session_id}", Status: http.StatusNoContent,
+			Method: http.MethodDelete, Pattern: "/issues/{key}/subscribers/{session_id}", Status: http.StatusAccepted,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				issue := tour.issue(t)
 				return tourRequest{Path: map[string]string{"key": issue.Key, "session_id": tour.subscribeToIssue(t, issue.Key)}, As: alice}
@@ -333,6 +334,29 @@ func issuesTourSteps() []tourStep {
 				return tourRequest{
 					Path: map[string]string{"id": tour.result(t, tour.issue(t))},
 					Body: map[string]any{"state": "retracted", "reason": "The tour ran it at the wrong commit."}, As: alice,
+				}
+			},
+			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.ResultNotFound}},
+		},
+		{
+			Method: http.MethodPut, Pattern: "/results/{id}/supersession", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				repo := tour.architectureRepo(t)
+				project, _, _ := strings.Cut(issue.Key, "-")
+				setDefaultRepository(t, tour.handler, project, repo)
+				tour.github.answer(http.MethodGet, "/repos/"+repo+"/commits/"+shaOne, func(w http.ResponseWriter, _ *http.Request) {
+					WriteJSON(w, http.StatusOK, map[string]string{"sha": shaOne})
+				})
+				tour.issueDocument(t, issue.Key, "verification.md", tourChecks)
+				earlier := recordBranchResultAsPerson(t, tour.handler, issue.Key, "bob",
+					resultBody("k1", "pass", shaOne, map[string]any{"run_branch": "main"}))
+				later := recordBranchResultAsPerson(t, tour.handler, issue.Key, "bob",
+					resultBody("k1", "pass", shaOne, map[string]any{"run_branch": "main", "observed": "The replay also passed."}))
+				return tourRequest{
+					Path: map[string]string{"id": later.ID},
+					Body: supersessionBody(earlier.ID, "A clean environment confirmed the outcome."),
+					As:   alice,
 				}
 			},
 			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.ResultNotFound}},
@@ -667,4 +691,17 @@ func TestAnEqualKeepOrRetractionFromAnotherCallerIsAChange(t *testing.T) {
 			t.Fatalf("the refused retractions appended %d events, want none", after-events)
 		}
 	})
+}
+
+const tourChecks = ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\n" +
+	"The tour records a result against [the link text](https://example.com) of a check.\n" +
+	":::\n"
+
+func decodeAnswer[T any](t *testing.T, body []byte) T {
+	t.Helper()
+	var decoded T
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		t.Fatalf("decode %s: %v", body, err)
+	}
+	return decoded
 }

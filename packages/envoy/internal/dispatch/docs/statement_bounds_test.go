@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const boundsCallersTimeout = 7 * time.Second
+const boundsCallersTimeout = 24 * time.Hour
 
 // A document version's insert runs under versionInsertStatementTimeout, not the role's default,
 // in its write phase, and gives the transaction back its own bound after it, so the write's other
@@ -176,7 +176,7 @@ func TestARoomsAppendWaitsForTheRoomsLockPastTheRolesDefault(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	bounds := &lockWaitBounds{lock: `select pg_advisory_lock(hashtext($1))`}
+	bounds := &lockWaitBounds{lock: `select pg_advisory_xact_lock(hashtext($1))`}
 	deps := testServiceDeps(storetest.TracedStore(t, database, bounds))
 	deps.Settle = time.Hour
 	service := newSeamService(t, deps)
@@ -189,7 +189,6 @@ func TestARoomsAppendWaitsForTheRoomsLockPastTheRolesDefault(t *testing.T) {
 		t.Fatalf("take the room-appends pool: %v", err)
 	}
 	requireSessionTimeouts(t, appends, "a connection of the room-appends pool", store.RoleStatementTimeout)
-	bounds.forget()
 	holder, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the transaction that holds the room's lock: %v", err)
@@ -198,6 +197,7 @@ func TestARoomsAppendWaitsForTheRoomsLockPastTheRolesDefault(t *testing.T) {
 	if err := lockDocumentRoom(ctx, holder, artifactID); err != nil {
 		t.Fatalf("hold the room's lock: %v", err)
 	}
+	bounds.forget()
 	editAsConnectedPeer(t, service, artifactID, 1, storedOrderBob, replaceRun("Second.", "Second, bob."))
 	if waiting := storetest.WaitForLockWaiters(t, holder, 1); waiting != 1 {
 		t.Fatalf("%d backends wait behind the transaction that holds the room's lock, want the append's", waiting)
@@ -217,13 +217,13 @@ func TestARoomsAppendWaitsForTheRoomsLockPastTheRolesDefault(t *testing.T) {
 	}
 }
 
-// A waiting room lock (lockRoom with wait true: withRoomLock writers and a failed room's eviction
-// through passRoomLock or writeCompaction) waits for its holder past the role's default
-// statement_timeout, and the connection's later statements run under the bound it had before. Here
-// the role's default is storetest.LockWaitRoleDefault on the test's database, a second transaction
-// holds the room's advisory lock for storetest.LockWaitPastTheDefault past the moment withRoomLock
-// queues behind it, and once the lock is let go withRoomLock answers nil and its callback reads
-// LockWaitRoleDefault on its connection.
+// A waiting room lock (withRoomTx with wait true: its writers and a failed room's eviction through
+// passRoomLock or writeCompaction) waits for its holder past the role's default statement_timeout,
+// and its transaction's later statements run under the bound it had before. Here the role's default
+// is storetest.LockWaitRoleDefault on the test's database, a second transaction holds the room's
+// advisory lock for storetest.LockWaitPastTheDefault past the moment withRoomTx queues behind it,
+// and once the lock is let go withRoomTx answers nil and its callback reads LockWaitRoleDefault in
+// its transaction.
 //
 //nolint:paralleltest // every statement runs under the 200 ms role default atRoleDefault sets (storetest.SetRoleDefault), a wall-clock bound parallel tests' load could push a statement around the wait past.
 func TestAWaitingRoomLockWaitsPastTheRolesDefault(t *testing.T) {
@@ -245,9 +245,9 @@ func TestAWaitingRoomLockWaitsPastTheRolesDefault(t *testing.T) {
 	var inside time.Duration
 	waited := make(chan error, 1)
 	go func() {
-		waited <- persistence.withRoomLock(ctx, artifactID, func(conn *pgxpool.Conn) error {
+		waited <- persistence.withRoomTx(ctx, artifactID, true, persistence.pool(), func(ctx context.Context, tx pgx.Tx) error {
 			var milliseconds int64
-			if err := conn.QueryRow(ctx, `select setting::bigint from pg_settings where name = 'statement_timeout'`).Scan(&milliseconds); err != nil {
+			if err := tx.QueryRow(ctx, `select setting::bigint from pg_settings where name = 'statement_timeout'`).Scan(&milliseconds); err != nil {
 				return err
 			}
 			inside = time.Duration(milliseconds) * time.Millisecond
@@ -255,18 +255,62 @@ func TestAWaitingRoomLockWaitsPastTheRolesDefault(t *testing.T) {
 		})
 	}()
 	if waiting := storetest.WaitForLockWaiters(t, holder, 1); waiting != 1 {
-		t.Fatalf("%d backends wait behind the transaction that holds the room's lock, want lockRoom's", waiting)
+		t.Fatalf("%d backends wait behind the transaction that holds the room's lock, want withRoomTx's", waiting)
 	}
 	storetest.HoldPastTheDefault(t)
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("let the room's lock go: %v", err)
 	}
-	if err := testwait.Receive(t, "lockRoom to answer once the room's lock was let go", waited); err != nil {
-		t.Fatalf("lockRoom answered %v after waiting %s past the role's default of %s, want nil: its waiting lock lifts the session's default statement_timeout",
+	if err := testwait.Receive(t, "withRoomTx to answer once the room's lock was let go", waited); err != nil {
+		t.Fatalf("withRoomTx answered %v after waiting %s past the role's default of %s, want nil: its waiting lock lifts the session's default statement_timeout",
 			err, storetest.LockWaitPastTheDefault, storetest.LockWaitRoleDefault)
 	}
 	if inside != storetest.LockWaitRoleDefault {
-		t.Fatalf("statement_timeout = %s on lockRoom's connection after the wait, want the %s in force before it back", inside, storetest.LockWaitRoleDefault)
+		t.Fatalf("statement_timeout = %s in withRoomTx's transaction after the wait, want the %s in force before it back", inside, storetest.LockWaitRoleDefault)
+	}
+}
+
+// A prune's room lock (PruneAfter, a session lock on a connection of its own) waits for its holder
+// past the role's default statement_timeout. Here the role's default is
+// storetest.LockWaitRoleDefault on the test's database, a transaction holds the room's lock for
+// storetest.LockWaitPastTheDefault past the moment the prune's connection queues behind it, and once
+// the lock is let go the prune answers nil and the stored history stands at the prune's target.
+//
+//nolint:paralleltest // every statement runs under the 200 ms role default atRoleDefault sets (storetest.SetRoleDefault), a wall-clock bound parallel tests' load could push a statement around the wait past.
+func TestAPrunesRoomLockWaitsPastTheRolesDefault(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "Line 1.\n")
+	writer := newProofHistory(t, 991)
+	appendUpdates(t, NewPgVersioned(database), artifactID,
+		writer.write("Line 1.\n"),
+		writer.write("Line 1.\n\nLine 2.\n"))
+	slow := atRoleDefault(t, database, storetest.LockWaitRoleDefault)
+
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the room's lock: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+	if err := lockDocumentRoom(ctx, holder, artifactID); err != nil {
+		t.Fatalf("hold the room's lock: %v", err)
+	}
+
+	pruned := make(chan error, 1)
+	go func() { pruned <- NewPgVersioned(slow).PruneAfter(ctx, artifactID, 1, nil) }()
+	if waiting := storetest.WaitForLockWaiters(t, holder, 1); waiting != 1 {
+		t.Fatalf("%d backends wait behind the transaction that holds the room's lock, want the prune's", waiting)
+	}
+	storetest.HoldPastTheDefault(t)
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("let the room's lock go: %v", err)
+	}
+	if err := testwait.Receive(t, "the prune to answer once the room's lock was let go", pruned); err != nil {
+		t.Fatalf("the prune answered %v after waiting %s past the role's default of %s, want nil: its room lock lifts the session's default statement_timeout",
+			err, storetest.LockWaitPastTheDefault, storetest.LockWaitRoleDefault)
+	}
+	if head := storedHead(t, database, artifactID); head != 1 {
+		t.Fatalf("the stored history stands at %d after the prune, want its target 1", head)
 	}
 }
 

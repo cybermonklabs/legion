@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { MAX_ISSUE_ADVANCES } from "@legion/contracts";
+import { Button, IconButton } from "@legion/design/ui";
 import { type RenderResult, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -498,6 +499,15 @@ const MOUNTS: readonly Mount[] = [
     ),
   },
   {
+    name: "the design package's Button and IconButton, refused",
+    node: () => (
+      <>
+        <Button refused="Write a reason first.">Send</Button>
+        <IconButton icon="assign" label="Assign" refused="Only the owner assigns." />
+      </>
+    ),
+  },
+  {
     name: "ApprovalChip, each state, and the Request changes dialog",
     node: () => (
       <>
@@ -622,7 +632,9 @@ const MOUNTS: readonly Mount[] = [
     name: "AskHandOnPicker, the assignee first and the person asked now ticked",
     node: () => {
       stubs.listUsers.mockResolvedValue([{ login: ASKED_OF }, { login: ASSIGNEE }]);
-      return <HandOnPickerOpen assignee={ASSIGNEE} waitingOn={ASKED_OF} />;
+      return (
+        <HandOnPickerOpen ask={openAsk({ waiting_on_person: ASKED_OF })} assignee={ASSIGNEE} />
+      );
     },
   },
   {
@@ -1428,6 +1440,10 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
   [pinWithTitle, ["Pin CORE-1"]],
   [mountNamed("RefusableButton, primary refused and compact secondary"), ["Write a reason first."]],
   [
+    mountNamed("the design package's Button and IconButton, refused"),
+    ["Write a reason first.", "Only the owner assigns."],
+  ],
+  [
     mountNamed("ApprovalChip, each state, and the Request changes dialog"),
     ["Say what needs to change.", "Approved at version 3; the latest version is 5"],
   ],
@@ -1942,8 +1958,10 @@ test("inside NoTooltips a fact that only a title held is drawn", async () => {
   await readDrawn(subscribersAtHeartbeat, "inside", (view) => {
     const scope = within(view.container);
     const [removable, wider] = scope.getAllByRole("listitem");
-    expect(removable?.textContent).not.toContain(STATE_LINES.subscription_wider);
-    expect(wider?.textContent).toContain(STATE_LINES.subscription_wider);
+    const widerLine = /cannot be unsubscribed from this one alone\./u;
+    expect(removable?.textContent).not.toMatch(widerLine);
+    expect(wider?.textContent).toMatch(widerLine);
+    expect(scope.getByRole("button", { description: widerLine, name: "Unsubscribe" })).toBeTruthy();
     expect(scope.queryAllByText(/\bvia\b|notifications\.dispatch/)).toHaveLength(0);
   });
 

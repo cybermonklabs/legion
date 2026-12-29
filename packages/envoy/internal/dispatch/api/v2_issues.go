@@ -52,7 +52,9 @@ const stepEventText = "A closed issue takes a write too, and a write that sets a
 const planEventText = "A closed issue takes a write too, and a write that sets a field appends one plan.recorded, " +
 	"carrying the plan as this route answers it and changed, the fields that write set. A write at the version the " +
 	"plan holds that fills missing attesters or block identities sets version and tasks. A write that sets no " +
-	"field, or one sent again, appends none. The event is published on " +
+	"field, or one sent again, appends none. A task's fixes_defect names a defect report UUID recorded on the issue. " +
+	"An optional cancellations array gives each removed task's id and reason. Repeating the same cancellation write for a plan version answers its first plan record. " +
+	"A repeat with different input is 400 PLAN_INPUT. The event is published on " +
 	"notifications.dispatch.record.<PROJECT>.<KEY>.plan.recorded, with issue_key and project in the event: no issue " +
 	"owns it, so no issue event list holds it and the write never moves the issue's sequence. It is quiet and " +
 	"notifies nobody."
@@ -272,13 +274,15 @@ type projectIssuesV2Query struct {
 }
 
 type issueReadV2Query struct {
-	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence"`
+	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs"`
 	Exclude []string `query:"exclude,comma" enum:"artifacts"`
 }
 
 type issueReadV2 struct {
 	model.Issue
 	Blocks               *[]string                `json:"blocks,omitempty"`
+	PlanNeeds            *[]model.IssuePlanNeed   `json:"plan_needs,omitempty"`
+	PlanNeededBy         *[]model.IssuePlanNeed   `json:"plan_needed_by,omitempty"`
 	CommentCount         *int                     `json:"comment_count,omitempty"`
 	Artifacts            []artifactV2             `json:"artifacts,omitzero"`
 	Progress             *model.IssueProgress     `json:"progress,omitempty"`
@@ -319,11 +323,17 @@ func (body patchIssueV2Input) isStatusChange() bool {
 
 func (s *server) patchIssueKeyedFor() func(*http.Request) (keyedRoute, bool) {
 	statusChange := s.statusChangeKeyedRoute()
+	admission := keyedRoute{replay: issueAdmissionReplay(s)}
 	return func(r *http.Request) (keyedRoute, bool) {
-		if !v2Body[patchIssueV2Input](r).isStatusChange() {
+		body := v2Body[patchIssueV2Input](r)
+		switch {
+		case body.isStatusChange():
+			return statusChange, true
+		case body.CheckAdmission:
+			return admission, true
+		default:
 			return keyedRoute{}, false
 		}
-		return statusChange, true
 	}
 }
 
@@ -334,7 +344,7 @@ func (body patchIssueV2Input) statusChangeInput() (statusChangeInput, error) {
 		fields.Assignee != nil ||
 		fields.waits.provided || fields.NeedsAdd != nil || fields.NeedsRemove != nil ||
 		fields.Advances != nil || fields.AdvancesRevision != nil ||
-		fields.Components != nil || fields.DueDate != nil || fields.RefuseOpenForeignChildren {
+		fields.Components != nil || fields.DueDate != nil || fields.RefuseOpenForeignChildren || fields.FoldedInto != nil || fields.FoldReason != nil {
 		return statusChangeInput{}, errorf(apicode.StatusChangeInput, "send status-change options with status, expected_sequence and actor only; send other fields separately")
 	}
 	input := statusChangeInput{
@@ -422,7 +432,7 @@ func loadReferenceRowsV2(ctx context.Context, q queryer, ids []string) (map[stri
 		if err != nil {
 			return nil, err
 		}
-		documents[artifact.ID] = newArtifactV2(artifact, head)
+		documents[artifact.ID] = newArtifactV2(ctx, artifact, head)
 	}
 	return documents, rows.Err()
 }
@@ -756,8 +766,8 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		artifacts = issueArtifactsWithHeads
 	}
 	parts, err := s.readIssueParts(r.Context(), s.requestReader(r), key, issueReadParts{
-		artifacts: artifacts, progress: wants("progress"), blocks: wants("blocks"), children: wants("children"),
-		commentCount: wants("comment_count"), designGates: wants("design_gates"),
+		artifacts: artifacts, progress: wants("progress"), blocks: wants("blocks"), planNeeds: wants("plan_needs"),
+		children: wants("children"), commentCount: wants("comment_count"), designGates: wants("design_gates"),
 		referencedByCount: wants("referenced_by_count"),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -777,6 +787,10 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	}
 	if wants("blocks") {
 		answer.Blocks = &parts.blocks
+		answer.PlanNeededBy = parts.planNeededBy
+	}
+	if wants("plan_needs") {
+		answer.PlanNeeds = parts.planNeeds
 	}
 	if wants("comment_count") {
 		answer.CommentCount = &parts.commentCount
@@ -847,7 +861,7 @@ func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDo
 	if err != nil {
 		return nil, err
 	}
-	if err := s.completeAsksV2(ctx, r, who, rows, false, false); err != nil {
+	if err := s.completeAsksV2(ctx, r, who, rows, false); err != nil {
 		return nil, err
 	}
 	return rows, nil
@@ -869,6 +883,10 @@ func (s *server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
 	}
 	var gates []issueDesignGate
 	if body.DesignGates != nil {
+		if body.FoldedInto != nil || body.FoldReason != nil {
+			s.writeHandlerError(w, r, errorf(apicode.InvalidIssue, "a fold cannot also write design_gates"))
+			return
+		}
 		valid, err := validDesignGates(r, *body.DesignGates)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -889,7 +907,7 @@ func (s *server) releaseIssueClaimV2(w http.ResponseWriter, r *http.Request) {
 	}
 	if !human {
 		var err error
-		if actor, err = bearerSessionActor(r, actor, v2Body[actorInput](r).Actor); err != nil {
+		if actor, err = s.bearerSessionActor(r, actor, v2Body[actorInput](r).Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -1133,7 +1151,7 @@ func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	subscribers, ok := s.subscribersOf(w, r, issueSubscriberBases(project, key)...)
+	subscribers, ok := s.ownerSubscribers(w, r, issueOwner(key), issueSubscriberBases(project, key)...)
 	if !ok {
 		return
 	}
@@ -1166,9 +1184,12 @@ func (s *server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Reques
 	s.unsubscribeSession(w, r, actor, issueOwner(key), issueSubscriberBases(project, key)...)
 }
 
+func missingResultV2(id string) error {
+	return errorf(apicode.ResultNotFound, "no check result has the id %s", id)
+}
+
 func (s *server) requireResultV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "check result", `select exists (select 1 from check_results where id = $1)`,
-		errorf(apicode.ResultNotFound, "no check result has the id %s", id))
+	return s.requireReadV2(w, r, id, missingResultV2(id), projectPathResult)
 }
 
 func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
@@ -1195,8 +1216,7 @@ func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.retractCheckResultAs(w, r, actor, id, body.Reason, unchanged); !ok {
 		return
 	}
-	result, err := scanCheckResult(s.deps.Store.Pool.QueryRow(r.Context(),
-		`select `+checkResultColumns+` from check_results where id = $1`, id))
+	result, err := scanCheckResult(s.deps.Store.Pool.QueryRow(r.Context(), checkResultSelect+` where id = $1`, id))
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read the retracted result %s: %w", id, err))
 		return
@@ -1215,12 +1235,12 @@ func (s *server) readIssueStepTasksV2(w http.ResponseWriter, r *http.Request) (t
 	if !s.requireIssueV2(w, r, key) {
 		return nil, false
 	}
-	read, err := issuesStepTasks(r.Context(), s.deps.Store.Pool, []string{key})
+	read, err := s.readIssueSteps(r.Context(), key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
-	return read[key].Tasks, true
+	return read.Tasks, true
 }
 
 func (s *server) listIssueStepsV2(w http.ResponseWriter, r *http.Request) {
@@ -1375,6 +1395,11 @@ func (s *server) putIssuePlanV2(w http.ResponseWriter, r *http.Request) {
 	}
 	body := v2Body[planRecordInput](r)
 	s.putIssuePlanFrom(w, r, body, func(stored workflowstore.Plan) bool {
+		if stored.Document != nil && stored.TaskForm() && slices.ContainsFunc(stored.Tasks, func(task workflowstore.PlanTask) bool {
+			return task.Text == ""
+		}) {
+			return false
+		}
 		return putChangesNothing(body, planHeld(body, stored), noSetterRecorded, "")
 	})
 }
@@ -1386,6 +1411,12 @@ func planHeld(sent planRecordInput, stored workflowstore.Plan) planRecordInput {
 	}
 	if sent.Source != nil {
 		held.Source = &stored.Source
+	}
+	if sent.PlanGroup != "" {
+		held.PlanGroup = stored.Group
+	}
+	if sent.ProductionCheckRole != nil {
+		held.ProductionCheckRole = &stored.ProductionCheckRole
 	}
 	var document workflowstore.PlanDocument
 	if stored.Document != nil {
@@ -1400,7 +1431,7 @@ func planHeld(sent planRecordInput, stored workflowstore.Plan) planRecordInput {
 	if sent.Tasks != nil {
 		held.Tasks = make([]planTaskInput, len(stored.Tasks))
 		for index, task := range stored.Tasks {
-			held.Tasks[index] = planTaskInput(task)
+			held.Tasks[index] = planTaskInputOf(task)
 		}
 	}
 	return held

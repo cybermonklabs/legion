@@ -13,7 +13,7 @@ func routeOwnRefusalCodes(p Policy, facts RouteFacts) []apicode.Code {
 	for _, refusal := range p.Refusals {
 		codes = append(codes, refusal.Code)
 	}
-	if !p.Caller.Kind.facts().noCredential || len(p.Caller.scopes()) > 0 || len(p.Authorities) > 0 {
+	if !callerKindFactsOf(p.Caller.Kind).noCredential || len(callerRuleScopes(p.Caller)) > 0 || len(p.Authorities) > 0 {
 		codes = append(codes, CallerCodes()...)
 	}
 	if facts.BodyNamesWriter || facts.ActsAsPerson {

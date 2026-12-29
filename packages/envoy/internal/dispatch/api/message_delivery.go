@@ -27,6 +27,8 @@ import (
 	"github.com/sjawhar/envoy/roleholder"
 )
 
+var errMessageMissing = errorf(apicode.MessageNotFound, "message not found")
+
 type createDeliveryInput struct {
 	Delivery string       `json:"delivery" required:"true"`
 	Actor    *model.Actor `json:"actor"`
@@ -44,7 +46,7 @@ func (s *server) createDelivery(w http.ResponseWriter, r *http.Request) {
 	}
 	if !human {
 		var err error
-		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
+		if actor, err = s.bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -58,6 +60,10 @@ func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 		return
 	}
 	message, err := s.loadMessage(r.Context(), s.deps.Store.Pool, "", r.PathValue("id"))
+	if err != nil && !unaddressed(err) {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if err != nil || message.Target == nil {
 		writeError(w, r, apicode.MessageNotFound, "message not found")
 		return
@@ -110,7 +116,7 @@ func (s *server) commitMessageRetryIntent(
 	if err != nil {
 		return model.MessageDelivery{}, retriedIntent{}, err
 	}
-	eventID, eventSeq, err := loadMessageFirstEvent(ctx, tx, message.ID)
+	dedupeID, eventID, eventSeq, err := messageRetryProvenance(ctx, tx, message, attempt.Delivery)
 	if err != nil {
 		return model.MessageDelivery{}, retriedIntent{}, err
 	}
@@ -124,12 +130,28 @@ func (s *server) commitMessageRetryIntent(
 		reason:        reason,
 		delivery:      attempt.Delivery,
 		connectedOnly: pending.connectedOnly,
-		dedupeID:      model.MessageIdempotencyKey(message.ID, attempt.Delivery),
+		dedupeID:      dedupeID,
 	}, eventID, eventSeq, pending.claimedAt)
 	if err != nil {
 		return model.MessageDelivery{}, retriedIntent{}, err
 	}
 	return attempt, committed, nil
+}
+
+func messageRetryProvenance(ctx context.Context, tx pgx.Tx, message model.Message, delivery string) (string, *int64, int64, error) {
+	if message.Author.Kind == "system" && message.Author.ID == "dispatch-task-workflow" {
+		var key string
+		var event *int64
+		var seq int64
+		err := tx.QueryRow(ctx, `select dedupe_id, event_id, coalesce(event_seq, 0)
+			from delivery_intents where post_kind = 'message' and post_id = $1 and attempt = 1 and dedupe_id like $2 || '%'`,
+			message.ID, taskFixFindingIntentPrefix).Scan(&key, &event, &seq)
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return key, event, seq, err
+		}
+	}
+	event, seq, err := loadMessageFirstEvent(ctx, tx, message.ID)
+	return model.MessageIdempotencyKey(message.ID, delivery), event, seq, err
 }
 
 const acceptedAsUserTurn = "user_turn"
@@ -245,8 +267,16 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 	}
 	ctx := r.Context()
 	message, err := s.loadMessage(ctx, s.deps.Store.Pool, "", r.PathValue("id"))
+	if errors.Is(err, pgx.ErrNoRows) {
+		s.refuseMissingMessage(w, r, s.deps.Store.Pool, errMessageMissing)
+		return
+	}
 	if err != nil {
-		writeError(w, r, apicode.MessageNotFound, "message not found")
+		if unaddressed(err) {
+			s.writeHandlerError(w, r, errMessageMissing)
+			return
+		}
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	s.acceptDeliveryLocked(w, r, actor, message, number, storedAt, elapsedMs, acceptReceipt{token: token})
@@ -472,16 +502,22 @@ func (s *server) recordPendingMessageDelivery(
 	var pending pendingMessageDelivery
 	var stranded model.MessageDelivery
 	var strandedUrgency *string
-	var lapsed bool
+	var lapsed, untried bool
 	err = tx.QueryRow(ctx, `
-		select attempt, delivery, session_id, urgency, `+model.ConnectedOnlySQL+`, `+model.DeliveryClaimFreeSQL+`
+		select attempt, delivery, session_id, urgency, `+model.ConnectedOnlySQL+`, `+model.DeliveryClaimFreeSQL+`,
+		       exists (
+		         select 1 from delivery_intents i
+		         where i.post_kind in ('`+model.IntentPostMessage+`', '`+model.IntentPostBroadcast+`')
+		           and i.post_id = message_deliveries.message_id and i.target = $2
+		           and i.attempt = message_deliveries.attempt and i.first_tried_at is null
+		       )
 		from message_deliveries
 		where message_id = $1 and state = 'pending'
 		order by attempt
 		limit 1
 		for update
-	`, message.ID).Scan(
-		&stranded.Attempt, &stranded.Delivery, &stranded.SessionID, &strandedUrgency, &pending.connectedOnly, &lapsed,
+	`, message.ID, target).Scan(
+		&stranded.Attempt, &stranded.Delivery, &stranded.SessionID, &strandedUrgency, &pending.connectedOnly, &lapsed, &untried,
 	)
 	var superseded *model.Event
 	switch {
@@ -494,7 +530,7 @@ func (s *server) recordPendingMessageDelivery(
 		pending.resolved = resolved
 		if stranded.SessionID != "" && stranded.Delivery != resolved.Delivery {
 			stranded.MessageID, stranded.State = message.ID, "failed"
-			failure := supersededByModeChangeText
+			failure := replacedInAnotherModeText(untried)
 			stranded.Error = &failure
 			if err := tx.QueryRow(ctx, `
 				update message_deliveries set state = 'failed', error = $3, claimed_at = now()
@@ -575,7 +611,17 @@ func finishPendingMessageDelivery(
 	return tx.Commit(ctx)
 }
 
-const supersededByModeChangeText = "superseded by a retry in another mode; it may already have been delivered"
+const (
+	untriedReplacedText      = "not sent: replaced by a retry in another mode"
+	possiblySentReplacedText = "superseded by a retry in another mode; it may already have been delivered"
+)
+
+func replacedInAnotherModeText(untried bool) string {
+	if untried {
+		return untriedReplacedText
+	}
+	return possiblySentReplacedText
+}
 
 func (s *server) insertMessageDeliveryAttempt(
 	ctx context.Context, tx pgx.Tx, message model.Message, requestedBy model.Actor, resolved ResolvedMention,
@@ -745,8 +791,16 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 	}
 	defer tx.Rollback(r.Context())
 	message, err := s.loadMessage(r.Context(), tx, "", r.PathValue("id"))
+	if errors.Is(err, pgx.ErrNoRows) {
+		s.refuseMissingMessage(w, r, tx, errMessageMissing)
+		return
+	}
 	if err != nil {
-		writeError(w, r, apicode.MessageNotFound, "message not found")
+		if unaddressed(err) {
+			s.writeHandlerError(w, r, errMessageMissing)
+			return
+		}
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if message.IssueKey != nil {
@@ -785,7 +839,11 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		from message_deliveries where message_id = $1 and attempt = $2 for update
 	`, message.ID, input.Attempt))
 	if err != nil {
-		writeError(w, r, apicode.MessageNotFound, "message delivery not found")
+		if unaddressed(err) {
+			writeError(w, r, apicode.MessageNotFound, "message delivery not found")
+			return
+		}
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if kept.takes(messageTarget(message.Target), attempt.SessionID, attempt.State, actor.ID) {
@@ -866,7 +924,12 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			status = http.StatusCreated
 		}
 	case input.Error != nil && attempt.State == "failed":
-		response = attempt
+		timed, err := timedMessageAttempt(r.Context(), tx, attempt)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		response = timed
 	case input.Error != nil:
 		updated, err := scanMessageDelivery(tx.QueryRow(r.Context(), `
 			update message_deliveries set state = 'failed', error = $3 where message_id = $1 and attempt = $2
@@ -1078,9 +1141,13 @@ func scanMessageDelivery(row pgx.Row, extra ...any) (model.MessageDelivery, erro
 }
 
 func loadMessageDeliveryAttempt(ctx context.Context, q queryer, messageID string, attempt int) (model.MessageDelivery, error) {
-	return scanMessageDelivery(q.QueryRow(ctx, `
+	read, err := scanMessageDelivery(q.QueryRow(ctx, `
 		select `+messageDeliveryColumns+` from message_deliveries where message_id = $1 and attempt = $2
 	`, messageID, attempt))
+	if err != nil {
+		return model.MessageDelivery{}, err
+	}
+	return timedMessageAttempt(ctx, q, read)
 }
 
 func (s *server) loadMessageDeliveries(ctx context.Context, q queryer, messageIDs []string) (map[string][]model.MessageDelivery, error) {
@@ -1106,7 +1173,18 @@ func (s *server) loadMessageDeliveries(ctx context.Context, q queryer, messageID
 		}
 		deliveries[delivery.MessageID] = append(deliveries[delivery.MessageID], delivery)
 	}
-	return deliveries, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	var failed []failedAttempt
+	for _, attempts := range deliveries {
+		failed = appendFailedMessageAttempts(failed, attempts)
+	}
+	if err := loadMessageAttemptTimes(ctx, q, failed); err != nil {
+		return nil, err
+	}
+	return deliveries, nil
 }
 
 func (s *server) hydrateWrittenMessage(ctx context.Context, q queryer, message *model.Message) error {

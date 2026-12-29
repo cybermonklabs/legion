@@ -1,0 +1,23 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "dispatchlogtest",
+    srcs = ["dispatchlogtest.go"],
+    importpath = "github.com/sjawhar/envoy/dispatchlog/dispatchlogtest",
+    visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/dispatchlog"],
+)
+
+go_test(
+    name = "dispatchlogtest_test",
+    size = "small",
+    srcs = ["dispatchlogtest_test.go"],
+    data = [
+        "//packages/envoy/dispatchlog:testdata/json.stderr",  # keep
+        "//packages/envoy/dispatchlog:testdata/text.stderr",  # keep
+    ],
+    deps = [
+        ":dispatchlogtest",
+        "//packages/envoy/dispatchlog",
+    ],
+)

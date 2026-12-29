@@ -75,6 +75,7 @@ import {
   uploadIssueFile,
   withOpenedAsk,
 } from "./api";
+import { PRESS_SQUARE } from "./design-audits";
 import { runDispatch } from "./dispatch-cli";
 import { documentEditor, holdFirstRequest, indexedBlockAsk, needsYouCards } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
@@ -86,7 +87,7 @@ import {
   scrollOffsets,
   viewPlaces,
 } from "./frames";
-import { handTo as handCardTo } from "./hand-on";
+import { handTo as handCardTo, handOnPerson } from "./hand-on";
 import {
   historyScrollRange,
   historyScrollTop,
@@ -995,6 +996,112 @@ test("the history has one line per recorded handoff version", async ({ browser }
     }
     await expect(page.locator("[data-handoff-line]")).toHaveCount(2);
     await expect(historyPanel(page).locator('[data-history-entry^="event:"]')).toHaveCount(1);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a sign-in on a touch screen, two handoffs and a comment written, and one load of
+// the issue page, which the press squares are read from
+test("on a touch screen the history's Reply and Hide fields are the shared button, and their press squares keep off the controls around them", async ({
+  browser,
+}) => {
+  const key = await seedHandoffs();
+  for (const body of [
+    "A note of the reviewer's, for an answer.",
+    "A second note, so that a turn stands right under the first.",
+  ]) {
+    await createComment(key, { body }, asReviewerAgent);
+  }
+
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  await withIssuePage(alice, "alice");
+  try {
+    const page = await alice.newPage();
+    await gotoIssue(page, `/issues/${key}/activity`);
+    await expect(historyPanel(page)).toBeVisible();
+    await handoffLinesDrawn(page, key);
+    const replies = historyPanel(page).locator("[data-history-reply]");
+    await expect(replies, "the two notes draw no Reply each").toHaveCount(2);
+    expect(
+      await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches),
+      "UNKNOWN: the window has no coarse pointer, so no press square stands"
+    ).toBe(true);
+
+    const controls = [
+      ["Reply", replies.first()],
+      [
+        CONTROL_LABELS.hide_fields,
+        handoffLine(page, 2).getByRole("button", { name: CONTROL_LABELS.hide_fields }),
+      ],
+    ] as const;
+    for (const [name, control] of controls) {
+      await expect(control, `${name} is not one control`).toHaveCount(1);
+      await expect(control, `${name} is not the shared button`).toHaveAttribute(
+        "data-design-focus",
+        ""
+      );
+      await expect(control, `${name} does not draw in the page's palette`).toHaveAttribute(
+        "data-palette",
+        "page"
+      );
+      await control.scrollIntoViewIfNeeded();
+      const read = await control.evaluate((element, square) => {
+        const pressed = (one: Element) => {
+          const box = one.getBoundingClientRect();
+          const before = getComputedStyle(one, "::before");
+          const width = Number.parseFloat(before.width);
+          const height = Number.parseFloat(before.height);
+          if (before.content === "none" || before.position !== "absolute") return box;
+          if (!Number.isFinite(width) || !Number.isFinite(height)) return box;
+          return new DOMRect(
+            box.x + box.width / 2 - width / 2,
+            box.y + box.height / 2 - height / 2,
+            width,
+            height
+          );
+        };
+        const words = (one: Element) => one.textContent?.trim() ?? one.tagName;
+        const own = pressed(element);
+        const misses: string[] = [];
+        const over: string[] = [];
+        const middle = own.y + own.height / 2;
+        for (const away of [1 - square / 2, 0, square / 2 - 1]) {
+          const hit = document.elementFromPoint(own.x + own.width / 2, middle + away);
+          if (hit === null || !element.contains(hit)) {
+            misses.push(
+              `${Math.round(away)} px from its middle reads ${hit?.tagName ?? "nothing"}`
+            );
+          }
+        }
+        const panel = element.closest('[data-testid="issue-history"]');
+        if (panel === null) throw new Error("the control stands in no history panel");
+        let scanned = 0;
+        for (const other of panel.querySelectorAll("a, button")) {
+          if (other === element || other.contains(element) || element.contains(other)) continue;
+          const box = other.getBoundingClientRect();
+          if (box.width === 0 || box.height === 0) continue;
+          scanned += 1;
+          const near = pressed(other);
+          const across = Math.min(own.right, near.right) - Math.max(own.left, near.left);
+          const down = Math.min(own.bottom, near.bottom) - Math.max(own.top, near.top);
+          if (across > 0.5 && down > 0.5) {
+            over.push(`${words(other)} by ${Math.round(down)} px`);
+          }
+        }
+        return { high: Math.round(own.height), misses, over, scanned };
+      }, PRESS_SQUARE);
+      expect(read.high, `${name} holds no press area ${PRESS_SQUARE} px high`).toBe(PRESS_SQUARE);
+      expect(read.misses, `${name} answers no press over the whole of its square`).toEqual([]);
+      expect(read.over, `${name}'s press square covers a control beside it`).toEqual([]);
+      expect(
+        read.scanned,
+        `the history drew no control beside ${name} to read the square against`
+      ).toBeGreaterThan(0);
+    }
   } finally {
     await alice.close();
   }
@@ -2665,10 +2772,10 @@ function cardHandOn(card: Locator): Locator {
 
 async function handTo(control: Locator, login: string): Promise<void> {
   await control.click();
-  const person = control
-    .page()
-    .getByRole("listbox", { name: "Hand this question to options" })
-    .getByRole("option", { name: new RegExp(`^${login}(?: \\(the issue's assignee\\))?$`) });
+  const person = handOnPerson(
+    control.page().getByRole("listbox", { name: "Hand this question to options" }),
+    login
+  );
   await expect(person).toHaveCount(1);
   await expect(person).toHaveAttribute("aria-selected", "false");
   await person.click();
@@ -3023,7 +3130,7 @@ test("open-asks names the person each ask waits on, before and after a hand-on",
 
 const SUBSCRIBER = "e2e-details-subscriber";
 
-test("the People section counts the subscribed agents and unsubscribes one after Confirm", async ({
+test("the People section counts the subscribed agents and requests the unsubscribe of one after Confirm", async ({
   browser,
 }) => {
   await phase(
@@ -3060,7 +3167,7 @@ test("the People section counts the subscribed agents and unsubscribes one after
       const dialog = page.getByRole("dialog", { name: "Unsubscribe" });
       await expect(dialog, "Unsubscribe asked for no Confirm").toBeVisible();
       await expect(dialog).toContainText(
-        `Unsubscribe Worker (e2e) from ${key}? They will be told.`
+        `Unsubscribe Worker (e2e) from ${key}? The agent's program ends the subscription when it gets your request, and tells the agent.`
       );
       expect(
         (await getUnsubscribeCalls()).some((call) => call.session_id === SUBSCRIBER),
@@ -3068,7 +3175,10 @@ test("the People section counts the subscribed agents and unsubscribes one after
       ).toBe(false);
       await dialog.getByRole("button", { name: "Confirm" }).click();
 
-      await expect(details.getByRole("region", { name: "Subscribed agents" })).toHaveCount(0);
+      await expect(listed.getByText("Unsubscribe requested", { exact: true })).toBeVisible();
+      await expect(listed.getByRole("button", { name: "Unsubscribe" })).toHaveCount(0);
+      await expect(listed).toContainText("No released agent program can confirm this yet");
+      await expect(subscribers).toBeVisible();
       await expect
         .poll(async () =>
           (await getUnsubscribeCalls()).some((call) => call.session_id === SUBSCRIBER)
@@ -3126,7 +3236,7 @@ test("an Unsubscribe whose write lands after a live update took away the control
         listed
           .getByRole("listitem")
           .filter({ hasText: title })
-          .getByRole("button", { name: "Unsubscribe" });
+          .getByRole("button", { name: /^(?:Unsubscribe|Requesting…)$/ });
       const leaving = unsubscribeOf(UNSUBSCRIBED.title);
       const staying = unsubscribeOf(STAYING.title);
       await expect(leaving).toBeVisible();
@@ -3134,7 +3244,7 @@ test("an Unsubscribe whose write lands after a live update took away the control
 
       const write = await holdFirstRequest(
         page,
-        new RegExp(`/api/v1/issues/${key}/subscribers/${UNSUBSCRIBED.session_id}(\\?|$)`),
+        new RegExp(`/api/v2/issues/${key}/subscribers/${UNSUBSCRIBED.session_id}(\\?|$)`),
         { method: "DELETE" }
       );
       await leaving.focus();

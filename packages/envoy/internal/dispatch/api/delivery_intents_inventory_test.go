@@ -51,6 +51,8 @@ func TestEveryWriterOfADeliveryCommitsItsIntentsInItsOwnTransaction(t *testing.T
 			"and it opens no attempt and makes no delivery",
 		"POST /api/v2/comments/{id}/replies": "a session's reply to a mention: its target names the attempt it answers, " +
 			"and it opens no attempt and makes no delivery",
+		"POST /api/v2/issues/{key}/notice-comments": "a daemon's notice comment: mentions is declared only to refuse it, " +
+			"and the route escapes every party reference in the body so it opens no attempt and makes no delivery",
 	}
 	selected := deliveryWriteRoutes()
 	covered := map[string][]string{}

@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  A session that takes or answers a direct post which a later build of Dispatch wrote gets 503
+  `RECOVERY_UNREADABLE` in place of 404 `MESSAGE_NOT_FOUND`, at `POST /api/v1/messages/{id}/reply`,
+  `POST /api/v1/messages/{id}/deliveries/{attempt}/accept`, `POST /api/v2/messages/{id}/replies` and
+  `PUT /api/v2/messages/{id}/deliveries/{attempt}/state`. No idempotency key keeps that answer, and
+  the connection closes, so the next try can reach a process of the later build. A repeat of an
+  answer that the later build has stored under its key gets the same 503, and the key keeps that
+  stored answer. A session that only the shared token names gets the 404 once a project is private,
+  as it does for a direct message that this build holds. Every other caller and id is answered as
+  before.
+
+  The same 503 of a repeated message or broadcast now closes its connection too.
+time: 2026-12-28T23:00:00Z
+custom:
+  Issue: INFRA-9372

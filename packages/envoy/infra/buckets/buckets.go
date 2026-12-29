@@ -44,10 +44,13 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return command(ctx, clock.Real(), os.LookupEnv, args, stdout, stderr, execRunner, http.DefaultClient)
 }
 
-func remoteAllowed(env func(string) (string, bool)) func(string) (string, bool) {
+func operatorEnvironment(env func(string) (string, bool)) func(string) (string, bool) {
 	return func(name string) (string, bool) {
-		if name == bus.AllowRemoteEnvVar {
+		switch name {
+		case bus.AllowRemoteEnvVar:
 			return "1", true
+		case bus.StreamsOperatorMadeEnvVar:
+			return "", false
 		}
 		return env(name)
 	}
@@ -230,7 +233,7 @@ func command(ctx context.Context, clk clock.Clock, env func(string) (string, boo
 		stderrf(stderr, "envoy-infra buckets: --inbox-prefix is no inbox prefix: want one or more subject tokens joined by dots, such as %s or %s, with no wildcard and no white space\n%s", InboxPrefix, nats.InboxPrefix, usage)
 		return 2
 	}
-	options = slices.Concat(options, []bus.ConnectOption{bus.WithEnvironment(remoteAllowed(env))}, inbox)
+	options = slices.Concat(options, []bus.ConnectOption{bus.WithEnvironment(operatorEnvironment(env))}, inbox)
 	if len(buckets) == 0 {
 		buckets = bus.CopiedBuckets()
 	}

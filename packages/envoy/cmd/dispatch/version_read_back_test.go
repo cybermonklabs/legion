@@ -113,6 +113,9 @@ func answerDifference(route string, base, other versionAnswer, builds readingBui
 		case !carried:
 			return fmt.Sprintf("it carries no header %s, where the manifest's answer carries %q", name, baseHeader[name]), nil
 		case !slices.Equal(values, baseHeader[name]):
+			if builds == acrossBuilds && name == "Vary" && addsCheckApplicabilityVary(route, baseHeader[name], values) {
+				continue
+			}
 			return fmt.Sprintf("its header %s is %q, where the manifest holds %q", name, values, baseHeader[name]), nil
 		}
 	}
@@ -428,6 +431,58 @@ func TestPreviousResultsComparisonAllowsOnlyTheNewRepoAbsentMarker(t *testing.T)
 			}
 			if got := current.answers[read.key()].header.Get(header); got != row.current {
 				t.Errorf("comparison mutated the observed header: got %q, want %q", got, row.current)
+			}
+		})
+	}
+}
+
+func addsCheckApplicabilityVary(route string, previous, current []string) bool {
+	const member = "Dispatch-Check-Applicability"
+	switch route {
+	case "GET /api/v1/issues/{key}/results", "GET /api/v2/issues/{key}/checks":
+		// The opt-in changes the comparison inventory. Keep the previous
+		// cache keys and require one new member on this representation.
+		return !slices.Contains(previous, member) &&
+			len(current) == len(previous)+1 &&
+			current[len(previous)] == member &&
+			slices.Equal(current[:len(previous)], previous)
+	default:
+		return false
+	}
+}
+
+func TestPreviousChecksComparisonAllowsOnlyApplicabilityVary(t *testing.T) {
+	const v1 = "GET /api/v1/issues/{key}/results"
+	const v2 = "GET /api/v2/issues/{key}/checks"
+	const member = "Dispatch-Check-Applicability"
+	const body = `{"checks":[{"block_id":"build"}]}`
+	base := versionAnswer{status: http.StatusOK, body: []byte(body), header: http.Header{
+		"Content-Type": {"application/json"},
+		"Vary":         {"Accept-Encoding", "Dispatch-Trees"},
+	}}
+	more := []string{"Accept-Encoding", "Dispatch-Trees", member}
+	for _, row := range []struct {
+		name, route string
+		builds      readingBuilds
+		vary        []string
+		body        string
+		equal       bool
+	}{
+		{"v1 gains one member", v1, acrossBuilds, more, body, true},
+		{"v2 gains one member", v2, acrossBuilds, more, body, true},
+		{"same build changes", v2, oneBuild, more, body, false},
+		{"different route", "GET /api/v2/issues/{key}", acrossBuilds, more, body, false},
+		{"known member missing", v1, acrossBuilds, []string{"Accept-Encoding", member}, body, false},
+		{"known member replaced", v1, acrossBuilds, []string{"Accept-Encoding", "Authorization", member}, body, false},
+		{"duplicate member", v1, acrossBuilds, []string{"Accept-Encoding", "Dispatch-Trees", member, member}, body, false},
+		{"unrelated member", v1, acrossBuilds, []string{"Accept-Encoding", "Dispatch-Trees", "Authorization"}, body, false},
+		{"old body changed", v2, acrossBuilds, more, `{"checks":[{"block_id":"different"}]}`, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			current := versionAnswer{status: base.status, header: base.header.Clone(), body: []byte(row.body)}
+			current.header["Vary"] = row.vary
+			if difference, _ := answerDifference(row.route, base, current, row.builds); (difference == "") != row.equal {
+				t.Errorf("comparison = %q, want equal %t", difference, row.equal)
 			}
 		})
 	}
