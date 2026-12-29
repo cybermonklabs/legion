@@ -39,7 +39,10 @@ func provesServiceAlone(caller model.Actor) bool {
 	if caller.Service == nil || *caller.Service == "" || caller.Owner != nil || caller.Credential == nil {
 		return false
 	}
-	return !caller.Credential.ServiceAccount && caller.Credential.ProjectScope == ciphertoken.ProjectScopeNamed && len(caller.Credential.Projects) == 0
+	if caller.Credential.ServiceAccount {
+		return true
+	}
+	return caller.Credential.ProjectScope == ciphertoken.ProjectScopeNamed && len(caller.Credential.Projects) == 0
 }
 
 func (s *server) coveredRepositories(ctx context.Context) ([]coveredRepository, error) {

@@ -126,8 +126,9 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 				}
 			}
 			for _, callerCode := range CallerCodes() {
-				if _, exists := codes[callerCode.Name()]; exists == public {
-					t.Errorf("%s lists %s: %t, want %t", name, callerCode.Name(), exists, !public)
+				want := !public || callerCode == serviceTokenOffRouteRefusal.Code
+				if _, exists := codes[callerCode.Name()]; exists != want {
+					t.Errorf("%s lists %s: %t, want %t", name, callerCode.Name(), exists, want)
 				}
 			}
 		}
