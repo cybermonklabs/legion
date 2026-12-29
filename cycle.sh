@@ -1,0 +1,70 @@
+# cycle.sh: one round of measurement of the newest head, in the Job whose database the stage script built.
+# Sourced in a subshell. A stage runs once for each head and each epoch; a newer head ends the round.
+L=/work/tmp/live; S=/work/tmp/state; MIX=$KIT/mix.tsv; KIT=$L; N=$NAME; export Z_STOP=/work/tmp/stop; rc=0
+grep -qx "$N" $L/GO || exit 0
+BRANCH=infra-7377-search-rank; PAR=infra-7377-par-wip; SMALL=infra-7377-small-points
+tip() { git ls-remote $URL refs/heads/$1 2>/dev/null | cut -c1-40; }
+H=$(tip $BRANCH); [ ${#H} = 40 ] || exit 0
+P=; [ -e $L/WITH-PAR ] && P=$(tip $PAR); [ "$P" = "$H" ] && P=
+E=$(grep "^$N " $L/EPOCH 2>/dev/null | cut -d' ' -f2); E=${E:-1}; T=$N-${H:0:8}; [ $E = 1 ] || T=$T-e$E
+WANT=$(cat $L/STAGES-$N 2>/dev/null || cat $L/STAGES)
+left=; for s in $WANT; do [ -e $S/$T-$s ] || left="$left $s"; done; [ -n "$left" ] || exit 0
+q() { local db=$1; shift; psql "$(python3 -c 'import os,sys,urllib.parse as u; p=u.urlsplit(os.environ["DISPATCH_TEST_DATABASE_URL"]); print(u.urlunsplit(p._replace(path="/"+sys.argv[1])))' $db)" -v ON_ERROR_STOP=1 -At "$@"; }
+dsn() { python3 -c 'import os,sys,urllib.parse as u; p=u.urlsplit(os.environ["DISPATCH_TEST_DATABASE_URL"]); print(u.urlunsplit(p._replace(path="/"+sys.argv[1])))' z_kept_$N; }
+serve() { local name=$1 bin=$2 port=$3; (cd /work/tmp/base/$A && env Z_DB=z_kept_$N Z_PORT=$port ${4:-Z_X=1} ${5:-Z_Y=1} timeout 20000 /work/tmp/bins/$bin.test -test.v -test.timeout 0 -test.run '^TestTesterServe$' > $O/serve-$T-$name.log 2>&1) &
+  for i in $(seq 900); do python3 -c "import urllib.request as r; r.urlopen('http://127.0.0.1:$port/_count', timeout=2)" 2>/dev/null && return 0; sleep 0.5; done; echo "PROVES NOTHING: server $name"; tail -c 1500 $O/serve-$T-$name.log; rc=1; return 1; }
+down() { touch $Z_STOP; wait; rm -f $Z_STOP; }
+say() { stdbuf -oL sed "s/^/NAMED $1 /" | stdbuf -oL cut -c1-420; }
+again() { local name=$1; shift; python3 $L/replay.py "$@" 2>&1 | tee $O/$name.txt | say $name; [ ${PIPESTATUS[0]} = 0 ] || { echo "PROVES NOTHING: $name"; rc=1; }; }
+emit() { local f; for f; do [ -s $f ] && gzip -9c $f | base64 -w 3000 | awk -v n="$(basename $f)" '{printf "DATA %s %04d %s\n", n, NR, $0} END {printf "DATA %s end %d\n", n, NR}'; done; }
+tree() { local side=$1 sha=$2 c t; git fetch -q --no-tags $URL $sha 2>/dev/null; git cat-file -e "$sha^{commit}" || { echo "PROVES NOTHING: no $sha"; return 1; }
+  git worktree remove --force /work/tmp/$side 2>/dev/null; rm -rf /work/tmp/$side; git worktree prune
+  t=$(git merge-tree --write-tree $B $sha | head -1) && c=$(mc $t $B $sha) || { echo "PROVES NOTHING: $sha conflicts with $B"; return 1; }
+  git worktree add -q /work/tmp/$side $c && { [ $side != base ] || (cd /work/tmp/base && fix_build); }; overlay /work/tmp/$side || return 1
+  if [ $side = exact ]; then python3 - /work/tmp/exact/$A/search_as_of.go <<'P' || { echo "PROVES NOTHING: the oracle's change does not fit"; return 1; }
+import sys
+p=sys.argv[1]; s=open(p).read(); a='x.embedding <=> $9::vector'; assert s.count(a)==2, s.count(a); open(p,'w').write(s.replace(a, '('+a+') + 0'))
+P
+  fi
+  (cd /work/tmp/$side/packages/envoy && go test -tags testhooks -c -o /work/tmp/bins/$side.test $D/api/) || { echo "PROVES NOTHING: $side does not build"; return 1; }
+  echo "NAMED TREE $side: $sha merged with main $B: tree $t"; }
+migrate() { local tree=$1 dir=packages/envoy/internal/dispatch/store/migrations f; for f in $(comm -13 <(sort $S/built-migrations) <(ls /work/tmp/$tree/$dir | sort) | grep '\.up\.sql$'); do
+    grep -qx "$f" $S/applied 2>/dev/null && continue; q z_kept_$N -f /work/tmp/$tree/$dir/$f > /dev/null && echo "$f" >> $S/applied && echo "NAMED migration $f of $tree is applied" || { echo "PROVES NOTHING: migration $f"; return 1; }; done; }
+current() { local now=$(tip $BRANCH); [ ${#now} != 40 ] || [ "$now" = "$H" ] || { echo "NAMED MOVED: $BRANCH stands at $now, so the round of $H ends"; exit 0; }; }
+stage() { local s=$1; case " $WANT " in *" $s "*) ;; *) return 0;; esac; [ -e $S/$T-$s ] && return 0; current; echo "NAMED STAGE $s of $T starts $(date -u +%T)"; local was=$rc; rc=0; do_$s; local c=$?
+  [ $c = 0 ] && [ $rc = 0 ] || { down 2>/dev/null; echo "PROVES NOTHING: stage $s of $T ended $c, rc $rc $(date -u +%T)"; touch $S/$T-$s; [ $s = trees ] || [ $s = load ] && exit 0; rc=1; return 1; }
+  touch $S/$T-$s; echo "NAMED STAGE $s of $T is done $(date -u +%T)"; rc=$was; }
+R=Z_REPLAY=$O/replay-$N.json
+do_trees() { true; }
+ready() { local mt mb was; git fetch -q --no-tags $URL refs/heads/main && mt=$(git rev-parse FETCH_HEAD); git fetch -q --no-tags $URL $H; mb=$(git merge-base $mt $H) || return 1; B=$M; git merge-base --is-ancestor $mb $M || B=$mb
+  echo "NAMED ROUND $T: head $H of $BRANCH, which holds main at $mb; answers are compared with main $B; kit $KITSHA; $(date -u +%T)"
+  was=$(cat $S/base 2>/dev/null || echo $M); if [ "$was" != "$B" ] || [ ! -e /work/tmp/bins/exact.test ]; then tree base $B && tree exact $B && echo $B > $S/base || return 1; fi; migrate base || return 1
+  [ "$(cat $S/tree-rank 2>/dev/null)" = "$H $B $(sha256sum < $L/probe/z_tester_serve_test.go)" ] || { tree rank $H && echo "$H $B $(sha256sum < $L/probe/z_tester_serve_test.go)" > $S/tree-rank || return 1; }; migrate rank || return 1
+  if [ -n "$P" ]; then git fetch -q --no-tags $URL $P; [ "$(cat $S/tree-par 2>/dev/null)" = "$P $B" ] || { tree par $P && echo "$P $B" > $S/tree-par || P=; }; fi; [ -z "$P" ] || migrate par || P=
+  q z_kept_$N -c "select 'NAMED DATABASE $N: ' || (select count(*) from public.events) || ' events, ' || (select count(*) from public.embeddings) || ' windows, ' || pg_size_pretty(pg_database_size(current_database())) || ', PostgreSQL ' || current_setting('server_version') || ', shared_buffers ' || current_setting('shared_buffers') || ', random_page_cost ' || current_setting('random_page_cost') || ', workers per gather ' || current_setting('max_parallel_workers_per_gather')"; }
+do_load() { local try c; export Z_RAISE=$O/raise-$N.json; for try in 1 2 3 4 5 6; do
+    if [ $try != 1 ] || [ ! -s $O/replay-$N.json ]; then run $T-queries$try base TestTesterReplayBuild Z_DB=z_kept_$N Z_MIX=$MIX $R Z_PRODUCTION_SPAN_DAYS=74 Z_POSTINGS=/work/tmp/postings-$N Z_RAISE=$Z_RAISE > /dev/null; c=$?
+      grep -a '^ZZROW\|^ZZREPLAY\|_test.go:[0-9]*:\|^panic' $O/$T-queries$try.log | grep -av 'cloned from' | say "$T try $try"; [ $c = 0 ] || return 1; fi
+    serve rank rank 18203 $R || return 1; python3 $L/replay.py count $O/replay-$N.json $O/$T-count$try.jsonl rank=18203 > $O/$T-count$try.txt 2>&1; c=$?; down; grep -av '^COUNT' $O/$T-count$try.txt | say "$T try $try"; [ $c = 0 ] || [ $c = 3 ] || return 1
+    cp $O/$T-count$try.jsonl $O/$T-count.jsonl; [ $c = 0 ] && break; [ $try = ${TRIES:-5} ] && break; done
+  grep -a '^COUNT\|^MISS' $O/$T-count$try.txt | say "$T last"; [ $c = 0 ] && echo "NAMED LOAD $T: every row holds its load" || echo "NAMED LOAD $T: rows miss their load after $try tries"
+  python3 -c "import json,sys; json.dump([{k: v for k, v in r.items() if k != 'vector'} for r in json.load(open(sys.argv[1]))], open(sys.argv[2], 'w'))" $O/replay-$N.json $O/$T-rows.json; emit $O/$T-rows.json $O/$T-count.jsonl; }
+lane() { local k=$1 name=$2 turns=$3; shift 3; TOGETHER=$k TURNS=$turns again $name time $O/replay-$N.json $O/$name.jsonl "$@"; emit $O/$name.jsonl; }
+judge() { python3 $L/verdict.py search $O/$T-rows.json $O/$T-count.jsonl "$1" "$2:$O/$3.jsonl:$O/$3.txt" 2>&1 | grep -v '^SHORT' | say "$3 verdict"; }
+do_eight() { serve rank rank 18203 $R || return 1; lane 8 $T-at8 ${PASSES:-3} rank=18203; down; judge rank 8 $T-at8
+  if [ -n "$P" ]; then serve par par 18202 $R || return 1; lane 8 $T-par-at8 ${PASSES:-3} par=18202; down; judge par 8 $T-par-at8; fi; }
+do_one() { local two=; [ -z "$P" ] || { two=par=18202; serve par par 18202 $R || return 1; }; mkdir -p $O/explain-$T; serve main base 18201 $R && serve rank rank 18203 $R || return 1
+  FEWER=main:1 EXPLAIN=$O/explain-$T BLOCKS=1 lane 1 $T-at1 ${PASSES:-3} main=18201 $two rank=18203; down
+  q z_kept_$N -c "copy (select id, coalesce(shape, ''), coalesce(total_us, 0), coalesce(embed_us, 0), steps from public.search_records) to stdout" > $O/$T-records.tsv
+  python3 $L/replay.py steps $O/replay-$N.json $O/$T-at1.jsonl $O/$T-records.tsv $O/$T-steps.jsonl 2>&1 | say $T-steps; }
+do_same() { local two=; [ -z "$P" ] || { two=par=18202; serve par par 18202 || return 1; }; serve main base 18201 && serve rank rank 18203 && serve exact exact 18204 || return 1
+  AT="early,middle,recent,8 minutes" QUERIES=2 EXACT=exact python3 $L/turns3.py same $O/places-$N.json $O/$T-same.jsonl main=18201 $two rank=18203 exact=18204 2>&1 | tee $O/$T-same.txt | say $T-same; [ ${PIPESTATUS[0]} = 0 ] || rc=1; grep -q 'PROVES NOTHING' $O/$T-same.txt && rc=1; down; emit $O/$T-same.jsonl; }
+do_ask() { [ -e $S/ask-$N ] && return 0; serve rank rank 18203 Z_NO_QUERIES=1 || return 1; python3 $L/askfix.py "$(dsn)" 18203 $([ $N = Rf ] && echo 329061 || echo 9000) 2>&1 | say $T-ask; [ ${PIPESTATUS[0]} = 0 ] && touch $S/ask-$N || rc=1; down; }
+do_matrix() { local p=$(tip $SMALL) c=$H t; [ ${#p} != 40 ] || { git fetch -q --no-tags $URL $p; git merge-base --is-ancestor $p $H || { t=$(git merge-tree --write-tree $H $p | head -1) && c=$(mc $t $H $p) && echo "NAMED final is $H with $p of $SMALL" || { c=$H; echo "NAMED final is $H alone: $p of $SMALL conflicts"; }; }; }
+  tree final $c && migrate final && serve final final 18205 Z_NO_QUERIES=1 || return 1; python3 $L/matrix.py "$(dsn)" $O/$T-matrix.jsonl final=18205 2>&1 | tee $O/$T-matrix.txt | say $T-matrix; [ ${PIPESTATUS[0]} = 0 ] || rc=1; down; emit $O/$T-matrix.jsonl; }
+do_lanes() { local k; serve rank rank 18203 $R || return 1; for k in 2 4; do lane $k $T-at$k ${PASSES:-3} rank=18203; done; down; }
+do_slow() { serve rank rank 18203 $R Z_SLOW_MEANING=1000 || return 1; lane 8 $T-slow ${PASSES:-3} rank=18203; down; judge rank 8 $T-slow; }
+do_eval() { :; }
+ready || { echo "PROVES NOTHING: the round of $T could not start"; for s in $WANT; do touch $S/$T-$s; done; exit 0; }
+for s in load eight one same ask matrix lanes slow; do stage $s; done
+echo "NAMED ROUND $T is over $(date -u +%T)"; exit 0
