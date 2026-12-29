@@ -307,6 +307,9 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	op := &operation{Admission: a, fact: startFact(fact, a.now())}
 	ctx = context.WithValue(ctx, factReadsKey{}, new(int))
+	if _, rescheduled := fact.(intake.CheckWakeRescheduled); rescheduled {
+		return intake.Result{}, nil
+	}
 	switch read := fact.(type) {
 	case intake.RankOrder:
 		if read.Project != a.project {
