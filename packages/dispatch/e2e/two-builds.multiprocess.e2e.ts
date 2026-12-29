@@ -297,7 +297,11 @@ interface Visit {
   readonly addsNoAsset?: true;
 }
 
-const walkParts = ["the visits that load every asset", "the visits that add no asset"] as const;
+const walkParts = [
+  "the visits that load every asset",
+  "the visits that add no asset",
+  "all visits as on main",
+] as const;
 
 type WalkPart = (typeof walkParts)[number];
 
@@ -858,7 +862,9 @@ async function walk(
   part: WalkPart
 ): Promise<void> {
   const dist = given.dists[pageProcess];
-  const planned = walkOf(await seedEveryRoute(), dist).filter((visit) => partOf(visit) === part);
+  const planned = walkOf(await seedEveryRoute(), dist).filter(
+    (visit) => part === "all visits as on main" || partOf(visit) === part
+  );
 
   const assetsFrom = `Dispatch ${assetProcess.toUpperCase()}`;
   const context = await browser.newContext();

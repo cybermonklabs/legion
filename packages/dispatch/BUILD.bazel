@@ -1430,6 +1430,8 @@ _RELEASE_WEB_WALKS = {
     "1_rest": "the visits that add no asset render with their page from Dispatch A",
     "2_assets": "the visits that load every asset render with their page from Dispatch B",
     "2_rest": "the visits that add no asset render with their page from Dispatch B",
+    "1_whole": "all visits as on main render with their page from Dispatch A",
+    "2_whole": "all visits as on main render with their page from Dispatch B",
 }
 
 _RELEASE_WEB_ROLL_TO_A = "a tab of (?:build B|the retention build R) loads each of its lazy files from build A"
