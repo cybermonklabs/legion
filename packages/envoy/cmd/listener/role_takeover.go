@@ -117,17 +117,25 @@ func takenFrameMsgID(dedupeKey, role string, seq uint64) string {
 	return bus.KeptMsgID(dedupeKey, role) + keptFrameMark + strconv.FormatUint(seq, 10)
 }
 
-func takenFrameOf(msgID, role string) (key string, seq uint64, ok bool) {
-	suffix := ":" + bus.KeptRoleSubject(role) + keptFrameMark
-	at := strings.LastIndex(msgID, suffix)
-	if at <= 0 {
+func markedKeptMsgID(msgID, role, mark string) (key string, seq uint64, ok bool) {
+	marked := bus.KeptMsgID("", role) + mark
+	at := strings.LastIndex(msgID, marked)
+	if at < 0 {
 		return "", 0, false
 	}
-	seq, err := strconv.ParseUint(msgID[at+len(suffix):], 10, 64)
+	seq, err := strconv.ParseUint(msgID[at+len(marked):], 10, 64)
 	if err != nil {
 		return "", 0, false
 	}
 	return msgID[:at], seq, true
+}
+
+func takenFrameOf(msgID, role string) (key string, seq uint64, ok bool) {
+	key, seq, ok = markedKeptMsgID(msgID, role, keptFrameMark)
+	if key == "" {
+		return "", 0, false
+	}
+	return key, seq, ok
 }
 
 func takenFrameDedupeKey(dedupeKey, source string, seq uint64) string {

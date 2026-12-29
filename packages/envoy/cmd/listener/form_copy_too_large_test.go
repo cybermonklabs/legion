@@ -108,8 +108,8 @@ func TestAHandOverEndsAFormsMessageItCannotCopyAndStopsAtAnyOther(t *testing.T) 
 				want := letterText{hides: []string{previous, successor}, role: true, received: true}
 				if path == originCopyHandover {
 					want = letterText{hides: []string{successor}, received: true}
-					if !strings.Contains(letter.Payload, "Session "+previous+" may have received the message.") {
-						t.Errorf("the dead letter of the direct message does not say that %s, which the sender addressed, may have it:\n%s", previous, letter.Payload)
+					if !strings.Contains(letter.Payload, "Session "+previous+", or a session that replaced it, may have received the message.") {
+						t.Errorf("the dead letter of the direct message does not say that %s, which the sender addressed, or its successor may have it:\n%s", previous, letter.Payload)
 					}
 				}
 				requireOriginLetter(t, letter, sentOn[path], want)

@@ -145,10 +145,8 @@ func (d Drop) cause() string {
 		return "its hour ended before Envoy confirmed that the session that held the role got it"
 	case d.Holder:
 		return "its hour ended before the session that holds the role now took it"
-	case d.Former:
-		return "no session held the role when its hour ended"
 	}
-	return "no session held the role in the hour that Envoy kept it"
+	return "Envoy found no session that holds the role after its hour ended"
 }
 
 // ReadRole tells the reader of a letter about a role where to see its holder, which the letter does
@@ -182,10 +180,8 @@ func (d Drop) causeText() string {
 			"The hour ended before Envoy confirmed that send. The message may have reached that session."
 	case d.Holder:
 		return "The hour ended before the session that holds the role now took the message."
-	case d.Former:
-		return "No session held the role when the hour ended."
 	}
-	return "No session held the role in the hour that Envoy kept the message."
+	return "Envoy found no session that holds the role after the hour ended."
 }
 
 func (d Drop) earlierForward() string {
@@ -265,8 +261,8 @@ func ServiceDeadLetter(n Notice, eventID, dedupeKey string) contracts.Envelope {
 	return n.letter(render(eventID, noticeIDCap), render(dedupeKey, noticeIDCap), summary, explanation, "")
 }
 
-func (n Notice) letter(eventID, dedupeKey, summary, explanation, sameKey string) contracts.Envelope {
-	role, source := render(n.Role, roleCap), render(n.Copy.EventID, sourceEventCap)
+func (n Notice) letter(eventID, dedupeKey, summary, explanation, resend string) contracts.Envelope {
+	role, source := render(n.Role, roleCap), ShownEventID(n.Copy.EventID)
 	text := strings.Join([]string{
 		"Envoy dropped a message that you published to role " + role + ".",
 		"The event ID of the message is " + source + ".",
@@ -274,7 +270,7 @@ func (n Notice) letter(eventID, dedupeKey, summary, explanation, sameKey string)
 		"Envoy kept the message at " + n.KeptAt.UTC().Format(time.RFC3339) +
 			". Envoy dropped the message at " + n.DroppedAt.UTC().Format(time.RFC3339) + ".",
 		explanation,
-		"The key of the message is " + render(n.Key, keyCap) + ". " + sameKey + SendAgain(n.Drop.Reason == TooLarge, n.Drop.received()),
+		"The key of the message is " + render(n.Key, keyCap) + ". " + resend + SendAgain(n.Drop.Reason == TooLarge, n.Drop.received()),
 	}, "\n")
 	return contracts.Envelope{
 		EventID:        eventID,
@@ -291,6 +287,10 @@ func (n Notice) letter(eventID, dedupeKey, summary, explanation, sameKey string)
 
 const sameKey = "If you send the message again with the same key, Envoy can answer as it answered the first send, " +
 	"and possibly no session gets the message. "
+
+// ShownEventID is the event id of a dropped message as its letter shows it: whole within its cap,
+// and cut past it, so that no id makes a letter too large to send.
+func ShownEventID(eventID string) string { return render(eventID, sourceEventCap) }
 
 // SendAgain tells the reader of a letter how to send its message again: shorter where its size ended
 // it, and naming itself a repeat where a session may have received it.

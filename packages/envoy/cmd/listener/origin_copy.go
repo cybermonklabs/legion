@@ -100,19 +100,17 @@ func (e endedOriginCopy) sentTo() string {
 
 func (e endedOriginCopy) told() (addressed, received string) {
 	if e.role != "" {
-		if e.path != originCopyLane {
+		var repeat repeatTooLarge
+		if e.path != originCopyLane || errors.As(e.refusal, &repeat) {
 			received = rolenotice.FormerHolder
 		}
 		return e.sentTo(), received
 	}
-	switch session := sessionNamedBy(e.origin); session {
-	case "":
+	session := sessionNamedBy(e.origin)
+	if session == "" {
 		return "a session", "The session that the message was sent to, or a session that replaced it, may have received the message."
-	case e.replaced:
-		return "session " + session, "Session " + session + " may have received the message."
-	default:
-		return "session " + session, "Session " + session + ", or a session that replaced it, may have received the message."
 	}
+	return "session " + session, "Session " + session + ", or a session that replaced it, may have received the message."
 }
 
 func (e endedOriginCopy) end(ctx context.Context, cfg listenerDeliveryHandlerConfig) error {
@@ -141,6 +139,7 @@ func (e endedOriginCopy) end(ctx context.Context, cfg listenerDeliveryHandlerCon
 func (e endedOriginCopy) deadLetter(at time.Time) (contracts.Envelope, string) {
 	key := rolenotice.KeyPrefix + "origin." + id.Keyed(e.sentTo()+"\x00"+e.item.EventID)
 	addressed, received := e.told()
+	eventID := rolenotice.ShownEventID(e.item.EventID)
 	ended, remedy := "dropped", rolenotice.SendAgain(true, received != "")
 	if e.role != "" {
 		remedy = rolenotice.ReadRole + " " + remedy
@@ -151,14 +150,14 @@ func (e endedOriginCopy) deadLetter(at time.Time) (contracts.Envelope, string) {
 	return contracts.Envelope{
 		EventID:        id.Keyed(key),
 		Source:         "envoy",
-		SourceEventID:  e.item.EventID,
+		SourceEventID:  eventID,
 		Topic:          contracts.LegacyAgentSubject(e.item.SourceSession),
 		DedupeKey:      key,
 		IssuedAt:       at.UnixMilli(),
 		PayloadSummary: "Envoy " + ended + " your message to " + addressed + ": it is too large for the message bus.",
 		Payload: strings.Join([]string{
 			"Envoy " + ended + " a message to " + addressed + " that names your session as its sender.",
-			"The event ID of the message is " + e.item.EventID + ".",
+			"The event ID of the message is " + eventID + ".",
 			"The message fits the message bus only without the header that says where it was first published. A reader needs that header to tell who may see the message, so Envoy does not deliver it without the header.",
 			remedy,
 		}, "\n"),

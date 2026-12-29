@@ -128,7 +128,8 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   The kept walk ends it at once with the step that ends an expired copy, so a session sender gets a dead letter whose reason is `too_large`, Dispatch gets its expiry notice, and a copy with neither counts on `envoy_role_kept_expired_unaccounted_total`; where a holder may already have an earlier forward, the letter says so.
   The role lane, the relay's role copy, and the takeover and hand-over passes send the session the message names as its `source_session` one dead letter, unless the message is under a publisher's source (`endedOriginCopy`, `cmd/listener/origin_copy.go`).
   On the takeover and hand-over passes and on the relay the letter says that a session may have received the message.
-  For a direct message it names the session that the sender addressed, read from the subject the message was first published on, which at a second hand-over is not the replaced session, and says there that a session that replaced it may have the message too.
+  On the role lane it says so for a repeat of a message whose earlier kept copy was handed over or had ended (`repeatTooLarge`).
+  For a direct message it names the session that the sender addressed, read from the subject the message was first published on, and says that a session that replaced it may have the message too: a hand-over knows only the session it replaces, and not each session that a copy went to before.
   The relay's letter says so at a first delivery too: the delivery count starts at 1 again with each new consumer of the session, and at a restart that keeps the consumer and finds messages waiting for an acknowledgement, so it cannot show that the session received nothing.
   Its id is made of the message's event id and where the message was sent, so two listeners that end one message send one letter, and it quotes nothing of the message, since `source_session` is the publisher's own claim.
   The end is then a WARN line that names the letter, and an ERROR line where there is none, a letter that the bus refuses among them, such as one for a `source_session` too long for a subject.
@@ -1966,14 +1967,18 @@ with the role rendered at its cap, so listeners of two versions store one letter
 
 No dead letter, of `internal/rolenotice` or of `endedOriginCopy`, gives the id of a session other
 than its reader and the session that its reader addressed: the session that holds or held the role
-can be in a private project that the reader may not see. So `rolenotice.Drop.Holder` is a yes or no, and
-the log lines keep the ids. A letter about a role points to `envoy_role_get`, which hides what its
-caller may not see and names only the present holder. Where a session may have received the message,
-because a forward was not confirmed, the holder refused it, the copy was taken from the subject of a
-session that held the role before (`takenFrameOf`), or it was kept for a repeat of a message whose
-earlier kept copy was handed over or had ended (`keptAgainMark`), the letter says so and asks the
-sender to say in a repeat that it may repeat an earlier one. A receipt to a Legion daemon is no dead
-letter, and names the session that took the message.
+can be in a private project that the reader may not see. The log lines keep the ids. A letter about a
+role points to `envoy_role_get`, which hides what its caller may not see and names only the present
+holder. Where a session may have received the message, the letter says so and asks the sender to say
+in a repeat that it may repeat an earlier one. That is where:
+
+- a forward was not confirmed, or the holder refused the message;
+- the copy was taken from the subject of a session that held the role before (`keptFrameMark`);
+- the copy was kept, or was too large to keep, for a repeat of a message whose earlier kept copy was
+  handed over or had ended (`keptAgainMark`, `repeatTooLarge`);
+- `endedOriginCopy` ends a message on a takeover or hand-over pass or on the relay.
+
+A receipt to a Legion daemon is no dead letter, and names the session that took the message.
 
 A letter about a message a Legion daemon published under its own session with receipts asked (the
 listener's `daemonReports`) goes to that daemon's report subject in place of the sender's agent

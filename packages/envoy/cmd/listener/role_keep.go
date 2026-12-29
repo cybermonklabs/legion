@@ -585,6 +585,10 @@ func keepRoleMessage(cfg listenerDeliveryHandlerConfig, role string, item contra
 
 const keptAgainMark = ":after:"
 
+type repeatTooLarge struct{ error }
+
+func (e repeatTooLarge) Unwrap() error { return e.error }
+
 func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, publish keptRolePublish, keep bus.Keep) (keptRoleCopy, error) {
 	item.HolderEpoch = nil
 	subject := (keptLane{role: role, keepFor: keep.For}).subject()
@@ -598,7 +602,7 @@ func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		}
 		switch {
 		case known && errors.Is(err, bus.ErrTooLarge):
-			err = fmt.Errorf("the stream already knew this message, and its copy was handed over or has ended: %w", err)
+			err = repeatTooLarge{fmt.Errorf("the stream already knew this message, and its copy was handed over or has ended: %w", err)}
 		case known:
 			err = fmt.Errorf("%w: %w", errStoredCopyUnread, err)
 		}
@@ -1347,8 +1351,9 @@ const receiptKeyPrefix = "envoy.receipt."
 
 func keptRoleDeadLetter(role string, stored bus.StoredMessage, item contracts.Envelope, dropped time.Time, drop rolenotice.Drop) (contracts.Envelope, string) {
 	reportTo, _ := daemonReports(item, stored.Keep)
-	_, _, taken := takenFrameOf(stored.MsgID, role)
-	drop.Former = taken || strings.Contains(stored.MsgID, bus.KeptMsgID("", role)+keptAgainMark)
+	_, _, taken := markedKeptMsgID(stored.MsgID, role, keptFrameMark)
+	_, _, again := markedKeptMsgID(stored.MsgID, role, keptAgainMark)
+	drop.Former = taken || again
 	return rolenotice.ListenerDeadLetter(rolenotice.Notice{
 		Role:      role,
 		Copy:      item,

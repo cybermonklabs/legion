@@ -7,17 +7,20 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type letterText struct {
 	hides    []string
 	role     bool
 	received bool
+	shorter  bool
 }
 
 func requireLetterText(t *testing.T, letter contracts.Envelope, want letterText) {
@@ -41,6 +44,9 @@ func requireLetterText(t *testing.T, letter contracts.Envelope, want letterText)
 	if !strings.Contains(said, "new key") {
 		t.Errorf("the letter does not ask for a new key:\n%s", letter.Payload)
 	}
+	if shorter := strings.Contains(said, "shorter message"); shorter != want.shorter {
+		t.Errorf("the letter asks for a shorter message: %t, want %t:\n%s", shorter, want.shorter, letter.Payload)
+	}
 	for _, phrase := range []string{"may have re", "may repeat an earlier one"} {
 		if says := strings.Contains(said, phrase); says != want.received {
 			t.Errorf("the letter says %q: %t, want %t:\n%s\n%s", phrase, says, want.received, letter.PayloadSummary, letter.Payload)
@@ -62,6 +68,7 @@ func TestAKeptMessagesLetterGivesNoOtherSessionsID(t *testing.T) {
 	for _, row := range []struct {
 		name     string
 		holder   string
+		key      func(own string) string
 		payload  string
 		cursor   bus.KeptRoleCursor
 		at       time.Duration
@@ -73,6 +80,8 @@ func TestAKeptMessagesLetterGivesNoOtherSessionsID(t *testing.T) {
 		{name: "no session holds the role in the hour", cursor: unclaimed, at: past, reason: rolenotice.Expired},
 		{name: "no session holds the role, and the copy came from a former holder", cursor: unclaimed, at: past, taken: true, reason: rolenotice.Expired, received: true},
 		{name: "no session holds the role, and an earlier copy was handed over or has ended", cursor: unclaimed, at: past, again: true, reason: rolenotice.Expired, received: true},
+		{name: "no session holds the role, and the sender's own key holds the mark of a repeat", cursor: unclaimed, at: past, key: func(own string) string { return own + ":" + bus.KeptRoleSubject(role) + ":after:5" }, reason: rolenotice.Expired},
+		{name: "no session holds the role, and the copy came from a former holder with no key", cursor: unclaimed, at: past, taken: true, key: func(string) string { return "" }, reason: rolenotice.Expired, received: true},
 		{name: "the holder does not take it in the hour", holder: holder, cursor: unclaimed, at: past, reason: rolenotice.Expired},
 		{name: "the holder does not take it in the hour, and the copy came from a former holder", holder: holder, cursor: unclaimed, at: past, taken: true, reason: rolenotice.Expired, received: true},
 		{name: "the holder does not take its delivery mode", holder: holder, payload: steer, cursor: unclaimed, at: time.Minute, reason: rolenotice.DeliveryMode},
@@ -89,6 +98,9 @@ func TestAKeptMessagesLetterGivesNoOtherSessionsID(t *testing.T) {
 			t.Parallel()
 			item := listenerCopy(role, sender, "the message")
 			item.Payload = row.payload
+			if row.key != nil {
+				item.DedupeKey = row.key(item.DedupeKey)
+			}
 			stored := bus.StoredMessage{Sequence: sequence, Time: time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC), MsgID: bus.KeptMsgID(item.DedupeKey, role),
 				Keep: bus.Keep{Origin: contracts.RoleTopicPrefix + role}}
 			if row.taken {
@@ -105,7 +117,7 @@ func TestAKeptMessagesLetterGivesNoOtherSessionsID(t *testing.T) {
 				t.Fatalf("the copy is judged %+v, want a dead letter for %s", verdict, row.reason)
 			}
 			letter, msgID := keptRoleDeadLetter(role, stored, verdict.item, verdict.at, verdict.drop)
-			requireLetterText(t, letter, letterText{hides: []string{holder, former}, role: true, received: row.received})
+			requireLetterText(t, letter, letterText{hides: []string{holder, former}, role: true, received: row.received, shorter: row.reason == rolenotice.TooLarge})
 			if want := "envoy.dead-letter.letter-text.7"; msgID != want || letter.DedupeKey != want || letter.EventID != id.Keyed(want) {
 				t.Errorf("the letter has message id %q, key %q and event id %q, want %q and its keyed id: a listener of another build sends the same letter", msgID, letter.DedupeKey, letter.EventID, want)
 			}
@@ -115,6 +127,7 @@ func TestAKeptMessagesLetterGivesNoOtherSessionsID(t *testing.T) {
 
 func requireOriginLetter(t *testing.T, letter contracts.Envelope, sentTo string, want letterText) {
 	t.Helper()
+	want.shorter = true
 	requireLetterText(t, letter, want)
 	if dropped := strings.Contains(letter.PayloadSummary+"\n"+letter.Payload, "dropped"); dropped == want.received {
 		t.Errorf("the letter says that Envoy dropped the message: %t, want %t:\n%s\n%s", dropped, !want.received, letter.PayloadSummary, letter.Payload)
@@ -158,5 +171,79 @@ func TestASecondHandOversLetterNamesTheSessionTheSenderAddressed(t *testing.T) {
 	}
 	if !strings.Contains(letters[0].Payload, "Session "+first+", or a session that replaced it, may have received the message.") {
 		t.Errorf("the letter does not say that a session that replaced %s may have the message:\n%s", first, letters[0].Payload)
+	}
+}
+
+func TestTheLetterOfARepeatedRoleMessageSaysThatAHolderMayHaveTheFirst(t *testing.T) {
+	t.Parallel()
+	const role, holder, sender, calibration = "letter-repeat", "ses_repeat_holder", "ses_letter_repeat_sender", 300
+	rig := newSizedRig(t)
+	lane, own := bus.KeptRoleSubject(role), contracts.LegacyAgentSubject(holder)
+	message := func(payload int) contracts.Envelope {
+		item := listenerCopy(role, sender, "the message")
+		item.DedupeKey += strings.Repeat("k", 200)
+		item.Payload = sizedPayload(payload)
+		return item
+	}
+	publish := func(item contracts.Envelope) {
+		coreNATSDeliveryHandler(rig.cfg)(&natsgo.Msg{Subject: contracts.RoleTopicPrefix + "PRIV." + role, Data: marshalListenerEnvelope(t, item)})
+		rig.cfg.roleForwards.settled(t)
+	}
+	handToHolder := func() {
+		claimRoleFor(t, rig.harness.registry, rig.harness.sessions, holder, role, nil)
+		if err := drainKeptRole(testwait.Context(t), rig.cfg, role, time.Now); err != nil {
+			t.Fatalf("hand role %s's kept messages to %s: %v", role, holder, err)
+		}
+		if err := rig.harness.sessions.Delete(testwait.Context(t), holder); err != nil {
+			t.Fatalf("end %s: %v", holder, err)
+		}
+	}
+	sizes := func(on, eventID string) (sizes []int) {
+		for _, stored := range storedEnvelopes(t, rig.harness.client, on) {
+			if stored.item.EventID != eventID {
+				continue
+			}
+			raw, err := rig.harness.client.JS().GetMsg(bus.Stream, stored.seq)
+			if err != nil {
+				t.Fatalf("read the copy at %d on %s: %v", stored.seq, on, err)
+			}
+			sizes = append(sizes, storedBytes(raw.Header, raw.Data))
+		}
+		return sizes
+	}
+	first := message(calibration)
+	publish(first)
+	handToHolder()
+	publish(first)
+	kept, forwarded := sizes(lane, first.EventID), sizes(own, first.EventID)
+	if len(kept) != 2 || len(forwarded) != 1 || kept[1] <= max(kept[0], forwarded[0]) {
+		t.Fatalf("UNKNOWN: the first message has kept copies of %v bytes and forwards of %v, want one forward and a longer copy for the repeat", kept, forwarded)
+	}
+
+	large := message(calibration + sizedCap - max(kept[0], forwarded[0]))
+	publish(large)
+	handToHolder()
+	if got := sizes(own, large.EventID); len(got) != 1 {
+		t.Fatalf("UNKNOWN: the holder has copies of %v bytes of the large message, want one", got)
+	}
+	publish(large)
+	letters := sentTo(t, rig.harness.client, sender)
+	if len(letters) != 1 || letters[0].SourceEventID != large.EventID {
+		t.Fatalf("the sender has the letters %+v, want one of %s", letters, large.EventID)
+	}
+	requireOriginLetter(t, letters[0], "role "+role, letterText{hides: []string{holder}, role: true, received: true})
+}
+
+func TestTheLetterOfAMessageWithALongEventIDIsCutAndKeepsItsKey(t *testing.T) {
+	t.Parallel()
+	const role = "letter-long-event"
+	item := listenerCopy(role, "ses_letter_long_sender", "the message")
+	item.EventID = strings.Repeat("e", 1<<20)
+	letter, key := endedOriginCopy{path: originCopyLane, role: role, origin: contracts.RoleTopicPrefix + role, item: item}.deadLetter(time.Now())
+	if body := marshalListenerEnvelope(t, letter); len(body) > 4096 {
+		t.Errorf("the letter is %d bytes, want at most 4096: the bus refuses a letter past its limit", len(body))
+	}
+	if want := rolenotice.KeyPrefix + "origin." + id.Keyed("role "+role+"\x00"+item.EventID); key != want {
+		t.Errorf("the letter has the key %q, want %q, of the whole event id", key, want)
 	}
 }
