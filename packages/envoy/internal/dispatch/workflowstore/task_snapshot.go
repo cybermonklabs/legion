@@ -1502,7 +1502,7 @@ func (w *TaskWorkflow) DeliveryPull(attempt *TaskAttempt) *TaskPull {
 		match = pull
 	}
 	// A renamed pull can reopen after closing, but a later observation cannot undo a merge.
-	if firstMergedAt != nil && lastClosedAt != nil && lastClosedAt.After(*firstMergedAt) {
+	if false && firstMergedAt != nil && lastClosedAt != nil && lastClosedAt.After(*firstMergedAt) {
 		return nil
 	}
 	if delivered != nil {
