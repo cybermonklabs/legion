@@ -817,6 +817,67 @@ func TestADelegatedBrokerTokensWriteIsChargedToItsActingSession(t *testing.T) {
 	}
 }
 
+func TestAPersonalTokenRefusedAnotherPersonsSessionKeepsItsCharge(t *testing.T) {
+	t.Parallel()
+	logged, logger := serverLog()
+	shares, charged := newObservedShares(metrics.New(), nil)
+	p := newSessionPersonRigOn(t, testServerOptions{store: flooredStore(t), shares: shares, logger: logger})
+	bob, alice := p.tokens(t, []string{model.ScopePerson, model.ScopeApprove})
+	bearer := mintPersonalToken(t, p.rig.handler, sessionPersonOther, "bob's session writer", []string{})
+	asked := openAskAs(t, p.rig.handler, p.key, "session-asking", "Which session closes this ask?")
+	answerID := openAskAs(t, p.rig.handler, p.key, "session-asking", "Which answer repeats?")
+	answer := map[string]any{"state": "answered", "selected": []string{"Yes"}, "expected_edited_at": nil}
+	wantStatus(t, "bob answers without naming a session",
+		agentRequest(t, p.rig.handler, http.MethodPut, "/api/v2/asks/"+answerID+"/state", answer, bob.Token), http.StatusOK)
+	declineID := openAskAs(t, p.rig.handler, p.key, "session-asking", "Which decline repeats?")
+	decline := map[string]any{"state": "declined", "reason": "Not now."}
+	wantStatus(t, "bob declines without naming a session",
+		agentRequest(t, p.rig.handler, http.MethodPut, "/api/v2/asks/"+declineID+"/state", decline, bob.Token), http.StatusOK)
+	for _, row := range []struct {
+		name, method, path string
+		body               map[string]any
+		token              agentTokenResponse
+	}{
+		{"a bearer body", http.MethodPost, "/api/v1/issues/" + p.key + "/comments",
+			map[string]any{"body": "A refused comment.", "actor": namedSession(brokerTestSession)}, bearer},
+		{"a person query", http.MethodGet, "/api/v1/me/reviews?session=" + brokerTestSession, nil, bob},
+		{"a person body", http.MethodPut, "/api/v1/me/issues/" + p.key + "/state",
+			map[string]any{"pinned": true, "actor": namedSession(brokerTestSession)}, bob},
+		{"a review body", http.MethodPost, "/api/v1/artifacts/" + p.artifact + "/reviews",
+			map[string]any{"state": "approved", "actor": namedSession(brokerTestSession)}, bob},
+		{"a fallback query", http.MethodPost, "/api/v1/asks/" + asked + "/resolve?session=" + brokerTestSession,
+			map[string]any{"kind": "resolved", "reason": "Finished.", "actor": namedSession(sessionPersonUnprovedID)}, bob},
+		{"an unchanged answer", http.MethodPut, "/api/v2/asks/" + answerID + "/state",
+			map[string]any{"state": "answered", "selected": []string{"Yes"}, "expected_edited_at": nil, "actor": namedSession(brokerTestSession)}, bob},
+		{"an unchanged decline", http.MethodPut, "/api/v2/asks/" + declineID + "/state",
+			map[string]any{"state": "declined", "reason": "Not now.", "actor": namedSession(brokerTestSession)}, bob},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			request := jsonRequest(t, row.method, row.path, row.body, nil)
+			request.Header.Set("Authorization", "Bearer "+row.token.Token)
+			beforeLines := len(accessLines(t, logged))
+			beforeCharges := len(charged.all())
+			response := httptest.NewRecorder()
+			p.rig.handler.ServeHTTP(response, request)
+			requireSessionOfAnotherPersonRefused(t, row.name, response)
+			lines := accessLines(t, logged)[beforeLines:]
+			made := charged.all()[beforeCharges:]
+			if len(lines) != 1 || len(made) != 1 || made[0].Kind != "token" || made[0].Key != row.token.ID {
+				t.Fatalf("the refusal wrote lines %v and charges %+v, want one charge to token %s", lines, made, row.token.ID)
+			}
+			if dbMS := accesslogtest.Timings(t, lines[0])[0]; dbMS == 0 || made[0].Spent.Milliseconds() != dbMS {
+				t.Errorf("the refusal charged %+v, want its access line's positive database time: %s", made, lines[0])
+			}
+		})
+	}
+	measured := measureCharges(p.rig.handler, logged, charged, "session", http.StatusCreated)
+	request := jsonRequest(t, http.MethodPost, "/api/v1/issues/"+p.key+"/comments", map[string]any{
+		"body": "A comment from the session's own person.", "actor": namedSession(brokerTestSession),
+	}, nil)
+	request.Header.Set("Authorization", "Bearer "+alice.Token)
+	measured.send(t, request, brokerTestSession)
+}
+
 func requireChargedToTheActingSession(t *testing.T, what string, rig *delegationAPIRig, charged *chargeLog, lines []string) {
 	t.Helper()
 	const acting = "legion-daemon:ACME"

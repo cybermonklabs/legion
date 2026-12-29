@@ -124,12 +124,12 @@ func namesLaterPost(ctx context.Context, q queryer, requested string) (bool, err
 	return later, nil
 }
 
-func actsAsSession(r *http.Request, supplied *model.Actor) bool {
+func (s *server) actsAsSession(r *http.Request, supplied *model.Actor) bool {
 	caller, human, ok := admittedCallerOf(r)
 	if !ok || human {
 		return false
 	}
-	_, err := bearerSessionActor(r, caller, supplied)
+	_, _, err := s.resolveBearerSession(r, caller, supplied)
 	return err == nil
 }
 

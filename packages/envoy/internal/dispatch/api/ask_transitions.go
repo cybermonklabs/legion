@@ -176,7 +176,7 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 	if s.refusePersonPodDecision(w, r, "an answer") {
 		return model.Ask{}, false
 	}
-	actor, ok := actSessionFromBody(w, r, actor, input.Actor)
+	actor, ok := s.actSessionFromBody(w, r, actor, input.Actor)
 	if !ok {
 		return model.Ask{}, false
 	}
@@ -349,7 +349,7 @@ func (s *server) sessionOrPerson(w http.ResponseWriter, r *http.Request, supplie
 	if !ok {
 		return model.Actor{}, "", false
 	}
-	actor, noted, err := resolveRecordedActor(r, caller, human, supplied)
+	actor, noted, err := s.resolveRecordedActor(r, caller, human, supplied)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Actor{}, "", false
@@ -357,6 +357,13 @@ func (s *server) sessionOrPerson(w http.ResponseWriter, r *http.Request, supplie
 	named := ""
 	if actsAsPerson(r) {
 		named = requestSession(r)
+		if named != "" && caller.Credential.Session == "" {
+			person, _ := personLogin(caller)
+			if err := s.refuseSessionOfAnotherPerson(r.Context(), &person, named); err != nil {
+				s.writeHandlerError(w, r, err)
+				return model.Actor{}, "", false
+			}
+		}
 	}
 	if named == "" || named == strings.TrimSpace(noted) {
 		noteActorSession(r, noted, supplied)
@@ -464,7 +471,7 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 	if s.refusePersonPodDecision(w, r, "a decline") {
 		return model.Ask{}, false
 	}
-	actor, ok := actSessionFromBody(w, r, actor, input.Actor)
+	actor, ok := s.actSessionFromBody(w, r, actor, input.Actor)
 	if !ok {
 		return model.Ask{}, false
 	}

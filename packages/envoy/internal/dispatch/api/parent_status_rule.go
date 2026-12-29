@@ -92,7 +92,7 @@ func (s *server) resolveRequestWriter(r *http.Request, supplied *model.Actor) (i
 	if !ok {
 		return issueWriter{}, "", errNoAdmittedCaller
 	}
-	actor, noted, err := resolveRecordedActor(r, caller, human, supplied)
+	actor, noted, err := s.resolveRecordedActor(r, caller, human, supplied)
 	if err != nil {
 		return issueWriter{}, "", err
 	}

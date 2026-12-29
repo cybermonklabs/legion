@@ -775,8 +775,11 @@
 // token that proved no session. Its caller is the person the token acts for, or service:<service>
 // for a token that names no person. A personal token's request that names its session on a route
 // that acts for the token's person is logged as that session with credential=token:<owner>
-// (accesslog.NoteActingSession), and so is an unchanged repeat of such an answer or decline. A
-// repeat of a keyed request that its key answers once it has matched the repeat's content, with a
+// (accesslog.NoteActingSession), and so is an unchanged repeat of such an answer or decline.
+// An unproved session is checked against the token's person before it is noted, including on an
+// unchanged answer or decline; a request refused for naming another person's session remains
+// charged to its authenticated caller.
+// A repeat of a keyed request that its key answers once it has matched the repeat's content, with a
 // run's stored answer, with KEY_COMMITTED or, once a run committed a write, with KEY_IN_FLIGHT, is
 // logged, where its token proves no session, as the session that the key holds: the one that the
 // request names and that the last run to commit a write or store its answer accepted, a run by a
