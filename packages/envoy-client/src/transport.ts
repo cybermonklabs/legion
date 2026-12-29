@@ -936,7 +936,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
   const interestCallMs = attempts * timeoutMs + (attempts - 1) * retryDelayMs;
 
   const credential = config.credential;
-  const sent = new SentTokens();
+  const sent = new SentTokens(5);
   const tokens = (): readonly string[] => sent.with(credential?.secret() ?? "");
 
   const shown = (url: string): string => requestForText(baseUrl, url, ENVOY_URL_SETTING);
@@ -999,6 +999,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         ...init,
         headers,
         signal: deadline,
+        keepalive: false,
         redirect: "manual",
       });
     } catch (error) {
