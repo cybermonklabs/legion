@@ -322,7 +322,7 @@ func (c *Client) StatusContextJSON(ctx context.Context, token, owner, repo, sha,
 		if !statusAnsweredAtLimit(body, status, err) {
 			return nil, 0, err
 		}
-		held.Drop()
+		held.Keep()
 	}
 	return body, status, nil
 }
