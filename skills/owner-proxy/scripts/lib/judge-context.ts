@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { ArchitectureAtRevision } from "../kinds/github/architecture.ts";
 import { captureCommand } from "./commands.ts";
 import { utcTime } from "./entry.ts";
 import { field, stringField } from "./json.ts";
@@ -26,7 +27,7 @@ async function exactDecisions(
     .match(/[a-z][\w-]{3,}/gi)
     ?.slice(0, 6)
     .join(" ");
-  if (!query) return [];
+  if (!query || work.project.startsWith("github:")) return [];
   const params = new URLSearchParams({ q: query, project: work.project, kind: "ask", limit: "20" });
   const answer = await dispatchGet(`/api/v1/search?${params}`, work.evidence_at);
   const results = field(answer, "results");
@@ -85,17 +86,28 @@ async function architecture(
   const path = "ARCHITECTURE.md";
   const markdown = await git(checkout, "show", `${sha}:${path}`);
   if (!markdown) return [];
+  return architectureLines({
+    repository: repo,
+    path,
+    revision: sha,
+    date,
+    text: markdown,
+    link: path,
+  });
+}
+
+function architectureLines(document: ArchitectureAtRevision): DecisionEvidence[] {
   const records: DecisionEvidence[] = [];
   let inPrinciples = false;
-  for (const [line, text] of markdown.split("\n").entries()) {
+  for (const [line, text] of document.text.split("\n").entries()) {
     if (text.startsWith("## ")) inPrinciples = text === "## Design principles";
     if (inPrinciples && text.startsWith("- ")) {
       records.push({
         kind: "principle",
-        link: `${path}#L${line + 1}`,
-        date,
+        link: `${document.link}#L${line + 1}`,
+        date: document.date,
         quotes: [text.slice(2)],
-        context: `Repository ${repo} at ${sha}`,
+        context: `Repository ${document.repository} at ${document.revision}`,
         same_question: false,
       });
     }
@@ -115,6 +127,12 @@ export async function decisionContext(
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const evidenceAt =
     work.arrived ?? utcTime("observed_at" in work ? work.observed_at : undefined, "observed_at");
+  const documents = field(facts, "architecture") as ArchitectureAtRevision[] | undefined;
+  if (documents?.length) {
+    await writeFile(join(directory, "architecture.json"), JSON.stringify(documents), {
+      mode: 0o600,
+    });
+  }
   const cut = new Date(
     Math.min(Date.parse(evidenceAt) - 1, Date.parse(work.evidence_at ?? evidenceAt))
   ).toISOString();
@@ -134,13 +152,13 @@ export async function decisionContext(
   const limits: string[] = [];
   let records: DecisionEvidence[];
   try {
-    const scope = work.issue
-      ? { issue: work.issue }
-      : {
-          project: work.project,
-          item: work.item,
-          repository: "repository" in work ? work.repository : undefined,
-        };
+    const scope = {
+      ...(work.issue ? { issue: work.issue } : { project: work.project, item: work.item }),
+      ...("repository" in work && {
+        repository: work.repository,
+        architecture_paths: documents?.map(({ path }) => path),
+      }),
+    };
     records = evidenceList(
       await reader.prompt(JSON.stringify({ question: facts.subject, ...scope }))
     );
@@ -169,7 +187,11 @@ export async function decisionContext(
         : issue
           ? stringField(JSON.parse(issue.text), "resolved_repo")
           : "";
-    records.push(...(await architecture(repo, checkout, cut)));
+    records.push(
+      ...(documents?.length
+        ? documents.flatMap(architectureLines)
+        : await architecture(repo, checkout, cut))
+    );
   } catch (error) {
     limits.push(`Architecture could not be read: ${String(error)}`);
   }

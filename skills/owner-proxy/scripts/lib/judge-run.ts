@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { promptFor, verdictFor } from "../kinds/github/judgement.ts";
 import { effectiveMode, loadConfig } from "./config.ts";
 import { newEntry } from "./entry.ts";
 import { stringField } from "./json.ts";
@@ -9,7 +10,7 @@ import {
   readLoggedJudgeArgument,
 } from "./judge-files.ts";
 import { finalJudgeMode } from "./judge-instructions.ts";
-import { FIRST_PROMPT, type JudgeModelSession, judgeModel, parseVerdict } from "./judge-model.ts";
+import { type JudgeModelSession, judgeModel } from "./judge-model.ts";
 import { judgeDirectory, withJudgeLedger } from "./judge-runtime.ts";
 import { type JudgeVerdict, judgeInStages, REVISION_PROMPT } from "./judge-stages.ts";
 import {
@@ -75,6 +76,7 @@ async function runJudge(job: JudgeJob) {
       config,
       records
     );
+    const prompt = promptFor(work.kind);
     const first = records.find(
       (entry) => entry.type === "verdict_before" && matchesWork(entry, work)
     );
@@ -98,11 +100,11 @@ async function runJudge(job: JudgeJob) {
         const previous = (await Bun.file(logPath).exists())
           ? (await readFile(logPath, "utf8")).length
           : 0;
-        const output = await activeModel.prompt(FIRST_PROMPT);
+        const output = await activeModel.prompt(prompt);
         initialReads = await readInitialJudgeReads(logPath, previous);
         if (facts.cannotRead)
           return { verdict: "cannot_judge", cannot_judge_reason: facts.cannotRead, evidence: [] };
-        return parseVerdict(output, config.always_ask);
+        return verdictFor(work.kind, facts, output, config.always_ask);
       },
       initialReads: () => initialReads,
       resume: fixed,
@@ -138,10 +140,10 @@ async function runJudge(job: JudgeJob) {
         )
           return { verdict: before };
         const output = await activeModel.prompt(
-          `${fixed ? `${FIRST_PROMPT}\nReread the tools before the revised judgement. ` : ""}${REVISION_PROMPT}\n${JSON.stringify({ before, argument, link: item.item })}`
+          `${fixed ? `${prompt}\nReread the tools before the revised judgement. ` : ""}${REVISION_PROMPT}\n${JSON.stringify({ before, argument, link: item.item })}`
         );
         return {
-          verdict: parseVerdict(output, config.always_ask),
+          verdict: verdictFor(work.kind, facts, output, config.always_ask),
           new_fact: stringField(output, "new_fact"),
           new_fact_span: stringField(output, "new_fact_span"),
         };

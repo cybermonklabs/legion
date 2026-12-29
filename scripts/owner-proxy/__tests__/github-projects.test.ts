@@ -1,0 +1,179 @@
+import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createReviewSource } from "../../../skills/owner-proxy/scripts/kinds/code-owner-reviews/source.ts";
+import type { GitHubRead } from "../../../skills/owner-proxy/scripts/kinds/github/transport.ts";
+import { effectiveMode, loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { runWake, type WakeEntry } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
+
+const repository = process.env.OWNER_PROXY_TEST_SHARED_REPOSITORY ?? "example/machcsl-riscv";
+const organization = repository.split("/")[0];
+const url = `https://github.com/${repository}/pull/5`;
+const head = "a".repeat(40);
+const requested = "2026-01-04T10:05:00Z";
+const now = new Date("2026-01-04T10:06:00Z");
+const projects = new Map([[repository, ["LINUX", "VLX"]]]);
+const delivery = { repository, number: 5, action: "review_requested", at: requested };
+
+function configFor(linux: "off" | "decide", vlx: "decide" | null) {
+  const directory = mkdtempSync(join(tmpdir(), "owner-proxy-projects-"));
+  try {
+    const path = join(directory, "proxy.yaml");
+    writeFileSync(
+      path,
+      JSON.stringify({
+        owner: { github: "reviewer", email: "reviewer@example.test" },
+        ledger: join(directory, "ledger.md"),
+        model: "fixture",
+        github: { orgs: [organization] },
+        kinds: {
+          code_owner_reviews: "shadow",
+          deployments: "off",
+          approvals: "off",
+          questions: "off",
+        },
+        projects: {
+          LINUX: { kinds: { code_owner_reviews: linux } },
+          ...(vlx && { VLX: { kinds: { code_owner_reviews: vlx } } }),
+        },
+      })
+    );
+    return loadConfig(path);
+  } finally {
+    rmSync(directory, { recursive: true });
+  }
+}
+
+function fixture(linux: "off" | "decide", vlx: "decide" | null = "decide") {
+  const config = configFor(linux, vlx);
+  const at = new Date(Date.parse(config.changed_at) - 1_000).toISOString();
+  const measured = newEntry({
+    type: "round",
+    kind: "code_owner_reviews",
+    at,
+    state: "met",
+    owner_answers: config.shadow_minimum_answers.code_owner_reviews,
+    session: "fixture",
+    actor: "fixture",
+  });
+  const ready = newEntry({
+    type: "shadow_report",
+    kind: "code_owner_reviews",
+    at,
+    answered_at: at,
+    round_id: measured.id,
+    session: "fixture",
+    actor: "fixture",
+  });
+  const mode = (project?: string) =>
+    effectiveMode(config, [measured, ready], "code_owner_reviews", project);
+  const scope = {
+    config,
+    excludeProjects: Object.keys(config.projects).filter((project) => mode(project) === "off"),
+  };
+  const calls: string[] = [];
+  const records: WakeEntry[] = [];
+  const read: GitHubRead = async (_config, _repo, path) => {
+    calls.push(path);
+    if (path.startsWith("/search/issues?")) {
+      const excluded = new URL(path, "https://api.github.com").searchParams
+        .get("q")
+        ?.includes(`-repo:${repository}`);
+      return Response.json({
+        total_count: excluded ? 0 : 1,
+        incomplete_results: false,
+        items: excluded ? [] : [{ number: 5, pull_request: { html_url: url } }],
+      });
+    }
+    if (path === `/repos/${repository}/pulls/5`) {
+      return Response.json({
+        number: 5,
+        html_url: url,
+        state: "open",
+        head: { sha: head },
+        requested_reviewers: [{ login: "reviewer" }],
+        requested_teams: [],
+      });
+    }
+    if (path === `/repos/${repository}/issues/5/events?per_page=100`) {
+      return Response.json([
+        {
+          event: "review_requested",
+          requested_reviewer: { login: "reviewer" },
+          created_at: requested,
+        },
+      ]);
+    }
+    throw new Error(`Unexpected GitHub call ${path}`);
+  };
+  const source = createReviewSource({
+    read,
+    projects: async () => projects,
+    records: async () => [],
+  });
+  const execute = (event?: typeof delivery) =>
+    runWake({
+      now,
+      githubDelivery: event,
+      alwaysAsk: [],
+      records,
+      sources: [
+        {
+          kind: "code_owner_reviews",
+          mode,
+          waiting: () => source.readWaiting(scope),
+          full: () => source.readFull(scope),
+          readGitHubEvent: (received) => source.readGitHubEvent(scope, received),
+        },
+      ],
+      async append(fields) {
+        const entry = { ...fields, id: String(records.length), at: now.toISOString() } as WakeEntry;
+        records.push(entry);
+        return entry;
+      },
+      async report(failure) {
+        if (failure.type !== "missed_event")
+          throw new Error(`Unexpected wake failure ${failure.type}`);
+      },
+    });
+  return { calls, records, execute };
+}
+
+test("LINUX off excludes the shared repository despite the live VLX mapping", async () => {
+  const trial = fixture("off");
+  expect((await trial.execute(delivery)).work).toEqual([]);
+  expect(trial.calls).toEqual([]);
+  expect((await trial.execute()).work).toEqual([]);
+  expect(trial.calls.length).toBeGreaterThan(0);
+  for (const call of trial.calls) {
+    const query = new URL(call, "https://api.github.com");
+    expect(query.pathname).toBe("/search/issues");
+    expect(query.searchParams.get("q")).toContain(`-repo:${repository}`);
+  }
+});
+
+test.each([false, true])(
+  "both live overrides use owner mode and record both mappings (event %s)",
+  async (event) => {
+    const trial = fixture("decide");
+    const result = await trial.execute(event ? delivery : undefined);
+    expect(result.work).toMatchObject([
+      { item: url, revision: head, mode: "shadow", project: `github:${repository}` },
+    ]);
+    const wake = trial.records.findLast(({ type }) => type === "wake");
+    const expected = { project_ambiguities: { [repository]: ["LINUX", "VLX"] } };
+    if (event) expect(wake).toMatchObject(expected);
+    else expect(wake?.sources).toMatchObject({ code_owner_reviews: expected });
+  }
+);
+
+test("a single configured override supplies the project and its mode", async () => {
+  const trial = fixture("decide", null);
+  const event = await trial.execute(delivery);
+  expect(event.work).toMatchObject([{ item: url, mode: "decide", project: "LINUX" }]);
+  expect(
+    trial.records.findLast(({ type }) => type === "wake")?.project_ambiguities
+  ).toBeUndefined();
+});

@@ -1,4 +1,9 @@
-import { type ProjectIndex, projectInScope, projectsForGitHub } from "../github/projects.ts";
+import {
+  type ProjectAmbiguities,
+  type ProjectIndex,
+  projectInScope,
+  projectsForGitHub,
+} from "../github/projects.ts";
 import { type GitHubRead, readAsGitHubOwner } from "../github/transport.ts";
 import type { Source, SourceItem, SourceResult, SourceScope } from "../registry.ts";
 import {
@@ -18,13 +23,14 @@ export function createDeploymentSource(
   async function readWaiting(scope: SourceScope): Promise<SourceResult> {
     const items = new Map<string, SourceItem>();
     const gateErrors: Record<string, string> = {};
+    const ambiguities: ProjectAmbiguities = {};
     try {
       const repositories = configuredDeployments(scope.config);
       if (!repositories.size || scope.projects?.length === 0)
         return { ok: true, count: 0, items: [] };
       const projectMap = await projects();
       for (const repository of repositories.keys()) {
-        const project = projectInScope(scope, projectMap, repository);
+        const project = projectInScope(scope, projectMap, repository, ambiguities);
         if (project === undefined) continue;
         const api = new DeploymentReads(scope.config, repository, read);
         const waiting = await api.pages(
@@ -60,6 +66,7 @@ export function createDeploymentSource(
         count: items.size,
         items: [...items.values()],
         ...(Object.keys(gateErrors).length > 0 && { gate_errors: gateErrors }),
+        ...(Object.keys(ambiguities).length > 0 && { project_ambiguities: ambiguities }),
       };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };

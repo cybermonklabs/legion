@@ -1,6 +1,6 @@
 import type { ProxyConfig } from "../../lib/config.ts";
 import { stringField } from "../../lib/json.ts";
-import { type ProjectIndex, projectInScope } from "../github/projects.ts";
+import { type ProjectAmbiguities, type ProjectIndex, projectInScope } from "../github/projects.ts";
 import type { GitHubRead } from "../github/transport.ts";
 import type { SourceScope } from "../registry.ts";
 import { repositoryName, reviewRows } from "./review-api.ts";
@@ -9,11 +9,15 @@ export function orgInScope(config: ProxyConfig, org: string): boolean {
   return config.github.orgs.some((allowed) => allowed.toLowerCase() === org.toLowerCase());
 }
 
-export function projectFor(scope: SourceScope, projects: ProjectIndex, repository: string) {
+export function projectFor(
+  scope: SourceScope,
+  projects: ProjectIndex,
+  repository: string,
+  ambiguities?: ProjectAmbiguities
+) {
   if (!repositoryName.test(repository) || !orgInScope(scope.config, repository.split("/")[0]))
     return undefined;
-  const project = projectInScope(scope, projects, repository);
-  return project && !scope.excludeProjects?.includes(project) ? project : undefined;
+  return projectInScope(scope, projects, repository, ambiguities);
 }
 
 export async function batches<T, R>(

@@ -2,7 +2,11 @@ import type { ProxyConfig } from "../../lib/config.ts";
 import { type ProxyEntry, utcTime } from "../../lib/entry.ts";
 import { field, stringField } from "../../lib/json.ts";
 import { openLedger } from "../../lib/ledger.ts";
-import { type ProjectIndex, projectsForGitHub } from "../github/projects.ts";
+import {
+  type ProjectAmbiguities,
+  type ProjectIndex,
+  projectsForGitHub,
+} from "../github/projects.ts";
 import { type GitHubRead, readAsGitHubOwner } from "../github/transport.ts";
 import type {
   GitHubReviewDelivery,
@@ -124,7 +128,10 @@ export function createReviewSource({
       return { ok: true, count: 0, items: [] };
     try {
       const scopedRead = boundedRead(read);
-      const candidates = await searchReviews(scopedRead, scope, await projects());
+      const index = await projects();
+      const ambiguities: ProjectAmbiguities = {};
+      for (const repository of index.keys()) projectFor(scope, index, repository, ambiguities);
+      const candidates = await searchReviews(scopedRead, scope, index);
       const pending = await batches(candidates, (candidate) =>
         readPending(scopedRead, scope.config, candidate, candidate.project)
       );
@@ -133,7 +140,12 @@ export function createReviewSource({
         const own = ownerPublications(await records(scope.config));
         for (const item of items) if (own.has(item.item.toLowerCase())) item.ownerWait = true;
       }
-      return { ok: true, count: items.length, items };
+      return {
+        ok: true,
+        count: items.length,
+        items,
+        ...(Object.keys(ambiguities).length > 0 && { project_ambiguities: ambiguities }),
+      };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
@@ -150,7 +162,8 @@ export function createReviewSource({
       !orgInScope(scope.config, repository.split("/")[0])
     )
       return null;
-    const project = projectFor(scope, await projects(), repository);
+    const ambiguities: ProjectAmbiguities = {};
+    const project = projectFor(scope, await projects(), repository, ambiguities);
     if (!project) return null;
     if (!Number.isSafeInteger(number) || number < 1)
       throw new Error("GitHub review delivery has an invalid pull request number");
@@ -158,7 +171,8 @@ export function createReviewSource({
     const item = await readPending(boundedRead(read), scope.config, target, project);
     if (item && ownerPublications(await records(scope.config)).has(item.item.toLowerCase()))
       item.ownerWait = true;
-    return item;
+    const ambiguity = ambiguities[repository.toLowerCase()];
+    return item && ambiguity ? { ...item, projectAmbiguity: ambiguity } : item;
   }
 
   return { readWaiting, readFull: readWaiting, readGitHubEvent } satisfies Omit<Source, "kind">;

@@ -36,6 +36,7 @@ export interface SourceItem {
   observation_source?: string;
   keys?: readonly string[];
   ownerWait?: boolean;
+  projectAmbiguity?: readonly string[];
 }
 
 export type SourceResult =

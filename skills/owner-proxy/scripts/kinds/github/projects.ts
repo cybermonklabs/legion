@@ -2,6 +2,7 @@ import { readProjectRepositories } from "../../lib/lifecycle.ts";
 import type { SourceScope } from "../registry.ts";
 
 export type ProjectIndex = ReadonlyMap<string, string | readonly string[]>;
+export type ProjectAmbiguities = Record<string, readonly string[]>;
 
 export async function projectsForGitHub(): Promise<ProjectIndex> {
   const projects = new Map<string, string[]>();
@@ -17,7 +18,8 @@ export async function projectsForGitHub(): Promise<ProjectIndex> {
 export function projectInScope(
   scope: SourceScope,
   projects: ProjectIndex,
-  repository: string
+  repository: string,
+  ambiguities?: ProjectAmbiguities
 ): string | undefined {
   const repo = repository.toLowerCase();
   const matched = projects.get(repo);
@@ -32,7 +34,6 @@ export function projectInScope(
   if (aliases.length === 1) return aliases[0];
   const explicit = aliases.filter((project) => Object.hasOwn(scope.config.projects ?? {}, project));
   if (explicit.length === 1) return explicit[0];
-  if (explicit.length > 1)
-    throw new Error(`GitHub repository ${repo} maps to multiple configured projects`);
-  return `github:${repo}`;
+  if (aliases.length > 1 && ambiguities) ambiguities[repo] = [...aliases].sort();
+  return scope.projects ? undefined : `github:${repo}`;
 }

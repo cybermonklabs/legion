@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import type { ProxyConfig } from "../../lib/config.ts";
 import { utcTime } from "../../lib/entry.ts";
 import { field, stringField } from "../../lib/json.ts";
@@ -60,4 +61,14 @@ export async function readGitHubArchitecture(
     throw new Error("GitHub returned a different architecture revision");
   const date = utcTime(field(field(commit, "committer"), "date"), "architecture revision date");
   return fetched.map((document) => ({ ...document, date }));
+}
+
+export async function packetArchitecture(directory: string, repository: string, path: string) {
+  const packet = Bun.file(join(directory, "architecture.json"));
+  if (!(await packet.exists())) return undefined;
+  const documents: ArchitectureAtRevision[] = await packet.json();
+  return documents.find(
+    (document) =>
+      document.repository.toLowerCase() === repository.toLowerCase() && document.path === path
+  );
 }

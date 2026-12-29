@@ -1,5 +1,6 @@
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
+import { packetArchitecture } from "../kinds/github/architecture.ts";
 import { captureCommand } from "./commands.ts";
 import { field, stringField } from "./json.ts";
 import { dispatchGet } from "./judge-packet.ts";
@@ -183,10 +184,13 @@ export default function readerTools(host: ReaderHost): void {
       if (
         !repository ||
         !path ||
-        !/^(?:[a-zA-Z\d_-][a-zA-Z\d._-]*\/)*ARCHITECTURE\.md$/.test(path)
+        !/^(?:[\w.-]+\/)*ARCHITECTURE\.md$/.test(path) ||
+        path.split("/").some((segment) => segment === "." || segment === "..")
       ) {
         throw new Error("Name a checkout-relative ARCHITECTURE.md path");
       }
+      const supplied = await packetArchitecture(directory, repository, path);
+      if (supplied) return supplied;
       const git = async (...args: string[]) =>
         captureCommand(["git", "-C", checkout, ...args], { timeoutMs: 10_000 });
       const remote = await git("remote", "get-url", "origin");

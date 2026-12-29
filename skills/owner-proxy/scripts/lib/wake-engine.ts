@@ -47,6 +47,7 @@ export async function runWake(runtime: WakeRuntime): Promise<WakeResult> {
   let cursor: number | null;
   let sources: WakeResult["sources"];
   let fullSources: string[];
+  let eventProjectAmbiguities: Record<string, readonly string[]> | undefined;
   if (delivery) {
     const prior = lastOf(state.records, "cursor")?.cursor;
     cursor = typeof prior === "number" ? prior : null;
@@ -55,7 +56,14 @@ export async function runWake(runtime: WakeRuntime): Promise<WakeResult> {
     if (source?.readGitHubEvent) {
       try {
         const item = await source.readGitHubEvent(delivery);
-        if (item) await state.discover(source, item, "event");
+        if (item) {
+          await state.discover(source, item, "event");
+          if (item.projectAmbiguity) {
+            eventProjectAmbiguities = {
+              [delivery.repository.toLowerCase()]: item.projectAmbiguity,
+            };
+          }
+        }
       } catch (error) {
         await state.report({
           kind: source.kind,
@@ -81,6 +89,7 @@ export async function runWake(runtime: WakeRuntime): Promise<WakeResult> {
     type: "wake",
     cursor,
     sources,
+    ...(eventProjectAmbiguities && { project_ambiguities: eventProjectAmbiguities }),
     ...work,
     full: fullSources.length > 0,
     full_sources: fullSources,
