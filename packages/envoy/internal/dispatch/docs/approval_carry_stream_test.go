@@ -231,7 +231,7 @@ func TestABlockCarryOverABlankEmptyCodeBlockNamesItsWholeRenderCause(t *testing.
 func carryBenchDocuments(b *testing.B, size int) (approved, prose, marked string) {
 	b.Helper()
 	const typed = ":::ask{#q1 urgency=\"low\" multiple=\"false\"}\nWhich day ships?\n\n- Friday: The first.\n- Monday: The second.\n:::\n\n" +
-		":::decision{#d1}\nShip on Friday.\n:::\n\n:::check{#k1}\nThe check passes.\n:::\n\n"
+		":::decision{#d1}\nShip on Friday.\n:::\n\n:::check{#k1 when=\"before_merge\"}\nThe check passes.\n:::\n\n"
 	var raw strings.Builder
 	for index := 0; raw.Len() < size; index++ {
 		if index == 64 {
@@ -247,7 +247,10 @@ func carryBenchDocuments(b *testing.B, size int) (approved, prose, marked string
 		b.Fatal(err)
 	}
 	prose = strings.Replace(approved, "Paragraph 32 holds", "Paragraph 32, edited, holds", 1)
-	marked = strings.Replace(approved, ":::check{#k1}", ":::check{#k1 subject=\"code\"}", 1)
+	marked = strings.Replace(approved, ":::check{#k1 when=\"before_merge\"}", ":::check{#k1 when=\"before_merge\" subject=\"code\"}", 1)
+	if marked == approved {
+		b.Fatal("the mark edit leaves the approved version unchanged")
+	}
 	return approved, prose, marked
 }
 
