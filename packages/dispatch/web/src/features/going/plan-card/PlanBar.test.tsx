@@ -1073,9 +1073,9 @@ test("a new issue's title box is as wide as its words, and a crowded line shorte
       ])
     );
     expect(planRowElement(1).querySelector("[data-plan-title-width]")?.textContent).toBe(long);
-    expect(parentTitle(0)?.className).not.toContain("sr-only");
-    expect(parentTitle(1)?.className).toContain("sr-only");
-    expect(parentTitle(2)?.className).toContain("sr-only");
+    expect(parentTitle(0)?.className).toContain("md:not-sr-only");
+    expect(parentTitle(1)?.className).toBe("sr-only");
+    expect(parentTitle(2)?.className).toBe("sr-only");
   } finally {
     bar.restore();
   }
@@ -1144,6 +1144,69 @@ test("an issue key inside a row's sentence keeps the sentence's line height on a
     expect(keys.length).toBeGreaterThan(0);
     for (const key of keys) expect(key.className).toContain("dispatch-inline-link");
   } finally {
+    bar.restore();
+  }
+});
+
+test("a new issue's title stands on the baseline of its project and parent, and on a phone takes its own line above them", async () => {
+  const bar = openBar();
+  const filed = planRow(0, {
+    after: { assignee: "bo@example.com", parent: "DEMO-1", priority: 1, title: "Parse footnotes" },
+    before: null,
+    class: "create_plain",
+    fields: ["issue"],
+    issue: undefined,
+    item: "DEMO",
+  });
+  try {
+    await planSeen(bar, changePlan([filed]));
+    const measure = planRowElement(0).querySelector<HTMLElement>("[data-plan-title-width]");
+    expect(measure?.className.split(" ")).toContain("border-x");
+    expect(measure?.className.split(" ")).not.toContain("border");
+    expect(measure?.parentElement?.className.split(" ")).toContain("basis-full");
+    const line = planRowElement(0).querySelector<HTMLElement>("[data-plan-field-line]");
+    expect(line?.textContent).toBe(
+      "ProjectDEMOParentDEMO-1Footnotes in documentsPriority: P1Assignee: bo@example.com"
+    );
+    expect(line?.contains(within(planRowElement(0)).getByRole("textbox", { name: "Title" }))).toBe(
+      false
+    );
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a request cut at four lines opens in full with a tap on its words, and closes again", async () => {
+  const bar = openBar();
+  const scrollHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
+  const clientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+  Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.tagName === "H2" ? 200 : 0;
+    },
+  });
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.tagName === "H2" && this.className.includes("line-clamp-4") ? 80 : 200;
+    },
+  });
+  try {
+    await startRun(bar);
+    const heading = within(runView()).getByRole("heading");
+    expect(heading.className).toContain("line-clamp-4");
+    await bar.user.click(within(runView()).getByRole("button", { name: "Show the whole request" }));
+    expect(heading.className).not.toContain("line-clamp-4");
+    const open = within(runView()).getByRole("button", { name: "Show less of the request" });
+    expect(open.getAttribute("aria-expanded")).toBe("true");
+    await bar.user.click(open);
+    expect(heading.className).toContain("line-clamp-4");
+  } finally {
+    if (scrollHeight !== undefined)
+      Object.defineProperty(HTMLElement.prototype, "scrollHeight", scrollHeight);
+    if (clientHeight !== undefined)
+      Object.defineProperty(HTMLElement.prototype, "clientHeight", clientHeight);
     bar.restore();
   }
 });
