@@ -283,9 +283,12 @@ class _IdentityTestBase:
         """Packing the same content twice gives 'unchanged' for staged families."""
         work = _stage["work"]
         baselines = _stage["baselines"]
-        for family, pkg_dir, npm_name, pre_build in FAMILIES:
-            if family not in baselines:
-                continue
+        staged = [f for f in FAMILIES if f[0] in self.STAGE_FAMILIES]
+        self.assertEqual(len(staged), len(self.STAGE_FAMILIES),
+                         f"STAGE_FAMILIES {sorted(self.STAGE_FAMILIES)} does not match FAMILIES")
+        for family, pkg_dir, npm_name, pre_build in staged:
+            self.assertIn(family, baselines,
+                          f"no baseline for {family}; _ensure_stage did not build it")
             with self.subTest(family=family):
                 decision = _run_decision(
                     self, work, baselines[family],
@@ -336,21 +339,23 @@ class _MutationTestBase:
         self.assertNotEqual(target.read_text(), original,
                             f"mutation had no effect on {mutation['file']}")
         try:
+            staged = [f for f in FAMILIES if f[0] in self.STAGE_FAMILIES]
+            self.assertEqual(len(staged), len(self.STAGE_FAMILIES),
+                             f"STAGE_FAMILIES {sorted(self.STAGE_FAMILIES)} does not match FAMILIES")
             actual_changed = set()
-            for family, pkg_dir, npm_name, pre_build in FAMILIES:
-                if family not in baselines:
-                    continue
+            for family, pkg_dir, npm_name, pre_build in staged:
+                self.assertIn(family, baselines,
+                              f"no baseline for {family}; _ensure_stage did not build it")
                 decision = _run_decision(
                     self, work, baselines[family],
                     work / pkg_dir, npm_name, pre_build)
                 if decision == "changed":
                     actual_changed.add(family)
-            staged = set(baselines.keys())
-            expected_in_staged = mutation["expected_changed"] & staged
+            expected_in_staged = mutation["expected_changed"] & self.STAGE_FAMILIES
             self.assertEqual(
                 actual_changed, expected_in_staged,
                 f"Mutation '{mutation['label']}' among staged families "
-                f"{sorted(staged)}: expected {sorted(expected_in_staged)} "
+                f"{sorted(self.STAGE_FAMILIES)}: expected {sorted(expected_in_staged)} "
                 f"changed but got {sorted(actual_changed)}")
         finally:
             target.write_text(original)
@@ -538,6 +543,40 @@ class PackContentControlTest(unittest.TestCase):
                             f"workspace {ws} has no package.json in the copy")
             self.assertFalse(ws_pkg.is_symlink(),
                              f"{ws}/package.json should be a real copy, not a symlink")
+
+    def test_missing_baseline_one_family_fails(self):
+        """Removing one family's baseline from an identity or mutation check
+        raises AssertionError, proving the check is not blind."""
+        saved = dict(_stage["baselines"])
+        try:
+            victim = next(iter(_GROUP_A))
+            _stage["baselines"].pop(victim, None)
+            Ident = type("_Id", (_IdentityTestBase, unittest.TestCase),
+                         {"STAGE_FAMILIES": _GROUP_A})
+            with self.assertRaises(AssertionError, msg=f"identity should fail when {victim} baseline is missing"):
+                Ident("test_identity_unchanged").test_identity_unchanged()
+            Mut = type("_Mu", (_MutationTestBase, unittest.TestCase),
+                       {"STAGE_FAMILIES": _GROUP_A, "MUTATION_INDEX": 0})
+            with self.assertRaises(AssertionError, msg=f"mutation should fail when {victim} baseline is missing"):
+                Mut("test_mutation_detects_correct_families").test_mutation_detects_correct_families()
+        finally:
+            _stage["baselines"] = saved
+
+    def test_missing_baseline_all_families_fails(self):
+        """Removing every family's baseline raises AssertionError."""
+        saved = dict(_stage["baselines"])
+        try:
+            _stage["baselines"].clear()
+            Ident = type("_Id", (_IdentityTestBase, unittest.TestCase),
+                         {"STAGE_FAMILIES": _GROUP_A})
+            with self.assertRaises(AssertionError, msg="identity should fail when all baselines are missing"):
+                Ident("test_identity_unchanged").test_identity_unchanged()
+            Mut = type("_Mu", (_MutationTestBase, unittest.TestCase),
+                       {"STAGE_FAMILIES": _GROUP_A, "MUTATION_INDEX": 0})
+            with self.assertRaises(AssertionError, msg="mutation should fail when all baselines are missing"):
+                Mut("test_mutation_detects_correct_families").test_mutation_detects_correct_families()
+        finally:
+            _stage["baselines"] = saved
 
 
 if __name__ == "__main__":
