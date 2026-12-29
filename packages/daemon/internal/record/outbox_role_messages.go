@@ -12,6 +12,7 @@ type RoleMessage struct {
 	Role     string            `json:"role"`
 	Body     string            `json:"body"`
 	Conflict *ConflictDelivery `json:"conflict,omitempty"`
+	Removal  *ConflictDelivery `json:"removal,omitempty"`
 }
 
 func (RoleMessage) OutboxKind() OutboxKind { return OutboxKindRoleMessage }
