@@ -1,6 +1,7 @@
 // Package envoy is Dispatch's client for the Envoy listener's HTTP control API
 // (cmd/listener/api.go). Every body it sends and every answer it reads is the listener's own
-// type (listenerwire), never a copy of one.
+// type (listenerwire), never a copy of one. It also holds Dispatch's sender to Envoy's role service
+// (RoleSender), the one place that uses the names of that service's contract.
 package envoy
 
 import (

@@ -585,6 +585,43 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 		}
 	})
 
+	t.Run("a refusal, after a try that stopped before its record", func(t *testing.T) {
+		t.Parallel()
+		rig := newRoleSendRig(t)
+		rig.reads.set(held)
+		for _, row := range []struct {
+			name, kind             string
+			nobody, selectedBefore bool
+		}{
+			{name: "of a mention that had found no holder", kind: listenerwire.DispatchPostComment, nobody: true},
+			{name: "of a comment, selected before that try", kind: listenerwire.DispatchPostComment, selectedBefore: true},
+			{name: "of a message, selected before that try", kind: listenerwire.DispatchPostMessage, selectedBefore: true},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				post := rig.seed(t, row.kind)
+				rig.sender.tell(refused("key_taken"))
+				if row.nobody {
+					if _, err := rig.database.Pool.Exec(t.Context(), `update comment_deliveries set resolve_error = 'no holder' where comment_id = $1`, post.ID); err != nil {
+						t.Fatalf("record that the mention found no holder: %v", err)
+					}
+				}
+				selected := intentOfPost(t, rig.database, post.ID)
+				if _, err := rig.database.Pool.Exec(t.Context(), `update delivery_intents set first_tried_at = now() where post_id = $1`, post.ID); err != nil {
+					t.Fatalf("record the start of the try: %v", err)
+				}
+				if !row.selectedBefore {
+					selected = intentOfPost(t, rig.database, post.ID)
+				}
+				if _, err := rig.server.relayIntent(t.Context(), selected, nil, model.Fence{}); err != nil {
+					t.Fatalf("relay the post: %v", err)
+				}
+				if got := attemptOfPost(t, rig.database, post, 1); got.state != model.DeliveryStateFailed || got.failure != unconfirmedSend {
+					t.Errorf("the attempt is %s with the failure %q, want failed with %q", got.state, got.failure, unconfirmedSend)
+				}
+			})
+		}
+	})
+
 	t.Run("a copy that was kept and has expired", func(t *testing.T) {
 		t.Parallel()
 		rig := newRoleSendRig(t)

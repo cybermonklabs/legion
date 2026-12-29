@@ -74,7 +74,8 @@ type DeliveryIntent struct {
 	// when it selects an intent. The relay decides expiry from the first-try time its claim returns,
 	// since an unsent try may have cleared the time the selection read. The relay also sets it when
 	// it cannot decode the intent's post, attempt or event IntentMaxRetryAge after its commit.
-	PastBound bool
+	PastBound   bool
+	FoundNobody bool
 }
 
 // GivesUp reports PastBound; the relay confirms the bound against its claim before ending the intent.
