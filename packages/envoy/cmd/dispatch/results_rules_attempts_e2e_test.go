@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const (
@@ -320,48 +321,42 @@ type attemptsDelivery struct {
 	payload map[string]any
 }
 
-type attemptsSubscriber struct {
-	conn         *natsgo.Conn
-	subscription *natsgo.Subscription
-}
-
 type attemptsEnvelope struct {
 	topic, source, role, urgency, summary, payload string
 }
 
-func attemptsSubscribe(t *testing.T, natsURL string) *attemptsSubscriber {
+// attemptsPublished reads the repository's envelopes from the stream. The listener answers a delivery only
+// after the stream has acknowledged its envelopes. The server can still hand them to a plain subscriber
+// later than that, so a subscriber's count right after the answer can be too low.
+func attemptsPublished(t *testing.T, natsURL string) []contracts.Envelope {
 	t.Helper()
 	conn := testnats.Connect(t, natsURL)
-	t.Cleanup(conn.Close)
-	subscription, err := conn.SubscribeSync(contracts.GithubSubject(rulesOwner, rulesName, ">"))
+	defer conn.Close()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
-		t.Fatalf("subscribe to the envelopes of %s: %v", rulesRepo, err)
+		t.Fatalf("JetStream context: %v", err)
 	}
-	if err := conn.Flush(); err != nil {
-		t.Fatalf("flush the subscription to the envelopes of %s: %v", rulesRepo, err)
+	reader, err := js.PullSubscribe(contracts.GithubSubject(rulesOwner, rulesName, ">"), "", natsgo.BindStream(testnatsstream.NotificationsStream))
+	if err != nil {
+		t.Fatalf("read the envelopes of %s: %v", rulesRepo, err)
 	}
-	return &attemptsSubscriber{conn: conn, subscription: subscription}
-}
-
-// received returns the envelopes of every delivery the listener has answered: it publishes them
-// before its answer, and the NATS server sends them before it answers the flush.
-func (s *attemptsSubscriber) received(t *testing.T) []contracts.Envelope {
-	t.Helper()
-	if err := s.conn.Flush(); err != nil {
-		t.Fatalf("flush the envelopes of %s: %v", rulesRepo, err)
-	}
-	count, _, err := s.subscription.Pending()
+	info, err := reader.ConsumerInfo()
 	if err != nil {
 		t.Fatalf("count the envelopes of %s: %v", rulesRepo, err)
 	}
-	envelopes := make([]contracts.Envelope, count)
-	for index := range envelopes {
-		message, err := s.subscription.NextMsg(time.Second)
+	stored := int(info.NumPending)
+	envelopes := make([]contracts.Envelope, 0, stored)
+	for len(envelopes) < stored {
+		messages, err := reader.Fetch(stored-len(envelopes), natsgo.Context(testwait.Context(t)))
 		if err != nil {
-			t.Fatalf("take envelope %d of the %d of %s received: %v", index+1, count, rulesRepo, err)
+			t.Fatalf("take the envelopes of %s after %d of %d: %v", rulesRepo, len(envelopes), stored, err)
 		}
-		if err := json.Unmarshal(message.Data, &envelopes[index]); err != nil {
-			t.Fatalf("decode an envelope on %s: %v: %s", message.Subject, err, message.Data)
+		for _, message := range messages {
+			var envelope contracts.Envelope
+			if err := json.Unmarshal(message.Data, &envelope); err != nil {
+				t.Fatalf("decode an envelope on %s: %v: %s", message.Subject, err, message.Data)
+			}
+			envelopes = append(envelopes, envelope)
 		}
 	}
 	return envelopes
@@ -371,7 +366,6 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 	t.Parallel()
 	server := startRulesServer(t)
 	records := ciStateBucket(t, server.natsURL)
-	subscriber := attemptsSubscribe(t, server.natsURL)
 	server.project(t, attemptsProject, "")
 	datedBack := time.Now().Add(-2 * cireconcile.UnreadGrace)
 
@@ -454,11 +448,11 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		}
 	})
 
-	t.Run("a subscriber of notifications.github.acme.widgets.> receives one envelope for the deliveries, that of the completed run on main", func(t *testing.T) {
+	t.Run("notifications.github.acme.widgets.> gets one envelope for the deliveries, that of the completed run on main", func(t *testing.T) {
 		push := attemptsWorkflowRun(folding, 4, attemptsMainFlow, "push", 1, attemptsAt("09:50:00"))
 		post(t, "workflow_run", rulesWorkflowRunWebhook(rulesRepo, foldHead, 0, "completed", push))
-		received := subscriber.received(t)
-		t.Logf("for %d deliveries the listener published %+v", posted, received)
+		published := attemptsPublished(t, server.natsURL)
+		t.Logf("for %d deliveries the listener published %+v", posted, published)
 		payload, err := json.Marshal(map[string]string{
 			"kind": "workflow", "action": "completed", "status": "completed", "conclusion": "success", "event": "push",
 			"repo": rulesRepo, "repository_id": strconv.FormatInt(rulesInstallations[rulesRepo], 10),
@@ -476,14 +470,14 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 			payload: string(payload),
 		}
 		var got []attemptsEnvelope
-		for _, envelope := range received {
+		for _, envelope := range published {
 			got = append(got, attemptsEnvelope{
 				topic: envelope.Topic, source: envelope.Source, role: envelope.Role, urgency: envelope.Urgency,
 				summary: envelope.PayloadSummary, payload: envelope.Payload,
 			})
 		}
 		if !slices.Equal(got, []attemptsEnvelope{want}) {
-			t.Errorf("for %d deliveries the subscriber received %+v, want only %+v", posted, got, want)
+			t.Errorf("for %d deliveries the listener published %+v, want only %+v", posted, got, want)
 		}
 	})
 
