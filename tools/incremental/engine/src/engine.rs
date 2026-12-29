@@ -2081,9 +2081,15 @@ impl<'a> Engine<'a> {
         Ok(Foresight::Restores(puts.into_iter().map(|put| put.name).collect(), is_told))
     }
 
-    /// Forgets what [`Engine::foresee`] foresaw.
+    /// Forgets what [`Engine::foresee`] and [`Engine::foresee_start`] foresaw.
     pub fn forget_foreseen(&self) {
         self.world.forget_foreseen();
+    }
+
+    /// What the start of the run writes before any unit, as a status foresees it ([`World::foresee_start`]). Nothing is
+    /// written, and nothing of it gets into a record: only a status that runs nothing foresees it.
+    pub fn foresee_start(&self, puts: Vec<(PathBuf, foreseen::StartPut)>) -> Result<()> {
+        self.world.foresee_start(puts)
     }
 
     /// The unit that puts back an output that an answer rests on that a record of this unit has, where the world can not

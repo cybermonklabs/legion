@@ -1,15 +1,38 @@
-//! What a status foresees at the places of the outputs that a run would put back from the store: what lies there then.
+//! What a status foresees at the places of the outputs that a run would put back from the store, and at the places that the
+//! start of a run writes before any unit: what lies there then.
 //!
 //! A unit that needs one whose outputs are put back is decided as the run decides it after that, from what lies at those
 //! places then, and not from what lies there now. A question about such a place, about what is below it, or about a
 //! directory above it, has its answer from the content that the record of that unit has, as the store has it. Where that
 //! does not say the answer, as below a symbolic link that is put back, the question is not answered, and a unit whose record
 //! has it waits: nothing is said on a guess. Nothing of this is written anywhere.
+//!
+//! The start of a run is the host's: it puts files back from its own cache and removes what no plan holds any more, before
+//! the first unit is decided ([`START`]). A status hears what it writes as [`StartPut`]s, and every unit is decided from what
+//! lies there after it. The host answers its own questions from the same writes, so an answer of the host that rests on such
+//! a place counts as told ([`crate::world::World::foreseen_by`]).
 
 use crate::message::{Answer, Question};
 use crate::world::{LINK, digest, link_content};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+
+/// The name under which a status foresees what the start of a run writes. No unit has it: a unit is named by the host, and
+/// this is no name that a host gives.
+pub const START: &str = "the start of the run";
+
+/// What the start of a run leaves at a path, as its host says it to a status.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StartPut {
+    /// Nothing: what is there is removed, with all below it, but for what the start puts below it after that.
+    Gone,
+    /// A directory that holds what the start puts below it, and nothing else.
+    Dir,
+    /// A file with the bytes of this one, which is there now, and whether its owner may run it.
+    File(PathBuf, bool),
+    /// A symbolic link that leads to these bytes.
+    Link(Vec<u8>),
+}
 
 /// What lies at a path, by its content as the store has it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,15 +43,18 @@ pub enum Entry {
     Tree(String, Vec<(Vec<u8>, &'static str)>),
     /// A symbolic link, with where it leads.
     Link(Vec<u8>),
+    /// Nothing: the start of the run removes what is there.
+    Gone,
 }
 
 impl Entry {
-    /// The kind, as a list of a directory says it.
+    /// The kind, as a list of a directory says it. Nothing that is gone is in a list.
     pub fn kind(&self) -> &'static str {
         match self {
             Self::File(_) => "file",
             Self::Tree(..) => "directory",
             Self::Link(_) => "link",
+            Self::Gone => "nothing",
         }
     }
 }
@@ -64,6 +90,18 @@ enum Found<'a> {
     /// Nothing, as a file is on the way.
     NotADirectory,
     Untold,
+    /// What lies at this path: a link that the start puts leads there, on the way or at the end.
+    Through(PathBuf),
+}
+
+/// What a question about a path below a place that is foreseen has for an answer.
+pub enum Answered {
+    /// This one.
+    Is(Answer),
+    /// None that can be said before the output is back.
+    Untold,
+    /// That of the same question about this path, to which a link that the start puts leads.
+    Again(PathBuf),
 }
 
 /// The outputs that a status foresees to be put back, from the first one on.
@@ -131,10 +169,44 @@ impl Foreseen {
         }
     }
 
+    /// A unit, other than the start, that puts back an output in which this reach ends or above which it ends: one whose
+    /// output the host does not know of before it is back. `None` where only the start writes there.
+    pub fn unit_besides_start(&self, reach: &Reach) -> Option<&str> {
+        let mut units: Box<dyn Iterator<Item = &str>> = match reach {
+            Reach::Below(root, _) => Box::new(self.root(root).into_iter()),
+            Reach::Disk(at) => Box::new(self.above(at).map(|(_, unit, _)| unit)),
+            Reach::Untold => Box::new(self.roots.values().map(String::as_str)),
+        };
+        units.find(|unit| *unit != START)
+    }
+
+    /// Whether the start of the run writes what lies at this place, where something is foreseen there.
+    pub fn is_start(&self, root: &Path) -> bool {
+        self.root(root) == Some(START)
+    }
+
+    /// Whether the start of the run removes what lies at this place.
+    pub fn is_gone(&self, root: &Path) -> bool {
+        matches!(self.entries.get(root), Some(Entry::Gone))
+    }
+
+    /// What lies at a path once it is put back, where that is foreseen.
+    pub fn entry(&self, path: &Path) -> Option<&Entry> {
+        self.entries.get(path)
+    }
+
     fn find(&self, root: &Path, names: &[Vec<u8>], follow: bool) -> Found<'_> {
         let mut at = root.to_owned();
         let Some(mut entry) = self.entries.get(&at) else { return Found::Untold };
-        for name in names {
+        // A link that the start puts is the host's checkout of a file of its cache, which is there: the run finds what lies
+        // where it leads. One that a unit's output puts back can lead into what is not back yet.
+        let is_start = self.is_start(root);
+        let leads = |at: &Path, to: &[u8], rest: &[Vec<u8>]| {
+            let mut to = at.parent().unwrap_or(at).join(std::ffi::OsStr::from_bytes(to));
+            rest.iter().for_each(|name| to.push(std::ffi::OsStr::from_bytes(name)));
+            Found::Through(to)
+        };
+        for (index, name) in names.iter().enumerate() {
             match entry {
                 Entry::Tree(..) => {
                     at.push(std::ffi::OsStr::from_bytes(name));
@@ -144,14 +216,22 @@ impl Foreseen {
                     }
                 }
                 Entry::File(_) => return Found::NotADirectory,
+                Entry::Gone => return Found::Missing,
+                Entry::Link(to) if is_start => return leads(&at, to, &names[index..]),
                 Entry::Link(_) => return Found::Untold,
             }
         }
-        if follow && matches!(entry, Entry::Link(_)) { Found::Untold } else { Found::Is(entry) }
+        match entry {
+            Entry::Gone => Found::Missing,
+            Entry::Link(to) if follow && is_start => leads(&at, to, &[]),
+            Entry::Link(_) if follow => Found::Untold,
+            _ => Found::Is(entry),
+        }
     }
 
-    /// The answer to a question about what lies in an output that is put back, or `None` where this can't say it.
-    pub fn answer_below(&self, question: &Question, root: &Path, names: &[Vec<u8>]) -> Option<Answer> {
+    /// The answer to a question about what lies in an output that is put back, or where the start puts, as far as this can
+    /// say it.
+    pub fn answer_below(&self, question: &Question, root: &Path, names: &[Vec<u8>]) -> Answered {
         let follow = !matches!(question, Question::Link(_));
         let found = self.find(root, names, follow);
         let listed = |kinds: &[(Vec<u8>, &str)], without: &[String]| {
@@ -162,14 +242,15 @@ impl Foreseen {
             }
             Answer::Found(digest(&list))
         };
-        Some(match (question, found) {
-            (_, Found::Untold) => return None,
+        Answered::Is(match (question, found) {
+            (_, Found::Untold) => return Answered::Untold,
+            (_, Found::Through(to)) => return Answered::Again(to),
             (Question::OthersIn(..), Found::Missing) => Answer::Found(digest(&[])),
             (_, Found::Missing | Found::NotADirectory) => Answer::Absent,
             (Question::File(_), Found::Is(Entry::File(content))) => Answer::Found(content.clone()),
             (Question::File(_) | Question::Link(_), Found::Is(entry)) => Answer::Found(match entry {
                 Entry::Link(to) => link_content(to),
-                Entry::File(_) | Entry::Tree(..) => entry.kind().to_owned(),
+                Entry::File(_) | Entry::Tree(..) | Entry::Gone => entry.kind().to_owned(),
             }),
             // The run makes each directory for this user. A host can take the right to write from a file that is put back.
             (Question::May(..), Found::Is(Entry::Tree(..))) => Answer::Found("yes".to_owned()),
@@ -184,7 +265,7 @@ impl Foreseen {
                 listed(kinds, without)
             }
             (Question::Dir(_) | Question::DirWithout(..) | Question::OthersIn(..), Found::Is(_)) => Answer::Absent,
-            _ => return None,
+            _ => return Answered::Untold,
         })
     }
 
@@ -195,11 +276,19 @@ impl Foreseen {
     }
 }
 
-/// A list of a directory with these entries in place of those of the same names, as `dir` of the world makes it.
-pub fn listed_with(on_disk: Vec<(Vec<u8>, &'static str)>, put: &[(&[u8], &'static str)], without: &[String]) -> Answer {
+/// A list of a directory with these entries in place of those of the same names, as `dir` of the world makes it: an entry of
+/// no kind is one that is removed.
+pub fn listed_with(
+    on_disk: Vec<(Vec<u8>, &'static str)>,
+    put: &[(&[u8], Option<&'static str>)],
+    without: &[String],
+) -> Answer {
     let mut all: BTreeMap<Vec<u8>, &str> = on_disk.into_iter().collect();
     for (name, kind) in put {
-        all.insert(name.to_vec(), kind);
+        match kind {
+            Some(kind) => drop(all.insert(name.to_vec(), kind)),
+            None => drop(all.remove(*name)),
+        }
     }
     let mut list = Vec::new();
     for (name, kind) in all.iter().filter(|(name, _)| without.iter().all(|one| one.as_bytes() != name.as_slice())) {
