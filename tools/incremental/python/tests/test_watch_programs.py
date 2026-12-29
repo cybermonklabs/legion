@@ -230,6 +230,22 @@ def test_what_a_forked_process_uses(stages: Stages, starts: str) -> None:
     assert "LEVEL" in one["variables"]
 
 
+def test_what_a_forked_process_removes_and_looks_for(stages: Stages) -> None:
+    (one,) = stages("""
+        import os
+        child = os.fork()
+        if not child:
+            open('words.txt').read(); os.remove('words.txt')
+            try:
+                import plugin
+            except ImportError:
+                os._exit(0)
+        os.waitpid(child, 0)
+    """)
+    assert one["left"] == ["words.txt"] and one["files"] == []
+    assert "plugin.py" in one["links"]
+
+
 def test_each_stage_has_its_own_record(stages: Stages) -> None:
     one, two, three = stages(
         "import os; os.system('cat words.txt')", "1", "import os; os.system('cat notes/one.txt')"

@@ -453,6 +453,23 @@ def test_a_library_on_the_way_to_a_look_can_keep_it(
     assert stage(library.use)["files"] == ["table.txt"]
 
 
+def test_a_library_can_keep_that_a_module_is_missing(
+    stage: Finish, load: Callable[..., types.ModuleType], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.syspath_prepend(os.getcwd())
+    tries = """
+found = {}
+def use():
+    try:
+        import plugin
+    except ImportError:
+        found["plugin"] = False
+"""
+    library = load(tries, "keeper", f"{sys.prefix}/lib/keeper.py")
+    assert "plugin.py" in stage(library.use)["links"]
+    assert "plugin.py" in stage(lambda: None)["links"]
+
+
 def test_what_was_imported_before_a_stage_is_no_change(
     stage: Finish, load: Callable[..., types.ModuleType]
 ) -> None:

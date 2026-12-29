@@ -372,7 +372,7 @@ GETS = TRIES.replace("import plugin", "import importlib; importlib.import_module
 
 @pytest.mark.parametrize("asks", [TRIES, FINDS, GETS])
 @pytest.mark.parametrize("is_known", [True, False])
-@pytest.mark.parametrize("appears", ["plugin.py", "plugin.so", "plugin/__init__.py"])
+@pytest.mark.parametrize("appears", ["plugin.py", "plugin.pyc", "plugin.so", "plugin/__init__.py"])
 def test_a_module_that_is_not_there_counts(
     root: pathlib.Path, asks: str, is_known: bool, appears: str
 ) -> None:
@@ -453,6 +453,12 @@ def test_where_a_module_of_python_itself_was_looked_for_first(root: pathlib.Path
 def test_a_directory_of_modules_that_is_not_there_counts(root: pathlib.Path) -> None:
     assert "later" in modules_of(root, TRIES, a="later")
     assert "later" not in modules_of(root, "import json, colorsys", a="later")
+
+
+def test_python_looks_for_modules_only_in_places_that_are_text(root: pathlib.Path) -> None:
+    places = "import pathlib; sys.path += [pathlib.Path('later'), None, 3]\n"
+    links = modules_of(root, places + TRIES)
+    assert "plugin.py" in links and "later" not in links
 
 
 def test_a_directory_without_a_module_can_become_one(root: pathlib.Path) -> None:
