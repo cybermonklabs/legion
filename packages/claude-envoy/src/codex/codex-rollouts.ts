@@ -17,7 +17,7 @@ export interface CodexRolloutHead {
 
 const READ_FLAGS = constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW
 const HEAD_CHUNK_BYTES = 64 * 1024
-const ROLLOUT_DIRECTORIES = ["sessions", "archived_sessions"] as const
+const ROLLOUT_DIRECTORIES = ["sessions"] as const
 const COMPRESSED = ".zst"
 
 export function jsonObject(value: unknown): Readonly<Record<string, unknown>> | undefined {
