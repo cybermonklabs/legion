@@ -311,7 +311,16 @@ struct Asked {
 }
 
 /// What became of a unit: how, its name, and why.
-type Told = (String, String, String);
+type Told = (String, String, Reason);
+
+/// Why, for the host: of a unit that a run would run the same as `host.run` gives, so that the host can say it in words of
+/// its own, and else a text.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Reason {
+    Text(String),
+    Why(Why),
+}
 
 fn whole(
     asked: Asked,
@@ -412,6 +421,8 @@ fn whole(
 /// `loaded` holds questions about what the host read of the project before this call and answers from, and `loaded_since`
 /// how many nanoseconds ago it began to, and the system's time then in nanoseconds. Where a unit makes one of these anew,
 /// this raises `ReadTooEarly` ([`Plugin::loaded`]), with its text, that unit, what it made and the units that were restored.
+///
+/// Gives for each unit how it ended or would end, its name, and why ([`Reason`]).
 #[pyfunction]
 #[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new()))]
 #[expect(
@@ -435,7 +446,7 @@ fn settle(
     loaded: Bound<PyAny>,
     loaded_since: (u64, u64),
     keep_from: Vec<PathBuf>,
-) -> PyResult<Vec<Told>> {
+) -> PyResult<Py<PyAny>> {
     let began = Instant::now();
     let (since, then) = moment(loaded_since);
     let loaded = (since, then, depythonize(&loaded)?);
@@ -466,7 +477,7 @@ fn settle(
     if profile::is_on() {
         profile::write(began);
     }
-    told.map_err(|error| match error.early() {
+    let told = told.map_err(|error| match error.early() {
         Some(early) => ReadTooEarly::new_err((
             error.to_string(),
             early.unit.clone(),
@@ -474,7 +485,8 @@ fn settle(
             early.restored.clone(),
         )),
         None => PyRuntimeError::new_err(error.to_string()),
-    })
+    })?;
+    Ok(pythonize(py, &told)?.unbind())
 }
 
 /// The digests of what a pickle holds and of the places of its code in the source files ([`contents::contents`]).
@@ -638,7 +650,7 @@ fn moment((age, then): (u64, u64)) -> (Instant, SystemTime) {
 // The words of the program (`main.rs`), so that a run says the same in both forms.
 
 fn told(how: &str, unit: String, why: String) -> Told {
-    (how.to_owned(), unit, why)
+    (how.to_owned(), unit, Reason::Text(why))
 }
 
 fn ended(unit: String, end: End) -> Told {
@@ -661,7 +673,7 @@ fn is(unit: String, now: Now) -> Told {
     match now {
         Now::Holds(by) => told("holds", unit, seen(by).to_owned()),
         Now::Restores => told("restores", unit, String::new()),
-        Now::Runs(why) => told("runs", unit, because(&why)),
+        Now::Runs(why) => ("runs".to_owned(), unit, Reason::Why(why)),
         Now::Waits(need) => told("waits", unit, format!("it needs {need}")),
         Now::Unknown => told(
             "unknown",
