@@ -213,15 +213,21 @@ func (m *sessionRelays) lookAtOneExpiry(ctx context.Context, sessionID string) (
 
 // expiryReadOf is what the listener knows of sessionID for a judgement of its record.
 func (m *sessionRelays) expiryReadOf(sessionID string, look expiryLook) session.ExpiryRead {
+	read, _ := m.expiryReadBeside(sessionID, look)
+	return read
+}
+
+func (m *sessionRelays) expiryReadBeside(sessionID string, look expiryLook) (read session.ExpiryRead, relayGone bool) {
 	stream, now := look.stream, m.clk().Now()
 	old := expiryOld(now, stream.MaxAge)
-	read := session.ExpiryRead{
+	read = session.ExpiryRead{
 		StreamID: stream.StreamID, First: max(stream.First, 1), FirstAt: stream.FirstTime.UnixMilli(), MaxAge: stream.MaxAge,
-		Now: now, Answered: m.answeredExpiry(sessionID, stream.StreamID),
+		Now: now,
 	}
 	young := m.expiryYoung(stream.StreamID, old)
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
+	read.Answered = m.answeredExpiryLocked(sessionID, stream.StreamID)
 	var relay *session.ExpiryProgress
 	for record := range m.expiryRecordsLocked(sessionID, stream.StreamID) {
 		relay = record.expiry.progress
@@ -230,8 +236,9 @@ func (m *sessionRelays) expiryReadOf(sessionID string, look expiryLook) session.
 	}
 	if look.answer != nil {
 		read.Proof = look.answer.Prove(relay, young, old)
+		relayGone = look.answer.Relay != nil && relay == nil
 	}
-	return read
+	return read, relayGone
 }
 
 // writtenExpiry is read as it may be written now. It does not say that the session has caught up where the walk has passed

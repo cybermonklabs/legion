@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A session whose relay ends while the listener judges its stop is no longer told, at its
+  return, that a message it had answered was lost in place of the unread message after it.
+  The stop reads where the session's consumer stands beside the relay that runs then, and a
+  relay that ended before that read was judged took the answers it saw along, so the read
+  proved nothing. The stop now reads the consumer's position once more in that case, and
+  judges by that read where it answers.
+time: 2026-12-29T16:00:00Z
+custom:
+  Issue: INFRA-9352

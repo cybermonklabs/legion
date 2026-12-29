@@ -242,14 +242,17 @@ func (m *sessionDelivery) keepSettledPosition(ctx context.Context, sessionID str
 	if relays == nil {
 		return
 	}
-	look, err := relays.lookAtOneExpiry(ctx, sessionID)
+	look, walk, read, gone, err := relays.lookAtStoppingExpiry(ctx, sessionID)
+	if gone {
+		if again, walked, reread, _, failed := relays.lookAtStoppingExpiry(ctx, sessionID); failed == nil && again.answer != nil {
+			look, walk, read = again, walked, reread
+		}
+	}
 	if err == nil && look.answer == nil {
 		return
 	}
 	if err == nil {
 		stream := look.stream
-		walk, _ := relays.expiryWalkOf(stream.StreamID)
-		read := relays.expiryReadOf(sessionID, look)
 		err = relays.updateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
 			if record.Expiry == nil {
 				record.Expiry = &session.KnownExpiry{StreamID: stream.StreamID}
@@ -267,6 +270,15 @@ func (m *sessionDelivery) keepSettledPosition(ctx context.Context, sessionID str
 		m.logger.Warn("listener could not save a session's position before its consumer's delete; the session can be told of mail it had read",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 	}
+}
+
+func (m *sessionRelays) lookAtStoppingExpiry(ctx context.Context, sessionID string) (look expiryLook, walk session.ExpiryWalk, read session.ExpiryRead, relayGone bool, err error) {
+	if look, err = m.lookAtOneExpiry(ctx, sessionID); err != nil || look.answer == nil {
+		return look, walk, read, false, err
+	}
+	walk, _ = m.expiryWalkOf(look.stream.StreamID)
+	read, relayGone = m.expiryReadBeside(sessionID, look)
+	return look, walk, read, relayGone, nil
 }
 
 func (m *sessionDelivery) registeredExpiry(body listenerwire.SubscribeRequest, outcome sessionDeliveryOutcome) *session.KnownExpiry {

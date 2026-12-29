@@ -45,6 +45,10 @@ const expiryPositionReadsAtOnce = 4
 func (m *sessionRelays) answeredExpiry(sessionID, streamID string) func(sequence uint64) bool {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
+	return m.answeredExpiryLocked(sessionID, streamID)
+}
+
+func (m *sessionRelays) answeredExpiryLocked(sessionID, streamID string) func(sequence uint64) bool {
 	var answered []seqRanges
 	for record := range m.records {
 		if done := record.done[streamID]; record.sessionID == sessionID && done != nil {
