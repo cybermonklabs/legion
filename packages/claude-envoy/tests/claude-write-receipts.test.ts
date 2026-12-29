@@ -25,6 +25,7 @@ const TURN_COMPLETE: ModEvent = { kind: "turn-complete", turnId: "turn-1", stopR
 interface StandInDispatch {
   readonly accepts: { readonly resource: string; readonly input: Record<string, unknown> }[]
   readonly receipts: { readonly id: string; readonly attempt: number; readonly input: unknown }[]
+  readonly hang: { on: boolean }
   readonly dispatch: () => Promise<DispatchClient>
 }
 
@@ -51,7 +52,16 @@ function standInDispatch(promises: boolean, body = BODY): StandInDispatch {
       return { body: BODY, delivery: "steer", comment_id: id, attempt, write_receipt: "written" }
     },
   } as unknown as DispatchClient
-  return { accepts, receipts, dispatch: async () => client }
+  const hang = { on: false }
+  return {
+    accepts,
+    receipts,
+    hang,
+    dispatch: async () => {
+      if (hang.on) await new Promise(() => undefined)
+      return client
+    },
+  }
 }
 
 function transcriptRow(uuid: string, parentUuid: string | null): string {
@@ -347,3 +357,15 @@ test("in a terminal session, a post's row that waits for a request is not waited
   expect(host.diskWaits()).toBe(0)
   expect(dispatch.receipts).toEqual([])
 })
+
+test("the router's idle returns though a receipt's send does not", async () => {
+  const directory = scratch()
+  const dispatch = standInDispatch(true)
+  const host = await claudeHost(directory, dispatch, { as: "row", uuid: "row-1" })
+  await host.route(postFrame())
+  dispatch.hang.on = true
+  await host.transcript(transcriptRow("row-1", null))
+  host.observe(TURN_COMPLETE)
+  await host.idle()
+  expect(dispatch.receipts).toEqual([])
+}, 20_000)
