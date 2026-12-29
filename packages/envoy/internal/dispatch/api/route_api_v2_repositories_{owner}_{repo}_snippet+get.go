@@ -5,12 +5,17 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/snippet", Caller: callerRule{Kind: callerSignedIn},
 		Sight: sightFiltered,
+		OwnerRules: []store.OwnerRule{
+			store.OwnerReadsGitHubSnippetAuthority, store.OwnerClaimsGitHubSnippetRead,
+			store.OwnerReadsGitHubSnippetCache, store.OwnerPublishesGitHubSnippetRead,
+		},
 		Read: readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory,
 			WriteNote: "Writes only GitHub file/ref caches, visibility decisions, reader proofs and finite read claims, which cache GitHub state and change no Dispatch project or document, " +
 				"and, for a verified browser person whose linked GitHub account's access token has expired, that token's refresh in github_connections (store.GitHubConnections.Refresh): " +

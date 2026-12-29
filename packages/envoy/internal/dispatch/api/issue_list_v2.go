@@ -940,6 +940,7 @@ var listingValuesSeenV2 = listingValues{
 	parent:          `parent_seen.parent_key`,
 	priorityColumns: refs.IssuePriorityResolved + `, case when ` + issueKeySeenV2(refs.IssuePrioritySource, "$19") + ` then ` + refs.IssuePrioritySource + ` end`,
 	repoColumns:     refs.IssueRepoColumns,
+	rankRevision:    store.IssueRankRevisionColumn("i.key"),
 }
 
 var issueSummaryColumnsV2 = issueSummaryColumns(issueAdvancesColumns, listingValuesSeenV2) + `,
@@ -993,6 +994,7 @@ var issueKeyedSummaryJoins = `left join (
 	` + refs.IssueRepoJoin + `
 	` + refs.IssuePriorityJoin + `
 	left join parent_seen on parent_seen.key = i.key
+	` + store.IssueRankRevisionJoin("i.key", "subjects") + `
 	` + issueMovedJoin
 
 var issueProgressLateralV2 = `
