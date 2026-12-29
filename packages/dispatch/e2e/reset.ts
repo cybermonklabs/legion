@@ -36,7 +36,6 @@ const tables = [
   "delivery_owed_envelopes",
   "branch_commits",
   "ci_merged_head_runs",
-  "workflow_merge_inclusions",
   "ci_check_runs",
   "ci_event_parked",
   "ci_event_gaps",
@@ -335,7 +334,7 @@ const kept: Readonly<Record<string, string>> = {
     "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",
   search_items_bm25_terms_fill: keptFillRecord,
   search_builtin_ranking:
-    "a table that the server neither reads nor writes, whatever its migration's header says (migration 20261225134546_search_builtin_ranking)",
+    "the record of a boot that ranked with Postgres's built-in text search, written at boot and keyed by no row a scenario writes (internal/dispatch/store/search_ranking.go)",
   meaning_vectors_fill:
     "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
   session_projects_filled: "marks a fill done",

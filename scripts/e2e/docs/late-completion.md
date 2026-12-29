@@ -119,10 +119,13 @@ bash scripts/e2e/late-completion.sh --server-ref "$H" --plugins-ref "$OLD"
 bash scripts/e2e/late-completion.sh --server-ref "$H" --plugins-ref "$OLD" --claude
 ```
 
-The [receipt checker](lib/two-tree-required-pairings.md#canonical-retained-h-and-r-continuation-policy) describes the separate canonical R/H rollback receipts.
-A `--server-ref "$R"` run forces new H launches on R and reports their observed registration outcome.
+Canonical R/H support uses [completion-rollback.sh](completion-rollback.md), on both hosts, rather than requiring a fresh H pane to register on R.
+That driver retains actual H reviewer and merger turns across a coordinated return to R and separately proves idle-H refusal, R-owned replacement and full R-served record/completion/next-start behavior.
+A `--server-ref "$R"` run forces new H launches on R, a pairing the option can still diagnose; a refusal is not relabelled a pass.
+The tmux rollback explicitly changes both the daemon and the future-launch bundle.
+It does not install that bundle automatically or establish whether a selected deployment uses Kubernetes+Claude's `noPluginInstall` branch or R's `!PluginRelaunchable` branch.
 R also keeps a fresh registration when it has no plugin pair to relaunch onto.
-The deployed backend and the daemon's plugin pair determine whether Legion can relaunch the pane.
+The actual deployed backend selection and daemon plugin-pair presence govern those branches through the existing rollout qualification.
 
 The same `LEGION_OMP_PATH`, `LEGION_TEST_PG_DSN` and optional `LEGION_TEST_CLAUDE` inputs apply.
 The caller provisions both hosts before these commands.

@@ -1,6 +1,7 @@
 ["TestACommentReadsWithItsThread"]	300
 ["TestAStatusWriteAnsweredAtItsFenceWithAnotherStatusIsKept"]	300
 ["TestASummaryAsAnIssueKeepsItsLabelsAndCreationTime"]	300
+["TestAnAcceptanceWriteRefusedByTheParentStatusRuleNamesTheChildrenThatHoldIt"]	300
 ["TestAnAnswerIsPostedAsTheAgentsSession"]	300
 ["TestAnAskReadsWithItsAuthorAndReplies"]	300
 ["TestAnIssueReadWithADueDateDecodesAsWithoutIt"]	300
@@ -18,6 +19,7 @@
 ["TestAskReadsTheStateAndWhoClosedIt"]	300
 ["TestBaselineApprovalReadReplaysTheCapturedAnswers"]	300
 ["TestBaselineReviewsAcceptCarryProvenance"]	300
+["TestBlockerEvidenceRequiresGenerationObserved"]	300
 ["TestCarriesLegionLabelMatchesTheLabelInAnyCaseAndNothingElse"]	300
 ["TestChangesRequestedLatestNamesOnlyTheLatestVersion"]	300
 ["TestClientBoundsEveryCall"]	300
@@ -64,6 +66,8 @@
 ["TestReadsCarryTheClaimHolder"]	300
 ["TestReleaseClaimDeletesTheClaimUnderTheDaemonSession"]	300
 ["TestReviewsReadsEveryReviewOfADocumentNewestFirst"]	300
+["TestSetAcceptanceStatusAsksForTheOpenChildCheckAndReadsItsRefusal"]	300
+["TestSetAcceptanceStatusSendsItsKeyAndReadsItsEcho"]	300
 ["TestSetStatusAtSendsDaemonActorAndAnswersTheWrittenIssue"]	300
 ["TestTheBearerReachesNoOtherHostARedirectNames"]	300
 ["TestTheClientNamesItself"]	300
@@ -75,6 +79,8 @@
 ["TestTheDaemonCallsDispatchWithItsOwnBrokerToken"]	300
 ["TestTheDispatchClientsErrorHoldsNoTailOfThePassword"]	300
 ["TestTheKeyedVerdictReadsEachAnswerAsTheAgentsClientDoes"]	300
+["TestTheMarkedStatusWriteSendsItsUUIDKeyedOnItsReadSequence"]	300
+["TestTheRoutersAnswerToTheMarkedStatusWriteIsNoRoute"]	300
 ["TestTransportFailureClassifiesEachRealServerShape"]	300
 ["TestUnlandedDistinguishesUnkeyedRefusalsFromStored503"]	300
 ["TestUnreachableClassifiesEachErrorShape"]	300

@@ -1,5 +1,4 @@
 import {
-  type BlockPointerReading,
   blockPointerValueProblem,
   parentProblem,
   parseBlockPointerValue,
@@ -91,15 +90,13 @@ export function findBlock(
   return found;
 }
 
-export function parseBlockPointers(reading: BlockPointerReading, value: string): string[] {
-  const pointers = parseBlockPointerValue(value, reading);
+export function parseBlockPointers(typeName: string, name: string, value: string): string[] {
+  const pointers = parseBlockPointerValue(value);
   const problem =
-    pointers === undefined
-      ? blockPointerValueProblem(value, reading)
-      : parentProblem(reading.attribute, pointers);
+    pointers === undefined ? blockPointerValueProblem(value) : parentProblem(name, pointers);
   if (problem !== undefined || pointers === undefined) {
     throw new Error(
-      `typed block ${JSON.stringify(reading.type)} attribute ${JSON.stringify(reading.attribute)}: ${problem}`
+      `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)}: ${problem}`
     );
   }
   return pointers;

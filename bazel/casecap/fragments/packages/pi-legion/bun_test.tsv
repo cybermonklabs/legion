@@ -1,5 +1,6 @@
 ["TestRigLaunch"]	300
 ["TestRigPlanCheck"]	300
+["TestRigWorld"]	300
 ["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a legacy notice is read once after registration returns and the controller lanes close when the role ends"]	300
 ["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a peer card that reaches the operator's controller before its start command runs waits for the start turn"]	300
 ["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","an RPC abort stops the daemon-launched controller's start turn, and its startup card then starts a turn at once"]	300

@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, mock, test } from "
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path, { join } from "node:path";
-import { legacyAgentSubject, roleToken, SESSION_HEARTBEAT_MS } from "@legion/contracts";
+import { legacyAgentSubject, roleToken } from "@legion/contracts";
 import {
   HEARTBEAT_RETRY_MAX_MS,
   HEARTBEAT_RETRY_MIN_MS,
@@ -116,7 +116,6 @@ type Handler = (event: unknown, context: Context) => Promise<unknown>;
 const originalFetch = globalThis.fetch;
 const originalEnvironment = {
   ENVOY_NATS_URL: process.env.ENVOY_NATS_URL,
-  ENVOY_HEARTBEAT_MS: process.env.ENVOY_HEARTBEAT_MS,
   ENVOY_URL: process.env.ENVOY_URL,
   LEGION_BOOT_TOKEN: process.env.LEGION_BOOT_TOKEN,
   LEGION_DAEMON_URL: process.env.LEGION_DAEMON_URL,
@@ -151,7 +150,7 @@ afterEach(() => {
 // If this test fails because it is brittle, delete it.
 test("keeps a Legion role claimant fresh regardless of extension initialization order", async () => {
   const handlers = new Map<string, Handler[]>();
-  const intervals: { readonly callback: () => void; readonly delayMs: number }[] = [];
+  const intervals: (() => void)[] = [];
   const retries: { readonly callback: () => void | Promise<void>; readonly delayMs: number }[] = [];
   const heartbeatOutage = Promise.withResolvers<string>();
   const registrations: { readonly session_id: string; readonly topics: readonly string[] }[] = [];
@@ -163,7 +162,6 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
   const bootToken = fixtureSecret("boot");
   const registrationSecret = fixtureSecret("reg");
   process.env.ENVOY_NATS_URL = "nats://nats-under-test:4222";
-  process.env.ENVOY_HEARTBEAT_MS = String(SESSION_HEARTBEAT_MS);
   process.env.ENVOY_URL = "http://envoy.test";
   process.env.LEGION_DAEMON_URL = "http://daemon.test";
   process.env.LEGION_BOOT_TOKEN = bootToken;
@@ -251,7 +249,7 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
       ensureOnDisk: async () => undefined,
       getEntries: () => [],
     },
-    setInterval: (callback, delayMs) => intervals.push({ callback, delayMs }),
+    setInterval: (callback) => intervals.push(callback),
     setTimeout: (callback, delayMs) => retries.push({ callback, delayMs }),
     ui: {
       notify: (message) => {
@@ -271,8 +269,7 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
   await sessionStart({}, context);
 
   expect(registrations).toHaveLength(0);
-  expect(intervals).toHaveLength(2);
-  const beforeClaim = intervals.length;
+  expect(intervals).toHaveLength(3);
   expect(retries.map((retry) => retry.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
   const bootTimers = retries.length;
 
@@ -281,11 +278,9 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
   await agentStart({}, context);
   await settled("the role claim's refreshed listener registration", roleClaimed.promise);
 
-  expect(intervals).toHaveLength(beforeClaim + 1);
+  expect(intervals).toHaveLength(4);
   expect(registrations).toHaveLength(2);
-  const heartbeat = intervals[beforeClaim];
-  expect(heartbeat?.delayMs).toBe(SESSION_HEARTBEAT_MS);
-  heartbeat?.callback();
+  intervals[3]?.();
   await settled("the heartbeat's listener registration", heartbeatRegistration.promise);
   expect(registrations).toHaveLength(3);
   expect(registrations[2]).toMatchObject({

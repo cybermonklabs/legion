@@ -44,11 +44,7 @@ import {
   releasedOnResume,
 } from "@legion/envoy-client/delivery-ledger"
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config"
-import {
-  DISPATCH_IN_PROCESS_DEADLINE_MS,
-  DispatchClient,
-  DispatchWriteLandedError,
-} from "@legion/envoy-client/dispatch-http"
+import { DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
 import { sessionDirectory as dispatchSessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
 import { writeSessionTitle } from "@legion/envoy-client/dispatch-session-state"
 import { REGISTRATION_SETTLE_MS, SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
@@ -121,7 +117,6 @@ import {
   MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn"
 import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record"
-import { replayPendingTaskReports } from "@legion/pi-shared/legion-phase-ops"
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
@@ -1133,7 +1128,7 @@ class ClosedRelayError extends Error {
 }
 
 export async function userTurnDispatchClient(
-  identity: Pick<SessionIdentity, "id" | "directory">,
+  identity: SessionIdentity,
   configFile: SessionConfigFile,
   ms: number,
 ): Promise<DispatchClient | undefined> {
@@ -4060,18 +4055,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
   const claimBooted = Promise.withResolvers<void>()
   let reportFirstTurn: (() => void) | undefined
   const sessionStateDirectory = (): string => dispatchSessionDirectory(process.env, identity.id)
-  const activeClaim = () => {
-    const active = claim?.capability()
-    return active?.sessionID === identity.id ? active : undefined
-  }
-  const claimDispatch = async (sessionID: string): Promise<DispatchClient | undefined> => {
-    if (sessionID !== identity.id || stopping) return undefined
-    return userTurnDispatchClient(
-      { id: sessionID, directory: identity.directory },
-      configFile,
-      DISPATCH_IN_PROCESS_DEADLINE_MS,
-    )
-  }
   const phaseHook =
     pane === undefined || daemon === undefined
       ? undefined
@@ -4110,11 +4093,10 @@ export async function runEnvoyChannelServer(): Promise<void> {
     if (daemon !== undefined && request.params.name === LEGION_TOOL_NAME) {
       const legionRuntime: LegionToolRuntime = {
         daemon,
-        claim: activeClaim,
+        claim: () => claim?.capability(),
         env: process.env,
         handoffReport: paneHandoffReport(process.env),
         branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
-        dispatch: claimDispatch,
       }
       const answer = await answerLegionTool(
         legionRuntime,
@@ -4438,16 +4420,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
         stop: endPane,
         onFirstTurn: (started) => {
           reportFirstTurn = started
-        },
-        replayTaskReports: (sessionID, signal) => {
-          if (sessionID === identity.id) {
-            void replayPendingTaskReports({
-              session: sessionID,
-              dispatch: () => claimDispatch(sessionID),
-              signal,
-              warn: logLegionLine,
-            })
-          }
         },
       })
       void claim.booted.then(claimBooted.resolve)

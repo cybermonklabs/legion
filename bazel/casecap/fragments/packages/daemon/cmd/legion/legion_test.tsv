@@ -174,6 +174,7 @@
 ["TestConfigCheckValidatesAndStartsNothing"]	300
 ["TestConfigCheckWarnsOfAnOperatorVolumeOfASlotsForm"]	300
 ["TestConfigCheckWarnsOnAnAcceptedKeyAndExitsZero"]	300
+["TestConfirmPodReleaseCommandDrivesTheDaemonOperation"]	300
 ["TestDirectCurlReadsKeepTheirProcessOwnerAndSession"]	300
 ["TestDoneGivesTheAttemptBackWhileAForkedChildHoldsItsLockFile"]	300
 ["TestEitherCallerValidatorBypassesTheCacheWithoutTouchingIt"]	300
@@ -259,6 +260,8 @@
 ["TestIntakeCommandsSendTheirSelector"]	300
 ["TestIntakeDiscardRefusesAMissingReason"]	300
 ["TestIntakeReplayPrintsEachOutcomeAndExitsOneOnAFailure"]	300
+["TestIssueStatusAtAnOvertakenSequencePrintsTheRefusalsCode"]	300
+["TestIssueStatusSendsTheSequenceItIsGiven"]	300
 ["TestLeakCheckCredentialsRunsGitleaksDefaultRulesAlone"]	300
 ["TestLeakCheckPrePushClearsAPushThatCanOnlyWriteToALocalPath"]	300
 ["TestLeakCheckPrePushGuardsEveryOtherPushAsItsBaseDid"]	300
@@ -378,6 +381,7 @@
 ["TestPlainStateShowsAWaitsTextAsTerminalText"]	300
 ["TestPlainStateSummarizesTheAgentsInAToolCall"]	300
 ["TestPlainStateSummarizesTheHeldLifecycleRows"]	300
+["TestPlainStateSummarizesTheMergeWaits"]	300
 ["TestPlainStateSummarizesTheOpenProductionChecks"]	300
 ["TestPlainStateSummarizesThePendingStatusWrites"]	300
 ["TestPrePushResolvesTheSourceAfterEveryCheck"]	300
@@ -461,6 +465,11 @@
 ["TestStateSummariesNameEveryClaimOfARole"]	300
 ["TestStateSummariesUseLegacyClaimsOnlyWithoutTokenEntries"]	300
 ["TestStatusDialsTheAddressTheLegionRecorded"]	300
+["TestStatusIssueRequiresTheOperatorTokenFile"]	300
+["TestStatusIssueUsage"]	300
+["TestStatusWithAWrongOperatorTokenIsRefusedAndSetsNothing"]	300
+["TestStatusWithTheOperatorTokenFileFindsTheDaemonFromTheConfiguration"]	300
+["TestStatusWithTheOperatorTokenFileMintsAGrantAndSetsTheStatus"]	300
 ["TestStopPrintsTheLoadersRefusalWithoutURLUserinfo"]	300
 ["TestStopRemovesTheEntryOfADaemonThatIsGone"]	300
 ["TestStopRunsNoPrivateKeyCommand"]	300
@@ -558,7 +567,7 @@
 ["TestTheRuntimesGhWrappersAreOnesLegionGhAccepts"]	300
 ["TestTheSharedChecksOwnVisibilityReadStartsOneLegionGh"]	300
 ["TestTheShippedWordsNameTheWaitingLineCount"]	300
-["TestTheSlotsLineAndTheJSONAgreeAndTheTickWakesNoController"]	300
+["TestTheSlotsLineTheJSONAndTheTickAgree"]	300
 ["TestTheStateLineCountsEachOpenCheckOfAnIssue"]	300
 ["TestTheStepsCommandsRunOneAfterAnother"]	300
 ["TestTheStepsReadsOfAListOfIDsStayUnderTheBound"]	300

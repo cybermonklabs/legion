@@ -44,10 +44,7 @@ ControlPatchInfo = provider(
 def _go_control_test_impl(ctx):
     info = ctx.attr.library[GoInfo]
     control = ctx.file.patch.basename.removesuffix(".patch")
-    source_repo = ctx.attr.library.label.repo_name if ctx.attr.historical_source else ""
-    if ctx.attr.historical_source and not source_repo:
-        fail("%s: historical_source requires an external library" % ctx.label)
-    patched = apply_control(ctx, ctx.file.patch, info.srcs + info.embedsrcs, source_repo = source_repo)
+    patched = apply_control(ctx, ctx.file.patch, info.srcs + info.embedsrcs)
     fields = {name: getattr(info, name) for name in dir(info) if name not in ("to_json", "to_proto")}
     fields.update(
         label = ctx.label,
@@ -71,7 +68,6 @@ _go_control_test = go_rule(
     _go_control_test_impl,
     attrs = {
         "library": attr.label(mandatory = True, providers = [GoInfo], doc = "The go_library the patch mutates."),
-        "historical_source": attr.bool(doc = "Apply the control at its paths inside the external library's pinned historical source."),
         "patch": attr.label(
             mandatory = True,
             allow_single_file = [".patch"],

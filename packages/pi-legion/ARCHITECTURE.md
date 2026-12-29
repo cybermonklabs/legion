@@ -20,8 +20,7 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 
 - In a Legion session the entry exits, which the daemon sees as a failed launch, when no pi-envoy is loaded, the loaded one speaks another interface version, or the pre-split package is still installed: every role claims through pi-envoy.
 
-- The `legion` tool is a role's only agent-facing route to the daemon, the controller's grant-bearing actions included; operations that need a daemon grant mint it in-process.
-  A task-bound completion goes directly to Dispatch, as described in `packages/pi-shared/ARCHITECTURE.md`.
+- The `legion` tool is a role's only agent-facing route to the daemon, the controller's grant-bearing actions included; each operation mints its grant in-process.
   It answers only for a claimed role session or the claimed controller, so a `task` subagent cannot use it.
 
 - A Legion session's skills are its row of `packages/pi-shared/src/role-skills.json`, with no profile selection, and pi-shared's model-invocation policy applied.

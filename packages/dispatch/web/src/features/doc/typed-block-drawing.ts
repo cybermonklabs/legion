@@ -50,26 +50,20 @@ function drawnAttributes(
   type?: Pick<BlockTypeSchema, "attributes"> | undefined
 ): DrawnAttribute[] {
   return Object.entries(node.attrs).flatMap(([name, value]) => {
-    const definition = type?.attributes[name];
     if (
       name === BLOCK_IDENTITY_ATTRIBUTE ||
-      definition?.server === true ||
+      type?.attributes[name]?.server === true ||
       value === null ||
       value === undefined ||
       value === ""
     ) {
       return [];
     }
-    if (definition?.kind !== "block[]") {
+    if (type?.attributes[name]?.kind !== "block[]") {
       return [{ children: [attributeValue(value)], name }];
     }
     const pointers =
-      parseBlockPointerValue(Array.isArray(value) ? value.join(" ") : String(value), {
-        type: node.type.name,
-        attribute: name,
-        attrs: node.attrs,
-        issueTreeCreatableSince: definition.issue_tree_creatable_since,
-      }) ?? [];
+      parseBlockPointerValue(Array.isArray(value) ? value.join(" ") : String(value)) ?? [];
     return pointers.length === 0
       ? []
       : [

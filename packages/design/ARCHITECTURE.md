@@ -43,12 +43,6 @@ This package has no `AGENTS.md`.
 - A popup takes its stacking layer from `src/ui/layers.ts`.
   A popup opened inside a modal goes above the modal, and any other popup goes below it.
 
-- `PaletteScope` names the palette of the controls it wraps, for a page with colours of its own, and a user's stylesheet gives that name its colours.
-  It goes around the page's own controls, not around the page, since a part that the page shares with other pages keeps the theme's colours.
-  A control puts the name on its own element, not on a wrapper, since a popup can open outside the page's element.
-  A shared part drawn inside a scope goes in `<PaletteScope name={null}>`, which ends the scope: the controls in it and its text have the theme's colours.
-  Buttons, fields, menus and popovers carry the name; another control draws in the theme's colours until it carries it too.
-
 - A check of built CSS fails when it cannot read what it checks.
   The design rules refuse a stylesheet that gives the classes no utility.
   Builds of the consumer page with a changed text role and a changed font prove that a check fails its own test if it misses such a change.

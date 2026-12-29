@@ -16,7 +16,6 @@ if digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$r
   image=${ref%:*}
   if gh attestation verify "oci://$image@$digest" --repo "$GITHUB_REPOSITORY" \
     --cert-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/$signer@refs/heads/main" \
-    --cert-oidc-issuer https://token.actions.githubusercontent.com \
     --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --deny-self-hosted-runners >&2; then
     printf 'digest=%s\nsigned=true\n' "$digest"
   elif [ "$allow_unsigned" = --allow-unsigned ] && [ "$digest" = "$expected" ]; then

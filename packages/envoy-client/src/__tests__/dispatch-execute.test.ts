@@ -6437,7 +6437,7 @@ describe("executeDispatchTool", () => {
           fetchImpl,
         })
       ).rejects.toThrow(
-        /status done requires a nonblank reason\. An ordinary close posts it before closing; a fold records it on the event/
+        /status done requires a nonblank reason\. Dispatch posts it as a message before closing/
       );
     }
   });
@@ -6489,7 +6489,6 @@ describe("executeDispatchTool", () => {
           title: "x",
           status: closedAt === null ? "retro" : "done",
           closed_at: closedAt,
-          last_seq: 31,
           labels: [],
           route: null,
           external_links: [],
@@ -6508,20 +6507,10 @@ describe("executeDispatchTool", () => {
       headers: { "Content-Type": "application/json" },
     });
 
-  const closeCall = (
-    fetchImpl: typeof fetch,
-    fold?: { readonly target: string; readonly sequence: number }
-  ) =>
+  const closeCall = (fetchImpl: typeof fetch) =>
     executeDispatchTool({
       tool: "dispatch_issue_update",
-      args: {
-        issue: "ACME-175",
-        status: "done",
-        reason: "Shipped in owner/repo#7.",
-        ...(fold === undefined
-          ? {}
-          : { folded_into: fold.target, expected_sequence: fold.sequence }),
-      },
+      args: { issue: "ACME-175", status: "done", reason: "Shipped in owner/repo#7." },
       cwd: "/workspace",
       host: "omp",
       sessionId: "session-42",
@@ -6531,43 +6520,6 @@ describe("executeDispatchTool", () => {
       fetchImpl,
       writeRetry,
     });
-
-  test("a fold retry sends the original sequence with the target and reason in one PATCH", async () => {
-    const server = closingServer(
-      {
-        message: () => {
-          throw new Error("a fold posted a separate reason message");
-        },
-        patch: () =>
-          response({ key: "ACME-175", title: "x", status: "done", labels: [], route: null }),
-      },
-      "2026-12-26T00:00:00Z"
-    );
-    const result = await closeCall(server.fetchImpl, { target: "ACME-176", sequence: 17 });
-    expect(server.requests.map(({ method }) => method)).toEqual(["GET", "PATCH"]);
-    expect(server.requests[1]?.body).toMatchObject({
-      status: "done",
-      folded_into: "ACME-176",
-      fold_reason: "Shipped in owner/repo#7.",
-      expected_sequence: 17,
-    });
-    expect(result.text).toContain("folded into dispatch://ACME-176");
-  });
-
-  test("a fold with no definitive reply tells the caller to retry with the original sequence", async () => {
-    const server = closingServer({
-      message: () => {
-        throw new Error("a fold posted a separate reason message");
-      },
-      patch: () => {
-        throw Object.assign(new TypeError("fetch failed"), { code: "ECONNRESET" });
-      },
-    });
-
-    await expect(closeCall(server.fetchImpl, { target: "ACME-176", sequence: 17 })).rejects.toThrow(
-      "repeat the same fold with --expected-sequence 17"
-    );
-  });
 
   test("dispatch_issue_update posts the reason as a message, then closes the issue", async () => {
     const server = closingServer({
