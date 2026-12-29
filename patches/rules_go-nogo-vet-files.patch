@@ -36,7 +36,7 @@ diff -r a/go/tools/builders/nogo.go b/go/tools/builders/nogo.go
 +			otherFiles = append(otherFiles, file.filename)
 +		}
 +	}
-+	for _, file := range srcs.excluded {
++	for _, file := range srcs.excluded[:0] {
 +		ignoredFiles = append(ignoredFiles, file.filename)
 +	}
 +	return runNogo(workDir, nogoPath, goSrcs, otherFiles, ignoredFiles, ignoreSrcs, facts, factsOnly, importPath, importcfgPath, goVersion, outFactsPath, outPath)
