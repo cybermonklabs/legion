@@ -1,83 +1,23 @@
-import type { ProxyConfig } from "../../lib/config.ts";
-import { lifecycleState } from "../../lib/lifecycle-state.ts";
+import {
+  activeEntry,
+  cancelSending,
+  claimHead,
+  type FollowRuntime,
+  type FollowSnapshot,
+  finishClaim,
+} from "./claims.ts";
 import {
   actionMayHaveLeft,
-  currentRevisionEntry,
   type FollowRecord,
   followDue,
   followFields,
   followMarker,
-  latestDecisionEntries,
   previousDelivery,
 } from "./records.ts";
 import { followDeadline, progressFields } from "./steps.ts";
-import type { FollowDecision, FollowDue, FollowInspection, FollowWitness } from "./types.ts";
+import type { FollowDue, FollowInspection, FollowWitness } from "./types.ts";
 
-interface Snapshot {
-  records: readonly FollowRecord[];
-  due: ProxyConfig["due"];
-  now: Date;
-  mode(decision: FollowDecision): "off" | "shadow" | "decide";
-}
-
-export interface FollowRuntime {
-  read(): Promise<Snapshot>;
-  inspect(due: FollowDue, mark: string): Promise<FollowInspection>;
-  append(
-    fields: { kind: string; type: string; [key: string]: unknown },
-    ifLatest?: string
-  ): Promise<FollowRecord | undefined>;
-}
-
-function activeEntry(snapshot: Snapshot, id: string, pending: FollowDue) {
-  const lifecycle = lifecycleState(snapshot.records);
-  if (lifecycle.stop && !lifecycle.active) return;
-  const mode = snapshot.mode(pending.decision);
-  if (mode === "off") return;
-  const current = latestDecisionEntries(snapshot.records).find(
-    ({ decision }) => decision.receipt === pending.decision.receipt
-  );
-  if (current?.latest?.id !== id) return;
-  return { mode, latest: currentRevisionEntry(snapshot.records, pending.decision)?.id };
-}
-
-function claimHead(records: readonly FollowRecord[], pending: FollowDue, id: string) {
-  const claim = records.findLast(
-    (entry) => entry.follow && followDue(entry.follow).decision.receipt === pending.decision.receipt
-  );
-  if (claim?.id === id) return currentRevisionEntry(records, pending.decision)?.id;
-}
-
-async function finishClaim(
-  runtime: FollowRuntime,
-  pending: FollowDue,
-  id: string,
-  fields: Parameters<FollowRuntime["append"]>[0]
-) {
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const latest = claimHead((await runtime.read()).records, pending, id);
-    if (!latest) return;
-    const result = await runtime.append({ ...fields, claim_id: id }, latest);
-    if (result) return result;
-  }
-  throw new Error(`Could not finish follow-through claim ${id} after concurrent ledger changes`);
-}
-
-async function cancelSending(
-  runtime: FollowRuntime,
-  pending: FollowDue,
-  id: string,
-  mode: "shadow" | "decide"
-) {
-  await finishClaim(runtime, pending, id, {
-    ...followFields(pending, mode),
-    type: "followed",
-    state: "cancelled",
-    next: pending,
-    cancelled_claim: id,
-  });
-  return { state: "inactive" };
-}
+export type { FollowRuntime } from "./claims.ts";
 
 export function recordedProgress(
   pending: FollowDue,
@@ -104,7 +44,7 @@ export function dueFields(pending: FollowDue, mode: "shadow" | "decide") {
 
 async function recoverFollow(
   runtime: FollowRuntime,
-  snapshot: Snapshot,
+  snapshot: FollowSnapshot,
   entry: FollowRecord,
   pending: FollowDue
 ) {
