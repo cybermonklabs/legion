@@ -7,8 +7,8 @@
 -- A transaction that is open when the repair starts can still commit rows that the first text
 -- narrowed, and the repair would not see them. So it waits for every writer of versions, issues and
 -- keyword history, and holds back new ones until it commits. The mode is EXCLUSIVE because a batch of
--- the keyword fill and an event of an issue lock their row with SELECT FOR UPDATE before they write
--- it, which SHARE ROW EXCLUSIVE lets pass. Reads go on.
+-- the keyword fill and an event of an issue lock their row before they write it, and SHARE ROW
+-- EXCLUSIVE lets that first step pass. Reads go on.
 --
 -- Every text is compared, with its asks and without them as the index holds it: taking an ask out can
 -- join two parts of a line into the opening of a task. The versions that the first text changed are

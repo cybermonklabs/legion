@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -145,6 +146,11 @@ func TestSearchKeepsTheNeedsAndIssueOfAPlanInEveryHistoryOfADatabase(t *testing.
 		drainSearchItems(t, db)
 		same(t, db)
 	})
+}
+
+func TestTheRepairOfPlanSearchKeepsWhatAnOpenWriterCommits(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
 
 	for _, start := range []struct {
 		name string
@@ -239,16 +245,22 @@ func repairBehind(t *testing.T, db *Store, write, finish func(pgx.Tx) error) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer repair.Rollback(ctx)
-	repaired := make(chan error, 1)
+	repairPID := repair.Conn().PgConn().PID()
+	repaired, ended := make(chan error, 1), make(chan struct{})
 	go func() {
+		defer close(ended)
+		defer repair.Rollback(ctx)
 		_, err := repair.Exec(ctx, string(statements))
 		if err == nil {
 			err = repair.Commit(ctx)
 		}
 		repaired <- err
 	}()
-	repairErr, early := awaitBlockedBy(t, db, writer.Conn().PgConn().PID(), repair.Conn().PgConn().PID(), repaired)
+	defer func() {
+		writer.Rollback(ctx)
+		testwait.Receive(t, "the repair to end", ended)
+	}()
+	repairErr, early := awaitBlockedBy(t, db, writer.Conn().PgConn().PID(), repairPID, repaired)
 	if early {
 		t.Error("the repair ended before the open write it had to wait for")
 	}
@@ -261,7 +273,7 @@ func repairBehind(t *testing.T, db *Store, write, finish func(pgx.Tx) error) {
 		t.Fatal(err)
 	}
 	if !early {
-		repairErr = <-repaired
+		repairErr = testwait.Receive(t, "the repair to follow the committed write", repaired)
 	}
 	if repairErr != nil {
 		t.Fatal(repairErr)
