@@ -367,18 +367,24 @@ github_fake_start() {
 }
 
 replay_stand_ins() {
-  local start end
+  local start end traffic
   start=$(cat -- "$1/stand-ins-served-start.json" 2>/dev/null) || start='{}'
   end=$(cat -- "$1/stand-ins-served-end.json" 2>/dev/null) || end='{}'
-  jq --argjson start "$start" --argjson end "$end" '["answered", "refused", "abandoned", "failed_publishes"] as $counts
+  traffic=null
+  if [ -n "$(state '.session_list // empty')" ]; then
+    traffic=$(runner_exec cat "/work/steps/${1##*/}/summary.json" 2>/dev/null | jq -c '.mix.session_traffic // null') || traffic=null
+  fi
+  jq --argjson traffic "${traffic:-null}" --argjson start "$start" --argjson end "$end" '["answered", "refused", "abandoned", "failed_publishes"] as $counts
     | {merge_window: (if .github_fake.merge_window != null then .stub_merge_window else null end), chat: .stub_chat,
       model_gateway: .stub_model_gateway, identity: .stub_identity, secrets_broker: .stub_broker, embed: .stub_embed,
       embed_documents: .stub_embed_documents, legion: .stub_legion, file_store: .stub_file_store, session_list: .session_list}
     | with_entries(select(.value != null))
+    | if .session_list then .session_list.sessions.traffic = $traffic else . end
     | with_entries(.key as $k | $start[$k] as $s | $end[$k] as $e
         | .value.served = (if $s.alive == true and $e.alive == true
               and all($counts[]; ($s[.] | type) == "number" and ($e[.] | type) == "number" and $e[.] >= $s[.])
-            then {alive: true} + ([$counts[] | {(.): ($e[.] - $s[.])}] | add)
+              and ($e.published // 0) >= ($s.published // 0)
+            then {alive: true} + ([$counts[] | {(.): ($e[.] - $s[.])}] | add) + (if $e.published then {published: ($e.published - ($s.published // 0))} else {} end)
             else {alive: false} + ([$counts[] | {(.): 0}] | add) end))' "$STATE"
 }
 
@@ -417,7 +423,7 @@ stand_in_served() {
   done <<<"$rows"
   # shellcheck disable=SC2016
   out=$(jq -nc "${args[@]}" 'def served($k; $a): ($a | try fromjson catch null) as $s
-    | if ($s | type) == "object" and ($s[$k] | type) == "object" then $s[$k] | {alive: (.alive == true), answered, refused, abandoned, failed_publishes}
+    | if ($s | type) == "object" and ($s[$k] | type) == "object" then $s[$k] | {alive: (.alive == true), answered, refused, abandoned, failed_publishes} + (if .published then {published} else {} end)
       else {alive: false, answered: 0, refused: 0, abandoned: 0, failed_publishes: 0} end; '"$filter")
   printf '%s\n' "$out" >"$RUN_DIR/steps/$name/stand-ins-served-$phase.json"
 }
@@ -610,10 +616,12 @@ delivery_settings_give() {
 }
 
 REPLAY_SESSION_FLAGS=()
+REPLAY_PHASE_SESSION_FLAGS=()
 session_list_start() {
   local name=$1 mix=$2 multiple=$3 hour=$4 registered=${OPT[registered-session-multiple]:-$3} dir=/work/steps/$1
   local old script rec rc
   REPLAY_SESSION_FLAGS=()
+  REPLAY_PHASE_SESSION_FLAGS=(-session-multiple 1)
   if ! awk -v s="$multiple" -v g="$registered" 'BEGIN { exit !(g < s) }'; then
     state_set 'del(.session_list)'
     return 0
@@ -622,8 +630,9 @@ session_list_start() {
     die "replay-mix $name: refusing to start the session-list stand-in: the lock does not give this run the copy"
   script=$(printf '%s\n/work/loadgen roster-sessions -pg-file "$f" -mix %s -copy %s -mix-hour %s -session-multiple %s -registered-session-multiple %s -out %s/roster-sessions.json\n' \
     "$COPY_DSN_ENV_PREFIX" "$mix" "$COPY_DIR/copy.json" "$hour" "$multiple" "$registered" "$dir")
+  [ -z "${OPT[mix-change]:-}" ] || script="${script%$'\n'} -mix-change $(printf '%q' "${OPT[mix-change]}")"$'\n'
   copy_detached "roster-sessions-$name" 660 "loadgen roster-sessions" "$script"
-  rec=$(runner_exec cat "$dir/roster-sessions.json" | jq -c 'del(.ids)') ||
+  rec=$(runner_exec cat "$dir/roster-sessions.json" | jq -c 'del(.ids, .registered_ids)') ||
     die "replay-mix $name: could not read roster-sessions.json: no shared session population was installed"
   old=$(state '.session_list_job // empty')
   if [ -n "$old" ]; then
@@ -633,9 +642,25 @@ session_list_start() {
   fi
   apply_manifest session-list.yaml
   runner_start "session-list-$name" /work/loadgen roster-front -listen 0.0.0.0:8783 \
-    -upstream "http://${P}listener.$NS.svc:9020" -sessions "$dir/roster-sessions.json"
+    -upstream "http://${P}dispatch-listener.$NS.svc:9020" -sessions "$dir/roster-sessions.json"
   stand_in_wait roster-front http 40 "session-list-$name" "replay-mix $name: the session-list stand-in"
-  state_set '.session_list = {answer_time: "listener", sessions: $s} | .session_list_job = $j' --argjson s "$rec" --arg j "session-list-$name"
+  state_set "$ONE_DOCUMENT_JQ"'.session_list = {answer_time: "listener", sessions: ($s | one("the shared session population"))} | .session_list_job = $j' \
+    --slurpfile s <(printf '%s' "$rec") --arg j "session-list-$name"
   REPLAY_SESSION_FLAGS=(-roster-sessions "$dir/roster-sessions.json")
+  REPLAY_PHASE_SESSION_FLAGS=(-session-multiple "$multiple" -registered-session-multiple "$registered" "${REPLAY_SESSION_FLAGS[@]}")
   note "replay-mix $name: Dispatch sees $(jq '.registered + .added' <<<"$rec") sessions, $(jq .registered <<<"$rec") registered; neither the bus nor the listener registers the added sessions"
+}
+
+session_list_registry_live() {
+  local name=$1 file=/work/steps/$1/roster-sessions.json id pod answer live=false
+  [ -n "$(state '.session_list // empty')" ] || return 0
+  id=$(runner_exec cat "$file" | jq -er '.ids[0]') || id=""
+  pod=$(find_pod dispatch || true)
+  if [ -n "$id" ] && [ -n "$pod" ]; then
+    answer=$(kube_read exec "$pod" -c envoy-dispatch -- sh -c \
+      'printf "Authorization: Bearer %s\n" "$(cat "$ENVOY_ACCOUNT_TOKEN_FILE")" | curl -fsS --max-time 5 -H @- "$ENVOY_URL/v1/registry/$1"' sh "$id" 2>/dev/null) || answer=""
+    live=$(jq -Rs --arg id "$id" 'try (fromjson | .session_id == $id and .state == "live") catch false' <<<"$answer") || live=false
+  fi
+  state_set '.session_list.sessions.added_registry_live = $live' --argjson live "$live"
+  note "replay-mix $name: added session read live through Dispatch's session-list registry: $live"
 }
