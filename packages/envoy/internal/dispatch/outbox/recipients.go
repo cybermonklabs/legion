@@ -81,13 +81,34 @@ func takesClaimantRoute(event model.Event, claimant string) bool {
 	return claimant != "" && recipients.TellsClaimant(event.Type, event.Actor.Kind, event.IssueKey != nil)
 }
 
+// recipientsOf puts each failed try of a role (roleTries) on the row that lookupPathRecipients gives
+// the role, since one statement may not write a row twice.
+func (d Deps) recipientsOf(event *batchEvent) []eventRecipient {
+	rows := d.lookupPathRecipients(event)
+	for _, tried := range d.roleTries(event) {
+		index := slices.IndexFunc(rows, func(row eventRecipient) bool {
+			return row.Kind == tried.Kind && row.Addressee == tried.Addressee
+		})
+		if index < 0 {
+			rows = append(rows, tried)
+			continue
+		}
+		rows[index].try = tried.try
+	}
+	return rows
+}
+
 // lookupPathRecipients is the rows of event_recipients that the record of an event with no mark
-// adds, one for each destination of its list with a reason that the event reached: one an earlier
+// adds, one for each session of its list with a reason that the event reached: one an earlier
 // batch reached (pendingEvent.destinations, its published_destinations) or this batch did
-// (outcome.reached, which settleEvent set). A row
-// records a copy that reached its addressee, so a session's full read lists the event from the
+// (outcome.reached, which settleEvent set). A session's row
+// records a copy that reached it, so its full read lists the event from the
 // row's write: a send that failed, was held back or waits on a mention writes no row of its
-// addressee until a later batch reaches it, and a destination NATS refused for good never does.
+// session until a later batch reaches it, and a destination NATS refused for good never does.
+//
+// A role gets its row at the event's first record whether the event reached it or not. The row
+// decides then whether an older build may have tried the role's copy (first_try_unknown). Later the
+// batch's own wait, for a silent holder or behind an earlier event, reads like such a try.
 //
 // A session past native.NativeSessionIDMaxBytes, Envoy's bound on a session id, gets no row, so
 // every session row stays inside event_recipients_session's entry limit and none fails the batch's
@@ -103,7 +124,7 @@ func (d Deps) lookupPathRecipients(event *batchEvent) []eventRecipient {
 			continue
 		}
 		recorded := reachedAddressee(event.destinations, dest)
-		if !recorded && !reachedAddressee(event.outcome.reached, dest) {
+		if dest.role == "" && !recorded && !reachedAddressee(event.outcome.reached, dest) {
 			continue
 		}
 		row := eventRecipient{Kind: model.RecipientKindRole, Addressee: dest.role, Reason: dest.reason, Follows: dest.followsThread, Place: index + 1}
