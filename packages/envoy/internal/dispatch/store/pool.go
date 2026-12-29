@@ -2116,8 +2116,6 @@ type beforeCommitKey struct{}
 type beforeRequestWriteCommitKey struct{}
 type requestWriteCommitObserverKey struct{}
 
-// beforeCommitOf preserves request-write and ordinary step ordering, then observes the transaction
-// after those steps have succeeded and before pgx sends COMMIT.
 func beforeCommitOf(ctx context.Context) BeforeCommit {
 	ordinary, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
 	requestWrite, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)

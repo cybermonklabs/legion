@@ -864,6 +864,9 @@ var keyedMeasured = []keyedColumn{
 	{"definitions", "queued_ms"},
 	{"definitions", "elapsed_ms"},
 	{"going_runs", "queued_ms"},
+	{"search_records", "us"},
+	{"search_records", "total_us"},
+	{"search_records", "embed_us"},
 }
 
 var keyedEventReferences = []string{"event_id", "event_ids", "_event", "source_seq"}
@@ -876,6 +879,13 @@ var keyedUnnaming = []keyedColumn{
 	{"search_coverage_issues", "inputs.created_at"},
 	{"search_coverage_issues", "inputs.embedding_xmin"},
 	{"search_coverage_issues", "inputs.version_xmin"},
+	{"search_coverage_issues", "inputs.content_hash"},
+	{"document_blocks", "text_sha256"},
+	{"embeddings", "content_hash"},
+	{"agent_tokens", "prefix"},
+	{"agent_tokens", "token_hash"},
+	{"workflow_run_report_acceptances", "request_digest"},
+	{"workflow_run_report_acceptances", "original_reply"},
 }
 
 func keyedColumns(t *testing.T, database *store.Store) (map[keyedColumn]keyedColumn, map[keyedColumn]bool) {
@@ -1055,7 +1065,7 @@ func (order keyedAskOrder) sharedBy(table string, row map[string]json.RawMessage
 	case "events":
 		return order.writes[string(row["id"])]
 	case "graph_tuples":
-		return order.writes[string(row["source_event"])]
+		return cmp.Or(order.writes[string(row["source_event"])], keyedGoneBlocks(row))
 	case "search_items_queue", "search_term_queue":
 		var ask string
 		if json.Unmarshal(row["item_id"], &ask) == nil {
@@ -1074,6 +1084,22 @@ func (order keyedAskOrder) sharedBy(table string, row map[string]json.RawMessage
 		}
 	}
 	return ""
+}
+
+func keyedGoneBlocks(row map[string]json.RawMessage) string {
+	if string(row["from_kind"]) != `"block"` || string(row["kind"]) != `"state"` ||
+		string(row["to_kind"]) != `"value"` || string(row["to_id"]) != `"gone"` {
+		return ""
+	}
+	var from string
+	if json.Unmarshal(row["from_id"], &from) != nil {
+		return ""
+	}
+	document, block, _ := strings.Cut(from, "#")
+	if len(block) != len(uuid.Nil.String()) || !readerUUIDPattern.MatchString(block) {
+		return ""
+	}
+	return "gone blocks of " + document + " in " + string(row["source_event"])
 }
 
 type keyedNames struct {
@@ -1176,7 +1202,8 @@ func (names *keyedNames) place(column keyedColumn) map[string]string {
 		return places
 	}
 	shares := map[int64]string{}
-	for _, row := range slices.Concat(names.before.rows[column.table], names.after.rows[column.table]) {
+	removed, _ := keyedRowDifference(names.before.rows[column.table], names.after.rows[column.table])
+	for _, row := range slices.Concat(removed, names.after.rows[column.table]) {
 		var members map[string]json.RawMessage
 		if json.Unmarshal([]byte(row), &members) != nil {
 			continue
@@ -1213,6 +1240,11 @@ func (names *keyedNames) object(t *testing.T, id string) string {
 					naming := slices.DeleteFunc(names.row(t, table, row), func(field keyedField) bool {
 						return slices.Contains(keyedUnnaming, keyedColumn{table, strings.TrimPrefix(field.path, ".")})
 					})
+					for at, field := range naming {
+						if strings.HasPrefix(field.value, `"`) {
+							naming[at].value = keyedFreshPattern.ReplaceAllString(field.value, "<fresh>")
+						}
+					}
 					holders = append(holders, table+" "+fmt.Sprint(naming))
 				}
 			}
