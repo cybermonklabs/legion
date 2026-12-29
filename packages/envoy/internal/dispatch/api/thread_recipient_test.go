@@ -18,13 +18,15 @@ import (
 // keeps it as the target of its message shape, of a person's reply that names nobody and of a
 // Retry through the message route, and one written to nobody has none and nothing to retry there,
 // after an edit by either build gives the post another mention. A reply keeps the session it was
-// written to in the same way, whichever build wrote it, and one written to nobody, a session's answer
-// among them, has none. A base post keeps its message's target, and a release-one post has no
-// message. The comment's read marks the added mention alone with added_at, and says of the comment
-// of a message alone that it moved; the edit's event carries neither member.
+// written to in the same way, whichever build wrote it, and one written to nobody has none. A
+// session's answer, whose comment is written to nobody, has the target of the attempt it answers, and
+// a Retry goes there, as the release before copied it into the answer. A base post keeps its
+// message's target, and a release-one post has no message. The comment's read marks the added mention
+// alone with added_at, and says of the comment of a message alone that it moved; the edit's event
+// carries neither member.
 //
-// Production change that fails it: a reader that counts the mentions the post holds now, or a
-// comment read that leaves out moved.
+// Production change that fails it: a reader that counts the mentions the post holds now, one that
+// takes a session's answer for a post to nobody, or a comment read that leaves out moved.
 func TestAThreadsRecipientIsTheMentionItsFirstPostWasWrittenWith(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -124,7 +126,7 @@ func TestAThreadsRecipientIsTheMentionItsFirstPostWasWrittenWith(t *testing.T) {
 		{name: "a release-one reply to a session, edited on the base", write: releaseOneReply, target: new(written), want: new(written), edit: baseEdit, reply: true, alone: true},
 		{name: "a release-one reply to nobody, edited on release one", write: releaseOneReply, edit: releaseOneEdit, reply: true, alone: true},
 		{name: "a release-one reply to nobody, edited on the base", write: releaseOneReply, edit: baseEdit, reply: true, alone: true},
-		{name: "a session's answer, edited on the base", write: answer, edit: baseEdit, reply: true, alone: true},
+		{name: "a session's answer, edited on the base", write: answer, want: new(written), edit: baseEdit, reply: true, alone: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			want := deref(row.want)

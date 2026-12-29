@@ -499,7 +499,7 @@ func scopedReadInventory() []scopedRead {
 			target: item("/api/v2/messages/", "mR", ""), texts: scopedMessageThreadV2, expect: scopedNames("mR", "mRr")},
 		{route: "/api/v2/messages/{id}", form: "with its blocks", kinds: message,
 			target: item("/api/v2/messages/", "mS", "?include=blocks"), texts: scopedMessageThreadV2, expect: scopedNames("mS", "mSr")},
-		{route: "/api/v2/messages/{id}", form: "a reply with its blocks", kinds: message,
+		{route: "/api/v2/messages/{id}", form: "a reply with its blocks", kinds: comment,
 			target: item("/api/v2/messages/", "mSr", "?include=blocks"),
 			texts:  []scopedTextAt{{path: "blocks.item"}, {path: "blocks.item.parent"}}, expect: scopedNames("mSr", "mS")},
 		{route: "/api/v2/messages/{id}", form: "a short id", kinds: comment, status: http.StatusConflict,
