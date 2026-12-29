@@ -218,6 +218,7 @@ Each event of a Legion daemon's worker lane: worker launches, prompts and their 
 ### events.github_deliveries
 
 GitHub's lane: one row for each webhook delivery, whatever subjects the listener published it under (a default-branch run's copy, a comment's mention copies), and one for each other message of the lane, such as a checks settlement Envoy makes.
+The listener's body copy of a delivery, on the repository's body subject `notifications.github.<owner>.<repo>.body`, is no row here: it is the delivery's own envelope under another subject, and `events.bus` keeps it (migration `20261228093907_github_deliveries_no_body_copy`; a push to a tag or branch named `body` has a longer subject and is a row). A body copy's row written before that migration stays, and a merge may keep it in place of its delivery's own row, which it repeats but for `subject` and `written_at`.
 `legion_reader` reads them through `events.github_deliveries_public`, which keeps a row by the repository it names (`named_repository`).
 The columns from `state` to `submitted_at` are the fields a reader of a pull request or a review parses from its payload, parsed once at each insert: `MATERIALIZED` columns (migration `20261223092457_github_deliveries_parsed_fields`), which `SELECT *` leaves out, so a read names them, and which `events.github_deliveries_public` does not carry ("GitHub's parsed pull request and review fields").
 

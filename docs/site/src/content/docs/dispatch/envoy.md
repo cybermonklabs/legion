@@ -84,12 +84,24 @@ With `ENVOY_GITHUB_BODIES=on`, pull request, review and push envelopes carry `gi
 `github_body`. The body keeps the fields Dispatch decodes and uses to check the delivery's identity.
 It keeps push commit entries intact because Dispatch reads them as raw JSON.
 If the projection does not fit, `github_body_omitted` identifies the delivery's object instead.
-Other events do not carry these fields. The capped `payload` is unchanged.
-The listener then publishes each of those deliveries once more, last, on its repository's `body`
-subject: the same envelope, with the same `github_body` or `github_body_omitted`. A reader that
-needs the whole body reads that subject. A copy that would not fit within the hub's max payload
-less 8 KiB goes as the `github_body_omitted` marker, and the listener logs `github body copy
-omitted` with the delivery, the topic, `body_bytes` and the reason.
+A `repository_ruleset` delivery from the readiness App carries them too, on its `….readiness`
+envelope, with GitHub's ruleset body whole as `github_body`. Other events do not carry these
+fields. The capped `payload` is unchanged.
+The listener then publishes each pull request, review and push delivery once more, last, after the
+delivery's CI copy records, on its repository's `body` subject under its current name alone: the
+envelope the stream holds for the delivery, with the same `event_id`, `trace_id` and `issued_at`
+when GitHub sent the delivery again, and the same `github_body` or `github_body_omitted`. A ruleset's
+readiness envelope gets no copy. A reader that needs the whole body reads that subject. Where the
+delivery's envelope did not fit within the hub's max payload less 8 KiB and went as the
+`github_body_omitted` marker, its copy is that marker, and the listener logs `github body copy
+omitted` (`copy=marker`) with the delivery, the topic, the marker's `body_bytes` and the reason
+when it stores the copy. A copy write that fails for any other cause than its size fails the
+delivery (HTTP 503), so a redelivery can store the copy. A retry's copy that no longer fits the
+hub (its limit fell since the attempt that stored the delivery) is left out, and the delivery
+still goes. After the delivery's required work, the merge-state record included, and only with
+the time that work left, the listener then logs `github body copy omitted` (`copy=left_out`)
+once, unless the stream already holds the copy from the attempt that stored the delivery, in
+which case it sends nothing.
 
 With `ENVOY_GITHUB_CI_COPIES=on`, the webhook listener stores the full body of a continuous integration (CI) delivery in `ENVOY_CI_COPIES` for up to 12 hours.
 It copies `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_group`, `status` (using its state in place of the action), and a pull request's `enqueued` and `dequeued` actions.
@@ -829,6 +841,18 @@ It is on the event's issue, or on the issue of the document the event is about, 
 document. An event whose project document is deleted gets no comment, only a line in the server's
 log. Dispatch writes the comment itself, so the comment notifies no route and is not sent to the
 role either.
+A role of another project than the comment's is "a role of another project" there, and an event that
+tells of another project's issue, such as `child.status` or a check's result, is "an event" without its times and reason:
+the server's log has the rest.
+
+A comment or a message to a role gets such a comment too when it ends undelivered: when Envoy keeps it
+for the role and no session takes it in time, and when Dispatch gives it up with no final answer from
+Envoy. The comment is on the issue or the project document that the post is on. It names the post and
+the role, says when Dispatch first tried to send the post, when it stopped and why, and what to do.
+Where one of the tries may have arrived, the comment says that Dispatch does not know whether the post
+reached the role. Dispatch writes none for a post that was deleted, for a mention that an edit took
+out, and for a post whose later attempt is on its way or arrived. A role of another project is not
+named in this comment either.
 
 ### What a restored session gets
 
