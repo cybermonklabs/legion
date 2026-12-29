@@ -72,6 +72,42 @@ Read with no selector, that series is a last send at the epoch, more than 120 s 
 The selector in the absent clause keeps that zero-valued series from counting as a probe that is present.
 The overdue rule needs no selector: `other`'s overdue counter stays at 0, so its increase is never above 0.
 
+## The probe's rules
+
+### envoy_probe_native_heartbeat_unanswered
+
+Since the time that the gauge holds, no answer has said that the presence of the probe's session on the native path stands.
+The cause is the read service, or something the probe needs to reach it: the broker, the hub or the probe's own settings.
+The session sends a heartbeat every 90 seconds, so the first one with no answer can come that long after the read service stops, and the rule fires within 110 seconds of it.
+It also fires at the first deploy of `ENVOY_PROBE_NATIVE_SESSION_ID` where the broker does not admit that id for the probe's machine, or where it offers the native path before a read service answers.
+
+Look first at the probe's last line with `"event":"native"` on its standard output.
+Its `result` and `code` say what the last heartbeat, connection or sign-in showed, and `detail` gives the error (`cmd/envoy-probe/README.md`, "Standard output").
+
+| `result` and `code` | Where to look |
+| --- | --- |
+| `lost`, `unanswered` | The read service: whether a replica runs, and whether it is connected to the hub |
+| `lost`, `connection` | The hub, and the way from the probe to it; one such line about every ten minutes with `stands` right after it is the end of a login, and no fault |
+| `lost`, `sign_in` | The broker: it gave the probe no usable answer |
+| `lost`, `unreadable` | The builds of the read service and of the probe: one does not understand the other |
+| `refused`, `unavailable` | The read service runs, and cannot write presences now |
+| `refused`, `authorization_violation` | The log of the auth service, which names why it refused the login |
+| `refused`, any other code | The word is the broker's or the read service's own; the log of the one that `detail` names says why |
+
+`envoy_probe_native_heartbeats_total` by `result` shows whether heartbeats go out at all: where none of its values grows, the session has no connection or no sign-in.
+
+The rule's silence is no proof that the read service answers:
+
+- A probe without the setting serves no `envoy_probe_native_` series.
+
+- A session that the broker does not offer the native path has the two counters and no sample of the gauge, and its last line says `not_offered`.
+  Once a stack has moved that session to the native path, this is a fault that no rule reports.
+
+- For a probe that has ended or that no scrape reaches, the gauge has no fresh sample; `envoy_probe_stopped` reports that.
+
+A heartbeat that stands says nothing of mail.
+`envoy_probe_delivery_overdue` watches the probe's messages, which do not take the native path.
+
 ## The rule tests
 
 `delivery.rules.test.yaml` names `delivery.rules.rendered.yaml` in its `rule_files` and runs under `promtool test rules`, from this directory.
