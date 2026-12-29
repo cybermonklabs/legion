@@ -1230,7 +1230,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			update events e set
 				published_destinations = e.published_destinations || array(
 					select t.topic from unnest(r.topics) with ordinality as t(topic, position)
-					where t.topic <> all(e.published_destinations)
+					where false and t.topic <> all(e.published_destinations)
 					order by t.position
 				),
 				refused_destinations = case
