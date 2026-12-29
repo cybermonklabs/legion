@@ -52,7 +52,7 @@ var cutReadsCounts = asOfSyntheticCounts{
 
 var cutReadsPerWindow = map[string]float64{"issue": 14.4, "ask": 13.4, "message": 13.4}
 
-var cutReadsWalk = map[string]float64{"issue": 3482, "ask": 3799, "message": 3977}
+var cutReadsWalk = map[string]float64{"issue": 1150, "ask": 1255, "message": 1315}
 
 var cutReadsChecked = map[string]int{"issue": 101, "ask": 1001, "message": 1001}
 
@@ -119,18 +119,18 @@ func cutReadsWalkControl(t *testing.T, database *store.Store, statement explaint
 		if count := strings.Count(planted.SQL, visible); count != 2 {
 			t.Fatalf("the meaning statement holds %d of the %s arm's walk test of a window's post %q, want one for each comparison: the control has nothing to plant on", count, kind, visible)
 		}
-		planted.SQL = strings.ReplaceAll(planted.SQL, visible, visible+" and "+visible)
+		planted.SQL = strings.ReplaceAll(planted.SQL, visible, visible+strings.Repeat(" and "+visible, 10))
 	}
 	arms := cutReadsArmBlocks(t, database, planted)
 	for _, kind := range cutReadsWalkPlants {
 		arm := cutReadsArmOf(t, arms, kind)
 		over := fmt.Sprintf("the %s arm's walk read %.0f blocks, over %v", kind, arm.walk, cutReadsWalk[kind])
 		if !slices.Contains(arm.problems(kind, cutReadsChecked[kind], cutReadsWalk[kind], cutReadsPerWindow[kind]), over) {
-			t.Errorf("the control read the hidden nodes twice in the %s arm's walk, and the walk's bound found nothing: the walk read %.0f blocks, against a bound of %v; by scan:\n%s",
+			t.Errorf("the control read the hidden nodes 10 times more in the %s arm's walk, and the walk's bound found nothing: the walk read %.0f blocks, against a bound of %v; by scan:\n%s",
 				kind, arm.walk, cutReadsWalk[kind], arm.reads)
 			continue
 		}
-		t.Logf("the control read the hidden nodes twice in the %s arm's walk, and the walk's bound found it: %s", kind, over)
+		t.Logf("the control read the hidden nodes 10 times more in the %s arm's walk, and the walk's bound found it: %s", kind, over)
 	}
 }
 
