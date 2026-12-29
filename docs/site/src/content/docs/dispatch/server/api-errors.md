@@ -5,8 +5,12 @@ title: API errors
 Clients should branch on `code`, not the message in `error`, except for `DOCUMENT_LIVE` and `INSERT_DOES_NOT_FIT` (below) and on `/api/v1`, where the message prefix `no route for ` separates a missing route from a missing item.
 A `404` can also stand for an item that the caller cannot see, and a short ID never lists a candidate from a project the caller cannot see.
 
-For the API's refusal codes and their comments, read [`apicode/codes.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/apicode/codes.go) or, from `packages/envoy`, run `go doc -all ./internal/dispatch/api/apicode`.
+For the API's refusal codes and their comments, read [`apicode`](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/api/apicode) or, from `packages/envoy`, run `go doc -all ./internal/dispatch/api/apicode`.
 For a v2 operation's declared refusal codes and statuses, read `x-refusal-codes`, or where it has none its description, in its file under [`dispatch-openapi-v2/paths/`](https://github.com/cybermonklabs/legion/tree/main/packages/contracts/schemas/dispatch-openapi-v2/paths).
+
+Never change the name or the status that a code answers under `/api/v1`, because clients of that version read both.
+The Legion daemon ends an outbox row on `STEP_WRITER` at 403, and on `STEP_OTHER_ISSUE` or `PLAN_OTHER_ISSUE` at 409, by status and code together (`recordRefused` in `packages/daemon/internal/daemon/outbox.go`).
+It shares the names as constants but not the statuses, so a changed status breaks the daemon.
 
 A `410 ARTIFACT_DELETED` answer carries `Cache-Control: no-store`, because HTTP lets a browser cache a `410` that carries no cache header.
 

@@ -41,6 +41,13 @@ func TestTheGenerationBoundsUpgradeLetsTheSettleEndAStaleRun(t *testing.T) {
 	if issue.Generation != 2 {
 		t.Fatalf("the seed of %s stands at generation %d, want 2: a run of generation 0 is over only below its issue's", key, issue.Generation)
 	}
+	before, err := migrations.WayBack(migrations.RetainedTaskHistory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, before); err != nil {
+		t.Fatal(err)
+	}
 	implementer := mustClaimToken(t, key, claim.RoleImplementer)
 	if _, err := pool.Exec(ctx, `insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, entry, branch, role)
 		values ($1, 0, 'default', 'step', 2, 1, $2, $3, 'open', 0, 'legion/' || $1, 'implementer')`,
@@ -48,10 +55,10 @@ func TestTheGenerationBoundsUpgradeLetsTheSettleEndAStaleRun(t *testing.T) {
 		t.Fatalf("seed the open run of generation 0 the upgrade backfilled: %v", err)
 	}
 
-	if applied, err := st.Migrate(ctx); err != nil || applied != 1 {
-		t.Fatalf("the boot on this release applied %d migrations, %v; want the generation bounds", applied, err)
+	if applied, err := st.Migrate(ctx); err != nil || applied != 2 {
+		t.Fatalf("the boot on this release applied %d migrations, %v; want the generation bounds and retained task history", applied, err)
 	}
-	const stale = `select concat_ws(' ', generation, run) from step_starts where issue = $1 and task = 'default' and kind = 'step' and place = 2`
+	const stale = `select concat_ws(' ', generation, run) from retained_runs where issue = $1 and task = 'default' and kind = 'step' and place = 2`
 	var moved string
 	if err := pool.QueryRow(ctx, stale, key).Scan(&moved); err != nil || moved != "1 open" {
 		t.Fatalf("the backfilled run after the boot = %q (%v), want %q: the upgrade moves it to generation 1 and leaves it open", moved, err, "1 open")

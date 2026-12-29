@@ -12,7 +12,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const (
@@ -148,12 +150,12 @@ func TestATakeOverDeliversWhileItsMarkingIsBlockedAndEachTakeOverMarks(t *testin
 	marks.requireMarkedAfterRelease(logs, deliveryLines)
 
 	clearMarks(t, ctx, pool)
-	if err := publisher.JS().DeleteConsumer(bus.Stream, bus.DispatchDeliveryDurable); err != nil {
+	if err := publisher.JS().DeleteConsumer(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable); err != nil {
 		t.Fatalf("delete the delivery durable: %v", err)
 	}
 	holdClock.AwaitArmedAt(t, "the intake's check of its durable", start.Add(intakeHoldRenew))
 	moveTicks(t, holdClock, durableBindInterval, func() bool {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return err == nil && info.PushBound && info.Config.DeliverSubject != bound.Config.DeliverSubject
 	}, func() string { return "the intake never took its lost durable over again: " + consumerState(publisher) })
 	awaitOpenHeadsMarked(t, logs, deliveryLines, 2)
@@ -230,7 +232,7 @@ func TestAnIntakeThatStopsInItsMarkingEndsItAndLeavesItToTheNextHolder(t *testin
 	first := startIntakeProcess(t, pool, natsURL, nil)
 	marks.awaitWaiting()
 
-	requireStopWaitsForMarking(t, ctx, pool, bus.DispatchDeliveryDurable, &first.intake.openHeads.running, first.stop)
+	requireStopWaitsForMarking(t, ctx, pool, consumernames.DispatchDeliveryDurable, &first.intake.openHeads.running, first.stop)
 
 	startIntakeProcess(t, pool, natsURL, nil)
 	marks.awaitWaiting()
@@ -271,7 +273,7 @@ func TestTheCIIntakeAppliesWhileItsMarkingIsBlocked(t *testing.T) {
 	r.awaitAckFloor(r.publishDelivery(contracts.GithubCheckRun, "delivery-beside-marking", checkRunBodyAt(961, fmt.Sprintf("%040x", 961), "success")))
 	marks.failWaiting(logs, ciLines)
 
-	requireStopWaitsForMarking(t, ctx, r.pool, bus.DispatchCIDurable, &first.openHeads.running, stop)
+	requireStopWaitsForMarking(t, ctx, r.pool, envoybustest.DispatchCIDurable, &first.openHeads.running, stop)
 
 	r.start()
 	marks.awaitWaiting()

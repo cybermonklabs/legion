@@ -53,6 +53,7 @@ var oneHopTables = []copyTable{
 	{"comment_block_refs", []string{"comment_id", "block_id", "from_node", "to_kind", "to_id", "kind"}},
 	{"message_block_refs", []string{"message_id", "block_id", "from_node", "to_kind", "to_id", "kind"}},
 	{"graph_nodes", []string{"kind", "id", "supertag", "visibility", "state", "made_at", "made_by", "source_event"}},
+	{"graph_tuples", []string{"from_kind", "from_id", "kind", "to_kind", "to_id", "at", "who", "source_event"}},
 }
 
 const fixtureAuthors = `[{"kind":"user","id":"alice"}]`
@@ -439,6 +440,8 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 		add("components", "OPS", id, "Component "+strconv.Itoa(index), "prose", nullable(parent), 1, 1)
 		add("component_facts", "OPS", id, at, at)
 		add("graph_nodes", "component", "OPS/"+id, "component", graphstore.VisibilityProject, graphstore.StateLive, at, edgesFixtureActor, int(graphstore.NoEvent))
+		add("graph_tuples", "component", "OPS/"+id, graphstore.AttributeState, graphstore.KindValue, graphstore.StateLive, at, edgesFixtureActor, int(graphstore.NoEvent))
+		add("graph_tuples", "component", "OPS/"+id, graphstore.AttributeVisibility, graphstore.KindValue, graphstore.VisibilityProject, at, edgesFixtureActor, int(graphstore.NoEvent))
 	}
 	for number := 1; number <= oneHopMinimumRows; number++ {
 		owner := "OPS-" + strconv.Itoa(number)
