@@ -7,19 +7,40 @@ import { pictureThumbnailClassName, RefLink } from "./RefLink";
 import { useReferenceTarget } from "./reference-target";
 import { type DispatchReferenceRoute, parseNodeReference, referencedArtifact } from "./routes";
 
-export interface PictureAnchor {
+export const PICTURE_SOURCE = "data-picture-src";
+export const PICTURE_CAPTION = "data-picture-caption";
+
+interface PictureHost {
   readonly anchor: HTMLElement;
   readonly caption: string;
   readonly key: string;
-  readonly route: DispatchReferenceRoute;
 }
 
+export type PictureAnchor =
+  | (PictureHost & { readonly route: DispatchReferenceRoute; readonly src?: undefined })
+  | (PictureHost & { readonly route?: undefined; readonly src: string });
+
 export const pictureClassName = `not-prose inline-block h-auto w-auto max-w-full cursor-zoom-in rounded border object-contain align-bottom ${borderDefault}`;
+
+export const pictureFrameClassName = `not-prose inline-block size-20 overflow-hidden rounded border align-bottom ${borderDefault}`;
+
+const framedPictureClassName = "block size-full cursor-zoom-in object-cover";
+
+const framedCaptionClassName = "block size-full overflow-hidden p-1 text-left text-xs break-all";
 
 export function collectPictureAnchors(root: HTMLElement): PictureAnchor[] {
   const pictures: PictureAnchor[] = [];
   let index = 0;
-  for (const anchor of root.querySelectorAll<HTMLElement>("[data-dispatch-picture]")) {
+  for (const anchor of root.querySelectorAll<HTMLElement>(
+    `[data-dispatch-picture], [${PICTURE_SOURCE}]`
+  )) {
+    const caption = anchor.getAttribute(PICTURE_CAPTION) ?? "";
+    const src = anchor.getAttribute(PICTURE_SOURCE);
+    if (src !== null) {
+      pictures.push({ anchor, caption, key: `picture:${src}:${index}`, src });
+      index += 1;
+      continue;
+    }
     const reference = anchor.getAttribute("data-dispatch-picture") ?? "";
     const route = parseNodeReference(reference);
     if (route === undefined) {
@@ -27,7 +48,7 @@ export function collectPictureAnchors(root: HTMLElement): PictureAnchor[] {
     }
     pictures.push({
       anchor,
-      caption: anchor.getAttribute("data-picture-caption") ?? "",
+      caption,
       key: `picture:${reference}:${index}`,
       route,
     });
@@ -38,10 +59,12 @@ export function collectPictureAnchors(root: HTMLElement): PictureAnchor[] {
 
 function BlockPicture({
   caption,
+  framed = false,
   onError,
   src,
 }: {
   caption: string;
+  framed?: boolean;
   onError: () => void;
   src: string;
 }): ReactNode {
@@ -49,28 +72,56 @@ function BlockPicture({
   useEffect(() => {
     const element = picture.current;
     if (element === null) return;
+    const host = framed ? element.parentElement : null;
     let lightbox: HTMLDialogElement | undefined;
+    const show = () => {
+      lightbox = openPictureLightbox(element.ownerDocument, src, caption) ?? lightbox;
+    };
     const open = (event: MouseEvent) => {
       if (!isPlainClick(event)) return;
       event.preventDefault();
       event.stopPropagation();
-      lightbox = openPictureLightbox(element.ownerDocument, src, caption) ?? lightbox;
+      show();
+    };
+    const openByKey = (event: KeyboardEvent) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      event.stopPropagation();
+      show();
     };
     element.addEventListener("click", open);
+    host?.addEventListener("keydown", openByKey);
     return () => {
       element.removeEventListener("click", open);
+      host?.removeEventListener("keydown", openByKey);
       lightbox?.close();
     };
-  }, [caption, src]);
+  }, [caption, framed, src]);
   return (
     <img
       alt={caption}
-      className={pictureClassName}
+      className={framed ? framedPictureClassName : pictureClassName}
       loading="lazy"
       onError={onError}
       ref={picture}
       src={src}
     />
+  );
+}
+
+export function FramedPicture({ caption, src }: { caption: string; src: string }): ReactNode {
+  const [failed, setFailed] = useState(false);
+  if (failed) {
+    return (
+      <span aria-label={caption} className={framedCaptionClassName} role="img">
+        {caption}
+      </span>
+    );
+  }
+  return (
+    <button className="block size-full" type="button">
+      <BlockPicture caption={caption} framed onError={() => setFailed(true)} src={src} />
+    </button>
   );
 }
 
@@ -81,7 +132,7 @@ export function DispatchPicture({
 }: {
   caption: string;
   route: DispatchReferenceRoute;
-  variant: "block" | "inline";
+  variant: "block" | "framed" | "inline";
 }): ReactNode {
   const [failedSrc, setFailedSrc] = useState<string>();
   const named = referencedArtifact(route);
@@ -98,6 +149,9 @@ export function DispatchPicture({
         : artifactVersionPath(named.owner, named.slug, pinned);
   if (src === undefined || src === failedSrc) {
     return <RefLink address reads="name" route={route} text={caption} />;
+  }
+  if (variant === "framed") {
+    return <BlockPicture caption={caption} framed onError={() => setFailedSrc(src)} src={src} />;
   }
   return variant === "inline" ? (
     <>
