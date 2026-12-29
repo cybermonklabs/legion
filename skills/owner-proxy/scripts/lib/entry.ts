@@ -23,6 +23,7 @@ export interface ProxyEntry extends Record<string, unknown> {
   mode?: "off" | "shadow" | "decide";
   state?: string;
   arrived?: string | null;
+  instructions_revision?: string;
   observed_at?: string;
   observation_source?: string;
 }
@@ -132,6 +133,12 @@ export function parseEntry(value: unknown): ProxyEntry {
     text(raw.observation_source, "observation_source");
   } else if (raw.arrived !== undefined) utcTime(raw.arrived, "arrived");
   if (raw.state !== undefined) text(raw.state, "state");
+  if (
+    raw.instructions_revision !== undefined &&
+    (typeof raw.instructions_revision !== "string" ||
+      !/^[0-9a-f]{64}$/.test(raw.instructions_revision))
+  )
+    throw new Error("entry.instructions_revision needs a SHA-256 digest");
   if (type === "cover_cutoff") {
     if (!KINDS.some((candidate) => candidate === kind))
       throw new Error("entry.kind needs a manual cover kind");

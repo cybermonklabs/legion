@@ -76,6 +76,8 @@ test("record only appends a final verdict against a persisted first verdict", as
     const fixed = newEntry({ ...fields, type: "verdict_before", at: "2026-01-01T00:00:00Z" });
     expect(await record({ ...fixed, verdict_before_hash: "a".repeat(64) })).toBe(1);
     expect(await record(fixed)).toBe(0);
+    expect(await record({ ...verdict, mode: "decide" })).toBe(1);
+    expect(await ledger.readDays()).toEqual([fixed]);
     expect(await record()).toBe(0);
     expect(await ledger.readDays()).toEqual([fixed, verdict]);
   } finally {

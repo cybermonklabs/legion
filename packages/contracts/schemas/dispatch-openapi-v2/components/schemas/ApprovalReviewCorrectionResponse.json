@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "ask": {
+      "$ref": "#/components/schemas/AskWithTrees"
+    },
+    "reviews": {
+      "items": {
+        "$ref": "#/components/schemas/ArtifactReview"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "ask",
+    "reviews"
+  ],
+  "type": "object"
+}

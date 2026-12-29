@@ -100,6 +100,14 @@ func askFlowTourSteps() []tourStep {
 			},
 		},
 		{
+			Method: http.MethodPost, Pattern: "/asks/{id}/approval-review-corrections",
+			Status: http.StatusCreated, Missing: askMissing,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				fixture := closedApprovalForCorrection(t, tour.handler, false)
+				return tourRequest{Path: map[string]string{"id": fixture.ask.ID}, Body: fixture.body, As: alice}
+			},
+		},
+		{
 			Method: http.MethodPost, Pattern: "/artifacts/{id}/approval-requests", Name: "a hand-back", Status: http.StatusCreated, Missing: artifactMissing,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				issue := tour.issue(t)

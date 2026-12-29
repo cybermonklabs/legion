@@ -3,7 +3,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { readJudgeInstructions } from "../../../skills/owner-proxy/scripts/lib/judge-instructions.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import {
   readLedgerLocation,
@@ -15,7 +17,7 @@ const session = "00000000-0000-0000-0000-000000000001";
 const owner = { email: "owner@example.com", github: "example-owner" };
 const reportTo = "dispatch://EXAMPLE-1";
 
-async function fixture() {
+async function fixture(mode: "shadow" | "decide" = "shadow") {
   const dir = mkdtempSync(join(tmpdir(), "owner-proxy-ledger-switch-"));
   const path = join(dir, "owner-proxy.yaml");
   const from = join(dir, "old.md");
@@ -31,7 +33,7 @@ async function fixture() {
         ...(report && { report_to: reportTo }),
         kinds: {
           approvals: "off",
-          questions: "shadow",
+          questions: mode,
           code_owner_reviews: "off",
           deployments: "off",
         },
@@ -177,92 +179,198 @@ test("requires a report destination and refuses a conflicting target before movi
   }
 }, 30_000);
 
-test("a saved judge resumes its first verdict in the active ledger after cutover", async () => {
-  const rig = await fixture();
-  try {
-    const judge = randomUUID();
-    const directory = join(rig.dir, "legion", "owner-proxy", "judges", judge);
-    const packetDir = join(directory, "packet");
-    mkdirSync(packetDir, { recursive: true });
-    const at = new Date().toISOString();
-    const work = {
-      kind: "questions",
-      item: "dispatch://EXAMPLE-1/ask/a7d0960f-f18b-4124-b16d-be7b886dd402",
-      project: "EXAMPLE",
-      revision: 9,
-      mode: "shadow",
-      arrived: at,
-      free_at: null,
-      entry_id: null,
-    };
-    const first = { verdict: "hold", hold_reason: "credential", evidence: [] };
-    const hash = createHash("sha256").update(JSON.stringify(first)).digest("hex");
-    const claim = await rig.source.append(
-      newEntry({
-        ...work,
-        type: "verdict_before",
-        state: "judging",
-        session: judge,
-        actor: judge,
-        judge_session: judge,
-        at,
-        started: at,
-        verdict_before: first,
-        verdict_before_at: at,
-        verdict_before_hash: hash,
-        initial_reads: "fixture",
-      })
-    );
-    writeFileSync(
-      join(directory, "job.json"),
-      JSON.stringify({
-        work: { ...work, packetDir },
-        session: judge,
-        configPath: rig.path,
-        ledger: rig.from,
-        started: at,
-        checkout: process.cwd(),
-        standalone: false,
-      })
-    );
-    writeFileSync(
-      join(packetDir, "facts.json"),
-      JSON.stringify({ item: work, facts: { evidence: [] }, withheld: [] })
-    );
-    writeFileSync(join(packetDir, "argument.json"), JSON.stringify({ argument: "", entries: [] }));
-    const model = join(rig.dir, "model");
-    writeFileSync(model, "#!/bin/sh\nif IFS= read -r prompt; then exit 23; fi\n", { mode: 0o700 });
-    expect(await rig.invoke("switch-ledger")).toMatchObject({ code: 0 });
-    const module = new URL(
-      "../../../skills/owner-proxy/scripts/lib/judge-runtime.ts",
-      import.meta.url
-    );
-    const child = Bun.spawn(
-      [
-        process.execPath,
-        "-e",
-        `import { resumeJudge } from ${JSON.stringify(module.href)};
+test.each(["current", "retired", "historical"] as const)(
+  "a saved judge resumes after cutover (%s)",
+  async (principles) => {
+    const rig = await fixture("decide");
+    try {
+      const judge = randomUUID();
+      const directory = join(rig.dir, "legion", "owner-proxy", "judges", judge);
+      const packetDir = join(directory, "packet");
+      mkdirSync(packetDir, { recursive: true });
+      const at = new Date().toISOString();
+      const work = {
+        kind: "questions",
+        item: "dispatch://EXAMPLE-1/ask/a7d0960f-f18b-4124-b16d-be7b886dd402",
+        project: "EXAMPLE",
+        revision: 9,
+        mode: "decide",
+        arrived: at,
+        free_at: null,
+        entry_id: null,
+      };
+      const first = {
+        verdict: "act",
+        action: "answer",
+        act_text: "The restore is scoped to the test queue.",
+        evidence: [{ link: work.item, quote: "The restore is scoped to the test queue." }],
+      };
+      const hash = createHash("sha256").update(JSON.stringify(first)).digest("hex");
+      const line = await rig.source.append(
+        newEntry({
+          type: "principle_line",
+          kind: "proxy",
+          at,
+          project: work.project,
+          session,
+          actor: session,
+          line: "Check the restore checksum.",
+        })
+      );
+      const instructionsRevision = (
+        await readJudgeInstructions(loadConfig(rig.path), work.project, await rig.source.readDays())
+      ).revision;
+      const claim = await rig.source.append(
+        newEntry({
+          ...work,
+          type: "verdict_before",
+          state: "judging",
+          session: judge,
+          actor: judge,
+          judge_session: judge,
+          at,
+          started: at,
+          verdict_before: first,
+          verdict_before_at: at,
+          verdict_before_hash: hash,
+          instructions_revision: instructionsRevision,
+          initial_reads: "fixture",
+        })
+      );
+      writeFileSync(
+        join(directory, "job.json"),
+        JSON.stringify({
+          work: { ...work, packetDir },
+          session: judge,
+          configPath: rig.path,
+          ledger: rig.from,
+          started: at,
+          checkout: process.cwd(),
+          standalone: false,
+        })
+      );
+      writeFileSync(
+        join(packetDir, "facts.json"),
+        JSON.stringify({
+          item: principles === "historical" ? { ...work, evidence_at: at } : work,
+          facts: { evidence: [] },
+          withheld: [],
+        })
+      );
+      const argument = "The restore also touches the production queue.";
+      writeFileSync(join(packetDir, "argument.json"), JSON.stringify({ argument, entries: [] }));
+      const model = join(rig.dir, "model");
+      const revised = JSON.stringify({
+        verdict: "hold",
+        hold_reason: "owner-only-setting",
+        evidence: [{ link: work.item, quote: argument }],
+        new_fact: argument,
+        new_fact_span: argument,
+      });
+      writeFileSync(
+        model,
+        `#!${process.execPath}
+import { createInterface } from "node:readline";
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id } = JSON.parse(line);
+  console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: ${JSON.stringify(revised)} }] } }));
+  console.log(JSON.stringify({ type: "prompt_result", id, status: "completed" }));
+}`,
+        { mode: 0o700 }
+      );
+      expect(await rig.invoke("switch-ledger")).toMatchObject({ code: 0 });
+      if (principles !== "current")
+        await rig.target.append(
+          newEntry({
+            type: "principle_retired",
+            kind: "proxy",
+            project: work.project,
+            session,
+            actor: session,
+            principle_id: line.id,
+            reason: "owner_rejected",
+          })
+        );
+      const { changed_at } = loadConfig(rig.path);
+      const configuredAt = Date.parse(changed_at);
+      const round = await rig.target.append(
+        newEntry({
+          type: "round",
+          kind: "questions",
+          project: work.project,
+          session,
+          actor: session,
+          state: "met",
+          owner_answers: 20,
+          at: new Date(configuredAt - 2000).toISOString(),
+        })
+      );
+      const answeredAt = new Date(configuredAt - 1000).toISOString();
+      await rig.target.append(
+        newEntry({
+          type: "shadow_report",
+          kind: "questions",
+          project: work.project,
+          session,
+          actor: session,
+          round_id: round.id,
+          answered_at: answeredAt,
+          at: answeredAt,
+        })
+      );
+      await rig.target.append(
+        newEntry({
+          type: "grant_status",
+          kind: "proxy",
+          session,
+          actor: session,
+          start_id: rig.start.id,
+          config_at: changed_at,
+          write_holds: {},
+          write_grants: { TEST_READER: "fixture-writer" },
+          write_grant_expiries: { TEST_READER: null },
+        })
+      );
+      const module = new URL(
+        "../../../skills/owner-proxy/scripts/lib/judge-runtime.ts",
+        import.meta.url
+      );
+      const child = Bun.spawn(
+        [
+          process.execPath,
+          "-e",
+          `import { resumeJudge } from ${JSON.stringify(module.href)};
        const result = await (await resumeJudge(${JSON.stringify(judge)})).completion;
        process.exitCode = result.exitCode;`,
-      ],
-      {
-        env: { ...process.env, XDG_STATE_HOME: rig.dir, OWNER_PROXY_OMP: model },
-        stderr: "pipe",
-        stdout: "ignore",
-      }
-    );
-    const [exit, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
-    expect(exit, stderr).toBe(0);
-    expect(
-      (await rig.source.readDays()).filter(({ judge_session }) => judge_session === judge)
-    ).toEqual([claim]);
-    expect(
-      (await rig.target.readDays()).filter(({ judge_session }) => judge_session === judge)
-    ).toMatchObject([
-      { id: claim.id, type: "verdict_before" },
-      { type: "verdict", verdict: "hold", verdict_before: first, verdict_before_hash: hash },
-    ]);
-  } finally {
-    rmSync(rig.dir, { recursive: true, force: true });
-  }
-}, 30_000);
+        ],
+        {
+          env: { ...process.env, XDG_STATE_HOME: rig.dir, OWNER_PROXY_OMP: model },
+          stderr: "pipe",
+          stdout: "ignore",
+        }
+      );
+      const [exit, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+      expect(exit, stderr).toBe(0);
+      expect(
+        (await rig.source.readDays()).filter(({ judge_session }) => judge_session === judge)
+      ).toEqual([claim]);
+      expect(
+        (await rig.target.readDays()).filter(({ judge_session }) => judge_session === judge)
+      ).toMatchObject([
+        { id: claim.id, type: "verdict_before" },
+        {
+          type: "verdict",
+          verdict: principles === "retired" ? "act" : "hold",
+          mode: principles === "current" ? "decide" : "shadow",
+          verdict_before: first,
+          verdict_before_hash: hash,
+          instructions_revision: instructionsRevision,
+        },
+      ]);
+      expect(await Bun.file(join(directory, "omp.jsonl")).exists()).toBe(principles !== "retired");
+    } finally {
+      rmSync(rig.dir, { recursive: true, force: true });
+    }
+  },
+  30_000
+);

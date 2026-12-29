@@ -30,6 +30,31 @@ func OpenApprovalAskForDocuments(ctx context.Context, q store.Queryer, artifactI
 	return openApprovalAskAmong(ctx, q, artifactIDs, nil)
 }
 
+// LockApprovalVersion holds the room's write lock until transaction end and checks that version
+// is the latest settled version with no later stored content changes.
+func LockApprovalVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int) (bool, error) {
+	if err := LockDocumentRoom(ctx, tx, artifactID); err != nil {
+		return false, err
+	}
+	var current int
+	var cursor int64
+	err := tx.QueryRow(ctx, `
+		select number, doc_update_version from artifact_versions
+		where artifact_id = $1 order by number desc limit 1
+	`, artifactID).Scan(&current, &cursor)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read the current approval version: %w", err)
+	}
+	if current != version {
+		return false, nil
+	}
+	changed, err := contentChangedSinceVersion(ctx, tx, artifactID, cursor)
+	return !changed, err
+}
+
 func openApprovalAskAmong(ctx context.Context, q store.Queryer, artifactIDs, restored []string) (*model.Ask, error) {
 	state := `a.state = 'open'`
 	args := []any{artifactIDs}
