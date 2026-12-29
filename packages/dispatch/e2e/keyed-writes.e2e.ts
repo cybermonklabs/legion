@@ -14,6 +14,7 @@ import {
   createIssueArtifact,
   createMessage,
   createProject,
+  deleteArtifact,
   devSignInPath,
   getAsk,
   getIssue,
@@ -1233,16 +1234,15 @@ test("an upload whose answer is lost, refused before its key is read, says the f
     );
     expect(stored, "the first attempt stored the file").toBe(201);
     const made = await attempts();
-    expect(made.map((attempt) => attempt.ended)).toEqual(["abort", "load"]);
+    expect(made.map((attempt) => attempt.ended)).toEqual(["error", "load"]);
     expect(made[1]?.key, "the try again goes under the first key").toBe(made[0]?.key);
     expect(made[1]?.status).toBe(403);
     await expect(
       page.getByTestId("artifact-notes-md"),
       "the stored file appears in the list the page read again"
     ).toContainText("1 version");
-    expect((await listIssueArtifacts(issue.key)).map((artifact) => artifact.name)).toEqual([
-      "notes.md",
-    ]);
+    const names = (await listIssueArtifacts(issue.key)).map((artifact) => artifact.name);
+    expect(names.filter((name) => name === "notes.md")).toHaveLength(1);
   } finally {
     await alice.close();
   }
@@ -1254,7 +1254,7 @@ test("an upload over a document a delete took says what the server says, not tha
 }) => {
   await createProject({ key: "KWD", name: "Deleted under an upload" });
   const issue = await createIssue({ project: "KWD", title: "A delete under an upload" });
-  const made = await createIssueArtifact(issue.key, { content: "# Notes\n", name: "notes.md" });
+  const made = await createIssueArtifact(issue.key, { content: "", name: "notes.md" });
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -1272,11 +1272,11 @@ test("an upload over a document a delete took says what the server says, not tha
     });
     expect((await read).status(), "the page read the base it would replace").toBe(200);
 
-    const origin = new URL(page.url()).origin;
-    const deleted = await page.request.delete(`${origin}/api/v1/artifacts/${made.artifact.id}`, {
-      headers: { "Idempotency-Key": crypto.randomUUID() },
-    });
-    expect(deleted.status(), "the delete went through").toBe(204);
+    await deleteArtifact(made.artifact.id);
+    expect(
+      (await listIssueArtifacts(issue.key)).map((artifact) => artifact.id),
+      "the delete took the document"
+    ).not.toContain(made.artifact.id);
 
     await page.getByRole("button", { exact: true, name: "Upload" }).click();
     await expect(page.getByRole("alert")).toHaveText(

@@ -783,6 +783,10 @@ export function deleteComment(id: string, options: ApiOptions = {}) {
   return del("/api/v1/comments/{id}", { body: {}, params: { id } }, options);
 }
 
+export function deleteArtifact(id: string, options: ApiOptions = {}) {
+  return del("/api/v1/artifacts/{id}", { body: {}, params: { id } }, options);
+}
+
 export function getCommentHistory(id: string, options: ApiOptions = {}) {
   return get("/api/v1/comments/{id}/history", { params: { id } }, options);
 }
