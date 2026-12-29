@@ -681,10 +681,11 @@ func TestAFollowerWritePastTheRouterAsAnotherSessionIsTheServersFault(t *testing
 		caller model.Actor
 		body   string
 		status int
+		stored string
 	}{
-		{"the shared token naming another session", model.Actor{}, `{"actor":{"kind":"session","id":"s-1"}}`, http.StatusInternalServerError},
-		{"a broker token proving another session", model.Actor{Kind: "session", ID: "s-1", Proven: true}, `{}`, http.StatusInternalServerError},
-		{"the shared token naming the path's session", model.Actor{}, `{"actor":{"kind":"session","id":"s-2"}}`, http.StatusNoContent},
+		{"the shared token naming another session", model.Actor{}, `{"actor":{"kind":"session","id":"s-1"}}`, http.StatusInternalServerError, "s-0"},
+		{"a broker token proving another session", model.Actor{Kind: "session", ID: "s-1", Proven: true}, `{}`, http.StatusInternalServerError, "s-0"},
+		{"the shared token naming the path's session", model.Actor{}, `{"actor":{"kind":"session","id":"s-2"}}`, http.StatusNoContent, "s-0,s-2"},
 	} {
 		request := httptest.NewRequest(http.MethodPut, "/api/v1/asks/"+askID+"/followers/s-2", strings.NewReader(c.body))
 		request.Header.Set("Content-Type", "application/json")
@@ -695,6 +696,19 @@ func TestAFollowerWritePastTheRouterAsAnotherSessionIsTheServersFault(t *testing
 		if response.Code != c.status {
 			t.Errorf("%s: answered %d %s, want %d", c.why, response.Code, response.Body.String(), c.status)
 		}
+		if followers := strings.Join(readAskFollowers(t, handler, askID), ","); followers != c.stored {
+			t.Errorf("%s: %s follow the ask, want %s", c.why, followers, c.stored)
+		}
+	}
+	type followerEvent struct {
+		Type    string                        `json:"type"`
+		Actor   model.Actor                   `json:"actor"`
+		Payload model.AskFollowerEventPayload `json:"payload"`
+	}
+	events := slices.DeleteFunc(decodeBody[[]followerEvent](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")),
+		func(event followerEvent) bool { return !strings.HasPrefix(event.Type, "ask.follower_") })
+	if len(events) != 1 || events[0].Type != "ask.follower_added" || events[0].Payload.SessionID != "s-2" || events[0].Payload.By.ID != "s-2" || events[0].Actor.ID != "s-2" {
+		t.Errorf("the three writes left the follower events %+v, want one: s-2, added by itself", events)
 	}
 }
 
