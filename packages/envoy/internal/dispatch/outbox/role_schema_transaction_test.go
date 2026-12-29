@@ -18,6 +18,7 @@ import (
 func TestASystemCommentSchemaRetryRepeatsItsWholeHolderTransaction(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
 	rig := newRoleRig(t)
+	rig.routedEvent(t, "T-1", "schema-probe", model.Actor{Kind: "user", ID: "alice"})
 	deps := rig.withIssueMessages(t, rig.deps())
 	holder := holding(t, deps)
 	ctx := context.Background()
@@ -63,6 +64,7 @@ func TestASystemCommentSchemaRetryRepeatsItsWholeHolderTransaction(t *testing.T)
 func TestTwoSchemaMovesLeaveTheSystemCommentAndHolderWritesUncommitted(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
 	rig := newRoleRig(t)
+	rig.routedEvent(t, "T-1", "schema-probe", model.Actor{Kind: "user", ID: "alice"})
 	deps := rig.withIssueMessages(t, rig.deps())
 	holder := holding(t, deps)
 	ctx := context.Background()

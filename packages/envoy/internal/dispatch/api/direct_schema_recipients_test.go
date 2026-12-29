@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -8,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
@@ -15,35 +18,51 @@ import (
 //nolint:paralleltest // it installs a process-wide block schema.
 func TestASchemaRetriedMessageKeepsItsRequestKeyAndRecipientAnswer(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
-	fixture := newRecipientFixture(t)
+	tour := newRouteTour(t)
+	issue := tour.issue(t)
 	var before int
-	if err := fixture.db.Pool.QueryRow(context.Background(), `select count(*) from messages where issue_key = $1`, fixture.issue).Scan(&before); err != nil {
+	if err := tour.database.Pool.QueryRow(context.Background(), `select count(*) from messages where issue_key = $1`, issue.Key).Scan(&before); err != nil {
 		t.Fatal(err)
 	}
+	beforeSchema := pmdoc.ServedSchema()
 	installAtDirectCommit(t, pmdoctest.CalloutKindCreatableSince(t, 1))
-	path, key := "/api/v1/issues/"+fixture.issue+"/messages", uuid.NewString()
-	input := map[string]any{"body": "The message has one committed answer."}
-	first := fixture.request(t, http.MethodPost, path, input, false, key, true)
+	route := tour.requireMounted(t, http.MethodPost, "/issues/{key}/messages")
+	key := uuid.NewString()
+	request := tourRequest{
+		Path: map[string]string{"key": issue.Key},
+		Body: map[string]any{"body": "The message has one committed answer."},
+		As: tourPerson("alice"),
+		Header: http.Header{"Prefer": {`return=representation; include="dispatch-recipients"`}},
+	}
+	first := tour.send(t, route, request, key)
 	if first.Code != http.StatusCreated {
 		t.Fatalf("first request=%d %s", first.Code, first.Body.String())
 	}
-	firstAudience := audienceOf(t, first)
-	if !firstAudience.Known || len(firstAudience.EventIDs) != 1 {
+	if pmdoc.ServedSchema() == beforeSchema {
+		t.Fatal("the message never reached its schema-dependent transaction commit")
+	}
+	firstAudience := decodeBody[struct{ Recipients *model.WriteRecipients `json:"write_recipients"` }](t, first).Recipients
+	if firstAudience == nil || !firstAudience.Known || len(firstAudience.EventIDs) != 1 {
 		t.Fatalf("first recipients=%+v, want the one committed event", firstAudience)
 	}
-	second := fixture.request(t, http.MethodPost, path, input, false, key, true)
+	second := tour.send(t, route, request, key)
 	if second.Code != first.Code || second.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
 		t.Fatalf("replay=%d %s headers=%v", second.Code, second.Body.String(), second.Header())
 	}
-	secondAudience := audienceOf(t, second)
-	if len(secondAudience.EventIDs) != 1 || secondAudience.EventIDs[0] != firstAudience.EventIDs[0] {
-		t.Fatalf("replay events=%v, want %v", secondAudience.EventIDs, firstAudience.EventIDs)
+	secondAudience := decodeBody[struct{ Recipients *model.WriteRecipients `json:"write_recipients"` }](t, second).Recipients
+	if secondAudience == nil || !secondAudience.Known || len(secondAudience.EventIDs) != 1 || secondAudience.EventIDs[0] != firstAudience.EventIDs[0] {
+		t.Fatalf("replay recipients=%+v, want committed events %v", secondAudience, firstAudience.EventIDs)
 	}
 	var after int
-	if err := fixture.db.Pool.QueryRow(context.Background(), `select count(*) from messages where issue_key = $1`, fixture.issue).Scan(&after); err != nil {
+	if err := tour.database.Pool.QueryRow(context.Background(), `select count(*) from messages where issue_key = $1`, issue.Key).Scan(&after); err != nil {
 		t.Fatal(err)
 	}
 	if after != before+1 {
 		t.Fatalf("retry and keyed replay stored %d messages, want one", after-before)
+	}
+	var recorded int
+	if err := tour.database.Pool.QueryRow(context.Background(), `select count(*) from events
+		where issue_key = $1 and type = 'message.created' and id = $2`, issue.Key, firstAudience.EventIDs[0]).Scan(&recorded); err != nil || recorded != 1 {
+		t.Fatalf("the recipient answer names %d committed message events (%v), want one", recorded, err)
 	}
 }

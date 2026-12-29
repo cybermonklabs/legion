@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -21,7 +23,8 @@ func TestDirectPostKindsRefuseNewlyWaitingBlocksWithoutStoringIndexesOrEvents(t 
 	for _, kind := range []string{"comment", "comment correction", "message correction", "broadcast", "comment delivery reply", "message delivery reply"} {
 		t.Run(kind, func(t *testing.T) {
 			pmdoctest.UseBlockSchema(t, ordinary)
-			fixture := newRecipientFixture(t)
+			tour := newRouteTour(t)
+			issue := tour.issue(t)
 			body := ":::ask{#q-install}\nA newly waiting question.\n:::\n"
 			var request func() *httptest.ResponseRecorder
 			var item string
@@ -29,56 +32,57 @@ func TestDirectPostKindsRefuseNewlyWaitingBlocksWithoutStoringIndexesOrEvents(t 
 			switch kind {
 			case "comment":
 				request = func() *httptest.ResponseRecorder {
-					return fixture.request(t, http.MethodPost, "/api/v1/issues/"+fixture.issue+"/comments", map[string]any{"body": body}, false, "", false)
+					return dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": body}, "alice")
 				}
 			case "comment correction":
-				item, table = fixture.comment, "comments"
+				item, table = tour.comment(t, issue), "comments"
 				request = func() *httptest.ResponseRecorder {
-					return fixture.request(t, http.MethodPatch, "/api/v1/comments/"+item, map[string]any{"body": body}, false, "", false)
+					return dispatchRequest(t, tour.handler, http.MethodPatch, "/api/v1/comments/"+item, map[string]any{"body": body}, "alice")
 				}
 			case "message correction":
-				created := fixture.request(t, http.MethodPost, "/api/v1/issues/"+fixture.issue+"/messages", map[string]any{"body": "Original words."}, false, "", false)
-				if created.Code != http.StatusCreated {
-					t.Fatalf("seed message=%d %s", created.Code, created.Body.String())
-				}
-				item, table = decodeBody[model.Message](t, created).ID, "messages"
+				item, table = tour.targetedMessage(t, issue), "messages"
 				request = func() *httptest.ResponseRecorder {
-					return fixture.request(t, http.MethodPatch, "/api/v1/messages/"+item, map[string]any{"body": body}, false, "", false)
+					return dispatchRequest(t, tour.handler, http.MethodPatch, "/api/v1/messages/"+item, map[string]any{"body": body}, "alice")
 				}
 			case "broadcast":
 				request = func() *httptest.ResponseRecorder {
-					return fixture.request(t, http.MethodPost, "/api/v1/broadcasts", map[string]any{"body": body, "delivery": "btw", "session_ids": []string{"recipient"}}, false, "", false)
+					return dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/broadcasts", map[string]any{"body": body, "delivery": "btw", "session_ids": []string{tourRecipient}}, "alice")
 				}
 			case "comment delivery reply":
+				item = tour.mentionedComment(t, issue)
 				request = func() *httptest.ResponseRecorder {
-					return fixture.request(t, http.MethodPost, "/api/v1/comments/"+fixture.mentioned+"/reply", map[string]any{"actor": map[string]any{"kind": "session", "id": "recipient"}, "attempt": 1, "body": body}, true, "", false)
+					return sessionRequest(t, tour.handler, http.MethodPost, "/api/v1/comments/"+item+"/reply", map[string]any{"actor": map[string]any{"kind": "session", "id": tourRecipient}, "attempt": 1, "body": body})
 				}
 			case "message delivery reply":
+				item = tour.targetedMessage(t, issue)
 				request = func() *httptest.ResponseRecorder {
-					return fixture.request(t, http.MethodPost, "/api/v1/messages/"+fixture.direct+"/reply", map[string]any{"actor": map[string]any{"kind": "session", "id": "recipient"}, "attempt": 1, "body": body}, true, "", false)
+					return sessionRequest(t, tour.handler, http.MethodPost, "/api/v1/messages/"+item+"/reply", map[string]any{"actor": map[string]any{"kind": "session", "id": tourRecipient}, "attempt": 1, "body": body})
 				}
 			}
-			before := directStoredCounts(t, fixture.db)
+			awaitBackgroundWrites(t, tour.served)
+			awaitSettledDocuments(t, tour.database)
+			awaitRelayAndOutboxIdle(t, tour.database)
+			before := directStoredCounts(t, tour.database)
 			var original string
 			if table != "" {
-				if err := fixture.db.Pool.QueryRow(context.Background(), `select body from `+table+` where id = $1`, item).Scan(&original); err != nil {
+				if err := tour.database.Pool.QueryRow(context.Background(), `select body from `+table+` where id = $1`, item).Scan(&original); err != nil {
 					t.Fatal(err)
 				}
 			}
 			installAtDirectCommit(t, waiting)
 			response := request()
-			if response.Code < 400 || response.Code >= 500 {
-				t.Fatalf("%s=%d %s, want the installed schema's refusal", kind, response.Code, response.Body.String())
+			if code, _ := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "DECISION_BLOCK_IN_BODY" {
+				t.Fatalf("%s=%d %s, want 400 DECISION_BLOCK_IN_BODY", kind, response.Code, response.Body.String())
 			}
 			if !pmdoc.TypeWaitsOnPerson("ask") {
 				t.Fatal("the request never reached its schema-dependent transaction commit")
 			}
-			if after := directStoredCounts(t, fixture.db); after != before {
+			if after := directStoredCounts(t, tour.database); after != before {
 				t.Fatalf("%s changed stored rows from %+v to %+v", kind, before, after)
 			}
 			if table != "" {
 				var stored string
-				if err := fixture.db.Pool.QueryRow(context.Background(), `select body from `+table+` where id = $1`, item).Scan(&stored); err != nil {
+				if err := tour.database.Pool.QueryRow(context.Background(), `select body from `+table+` where id = $1`, item).Scan(&stored); err != nil {
 					t.Fatal(err)
 				}
 				if stored != original {
