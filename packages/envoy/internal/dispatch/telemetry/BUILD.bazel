@@ -574,6 +574,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_claim_visits_mix_test": ("clickhouse_migrated", 1500),
     "telemetry_containers_claim_visits_tl_test": ("clickhouse_migrated", 1500),
     "telemetry_containers_claim_visits_wide_test": ("clickhouse_migrated", 1500),
+    "telemetry_containers_deliveries_body_copy_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_deliveries_parsed_test": ("clickhouse_before_unknown_intervals", 1500),
     "telemetry_containers_deliveries_projection_test": _TIMELINE_CLICKHOUSE,
     "telemetry_containers_design_gate_test": _MIGRATED_CLICKHOUSE,
