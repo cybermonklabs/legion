@@ -5,8 +5,9 @@ import { cutCommand } from "./host-records-cut-command";
 import type { PiHost } from "./host-records-pi-host";
 import { piEntries, piTag, teamTopic } from "./host-records-pi-rows";
 import type { PiScenarios } from "./host-records-pi-scenarios";
+import { hiddenAndToldOnce, shownInEachMode } from "./host-records-retry-in-the-other-mode";
 import { returnAndBack } from "./host-records-return";
-import { type Json, Refusal, until } from "./host-records-runtime";
+import { type Json, Refusal, rowText, until } from "./host-records-runtime";
 
 const receiptEntry = "envoy-dispatch-command-receipt";
 const attemptEntry = "envoy-dispatch-handled-attempt";
@@ -132,6 +133,16 @@ async function handledBefore(scenarios: PiScenarios, dir: string): Promise<void>
   const person = await scenarios.personMail(host, personWords);
   await scenarios.shown(host, personWords);
   await relay.done(person.delivery);
+  const retried = {
+    relay,
+    id: host.id,
+    dir: host.dir,
+    tag: piTag,
+    rows: async (words: string) => (await scenarios.rows(host, words)).map(rowText),
+    restart: () => scenarios.restart(host),
+    capture: (label: string) => host.capture(label),
+  };
+  const inEachMode = await shownInEachMode(retried);
   const answered = randomUUID(),
     started = randomUUID(),
     unseen = randomUUID();
@@ -225,6 +236,7 @@ async function handledBefore(scenarios: PiScenarios, dir: string): Promise<void>
     before,
     `The candidate still writes entries of the earlier build: ${earlierEntries.join(", ")}`
   );
+  await hiddenAndToldOnce(retried, inEachMode);
 }
 
 async function queuedBefore(scenarios: PiScenarios, dir: string): Promise<void> {
@@ -266,7 +278,7 @@ async function cardAlone(scenarios: PiScenarios, dir: string): Promise<void> {
   const id = randomUUID(),
     key = `host-records-${id}`;
   await scenarios.restart(host, async () => {
-    host.rewriteStopped((entry) =>
+    await host.rewriteStopped((entry) =>
       entry.type === "custom" && entry.customType === deliveredEntry
         ? { ...entry, customType: "host-records-removed" }
         : entry

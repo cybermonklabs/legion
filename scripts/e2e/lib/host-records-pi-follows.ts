@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { Kvm } from "@nats-io/kv";
 import { FOLLOW_CLOCK_ALLOWANCE_MS } from "../../../packages/envoy-client/src/host/follows";
-import { PiListenerGate } from "./host-records-pi-doors";
+import { PiHttpGate } from "./host-records-pi-doors";
 import type { PiHost, PiStart } from "./host-records-pi-host";
 import { piTag, teamTopic } from "./host-records-pi-rows";
 import type { PiScenarios } from "./host-records-pi-scenarios";
@@ -242,7 +242,7 @@ const HELD_START = { ENVOY_HEARTBEAT_MS: "10000" };
 async function startUnheld(
   scenarios: PiScenarios,
   host: PiHost,
-  gate: PiListenerGate,
+  gate: PiHttpGate,
   roles: Roles,
   during: () => Promise<void>
 ): Promise<Post[]> {
@@ -287,7 +287,7 @@ async function startUnheld(
 
 export async function roleWithoutHolder(scenarios: PiScenarios, dir: string): Promise<void> {
   const roles = rolesFor(teamTopic("own"), teamTopic("role"));
-  const gate = new PiListenerGate(
+  const gate = new PiHttpGate(
     scenarios.rig.listener,
     join(scenarios.rig.work, "pi-listener-gate-no-holder.jsonl")
   );
@@ -310,7 +310,7 @@ export async function roleWithoutHolder(scenarios: PiScenarios, dir: string): Pr
 
 export async function roleClaimRefused(scenarios: PiScenarios, dir: string): Promise<void> {
   const roles = rolesFor(teamTopic("own"), teamTopic("role"));
-  const gate = new PiListenerGate(
+  const gate = new PiHttpGate(
     scenarios.rig.listener,
     join(scenarios.rig.work, "pi-listener-gate-refused.jsonl")
   );

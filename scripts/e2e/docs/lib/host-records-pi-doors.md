@@ -5,10 +5,12 @@ They do not replace Oh My Pi, its packed plugin or the listener's decisions.
 
 `PiModelDoor(model, evidence, hostname, advertise)` stands before the scripted Messages backend.
 It supplies explicitly requested offered tools.
+`counted(mark)` gives the words that ask the agent for one `bash` call, which adds one to the count of that mark.
+The door makes the call only when the message does not say that it may be a repeat, as an agent does that checks first.
 `requests` gives the provider's calls that hold a marker, and `command` and `ran` give the `!` command of the [scripted model](host-records-model.md) and its count.
 
-`PiListenerGate(listener, evidence)` is a loopback proxy used by local role-claim schedules.
-`hold(path)` delays calls under that path until `release()`.
+`PiHttpGate(target, evidence)` is a loopback proxy before the listener or Dispatch, used by the local role-claim and picture schedules.
+`hold(path)` delays calls under that path, or calls whose path matches that expression, until `release()`.
 It retains method, path, status and timing, and does not forward a held request whose caller has already aborted, since that caller asks again and its old claim must not arrive after another session's.
-Headers and response bodies otherwise pass to and from the real listener.
+Headers and response bodies otherwise pass to and from the real service.
 Both servers are unreferenced so they do not keep the runner alive; callers must release their deliberate holds.

@@ -644,7 +644,7 @@ export class CodexScenarios {
       capture: (label) => host.capture(label),
     };
   }
-  private retryOf(host: CodexHost): RetrySession {
+  retryOf(host: CodexHost): RetrySession {
     return {
       relay: this.relay,
       id: host.id,

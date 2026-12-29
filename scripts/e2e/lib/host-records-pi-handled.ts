@@ -222,7 +222,7 @@ export async function manyRecords(scenarios: PiScenarios, dir: string): Promise<
   );
   await scenarios.restart(host, async () => {
     let hidden = 0;
-    host.rewriteStopped((entry) => {
+    await host.rewriteStopped((entry) => {
       let line = JSON.stringify(entry);
       if (entry.customType === RECORD_ENTRY || !line.includes(oldest)) return entry;
       if (line.includes(words)) hidden += 1;
@@ -274,7 +274,7 @@ export async function manyRecords(scenarios: PiScenarios, dir: string): Promise<
   assert(kept > 20_000, `The session kept ${kept} completions`);
 
   await scenarios.restart(host, async () => {
-    host.rewriteStopped((entry) =>
+    await host.rewriteStopped((entry) =>
       entry.customType === RECORD_ENTRY && JSON.stringify(entry).includes(oldest)
         ? {
             ...entry,
@@ -338,17 +338,38 @@ export async function twoRoutes(scenarios: PiScenarios, dir: string): Promise<vo
   }
 }
 
-const hour = 3_600_000;
-function age(host: PiHost, id: string, words: string, ms: number): void {
-  const older = { rows: 0, records: 0 };
-  host.rewriteStopped((entry) => {
-    const line = JSON.stringify(entry);
-    const isRecord = entry.type === "custom" && entry.customType === "envoy-host-record";
-    if (!line.includes(isRecord ? id : words)) return entry;
-    older[isRecord ? "records" : "rows"] += 1;
-    return JSON.parse(aged(line, ms));
+export const HOUR_MS = 3_600_000;
+/** A message that shows in a session, and how much older the driver makes what the journal holds of it. */
+export interface AgedMessage {
+  /** The person's message, or the event of a session's or a topic's message. */
+  readonly id: string;
+  readonly words: string;
+  readonly ms: number;
+}
+/** Moves the times that a stopped session's journal holds of each message back, in its lines and in its records. No clock changes. */
+export async function age(host: PiHost, messages: readonly AgedMessage[]): Promise<void> {
+  const older = messages.map(() => ({ rows: 0, records: 0 }));
+  const moved = (value: Json, kind: "rows" | "records"): Json => {
+    const line = JSON.stringify(value);
+    const index = messages.findIndex(({ id, words }) =>
+      line.includes(kind === "records" ? id : words)
+    );
+    if (index < 0) return value;
+    older[index]![kind] += 1;
+    return JSON.parse(aged(line, messages[index]!.ms));
+  };
+  await host.rewriteStopped((entry) => {
+    if (entry.type !== "custom" || entry.customType !== RECORD_ENTRY) return moved(entry, "rows");
+    const before: Json[] = entry.data.records;
+    const records = before.map((row) => moved(row, "records"));
+    return records.every((row, index) => row === before[index])
+      ? entry
+      : { ...entry, data: { ...entry.data, records } };
   });
-  assert(older.rows > 0 && older.records > 0, "The person's message has no row or no record");
+  assert(
+    older.every(({ rows, records }) => rows > 0 && records > 0),
+    "A message to make older has no row or no record"
+  );
 }
 
 export async function laterAttempts(scenarios: PiScenarios, dir: string): Promise<void> {
@@ -360,19 +381,18 @@ export async function laterAttempts(scenarios: PiScenarios, dir: string): Promis
   await scenarios.shown(host, words);
   await scenarios.committed(host, delivery);
   await relay.done(delivery);
-  await scenarios.restart(host, async () => age(host, id, words, 71 * hour));
+  await scenarios.restart(host, () => age(host, [{ id, words, ms: 71 * HOUR_MS }]));
   await relay.done(await scenarios.laterAttempt(host, delivery, id, 2));
   assert.equal(
     (await scenarios.rows(host, words)).length,
     1,
     "A later attempt showed again within 72 hours"
   );
-  await scenarios.restart(host, async () => age(host, id, words, 2 * hour));
+  await scenarios.restart(host, () => age(host, [{ id, words, ms: 2 * HOUR_MS }]));
   await relay.done(await scenarios.laterAttempt(host, delivery, id, 3));
   await scenarios.shown(host, words, 2);
 }
 
-/** PostgreSQL saves nothing of the session for a while, and then answers again. */
 /** The store gives no answer from the save of a first message on. Two more come before it answers again. */
 export async function databaseAnswersAgain(scenarios: PiScenarios, dir: string): Promise<void> {
   const { relay, door } = scenarios;
@@ -397,7 +417,7 @@ export async function databaseAnswersAgain(scenarios: PiScenarios, dir: string):
       await send("during-the-stall-session"),
       await send("during-the-stall-person", true),
     ];
-    for (const end = Date.now() + STALL_MS; Date.now() < end; await Bun.sleep(500)) {
+    const nothingEnds = (): void => {
       for (const { delivery } of sent) relay.assertHeld(delivery);
       for (const words of waiting)
         assert.equal(
@@ -405,7 +425,17 @@ export async function databaseAnswersAgain(scenarios: PiScenarios, dir: string):
           0,
           "The agent got a message while the store gave no answer"
         );
-    }
+    };
+    const limit = await until(
+      "the plugin to give up its first wait for the save",
+      () => {
+        nothingEnds();
+        return host.savesGivenUp()[0];
+      },
+      120_000
+    );
+    for (const end = Date.now() + limit + STALL_MS; Date.now() < end; await Bun.sleep(500))
+      nothingEnds();
     for (const { words, delivery } of sent) {
       assert.equal(
         (await scenarios.rows(host, words)).length,
@@ -424,6 +454,11 @@ export async function databaseAnswersAgain(scenarios: PiScenarios, dir: string):
     await scenarios.shown(host, words);
     await scenarios.committed(host, delivery);
     await relay.done(delivery);
+    assert.equal(
+      relay.answers(delivery).filter(({ data }) => data === "done").length,
+      1,
+      "Envoy got the answer to a message from the stall more than once"
+    );
   }
   for (const { words, delivery } of sent) await scenarios.again(host, delivery, words);
   await scenarios.restart(host);

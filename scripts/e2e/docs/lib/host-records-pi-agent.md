@@ -11,7 +11,8 @@ A private loopback TCP gate lets `/nats` cut only this host's NATS connection.
 The session runs in omp's default profile below a private home, with its `envoy.json` named by `ENVOY_CONFIG_FILE`.
 A named profile would replace `PI_CODING_AGENT_DIR` with its own directory, where the plugin finds no `envoy.json` and stays off.
 
-`--tools` names the two Envoy tools that the schedules call, so the model is offered them directly and none of omp's own tools.
+`--tools` names the two Envoy tools that the schedules call, so the model is offered them directly, and of omp's own tools only those that the schedule asks for.
+The launch can name extensions that omp loads before the plugin.
 `--no-tools` cannot take its place: from version 19 on, omp loads no extension with it and refuses it beside `--extension`.
 
 RPC responses, including chunked protocol frames, are matched by request ID with an 80-second answer bound.

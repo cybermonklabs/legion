@@ -18,8 +18,12 @@ For each it requires:
 
 `retry-in-the-other-mode.jsonl` holds what each delivery had answered while the turn ran, and whether the Retry came as a card.
 
-In a running Oh My Pi that does not confirm its writes, a message ends even when its line belongs to the Retry.
-So on such a release this schedule cannot show which attempt has the line, and the next one does.
+`shownInEachMode` and `hiddenAndToldOnce` serve `upgrade/legacy-takeover` on Oh My Pi and Codex.
+The base release shows one message in each mode.
+After the upgrade a person retries each in the other mode.
+The Retry must stay hidden, and the person must be told exactly once: one delivery error or one reply, which says that the session had the message before its plugin was updated.
+After a restart and another copy of the Retry, that is still the only one.
+`hidden-retries.jsonl` holds what the person was told.
 
 `piRetryKilledAtTheRow` is `handled/retry-killed-at-the-row`, on Oh My Pi.
 A message in `aside` and its Retry in `steer` wait for the end of the turn, and both attempts are in the journal.

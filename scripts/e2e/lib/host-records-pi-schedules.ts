@@ -1,5 +1,10 @@
 import { piLineStopsNothing } from "./host-records-line-stops-nothing";
 import type { Schedule } from "./host-records-options";
+import {
+  cannotTellSaves,
+  overAnOlderBuildInFiles,
+  overAnOlderBuildOnTheDatabase,
+} from "./host-records-pi-cannot-tell-saves";
 import { shellCommand } from "./host-records-pi-commands";
 import { toldOnReturn } from "./host-records-pi-gap";
 import {
@@ -27,6 +32,11 @@ import {
 } from "./host-records-pi-handled";
 import { killInTheSave } from "./host-records-pi-kill-in-save";
 import { receiptTime, reconnectLosses } from "./host-records-pi-receipt";
+import {
+  killedAfterTheNote,
+  killedBeforeTheNote,
+  killedWhileAPictureLoads,
+} from "./host-records-pi-repeat";
 import type { PiScenarios } from "./host-records-pi-scenarios";
 import { waitingMail } from "./host-records-pi-startup";
 import { stopTellsTheTruth } from "./host-records-pi-stop";
@@ -75,6 +85,20 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
   },
   { case: "handled", name: "nats-restore", placement: ["local"], run: streamRestored },
   { case: "handled", name: "outage-line", placement: ["local"] },
+  { case: "handled", name: "cannot-tell-saves", placement: ["local"], run: cannotTellSaves },
+  { case: "repeat", name: "killed-after-the-note", placement: ["local"], run: killedAfterTheNote },
+  {
+    case: "repeat",
+    name: "killed-before-the-note",
+    placement: ["local"],
+    run: killedBeforeTheNote,
+  },
+  {
+    case: "repeat",
+    name: "killed-while-a-picture-loads",
+    placement: ["local"],
+    run: killedWhileAPictureLoads,
+  },
   { case: "outage", name: "before-admission", placement: ["local"] },
   { case: "outage", name: "after-exposure", placement: ["local"] },
   { case: "outage", name: "records-silent", placement: ["local"], run: storeGivesNoAnswer },
@@ -94,6 +118,20 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
     run: legacyTakeover,
   },
   { case: "upgrade", name: "return-and-back", placement: ["local"], base: true, run: returned },
+  {
+    case: "upgrade",
+    name: "over-an-older-build",
+    placement: ["local"],
+    base: true,
+    run: overAnOlderBuildInFiles,
+  },
+  {
+    case: "upgrade",
+    name: "over-an-older-build-on-the-database",
+    placement: ["local"],
+    base: true,
+    run: overAnOlderBuildOnTheDatabase,
+  },
   { case: "upgrade", name: "cut-command", placement: ["local"], base: true, run: commandCut },
   { case: "follows", name: "restart-backlog", placement: ["local", "pod"] },
   {

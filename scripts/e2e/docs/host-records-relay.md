@@ -62,14 +62,14 @@ No model credential is needed.
 ## Selectors
 
 Options are `--case`, `--schedule`, `--host`, `--base`, `--claude-version` and `--evidence-dir`.
-Cases are `startup`, `conformance`, `handled`, `outage`, `upgrade`, `lost-record`, `follows`, `origin`, `stop`, `expiry`, `receipt-time`, `event-restore` and `all`.
+Cases are `startup`, `conformance`, `handled`, `repeat`, `outage`, `upgrade`, `lost-record`, `follows`, `origin`, `stop`, `gap`, `expiry`, `receipt-time`, `event-restore` and `all`.
 Hosts are `pi`, `claude` and `codex`.
 Omitting `--host` runs every applicable host for the selected case and schedule; omitting `--case` defaults to `all`.
 `--case all` orders `receipt-time` schedules after correctness schedules.
 Unknown or inapplicable host, case or schedule combinations exit 2 without starting the stack.
 `HOST_RECORDS_VALIDATE_ONLY=1` checks CLI selection and prints the resolved schedule list as JSON without requiring PostgreSQL or starting services.
 
-`--base <40-hex commit>` is required whenever `upgrade/legacy-takeover`, `upgrade/return-and-back`, `upgrade/return-on-the-database`, `upgrade/cut-command`, `upgrade/pasted-card`, `upgrade/waiting-message`, `upgrade/card-in-a-turn`, `upgrade/older-bridge`, `gap/told-on-return`, `stop/released-plugin-stop` or `lost-record/unseen-post` is selected (including `--case upgrade`, `--case stop`, `--case lost-record` and `--case all`).
+`--base <40-hex commit>` is required whenever `upgrade/legacy-takeover`, `upgrade/return-and-back`, `upgrade/return-on-the-database`, `upgrade/over-an-older-build`, `upgrade/over-an-older-build-on-the-database`, `upgrade/cut-command`, `upgrade/pasted-card`, `upgrade/waiting-message`, `upgrade/card-in-a-turn`, `upgrade/older-bridge`, `gap/told-on-return`, `stop/released-plugin-stop` or `lost-record/unseen-post` is selected (including `--case upgrade`, `--case stop`, `--case lost-record` and `--case all`).
 
 `--claude-version <version>` runs a [locked Claude Code](lib/host-records-claude-version.md) other than the worker's, and requires `--host claude`.
 Schedules that need a newer version are selected only with it, and `report.json` names the version that ran under `hostPins.claude`.
@@ -130,16 +130,21 @@ Schedules that need a newer version are selected only with it, and `report.json`
 
 - `conformance`: `store-unavailable`, `read-failure`, `effect-before-record`.
 
-- `handled`: `effect-before-record`, `record-before-answer`, `after-answer`, `before-effect`, `message-kinds`, `side-question`, `shell-command`, `answer-not-taken`, `answer-waits`, `answer-behind-a-proxy`, `kill-at-the-row`, `burst-admission`, `over-20000-records`, `source-collisions`, `two-routes`, `later-attempts`, `retry-in-the-other-mode`, `retry-killed-at-the-row`, `nats-restore`, `outage-line`.
+- `handled`: `effect-before-record`, `record-before-answer`, `after-answer`, `before-effect`, `message-kinds`, `side-question`, `shell-command`, `answer-not-taken`, `answer-waits`, `answer-behind-a-proxy`, `kill-at-the-row`, `burst-admission`, `over-20000-records`, `source-collisions`, `two-routes`, `later-attempts`, `retry-in-the-other-mode`, `retry-killed-at-the-row`, `nats-restore`, `outage-line`, `cannot-tell-saves`.
   The [answer schedules](lib/host-records-answers.md) describe the three that begin with `answer-`.
   The [outage step](lib/host-records-outage-line.md) describes `outage-line`.
+  The [program that cannot tell a save](lib/host-records-pi-cannot-tell-saves.md) describes `cannot-tell-saves`.
+
+- `repeat`: `killed-after-the-note`, `killed-before-the-note` (these two with the journal in PostgreSQL), `killed-while-a-picture-loads`.
+  The [repeat schedules](lib/host-records-pi-repeat.md) kill the program with a message that its store does not have.
 
 - `outage`: `before-admission`, `after-exposure`, `records-silent`, `database-answers-again`, `killed-in-the-save` (these two with the journal in PostgreSQL), `line-stops-nothing`.
-  In `database-answers-again` the store gives no answer for 35 seconds, and `killed-in-the-save` [kills the program while a save is under way](lib/host-records-pi-kill-in-save.md).
+  In `database-answers-again` the store gives no answer until the plugin has given up its wait and for 35 seconds more, and `killed-in-the-save` [kills the program while a save is under way](lib/host-records-pi-kill-in-save.md).
   The [line that stops nothing](lib/host-records-line-stops-nothing.md) describes the last.
 
-- `upgrade`: `legacy-takeover`, `return-and-back`, `cut-command`.
+- `upgrade`: `legacy-takeover`, `return-and-back`, `over-an-older-build`, `over-an-older-build-on-the-database`, `cut-command`.
   The [return schedule](lib/host-records-return.md) goes from the base release to the head, back, and forward again.
+  The [older build](lib/host-records-pi-cannot-tell-saves.md) goes from the base release to the head on a program that cannot tell a save, and then to the head on the pinned one.
   The [cut command](lib/host-records-cut-command.md) returns to the base release while a command runs, and goes forward again.
 
 - `follows`: `restart-backlog`, `new-session`, `session-switch`, `listener-only-topic`, `role-kept`, `role-message`, `role-moved`, `role-released`, `role-without-holder`, `role-claim-refused`, `access-changed`, `access-changed-role-moved`.

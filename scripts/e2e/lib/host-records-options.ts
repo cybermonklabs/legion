@@ -110,6 +110,7 @@ const relayCases = [
   "startup",
   "conformance",
   "handled",
+  "repeat",
   "outage",
   "upgrade",
   "lost-record",

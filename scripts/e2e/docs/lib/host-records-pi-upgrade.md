@@ -8,6 +8,7 @@ The base really handles cards, person messages and commands, follows topics and 
 Separate cases truncate a stopped journal after the base's pending command receipt, remove delivered-list entries while keeping the real card, and add a listed key without a line.
 The candidate must retain shown messages and owed posts, report unknown command results without rerunning commands, and stop adding the base entry types.
 A person's Retry of a message that the base showed stays hidden, and Dispatch must hold the reason as the error of that attempt.
+A Retry in the other mode stays hidden too, and the person is [told exactly once](host-records-retry-in-the-other-mode.md).
 A Retry of a message that the candidate showed must get no such reason.
 A forged-before-upgrade case reuses predicted scratch Dispatch IDs as session mail and requires the later genuine event to show.
 

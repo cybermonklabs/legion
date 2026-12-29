@@ -15,10 +15,12 @@ It lets the busy reply end only once the plugin has looked for each of them, and
 It hides the event ids, the key and the marks of the oldest card, so that only the record can hold its copy back.
 Then it takes that record out too, and the next copy must show, which proves that nothing else held it back.
 `laterAttempts` ages the message's journal lines and its records by 71 and then 73 hours without moving the process clock.
-`databaseAnswersAgain` holds the save of a session's message that the agent has read already, and keeps it for 35 seconds, which is longer than the plugin itself waits for one save.
+`age` does that for any number of messages, each by its own time, and fails when a message has no line or no record to make older.
+`databaseAnswersAgain` holds the save of a session's message that the agent has read already.
 A second message and a person's message come in that time.
+The hold lasts until the program's log says that the plugin gave up its wait for the save, and then for that wait and 35 seconds more.
 Until the store answers, none of the three may be answered or saved, and the agent may not get the two that came later.
-Then each message must have one row and one record, also after a restart and after each time that Envoy brings it again.
+Then each message must have one row, one record and one confirmed answer, also after a restart and after each time that Envoy brings it again.
 It holds no step of the plugin, so it runs on the plugin as it ships.
 **Control:** a build that answers before the store has the message fails in the first seconds.
 `streamRestored` uses JetStream's own snapshot/restore and requires suppression to survive reused stream sequences.
