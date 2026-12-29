@@ -1,6 +1,6 @@
 kind: Fixed
 body: >-
-  The meaning search's embedder and the writes of a document's or a post's text windows lock the windows by their key.
-  Before, the two could each hold a window that the other waited for, and PostgreSQL ended one of them: the deletion of a
-  post or of a document failed, or the embedder had to compute vectors again.
+  The meaning search's embedder and the write of a document's text windows lock the windows by their key, and so does the
+  removal of a document. Before, the embedder and the write after an edit could each hold a window that the other waited
+  for, and PostgreSQL ended one of them: the embedder had to compute vectors again, or the windows were written later.
 time: 2026-12-28T20:30:00Z
