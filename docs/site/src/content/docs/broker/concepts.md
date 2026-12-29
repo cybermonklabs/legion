@@ -2290,8 +2290,10 @@ under the account the launcher's own login proved, for a pod the Legion daemon e
 the role's claim token (`legion-<project>-<issue>-<role>`) for every generation and every
 replacement pod of the role; and the machine itself, by the subject its credential proved, for a
 machine's own session.
-Every project's daemon logs in as the same service under an account of its own, so a daemon whose
-pod states another project's claim token is another owner and takes nothing of that claim's.
+Every project's daemon logs in under an account of its own, as the service its
+`runtime.kubernetes.agent_secrets.launcher_service` names (`legion-daemon` where it names none), so
+a daemon whose pod states another project's claim token is another owner and takes nothing of that
+claim's.
 A pod that states no claim is its own pod's, and each slot of it, one claim's process of an issue
 pod, is its own slot's, so the claims of one pod read none of each other's requests.
 Any enrollment of the same owner can read a request (`agent-secrets status`). Status shows its
