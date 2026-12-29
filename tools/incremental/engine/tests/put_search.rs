@@ -289,8 +289,11 @@ impl Project {
         waits: bool,
         counts: &Counts,
     ) -> Result<BTreeMap<String, End>, String> {
-        for _ in 0..self.units.len() + 3 {
-            if waits {
+        let mut last = String::new();
+        for turn in 0..self.units.len() + 3 {
+            // A load that comes within the tick of the clock in which something was written can have read it before that. The
+            // run then ends with the error, and a host is slower than that before it has loaded again.
+            if waits || turn > 0 {
                 sleep(Duration::from_millis(60));
             }
             let since = (Instant::now(), SystemTime::now());
@@ -359,11 +362,14 @@ impl Project {
             let ends = drive(&mut scratch.engine(&mut plugin), &[], jobs);
             match ends {
                 Ok(ends) => return Ok(ends),
-                Err(error) if error.early().is_some() => counts.add(1, 1),
+                Err(error) if error.early().is_some() => {
+                    counts.add(1, 1);
+                    last = error.to_string();
+                }
                 Err(error) => return Err(format!("the run was refused: {error}")),
             }
         }
-        Err("no run ends well".to_owned())
+        Err(format!("no run ends well: {last}"))
     }
 
     /// The units that do not have what they make of what is there.
