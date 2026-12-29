@@ -57,7 +57,7 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 		if b.Modes.Of(s.Repo) == ModeStage && pr.Queued && pr.QueueHead == member.Head {
 			continue
 		}
-		r, _, err := b.readStagedMember(ctx, s.Repo, &seen, pr, member, bases)
+		r, err := b.readStagedMember(ctx, s.Repo, &seen, pr, member, bases)
 		switch {
 		case err == errPeerReadPending:
 			wait = true
@@ -105,30 +105,30 @@ func memberAdmission(e mergewindow.Evaluation, number int, head string) (mergewi
 
 var errNoWindowAdmission = errors.New("no merge window admission at this head")
 
-func (b *Bot) readStagedMember(ctx context.Context, repo string, seen *evaluated, pr mergewindow.PullRequest, member Member, bases map[string]string) (r Readiness, restsOnCI bool, err error) {
+func (b *Bot) readStagedMember(ctx context.Context, repo string, seen *evaluated, pr mergewindow.PullRequest, member Member, bases map[string]string) (r Readiness, err error) {
 	admission, found := memberAdmission(seen.evaluation, member.Number, member.Head)
 	gate := &admission
 	if (!found || admission.Kind == mergewindow.NotJudged) && windowReadPending(seen.evaluation, member, b.now) {
 		gate = nil
 	} else if !found {
-		return Readiness{}, false, errNoWindowAdmission
+		return Readiness{}, errNoWindowAdmission
 	}
 	s := &seen.snapshot
 	if r := readyAtSnapshot(pr, gate, IssueResults{Read: true}, *s); !r.Ready {
-		return r, false, nil
+		return r, nil
 	}
 	if bases == nil && pr.Rank.HasIssue {
 		bases = mergewindow.BaseHeads(*s)
 	}
 	results, err := b.readIssue(ctx, repo, s.EventCIEvidence, pr, member.Head, bases[pr.BaseRef])
 	if err != nil {
-		return Readiness{}, false, err
+		return Readiness{}, err
 	}
 	r = readyAtSnapshot(pr, gate, results, *s)
 	if r.Ready && gate == nil {
-		return Readiness{}, false, errPeerReadPending
+		return Readiness{}, errPeerReadPending
 	}
-	return r, results.DependsOnCI, nil
+	return r, nil
 }
 
 func windowReadPending(e mergewindow.Evaluation, member Member, now func() time.Time) bool {

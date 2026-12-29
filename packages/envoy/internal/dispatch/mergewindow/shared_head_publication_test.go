@@ -375,7 +375,7 @@ func stCheck(c stCase) stOutcome {
 	return o
 }
 
-func stRequireRule(t *testing.T, queueCap stCap, ties ...bool) {
+func stRequireRule(t *testing.T, queueCap stCap, ties []bool) {
 	t.Helper()
 	members := make([]stMember, 0, 72)
 	for landing := landClean; landing <= landLower; landing++ {
@@ -531,29 +531,29 @@ func stRequireRule(t *testing.T, queueCap stCap, ties ...bool) {
 // no fact of its own unread, which is published as a conflict with main.
 func TestPublishingABaseSettledRunChangesNoJudgementWithoutACap(t *testing.T) {
 	t.Parallel()
-	stRequireRule(t, capNone, false, true)
+	stRequireRule(t, capNone, []bool{false, true})
 }
 
 // TestPublishingABaseSettledRunChangesNoJudgementUnderACapWithRoom: the same rule under a queue
 // cap with places free, in the combinations whose ranks do not tie.
 func TestPublishingABaseSettledRunChangesNoJudgementUnderACapWithRoom(t *testing.T) {
 	t.Parallel()
-	stRequireRule(t, capRoom, false)
+	stRequireRule(t, capRoom, []bool{false})
 }
 
 func TestPublishingABaseSettledRunChangesNoJudgementUnderACapWithRoomAtTiedRanks(t *testing.T) {
 	t.Parallel()
-	stRequireRule(t, capRoom, true)
+	stRequireRule(t, capRoom, []bool{true})
 }
 
 // TestPublishingABaseSettledRunChangesNoJudgementUnderAFullCap: the same rule under a full queue
 // cap, in the combinations whose ranks do not tie.
 func TestPublishingABaseSettledRunChangesNoJudgementUnderAFullCap(t *testing.T) {
 	t.Parallel()
-	stRequireRule(t, capFull, false)
+	stRequireRule(t, capFull, []bool{false})
 }
 
 func TestPublishingABaseSettledRunChangesNoJudgementUnderAFullCapAtTiedRanks(t *testing.T) {
 	t.Parallel()
-	stRequireRule(t, capFull, true)
+	stRequireRule(t, capFull, []bool{true})
 }
