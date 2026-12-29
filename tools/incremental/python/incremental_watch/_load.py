@@ -77,6 +77,8 @@ class _Load:
 
     def load(self, path: str) -> None: ...
 
+    hand_on = read
+
     def write(self, path: str, *, anew: bool) -> None:
         self.note("file", path)
 

@@ -549,7 +549,14 @@ def test_a_look_from_an_open_directory_counts(
         ("os.rename('no', 'words.txt', src_dir_fd=at)", ["notes/no"]),
         ("os.mkdir('new', dir_fd=at); os.path.isdir('notes/new')", []),
         ("os.symlink('deep', 'new', dir_fd=at); os.readlink('notes/new')", []),
-        ("os.link('words.txt', 'new', dst_dir_fd=at); os.path.exists('notes/new')", []),
+        ("os.symlink('words.txt', 'notes')", ["notes"]),
+        ("os.link('words.txt', 'notes/deep')", ["notes/deep"]),
+        ("os.truncate('maybe.txt', 0)", ["maybe.txt"]),
+        ("os.chmod('maybe.txt', 0o600)", ["maybe.txt"]),
+        ("os.chmod('no', 0o600, dir_fd=at)", ["notes/no"]),
+        ("os.utime('maybe.txt')", ["maybe.txt"]),
+        ("os.getxattr('maybe.txt', 'user.note')", ["maybe.txt"]),
+        ("os.readlink('maybe.txt')", ["maybe.txt"]),
     ],
 )
 def test_what_a_change_fails_for_counts(
@@ -571,6 +578,80 @@ def test_what_a_change_fails_for_counts(
     finally:
         os.close(names["at"])
     assert (record["files"], record["links"], record["missed"]) == ([], links, [])
+
+
+def test_what_is_in_a_file_goes_on_under_its_other_name(root: pathlib.Path, stage: Finish) -> None:
+    (root / "words.txt").write_text("old")
+    (root / "draft.txt").write_text("old")
+    time.sleep(0.02)
+    linked = stage(lambda: os.link("words.txt", "same.txt"))
+    assert (linked["files"], linked["left"]) == (["words.txt"], [])
+    # What was there is gone, and one that somebody puts there again is new to it.
+    moved = stage(lambda: os.rename("draft.txt", "final.txt"))
+    assert (moved["files"], moved["left"]) == ([], ["draft.txt"])
+
+
+def test_a_file_that_a_stage_makes_and_renames_is_its_own(stage: Finish) -> None:
+    def work() -> None:
+        open("draft.txt", "w").close()
+        os.rename("draft.txt", "final.txt")
+
+    assert used(stage(work)) == {}
+
+
+def test_a_file_that_is_cut_off_counts_for_what_stays_of_it(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    for name in ("words.txt", "empty.txt"):
+        (root / name).write_text("old")
+    record = stage(lambda: (os.truncate("words.txt", 1), os.truncate("empty.txt", 0)))
+    assert (record["files"], record["left"]) == ([], ["words.txt"])
+
+
+def test_which_file_is_written_through_a_link_depends_on_it(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "words.txt").write_text("old")
+    (root / "led").symlink_to("words.txt")
+    assert "led" in stage(lambda: open("led", "w").close())["links"]
+
+
+@pytest.mark.parametrize(
+    "way",
+    [
+        "/proc/self/cwd",
+        "/proc/{number}/cwd",
+        "/proc/self/fd/{at}/..",
+        "/dev/fd/{at}/..",
+        "/proc/self/root{root}",
+    ],
+)
+def test_a_path_by_way_of_what_the_process_has_open_is_the_one_where_it_leads(
+    way: str, root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "words.txt").write_text("old")
+    (root / "notes").mkdir()
+    at = os.open("notes", os.O_RDONLY)
+    try:
+        path = way.format(number=os.getpid(), at=at, root=root) + "/words.txt"
+        assert used(stage(lambda: open(path).read())) == {"files": ["words.txt"]}
+    finally:
+        os.close(at)
+
+
+def test_a_link_that_leads_nowhere_is_there(root: pathlib.Path, stage: Finish) -> None:
+    (root / "led").symlink_to("nowhere")
+    assert "led" in stage(lambda: os.lstat("led"))["links"]
+
+
+def test_an_open_file_without_a_name_is_none_of_the_project(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    out, into = os.pipe()
+    try:
+        assert used(stage(lambda: os.stat(f"/dev/fd/{out}"))) == {}
+    finally:
+        os.close(out), os.close(into)
 
 
 def test_only_what_is_in_a_cache_of_python_does_not_count(

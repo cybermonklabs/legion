@@ -191,6 +191,12 @@ class Seen:
             self.reads[path] = None
             _find_askers(path)
 
+    def hand_on(self, path: str) -> None:
+        found = there(path)
+        # What C code or a program wrote for it is known only when its notes are read.
+        if found is not None and found.st_mtime_ns < self.began - _TICK_NS:
+            self.read(path)
+
     def list(self, path: str) -> None:
         if path not in self.lists:
             self.lists[path] = None
@@ -322,7 +328,7 @@ class _Forked:
     def read(self, path: str) -> None:
         self._tell(b"r", path)
 
-    load = read
+    load = hand_on = read
 
     def write(self, path: str, *, anew: bool) -> None:
         self._tell(b"w" if anew else b"b", path)

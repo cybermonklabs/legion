@@ -92,14 +92,30 @@ def places(root: str, own: Iterable[str] = ()) -> Places:
 _places = functools.lru_cache(maxsize=4)(Places)
 
 
+# What leads to a file or directory that a process has open.
+_OPEN = re.compile(
+    r"/(?:proc/(?:self|thread-self|\d+)(?:/task/\d+)?/(?:fd/\d+|cwd|root)"
+    r"|dev/(?:fd/\d+|stdin|stdout|stderr))(?=/|$)"
+)
+
+
 def whole(path: str | bytes | os.PathLike[str] | os.PathLike[bytes]) -> str:
-    """The path from the top of the file system."""
+    """The path from the top of the file system, and not by way of what a process has open: where
+    that leads is known only now."""
     name = path if type(path) is str else os.fsdecode(path)
     if name[:1] != "/":
         try:
             name = f"{posix.getcwd()}/{name}"
         except OSError:  # the directory was deleted, and nothing can be there
             return name
+    while name.startswith(("/proc/", "/dev/")) and (found := _OPEN.match(name)):
+        try:
+            to = posix.readlink(found[0])
+        except OSError:
+            break
+        if to[:1] != "/" or to.endswith(" (deleted)"):  # a pipe, or a file without a name
+            break
+        name = f"{to.rstrip('/')}{name[found.end() :]}" or "/"
     return normal(name)
 
 

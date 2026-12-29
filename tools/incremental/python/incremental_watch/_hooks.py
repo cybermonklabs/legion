@@ -55,10 +55,18 @@ _STARTS = {
 }
 # The look of an entry of `os.scandir`, which the library tells.
 _ENTRY = "incremental_watch.entry"
-_HEARD = _STARTS | {
+# These fail where nothing is there. With the place in what Python tells of the open directory.
+_OF_WHAT_IS_THERE = {
+    **{"os.chmod": 2, "os.chown": 3, "os.utime": 3},
+    **dict.fromkeys(("os.getxattr", "os.setxattr", "os.listxattr", "os.removexattr"), 0),
+}
+_HEARD = {
+    *_STARTS,
+    *_OF_WHAT_IS_THERE,
     _ENTRY,
     *("open", "os.listdir", "os.scandir", "os.mkdir", "os.rename", "os.link", "os.symlink"),
-    *("os.remove", "os.rmdir", "import", "ctypes.dlopen", "socket.connect", "sys._getframe"),
+    *("os.remove", "os.rmdir", "os.truncate"),
+    *("import", "ctypes.dlopen", "socket.connect", "sys._getframe"),
 }
 
 
@@ -71,6 +79,9 @@ class Listener(Protocol):
     def read(self, path: str) -> None: ...
     def load(self, path: str) -> None: ...
     def write(self, path: str, *, anew: bool) -> None: ...
+    def hand_on(self, path: str) -> None:
+        """What is in the file goes on under another name."""
+
     def list(self, path: str) -> None: ...
     def ask(self, path: str) -> None: ...
     def look_for(self, folder: str, module: str, names: Collection[str] | None = None) -> None:
@@ -326,7 +337,13 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
                     return
             if not flags & _WRITES:
                 told.read(path)
-            elif (reason := _fails_for(path, flags)) is not None:
+                return
+            at = there(path, follow=False)
+            if at is not None and stat.S_ISLNK(at.st_mode):  # it says which file is written
+                told.ask(path)
+                path = os.path.realpath(path)
+                at = there(path, follow=False)
+            if (reason := _fails_for(path, flags, is_there=at is not None)) is not None:
                 told.ask(reason)
             else:
                 goes_on = flags & os.O_RDWR or flags & os.O_APPEND
@@ -347,11 +364,16 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
             else:
                 _fails(told, path)
         elif event in {"os.rename", "os.link"}:
-            source = _whole_from(given[2], given[0])
+            source, made = _whole_from(given[2], given[0]), _whole_from(given[3], given[1])
             if there(source, follow=False) is None:
                 _fails(told, source)
                 return
-            told.write(_whole_from(given[3], given[1]), anew=True)
+            if event == "os.link" and there(made, follow=False) is not None:
+                _fails(told, made)
+                return
+            if told.hears_all or not _asker().startswith(own):
+                told.hand_on(source)
+            told.write(made, anew=True)
             if event == "os.rename":
                 told.remove(source)
         elif event in {"os.remove", "os.rmdir"}:
@@ -361,7 +383,25 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
             else:
                 told.remove(path)
         elif event == "os.symlink":
-            told.write(_whole_from(given[2], given[1]), anew=True)
+            path = _whole_from(given[2], given[1])
+            if there(path, follow=False) is None:
+                told.write(path, anew=True)
+            else:
+                _fails(told, path)
+        elif event in _OF_WHAT_IS_THERE:
+            is_heard = told.hears_all or not _asker().startswith(own)
+            if type(given[0]) is not int and is_heard:
+                at = _OF_WHAT_IS_THERE[event]
+                path = _whole_from(given[at] if at else None, given[0])
+                told.ask(path)
+                told.found(path, NOTHING if there(path) is None else SOMETHING)
+        elif event == "os.truncate":
+            if type(given[0]) is not int:
+                path = whole(given[0])
+                if there(path) is None:
+                    _fails(told, path)
+                else:
+                    told.write(path, anew=not given[1])
         elif event == _ENTRY:
             if told.hears_all or not _asker().startswith(own):
                 path, folder, mode = given
@@ -406,9 +446,9 @@ def _fails(told: Listener, path: str) -> None:
         told.found(path, NOTHING if at is None else at.st_ino)
 
 
-def _fails_for(path: str, flags: int) -> str | None:
+def _fails_for(path: str, flags: int, *, is_there: bool) -> str | None:
     """Of an open to write that fails since something is there or is not: what that is."""
-    if there(path, follow=False) is not None:
+    if is_there:
         return path if flags & os.O_EXCL else None
     folder = path.rpartition("/")[0] or "/"
     if there(folder) is None:
@@ -521,7 +561,11 @@ def _put_before(name: str) -> None:
                     told.look_for(place, PACKAGES)
                     place = None
                 elif told.hears_all or not (place.endswith(".py") and _is_for_a_message(told)):
-                    (told.read if _asks_all(name) else told.ask)(place)
+                    is_link = name == "lstat" or named.get("follow_symlinks") is False
+                    if is_link and (at := there(place, follow=False)) is not None:
+                        is_link = stat.S_ISLNK(at.st_mode)
+                    is_read = _asks_all(name) and not is_link
+                    (told.read if is_read else told.ask)(place)
                 else:
                     place = None
         except Exception as error:
