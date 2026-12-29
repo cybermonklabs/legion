@@ -6,12 +6,11 @@ or a .bzl file that it loads changes.
 The rules registry_gazelle_cache and registry_format_report run the nested Bazel of
 @registry_head_bazel (head_bazel.bzl).
 
-This file loads nothing that changes with the tree: no PACKAGES of @legion_workspace_packages and no
-HEAD_DIGEST of @registry_head_digest.
+This file loads no list that changes with the tree, such as PACKAGES of @legion_workspace_packages.
 Bazel gives @registry_inputs an attribute that is a digest of this file and of each .bzl file it
 loads. Another attribute of @registry_inputs names a target of the main repository, so bazel-diff
 has every repository that can name @registry_inputs, @bun among them, depend on it. With such a
-load, ci would select every target that uses @bun whenever the value changed. inputs_loads_test
+load, ci would select every target that uses @bun whenever the list changed. inputs_loads_test
 follows the loads and refuses one.
 """
 
@@ -132,7 +131,6 @@ registry_gazelle_cache = rule(
     implementation = _registry_gazelle_cache_impl,
     attrs = {
         "bazel": attr.label(mandatory = True, allow_single_file = True, cfg = "exec", doc = "@registry_head_bazel//:bazel."),
-        "head_digest": attr.string(mandatory = True, doc = "HEAD_DIGEST of @registry_head_digest. The action does not read it: ci selects this target through it when a file that @registry_head_bazel is made from changes."),
         "modules": attr.label(mandatory = True, allow_single_file = True, doc = "The tree's Go module tree (go_module_proxy, mode sums)."),
         "repository_cache": attr.label(mandatory = True, doc = "@registry_head_bazel//:repository_cache."),
         "repository_cache_listing": attr.label(mandatory = True, allow_single_file = True, doc = "@registry_head_bazel//:repository-cache.txt."),

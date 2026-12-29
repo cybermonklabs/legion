@@ -160,8 +160,7 @@ def _refuse_label_attributes(rctx):
         if "Label" in [type(part) for part in parts]:
             fail("%s has the label attribute %s: ci would select every target that uses @bun whenever a package is added or removed (the docstring of tools/moves/registry/head_bazel.bzl)" % (rctx.original_name, name))
 
-def _head(rctx):
-    """The files of the checkout that @registry_head_bazel is made from: the tree's, each path with its text, and the text of .github/ci-tools.yaml."""
+def _registry_head_bazel_impl(rctx):
     _refuse_label_attributes(rctx)
     workspace = rctx.path(Label("//:MODULE.bazel")).dirname
 
@@ -173,19 +172,7 @@ def _head(rctx):
     ci_tools = read(".github/ci-tools.yaml")
     if ci_tools == None:
         fail("%s: the head has no .github/ci-tools.yaml" % _HEAD_BAZEL)
-    return registry_head_files(read), ci_tools
-
-def _registry_head_digest_impl(rctx):
-    rctx.file("BUILD.bazel", "", executable = False)
-    rctx.file("digest.bzl", 'HEAD_DIGEST = "%d"\n' % hash(json.encode(_head(rctx))), executable = False)
-
-registry_head_digest = repository_rule(
-    implementation = _registry_head_digest_impl,
-    doc = "digest.bzl, whose HEAD_DIGEST changes with the name or the text of a file that @registry_head_bazel is made from. bazel-diff does not see the files that a repository rule reads, and it sees a value that a BUILD file loads and gives to a target. This rule downloads nothing, since every load of //tools/moves/registry fetches it.",
-)
-
-def _registry_head_bazel_impl(rctx):
-    head, ci_tools = _head(rctx)
+    head = registry_head_files(read)
     for name, text in head.items():
         rctx.file("_tree/" + name, text, executable = False)
     rctx.file("_tree/.bazelrc", head[".bazelrc"] + "\ncommon --incompatible_disallow_empty_glob=false\n", executable = False)
