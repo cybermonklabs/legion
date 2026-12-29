@@ -1,8 +1,9 @@
 import { verifyGitHubAct } from "../kinds/github/acts.ts";
+import { ActAuthorityChanged, type ReleasedGrant, sendingAuthority } from "./act-authority.ts";
 import { authenticatedAct } from "./act-request.ts";
-import { actText, authorizeAct, currentActRevision, transitionAct } from "./act-state.ts";
+import { actText, authorizeAct, transitionAct } from "./act-state.ts";
 import type { ActWrite } from "./act-types.ts";
-import { loadConfig, type ProxyConfig } from "./config.ts";
+import type { ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
 import type { Ledger } from "./ledger.ts";
 
@@ -13,7 +14,8 @@ export async function sendGitHubReversal(
   records: readonly ProxyEntry[],
   write: ActWrite,
   session: string,
-  token: string
+  token: string,
+  grant: ReleasedGrant
 ): Promise<{ status: string }> {
   if (source.type !== "stale_caught" || source.undo_state !== "pending")
     throw new Error("No recorded GitHub reversal is pending");
@@ -26,26 +28,29 @@ export async function sendGitHubReversal(
   if (expected.status !== "stale" || JSON.stringify(expected.undo) !== JSON.stringify(write)) {
     return { status: "The source no longer has the recorded stale act to reverse" };
   }
-  const fresh = loadConfig(config.path);
-  const latest = await ledger.readDays();
-  if (fresh.changed_at !== config.changed_at || !currentActRevision(latest, source))
-    return { status: "The reversal or its configuration changed before send" };
-  const decision = await authorizeAct(fresh, latest, source);
-  if ("reason" in decision) return { status: decision.reason };
-  await transitionAct(
-    ledger,
-    source,
-    session,
-    "stale_caught",
-    {
-      state: "undo_pending",
-      undo_state: "sending",
-      undo_write: write,
-      undo_token_id: auth.tokenId,
-      undo_judge_session: session,
-    },
-    { ifRunning: true }
-  );
+  try {
+    await transitionAct(
+      ledger,
+      source,
+      session,
+      "stale_caught",
+      {
+        state: "undo_pending",
+        undo_state: "sending",
+        undo_write: write,
+        undo_token_id: auth.tokenId,
+        undo_grant_id: grant.id,
+        undo_judge_session: session,
+      },
+      {
+        ifRunning: true,
+        validateSnapshot: sendingAuthority(config, source, grant, authorization.scope),
+      }
+    );
+  } catch (error) {
+    if (!(error instanceof ActAuthorityChanged)) throw error;
+    return { status: error.message };
+  }
   try {
     const response = await auth.request(write.path, write);
     await response.body?.cancel();

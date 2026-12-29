@@ -1,6 +1,6 @@
 import { dispatchActRouteFailure, prepareDispatchAct } from "../kinds/dispatch/acts.ts";
 import { prepareGitHubAct } from "../kinds/github/acts.ts";
-import { deploymentDependency } from "./act-dependency.ts";
+import { ActAuthorityChanged, type ReleasedGrant, sendingAuthority } from "./act-authority.ts";
 import { finishAct, reportAct } from "./act-finish.ts";
 import { brokerCommand, writeCredential, writeGrant } from "./act-grant.ts";
 import {
@@ -38,7 +38,7 @@ export async function sendIntent(
   const result =
     name &&
     grant &&
-    (await brokerCommand(name, grant, ["send", config.path, name, entry.id, session]));
+    (await brokerCommand(name, grant, ["send", config.path, name, grant, entry.id, session]));
   if (result && result.code === 0) return JSON.parse(result.stdout);
   const after = await ledger.readDays();
   const latest = after.findLast((row) => row.intent_id === entry.id);
@@ -93,6 +93,7 @@ export async function reverseGitHub(
     "reverse",
     config.path,
     name,
+    grant,
     source.id,
     session,
     JSON.stringify(write),
@@ -105,7 +106,7 @@ export async function reverseGitHub(
 async function runReleased(
   operation: string,
   path: string,
-  secret: string,
+  grant: ReleasedGrant,
   id: string,
   session: string,
   token: string,
@@ -123,7 +124,8 @@ async function runReleased(
   )
     throw new LedgerConflictError("The act was replaced before credential release");
   const { service, name } = writeCredential(config, previous);
-  if (name !== secret) throw new Error("The configured write grant changed before send");
+  if (name !== grant.name || writeGrant(config, records, grant.name) !== grant.id)
+    throw new ActAuthorityChanged("The configured write grant changed before send.");
   if (operation === "reverse") {
     if (service !== "github" || typeof reverse !== "string")
       throw new Error("Missing GitHub reversal");
@@ -134,7 +136,8 @@ async function runReleased(
       records,
       JSON.parse(reverse),
       session,
-      token
+      token,
+      grant
     );
   }
   if (operation !== "send" || previous.type !== "intent" || previous.judge_session !== session)
@@ -150,7 +153,7 @@ async function runReleased(
   const auth = await authenticatedAct(config, service, token, session);
   const get = async (path: string) => decodeActRead(await auth.request(path));
   if (service === "dispatch") {
-    const failure = await dispatchActRouteFailure(previous.kind ?? "", dispatchOrigin(), get);
+    const failure = await dispatchActRouteFailure(previous.kind, dispatchOrigin(), get);
     if (failure) return cancelBeforeSend(config, ledger, previous, session, failure);
   }
   const context = { config, entry: previous, records, text: actText(previous) };
@@ -173,37 +176,29 @@ async function runReleased(
       })
     );
   }
-  const refreshed = loadConfig(path);
-  const latest = await ledger.readDays();
-  if (refreshed.changed_at !== config.changed_at || !currentAct(latest, previous))
-    return actResult(previous, "changed");
-  const decision = await authorizeAct(refreshed, latest, previous);
-  if ("reason" in decision)
-    return actResult(
-      await transitionAct(ledger, previous, session, "cancelled", {
-        reason: decision.reason,
-        state: "final",
-      })
+  let sending: ProxyEntry;
+  try {
+    sending = await transitionAct(
+      ledger,
+      previous,
+      session,
+      "sending",
+      {
+        ...(auth.tokenId && { token_id: auth.tokenId }),
+        grant_id: grant.id,
+        mode_scope: authorization.scope,
+        ...(service === "dispatch" && { source_event_head: auth.eventHead }),
+      },
+      {
+        ifRunning: true,
+        ifLatestItem: true,
+        validateSnapshot: sendingAuthority(config, previous, grant, authorization.scope),
+      }
     );
-  if (deploymentDependency(previous, latest) !== "ready")
-    return actResult(
-      await transitionAct(ledger, previous, session, "cancelled", {
-        reason: "The exact newer approval changed before the write",
-        state: "waiting_dependency",
-      })
-    );
-  const sending = await transitionAct(
-    ledger,
-    previous,
-    session,
-    "sending",
-    {
-      ...(auth.tokenId && { token_id: auth.tokenId }),
-      mode_scope: decision.scope,
-      ...(service === "dispatch" && { source_event_head: auth.eventHead }),
-    },
-    { ifRunning: true, ifLatestItem: true }
-  );
+  } catch (error) {
+    if (!(error instanceof ActAuthorityChanged)) throw error;
+    return cancelBeforeSend(config, ledger, previous, session, error.message);
+  }
   let row = sending;
   try {
     const response = await auth.request(prepared.write.path, prepared.write);
@@ -243,11 +238,11 @@ if (import.meta.main) {
   const token = process.env[credentialEnv] ?? "";
   delete process.env[credentialEnv];
   try {
-    const [operation, path, secret, id, session, reverse] = Bun.argv.slice(2);
-    if (!operation || !path || !secret || !id || !session)
+    const [operation, path, name, grant, id, session, reverse] = Bun.argv.slice(2);
+    if (!operation || !path || !name || !grant || !id || !session)
       throw new Error("Missing bounded act arguments");
     const result = await withLedgerLocationLock(path, false, () =>
-      runReleased(operation, path, secret, id, session, token, reverse)
+      runReleased(operation, path, { name, id: grant }, id, session, token, reverse)
     );
     console.log(JSON.stringify(result));
   } catch {

@@ -5,6 +5,7 @@ import { effectiveMode, loadConfig, type ProxyConfig } from "./config.ts";
 import { dispatchAskTarget, readAsk } from "./dispatch-ask.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { field, stringField } from "./json.ts";
+import { readJudgeInstructions } from "./judge-instructions.ts";
 import { openLedger, stopIsCurrent } from "./ledger.ts";
 import { requireCurrentLedger } from "./lifecycle-location.ts";
 import type { WakeFields } from "./wake-state.ts";
@@ -140,6 +141,7 @@ export async function prepareLinkedQuestion(
       : review.action === "approve"
         ? "approved the pull request"
         : "requested changes";
+  const { revision: instructionsRevision } = await readJudgeInstructions(fresh, project, records);
   return ledger.append(
     newEntry({
       type: "verdict",
@@ -155,6 +157,7 @@ export async function prepareLinkedQuestion(
       actor: session,
       verdict: "act",
       action: "answer",
+      instructions_revision: instructionsRevision,
       sample_draw: sample,
       sample: sample < fresh.sample,
       act_text: `I ${statement}. [GitHub decision](${reviewLink})`,

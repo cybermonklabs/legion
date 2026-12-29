@@ -3,7 +3,7 @@ import { githubRepository } from "./act-state.ts";
 import { captureCommand } from "./commands.ts";
 import { credentialFor, type ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
-import { stringField } from "./json.ts";
+import { field, stringField } from "./json.ts";
 
 export function writeCredential(config: ProxyConfig, entry: ProxyEntry) {
   const repo = githubRepository(entry);
@@ -49,5 +49,8 @@ export function writeGrant(
       row.start_id === start?.id &&
       row.config_at === config.changed_at
   );
+  const expiry = field(status?.write_grant_expiries, name);
+  if (expiry !== null && !(typeof expiry === "string" && Date.parse(expiry) > Date.now()))
+    return "";
   return stringField(status?.write_grants, name);
 }

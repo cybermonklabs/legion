@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { readJudgeInstructions } from "../../../skills/owner-proxy/scripts/lib/judge-instructions.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import {
   readLedgerLocation,
@@ -36,6 +37,7 @@ for (const scenario of [
   "deployment-link",
   "pre-send",
   "missing-route",
+  "retired-instructions",
   "lost",
 ] as const) {
   test(`Dispatch act through the CLI: ${scenario}`, async () => {
@@ -63,6 +65,7 @@ for (const scenario of [
     const dir = await mkdtemp(join(tmpdir(), "owner-proxy-test-secrets-"));
     const calls: string[] = [];
     let answer: Record<string, unknown> | null = null;
+    let retireBeforeSending: (() => Promise<unknown>) | undefined;
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -147,7 +150,12 @@ for (const scenario of [
             payload: { id: ask, answer: { ...answer, act } },
           });
         }
-        if (path === askPath)
+        if (path === askPath) {
+          if (retireBeforeSending) {
+            const retire = retireBeforeSending;
+            retireBeforeSending = undefined;
+            await retire();
+          }
           return Response.json({
             ask: {
               id: ask,
@@ -163,6 +171,7 @@ for (const scenario of [
             },
             answers: answer ? [answer] : [],
           });
+        }
         return new Response("", { status: 404 });
       },
     });
@@ -200,6 +209,15 @@ for (const scenario of [
       );
       const row = (entry: Record<string, unknown>) =>
         newEntry({ session: judge, actor: judge, ...entry });
+      const principle = await ledger.append(
+        row({
+          type: "principle_line",
+          kind: "proxy",
+          project: "DEMO",
+          line: "Retain a staged backup before recording a fixture answer.",
+          answer_links: ["dispatch://DEMO-1/ask/fixture"],
+        })
+      );
       const round = await ledger.append(
         row({ type: "round", kind, state: "met", owner_answers: 20, at })
       );
@@ -227,6 +245,23 @@ for (const scenario of [
           write_grant_expiries: { FIXTURE_WRITE: null },
         })
       );
+      const { revision: instructionsRevision } = await readJudgeInstructions(
+        loadConfig(config),
+        "DEMO",
+        await ledger.readDays()
+      );
+      if (scenario === "retired-instructions") {
+        retireBeforeSending = () =>
+          ledger.append(
+            row({
+              type: "principle_retired",
+              kind: "proxy",
+              project: "DEMO",
+              principle_id: principle.id,
+              reason: "owner_rejected",
+            })
+          );
+      }
       const verdict = await ledger.append(
         row({
           type: "verdict",
@@ -237,6 +272,7 @@ for (const scenario of [
           project: "DEMO",
           revision: null,
           arrived: at,
+          instructions_revision: instructionsRevision,
           judge_session: judge,
           sample: false,
           sample_draw: 0.25,
@@ -368,6 +404,16 @@ for (const scenario of [
         expect(notice).toContain(server.url.origin);
         expect(notice).toContain("GET /api/v2/events/{id}");
         expect(notice).toContain(`dispatch://DEMO-1/ask/${ask}`);
+      } else if (scenario === "retired-instructions") {
+        expect(calls).toEqual(["GET /auth/whoami", "GET /api/v1", "GET /api/v2", `GET ${askPath}`]);
+        expect(answer).toBeNull();
+        expect(
+          rows.some(
+            ({ type, principle_id }) =>
+              type === "principle_retired" && principle_id === principle.id
+          )
+        ).toBe(true);
+        expect(act.at(-1)).toMatchObject({ state: "retry" });
       } else if (linked) {
         expect(calls).toEqual(["GET /auth/whoami", "GET /api/v1", "GET /api/v2", `GET ${askPath}`]);
         expect(answer).toBeNull();
@@ -410,7 +456,7 @@ for (const scenario of [
       expect(replay.status).toBe("replaced");
       expect(calls).toHaveLength(callCount);
       expect(await Bun.file(noticePath).exists()).toBe(
-        scenario === "pre-send" || unknown || missingRoute
+        scenario === "pre-send" || unknown || missingRoute || scenario === "retired-instructions"
       );
       expect(await Bun.file(ledgerPath).text()).not.toContain(bearer);
     } finally {

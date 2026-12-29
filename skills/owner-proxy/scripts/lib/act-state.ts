@@ -12,7 +12,7 @@ import { dispatchAskTarget } from "./dispatch-ask.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { indexProjectRepositories, projectInScope } from "./github-projects.ts";
 import { stringField } from "./json.ts";
-import { type Ledger, stopIsCurrent } from "./ledger.ts";
+import { type Ledger, type LedgerAppendOptions, stopIsCurrent } from "./ledger.ts";
 import { readProjectRepositories } from "./lifecycle.ts";
 
 export interface ActResult {
@@ -43,12 +43,20 @@ export async function transitionAct(
   session: string,
   type: string,
   fields: Record<string, unknown> = {},
-  { ifRunning = false, ifLatestItem = false } = {}
+  {
+    ifRunning = false,
+    ifLatestItem = false,
+    validateSnapshot,
+  }: Pick<LedgerAppendOptions, "ifRunning" | "validateSnapshot"> & { ifLatestItem?: boolean } = {}
 ): Promise<ProxyEntry> {
   const { id, at: _at, ...data } = previous;
   return ledger.append(
     newEntry({ ...data, session, actor: session, type, state: type, ...fields }),
-    { ...(previous.intent_id && !ifLatestItem ? { ifLatestAct: id } : { ifLatest: id }), ifRunning }
+    {
+      ...(previous.intent_id && !ifLatestItem ? { ifLatestAct: id } : { ifLatest: id }),
+      ifRunning,
+      validateSnapshot,
+    }
   );
 }
 
