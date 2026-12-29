@@ -23,5 +23,5 @@ type serverLiveState struct {
 	liveChecksAwaitingUpgrade atomic.Int64
 	roomReadsStarted          atomic.Int64
 	roomReadsAnswered         atomic.Int64
-	testHooks                 *testHookFanout
+	hooks                     serverHooks
 }
