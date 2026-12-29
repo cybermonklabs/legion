@@ -218,6 +218,7 @@ var brokenClients = []struct{ how, run, text string }{
 	{"takes an old superseded for the present epoch", "the holder changes/catchup a 8, answer_late", "one at a time: a second read of *'s mail goes out while one has no answer"},
 	{"keeps a role that nobody wants", "the host gives a role up/claim a 2, request_twice", "the end: a read of *'s mail goes out after the host has given the role up"},
 	{"waits for its claim before it asks who holds the role", "an epoch that the library has not heard/claim b 2, answer_lost", "epoch: a call of role * was answered superseded, and * later nothing has asked who holds it"},
+	{"says lost on superseded alone", "an epoch that the library has not heard/claim b 2, answer_lost", "epoch: the host is told that role * is lost * after a superseded, and no answer has said who holds it"},
 	{"says lost although it holds the role", "an epoch that the library has not heard/claim b 2, answer_lost", "epoch: the host is told that role * is lost, and no answer has said so"},
 	{"asks who holds the role beside any claim", "start with waiting mail/as it stands", "one at a time: a read of * goes out while a claim has no answer"},
 	{"sends no claim for a role that it holds", "a loss that nobody has noticed/as it stands", "epoch: the host has asked for role *, no other call on its holder is open, and no claim has gone out for it"},

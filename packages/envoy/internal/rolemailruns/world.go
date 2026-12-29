@@ -208,6 +208,7 @@ type present struct {
 	askAt         time.Time
 	wordAt        time.Time
 	twiceAt       time.Time
+	isUp          bool
 	claimMode     string
 	askSent       bool
 	heldSinceAsk  bool
@@ -222,7 +223,7 @@ type present struct {
 	silentAt      time.Time
 	supersededOf  string
 	supersededAt  time.Time
-	ownAt         time.Time
+	ownAt, whoAt  time.Time
 	claimedAgain  time.Time
 
 	holdOpen, mailOpen *sent
@@ -475,6 +476,7 @@ func (o *Outside) letGo(l string, handBack bool) {
 	} else {
 		client.Release(w.Named(l))
 	}
+	w.gaveUp(l)
 }
 
 func (w *world) givesUp(l string, handBack bool) {
@@ -492,12 +494,18 @@ func (w *world) givesUp(l string, handBack bool) {
 	w.judgeGoes(l)
 }
 
+func (w *world) gaveUp(l string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.of[l].isUp = !w.of[l].wanted
+}
+
 func (w *world) hostSpeaks(l string) {
 	r, now := w.of[l], time.Now()
 	if r.wordAt.Equal(now) {
 		r.twiceAt = now
 	}
-	r.wordAt = now
+	r.wordAt, r.isUp = now, false
 }
 
 func (w *world) breakConnection() {

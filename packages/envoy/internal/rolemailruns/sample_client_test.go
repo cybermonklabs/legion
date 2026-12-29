@@ -56,6 +56,7 @@ type held struct {
 	asking     *call
 	look       *call
 	hard       bool
+	words      int
 	claim      bool
 	asked      bool
 	claimAfter time.Time
@@ -114,6 +115,7 @@ type call struct {
 	idle   bool
 	over   bool
 	by     string
+	words  int
 	timer  *time.Timer
 	since  time.Time
 }
@@ -274,6 +276,12 @@ func (c *sample) again(k *call) {
 		return
 	}
 	k.timer.Stop()
+	if h := k.r; k.verb == native.RoleCallVerbClaim && h.hard && h.asking == k && k.words != h.words && !c.breaks("repeats a claim by force after another word of the host") && !c.breaks("repeats a claim by force after a softer word") {
+		k.end()
+		h.asking = nil
+		h.step()
+		return
+	}
 	c.send(k)
 }
 
@@ -431,7 +439,7 @@ func (h *held) sendClaim() {
 	h.force, h.seen = false, nil
 	h.claim = false
 	h.lastClaim = time.Now()
-	h.asking = c.send(&call{r: h, verb: native.RoleCallVerbClaim, key: native.RoleCallVerbClaim,
+	h.asking = c.send(&call{r: h, verb: native.RoleCallVerbClaim, key: native.RoleCallVerbClaim, words: h.words,
 		body: func() ([]byte, error) {
 			if !h.lastClaim.Equal(time.Now()) && c.breaks("goes over to force when its claim has no answer") {
 				mode = native.RoleClaimModeHard
@@ -449,9 +457,6 @@ func (h *held) sendClaim() {
 			h.asked = h.asked && h.force
 			switch {
 			case a.Result == native.RoleClaimResultHeld:
-				if h.force && !c.breaks("claims by force what it has just got") {
-					h.force, h.claim = false, false
-				}
 				h.gotHold(a.HolderEpoch, h.want && !lost)
 			case a.Reason == native.RoleClaimRefusalNotAllowed:
 				h.notAllowed()
@@ -1240,6 +1245,7 @@ func (c *sample) Claim(r rolemailruns.Role, byForce bool) {
 	if h.told == rolemailruns.ToldLost {
 		h.told = ""
 	}
+	h.words++
 	if h.held && !h.leaving && !byForce && c.breaks("sends no claim for a role that it holds") {
 		return
 	}
@@ -1259,12 +1265,13 @@ func (c *sample) HandBack(r rolemailruns.Role) { c.giveUp(r, true) }
 func (c *sample) giveUp(r rolemailruns.Role, handBack bool) {
 	defer c.lock()()
 	h := c.role(r)
+	h.words++
 	h.want, h.asked, h.claim, h.lastBack = false, false, false, handBack
 	h.told = ""
 	h.endLook()
 	h.dropWaitingClaim()
 	if h.held && c.breaks("says held after the host gave the role up") {
-		c.later(time.Millisecond, func() { h.tell(rolemailruns.ToldHeld) })
+		c.later(0, func() { h.tell(rolemailruns.ToldHeld) })
 	}
 	if h.held {
 		h.read, h.leaving = false, true

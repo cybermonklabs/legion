@@ -194,10 +194,10 @@ func (w *world) step(s Step) {
 		after = func() { client.Claim(w.Named(l), s.ByForce) }
 	case "host_release":
 		w.givesUp(l, false)
-		after = func() { client.Release(w.Named(l)) }
+		after = func() { client.Release(w.Named(l)); w.gaveUp(l) }
 	case "host_hand_back":
 		w.givesUp(l, true)
-		after = func() { client.HandBack(w.Named(l)) }
+		after = func() { client.HandBack(w.Named(l)); w.gaveUp(l) }
 	case "stop":
 		w.stopping, w.stoppedOn, w.stoppedAt = true, -1, now
 		if w.up && w.beaten {

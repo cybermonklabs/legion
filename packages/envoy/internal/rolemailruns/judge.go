@@ -109,10 +109,10 @@ func (w *world) judgeClaim(c call, repeats bool) {
 	if r.lost && !repeats {
 		w.fail("epoch", "a claim of %s goes out, the host was told that the role is lost, and has not asked for it again", c.l)
 	}
-	if !r.wanted && !repeats {
+	if !r.wanted && !repeats && !r.twiceAt.Equal(time.Now()) {
 		w.fail("the end", "a claim of %s goes out, and the host does not want the role", c.l)
 	}
-	if c.mode == native.RoleClaimModeHard && r.askMode != native.RoleClaimModeHard && !(repeats && r.claimMode == native.RoleClaimModeHard) {
+	if c.mode == native.RoleClaimModeHard && r.askMode != native.RoleClaimModeHard && !(repeats && r.claimMode == native.RoleClaimModeHard && !w.lastSent[c.key()].Before(r.wordAt)) {
 		w.fail("epoch", "a claim of %s goes out by force, and the host has not asked for that", c.l)
 	}
 	if r.toldToClaim && !repeats {
@@ -514,6 +514,9 @@ func (w *world) judgeAnswer(c call, under string, a answer, newest bool) {
 			r.heldSinceAsk, r.askUnclear = true, r.askUnclear || r.told == ToldLost
 		}
 	}
+	if a.word != "" && a.word != native.RoleEndResultUnavailable && (c.verb == native.RoleCallVerbRead || c.verb == native.RoleCallVerbClaim) {
+		r.whoAt = time.Now()
+	}
 	w.judgeHolder(c, a, stands)
 	if stands && a.word == native.RoleClaimResultRefused {
 		w.wantsWord(l)
@@ -598,7 +601,7 @@ func (w *world) judgeLoss(c call, stands, counts bool) {
 }
 
 func (w *world) judgeAsksWho(l string) {
-	r, out, conn, at := w.of[l], w.out, w.conn0(), time.Now()
+	r, out, conn, at := w.of[l], w.out, w.conn0(), w.of[l].supersededAt
 	heard, reconnects := r.heard, w.reconnects
 	who := func(verb string) bool {
 		k := key(verb, l, "")
@@ -647,7 +650,7 @@ func (w *world) judgeHolder(c call, a answer, stands bool) {
 		r.mayPend = true
 		r.mayLose = r.mayLose && !(stands && a.holder.HolderState == native.HolderLive)
 	case asked:
-		if stands {
+		if stands && !w.lastSent[c.key()].Before(r.supersededAt) {
 			r.mayLose, r.ownAt = false, time.Now()
 		}
 		if a.epoch > r.heard {
@@ -680,7 +683,7 @@ func (w *world) asks(l, mode string) {
 
 func (w *world) judgeWish(l string) {
 	r, out, askAt := w.of[l], w.out, w.of[l].askAt
-	idle := false
+	idle := 0
 	var look func()
 	look = func() {
 		w.mu.Lock()
@@ -694,11 +697,13 @@ func (w *world) judgeWish(l string) {
 		release := key(native.RoleCallVerbRelease, l, "")
 		_, releases := r.unanswered[release]
 		busy := !w.up || !w.beaten || time.Since(w.upAt) < soonWithin || time.Since(r.modeAt) < w.bound+soonWithin || w.asksStill(l) || releases || time.Now().Before(w.mayWait[release])
-		if idle && !busy {
+		if idle++; busy {
+			idle = 0
+		}
+		if idle > 2 {
 			w.fail("epoch", "the host has asked for role %s, no other call on its holder is open, and no claim has gone out for it", l)
 			return
 		}
-		idle = !busy
 		w.later(soonWithin, look)
 	}
 	w.later(soonWithin, look)
@@ -912,7 +917,7 @@ func (w *world) judgeTold(l string, t Told) {
 			w.fail(whatToHear, "the host is told that role %s is pending, and no answer has named another process of its session", l)
 		}
 	}
-	if !r.wanted && t != ToldNotAllowed && !r.gaveUp.Equal(time.Now()) {
+	if r.isUp && t != ToldNotAllowed {
 		w.fail(whatToHear, "the host has given role %s up, and is told that it is %s", l, t)
 	}
 	r.mayHearAgain, r.lostAgain = false, false
@@ -935,6 +940,9 @@ func (w *world) judgeTold(l string, t Told) {
 	}
 	if t == ToldPending && r.barred {
 		w.fail("only what it may get", "the host is told that role %s is pending, and the present rights do not allow it", l)
+	}
+	if t == ToldLost && time.Since(r.supersededAt) < firstWait && r.whoAt.Before(r.supersededAt) {
+		w.fail("epoch", "the host is told that role %s is lost %v after a superseded, and no answer has said who holds it", l, time.Since(r.supersededAt))
 	}
 	if t == ToldLost && !r.mayLose {
 		w.fail("epoch", "the host is told that role %s is lost, and no answer has said so", l)
