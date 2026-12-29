@@ -221,7 +221,7 @@ FAULTS = {
     ),
     "a rename leaves its old name there": (
         "note_at(flags & RENAME_EXCHANGE ? 'w' : 'g', 0, od, old, from);",
-        "",
+        "(void)old, (void)flags;",
         "new_name_is_noted or syscall_with",
     ),
     "two names that were swapped take each other away": (
