@@ -64,7 +64,7 @@ test("a popover that stays in the window is there whole while a box scrolls its 
   await load(page);
   await open(page, "Anchored");
   const popup = panel(page, "Anchored");
-  for (const by of [150, 150, 150, 150]) {
+  for (const by of [200, 200, 200, 200]) {
     await page.getByRole("region", { name: "Box" }).evaluate((box, step) => {
       box.scrollTop += step;
     }, by);
@@ -92,6 +92,64 @@ test("Tab goes from the button of an open popover that has no trigger to the con
   await expect(panel(page, "Usage")).toHaveCount(0);
   await page.keyboard.press("Shift+Tab");
   await expect(usage).toBeFocused();
+});
+
+test("a popover beside a mark of no size stays open", async ({ page }) => {
+  await load(page);
+  await open(page, "Marked");
+  await page.evaluate(
+    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+  );
+  await expect(panel(page, "Marked")).toBeVisible();
+});
+
+test("a popover that Tab leaves to its trigger closes at either end with the focus on the trigger, and the next Tab goes on from there", async ({
+  page,
+}) => {
+  await load(page);
+  const trigger = button(page, "Filters");
+  for (const keys of [["Tab", "Tab", "Tab"], ["Shift+Tab"]]) {
+    await open(page, "Filters");
+    for (const key of keys) await page.keyboard.press(key);
+    await expect(trigger, keys.join(", ")).toBeFocused();
+    await expect(panel(page, "Filters"), keys.join(", ")).toHaveCount(0);
+  }
+  await page.keyboard.press("Tab");
+  await expect(button(page, "After the filters")).toBeFocused();
+});
+
+test("Tab in a dialog inside a popover goes round in the dialog, and both stay open", async ({
+  page,
+}) => {
+  await load(page);
+  await open(page, "Filters");
+  await button(page, "Rename").focus();
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Rename the filter" });
+  await expect(dialog.locator(":focus")).toHaveCount(1);
+  for (const [from, key, to] of [
+    ["Save", "Tab", "Keep"],
+    ["Keep", "Shift+Tab", "Save"],
+  ] as const) {
+    await dialog.getByRole("button", { name: from }).focus();
+    await page.keyboard.press(key);
+    await expect(dialog.getByRole("button", { name: to }), key).toBeFocused();
+    await expect(page.locator("[role=dialog]"), key).toHaveCount(2);
+  }
+});
+
+test("Tab past the button of a popover open inside another goes to the control after that button, and the outer one stays open", async ({
+  page,
+}) => {
+  await load(page);
+  await open(page, "Filters");
+  await button(page, "Status").focus();
+  await page.keyboard.press("Enter");
+  await expect(panel(page, "Status")).toBeVisible();
+  await expect(button(page, "Status")).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(button(page, "Rename")).toBeFocused();
+  await expect(panel(page, "Filters")).toBeVisible();
 });
 
 test("a popover cut by a window that gets shorter keeps the focused control in sight, unless the person scrolled away from it", async ({

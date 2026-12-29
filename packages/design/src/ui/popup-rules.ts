@@ -34,8 +34,7 @@ export function useAnchorWatch(
       setOut(bottom <= 0 || top >= window.innerHeight);
     };
     const look = () => {
-      const { height, width } = watched.getBoundingClientRect();
-      if (width === 0 && height === 0) latest.current.close();
+      if (watched.getClientRects().length === 0) latest.current.close();
       else follow();
     };
     const place = new IntersectionObserver(look);

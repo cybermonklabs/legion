@@ -4,8 +4,8 @@ import { buttonLook } from "./Button";
 import { CONTROL_TARGET } from "./control-size";
 import {
   goOnPastStuckGuard,
-  isFocusGuard,
   isInputMethodKey,
+  isOwnFocusGuard,
   PANEL_MARKER,
   type PortalContainer,
   panelWithin,
@@ -103,7 +103,6 @@ export type PopoverPopupProps = Omit<BasePopover.Popup.Props, "className" | "fin
     className?: string;
     container?: PortalContainer | null;
     keepFocus?: boolean;
-    keepMounted?: boolean;
     staysInWindow?: boolean;
   };
 
@@ -111,7 +110,6 @@ export function PopoverPopup({
   className,
   container,
   keepFocus = false,
-  keepMounted,
   initialFocus,
   side,
   align,
@@ -129,15 +127,15 @@ export function PopoverPopup({
   const anchorOut = useAnchorWatch(positioner, open, anchor, close);
   useFocusShown(positioner);
   const leaveByTab = (event: FocusEvent<HTMLElement>) => {
-    const { currentTarget, relatedTarget, target } = event;
-    if (!isFocusGuard(target)) return;
+    const { currentTarget, relatedTarget } = event;
+    if (!isOwnFocusGuard(event)) return;
     if (!(relatedTarget instanceof Node) || !currentTarget.contains(relatedTarget)) return;
     event.stopPropagation();
     panelWithin(currentTarget)?.focus({ preventScroll: true });
     close();
   };
   return (
-    <BasePopover.Portal container={placement.container} keepMounted={keepMounted}>
+    <BasePopover.Portal container={placement.container}>
       <BasePopover.Positioner
         side={side}
         align={align}
