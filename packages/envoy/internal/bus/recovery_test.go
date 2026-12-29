@@ -1019,6 +1019,11 @@ func closedConnectionIsReplacedOnce(t *testing.T, through func(uri string) []bus
 		if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("observer flush: %v", err)
 		}
+		done := make(chan struct{})
+		if err := observer.Barrier(func() { close(done) }); err != nil {
+			t.Fatalf("queue the publish observation barrier: %v", err)
+		}
+		testwait.Receive(t, "queued publish observations to finish", done)
 		if got := arrivals(key); got != 1 {
 			t.Fatalf("the publish after close %d arrived %d times, want 1", rounds, got)
 		}
