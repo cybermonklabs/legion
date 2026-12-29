@@ -51,6 +51,7 @@ _DISPATCH_STORE = [
 _DISPATCH_ROLE_ROUTE = [
     "TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole",
     "TestADispatchSendForARoleOnItsGoogleIdentityIsTriedAgainUntilTheMetadataServerAnswers",
+    "TestARoleOfAnotherProjectGetsTheMessage",
 ]
 
 # keep
@@ -787,6 +788,7 @@ go_test(
         "dispatch_principal_test.go",
         "dispatch_queued_handoff_test.go",
         "dispatch_resolution_test.go",
+        "dispatch_role_retry_forms_test.go",
         "dispatch_role_route_seams_test.go",
         "dispatch_role_route_test.go",
         "dotted_machine_id_test.go",

@@ -139,7 +139,7 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 	const (
 		issueTopic   = "notifications.dispatch.issue.T-1.message.created"
 		projectTopic = "notifications.dispatch.issue.TT.T-1.message.created"
-		roleTopic    = "notifications.role.reviewer"
+		roleTopic    = "notifications.role._.reviewer"
 	)
 	message := func(t *testing.T, database *store.Store, broker *events.Broker) model.Event {
 		t.Helper()

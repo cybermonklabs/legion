@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,10 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -37,7 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/routing"
+	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -57,7 +54,6 @@ type fakeListener struct {
 	calls           []unsubscribeCall
 	attempts        int
 	failUnsubscribe bool
-	filters         bool
 	requests        []string
 	refuseList      func(w http.ResponseWriter, path string) bool
 	refuseInterest  func(w http.ResponseWriter)
@@ -69,22 +65,12 @@ type unsubscribeCall struct {
 	topics    []string
 }
 
-func listenerTopicsMatching(topics []string, subject string) []string {
-	matched := []string{}
-	for _, topic := range topics {
-		if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.Match(form, subject) }) {
-			matched = append(matched, topic)
-		}
-	}
-	return matched
-}
-
 func newFakeListener(t *testing.T, interests map[string][]string, sessions []map[string]any) (string, *fakeListener) {
 	t.Helper()
 	if interests == nil {
 		interests = map[string][]string{}
 	}
-	state := &fakeListener{interests: interests, sessions: sessions, filters: true}
+	state := &fakeListener{interests: interests, sessions: sessions}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/interests/unsubscribe", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -133,8 +119,8 @@ func newFakeListener(t *testing.T, interests map[string][]string, sessions []map
 			rows := make([]map[string]any, 0, len(state.interests))
 			for _, id := range slices.Sorted(maps.Keys(state.interests)) {
 				topics := state.interests[id]
-				if state.filters && subject != "" {
-					if topics = listenerTopicsMatching(topics, subject); len(topics) == 0 {
+				if subject != "" {
+					if topics = envoystore.MatchingTopics(topics, subject); len(topics) == 0 {
 						continue
 					}
 				}
@@ -159,8 +145,8 @@ func newFakeListener(t *testing.T, interests map[string][]string, sessions []map
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		if state.filters && subject != "" {
-			topics = listenerTopicsMatching(topics, subject)
+		if subject != "" {
+			topics = envoystore.MatchingTopics(topics, subject)
 		}
 		WriteJSON(w, http.StatusOK, map[string]any{"session_id": sessionID, "topics": topics, "updated_at": 1700000000000})
 	})
@@ -171,7 +157,7 @@ func newFakeListener(t *testing.T, interests map[string][]string, sessions []map
 			return
 		}
 		query := r.URL.Query()
-		if !state.filters || !query.Has("ids") {
+		if !query.Has("ids") {
 			WriteJSON(w, http.StatusOK, state.sessions)
 			return
 		}
@@ -322,10 +308,8 @@ func TestListIssueSubscribersFiltersEnrichesAndSortsByLastSeen(t *testing.T) {
 
 // An issue's subscribers include the sessions that follow it in its stored project's form, and
 // every issue of that project, as well as the old form, on both versions, through a listener that
-// serves the filters. A listener that answers each read whole, as one that predates the filters
-// does, answers the session read with a registered session that no interest names, so the list is
-// refused 503 ENVOY_UNAVAILABLE rather than answered; the removals still answer as through the
-// other.
+// serves the filters. A session that follows two broader topics and no topic of the issue is
+// listed via the first of them in the listener's order.
 // If this test fails because it is brittle, delete it.
 func TestPublicIssueSubscribersIncludeProjectOnlyInterests(t *testing.T) {
 	t.Parallel()
@@ -347,6 +331,7 @@ func TestPublicIssueSubscribersIncludeProjectOnlyInterests(t *testing.T) {
 			legacy := "notifications.dispatch.issue." + owner.key + ".>"
 			project := "notifications.dispatch.issue." + owner.project + "." + owner.key + ".>"
 			broad := "notifications.dispatch.issue." + owner.project + ".>"
+<<<<<<< bfd38610828e6407068b30831076974b2e694b2e
 			oneToken := strings.TrimSuffix(legacy, ">") + "*"
 			for _, listener := range []struct {
 				name    string
@@ -427,7 +412,73 @@ func TestPublicIssueSubscribersIncludeProjectOnlyInterests(t *testing.T) {
 							state.interests["project-exact"] = []string{project}
 							state.mu.Unlock()
 						})
+=======
+			envoyURL, state := newFakeListener(t, map[string][]string{
+				"project-only":  {broad},
+				"project-exact": {project},
+				"legacy-only":   {legacy},
+				"both":          {legacy, project},
+				"wide":          {"notifications.dispatch.>"},
+				"two-broad":     {"notifications.dispatch.>", broad},
+				"wrong-project": {"notifications.dispatch.issue." + owner.wrongProject + ".>"},
+			}, []map[string]any{{"session_id": "idle", "title": "follows nothing", "state": envoy.StateLive, "last_seen": 1800000000000}})
+			handler := newSubscribersHandler(t, database, envoyURL)
+			for _, version := range []string{"v1", "v2"} {
+				t.Run(version, func(t *testing.T) {
+					target := "/api/" + version + "/issues/" + owner.key + "/subscribers"
+					response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+					if response.Code != http.StatusOK {
+						t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+>>>>>>> 1d67f880dc0ab8cea541f795297c2fbabc61aefb
 					}
+					var rows []subscriber
+					if version == "v2" {
+						rows = decodeBody[page[subscriber]](t, response).Items
+					} else {
+						rows = decodeBody[[]subscriber](t, response)
+					}
+					counts := map[string]int{}
+					for _, row := range rows {
+						counts[row.SessionID]++
+					}
+					if len(rows) != 6 || counts["project-only"] != 1 || counts["project-exact"] != 1 ||
+						counts["legacy-only"] != 1 || counts["both"] != 1 || counts["wide"] != 1 || counts["two-broad"] != 1 {
+						t.Fatalf("public subscriber audience = %#v", rows)
+					}
+					for _, row := range rows {
+						switch row.SessionID {
+						case "project-only", "wide", "two-broad":
+							via := "notifications.dispatch.>"
+							if row.SessionID == "project-only" {
+								via = broad
+							}
+							if row.Removable || row.Via != via {
+								t.Errorf("broad subscriber = %#v, want non-removable via %q", row, via)
+							}
+						case "project-exact", "legacy-only", "both":
+							if !row.Removable || row.Via != "" {
+								t.Errorf("issue-specific subscriber = %#v, want removable", row)
+							}
+						}
+						if row.SessionID == "both" && !slices.Equal(row.Topics, []string{legacy, project}) {
+							t.Errorf("dual-form subscriber topics = %v, want both registered forms", row.Topics)
+						}
+					}
+					refused := dispatchRequest(t, handler, http.MethodDelete, target+"/project-only", nil, "alice")
+					if refused.Code != http.StatusConflict {
+						t.Fatalf("remove project-wide subscription: status=%d body=%s", refused.Code, refused.Body.String())
+					}
+					removed := dispatchRequest(t, handler, http.MethodDelete, target+"/project-exact", nil, "alice")
+					if removed.Code != http.StatusAccepted {
+						t.Fatalf("remove exact project subscription: status=%d body=%s", removed.Code, removed.Body.String())
+					}
+					calls := state.unsubscribeCalls()
+					if len(calls) == 0 || calls[len(calls)-1].sessionID != "project-exact" || !slices.Equal(calls[len(calls)-1].topics, []string{project}) {
+						t.Fatalf("exact project unsubscribe calls = %#v", calls)
+					}
+					state.mu.Lock()
+					state.interests["project-exact"] = []string{project}
+					state.mu.Unlock()
 				})
 			}
 		})
@@ -2694,6 +2745,7 @@ func TestSubscribersListMarksOnlySessionsWithOpenUnsubscribeRequest(t *testing.T
 		})
 	}
 }
+<<<<<<< bfd38610828e6407068b30831076974b2e694b2e
 
 const subscribersGolden = "testdata/subscribers-golden.json"
 
@@ -2982,3 +3034,5 @@ func TestTheSubscriberRouteAsksForOneTopicAndItsSessionsOnly(t *testing.T) {
 		}
 	}
 }
+=======
+>>>>>>> 1d67f880dc0ab8cea541f795297c2fbabc61aefb
