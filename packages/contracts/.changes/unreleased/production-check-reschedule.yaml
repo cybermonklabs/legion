@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Adds the controller and operator request schemas and the response schema for rescheduling a production check.
+  Daemon API entry `20261225213308`.
+time: 2026-12-25T21:33:08Z
+custom:
+  Issue: INFRA-3570
